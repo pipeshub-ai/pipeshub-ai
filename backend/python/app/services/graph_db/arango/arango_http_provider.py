@@ -248,6 +248,11 @@ from app.services.graph_db.common.org_scope import (
     aql_user_in_org,
     request_org,
 )
+from app.services.graph_db.common.project_files_limit import (
+    HOLDERS,
+    HeldGrant,
+    limit_grants,
+)
 from app.services.graph_db.common.query_shape import check_max_generation_text_inputs
 from app.services.graph_db.common.record_filter_indexes import (
     ARANGO_RECORD_FILTER_INDEXES,
@@ -21997,6 +22002,45 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="count_kb_owners")
             return 0
+
+    @_grant_write(lambda a: True, lambda p, a, t: _nodes((CollectionNames.APPS.value, a["kb_id"])))
+    async def limit_project_files_access(
+        self, kb_id: str, org_id: str, users: Mapping[str, str], team_ids: Collection[str], transaction: str | None = None,
+    ) -> dict[str, int] | None:
+        """See the interface. Under the collection's grant lock, as every write of a grant."""
+        rows = await self.http_client.execute_aql(
+            """
+            LET kb = DOCUMENT(CONCAT("apps/", @kb_id))
+            FILTER kb != null AND kb.type == @kb_type AND kb.orgId == @org_id AND kb.isHidden == true
+            RETURN (FOR perm IN @@permissions
+                FILTER perm._to == kb._id
+                LET from_id = PARSE_IDENTIFIER(perm._from)
+                FILTER from_id.collection IN @holders
+                LET holder = DOCUMENT(perm._from)
+                RETURN {ref: perm._key, role: perm.role, collection: from_id.collection,
+                        holder: holder.orgId == @org_id ? (from_id.collection == @users_coll ? holder.userId : holder._key) : null})
+            """,
+            {"kb_id": kb_id, "kb_type": Connectors.KNOWLEDGE_BASE.value, "org_id": org_id, "holders": list(HOLDERS),
+             "users_coll": CollectionNames.USERS.value, "@permissions": CollectionNames.PERMISSION.value},
+            txn_id=transaction)
+        if not rows:
+            return None
+        limit = limit_grants([HeldGrant(r["ref"], r["collection"], r["holder"], r["role"]) for r in rows[0]], users, team_ids)
+        if limit.remove:
+            await self.http_client.execute_aql(
+                "FOR k IN @refs REMOVE k IN @@permissions", {"refs": limit.remove, "@permissions": CollectionNames.PERMISSION.value},
+                txn_id=transaction)
+        if limit.lower:
+            timestamp = get_epoch_timestamp_in_ms()
+            await self.http_client.execute_aql(
+                """
+                FOR l IN @lower
+                    UPDATE l.ref WITH {role: l.role, updatedAtTimestamp: @timestamp, lastUpdatedTimestampAtSource: @timestamp} IN @@permissions
+                """,
+                {"lower": [{"ref": g.ref, "role": role} for g, role in limit.lower], "timestamp": timestamp,
+                 "@permissions": CollectionNames.PERMISSION.value},
+                txn_id=transaction)
+        return {"closed": len(limit.remove), "lowered": len(limit.lower), "ownersLeft": limit.owners_left}
 
     @_grant_write(lambda a: True, lambda p, a, t: _nodes((CollectionNames.APPS.value, a["kb_id"])))
     async def remove_kb_permission(

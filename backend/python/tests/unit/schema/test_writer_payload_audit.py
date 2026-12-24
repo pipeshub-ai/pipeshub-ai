@@ -759,6 +759,8 @@ _AUDITED_CYPHER_WRITERS = frozenset({
     '_cypher_log_deletion',
     # log_scope_deletion: creates a deletion log node of a fixed scope, the given org and connector, and the store's clock
     'log_scope_deletion',
+    # _limit_project_files: a role of the model and the clock on grants it lowers (common.project_files_limit), no caller payload
+    '_limit_project_files',
     # _copy_relationships_of_type_fenced: copies the edges of one type from a record to another (the type, createdAtTimestamp and the spellings of the
     # source's own edges; no caller payload), and, in the fenced form, sets a record's id to the value it already holds to take its write lock
     '_copy_relationships_of_type_fenced',

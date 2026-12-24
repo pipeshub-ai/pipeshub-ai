@@ -67,6 +67,7 @@ column content.project_members.principal_id type=text notnull=true identity= gen
 column content.project_members.principal_type type=text notnull=true identity= generated= default=-
 column content.project_members.project_id type=content.oid24 notnull=true identity= generated= default=-
 column content.project_members.role type=text notnull=true identity= generated= default=-
+column content.projects.access_mark type=text notnull=false identity= generated= default=-
 column content.projects.applied_filters type=jsonb notnull=true identity= generated= default='{"kb": [], "apps": [], "records": [], "recordGroups": []}'::jsonb
 column content.projects.archived_by type=content.oid24 notnull=false identity= generated= default=-
 column content.projects.chat_sharing type=text notnull=true identity= generated= default='private'::text
@@ -2697,6 +2698,7 @@ index content.documents_idempotency on content.documents unique=true exclusion=f
 index content.documents_pkey on content.documents unique=true exclusion=false valid=true def=7e94e269d5af7f9ce434d8784ce1c317
 index content.project_members_by_principal on content.project_members unique=false exclusion=false valid=true def=918e2f7029497eb377d5490a98a08b4e
 index content.project_members_pkey on content.project_members unique=true exclusion=false valid=true def=b4c0bb1adc3426ea9706bd8f6840535d
+index content.projects_access_mark on content.projects unique=false exclusion=false valid=true def=81cd8de98befe52afda4ddd14c63d592
 index content.projects_by_owner on content.projects unique=false exclusion=false valid=true def=9ccd15db66f5b07ae6e2fd9c2b53ae98
 index content.projects_listing on content.projects unique=false exclusion=false valid=true def=cc4f0bcb27b311a5ac6446b71e43aa44
 index content.projects_org_visible on content.projects unique=false exclusion=false valid=true def=8daa63a4d0b3c374164bc9edae5e2b7f

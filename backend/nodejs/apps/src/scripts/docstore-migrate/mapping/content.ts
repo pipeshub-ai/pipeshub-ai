@@ -184,6 +184,7 @@ const projects: CollectionMapping = {
     { col: 'deleted_at', path: 'deletedAt', type: 'epoch_ms' },
     { col: 'last_activity_at', path: 'lastActivityAt', type: 'epoch_ms' },
     { col: 'metadata', path: 'metadata', type: 'json' },
+    { col: 'access_mark', path: 'accessMark', type: 'text' },
     ...CREATED,
   ],
   children: [

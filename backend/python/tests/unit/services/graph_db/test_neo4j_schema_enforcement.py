@@ -254,6 +254,8 @@ CLASSIFICATION: dict[str, str] = {
     # a property set and removed on existing edges: a lock, nothing kept
     "lock_external_app_memberships": _I,
     "lock_grant_apps": _I,
+    # deletes grants, or gives one a lower role of the model (common.project_files_limit), never a caller's text
+    "limit_project_files_access": _I,
     # a property set and removed on the nodes it reads: a lock, nothing kept
     "get_nodes_to_compare_and_set": _I,
     # a note on existing permission edges (a list of principal ids), set and cleared: no document field the validator owns

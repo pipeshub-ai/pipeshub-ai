@@ -10,6 +10,9 @@ import { Logger } from '../../../../src/libs/services/logger.service';
 import { Project } from '../../../../src/modules/projects/schema/project.schema';
 import { getProjectRepository } from '../../../../src/libs/repositories/project';
 import * as connectorUtils from '../../../../src/modules/tokens_manager/utils/connector.utils';
+import jwt from 'jsonwebtoken';
+import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command';
+import { checkFileAccess, LONGEST_GRANT_MS, markAccess } from '../../../../src/modules/projects/services/project-access-mark';
 import { HttpMethod } from '../../../../src/libs/enums/http-methods.enum';
 import {
   BadGatewayError,
@@ -52,7 +55,7 @@ const PROJECT_ID = new mongoose.Types.ObjectId().toString();
 
 const CONNECTOR_BACKEND = 'http://localhost:8088';
 const KB_URL = `${CONNECTOR_BACKEND}/api/v1/kb`;
-const appConfig = { connectorBackend: CONNECTOR_BACKEND } as any;
+const appConfig = { connectorBackend: CONNECTOR_BACKEND, jwtSecret: 'jwt', scopedJwtSecret: 'scoped' } as any;
 const HEADERS = { authorization: 'Bearer test-token' };
 
 function permissionsUrl(kbId: string): string {
@@ -103,16 +106,22 @@ describe('ProjectKnowledgeBaseService', () => {
   // Unmatched calls resolve `undefined`, so a request the test did not expect
   // fails loudly on `response.statusCode` instead of passing silently.
   let exec: sinon.SinonStub;
+  /** The note stored on the project, see `project-access-mark.ts`. */
+  let mark: string | null;
 
   beforeEach(() => {
     exec = sinon.stub(connectorUtils, 'executeConnectorCommand');
+    mark = null;
+    sinon.stub(getProjectRepository(), 'accessMark').callsFake(async () => mark);
+    sinon.stub(getProjectRepository(), 'moveAccessMark').callsFake(async (_id, from, to) => {
+      if (mark !== from) return false;
+      mark = to;
+      return true;
+    });
   });
 
   afterEach(() => {
     sinon.restore();
-    const waiting: Map<string, NodeJS.Timeout> = (ProjectKnowledgeBaseService as any).waitingToClose;
-    waiting.forEach((timer) => clearTimeout(timer));
-    waiting.clear();
   });
 
   describe('ensureLinkedKb', () => {
@@ -958,114 +967,252 @@ describe('ProjectKnowledgeBaseService', () => {
       expect(state().users).to.deep.equal({ [OWNER_ID]: 'OWNER' });
     });
 
-    describe('after a failure, in the background', () => {
+    describe('the check that needs nobody', () => {
+      const MINUTE = 60_000;
       let clock: sinon.SinonFakeTimers;
-      const waiting = (): Map<string, unknown> => (ProjectKnowledgeBaseService as any).waitingToClose;
-      const pass = async (ms: number) => {
-        await clock.tickAsync(ms);
-        for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
-      };
-      /** The next `times` removals are answered with `status`. */
-      const refuseRemovals = (status: number, times: number) =>
-        exec.withArgs(permissionsUrl(KB), HttpMethod.DELETE).callsFake(async (_uri, _method, _headers, body: any) => {
-          if (times-- > 0) return respond(status);
-          body.userIds.forEach((id: string) => users.delete(id));
-          body.teamIds.forEach((id: string) => teams.delete(id));
-          return respond(200);
-        });
-      /** A save for the organization gives its access; the project is private meanwhile, and nothing can be taken back. */
-      const leaveOpen = async (status = 503, times = 1) => {
+      /** Requests to limit the access, as sent. */
+      let limits: Array<{ headers: Record<string, string>; body: any }>;
+      /** Runs once, before the connectors service answers the next limit. */
+      let meanwhile: (() => Promise<void> | void) | undefined;
+      let ownersLeft: number;
+      const RANK: Record<string, number> = { READER: 1, WRITER: 2, OWNER: 3 };
+      const check = () => checkFileAccess(appConfig, ORG_ID, PROJECT_ID, mark);
+      /** The process ends right after a request of the save was answered: nothing after it runs. */
+      const endsAfterGrant = async () => {
         stored = project({ visibility: 'org' });
-        (Project.findOne as unknown as sinon.SinonStub).onCall(1).rejects(new Error('store down'));
-        after = { method: HttpMethod.POST, run: () => { stored = project(); } };
-        refuseRemovals(status, times);
-        await expectRejection(sync(), ServiceUnavailableError);
+        after = { method: HttpMethod.POST, run: () => new Promise<void>(() => undefined) };
+        void sync();
+        for (let i = 0; i < 50 && !teams.has(ALL); i++) await new Promise((resolve) => setImmediate(resolve));
         expect([...teams], 'left open').to.deep.equal([ALL]);
+        stored = project();
       };
 
       beforeEach(() => {
-        clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        clock = sinon.useFakeTimers({ now: Date.now(), toFake: ['Date'] });
+        limits = [];
+        meanwhile = undefined;
+        ownersLeft = 0;
+        sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(async function (this: any) {
+          const body = JSON.parse(this.body);
+          limits.push({ headers: this.headers, body });
+          const run = meanwhile;
+          meanwhile = undefined;
+          await run?.();
+          let closed = 0;
+          let lowered = 0;
+          for (const [id, role] of [...users]) {
+            const most = body.users[id];
+            if (!most) closed += Number(users.delete(id));
+            else if (RANK[role]! > RANK[most]!) { users.set(id, most); lowered += 1; }
+          }
+          for (const id of [...teams]) if (!body.teamIds.includes(id)) closed += Number(teams.delete(id));
+          return respond(200, { found: true, closed, lowered, ownersLeft });
+        });
       });
 
-      it('takes back later what it could not take back', async () => {
-        await leaveOpen();
-        await pass(5_000);
+      it('notes every grant before it is sent, and ends each after 30 seconds', async () => {
+        const viewer = userMember('viewer');
+        const team = teamMember('viewer');
+        stored = project({ members: [viewer.member, team.member] });
+        const seen: Array<string | null> = [];
+        const answer = exec.getCall.bind(exec);
+        exec.withArgs(permissionsUrl(KB), HttpMethod.POST).callsFake(async (_u, _m, _h, body: any) => {
+          seen.push(mark);
+          body.userIds.forEach((id: string) => users.set(id, body.role));
+          body.teamIds.forEach((id: string) => teams.add(id));
+          return respond(200);
+        });
+        await sync();
+        expect(seen).to.have.length(2);
+        expect(new Set(seen).size, 'one of its own each').to.equal(2);
+        for (const m of seen) expect(m).to.match(/^\d+:[0-9a-f-]+$/);
+        for (let i = 0; i < exec.callCount; i++) expect(answer(i).args[4]).to.deep.equal({ timeoutMs: 30_000 });
+      });
+
+      it('sends no grant when the note cannot be stored', async () => {
+        stored = project({ visibility: 'org', members: [userMember('viewer').member] });
+        (getProjectRepository().moveAccessMark as sinon.SinonStub).rejects(new Error('store down'));
+        await expectRejection(sync(), ServiceUnavailableError, /Make the same change again/);
+        expect(bodiesSentTo(exec, permissionsUrl(KB), HttpMethod.POST)).to.deep.equal([]);
+        expect(teams.size).to.equal(0);
+      });
+
+      it('notes nothing when nothing is given', async () => {
+        await sync();
+        expect(mark).to.equal(null);
+      });
+
+      it('takes away what a process that ended had given, without a sign-in of anybody', async () => {
+        await endsAfterGrant();
+        clock.tick(MINUTE);
+        expect(await check()).to.equal(1);
         expect([...teams]).to.deep.equal([]);
-        expect(waiting().size).to.equal(0);
+        const { headers, body } = limits[0]!;
+        expect(body).to.deep.equal({ collectionId: KB, users: { [OWNER_ID]: 'OWNER' }, teamIds: [] });
+        const token = Object.entries(headers).find(([k]) => k.toLowerCase() === 'authorization')![1].replace('Bearer ', '');
+        const claims = jwt.verify(token, 'scoped') as Record<string, unknown>;
+        expect(claims).to.include({ orgId: ORG_ID });
+        expect(claims.scopes).to.deep.equal(['principal:erase']);
+        expect(claims).to.not.have.property('userId');
       });
 
-      it('takes nothing away from a project shared with the organization again meanwhile', async () => {
-        await leaveOpen();
+      it('takes away a grant that is written only after a check, and is done once none can be', async () => {
+        await endsAfterGrant();
+        teams.clear();
+        const noted = mark;
+        clock.tick(MINUTE);
+        await check();
+        expect(mark, 'still to check').to.equal(noted);
+        teams.add(ALL);
+        clock.tick(LONGEST_GRANT_MS);
+        await check();
+        expect([...teams]).to.deep.equal([]);
+        expect(mark).to.equal('');
+      });
+
+      it('leaves a project alone that was noted a moment ago, as its save is still at work', async () => {
+        await endsAfterGrant();
+        const noted = mark;
+        clock.tick(MINUTE - 1);
+        expect(await check()).to.equal(0);
+        expect(limits).to.have.length(0);
+        expect(mark).to.equal(noted);
+      });
+
+      it('names the most that the project gives, and is done with one never checked', async () => {
+        const editor = userMember('editor');
+        const viewer = userMember('viewer');
+        const team = teamMember('editor');
+        stored = project({
+          visibility: 'org',
+          members: [editor.member, viewer.member, team.member, { principalType: 'user', principalId: OWNER_ID, role: 'viewer' }],
+        });
+        users.set(viewer.id, 'WRITER');
+        expect(await check()).to.equal(1);
+        expect(limits[0]!.body).to.deep.equal({
+          collectionId: KB,
+          users: { [editor.id]: 'WRITER', [viewer.id]: 'READER', [OWNER_ID]: 'OWNER' },
+          teamIds: [team.id, ALL],
+        });
+        expect(state().users).to.deep.equal({ [OWNER_ID]: 'OWNER', [viewer.id]: 'READER' });
+        expect(mark).to.equal('');
+      });
+
+      it('keeps the access of a project shared again while the check runs', async () => {
+        teams.add(ALL);
+        let saved: Promise<void> | undefined;
+        meanwhile = async () => {
+          // Saved after the check read the project, before the check takes anything away.
+          stored = project({ visibility: 'org' });
+          saved = sync();
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          expect(exec.called, 'the save waits').to.equal(false);
+        };
+        await check();
+        expect([...teams]).to.deep.equal([]);
+        await saved;
+        expect([...teams]).to.deep.equal([ALL]);
+        expect(mark, 'checked again, as access was given').to.match(/^\d+:/);
+      });
+
+      it('takes nothing away that the project gives when the save came first', async () => {
         stored = project({ visibility: 'org' });
-        const before = writes().length;
-        await pass(5_000);
+        await sync();
+        clock.tick(MINUTE);
+        expect(await check()).to.equal(0);
         expect([...teams]).to.deep.equal([ALL]);
-        expect(writes()).to.have.length(before);
-        expect(waiting().size).to.equal(0);
       });
 
-      it('waits longer after each failure, and has one repeat per project', async () => {
-        await leaveOpen(503, 3);
-        await expectRejection(sync(undefined, 'nothing'), ServiceUnavailableError);
-        expect(waiting().size).to.equal(1);
-        await pass(5_000);
-        await pass(29_999);
-        expect([...teams]).to.deep.equal([ALL]);
-        await pass(1);
+      it('does not clear the note of a grant that came after a check stopped counting', async () => {
+        let newer: string | null = null;
+        meanwhile = async () => {
+          clock.tick(2 * MINUTE);
+          await markAccess(PROJECT_ID);
+          newer = mark;
+        };
+        await check();
+        expect(newer).to.match(/^\d+:/);
+        expect(mark).to.equal(newer);
+      });
+
+      it('two servers check a project once', async () => {
+        const seen = mark;
+        await Promise.all([1, 2].map(() => checkFileAccess(appConfig, ORG_ID, PROJECT_ID, seen)));
+        expect(limits).to.have.length(1);
+      });
+
+      it('is taken over when the server that checked it ended', async () => {
+        await endsAfterGrant();
+        const noted = mark;
+        clock.tick(MINUTE);
+        mark = `checking:${Date.now()}:${noted}`;
+        expect(await check(), 'the other one still counts').to.equal(0);
+        clock.tick(MINUTE);
+        expect(await check()).to.equal(1);
+        expect(mark).to.equal(noted);
+      });
+
+      it('stays to be checked after a failure, and while an owner the project does not name is kept', async () => {
+        await endsAfterGrant();
+        const noted = mark;
+        clock.tick(2 * LONGEST_GRANT_MS);
+        const execute = AIServiceCommand.prototype.execute as sinon.SinonStub;
+        execute.onCall(0).resolves(respond(503));
+        await expectRejection(check(), Error, /answered 503/);
+        expect(mark).to.equal(`checking:${Date.now()}:${noted}`);
+        clock.tick(MINUTE);
+        ownersLeft = 1;
+        await check();
+        expect(mark).to.equal(noted);
+        ownersLeft = 0;
+        await check();
+        expect(mark).to.equal('');
+      });
+
+      it("touches nothing of another organization's project", async () => {
+        stored = project({ orgId: OTHER_ORG_ID });
+        expect(await check()).to.equal(0);
+        expect(limits).to.have.length(0);
+      });
+
+      it('a save whose access could not be taken away is noted, for a server that knows nothing of it', async () => {
+        teams.add(ALL);
+        exec.withArgs(permissionsUrl(KB), HttpMethod.DELETE).resolves(respond(503));
+        await expectRejection(sync(), ServiceUnavailableError);
+        expect(mark).to.match(/^\d+:/);
+        clock.tick(MINUTE);
+        await check();
         expect([...teams]).to.deep.equal([]);
       });
 
-      it('ends when the project is deleted', async () => {
-        await leaveOpen();
-        stored = null;
-        const asked = exec.callCount;
-        await pass(24 * 60 * 60_000);
-        expect(exec.callCount).to.equal(asked);
-        expect(waiting().size).to.equal(0);
-      });
-
-      it("ends when the sign-in is refused, and the owner's next list closes it", async () => {
-        sinon.stub(getProjectRepository(), 'list').callsFake(async () => ({ rows: [stored], total: 1 }));
-        const list = () => ProjectKnowledgeBaseService.reconcileOwnedOnce(appConfig, HEADERS, ORG_ID, OWNER_ID);
-        stored = project();
-        await list();
-        (Project.findOne as unknown as sinon.SinonStub).resetHistory();
-        await leaveOpen();
-        refuseRemovals(401, 1);
-        await pass(24 * 60 * 60_000);
-        expect([...teams]).to.deep.equal([ALL]);
-        expect(waiting().size).to.equal(0);
-        await list();
-        expect([...teams]).to.deep.equal([]);
-      });
-
-      it('has a limit on how many projects wait', async () => {
-        for (let i = 0; i < 1_000; i++) waiting().set(`other-${i}`, undefined);
-        await leaveOpen();
-        expect(waiting().size).to.equal(1_000);
-        expect(waiting().has(PROJECT_ID)).to.equal(false);
-      });
-
-      it('closes the files to a removed member later', async () => {
+      it('so is a removed member who could not be taken off', async () => {
         stored = project({ userId: 'restored' });
         users.set('viewer', 'READER').set('restored', 'OWNER');
-        refuseRemovals(503, 1);
+        exec.withArgs(permissionsUrl(KB), HttpMethod.DELETE).resolves(respond(503));
         await expectRejection(
           ProjectKnowledgeBaseService.closeToRemovedMember(appConfig, HEADERS, stored, OWNER_ID, 'viewer', 'user'),
           ServiceUnavailableError,
         );
-        await pass(5_000);
-        expect(users.has('viewer')).to.equal(false);
+        expect(mark).to.match(/^\d+:/);
       });
 
-      it('closes the files later when that fails while a file is added', async () => {
+      it('so are files that could not be closed while one is added', async () => {
         teams.add(ALL);
-        refuseRemovals(503, 1);
+        exec.withArgs(permissionsUrl(KB), HttpMethod.DELETE).resolves(respond(503));
         exec.withArgs(`${KB_URL}/${KB}`, HttpMethod.GET).resolves(respond(200, { id: KB, userRole: 'OWNER' }));
         expect(await ProjectKnowledgeBaseService.ensureLinkedKb(appConfig, HEADERS, ORG_ID, PROJECT_ID)).to.equal(KB);
-        expect([...teams]).to.deep.equal([ALL]);
-        await pass(5_000);
-        expect([...teams]).to.deep.equal([]);
+        expect(mark).to.match(/^\d+:/);
+      });
+
+      it("the owner's next list takes it away too", async () => {
+        sinon.stub(getProjectRepository(), 'list').callsFake(async () => ({ rows: [stored], total: 1 }));
+        const list = () => ProjectKnowledgeBaseService.reconcileOwnedOnce(appConfig, HEADERS, ORG_ID, OWNER_ID);
+        await list();
+        teams.add(ALL);
+        exec.withArgs(permissionsUrl(KB), HttpMethod.DELETE).onFirstCall().resolves(respond(503));
+        await expectRejection(sync(), ServiceUnavailableError);
+        await list();
+        expect(exec.withArgs(permissionsUrl(KB), HttpMethod.DELETE).callCount).to.equal(2);
       });
     });
 

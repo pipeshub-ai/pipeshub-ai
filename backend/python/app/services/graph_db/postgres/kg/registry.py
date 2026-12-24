@@ -102,7 +102,7 @@ WRITERS: dict[str, tuple[str, str]] = {
     "delete_record": (PROJECTED, ""), "delete_edges_of_nodes": (PROJECTED, ""), "delete_dangling_edges": (PROJECTED, ""), "link_record_to_group": (PROJECTED, ""), "update_node_if_match": (PROJECTED, ""),
     "remove_nodes_by_field": (PROJECTED, ""),
     # kb.py
-    "update_kb_permission": (PROJECTED, ""), "remove_kb_permission": (PROJECTED, ""),
+    "update_kb_permission": (PROJECTED, ""), "remove_kb_permission": (PROJECTED, ""), "limit_project_files_access": (PROJECTED, ""),
     "delete_kb_hub_app": (PROJECTED, ""),
     # legacy_migrations.py: a knowledge base that was a record group becomes an app, the hierarchy edge moves onto its current collection
     "migrate_legacy_kb_to_app": (PROJECTED, ""), "migrate_legacy_relation_edge": (PROJECTED, ""),

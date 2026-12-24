@@ -43,6 +43,7 @@ import {
   withOpenableSourceNames,
 } from '../utils/source-names';
 import { toolsToSave, withVisibleTools } from '../utils/project-tools';
+import { markAccess } from '../services/project-access-mark';
 import {
   conversationContextOf,
   listScopeOf,
@@ -361,6 +362,8 @@ export const updateProject =
         // somebody else changed since it was read.
         ProjectService.assertNotArchived(current);
         if (expected) assertExpected(current, expected);
+        // Noted before it is stored: the first file may link a collection meanwhile, or this server may stop.
+        await markAccess(projectId);
         closing = current;
         if (current.linkedKnowledgeBaseId && current.visibility === 'org') {
           await ProjectKnowledgeBaseService.revokeOrgVisibility(
@@ -811,9 +814,11 @@ export const upsertProjectMembers =
         userId,
         projectId,
         members,
-        (previous) => {
+        async (previous) => {
           for (const m of previous)
             had.add(`${m.principalType ?? 'user'}:${String(m.principalId)}`);
+          // A role may be lowered: noted before it is stored, as the files follow only after.
+          await markAccess(projectId);
         },
       );
       await ProjectKnowledgeBaseService.syncMemberPermissions(

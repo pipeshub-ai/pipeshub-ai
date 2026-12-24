@@ -107,6 +107,8 @@ _SERVICE_TOKEN_ROUTES = {
     ("entity", "PATCH", "/api/v1/entity/user/email"): {"entity:user:write"},
     # Node user and org deletion (C-14): a deleted principal's personal toolset and MCP instances.
     ("entity", "POST", "/api/v1/entity/internal/personal-instances/erase"): {"principal:erase"},
+    # Node's check of project files: takes away what a project doesn't give, never adds.
+    ("entity", "POST", "/api/v1/entity/internal/project-access/limit"): {"principal:erase"},
     ("entity", "POST", "/api/v1/entity/internal/user-node"): {"entity:user:ensure"},
     # Node's memory reconciliation (memory v2 CHAT-3): the org's chat-record nodes in memory's own graph collection.
     ("entity", "GET", "/api/v1/entity/internal/memory/chat-nodes"): {"memory:graph"},

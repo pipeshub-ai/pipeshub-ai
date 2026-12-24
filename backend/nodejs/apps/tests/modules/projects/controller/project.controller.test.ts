@@ -27,6 +27,7 @@ import {
   ProjectKnowledgeBaseService,
   ProjectSharingChangedError,
 } from '../../../../src/modules/projects/services/project-kb.service'
+import * as accessMark from '../../../../src/modules/projects/services/project-access-mark'
 import { setConversationContext } from '../../../../src/modules/enterprise_search/services/conversation/http/conversation-context'
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema'
 import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command'
@@ -110,9 +111,12 @@ function stubNoTeamMemberships(): sinon.SinonStub {
 
 describe('project.controller', () => {
   // Inside the describe: at file level, mocha applies them to every file in a serial (--no-parallel) run.
+  let markStub: sinon.SinonStub
   beforeEach(() => {
     // Every change of the sharing reads the stored project again.
     sinon.stub(MongoProjectRepository.prototype, 'getLive').resolves(null)
+    markStub = sinon.stub(accessMark, 'markAccess').resolves()
+    sinon.stub(accessMark, 'whenNotChecked').resolves(null)
   })
   afterEach(() => {
     sinon.restore()
@@ -394,6 +398,32 @@ describe('project.controller', () => {
       expect(revokeStub.calledBefore(updateStub)).to.be.true
       expect(syncStub.calledOnceWith(sinon.match.any, sinon.match.any, updated)).to.be.true
       expect(syncStub.calledAfter(updateStub)).to.be.true
+    })
+
+    it('notes that access is about to shrink before private is stored, also before a collection is linked, or stores nothing', async () => {
+      stubNoTeamMemberships()
+      const project = makeProjectDoc({ visibility: 'org', linkedKnowledgeBaseId: null })
+      sinon.stub(ProjectService, 'assertAccess').resolves({ role: 'owner', project })
+      const updateStub = sinon.stub(ProjectService, 'update').resolves(project)
+      sinon.stub(ProjectKnowledgeBaseService, 'syncMemberPermissions').resolves()
+      const save = async () => {
+        const next = createMockNext()
+        await updateProject(createMockAppConfig())(
+          createMockRequest({ params: { projectId: PROJECT_ID }, body: { visibility: 'private' } }),
+          createMockResponse(),
+          next,
+        )
+        return next
+      }
+
+      await save()
+      expect(markStub.calledOnceWith(PROJECT_ID)).to.be.true
+      expect(markStub.calledBefore(updateStub)).to.be.true
+
+      const down = new Error('store down')
+      markStub.rejects(down)
+      expect((await save()).calledOnceWith(down)).to.be.true
+      expect(updateStub.calledOnce).to.be.true
     })
 
     it("closes the files again when another save gave the org's access back before private was stored", async () => {
@@ -1105,6 +1135,10 @@ describe('project.controller', () => {
       await handler(req, res, next)
 
       expect(upsertStub.calledWith(VALID_OID2, VALID_OID, PROJECT_ID, members)).to.be.true
+      // Noted by the service once the caller may write and before it is stored: the files follow only after.
+      expect(markStub.called).to.be.false
+      await upsertStub.firstCall.args[4]!([])
+      expect(markStub.calledOnceWith(PROJECT_ID)).to.be.true
       expect(res.status.calledWith(200)).to.be.true
       expect(res.json.firstCall.args[0].members).to.deep.equal(updated.members)
     })

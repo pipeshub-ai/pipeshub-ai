@@ -95705,6 +95705,82 @@ paths:
           description: The body names anything but one user id
         '503':
           description: Some keys could not be erased yet; call again
+  /entity/internal/project-access/limit:
+    post:
+      tags:
+        - Entity
+      summary: Take away access to a project's files that the project doesn't give
+      description: |
+        Internal service-to-service call from Node's check of project files. Brings the grants
+        that users, teams and the organization hold on a project's file collection down to
+        what the body names: grants to anybody else are removed and higher roles are lowered.
+        It never adds a grant or raises a role. The service JWT must include
+        `principal:erase`; the org is taken from that token, never the body.
+      operationId: limitProjectAccess
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - collectionId
+                - users
+                - teamIds
+              properties:
+                collectionId:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                  description: The project's file collection.
+                users:
+                  type: object
+                  additionalProperties:
+                    type: string
+                    enum: [OWNER, WRITER, READER]
+                  description: The highest role of each person, by user id. Exactly one is the OWNER.
+                teamIds:
+                  type: array
+                  items:
+                    type: string
+                  description: Teams that keep their access; `all_<orgId>` is the whole organization.
+      responses:
+        '200':
+          description: |
+            Nobody has more access than the body names, but for `ownersLeft`. `found` is false
+            when the token's org has no such project file collection; nothing was changed then.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - found
+                properties:
+                  found:
+                    type: boolean
+                  closed:
+                    type: integer
+                    minimum: 0
+                    description: Grants removed.
+                  lowered:
+                    type: integer
+                    minimum: 0
+                    description: Grants whose role was lowered.
+                  ownersLeft:
+                    type: integer
+                    minimum: 0
+                    description: Other owners kept, as the named owner has no grant yet and a collection keeps an owner.
+        '400':
+          description: The body doesn't say who may have access; nothing was changed
+        '401':
+          description: Not a service token, or one that names no org
+        '403':
+          description: Service token missing principal:erase
+        '503':
+          description: The access could not be limited; call again
   /entity/internal/memory/chat-nodes:
     get:
       tags:

@@ -1,0 +1,37 @@
+"""``limit_grants``: which grants on a project's files go or are lowered. The stores' own tests run it against real databases."""
+
+import pytest
+
+from app.config.constants.arangodb import CollectionNames
+from app.services.graph_db.common.project_files_limit import HeldGrant, limit_grants
+
+USERS, TEAMS, ORGS = CollectionNames.USERS.value, CollectionNames.TEAMS.value, CollectionNames.ORGS.value
+OWNER = HeldGrant("owner", USERS, "u-1", "OWNER")
+GIVES = {"u-1": "OWNER", "u-2": "WRITER", "u-3": "READER"}
+
+
+@pytest.mark.parametrize(("held", "remove", "lower"), [
+    (HeldGrant("g", USERS, "u-2", "WRITER"), [], []),
+    (HeldGrant("g", USERS, "u-2", "READER"), [], []),
+    (HeldGrant("g", USERS, "u-3", "WRITER"), [], ["READER"]),
+    (HeldGrant("g", USERS, "u-3", "OWNER"), [], ["READER"]),
+    (HeldGrant("g", USERS, "u-3", "SOMETHING_NEW"), ["g"], []),
+    (HeldGrant("g", USERS, "u-9", "READER"), ["g"], []),
+    (HeldGrant("g", USERS, "u-9", None), ["g"], []),
+    (HeldGrant("g", USERS, "u-9", "OWNER"), ["g"], []),
+    (HeldGrant("g", USERS, None, "READER"), ["g"], []),
+    (HeldGrant("g", TEAMS, "t-1", None), [], []),
+    (HeldGrant("g", TEAMS, "t-2", None), ["g"], []),
+    (HeldGrant("g", TEAMS, "u-2", None), ["g"], []),
+    (HeldGrant("g", TEAMS, None, None), ["g"], []),
+    (HeldGrant("g", ORGS, "org-1", "READER"), ["g"], []),
+])
+def test_only_what_is_more_than_given_goes_or_is_lowered(held: HeldGrant, remove: list, lower: list) -> None:
+    limit = limit_grants([OWNER, held], GIVES, ["t-1"])
+    assert (limit.remove, [role for _, role in limit.lower], limit.owners_left) == (remove, lower, 0)
+
+
+def test_the_last_owner_stays_until_the_named_one_has_a_grant() -> None:
+    former = HeldGrant("former", USERS, "u-9", "OWNER")
+    assert limit_grants([former, HeldGrant("g", USERS, "u-8", "READER")], GIVES, []) == (["g"], [], 1)
+    assert limit_grants([former, OWNER], GIVES, []) == (["former"], [], 0)

@@ -14,6 +14,7 @@ import { createUserActivitiesTask } from './user-activities.task';
 import { createUserPurgeTask } from '../../../modules/user_management/janitor/user-purge.task';
 import { createGroupPurgeTask } from '../../../modules/user_management/janitor/group-purge.task';
 import { createOrgPurgeTask } from '../../../modules/user_management/janitor/org-purge.task';
+import { createProjectFileAccessTask } from '../../../modules/projects/janitor/project-file-access.task';
 import { docStore } from '../../repositories/store-select';
 import type { JanitorDeps, JanitorTask } from './types';
 
@@ -26,6 +27,7 @@ export function ossJanitorTasks(deps: JanitorDeps): JanitorTask[] {
     ...(deps.appConfig
       ? createChatJanitorTasks({ appConfig: deps.appConfig, kv: deps.kv })
       : []),
+    ...(deps.appConfig ? [createProjectFileAccessTask(deps.appConfig)] : []),
     createFileVersionsTask(deps),
     createUserActivitiesTask(),
     mailLogTask,

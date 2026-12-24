@@ -5039,6 +5039,16 @@ class IGraphDBProvider(ABC):
         pass
 
     @abstractmethod
+    async def limit_project_files_access(
+        self, kb_id: str, org_id: str, users: Mapping[str, str], team_ids: Collection[str], transaction: str | None = None,
+    ) -> dict[str, int] | None:
+        """Take away what users, teams and the organization hold on a project's file collection beyond ``users`` (user id to highest role)
+        and ``team_ids`` (``common.project_files_limit``), deactivated people's grants included. Never adds a grant or raises a role.
+
+        One transaction, its grants locked before they are judged. Returns ``{closed, lowered, ownersLeft}``; None when ``org_id`` has no
+        such project collection. A failure raises."""
+
+    @abstractmethod
     async def remove_kb_permission(
         self,
         kb_id: str,

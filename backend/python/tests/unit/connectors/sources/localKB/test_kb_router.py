@@ -1,3 +1,4 @@
+import asyncio
 import inspect
 import json
 import re
@@ -545,6 +546,29 @@ def test_a_change_is_the_projects_only_when_it_says_so(method, path, body, servi
     setattr(kb_svc, service_method, called)
     assert TestClient(app).request(method, path, json={**body, **sent}).status_code == 200
     assert called.await_args.kwargs["by_project"] is by_project
+
+
+def test_a_projects_grant_ends_before_its_caller_stops_waiting(monkeypatch) -> None:
+    monkeypatch.setattr(kb_router_module, "PROJECT_GRANT_SECONDS", 0.05)
+    changed = AsyncMock()
+    monkeypatch.setattr(kb_router_module, "notify_kb_records_changed", changed)
+    app, kb_svc, _k = _make_app()
+    ended = []
+
+    async def slow(**_: object) -> dict:
+        try:
+            await asyncio.sleep(0.3)
+        except asyncio.CancelledError:
+            ended.append(True)
+            raise
+        return TestProjectScopeOnlyOnProjectKb.OK["create_kb_permissions"]
+
+    kb_svc.create_kb_permissions = slow
+    body = {"userIds": ["u1"], "teamIds": [], "role": "READER"}
+    assert TestClient(app).post("/api/v1/kb/kb1/permissions", json={**body, "byProject": True}).status_code == 503
+    assert ended == [True]
+    changed.assert_awaited_once()      # part of it may be written
+    assert TestClient(app).post("/api/v1/kb/kb1/permissions", json=body).status_code == 200
 
 
 class TestCreateFolderInKbRoot:

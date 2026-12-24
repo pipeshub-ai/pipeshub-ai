@@ -13,6 +13,11 @@ from app.config.constants.arangodb import FOLDER_MIME_TYPES, Connectors
 from app.core.org_context import current_org_id
 from app.models.permission import RETIRED_ROLES, read_role
 from app.schema.node_validator import SchemaValidationError
+from app.services.graph_db.common.project_files_limit import (
+    HOLDERS,
+    HeldGrant,
+    limit_grants,
+)
 from app.services.graph_db.common.record_visibility import (
     RecordVisibility,
     is_live_record,
@@ -34,6 +39,8 @@ from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_messages import folder_in_trash
 
 if TYPE_CHECKING:
+    from collections.abc import Collection, Mapping
+
     from app.core.db import Tx
 
 _KB = Connectors.KNOWLEDGE_BASE.value
@@ -154,6 +161,39 @@ class KbMixin(PgBase):
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="update_kb_permission")
             return {"success": False, "reason": str(e), "code": "500"}
+
+    async def limit_project_files_access(self, kb_id: str, org_id: str, users: Mapping[str, str], team_ids: Collection[str],
+                                         transaction: str | None = None) -> dict[str, int] | None:
+        """See the interface. The grants are row-locked before they are judged, so a change made meanwhile is seen."""
+        org = current_org_id()
+        if org_id != org:
+            return None
+
+        async def go(tx: Tx) -> dict[str, int] | None:
+            if not await tx.fetchval("""/* pipeshub:graph.limit_project_files_collection */ SELECT EXISTS (SELECT 1 FROM graph.nodes k
+                    WHERE k.org_id = $1 AND k.coll = 'apps' AND k.id = $2 AND k.doc->>'type' = $3 AND k.doc->'isHidden' = 'true'::jsonb)""", org, kb_id, _KB):
+                return None
+            rows = await tx.fetch("""/* pipeshub:graph.limit_project_files_held */ SELECT e.from_coll, e.from_id, e.ekey, e.doc->>'role' AS role,
+                    (SELECT CASE WHEN n.coll = 'users' THEN n.doc->>'userId' ELSE n.id END FROM graph.nodes n
+                       WHERE n.org_id = e.org_id AND n.coll = e.from_coll AND n.id = e.from_id) AS holder
+                FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'permission' AND e.to_coll = 'apps' AND e.to_id = $2 AND e.from_coll = ANY($3::text[])
+                ORDER BY e.from_coll, e.from_id, e.ekey FOR UPDATE OF e""", org, kb_id, list(HOLDERS))
+            limit = limit_grants([HeldGrant((r["from_coll"], r["from_id"], r["ekey"]), r["from_coll"], r["holder"], r["role"]) for r in rows],
+                                 users, team_ids)
+            if limit.remove:
+                colls, ids, keys = (list(c) for c in zip(*limit.remove))
+                await tx.execute("""/* pipeshub:graph.limit_project_files_remove */ DELETE FROM graph.edges e
+                    USING unnest($3::text[], $4::text[], $5::text[]) AS x(c, i, k)
+                    WHERE e.org_id = $1 AND e.coll = 'permission' AND e.to_coll = 'apps' AND e.to_id = $2 AND e.from_coll = x.c AND e.from_id = x.i AND e.ekey = x.k""",
+                                 org, kb_id, colls, ids, keys)
+            now = get_epoch_timestamp_in_ms()
+            for g, role in limit.lower:
+                await tx.execute("""/* pipeshub:graph.limit_project_files_lower */ UPDATE graph.edges e SET doc = e.doc || $6::jsonb
+                    WHERE e.org_id = $1 AND e.coll = 'permission' AND e.to_coll = 'apps' AND e.to_id = $2 AND e.from_coll = $3 AND e.from_id = $4 AND e.ekey = $5""",
+                                 org, kb_id, *g.ref, _j({"role": role, "updatedAtTimestamp": now, "lastUpdatedTimestampAtSource": now}))
+            return {"closed": len(limit.remove), "lowered": len(limit.lower), "ownersLeft": limit.owners_left}
+
+        return await self._q(go, transaction, write=True)
 
     async def remove_kb_permission(self, kb_id: str, user_ids: list[str], team_ids: list[str], transaction: str | None = None) -> dict:
         org = current_org_id()

@@ -17,6 +17,7 @@ import { getProjectRepository } from '../../../libs/repositories/project';
 import { sameSharing } from '../../../libs/repositories/project/expected';
 import { Logger } from '../../../libs/services/logger.service';
 import { ProjectDto } from '../types/project.interfaces';
+import { markAccess, whenNotChecked } from './project-access-mark';
 
 const logger = Logger.getInstance({ service: 'ProjectKnowledgeBase' });
 
@@ -152,16 +153,20 @@ export class ProjectKnowledgeBaseService {
   private static async grantUsers(
     appConfig: AppConfig,
     headers: Record<string, string>,
+    projectId: string,
     kbId: string,
     userIds: string[],
     role: KbRole,
   ): Promise<void> {
     if (userIds.length === 0) return;
+    // First, or nothing would find a grant that outlives this process.
+    await markAccess(projectId);
     const response = await executeConnectorCommand(
       `${appConfig.connectorBackend}/api/v1/kb/${encodeURIComponent(kbId)}/permissions`,
       HttpMethod.POST,
       headers,
       { userIds, teamIds: [], role, byProject: true },
+      { timeoutMs: ProjectKnowledgeBaseService.REVOKE_TIMEOUT_MS },
     );
     if (response.statusCode !== 200 && response.statusCode !== 201) {
       throw handleBackendError(
@@ -174,9 +179,11 @@ export class ProjectKnowledgeBaseService {
   private static async grantTeam(
     appConfig: AppConfig,
     headers: Record<string, string>,
+    projectId: string,
     kbId: string,
     teamId: string,
   ): Promise<void> {
+    await markAccess(projectId);
     const response = await executeConnectorCommand(
       `${appConfig.connectorBackend}/api/v1/kb/${encodeURIComponent(kbId)}/permissions`,
       HttpMethod.POST,
@@ -188,6 +195,7 @@ export class ProjectKnowledgeBaseService {
       // distinction for that team. A known platform-level limitation, not
       // something this service can fix.
       { userIds: [], teamIds: [teamId], byProject: true },
+      { timeoutMs: ProjectKnowledgeBaseService.REVOKE_TIMEOUT_MS },
     );
     if (response.statusCode === 404) {
       // A deleted team stays in the member list; it must not hold up the others.
@@ -396,7 +404,7 @@ export class ProjectKnowledgeBaseService {
    * background or after a removal.
    *
    * When it fails, what the project doesn't give is taken away in the
-   * background, see `closeLater`.
+   * background, see `project-access-mark.ts`.
    */
   static async syncMemberPermissions(
     appConfig: AppConfig,
@@ -416,7 +424,7 @@ export class ProjectKnowledgeBaseService {
         owners,
       );
     } catch (error) {
-      this.closeLater(appConfig, headers, project, callerUserId, owners, error);
+      await this.checkLater(project, owners);
       throw error;
     }
   }
@@ -458,6 +466,8 @@ export class ProjectKnowledgeBaseService {
     };
     let ownerRefused: BaseError | undefined;
     try {
+      // A check that read the project before this save would take away what stands already and is given now.
+      if (gives !== 'nothing') await whenNotChecked(project._id);
       for (let pass = 1; pass <= this.SYNC_PASSES; pass++) {
         left.clear();
         const stored = await getProjectRepository().getLive(project._id);
@@ -520,7 +530,14 @@ export class ProjectKnowledgeBaseService {
               (has.users.has(id) ? added.raised : added.userIds).add(id);
             }
           }
-          await this.grantUsers(appConfig, headers, linked, ids, role);
+          await this.grantUsers(
+            appConfig,
+            headers,
+            project._id,
+            linked,
+            ids,
+            role,
+          );
           ids.forEach((id) => given.add(`${id}:${role}`));
         };
         // The owner first: a collection keeps one. Then less access before more.
@@ -549,7 +566,14 @@ export class ProjectKnowledgeBaseService {
           });
         };
         const setReader = (ids: string[]): Promise<void> =>
-          this.grantUsers(appConfig, headers, linked, ids, 'READER');
+          this.grantUsers(
+            appConfig,
+            headers,
+            project._id,
+            linked,
+            ids,
+            'READER',
+          );
         await each(
           close.userIds.filter((id) => !wasOwner(id)),
           take,
@@ -573,7 +597,14 @@ export class ProjectKnowledgeBaseService {
           if (ownerRefused) left.set(id, ownerRefused);
           else {
             await each([id], (ids) =>
-              this.grantUsers(appConfig, headers, linked, ids, role),
+              this.grantUsers(
+                appConfig,
+                headers,
+                project._id,
+                linked,
+                ids,
+                role,
+              ),
             );
           }
         }
@@ -586,7 +617,7 @@ export class ProjectKnowledgeBaseService {
         await grant('WRITER');
         for (const id of openTeams) {
           added.teamIds.add(id);
-          await this.grantTeam(appConfig, headers, linked, id);
+          await this.grantTeam(appConfig, headers, project._id, linked, id);
           given.add(id);
         }
       }
@@ -662,94 +693,22 @@ export class ProjectKnowledgeBaseService {
     }
   }
 
-  /** The pauses before each repeat of `closeLater`. */
-  private static readonly CLOSE_PAUSES_MS = [
-    5_000,
-    30_000,
-    2 * 60_000,
-    10 * 60_000,
-    30 * 60_000,
-    ...Array<number>(6).fill(60 * 60_000),
-  ];
-
-  /** How many projects may wait for a repeat at once. */
-  private static readonly MAX_WAITING_TO_CLOSE = 1_000;
-
-  /** The next repeat of each project whose access may be more than it gives. */
-  private static readonly waitingToClose = new Map<string, NodeJS.Timeout>();
-
-  /**
-   * After a failure that may have left more access than the project gives:
-   * takes it away in the background, with growing pauses, until one pass
-   * succeeds. It never gives any, so a project shared again meanwhile keeps
-   * its access.
-   *
-   * Only somebody with access to the collection may change it, and the
-   * connector service takes no service token there, so this has the caller's
-   * own sign-in and ends when that is refused. What is left then, and after a
-   * restart of this server, waits for the owner's next list of projects
-   * (`reconcileOwnedOnce`), or for them to open the project.
-   */
-  private static closeLater(
-    appConfig: AppConfig,
-    headers: Record<string, string>,
+  /** After a failure that may have left more access than the project gives. Doesn't throw: that failure is the answer. */
+  private static async checkLater(
     project: ProjectDto,
-    callerUserId: string,
     owners: Set<string>,
-    error: unknown,
-    repeats = 0,
-  ): void {
+  ): Promise<void> {
     for (const id of owners) {
       this.reconciledOwners.delete(`${project.orgId}:${id}`);
     }
-    const { cause } = error as { cause?: unknown };
-    const refused =
-      cause instanceof BaseError && [401, 403, 404].includes(cause.statusCode);
-    const pause = this.CLOSE_PAUSES_MS[repeats];
-    const waiting = this.waitingToClose.get(project._id);
-    if (
-      refused ||
-      pause === undefined ||
-      (!waiting && this.waitingToClose.size >= this.MAX_WAITING_TO_CLOSE)
-    ) {
+    try {
+      await markAccess(project._id);
+    } catch {
       logger.error(
-        "Access to project files is not tried again before the owner's next list of projects",
-        { projectId: project._id, repeats, refused },
+        "Access to project files is not checked again before the owner's next list of projects",
+        { projectId: project._id },
       );
-      return;
     }
-    clearTimeout(waiting);
-    const timer = setTimeout(() => {
-      void this.bringAccessUpToDate(
-        appConfig,
-        headers,
-        project,
-        'nothing',
-        callerUserId,
-        owners,
-      )
-        .then(
-          () => undefined,
-          (again: unknown) => again,
-        )
-        .then((again) => {
-          // A later failure of the same project has its own repeat.
-          if (this.waitingToClose.get(project._id) !== timer) return;
-          this.waitingToClose.delete(project._id);
-          if (again === undefined) return;
-          this.closeLater(
-            appConfig,
-            headers,
-            project,
-            callerUserId,
-            owners,
-            again,
-            repeats + 1,
-          );
-        });
-    }, pause);
-    timer.unref();
-    this.waitingToClose.set(project._id, timer);
   }
 
   /**
@@ -800,14 +759,7 @@ export class ProjectKnowledgeBaseService {
         undefined,
         [401, 403, 404],
       );
-      this.closeLater(
-        appConfig,
-        headers,
-        project,
-        callerUserId,
-        owners,
-        failure,
-      );
+      await this.checkLater(project, owners);
       throw failure;
     }
   }
@@ -867,7 +819,7 @@ export class ProjectKnowledgeBaseService {
     if (!checked) this.reconciledOwners.delete(owner);
   }
 
-  /** How long a read or a revoke of the access may wait on the connectors service. */
+  /** How long a read or a change of the access may wait on the connectors service. */
   static readonly REVOKE_TIMEOUT_MS = 30_000;
 
   /**

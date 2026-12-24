@@ -1,11 +1,17 @@
 import re
 import uuid
 from collections.abc import Collection, Iterable, Mapping
-from typing import TYPE_CHECKING, Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Dict, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+)
 
 from app.agents.capability_sync import sync_capabilities
 from app.api.middlewares.auth import (
@@ -14,7 +20,7 @@ from app.api.middlewares.auth import (
     service_token_org,
 )
 from app.api.middlewares.caller_role import fetch_caller_role
-from app.api.request_body import json_object
+from app.api.request_body import json_object, read_json_object
 from app.api.routes.control_plane_directory import directory_events
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.http_status_code import HttpStatusCode
@@ -29,6 +35,7 @@ from app.harness.memory_graph import MAX_PAGE as CHAT_NODE_PAGE
 from app.harness.memory_graph import ChatNode, MemoryGraph
 from app.services.cache.invalidation_hooks import (
     notify_connector_sync_completed,
+    notify_kb_records_changed,
     notify_principals_changed,
 )
 from app.services.graph_db.user_email_identity import GraphUserEmailConflictError
@@ -1193,6 +1200,56 @@ async def erase_personal_instances_route(request: Request, body: PersonalInstanc
         # The control plane drops the user's installations now; a deleted org's go with its stores.
         await sync_capabilities(config_service, org_id)
     return JSONResponse(status_code=200, content=erased)
+
+
+class ProjectAccessLimitRequest(BaseModel):
+    """The most a project gives on its file collection: its people, each with a role, and its teams. All required, no org."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    collectionId: str = Field(min_length=1, max_length=128)
+    users: dict[str, Literal["OWNER", "WRITER", "READER"]]
+    teamIds: list[str]
+
+    @field_validator("users")
+    @classmethod
+    def _one_owner(cls, users: dict[str, str]) -> dict[str, str]:
+        if list(users.values()).count("OWNER") != 1 or "" in users:
+            raise ValueError("a project has one owner")
+        return users
+
+
+@router.post(
+    "/internal/project-access/limit",
+    # The scope Node ends a removed principal's access with: this route, too, can only take access away.
+    dependencies=[Depends(require_service_token(TokenScopes.PRINCIPAL_ERASE))],
+)
+async def limit_project_access_route(request: Request) -> JSONResponse:
+    """Bring the grants on a project's file collection down to what the project gives; it never adds one or raises a role.
+
+    Node's background check calls it, for people who don't have to be signed in or active. The org is the token's, never the
+    body's: a collection of another org, or one that holds no project's files, answers as a missing one. A body that doesn't say
+    who may open the files is refused: it never means nobody or everybody.
+    """
+    services = await get_services(request)
+    logger = services["logger"]
+    org_id = service_token_org(request.state.user)
+    try:
+        body = ProjectAccessLimitRequest.model_validate(await read_json_object(request))
+    except ValidationError as e:
+        raise HTTPException(status_code=400, detail="The body must name the collection, its people with their roles and its teams") from e
+    try:
+        limited = await services["graph_provider"].limit_project_files_access(body.collectionId, org_id, body.users, body.teamIds)
+    except Exception as e:
+        logger.error("project_access.limit_failed orgId=%s errorType=%s", org_id, type(e).__name__)
+        raise HTTPException(status_code=503, detail="The access could not be limited yet; try again") from e
+    if limited is None:
+        # Not a 404, which a service without this route answers too.
+        return JSONResponse(status_code=200, content={"found": False})
+    if limited["closed"] or limited["lowered"]:
+        await notify_kb_records_changed(body.collectionId, scope_org=org_id)
+        logger.info("project_access.limited orgId=%s closed=%d lowered=%d", org_id, limited["closed"], limited["lowered"])
+    return JSONResponse(status_code=200, content={"found": True, **limited})
 
 
 _CHAT_RECORD_ID = r"^chat:[A-Za-z0-9_-]{1,128}$"
