@@ -276,6 +276,18 @@ async def test_a_source_that_keeps_its_links_answers_its_stored_path_only_to_a_r
 
 
 @pytest.mark.asyncio
+async def test_a_reader_of_the_root_group_but_not_the_records_own_group_is_not_told_the_stored_path() -> None:
+    # The stored path names folders of the record's own group: the decision reads the stored groups, not the ones
+    # already cleared for the reader, or a denied group would drop out and the root group alone would decide.
+    nextcloud = Connectors.NEXTCLOUD.value
+    details = _details(nextcloud)
+    details["record"] |= {"recordGroupId": "inner", "externalGroupId": "ext-inner"}
+    told = await _run(_graph({"file", "visible", "hidden", "root", "drive"}, app_type=nextcloud), details)
+    assert told["recordGroupId"] is None and told["rootRecordGroupId"] == "drive", told
+    assert told["localFsRelativePath"] is None and told["path"] != "/drive/root:/Hidden Name/Visible", told
+
+
+@pytest.mark.asyncio
 async def test_a_stored_source_name_that_is_not_the_apps_keeps_no_stored_path() -> None:
     # A record of a OneDrive app that holds a container-level source's name: the app decides, as for the link.
     full = await _run(_graph({"file", "visible", "hidden", "root", "drive"}), _details(Connectors.NEXTCLOUD.value))

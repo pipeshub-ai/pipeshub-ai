@@ -1916,6 +1916,8 @@ async def _resolve_target_metadata(
         type_docs = await _fetch_type_specific_docs_batched(
             graph_provider, out_of_context_ids, doc_index
         )
+        # Only the hit records' apps were learned: a related record's link would read its app as unknown.
+        await learn_app_types(graph_provider, [doc_index[rid].get("connectorId") for rid in out_of_context_ids])
 
         ctx_results = await gather_with_concurrency(
             GRAPH_FANOUT_CONCURRENCY,

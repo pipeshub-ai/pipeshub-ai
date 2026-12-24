@@ -172,8 +172,10 @@ async def hide_record_parents_from_reader(
             answered |= {"recordGroupId": doc["recordGroupId"], "externalGroupId": doc.get("externalGroupId")}
         if doc.get("rootRecordGroupId") in readable:
             answered["rootRecordGroupId"] = doc["rootRecordGroupId"]
+        # Before _answer: it clears a denied group, which would then drop out of the container check.
+        keeps_stored_path = _container_reader(doc, readable, failed=rid in failed)
         _answer(doc, answered)
-        if _has_path(doc) and not _container_reader(doc, readable, failed=rid in failed):
+        if _has_path(doc) and not keeps_stored_path:
             # shortcut: a trail that ran out of readable steps (``max_depth``) before the app answers no path, so a
             # partial trail never reads as a whole one; raise the bound if records nest more than 20 readable folders.
             _set_paths(doc, None if rid in failed or rid in cut else _trail_path(trails.get(rid) or ()))
@@ -181,9 +183,8 @@ async def hide_record_parents_from_reader(
 
 def _container_reader(doc: dict[str, Any], readable: set[str], *, failed: bool) -> bool:
     """The reader may open every container the record sits in, on a source whose access is never finer than its
-    containers: the stored path names nothing they cannot open. Decided by the groups alone (already answered to the
-    reader), so a hidden folder changes nothing; a record naming no group, or whose app is not of
-    its stored source, keeps nothing.
+    containers: the stored path names nothing they cannot open. Decided by the record's stored groups alone, so a
+    hidden folder changes nothing; a record naming no group, or whose app is not of its stored source, keeps nothing.
 
     shortcut: a folder-level grant inside a readable group is not checked, since these sources have none; a source that
     gains one leaves ``SOURCE_PATH_AS_STORED``."""
