@@ -22,6 +22,7 @@ from app.api.routes.toolsets import (
     update_agent_toolset_credentials,
     update_toolset_credentials,
 )
+from tests.support.agent_admin import caller_administers_the_org
 from tests.support.bound_org import bind_test_org
 from tests.support.config_double import bridge_cas
 
@@ -162,6 +163,10 @@ async def _put_agent(
 
 @pytest.mark.parametrize("put", [_put_user, _put_agent], ids=["user", "agent"])
 class TestUpdateCredentials:
+    @pytest.fixture(autouse=True)
+    def _caller_administers_the_org(self) -> Iterator[AsyncMock]:
+        yield from caller_administers_the_org()
+
     async def test_declared_fields_are_saved(self, put) -> None:
         stored = {"isAuthenticated": True, "authType": "API_TOKEN", "auth": {"apiToken": "old"}, "credentials": {}}
         result, cs = await put({"baseUrl": "https://x.atlassian.net", "apiToken": "new"}, [API_TOKEN_INSTANCE], stored)

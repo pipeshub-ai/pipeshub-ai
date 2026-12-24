@@ -198,7 +198,8 @@ class TestDeletingAFolderWithASubFolder:
         # The graph holds an uploaded file under its stored name, without the extension.
         names = {label: stored_name(name) for label, name in t["names"].items()}
         for label in ("folder_a", "a", "sub_folder", "sub"):
-            assert await graph_provider.get_record_by_name(t["kb_id"], names[label]) is None, (
+            # A collection delete is permanent, so the trash must not hold it either.
+            assert await graph_provider.get_record_by_name(t["kb_id"], names[label], include_trashed=True) is None, (
                 f"{names[label]} is still in the graph after its folder was deleted."
             )
         for label in ("folder_b", "b", "root"):
