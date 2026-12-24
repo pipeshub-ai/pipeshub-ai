@@ -1091,3 +1091,35 @@ def test_a_db_tool_prints_the_tls_info_lines_that_python_would_drop():
     r = subprocess.run([sys.executable, "-c", code], cwd=locations.BACKEND_DIR, env=env, capture_output=True, text=True, check=True)
     assert "PG_ADMIN_URL connects to PostgreSQL without TLS (sslmode=disable)" in r.stderr, r.stderr
     assert "PG_ALLOW_PLAINTEXT=1: PostgreSQL connections without TLS are allowed" in r.stderr, r.stderr
+
+
+def test_the_db_tools_read_their_urls_as_libpq_does(monkeypatch, caplog):
+    import logging
+
+    from db import tls
+
+    for var in ("PGSSLMODE", "PGHOST", "PG_ALLOW_PLAINTEXT"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(tls._module(), "_SEEN", set())
+    # libpq reads ssl=true as sslmode=require (asyncpg would not): no warning for the migration login
+    monkeypatch.setenv("PG_MIGRATE_URL", "postgresql+psycopg://pipeshub_migrate:pw@db.example.com/x?ssl=true")
+    with caplog.at_level(logging.WARNING):
+        migrate.migrate_url()
+    assert not caplog.records, caplog.text
+
+
+@pytest.mark.parametrize(("url", "env", "want"), [
+    # libpq reads ssl=true as sslmode=require, takes PGHOST and PGSSLMODE when the URL has none, and parses the URL itself
+    ("postgresql://m@db.example.com/x?ssl=true", {}, "tls"),
+    ("postgresql+psycopg://m@db.example.com/x?sslmode=require", {}, "tls"),
+    ("postgresql://m@db.example.com/x", {}, "plaintext"),
+    ("postgresql:///x", {"PGHOST": "db.example.com"}, "plaintext"),
+    ("postgresql:///x", {}, "local"),
+    ("postgresql://m@db.example.com/x?sslmode=disable", {}, "disabled"),
+    ("postgresql://m@db.example.com/x", {"PGSSLMODE": "require"}, "tls"),
+    ("postgresql://m@localhost,db.example.com/x", {}, "plaintext"),
+])
+def test_the_libpq_reading_of_a_url(url, env, want):
+    from db import tls
+
+    assert tls._module().state(url, env=env, driver="libpq") == want

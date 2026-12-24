@@ -17,8 +17,25 @@ describe('tlsState (as node-pg connects)', () => {
   beforeEach(() => {
     env.snapshot();
     delete process.env.PGSSLMODE;
+    delete process.env.PGHOST;
   });
   afterEach(() => env.restore());
+
+  // node-pg's own resolution: the effective host and the last sslmode
+  it('uses PGHOST when the URL names no host', () => {
+    process.env.PGHOST = 'remote.example';
+    expect(tlsState('postgresql:///x')).to.equal('plaintext');
+  });
+
+  it('uses ?host= over the authority host', () => {
+    expect(tlsState('postgresql://localhost/x?host=remote-a.example')).to.equal('plaintext');
+    expect(tlsState('postgresql://db.example/x?host=/var/run/postgresql')).to.equal('local');
+  });
+
+  it('takes the last of a repeated sslmode', () => {
+    expect(tlsState('postgresql://db.example/x?sslmode=require&sslmode=disable')).to.equal('disabled');
+    expect(tlsState('postgresql://db.example/x?sslmode=disable&sslmode=require')).to.equal('tls');
+  });
 
   const cases: [string, string][] = [
     [url('db.example.com:5432/x'), 'plaintext'],
@@ -53,6 +70,19 @@ describe('tlsState (as node-pg connects)', () => {
 });
 
 describe('plaintextRemoteWarning', () => {
+  const env = envGuard();
+  beforeEach(() => {
+    env.snapshot();
+    delete process.env.PGSSLMODE;
+    delete process.env.PGHOST;
+  });
+  afterEach(() => env.restore());
+
+  it('does not leak PGSSLMODE into the next case', () => {
+    process.env.PGSSLMODE = 'disable';
+    expect(plaintextRemoteWarning('x', url('db.example.com/x'))).to.equal(undefined);
+  });
+
   it('names the label, never the URL', () => {
     const w = plaintextRemoteWarning('service "node"', url('db.example.com/x'));
     expect(w).to.include('service "node"').and.include('without TLS');
@@ -74,6 +104,7 @@ describe('createPgPool TLS note', () => {
   beforeEach(() => {
     env.snapshot();
     delete process.env.PGSSLMODE;
+    delete process.env.PGHOST;
     delete process.env.PG_ALLOW_PLAINTEXT;
     warn = sinon.stub(Logger.prototype, 'warn');
     info = sinon.stub(Logger.prototype, 'info');
@@ -110,6 +141,12 @@ describe('createPgPool TLS note', () => {
     await open('once-b', 'pgbouncer/x');
     await open('once-a', 'db.example.com/x');
     expect(tlsWarnings()).to.have.length(3);
+  });
+
+  it('warns once per effective host', async () => {
+    for (const h of ['remote-a.example', 'remote-b.example', 'remote-a.example'])
+      await open('per-host', `localhost/x?host=${h}`);
+    expect(tlsWarnings()).to.have.length(2);
   });
 
   it('logs sslmode=disable once at info, never as a warning', async () => {

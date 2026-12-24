@@ -12,8 +12,8 @@ REMOTE = f"postgresql://app:{SECRET}@db.example.com:5432/x"
 @pytest.fixture(autouse=True)
 def _fresh(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(tls, "_SEEN", set())
-    monkeypatch.delenv("PGSSLMODE", raising=False)
-    monkeypatch.delenv("PG_ALLOW_PLAINTEXT", raising=False)
+    for var in ("PGSSLMODE", "PGHOST", "PG_ALLOW_PLAINTEXT"):
+        monkeypatch.delenv(var, raising=False)
 
 
 @pytest.mark.parametrize(("url", "want"), [
@@ -102,3 +102,61 @@ def test_the_listen_url_is_checked(caplog: pytest.LogCaptureFixture, monkeypatch
         listen_dsn()
     assert [r.getMessage().split()[0] for r in caplog.records] == ["PG_LISTEN_URL"]
 
+
+
+# The services connect with asyncpg: the classifier must resolve the host list and sslmode as asyncpg 0.32.0 does.
+ASYNCPG_CASES = [
+    # the authority host comes first; ?host= only when there is none
+    ("postgresql://app@db.example.com/x?host=localhost", {}, "plaintext"),
+    ("postgresql:///x?host=db.example.com", {}, "plaintext"),
+    # PGHOST only when the URL names no host
+    ("postgresql:///x?user=app", {"PGHOST": "db.example.com"}, "plaintext"),
+    ("postgresql://app@localhost/x", {"PGHOST": "db.example.com"}, "local"),
+    # every host of a list must be local
+    ("postgresql:///x?host=/tmp,db.example.com&user=app", {}, "plaintext"),
+    ("postgresql://app@[::1]:5432,db.example.com:5432/x", {}, "plaintext"),
+    ("postgresql://app@[::1]:5432,localhost:5433/x", {}, "local"),
+    # a repeated sslmode: the last one wins
+    ("postgresql://app@db.example.com/x?sslmode=require&sslmode=prefer", {}, "plaintext"),
+    ("postgresql://app@db.example.com/x?sslmode=prefer&sslmode=require", {}, "tls"),
+    ("postgresql://app@db.example.com/x?sslmode=require&sslmode=disable", {}, "disabled"),
+    # no host at all: asyncpg tries its socket directories, then localhost
+    ("postgresql:///x", {}, "local"),
+    ("postgresql://app@/x?host=/var/run/postgresql", {}, "local"),
+    ("postgresql://app@db.example.com/x", {"PGSSLMODE": "require"}, "tls"),
+]
+
+
+def _asyncpg_says(url: str, env: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> str:
+    """What asyncpg itself resolves (parse only, no connection): every address local or not, and its sslmode."""
+    from asyncpg import connect_utils
+
+    for var in ("PGHOST", "PGSSLMODE", "PGPORT", "PGSERVICE"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("PGSERVICEFILE", "/nonexistent")
+    monkeypatch.setenv("PGPASSFILE", "/nonexistent")
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    addrs, params = connect_utils._parse_connect_dsn_and_args(
+        dsn=url, host=None, port=None, user=None, password=None, passfile=None, database=None, ssl=None, service=None,
+        servicefile=None, direct_tls=None, server_settings=None, target_session_attrs=None, krbsrvname=None, gsslib=None)
+    local = all(isinstance(a, str) or a[0] in ("localhost", "127.0.0.1", "::1") for a in addrs)
+    mode = params.sslmode.name.replace("_", "-")
+    return "local" if local else "disabled" if mode == "disable" else "plaintext" if mode in ("allow", "prefer") else "tls"
+
+
+@pytest.mark.parametrize(("url", "env", "want"), ASYNCPG_CASES)
+def test_the_asyncpg_reading_matches_asyncpg(url: str, env: dict[str, str], want: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _asyncpg_says(url, env, monkeypatch) == want  # the case itself is what asyncpg does
+    assert tls.state(url, env=env) == want
+
+
+def test_each_effective_host_warns_once(caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services.vector_db.pgvector.config import PgVectorConfig
+
+    monkeypatch.delenv("PGVECTOR_DSN", raising=False)
+    monkeypatch.delenv("PGVECTOR_JOBS_DSN", raising=False)
+    with caplog.at_level(logging.WARNING):
+        for host in ("remote-a", "remote-b", "remote-a"):
+            PgVectorConfig.from_dict({"dsn": f"postgresql:///x?host={host}"})
+    assert [r.getMessage().split()[0] for r in caplog.records] == ["PGVECTOR_DSN", "PGVECTOR_DSN"]
