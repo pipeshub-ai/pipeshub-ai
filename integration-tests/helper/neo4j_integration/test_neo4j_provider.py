@@ -16,6 +16,7 @@ from app.config.constants.arangodb import HIERARCHY_RELATION_TYPES, CollectionNa
 from app.config.constants.neo4j import collection_to_label
 from app.config.constants.arangodb import Connectors
 from app.models.entities import AppMetadata, AppRole, Record
+from app.services.graph_db.common.record_visibility import RecordVisibility, cypher_record_visibility
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 
 logger = logging.getLogger("test-graph-provider")
@@ -24,6 +25,11 @@ logger = logging.getLogger("test-graph-provider")
 def _relation_edge(relation_type: str) -> str:
     """Hierarchy is on NODE_RELATION; every other relation type is a link."""
     return "NODE_RELATION" if relation_type in HIERARCHY_RELATION_TYPES else "RECORD_LINK"
+
+
+def _listed(var: str, *, include_trashed: bool) -> str:
+    """The Cypher condition for the records a helper returns: live ones, or the trash as well when asked."""
+    return cypher_record_visibility(var, RecordVisibility.ALL if include_trashed else RecordVisibility.LIVE)
 
 
 def _app_role_from_arango(doc: dict, connector_id: str) -> AppRole:
@@ -87,8 +93,14 @@ class TestNeo4jProvider(Neo4jProvider):
     # Test Helper Methods - Counts
     # =========================================================================
     
-    async def count_records(self, connector_id: str, *, scoped: bool = False) -> int:
-        """Return the number of Record nodes for a connector.
+    async def count_records(
+        self, connector_id: str, *, scoped: bool = False, include_trashed: bool = False,
+    ) -> int:
+        """Return the number of live Record nodes for a connector.
+
+        A record a sync removed stays in the graph, marked and hidden, until the trash is purged,
+        so it is not counted here (nor returned by the lookups below) unless ``include_trashed``
+        asks for it, as a check that nothing at all is left must.
 
         With ``scoped=True`` only records with a live ``BELONGS_TO`` → RecordGroup edge are
         counted (not ``IS_OF_TYPE``): a full sync wipes and recreates sync edges
@@ -96,19 +108,17 @@ class TestNeo4jProvider(Neo4jProvider):
         for a project that left the filter scope keep ``IS_OF_TYPE`` yet lose ``BELONGS_TO``.
         This does *not* exclude placeholder stubs — connectors that anchor stubs to a RecordGroup
         (e.g. Linear) leave them with a live ``BELONGS_TO``; use :meth:`get_placeholder_records`
-        to isolate those. Default (``False``) counts every record
+        to isolate those. Default (``False``) counts every live record
         for the connector — required by suites whose records have no RecordGroup (e.g. KB uploads).
         """
         if not self.client:
             raise RuntimeError("Provider not connected")
-        if scoped:
-            cypher = (
-                "MATCH (r:Record {connectorId: $cid})-[:BELONGS_TO]->(:RecordGroup) "
-                "RETURN count(DISTINCT r) AS c"
-            )
-        else:
-            cypher = "MATCH (r:Record {connectorId: $cid}) RETURN count(DISTINCT r) AS c"
-        result = await self.client.execute_query(cypher, {"cid": connector_id})
+        group = "-[:BELONGS_TO]->(:RecordGroup)" if scoped else ""
+        result = await self.client.execute_query(
+            f"MATCH (r:Record {{connectorId: $cid}}){group} "
+            f"WHERE {_listed('r', include_trashed=include_trashed)} RETURN count(DISTINCT r) AS c",
+            {"cid": connector_id},
+        )
         return int(result[0]["c"]) if result else 0
 
     async def count_record_groups(self, connector_id: str, *, scoped: bool = False) -> int:
@@ -341,14 +351,15 @@ class TestNeo4jProvider(Neo4jProvider):
     # =========================================================================
 
     async def fetch_record_paths(
-        self, connector_id: str, limit: int = 200
+        self, connector_id: str, limit: int = 200, *, include_trashed: bool = False,
     ) -> List[Tuple[Optional[str], Optional[str]]]:
         """Return up to *limit* (path, record_name) tuples."""
         if not self.client:
             raise RuntimeError("Provider not connected")
         result = await self.client.execute_query(
-            """
-            MATCH (r:Record {connectorId: $cid})
+            f"""
+            MATCH (r:Record {{connectorId: $cid}})
+            WHERE {_listed("r", include_trashed=include_trashed)}
             OPTIONAL MATCH (r)-[:IS_OF_TYPE]->(f:File)
             RETURN f.path AS path, coalesce(r.recordName, r.name) AS record_name
             LIMIT $limit
@@ -357,13 +368,14 @@ class TestNeo4jProvider(Neo4jProvider):
         )
         return [(rec.get("path"), rec.get("record_name")) for rec in result]
 
-    async def fetch_record_names(self, connector_id: str) -> List[str]:
+    async def fetch_record_names(self, connector_id: str, *, include_trashed: bool = False) -> List[str]:
         """Return all record_name values for a connector."""
         if not self.client:
             raise RuntimeError("Provider not connected")
         result = await self.client.execute_query(
-            """
-            MATCH (r:Record {connectorId: $cid})
+            f"""
+            MATCH (r:Record {{connectorId: $cid}})
+            WHERE {_listed("r", include_trashed=include_trashed)}
             RETURN coalesce(r.recordName, r.name) AS name
             """,
             {"cid": connector_id}
@@ -371,15 +383,16 @@ class TestNeo4jProvider(Neo4jProvider):
         return [rec["name"] for rec in result if rec.get("name")]
 
     async def get_record_by_name(
-        self, connector_id: str, name: str
+        self, connector_id: str, name: str, *, include_trashed: bool = False,
     ) -> Optional[Dict[str, Any]]:
         """Retrieve a single Record by record_name. Returns None if not found."""
         if not self.client:
             raise RuntimeError("Provider not connected")
         result = await self.client.execute_query(
-            """
-            MATCH (r:Record {connectorId: $cid})
+            f"""
+            MATCH (r:Record {{connectorId: $cid}})
             WHERE coalesce(r.recordName, r.name) = $name
+              AND {_listed("r", include_trashed=include_trashed)}
             RETURN r AS record
             LIMIT 1
             """,
@@ -406,14 +419,15 @@ class TestNeo4jProvider(Neo4jProvider):
         return result[0]["group_name"] if result else None
 
     async def record_path_or_name_contains(
-        self, connector_id: str, substring: str
+        self, connector_id: str, substring: str, *, include_trashed: bool = False,
     ) -> bool:
         """Return True if at least one Record has path or name containing substring."""
         if not self.client:
             raise RuntimeError("Provider not connected")
         result = await self.client.execute_query(
-            """
-            MATCH (r:Record {connectorId: $cid})
+            f"""
+            MATCH (r:Record {{connectorId: $cid}})
+            WHERE {_listed("r", include_trashed=include_trashed)}
             OPTIONAL MATCH (r)-[:IS_OF_TYPE]->(f:File)
             WITH r, coalesce(r.recordName, r.name) AS name, f.path AS path
             WHERE (path IS NOT NULL AND path CONTAINS $sub) OR (name IS NOT NULL AND name CONTAINS $sub)
@@ -424,15 +438,16 @@ class TestNeo4jProvider(Neo4jProvider):
         return int(result[0]["c"]) > 0 if result else False
 
     async def record_name_path_contains(
-        self, connector_id: str, record_name: str, path_substring: str
+        self, connector_id: str, record_name: str, path_substring: str, *, include_trashed: bool = False,
     ) -> bool:
         """True if some Record named *record_name* has a File.path containing *path_substring*."""
         if not self.client:
             raise RuntimeError("Provider not connected")
         result = await self.client.execute_query(
-            """
-            MATCH (r:Record {connectorId: $cid})
+            f"""
+            MATCH (r:Record {{connectorId: $cid}})
             WHERE coalesce(r.recordName, r.name) = $name
+              AND {_listed("r", include_trashed=include_trashed)}
             OPTIONAL MATCH (r)-[:IS_OF_TYPE]->(f:File)
             WITH r, f
             WHERE f.path IS NOT NULL AND f.path CONTAINS $sub
@@ -529,9 +544,12 @@ class TestNeo4jProvider(Neo4jProvider):
     # =========================================================================
 
     async def graph_summary(self, connector_id: str) -> Dict[str, int]:
-        """Return a dict of graph stats for quick debugging."""
+        """Return a dict of graph stats for quick debugging.
+
+        Records in the trash count, as their edges do: a deleted connector must leave neither.
+        """
         return {
-            "records": await self.count_records(connector_id),
+            "records": await self.count_records(connector_id, include_trashed=True),
             "record_groups": await self.count_record_groups(connector_id),
             "user_groups": await self.count_user_groups(connector_id),
             "belongs_to_edges": await self.count_record_group_edges(connector_id),
@@ -590,15 +608,16 @@ class TestNeo4jProvider(Neo4jProvider):
         )
 
     async def get_record_parent_path(
-        self, connector_id: str, record_name: str
+        self, connector_id: str, record_name: str, *, include_trashed: bool = False,
     ) -> Optional[str]:
         """Build folder path via BELONGS_TO (pure Cypher, no APOC required)."""
         if not self.client:
             raise RuntimeError("Provider not connected")
         result = await self.client.execute_query(
-            """
-            MATCH (r:Record {connectorId: $cid})
+            f"""
+            MATCH (r:Record {{connectorId: $cid}})
             WHERE coalesce(r.recordName, r.name) = $name
+              AND {_listed("r", include_trashed=include_trashed)}
             MATCH (r)-[:BELONGS_TO]->(g:RecordGroup)
             OPTIONAL MATCH path = (g)-[:BELONGS_TO*0..5]->(root:RecordGroup)
             WITH r, g, root, nodes(path) AS ns
@@ -932,9 +951,9 @@ class TestNeo4jProvider(Neo4jProvider):
         return _app_role_from_arango(doc, connector_id)
 
     async def fetch_records_by_type(
-        self, connector_id: str, record_type: str, *, scoped: bool = False
+        self, connector_id: str, record_type: str, *, scoped: bool = False, include_trashed: bool = False,
     ) -> List[Dict[str, Any]]:
-        """Fetch records for a connector; ``record_type`` empty string means all types.
+        """Fetch live records for a connector; ``record_type`` empty string means all types.
 
         With ``scoped=True`` requires a live ``BELONGS_TO`` edge to a RecordGroup, matching
         :meth:`count_records_by_type`.
@@ -948,7 +967,8 @@ class TestNeo4jProvider(Neo4jProvider):
         result = await self.client.execute_query(
             f"""
             MATCH (r:Record {{connectorId: $cid}})
-            WHERE $rtype = '' OR r.recordType = $rtype
+            WHERE ($rtype = '' OR r.recordType = $rtype)
+              AND {_listed("r", include_trashed=include_trashed)}
             {scope_clause}
             RETURN DISTINCT r
             LIMIT 10000
@@ -961,25 +981,22 @@ class TestNeo4jProvider(Neo4jProvider):
     # Edge-coverage helpers (Jira test plan)
     # =========================================================================
 
-    async def count_records_by_type(self, connector_id: str, record_type: str, *, scoped: bool = False) -> int:
-        """Count Record nodes filtered by recordType (e.g. TICKET, FILE).
+    async def count_records_by_type(
+        self, connector_id: str, record_type: str, *, scoped: bool = False, include_trashed: bool = False,
+    ) -> int:
+        """Count live Record nodes filtered by recordType (e.g. TICKET, FILE).
 
         With ``scoped=True`` applies the same live ``BELONGS_TO`` → RecordGroup guard as
-        :meth:`count_records`. Default counts every record of that type for the connector.
+        :meth:`count_records`. Default counts every live record of that type for the connector.
         """
         if not self.client:
             raise RuntimeError("Provider not connected")
-        if scoped:
-            cypher = (
-                "MATCH (r:Record {connectorId: $cid, recordType: $rtype})-[:BELONGS_TO]->(:RecordGroup) "
-                "RETURN count(DISTINCT r) AS c"
-            )
-        else:
-            cypher = (
-                "MATCH (r:Record {connectorId: $cid, recordType: $rtype}) "
-                "RETURN count(DISTINCT r) AS c"
-            )
-        result = await self.client.execute_query(cypher, {"cid": connector_id, "rtype": record_type})
+        group = "-[:BELONGS_TO]->(:RecordGroup)" if scoped else ""
+        result = await self.client.execute_query(
+            f"MATCH (r:Record {{connectorId: $cid, recordType: $rtype}}){group} "
+            f"WHERE {_listed('r', include_trashed=include_trashed)} RETURN count(DISTINCT r) AS c",
+            {"cid": connector_id, "rtype": record_type},
+        )
         return int(result[0]["c"]) if result else 0
 
     async def count_inherit_permissions_edges(self, connector_id: str) -> int:
@@ -1169,14 +1186,15 @@ class TestNeo4jProvider(Neo4jProvider):
         return records
 
     async def get_typed_record_by_external_id(
-        self, connector_id: str, external_record_id: str
+        self, connector_id: str, external_record_id: str, *, include_trashed: bool = False,
     ) -> Optional[Record]:
         """Load base :Record plus ``IS_OF_TYPE`` document as a typed ``TicketRecord`` / ``FileRecord`` / …"""
         if not self.client:
             raise RuntimeError("Provider not connected")
         result = await self.client.execute_query(
-            """
-            MATCH (r:Record {connectorId: $cid, externalRecordId: $eid})
+            f"""
+            MATCH (r:Record {{connectorId: $cid, externalRecordId: $eid}})
+            WHERE {_listed("r", include_trashed=include_trashed)}
             OPTIONAL MATCH (r)-[:IS_OF_TYPE]->(typeDoc)
             RETURN r, typeDoc
             LIMIT 1

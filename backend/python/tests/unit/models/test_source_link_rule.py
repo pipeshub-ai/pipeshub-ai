@@ -159,3 +159,29 @@ def test_a_folder_spelling_source_of_its_own_app_still_gives_the_records_page(co
     remember_app_types({"own-app": app_type})
     assert keeps_source_link(connector, "own-app") is False
     assert answered_link(link, False, connector, "r1", connector_id="own-app") == "/record/r1"
+
+
+LIVE_ID = "live:00000000000000000000000000000001"
+
+
+@pytest.mark.parametrize("connector", ["DRIVE", "ONEDRIVE", None])
+@pytest.mark.parametrize("hide", [None, False, True])
+def test_a_live_record_is_never_given_a_record_page(connector, hide) -> None:
+    """A live record was read by a tool and never saved: the app has no page for it, so no rule falls back to one. A
+    source link its app may keep is still given, unless it is hidden."""
+    from app.models.entities import stored_link_fields
+
+    link = "https://drive.google.com/file/d/abc/view"
+    for frontend in (None, "https://app.example"):
+        shown = shown_web_url(link, hide, connector, LIVE_ID, frontend, connector_id=None)
+        assert shown is None or "/record/" not in shown, (connector, hide, frontend, shown)
+    answered = answered_link(link, hide, connector, LIVE_ID, connector_id=None)
+    assert answered is None or "/record/" not in answered
+    assert "/record/" not in str(stored_link_fields(_doc(connector, link, hide, rid=LIVE_ID), LIVE_ID)["webUrl"])
+    lines = record_metadata_lines(_doc(connector, link, hide, rid=LIVE_ID))
+    assert not any("/record/" in line for line in lines), lines
+
+
+def test_a_saved_record_still_gets_its_page_where_its_source_link_is_withheld() -> None:
+    assert shown_web_url("https://x", False, "DRIVE", "r1", None, connector_id=None) == "/record/r1"
+    assert answered_link("https://x", False, "DRIVE", "r1", connector_id=None) == "/record/r1"

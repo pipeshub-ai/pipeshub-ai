@@ -1,4 +1,5 @@
 {{- if .Values.arango.enabled }}
+{{- $readOnlyRoot := include "pipeshub-ai.storeReadOnlyRoot" (dict "root" . "securityContext" .Values.arango.securityContext) }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -56,11 +57,25 @@ spec:
           volumeMounts:
             - name: arango-data
               mountPath: /var/lib/arangodb3
+            {{- if $readOnlyRoot }}
+            # The entrypoint copies arangod.conf to /tmp to patch it, the first start logs there, and arangod keeps
+            # its temporary files there; /var/lib/arangodb3-apps (Foxx apps) is the image's other volume.
+            - name: tmp
+              mountPath: /tmp
+            - name: apps
+              mountPath: /var/lib/arangodb3-apps
+            {{- end }}
           resources:
             {{- toYaml .Values.arango.resources | nindent 12 }}
           securityContext:
-            {{- toYaml .Values.arango.securityContext | nindent 12 }}
+            {{- include "pipeshub-ai.storeSecurityContext" (dict "root" . "securityContext" .Values.arango.securityContext) | nindent 12 }}
       volumes:
+        {{- if $readOnlyRoot }}
+        - name: tmp
+          emptyDir: {}
+        - name: apps
+          emptyDir: {}
+        {{- end }}
         - name: arango-data
         {{- if .Values.arango.persistence.enabled }}
           persistentVolumeClaim:

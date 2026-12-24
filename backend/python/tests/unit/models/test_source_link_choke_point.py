@@ -54,6 +54,22 @@ READER_DIRS = ("connectors/sources/localKB/",)
 #: ``(path under app/, function)`` -> (why it is not a reader path, every read expression there). A pin is exact: a new
 #: read in a listed function fails, and so does a pinned read that is gone.
 ALLOWED: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {
+    ('connectors/core/sync/version_time_runner.py', '_owed_demand'): (
+        PIPELINE,
+        ("{**doc, '_key': key}",),
+    ),
+    ('modules/record_rows/engine.py', '<module>'): (
+        PROJECTION,
+        ("'webUrl'", "'webUrl'", "'webUrl'"),
+    ),
+    ('modules/record_rows/engine.py', '_row'): (
+        PROJECTION,
+        ("'webUrl'",),
+    ),
+    ('modules/record_rows/engine.py', 'compute_rows'): (
+        PROJECTION,
+        ("'webUrl'", "'webUrl'"),
+    ),
     ('utils/citations.py', '_source_words'): (
         SHAPED,
         ("metadata.get('webUrl')",),

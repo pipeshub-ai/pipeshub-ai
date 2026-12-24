@@ -224,7 +224,6 @@ import {
   IConversationSharing,
 } from '../services/conversation/sharing/conversation-sharing';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
-import { validateNoFormatSpecifiers } from '../../../utils/xss-sanitization';
 import {
   agentChatNotInProjectError,
   applyProjectScope,
@@ -1967,16 +1966,14 @@ export const purgeTemporaryConversation =
       if (!isTemporarySession(existing)) {
         throw new BadRequestError('Not a temporary chat');
       }
-      // Artifacts first (strict); then this chat's attachment recordIds only
-      // (best-effort). A normal chat that uploaded the same file has a different
-      // recordId, so that copy is not touched.
+      // Its files first: if they cannot be deleted the chat stays, since its
+      // messages are what the expiry sweep finds them by.
       await purgeTemporaryChatSideEffects(appConfig, conversationId, {
         authorization:
           typeof req.headers.authorization === 'string'
             ? req.headers.authorization
             : '',
-        orgId: orgId ?? '',
-        userId: userId ?? '',
+        ...actor,
       });
       const result = await unitOfWork.run((tx) =>
         convRepo().hardDeleteTemporary(conversationId, actor, tx),
@@ -5089,13 +5086,10 @@ export const search =
         if (typeof value === 'string') dateBounds[key] = value;
       }
 
-      // The query is free text, like a chat question, so text in angle
-      // brackets such as "<id>" is allowed here as it is in chat. It is not
-      // rendered as HTML; see findQuestionField in
-      // libs/middlewares/xss-sanitization.middleware.ts.
-      if (query && typeof query === 'string') {
-        validateNoFormatSpecifiers(query, 'search query');
-      }
+      // The query is free text, like a chat question: "<id>" and "%s" are
+      // allowed here as they are in chat. It is not rendered as HTML (see
+      // findQuestionField in libs/middlewares/xss-sanitization.middleware.ts)
+      // and never used as a format string.
 
       // A search run inside a project reaches only the project's sources, as a
       // chat in the project does: the same access check (and the same errors)
@@ -5313,9 +5307,6 @@ export const retrieve =
     const requestId = req.context?.requestId;
     try {
       const body = req.body as Record<string, unknown>;
-      if (typeof body.query === 'string') {
-        validateNoFormatSpecifiers(body.query, 'retrieve query');
-      }
       // Only the fields the caller set, so the AI service's defaults apply.
       const forwarded: Record<string, unknown> = {};
       for (const key of [

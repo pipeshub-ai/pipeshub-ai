@@ -19,7 +19,7 @@ import { i18n } from '@/lib/i18n';
 // ========================================
 
 export type ToastVariant = 'loading' | 'success' | 'error' | 'info' | 'warning';
-export type ToastPlacement = 'top' | 'bottom';
+export type ToastPlacement = 'top' | 'bottom' | 'clear';
 
 /**
  * Why a toast ended, as its `onClose` hears it. `timeout`: its clock ran out. `close`: the close button, or a press on the card.
@@ -52,7 +52,10 @@ export interface Toast {
   duration?: number | null;         // Auto-dismiss duration in ms (null = persist)
   /** Kept for callers; every toast now has the one width. */
   contentLayout?: 'default' | 'expanded';
-  /** Screen edge for the toast stack. Default `bottom`; use `top` when the bottom is occupied (e.g. upload tray). */
+  /**
+   * Screen edge for the toast stack. Default `bottom`; use `top` when the bottom is occupied (e.g. upload tray), and `clear`
+   * for a notice the reader did not ask for: far enough from the edge to leave the page's header and footer buttons free.
+   */
   placement?: ToastPlacement;
   createdAt: number;                // Timestamp for ordering
   isExiting?: boolean;              // For exit animation

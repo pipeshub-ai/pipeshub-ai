@@ -1,11 +1,16 @@
-import { MemoryEntry } from '../../../../modules/agent-harness/domain/memory';
+import {
+  MemoryEntry,
+  citingLimit,
+} from '../../../../modules/agent-harness/domain/memory';
 import type { MemoryTombstone } from '../../../../modules/agent-harness/domain/memory-tombstones';
 import {
+  CitingPage,
   MemoryChange,
   MemoryEraser,
   MemoryFilter,
   MemoryStore,
   PendingRun,
+  PendingRunsOptions,
 } from '../../../../modules/agent-harness/ports/memory-store';
 import { Params } from '../../pg-util';
 import { crossOrgUnit } from '../pg-documents/ambient';
@@ -18,6 +23,16 @@ import {
 } from '../pg-documents/pg';
 
 const REASON = 'memories';
+
+/**
+ * `citing`'s statement: $1 org, $2 record, $3 limit, $4 the last id answered. Equality on `memory_cited_records`' btree
+ * (harness_0017), which row security lets the planner use; a containment test over `doc->'citations'` it cannot.
+ */
+export const citingQuery = (after: boolean): string =>
+  `/* pipeshub:harness.memories_citing */ SELECT m.doc FROM harness.memory_cited_records r
+   JOIN harness.memories m ON m.org_id = r.org_id AND m.memory_id = r.memory_id
+   WHERE r.org_id = $1 AND r.record_id = $2${after ? ' AND r.memory_id > $4 AND m.memory_id > $4' : ''}
+   ORDER BY r.memory_id LIMIT $3`;
 
 const entryOf = (doc: unknown): MemoryEntry => decodeDoc<MemoryEntry>(doc);
 
@@ -42,13 +57,31 @@ export class PgMemoryStore implements MemoryStore, MemoryEraser {
          ON CONFLICT (org_id, memory_id) DO NOTHING`,
           [entry.orgId, entry.memoryId, docParam(entry), rowRegion()],
         );
-        if (rowCount === 1)
+        if (rowCount === 1) {
+          await this.indexCitations(k, entry);
           return { memory: structuredClone(entry), created: true };
+        }
         const stored = await this.one(k, entry.orgId, entry.memoryId);
         if (stored === null)
           throw new Error('memory vanished between insert and read');
         return { memory: stored, created: false };
       },
+    );
+  }
+
+  /** Memory's reverse index (`harness.memory_cited_records`), in the unit that writes the memory; it goes with the memory by cascade. */
+  private async indexCitations(
+    k: PgKernelTx,
+    entry: MemoryEntry,
+  ): Promise<void> {
+    const records = [
+      ...new Set((entry.citations ?? []).map((c) => c.recordId)),
+    ].filter((r): r is string => typeof r === 'string');
+    if (records.length === 0) return;
+    await k.query(
+      `/* pipeshub:harness.memory_cited_records_add */ INSERT INTO harness.memory_cited_records (org_id, record_id, memory_id, region)
+       SELECT $1, r, $2, $3 FROM unnest($4::text[]) AS r ON CONFLICT DO NOTHING`,
+      [entry.orgId, entry.memoryId, rowRegion(), records],
     );
   }
 
@@ -73,6 +106,33 @@ export class PgMemoryStore implements MemoryStore, MemoryEraser {
           `/* pipeshub:harness.memories_by_ids */ SELECT doc FROM harness.memories
           WHERE org_id = $1 AND memory_id = ANY($2::text[]) ORDER BY memory_id`,
           [orgId, [...new Set(memoryIds)]],
+        );
+        return rows.map((row) => entryOf(row.doc));
+      },
+    );
+  }
+
+  citing(
+    orgId: string,
+    recordId: string,
+    page: CitingPage,
+  ): Promise<MemoryEntry[]> {
+    const limit = citingLimit(page.limit);
+    if (limit === 0) return Promise.resolve([]);
+    return orgOrJobsUnit(
+      undefined,
+      orgId,
+      REASON,
+      { write: false },
+      async (k) => {
+        const { rows } = await k.query<{ doc: unknown }>(
+          citingQuery(page.after !== undefined),
+          [
+            orgId,
+            recordId,
+            limit,
+            ...(page.after !== undefined ? [page.after] : []),
+          ],
         );
         return rows.map((row) => entryOf(row.doc));
       },
@@ -253,13 +313,34 @@ export class PgMemoryStore implements MemoryStore, MemoryEraser {
     );
   }
 
-  pendingRuns(before: number, limit: number): Promise<PendingRun[]> {
+  pendingRuns(
+    before: number,
+    limit: number,
+    options: PendingRunsOptions = {},
+  ): Promise<PendingRun[]> {
     return crossOrgUnit(REASON, { write: false }, async (k) => {
       const { rows } = await k.query<{ org_id: string; run_id: string }>(
-        `/* pipeshub:harness.memories_pending_runs */ SELECT org_id, run_id FROM harness.memories
-          WHERE status = 'pending' AND created_at < $1 AND run_id IS NOT NULL
-          GROUP BY org_id, run_id ORDER BY min(created_at), org_id, run_id LIMIT $2`,
-        [before, Math.max(limit, 1)],
+        `/* pipeshub:harness.memories_pending_runs */ SELECT org_id, run_id FROM (
+            SELECT org_id, run_id, min(created_at) AS first,
+                   row_number() OVER (PARTITION BY org_id ORDER BY min(created_at), run_id) AS rank
+              FROM harness.memories
+             WHERE status = 'pending' AND created_at < $1 AND run_id IS NOT NULL AND NOT (org_id = ANY($3::text[]))
+               AND (org_id, run_id) NOT IN (SELECT * FROM unnest($5::text[], $6::text[]))
+               AND (org_id, owner_id) NOT IN (SELECT * FROM unnest($7::text[], $8::text[]))
+             GROUP BY org_id, run_id
+          ) runs
+          WHERE $4::int IS NULL OR rank <= $4::int
+          ORDER BY first, org_id, run_id LIMIT $2`,
+        [
+          before,
+          Math.max(limit, 1),
+          [...(options.skipOrgs ?? [])],
+          options.perOrg === undefined ? null : Math.max(options.perOrg, 1),
+          (options.skipRuns ?? []).map((run) => run.orgId),
+          (options.skipRuns ?? []).map((run) => run.runId),
+          (options.skipOwners ?? []).map((who) => who.orgId),
+          (options.skipOwners ?? []).map((who) => who.ownerId),
+        ],
       );
       return rows.map((row) => ({ orgId: row.org_id, runId: row.run_id }));
     });
