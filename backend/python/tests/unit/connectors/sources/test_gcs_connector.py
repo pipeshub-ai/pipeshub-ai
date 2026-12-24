@@ -2354,7 +2354,7 @@ class TestGCSEmptyPathSegments:
         processor.on_record_deleted.assert_not_awaited()
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("folder", ["placeholder", "listed-this-run"])
+    @pytest.mark.parametrize("folder", ["placeholder", "listed-this-run", "listed-from-the-start"])
     async def test_a_nested_marker_waits_while_the_record_at_its_id_awaits_its_marker(self, connector, folder) -> None:
         # A listing resumed past "d/" (its page token saved before its move) before "d/" moved.
         connector.scope = ConnectorScope.TEAM.value
@@ -2364,6 +2364,8 @@ class TestGCSEmptyPathSegments:
         stored = {"bucket/d/": occupant, "bucket/d//": own, "bucket/d": placeholder}
         if folder == "listed-this-run":
             connector._listed_marker_ids.add("bucket/d")
+        if folder != "listed-from-the-start":
+            connector._resumed_buckets.add("bucket")
         connector.data_entities_processor.get_record_by_external_id = AsyncMock(
             side_effect=lambda _, eid: stored.get(eid))
 
@@ -2374,6 +2376,29 @@ class TestGCSEmptyPathSegments:
             assert record is None and "legacy-d" not in connector._moved_record_ids
         else:
             assert record.id == "legacy-dd"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("resumed", [True, False], ids=["resumed", "from-the-start"])
+    async def test_a_parent_whose_id_holds_an_unmoved_marker_waits_on_a_resumed_listing(self, connector, resumed) -> None:
+        # "d///" needs the folder "bucket/d/", which still holds "d/"'s record under its raw key.
+        connector.scope = ConnectorScope.TEAM.value
+        stored = {
+            "bucket/d/": _stored_record("legacy-d", "bucket/d/", "m", connector=Connectors.GCS),
+            "bucket/d": _stored_record("d", "bucket/d", None, connector=Connectors.GCS),
+        }
+        processor = connector.data_entities_processor
+        processor.get_record_by_external_id = AsyncMock(side_effect=lambda _, eid: stored.get(eid))
+        processor.on_new_records = AsyncMock()
+        if resumed:
+            connector._resumed_buckets.add("bucket")
+
+        if resumed:
+            with pytest.raises(RuntimeError):
+                await connector._ensure_parent_folders_exist("bucket", ["d", "d/"])
+        else:
+            await connector._ensure_parent_folders_exist("bucket", ["d", "d/"])
+        saved = [c.args[0][0][0].external_record_id for c in processor.on_new_records.await_args_list]
+        assert ("bucket/d/" in saved) is not resumed
 
     @pytest.mark.asyncio
     async def test_a_file_record_at_a_markers_folder_id_stays(self, connector) -> None:

@@ -1537,6 +1537,27 @@ class TestFailedObjectCheckpoint:
         assert connector._skipped_part_of_a_bucket is (failing == "flush")
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("saved_position", [True, False], ids=["resumed", "from-the-start"])
+    async def test_a_listing_resumed_from_a_saved_position_marks_its_bucket(self, connector, saved_position) -> None:
+        # Its markers before the saved position are unseen; one listed from the start sees them all.
+        from app.connectors.core.registry.folder_scope import FolderScope
+
+        self._prepare(connector, [("a.txt", None)])
+        if saved_position:
+            connector.record_sync_point.saved["FILE/bucket/b1"] = {"continuation_token": "t", "listing_started_at": 1}
+        seen: list[bool] = []
+
+        async def process(obj: dict, bucket_name: str) -> tuple[MagicMock, list]:
+            seen.append(bucket_name in connector._resumed_buckets)
+            return MagicMock(), []
+
+        connector._process_s3_object = AsyncMock(side_effect=process)
+
+        await connector._sync_bucket_prefix("b1", "", FolderScope(), set(), [])
+
+        assert seen == [saved_position]
+
+    @pytest.mark.asyncio
     async def test_a_listing_leaves_other_buckets_marker_reservations_alone(self, connector) -> None:
         # Buckets are listed at the same time: one must not clear another's failed-marker reservation.
         from app.connectors.core.registry.folder_scope import FolderScope

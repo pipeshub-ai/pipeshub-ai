@@ -520,6 +520,8 @@ class GCSConnector(BaseConnector):
         self._failed_legacy_ids: set[str] = set()
         # Folder IDs the folder markers of this listing were saved under, per bucket.
         self._listed_marker_ids: set[str] = set()
+        # Buckets whose listing resumed from a saved position: the markers before it are unseen.
+        self._resumed_buckets: set[str] = set()
         self.bucket_name: str | None = None
         self.project_id: str | None = None
         # Part of the source was not read (a bucket, a listing, a bucket group, or a folder or batch write failed).
@@ -1147,6 +1149,9 @@ class GCSConnector(BaseConnector):
         self._legacy_markers_found = {i for i in self._legacy_markers_found if not i.startswith(f"{bucket_name}/")}
         self._failed_legacy_ids = {i for i in self._failed_legacy_ids if not i.startswith(f"{bucket_name}/")}
         self._listed_marker_ids = {i for i in self._listed_marker_ids if not i.startswith(f"{bucket_name}/")}
+        self._resumed_buckets.discard(bucket_name)
+        if resumed:
+            self._resumed_buckets.add(bucket_name)
         has_more = True
         listing_failed = False
         failed = FailedItems()
@@ -1370,6 +1375,15 @@ class GCSConnector(BaseConnector):
             if external_id in self._failed_legacy_ids:
                 # Upserted here, the folder would take over the record of a marker that failed to convert.
                 raise RuntimeError(f"{external_id} still holds the record of a marker that failed to convert")
+            if bucket_name in self._resumed_buckets and external_id.endswith("/"):
+                # "bucket/d/" is also the raw key "d/" had: a resumed listing may not have moved its record yet.
+                held = await self.data_entities_processor.get_record_by_external_id(self.connector_id, external_id)
+                if (held is not None and held.mime_type == MimeTypes.FOLDER.value
+                        and held.external_revision_id not in (None, "", folder_marker_revision(bucket_name, segment + "/"))
+                        and await occupant_awaits_its_marker(
+                            self.data_entities_processor, self.connector_id, bucket_name, held, self._listed_marker_ids,
+                        )):
+                    raise RuntimeError(f"{external_id} still holds the record of a marker this listing resumed past")
 
             # Root folder: first segment has no parent. Others: parent is previous segment.
             parent_external_id = (
@@ -1504,12 +1518,13 @@ class GCSConnector(BaseConnector):
                 # Another marker's record from before markers were their folders ("d/" still under
                 # "bucket/d/" when this is "d//"). A file's record shares the ID by design and stays.
                 # The lookup returns a base Record, so a folder is told by its MIME type, not is_file.
-                if await occupant_awaits_its_marker(
+                if bucket_name in self._resumed_buckets and await occupant_awaits_its_marker(
                     self.data_entities_processor, self.connector_id, bucket_name, existing_record,
                     self._listed_marker_ids,
                 ):
-                    # That marker has not moved to its folder's ID yet (its page was cut short):
-                    # moving this marker's record in would retire its only record.
+                    # That marker has not moved to its folder's ID yet and this listing resumed past it:
+                    # moving this marker's record in would retire its only record. A listing from the
+                    # start reaches that marker first, so one it did not reach is gone from the bucket.
                     self.logger.warning(f"Not syncing {normalized_key} yet: its folder ID still holds an unconverted marker")
                     return None, []
                 occupant, existing_record = existing_record, None

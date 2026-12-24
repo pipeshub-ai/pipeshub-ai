@@ -508,7 +508,8 @@ class TestS3EmptyPathSegments:
         processor.on_record_deleted.assert_not_awaited()
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("folder", ["missing", "placeholder", "listed-this-run", "occupant-trashed"])
+    @pytest.mark.parametrize(
+        "folder", ["missing", "placeholder", "listed-this-run", "occupant-trashed", "listed-from-the-start"])
     async def test_a_nested_marker_waits_while_the_record_at_its_id_awaits_its_marker(
             self, s3_connector, folder) -> None:
         # A listing resumed past "d/" before "d/" moved from "bucket/d/" to "bucket/d".
@@ -519,6 +520,9 @@ class TestS3EmptyPathSegments:
             stored["bucket/d"] = _stored_record("d", "bucket/d", None)
         if folder == "listed-this-run":
             s3_connector._listed_marker_ids.add("bucket/d")
+        if folder != "listed-from-the-start":
+            # From the start, "d/" comes before "d//": not reached, it is gone from the bucket.
+            s3_connector._resumed_buckets.add("bucket")
         processor = s3_connector.data_entities_processor
         processor.get_record_by_external_id = AsyncMock(side_effect=lambda _, eid: stored.get(eid))
 
@@ -529,6 +533,30 @@ class TestS3EmptyPathSegments:
             assert "legacy-d" not in s3_connector._moved_record_ids.get("bucket", {})
         else:
             assert record.id == "legacy-dd"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("resumed", [True, False], ids=["resumed", "from-the-start"])
+    async def test_a_parent_whose_id_holds_an_unmoved_marker_waits_on_a_resumed_listing(
+            self, s3_connector, resumed) -> None:
+        # "d///" needs the folder "bucket/d/", which still holds "d/"'s record under its raw key.
+        stored = {
+            "bucket/d/": _stored_record("legacy-d", "bucket/d/", "bucket/e"),
+            "bucket/d": _stored_record("d", "bucket/d", None),
+        }
+        processor = s3_connector.data_entities_processor
+        processor.get_record_by_external_id = AsyncMock(side_effect=lambda _, eid: stored.get(eid))
+        processor.on_new_records = AsyncMock()
+        s3_connector._create_s3_permissions = AsyncMock(return_value=[])
+        if resumed:
+            s3_connector._resumed_buckets.add("bucket")
+
+        if resumed:
+            with pytest.raises(RuntimeError):
+                await s3_connector._ensure_parent_folders_exist("bucket", ["d", "d/"])
+        else:
+            await s3_connector._ensure_parent_folders_exist("bucket", ["d", "d/"])
+        saved = [c.args[0][0][0].external_record_id for c in processor.on_new_records.await_args_list]
+        assert ("bucket/d/" in saved) is not resumed
 
     @pytest.mark.asyncio
     async def test_a_file_record_at_a_markers_folder_id_stays(self, s3_connector) -> None:

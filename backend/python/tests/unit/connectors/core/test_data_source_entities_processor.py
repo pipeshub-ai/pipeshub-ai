@@ -16,7 +16,6 @@ Focuses on:
 - on_new_app_users error path
 """
 
-import contextlib
 import logging
 import uuid
 from typing import Never
@@ -8358,7 +8357,7 @@ class TestOnRecordsMovedDuplicateGuard:
 
         tx_store.get_edges_from_node = AsyncMock(side_effect=edges_from)
 
-        with contextlib.suppress(RuntimeError):
+        with pytest.raises(RuntimeError, match="read failed"):
             await proc.on_records_moved([("/ns/-/blob/HEAD/src/old.py", new_record, [])])
 
         tx_store.delete_record_by_key.assert_not_awaited()
