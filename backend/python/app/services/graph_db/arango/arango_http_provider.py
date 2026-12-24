@@ -2841,9 +2841,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             # another process may have created it first
             if not await self.http_client.collection_exists(DELETION_LOG, raise_on_error=True):
                 raise RuntimeError("the deletion log collection could not be created")
-        # ensure_persistent_index answers False on a failure; marked ready without the index, the next call would not create it
-        if not await self.http_client.ensure_persistent_index(DELETION_LOG, ["orgId", "deletedAt"], name="deletion_log_org_at"):
-            raise RuntimeError("the deletion log index could not be created")
+        await self.http_client.ensure_persistent_index(DELETION_LOG, ["orgId", "deletedAt"], name="deletion_log_org_at")
         # the resolved values of a record go with it in the same statements, so they are named wherever the log is
         await self._ensure_record_values()
         self.__dict__["_deletion_log_ready"] = True
@@ -2859,9 +2857,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             # another process may have created it first
             if not await self.http_client.collection_exists(attr_rev.RECORD_VALUES, raise_on_error=True):
                 raise RuntimeError("the record values collection could not be created")
-        if not await self.http_client.ensure_persistent_index(attr_rev.RECORD_VALUES, ["orgId", "connectorId"],
-                                                              name="record_values_org_connector"):
-            raise RuntimeError("the record values index could not be created")
+        await self.http_client.ensure_persistent_index(attr_rev.RECORD_VALUES, ["orgId", "connectorId"], name="record_values_org_connector")
         self.__dict__["_record_values_ready"] = True
 
     async def _with_added(self, read: list[str], write: list[str]) -> tuple[list[str], list[str]]:
@@ -5865,8 +5861,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             if self._bumps_records(collection):
                 async def write(txn: str) -> list:
                     rows = await self.http_client.execute_aql(aql_query, bind_vars, txn_id=txn)
-                    # Only the type rows the update found: a skipped one changed nothing its record should be bumped for.
-                    await self._bump_records([r["_key"] for r in rows or [] if r], txn)
+                    await self._bump_records([n["_key"] for n in arango_nodes], txn)
                     return rows
                 result = await self._in_one_transaction([collection, CollectionNames.RECORDS.value], transaction, write)
             else:

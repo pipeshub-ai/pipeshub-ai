@@ -4739,10 +4739,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             return
         project_ids = {str(group.external_group_id) for group, _ in projects}
         full = {str(p) for p in sync_stats.get("full_sync_project_ids") or ()}
-        # A pass with issue build failures or a partial search returns normally, and a new project's still counts
-        # as full: its project is incomplete, so its skipped issues' claims were never read.
         done = {1} if (project_ids and project_ids <= full and not sync_stats.get("failed_project_keys")
-                       and not sync_stats.get("incomplete_project_keys") and not self._claims_unwritten) else set()
+                       and not self._claims_unwritten) else set()
         try:
             await CoverageStore(self.config_service).record_pass(
                 self.data_entities_processor.org_id, self.connector_id, self._attribute_fields.values(), done,
@@ -7626,9 +7624,6 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             # skip the issue, so it keeps the stored time and that sync reads it and writes them. Whatever the map holds:
             # it is empty until the first claim write lands, and stays empty when that write fails.
             claims_wait = entities.writes_claims(self.connector_name)
-            if claims_wait and not members_pending and current_updated_at != (getattr(record, "source_updated_at", None) or 0):
-                # The next sync's JQL keeps its date window, which this `updated` may fall outside; the retry list does not.
-                await self._retry_in_next_sync(project.get("key") or project_ref, str(issue_id))
             if comments_wait or members_pending or claims_wait:
                 self.logger.debug(
                     f"Issue {issue_id}: its access is written now and its restricted comments, level members or "

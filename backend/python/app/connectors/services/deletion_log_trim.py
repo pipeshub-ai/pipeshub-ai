@@ -60,7 +60,7 @@ class DeletionLogTrimmer:
                 out["orgs"] += 1
                 with for_org(org_id, job=JOB):
                     try:
-                        await self._trim_org(org_id, cutoff, out)
+                        out["removed"] += await self._trim_org(org_id, cutoff)
                     except Exception as e:
                         # one org's failure leaves its rows for the next tick; the others are still trimmed (the org id is the context's)
                         out["failed"] += 1
@@ -71,13 +71,14 @@ class DeletionLogTrimmer:
                   ms=int((time.monotonic() - started) * 1000))
         return out
 
-    async def _trim_org(self, org_id: str, cutoff: int, out: dict[str, int]) -> None:
-        # Counted per page: each page commits on its own, so a later page's failure does not undo the earlier ones.
+    async def _trim_org(self, org_id: str, cutoff: int) -> int:
+        removed = 0
         for _ in range(MAX_PAGES_PER_ORG):
             n = await self.graph.trim_deletion_log(org_id, before_ms=cutoff, limit=PAGE)
-            out["removed"] += n
+            removed += n
             if n < PAGE:
                 break
+        return removed
 
 
 async def run_deletion_log_trim_loop(

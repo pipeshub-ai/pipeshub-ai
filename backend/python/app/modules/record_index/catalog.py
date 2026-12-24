@@ -64,11 +64,9 @@ def _score(query: list[str], phrase: str, d: AttributeDefinition) -> float:
     words found only in the field id or description. Zero: some query word is nowhere."""
     label_words = _tokens(d.label)
     label = " ".join(label_words)
-    # Hidden aliases (old labels, source clause names) match like aliases; only what is shown leaves them out.
-    names = (*d.aliases, *d.hidden_aliases)
-    if phrase == label or phrase in (" ".join(_tokens(a)) for a in names):
+    if phrase == label or phrase in (" ".join(_tokens(a)) for a in d.aliases):
         return 100.0
-    named = label_words + [w for a in names for w in _tokens(a)]
+    named = label_words + [w for a in d.aliases for w in _tokens(a)]
     other = _tokens(d.field_id) + _tokens(d.description)
     hits = 0.0
     in_label = 0

@@ -978,9 +978,6 @@ class Record(StampedOnce):
         """Constructor kwargs for the version time and the stated document date of a stored record."""
         via = record_doc.get(STATED_DOCUMENT_DATE_VIA_FIELD)
         return {
-            # Read back so a rewrite of the stored record (a close, an access rewrite) keeps the version its claims were
-            # read at; without it the upsert fell back to source_updated_at, which such a rewrite may set to 0.
-            "source_version": record_doc.get("sourceVersion"),
             "source_version_at": record_doc.get(SOURCE_VERSION_TIME_FIELD),
             "source_version_revision": record_doc.get(SOURCE_VERSION_REVISION_FIELD),
             "source_version_pending_at": record_doc.get(SOURCE_VERSION_PENDING_FIELD),
