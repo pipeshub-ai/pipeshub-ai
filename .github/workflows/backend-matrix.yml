@@ -49,6 +49,11 @@ on:
       - 'backend/python/app/services/messaging/**'
       - 'backend/python/app/services/vector_db/**'
       - 'backend/python/app/services/graph_db/**'
+      # The age check of a consumed message (tests/integration/messaging/test_stage_consumer_it.py).
+      - 'backend/python/app/core/envelope.py'
+      # What a code edge build reads of its repository (tests/integration/graph_db/test_repository_reads_real_backends.py).
+      - 'backend/python/app/modules/code_graph/edge_builder.py'
+      - 'backend/python/app/modules/code_graph/edge_build_trigger.py'
       # The graph call metrics every graph client reports to (tests/integration/graph_db/test_graph_call_metrics_real_backends.py).
       - 'backend/python/app/utils/graph_call_metrics.py'
       - 'backend/python/app/utils/indexing_timing.py'
@@ -128,6 +133,10 @@ on:
       - 'backend/python/tests/integration/messaging/**'
       - 'backend/python/tests/integration/paid_results/**'
       - 'backend/python/tests/integration/vector_db/**'
+      # the memory index (MEM-V2 V1.3): its scenarios run on each vector store in tests/integration/vector_db
+      - 'backend/python/app/modules/memory_index/**'
+      - 'backend/python/tests/support/memory_index_contract.py'
+      - 'backend/python/tests/support/memory_authority.py'
       # test_people_lookup_real_backends.py (GET /search/people on Neo4j and ArangoDB)
       - 'backend/python/tests/integration/graph_db/people_lookup_support.py'
       - 'backend/python/tests/integration/graph_db/test_people_lookup_real_backends.py'
@@ -184,6 +193,7 @@ on:
       # Which test files each job runs.
       - 'scripts/integration_discovery.py'
       - 'scripts/graph_shards.py'
+      - 'scripts/gitlab_shards.py'
       - 'backend/python/tests/integration/compose/**'
       # The storage job: the storage routes and what they load (found by tracing
       # what tests/support/storage-it-server.ts requires), the SDK versions that
@@ -234,6 +244,9 @@ on:
       # (tests/integration/gitlab_simulated): any change to the connector or its clients.
       - 'backend/python/tests/integration/gitlab_simulated/**'
       - 'backend/python/app/connectors/sources/gitlab/**'
+      # Its check of stored confidential issues, also on each graph store
+      # (tests/integration/graph_db/test_gitlab_confidential_rejudge_real_backends.py).
+      - 'backend/python/app/ee/permission_sync/gitlab.py'
       - 'backend/python/app/connectors/sources/gitlab_personal/**'
       - 'backend/python/app/sources/external/gitlab/**'
       - 'backend/python/app/sources/client/gitlab/**'
@@ -388,7 +401,8 @@ jobs:
        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))
     needs: changes
     runs-on: ubuntu-latest
-    # One graph job per store reached 37-43 minutes; its shards take about 15 each (scripts/graph_shards.py). The boot-resume gate legs
+    # One graph job per store reached 37-43 minutes; its shards take about 15 each (scripts/graph_shards.py), and the GitLab simulator's
+    # likewise (scripts/gitlab_shards.py). The boot-resume gate legs
     # (below) have their own, longer limit: each runs alone.
     timeout-minutes: ${{ matrix.timeout || 45 }}
 
@@ -499,19 +513,68 @@ jobs:
             compose: integration/docker-compose.integration.graph-db.yml integration/docker-compose.integration.messaging.yml integration/docker-compose.integration.vector-db.yml
             services: arango-graph-it redis-messaging-it qdrant-vector-it
             select: arango
-          # A job of its own: inside the graph jobs it would take them past their timeout.
+          # Jobs of their own: inside the graph jobs it would take them past their timeout. One job per shard of the suite's files
+          # (scripts/gitlab_shards.py); scripts/test_gitlab_shards.py checks every shard is here for both stores.
           - suite: gitlab
             backend: neo4j
+            shard: 1/5
             compose: integration/docker-compose.integration.graph-db.yml
             services: neo4j-graph-it
-            tests: tests/integration/gitlab_simulated
-            # graph_free: tests that use no graph store (the conftest marks them), so they run once, here
+            # graph_free: tests that use no graph store (the conftest marks them), so they run once, in the Neo4j shards
+            select: neo4j or graph_free
+          - suite: gitlab
+            backend: neo4j
+            shard: 2/5
+            compose: integration/docker-compose.integration.graph-db.yml
+            services: neo4j-graph-it
+            select: neo4j or graph_free
+          - suite: gitlab
+            backend: neo4j
+            shard: 3/5
+            compose: integration/docker-compose.integration.graph-db.yml
+            services: neo4j-graph-it
+            select: neo4j or graph_free
+          - suite: gitlab
+            backend: neo4j
+            shard: 4/5
+            compose: integration/docker-compose.integration.graph-db.yml
+            services: neo4j-graph-it
+            select: neo4j or graph_free
+          - suite: gitlab
+            backend: neo4j
+            shard: 5/5
+            compose: integration/docker-compose.integration.graph-db.yml
+            services: neo4j-graph-it
             select: neo4j or graph_free
           - suite: gitlab
             backend: arangodb
+            shard: 1/5
             compose: integration/docker-compose.integration.graph-db.yml
             services: arango-graph-it
-            tests: tests/integration/gitlab_simulated
+            select: arango
+          - suite: gitlab
+            backend: arangodb
+            shard: 2/5
+            compose: integration/docker-compose.integration.graph-db.yml
+            services: arango-graph-it
+            select: arango
+          - suite: gitlab
+            backend: arangodb
+            shard: 3/5
+            compose: integration/docker-compose.integration.graph-db.yml
+            services: arango-graph-it
+            select: arango
+          - suite: gitlab
+            backend: arangodb
+            shard: 4/5
+            compose: integration/docker-compose.integration.graph-db.yml
+            services: arango-graph-it
+            select: arango
+          - suite: gitlab
+            backend: arangodb
+            shard: 5/5
+            compose: integration/docker-compose.integration.graph-db.yml
+            services: arango-graph-it
             select: arango
           # The kv legs also run the Node key-value service against the same stores (tests/integration/kv/test_kv_cross_language.py);
           # the etcd leg carries its PostgreSQL case too (a migrated database, started below).
@@ -548,6 +611,7 @@ jobs:
       SERVICES: ${{ matrix.services }}
       TESTS: ${{ matrix.tests }}
       SHARD: ${{ matrix.shard }}
+      SUITE: ${{ matrix.suite }}
       SELECT: ${{ matrix.select }}
       REPORT: ${{ github.workspace }}/backend-matrix-results.xml
       # What the real-service tests read, matching the ports in the integration
@@ -660,8 +724,9 @@ jobs:
         working-directory: backend/python
         run: |
           if [ -n "$SHARD" ]; then
-            # This shard's share of the discovered real-graph files; no pipe, so a failure stops the step
-            TESTS=$(python3 ../../scripts/graph_shards.py "$SHARD")
+            # This shard's share of the suite's files (the discovered real-graph files, or the GitLab simulator's); no pipe, so a
+            # failure stops the step
+            if [ "$SUITE" = gitlab ]; then TESTS=$(python3 ../../scripts/gitlab_shards.py "$SHARD"); else TESTS=$(python3 ../../scripts/graph_shards.py "$SHARD"); fi
             # shellcheck disable=SC2086
             echo "Shard $SHARD:" $TESTS
           fi

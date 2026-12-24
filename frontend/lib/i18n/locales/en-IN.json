@@ -40,6 +40,7 @@
       "emptyDescriptionCanCreate": "Agents you create or can use show up here. To create one, select New agent.",
       "searchPlaceholder": "Search agents…",
       "searchLabel": "Search agents",
+      "awaitingConfirmation": "Service account agents waiting for an admin to confirm their tools:",
       "closeSearch": "Close search",
       "noSearchMatchesTitle": "No agents match your search",
       "noSearchMatchesDescription": "Try a different search."
@@ -327,7 +328,7 @@
       "accessKeyPlaceholder": "Enter access key",
       "secretKeyLabel": "Secret key (optional)",
       "secretKeyPlaceholder": "Enter secret key",
-      "credentialsHint": "Leave both keys blank to authenticate with the EC2/ECS instance IAM role.",
+      "credentialsHint": "Leave both keys blank to use the IAM role of the pod or instance PipesHub runs on (EKS, ECS or EC2).",
       "credentialsPartialError": "Enter both the access key and the secret key, or leave both blank to use the instance IAM role.",
       "bucketLabel": "Bucket*",
       "bucketPlaceholder": "Enter bucket",
@@ -344,7 +345,17 @@
       "baseUrlLabel": "Base URL (optional)",
       "baseUrlPlaceholder": "eg: http://localhost:3000/files",
       "saveSuccessFallback": "Storage configuration saved.",
-      "saveErrorFallback": "Could not save storage configuration."
+      "saveErrorFallback": "Could not save storage configuration.",
+      "providerAzure": "Azure Blob Storage",
+      "storedSecretPlaceholder": "Stored. Leave blank to keep it",
+      "credentialsLabel": "Credentials",
+      "credentialsKeepStored": "Keep the stored access key pair",
+      "credentialsEnterNew": "Enter a new access key pair",
+      "credentialsUseIamRole": "Use the IAM role of the pod or instance PipesHub runs on (EKS, ECS or EC2)",
+      "credentialsNewPairPartialError": "Enter both the access key ID and the secret access key, or choose the IAM role above.",
+      "credentialsKeptOnlyForSameBucket": "The stored key pair is kept only for the bucket and region it was saved with. Enter the keys again, or choose the IAM role.",
+      "regionPlaceholder": "e.g. us-east-1",
+      "reloadFailed": "The saved settings could not be read after the save. Reload the page before saving again."
     },
     "stepSmtp": {
       "stepName": "SMTP",
@@ -453,7 +464,8 @@
       "shared": "Shared"
     },
     "share": {
-      "title": "Share artifact"
+      "title": "Share artifact",
+      "sharedHint": "They can open it only if we can confirm they have access to everything it was made from."
     },
     "emptyShared": "Nothing shared with you yet",
     "emptySharedHint": "Artifacts your teammates share with you will show up here.",
@@ -3057,6 +3069,9 @@
         "deleteTypedConfirmBodyLine1": "Are you sure you want to delete {{name}}? This action cannot be undone.",
         "deleteTypedConfirmBodyLine2": "All data associated with this application will be permanently removed.",
         "deleteTypedConfirmBodyLine3": "This includes client credentials, tokens, and any authorization records.",
+        "regenerateTypedConfirmBodyLine1": "Are you sure you want to generate a new client secret for {{name}}? This action cannot be undone.",
+        "regenerateTypedConfirmBodyLine2": "The current secret and all access and refresh tokens issued for this application stop working immediately. Update your application with the new secret. Users may need to authorize it again.",
+        "regenerateConfirmAction": "Generate new secret",
         "revokeTypedConfirmTitle": "Revoke all tokens",
         "revokeTypedConfirmBodyLine1": "Are you sure you want to revoke all tokens for {{name}}? This action cannot be undone.",
         "revokeTypedConfirmBodyLine2": "All access and refresh tokens issued for this application will be invalidated immediately. Users will need to re-authorize to obtain new tokens.",
@@ -3692,7 +3707,8 @@
         "memories": "Memories",
         "aiSettings": "AI settings",
         "agentActivity": "Agent activity",
-        "license": "License"
+        "license": "License",
+        "storage": "Storage"
       }
     },
     "actions": {
@@ -4637,6 +4653,8 @@
           "pruned": "{{count}} removed, no longer on the site",
           "sitemapUrls": "{{count}} found in sitemaps",
           "resumed": "Carried on from an unfinished sync",
+          "versionTimesPending": "Version dates: {{count, number}} pending",
+          "versionTimesEta": "Version dates: {{count, number}} pending, about {{days, number(style: unit; unit: day; unitDisplay: long)}} left",
           "lastSyncedWithOutcome": "{{time}} ({{outcome}})"
         }
       },
@@ -5380,6 +5398,7 @@
           "personal": "Each person uses their own",
           "personalHint": "People sign in with their own credentials and get only the access those have.",
           "shared": "One shared credential for everyone",
+          "sharedPeopleNotice": "Everyone who uses this server, through any agent, sees what this credential's account can see, including its lists of people and groups.",
           "sharedHint": "You add it once, below. Everyone acts with its access."
         },
         "advanced": "Advanced",
@@ -7134,6 +7153,39 @@
           "generic": "Something went wrong. Try again."
         }
       }
+    },
+    "storage": {
+      "title": "Storage",
+      "subtitle": "Where PipesHub keeps uploaded files and their versions.",
+      "loading": "Loading storage settings",
+      "loadFailed": "The storage settings could not be loaded.",
+      "retry": "Try again",
+      "currentTitle": "Current storage",
+      "noneSaved": "No storage is saved yet. Files go to local storage until you save one.",
+      "notSet": "Not set",
+      "editTitle": "Change storage",
+      "editDescription": "Amazon S3 settings are checked against the bucket before they are saved. Secret keys are never shown; leave a secret blank to keep the stored one.",
+      "save": "Save",
+      "saving": "Saving…",
+      "saved": "Storage settings saved",
+      "summary": {
+        "provider": "Provider",
+        "bucket": "Bucket",
+        "region": "Region",
+        "credentials": "Credentials",
+        "iamRole": "IAM role of the pod or instance",
+        "account": "Account",
+        "connectionString": "Connection string (stored)",
+        "container": "Container",
+        "mountName": "Mount name",
+        "baseUrl": "Base URL",
+        "accessKeyPair": "Access key pair (stored)"
+      },
+      "switchDialog": {
+        "title": "Change where files are stored?",
+        "message": "Files already uploaded stay where they are now: they are not moved or copied. New files go to the new storage, and files in the current storage cannot be opened or downloaded from PipesHub until you switch back to it.",
+        "confirm": "Change storage"
+      }
     }
   },
   "filePreview": {
@@ -7379,6 +7431,13 @@
     "reconnectOAuth": "Reconnect",
     "reauthenticateCta": "Re-authenticate",
     "agentCredentialScopeCallout": "These credentials are stored for the agent, not for individual users. Anyone who uses this agent shares them when this toolset runs.",
+    "agentCredentialPersonalSignInWarning": "If you sign in with a person's own account, everyone who uses this agent can read what that account can, including private channels and direct messages. Use an app or bot credential where the service offers one.",
+    "agentPeopleListsNotice": "Tools that list people, members, groups or access requests are not added with an action. Everyone who uses this agent sees those lists as the connected account, so add them one at a time only if that is intended.",
+    "agentToolsConfirmWaitingAdmin": "No admin has confirmed this agent's tools yet, so its tools that list people are held. Review its tools and credentials, then confirm.",
+    "agentToolsConfirmWaitingMember": "No admin has confirmed this agent's tools yet, so its tools that list people are held until an admin does.",
+    "agentToolsConfirmButton": "Confirm tools",
+    "agentToolsConfirmed": "Tools confirmed",
+    "agentToolsConfirmFailed": "Couldn't confirm the tools",
     "agentCredentialsFieldsHeading": "Agent credentials",
     "credentialUpdateHint": "The agent is authenticated. Enter new values and save to update stored credentials.",
     "availableToolsHeading": "Available tools ({{count}})",
@@ -7778,6 +7837,10 @@
       "version": "Version",
       "createdAt": "Created at",
       "updatedAt": "Updated at",
+      "versionDate": "Version date",
+      "documentDate": "Document date",
+      "statedByUser": "stated by a user",
+      "statedByApp": "stated by an app",
       "collection": "Collection",
       "permissions": "Permissions",
       "noPermissions": "No permissions assigned",
@@ -9252,7 +9315,7 @@
         "unknown": "Couldn't be checked right now. Re-check to try again.",
         "reason": {
           "code_execution_off": "Code execution is off on this server, so coding engines have no sandbox. Follow the fix below to turn it on, or ask whoever runs your server.",
-          "no_sandbox_broker": "This server runs code without the sandbox broker, and coding engines need it.",
+          "no_sandbox_broker": "The sandbox broker isn't set up on this server, and coding engines need it.",
           "needs_engine_sandbox": "Needs the engine sandbox first.",
           "broker_unreachable": "Couldn't reach the sandbox broker. Re-check to try again. If coding engines were never set up on this server, whoever runs it turns them on with ./install.sh --enable-engines.",
           "broker_unreachable_short": "Couldn't reach the sandbox broker. Re-check to try again."
@@ -9372,6 +9435,7 @@
       "title": "Remember things about me",
       "description": "On: agents use your memories in your chats and keep new ones. Off: they do neither. The memories below stay until you delete them.",
       "unavailable": "Your memory setting can't be read right now. Try again in a moment.",
+      "unknownState": "Can't check right now",
       "failed": "Your memory setting wasn't saved. Try again in a moment."
     },
     "filterLabel": "Show",
@@ -9892,6 +9956,7 @@
       "credentialMissingMcp": "{{item}} isn't connected for your account, so this answer couldn't use it. Connect it under MCP servers, then ask again.",
       "connectItem": "Connect {{item}}",
       "signinUnavailable": "Your Claude account can't be used on this server yet, so this task ran on your organization's account.",
+      "memoryUnavailable": "Your memory couldn't be checked when this answer started, so it may have missed things you told it before.",
       "resumed": "This task was interrupted (a server restarted) and carried on from where it stopped.",
       "dryRun": "This was a dry run: nothing in this answer was actually changed, sent or deleted.",
       "verified": "Checked: this answer passed its checks.",
@@ -12227,7 +12292,8 @@
       "createCollectionFirst": "Make a collection with + first, then upload files into it.",
       "createSchedule": "Click New schedule to set one up.",
       "runSchedule": "Click Run now to try this schedule.",
-      "createScheduleFirst": "Create a schedule first, with New schedule."
+      "createScheduleFirst": "Create a schedule first, with New schedule.",
+      "connectorPanel": "Fill in what it asks for, then press this to go on."
     },
     "back": "Back",
     "goals": {

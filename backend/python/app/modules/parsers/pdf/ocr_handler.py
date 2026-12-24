@@ -172,7 +172,7 @@ class OCRHandler:
         Returns:
             Dict containing extracted text and layout information
         """
-        self.logger.info("Starting document processing")
+        self.logger.debug("Starting document processing")
         strategy = self._create_strategy(self.provider, **self._strategy_kwargs)
         self.logger.debug("Loading document")
         await strategy.load_document(content)
