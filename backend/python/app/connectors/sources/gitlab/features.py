@@ -99,9 +99,8 @@ class ProjectFeatures:
                 raise
             except Exception as e:
                 # Nothing is reported as removed: no flag, no notice, and the next run tries again.
-                error_class.log_failure(self.logger, "gitlab.feature_removal_failed" if part in disabled else
-                                        "gitlab.feature_flag_clear_failed", e, level=logging.ERROR,
-                                        include_error_text=False, part=part, project_id=int(project.id))
+                error_class.log_skipped_failure(self.logger, "gitlab.feature_removal_failed" if part in disabled else
+                                        "gitlab.feature_flag_clear_failed", e, include_error_text=False, part=part, project_id=int(project.id))
                 self.c.note_sync_problem(
                     f"the {part} of project {project_path}: turned off in GitLab, but its content could not be removed from "
                     "PipesHub; the next sync tries again" if part in disabled else

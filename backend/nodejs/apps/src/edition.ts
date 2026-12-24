@@ -22,6 +22,9 @@ export const VECTOR_STORE_REBUILD_AVAILABLE = true;
  */
 export const REMOVED_SIGN_IN_METHODS: readonly string[] = ['oauth'];
 
+/** Sign-in methods a saved policy may name but no sign-in flow of this edition implements; a new policy can't name one. */
+export const UNSUPPORTED_SIGN_IN_METHODS: readonly string[] = ['github'];
+
 /** Sign-in methods this edition offers under another name. */
 export const RENAMED_SIGN_IN_METHODS: Readonly<Record<string, string>> = {
   azureAd: 'microsoft',
@@ -155,6 +158,14 @@ export function checkStartup(): void {
 export const EXTRA_FEATURE_FLAG_SAFE_VALUES: Readonly<
   Record<string, { safe: boolean | 'refuse' }>
 > = {};
+
+/**
+ * Configuration keys this build stores as plain JSON beyond the shared
+ * registry's `unencryptedKeys` (exact unscoped paths). Merged into
+ * `UNENCRYPTED_KEYS` in `libs/secrets/secretKeys`; a key the shared registry
+ * already classifies is refused there. Here there are none.
+ */
+export const EXTRA_UNENCRYPTED_KEYS: readonly string[] = [];
 
 /**
  * The edition this build stamps on an empty store at start-up (`enforceDataEdition`, libs/config/data-edition.ts).

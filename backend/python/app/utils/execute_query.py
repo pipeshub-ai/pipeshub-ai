@@ -35,6 +35,7 @@ from app.connectors.core.address_policy import connector_public_only
 from app.connectors.core.registry.connector_builder import ConnectorScope
 from app.core.org_context import spawn_in_request
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+from app.utils.error_class import error_text
 
 logger = create_logger("execute_query")
 
@@ -70,7 +71,7 @@ async def has_sql_connector_configured(
             for i in (instances or [])
         )
     except Exception as e:
-        logger.warning(f"SQL connector check failed: {e}")
+        logger.warning(f"SQL connector check failed: {error_text(e)}")
         return False
 
 
@@ -459,12 +460,12 @@ async def _execute_postgres_query(
     Returns:
         Dict with 'ok', 'columns', 'rows' or 'error'
     """
-    logger.info(f"🔍 [_execute_postgres_query] Starting execution with connector_id={connector_instance_id}")
+    logger.info(f"[_execute_postgres_query] Starting execution with connector_id={connector_instance_id}")
     
     try:
         from app.sources.client.postgres.postgres import PostgreSQLClientBuilder
         
-        logger.debug("🔍 [_execute_postgres_query] Building client from services...")
+        logger.debug("[_execute_postgres_query] Building client from services...")
         client_builder = await PostgreSQLClientBuilder.build_from_services(
             logger=logger,
             config_service=config_service,
@@ -473,22 +474,22 @@ async def _execute_postgres_query(
         )
         
         client = client_builder.get_client()
-        logger.debug(f"🔍 [_execute_postgres_query] Client built: {client.get_connection_info()}")
+        logger.debug(f"[_execute_postgres_query] Client built: {client.get_connection_info()}")
 
         # Ad-hoc query path: a fresh client is built per call and torn down after.
         # A multi-connection pool would just open extra TCP connections we never use.
         client.resize_pool(min_pool_size=1, max_pool_size=1)
 
         connection_info = client.get_connection_info()
-        logger.debug(f"🔍 [_execute_postgres_query] Connecting to PostgreSQL: host={connection_info.get('host')}, port={connection_info.get('port')}, database={connection_info.get('database')}, user={connection_info.get('user')}")
+        logger.debug(f"[_execute_postgres_query] Connecting to PostgreSQL: host={connection_info.get('host')}, port={connection_info.get('port')}, database={connection_info.get('database')}, user={connection_info.get('user')}")
         logger.info(
-            f"🔍 [_execute_postgres_query] Executing query {query_log_ref(query)} "
+            f"[_execute_postgres_query] Executing query {query_log_ref(query)} "
             f"connector_id={connector_instance_id}"
         )
         query_to_execute = _last_sql_statement(query)
         if query_to_execute != query.strip():
             logger.warning(
-                "🔍 [_execute_postgres_query] Multi-statement query detected; "
+                "[_execute_postgres_query] Multi-statement query detected; "
                 "executing only the final statement"
             )
         if limited:
@@ -501,13 +502,13 @@ async def _execute_postgres_query(
         finally:
             await client.close()
 
-        logger.info(f"🔍 [_execute_postgres_query] Query returned {len(columns)} columns, {len(rows)} rows")
+        logger.info(f"[_execute_postgres_query] Query returned {len(columns)} columns, {len(rows)} rows")
 
         if rows:
-            logger.debug(f"🔍 [_execute_postgres_query] Row types: {[type(cell).__name__ for cell in rows[0]]}")
+            logger.debug(f"[_execute_postgres_query] Row types: {[type(cell).__name__ for cell in rows[0]]}")
         else:
             logger.warning(
-                f"🔍 [_execute_postgres_query] ⚠️ Query {query_log_ref(query)} returned no rows "
+                f"[_execute_postgres_query] Query {query_log_ref(query)} returned no rows "
                 f"(database {connection_info.get('database')} on {connection_info.get('host')})"
             )
 
@@ -516,13 +517,13 @@ async def _execute_postgres_query(
             "columns": columns,
             "rows": rows,
         }
-        logger.info(f"🔍 [_execute_postgres_query] Returning result with ok=True")
+        logger.info(f"[_execute_postgres_query] Returning result with ok=True")
         return result
             
     except Exception as e:
         if limited:
             return _limited_failure("PostgreSQL", e, "postgres")
-        logger.error(f"PostgreSQL query execution failed: {e}", exc_info=True)
+        logger.error(f"PostgreSQL query execution failed: {error_text(e)}", exc_info=True)
         return {
             "ok": False,
             "error": f"PostgreSQL query failed: {friendly_sql_error(str(e))}"
@@ -575,7 +576,7 @@ async def _execute_snowflake_query(
     except Exception as e:
         if limited:
             return _limited_failure("Snowflake", e, "snowflake")
-        logger.error(f"Snowflake query execution failed: {e}")
+        logger.error(f"Snowflake query execution failed: {error_text(e)}")
         return {
             "ok": False,
             "error": f"Snowflake query failed: {friendly_sql_error(str(e))}"
@@ -612,7 +613,7 @@ async def _execute_mariadb_query(
     try:
         from app.sources.client.mariadb.mariadb import MariaDBClientBuilder
 
-        logger.debug("🔍 [_execute_mariadb_query] Building client from services...")
+        logger.debug("[_execute_mariadb_query] Building client from services...")
         client_builder = await MariaDBClientBuilder.build_from_services(
             logger=logger,
             config_service=config_service,
@@ -621,7 +622,7 @@ async def _execute_mariadb_query(
         )
 
         client = client_builder.get_client()
-        logger.debug(f"🔍 [_execute_mariadb_query] Client built: {client.get_connection_info()}")
+        logger.debug(f"[_execute_mariadb_query] Client built: {client.get_connection_info()}")
 
         # Ad-hoc query path: a fresh client is built per call and torn down after.
         # Keep the pool capped at one connection for this one-shot execution.
@@ -629,14 +630,14 @@ async def _execute_mariadb_query(
 
         connection_info = client.get_connection_info()
         logger.debug(
-            "🔍 [_execute_mariadb_query] Connecting to MariaDB: "
+            "[_execute_mariadb_query] Connecting to MariaDB: "
             f"host={connection_info.get('host')}, "
             f"port={connection_info.get('port')}, "
             f"database={connection_info.get('database')}, "
             f"user={connection_info.get('user')}"
         )
         logger.info(
-            f"🔍 [_execute_mariadb_query] Executing query {query_log_ref(query)} "
+            f"[_execute_mariadb_query] Executing query {query_log_ref(query)} "
             f"connector_id={connector_instance_id}"
         )
 
@@ -649,7 +650,7 @@ async def _execute_mariadb_query(
                 )
 
         logger.info(
-            f"🔍 [_execute_mariadb_query] Query returned {len(columns)} columns, {len(rows)} rows"
+            f"[_execute_mariadb_query] Query returned {len(columns)} columns, {len(rows)} rows"
         )
 
         return {
@@ -660,7 +661,7 @@ async def _execute_mariadb_query(
     except Exception as e:
         if limited:
             return _limited_failure("MariaDB", e, "mariadb")
-        logger.error(f"MariaDB query execution failed: {e}", exc_info=True)
+        logger.error(f"MariaDB query execution failed: {error_text(e)}", exc_info=True)
         return {
             "ok": False,
             "error": f"MariaDB query failed: {friendly_sql_error(str(e))}"
@@ -806,11 +807,11 @@ async def _execute_query_impl(
         columns = result.get("columns", [])
         rows, rows_cut = cap_rows(result.get("rows", []))
         
-        logger.info(f"🔍 [_execute_query_impl] Converting to markdown: {len(columns)} cols, {len(rows)} rows")
+        logger.info(f"[_execute_query_impl] Converting to markdown: {len(columns)} cols, {len(rows)} rows")
 
         markdown = _results_to_markdown(columns, rows)
 
-        logger.info(f"🔍 [_execute_query_impl] Markdown generated (length={len(markdown)})")
+        logger.info(f"[_execute_query_impl] Markdown generated (length={len(markdown)})")
         
         final_result = {
             "ok": True,
@@ -826,10 +827,10 @@ async def _execute_query_impl(
         zero_rows = _zero_row_note(query, source_type, rows)
         if zero_rows:
             final_result["markdown_result"] += f"\n\n_{zero_rows}_"
-        logger.info(f"🔍 [_execute_query_impl] Final result: ok=True, row_count={len(rows)}, column_count={len(columns)}")
+        logger.info(f"[_execute_query_impl] Final result: ok=True, row_count={len(rows)}, column_count={len(columns)}")
         return final_result
     else:
-        logger.warning(f"🔍 [_execute_query_impl] Query failed, returning error: {result.get('error')}")
+        logger.warning(f"[_execute_query_impl] Query failed, returning error: {result.get('error')}")
         return result
 
 
@@ -990,11 +991,11 @@ def create_execute_query_tool(
             or {"ok": false, "error": "..."}
         """
         logger.info(
-            "🔍 [execute_sql_query_tool] Called with source_name=%s, connector_id=%s",
+            "[execute_sql_query_tool] Called with source_name=%s, connector_id=%s",
             source_name,
             connector_id,
         )
-        logger.debug(f"🔍 [execute_sql_query_tool] Query {query_log_ref(query)}")
+        logger.debug(f"[execute_sql_query_tool] Query {query_log_ref(query)}")
 
         connector_id = (connector_id or "").strip()
         if not connector_id:
@@ -1004,7 +1005,7 @@ def create_execute_query_tool(
             }
         if connector_id not in allowed:
             logger.warning(
-                "🔍 [execute_sql_query_tool] Rejected connector_id=%r: not attached to this agent",
+                "[execute_sql_query_tool] Rejected connector_id=%r: not attached to this agent",
                 connector_id,
             )
             return {
@@ -1069,9 +1070,9 @@ def create_execute_query_tool(
                 limited=limited,
             )
             
-            logger.info(f"🔍 [execute_sql_query_tool] Got result: ok={result.get('ok')}, row_count={result.get('row_count')}, column_count={result.get('column_count')}")
+            logger.info(f"[execute_sql_query_tool] Got result: ok={result.get('ok')}, row_count={result.get('row_count')}, column_count={result.get('column_count')}")
             if not result.get('ok'):
-                logger.warning(f"🔍 [execute_sql_query_tool] Error in result: {result.get('error')}")
+                logger.warning(f"[execute_sql_query_tool] Error in result: {result.get('error')}")
 
             raw_columns = result.pop("raw_columns", None)
             raw_rows = result.pop("raw_rows", None)

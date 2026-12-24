@@ -90,6 +90,7 @@ from msgraph.generated.users.item.messages.item.reply_all.reply_all_post_request
 from msgraph.generated.users.item.messages.messages_request_builder import (  # type: ignore
     MessagesRequestBuilder,
 )
+from app.utils.error_class import error_text
 
 
 # Outlook-specific response wrapper
@@ -454,7 +455,7 @@ class OutlookCalendarContactsDataSource:
                 error=error_msg,
             )
         except Exception as e:
-            logger.error(f"Error handling Outlook response: {e}")
+            logger.error(f"Error handling Outlook response: {error_text(e)}")
             return OutlookCalendarContactsResponse(success=False, error=str(e))
 
     def _handle_mail_folders_response(self, response: object) -> OutlookMailFoldersResponse:
@@ -480,7 +481,7 @@ class OutlookCalendarContactsDataSource:
             )
 
         except Exception as e:
-            logger.error(f"Error handling mail folders response: {e}")
+            logger.error(f"Error handling mail folders response: {error_text(e)}")
             return OutlookMailFoldersResponse(success=False, error=str(e))
 
     def get_data_source(self) -> 'OutlookCalendarContactsDataSource':
@@ -585,9 +586,9 @@ class OutlookCalendarContactsDataSource:
         continuation_url = saved_delta_link
         is_first_request = True
 
-        logger.info(f"Starting delta fetch for user {user_id}, folder {mailFolder_id}")
+        logger.debug(f"Starting delta fetch for user {user_id}, folder {mailFolder_id}")
         if saved_delta_link:
-            logger.info("Using saved delta link for incremental sync")
+            logger.debug("Using saved delta link for incremental sync")
 
         while True:
             # On first request without saved delta, use initial params
@@ -615,7 +616,7 @@ class OutlookCalendarContactsDataSource:
             # Collect messages from this page - response.data is MessageCollectionResponse
             messages = response.data.value if response.data.value else []
             all_messages.extend(messages)
-            logger.info(f"Retrieved {len(messages)} messages in this page (total so far: {len(all_messages)})")
+            logger.debug(f"Retrieved {len(messages)} messages in this page (total so far: {len(all_messages)})")
 
             # Check for next page or completion
             next_link = response.data.odata_next_link if response.data.odata_next_link else None
@@ -623,12 +624,12 @@ class OutlookCalendarContactsDataSource:
 
             if next_link:
                 # More pages available
-                logger.info("nextLink found, fetching next page...")
+                logger.debug("nextLink found, fetching next page...")
                 continuation_url = next_link
                 continue
             elif delta_link:
                 # Sync complete - save this for next round
-                logger.info(f"Delta sync complete. Total messages: {len(all_messages)}")
+                logger.debug(f"Delta sync complete. Total messages: {len(all_messages)}")
                 return all_messages, delta_link
             else:
                 raise Exception("Response missing both odata_next_link and odata_delta_link")
@@ -660,9 +661,9 @@ class OutlookCalendarContactsDataSource:
         continuation_url = saved_delta_link
         is_first_request = True
 
-        logger.info(f"Starting delta fetch for /me folder {mailFolder_id}")
+        logger.debug(f"Starting delta fetch for /me folder {mailFolder_id}")
         if saved_delta_link:
-            logger.info("Using saved delta link for incremental sync")
+            logger.debug("Using saved delta link for incremental sync")
 
         while True:
             # On first request without saved delta, use initial params
@@ -688,7 +689,7 @@ class OutlookCalendarContactsDataSource:
             # Collect messages from this page - response.data is MessageCollectionResponse
             messages = response.data.value if response.data.value else []
             all_messages.extend(messages)
-            logger.info(f"Retrieved {len(messages)} messages in this page (total so far: {len(all_messages)})")
+            logger.debug(f"Retrieved {len(messages)} messages in this page (total so far: {len(all_messages)})")
 
             # Check for next page or completion
             next_link = response.data.odata_next_link if response.data.odata_next_link else None
@@ -696,12 +697,12 @@ class OutlookCalendarContactsDataSource:
 
             if next_link:
                 # More pages available
-                logger.info("nextLink found, fetching next page...")
+                logger.debug("nextLink found, fetching next page...")
                 continuation_url = next_link
                 continue
             elif delta_link:
                 # Sync complete - save this for next round
-                logger.info(f"Delta sync complete. Total messages: {len(all_messages)}")
+                logger.debug(f"Delta sync complete. Total messages: {len(all_messages)}")
                 return all_messages, delta_link
             else:
                 raise Exception("Response missing both odata_next_link and odata_delta_link")
@@ -7399,7 +7400,7 @@ class OutlookCalendarContactsDataSource:
 
             return self._handle_outlook_response(response)
         except AttributeError as ae:
-            logger.error(f"Attribute error in me_list_messages: {str(ae)}")
+            logger.error(f"Attribute error in me_list_messages: {error_text(ae)}")
             return OutlookCalendarContactsResponse(
                 success=False,
                 error=f"Outlook client configuration error: {str(ae)}. Please verify the client is properly initialized for delegated authentication.",
@@ -22949,7 +22950,7 @@ class OutlookCalendarContactsDataSource:
                         original_end_date = end_obj.date_time[:10]
 
             except Exception as lookup_err:
-                logger.warning(f"Could not verify event type before update: {lookup_err}")
+                logger.warning(f"Could not verify event type before update: {error_text(lookup_err)}")
 
             # 3. Fix Payload Dates (CRITICAL for recurring events)
             if isinstance(body_dict, dict) and is_series_master:
@@ -23033,7 +23034,7 @@ class OutlookCalendarContactsDataSource:
                             )
 
                     except Exception as rec_err:
-                        logger.warning(f"Could not preserve recurrence data: {rec_err}")
+                        logger.warning(f"Could not preserve recurrence data: {error_text(rec_err)}")
 
             config = RequestConfiguration()
             config.headers.try_add("Prefer", "outlook.allow-unsafe-updates")

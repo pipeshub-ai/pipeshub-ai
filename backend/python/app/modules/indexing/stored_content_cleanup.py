@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING, Any
 from app.config.constants.arangodb import CollectionNames
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.vector_db.membership import remaining_record_keys
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable
@@ -115,7 +116,7 @@ class StoredContentCleanup:
                     "Purged the stored content of %d virtual record(s) but could not delete their "
                     "pipeline stage states; keeping their mapping rows for a retry: %s",
                     len(released),
-                    exc,
+                    error_text(exc),
                 )
                 return failed + released
             try:
@@ -129,7 +130,7 @@ class StoredContentCleanup:
                     "Purged the stored content of %d virtual record(s) but could not drop "
                     "their mapping rows: %s",
                     len(released),
-                    exc,
+                    error_text(exc),
                 )
         return failed
 
@@ -161,7 +162,7 @@ class StoredContentCleanup:
                         "Could not remove the stored content of %s %s; it will be retried: %s",
                         what,
                         item,
-                        exc,
+                        error_text(exc),
                     )
 
         await asyncio.gather(*(one(item) for item in ids))

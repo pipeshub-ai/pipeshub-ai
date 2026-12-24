@@ -21,6 +21,7 @@ from app.config.constants.arangodb import (
     AccessRule,
 )
 from app.config.constants.http_status_code import HttpStatusCode
+from app.connectors.core.base.data_processor.source_accounts import NOT_SOURCE_ACCOUNTS
 from app.connectors.sources.atlassian.core.read_outcome import (
     StoredAccessReadError,
 )
@@ -70,6 +71,7 @@ from app.services.notification.types import (
     NotificationSeverity,
     NotificationType,
 )
+from app.utils.error_class import error_text
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 GROUP_PAGE_SIZE: int = 50
@@ -345,16 +347,19 @@ class JiraCloudPermissionsMixin:
                     )
                 except Exception as e:
                     self.logger.warning(
-                        f"{project_key}: skipping a malformed permission grant: {e}", exc_info=True
+                        f"{project_key}: skipping a malformed permission grant: {error_text(e)}", exc_info=True
                     )
                     continue
 
+            # A user list cut short still grants a licensed account it did not show (``_permissions_for_browse_grant``):
+            # an account outside the listing, so its address goes through the account check here.
+            await self._check_unlisted_holders(permissions, user_by_account_id or {})
             return permissions
 
         except Exception as e:
             # Couldn't determine the scheme (transport exhaustion / parse error): the caller
             # keeps the project's stored access.
-            self.logger.error(f"Error fetching permission scheme for project {project_key}: {e}", exc_info=True)
+            self.logger.error(f"Error fetching permission scheme for project {project_key}: {error_text(e)}", exc_info=True)
             return None
 
     async def _attach_browse_holders(
@@ -383,7 +388,7 @@ class JiraCloudPermissionsMixin:
             if stored not in ("", "?"):
                 await self._update_project_sync_checkpoint(project_key, browse_holders="?")
         except Exception as e:
-            self.logger.warning("Could not mark the Browse holders of %s unread: %s", project_key, e)
+            self.logger.warning("Could not mark the Browse holders of %s unread: %s", project_key, error_text(e))
 
     async def _read_browse_issue_holders(self, project_key: str) -> list[dict[str, Any]] | None:
         try:
@@ -402,7 +407,7 @@ class JiraCloudPermissionsMixin:
                 return None
             return browse_issue_holders(grants.json().get("permissions", []))
         except Exception as e:
-            self.logger.warning("Could not read the permission scheme of %s: %s", project_key, e)
+            self.logger.warning("Could not read the permission scheme of %s: %s", project_key, error_text(e))
             return None
 
     def _keeps_stored_grants(self, record: Record) -> bool:
@@ -413,6 +418,21 @@ class JiraCloudPermissionsMixin:
             context is not None and context.enforce
             and isinstance(record, TicketRecord) and not getattr(record, "rewrite_permissions", False)
         )
+
+    async def _check_unlisted_holders(self, permissions: list[Permission], listed: dict[str, "AppUser"]) -> None:
+        """A holder the user listing does not hold goes through the account check before its grant is written, so its
+        address passing to another account takes the earlier account's grants away. A listed person is checked by the
+        listing, under the id it lists them by. Raises when the stored users cannot be read: the caller then keeps the
+        project's stored access."""
+        if self.connector_name in NOT_SOURCE_ACCOUNTS:
+            return      # a personal connector links the person who set it up: its addresses are not checked
+        listed_emails = {(getattr(u, "email", None) or "").lower() for u in listed.values()}
+        pairs = [(p.email, p.external_id) for p in permissions
+                 if p.entity_type == EntityType.USER and p.email and p.external_id
+                 and p.external_id not in listed and p.email.lower() not in listed_emails]
+        accounts = self.data_entities_processor.source_accounts(self.connector_id)
+        if pairs and not await accounts.before_grants(pairs):
+            raise RuntimeError("The stored users could not be read; the project's grants are not written this run")
 
     def _permissions_for_browse_grant(
         self,
@@ -670,7 +690,7 @@ class JiraCloudPermissionsMixin:
             return (group_id, group_name, user_group, app_users)
 
         except Exception as group_error:
-            self.logger.error(f"Failed to process group {group.get('name')}: {group_error}")
+            self.logger.error(f"Failed to process group {group.get('name')}: {error_text(group_error)}")
             # Unknown members, not no members: roles that include this group keep what is stored.
             self._kept_unread_access = True
             return (group.get("groupId"), group.get("name"), None, None)
@@ -766,7 +786,7 @@ class JiraCloudPermissionsMixin:
         except StoredAccessReadError:
             raise
         except Exception as e:
-            self.logger.error(f"Error syncing user groups: {e}")
+            self.logger.error(f"Error syncing user groups: {error_text(e)}")
             self._note_unread(None)
             await self._notify_group_sync_failed()
             return None
@@ -849,7 +869,7 @@ class JiraCloudPermissionsMixin:
                 start_at += len(batch_groups)
 
             except Exception as e:
-                self.logger.error(f"Error fetching groups at offset {start_at}: {e}")
+                self.logger.error(f"Error fetching groups at offset {start_at}: {error_text(e)}")
                 fetch_failed = True
                 self._note_unread(None)
                 break
@@ -999,7 +1019,7 @@ class JiraCloudPermissionsMixin:
 
                 except Exception as role_error:
                     self.logger.error(
-                        f"  {project_key}: Error processing role {role_name}: {role_error}"
+                        f"  {project_key}: Error processing role {role_name}: {error_text(role_error)}"
                     )
                     self._note_unread(None)
                     role_skipped = True
@@ -1008,7 +1028,7 @@ class JiraCloudPermissionsMixin:
             return project_key, project_roles, role_skipped
 
         except Exception as project_error:
-            self.logger.error(f"Error syncing roles for project {project_key}: {project_error}")
+            self.logger.error(f"Error syncing roles for project {project_key}: {error_text(project_error)}")
             self._note_unread(None)
             return project_key, project_roles, True
 
@@ -1165,7 +1185,7 @@ class JiraCloudPermissionsMixin:
 
             except Exception as lead_error:
                 self._kept_unread_access = True
-                self.logger.error(f"Error processing lead for project {project.get('key')}: {lead_error}")
+                self.logger.error(f"Error processing lead for project {project.get('key')}: {error_text(lead_error)}")
                 continue
 
         # A lead not read (its project failed, or the short user list lacks them) is unknown to level readers.
@@ -1350,7 +1370,7 @@ class JiraCloudPermissionsMixin:
                 try:
                     ids, ok = await self._fetch_group_members(group_id, group_id, note=False)
                 except Exception as e:
-                    self.logger.warning(f"Could not read the members of group {group_id} for a reindex: {e}")
+                    self.logger.warning(f"Could not read the members of group {group_id} for a reindex: {error_text(e)}")
                     ok = False
                 if ok:
                     groups[group_id] = [users[i] for i in ids if i in users]

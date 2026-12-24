@@ -399,7 +399,7 @@ export class ChatSessionsMigration {
     }
 
     this.logger.info(
-      `✅ Chat sessions migration for ${spec.legacyLabel} complete`,
+      `Chat sessions migration for ${spec.legacyLabel} complete`,
       {
         sessionsMigrated,
         messagesMigrated,

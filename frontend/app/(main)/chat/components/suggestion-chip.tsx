@@ -74,14 +74,11 @@ interface SuggestionChipProps {
 export function SuggestionChip({ text, icons, onClick, fullWidth, locked }: SuggestionChipProps) {
   return (
     <Button
-      variant="soft"
+      variant="surface"
       size="2"
       color="gray"
       onClick={onClick}
       style={{
-        border: '1px solid var(--olive-3)',
-        borderRadius: 'var(--radius-1)',
-        background: 'var(--olive-2)',
         width: fullWidth ? '100%' : undefined,
         justifyContent: fullWidth ? 'space-between' : undefined,
         textAlign: fullWidth ? 'left' : undefined,

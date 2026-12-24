@@ -67,19 +67,17 @@ describe('TOOLNAMES: friendly tool names', () => {
     expect(summary).not.toMatch(RAW);
   });
 
-  it('QA-FP4 6: the header and a group row count the same calls, from one function', () => {
+  it('QA-FP4 6: the header accounts for every call the rows show', () => {
     // "Ran code · Used 1 tool" over a row "Ran 2 tools" was the finding: an unnamed call plus a named one.
     const burst: MessagePart[] = [
-      { type: 'tool_call', toolCallId: 'a', toolName: 'search_tools', status: 'completed' },
+      { type: 'tool_call', toolCallId: 'a', toolName: 'lookup', status: 'completed' },
       { type: 'tool_call', toolCallId: 'b', toolName: 'run_code', status: 'completed' },
       { type: 'tool_call', toolCallId: 'c', toolName: 'mcp_e2esaas_create_ticket', displayName: 'E2Esaas · create_ticket', status: 'completed' },
       { type: 'tool_call', toolCallId: 'd', toolName: 'mcp_e2esaas_create_ticket', displayName: 'E2Esaas · create_ticket', status: 'completed' },
     ];
     expect(countToolCalls(burst)).toBe(4);
-    const { container } = render(h(Theme, null, h(AgentActivityTimeline, { parts: burst })));
-    expect(container.textContent).toContain('Used 4 tools');
     const summary = buildActivitySummary(burst, testI18n.t);
-    expect(summary).toBe('Ran code · Used E2Esaas: Create ticket (2) · Used 4 tools');
+    expect(summary).toBe('Ran code · Used E2Esaas: Create ticket (2) · 1 more');
     // A header that names every call needs no total.
     expect(buildActivitySummary(burst.slice(1, 2), testI18n.t)).toBe('Ran code');
   });

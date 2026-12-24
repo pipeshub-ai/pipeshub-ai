@@ -4,6 +4,7 @@ import { useMemo, useState } from 'react';
 import { Box, Button, Flex, IconButton, Spinner, Text, Tooltip } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Fold } from '@/app/components/ui/fold';
 import { touchTarget } from '@/app/components/ui/responsive';
 import { AgentTile, GroupLabel, StatusGlyph } from '@/app/components/harness-jobs';
 import { toast } from '@/lib/store/toast-store';
@@ -95,8 +96,9 @@ export function BackgroundAgentsList({ jobs, asks, session, owner, isMobile, onO
                 </GroupLabel>
               </Box>
             )}
-            {open &&
-              section.groups.map((group) => (
+            <Fold open={open}>
+              <Flex direction="column" gap="3">
+              {section.groups.map((group) => (
                 <Box
                   key={group.key}
                   data-testid="background-agents-card"
@@ -124,6 +126,8 @@ export function BackgroundAgentsList({ jobs, asks, session, owner, isMobile, onO
                   })}
                 </Box>
               ))}
+              </Flex>
+            </Fold>
           </Flex>
         );
       })}
@@ -257,7 +261,7 @@ function TaskFold({ tasks, initiallyOpen, inset, isMobile }: { tasks: ReadonlyAr
         <MaterialIcon name={open ? 'arrow_drop_down' : 'arrow_right'} size={16} color="var(--gray-11)" />
         {t('backgroundAgents.tasks', { count: tasks.length })}
       </Button>
-      {open ? (
+      <Fold open={open}>
         <Flex direction="column" role="list" style={{ paddingLeft: 'var(--space-1)' }}>
           {hidden > 0 ? (
             <Button size="1" variant="ghost" color="gray" onClick={() => setAll(true)} style={{ alignSelf: 'flex-start', margin: 0, ...touchTarget(isMobile) }}>
@@ -281,7 +285,7 @@ function TaskFold({ tasks, initiallyOpen, inset, isMobile }: { tasks: ReadonlyAr
             </Flex>
           ))}
         </Flex>
-      ) : null}
+      </Fold>
     </Flex>
   );
 }

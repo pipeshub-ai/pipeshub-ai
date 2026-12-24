@@ -310,7 +310,7 @@ marker, when a shard list and the job matrix disagree, when the `demo` job and
 `core` would both run the demo (or neither would), or when one shard drifts
 well past the others. The measurements
 live in `scripts/shard_durations.json`; refresh them from a recent nightly's
-`reports-both-<shard>` artifacts (`*-results.xml`) when they look stale. The same
+`reports-neo4j-<shard>` and `reports-arango-<shard>` artifacts (`*-results.xml`) when they look stale. The same
 check runs in CI through `python3 -m unittest discover -s scripts`.
 
 Some suites are in no shard and run only when you pick their marker in *Run workflow*
@@ -400,7 +400,8 @@ MongoDB, blob storage and the graph agree on where that is:
 `helper/storage_layout.py` does the looking. `assert_stored_at` and
 `assert_nothing_under` check one record or folder; `assert_connector_consistent`
 checks a whole connector (every indexed record filed where the graph puts it, no
-orphan rows or files, no flat-layout leftovers, no segment over 255 bytes). The
+orphan rows or files, no flat-layout leftovers, no segment over 255 bytes).
+Content of a record in the trash is no orphan until the purge is overdue. The
 connector scenario matrix ends its add, edit, rename, move, delete, full-sync
 and filter scenarios with that check, so every connector with a matrix gets it; a
 connector opts out with `STORAGE_LAYOUT_EXEMPT = "<reason>"`.
@@ -418,6 +419,23 @@ independently of the app; `unit/test_storage_layout.py` compares the two.
 
 The blob checks read local storage through `docker exec`; set
 `PIPESHUB_APP_CONTAINER` when more than one stack runs on the machine.
+
+---
+
+## Items a sync removes
+
+An item a sync no longer finds goes to the trash: its record keeps its node, edges, vectors and
+stored content, hidden from everyone, until the purge removes it from every store.
+
+- The graph provider's record lookups and counts leave the trash out. Pass `include_trashed=True`
+  where nothing at all may be left, as after a connector or a collection is deleted.
+- `helper/source_removal.py` has the checks: `assert_in_trash` and `assert_hidden` right after the
+  sync (with `assert_reachable` before it), `group_removed` for a removed container, `wait_purged`
+  for the purge.
+- The purge takes minutes even on the integration stack, where the compose files shorten it to
+  240 s. Wait for it once per suite, last (as `test_matrix_purge` does), never in each test and never
+  before a test that restores the item. It needs `PIPESHUB_IT_TRASH_PURGE_TIMEOUT_SEC`, which CI
+  sets; without it such a test is skipped.
 
 ---
 
@@ -460,6 +478,7 @@ Tests clone the [pipeshub-ai/integration-test](https://github.com/pipeshub-ai/in
 | `helper/pipeshub_client.py` | HTTP client for Pipeshub connector API (login session locally, client_credentials against a remote instance). |
 | `helper/graph_provider.py` | `GraphProviderProtocol` — common graph test helper interface. |
 | `helper/graph_provider_utils.py` | Shared polling helpers (`wait_until_graph_condition`, etc.). |
+| `helper/source_removal.py` | What an item removed by a sync looks like: in the trash, hidden, purged later. |
 | `helper/neo4j_integration/test_neo4j_provider.py` | `TestNeo4jProvider` — extends backend `Neo4jProvider` with graph validation helpers. |
 | `helper/arango/test_arango_provider.py` | `TestArangoHTTPProvider` — extends backend `ArangoHTTPProvider` with AQL helpers (uses `CollectionNames`). |
 | `helper/connector_lifecycle.py` | Shared connector constructor/destructor (upload, sync wait, teardown). |

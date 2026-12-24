@@ -187,6 +187,8 @@ function above(el: HTMLElement): string {
     for (let before = node.previousElementSibling; before; before = before.previousElementSibling) {
       const copy = before.cloneNode(true) as Element;
       copy.querySelectorAll('[aria-label="Save as command"]').forEach((link) => link.remove());
+      // The tab list's slide turns on a frame after it is measured: a flag for the animation, not a change in what is drawn.
+      copy.querySelectorAll('[data-ready]').forEach((list) => list.removeAttribute('data-ready'));
       drawn.push(copy.outerHTML);
     }
   }

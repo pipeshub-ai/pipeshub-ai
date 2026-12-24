@@ -28,6 +28,7 @@ from app.utils.encryption.encryption_service import (
     EncryptionService,
     SecretUnavailable,
 )
+from app.utils.error_class import error_text
 from app.utils.logger import create_logger
 
 dotenv.load_dotenv(dotenv.find_dotenv(usecwd=True))
@@ -51,7 +52,7 @@ class Etcd3EncryptedKeyValueStore(KeyValueStore[T], Generic[T]):
     ) -> None:
         self.logger = logger
 
-        self.logger.debug("🔧 Initializing Etcd3EncryptedKeyValueStore")
+        self.logger.debug("Initializing Etcd3EncryptedKeyValueStore")
 
         # The platform cipher's key (ADR-KEY-02): HKDF of SECRET_KEY, or of this component's own key on the
         # sandbox plane, which never holds SECRET_KEY.
@@ -60,7 +61,7 @@ class Etcd3EncryptedKeyValueStore(KeyValueStore[T], Generic[T]):
         self.encryption_service = EncryptionService.get_instance(
             "aes-256-gcm", hex_key, logger
         )
-        self.logger.debug("🔐 Initialized EncryptionService")
+        self.logger.debug("Initialized EncryptionService")
         # This store encrypts with the platform cipher only: refuse to start where the edition picks another cipher per key,
         # rather than write values the other processes would read with that one.
         from app import edition_services
@@ -69,11 +70,11 @@ class Etcd3EncryptedKeyValueStore(KeyValueStore[T], Generic[T]):
         if type(edition_services.kv_cipher(lambda: self.encryption_service)) is not InstallKeyCipher:   # a subclass may change encrypt
             raise RuntimeError("Etcd3EncryptedKeyValueStore supports only the platform cipher; use EncryptedKeyValueStore (KV_STORE_TYPE=etcd)")
 
-        self.logger.debug("🔧 Creating ETCD store...")
+        self.logger.debug("Creating ETCD store...")
         self.store = self._create_store()
 
 
-        self.logger.debug("✅ KeyValueStore initialized successfully")
+        self.logger.debug("KeyValueStore initialized successfully")
 
     @property
     def client(self) -> Optional[etcd3.client]:
@@ -82,27 +83,27 @@ class Etcd3EncryptedKeyValueStore(KeyValueStore[T], Generic[T]):
 
 
     def _create_store(self) -> Etcd3DistributedKeyValueStore:
-        self.logger.debug("🔧 Creating ETCD store configuration...")
+        self.logger.debug("Creating ETCD store configuration...")
         config = etcd_store_config()
         if config is None:
             raise ValueError("ETCD_URL environment variable is required")
 
         def serialize(value: Union[str, int, float, bool, Dict, list, None]) -> bytes:
             if value is None:
-                self.logger.debug("⚠️ Serializing None value to empty bytes")
+                self.logger.debug("Serializing None value to empty bytes")
                 return b""
             if isinstance(value, (str, int, float, bool)):
                 serialized = json.dumps(value).encode("utf-8")
             else:
                 serialized = json.dumps(value, default=str).encode("utf-8")
             self.logger.debug(
-                "✅ Serialized %s value (%d bytes)", type(value).__name__, len(serialized)
+                "Serialized %s value (%d bytes)", type(value).__name__, len(serialized)
             )
             return serialized
 
         def deserialize(value: bytes) -> Union[str, int, float, bool, dict, list, None]:
             if not value:
-                self.logger.debug("⚠️ Empty bytes, returning None")
+                self.logger.debug("Empty bytes, returning None")
                 return None
             try:
                 # First try to decode as a JSON string
@@ -120,7 +121,7 @@ class Etcd3EncryptedKeyValueStore(KeyValueStore[T], Generic[T]):
                     return decoded
 
             except UnicodeDecodeError as e:
-                self.logger.error("❌ Failed to decode bytes: %s", str(e))
+                self.logger.error("Failed to decode bytes: %s", error_text(e))
                 return None
 
         store = KeyValueStoreFactory.create_store(
@@ -129,7 +130,7 @@ class Etcd3EncryptedKeyValueStore(KeyValueStore[T], Generic[T]):
             deserializer=deserialize,
             config=config,
         )
-        self.logger.debug("✅ ETCD store created successfully")
+        self.logger.debug("ETCD store created successfully")
         return store
 
     def _fence(self, key: str) -> KeyFence | None:
@@ -158,7 +159,7 @@ class Etcd3EncryptedKeyValueStore(KeyValueStore[T], Generic[T]):
             # Check if key exists
             existing_value = await self.store.get_key(key)
             if existing_value is not None and not overwrite:
-                self.logger.debug("⏭️ Skipping existing key: %s", key)
+                self.logger.debug("Skipping existing key: %s", key)
                 return False  # Key was not created (already exists)
 
             # Convert value to JSON string
@@ -172,7 +173,7 @@ class Etcd3EncryptedKeyValueStore(KeyValueStore[T], Generic[T]):
             else:
                 encrypted_value = value_json
 
-            self.logger.debug("🔒 Encrypted value for key %s", key)
+            self.logger.debug("Encrypted value for key %s", key)
 
             # Store the encrypted value
             # A secret's write compares the fence in the same store operation (a TTL write, which holds no lasting secret,
@@ -183,7 +184,7 @@ class Etcd3EncryptedKeyValueStore(KeyValueStore[T], Generic[T]):
             else:
                 success = await self.store.create_key(key, encrypted_value, overwrite, ttl)
             if success:
-                self.logger.debug("✅ Successfully stored encrypted key: %s", key)
+                self.logger.debug("Successfully stored encrypted key: %s", key)
 
                 # Verify the stored value
                 encrypted_stored_value = await self.store.get_key(key)
@@ -198,19 +199,19 @@ class Etcd3EncryptedKeyValueStore(KeyValueStore[T], Generic[T]):
                     stored_value = json.loads(processed_value) if isinstance(processed_value, str) else processed_value
 
                     if stored_value != value:
-                        self.logger.warning("⚠️ Verification failed for key: %s", key)
+                        self.logger.warning("Verification failed for key: %s", key)
                         return False
 
                 return True
             else:
-                self.logger.error("❌ Failed to store key: %s", key)
+                self.logger.error("Failed to store key: %s", key)
                 return False
 
         except KeyFenced:
             raise
         except Exception as e:
             self.logger.error(
-                "❌ Failed to store config value for key %s: %s", key, str(e)
+                "Failed to store config value for key %s: %s", key, error_text(e)
             )
             self.logger.exception("Detailed error:")
             return False
@@ -244,7 +245,7 @@ class Etcd3EncryptedKeyValueStore(KeyValueStore[T], Generic[T]):
                     )
                     return None
             else:
-                self.logger.debug(f"⚠️ No value found in ETCD for key: {key}")
+                self.logger.debug(f"No value found in ETCD for key: {key}")
                 return None
 
         except SecretUnavailable:
@@ -419,7 +420,7 @@ class Etcd3EncryptedKeyValueStore(KeyValueStore[T], Generic[T]):
                     decrypted_keys.append(decrypted_key)
 
             except Exception as e:
-                self.logger.debug(f"Skipping key due to error: {e}")
+                self.logger.debug(f"Skipping key due to error: {error_text(e)}")
                 continue
 
         return decrypted_keys
