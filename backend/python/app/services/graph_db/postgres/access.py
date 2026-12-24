@@ -57,7 +57,7 @@ HOLDER_COLLS = [*PRINCIPALS, "sourceAccounts"]
 
 
 def app_of_no_other_org(a: str, org: str) -> str:
-    """As ``cypher_app_of_no_other_org`` and ``aql_app_of_no_other_org`` (org_scope.py): app ``a``, which ``org`` links, does not name another org."""
+    """App ``a``, which ``org`` links, does not name another org. An org's links are in its own partition here, so one that names none is ``org``'s."""
     return f"coalesce({a}.doc->>'orgId', '') IN ('', {org})"
 
 

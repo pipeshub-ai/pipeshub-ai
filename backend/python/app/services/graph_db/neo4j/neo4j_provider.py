@@ -227,7 +227,6 @@ from app.services.graph_db.common.name_match import (
 from app.services.graph_db.common.org_scope import (
     cypher_agent_in_org,
     cypher_app_in_org,
-    cypher_app_of_no_other_org,
     cypher_app_org,
     cypher_group_or_role_of_org,
     cypher_principal_of_org,
@@ -282,6 +281,7 @@ from app.services.graph_db.common.utils import (
     EMAIL_NODES_MAX,
     ENTITY_CANDIDATE_SCAN_CAP,
     KB_LIST_FOLDERS_CAP,
+    NOBODYS_ORG,
     PATH_MAX_CANDIDATES,
     PERSON_ENTITY_TYPE,
     RECORD_UPDATE_DROPPED_FIELDS,
@@ -9293,9 +9293,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         app_ids: list[str] | None = None,
         transaction: str | None = None,
     ) -> list[dict]:
-        """Get all apps for an organization: those it links whose orgId names no other one"""
+        """Get all apps for an organization: those it links that are its own (``cypher_app_in_org``)"""
         try:
-            conditions = [cypher_app_of_no_other_org("app", "$org_id")]
+            conditions = [cypher_app_in_org("app", "$org_id")]
             if active_only:
                 conditions.append("app.isActive = true")
             if app_type is not None:
@@ -9354,16 +9354,33 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         """See the interface."""
         rows = await self.client.execute_query(
             """
-            MATCH (o:Organization)-[:ORG_APP_RELATION]->(app:App)
-            WHERE app.orgId IS NULL
-            WITH app, collect(DISTINCT o.id) AS orgs
-            FOREACH (_ IN CASE WHEN size(orgs) = 1 THEN [1] ELSE [] END | SET app.orgId = orgs[0])
-            RETURN sum(CASE WHEN size(orgs) = 1 THEN 1 ELSE 0 END) AS backfilled,
-                   sum(CASE WHEN size(orgs) > 1 THEN 1 ELSE 0 END) AS ambiguous
+            OPTIONAL MATCH (own:Organization) WHERE coalesce(own.isExternal, false) = false
+            WITH collect(own.id) AS orgs
+            // The one organization there has ever been: no person and no app names another.
+            WITH CASE WHEN size(orgs) = 1 AND NOT EXISTS { MATCH (p:User) WHERE NOT coalesce(p.orgId, '') IN ['', orgs[0]] }
+                           AND NOT EXISTS { MATCH (a:App) WHERE NOT coalesce(a.orgId, '') IN ['', orgs[0]] }
+                      THEN orgs ELSE [] END AS only
+            MATCH (app:App) WHERE coalesce(app.orgId, '') = ''
+            OPTIONAL MATCH (o:Organization)-[:ORG_APP_RELATION]->(app)
+            WITH only, app, collect(DISTINCT o.id) AS linked
+            OPTIONAL MATCH (u:User {userId: app.createdBy}) WHERE coalesce(u.orgId, '') <> ''
+            WITH only, app, linked, collect(DISTINCT u.orgId) AS homes
+            WITH app, linked, size(linked) = 1 AND size(homes) = 0 AS unchecked,
+                 [org IN CASE WHEN size(linked) = 0 THEN only ELSE linked END WHERE org IN homes] AS creators
+            WITH app, unchecked, size(linked) = 1 AS single, CASE WHEN unchecked THEN linked ELSE creators END AS owners
+            FOREACH (_ IN CASE WHEN size(owners) = 1 THEN [1] ELSE [] END | SET app.orgId = owners[0])
+            // The only link says nothing here, and every read of an app without an orgId goes by it: written down as nobody's.
+            FOREACH (_ IN CASE WHEN single AND size(owners) = 0 THEN [1] ELSE [] END | SET app.orgId = $nobody)
+            RETURN sum(CASE WHEN size(owners) = 1 THEN 1 ELSE 0 END) AS backfilled,
+                   collect(CASE WHEN size(owners) <> 1 THEN app.id END) AS unowned,
+                   collect(CASE WHEN unchecked THEN app.id END) AS unchecked
             """,
+            parameters={"nobody": NOBODYS_ORG},
         )
         row = (rows or [{}])[0]
-        return {"backfilled": row.get("backfilled") or 0, "ambiguous": row.get("ambiguous") or 0}
+        unowned = row.get("unowned") or []
+        return {"backfilled": row.get("backfilled") or 0, "ambiguous": len(unowned), "unowned": unowned,
+                "unchecked": row.get("unchecked") or []}
 
     async def normalize_folder_mime_types(self, batch_size: int = 1000) -> dict:
         """See the interface. One scan, committed in batches, then a check that
@@ -16091,7 +16108,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 query = f"""
                 MATCH (org:Organization {{id: $org_id}})-[r:{rel_type}]->(doc:{label})
                 WHERE doc.scope = $scope
-                AND {cypher_app_of_no_other_org("doc", "$org_id")}
+                AND {cypher_app_in_org("doc", "$org_id")}
                 AND toLower(trim(doc.name)) = $normalized_name
                 RETURN doc.id AS id
                 """
@@ -17482,10 +17499,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             raise MissingOrgContext("the org argument is required")
         try:
             # properties(): the client's result.data() turns a relationship into a (start, type, end) tuple, not its fields
-            query = """
-            MATCH (u:User {email: $user_email, orgId: $org_id})-[rel:USER_APP_RELATION]->(app:App {name: $service_type})
-            // the org's app: by orgId, or one written without it that the org links
-            WHERE app.orgId = $org_id OR ((app.orgId IS NULL OR app.orgId = "") AND EXISTS { (:Organization {id: $org_id})-[:ORG_APP_RELATION]->(app) })
+            query = f"""
+            MATCH (u:User {{email: $user_email, orgId: $org_id}})-[rel:USER_APP_RELATION]->(app:App {{name: $service_type}})
+            // the org's app: by orgId, or one written without it that the org alone links
+            WHERE {cypher_app_in_org("app", "$org_id")}
             RETURN properties(rel) AS rel, u.id AS from_id, app.id AS to_id
             LIMIT 1
             """
@@ -17529,10 +17546,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 CollectionNames.USER_APP_RELATION.value, {"syncState": state, "lastSyncUpdate": updated_timestamp}
             )
 
-            query = """
-            MATCH (u:User {email: $user_email, orgId: $org_id})-[rel:USER_APP_RELATION]->(app:App {name: $service_type})
-            // the org's app: by orgId, or one written without it that the org links
-            WHERE app.orgId = $org_id OR ((app.orgId IS NULL OR app.orgId = "") AND EXISTS { (:Organization {id: $org_id})-[:ORG_APP_RELATION]->(app) })
+            query = f"""
+            MATCH (u:User {{email: $user_email, orgId: $org_id}})-[rel:USER_APP_RELATION]->(app:App {{name: $service_type}})
+            // the org's app: by orgId, or one written without it that the org alone links
+            WHERE {cypher_app_in_org("app", "$org_id")}
             SET rel.syncState = $state, rel.lastSyncUpdate = $updated_timestamp
             RETURN properties(rel) AS rel, u.id AS from_id, app.id AS to_id
             """
@@ -23014,7 +23031,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 query = f"""
                 MATCH (org:Organization {{id: $org_id}})-[r:{rel_type}]->(doc:{label})
                 WHERE doc.scope = $scope
-                AND {cypher_app_of_no_other_org("doc", "$org_id")}
+                AND {cypher_app_in_org("doc", "$org_id")}
                 AND toLower(trim(doc.name)) = $normalized_name
                 AND {cypher_app_not_deleting("doc")}
                 {exclude_filter}
@@ -23237,7 +23254,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             conditions = [
                 "doc.id IS NOT NULL",
                 f"EXISTS {{ MATCH (:{org_label} {{id: $org_id}})-[:{org_rel}]->(doc) }}",
-                cypher_app_of_no_other_org("doc", "$org_id"),
+                cypher_app_in_org("doc", "$org_id"),
                 "(doc.scope = $team_scope OR doc.createdBy = $user_id)",
             ]
             params = {"org_id": org_id, "team_scope": "team", "user_id": user_id}
@@ -23678,7 +23695,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             MATCH (n:{label})
             WHERE n.id IS NOT NULL
               AND EXISTS {{ MATCH (:{org_label} {{id: $org_id}})-[:{org_rel}]->(n) }}
-              AND {cypher_app_of_no_other_org("n", "$org_id")}
+              AND {cypher_app_in_org("n", "$org_id")}
               AND (
                 n.scope = $team_scope OR
                 (n.scope = $personal_scope AND n.createdBy = $user_id)

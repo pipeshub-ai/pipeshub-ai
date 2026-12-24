@@ -6,10 +6,19 @@ from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.error_class import error_text
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
+_MAX_NAMED = 200
+
+
+def _ids(found: list[str] | None) -> str:
+    """The ids as one log line names them."""
+    found = found or []
+    return ", ".join(found[:_MAX_NAMED]) + (f" and {len(found) - _MAX_NAMED} more" if len(found) > _MAX_NAMED else "")
+
 
 class AppOrgIdMigrationService:
     """Stamps ``orgId`` on Apps created before connector instances carried one
-    (July 2026), from the organization's ORG_APP_RELATION edge. Every org filter
+    (July 2026), from the organization's ORG_APP_RELATION edge and its
+    creator's account. Every org filter
     on Apps (the connector lists, the connector gate, the access check) would
     otherwise drop those connectors on an upgraded install.
 
@@ -26,7 +35,8 @@ class AppOrgIdMigrationService:
     async def _is_migration_already_done(self) -> bool:
         try:
             flag = await self.config_service.get_config(self.MIGRATION_FLAG_KEY)
-            return bool(flag and flag.get("done") is True)
+            # A run from before the creator and the unlinked were looked at (it stored a count and no byCreator) is made once more.
+            return bool(flag and flag.get("done") is True and ("ambiguous" not in flag or flag.get("byCreator")))
         except SecretUnavailable:
             raise
         except Exception as e:
@@ -48,10 +58,15 @@ class AppOrgIdMigrationService:
         ambiguous = (result or {}).get("ambiguous", 0)
         if ambiguous:
             self.logger.warning(
-                f"{ambiguous} App(s) without orgId are linked to several organizations; left unset"
+                f"Connectors whose organization is not certain are left to nobody: {_ids(result.get('unowned'))}. "
+                "To give one to an organization, set orgId on its App in the graph database to that organization's id."
+            )
+        if unchecked := (result or {}).get("unchecked"):
+            self.logger.warning(
+                f"Connectors given to the only organization that links them, whose creator has no account any more: {_ids(unchecked)}"
             )
         try:
-            await self.config_service.update_config(self.MIGRATION_FLAG_KEY, lambda _current: {"done": True, "backfilled": backfilled, "ambiguous": ambiguous,
+            await self.config_service.update_config(self.MIGRATION_FLAG_KEY, lambda _current: {"done": True, "backfilled": backfilled, "ambiguous": ambiguous, "byCreator": True,
                  "timestamp": get_epoch_timestamp_in_ms()})
         except Exception as e:
             self.logger.warning(f"Failed to set the App orgId migration flag: {error_text(e)}; it will re-run (harmlessly)")

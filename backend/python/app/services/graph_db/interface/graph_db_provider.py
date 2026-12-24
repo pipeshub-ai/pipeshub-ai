@@ -9177,8 +9177,16 @@ class IGraphDBProvider(ABC):
     async def backfill_app_org_ids(self) -> dict:
         """Give every App without an ``orgId`` the id of the one organization
         linked to it, so the org filters on Apps keep connectors created before
-        Apps carried one. Returns ``{"backfilled": n, "ambiguous": m}``: an App
-        linked from several organizations is left alone and counted."""
+        Apps carried one. The account of its creator (``createdBy``) must not say
+        otherwise: when it is in other organizations only, the App is marked as
+        nobody's (``NOBODYS_ORG``). One that several organizations link gets the id
+        of the only one of them its creator has an account in, or is left alone.
+        One that none links gets the only organization there has ever been (no
+        other of our own, active or not, and none that a person or App names),
+        when its creator has an account there.
+        Returns ``{"backfilled": n, "ambiguous": m, "unowned": [app ids],
+        "unchecked": [app ids]}``: the ``m`` Apps with no certain owner, and those
+        given to the one that links them whose creator has no account."""
         raise NotImplementedError
 
     async def relink_classified_departments(self, org_id: str, batch_size: int = 500) -> dict:

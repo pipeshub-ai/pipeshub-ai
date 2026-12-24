@@ -1532,8 +1532,8 @@ class IdentityMixin(PgBase):
         know = await self._agent_targets(agent_ids, "agentHasKnowledge", "agentKnowledge", transaction)
         ids = sorted({k.get("connectorId") for ks in know.values() for k in ks if k.get("connectorId")})
         apps = {r["id"]: _doc(r["doc"]) for r in await self._id_rows(
-            "/* pipeshub:graph.agent_knowledge_apps */ SELECT id, doc FROM graph.nodes a WHERE org_id = $1 AND coll = 'apps' AND id = ANY($2::text[]) AND "
-            + access_sql.app_of_no_other_org("a", "$1"), [current_org_id(), ids], transaction)} if ids else {}
+            "/* pipeshub:graph.agent_knowledge_apps */ SELECT id, doc FROM graph.nodes a WHERE org_id = $1 AND coll = 'apps' AND id = ANY($2::text[]) AND __OF_NO_OTHER_ORG__".replace(
+                "__OF_NO_OTHER_ORG__", access_sql.app_of_no_other_org("a", "$1")), [current_org_id(), ids], transaction)} if ids else {}
         for aid, ks in know.items():
             for k in ks:
                 raw, cid = k.get("filters"), k.get("connectorId")

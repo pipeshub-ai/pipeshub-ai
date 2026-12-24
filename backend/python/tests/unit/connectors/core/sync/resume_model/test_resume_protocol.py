@@ -53,7 +53,7 @@ async def test_an_event_whose_licence_is_gone_is_dropped_and_one_nobody_can_chec
 
 async def test_an_event_without_a_licence_is_not_checked_and_not_fenced(service) -> None:
     redeem, fence = AsyncMock(return_value=False), AsyncMock(return_value=False)
-    service.graph_provider.get_document = AsyncMock(return_value={"_key": "c1", "status": "IDLE"})
+    service.graph_provider.get_document = AsyncMock(return_value={"_key": "c1", "orgId": "o", "status": "IDLE"})
     with installed_stub() as stub, patch("app.connectors.services.event_service.redeem_licence", redeem), \
             patch("app.connectors.services.event_service.begin_licence", fence), \
             patch.object(service, "_ensure_connector", AsyncMock(return_value=MagicMock())):
@@ -84,7 +84,7 @@ async def _licensed(service, doc, payload_extra=None, *, update=None):
 
 
 async def test_the_first_delivery_of_a_licence_fences_the_row_before_the_prep_and_the_spawn(service) -> None:
-    result, calls = await _licensed(service, {"_key": "c1", "status": "IDLE"}, {"fullSync": True})
+    result, calls = await _licensed(service, {"_key": "c1", "orgId": "o", "status": "IDLE"}, {"fullSync": True})
     assert result is True
     assert calls[:1] == ["fence"] and calls.index("fence") < calls.index("prep") < calls.index("spawn"), calls
     args = service.graph_provider.update_node_fields_if_match.await_args.args
@@ -98,12 +98,12 @@ async def test_a_second_delivery_of_the_same_licence_is_dropped_by_the_row(servi
 
 
 async def test_a_delivery_that_loses_the_race_for_the_row_is_dropped(service) -> None:
-    result, calls = await _licensed(service, {"_key": "c1", "status": "IDLE"}, update=AsyncMock(return_value=False))
+    result, calls = await _licensed(service, {"_key": "c1", "orgId": "o", "status": "IDLE"}, update=AsyncMock(return_value=False))
     assert result is True and calls == [], "a zombie consumer and its successor race on one row: one wins"
 
 
 async def test_a_row_that_cannot_be_written_redelivers_the_event(service) -> None:
-    result, calls = await _licensed(service, {"_key": "c1", "status": "IDLE"}, update=AsyncMock(side_effect=RuntimeError("graph down")))
+    result, calls = await _licensed(service, {"_key": "c1", "orgId": "o", "status": "IDLE"}, update=AsyncMock(side_effect=RuntimeError("graph down")))
     assert result is False and calls == []
 
 
@@ -416,7 +416,7 @@ async def test_the_stale_syncing_repair_fires_for_a_crash_between_the_first_stat
 
 async def test_two_deliveries_that_both_read_the_row_before_either_writes_start_exactly_one() -> None:
     """The fence is the row's own compare-and-set, not a read followed by a write."""
-    row: dict = {"_key": "c1", "status": "IDLE"}
+    row: dict = {"_key": "c1", "orgId": "o", "status": "IDLE"}
     both_read = asyncio.Barrier(2)
     reads = [0]
 
@@ -489,7 +489,7 @@ def test_a_redeemed_licence_is_never_given_back_as_not_started() -> None:
 
 async def test_a_start_that_fails_after_the_fence_releases_the_token_so_the_redelivery_retries(service) -> None:
     """The lock write raises after the row was fenced: the event is redelivered, and its licence (redeemed again) can begin the start."""
-    row: dict = {"_key": "c1", "status": "IDLE"}
+    row: dict = {"_key": "c1", "orgId": "o", "status": "IDLE"}
 
     async def get_document(*a, **k):
         return dict(row)

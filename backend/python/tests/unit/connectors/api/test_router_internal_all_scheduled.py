@@ -32,8 +32,8 @@ from app.connectors.api.router import (
 )
 from app.core import org_context
 from app.core.org_context import OrgContext, bind, current_or_system
+from app.services.graph_db.common.utils import NOBODYS_ORG
 from app.utils.encryption.encryption_service import SecretUnavailable
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -90,7 +90,13 @@ def _active_doc(connector_id: str, connector_type: str, created_by: str = "user-
         "type": connector_type,
         "isActive": True,
         "createdBy": created_by,
+        "orgId": "org-1",
     }
+
+
+def _legacy_doc(connector_id: str, connector_type: str = "Jira") -> dict:
+    """An app written before apps carried ``orgId``."""
+    return {k: v for k, v in _active_doc(connector_id, connector_type).items() if k != "orgId"}
 
 
 def _scheduled_sync(interval_minutes: int = 30) -> dict:
@@ -209,7 +215,7 @@ class TestFetchConnectorSyncBlock:
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(side_effect=SecretUnavailable("/services/connectors/conn-1/config", "tag_failure"))
 
-        state = await _connector_schedule_state("conn-1", graph, config_service, None, MagicMock())
+        state = await _connector_schedule_state("conn-1", graph, lambda _org: config_service, MagicMock())
 
         assert state["unreadable"] is True and state["sync"] is None
 
@@ -453,16 +459,17 @@ class TestAllScheduledOrgOwnership:
         }
 
     @pytest.mark.asyncio
-    async def test_legacy_doc_without_org_falls_back_to_first_org(self) -> None:
+    async def test_legacy_doc_that_no_org_links_is_not_listed(self) -> None:
         request = _make_request(
             orgs=[{"_key": "org-1"}],
-            page_docs=[_active_doc("conn-1", "Confluence")],
+            page_docs=[_legacy_doc("conn-1", "Confluence")],
             sync_configs=[_scheduled_sync()],
         )
+        request.app.state.graph_provider.get_edges_to_node = AsyncMock(return_value=[])
 
         result = await get_all_scheduled_connector_instances_internal(request, page=1, limit=50)
 
-        assert result["items"][0]["orgId"] == "org-1"
+        assert result["items"] == [] and result["partial"] is False
 
 
 # ---------------------------------------------------------------------------
@@ -568,7 +575,7 @@ class TestListedConnectors:
 
     @pytest.mark.asyncio
     async def test_a_legacy_connector_is_listed_under_the_org_its_edge_names(self) -> None:
-        legacy = {k: v for k, v in _active_doc("c-old", "Web").items() if k != "orgId"}
+        legacy = _legacy_doc("c-old", "Web")
         request = self._request(docs={"c-old": legacy, "c-lost": legacy, "c-err": legacy}, configs={})
         gp = request.app.state.graph_provider
         gp.get_all_orgs = AsyncMock(return_value=[{"_key": "org-first"}])
@@ -586,7 +593,7 @@ class TestListedConnectors:
 
         items = {i["connectorId"]: i for i in result["items"]}
         assert items["c-old"]["orgId"] == "org-b"
-        assert items["c-lost"]["orgId"] == "org-first", "no edge: the first org, as before"
+        assert items["c-lost"] == {"connectorId": "c-lost", "missing": True}, "no edge: it is no org's"
         assert items["c-err"] == {"connectorId": "c-err", "unreadable": True}
 
 
@@ -639,7 +646,7 @@ class _Graph:
         edge = self.edges.get(node_id.rsplit("/", 1)[-1])
         if isinstance(edge, Exception):
             raise edge
-        orgs = [edge] if isinstance(edge, str) else edge or []  # no edge: the first org on both paths
+        orgs = [edge] if isinstance(edge, str) else edge or []
         return [{"_from": f"organizations/{org}"} for org in orgs]
 
 
@@ -679,17 +686,20 @@ class TestAllScheduledPerOrg:
         assert result["partial"] is True and result["failedOrgs"] == [ORG_A]
 
     @pytest.mark.asyncio
-    async def test_an_app_without_an_org_is_listed_once_under_the_first_org(self) -> None:
-        graph = _Graph(scoped=False, apps=[_active_doc("legacy", "Jira")])
+    async def test_an_app_without_an_org_that_no_org_links_is_scheduled_for_none(self) -> None:
+        graph = _Graph(scoped=False, apps=[_legacy_doc("legacy")])
+        request = _graph_request(graph)
 
         with bind(SWEEP_TOKEN):
-            result = await get_all_scheduled_connector_instances_internal(_graph_request(graph), page=1, limit=50)
+            listed = await get_all_scheduled_connector_instances_internal(request, page=1, limit=50)
+            by_id = await get_all_scheduled_connector_instances_internal(request, page=1, limit=50, connector_ids="legacy")
 
-        assert [(i["connectorId"], i["orgId"]) for i in result["items"]] == [("legacy", ORG_A)]
+        assert listed["items"] == [] and listed["partial"] is False
+        assert by_id["items"] == [{"connectorId": "legacy", "missing": True}]
 
     @pytest.mark.asyncio
     async def test_an_app_without_an_org_goes_to_the_org_its_edge_names_on_both_paths(self) -> None:
-        graph = _Graph(scoped=False, apps=[_active_doc("legacy", "Jira")])
+        graph = _Graph(scoped=False, apps=[_legacy_doc("legacy")])
         graph.edges["legacy"] = ORG_B
         request = _graph_request(graph)
 
@@ -701,21 +711,23 @@ class TestAllScheduledPerOrg:
         assert [i["orgId"] for i in by_id["items"]] == [ORG_B]
 
     @pytest.mark.asyncio
-    async def test_an_app_without_an_org_that_two_orgs_link_goes_to_the_one_that_is_active_on_both_paths(self) -> None:
-        graph = _Graph(scoped=False, apps=[_active_doc("legacy", "Jira")])
-        graph.edges["legacy"] = [ORG_B, ORG_A]
+    @pytest.mark.parametrize("stored", [{}, {"orgId": NOBODYS_ORG}])
+    async def test_a_connector_whose_owner_is_not_certain_is_scheduled_for_no_org(self, stored: dict) -> None:
+        graph = _Graph(scoped=False, apps=[{**_legacy_doc("legacy"), **stored}])
+        graph.edges["legacy"] = ORG_A if stored else [ORG_B, ORG_A]
         request = _graph_request(graph)
 
-        for deleted, expected in (((), ORG_B), ((ORG_B,), ORG_A)):
+        for deleted in ((), (ORG_B,)):
             graph.inactive = set(deleted)
             with bind(SWEEP_TOKEN):
                 listed = await get_all_scheduled_connector_instances_internal(request, page=1, limit=50)
                 by_id = await get_all_scheduled_connector_instances_internal(request, page=1, limit=50, connector_ids="legacy")
-            assert [i["orgId"] for i in listed["items"]] == [i["orgId"] for i in by_id["items"]] == [expected]
+            assert listed["items"] == []
+            assert by_id["items"] == [{"connectorId": "legacy", "missing": True}]
 
     @pytest.mark.asyncio
     async def test_an_app_whose_edge_names_a_deleted_org_is_not_scheduled(self) -> None:
-        graph = _Graph(scoped=False, apps=[_active_doc("legacy", "Jira")])
+        graph = _Graph(scoped=False, apps=[_legacy_doc("legacy")])
         graph.edges["legacy"] = ORG_B
         graph.inactive.add(ORG_B)
 
@@ -726,7 +738,7 @@ class TestAllScheduledPerOrg:
 
     @pytest.mark.asyncio
     async def test_a_failed_edge_read_holds_the_app_back_and_marks_the_listing_partial(self) -> None:
-        graph = _Graph(scoped=False, apps=[_active_doc("legacy", "Jira")])
+        graph = _Graph(scoped=False, apps=[_legacy_doc("legacy")])
         graph.edges["legacy"] = RuntimeError("graph did not answer")
 
         with bind(SWEEP_TOKEN):
@@ -748,8 +760,8 @@ class TestAllScheduledPerOrg:
 
     @pytest.mark.asyncio
     async def test_an_app_without_an_org_waits_while_its_org_cannot_be_read(self) -> None:
-        # Listed under the next org instead, a repair would move its schedule to an org a lookup by id does not give it.
-        graph = _Graph(scoped=False, apps=[_active_doc("legacy", "Jira")])
+        graph = _Graph(scoped=False, apps=[_legacy_doc("legacy")])
+        graph.edges["legacy"] = ORG_A
         graph.broken.add(ORG_A)
 
         with bind(SWEEP_TOKEN):
@@ -760,7 +772,8 @@ class TestAllScheduledPerOrg:
 
     @pytest.mark.asyncio
     async def test_an_app_without_an_org_gets_the_same_org_listed_and_looked_up(self) -> None:
-        graph = _Graph(scoped=False, apps=[_active_doc("legacy", "Jira")])
+        graph = _Graph(scoped=False, apps=[_legacy_doc("legacy")])
+        graph.edges["legacy"] = ORG_B
         graph.inactive.add(ORG_A)
         request = _graph_request(graph)
 
@@ -768,13 +781,12 @@ class TestAllScheduledPerOrg:
             listed = await get_all_scheduled_connector_instances_internal(request, page=1, limit=50)
             by_id = await get_all_scheduled_connector_instances_internal(request, page=1, limit=50, connector_ids="legacy")
 
-        # A deleted org is not listed, so neither path falls back to it.
         assert [i["orgId"] for i in listed["items"]] == [i["orgId"] for i in by_id["items"]] == [ORG_B]
 
     @pytest.mark.asyncio
     async def test_an_app_without_an_org_is_listed_under_the_org_holding_it_while_another_org_fails(self) -> None:
         # A partitioned store answers it for its own org only: an earlier org's failure is no reason to hold it back.
-        graph = _Graph(scoped=True, apps=[_active_doc("legacy", "Jira")])
+        graph = _Graph(scoped=True, apps=[_legacy_doc("legacy")])
         graph.holder["legacy"] = ORG_B
         graph.broken.add(ORG_A)
 
@@ -865,7 +877,7 @@ class TestSettingsAreReadInTheConnectorsOrg:
 
     @pytest.mark.asyncio
     async def test_a_legacy_connector_is_read_in_the_org_its_edge_names(self) -> None:
-        graph = _Graph(scoped=False, apps=[_active_doc("legacy", "Jira")])
+        graph = _Graph(scoped=False, apps=[_legacy_doc("legacy")])
         graph.edges["legacy"] = ORG_B
         store = _SettingsByOrg({(ORG_B, "legacy"): _scheduled_sync(15)})
         request = _graph_request(graph)

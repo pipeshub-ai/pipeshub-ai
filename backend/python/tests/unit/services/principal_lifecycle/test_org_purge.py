@@ -12,6 +12,7 @@ from app.config.constants.arangodb import CollectionNames, Connectors, ProgressS
 from app.connectors.services.connector_intents import ConnectorIntentStore
 from app.connectors.sources.local_repo import store as local_repo_store
 from app.modules.indexing.deleted_org import ORG_DELETED_REASON
+from app.services.graph_db.common.utils import NOBODYS_ORG
 from app.services.principal_lifecycle import org_purge
 from app.services.principal_lifecycle.org_purge import OrgPurgeDeps, purge_org
 from app.services.principal_lifecycle.purge_results import (
@@ -62,7 +63,10 @@ class Graph:
         return [r for r in self.records if all(r.get(k) == v for k, v in wanted.items())]
 
     async def get_document(self, key, collection, raise_on_error=False) -> dict | None:
-        assert collection == CollectionNames.ORGS.value and raise_on_error
+        assert raise_on_error
+        if collection == CollectionNames.APPS.value:
+            return next((dict(a) for a in self.apps if a["_key"] == key), None)
+        assert collection == CollectionNames.ORGS.value
         return self.org
 
     async def has_nodes_by_filters(self, collection, filters) -> bool:
@@ -78,6 +82,10 @@ class Graph:
         if self.links is None:
             raise RuntimeError("the links cannot be read")
         return [{"from_id": org} for org in self.links.get(node_id.partition("/")[2], ["o1"])]
+
+    async def get_edges_from_node(self, node_id, collection, *, raise_on_error) -> list[dict]:
+        assert node_id.startswith("organizations/") and collection == CollectionNames.ORG_APP_RELATION.value and raise_on_error
+        return [{"_to": f"apps/{a['_key']}"} for a in self.apps]
 
     async def update_node(self, key, collection, updates) -> bool:
         if collection == CollectionNames.APPS.value:
@@ -341,7 +349,8 @@ async def test_what_names_no_org_and_another_org_links_too_is_not_erased(tmp_pat
     first = await purge_org(deps, "o1", dry_run=False, connectors_in_graph=in_graph)
 
     assert {a["_key"] for a in graph.apps if a.get("orgId") == "o1"} == {"own", "ownKb"}
-    assert not any("orgId" in a for a in graph.apps if a["_key"].startswith("shared"))
+    # Left to nobody before this org's link goes: linked by the other org alone, it would become that org's.
+    assert [a["orgId"] for a in graph.apps if a["_key"].startswith("shared")] == [NOBODYS_ORG, NOBODYS_ORG]
     if not in_graph:
         assert first["reason"] == "connectors" and first["pending"] == 1
         assert [c.args[1]["_key"] for c in deps.request_connector_delete.await_args_list] == ["own"]

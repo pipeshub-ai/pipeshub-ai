@@ -17,6 +17,7 @@ from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
 from app.services.artifact_registry.access import AccessPolicy
 from app.services.artifact_registry.models import Actor
 from app.services.cache.interface import NoopAccessibleRecordsCache
+from app.services.graph_db.common.utils import NOBODYS_ORG
 from app.utils.chat_helpers import accessible_node_ids
 
 from .fixture_graph import _node, app, bt, ip, nr, perm, rec, rg, user_app
@@ -145,6 +146,89 @@ async def test_a_connector_from_before_org_ids_gets_its_org_from_the_backfill(pr
     assert (await provider.backfill_app_org_ids())["backfilled"] == 0
 
 
+async def test_a_connector_that_two_orgs_link_is_its_creators_or_nobodys(provider) -> None:
+    """Several organizations link a connector that names none: it gets the only one of them its creator has an account in,
+    whether or not the creator has another account elsewhere. Any other is in neither organization's lists."""
+    suffix = uuid.uuid4().hex[:8]
+    mine, theirs, elsewhere = (f"org-{x}-{suffix}" for x in ("i", "j", "k"))
+    accounts = {"here": (mine,), "away": (mine, elsewhere), "both": (mine, theirs), "stranger": (elsewhere,), "gone": ()}
+    owned, unowned = {"here", "away"}, {"both", "stranger", "gone", "unnamed"}
+    apps = {who: f"app-{who}-{suffix}" for who in owned | unowned}
+    await provider.batch_upsert_nodes(
+        [{"_key": org, "name": org, "accountType": "enterprise", "isActive": True, "createdAtTimestamp": TS}
+         for org in (mine, theirs, elsewhere)], collection=CollectionNames.ORGS.value,
+    )
+    await provider.batch_upsert_nodes(
+        [{"_key": f"{who}-{org}", "userId": f"{who}-{suffix}", "orgId": org, "email": f"{who}-{org}@example.com", "isActive": True,
+          "createdAtTimestamp": TS} for who, orgs in accounts.items() for org in orgs], collection=CollectionNames.USERS.value,
+    )
+    await provider.batch_upsert_nodes(
+        [{"_key": key, "name": f"{who} {suffix}", "type": Connectors.POSTGRESQL.value, "appGroup": "Database", "scope": "team", "isActive": True,
+          "createdAtTimestamp": TS, **({} if who == "unnamed" else {"createdBy": f"{who}-{suffix}"})} for who, key in apps.items()],
+        collection=CollectionNames.APPS.value,
+    )
+    await provider.batch_create_edges(
+        [{"from_id": org, "from_collection": CollectionNames.ORGS.value, "to_id": key, "to_collection": CollectionNames.APPS.value,
+          "createdAtTimestamp": TS} for org in (mine, theirs) for key in apps.values()], collection=CollectionNames.ORG_APP_RELATION.value,
+    )
+
+    async def listed(org: str) -> list[set[str]]:
+        page, total = await provider.get_filtered_connector_instances(
+            collection=CollectionNames.APPS.value, edge_collection=CollectionNames.ORG_APP_RELATION.value,
+            org_id=org, user_id="u-1", scope="team", search=suffix, limit=50, is_admin=True,
+        )
+        assert total == len(page)
+        own = await provider.get_user_connector_instances(
+            collection=CollectionNames.APPS.value, user_id="u-1", org_id=org, team_scope="team", personal_scope="personal",
+        )
+        return [{a.get("_key") or a.get("id") for a in rows} for rows in (page, own, await provider.get_org_apps(org, raise_on_error=True))]
+
+    assert await listed(mine) == await listed(theirs) == [set()] * 3
+
+    result = await provider.backfill_app_org_ids()
+    assert {apps[who] for who in unowned} <= set(result["unowned"]) and not {apps[who] for who in owned} & set(result["unowned"])
+    assert await listed(mine) == [{apps[who] for who in owned}] * 3
+    assert await listed(theirs) == [set()] * 3
+    for who, key in apps.items():
+        doc = await provider.get_document(key, CollectionNames.APPS.value, raise_on_error=True)
+        assert doc.get("orgId") == (mine if who in owned else None), who
+
+
+async def test_a_connector_that_one_org_links_is_checked_against_its_creator(provider) -> None:
+    """The only link is not proof: another org's may have gone with that org. The creator's account in the linking org confirms it, an
+    account only elsewhere refutes it, and no account at all leaves the link standing, named in the result."""
+    suffix = uuid.uuid4().hex[:8]
+    mine, elsewhere = f"org-l-{suffix}", f"org-m-{suffix}"
+    accounts = {"here": (mine,), "both": (mine, elsewhere), "away": (elsewhere,), "gone": (), "unlinked": (mine,)}
+    apps = {who: f"app-{who}-{suffix}" for who in accounts}
+    await provider.batch_upsert_nodes(
+        [{"_key": org, "name": org, "accountType": "enterprise", "isActive": True, "createdAtTimestamp": TS} for org in (mine, elsewhere)],
+        collection=CollectionNames.ORGS.value,
+    )
+    await provider.batch_upsert_nodes(
+        [{"_key": f"{who}-{org}", "userId": f"{who}-{suffix}", "orgId": org, "email": f"{who}-{org}@example.com", "isActive": True,
+          "createdAtTimestamp": TS} for who, orgs in accounts.items() for org in orgs], collection=CollectionNames.USERS.value,
+    )
+    await provider.batch_upsert_nodes(
+        [{"_key": key, "name": key, "type": Connectors.POSTGRESQL.value, "appGroup": "Database", "scope": "team", "isActive": True,
+          "createdAtTimestamp": TS, "createdBy": f"{who}-{suffix}"} for who, key in apps.items()], collection=CollectionNames.APPS.value,
+    )
+    await provider.batch_create_edges(
+        [{"from_id": mine, "from_collection": CollectionNames.ORGS.value, "to_id": key, "to_collection": CollectionNames.APPS.value,
+          "createdAtTimestamp": TS} for who, key in apps.items() if who != "unlinked"], collection=CollectionNames.ORG_APP_RELATION.value,
+    )
+
+    result = await provider.backfill_app_org_ids()
+
+    assert {apps["away"], apps["unlinked"]} <= set(result["unowned"]) and apps["gone"] in result["unchecked"]
+    assert not {apps[who] for who in ("here", "both", "gone")} & set(result["unowned"])
+    assert not {apps[who] for who in ("here", "both", "away", "unlinked")} & set(result["unchecked"])
+    stored = {who: (await provider.get_document(key, CollectionNames.APPS.value, raise_on_error=True)).get("orgId") for who, key in apps.items()}
+    assert stored == {"here": mine, "both": mine, "gone": mine, "away": NOBODYS_ORG, "unlinked": None}
+    listed = {a.get("_key") or a.get("id") for a in await provider.get_org_apps(mine, raise_on_error=True)}
+    assert listed == {apps[who] for who in ("here", "both", "gone")}
+
+
 async def test_every_gate_entry_point_admits_the_same_apps(provider, neo4j_settings, arango_settings) -> None:
     """The connector gate has one definition: the hub (v3 and v2 contexts), the
     connector list for agents and the containers all see the same Apps. Through
@@ -199,7 +283,7 @@ async def test_the_connectors_page_lists_a_limited_connector_for_whom_its_limit_
     ``/user-access/mine`` (``get_filtered_connector_instances``) for a member: a limited connector only when it is of the request's org
     and its limit names them (CREATOR its creator, with no link to it either, ORG a member by the edge to that org, any other value nobody); an unlimited one as before. The limit is weighed on the person's own node in the request org only (its orgId names
     it): ``eve``'s own orgId is this org but her membership edge is to another, ``uone`` is the reverse, and neither gets the ORG
-    connector (RULE-L23/L24). With the limit not applied (an admin) every one is listed."""
+    connector (RULE-L23/L24). With the limit not applied (an admin) every one of the org is listed."""
     suffix = uuid.uuid4().hex[:8]
     org, other = f"org-n-{suffix}", f"org-o-{suffix}"
     arango = provider.__class__.__name__.startswith("Arango")
@@ -241,7 +325,8 @@ async def test_the_connectors_page_lists_a_limited_connector_for_whom_its_limit_
         assert total == len(page)
         return ({local[a.get("_key") or a.get("id")] for a in mine}, {local[a.get("_key") or a.get("id")] for a in page})
 
-    team = {"open", "byAnn", "orgWide", "cleared", "foreign"} | (set() if arango else {"junk"})
+    # "foreign" names the other org, so it is in none of this org's lists, limit applied or not, although this org links it.
+    team = {"open", "byAnn", "orgWide", "cleared"} | (set() if arango else {"junk"})
     expected = {
         "ann": {"open", "byAnn", "orgWide", "cleared", "annPersonal"},
         "bob": {"open", "orgWide", "cleared"},
@@ -251,8 +336,7 @@ async def test_the_connectors_page_lists_a_limited_connector_for_whom_its_limit_
     for user, names in expected.items():
         assert await listed(user, limited=True) == (names, names), user
         everything = team | ({"annPersonal"} if user == "ann" else set())
-        # ArangoDB's filtered list also keeps out an app stamped with another org (the orgId filter before the limit)
-        assert await listed(user, limited=False) == (everything, everything - ({"foreign"} if arango else set())), user
+        assert await listed(user, limited=False) == (everything, everything), user
 
 
 async def test_a_limited_connector_is_judged_on_the_persons_node_in_the_request_org(

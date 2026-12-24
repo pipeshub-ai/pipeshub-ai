@@ -41,6 +41,7 @@ from app.connectors.core.sync import licence_lift
 from app.harness.knowledge.service import KnowledgePublications
 from app.models.entities import AppUserGroup
 from app.services.graph_db.common.utils import (
+    NOBODYS_ORG,
     held_by_another_org,
     org_id_from_app_edge,
 )
@@ -1196,8 +1197,8 @@ async def test_erasing_an_org_leaves_a_connector_that_names_another_org_in_place
 async def test_erasing_an_org_leaves_what_names_no_org_and_another_org_links_too(
     sync: _Sync, in_graph: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A connector and a collection that name no org, linked by the erased org and another one, stay as they are with all they hold; those
-    that only the erased org links go, also when a pass that stopped part way had removed their link."""
+    """A connector and a collection that name no org, linked by the erased org and another one, stay with all they hold and become nobody's: the
+    other org, whose link is then the only one, neither lists nor runs them. Those that only the erased org links go, also when a pass that stopped part way had removed their link."""
     graph, org_id, now = sync.graph, sync.org_id, sync.now
     run, kb, slack = uuid.uuid4().hex[:10], Connectors.KNOWLEDGE_BASE.value, Connectors.SLACK_WORKSPACE.value
     other = f"org-other-{run}"
@@ -1275,10 +1276,11 @@ async def test_erasing_an_org_leaves_what_names_no_org_and_another_org_links_too
         assert await graph.get_document(f"{org_id}-{own}", RECORDS) is None and await graph.get_document(f"{org_id}-{shared}", RECORDS) is None
         for key in (shared, shared_kb):
             left = await graph.get_document(key, apps)
-            assert left is not None and left["isActive"] is True and left.get("status") != "DELETING" and not left.get("orgId")
+            assert left is not None and left["isActive"] is True and left.get("status") != "DELETING" and left["orgId"] == NOBODYS_ORG
+            assert await held_by_another_org(graph, key, left, other)
             assert await graph.get_document(f"{other}-{key}", RECORDS) is not None
             assert await graph.get_document(f"role-{key}", roles) is not None
-            assert await org_id_from_app_edge(graph, key, raise_on_error=True) == other
+            assert await graph.get_org_apps(other, active_only=False, raise_on_error=True) == []
     finally:
         await graph.delete_nodes_and_edges([f"{org}-{key}" for org in (other, org_id) for key in keys], RECORDS)
         await graph.delete_nodes_and_edges([f"role-{key}" for key in keys], roles)

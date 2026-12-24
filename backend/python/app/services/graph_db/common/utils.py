@@ -15,6 +15,7 @@ from app.config.constants.arangodb import (
     OriginTypes,
     RecordRelations,
 )
+from app.core.org_context import org_of
 from app.models.source_dates import (
     DATE_ONLY_FIELDS,
     SOURCE_VERSION_TIME_FIELD,
@@ -1281,27 +1282,32 @@ async def org_id_from_app_edge(
     return orgs[0] if len(orgs) == 1 else None
 
 
+#: The ``orgId`` of an app whose organisation is not certain: no organisation has it, so the app is in nobody's list and
+#: nobody runs or deletes it. An operator who knows the owner writes the owner's id instead.
+NOBODYS_ORG = "nobody"
+
+
 async def run_org_from_app_edge(graph_provider: "IGraphDBProvider", app_id: str) -> str | None:
-    """The org a schedule or a settings upgrade of an app that stores no ``orgId`` runs under: the first that links it, or,
-    when several do, the first of them that is active, so the app keeps running for the others when one is deleted. It never
-    decides who may open, change or delete the app (``org_id_from_app_edge``). Raises a failed read."""
+    """The org a schedule, a sync or a settings upgrade of an app that stores no ``orgId`` runs under: the one that links
+    it. None when none does and ``NOBODYS_ORG`` when several do: it runs for no org then. Raises a failed read."""
     orgs = await app_linking_orgs(graph_provider, app_id)
-    if len(orgs) > 1:
-        for org in orgs:
-            if ((await graph_provider.get_document(org, CollectionNames.ORGS.value, raise_on_error=True)) or {}).get("isActive"):
-                return org
-    return orgs[0] if orgs else None
+    return NOBODYS_ORG if len(orgs) > 1 else next(iter(orgs), None)
+
+
+async def runs_for_org(graph_provider: "IGraphDBProvider", app_id: str, app: dict[str, Any], org_id: str) -> bool:
+    """Whether the app is ``org_id``'s to sync: it names that org, or names none and that org alone links it. An app that no
+    org links is nobody's to sync, though its delete may still be finished (``held_by_another_org``). Raises a failed read."""
+    return (org_of(app) or await run_org_from_app_edge(graph_provider, app_id)) == org_id
 
 
 async def held_by_another_org(graph_provider: "IGraphDBProvider", app_id: str, app: dict[str, Any], org_id: str) -> bool:
     """Whether the app is not ``org_id``'s to switch off or delete: it names another org, or it names none and another
     org links it. Asked by whatever does either for an org: a store that does not scope reads by org answers an app for
-    any caller, and ``get_org_apps`` lists one that names no org for every org that links it.
+    any caller.
 
     An app that names no org and that no org links is not another's: a delete that stopped part way may have removed the
     link already. Raises when the links cannot be read, so nothing is deleted on a guess.
     """
-    owner = app.get("orgId")
-    if owner:
+    if owner := org_of(app):
         return owner != org_id
     return any(org != org_id for org in await app_linking_orgs(graph_provider, app_id))

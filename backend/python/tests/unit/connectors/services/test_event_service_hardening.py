@@ -196,7 +196,7 @@ class TestStopDuringInitOnADrainedConnector:
     async def test_a_delete_in_that_window_keeps_deleting(self) -> None:
         """The delete route writes DELETING and its appDisabled stops this lease;
         the doc read before init still said QUEUED and was written back as IDLE."""
-        docs = {"c1": {"id": "c1", ConnectorStateKeys.IS_ACTIVE: True, "status": AppStatus.QUEUED.value}}
+        docs = {"c1": {"id": "c1", "orgId": "o1", ConnectorStateKeys.IS_ACTIVE: True, "status": AppStatus.QUEUED.value}}
         svc = _service(None)
         svc.graph_provider.get_document = AsyncMock(side_effect=lambda *a, **k: dict(docs["c1"]))
         coordinator = _Coordinator(Admission.GRANTED)

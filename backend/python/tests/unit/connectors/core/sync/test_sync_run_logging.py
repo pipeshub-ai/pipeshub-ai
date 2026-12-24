@@ -563,7 +563,7 @@ class TestEntryPoints:
 
     async def test_a_run_carries_the_stored_type_not_the_events_name(self, records) -> None:
         service = self._service()
-        service.graph_provider.get_document = AsyncMock(return_value={"id": "c1", "type": "Web"})
+        service.graph_provider.get_document = AsyncMock(return_value={"id": "c1", "orgId": "o1", "type": "Web"})
         coordinator = LocalSyncCoordinator(_log())
         connector = _connector(_logs_inside([]))
 

@@ -8,7 +8,7 @@ from app.connectors.services.connector_intents import (
     KEYS,
     ConnectorIntentStore,
 )
-from app.services.graph_db.common.utils import held_by_another_org
+from app.services.graph_db.common.utils import NOBODYS_ORG, held_by_another_org
 
 from .test_late_write_sweep import Config
 
@@ -231,7 +231,7 @@ async def test_a_malformed_group_list_does_not_stop_the_listing() -> None:
 
 
 @pytest.mark.parametrize(("app", "links", "other"), [
-    ({"orgId": "org-b"}, ["org-a"], True), ({"orgId": "org-a"}, ["org-b"], False),
+    ({"orgId": "org-b"}, ["org-a"], True), ({"orgId": NOBODYS_ORG}, ["org-a"], True), ({"orgId": "org-a"}, ["org-b"], False),
     *(({"orgId": blank}, links, other) for blank in (None, "") for links, other in (
         ([], False), (["org-a"], False), (["org-a", "org-a"], False), (["org-a", "org-b"], True), (["org-b"], True),
     )),

@@ -54,6 +54,7 @@ def _no_claim_store():  # noqa: ANN202
 def _app(**fields: object) -> dict:
     return {
         "_key": "c1",
+        "orgId": "o1",
         "type": "Slack",
         "scope": "personal",
         "isActive": True,
@@ -632,18 +633,33 @@ class TestAFailedReadNeitherDropsNorStartsTheResume:
         coordinator.end.assert_awaited_once()
 
     @pytest.mark.asyncio
-    async def test_a_failed_read_at_the_top_of_the_start_still_runs_in_full(self) -> None:
+    async def test_a_failed_read_at_the_top_of_the_start_redelivers_and_deletes_nothing(self) -> None:
+        """That read says whose the connector is, so nothing starts without its
+        answer. The event is delivered again."""
+        owed = _app(**_INTERRUPTED)
+        graph, coordinator = await _consume(
+            await _published_payload(boot_resume=True),
+            owed,
+            # before admission, then at the top of the start
+            reads=[owed, RuntimeError("db blip")],
+            acked=False,
+        )
+        assert _asked_to_raise(graph, 1)
+        graph.delete_sync_points_by_connector_id.assert_not_awaited()
+        coordinator.spawn.assert_not_awaited()
+        coordinator.end.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_a_full_sync_owed_since_the_top_of_the_start_runs_in_full(self) -> None:
         """The event carries fullSync false, so only the app doc says the resume
-        is a full sync. That read does not ask to raise, so a failed one answers
-        None; the owed check after init reads the doc again and decides."""
+        is a full sync; the owed check after init reads it again and decides."""
         owed = _app(**_INTERRUPTED)
         graph, coordinator = await _consume(
             await _published_payload(boot_resume=True),
             owed,
             # before admission, at the top of the start, then after init
-            reads=[owed, RuntimeError("db blip"), owed],
+            reads=[owed, _app(**{**_INTERRUPTED, _FULL: False}), owed],
         )
-        assert not _asked_to_raise(graph, 1)
         # The prep runs in full: it deletes sync points. Since #4119 it no longer
         # deletes edges up front; the full sync unlinks what it missed at the end.
         graph.delete_sync_points_by_connector_id.assert_awaited_once()

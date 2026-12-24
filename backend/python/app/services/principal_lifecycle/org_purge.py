@@ -17,8 +17,9 @@ from app.connectors.core.base.version_time import drop_version_time_demand
 from app.connectors.services import late_write_sweep, storage_release
 from app.connectors.services.connector_intents import ConnectorIntentStore
 from app.connectors.sources.local_repo import store as local_repo_store
+from app.core.org_context import org_of
 from app.modules.indexing.deleted_org import settle_deleted_org_records
-from app.services.graph_db.common.utils import held_by_another_org
+from app.services.graph_db.common.utils import NOBODYS_ORG, held_by_another_org
 from app.services.principal_lifecycle.purge_results import org_purge_requested
 from app.services.vector_db.collection_epoch import (
     EPOCH_DIRECTORY,
@@ -202,8 +203,23 @@ async def _stamp_org(graph: IGraphDBProvider, org_id: str, apps: list[dict[str, 
     """Write the org on its apps that name none, before anything of them goes: a delete that stops part way may have removed
     the link, and the next pass then still finds the app, and what names only the app, by the org it names."""
     for app in apps:
-        if not app.get("orgId") and not await graph.update_node(_id(app), CollectionNames.APPS.value, {"orgId": org_id}):
+        if not org_of(app) and not await graph.update_node(_id(app), CollectionNames.APPS.value, {"orgId": org_id}):
             raise RuntimeError(f"connector {_id(app)} could not be marked as the org's")
+
+
+async def _leave_to_nobody(graph: IGraphDBProvider, org_id: str, log: Logger) -> None:
+    """Mark each app that names no org and that another org links too as nobody's, before this org's link goes with it:
+    linked by the other org alone, it would become that org's."""
+    links = await graph.get_edges_from_node(
+        f"{CollectionNames.ORGS.value}/{org_id}", CollectionNames.ORG_APP_RELATION.value, raise_on_error=True,
+    )
+    for app_id in {str(link.get("to_id") or link.get("_to")).rsplit("/", 1)[-1] for link in links or []}:
+        app = await graph.get_document(app_id, CollectionNames.APPS.value, raise_on_error=True)
+        if not app or org_of(app) or not await held_by_another_org(graph, app_id, app, org_id):
+            continue
+        if not await graph.update_node(app_id, CollectionNames.APPS.value, {"orgId": NOBODYS_ORG}):
+            raise RuntimeError(f"connector {app_id} could not be left to nobody")
+        log.warning("Connector %s is left to nobody: its owner is not certain", app_id)
 
 
 async def _counts(deps: OrgPurgeDeps, org_id: str) -> dict[str, int]:
@@ -324,6 +340,8 @@ async def purge_org(
             return waiting
         connectors, kbs = await _apps(deps.graph, org_id, has_org_node=org is not None)
         await _stamp_org(deps.graph, org_id, [*connectors, *kbs])
+        if org is not None:
+            await _leave_to_nobody(deps.graph, org_id, log)
         # Before the connectors go (their ids go with them): the ids of the org's records waiting for a version-time read.
         await drop_version_time_demand([_id(a) for a in connectors])
 

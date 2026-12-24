@@ -231,7 +231,7 @@ from app.connectors.sources.atlassian.core.auth_fields import (
     apply_confluence_jira_scope,
 )
 from app.core import org_context
-from app.core.org_context import bound_org_id, current_org_id, system
+from app.core.org_context import bound_org_id, current_org_id, org_of, system
 from app.core.org_jobs import for_each_org, of_org
 from app.core.signed_url import SIGNED_URL_PURPOSE, SignedUrlHandler
 from app.edition_config import (
@@ -304,7 +304,11 @@ from app.services.graph_db.common.app_visibility import (
     RECORDS_WHEN_OFF_VALUES,
     records_when_off,
 )
-from app.services.graph_db.common.utils import api_record, run_org_from_app_edge
+from app.services.graph_db.common.utils import (
+    NOBODYS_ORG,
+    api_record,
+    run_org_from_app_edge,
+)
 from app.services.graph_db.conditions import EQ, IS_TRUE, NOT_TRUE, Cond
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
@@ -4790,16 +4794,10 @@ async def _fetch_connector_sync_block(
 _MAX_LISTED_CONNECTOR_IDS = 200
 
 
-def _app_org(doc: dict[str, Any] | None, fallback_org_id: str | None) -> str | None:
-    """A connector's org: the one its store records (PostgreSQL also gives a legacy app's partition), else the first org."""
-    return (doc or {}).get("orgId") or fallback_org_id
-
-
 async def _connector_schedule_state(
     connector_id: str,
     graph_provider: IGraphDBProvider,
     config_for_org: Callable[[str | None], Any],
-    fallback_org_id: str | None,
     logger: logging.Logger,
 ) -> dict[str, Any]:
     """What decides one connector's schedule, for a caller that must not read a gap as "sync is off".
@@ -4807,7 +4805,7 @@ async def _connector_schedule_state(
     ``config_for_org`` gives the settings store as the connector's own org sees it: the caller is a
     cross-org service whose token names no real org.
 
-    ``missing``: no such connector. ``deleting``: it is being deleted. ``unreadable``: its settings
+    ``missing``: no such connector, or it is nobody's (``NOBODYS_ORG``). ``deleting``: it is being deleted. ``unreadable``: its settings
     could not be read, so the caller keeps the schedule it has and asks again later.
     """
     try:
@@ -4818,15 +4816,16 @@ async def _connector_schedule_state(
         return {"connectorId": connector_id, "unreadable": True}
     if not doc:
         return {"connectorId": connector_id, "missing": True}
-    org_id = _app_org(doc, None)
+    org_id = org_of(doc)      # PostgreSQL also gives a legacy app's partition
     if not org_id:
-        # A legacy app has its org only on its org-app edge; the first org is the last resort.
+        # A legacy app has its org only on its org-app edge.
         try:
             org_id = await run_org_from_app_edge(graph_provider, connector_id)
         except Exception as e:
             log_failure(logger, "connector.route.failed", e, include_error_text=False, op="schedule_state_org", connector_id=connector_id)
             return {"connectorId": connector_id, "unreadable": True}
-    org_id = org_id or fallback_org_id
+    if not org_id or org_id == NOBODYS_ORG:
+        return {"connectorId": connector_id, "missing": True}
     item: dict[str, Any] = {
         "connectorId": connector_id,
         "type": doc.get("type"),
@@ -4894,22 +4893,17 @@ async def _active_connectors_of_every_org(
         # Live orgs only: a deleted org keeps no schedule, whatever its apps still say.
         failed = await for_each_org(graph_provider, _SCHEDULE_SWEEP_JOB, one_org, logger, active=True, raise_on_error=True)
         # An app with no orgId gets the org a lookup by id gives it: the one the store records (PostgreSQL: the partition it is in),
-        # else the first org (Neo4j and ArangoDB answer it for every org). If that org was not read, it waits for the next listing.
+        # else the one its org-app edge names; with none, or several, it is nobody's.
         for connector_id, (doc, read_by) in no_org.items():
             try:
                 stored = await graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)
-                # As the lookup by id: a legacy app's org is on its org-app edge before the first org.
-                edge_org = None if _app_org(stored, None) else await run_org_from_app_edge(graph_provider, connector_id)
+                org_id = org_of(stored or {}) or await run_org_from_app_edge(graph_provider, connector_id)
             except Exception as exc:
                 logger.warning("connector schedule listing: lookup of %s failed error=%s", connector_id, type(exc).__name__)
                 failed += [read_by] if read_by not in failed else []
                 continue
-            if edge_org:
-                # Only a live org read in this pass gets a schedule; a failed one waits for the next listing.
-                org_id = edge_org if edge_org in visited and edge_org not in failed else None
-            else:
-                org_id = _app_org(stored, visited[0] if visited and visited[0] not in failed else None)
-            if org_id:
+            # Only a live org read in this pass gets a schedule; a failed one waits for the next listing.
+            if org_id in visited and org_id not in failed:
                 found.setdefault((connector_id, org_id), candidate(doc, connector_id, org_id))
     return [found[k] for k in sorted(found)], failed
 
@@ -4977,12 +4971,8 @@ async def get_all_scheduled_connector_instances_internal(
             ids = list(dict.fromkeys(i.strip() for i in connector_ids.split(",") if i.strip()))[:_MAX_LISTED_CONNECTOR_IDS]
             # The caller's token names no org: a lookup by id is a cross-org read (PostgreSQL serves it through its vetted system path).
             with system(_SCHEDULE_SWEEP_JOB):
-                # The live orgs, as the listing goes through them: an app with no orgId gets the same org in both.
-                organisation = await graph_provider.get_all_orgs(active=True, raise_on_error=True)
-                # Only for app docs written before orgId was stored on them.
-                fallback_org_id = (organisation[0].get("_key") or organisation[0].get("id")) if organisation else None
                 items = [
-                    await _connector_schedule_state(cid, graph_provider, config_for_org, fallback_org_id, logger)
+                    await _connector_schedule_state(cid, graph_provider, config_for_org, logger)
                     for cid in ids
                 ]
             return {"success": True, "items": items, "hasMore": False}

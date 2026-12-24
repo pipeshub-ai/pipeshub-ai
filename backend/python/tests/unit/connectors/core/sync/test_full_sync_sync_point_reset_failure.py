@@ -65,7 +65,7 @@ class _Graph:
 
     def __init__(self, connector_id: str, app: dict) -> None:
         self.connector_id = connector_id
-        self.app = {"id": connector_id, "isActive": True, **app}
+        self.app = {"id": connector_id, "orgId": "o1", "isActive": True, **app}
         self.cursor: int | None = 1
         self.linked = set(_STORED)
         self.delete_sync_points: object = (1, True)

@@ -50,12 +50,6 @@ def cypher_app_in_org(app: str, org: str) -> str:
     return f"coalesce({cypher_has_org(org)} AND {cypher_app_org(app)} = {org}, false)"
 
 
-def cypher_app_of_no_other_org(app: str, org: str) -> str:
-    """The app ``app``, which ``org`` links, does not name another organisation: its ``orgId`` is ``org``, or it has none. Read
-    beside the link by every read that starts from one: a link alone does not make an app of another organisation this one's."""
-    return f"coalesce({app}.orgId, '') IN ['', {org}]"
-
-
 def cypher_team_of_org(var: str, org: str) -> str:
     return f"coalesce({cypher_has_org(org)} AND {var}.orgId = {org}, false)"
 
@@ -97,11 +91,6 @@ def aql_app_org(app: str) -> str:
 
 def aql_app_in_org(app: str, org: str) -> str:
     return f"({aql_has_org(org)} AND {aql_app_org(app)} == {org})"
-
-
-def aql_app_of_no_other_org(app: str, org: str) -> str:
-    """As the Cypher one."""
-    return f'NOT_NULL({app}.orgId, "") IN ["", {org}]'
 
 
 def aql_user_in_org(user: str, org: str) -> str:

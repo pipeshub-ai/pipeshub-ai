@@ -92,7 +92,7 @@ from app.connectors.services.vector_cleanup_events import (
 from app.connectors.sources.local_repo.cleanup import remove_mirror
 from app.connectors.sources.local_repo.store import LOCAL_REPO_CONNECTOR_NAME
 from app.containers.connector import ConnectorAppContainer
-from app.core.org_context import spawn_detached
+from app.core.org_context import org_of, spawn_detached
 from app.edition_services import (
     get_data_entities_processor_cls,
     sync_executor_enabled,
@@ -105,7 +105,12 @@ from app.services.cache.invalidation_hooks import (
     notify_connector_deleted,
     notify_principals_changed,
 )
-from app.services.graph_db.common.utils import held_by_another_org
+from app.services.graph_db.common.utils import (
+    NOBODYS_ORG,
+    held_by_another_org,
+    run_org_from_app_edge,
+    runs_for_org,
+)
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.graph_db.vector_membership_queries import can_use_membership_cleanup
 from app.services.messaging.lanes.lifecycle import free_lane_of_deleted_connector
@@ -554,9 +559,20 @@ class EventService:
             connector_id, connector_cache_max(),
         )
 
-    def _resolve_org_id(self) -> str | None:
-        """Optional org id from request/event context"""
-        return None
+    async def _connector_for_org(self, connector_id: str, org_id: str) -> tuple[dict[str, Any] | None, bool | None]:
+        """The connector an event names, as stored (None: no such connector), and whether it is the event's org's to run.
+        The second is None when the store did not answer: the caller returns False and the event is delivered again. The
+        error itself is not raised: the consumer drops an event whose error it takes for final."""
+        try:
+            doc = await self.graph_provider.get_document(
+                document_key=connector_id,
+                collection=CollectionNames.APPS.value,
+                raise_on_error=True,
+            )
+            return doc, not doc or await runs_for_org(self.graph_provider, connector_id, doc, org_id)
+        except Exception as e:
+            error_class.log_failure(self.logger, "connector.event.read_failed", e, include_error_text=False, connector_id=connector_id)
+            return None, None
 
     def _build_data_store(self, org_id: str | None = None) -> GraphDataStore:
         """Build a graph data store"""
@@ -649,7 +665,10 @@ class EventService:
         scope = connector_doc.get("scope", "personal")
         created_by = connector_doc.get("createdBy", "")
         last_synced_by = connector_doc.get("lastSyncedBy", "") or None
-        org_id = connector_doc.get("orgId") or self._resolve_org_id()
+        org_id = org_of(connector_doc) or await run_org_from_app_edge(self.graph_provider, connector_id)
+        if not org_id or org_id == NOBODYS_ORG:
+            # Without one the factory takes the first org.
+            raise ValueError(f"Connector {connector_id} is no organization's: org_id must not be empty")
         config_service = self._config_service_for(org_id)
         data_store_provider = self._build_data_store(org_id)
 
@@ -740,13 +759,15 @@ class EventService:
 
 
             # Fetch scope and createdBy from database App node
-            connector_doc = await self.graph_provider.get_document(
-                document_key=connector_id,
-                collection=CollectionNames.APPS.value,
-            )
+            connector_doc, is_the_orgs = await self._connector_for_org(connector_id, org_id)
+            if is_the_orgs is None:
+                return False
             if not connector_doc:
                 self.logger.error(f"Connector {connector_id} not found in database")
                 return False
+            if not is_the_orgs:
+                self.logger.warning(f"Not initializing {connector_name} connector {connector_id}: it is not this organization's")
+                return True
             scope = connector_doc.get("scope", "personal")
             created_by = connector_doc.get("createdBy", "")
             last_synced_by = connector_doc.get("lastSyncedBy", "") or None
@@ -998,10 +1019,9 @@ class EventService:
         handed_off = False
         cacheable = not sync_executor_enabled()
 
-        connector_doc = await self.graph_provider.get_document(
-            document_key=connector_id,
-            collection=CollectionNames.APPS.value,
-        )
+        connector_doc, is_the_orgs = await self._connector_for_org(connector_id, org_id)
+        if is_the_orgs is None:
+            return False, False
         # The stored type, not the event's (the resync route takes that from the request body).
         # Scoped here: a caller outside process_event must not keep it on its task (the consumer loop).
         with log_fields(connector_type=_stored_type(connector_doc) or None):
@@ -1022,6 +1042,11 @@ class EventService:
                 # Acked, not retried: this is a deliberate state, so redelivering
                 # would stall the partition behind a connector that will never run.
                 # Re-enabling publishes a fresh event.
+                return True, False
+            # Not run with the credentials of a connector that is another org's, or nobody's.
+            if not is_the_orgs:
+                self.logger.warning(f"Skipping {connector_name} sync for {connector_id}: it is not this organization's")
+                await self._drop_queued_intent(connector_id, connector_doc)
                 return True, False
 
             trigger = payload.get("trigger")
@@ -1084,10 +1109,9 @@ class EventService:
                     )
                     return True, False
                 # Owed means this fresh read found pendingFullSync. The event itself
-                # carries fullSync false, and connector_doc above was read without
-                # raise_on_error, so a failed read there left both of these false:
-                # the resume would run incrementally first, and a full one would
-                # leave the flag set for the next sync to redo the prep.
+                # carries fullSync false, and connector_doc above was read before
+                # _ensure_connector: if the flag was set since, the resume would run
+                # incrementally first and leave it set for the next sync.
                 pending_full_sync = True
                 effective_full_sync = True
 
@@ -1578,6 +1602,13 @@ class EventService:
                 self.logger.error("Reindex event with recordIds must name 1 to %d record ids and nothing else to select by", MAX_REQUEUE_IDS)
                 return False
             requeue_ids = list(dict.fromkeys(raw_ids))
+
+        _, is_the_orgs = await self._connector_for_org(connector_id, org_id)
+        if is_the_orgs is None:
+            return False
+        if not is_the_orgs:
+            self.logger.warning(f"Skipping {connector_name} reindex for {connector_id}: it is not this organization's")
+            return True
 
         connector = await self._ensure_connector(connector_name, connector_id)
         if not connector:
