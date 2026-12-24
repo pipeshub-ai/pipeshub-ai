@@ -73,6 +73,19 @@ async def test_what_a_person_deleted_stays() -> None:
     assert trash.where("file") == TRASH
 
 
+async def test_a_record_group_keeps_its_grants_until_they_are_written_again() -> None:
+    trash = TrashWorld()
+    await trash.processor.on_new_records([(a_file("file"), [])])
+    drive = await trash.processor.get_record_group_by_external_id("conn-1", "drive-1")
+    trash.grant_on_group("drive-1", BOB)
+
+    await trash.processor.on_new_record_groups([(drive, None)])      # its grants could not be read
+    assert trash.group_readers("drive-1") == {BOB}
+
+    await trash.processor.on_new_record_groups([(drive, [])])
+    assert trash.group_readers("drive-1") == set()
+
+
 async def test_an_unchanged_live_record_is_not_indexed_again() -> None:
     trash = TrashWorld()
     await trash.processor.on_new_records([(a_file("file"), [])])

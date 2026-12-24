@@ -172,6 +172,7 @@ from app.services.featureflag.platform_settings import is_soft_delete_enabled
 from app.services.graph_db.common.record_visibility import (
     HAS_INDEXED_COPY,
     RecordVisibility,
+    in_connector_trash,
     is_live_record,
 )
 from app.services.graph_db.common.utils import (
@@ -3981,8 +3982,8 @@ class DataSourceEntitiesProcessor:
     async def _keep_access_group(self, record: Record, tx_store: TransactionStore) -> None:
         """A write that names no access group (an issue whose level could not be read this time) keeps
         the stored one, and its stored rule when it keeps its stored grants: handed back to what it is
-        filed under, it would be read by everyone who reads that. Filed in another record group now, it
-        names none, and the edges to the old one go."""
+        filed under, it would be read by everyone who reads that. Filed in another record group now, or
+        back from the trash, it names none, and the edges to the old one go."""
         existing = await tx_store.get_record_by_external_id(connector_id=record.connector_id, external_id=record.external_record_id)
         if existing is None or not existing.record_group_id:
             return
@@ -3998,6 +3999,11 @@ class DataSourceEntitiesProcessor:
             # Unlicensed: no access-group edge is removed, so whatever it holds stays as stored and counts as seen.
             for gid in held:
                 self._note_full_sync_seen(record.connector_id, CollectionNames.RECORD_GROUPS.value, gid)
+        elif in_connector_trash(existing):
+            # Nothing followed who is in that group while the record was in the trash. It comes back closed, as a new
+            # issue whose level could not be read is, until a sync reads the level.
+            record.access_group_external_id, record.access_rule = "", AccessRule.RESTRICTED
+            return
         if record.external_record_group_id:
             filed = await tx_store.get_record_group_by_external_id(
                 connector_id=record.connector_id, external_id=record.external_record_group_id)

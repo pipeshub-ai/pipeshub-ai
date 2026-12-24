@@ -20,10 +20,13 @@ from test_jira_cloud_sync_behaviour import (  # noqa: F401 - api: the fixture, u
 )
 
 from app.config.constants.arangodb import AccessRule
+from app.models.entities import AppUser
 from tests.support.trash_store import LIVE, TRASH, RestoredItemContract, TrashWorld
 
 WRITTEN = "2024-05-01T10:00:00.000+0000"
 LEVELS = f"{JIRA}/project/ENG/issuesecuritylevelscheme"
+LEVEL = "level:10000:20"      # the record group that holds the members of level 20
+ANA, BO = "ana@acme.com", "bo@acme.com"
 
 
 class _Jira:
@@ -36,8 +39,10 @@ class _Jira:
         self.stub = stub
         self.trash = TrashWorld(CONNECTOR_ID)
         self.projects = {"ENG": "10000", "OPS": "10001"}
+        self.issue = issue(1, WRITTEN)
+        self.people: list[AppUser] = []
         search = IssueSearch()
-        search.add("ENG", None, {"issues": [issue(1, WRITTEN)]})
+        search.add("ENG", None, {"issues": [self.issue]})
         stub.on("POST", f"{JIRA}/search/jql", search)
         no_scheme = json_response({"errorMessages": ["Security level for project does not exist."]}, status=404)
         for key in self.projects:
@@ -51,7 +56,24 @@ class _Jira:
         listed = [project(key, project_id) for key, project_id in self.projects.items()]
         await self.trash.processor.on_new_record_groups(listed)
         await self.connector._remove_projects_no_longer_synced(set(self.projects.values()))
-        await self.connector._sync_all_project_issues(listed, [], None)
+        self.connector._scheme_members = {}      # a run starts with none read
+        await self.connector._sync_all_project_issues(listed, self.people, None)
+
+    def put_in_level(self, *members: str) -> None:
+        """The issue is in the security level 20, which holds these people."""
+        self.issue["fields"]["security"] = {"id": "20", "name": "Staff"}
+        self.people = [
+            AppUser(app_name="JIRA", connector_id=CONNECTOR_ID, source_user_id=f"acc-{email}", email=email, full_name=email)
+            for email in members
+        ]
+        for email in members:
+            self.trash.add_user(email)
+        self.stub.on("GET", LEVELS, {"id": 1, "levels": [{"id": "20", "name": "Staff"}]})
+        self.stub.on("GET", f"{JIRA}/issuesecurityschemes/level/member", {"isLast": True, "values": [
+            {"id": person.source_user_id, "issueSecurityLevelId": "20", "holder": {
+                "type": "user", "parameter": person.source_user_id, "user": {"accountId": person.source_user_id}}}
+            for person in self.people
+        ]})
 
     def delete(self) -> None:
         del self.projects["ENG"]
@@ -79,6 +101,28 @@ class TestJiraCloud(RestoredItemContract):
         assert source.trash.where("1") == LIVE
         assert source.trash.readers("1") == set()
         assert source.trash.row("1")["accessRule"] == AccessRule.RESTRICTED.value
+
+    async def test_nor_does_it_come_back_to_those_who_were_in_its_level(self, source: _Jira) -> None:
+        """An issue in a level inherits the record group that holds the level's members. Removing the project keeps that
+        group for the trash, and nothing followed who left the level meanwhile."""
+        source.put_in_level(ANA, BO)
+        await self.deleted_at_the_source(source)
+        assert source.trash.inherits_from("1") == {LEVEL}
+        assert source.trash.group_readers(LEVEL) == {ANA, BO}
+
+        source.stub.on("GET", LEVELS, json_response({"errorMessages": ["Service Unavailable"]}, status=503))
+        source.restore()
+        await source.sync()
+        assert source.trash.where("1") == LIVE
+        assert source.trash.inherits_from("1") == {"10000"}
+        # Restricted, so what it inherits is not enough: it needs a grant of its own, and has none.
+        assert (source.trash.row("1")["accessRule"], source.trash.readers("1")) == (AccessRule.RESTRICTED.value, set())
+
+        source.put_in_level(ANA)
+        await source.sync()
+        assert source.trash.inherits_from("1") == {LEVEL}
+        assert source.trash.row("1")["accessRule"] == AccessRule.STRICT.value
+        assert source.trash.group_readers(LEVEL) == {ANA}
 
     async def test_a_pass_over_the_access_of_stored_issues_does_not_bring_it_back(self, source: _Jira) -> None:
         """That pass applies no date filter, so what it finds may be left out of the sync."""

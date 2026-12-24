@@ -191,6 +191,10 @@ class TrashStore(MockTransactionStore):
         return next((RecordGroup.from_arango_base_record_group(d) for d in self._s.collections.get(GROUPS, {}).values()
                      if d.get("connectorId") == connector_id and d.get("externalGroupId") == external_id), None)
 
+    async def get_record_group_by_id(self, group_id: str) -> RecordGroup | None:
+        group = self._s.get_node(GROUPS, group_id)
+        return RecordGroup.from_arango_base_record_group(group) if group is not None else None
+
     async def take_back_kept_record_group(self, group_id: str) -> bool:
         group = self._s.get_node(GROUPS, group_id)
         if group is not None:
@@ -331,13 +335,23 @@ class TrashWorld:
         row = self.row(external_id)
         return None if row is None else LIVE if is_live_record(row) else TRASH
 
-    def readers(self, external_id: str) -> set[str]:
-        """Who holds a grant of their own on the record: the person's email, or a group's id at the source."""
+    def _holders(self, node_id: str) -> set[str]:
         found: set[str] = set()
-        for edge in self.graph.get_edges_to_node(f"{RECORDS}/{self.row(external_id)['_key']}", PERMISSION):
+        for edge in self.graph.get_edges_to_node(node_id, PERMISSION):
             node = self.graph.get_node(*edge["_from"].split("/", 1)) or {}
             found.add(node.get("email") or node.get("externalGroupId") or edge["_from"])
         return found
+
+    def readers(self, external_id: str) -> set[str]:
+        """Who holds a grant of their own on the record: the person's email, or a group's id at the source."""
+        return self._holders(f"{RECORDS}/{self.row(external_id)['_key']}")
+
+    def _group_key(self, external_group_id: str) -> str:
+        return next(k for k, g in self.graph.collections[GROUPS].items() if g["externalGroupId"] == external_group_id)
+
+    def group_readers(self, external_group_id: str) -> set[str]:
+        """Who holds a grant on the record group (a folder, a space, a drive), as ``readers`` names them."""
+        return self._holders(f"{GROUPS}/{self._group_key(external_group_id)}")
 
     def inherits_from(self, external_id: str) -> set[str]:
         """The external ids of the records and record groups the record takes its access from."""
@@ -383,13 +397,20 @@ class TrashWorld:
         """The external ids of the records written since ``settle``."""
         return self.graph.written
 
-    def grant(self, external_id: str, email: str) -> None:
-        """Store a grant of the person's own on the record, one the source no longer has."""
+    def _store_grant(self, email: str, key: str, collection: str) -> None:
         user_id = next((k for k, u in self.graph.collections.get(USERS, {}).items() if u["email"] == email), None)
         edge = Permission(email=email, type=PermissionType.READ, entity_type=EntityType.USER).to_arango_permission(
-            user_id or self.add_user(email), USERS, self.row(external_id)["_key"], RECORDS,
+            user_id or self.add_user(email), USERS, key, collection,
         )
         self.graph.add_edge(PERMISSION, edge)
+
+    def grant(self, external_id: str, email: str) -> None:
+        """Store a grant of the person's own on the record, one the source no longer has."""
+        self._store_grant(email, self.row(external_id)["_key"], RECORDS)
+
+    def grant_on_group(self, external_group_id: str, email: str) -> None:
+        """Store a grant on the record group, one the source no longer has."""
+        self._store_grant(email, self._group_key(external_group_id), GROUPS)
 
     def deleted_by_user(self, external_id: str) -> None:
         """Turn the trashed record, with all that is under it, into one a person deleted: a sync must never bring it back."""
