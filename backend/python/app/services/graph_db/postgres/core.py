@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.neo4j import parse_node_id
 from app.core.org_context import current_or_system, current_org_id
+from app.services.graph_db.attr_rev import STORE_SET_FIELDS
 from app.services.graph_db.conditions import EdgeSpec, check_conditions
 from app.services.graph_db.memory_collections import is_memory_collection
 from app.utils import error_class
@@ -573,6 +574,31 @@ class CoreMixin(PgBase):
                 WHEN c.op = 'not_null' THEN true
                 ELSE false END) RETURNING n.id""",
                                                     org, collection, _j(rows_in), _conds(conditions))]
+        return await self._q(go, None, write=True)
+
+    async def compare_and_set_nodes(self, collection: str, field: str, rows: Sequence[tuple[str, Mapping[str, Any], Any]]) -> list[str]:
+        """The rows are locked first, in id order and a statement of their own, as in ``update_nodes_if``; the trigger of graph_0046 bumps a
+        record's attrRev and changedAt in the UPDATE."""
+        org = current_org_id()
+        if not rows:
+            return []
+        items: dict[str, dict] = {}
+        for key, updates, expected in rows:
+            if any(name in updates for name in STORE_SET_FIELDS):
+                raise ValueError("attrRev and changedAt are set by the store")
+            upd = {k: v for k, v in updates.items() if k not in ("_key", "_id", "id")}
+            self._validator.validate_node_update(collection, upd)
+            items[str(key)] = {"u": upd, "e": expected}
+        keys = sorted(items)
+        async def go(tx: Tx) -> list[str]:
+            await tx.execute("/* pipeshub:graph.compare_and_set_nodes_lock */ SELECT 1 FROM graph.nodes WHERE org_id = $1 AND coll = $2 AND id = ANY($3::text[]) ORDER BY id FOR UPDATE",
+                             org, collection, keys)
+            return [r["id"] for r in await tx.fetch("""/* pipeshub:graph.compare_and_set_nodes */ UPDATE graph.nodes n
+                SET doc = (SELECT coalesce(jsonb_object_agg(_nv.key, _nv.value), '{}'::jsonb) FROM jsonb_each(n.doc || (r.row->'u')) AS _nv WHERE _nv.value <> 'null'::jsonb)
+                FROM jsonb_each($3::jsonb) AS r(id, row)
+                WHERE n.org_id = $1 AND n.coll = $2 AND n.id = r.id
+                  AND coalesce(n.doc->$4::text, 'null'::jsonb) = coalesce(r.row->'e', 'null'::jsonb) RETURNING n.id""",
+                                                    org, collection, _j(items), field)]
         return await self._q(go, None, write=True)
 
     async def list_node_collections(self) -> list[str]:
