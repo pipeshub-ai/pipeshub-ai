@@ -2067,9 +2067,9 @@ class VectorStore(Transformer):
                     # Written from payloads read moments earlier: membership is re-applied from the graph, as after any write of
                     # points, and also after a write that failed part way (a store may have taken some of its points).
                     await self._resync_membership_after_write(vrid, record.id)
-            self.logger.info(f"Record {record.id}: refreshed the position or revision of {written} kept point(s)")
+            self.logger.debug(f"Record {record.id}: refreshed the position or revision of {written} kept point(s)")
         except VectorsNotFetchable:
-            self.logger.info(f"Record {record.id}: the vector store cannot return stored vectors; kept points keep their stored position")
+            self.logger.debug(f"Record {record.id}: the vector store cannot return stored vectors; kept points keep their stored position")
         except LeaseLost:
             raise  # the delivery is handed back, as for every other write under the lease
         except Exception as e:
@@ -2137,7 +2137,7 @@ class VectorStore(Transformer):
                 log.recordable = recorded is not None
 
             if not blocks_to_index_ids and not block_ids_to_delete and not rekey_ids:
-                self.logger.info(
+                self.logger.debug(
                     f"Reconciliation: No changes detected for record {record_id}"
                 )
                 all_ids = {b.id for b in block_containers.blocks} | {g.id for g in block_containers.block_groups}
@@ -2163,7 +2163,7 @@ class VectorStore(Transformer):
                     recorded=ctx.reconciliation_context.recorded_points,
                 )
                 if not blocks_to_index_ids and not block_ids_to_delete:
-                    self.logger.info(f"Re-key: every block of record {record_id} moved, nothing to embed")
+                    self.logger.debug(f"Re-key: every block of record {record_id} moved, nothing to embed")
                     # The moved points were written from payloads read moments earlier: membership is re-applied from the graph, and
                     # a record deleted meanwhile is released, as after any other write of points.
                     with stage("vector.cleanup"):
@@ -3378,7 +3378,7 @@ class VectorStore(Transformer):
             )
             async with _fenced("a delete of replaced blocks"):
                 await self.vector_db_service.delete_points(collection_name, filter_dict)
-            self.logger.info(
+            self.logger.debug(
                 f"Deleted {len(block_ids)} blocks from vector store "
                 f"for virtual_record_id {virtual_record_id}"
             )
@@ -3536,7 +3536,7 @@ class VectorStore(Transformer):
         self, points: List[VectorPoint], collection_name: str
     ) -> None:
         if not points:
-            self.logger.info("No image embeddings to upsert.")
+            self.logger.debug("No image embeddings to upsert.")
             return
         start = time.perf_counter()
         # Batch image upserts to avoid holding all VectorPoints in one call
@@ -3546,7 +3546,7 @@ class VectorStore(Transformer):
                 collection_name=collection_name, points=points[i:i + batch_size]
             )
             _note_points(points[i:i + batch_size])
-        self.logger.info(
+        self.logger.debug(
             f"Stored {len(points)} image points in {time.perf_counter() - start:.2f}s"
         )
 
@@ -4480,7 +4480,7 @@ class VectorStore(Transformer):
             with stage("vector.exists"):
                 present = await self._existing_ids(collection_name, list(dict.fromkeys(point_ids)))
             todo = [d for d, pid in zip(documents, point_ids) if pid not in present]
-            self.logger.info(
+            self.logger.debug(
                 "Record %s: resuming embedding, %d of %d points exist, %d to embed",
                 record_id, len(present), len(set(point_ids)), len(todo),
             )
@@ -4858,7 +4858,7 @@ class VectorStore(Transformer):
                         _record_context_line(record), member_blocks=member_blocks,
                     )
                 )
-                self.logger.info("Added code documents for embedding")
+                self.logger.debug("Added code documents for embedding")
 
             # ── Text blocks ──
             repo_record = (getattr(record, "connector_name", None), getattr(record, "record_type", None))
@@ -4995,7 +4995,7 @@ class VectorStore(Transformer):
                             documents_to_embed.extend(_bounded_documents(
                                 "\n\n".join(parts), sql_base_metadata,
                             ))
-                            self.logger.info(
+                            self.logger.debug(
                                 f"Added SQL TABLE DDL+Summary for embedding: {fqn}"
                             )
 
@@ -5032,7 +5032,7 @@ class VectorStore(Transformer):
                             documents_to_embed.extend(_bounded_documents(
                                 view_context, sql_base_metadata,
                             ))
-                            self.logger.info(
+                            self.logger.debug(
                                 f"Added SQL VIEW for embedding: {fqn}"
                             )
                         else:

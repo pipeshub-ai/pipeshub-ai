@@ -1036,7 +1036,7 @@ class DataSourceEntitiesProcessor:
         await accounts.ensure_loaded([email])
         if accounts.admits(email, source_id):
             return True
-        self.logger.info(
+        self.logger.debug(
             "Skipped a grant on connector %s to user %s: its address belonged to another account (re-used, or a "
             "deleted account still listed with it), and the grant does not name the account that holds it now",
             connector_id, user_id,
@@ -1289,7 +1289,7 @@ class DataSourceEntitiesProcessor:
                         old_path, new_path, len(result["failed"]), result["failed"],
                     )
                 else:
-                    self.logger.info(
+                    self.logger.debug(
                         "Blob tree move succeeded: %s -> %s%s",
                         old_path, new_path,
                         " (collision-safe)" if result.get("collision") else "",
@@ -1418,7 +1418,7 @@ class DataSourceEntitiesProcessor:
             return
         if not actual or actual in (old_path, new_path):
             return
-        self.logger.info(
+        self.logger.debug(
             "Nothing at %s for vrid %s; moving it from where it is stored: %s -> %s",
             old_path, vrid, actual, new_path,
         )
@@ -3107,7 +3107,7 @@ class DataSourceEntitiesProcessor:
 
         if edges_to_create:
             await tx_store.batch_create_entity_relations(edges_to_create)
-            self.logger.info(
+            self.logger.debug(
                 f"Created {len(edges_to_create)} entity relation edges for message {message.id}"
             )
 
@@ -3704,7 +3704,7 @@ class DataSourceEntitiesProcessor:
                     record_node_id, CollectionNames.BELONGS_TO.value
                 )
                 if not belongs_to_edges:
-                    self.logger.info(
+                    self.logger.debug(
                         "No BELONGS_TO edge for record %s; running _process_record without permissions "
                         "to restore graph edges",
                         record.record_name,
@@ -4122,7 +4122,7 @@ class DataSourceEntitiesProcessor:
                 )
                 return _not_stored(record, SkipReason.OWNED_ELSEWHERE)
             if same_id is not None and not is_live_record(same_id):
-                self.logger.info(
+                self.logger.debug(
                     "Skipping %s (%s): its id belongs to a record in the trash", record.record_name, record.id
                 )
                 return _not_stored(record, SkipReason.IN_TRASH)
@@ -4151,7 +4151,7 @@ class DataSourceEntitiesProcessor:
             # an item trashed before the trash kept vectors has none.
             reindex_restored = self._trash_outcome(record, existing_record, publishes_event=publishes_event)
             if reindex_restored is None:
-                self.logger.info(
+                self.logger.debug(
                     "Skipping %s (%s): it is in the trash (deleted by %s)",
                     record.record_name,
                     existing_record.id,
@@ -4181,7 +4181,7 @@ class DataSourceEntitiesProcessor:
                 record.md5_hash = None
             restored_from_trash = True
             platform_events.emit("record.restored", source=DeleteSource.CONNECTOR.value, count=1)
-            self.logger.info(
+            self.logger.debug(
                 "Restoring %s (%s) from the trash: the source has it again", record.record_name, existing_record.id
             )
 
@@ -4681,7 +4681,7 @@ class DataSourceEntitiesProcessor:
         if deindex is not None and (deindex.events or deindex.would):
             outcome = "deindexed" if deindex.events else "dry_run"
             count = len(deindex.events) or deindex.would
-            self.logger.info("deindex records=%d dry_run=%s", count, outcome == "dry_run")
+            self.logger.debug("deindex records=%d dry_run=%s", count, outcome == "dry_run")
             platform_events.emit("indexing_filter.records.deindexed", outcome=outcome, count=count)
         # Committed: the slice may have rewritten its records' grants, and a saved verdict on them must not wait for
         # the end of the sync to stop being used.
@@ -5153,7 +5153,7 @@ class DataSourceEntitiesProcessor:
 
                     if old_record is not None and not is_live_record(old_record):
                         # A move of a record in the trash leaves it where it is.
-                        self.logger.info(
+                        self.logger.debug(
                             "Skipping move of %s: record %s is in the trash", old_external_id, old_record.id
                         )
                         continue
@@ -5489,7 +5489,7 @@ class DataSourceEntitiesProcessor:
 
             reindex_batch = _publishable(records_to_reindex)
             for record in reindex_batch:
-                self.logger.info(
+                self.logger.debug(
                     "Firing updateRecord event for moved record %s (id=%s): content changed",
                     record.record_name,
                     record.id,
@@ -5890,7 +5890,7 @@ class DataSourceEntitiesProcessor:
             if updated is False:
                 raise RuntimeError(f"Could not detach {len(live)} live records from trashed parent {parent_id}")
             await self._reparent_orphans(tx_store, orphans)
-        self.logger.info(
+        self.logger.debug(
             "Detached %d live record(s) from trashed parent %s so it can be purged", len(live), parent_id,
         )
         return len(live), connector_id, doc.get("orgId") or self.org_id
@@ -6348,7 +6348,7 @@ class DataSourceEntitiesProcessor:
         """
         try:
             if not records:
-                self.logger.info("No records to reindex")
+                self.logger.debug("No records to reindex")
                 return []
 
             existing_keys = await self.data_store_provider.get_existing_record_keys(
@@ -8999,9 +8999,8 @@ class DataSourceEntitiesProcessor:
                     raise RuntimeError(f"record delete failed: {(result or {}).get('reason')}")
 
             if soft_delete and record_ids:
-                self.logger.info(
-                    f"Keeping record group '{record_group.name}' (external_id: {external_group_id}): "
-                    "records in the trash still belong to it"
+                self.logger.debug(
+                    f"Keeping record group (external_id: {external_group_id}): records in the trash still belong to it"
                 )
                 # The mark tells the purge these groups are gone at the source, so each
                 # goes once its last record does. The next upsert clears it.
@@ -9139,7 +9138,7 @@ class DataSourceEntitiesProcessor:
             if any(seen.has(CollectionNames.RECORD_GROUPS.value, g) for g in group_ids) or any(
                 seen.has(CollectionNames.RECORDS.value, r) or r in keep for r in record_ids
             ):
-                self.logger.info("Full sync delete: record group %s kept, part of it was seen", group_id)
+                self.logger.debug("Full sync delete: record group %s kept, part of it was seen", group_id)
                 continue
             if not await self.on_record_group_deleted(external_id, connector_id):
                 return False
@@ -9197,7 +9196,7 @@ class DataSourceEntitiesProcessor:
             )
 
             if edge_deleted:
-                self.logger.info(f"Deleted BELONGS_TO edge from group {group_internal_id} to org {self.org_id}")
+                self.logger.debug(f"Deleted BELONGS_TO edge from group {group_internal_id} to org {self.org_id}")
             else:
                 self.logger.debug(f"No BELONGS_TO edge found from group {group_internal_id} to org")
 
@@ -9332,7 +9331,7 @@ class DataSourceEntitiesProcessor:
 
         if deleted:
             await self._access_changed([connector_id])
-            self.logger.info(f"Deleted permission from record {record_id} for user {user_email}")
+            self.logger.debug(f"Deleted permission from record {record_id} for user {user_email}")
         else:
             self.logger.warning(f"No permission on record {record_id} to delete for user {user_email}")
 

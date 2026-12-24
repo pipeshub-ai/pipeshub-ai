@@ -765,7 +765,7 @@ class S3CompatibleBaseConnector(BaseConnector):
         async def sync_one(bucket_name: str) -> None:
             async with semaphore:
                 try:
-                    self.logger.info(f"Syncing bucket: {bucket_name}")
+                    self.logger.debug(f"Syncing bucket: {bucket_name}")
                     await self._sync_bucket(bucket_name)
                 except Exception as e:
                     self._skipped_part_of_a_bucket = True
@@ -835,11 +835,11 @@ class S3CompatibleBaseConnector(BaseConnector):
             if after_iso:
                 after_dt = datetime.fromisoformat(after_iso).replace(tzinfo=timezone.utc)
                 modified_after_ms = int(after_dt.timestamp() * 1000)
-                self.logger.info(f"Applying modified date filter: after {after_dt}")
+                self.logger.debug(f"Applying modified date filter: after {after_dt}")
             if before_iso:
                 before_dt = datetime.fromisoformat(before_iso).replace(tzinfo=timezone.utc)
                 modified_before_ms = int(before_dt.timestamp() * 1000)
-                self.logger.info(f"Applying modified date filter: before {before_dt}")
+                self.logger.debug(f"Applying modified date filter: before {before_dt}")
 
         return modified_after_ms, modified_before_ms
 
@@ -971,7 +971,7 @@ class S3CompatibleBaseConnector(BaseConnector):
         sync_filters = self.sync_filters if hasattr(self, 'sync_filters') and self.sync_filters else FilterCollection()
         scope = FolderScope.from_filters(sync_filters)
         if not scope.is_everything:
-            self.logger.info(f"Folder filter for bucket {bucket_name}: {scope.describe()}")
+            self.logger.debug(f"Folder filter for bucket {bucket_name}: {scope.describe()}")
         recorded = await recorded_ids(self.data_entities_processor, self.connector_id, bucket_name)
         listed: set[str] = set()
         unrecorded: list[dict] = []
@@ -1005,6 +1005,7 @@ class S3CompatibleBaseConnector(BaseConnector):
                 return
             listed |= prefix_listed
             complete = complete and prefix_complete
+        self.logger.info("Listed the bucket", extra={"bucket": bucket_name, "records_listed": len(listed), "complete": complete})
         self._sort_listing_problems(bucket_name, scope.list_prefixes)
         # One pass after every prefix: a rename into a folder listed later is
         # still stored under its old path until that folder is processed.
@@ -1135,7 +1136,7 @@ class S3CompatibleBaseConnector(BaseConnector):
 
         extensions_filter = sync_filters.get(SyncFilterKey.FILE_EXTENSIONS)
         if extensions_filter and not extensions_filter.is_empty():
-            self.logger.info(
+            self.logger.debug(
                 f"File extensions filter active for bucket {bucket_name}: "
                 f"operator={extensions_filter.operator_value}, extensions={extensions_filter.value}"
             )
@@ -1243,7 +1244,7 @@ class S3CompatibleBaseConnector(BaseConnector):
                     objects_data = response.data or {}
                     # S3 leaves "Contents" out of an empty page, which can still be truncated.
                     objects = objects_data.get("Contents") or []
-                    self.logger.info(
+                    self.logger.debug(
                         f"Processing {len(objects)} objects from bucket {bucket_name}"
                     )
 
@@ -1526,7 +1527,7 @@ class S3CompatibleBaseConnector(BaseConnector):
 
                 # Content changed or missing - sync properly from S3
                 if composite_revision and stored_revision and composite_revision != stored_revision:
-                    self.logger.info(
+                    self.logger.debug(
                         f"Content change detected: {normalized_key} - externalRevisionId changed from {stored_revision} to {composite_revision}"
                     )
                 elif not composite_revision or not stored_revision:
@@ -1545,7 +1546,7 @@ class S3CompatibleBaseConnector(BaseConnector):
                 if existing_record and (
                     existing_record.id in self._moved_record_ids.get(bucket_name, {}) or await self._still_in_bucket(existing_record)
                 ):
-                    self.logger.info(
+                    self.logger.debug(
                         f"New document: {normalized_key} is a copy of {existing_record.external_record_id}, not a move"
                     )
                     existing_record = None
@@ -1554,7 +1555,7 @@ class S3CompatibleBaseConnector(BaseConnector):
                     # Same composite can only match same key; if path differs it's a move/rename (key changed, etag same)
                     if existing_record.external_record_id != external_record_id:
                         self._moved_record_ids.setdefault(bucket_name, {})[existing_record.id] = existing_record.external_record_id
-                        self.logger.info(
+                        self.logger.debug(
                             f"Move/rename detected: {normalized_key} - file moved from {existing_record.external_record_id} to {external_record_id}"
                         )
                 else:
@@ -2025,10 +2026,10 @@ class S3CompatibleBaseConnector(BaseConnector):
         """Reindex records by checking for updates at source and publishing reindex events."""
         try:
             if not record_results:
-                self.logger.info("No records to reindex")
+                self.logger.debug("No records to reindex")
                 return
 
-            self.logger.info(f"Starting reindex for {len(record_results)} {self.connector_name.value} records")
+            self.logger.debug(f"Starting reindex for {len(record_results)} {self.connector_name.value} records")
 
             if not self.data_source:
                 self.logger.error(f"{self.connector_name.value} connector is not initialized.")
@@ -2051,7 +2052,7 @@ class S3CompatibleBaseConnector(BaseConnector):
                 except _ObjectGone as gone:
                     # Indexing could only fail to fetch it; the next sync's listing removes the record.
                     if record.mime_type != MimeTypes.FOLDER.value:
-                        self.logger.info(f"Not reindexing record {record.id}: {gone} is no longer in the bucket")
+                        self.logger.debug(f"Not reindexing record {record.id}: {gone} is no longer in the bucket")
                     continue
                 except Exception as e:
                     log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
@@ -2059,11 +2060,11 @@ class S3CompatibleBaseConnector(BaseConnector):
 
             if updated_records:
                 await self.data_entities_processor.on_new_records(updated_records)
-                self.logger.info(f"Updated {len(updated_records)} records in DB")
+                self.logger.debug(f"Updated {len(updated_records)} records in DB")
 
             if non_updated_records:
                 await self.data_entities_processor.reindex_existing_records(non_updated_records)
-                self.logger.info(f"Published reindex events for {len(non_updated_records)} records with unchanged external_revision_id")
+                self.logger.debug(f"Published reindex events for {len(non_updated_records)} records with unchanged external_revision_id")
 
         except Exception as e:
             self.logger.error(f"Error during {self.connector_name.value} reindex: {e}", exc_info=True)

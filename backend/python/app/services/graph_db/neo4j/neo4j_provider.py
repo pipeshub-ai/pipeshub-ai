@@ -1261,6 +1261,7 @@ _CONNECTOR_STATUS_HINT = "USING INDEX SEEK r:Record(connectorId, indexingStatus,
 # is read without the hint: these reads always answer. Readiness is asked by definition (``_HINTED_INDEX_DEFINITIONS``).
 _KEYSET_CONNECTOR_PAGE_HINT = "USING INDEX SEEK n:Record(connectorId, id)"
 _REPOSITORY_BLOCKS_INDEX = "block_org_group_id"
+_KEYSET_REPOSITORY_BLOCKS_HINT = "USING INDEX SEEK n:Block(orgId, recordGroupId, id)"
 _KEYSET_PARTIAL_SEEKS: dict[tuple[str, tuple[str, ...]], tuple[str, str, tuple[str, ...]]] = {
     # The status index serves the seek; orgId, a filter on the rows of one connector, is kept out of the ORDER BY, which otherwise sorts
     # every match of the status on each page.
@@ -1273,7 +1274,7 @@ _KEYSET_PARTIAL_SEEKS: dict[tuple[str, tuple[str, ...]], tuple[str, str, tuple[s
     # answer. Left alone the planner took, by its statistics of the day, the unique index on id: each page then read every symbol of the store
     # from the cursor on.
     ("Block", ("orgId", "recordGroupId")): (
-        _REPOSITORY_BLOCKS_INDEX, "USING INDEX SEEK n:Block(orgId, recordGroupId, id)", ("orgId", "recordGroupId")),
+        _REPOSITORY_BLOCKS_INDEX, _KEYSET_REPOSITORY_BLOCKS_HINT, ("orgId", "recordGroupId")),
 }
 # Reads of one repository (an organisation and a record group). Neo4j uses a composite index only for a statement that says something of each of its
 # properties, so such a read also asks that the last one is set. Every node of the label has it (its key; the status each record is written with), so
@@ -13380,7 +13381,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     # Heal an org edge an earlier sync gave the guest. An admin
                     # invite makes them active, and a real org member.
                     if user_record.is_active:
-                        self.logger.info(
+                        self.logger.debug(
                             "Guest user %s is active in PipesHub; keeping their organization membership", user_record.id
                         )
                     else:
@@ -22376,7 +22377,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 return None
 
             row = results[0]
-            self.logger.info(
+            self.logger.debug(
                 "Person -> user %s: %s (%s permission, %s app-relation edges moved)",
                 user_key,
                 row.get("mode"),
