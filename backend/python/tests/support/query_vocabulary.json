@@ -117,9 +117,6 @@
    "metadata_filter_clause",
    "time_range_filter_clause"
   ],
-  "_get_knowledge_hub_access_v3": [
-   "self._kh_gate_cypher()"
-  ],
   "_get_virtual_ids_for_connector": [
    "matches",
    "metadata_filter_clause",
@@ -676,6 +673,9 @@
    "sort_direction"
   ],
   "get_knowledge_hub_access_context_v2": [
+   "self._kh_gate_cypher()"
+  ],
+  "get_knowledge_hub_access_v3": [
    "self._kh_gate_cypher()"
   ],
   "get_knowledge_hub_connector_page_v3": [
