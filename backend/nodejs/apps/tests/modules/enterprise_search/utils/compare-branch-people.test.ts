@@ -35,6 +35,7 @@ describe('a Compare branch copies only the caller own people filter', () => {
     const appended: Array<Record<string, any>> = []
     const repo = {
       createSession: async (fields: Record<string, unknown>) => ({ ...fields, _id: '6b0c9de2521a64a72eef9999' }),
+      countMessages: async () => rows.length,
       listMessages: async (_id: string, q: { skip: number; limit: number }) => rows.slice(q.skip, q.skip + q.limit),
       appendMessages: async (_id: string, _org: string, batch: Array<Record<string, any>>) => void appended.push(...batch),
       discardSession: async () => undefined,

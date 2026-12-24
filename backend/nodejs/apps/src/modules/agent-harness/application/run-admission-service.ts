@@ -1,6 +1,9 @@
 import type { AdmissionQuotaCapsSource } from '../ports/admission-quota-caps';
 import type { AskedAgain, AskedAgainFor } from '../ports/asked-again';
-import { TURN_DATE_KEYS } from '../../../libs/validators/turn-dates';
+import {
+  TURN_DATE_KEYS,
+  type TurnDateKey,
+} from '../../../libs/validators/turn-dates';
 import { quotaCapsOfPin } from '../domain/admission-quotas';
 import { admittedGates, answerGates } from '../domain/run-gates';
 import type { AnsweredRun } from '../domain/answered-run';
@@ -332,8 +335,12 @@ function searchingAs(
 ): RunInputSnapshot {
   const next: RunInputSnapshot = { ...input, filters };
   if (dates === undefined) return next;
-  for (const key of TURN_DATE_KEYS) delete next[key];
-  return { ...next, ...dates };
+  const undated = Object.fromEntries(
+    Object.entries(next).filter(
+      ([key]) => !TURN_DATE_KEYS.includes(key as TurnDateKey),
+    ),
+  ) as unknown as RunInputSnapshot;
+  return { ...undated, ...dates };
 }
 
 export interface CapabilityRepairOnTurn {

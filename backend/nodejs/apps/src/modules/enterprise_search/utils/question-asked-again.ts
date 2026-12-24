@@ -54,7 +54,7 @@ const sourcesOf = (filters: Filters): Source[] =>
  * edition added to the request for its own search stay (`chosenFiltersOf`).
  */
 function scopeOf(sent: Filters, stored: Filters, shown: Filters): Filters {
-  const scope = { ...sent };
+  let scope: Filters = { ...sent };
   if (sourcesOf(stored).length > 0) {
     if (!sourcesOf(shown).some((source) => openId(source) !== undefined))
       throw new UnprocessableEntityError(SELECTION_EMPTY_MESSAGE);
@@ -65,8 +65,10 @@ function scopeOf(sent: Filters, stored: Filters, shown: Filters): Filters {
         (id) => !picked.includes(id),
       );
       const asked = listOf(shown, key) as Source[] | undefined;
-      if (asked === undefined && added.length === 0) delete scope[key];
-      else
+      if (asked === undefined && added.length === 0) {
+        const { [key]: _left, ...rest } = scope;
+        scope = rest;
+      } else
         scope[key] = [
           ...(asked ?? []).flatMap((source) => openId(source) ?? []),
           ...added,
@@ -79,9 +81,20 @@ function scopeOf(sent: Filters, stored: Filters, shown: Filters): Filters {
   return scope;
 }
 
+/** The picks a question is asked again with: a closed one is not given to its run, so it is not stored as one of them. */
+const openPicksOf = (shown: Filters): Filters =>
+  Object.fromEntries(
+    Object.entries(shown).map(([key, value]) => [
+      key,
+      (SCOPE_KEYS as readonly string[]).includes(key) && Array.isArray(value)
+        ? (value as Source[]).filter((source) => openId(source) !== undefined)
+        : value,
+    ]),
+  );
+
 /**
  * A stored question as `asker` may ask it again: another person's as the page shows it to them, without the excerpt it
- * quotes, each source and reference they can't open closed, its files as the page gives them. Undefined for their own
+ * quotes, without the sources and references they can't open, its files as the page gives them. Undefined for their own
  * question with no closed source: it is asked as stored. Refused when nothing of it is left to ask, when it answers a
  * card for its author, and when none of its sources is open. `ownWords`: the asker gives the words, as an edit does.
  */
@@ -125,7 +138,7 @@ export async function questionAskedAgain(
   return {
     questionId: question._id,
     query: shown.content,
-    ...(applied != null && { appliedFilters: applied }),
+    ...(applied != null && { appliedFilters: openPicksOf(applied) }),
     attachments: (shown.attachments ?? []) as unknown as Filters[],
     filters: scopeOf(filters, stored, applied ?? {}),
     ...(Object.keys(dates).length > 0 && { dates }),
@@ -162,7 +175,7 @@ export const askedAgainFor: AskedAgainFor = async (
   // Only the owner asks another person's question again: anyone else is refused where the turn is admitted.
   if (
     ownerId !== asker.userId &&
-    compareAskerOf(row.dto as unknown as ReaderRow, ownerId) !== asker.userId
+    compareAskerOf(row.dto, ownerId) !== asker.userId
   )
     return undefined;
   return questionAskedAgain(asker, session, row.dto, filters, {

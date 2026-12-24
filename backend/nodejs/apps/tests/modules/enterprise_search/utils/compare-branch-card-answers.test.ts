@@ -1,6 +1,7 @@
 import 'reflect-metadata'
 import { expect } from 'chai'
 import { createCompareBranch } from '../../../../src/modules/enterprise_search/utils/fork-conversation'
+import { configureVisibility, resetVisibility } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
 
 /**
  * Compare copies the caller's chat into a branch of their own. Only an unshared chat can be compared, but one shared
@@ -37,6 +38,7 @@ function fakeRepo(stored: Array<{ dto: Record<string, unknown> }> = rows) {
     appended,
     repo: {
       createSession: async (fields: Record<string, unknown>) => ({ ...fields, _id: '6b0c9de2521a64a72eef9999' }),
+      countMessages: async () => stored.length,
       listMessages: async (_id: string, q: { skip: number; limit: number }) => stored.slice(q.skip, q.skip + q.limit),
       appendMessages: async (_id: string, _org: string, batch: Array<Record<string, unknown>>) => void appended.push(...batch),
       discardSession: async () => undefined,
@@ -45,6 +47,10 @@ function fakeRepo(stored: Array<{ dto: Record<string, unknown> }> = rows) {
 }
 
 describe('a Compare branch of a chat others wrote in while it was shared', () => {
+  // The message a question replies to is looked up in the store, which these tests don't have.
+  beforeEach(() => configureVisibility({ labels: async () => new Map() }))
+  afterEach(() => resetVisibility())
+
   it("copies Bob's answers to cards only as answered, and Dana's own words whole", async () => {
     const { appended, repo } = fakeRepo()
     const source = { _id: SOURCE, orgId: ORG, userId: DANA, initiator: DANA, title: 't', modelInfo: {} }
