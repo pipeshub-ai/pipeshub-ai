@@ -1,13 +1,28 @@
 /* eslint-disable @typescript-eslint/require-await -- This deterministic adapter implements the asynchronous store port without I/O. */
-import { MemoryEntry, newestFirst } from '../domain/memory';
+import {
+  citingLimit,
+  CorrectionPrecondition,
+  correctionPreconditionOf,
+  definedOf,
+  isCurrent,
+  MemoryEntry,
+  meetsHeld,
+  MemoryPrecondition,
+  MemoryStatus,
+  newestFirst,
+  preconditionOf,
+} from '../domain/memory';
 import type { MemoryTombstone } from '../domain/memory-tombstones';
 import {
+  CitingPage,
   MemoryChange,
+  MemoryDeletePrecondition,
   MemoryEraser,
   MemoryFilter,
   MemoryStore,
   PendingRun,
   PendingRunsOptions,
+  ReplacedMemory,
 } from '../ports/memory-store';
 
 const key = (orgId: string, memoryId: string): string =>
@@ -60,6 +75,19 @@ export class InMemoryMemoryStore implements MemoryStore, MemoryEraser {
     this.tombstones.delete(id);
   }
 
+  async withdrawBury(
+    orgId: string,
+    tombstoneId: string,
+    memoryId: string,
+  ): Promise<void> {
+    const id = key(orgId, tombstoneId);
+    const tombstone = this.tombstones.get(id);
+    if (tombstone === undefined) return;
+    const memoryIds = tombstone.memoryIds.filter((m) => m !== memoryId);
+    if (memoryIds.length === 0) this.tombstones.delete(id);
+    else this.tombstones.set(id, { ...tombstone, memoryIds });
+  }
+
   private eraseTombstones(matches: (t: MemoryTombstone) => boolean): void {
     for (const [id, tombstone] of this.tombstones) {
       if (matches(tombstone)) this.tombstones.delete(id);
@@ -90,6 +118,25 @@ export class InMemoryMemoryStore implements MemoryStore, MemoryEraser {
     });
   }
 
+  async citing(
+    orgId: string,
+    recordId: string,
+    page: CitingPage,
+  ): Promise<MemoryEntry[]> {
+    return [...this.entries.values()]
+      .filter(
+        (entry) =>
+          entry.orgId === orgId &&
+          (page.after === undefined || entry.memoryId > page.after) &&
+          (entry.citations ?? []).some((c) => c.recordId === recordId),
+      )
+      .sort((a, b) =>
+        a.memoryId < b.memoryId ? -1 : a.memoryId > b.memoryId ? 1 : 0,
+      )
+      .slice(0, citingLimit(page.limit))
+      .map(copy);
+  }
+
   async list(orgId: string, filter: MemoryFilter): Promise<MemoryEntry[]> {
     return [...this.entries.values()]
       .filter(
@@ -103,6 +150,11 @@ export class InMemoryMemoryStore implements MemoryStore, MemoryEraser {
             filter.scopes.includes(entry.scope)) &&
           (filter.statuses === undefined ||
             filter.statuses.includes(entry.status)) &&
+          (filter.current !== true || isCurrent(entry)) &&
+          (filter.sessionOf === undefined ||
+            entry.scope !== 'session' ||
+            (filter.sessionOf !== null &&
+              entry.sessionId === filter.sessionOf)) &&
           (filter.after === undefined ||
             entry.createdAt < filter.after.createdAt ||
             (entry.createdAt === filter.after.createdAt &&
@@ -117,29 +169,59 @@ export class InMemoryMemoryStore implements MemoryStore, MemoryEraser {
     orgId: string,
     memoryId: string,
     change: MemoryChange,
-    expected?: MemoryEntry['status'],
+    expected?: MemoryEntry['status'] | MemoryPrecondition,
   ): Promise<MemoryEntry | null> {
     const stored = this.entries.get(key(orgId, memoryId));
     if (stored === undefined) return null;
-    if (expected !== undefined && stored.status !== expected) return null;
+    const { status, current, held } = preconditionOf(expected);
+    if (status !== undefined && stored.status !== status) return null;
+    if (current === true && !isCurrent(stored)) return null;
+    if (!meetsHeld(stored, held)) return null;
     const updated: MemoryEntry = {
       ...stored,
-      ...Object.fromEntries(
-        Object.entries(change).filter(([, value]) => value !== undefined),
-      ),
+      ...definedOf(change),
     };
     this.entries.set(key(orgId, memoryId), copy(updated));
+    return copy(updated);
+  }
+
+  async updateCorrection(
+    orgId: string,
+    memoryId: string,
+    change: MemoryChange,
+    expected: MemoryStatus | CorrectionPrecondition,
+    replaced: ReplacedMemory,
+  ): Promise<MemoryEntry | 'replaced_changed' | null> {
+    const stored = this.entries.get(key(orgId, memoryId));
+    const { status, held } = correctionPreconditionOf(expected);
+    if (stored?.status !== status || !isCurrent(stored)) return null;
+    if (!meetsHeld(stored, held)) return null;
+    const old = this.entries.get(key(orgId, replaced.memoryId));
+    const moves = replaced.retire
+      ? old?.status === (replaced.status ?? 'accepted') && isCurrent(old)
+      : old?.supersededBy === memoryId;
+    if (replaced.retire && !moves) return 'replaced_changed';
+    const updated = { ...stored, ...definedOf(change) };
+    this.entries.set(key(orgId, memoryId), copy(updated));
+    if (old !== undefined && moves) {
+      this.entries.set(key(orgId, replaced.memoryId), {
+        ...old,
+        supersededBy: replaced.retire ? memoryId : null,
+        updatedAt: change.updatedAt,
+      });
+    }
     return copy(updated);
   }
 
   async delete(
     orgId: string,
     memoryId: string,
-    expected?: { content: string },
+    expected: MemoryDeletePrecondition = {},
   ): Promise<boolean> {
     const stored = this.entries.get(key(orgId, memoryId));
     if (stored === undefined) return false;
-    if (expected !== undefined && stored.content !== expected.content) {
+    const { content = stored.content, statuses = [stored.status] } = expected;
+    if (stored.content !== content || !statuses.includes(stored.status)) {
       return false;
     }
     this.entries.delete(key(orgId, memoryId));

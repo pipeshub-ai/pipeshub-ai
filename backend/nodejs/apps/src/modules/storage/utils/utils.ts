@@ -20,7 +20,11 @@ import {
   StorageVendor,
 } from '../types/storage.service.types';
 import { HTTP_STATUS } from '../../../libs/enums/http-status.enum';
-import { ErrorMetadata, withCause } from '../../../libs/errors/base.error';
+import {
+  ErrorMetadata,
+  withCause,
+  withLogMessage,
+} from '../../../libs/errors/base.error';
 import { classifyError, levelFor } from '../../../libs/utils/error-class';
 import { storageCause } from '../providers/vendor-failure';
 import { createReadStream } from 'fs';
@@ -572,6 +576,29 @@ export function parseByteRange(
   return { start, end: Math.min(end, size - 1) };
 }
 
+/**
+ * Whether the folder a stored local file sits in is there. Only then does a file the open cannot find mean the file is
+ * gone: a missing folder (an unmounted or unprovisioned storage root) is storage failing, not a missing document.
+ */
+function storedFolderPresent(stored: string): boolean {
+  try {
+    let file = stored.startsWith('file://')
+      ? decodeURIComponent(stored.slice(7))
+      : stored;
+    if (file.startsWith('//')) file = file.slice(1);
+    if (process.platform === 'win32' && /^\/[A-Za-z]:/.test(file)) {
+      file = file.slice(1);
+    }
+    const folder = file.slice(
+      0,
+      Math.max(file.lastIndexOf('/'), file.lastIndexOf('\\')),
+    );
+    return fs.statSync(folder).isDirectory();
+  } catch {
+    return false; // unknown is not "gone"
+  }
+}
+
 export function serveFileFromLocalStorage(
   document: Document,
   res: Response,
@@ -622,14 +649,33 @@ export function serveFileFromLocalStorage(
   }
 
   // Open the file once: its identity and its bytes then come from the same descriptor.
+  // Looked at before the open too: a folder that appears between the failed open and the check after it was not
+  // there when the file was looked for, so that is no proof the file is gone.
+  const folderBefore = storedFolderPresent(localFilePath);
   let fd: number;
   try {
     fd = fs.openSync(filePath, fs.constants.O_RDONLY);
   } catch (err) {
+    // Only a path that is not there is a missing file. Any other failure (EACCES, EMFILE, EIO) is the disk
+    // failing us, a 500 like any failed vendor read: a 404 would tell the reader the document is gone.
+    const code = (err as NodeJS.ErrnoException).code;
+    // ENOTDIR (a file where a folder should be) is no missing file: its folder is not there either.
+    const missing = code === 'ENOENT';
+    if (missing && !(folderBefore && storedFolderPresent(localFilePath))) {
+      throw withLogMessage(
+        withCause(
+          new InternalServerError('The file could not be read from storage'),
+          storageCause(err),
+        ),
+        'storage.local_folder_missing',
+      );
+    }
     throw withCause(
-      new NotFoundError(
-        `File not found or not accessible: ${document.documentName}${document.extension}`,
-      ),
+      missing
+        ? new NotFoundError(
+            `File not found: ${document.documentName}${document.extension}`,
+          )
+        : new InternalServerError('The file could not be read from storage'),
       storageCause(err),
     );
   }

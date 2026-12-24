@@ -485,9 +485,9 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
             )
         else:
             self.logger.info(
-                "Confluence DC Personal connector %s: creator_email=%s",
+                "Confluence DC Personal connector %s: creator resolved (user_id: %s)",
                 self.connector_id,
-                self.creator_email,
+                self.created_by,
             )
 
         # Ensure ConnectorGroup permission
@@ -518,16 +518,19 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
         await self._remove_spaces_out_of_scope(spaces)
 
         # Sync content per space; each type's sync also removes what left the space
+        self.progress.set_units("space", 0, len(spaces))
         for space in spaces:
             space_key = space.short_name
+            self.logger.info(f"Syncing space: {space.name} ({space_key})")
 
             # Pages
-            self.logger.info(f"Syncing pages for space: {space.name} ({space_key})")
+            self.logger.debug(f"Syncing pages for space: {space.name} ({space_key})")
             await self._sync_content(space_key, RecordType.CONFLUENCE_PAGE, space=space)
 
             # Blogposts
-            self.logger.info(f"Syncing blogposts for space: {space.name} ({space_key})")
+            self.logger.debug(f"Syncing blogposts for space: {space.name} ({space_key})")
             await self._sync_content(space_key, RecordType.CONFLUENCE_BLOGPOST, space=space)
+            self.progress.advance_units("space")
 
         self.logger.info(
             "✅ Confluence DC Personal connector %s sync completed",
@@ -666,7 +669,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
                 if batch_groups_with_permissions:
                     await self.data_entities_processor.on_new_record_groups(batch_groups_with_permissions)
                     self._saved_space_ids.update(str(g.external_group_id) for g, _ in batch_groups_with_permissions)
-                    self.logger.info(f"Synced batch of {len(batch_groups_with_permissions)} spaces")
+                    self.logger.debug(f"Synced batch of {len(batch_groups_with_permissions)} spaces")
 
                 # The next page starts after the spaces listed (counted before the exclusion filter): ``start`` is
                 # the index of the first item and ``limit`` "may be restricted by fixed system limits".
@@ -757,7 +760,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
                 return 0
             if self._listed_item_filtered_out(str(item_id), self._listed_item(item_data, "current"), record_type):
                 # Removal would take it out again next sync; both follow the same filter check.
-                self.logger.info("Not backfilling space homepage %s: the sync filters leave it out", item_id)
+                self.logger.debug("Not backfilling space homepage %s: the sync filters leave it out", item_id)
                 return 0
 
             existing_record = await self.data_entities_processor.get_record_by_external_id(
@@ -780,9 +783,8 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
                 self.data_entities_processor,
                 [synced(webpage_record, permissions, existing_record)],
             )
-            self.logger.info(
-                "Backfilled space homepage %s (%s) for space %s — omitted from CQL search",
-                item_title,
+            self.logger.debug(
+                "Backfilled space homepage %s for space %s — omitted from CQL search",
                 item_id,
                 space_key,
             )
@@ -826,7 +828,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
         content_type = "page" if record_type == RecordType.CONFLUENCE_PAGE else "blogpost"
 
         try:
-            self.logger.info(f"Starting {content_type} synchronization for space {space_key}...")
+            self.logger.debug(f"Starting {content_type} synchronization for space {space_key}...")
             # Get indexing filter settings based on content type (default=True means index if not configured)
             content_ids_filter = None
             if record_type == RecordType.CONFLUENCE_PAGE:
@@ -850,7 +852,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
                 content_ids_operator_str = content_ids_operator.value if hasattr(content_ids_operator, 'value') else str(content_ids_operator)
                 if content_ids:
                     action = "Excluding" if content_ids_operator_str == "not_in" else "Including"
-                    self.logger.info(f"🔍 Filter: {action} {content_type}s by IDs: {content_ids}")
+                    self.logger.debug(f"🔍 Filter: {action} {content_type}s by IDs: {content_ids}")
 
             if only_ids is not None:
                 # The caller already kept only items the id filter admits.
@@ -863,7 +865,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
             last_sync_data = None if only_ids is not None else await self.pages_sync_point.read_sync_point(sync_point_key)
             last_sync_time = last_sync_data.get("last_sync_time") if last_sync_data else None
             if last_sync_time:
-                self.logger.info(f"🔄 Incremental sync: Fetching {content_type}s modified after {last_sync_time}")
+                self.logger.debug(f"🔄 Incremental sync: Fetching {content_type}s modified after {last_sync_time}")
 
             # Build date filter parameters from sync filters
             # Get modified filter
@@ -885,21 +887,21 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
             filter_modified_after = modified_after
             modified_after = listing_modified_after(filter_modified_after, last_sync_time, TIME_OFFSET_HOURS)
             if filter_modified_after and last_sync_time:
-                self.logger.info(f"🔄 Using latest modified_after: {modified_after} (filter: {filter_modified_after}, checkpoint: {last_sync_time} less {TIME_OFFSET_HOURS}h)")
+                self.logger.debug(f"🔄 Using latest modified_after: {modified_after} (filter: {filter_modified_after}, checkpoint: {last_sync_time} less {TIME_OFFSET_HOURS}h)")
             elif filter_modified_after:
-                self.logger.info(f"🔍 Using filter: Fetching {content_type}s modified after {modified_after}")
+                self.logger.debug(f"🔍 Using filter: Fetching {content_type}s modified after {modified_after}")
             elif last_sync_time:
-                self.logger.info(f"🔄 Incremental sync: Fetching {content_type}s modified after {modified_after}")
+                self.logger.debug(f"🔄 Incremental sync: Fetching {content_type}s modified after {modified_after}")
             else:
-                self.logger.info(f"🆕 Full sync: Fetching all {content_type}s (first time)")
+                self.logger.debug(f"🆕 Full sync: Fetching all {content_type}s (first time)")
 
             # Log other filters if set
             if modified_before:
-                self.logger.info(f"🔍 Filter: Fetching {content_type}s modified before {modified_before}")
+                self.logger.debug(f"🔍 Filter: Fetching {content_type}s modified before {modified_before}")
             if created_after:
-                self.logger.info(f"🔍 Filter: Fetching {content_type}s created after {created_after}")
+                self.logger.debug(f"🔍 Filter: Fetching {content_type}s created after {created_after}")
             if created_before:
-                self.logger.info(f"🔍 Filter: Fetching {content_type}s created before {created_before}")
+                self.logger.debug(f"🔍 Filter: Fetching {content_type}s created before {created_before}")
 
             space_homepage_id: Optional[str] = None
             homepage_modified: Optional[str] = None
@@ -923,7 +925,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
             given_up = stored_map((last_sync_data or {}).get("givenUpPages"))
             if space_homepage_id and homepage_modified and given_up.get(space_homepage_id) == homepage_modified:
                 # Unchanged since it was given up on, so a backfill would only fail again.
-                self.logger.info("Not backfilling space homepage %s: given up on until it changes", space_homepage_id)
+                self.logger.debug("Not backfilling space homepage %s: given up on until it changes", space_homepage_id)
                 space_homepage_id = None
 
             if record_type == RecordType.CONFLUENCE_PAGE and space_homepage_id:
@@ -1184,7 +1186,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
                 # Save batch to database
                 if records_with_permissions:
                     await save_synced_records(self.data_entities_processor, records_with_permissions)
-                    self.logger.info(f"Synced batch of {len(records_with_permissions)} items ({content_type}s + attachments + comments)")
+                    self.logger.debug(f"Synced batch of {len(records_with_permissions)} items ({content_type}s + attachments + comments)")
 
                 # Every Data Center release documents only start/limit here, and the limit "may be restricted by
                 # fixed system limits": the next page starts after the items read, whatever offset the link names.
@@ -1212,7 +1214,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
             # Using current time instead of last item's time avoids re-fetching due to the 24-hour offset
             if only_ids is not None:
                 self._id_sync_failed_items.extend(failed_items)
-                self.logger.info(f"✅ {content_type.capitalize()} sync by id complete. {content_type.capitalize()}s: {total_synced}, Attachments: {total_attachments_synced}, Comments: {total_comments_synced}")
+                self.logger.debug(f"✅ {content_type.capitalize()} sync by id complete. {content_type.capitalize()}s: {total_synced}, Attachments: {total_attachments_synced}, Comments: {total_comments_synced}")
                 return listing_complete and not failed_items
 
             settled = True
@@ -1243,7 +1245,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
                     content_type, space_key, synced_any=total_synced > 0, hold=not settled,
                 )
 
-            self.logger.info(f"✅ {content_type.capitalize()} sync complete. {content_type.capitalize()}s: {total_synced}, Attachments: {total_attachments_synced}, Comments: {total_comments_synced}")
+            self.logger.debug(f"✅ {content_type.capitalize()} sync complete. {content_type.capitalize()}s: {total_synced}, Attachments: {total_attachments_synced}, Comments: {total_comments_synced}")
             return listing_complete
 
         except Exception as e:
@@ -2698,7 +2700,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
             StreamingResponse: Streaming response with page/comment HTML or file content
         """
         try:
-            self.logger.info(f"📥 Streaming record: {record.record_name} ({record.external_record_id})")
+            self.logger.debug(f"📥 Streaming record: {record.record_name} ({record.external_record_id})")
 
             if record.record_type in [RecordType.CONFLUENCE_PAGE, RecordType.CONFLUENCE_BLOGPOST]:
                 # Page or blogpost - fetch HTML content based on record type
@@ -2987,10 +2989,10 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
         """
         try:
             if not records:
-                self.logger.info("No records to reindex")
+                self.logger.debug("No records to reindex")
                 return
 
-            self.logger.info(f"Starting reindex for {len(records)} Confluence records")
+            self.logger.debug(f"Starting reindex for {len(records)} Confluence records")
 
             # Ensure external clients are initialized
             if not self.external_client or not self.data_source:
@@ -3025,12 +3027,12 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
                             updated_record, list(permissions or [])
                         )
 
-                self.logger.info(f"Published update events for {len(updated_records)} records that changed at source")
+                self.logger.debug(f"Published update events for {len(updated_records)} records that changed at source")
 
             # Publish reindex events for non-updated records
             if non_updated_records:
                 await self.data_entities_processor.reindex_existing_records(non_updated_records)
-                self.logger.info(f"Published reindex events for {len(non_updated_records)} non-updated records")
+                self.logger.debug(f"Published reindex events for {len(non_updated_records)} non-updated records")
         except Exception as e:
             self.logger.error(f"Error during Confluence reindex: {e}", exc_info=True)
             raise
@@ -3095,7 +3097,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
                 self.logger.debug(f"Page {page_id} has not changed at source (version {current_version})")
                 return None
 
-            self.logger.info(f"Page {page_id} has changed at source (version {record.external_revision_id} -> {current_version})")
+            self.logger.debug(f"Page {page_id} has changed at source (version {record.external_revision_id} -> {current_version})")
 
             # Transform page to WebpageRecord with existing record context
             webpage_record = self._transform_to_webpage_record(
@@ -3147,7 +3149,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
                 self.logger.debug(f"Blogpost {blogpost_id} has not changed at source (version {current_version})")
                 return None
 
-            self.logger.info(f"Blogpost {blogpost_id} has changed at source (version {record.external_revision_id} -> {current_version})")
+            self.logger.debug(f"Blogpost {blogpost_id} has changed at source (version {record.external_revision_id} -> {current_version})")
 
             # Transform blogpost to WebpageRecord with existing record context
             webpage_record = self._transform_to_webpage_record(
@@ -3204,7 +3206,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
                 self.logger.debug(f"Comment {comment_id} has not changed at source (version {current_version})")
                 return None
 
-            self.logger.info(f"Comment {comment_id} has changed at source (version {record.external_revision_id} -> {current_version})")
+            self.logger.debug(f"Comment {comment_id} has changed at source (version {record.external_revision_id} -> {current_version})")
 
             comment_type = "inline" if is_inline else "footer"
             normalized = self._normalize_v1_comment_for_transform(comment_data, comment_type)
@@ -3297,7 +3299,7 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
                 self.logger.debug(f"Attachment {attachment_id} has not changed at source (version {current_version})")
                 return None
 
-            self.logger.info(f"Attachment {attachment_id} has changed at source (version {record.external_revision_id} -> {current_version})")
+            self.logger.debug(f"Attachment {attachment_id} has changed at source (version {record.external_revision_id} -> {current_version})")
 
             # Resolve parent context (handles both page and comment parents)
             parent_context = await self._resolve_attachment_parent_context(record, attachment_data)

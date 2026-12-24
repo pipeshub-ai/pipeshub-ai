@@ -118,6 +118,30 @@ async def test_a_full_sync_that_read_only_part_of_the_source_is_recorded_as_part
     assert outcomes == ["partial"] * 3
 
 
+@pytest.mark.parametrize(
+    "coverage, outcome",
+    [
+        (FullSyncCoverage(), "succeeded"),
+        (FullSyncCoverage(complete=False), "partial"),
+        (FullSyncCoverage(lists_everything=False), "succeeded"),
+        # It read a list of changes, not everything: nothing failed.
+        (FullSyncCoverage(complete=False, read_failed=False), "succeeded"),
+        (FullSyncCoverage(complete=False, read_failed=True), "partial"),
+    ],
+)
+async def test_a_quick_sync_that_could_not_read_part_of_the_source_is_not_a_good_run(
+    coverage: FullSyncCoverage, outcome: str
+) -> None:
+    connector = _connector(_ok)
+    connector.full_sync_coverage = lambda: coverage
+    gp = _graph_provider()
+    await run_sync_task(connector, "c1", gp, _LOG, start_status=AppStatus.SYNCING.value)
+    idle = _idle_write(gp)
+    assert idle[Keys.LAST_SYNC_OUTCOME] == outcome
+    # No full sync is owed for it: the next sync, quick or full, reads the part again.
+    assert Keys.PENDING_FULL_SYNC not in idle
+
+
 async def test_a_stopped_run_is_recorded_as_stopped() -> None:
     gp = _graph_provider()
     started = asyncio.Event()
@@ -243,3 +267,62 @@ async def test_a_connector_that_reports_no_items_leaves_the_stored_ones() -> Non
     await run_sync_task(_connector(_ok), "c1", gp, _LOG)
 
     assert Keys.ACTION_ITEMS not in _idle_write(gp)
+
+
+async def test_eta_in_sync_summary(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A connector that reads version times gets what is still owed in the summary the run stores; others are unchanged."""
+    import json
+
+    from app.connectors.core.sync import sync_runner
+
+    seen: list[str] = []
+
+    async def fake_run(connector: object, connector_id: str, graph_provider: object, **_: object) -> dict:
+        seen.append(connector_id)
+        return {"pending": 7, "readsLastHour": 2, "etaMs": 86_400_000}
+
+    monkeypatch.setattr(sync_runner, "run_version_times", fake_run)
+    gp = _graph_provider()
+
+    async def summarised() -> None:
+        connector.last_sync_summary = {"pagesSaved": 3}
+
+    connector = _connector(summarised)
+    await run_sync_task(connector, "c1", gp, _LOG)
+    assert seen == ["c1"]
+    assert json.loads(_idle_write(gp)[Keys.LAST_SYNC_SUMMARY]) == {
+        "pagesSaved": 3, "versionTimes": {"pending": 7, "readsLastHour": 2, "etaMs": 86_400_000},
+    }
+
+
+async def test_a_connector_without_version_reads_keeps_its_summary_as_it_was() -> None:
+    import json
+
+    gp = _graph_provider()
+
+    async def summarised() -> None:
+        connector.last_sync_summary = {"pagesSaved": 3}
+
+    connector = _connector(summarised)
+    await run_sync_task(connector, "c1", gp, _LOG)
+    assert json.loads(_idle_write(gp)[Keys.LAST_SYNC_SUMMARY]) == {"pagesSaved": 3}
+
+
+async def test_the_version_time_reads_stop_when_the_lease_is_lost(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The reads after a sync run under the sync's lease: once it is lost (another run owns the connector) the runner is
+    told to stop before its next read, so two runners never read for one connector at once."""
+    from app.connectors.core.sync import sync_runner
+
+    lease = SyncLease("c1", "tok", 1)
+    answers: list[bool] = []
+
+    async def fake_run(connector: object, connector_id: str, graph_provider: object, **kwargs: object) -> dict:
+        should_stop = kwargs["should_stop"]
+        answers.append(should_stop())
+        lease.lost.set()
+        answers.append(should_stop())
+        return {"pending": 1, "readsLastHour": 1, "etaMs": 3_600_000}
+
+    monkeypatch.setattr(sync_runner, "run_version_times", fake_run)
+    await run_sync_task(_connector(_ok), "c1", _graph_provider(), _LOG, lease=lease, coordinator=AsyncMock())
+    assert answers == [False, True]

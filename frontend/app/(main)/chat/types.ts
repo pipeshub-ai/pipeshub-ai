@@ -2264,6 +2264,8 @@ export interface ChatSlot {
    * Not the same as `isTemp` (which only means the server has not assigned an id yet).
    */
   isTemporaryChat: boolean;
+  /** The person closed this temporary chat, which deletes it: nothing about it is announced any more. */
+  temporaryChatDeleted?: boolean;
   /** Title of the loaded conversation, for the pane header when the sidebar has not loaded its row. */
   conversationTitle?: string;
   /** True once messages have been loaded (or immediately for new chats). */

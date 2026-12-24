@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     from app.connectors.core.registry.oauth_config_registry import (  # noqa: F401
         get_oauth_config_registry,
     )
+    from app.modules.record_rows.ext import RecordRowsExt
     from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider  # noqa: F401
     from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider  # noqa: F401
     from app.services.graph_db.postgres.provider import PostgresGraphProvider  # noqa: F401
@@ -105,6 +106,14 @@ async def knowledge_hub_listing(
     from app.connectors.sources.localKB.handlers.kh_listing_ext import NO_LISTING
 
     return NO_LISTING
+
+
+def record_rows_ext() -> "RecordRowsExt":
+    """The extra filter keys and columns record rows take (see ``app.modules.record_rows.ext``). OSS: none, so the
+    rows route refuses any key or column it does not know, adds no column and keeps every row."""
+    from app.modules.record_rows.ext import NO_ROWS_EXT
+
+    return NO_ROWS_EXT
 
 
 def sa_forces_org_sharing() -> bool:
@@ -339,6 +348,12 @@ async def skill_offer_store(
 def configure_app(app: "FastAPI", service: str) -> None:
     """Edition setup on a freshly built FastAPI app. `service` names the process. OSS: no-op."""
     pass
+
+
+def paid_call_scope(claims: "Mapping[str, Any]") -> "contextlib.AbstractAsyncContextManager[None]":
+    """Around one paid call at the paid-call endpoint, given the parse grant's verified claims: an edition may bind per-call
+    context before the call and settle after it, whether it succeeds or fails. OSS: nothing."""
+    return contextlib.nullcontext()
 
 
 def extra_retained_streams() -> tuple[str, ...]:

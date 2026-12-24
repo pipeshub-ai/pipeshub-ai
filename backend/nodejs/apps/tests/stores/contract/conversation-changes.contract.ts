@@ -343,7 +343,7 @@ export function describeConversationChangeContract(fx: ConversationChangeFixture
         expect((await read()).audience).to.deep.equal({ ...alone(w.user), openProject: project });
         await repo.unlinkFromProject(w.org, w.s._id, project);
         expect(await read()).to.deep.include({ projectId: null, audience: alone(w.user) });
-        expect(await repo.transferOwners(w.org, [w.s._id], w.user, heir)).to.equal(1);
+        expect(await repo.transferOwners(w.org, [w.s._id], w.user, heir)).to.deep.equal([w.s._id]);
         expect(await read()).to.deep.include({ ownerId: heir, audience: alone(heir) });
         await repo.softDeleteByOwner(w.org, heir, Date.now());
         expect(await read()).to.deep.include({ live: false });
@@ -581,7 +581,7 @@ export function describeConversationChangeContract(fx: ConversationChangeFixture
         await stillOn('a member');
         expect(await repo.setMemoryOn(w.s._id, { orgId: fx.newId(), userId: w.user }, false), 'another org').to.equal(false);
         await stillOn('another org');
-        expect(await repo.transferOwners(w.org, [w.s._id], w.user, heir)).to.equal(1);
+        expect(await repo.transferOwners(w.org, [w.s._id], w.user, heir)).to.deep.equal([w.s._id]);
         expect(await repo.setMemoryOn(w.s._id, { orgId: w.org, userId: w.user }, false), 'the former owner').to.equal(false);
         await stillOn('the former owner');
         expect(await repo.setMemoryOn(w.s._id, { orgId: w.org, userId: heir }, false)).to.equal(true);
@@ -654,6 +654,32 @@ export function describeConversationChangeContract(fx: ConversationChangeFixture
           expect(kept, 'stored').to.not.equal(undefined);
           expect(((outcome as { value?: Array<{ _id: string }> }).value ?? []).map((m) => m._id), 'the stored row is what it answers').to.deep.equal([kept!._id]);
         }
+      });
+    });
+
+    describe('currentSessionStates', () => {
+      it("is the state currentPartVersions gives, the edition's teams included, and stands with no live message", async () => {
+        const w = await chat();
+        const [person, team] = [fx.newId(), `team-${fx.newId()}`];
+        await fx.shareAsEdition(w.org, w.s._id, { userId: person, teamId: team });
+        const { session } = (await versionOf(w.org, w.answer))!;
+        const row = (await repo.findHarnessSession(w.s._id, w.org))!;
+        expect(await repo.currentSessionStates(w.org, [w.s._id, w.s._id])).to.deep.equal([
+          { sessionId: w.s._id, ...session, projectVisibility: null, rev: row.session.rev ?? 0, sessionType: 'chat' },
+        ]);
+        const project = fx.newId();
+        await asOrg(w.org, w.user, () => repo.setProjectLink({ kind: 'chat' }, w.s._id, { projectId: project, projectVisibility: 'project' }));
+        const [linked] = await repo.currentSessionStates(w.org, [w.s._id]);
+        expect(linked).to.deep.include({ projectId: project, projectVisibility: 'project', rev: (await repo.findHarnessSession(w.s._id, w.org))!.session.rev });
+        await repo.retireMessages(w.s._id, w.org, [w.question, w.answer], w.user);
+        expect((await repo.currentSessionStates(w.org, [w.s._id]))[0]?.audience.shareTeams).to.deep.equal([team]);
+      });
+
+      it("answers the org's conversations only, and leaves out unknown and malformed ids", async () => {
+        const a = await chat(), b = await chat();
+        const got = await repo.currentSessionStates(a.org, [a.s._id, b.s._id, fx.newId(), 'not-an-id']);
+        expect(got.map((g) => g.sessionId)).to.deep.equal([a.s._id]);
+        expect(await repo.currentSessionStates(a.org, [])).to.deep.equal([]);
       });
     });
 

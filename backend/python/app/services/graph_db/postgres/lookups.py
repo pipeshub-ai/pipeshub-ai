@@ -22,11 +22,16 @@ from app.exceptions.graph_db_exceptions import (
     PermissionVerificationUnavailableError,
 )
 from app.models.entities import FileRecord, Record, shown_weburl
+from app.services.graph_db.attr_rev import (
+    RECORD_FIELDS_A_REPLACE_KEEPS,
+    refuse_claims_in_replacement,
+)
 from app.services.graph_db.common.grant_locks import log_reaped
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.graph_db.common.typed_record import typed_record
 from app.services.graph_db.common.utils import (
     CANONICAL_PARENT_RELATION_TYPES,
+    STATS_REASONED_STATUSES,
     build_connector_stats_response,
     file_extension_key,
     jira_issue_browse_url_regex,
@@ -39,7 +44,6 @@ from app.services.graph_db.interface.graph_db_provider import (
 from app.services.graph_db.postgres import connector_stats
 from app.services.graph_db.postgres.base import (
     _LINK_COLLS,
-    _VALIDATOR,
     PgBase,
     _arango,
     _doc,
@@ -51,6 +55,10 @@ from app.services.graph_db.postgres.kg import hierarchy as kg_hier
 from app.services.graph_db.postgres.records import _rec, _uniq, _vis
 from app.services.graph_db.postgres.trash import _sweep_edges
 from app.services.graph_db.vector_membership_queries import PAGE_RECORD_FIELDS
+from app.services.graph_db.version_time_queries import (
+    PENDING_PAGE_MAX,
+    VERSION_TIME_PAGE_FIELDS,
+)
 from app.utils import error_class
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -132,14 +140,14 @@ def _vis_code(v: RecordVisibility) -> int:
 STATS_KB = """/* pipeshub:graph.get_connector_stats */ WITH r AS (SELECT DISTINCT e.from_id AS id FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'belongsTo'
         AND e.from_coll = 'records' AND e.to_coll = 'apps' AND e.to_id = $2)
     SELECT n.doc->>'recordType' AS "recordType", n.doc->>'indexingStatus' AS "indexingStatus", n.doc->>'extractionStatus' AS "extractionStatus",
-           s.doc->>'status' AS "entitiesStatus", count(*) AS cnt
+           s.doc->>'status' AS "entitiesStatus", CASE WHEN n.doc->>'indexingStatus' = ANY($4::text[]) THEN n.doc->>'reason' END AS reason, count(*) AS cnt
     FROM r CROSS JOIN (SELECT 'records'::text AS rec, 'stageStates'::text AS st OFFSET 0) k
     CROSS JOIN LATERAL (SELECT x.doc, (x.doc->>'virtualRecordId') || ':' || (x.doc->>'contentRev') || ':entities' AS sid FROM graph.nodes x
         WHERE x.org_id = $1 AND x.coll = k.rec AND x.id = r.id LIMIT 1) n
     LEFT JOIN LATERAL (SELECT x.doc FROM graph.nodes x WHERE x.org_id = $1 AND x.coll = k.st AND x.id = n.sid LIMIT 1) s ON true
     WHERE coalesce((n.doc->>'isInternal')::boolean, false) = false AND coalesce((n.doc->>'isPlaceholder')::boolean, false) = false
       AND coalesce((n.doc->>'isDeleted')::boolean, false) = false AND NOT coalesce(n.doc->>'mimeType', '') = ANY($3::text[])
-    GROUP BY 1, 2, 3, 4"""
+    GROUP BY 1, 2, 3, 4, 5"""
 STATS_CONNECTOR = """/* pipeshub:graph.get_connector_stats */ WITH RECURSIVE g(id, depth) AS (
       SELECT e.from_id, 1 FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'belongsTo' AND e.from_coll = 'recordGroups' AND e.to_coll = 'apps' AND e.to_id = $2
       UNION SELECT e.from_id, g.depth + 1 FROM g CROSS JOIN LATERAL (SELECT e.from_id FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'belongsTo'
@@ -147,14 +155,22 @@ STATS_CONNECTOR = """/* pipeshub:graph.get_connector_stats */ WITH RECURSIVE g(i
     r AS (SELECT DISTINCT e.from_id AS id FROM (SELECT DISTINCT id FROM g) g CROSS JOIN LATERAL (SELECT e.from_id FROM graph.edges e WHERE e.org_id = $1
         AND e.coll = 'belongsTo' AND e.from_coll = 'records' AND e.to_coll = 'recordGroups' AND e.to_id = g.id OFFSET 0) e)
     SELECT n.doc->>'recordType' AS "recordType", n.doc->>'indexingStatus' AS "indexingStatus", n.doc->>'extractionStatus' AS "extractionStatus",
-           s.doc->>'status' AS "entitiesStatus", count(*) AS cnt
+           s.doc->>'status' AS "entitiesStatus", CASE WHEN n.doc->>'indexingStatus' = ANY($4::text[]) THEN n.doc->>'reason' END AS reason, count(*) AS cnt
     FROM r CROSS JOIN (SELECT 'records'::text AS rec, 'stageStates'::text AS st OFFSET 0) k
     CROSS JOIN LATERAL (SELECT x.doc, (x.doc->>'virtualRecordId') || ':' || (x.doc->>'contentRev') || ':entities' AS sid FROM graph.nodes x
         WHERE x.org_id = $1 AND x.coll = k.rec AND x.id = r.id LIMIT 1) n
     LEFT JOIN LATERAL (SELECT x.doc FROM graph.nodes x WHERE x.org_id = $1 AND x.coll = k.st AND x.id = n.sid LIMIT 1) s ON true
     WHERE coalesce((n.doc->>'isInternal')::boolean, false) = false AND coalesce((n.doc->>'isPlaceholder')::boolean, false) = false
       AND coalesce((n.doc->>'isDeleted')::boolean, false) = false AND NOT coalesce(n.doc->>'mimeType', '') = ANY($3::text[])
-    GROUP BY 1, 2, 3, 4"""
+    GROUP BY 1, 2, 3, 4, 5"""
+
+# The stored reasons of the records the kept counts hold under a reasoned status: graph.stats_records keeps no reason. By connectorId, as the progress counts
+# (count_connector_records_by_status) read them.
+STATS_REASONS = """/* pipeshub:graph.get_connector_stats_reasons */ SELECT n.doc->>'indexingStatus' AS "indexingStatus", n.doc->>'reason' AS reason, count(*) AS cnt
+    FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'records' AND n.doc->>'connectorId' = $2 AND n.doc->>'indexingStatus' = ANY($3::text[])
+      AND coalesce((n.doc->>'isInternal')::boolean, false) = false AND coalesce((n.doc->>'isPlaceholder')::boolean, false) = false
+      AND coalesce((n.doc->>'isDeleted')::boolean, false) = false AND NOT coalesce(n.doc->>'mimeType', '') = ANY($4::text[])
+    GROUP BY 1, 2"""
 
 
 # get_linked_records under date bounds: the undated statement with each linked record (``v``) held to $5..$8 (created gte/lte, updated gte/lte;
@@ -677,7 +693,7 @@ class LookupsMixin(PgBase):
             for r in rows:
                 d = _doc(r["doc"])
                 items.append({"id": r["id"], "name": d.get("recordName"), "recordType": d.get("recordType"), "connectorName": d.get("connectorName"),
-                              "webUrl": shown_weburl(d), "relationshipType": r["rt"], "hasChildren": bool(r["has_children"]),
+                              "connectorId": d.get("connectorId"), "webUrl": shown_weburl(d), "relationshipType": r["rt"], "hasChildren": bool(r["has_children"]),
                               "indexingStatus": d.get("indexingStatus"), "userRole": None})
             if not items:
                 return []
@@ -887,11 +903,11 @@ class LookupsMixin(PgBase):
         stamps = {"createdAtTimestamp": now, "updatedAtTimestamp": now}
         browse = {"relationshipType": "PARENT_CHILD", **stamps}
         if record_group_id:      # the edges it will write, checked before the first statement
-            _VALIDATOR.validate_edge("belongsTo", stamps)
+            self._validator.validate_edge("belongsTo", stamps)
             if inherit:
-                _VALIDATOR.validate_edge("inheritPermissions", stamps)
+                self._validator.validate_edge("inheritPermissions", stamps)
             if browse_root:
-                _VALIDATOR.validate_edge("nodeRelations", browse)
+                self._validator.validate_edge("nodeRelations", browse)
         props = _j(stamps)
 
         async def link(tx: Tx, coll: str) -> None:
@@ -966,13 +982,16 @@ class LookupsMixin(PgBase):
     async def update_node_if_match(self, key: str, collection: str, node: dict, match_field: str, match_value: Any,  # noqa: ANN401
                                    transaction: str | None = None, *, expected: dict | None = None) -> bool:
         """Replace the document (as ``SET n = $node``) only while ``match_field`` still equals ``match_value`` and every field of ``expected``
-        holds (``None`` means absent), so no overwrite slips between the check and the write."""
+        holds (``None`` means absent), so no overwrite slips between the check and the write. A record keeps its stored
+        ``RECORD_FIELDS_A_REPLACE_KEEPS``: the trigger counts attrRev on from OLD, and the claims are the claim writers' alone."""
+        refuse_claims_in_replacement(collection, node)
         org = current_org_id()
         if match_value is None:      # a node without the field is not 'null': as Neo4j's ``n[f] = null``, never a match
             return False
         doc = _node(node, collection)
         doc["id"] = key
-        _VALIDATOR.validate_node(collection, doc)
+        self._validator.validate_node(collection, doc)
+        kept = list(RECORD_FIELDS_A_REPLACE_KEEPS) if collection == CollectionNames.RECORDS.value else []
 
         async def go(tx: Tx) -> int:
             # The row lock first, in a statement of its own (as update_node_fields_if_match): the expectation is an anti-join, which a writer that
@@ -981,9 +1000,10 @@ class LookupsMixin(PgBase):
             # Only top-level nulls are dropped (as Neo4j's ``SET n = $node`` and update_node do); jsonb_strip_nulls would also drop a null inside a nested value.
             return await tx.fetchval("""/* pipeshub:graph.update_node_if_match */ WITH u AS (UPDATE graph.nodes n
             SET doc = (SELECT coalesce(jsonb_object_agg(_nv.key, _nv.value), '{}'::jsonb) FROM jsonb_each($5::jsonb) AS _nv WHERE _nv.value <> 'null'::jsonb)
+                || (SELECT coalesce(jsonb_object_agg(k.key, k.value), '{}'::jsonb) FROM jsonb_each(n.doc) k WHERE k.key = ANY($8::text[]))
             WHERE n.org_id = $1 AND n.coll = $2 AND n.id = $3 AND n.doc->$4::text = $6::jsonb
                 AND NOT EXISTS (SELECT 1 FROM jsonb_each($7::jsonb) f WHERE n.doc->f.key IS DISTINCT FROM f.value AND NOT (f.value = 'null'::jsonb AND n.doc->f.key IS NULL))
-                RETURNING 1) SELECT count(*) FROM u""", org, collection, key, match_field, _j(doc), _j(match_value), _j(expected or {}))
+                RETURNING 1) SELECT count(*) FROM u""", org, collection, key, match_field, _j(doc), _j(match_value), _j(expected or {}), kept)
         return bool(await self._q(go, transaction, write=True))
 
     async def remove_nodes_by_field(self, collection: str, field_name: str, *, field_value: str | int | bool | None, transaction: str | None = None) -> int:
@@ -1296,13 +1316,19 @@ class LookupsMixin(PgBase):
             app = await self._one("/* pipeshub:graph.get_connector_stats_app */ SELECT doc FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'apps' AND n.id = $2",
                                   org, connector_id, transaction=transaction)
             is_kb = bool(app) and app.get("type") == Connectors.KNOWLEDGE_BASE.value
-            rows = []
+            rows, reasons = [], None
             if org_id == org:
-                # the kept counts, in one snapshot (a caller's transaction reads statement by statement, so it walks); None: the walk answers
-                kept = None if transaction else await self._q(lambda tx: connector_stats.read(tx, org, connector_id), None, isolation="repeatable_read")
+                async def kept_counts(tx: Any) -> tuple[list[dict] | None, list | None]:  # noqa: ANN401
+                    kept = await connector_stats.read(tx, org, connector_id)
+                    if kept is None:
+                        return None, None
+                    return kept, await tx.fetch(STATS_REASONS, org, connector_id, list(STATS_REASONED_STATUSES), FOLDER_MIME_TYPES)
+                # the kept counts and their reasons, in one snapshot (a caller's transaction reads statement by statement, so it walks); None: the walk answers
+                kept, reasons = (None, None) if transaction else await self._q(kept_counts, None, isolation="repeatable_read")
                 rows = kept if kept is not None else await self._lrows(STATS_KB if is_kb else STATS_CONNECTOR, org, connector_id, FOLDER_MIME_TYPES,
-                                                                       transaction=transaction)
-            result = build_connector_stats_response([dict(r) for r in rows], statuses, org_id, connector_id, origin="COLLECTION" if is_kb else "CONNECTOR")
+                                                                       list(STATS_REASONED_STATUSES), transaction=transaction)
+            result = build_connector_stats_response([dict(r) for r in rows], statuses, org_id, connector_id, origin="COLLECTION" if is_kb else "CONNECTOR",
+                                                    reasons=None if reasons is None else [dict(r) for r in reasons])
             return {"success": True, "data": result}
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="get_connector_stats")
@@ -1341,6 +1367,26 @@ class LookupsMixin(PgBase):
                 AND n.doc->>'connectorId' = $2 AND ($3::text IS NULL OR n.id COLLATE "C" > $3::text COLLATE "C") ORDER BY n.id COLLATE "C" LIMIT $4""",
                                      org, connector_id, after_key or None, n, transaction=transaction)
         return [{"_key": r["id"], **{f: _doc(r["doc"]).get(f) for f in PAGE_RECORD_FIELDS if f != "_key"}} for r in rows]
+
+    async def page_records_for_version_time(self, connector_id: str, after_key: str | None, limit: int, transaction: str | None = None) -> list[dict]:
+        """The connector's records after ``after_key`` in key order, through the vetted ``graph.records_page_by_connector`` (graph_0006). Raises on a failure."""
+        n = max(1, min(int(limit), 1000))
+        rows = await self._lrows("/* pipeshub:graph.records_page_by_connector */ SELECT node_id AS id, doc FROM graph.records_page_by_connector($1, $2, $3)",
+                                 connector_id, after_key or "", n, transaction=transaction)
+        return [{"_key": r["id"], **{f: _doc(r["doc"]).get(f) for f in VERSION_TIME_PAGE_FIELDS if f != "_key"}} for r in rows]
+
+    async def get_version_time_pending_page(self, connector_id: str, limit: int, before: tuple[int, str] | None = None,
+                                            transaction: str | None = None) -> list[dict]:
+        """Through the vetted ``graph.records_version_time_pending`` (graph_0045): under row-level security a plain statement cannot seek its partial index."""
+        n = max(1, min(int(limit), PENDING_PAGE_MAX))
+        at, key = before if before is not None else (None, "")
+        rows = await self._lrows("/* pipeshub:graph.records_version_time_pending */ SELECT node_id AS id, doc FROM graph.records_version_time_pending($1, $2, $3, $4)",
+                                 connector_id, n, at, key, transaction=transaction)
+        return [_arango({**_doc(r["doc"]), "id": r["id"]}, "records") for r in rows]
+
+    async def count_version_time_pending(self, connector_id: str, transaction: str | None = None) -> int:
+        return int(await self._q(lambda tx: tx.fetchval(
+            "/* pipeshub:graph.records_version_time_pending_count */ SELECT graph.records_version_time_pending_count($1)", connector_id), transaction) or 0)
 
     async def _fetch_existing_file_names_in_parent(self, kb_id: str, parent_folder_id: str | None, transaction: str | None = None, *,
                                                    raise_on_error: bool = False) -> set[tuple[str, str, str]]:
