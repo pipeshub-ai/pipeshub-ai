@@ -4656,10 +4656,11 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             "file backfill step 1b task",
         )
 
-        task_ids_buffer: List[str] = []
+        # A task that came back or moved is owed the files of its own email too.
+        task_ids_buffer: List[str] = [parent_id for parent_id in parent_ids if parent_id.startswith("00T")]
         email_message_ids_buffer: List[str] = []
         email_chain_doc_count = 0
-        total_task_ids = 0
+        total_task_ids = len(task_ids_buffer)
 
         async def _drain_email_buffer_to_doc_buffer() -> AsyncGenerator[List[SalesforceContentVersion], None]:
             """Resolve `email_message_ids_buffer` -> ContentDocumentIds and append to

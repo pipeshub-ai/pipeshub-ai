@@ -23,7 +23,8 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
 DEAL, TASK = "006000000000001AAA", "00T000000000001AAA"
-PLAN, NOTES = "069000000000001AAA", "069000000000002AAA"      # the documents
+PLAN, NOTES, OFFER = "069000000000001AAA", "069000000000002AAA", "069000000000003AAA"      # the documents
+EMAIL = "02s000000000001AAA"
 OLD = "2024-05-01T10:00:00.000+0000"
 _IN = re.compile(r"(\w+) IN \(((?:'\w+',? ?)+)\)")
 _SINCE = re.compile(r"(\w+) (>=?|<=?) (\d{4}-\d\d-\d\dT[\d:]+)Z")
@@ -188,6 +189,22 @@ class TestSalesforceFiles(RestoredItemContract):
         await source.sync()
 
         assert source.where(*everything) == [LIVE] * 4
+
+    async def test_a_restored_task_brings_the_files_of_its_email(self, source: _Salesforce) -> None:
+        """An email is a task and an EmailMessage, and its files are on the latter: nothing about them changes."""
+        source.org.add("EmailMessage", EMAIL, ActivityId=TASK)
+        source.org.add_file(OFFER, "offer.pdf", EMAIL, "EmailMessage")
+        await source.sync()
+        offer = f"{OFFER}-{TASK}"
+        assert source.where(TASK, offer) == [LIVE] * 2
+        source.delete(TASK)
+        await source.sync()
+        assert source.where(TASK, offer) == [TRASH] * 2
+
+        source.restore(TASK)
+        await source.sync()
+
+        assert source.where(TASK, offer) == [LIVE] * 2
 
     @pytest.mark.parametrize("record", [DEAL, TASK], ids=["deal", "task"])
     async def test_a_restored_record_does_not_return_with_its_old_grants(self, source: _Salesforce, record: str) -> None:

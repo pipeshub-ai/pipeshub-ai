@@ -914,7 +914,6 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._drive_members_unread = set()
         self._drive_acls = {}
         self._drive_sharers_unread = set()
-        self._stale_drives = set()
         self._drive_restrictions = {}
         self._assumed_restrictions = set()
         self._drive_principals = {}
@@ -2302,6 +2301,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             self.logger.info(f"Processing {len(all_drives)} shared drives after DRIVE_IDS filter")
 
             # Process each shared drive
+            self._stale_drives = set()
             for drive in all_drives:
                 try:
                     await self._reconcile_drive_restrictions(drive)
@@ -2361,6 +2361,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         for drive_id in sorted(known - self._listed_shared_drive_ids):
             if not await self._shared_drive_is_gone(drive_id):
                 not_removed.append(drive_id)
+                self._stale_drives.add(drive_id)      # left out of the listing, so its members were not read
                 continue
             self.logger.debug(f"Shared drive {drive_id} is no longer in Workspace; removing its records")
             if not await delete_shared_drive_records(

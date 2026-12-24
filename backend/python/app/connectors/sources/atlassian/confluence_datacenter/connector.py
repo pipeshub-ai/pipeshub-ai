@@ -382,7 +382,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
         self._sync_read_incomplete = False
         # Spaces this sync wrote to the graph; one whose permissions couldn't be read is listed but not saved.
         self._saved_space_ids: set[str] = set()
-        # Keys of the spaces whose permissions could not be read this sync.
+        # Keys and ids of the spaces whose permissions could not be read this sync.
         self._unread_spaces: set[str] = set()
         # Items the by-id syncs of the current space listing failed to save; counted in failedPages.
         self._id_sync_failed_items: list[FailedItem] = []
@@ -1078,7 +1078,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                             await self.data_entities_processor.note_kept_record_group(
                                 self.connector_id, record_group.external_group_id
                             )
-                            self._unread_spaces.add(str(record_group.short_name))
+                            self._unread_spaces |= {str(record_group.short_name), str(record_group.external_group_id)}
                             continue
 
                         total_permissions_synced += len(permissions)
@@ -1192,6 +1192,8 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                 connector_id=self.connector_id,
                 external_record_id=item_id,
             )
+            if space_key in self._unread_spaces and in_connector_trash(existing_record):
+                return 0      # it waits for the readers of its space, as in _sync_content
             # None means the ACL could not be read — skip rather than write the
             # page as STRICT, which would expose a restricted one to the space.
             permissions = await self._fetch_page_permissions(item_id)
