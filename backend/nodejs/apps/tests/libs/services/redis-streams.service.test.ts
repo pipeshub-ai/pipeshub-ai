@@ -28,6 +28,7 @@ class MockRedisClient extends EventEmitter {
   xreadgroup = sinon.stub().resolves(null);
   xack = sinon.stub().resolves(1);
   xclaim = sinon.stub().resolves([]);
+  eval = sinon.stub().resolves(1);
   xgroup = sinon.stub().resolves();
   xautoclaim = sinon.stub().resolves(['0-0', [], []]);
   xpending = sinon.stub().resolves([]);
@@ -869,15 +870,20 @@ describe('Redis Streams Service', () => {
         expect(mockRedis.xack.called).to.be.true;
       });
 
-      it('a handler can heartbeat its delivery: claimed again by this consumer, its delivery count unchanged (review #8109)', async () => {
+      it('a handler can heartbeat its delivery: claimed again by this consumer only while it owns it, its delivery count unchanged', async () => {
         const handler = sinon.stub().callsFake(async () => {
           await deliveryHeartbeat()?.();
         });
         const ctx = makeOrgContext({ orgId: 'org_a', userId: 'u', kind: 'user', source: 'jwt' });
         await drain(sign(KEY, 'test-stream', { orgId: 'org_a' }, ctx), handler);
-        expect(mockRedis.xclaim.calledOnce).to.be.true;
-        const args = mockRedis.xclaim.firstCall.args;
-        expect([args[3], args[4], args.at(-1)]).to.deep.equal([0, '1-0', 'JUSTID']);
+        expect(mockRedis.xclaim.called).to.be.false;
+        expect(mockRedis.eval.calledOnce).to.be.true;
+        const [script, keys, stream, group, owner, entry] = mockRedis.eval.firstCall.args;
+        expect([keys, stream, group, entry]).to.deep.equal([1, 'test-stream', consumer['groupId'], '1-0']);
+        expect(owner).to.equal(consumer['consumerId']);
+        // The owner check and the claim run as one script: the claim names the owner the check read.
+        expect(script).to.match(/XPENDING', KEYS\[1\], ARGV\[1\], ARGV\[3\], ARGV\[3\], 1, ARGV\[2\]\) == 0 then return 0/);
+        expect(script).to.match(/XCLAIM', KEYS\[1\], ARGV\[1\], ARGV\[2\], 0, ARGV\[3\], 'JUSTID'/);
       });
 
       it('a forged ctx is dropped (acked) and never reaches the handler', async () => {

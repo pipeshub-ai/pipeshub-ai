@@ -309,6 +309,8 @@ def read_time_outcome(
     """
     if not connector_gated_event(event_type, payload):
         return ReadTimeOutcome.PASS
+    if payload.get("parseNow") is True:      # the handler also writes the outcome a parse-now reader waits for
+        return ReadTimeOutcome.PASS
     if record is None:
         # The handler acknowledges a missing record either way; settling it
         # here is kept to removed connectors, whose records are deleted with
@@ -527,9 +529,9 @@ class GraphConnectorOffFilter:
         hold the status the batch read saw, in one conditional statement.
 
         The filter does not hold the record's lease, so a record another
-        delivery has moved on since (IN_PROGRESS, COMPLETED) is left exactly as
-        that delivery left it. Returns the ids written; any other id goes
-        through the normal path.
+        delivery has moved on since (IN_PROGRESS, COMPLETED), or that was moved
+        to another connector, is left exactly as that write left it. Returns the
+        ids written; any other id goes through the normal path.
         """
         if not record_ids:
             return set()
@@ -537,7 +539,8 @@ class GraphConnectorOffFilter:
             (
                 record_id,
                 connector_off_updates(records[record_id]),
-                {"indexingStatus": records[record_id]["indexingStatus"]},
+                # the connector the batch judged, too: a record moved to another connector is that one's to settle
+                {field: records[record_id].get(field) for field in ("indexingStatus", "connectorId", "origin")},
             )
             for record_id in sorted(record_ids)
         ]

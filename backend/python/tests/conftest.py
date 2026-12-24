@@ -198,9 +198,32 @@ def _no_deployment_switch_left_behind(request: pytest.FixtureRequest) -> Iterato
 
 
 @pytest.fixture(autouse=True)
+def _no_pinned_profile_epoch() -> Iterator[None]:
+    """The deployment-profile epoch is pinned once per process and database (``app.core.db.uow._boot_epoch``): a test that started a database on
+    one epoch would otherwise refuse every database a later test in the worker starts on another."""
+    yield
+    module = sys.modules.get("app.core.db.uow")
+    if module is not None:
+        module._boot_epoch.clear()
+
+
+@pytest.fixture(autouse=True)
 def _telemetry_consent_on() -> None:
     # A test whose stored config switches Data Collection off would leave it off for later tests.
     set_collection_consent(True)
+
+
+@pytest.fixture(autouse=True)
+def _no_app_types_learned() -> Iterator[None]:
+    """The app types the link rule reads (``learn_app_types``) are process-wide: one a test learned must not decide a
+    later test's links. Loaded only when the test module imported the models."""
+    module = sys.modules.get("app.models.entities")
+    if module is not None:
+        module.forget_app_types()
+    yield
+    module = sys.modules.get("app.models.entities")
+    if module is not None:
+        module.forget_app_types()
 
 
 @pytest.fixture(autouse=True)
@@ -758,9 +781,17 @@ def _search_route_is_the_shipped_default(monkeypatch: pytest.MonkeyPatch) -> Non
     """``SEARCH_CONTAINER_FILTER`` is read once at import, from the shell that started pytest. Every test starts on the
     shipped record-scoped route whatever that shell exported, so a developer with the switch on sees the same results as
     CI; ``container_filter_on`` (requested after this runs) turns the container route on."""
+    pin_shipped_search_route(monkeypatch)
+
+
+def pin_shipped_search_route(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Patches the constant when retrieval is imported; otherwise unsets the variable, so a test that imports it later
+    (in its body or a fixture, in a narrow selection) still reads the record-scoped route."""
     module = sys.modules.get("app.modules.retrieval.retrieval_service")
     if module is not None:
         monkeypatch.setattr(module, "SEARCH_CONTAINER_FILTER", False)
+    else:
+        monkeypatch.delenv("SEARCH_CONTAINER_FILTER", raising=False)
 
 
 @pytest.fixture
