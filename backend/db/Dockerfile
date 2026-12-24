@@ -4,7 +4,8 @@
 # Pinned by digest (SEC-SC-11; an OCI index: linux/amd64 and linux/arm64), the same base as Dockerfile.base. To bump,
 # resolve the digest of the new tag and run the migration tests on a fresh database.
 # The tool's source. install.sh exports this stage (--target source) and runs db/source-digest.sh on it, so it reads the
-# same files, after .dockerignore, that the image gets.
+# same files, after .dockerignore, that the image gets. backend/db holds this Dockerfile too (the root .dockerignore lets
+# it in), so the digest also moves with the recipe and the base image's pin below.
 FROM scratch AS source
 COPY backend/db /app/db
 # The extra-migration-locations list is read from here by file path (see db/locations.py).

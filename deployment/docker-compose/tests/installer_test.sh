@@ -629,7 +629,7 @@ _pg_policy="$(awk '/^  [A-Za-z0-9_.-]+:/ { cur = $1; sub(":", "", cur) } cur == 
   "$COMPOSE_DIR"/docker-compose*.yml)"
 check_exact "the postgres image is built only when its revision's tag is missing (no pull_policy)" "$_pg_policy" ""
 for _fn in no_build_when_images_cached compose_images_and_platforms platforms_match image_on_host compose_up \
-  migrate_image_is_this_checkouts; do
+  migrate_image_is_this_checkouts resolved_path; do
   eval "$(extract_fn "$_fn" "$INNER_INSTALLER")"
 done
 # The migration image's source digest: one script, run on the image's /app at build time and by the installer on the
@@ -649,6 +649,13 @@ _d2="$(sh "$_digest_sh" "$TMP_ROOT/digest-copy" 2>/dev/null)"
 mv "$TMP_ROOT/digest-copy/db/versions/0002.py" "$TMP_ROOT/digest-copy/db/0002.py"
 _d3="$(sh "$_digest_sh" "$TMP_ROOT/digest-copy" 2>/dev/null)"
 [[ -n "$_d3" && "$_d3" != "$_d2" ]] && pass "so does a file moved" || fail "so does a file moved"
+printf 'e\n' >"$TMP_ROOT/digest-copy/db/migrate.py"
+_d4="$(sh "$_digest_sh" "$TMP_ROOT/digest-copy" 2>/dev/null)"
+[[ -n "$_d4" && "$_d4" != "$_d3" ]] && pass "so do a file's contents alone (same name and size)" || fail "so do a file's contents alone (same name and size)"
+# The recipe is part of the source: a checkout that only moves the base image's pin needs a new image. The root
+# .dockerignore drops every Dockerfile, and its last matching line wins, so the migration one must be let back in after.
+check_exact "the build context keeps the migration Dockerfile, which backend/db copies into the source" \
+  "$(grep -E '^(!?backend/db/Dockerfile|\*\*/Dockerfile\*)$' "$REPO_ROOT/.dockerignore" | tail -1)" "!backend/db/Dockerfile"
 # The image gets /app only from the stage the installer exports, then stamps it with the same script.
 _mdf="$REPO_ROOT/backend/db/Dockerfile"
 _final="$(awk '/^FROM /{n++} n==2' "$_mdf")"
@@ -670,20 +677,28 @@ check "and stamps it with the installer's script before anything else writes to 
   # `image inspect --platform`; OLD_ENGINE is a newer CLI on an engine before API 1.49, which refuses it. Both fail with
   # the CLI's own words. The `config` output is Compose's canonical form; the image under networks is no service.
   docker() {
-    local entry arg ctx_lines=("      context: $CTX")
+    local entry arg ctx_lines=("      context: $CTX") extra=()
     # Compose folds a long value at a space onto a deeper-indented line, as YAML allows
     [[ -z "${FOLD_CTX:-}" ]] || ctx_lines=("      context: ${CTX% *}" "        ${CTX##* }")
+    # WORKER_PLATFORM: a worker on the migration image, set to its own platform by an override. OTHER_REBUILT: a service
+    # Compose rebuilds on every up (pull_policy: build) from a recipe that records no source digest.
+    [[ -z "${WORKER_PLATFORM:-}" ]] || extra+=("  worker:" "    image: migrate:1" "    platform: $WORKER_PLATFORM" "    build:" \
+      "${ctx_lines[@]}" "      dockerfile: backend/db/Dockerfile")
+    [[ -z "${OTHER_REBUILT:-}" ]] || extra+=("  rebuilt:" "    image: rebuilt:1" "    pull_policy: build" "    build:" \
+      "${ctx_lines[@]}" "      dockerfile: other/Dockerfile")
     case "$*" in
       "build --quiet --file "*" --target source --output type=local,dest="*)
         [[ -z "${EXPORT_FAILS:-}" ]] || return 1
         for arg in "$@"; do [[ "$arg" != type=local,dest=* ]] || cp -R "$_src" "${arg#type=local,dest=}/app"; done ;;
+      "run --rm --network none --platform linux/arm64 --entrypoint cat migrate:1 /app/source-sha256")
+        [[ -n "${STAMP_ARM64-$STAMP}" ]] && printf '%s\n' "${STAMP_ARM64-$STAMP}" ;;
       "run --rm --network none "*"--entrypoint cat migrate:1 /app/source-sha256")
         [[ -n "${STAMP:-}" ]] && printf '%s\n' "$STAMP" ;;
       *" config")
         [[ -z "${CONFIG_FAILS:-}" ]] || return 1
         printf '%s\n' "name: p" "services:" "  app:" "    image: app:1" "  builtonly:" "    build:" "      context: ." \
           "  migrate:" "    image: migrate:1" ${MIGRATE_PLATFORM:+"    platform: $MIGRATE_PLATFORM"} "    pull_policy: build" \
-          "    build:" "${ctx_lines[@]}" "      dockerfile: backend/db/Dockerfile" \
+          "    build:" "${ctx_lines[@]}" "      dockerfile: ${MIGRATE_DF:-backend/db/Dockerfile}" ${extra[@]+"${extra[@]}"} \
           "  postgres:" "    image: pipeshubai/postgres:18-6" "networks:" "  pipeshub:" "    image: not-a-service:1" ;;
       "image inspect --platform "*)
         [[ -z "${OLD_CLI:-}" ]] || { echo "unknown flag: --platform" >&2; return 125; }
@@ -763,6 +778,28 @@ check "and stamps it with the installer's script before anything else writes to 
   CTX="$_ctx"
   PRESENT="$all"; no_build_when_images_cached false
   check_exact "the image of this checkout is used as it is" "${_UP_ARGS[*]-}" "--no-build"
+  # An override may spell the migration Dockerfile another way: it is the same file, and still checked.
+  for _df in ./backend/db/Dockerfile backend//db/./Dockerfile "$CTX/backend/db/Dockerfile"; do
+    : >"$warned"
+    PRESENT="$all"; MIGRATE_DF="$_df" STAMP=0000 no_build_when_images_cached false
+    check_exact "the migration Dockerfile spelled $_df: an image from another checkout is rebuilt" "${_UP_ARGS[*]-}" ""
+    check "and named" "$(cat "$warned" 2>/dev/null)" "Built from another checkout: migrate:1."
+    PRESENT="$all"; MIGRATE_DF="$_df" no_build_when_images_cached false
+    check_exact "and this checkout's image under $_df is used" "${_UP_ARGS[*]-}" "--no-build"
+  done
+  # Compose rebuilds a pull_policy: build image on every up, so --no-build may only skip one the installer has checked.
+  : >"$warned"
+  PRESENT="$all rebuilt:1$amd"; OTHER_REBUILT=1 no_build_when_images_cached false
+  check_exact "an image Compose rebuilds on every up, from a recipe that records no source: Compose rebuilds it" "${_UP_ARGS[*]-}" ""
+  check "and the warning names it" "$(cat "$warned" 2>/dev/null)" "Cannot check that rebuilt:1 was built from this checkout"
+  # One tag can hold an image per platform, each built from its own checkout: each one the stack runs is checked.
+  : >"$warned"
+  PRESENT="$all migrate:1@linux/arm64"; WORKER_PLATFORM=linux/arm64 STAMP_ARM64=0000 no_build_when_images_cached false
+  check_exact "a worker on another platform of the migration tag, that platform's image from another checkout: rebuilt" \
+    "${_UP_ARGS[*]-}" ""
+  check "and named with its platform" "$(cat "$warned" 2>/dev/null)" "Built from another checkout: migrate:1 (linux/arm64)."
+  PRESENT="$all migrate:1@linux/arm64"; WORKER_PLATFORM=linux/arm64 no_build_when_images_cached false
+  check_exact "both platforms' images from this checkout: up builds nothing" "${_UP_ARGS[*]-}" "--no-build"
   PRESENT="$all"; CONFIG_FAILS=1 no_build_when_images_cached false
   check_exact "images that cannot be listed: start as before" "${_UP_ARGS[*]-}" ""
   _UP_ARGS=(); check_exact "a source install's flags still reach up" "$(compose_up --build)" "docker compose --progress plain -f docker-compose.yml -p p --env-file .env up -d --build"

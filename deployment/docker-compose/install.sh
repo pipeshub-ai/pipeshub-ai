@@ -6705,8 +6705,8 @@ compose_up() {
   docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" up -d ${_UP_ARGS[@]+"${_UP_ARGS[@]}"} "$@"
 }
 _UP_ARGS=()
-# "IMAGE PLATFORM CONTEXT DOCKERFILE" for each service Compose would start, tab-separated (a checkout's path may hold
-# spaces), "-" for a blank field: PLATFORM is the service's own, and CONTEXT and DOCKERFILE its build's. A service with
+# "IMAGE PLATFORM CONTEXT DOCKERFILE PULL_POLICY" for each service Compose would start, tab-separated (a checkout's path
+# may hold spaces), "-" for a blank field: PLATFORM is the service's own, and CONTEXT and DOCKERFILE its build's. A service with
 # no image is the one Compose builds and names PROJECT-SERVICE. The canonical `config` output is read: service names
 # at two spaces under `services:`, their keys at four, the build's at six, and a long path folded at a space onto
 # lines indented deeper, which YAML joins with one space.
@@ -6717,8 +6717,8 @@ compose_images_and_platforms() {
     function value(line) { sub(/^ +[a-z_]+: */, "", line); gsub(/^["\047]|["\047]$/, "", line); return line }
     function or_dash(v) { return v != "" ? v : "-" }
     function flush() {
-      if (svc != "") print (img != "" ? img : project "-" svc), or_dash(plat), or_dash(ctx), or_dash(df)
-      svc = ""; img = ""; plat = ""; ctx = ""; df = ""; in_build = 0; fold = ""
+      if (svc != "") print (img != "" ? img : project "-" svc), or_dash(plat), or_dash(ctx), or_dash(df), or_dash(pull)
+      svc = ""; img = ""; plat = ""; ctx = ""; df = ""; pull = ""; in_build = 0; fold = ""
     }
     /^[^ ]/ { flush(); in_services = ($0 == "services:"); next }
     !in_services { next }
@@ -6726,6 +6726,7 @@ compose_images_and_platforms() {
     /^    [^ ]/ { in_build = ($0 == "    build:"); fold = "" }
     /^    image:/ { img = value($0) }
     /^    platform:/ { plat = value($0) }
+    /^    pull_policy:/ { pull = value($0) }
     in_build && /^      [^ ]/ { fold = "" }
     in_build && /^      context:/ { ctx = value($0); fold = "ctx" }
     in_build && /^      dockerfile:/ { df = value($0); fold = "df" }
@@ -6760,15 +6761,23 @@ image_on_host() {
   platforms_match "$2" "$have"
 }
 
+# PATH with its folder resolved (".", "..", "//" and links), relative to DIR unless absolute. args: dir path
+resolved_path() {
+  local p="$2" d
+  [[ "$p" == /* ]] || p="$1/$p"
+  d="$(CDPATH='' cd -- "$(dirname -- "$p")" 2>/dev/null && pwd -P)" || return 1
+  printf '%s/%s\n' "$d" "$(basename -- "$p")"
+}
+
 # Whether the migration image IMAGE was built from this checkout: the digest its build stamped (backend/db/Dockerfile)
 # is the one db/source-digest.sh gives the files the Dockerfile's source stage takes from CONTEXT. The tag alone is
 # shared by every project on the Docker host and by older checkouts. Returns 2 when this checkout's digest cannot be
 # taken (exporting the source stage needs BuildKit and a readable checkout), which reloading the image cannot fix.
-# args: image platform context dockerfile
+# args: image platform context dockerfile-path
 migrate_image_is_this_checkouts() {
   local out want have
   out="$(mktemp -d)" || return 2
-  want="$(docker build --quiet --file "$3/$4" --target source --output "type=local,dest=$out" "$3" </dev/null >/dev/null 2>&1 \
+  want="$(docker build --quiet --file "$4" --target source --output "type=local,dest=$out" "$3" </dev/null >/dev/null 2>&1 \
     && sh "$3/backend/db/source-digest.sh" "$out/app" 2>/dev/null)"
   rm -rf "$out"
   [[ -n "$want" ]] || return 2
@@ -6778,30 +6787,38 @@ migrate_image_is_this_checkouts() {
 
 # args: pulled(true|false). A run that pulled nothing starts the images on this host: with every one of them here, for
 # the platform its service runs on (its own, else DOCKER_DEFAULT_PLATFORM, as Compose picks it), and the migration
-# image built from this checkout, it builds none. Compose rebuilds a pull_policy: build image (the migration job's) on
-# every up, from the internet, which an offline host lacks. An image that is missing or from another checkout is still
-# pulled or built, as before.
+# image built from this checkout (each platform's, as one tag holds an image per platform), it builds none. Compose
+# rebuilds a pull_policy: build image (the migration job's) on every up, from the internet, which an offline host lacks,
+# so --no-build is passed only when every such image is the checked migration image. An image that is missing, from
+# another checkout or not checked is still pulled or built, as before.
 no_build_when_images_cached() {
   _UP_ARGS=()
   [[ "$1" != true ]] || return 0
-  local images img platform ctx df rc missing="" other="" unread="" same=""
+  local images img platform ctx df pull key recipe rc checked="" missing="" other="" unread="" unchecked=""
   images="$(compose_images_and_platforms)" || return 0
-  while IFS=$'\t' read -r img platform ctx df; do
+  while IFS=$'\t' read -r img platform ctx df pull; do
     [[ "$platform" != - ]] || platform=""
     platform="${platform:-${DOCKER_DEFAULT_PLATFORM:-}}"
     [[ -n "$img" ]] || continue
-    if ! image_on_host "$img" "$platform"; then
-      missing+=" $img${platform:+ ($platform)}"
-    elif [[ "$df" == backend/db/Dockerfile && " $same $other $unread " != *" $img "* ]]; then
-      # the migration job and its workers run one image: checked once
-      rc=0; migrate_image_is_this_checkouts "$img" "$platform" "$ctx" "$df" || rc=$?
-      case "$rc" in 0) same+=" $img" ;; 2) unread+=" $img" ;; *) other+=" $img" ;; esac
+    key="$img${platform:+ ($platform)}"
+    if ! image_on_host "$img" "$platform"; then missing+=" $key"; continue; fi
+    [[ "$df" != - ]] || df=Dockerfile
+    recipe=""; [[ "$ctx" == - ]] || recipe="$(resolved_path "$ctx" "$df")" || recipe=""
+    if [[ -n "$recipe" && "$recipe" == "$(resolved_path "$ctx" backend/db/Dockerfile)" ]]; then
+      # the migration job and its workers run one image: checked once per platform
+      [[ " $checked " != *" $img@$platform "* ]] || continue
+      checked+=" $img@$platform"
+      rc=0; migrate_image_is_this_checkouts "$img" "$platform" "$ctx" "$recipe" || rc=$?
+      case "$rc" in 0) ;; 2) unread+=" $key" ;; *) other+=" $key" ;; esac
+    elif [[ "$pull" == build ]]; then
+      unchecked+=" $key"
     fi
   done <<<"$images"
   [[ -z "$missing" ]] || warn "Not on this host:${missing}. Compose pulls or builds them, which needs the internet; on an air-gapped host, docker load them first (air-gapped-install.md)."
   [[ -z "$other" ]] || warn "Built from another checkout:${other}. Compose builds it from this one, which needs the internet; on an air-gapped host, build it from this checkout and docker load it first (air-gapped-install.md)."
   [[ -z "$unread" ]] || warn "Could not check that${unread} was built from this checkout: exporting its source needs BuildKit (the docker buildx plugin) and a readable checkout, not the internet. Compose builds it, which needs the internet; on an air-gapped host, install the buildx plugin (and do not set DOCKER_BUILDKIT=0) and run again (air-gapped-install.md)."
-  [[ -n "$missing$other$unread" ]] || _UP_ARGS=(--no-build)
+  [[ -z "$unchecked" ]] || warn "Cannot check that${unchecked} was built from this checkout: Compose rebuilds it on every up (pull_policy: build), and only the migration image records its source. Compose builds it, which needs the internet; on an air-gapped host, set its pull_policy to missing in your override so the loaded image is used (air-gapped-install.md)."
+  [[ -n "$missing$other$unread$unchecked" ]] || _UP_ARGS=(--no-build)
 }
 compose_logs_tail() { docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" logs --tail 30 2>&1 || true; }
 
