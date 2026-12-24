@@ -1,7 +1,9 @@
 """Event-loop lag monitor (app.utils.loop_lag_monitor)."""
 
 import asyncio
+import gc
 import logging
+import re
 import threading
 import time
 
@@ -83,7 +85,9 @@ def test_recent_maximum_resets_after_its_window(logger) -> None:
     assert monitor.stats()["max_lag_s"] == 3.0
 
 
-def test_a_stalled_loop_logs_what_its_thread_is_executing_once(logger, caplog) -> None:
+def test_a_stalled_loop_logs_what_its_thread_is_executing_once(logger, caplog, monkeypatch) -> None:
+    # A watch of its own: a real collection in the test process must not show in the line.
+    monkeypatch.setattr(loop_lag_monitor, "_collector", loop_lag_monitor._CollectorWatch())
     clock = _Clock()
     monitor = LoopLagMonitor(logger, "worker", interval=0.5, stack_after=2.0, clock=clock)
     blocked = threading.Event()
@@ -114,6 +118,9 @@ def test_a_stalled_loop_logs_what_its_thread_is_executing_once(logger, caplog) -
     assert len(warnings) == 1
     assert "has not run for 2.5s" in warnings[0]
     assert "stuck_in_a_blocking_call" in warnings[0]
+    assert warnings[0].endswith(
+        "\nGarbage collection: none in progress; none of 0.1s or longer ended during this stall"
+    )
     assert monitor.stats()["stalls_with_stack"] == 1
 
 
@@ -210,6 +217,74 @@ def test_watchdog_lateness_before_the_last_tick_is_not_counted(logger, caplog) -
 
     (line,) = _warnings(caplog)
     assert "has not run for 5.0s (watchdog thread late for 0.0s of that" in line
+
+
+class _SlowToFinalize:
+    """In a reference cycle, so only the garbage collector runs its finalizer."""
+
+    def __init__(self) -> None:
+        self.me = self
+
+    def __del__(self) -> None:
+        time.sleep(0.5)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("frozen_heap")
+async def test_a_stall_inside_a_garbage_collection_says_so(logger, caplog) -> None:
+    monitor = LoopLagMonitor(logger, "worker", interval=0.02, warn_after=10, stack_after=0.1)
+    with caplog.at_level(logging.WARNING, logger=logger.name):
+        monitor.start()
+        try:
+            await asyncio.sleep(0.05)
+            garbage = _SlowToFinalize()
+            del garbage
+            gc.collect()
+            await asyncio.sleep(0.05)
+        finally:
+            monitor.stop()
+            await asyncio.sleep(0)
+
+    stall_lines = [w for w in _warnings(caplog) if "has not run for" in w]
+    assert len(stall_lines) == 1
+    assert "in __del__" in stall_lines[0]
+    assert re.search(
+        r"\nGarbage collection: generation 2 in progress for \d+\.\ds on the loop's thread$", stall_lines[0]
+    )
+
+
+def test_a_long_collection_that_ended_during_the_stall_is_named() -> None:
+    clock = _Clock()
+    watch = loop_lag_monitor._CollectorWatch(clock)
+    watch.on_gc("start", {"generation": 2})
+    clock.now += 6.0
+    watch.on_gc("stop", {"generation": 2})
+    # A short one right after it must not hide it.
+    watch.on_gc("start", {"generation": 0})
+    clock.now += 0.01
+    watch.on_gc("stop", {"generation": 0})
+    clock.now += 0.99
+
+    here = threading.get_ident()
+    assert watch.describe(7.0, here) == (
+        "none in progress; generation 2 ran for 6.0s on the loop's thread and ended 1.0s ago"
+    )
+    assert "on another thread" in watch.describe(7.0, here + 1)
+    # Over before this stall began: not part of it.
+    assert "none of 0.1s or longer ended during this stall" in watch.describe(0.5, here)
+
+
+@pytest.mark.asyncio
+async def test_the_collector_is_hooked_once_and_only_for_a_watchdog(logger, monkeypatch) -> None:
+    watch = loop_lag_monitor._CollectorWatch()
+    monkeypatch.setattr(loop_lag_monitor, "_collector", watch)
+    monkeypatch.setattr(gc, "callbacks", [])
+    for stack_after, hooks in ((None, 0), (5.0, 1), (5.0, 1)):
+        monitor = LoopLagMonitor(logger, "worker", stack_after=stack_after)
+        monitor.start()
+        monitor.stop()
+        assert gc.callbacks.count(watch.on_gc) == hooks
+    await asyncio.sleep(0)
 
 
 async def _yield_to_the_monitor() -> None:

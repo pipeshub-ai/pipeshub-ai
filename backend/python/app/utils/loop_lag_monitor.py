@@ -15,9 +15,12 @@ logs what the loop thread is executing at that moment, once per stall: the
 frame that is holding the loop. The line also says how late the watchdog itself
 was. A blocked loop leaves the watchdog on time; a paused or CPU-starved
 process, or a call that keeps the GIL, delays both, and the stack is then only
-where the loop was when the watchdog could run again.
+where the loop was when the watchdog could run again. A garbage collection has
+no frame of its own (the stack shows whatever it interrupted, or a finalizer it
+runs), so the line ends with what the collector was doing.
 
-Overhead: one wake-up per interval on the loop and one on the thread.
+Overhead: one wake-up per interval on the loop and one on the thread, and with the
+watchdog on, one short callback at the start and end of each garbage collection.
 
 A started monitor is also the answer to "how long was this loop held while my
 call was waiting?" (``loop_held_seconds``), which the vector store's slow-call
@@ -29,6 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import gc
 import os
 import sys
 import threading
@@ -57,6 +61,8 @@ _LATE_SECONDS = 0.05
 _HOLDS_HORIZON_SECONDS = 60.0
 # A hold this long (and at least four ticks) is a freeze: the late ticks after it, up to a resume, are its backlog.
 _FREEZE_MIN_SECONDS = 2.0
+# A finished collection shorter than this does not explain a stall and is not kept.
+_LONG_COLLECTION_SECONDS = 0.1
 
 # The started monitor of each loop thread (one loop per thread).
 _monitors: dict[int, LoopLagMonitor] = {}
@@ -72,6 +78,62 @@ def _env_seconds(name: str, default: float) -> float:
     except ValueError:
         return default
     return value if value >= 0 else default
+
+
+class _CollectorWatch:
+    """What the process's garbage collector is doing, for the watchdog to read from its own thread.
+
+    ``on_gc`` runs inside a collection, on whichever thread triggered it, so it takes no lock: it
+    only replaces whole tuples.
+    """
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        # (generation, thread id, started)
+        self._running: tuple[int, int, float] | None = None
+        # (generation, thread id, started, ended) of the last long one
+        self._last_long: tuple[int, int, float, float] | None = None
+
+    def install(self) -> None:
+        """Hook into the collector, once per process. Never removed: taking a callback out while a
+        collection walks the list can make it skip another one's."""
+        with _monitors_lock:
+            if self.on_gc not in gc.callbacks:
+                gc.callbacks.append(self.on_gc)
+
+    def on_gc(self, phase: str, info: dict[str, int]) -> None:
+        now = self._clock()
+        if phase == "start":
+            self._running = (info["generation"], threading.get_ident(), now)
+            return
+        running = self._running
+        if running is None:
+            return
+        if now - running[2] >= _LONG_COLLECTION_SECONDS:
+            # Before _running is cleared, so a reader between the two never misses it.
+            self._last_long = (*running, now)
+        self._running = None
+
+    def describe(self, stalled_for: float, loop_thread_id: int | None) -> str:
+        """The collector's part in a stall that has lasted *stalled_for* seconds."""
+        running = self._running
+        last = self._last_long
+        now = self._clock()
+        if running is not None:
+            generation, thread_id, started = running
+            where = "the loop's thread" if thread_id == loop_thread_id else "another thread"
+            return f"generation {generation} in progress for {now - started:.1f}s on {where}"
+        if last is not None and last[3] >= now - stalled_for:
+            generation, thread_id, started, ended = last
+            where = "the loop's thread" if thread_id == loop_thread_id else "another thread"
+            return (
+                f"none in progress; generation {generation} ran for {ended - started:.1f}s on {where} "
+                f"and ended {now - ended:.1f}s ago"
+            )
+        return f"none in progress; none of {_LONG_COLLECTION_SECONDS}s or longer ended during this stall"
+
+
+_collector = _CollectorWatch()
 
 
 class LoopLagMonitor:
@@ -141,6 +203,7 @@ class LoopLagMonitor:
             _monitors[self._loop_thread_id] = self
         self._task = spawn_detached(self._run(self._generation), name=f"loop-lag-monitor:{self.name}")
         if self.stack_after is not None and self.stack_after > 0:
+            _collector.install()
             self._watchdog = threading.Thread(
                 target=self._watch,
                 name=f"loop-lag-watchdog:{self.name}",
@@ -282,6 +345,8 @@ class LoopLagMonitor:
         self._stall_reported = True
         self.stalls += 1
         frame = sys._current_frames().get(self._loop_thread_id) if self._loop_thread_id else None
+        # Read before the stack is formatted: that reads source files, and the collection may end meanwhile.
+        collector = _collector.describe(silent_for, self._loop_thread_id)
         stack = (
             "".join(traceback.format_stack(frame, limit=_STACK_FRAMES)).rstrip()
             if frame is not None
@@ -291,11 +356,12 @@ class LoopLagMonitor:
             "Event loop %s has not run for %.1fs (watchdog thread late for %.1fs of that: "
             "near zero, the loop alone was blocked; near all of it, the whole process was "
             "paused, short of CPU or held by a call that keeps the GIL, and the stack may not show the cause); "
-            "it is executing:\n%s",
+            "it is executing:\n%s\nGarbage collection: %s",
             self.name,
             silent_for,
             watchdog_late,
             stack,
+            collector,
         )
         return True
 
