@@ -37,14 +37,15 @@ interface RemoveUserDialogProps {
   isLoading: boolean;
   onClose: () => void;
   /** Gets the org as the dialog named it, so what follows (the toast) names it the same way, and whether the admin
-   * chose to delete the person's data instead of taking it over. */
+   * chose to leave the person's private items with the removed account instead of taking them over. */
   onConfirm: (workspace: string, deleteData: boolean) => void;
 }
 
 /**
  * Asks before a person is removed, naming the org and saying what removal does
- * to their data (CLEANUP-G2): private chats and files are erased, chats shared
- * with others move to an admin.
+ * to their data (CLEANUP-G2). What becomes of private chats, and whether items
+ * left with the account are deleted later, depends on the server's settings,
+ * which this page doesn't know, so the words promise neither.
  */
 export function RemoveUserDialog({ target, oauthAppCount, isLoading, onClose, onConfirm }: RemoveUserDialogProps) {
   const { t } = useTranslation();

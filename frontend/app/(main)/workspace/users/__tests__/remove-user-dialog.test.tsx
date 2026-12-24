@@ -51,15 +51,16 @@ describe('Remove user dialog', () => {
     expect(await screen.findByText('Remove ada@example.com from this organization?')).toBeTruthy();
   });
 
-  it('says in plain words that private data is erased and shared chats move to an admin', async () => {
+  it('says what is deleted at once, and promises nothing that depends on the server', async () => {
     orgIs({ shortName: 'Acme' });
     renderDialog();
-    expect(await screen.findByText(/private chats, uploaded files, workspaces.*are erased/)).toBeTruthy();
-    expect(screen.getByText(/can't be undone/)).toBeTruthy();
-    expect(screen.getByText(/shared with others are not erased\. They move to an admin/)).toBeTruthy();
+    expect(await screen.findByText(/connected accounts, schedules and memories are deleted now\. This can't be undone/)).toBeTruthy();
+    expect(screen.getByText(/chats and uploaded files may be kept/)).toBeTruthy();
+    // They move to an admin only where chats are erased at the removal.
+    expect(screen.getByText('Chats they shared with others are not erased.')).toBeTruthy();
   });
 
-  it('offers to delete their data instead of handing it over, unticked by default', async () => {
+  it('offers to leave their private items with the account instead of handing them over, unticked by default', async () => {
     const onConfirm = vi.fn();
     orgIs({ shortName: 'Acme' });
     render(
@@ -69,7 +70,8 @@ describe('Remove user dialog', () => {
     );
     await screen.findByText('Remove ada@example.com from Acme?');
     expect(screen.getByText(/Anything shared with others still moves to an admin/)).toBeTruthy();
-    const box = screen.getByRole('checkbox', { name: /Also delete their data/ });
+    const box = screen.getByRole('checkbox', { name: /Don't move their private items to an admin/ });
+    expect(screen.getByText(/deleted later only if your server is set to delete removed people's data/)).toBeTruthy();
     expect(box.getAttribute('aria-checked')).toBe('false');
     fireEvent.click(box);
     fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
