@@ -399,15 +399,43 @@ start_extraction() {
     wait_ready "Extraction service" "$EXTRACTION_PID" "http://localhost:${EXTRACTION_PORT}/health"
 }
 
-check_process() {
-    local pid=$1
-    local name=$2
-    
-    if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
-        log "WARNING: $name (PID: $pid) is not running!"
-        return 1
+# Restarts back off as a container runtime's do: the first comes at the next check, then each waits twice as long as the
+# one before, up to RESTART_MAX_S; a service that stayed up RESTART_RESET_S since its last start starts over.
+RESTART_BASE_S=20
+RESTART_MAX_S=300
+RESTART_RESET_S=600
+declare -A RESTART_TRIES=() RESTART_NOT_BEFORE=() RESTART_STARTED=()
+
+# stop_child <pid>: SIGTERM, then SIGKILL once DRAIN_WAIT_S has passed.
+stop_child() {
+    local pid=$1 until=$((SECONDS + DRAIN_WAIT_S))
+    if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then return 0; fi
+    kill "$pid" 2>/dev/null || true
+    while kill -0 "$pid" 2>/dev/null && [ "$SECONDS" -lt "$until" ]; do sleep 0.5; done
+    kill -KILL "$pid" 2>/dev/null || true
+}
+
+# keep_running <name> <pid variable> <start function>: restart the service if it is not running and its backoff is over.
+# A restart that does not come back healthy never ends the monitor (errexit does not apply inside an `if` condition), and
+# a process it left running is stopped first, so the next try does not meet it on its port.
+keep_running() {
+    local name=$1 pid_var=$2 start=$3 pid tries delay
+    pid=${!pid_var}
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then return 0; fi
+    tries=${RESTART_TRIES[$pid_var]:-0}
+    if [ "$tries" -gt 0 ] && [ $((SECONDS - ${RESTART_STARTED[$pid_var]:-$SECONDS})) -ge "$RESTART_RESET_S" ]; then tries=0; fi
+    if [ "$SECONDS" -lt "${RESTART_NOT_BEFORE[$pid_var]:-0}" ]; then return 0; fi
+    log "WARNING: $name (PID: $pid) is not running!"
+    delay=$RESTART_MAX_S
+    if [ "$tries" -lt 16 ] && [ $((RESTART_BASE_S << tries)) -lt "$delay" ]; then delay=$((RESTART_BASE_S << tries)); fi
+    RESTART_TRIES[$pid_var]=$((tries + 1))
+    if "$start"; then
+        RESTART_STARTED[$pid_var]=$SECONDS
+    else
+        stop_child "${!pid_var}"
+        log "ERROR: $name did not come back healthy; next try in ${delay}s"
     fi
-    return 0
+    RESTART_NOT_BEFORE[$pid_var]=$((SECONDS + delay))
 }
 
 # Durable agent runs drain on SIGTERM (finish the boundary, commit, yield) and
@@ -523,12 +551,8 @@ run_parsing_role() {
         sleep "$CHECK_INTERVAL" &
         TICK_PID=$!
         wait "$TICK_PID" || true
-        if ! check_process "$DOCLING_PID" "Docling"; then
-            start_docling
-        fi
-        if ! check_process "$PARSING_PID" "Parsing"; then
-            start_parsing
-        fi
+        keep_running "Docling" DOCLING_PID start_docling
+        keep_running "Parsing" PARSING_PID start_parsing
     done
 }
 
@@ -644,52 +668,28 @@ while true; do
     wait "$IDLE_PID" || true
     IDLE_PID=""
     
-    if ! check_process "$NODEJS_PID" "Node.js"; then
-        start_nodejs
+    keep_running "Node.js" NODEJS_PID start_nodejs
+    if [ -n "$SLACKBOT_PID" ]; then
+        keep_running "Slack Bot" SLACKBOT_PID start_slackbot
     fi
-    
-    if [ -n "$SLACKBOT_PID" ] && ! check_process "$SLACKBOT_PID" "Slack Bot"; then
-        start_slackbot
+    keep_running "Embedding" EMBEDDING_PID start_embedding
+    keep_running "Docling" DOCLING_PID start_docling
+    keep_running "Indexing" INDEXING_PID start_indexing
+    keep_running "Connector" CONNECTOR_PID start_connector
+    keep_running "Query" QUERY_PID start_query
+    if [ "$KH_READ_COUNT" -gt 0 ]; then
+        keep_running "Knowledge Hub read service" KH_READ_PID spawn_kh_read
     fi
-
-    if ! check_process "$EMBEDDING_PID" "Embedding"; then
-        start_embedding
+    if harness_worker_enabled; then
+        keep_running "Agent harness worker" AGENT_HARNESS_WORKER_PID start_agent_harness_worker
     fi
-    
-    if ! check_process "$DOCLING_PID" "Docling"; then
-        start_docling
+    if model_gateway_enabled; then
+        keep_running "Model gateway" MODEL_GATEWAY_PID start_model_gateway
     fi
-    
-    if ! check_process "$INDEXING_PID" "Indexing"; then
-        start_indexing
-    fi
-    
-    if ! check_process "$CONNECTOR_PID" "Connector"; then
-        start_connector
-    fi
-    
-    if ! check_process "$QUERY_PID" "Query"; then
-        start_query
-    fi
-
-    if [ "$KH_READ_COUNT" -gt 0 ] && ! check_process "$KH_READ_PID" "Knowledge Hub read service"; then
-        spawn_kh_read
-    fi
-
-    if harness_worker_enabled && ! check_process "$AGENT_HARNESS_WORKER_PID" "Agent harness worker"; then
-        start_agent_harness_worker
-    fi
-
-    if model_gateway_enabled && ! check_process "$MODEL_GATEWAY_PID" "Model gateway"; then
-        start_model_gateway
-    fi
-
     if [ "${USE_PARSING_SERVICE:-false}" = "true" ]; then
-        if [ "$RUN_LOCAL_PARSING" = "true" ] && ! check_process "$PARSING_PID" "Parsing"; then
-            start_parsing
+        if [ "$RUN_LOCAL_PARSING" = "true" ]; then
+            keep_running "Parsing" PARSING_PID start_parsing
         fi
-        if ! check_process "$EXTRACTION_PID" "Extraction"; then
-            start_extraction
-        fi
+        keep_running "Extraction" EXTRACTION_PID start_extraction
     fi
 done
