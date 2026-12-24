@@ -139,6 +139,7 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   'listUndeactivated',
   'getProgress',
   'getVerifications',
+  'listVerifications',
   'pageOlderThan',
   'newestLiveIds',
   'lastActive',

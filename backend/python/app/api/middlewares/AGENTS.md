@@ -76,6 +76,7 @@ flowchart LR
 ### Adding a router or route
 
 - [ ] Its auth dependency is `require_scopes(...)`, `require_service_token(...)` or `deny_service_tokens`; a new router is added to `_ROUTERS` in `test_route_auth_policy.py`, and a route that admits a service token to `_SERVICE_TOKEN_ROUTES`.
+- [ ] A route that admits **only** a service token (Node or another PipesHub service calls it, no person does) is internal and stays out of `pipeshub-openapi.yaml`, which describes the public API; every other route keeps the spec in sync (root AGENTS.md). Precedent: `POST /api/v1/agent/internal/names`, `GET /api/v1/agent/{agent_id}/internal/deletion`, `POST /api/v1/citations/internal/verify`, `/internal/user-node` (`app/api/routes/entity.py`) and the connectors' artifact copy route (`docs/fork-chat.md`). Name it `internal` in its path.
 - [ ] Path params that are ids are bound with `dependencies=[Depends(path_log_fields(param="field_id"))]`, under a name in `LOG_FIELD_NAMES`.
 - [ ] A failure it answers itself is marked with `mark_request_failure`.
 
