@@ -58,8 +58,6 @@ _DECLARED: dict[Connectors, Revision] = {
     Connectors.AZURE_FILES: _S,
     # A ticket's comment digest (else updated_at), an article's body hash; attachments cannot be edited.
     Connectors.ZENDESK: _S,
-    # LAST_ALTERED and row counts; stage files' md5, else their modified time.
-    Connectors.SNOWFLAKE: _S,
     # Structure and table write counters, else the clock.
     Connectors.POSTGRESQL: _S,
     # The desktop's sha256 of the file.
@@ -97,6 +95,8 @@ _NONE = frozenset({
     Connectors.ZAMMAD,  # an attachment carries its ticket's token
     Connectors.ZOOM,  # start, end and topic: a transcript arrives without moving it
     Connectors.MARIADB,  # the fallback can be the same after a restart
+    # A view's token is its own LAST_ALTERED, but its indexed text holds its source tables' DDL, which can change alone.
+    Connectors.SNOWFLAKE,
     Connectors.UNKNOWN, Connectors.CODING_SANDBOX, Connectors.DATABASE_SANDBOX, Connectors.IMAGE_GENERATION,
     Connectors.ATTACHMENTS,  # chat uploads carry no revision
 })

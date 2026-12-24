@@ -425,7 +425,7 @@ class TestRegistry:
     @pytest.mark.parametrize(("name", "declared"), [
         ("DRIVE", Revision.SUPERSET), ("DROPBOX", Revision.CONTENT), ("CONFLUENCE", Revision.NONE),
         ("S3", Revision.NONE), ("JIRA", Revision.NONE), ("SERVICENOW", Revision.NONE),
-        ("CONFLUENCE DATA CENTER", Revision.NONE),
+        ("CONFLUENCE DATA CENTER", Revision.NONE), ("SNOWFLAKE", Revision.NONE),
     ])
     def test_a_records_connector_name_finds_its_declaration(self, name, declared) -> None:
         assert revision_of(name) is declared
@@ -608,10 +608,23 @@ def test_every_declaration_is_pinned() -> None:
         Connectors.GOOGLE_DRIVE: s, Connectors.GOOGLE_DRIVE_WORKSPACE: s, Connectors.ONEDRIVE: s,
         Connectors.SLACK_WORKSPACE: s, Connectors.KNOWLEDGE_BASE: s, Connectors.BOX: s, Connectors.BOX_PERSONAL: s, Connectors.NEXTCLOUD: s,
         Connectors.DRUPAL_WIKI: s, Connectors.GCS: s, Connectors.AZURE_BLOB: s, Connectors.AZURE_FILES: s,
-        Connectors.ZENDESK: s, Connectors.SNOWFLAKE: s, Connectors.POSTGRESQL: s, Connectors.LOCAL_REPO: s,
+        Connectors.ZENDESK: s, Connectors.POSTGRESQL: s, Connectors.LOCAL_REPO: s,
         Connectors.SMB: s, Connectors.CIFS: s,
     }
     assert {k: d for k, d in REVISION.items() if d is not Revision.NONE} == claims
+
+
+def test_snowflake_views_index_more_than_their_token_covers() -> None:
+    """Snowflake is `none` because a view's token is its own LAST_ALTERED while its indexed text also holds its source
+    tables' DDL. If the view record's token comes to cover its sources, this fails and the declaration can be revisited."""
+    import inspect
+
+    from app.connectors.sources.snowflake.connector import SnowflakeConnector
+
+    view_record = inspect.getsource(SnowflakeConnector._process_views_generator)
+    assert "external_revision_id=view.last_altered" in view_record
+    assert "source_table_ddls" in inspect.getsource(SnowflakeConnector._stream_view)
+    assert revision_of(Connectors.SNOWFLAKE.value) is Revision.NONE
 
 
 def test_box_personal_writes_the_box_token() -> None:
