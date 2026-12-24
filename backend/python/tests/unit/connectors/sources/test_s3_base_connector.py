@@ -1463,7 +1463,8 @@ class TestRunIncrementalSync:
         s3_connector.notify = AsyncMock()
         s3_connector._sync_buckets = AsyncMock()
 
-        with pytest.raises(ConnectionError, match="AccessDenied"):
+        # The source is named by its type ("S3"), not by the enum member ("Connectors.S3"): the run's reason shows it.
+        with pytest.raises(ConnectionError, match=rf"^Failed to list {s3_connector.connector_name.value} buckets \(AccessDenied"):
             await s3_connector.run_incremental_sync()
 
         notice = s3_connector.notify.await_args.kwargs

@@ -26,6 +26,7 @@ from fastapi.responses import StreamingResponse
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import (
     CollectionNames,
+    Connectors,
     MimeTypes,
     OriginTypes,
     ProgressStatus,
@@ -427,7 +428,7 @@ class S3CompatibleBaseConnector(BaseConnector):
         connector_id: str,
         scope: str,
         created_by: str,
-        connector_name: str,
+        connector_name: Connectors,
         filter_key: str,
         base_console_url: str = "https://s3.console.aws.amazon.com",
     ) -> None:
@@ -544,10 +545,10 @@ class S3CompatibleBaseConnector(BaseConnector):
             await self._run_full_sync()
 
     async def _run_full_sync(self) -> None:
-        self.logger.info(f"Starting {self.connector_name} full sync.")
+        self.logger.info(f"Starting {self.connector_name.value} full sync.")
 
         if not self.data_source:
-            raise ConnectionError(f"{self.connector_name} connector is not initialized.")
+            raise ConnectionError(f"{self.connector_name.value} connector is not initialized.")
 
         self._start_run(full=True)
 
@@ -618,7 +619,7 @@ class S3CompatibleBaseConnector(BaseConnector):
             [b for b in buckets_to_sync if b], chosen=bool(self.bucket_name or selected_buckets)
         )
 
-        self.logger.info(f"{self.connector_name} full sync completed.")
+        self.logger.info(f"{self.connector_name.value} full sync completed.")
 
     def _start_run(self, *, full: bool) -> None:
         """Reset what one run collects."""
@@ -916,7 +917,7 @@ class S3CompatibleBaseConnector(BaseConnector):
                 severity=NotificationSeverity.ERROR,
             )
             # The run's sync_run.end logs this once, so the message carries what the dropped line had.
-            raise ConnectionError(f"Failed to list {self.connector_name} buckets ({code}" + (f", HTTP {status})" if status else ")"))
+            raise ConnectionError(f"Failed to list {self.connector_name.value} buckets ({code}" + (f", HTTP {status})" if status else ")"))
         return response.data["Buckets"]
 
     async def _unfiltered_bucket_names(self, listed: list[dict], sync_filters: FilterCollection) -> list[str]:
@@ -1129,7 +1130,7 @@ class S3CompatibleBaseConnector(BaseConnector):
         Returns the record ids the listing keeps, and whether it covered every object.
         """
         if not self.data_source:
-            raise ConnectionError(f"{self.connector_name} connector is not initialized.")
+            raise ConnectionError(f"{self.connector_name.value} connector is not initialized.")
 
         sync_filters = self.sync_filters if hasattr(self, 'sync_filters') and self.sync_filters else FilterCollection()
 
@@ -1718,7 +1719,7 @@ class S3CompatibleBaseConnector(BaseConnector):
             # False would show only a generic "verify your credentials"; the reason is the useful part.
             raise ConnectorInitError(f"{self.display_name}: {reason}") from e
         if problem is None:
-            self.logger.info(f"{self.connector_name} connection test successful.")
+            self.logger.info(f"{self.connector_name.value} connection test successful.")
             return True
         log_event(
             self.logger, "connector.connection_test_failed", level=logging.ERROR,
@@ -1947,7 +1948,7 @@ class S3CompatibleBaseConnector(BaseConnector):
 
     async def cleanup(self) -> None:
         """Clean up resources used by the connector."""
-        self.logger.info(f"Cleaning up {self.connector_name} connector resources.")
+        self.logger.info(f"Cleaning up {self.connector_name.value} connector resources.")
         self.data_source = None
 
     async def get_filter_options(
@@ -2028,11 +2029,11 @@ class S3CompatibleBaseConnector(BaseConnector):
                 self.logger.debug("No records to reindex")
                 return
 
-            self.logger.debug(f"Starting reindex for {len(record_results)} {self.connector_name} records")
+            self.logger.debug(f"Starting reindex for {len(record_results)} {self.connector_name.value} records")
 
             if not self.data_source:
-                self.logger.error(f"{self.connector_name} connector is not initialized.")
-                raise Exception(f"{self.connector_name} connector is not initialized.")
+                self.logger.error(f"{self.connector_name.value} connector is not initialized.")
+                raise Exception(f"{self.connector_name.value} connector is not initialized.")
 
             org_id = self.data_entities_processor.org_id
             updated_records = []
@@ -2066,7 +2067,7 @@ class S3CompatibleBaseConnector(BaseConnector):
                 self.logger.debug(f"Published reindex events for {len(non_updated_records)} records with unchanged external_revision_id")
 
         except Exception as e:
-            self.logger.error(f"Error during {self.connector_name} reindex: {e}", exc_info=True)
+            self.logger.error(f"Error during {self.connector_name.value} reindex: {e}", exc_info=True)
             raise
 
     async def _check_and_fetch_updated_record(
@@ -2205,10 +2206,10 @@ class S3CompatibleBaseConnector(BaseConnector):
             await self._run_incremental_sync()
 
     async def _run_incremental_sync(self) -> None:
-        self.logger.info(f"Starting {self.connector_name} incremental sync.")
+        self.logger.info(f"Starting {self.connector_name.value} incremental sync.")
 
         if not self.data_source:
-            raise ConnectionError(f"{self.connector_name} connector is not initialized.")
+            raise ConnectionError(f"{self.connector_name.value} connector is not initialized.")
 
         # Per run, as in run_sync: a folder removed between runs must be re-created.
         self._start_run(full=False)
@@ -2249,4 +2250,4 @@ class S3CompatibleBaseConnector(BaseConnector):
             [b for b in buckets_to_sync if b], chosen=bool(self.bucket_name or selected_buckets)
         )
 
-        self.logger.info(f"{self.connector_name} incremental sync completed.")
+        self.logger.info(f"{self.connector_name.value} incremental sync completed.")
