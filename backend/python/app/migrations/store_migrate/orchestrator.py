@@ -234,11 +234,11 @@ class Orchestrator:
             await s.preflight(p.mode)
         if p.state is S.NEEDS_OPERATOR:
             self._run.progress["tries"] = {}
-            p = await self._commit(p, move(p, cast("State", p.blocked_at), resume=True))
-            if p.docs_flipped and not p.graph_switched and p.state is not S.FENCED:
-                # Blocked after the docs flip: the graph's fence may have lapsed and come back since its last verify, which a probe
-                # cannot tell. Fence, drain and verify again before the switch.
-                self._run.progress["entering"] = _entering(move(p, S.FENCED))
+            nxt = move(p, cast("State", p.blocked_at), resume=True)
+            # Blocked after the docs flip: the graph's fence may have lapsed and come back since its last verify, which a probe
+            # cannot tell. Fence, drain and verify again before the switch, entered in the resume's own save.
+            refence = nxt.docs_flipped and not nxt.graph_switched and nxt.state is not S.FENCED
+            p = await self._commit(p, nxt, entering=move(nxt, S.FENCED) if refence else None)
         p = await self._reconcile(p)
         if "block_after" in self._run.progress and p.state is not S.NEEDS_OPERATOR:   # the undo of a last try, now finished
             p = await self._commit(p, move(p, S.NEEDS_OPERATOR))
@@ -277,10 +277,12 @@ class Orchestrator:
         path = PATHS[p.mode]
         return path[path.index(p.state) + 1], {}
 
-    async def _commit(self, p: Position, nxt: Position) -> Position:
+    async def _commit(self, p: Position, nxt: Position, *, entering: Position | None = None) -> Position:
         if nxt.state is S.NEEDS_OPERATOR:
             self._run.progress.pop("block_after", None)
         save_position(self._run, nxt)
+        if entering is not None:
+            self._run.progress["entering"] = _entering(entering)
         self._run.note("transition", src=str(p.state), dst=str(nxt.state), at=self._now())
         await self._store.save(self._run)
         return nxt
