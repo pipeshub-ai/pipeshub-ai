@@ -160,6 +160,7 @@ describe('licence: trial, development key, purchase and renewal through the bill
       installId: INSTALL,
       ...overrides,
     };
+    if (license.installId === undefined) delete license.installId;
     return {
       format: LICENSE_FORMAT,
       keyId: 'billing-test',
@@ -715,6 +716,10 @@ describe('licence: trial, development key, purchase and renewal through the bill
         signed({ startDate: day(-31), issuedAt: day(-31), endDate: day(-1) }),
       );
       expect((await route('checkout', order)).status).to.equal(200);
+      // A key made by hand for an address has no subscription behind it, so it does not stand in the way.
+      store.data.delete(LICENSE_FILES_KEY);
+      await installed(signed({ installId: undefined, url: ADDRESS }));
+      expect((await route('checkout', order)).status).to.equal(200);
     });
 
     it('refuses a link that is not the billing service redirect, and keeps nothing', async () => {
@@ -969,6 +974,14 @@ describe('licence: trial, development key, purchase and renewal through the bill
       expect(fewer.status).to.equal(409);
       expect(fewer.json.reasonCode).to.equal('subscription_cancelled');
       expect(calls.map((c) => c.method)).to.deep.equal(['GET']);
+      // The subscription has 10 by now, though the key held still says 25: 20 is more, not fewer.
+      replies['GET /v1/subscription'] = {
+        ...read,
+        body: { ...(read.body as object), cancelAtPeriodEnd: true, seats: 10 },
+      };
+      expect(
+        (await route('subscription/seats', { seats: 20 })).status,
+      ).to.equal(200);
       expect(
         (await route('subscription/seats', { seats: 30 })).status,
       ).to.equal(200);

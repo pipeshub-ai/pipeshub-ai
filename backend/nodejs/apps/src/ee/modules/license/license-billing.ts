@@ -23,7 +23,6 @@ import {
 import {
   installedLicenses,
   installId,
-  licenseStatus,
   LICENSE_FILES_KEY,
   setInstallId,
   type LicenseStore,
@@ -493,7 +492,7 @@ async function refuseBelowPeople(
 }
 
 /**
- * Starts a purchase for the verified email; refused below the people already here, and while a purchased key runs, so
+ * Starts a purchase for the verified email; refused below the people already here, and while a subscription's key runs, so
  * nobody pays for two subscriptions (in that key's grace, the page offers buying again only once its subscription has
  * ended). Keeps the poll token here and gives the browser only the redirect.
  */
@@ -512,8 +511,8 @@ export async function startCheckout(
     }),
     body,
   );
-  const { status, license } = await licenseStatus(store, now);
-  if (license?.type === 'pro' && (status === 'active' || status === 'expiring'))
+  const held = await subscriptionKey(store, now);
+  if (held && Date.parse(held.license.endDate) > now.getTime())
     throw new ConflictError(
       'This installation already has a purchased license key. Change its seats on the License page instead.',
       { reasonCode: ALREADY_LICENSED },
@@ -766,7 +765,9 @@ export async function changeSeats(
   // Keeping or adding seats is always let through: over their seats, that is how an admin takes a decrease back.
   if (count < Number(key.license.seats)) {
     await refuseBelowPeople(count, peopleHoldingSeats);
-    if ((await fetchSubscription(store))?.view.cancelAtPeriodEnd)
+    // Against the subscription's own seats: the key held can be from before a decrease that has since started.
+    const current = (await fetchSubscription(store))?.view;
+    if (current?.cancelAtPeriodEnd && count < current.seats)
       throw new ConflictError(
         'This subscription is cancelled, so there is no renewal for a lower number to start at.',
         { reasonCode: SUBSCRIPTION_CANCELLED },
