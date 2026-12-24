@@ -367,6 +367,12 @@ class CodeGraph:
         qualified = qualified_name.rsplit(":", 1)[-1]
         name = qualified.rsplit(".", 1)[-1]
         if not name.isidentifier() or name.startswith("__"):
+            # Not scanned (`Cls(` calls `__init__`): an unsearched name must not read as one with no unlinked calls.
+            result["unlinked_call_sites"] = {
+                "note": f"Calls to {name} were not searched as text, so calls the graph could not link are "
+                        "unknown. Search the call text before answering who calls it.",
+                "count": 0, "sites": [], "truncated": True,
+            }
             return result
         # A method is called on something; a function by its bare name.
         call = rf"\.{name}\s*\(" if "." in qualified else rf"(?<![\w.]){name}\s*\("
@@ -376,7 +382,7 @@ class CodeGraph:
         ext = file_name.rpartition(".")[2] if "." in file_name else ""
         globs = [f"*.{e}" for e in _CALLER_EXTENSIONS.get(ext, (ext,))] if ext.isalnum() else ["**"]
         matches: list[dict[str, Any]] = []
-        incomplete = False
+        incomplete = failed = False
         try:
             for glob in globs:
                 found = await search_code_impl(
@@ -388,13 +394,13 @@ class CodeGraph:
                 matches += found.get("matches") or []
                 # A sibling extension with no file (a repo without `.mts`) selects nothing: no call is missed.
                 no_file = str(found.get("error") or "").startswith(NO_FILE_UNDER) and not found.get("truncated")
+                failed = failed or bool(found.get("error") and not no_file)
                 # A capped scan, an unreadable file or a scan that failed: there may be calls this did not see.
-                incomplete = incomplete or bool(found.get("truncated") or found.get("files_unreadable")
-                                                or (found.get("error") and not no_file))
+                incomplete = incomplete or failed or bool(found.get("truncated") or found.get("files_unreadable"))
         except Exception:
             # An outage is not an absence: what was found stays, marked as a floor.
             self._log.warning("codegraph: unlinked call sites unavailable", exc_info=True)
-            incomplete = True
+            incomplete = failed = True
         definition = re.compile(rf"^\s*(async\s+)?(def|class|function)\s+{name}\b")
         sites = [m for m in matches
                  if (m.get("file_path"), m.get("line")) not in known and not definition.match(m.get("text") or "")]
@@ -415,6 +421,10 @@ class CodeGraph:
             }
             await self._name_site_callers(result["unlinked_call_sites"]["sites"], connector_id, repo,
                                           include_tests=include_tests)
+            if failed and not sites:
+                result["unlinked_call_sites"]["note"] = (
+                    f"The search for text calls to {name} failed, so calls the graph could not link are "
+                    "unknown. Search the call text before answering who calls it.")
             if any("in" in s for s in result["unlinked_call_sites"]["sites"]):
                 result["unlinked_call_sites"]["note"] += " `in` names the definition each line sits in."
             if incomplete or len(sites) > _SITES_SHOWN:

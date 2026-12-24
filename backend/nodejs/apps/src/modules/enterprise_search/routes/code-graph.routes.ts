@@ -99,7 +99,7 @@ const codeToolSchemas = {
     body: z.object({
       ...repoFields,
       select: z.string().min(1).max(1000),
-      limit: z.number().int().min(1).max(500).optional(),
+      limit: z.number().int().min(1).max(200).optional(),
     }),
   }),
   '/outline': z.object({

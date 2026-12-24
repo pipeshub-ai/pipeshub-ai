@@ -112027,7 +112027,7 @@ paths:
                 repo: { type: string, maxLength: 300 }
                 include_tests: { type: boolean, default: false }
                 select: { type: string, minLength: 1, maxLength: 1000 }
-                limit: { type: integer, minimum: 1, maximum: 500 }
+                limit: { type: integer, minimum: 1, maximum: 200 }
       responses:
         '200':
           $ref: '#/components/responses/CodeToolResult'
@@ -112215,7 +112215,8 @@ paths:
         `pipeshub_code_entry_points`. `pipeshub_code_impact`'s optional
         `edge_types` takes any of `CALLS`, `INDIRECT_CALL`, `IMPORTS_FROM`, `INHERITS`, `IMPLEMENTS` and
         `OVERRIDES`; another value is refused. Their usage guidance (call `pipeshub_code_impact`
-        before grep for who-calls and what-breaks questions) is sent in the `initialize` result's
+        before grep for who-calls and what-breaks questions, and search the call text only when a
+        result says it is incomplete) is sent in the `initialize` result's
         `instructions`. They are listed and callable only when the caller can read at least one
         indexed code repository and, for an OAuth access token or personal access token, holds
         `code:read`.
