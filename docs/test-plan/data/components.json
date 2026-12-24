@@ -2011,6 +2011,8 @@
         "backend/python/harness_core/testing/contracts/memories.py",
         "backend/nodejs/apps/src/libs/repositories/agent-harness/memory/index.ts",
         "backend/nodejs/apps/src/libs/repositories/agent-harness/memory/pg.ts",
+        "backend/python/app/modules/memory_index/*.py",
+        "backend/python/app/services/vector_db/memory_fields.py",
         "backend/nodejs/apps/src/modules/agent-harness/application/memory-parts/*.ts",
         "backend/nodejs/apps/src/modules/agent-harness/domain/memory-parts.ts",
         "backend/nodejs/apps/src/modules/agent-harness/ports/part-registry.ts",
@@ -2031,6 +2033,12 @@
         "backend/python/tests/unit/harness/test_mem03_recall_memories.py",
         "backend/python/tests/unit/harness/test_mem02_incidental_facts.py",
         "frontend/app/(main)/workspace/memories/**/*.test.ts*",
+        "backend/python/tests/unit/modules/memory_index/test_*.py",
+        "backend/python/tests/support/memory_index_contract.py",
+        "backend/python/tests/support/memory_authority.py",
+        "backend/python/tests/integration/vector_db/test_memory_index_real_stores.py",
+        "backend/python/tests/unit/services/vector_db/test_memory_collection_type.py",
+        "backend/python/tests/integration/vector_db/test_pgvector_memory_columns.py",
         "backend/nodejs/apps/tests/modules/agent-harness/support/memory-parts-e2e.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/support/part-registry-contract.ts"
       ]
