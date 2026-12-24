@@ -290,13 +290,14 @@ def test_the_monitor_keeps_the_other_services_when_a_restarted_one_never_turns_h
         os.kill(int((tmp_path / "connector.pid").read_text()), signal.SIGKILL)
 
         def failed_tries() -> int:
-            return out.read_text().count("ERROR: Connector (PID:")
+            # The last line a failed restart logs, so the wait below does not end part-way through the third one.
+            return out.read_text().count("Connector did not come back healthy")
 
         # Three failed restarts of the connector, or the monitor gone: whichever comes first.
         _wait_for(lambda: monitor.poll() is not None or failed_tries() >= 3, SETTLE_S * 2)
         assert monitor.poll() is None, out.read_text()
         assert failed_tries() >= 3, out.read_text()
-        assert out.read_text().count("Connector did not come back healthy") >= 3
+        assert out.read_text().count("ERROR: Connector (PID:") >= 3
         assert int((tmp_path / "node.pid").read_text()) == node  # Node never restarted
         os.kill(node, 0)
         assert "TERM " not in (tmp_path / "services.log").read_text()  # nothing else was stopped
