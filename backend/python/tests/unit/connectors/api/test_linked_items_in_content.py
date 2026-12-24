@@ -64,9 +64,19 @@ async def body_of(response: Response | StreamingResponse) -> str:
     return "".join([c if isinstance(c, str) else c.decode() async for c in response.body_iterator])
 
 
+# The pages behind the records of ``notion_table``, as Notion names them.
+PAGES = {"row-1": "p1", "id-closed": "p2", "row-3": "p3", "id-open": "r-open", "id-gone": "r-closed"}
+
+
+def reader(opened: set[str]) -> AsyncMock:
+    asked = AsyncMock(return_value=opened)
+    asked.source_ids = AsyncMock(side_effect=lambda ids: {i: PAGES[i] for i in ids if i in PAGES})
+    return asked
+
+
 async def read(container: BlocksContainer, *, opened: set[str] | None = None, **changes: Any) -> BlocksContainer:  # noqa: ANN401
     """What the reader gets: checked to be a sound container that says nothing of a closed item."""
-    asked = AsyncMock(return_value=set(OPEN) if opened is None else opened)
+    asked = reader(set(OPEN) if opened is None else opened)
     media = changes.pop("media_type", BLOCKS)
     text = await body_of(await with_openable_links(answer(container, media), record(**changes), asked))
     assert asked.await_count <= 1, "one check for all the links"
@@ -223,8 +233,9 @@ def title(text: str) -> dict[str, Any]:
     return {"type": "title", "title": [{"plain_text": text}]}
 
 
-async def notion_table() -> BlocksContainer:
-    """Rows: one that relates to an open and a closed page, one whose own page is closed, one that relates to nothing."""
+async def notion_table(*, not_found: str | None = None) -> BlocksContainer:
+    """Rows: one that relates to an open and a closed page, one whose own page is closed, one that relates to nothing.
+    ``not_found``: the page whose record could not be looked up when the table was built."""
     pages = {"p1": ChildRecord(child_type=ChildType.RECORD, child_id="row-1", child_name="Task A"), "p2": child("id-closed"),
              "p3": ChildRecord(child_type=ChildType.RECORD, child_id="row-3", child_name="Task C"),
              "r-open": child("id-open"), "r-closed": child("id-gone")}
@@ -235,7 +246,7 @@ async def notion_table() -> BlocksContainer:
     ]
     blocks, groups = await NotionBlockParser(logger=MagicMock()).parse_data_source_to_blocks(
         {"properties": {"Name": {"type": "title"}, "Project": {"type": "relation"}}}, rows, "ds1",
-        get_record_child_callback=AsyncMock(side_effect=pages.get),
+        get_record_child_callback=AsyncMock(side_effect=lambda page: None if page == not_found else pages.get(page)),
     )
     return BlocksContainer(blocks=blocks, block_groups=groups)
 
@@ -256,9 +267,35 @@ async def test_the_rows_and_the_cells_of_a_notion_table() -> None:
     assert (table.num_of_rows, table.num_of_cells) == (3, 6)
 
 
+@pytest.mark.parametrize("opened", [{*OPEN, "row-3"}, {*OPEN, *CLOSED, "row-1", "row-3"}], ids=["not their page", "all"])
+async def test_a_row_whose_own_page_was_not_found_is_left_out(opened: set[str]) -> None:
+    """Its first link is a page it relates to, and opening that one says nothing of the row."""
+    container = await notion_table(not_found="p1")
+    row = container.blocks[1]
+    # The open relation comes first.
+    row.table_row_metadata.children_records.sort(key=lambda link: link.child_id != "id-open")
+    assert names(row.table_row_metadata.children_records) == ["Open item", CLOSED["id-gone"]]
+    text = await body_of(await with_openable_links(
+        answer(container, "application/octet-stream"), record(connector_name=Connectors.NOTION, record_type=RecordType.DATASOURCE), reader(opened),
+    ))
+    assert "Task A" not in text
+    assert "Task C" in text
+
+
+async def test_nothing_is_served_when_the_pages_of_the_rows_cannot_be_read() -> None:
+    asked = reader({*OPEN, "row-1", "row-3"})
+    asked.source_ids = AsyncMock(side_effect=HTTPException(status_code=503))
+    with pytest.raises(HTTPException) as refused:
+        await with_openable_links(
+            answer(await notion_table(), "application/octet-stream"),
+            record(connector_name=Connectors.NOTION, record_type=RecordType.DATASOURCE), asked,
+        )
+    assert refused.value.status_code == 503
+
+
 async def test_a_table_whose_pages_are_all_open_stays_as_it_is() -> None:
     container = await notion_table()
-    everything = AsyncMock(return_value={"row-1", "row-3", *OPEN, *CLOSED})
+    everything = reader({"row-1", "row-3", *OPEN, *CLOSED})
     response = await with_openable_links(
         answer(container, "application/octet-stream"), record(connector_name=Connectors.NOTION_PERSONAL, record_type=RecordType.DATASOURCE),
         everything,

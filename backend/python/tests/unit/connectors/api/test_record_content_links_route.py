@@ -89,6 +89,19 @@ async def test_an_agents_read_names_what_its_run_may_see(
     assert await named(await agent_content(graph, request, claims)) == expected
 
 
+async def test_the_source_ids_of_the_records_are_read_in_the_callers_org(monkeypatch: pytest.MonkeyPatch) -> None:
+    graph, request, _ = world(monkeypatch, {"userId": "u1", "orgId": "org-1", "role": "member"})
+    graph.get_records_by_record_ids = AsyncMock(return_value=[{"_key": "lr-own", "externalRecordId": "page-1"}, {"_key": "lr-closed"}])
+    openable = router._openable_by_caller(request, graph, "u1", "org-1")
+    assert await openable.source_ids({"lr-own"}) == {"lr-own": "page-1", "lr-closed": None}
+    graph.get_records_by_record_ids.assert_awaited_once_with(["lr-own"], "org-1", raise_on_error=True, fields=("externalRecordId",))
+
+    graph.get_records_by_record_ids.side_effect = ConnectionError("down")
+    with pytest.raises(HTTPException) as refused:
+        await openable.source_ids({"lr-own"})
+    assert refused.value.status_code == 503
+
+
 @pytest.mark.parametrize("limit", [{"apps": ["lr-app-2"]}, {"apps": []}, {}, "everything", []])
 async def test_a_record_outside_the_limit_is_answered_as_a_missing_one(monkeypatch: pytest.MonkeyPatch, limit: object) -> None:
     claims = {**CLAIMS, "readerLimit": limit}

@@ -10,8 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from collections.abc import Awaitable, Callable, Iterable, Iterator
-from typing import Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 from fastapi import HTTPException
 from fastapi.responses import Response, StreamingResponse
@@ -29,11 +28,21 @@ from app.models.entities import Record, RecordType
 from app.utils.logger import create_logger
 from app.utils.user_messages import action_failed
 
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Iterator
+
 logger = create_logger("connector_service")
 
 _Json = dict[str, Any]
-OpenIds = Callable[[set[str]], Awaitable[set[str]]]
-"""Of the record ids, those the reader can open."""
+
+
+class OpenIds(Protocol):
+    async def __call__(self, ids: set[str]) -> set[str]:
+        """Of the record ids, those the reader can open."""
+
+    async def source_ids(self, ids: set[str]) -> dict[str, str]:
+        """Each record's id at its source; a record that is not there is left out."""
+
 
 _JSON_TYPES = frozenset({MimeTypes.BLOCKS.value, "application/octet-stream", "application/json"})
 _NOTION = (Connectors.NOTION, Connectors.NOTION_PERSONAL)
@@ -46,7 +55,8 @@ async def with_openable_links(
 ) -> Response | StreamingResponse | None:
     """``response``, its blocks naming only the linked items ``open_ids`` admits. Anything but blocks is returned as it is.
 
-    One question for all the links. When it cannot be answered nothing is served: its error is the answer.
+    One question for all the links, and one for the pages of a table's rows. When either cannot be answered nothing is
+    served: its error is the answer.
     """
     if not _holds_blocks(response, record):
         return response
@@ -62,7 +72,9 @@ async def with_openable_links(
         ) from exc
     named = _linked_ids(container)
     opened = await open_ids(named) if named else set()
-    return _with_body(response, await asyncio.to_thread(_rewritten, container, opened, body))
+    row_pages = {links[0].get("child_id") for item in _items(container) if _is_page_row(item) and (links := _links(item))} & opened
+    source_ids = await open_ids.source_ids(row_pages) if row_pages else {}
+    return _with_body(response, await asyncio.to_thread(_rewritten, container, opened, source_ids, body))
 
 
 def _holds_blocks(response: object, record: Record) -> bool:
@@ -112,8 +124,8 @@ def _parse(body: bytes) -> _Json:
     return container
 
 
-def _rewritten(container: _Json, opened: set[str], body: bytes) -> bytes:
-    return json.dumps(container).encode("utf-8") if _keep_open_links(container, opened) else body
+def _rewritten(container: _Json, opened: set[str], source_ids: dict[str, str], body: bytes) -> bytes:
+    return json.dumps(container).encode("utf-8") if _keep_open_links(container, opened, source_ids) else body
 
 
 # --------------------------------------------------------------------------- which records the blocks name
@@ -157,7 +169,7 @@ def _linked_ids(container: _Json) -> set[str]:
 # --------------------------------------------------------------------------- the blocks without the closed ones
 
 
-def _keep_open_links(container: _Json, opened: set[str]) -> bool:
+def _keep_open_links(container: _Json, opened: set[str], source_ids: dict[str, str]) -> bool:
     """Drop every link that is not in ``opened``, with its name where the block repeats it. True when anything changed."""
     changed = False
     gone_blocks: set[int] = set()
@@ -165,7 +177,7 @@ def _keep_open_links(container: _Json, opened: set[str]) -> bool:
     tables: set[int] = set()
     for key, gone in (("blocks", gone_blocks), ("block_groups", gone_groups)):
         for position, item in enumerate(container.get(key) or []):
-            if _stands_for_closed(item, opened):
+            if _stands_for_closed(item, opened, source_ids):
                 gone.add(position)
             elif not _clean(item, opened):
                 continue
@@ -183,14 +195,16 @@ def _keep_open_links(container: _Json, opened: set[str]) -> bool:
     return changed
 
 
-def _stands_for_closed(item: _Json, opened: set[str]) -> bool:
+def _stands_for_closed(item: _Json, opened: set[str], source_ids: dict[str, str]) -> bool:
     """Whether the item is nothing but a closed record: a reference to one, or a table row that is a page of its own."""
     links = _links(item)
     if item.get("sub_type") in (BlockSubType.CHILD_RECORD.value, GroupSubType.CHILD_RECORD.value):
         return all(link.get("child_id") not in opened for link in links)
-    if _is_page_row(item):
-        # The row's own page is its first link, before the pages it relates to.
-        return not links or links[0].get("child_id") not in opened
+    if page_id := _row(item).get("page_id"):
+        # The row's own page is its first link, before the pages it relates to. A row whose page was not found when it was
+        # built starts with one of those instead: nobody can be said to open it.
+        own = links[0].get("child_id") if links else None
+        return own not in opened or source_ids.get(own) != page_id
     return False
 
 

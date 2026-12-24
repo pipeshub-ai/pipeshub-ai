@@ -1230,13 +1230,20 @@ def _openable_by_caller(request: Request, graph_provider: IGraphDBProvider, user
     """Which of some records the caller can open: the user's access, less what a connected app's limit leaves out.
     A 503 when the graph cannot answer, as for the access to the record itself."""
 
-    async def open_ids(ids: set[str]) -> set[str]:
-        found = await read_or_503(accessible_node_ids(graph_provider, ids, user_id, org_id))
-        if found and connection_limit(request.state.user) is not None:
-            found -= await ids_outside_connection(request, graph_provider, org_id, user_id, found)
-        return found
+    class _Openable:
+        async def __call__(self, ids: set[str]) -> set[str]:
+            found = await read_or_503(accessible_node_ids(graph_provider, ids, user_id, org_id))
+            if found and connection_limit(request.state.user) is not None:
+                found -= await ids_outside_connection(request, graph_provider, org_id, user_id, found)
+            return found
 
-    return open_ids
+        async def source_ids(self, ids: set[str]) -> dict[str, str]:
+            docs = await read_or_503(graph_provider.get_records_by_record_ids(
+                list(ids), org_id, raise_on_error=True, fields=("externalRecordId",),
+            ))
+            return {doc.get("_key") or doc.get("id"): doc.get("externalRecordId") for doc in docs}
+
+    return _Openable()
 
 
 async def _serve_record_bytes(
