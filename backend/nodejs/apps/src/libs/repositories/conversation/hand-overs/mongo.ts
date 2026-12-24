@@ -54,19 +54,17 @@ export async function handedOverChats(
 interface QuestionNames {
   sessionId: unknown;
   seq: number;
-  senderId?: unknown;
-  authorUserId?: unknown;
-  requestedBy?: unknown;
+  senderId?: mongoose.Types.ObjectId | null;
+  authorUserId?: mongoose.Types.ObjectId | null;
+  requestedBy?: mongoose.Types.ObjectId | null;
 }
 
 /**
  * Whose each of `rows` is, which name no one (`asksItsTurn`); none for a row that is its chat owner's. `handed` are the
  * chats of the rows that were handed over.
  */
-export async function turnWriters<
-  T extends { sessionId: unknown; seq: number },
->(
-  rows: readonly T[],
+export async function turnWriters(
+  rows: ReadonlyArray<{ sessionId: unknown; seq: number }>,
   orgId: unknown,
   handed: ReadonlyMap<string, HandedChat>,
   session?: ClientSession | null,
@@ -93,7 +91,7 @@ export async function turnWriters<
     .sort({ seq: -1 })
     .session(session ?? null)
     .lean<QuestionNames[]>();
-  const unnamed: T[] = [];
+  const unnamed: Array<{ sessionId: unknown }> = [];
   for (const row of rows) {
     const chat = String(row.sessionId);
     const asked = questions.find(

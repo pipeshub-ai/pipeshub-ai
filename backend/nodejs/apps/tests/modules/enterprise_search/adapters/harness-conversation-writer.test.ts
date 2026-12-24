@@ -246,7 +246,7 @@ describe('HarnessConversationWriter', () => {
           const row = rows()[0]!;
           expect(row.messageType).to.equal(type);
           const said = Object.fromEntries(
-            ['senderId', 'requestedBy', 'authorUserId'].flatMap((name) => (row[name] == null ? [] : [[name, String(row[name])]])),
+            ['senderId', 'requestedBy', 'authorUserId'].flatMap((name) => (row[name] == null ? [] : [[name, (row[name] as { toString(): string }).toString()]])),
           );
           expect(said, type).to.deep.equal(names);
           sinon.restore();

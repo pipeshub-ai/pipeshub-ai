@@ -461,7 +461,7 @@ describe('PERFE2: the lean conversation writer stores what the legacy writer sto
       const rows = await rowsOf(sessionId);
       expect(rows.map((row) => row['messageType'])).to.deep.equal(['tool_call', 'bot_response', 'error']);
       // The card and the failure say who asked their run, as the harness's own.
-      expect(rows.map((row) => (row['requestedBy'] == null ? null : String(row['requestedBy'])))).to.deep.equal([OWNER, null, OWNER]);
+      expect(rows.map((row) => (row['requestedBy'] as mongoose.Types.ObjectId | null | undefined)?.toString() ?? null)).to.deep.equal([OWNER, null, OWNER]);
       for (const row of rows) expect(row).to.not.have.property('inReplyTo');
       expect(String(rows[1]?.['authorUserId'])).to.equal(answered);
       expect(rows[0]).to.not.have.property('authorUserId');
