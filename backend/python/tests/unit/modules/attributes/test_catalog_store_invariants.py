@@ -63,6 +63,10 @@ class _Config(InMemoryConfigService):
         self.set_kwargs[key] = kw
         return await super().set_config(key, value, **kw)
 
+    async def create_config_if_absent(self, key: str, value: Any, **kw: Any) -> bool:  # noqa: ANN401
+        self.set_kwargs[key] = {**kw, "create_only": True}
+        return await super().create_config_if_absent(key, value, **kw)
+
 
 def _store(config: _Config, **kw: Any) -> GenerationalCatalogStore:  # noqa: ANN401
     return GenerationalCatalogStore(config, **kw)  # type: ignore[arg-type]
@@ -220,3 +224,10 @@ def test_catalog_pages_are_written_outside_the_config_cache() -> None:
     asyncio.run(_store(config).save_scope("org", "j-1", [_d()]))
     pages = [k for k in config.set_kwargs if k.startswith(f"{cs.V2_ROOT}/org/j-1/g/")]
     assert pages and all(config.set_kwargs[k].get("keep_in_cache") is False for k in pages)
+
+
+def test_generation_pages_are_created_never_overwritten() -> None:
+    config = _Config()
+    asyncio.run(_store(config).save_scope("org", "j-1", [_d()]))
+    pages = [k for k in config.set_kwargs if k.startswith(f"{cs.V2_ROOT}/org/j-1/g/")]
+    assert pages and all(config.set_kwargs[k].get("create_only") for k in pages)

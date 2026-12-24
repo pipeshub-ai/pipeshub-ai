@@ -44,9 +44,9 @@ asked per connector instance; return an empty list for a source the pack has not
 
 Rules `check_pack` enforces:
 
-- attributes are scoped `*` (build them with `pack_attribute`) with origin `pack:<name>`, each key once; a namespaced key
-  carries the pack's own name (`*/<name>.<field_id>`), never another pack's;
-- the name `core` is reserved: the ontology registry's own `*/` keys use it;
+- attributes are scoped `*` (build them with `pack_attribute`) with origin `pack:<name>`, each key once and of one part;
+- the name `core` is reserved for a pack that targets 1.1 or later: the ontology registry's own `*/` keys use it. A pack
+  that targets 1.0 keeps loading under that name;
 - `kinds(org_id, connector_name, connector_id)` returns `KindRule`s;
 - every relation is named `<name>.<relation>`, so two packs cannot collide, and is a `RelationshipResolver`;
 - a field alias is lower_snake_case and names a core field; a record type alias is UPPER_SNAKE_CASE and names a core record
@@ -56,9 +56,11 @@ Rules `check_pack` enforces:
 A pack that breaks a rule is refused at registration and logged; the other packs still load.
 
 A 1.0 key without a namespace (`*/<field_id>`) still loads on every 1.x, but if it names a core key
-(`app/modules/attributes/core_keys.py`) the core's definition is kept and the pack's ignored, with one warning. A dotted
-1.0 key that falls in a registered pack's namespace (`*/billing.tier` while a pack named `billing` is registered) is
-ignored the same way: that pack owns its namespace whichever registered first. A pack keeps the 1.0 key rules when its
+(`app/modules/attributes/core_keys.py`) the core's definition is kept and returned in place of the pack's, with one
+warning. A dotted 1.0 key that falls in a registered pack's namespace (`*/billing.tier` while a pack named `billing` is
+registered) is ignored the same way: that pack owns its namespace whichever registered first. Such a key is not refused
+at registration, from a 1.1 pack either: a pack that sets `contract_version = DOMAIN_PACK_CONTRACT_VERSION` moved to 1.1
+without a change. A pack keeps the 1.0 key rules when its
 `contract_version` parses as 1.0 (`"1.00"` too). Refusing bare keys outright would break 1.0 packs, so it waits for
 contract 2.0.
 

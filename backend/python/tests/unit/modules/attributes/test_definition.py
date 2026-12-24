@@ -142,3 +142,22 @@ def test_core_keys_are_bare_registry_keys_that_take_extraction() -> None:
 
 def test_key_epoch_is_not_part_of_equality() -> None:
     assert replace(_d(), key_epoch=3) == _d()
+
+
+def test_a_stored_schema_from_before_the_facet_rules_still_adapts_and_stays_as_narrow() -> None:
+    prop = PropertyDefinition(name="tier", type=PropertyType.ENUM, display_label="Tier", enum_values=("gold",),
+                              facetable=True, retrievable=False)
+    got = adapters.from_property(prop, connector_id="kb-1", connector_name="KB")
+    caps = got.effective_capabilities
+    assert not caps.facetable
+    assert (caps.filterable, caps.retrievable) == (prop.filterable, prop.retrievable)
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("capabilities", []), ("capabilities", "filterable"), ("valuesChunk", 1.5), ("valuesChunk", "2"),
+    ("valuesChunk", True), ("rowOnly", "false"), ("volatile", 1), ("history", None),
+])
+def test_a_row_with_a_malformed_field_is_refused_not_defaulted(field: str, value: object) -> None:
+    row = {**definition_to_row(_d()), field: value}
+    with pytest.raises(CatalogRowError):
+        definition_from_row(row)

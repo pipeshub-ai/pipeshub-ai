@@ -24,6 +24,7 @@ from app.modules.record_index.pack_api import AttributeType as PackType
 from app.modules.record_index.pack_api import KindRule, check_pack, pack_attribute
 from app.modules.record_index.stores import CATALOG_ROOT, StoreWriteFailed
 from tests.support.in_memory_config import InMemoryConfigService
+from tests.support.log_capture import logged_line
 
 
 class _Config(InMemoryConfigService):
@@ -38,7 +39,9 @@ class _Config(InMemoryConfigService):
         return await super().set_config(key, value, **kw)
 
     async def compare_and_set_config(self, key: str, expected: Any, value: Any) -> bool:  # noqa: ANN401
-        if self.crash_on_swap:
+        # Only a swap that publishes a generation; a save's record of the keys it is closing comes before its narrowing.
+        publishes = expected is None or expected.get("gen") != value.get("gen")
+        if self.crash_on_swap and publishes:
             raise RuntimeError("process died before the swap")
         return await super().compare_and_set_config(key, expected, value)
 
@@ -175,6 +178,135 @@ def test_a_save_that_dies_before_its_swap_does_not_reopen_in_v1_a_field_a_concur
     assert _v1_keys(config) == {"j-1/y": False}
 
 
+class _DiesAfterSwap(_Config):
+    """Runs ``on_page_write`` once, right after the first v2 generation page lands, and dies right after the next pointer
+    swap that publishes a generation once ``die_after_swap`` is set."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.on_page_write: Any = None
+        self.die_after_swap = False
+
+    async def _page_written(self, key: str) -> None:
+        if f"{V2_ROOT}/" in key and "/g/" in key and self.on_page_write is not None:
+            hook, self.on_page_write = self.on_page_write, None
+            await hook()
+
+    async def set_config(self, key: str, value: Any, **kw: Any) -> bool:  # noqa: ANN401
+        saved = await super().set_config(key, value, **kw)
+        await self._page_written(key)
+        return saved
+
+    async def create_config_if_absent(self, key: str, value: Any, **kw: Any) -> bool:  # noqa: ANN401
+        created = await super().create_config_if_absent(key, value, **kw)
+        await self._page_written(key)
+        return created
+
+    async def compare_and_set_config(self, key: str, expected: Any, value: Any) -> bool:  # noqa: ANN401
+        swapped = await super().compare_and_set_config(key, expected, value)
+        if swapped and self.die_after_swap and expected is not None and value.get("gen") != expected.get("gen"):
+            raise RuntimeError("process died after the swap")
+        return swapped
+
+
+def test_an_unchanged_save_between_a_narrowing_and_its_swap_cannot_leave_v1_open_when_the_closer_dies() -> None:
+    config = _DiesAfterSwap()
+    asyncio.run(GenerationalCatalogStore(config).save_scope("org", "j-1", [_d("x"), _d("y")]))  # type: ignore[arg-type]
+
+    async def unchanged_save() -> None:
+        # Its digest matches the pointer, so it only rewrites v1 from the generation the pointer names.
+        await GenerationalCatalogStore(config).save_scope("org", "j-1", [_d("x"), _d("y")])  # type: ignore[arg-type]
+        config.die_after_swap = True
+
+    config.on_page_write = unchanged_save
+    with pytest.raises(RuntimeError, match="died after the swap"):
+        asyncio.run(GenerationalCatalogStore(config).save_scope("org", "j-1", [_d("x", row_only=True), _d("y")]))  # type: ignore[arg-type]
+    assert _v2(config) == {"j-1/x": True, "j-1/y": False}
+    assert _v1_keys(config) == {"j-1/y": False}
+    # The next save that publishes drops the in-flight record, and v1 follows v2 again.
+    config.die_after_swap = False
+    asyncio.run(GenerationalCatalogStore(config).save_scope("org", "j-1", [_d("x"), _d("y")]))  # type: ignore[arg-type]
+    assert _v1_keys(config) == {"j-1/x": False, "j-1/y": False}
+    assert "closing" not in config.values[f"{V2_ROOT}/org/j-1/pointer"]
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 1_800_000_000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def test_a_save_stalled_past_the_publish_deadline_starts_over_rather_than_publish_a_collected_generation() -> None:
+    from app.modules.attributes.catalog_store import CATALOG_GC_GRACE_S
+
+    config, clock = _DiesAfterSwap(), _Clock()
+    store = GenerationalCatalogStore(config, clock=clock, write_v1=False)  # type: ignore[arg-type]
+    asyncio.run(store.save_scope("org", "j-1", [_d("x")]))
+
+    async def stall_while_another_process_collects() -> None:
+        clock.now += CATALOG_GC_GRACE_S + 1
+        await GenerationalCatalogStore(config, clock=clock, write_v1=False).collect("org", "j-1")  # type: ignore[arg-type]
+
+    config.on_page_write = stall_while_another_process_collects
+    asyncio.run(store.save_scope("org", "j-1", [_d("x"), _d("y")]))
+    assert {d.key for d in asyncio.run(store.load_scope("org", "j-1"))} == {"j-1/x", "j-1/y"}
+
+
+def test_a_swap_that_outlasts_the_grace_puts_back_the_pages_collect_deleted_under_it() -> None:
+    from app.modules.attributes.catalog_store import CATALOG_GC_GRACE_S
+
+    class _SlowSwap(_DiesAfterSwap):
+        before_swap: Any = None
+
+        async def compare_and_set_config(self, key: str, expected: Any, value: Any) -> bool:  # noqa: ANN401
+            if self.before_swap is not None and expected is not None and value.get("gen") != expected.get("gen"):
+                hook, self.before_swap = self.before_swap, None
+                await hook()
+            return await super().compare_and_set_config(key, expected, value)
+
+    config, clock = _SlowSwap(), _Clock()
+    store = GenerationalCatalogStore(config, clock=clock, write_v1=False)  # type: ignore[arg-type]
+    asyncio.run(store.save_scope("org", "j-1", [_d("x")]))
+
+    async def stall_in_the_swap_while_another_process_collects() -> None:
+        clock.now += CATALOG_GC_GRACE_S + 1
+        assert await GenerationalCatalogStore(config, clock=clock, write_v1=False).collect("org", "j-1") > 0  # type: ignore[arg-type]
+
+    config.before_swap = stall_in_the_swap_while_another_process_collects
+    asyncio.run(store.save_scope("org", "j-1", [_d("x"), _d("y")]))
+    fresh = GenerationalCatalogStore(config, clock=clock, write_v1=False)  # type: ignore[arg-type]
+    assert {d.key for d in asyncio.run(fresh.load_scope("org", "j-1"))} == {"j-1/x", "j-1/y"}
+
+
+def test_collect_spares_a_generation_a_stalled_save_published_after_collect_read_the_pointer() -> None:
+    from app.modules.attributes.catalog_store import CATALOG_GC_GRACE_S
+
+    config, clock = _Config(), _Clock()
+    store = GenerationalCatalogStore(config, clock=clock, write_v1=False)  # type: ignore[arg-type]
+    asyncio.run(store.save_scope("org", "j-1", [_d("x")]))
+    pointer_key = f"{V2_ROOT}/org/j-1/pointer"
+    stale_pointer = dict(config.values[pointer_key])
+    asyncio.run(store.save_scope("org", "j-1", [_d("x"), _d("y")]))
+    published = config.values[pointer_key]
+    clock.now += 3 * CATALOG_GC_GRACE_S
+    reads = {"n": 0}
+    real_get = config.get_config
+
+    async def first_pointer_read_is_stale(key: str, *a: Any, **kw: Any) -> Any:  # noqa: ANN401
+        if key == pointer_key and reads["n"] == 0:
+            reads["n"] += 1
+            return {**stale_pointer, "retired": []}
+        return await real_get(key, *a, **kw)
+
+    config.get_config = first_pointer_read_is_stale  # type: ignore[method-assign]
+    asyncio.run(store.collect("org", "j-1"))
+    config.get_config = real_get  # type: ignore[method-assign]
+    assert config.values[pointer_key] == published
+    assert {d.key for d in asyncio.run(store.load_scope("org", "j-1"))} == {"j-1/x", "j-1/y"}
+
+
 # ---- the pointer stays bounded whatever the key count and churn ------------------------------------------------
 
 def _pointer(config: _Config) -> dict[str, Any]:
@@ -210,9 +342,9 @@ def test_an_over_long_key_is_dropped_and_counted_and_the_scope_still_saves(caplo
     with caplog.at_level(logging.WARNING, logger="app.modules.attributes.catalog_store"):
         asyncio.run(GenerationalCatalogStore(config).save_scope("org", "j-1", [_d("a"), long_one, _d("b")]))  # type: ignore[arg-type]
     assert set(_v2(config)) == {"j-1/a", "j-1/b"}
-    refused = [r for r in caplog.records if r.getMessage() == "attribute_catalog.keys_refused"]
-    assert len(refused) == 1 and getattr(refused[0], "refused", None) == 1
-    assert getattr(refused[0], "target_org_id", None) == "org"
+    refused = logged_line(caplog.records, logging.WARNING, "attribute_catalog.keys_refused")
+    assert getattr(refused, "refused", None) == 1
+    assert getattr(refused, "target_org_id", None) == "org"
 
 
 def test_a_malformed_key_still_fails_the_save() -> None:
@@ -244,9 +376,15 @@ def test_every_spelling_of_1_0_keeps_the_1_0_key_rules(version: str) -> None:
     assert check_pack(pack) == []
 
 
-def test_1_1_keeps_the_namespace_rule() -> None:
-    pack = _Pack("support_desk", "1.1", [pack_attribute("support_desk", "sla.hours", "SLA", PackType.NUMBER)])
-    assert check_pack(pack) != []
+def test_a_dotted_bare_key_still_loads_when_the_pack_names_the_current_contract() -> None:
+    from app.modules.record_index.packs import DOMAIN_PACK_CONTRACT_VERSION
+
+    pack = _Pack("support_desk", DOMAIN_PACK_CONTRACT_VERSION,
+                 [pack_attribute("support_desk", "custom.phase", "Phase", PackType.KEYWORD)])
+    assert check_pack(pack) == []
+    registry = packs.PackRegistry()
+    registry.register(pack)  # type: ignore[arg-type]
+    assert [a.key for a in registry.attributes("org")] == ["*/custom.phase"]
 
 
 def test_a_1_0_key_in_a_registered_packs_namespace_is_refused_whatever_the_order(
@@ -258,9 +396,11 @@ def test_a_1_0_key_in_a_registered_packs_namespace_is_refused_whatever_the_order
         registry = packs.PackRegistry()
         for p in order:
             registry.register(p)  # type: ignore[arg-type]
-        got = [(a.key, a.origin) for a in registry.attributes("org")]
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            got = [(a.key, a.origin) for a in registry.attributes("org")]
         assert sorted(got) == [("*/billing.tier", "pack:billing"), ("*/other.x", "pack:legacy")]
-    assert any("namespace" in r.getMessage() for r in caplog.records if r.levelno == logging.WARNING)
+        logged_line(caplog.records, logging.WARNING, "billing.tier", "namespace")
 
 
 # ---- a pointed generation with missing pages is not read as an empty scope -------------------------------------

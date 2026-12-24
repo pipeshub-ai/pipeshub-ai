@@ -5,7 +5,8 @@ Layout, under ``/services/attributeCatalog/v2/<org>/<scope>/`` (scope ``*`` is s
 - ``g/<generation>/<page>``: pages of definition rows (``rows.py``), each with its key's epoch, written once and never
   rewritten;
 - ``pointer``: ``{"gen", "pages", "count", "digest", "retired", "epoch_floor"}``, swapped with ``compare_and_set_config``.
-  It holds nothing per key, so its size does not grow with the scope or its history.
+  It holds nothing per key, so its size does not grow with the scope or its history, except ``closing`` while a save
+  that closes keys is in flight (below).
 
 A reader reads the pointer, then that generation's pages, so it sees one whole save or the one before it, never a
 mix of two (the v1 layout rewrote pages in place, so a reader between two page writes could miss a definition).
@@ -23,7 +24,14 @@ A scope with no v2 pointer is read from the v1 layout (``record_index.stores``),
 writers move. Saves also rewrite the v1 pages while a release that reads only v1 may still be rolled back to. v1 never holds a
 fail-closed definition (restricted or row-only), and it moves only in the safe direction first: before the swap it is
 narrowed to definitions plain in both the old and the new generation, and only after the swap does it gain the ones the
-save made plain. A crash or a failed write anywhere leaves v1 at most as open as v2.
+save made plain. Before it narrows, a save that closes a key v2 still has plain lists it in the pointer's ``closing``,
+and every v1 write leaves those keys out until the swap drops the list: otherwise another save writing v1 from the
+older generation could reopen the key after the narrowing. A crash or a failed write anywhere leaves v1 at most as open
+as v2; a ``closing`` a crashed save left behind keeps v1 narrower than v2 until the next save that changes the scope.
+
+A save that stalls for ``CATALOG_PUBLISH_WITHIN_S`` between creating its generation and swapping starts over, so it
+never publishes a generation old enough for ``collect`` to take for abandoned; ``collect`` reads the pointer again
+before it deletes a generation, and a swap that itself outlasted the grace puts back any page that was deleted.
 """
 
 from __future__ import annotations
@@ -46,8 +54,17 @@ from app.modules.attributes.rows import (
     definition_to_row,
 )
 from app.modules.record_index.catalog import definitions_from_rows
+from app.modules.record_index.stores import (
+    CATALOG_PAGE_MAX_STORED_BYTES as CATALOG_PAGE_MAX_STORED_BYTES,
+)
+from app.modules.record_index.stores import CATALOG_PAGE_SIZE as CATALOG_PAGE_SIZE
 from app.modules.record_index.stores import CATALOG_ROOT as V1_ROOT
-from app.modules.record_index.stores import ConfigCatalogStore, StoreWriteFailed
+from app.modules.record_index.stores import (
+    ConfigCatalogStore,
+    StoreWriteFailed,
+)
+from app.modules.record_index.stores import paginate as paginate
+from app.modules.record_index.stores import stored_page_bytes as stored_page_bytes
 from app.utils.logging_fields import log_event
 from harness_core.contracts.canonical_json import canonical_digest
 
@@ -59,18 +76,13 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 V2_ROOT = "/services/attributeCatalog/v2"
-#: Definitions per page at most.
-CATALOG_PAGE_SIZE = 500
-#: Bytes a page may take in the store. The encrypted store writes ``json.dumps(page)`` (ASCII, so every non-ASCII
-#: character becomes a 6- or 12-byte escape) as hex ``iv:ciphertext:tag``, twice that plus the iv and tag; etcd refuses a
-#: request past 1,572,864 bytes, and the key and request envelope need room too.
-CATALOG_PAGE_MAX_STORED_BYTES = 1_200_000
-#: Hex iv (24), hex tag (32) and two separators around the hex ciphertext.
-_CIPHER_OVERHEAD = 58
 #: Parsed definitions take about twice their JSON size in memory (measured 1.9x); the cache counts that.
 _PARSED_FACTOR = 2
 #: Seconds a generation outlives the pointer moving away from it, and an unpointed one its creation.
 CATALOG_GC_GRACE_S = 3_600
+#: Seconds after its creation a generation may still be published. Well under the grace, so a save stalled between
+#: writing its pages and swapping the pointer starts over instead of publishing a generation ``collect`` may delete.
+CATALOG_PUBLISH_WITHIN_S = CATALOG_GC_GRACE_S // 2
 #: Bytes of parsed definitions the read cache keeps across orgs; generations never change, so a hit is never stale.
 CATALOG_CACHE_BYTES = 268_435_456
 #: Pointer swaps tried before a save gives up to a concurrent writer.
@@ -81,6 +93,8 @@ _POINTER = "pointer"
 _GENERATIONS = "g"
 #: A page row's epoch; a leading underscore keeps it apart from every definition field name.
 _EPOCH = "_epoch"
+#: Pointer field: keys a save in flight is closing in v1, which no other v1 write may list until that save publishes.
+_CLOSING = "closing"
 
 
 class CatalogUnreadable(RuntimeError):
@@ -105,31 +119,6 @@ def _json_bytes(value: object) -> int:
 
 def _digest(rows: list[dict[str, Any]]) -> str:
     return canonical_digest(rows)
-
-
-def stored_page_bytes(page: list[dict[str, Any]]) -> int:
-    """What the encrypted store writes for ``page``: its default ``json.dumps``, hex-encrypted."""
-    return 2 * len(json.dumps(page)) + _CIPHER_OVERHEAD
-
-
-def paginate(rows: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
-    """Rows in pages of at most ``CATALOG_PAGE_SIZE`` rows and ``CATALOG_PAGE_MAX_STORED_BYTES`` stored bytes."""
-    pages: list[list[dict[str, Any]]] = []
-    page: list[dict[str, Any]] = []
-    plain = 2  # the brackets
-    for row in rows:
-        row_plain = len(json.dumps(row)) + 2  # the ", " before it, counted for the first row too: an upper bound
-        if 2 * (2 + row_plain) + _CIPHER_OVERHEAD > CATALOG_PAGE_MAX_STORED_BYTES:
-            raise InvalidAttribute(f"definition {row.get('key')!r} is larger than a catalog page")
-        if page and (len(page) >= CATALOG_PAGE_SIZE
-                     or 2 * (plain + row_plain) + _CIPHER_OVERHEAD > CATALOG_PAGE_MAX_STORED_BYTES):
-            pages.append(page)
-            page, plain = [], 2
-        page.append(row)
-        plain += row_plain
-    if page:
-        pages.append(page)
-    return pages
 
 
 def generation_created_ms(gen: str) -> int | None:
@@ -211,6 +200,9 @@ class GenerationalCatalogStore:
         if raw is None:
             return None
         if not isinstance(raw, dict) or not isinstance(raw.get("gen"), str) or not isinstance(raw.get("pages"), int):
+            raise CatalogUnreadable(f"catalog pointer of scope {scope} is malformed")
+        closing = raw.get(_CLOSING, [])
+        if not isinstance(closing, list) or not all(isinstance(k, str) for k in closing):
             raise CatalogUnreadable(f"catalog pointer of scope {scope} is malformed")
         return raw
 
@@ -313,15 +305,17 @@ class GenerationalCatalogStore:
             floor = (pointer or {}).get("epoch_floor")
             epochs, floor = _next_epochs(old, new_shapes, None if floor is None else int(floor))
             pages = paginate([{**row, _EPOCH: epochs[row["key"]]} if epochs[row["key"]] else row for row in rows])
-            if not await self._narrow_v1(org_id, scope, kept, old, pointer):
+            marked, pointer = await self._mark_closing(org_id, scope, pointer, kept, old)
+            if not marked or not await self._narrow_v1(org_id, scope, kept, old, pointer):
                 await asyncio.sleep(0)
                 continue
             now = self._now_ms()
             gen = f"{now:013d}-{secrets.token_hex(4)}"
-            for n, page in enumerate(pages):
-                if not await self._config.set_config(f"{directory}{_GENERATIONS}/{gen}/{n:05d}", page,
-                                                     keep_in_cache=False):
-                    raise StoreWriteFailed(f"catalog scope {scope} of org {org_id} was not saved")
+            await self._write_pages(org_id, scope, gen, pages)
+            if self._now_ms() - now >= CATALOG_PUBLISH_WITHIN_S * 1000:
+                # Stalled long enough that ``collect`` may soon take this generation for abandoned: start over.
+                await asyncio.sleep(0)
+                continue
             grace_ms = CATALOG_GC_GRACE_S * 1000
             retired = [r for r in (pointer or {}).get("retired") or [] if now - int(r.get("at", 0)) < grace_ms]
             if pointer is not None:
@@ -331,6 +325,9 @@ class GenerationalCatalogStore:
             if floor is not None:
                 new_pointer["epoch_floor"] = floor
             if await self._config.compare_and_set_config(directory + _POINTER, copy.deepcopy(pointer), new_pointer):
+                if self._now_ms() - now >= grace_ms:
+                    # The swap itself outlasted the grace: a ``collect`` may have deleted pages it now points at.
+                    await self._write_pages(org_id, scope, gen, pages, restore=True)
                 # target_org_id, not org_id: syncs and backfills save outside a bound org, where org_id is dropped.
                 log_event(logger, "attribute_catalog.saved", level=logging.DEBUG, target_org_id=org_id, scope=scope,
                           definitions=len(rows), pages=len(pages), attempt=attempt + 1)
@@ -343,18 +340,55 @@ class GenerationalCatalogStore:
         await self._widen_v1(org_id, scope)
         await self.collect(org_id, scope)
 
+    async def _write_pages(self, org_id: str, scope: str, gen: str, pages: list[list[dict[str, Any]]], *,
+                           restore: bool = False) -> None:
+        """Create the generation's pages; never overwrites one. ``restore``: put back only the pages that are gone, with
+        the bytes they had (a generation's pages never change, so a reader sees the same page either way)."""
+        base = f"{self._scope_dir(org_id, scope)}{_GENERATIONS}/{gen}/"
+        present = set(await self._config.list_keys_in_directory(base)) if restore else set()
+        for n, page in enumerate(pages):
+            key = f"{base}{n:05d}"
+            if key in present:
+                continue
+            try:
+                created = await self._config.create_config_if_absent(key, page, keep_in_cache=False)
+            except ConnectionError as exc:
+                raise StoreWriteFailed(f"catalog scope {scope} of org {org_id} was not saved") from exc
+            if not created and not restore:
+                # A fresh generation id is random: a page already there is another write's, never this one's.
+                raise StoreWriteFailed(f"catalog scope {scope} of org {org_id} was not saved")
+
+    async def _mark_closing(self, org_id: str, scope: str, pointer: dict[str, Any] | None,
+                            kept: Sequence[AttributeDefinition],
+                            old: Sequence[AttributeDefinition]) -> tuple[bool, dict[str, Any] | None]:
+        """Record in the pointer the keys this save closes that ``old`` has plain, before v1 is narrowed. Every v1 write
+        leaves them out until a generation is published, so a save that wrote v1 from ``old`` cannot reopen one after
+        this save narrowed it, and leave it open in v1 once this save publishes. The swap drops the record. Returns whether
+        the pointer still is this save's to swap from, and that pointer."""
+        if self._v1 is None or pointer is None:
+            return True, pointer
+        held = set(pointer.get(_CLOSING) or [])
+        closing = {d.key for d in kept if d.fails_closed} - {d.key for d in old if d.fails_closed} - held
+        if not closing:
+            return True, pointer
+        marked = {**copy.deepcopy(pointer), _CLOSING: sorted(held | closing)}
+        if not await self._config.compare_and_set_config(self._scope_dir(org_id, scope) + _POINTER,
+                                                         copy.deepcopy(pointer), marked):
+            return False, pointer
+        return True, marked
+
     async def _narrow_v1(self, org_id: str, scope: str, kept: Sequence[AttributeDefinition],
                          old: Sequence[AttributeDefinition], pointer: dict[str, Any] | None) -> bool:
         """Narrow v1 before the swap, so a crash between the two leaves v1 no more open than v2: a field that ``kept`` or
-        ``old`` (the generation ``pointer`` names) closes is left out. False when another save moved the pointer, before
-        the write or during it: ``old`` no longer says what is closed, and this save's swap would lose anyway. A write
-        already made from it is then corrected from the newest generation."""
+        ``old`` (the generation ``pointer`` names) closes, or that another save in flight is closing, is left out. False
+        when another save moved the pointer, before the write or during it: ``old`` no longer says what is closed, and
+        this save's swap would lose anyway. A write already made from it is then corrected from the newest generation."""
         v1 = self._v1
         if v1 is None:
             return True
         if await self._pointer(org_id, scope) != pointer:
             return False
-        closed = {d.key for d in (*old, *kept) if d.fails_closed}
+        closed = {d.key for d in (*old, *kept) if d.fails_closed} | set((pointer or {}).get(_CLOSING) or [])
         await v1.save_scope(org_id, scope, [d for d in kept if d.key not in closed])
         if await self._pointer(org_id, scope) == pointer:
             return True
@@ -375,7 +409,8 @@ class GenerationalCatalogStore:
                 return
             current = await self._read_generation(org_id, scope, pointer)
             if current is not None:
-                await v1.save_scope(org_id, scope, [d for d in current if not d.fails_closed])
+                closing = set(pointer.get(_CLOSING) or [])
+                await v1.save_scope(org_id, scope, [d for d in current if not d.fails_closed and d.key not in closing])
                 if await self._pointer(org_id, scope) == pointer:
                     return
             await asyncio.sleep(0)
@@ -413,11 +448,19 @@ class GenerationalCatalogStore:
         keep |= {r["gen"] for r in (pointer or {}).get("retired") or [] if now - int(r.get("at", 0)) < grace_ms}
         base = f"{self._scope_dir(org_id, scope)}{_GENERATIONS}/"
         deleted = 0
+        rechecked: set[str] = set()
         for key in sorted(await self._config.list_keys_in_directory(base)):
             gen = key[len(base):].split("/", 1)[0]
             created = generation_created_ms(gen)
             if gen in keep or created is None or now - created < grace_ms:
                 continue
+            if gen not in rechecked:
+                # A save stalled past the grace may have swapped to this generation since the pointer was read above.
+                rechecked.add(gen)
+                current = await self._pointer(org_id, scope)
+                if current is not None and current["gen"] == gen:
+                    keep.add(gen)
+                    continue
             if await self._config.delete_config(key):
                 deleted += 1
         if deleted:

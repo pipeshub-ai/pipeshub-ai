@@ -44,6 +44,10 @@ class _Config(InMemoryConfigService):
         self.writes.append(key)
         return await super().set_config(key, value, **kw)
 
+    async def create_config_if_absent(self, key: str, value: Any, **kw: Any) -> bool:  # noqa: ANN401
+        self.writes.append(key)
+        return await super().create_config_if_absent(key, value, **kw)
+
     async def compare_and_set_config(self, key: str, expected: Any, new: Any) -> bool:  # noqa: ANN401
         if self.before_swap is not None:
             hook, self.before_swap = self.before_swap, None

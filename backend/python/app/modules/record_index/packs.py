@@ -44,7 +44,7 @@ from app.modules.attributes.contracts import (
     major_of,
     version_of,
 )
-from app.modules.attributes.core_keys import is_core_key
+from app.modules.attributes.core_keys import CORE_KEYS, is_core_key
 from app.modules.record_index.catalog import (
     ANY_SOURCE,
     AttributeDefinition,
@@ -176,17 +176,16 @@ def _targets_1_0(pack: object) -> bool:
 
 
 def _namespace_problem(key: str, pack: str) -> str | None:
-    """Why a 1.1 pack's ``*`` key breaks the namespace rule; None when it keeps it. A key without a prefix is a 1.0-style
-    key and stays legal in every 1.x."""
+    """Why a 1.1 pack's ``*`` key breaks the key rules; None when it keeps them. A key without the pack's own prefix is
+    a 1.0-style key and stays legal in every 1.x, a dotted one included: a pack that names the contract by
+    ``DOMAIN_PACK_CONTRACT_VERSION`` moved to 1.1 unchanged, and the registry already keeps a registered pack's
+    namespace for that pack (``PackRegistry.attributes``)."""
     try:
         parsed = keys.parse_key(key)
     except keys.InvalidKey:
         return f"attribute {key} does not follow the key grammar"
     if len(parsed.parts) != 1:
         return f"attribute {key} has several parts; a pack key is one '{pack}.<field_id>' part"
-    owner = parsed.pack
-    if owner is not None and owner != pack:
-        return f"attribute {key} is in pack {owner!r}'s namespace, not '{pack}.'"
     return None
 
 
@@ -285,7 +284,8 @@ def check_pack(pack: object, *, supported_majors: Mapping[str, MajorStatus] = SU
     problems = _version_problems(pack, supported_majors)
     if not _NAME.match(str(pack.name)):
         problems.append(f"name {pack.name!r} is not lower_snake_case of 2 to 63 characters")
-    elif pack.name in RESERVED_PACK_NAMES:
+    elif pack.name in RESERVED_PACK_NAMES and not _targets_1_0(pack):
+        # Reserved in 1.1; a pack written for 1.0, when the name was free, keeps loading on every 1.x.
         problems.append(f"name {pack.name!r} is reserved")
     problems += _attribute_problems(pack)
     problems += _kind_problems(pack)
@@ -342,13 +342,18 @@ class PackRegistry:
 
     def attributes(self, org_id: str) -> list[AttributeDefinition]:
         out: list[AttributeDefinition] = []
+        core_added: set[str] = set()
         for a in self._each("attributes", lambda p: p.attributes(org_id)):
             if not isinstance(a, AttributeDefinition) or a.connector_id != ANY_SOURCE:
                 continue
             if is_core_key(a.key):
-                # A 1.0 pack key without its namespace can name a core key added later: the core's meaning is kept.
+                # A 1.0 pack key without its namespace can name a core key added later: the core's meaning is kept, and
+                # still found by the lookups that found the pack's.
                 self._warn_once(("attributes", "core", a.key, a.origin), "domain pack attribute %s from %s is a core "
                                 "key; the core's definition is kept and the pack's ignored", a.key, a.origin)
+                if a.key not in core_added:
+                    core_added.add(a.key)
+                    out.append(CORE_KEYS[a.key])
                 continue
             if (owner := self._namespace_owner(a.key)) is not None and a.origin != f"pack:{owner}":
                 # A dotted 1.0 key can spell another pack's namespace; that pack owns it, whichever registered first.
