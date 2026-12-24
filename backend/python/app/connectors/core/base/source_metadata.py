@@ -9,16 +9,22 @@ sync: a source that cannot say leaves the record as it was.
 
 from __future__ import annotations
 
+import copy
+import logging
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any, Final, Protocol
 
-from app.models.entities import EditionFields, clean_edition_fields
+from app.core.org_context import org_of
+from app.models.entities import EDITION_FIELDS_KEY, EditionFields, clean_edition_fields
+from app.utils.error_class import log_failure
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Mapping, Sequence
+    from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
     from logging import Logger
 
     from app.models.entities import Record
+
+logger = logging.getLogger(__name__)
 
 
 class DriveMetadata(Protocol):
@@ -85,8 +91,9 @@ class SourceMetadataReader(ABC):
         return held
 
     async def ready(self, org_id: str | None) -> None:
-        """Called by an async read path before it shows records of ``org_id`` (``shown_fields``, ``context_lines``),
-        so a reader whose answer depends on the org's settings has read them; nothing here."""
+        """Called by an async read path (``prepare_shown_fields``) before it shows records of ``org_id``
+        (``shown_fields``, ``context_lines``), so a reader whose answer depends on the org's settings has read them;
+        nothing here. A read may call it more than once, so a reader keeps what it read. If it raises, the fields are withheld."""
         return
 
     def shown_fields(self, fields: EditionFields, org_id: str | None) -> EditionFields:
@@ -155,6 +162,40 @@ def source_metadata() -> SourceMetadataReader:
     return harness_edition().port(SourceMetadataReader, KEEP_HELD_METADATA)
 
 
+def shown_edition_fields(fields: Mapping[str, Any], org_id: str | None) -> EditionFields:
+    """What a reader of a record of ``org_id`` is shown of its ``fields``. The reader is given a copy, nested
+    values included: it may change what it is given, and the caller compares its answer with what the record holds."""
+    return source_metadata().shown_fields(copy.deepcopy(dict(fields)), org_id)
+
+
+async def prepare_shown_fields(records: Iterable[object]) -> None:
+    """Awaited by an async read path before it shows ``records`` (stored documents or ``Record`` models): readies the
+    reader for the org of each one that holds source metadata.
+
+    Which fields may be shown is unknown when the reader cannot be readied, so those records lose the fields here
+    and the read goes on: optional metadata never fails a search, a record page or an answered write."""
+    by_org: dict[str | None, list[object]] = {}
+    for record in records:
+        if isinstance(record, dict):
+            if record.get(EDITION_FIELDS_KEY):
+                by_org.setdefault(org_of(record), []).append(record)
+        elif getattr(record, "edition_fields", None):
+            by_org.setdefault(getattr(record, "org_id", None), []).append(record)
+    for org_id, held in by_org.items():
+        try:
+            await source_metadata().ready(org_id)
+        except Exception as exc:
+            log_failure(
+                logger, "source_metadata.withheld", exc, level=logging.WARNING, include_error_text=False,
+                org_id=org_id, records=len(held),
+            )
+            for record in held:
+                if isinstance(record, dict):
+                    record.pop(EDITION_FIELDS_KEY, None)
+                else:
+                    record.edition_fields = None
+
+
 def held_metadata(existing: Record | None) -> EditionFields:
     """The edition fields the stored record holds (none for a new record)."""
     return clean_edition_fields(getattr(existing, "edition_fields", None))
@@ -187,5 +228,7 @@ __all__ = [
     "apply_source_metadata",
     "held_metadata",
     "metadata_changed",
+    "prepare_shown_fields",
+    "shown_edition_fields",
     "source_metadata",
 ]

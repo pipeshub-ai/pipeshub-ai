@@ -6,7 +6,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import Connectors, OriginTypes
-from app.connectors.core.base.source_metadata import source_metadata
+from app.connectors.core.base.source_metadata import shown_edition_fields
 from app.core.org_context import bound_org_id
 from app.harness.tool_identity.settings import instance_tool_ids_enabled
 from app.models.citation_source import live_record_id
@@ -99,7 +99,7 @@ def _tool_record(record: FileRecord) -> dict[str, Any]:
     # When a never-saved record was built is not when the file changed.
     tool_record = record.model_dump(mode="json", exclude_none=True, exclude={"created_at", "updated_at", "edition_fields"})
     if record.edition_fields:  # only what a reader of the record is shown: tool records reach the run's journal
-        tool_record["edition_fields"] = source_metadata().shown_fields(dict(record.edition_fields), record.org_id)
+        tool_record["edition_fields"] = shown_edition_fields(record.edition_fields, record.org_id)
     blocks = (tool_record.get("block_containers") or {}).get("blocks") or []
     # Citations address a block by its position; a parser may leave indexes unset.
     for position, block in enumerate(blocks):

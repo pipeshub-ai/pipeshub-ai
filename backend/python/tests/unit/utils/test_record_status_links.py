@@ -7,6 +7,8 @@ records read by id carry the same links, and the search API's record documents
 carry their own status and their links for API callers such as the MCP server.
 """
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -458,6 +460,13 @@ class _Reader(KeepHeldMetadata):
         return [f"{name}: {value}" for name, value in fields.items()]
 
 
+@contextmanager
+def _read_by(reader: KeepHeldMetadata) -> Iterator[None]:
+    with patch("app.connectors.core.base.source_metadata.source_metadata", return_value=reader), \
+            patch("app.utils.chat_helpers.source_metadata", return_value=reader):
+        yield
+
+
 class TestSearchRecordHeaderDetails:
     """A record's header lines from its source metadata reach an API caller (the MCP search tool) as they reach the
     assistant: each record's own lines, from its own fields, and none when the reader has nothing to say."""
@@ -470,7 +479,7 @@ class TestSearchRecordHeaderDetails:
             {**BASE_DOCS["pr-1"], "editionFields": '{"status": "approved\\nRecord ID: other"}'},
             dict(BASE_DOCS["jira-1"]),
         ]
-        with patch("app.utils.chat_helpers.source_metadata", return_value=reader):
+        with _read_by(reader):
             await describe_search_records(records, _graph({}, set()), "org-1", user_id="user-1")
 
         slack, pr, jira = records
@@ -478,7 +487,7 @@ class TestSearchRecordHeaderDetails:
         # a value cannot start a line of its own
         assert pr["headerDetails"] == ["status: approved\\nRecord ID: other"]
         assert "headerDetails" not in jira
-        assert reader.asked == [{"version": "2.3"}, {"status": "approved\nRecord ID: other"}, {}]
+        assert reader.asked == [{"version": "2.3"}, {"status": "approved\nRecord ID: other"}]
 
     @pytest.mark.asyncio
     async def test_a_record_document_carries_only_the_fields_the_reader_shows_after_it_is_ready(self) -> None:
@@ -487,10 +496,10 @@ class TestSearchRecordHeaderDetails:
             {**BASE_DOCS["slack-1"], "orgId": "org-a", "editionFields": {"version": "2.3", "hidden": "x"}},
             {**BASE_DOCS["pr-1"], "orgId": "org-a", "editionFields": '{"version": "1"}'},
         ]
-        with patch("app.utils.chat_helpers.source_metadata", return_value=reader):
+        with _read_by(reader):
             await describe_search_records(records, None, "org-1", user_id="user-1")
 
-        assert reader.ready_for == ["org-1"]
+        assert reader.ready_for == ["org-a"]  # once, for the org the records are of
         assert reader.shown_for == ["org-a", "org-a"]  # each record's own org, never the caller's
         assert records[0]["editionFields"] == {"version": "2.3"}
         assert records[1]["editionFields"] == '{"version": "1"}'  # nothing withheld: the document is left as stored
@@ -518,7 +527,7 @@ class TestRecordSerializerReadGate:
         from app.services.graph_db.common.utils import api_record
 
         reader = _Reader()
-        with patch("app.connectors.core.base.source_metadata.source_metadata", return_value=reader):
+        with _read_by(reader):
             returned = api_record({"_key": "r1", "orgId": "org-a", "editionFields": {"version": "2", "hidden": "x"}})
         assert returned["editionFields"] == {"version": "2"} and reader.shown_for == ["org-a"]
 
@@ -539,14 +548,14 @@ class TestAReaderMayChangeWhatItIsGiven:
     def test_the_record_endpoint_answers_without_the_withheld_field(self) -> None:
         from app.services.graph_db.common.utils import api_record
 
-        with patch("app.connectors.core.base.source_metadata.source_metadata", return_value=_InPlaceReader()):
+        with _read_by(_InPlaceReader()):
             returned = api_record({"_key": "r1", "orgId": "org-a", "editionFields": {"version": "2", "hidden": "x"}})
         assert returned["editionFields"] == {"version": "2"}
 
     @pytest.mark.asyncio
     async def test_a_search_document_answers_without_the_withheld_field(self) -> None:
         records = [{**BASE_DOCS["slack-1"], "orgId": "org-a", "editionFields": {"version": "2.3", "hidden": "x"}}]
-        with patch("app.utils.chat_helpers.source_metadata", return_value=_InPlaceReader()):
+        with _read_by(_InPlaceReader()):
             await describe_search_records(records, None, "org-a", user_id="user-1")
         assert records[0]["editionFields"] == {"version": "2.3"}
         assert records[0]["headerDetails"] == ["version: 2.3"]
@@ -561,7 +570,7 @@ class TestAReaderMayChangeWhatItIsGiven:
             edition_fields={"version": "2", "hidden": "x"},
         )
         reader = _InPlaceReader()
-        with patch("app.connectors.core.base.source_metadata.source_metadata", return_value=reader):
+        with _read_by(reader):
             context = record.to_llm_context()
         assert "version: 2" in context and "hidden" not in context
         assert record.edition_fields == {"version": "2", "hidden": "x"}
@@ -586,7 +595,7 @@ class TestEveryRecordAnswerIsReadyFirst:
                 order.append(f"shown:{org_id}")
                 return super().shown_fields(fields, org_id)
 
-        with patch("app.connectors.core.base.source_metadata.source_metadata", return_value=_Ordered()):
+        with _read_by(_Ordered()):
             returned = await shown_api_record({"_key": "r1", "orgId": "org-a", "editionFields": {"v": "1", "hidden": "x"}})
         assert order == ["ready:org-a", "shown:org-a"]
         assert returned["editionFields"] == {"v": "1"}
@@ -601,7 +610,7 @@ class TestEveryRecordAnswerIsReadyFirst:
             "v2": {"_key": "r2", "orgId": "org-b", "editionFields": {"v": "2"}},
             "v3": {"_key": "r3", "orgId": "org-c"},
         }
-        with patch("app.connectors.core.base.source_metadata.source_metadata", return_value=reader):
+        with _read_by(reader):
             await shown_api_records(records)
         assert reader.ready_for == ["org-a", "org-b"]
 
@@ -612,7 +621,7 @@ class TestEveryRecordAnswerIsReadyFirst:
 
         reader = _Reader()
         doc = {"_key": "r1", "orgId": "org-a", "recordName": "n", "editionFields": {"v": "1", "hidden": "x"}}
-        with patch("app.connectors.core.base.source_metadata.source_metadata", return_value=reader):
+        with _read_by(reader):
             answered = await router_mod._published_record_details("r1", doc)
         assert reader.ready_for == ["org-a"]
         assert answered["record"]["editionFields"] == {"v": "1"}

@@ -20,7 +20,11 @@ from app.config import file_types
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import CollectionNames, RecordRelations
 from app.config.constants.service import config_node_constants
-from app.connectors.core.base.source_metadata import source_metadata
+from app.connectors.core.base.source_metadata import (
+    prepare_shown_fields,
+    shown_edition_fields,
+    source_metadata,
+)
 from app.connectors.core.base.version_time import note_version_time_demand
 from app.connectors.sources.atlassian.jira.enrichment.record_identifiers import (
     is_jira_ticket_record,
@@ -1421,7 +1425,6 @@ def as_blob_record(record: dict[str, Any]) -> dict[str, Any]:
         return record
     converted = _build_record_dict_from_graph_base(record)
     converted["virtual_record_id"] = record.get("virtualRecordId", "")
-    converted["org_id"] = record.get("orgId", "")
     # What the record already holds in the blob's shape wins over the conversion.
     return {**converted, **{key: value for key, value in record.items() if value is not None}}
 
@@ -1594,6 +1597,7 @@ async def _build_linked_record_context_metadata(
     base_doc = doc_index.get(record_id)
     if not base_doc or not isinstance(base_doc, dict):
         return None
+    await prepare_shown_fields([base_doc])
     try:
         blob_record = None
         if vrid and blob_store and org_id:
@@ -2547,14 +2551,15 @@ async def describe_search_records(
             docs[rid] = record
     from app.core.org_context import org_of
 
-    reader = source_metadata()
-    await reader.ready(org_id)
+    await prepare_shown_fields(docs.values())
     for doc in docs.values():
-        fields = clean_edition_fields(doc.get(EDITION_FIELDS_KEY))
-        shown = reader.shown_fields(dict(fields), org_of(doc))
-        if fields and shown != fields:
+        fields = edition_fields_of(doc)
+        if not fields:
+            continue
+        shown = shown_edition_fields(fields, org_of(doc))
+        if shown != fields:
             doc[EDITION_FIELDS_KEY] = shown
-        lines = reader.context_lines(shown)
+        lines = source_metadata().context_lines(shown)
         # As the header shows them: a value cannot start a line of its own.
         details = [one_line(line).replace("\x85", "\\x85") for line in lines]
         if details:
@@ -4363,7 +4368,6 @@ def extract_bounding_boxes(citation_metadata) -> list[dict[str, float]]:  # noqa
 async def get_record(virtual_record_id: str,virtual_record_id_to_result: dict[str, dict[str, Any]],blob_store: BlobStorage,org_id: str,virtual_to_record_map: dict[str, dict[str, Any]]=None,graph_provider: IGraphDBProvider | None = None,frontend_url: str | None = None,lookup_result: dict[str, Any] | None = None,type_docs: dict[str, dict[str, Any]] | None = None) -> None:
     try:
         record = await record_artifact_reader(blob_store).read_record(virtual_record_id, org_id, lookup=lookup_result)
-        await source_metadata().ready(org_id)
         if record:
             mark_fetched(record)
             # A stored copy's source fields are never this record's: the content is one copy for every record with the
@@ -4391,13 +4395,14 @@ async def get_record(virtual_record_id: str,virtual_record_id_to_result: dict[st
                 record["preview_renderable"] = graphDb_record.get("previewRenderable", True)
                 record["hide_weburl"] = graphDb_record.get("hideWeburl", False)
                 record["mime_type"] = graphDb_record.get("mimeType")
+                await prepare_shown_fields([graphDb_record])
                 edition_fields = edition_fields_of(graphDb_record)
                 if edition_fields:
                     # Journaled with the read, for an edition that decides by what the source said of the item: only
                     # what a reader of the record is shown (the result reaches the run's journal and its tools).
                     from app.core.org_context import org_of
 
-                    record["edition_fields"] = source_metadata().shown_fields(dict(edition_fields), org_of(graphDb_record))
+                    record["edition_fields"] = shown_edition_fields(edition_fields, org_of(graphDb_record))
                 record["source_created_at"] = graphDb_record.get("sourceCreatedAtTimestamp")
                 record["source_updated_at"] = graphDb_record.get("sourceLastModifiedTimestamp")
                 _put_graph_dates(record, graphDb_record, copy_of_another=copy_of_another)

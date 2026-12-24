@@ -979,12 +979,12 @@ def api_record(record: dict[str, Any], *, keep: Collection[str] = ()) -> dict[st
     }
     if out.get("editionFields"):
         # Imported here: every store imports this module early, before the record models and the readers they load.
-        from app.connectors.core.base.source_metadata import source_metadata
+        from app.connectors.core.base.source_metadata import shown_edition_fields
         from app.core.org_context import org_of
         from app.models.entities import EDITION_FIELDS_KEY, clean_edition_fields
 
         fields = clean_edition_fields(out[EDITION_FIELDS_KEY])
-        if (shown := source_metadata().shown_fields(dict(fields), org_of(record))) != fields:
+        if (shown := shown_edition_fields(fields, org_of(record))) != fields:
             out[EDITION_FIELDS_KEY] = shown
     # A date-only value is answered as its day, formatted in UTC here at the edge, never as the stored epoch ms.
     for field in DATE_ONLY_FIELDS:
@@ -1008,15 +1008,10 @@ def api_records(records: list[object] | dict[str, object]) -> list[object] | dic
 
 
 async def _source_metadata_ready(records: Iterable[object]) -> None:
-    """``SourceMetadataReader.ready`` for each org the ``records`` name, so ``api_record`` shows their source metadata
-    as that org's settings say."""
-    from app.connectors.core.base.source_metadata import source_metadata
-    from app.core.org_context import org_of
+    """``prepare_shown_fields``, imported late as in ``api_record``."""
+    from app.connectors.core.base.source_metadata import prepare_shown_fields
 
-    orgs = {org_of(record) for record in records if isinstance(record, dict) and record.get("editionFields")}
-    reader = source_metadata()
-    for org_id in sorted(orgs, key=str):
-        await reader.ready(org_id)
+    await prepare_shown_fields(records)
 
 
 async def shown_api_record(record: dict[str, Any], *, keep: Collection[str] = ()) -> dict[str, Any]:
