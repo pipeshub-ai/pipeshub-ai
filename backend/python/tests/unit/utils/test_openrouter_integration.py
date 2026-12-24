@@ -61,18 +61,24 @@ class TestOpenRouterLLM:
     def test_normal_model_uses_default_temperature(self, mock_cls):
         # Must not be a gpt-5/o-series name: those are pinned to temperature=1
         # by `_is_openai_gpt5_model`, which would make this pass for the wrong
-        # reason -- or, as happened, fail when the model name was renamed.
+        # reason -- or, as happened, fail when the model name was renamed. Nor a Claude 5 name: those get none.
         mock_cls.return_value = MagicMock()
-        get_generator_model(LLMProvider.OPENROUTER.value, _config("anthropic/claude-sonnet-5"))
+        get_generator_model(LLMProvider.OPENROUTER.value, _config("google/gemini-3.6-flash"))
         assert mock_cls.call_args.kwargs["temperature"] == pytest.approx(0.2)
 
     @patch("langchain_openai.ChatOpenAI")
-    def test_an_openai_reasoning_model_is_pinned_to_one(self, mock_cls):
-        """OpenRouter still routes `openai/gpt-5.x` to OpenAI's own API, which
-        400s on any other temperature."""
+    def test_an_openai_reasoning_model_gets_no_temperature(self, mock_cls):
+        """`openai/gpt-5.x` 400s on any temperature but 1, its default, so none is sent."""
         mock_cls.return_value = MagicMock()
         get_generator_model(LLMProvider.OPENROUTER.value, _config("openai/gpt-5.6-luna"))
-        assert mock_cls.call_args.kwargs["temperature"] == pytest.approx(1)
+        assert mock_cls.call_args.kwargs["temperature"] is None
+
+    @patch("langchain_openai.ChatOpenAI")
+    def test_a_claude_5_model_gets_no_temperature(self, mock_cls):
+        """Haiku 5.5 rejects any temperature but 1 through OpenRouter."""
+        mock_cls.return_value = MagicMock()
+        get_generator_model(LLMProvider.OPENROUTER.value, _config("anthropic/claude-haiku-5.5"))
+        assert mock_cls.call_args.kwargs["temperature"] is None
 
     @patch("langchain_openai.ChatOpenAI")
     def test_stream_usage_enabled(self, mock_cls):

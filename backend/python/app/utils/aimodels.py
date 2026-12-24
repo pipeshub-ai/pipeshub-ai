@@ -2981,10 +2981,11 @@ def _get_generator_model_impl(
     elif provider == LLMProvider.OPENROUTER.value:
         from langchain_openai import ChatOpenAI
 
-        temperature = _default_temperature(configuration, config, model_name, provider=provider)
         openrouter_kwargs: Dict[str, Any] = dict(
             model=model_name,
-            temperature=temperature,
+            temperature=None if gateway_omits_temperature(model_name) else _default_temperature(
+                configuration, config, model_name, provider=provider,
+            ),
             timeout=DEFAULT_LLM_TIMEOUT,
             api_key=configuration["apiKey"],
             base_url=OPENROUTER_BASE_URL,

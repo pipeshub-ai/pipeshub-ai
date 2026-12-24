@@ -1872,8 +1872,13 @@ class TestDefaultTemperatureProviderGating:
         "bedrock/us.openai.gpt-6.2-astra",
         "openai.gpt-6-luna",
         "gpt-6.1-sol",
+        # OpenRouter's names.
+        "anthropic/claude-haiku-5.5",
+        "anthropic/claude-opus-5.5",
     ])
-    @pytest.mark.parametrize("provider", [LLMProvider.LITELLM_PROXY.value, LLMProvider.OPENAI_COMPATIBLE.value])
+    @pytest.mark.parametrize("provider", [
+        LLMProvider.LITELLM_PROXY.value, LLMProvider.OPENAI_COMPATIBLE.value, LLMProvider.OPENROUTER.value,
+    ])
     def test_a_gateway_sends_no_temperature_to_models_that_refuse_it(self, model, provider) -> None:
         """LiteLLM answers 400 UnsupportedParamsError for temperature=0.2 on these, also behind OpenAI Compatible."""
         from langchain_core.messages import HumanMessage
@@ -1889,8 +1894,12 @@ class TestDefaultTemperatureProviderGating:
         # Non-reasoning chat variants take a temperature.
         "gpt-5-chat-latest",
         "openai/gpt-5.2-chat-latest",
+        "anthropic/claude-sonnet-4.5",
+        "meta-llama/llama-4-maverick",
     ])
-    @pytest.mark.parametrize("provider", [LLMProvider.LITELLM_PROXY.value, LLMProvider.OPENAI_COMPATIBLE.value])
+    @pytest.mark.parametrize("provider", [
+        LLMProvider.LITELLM_PROXY.value, LLMProvider.OPENAI_COMPATIBLE.value, LLMProvider.OPENROUTER.value,
+    ])
     def test_a_gateway_keeps_the_configured_temperature_for_other_models(self, model, provider) -> None:
         from langchain_core.messages import HumanMessage
 
