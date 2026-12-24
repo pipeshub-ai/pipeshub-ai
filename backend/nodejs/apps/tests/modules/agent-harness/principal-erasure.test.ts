@@ -358,6 +358,7 @@ describe("a moved conversation's workspace is reopened to its new owner, or retr
       kind: 'user',
       userId: 'u-gone',
       step: 'owner_workspaces',
+      requestedAt: NOW - UNSENT_SETTLE_MS,
       transfers: [
         { sessionId: 's-1', to: 'admin-1' },
         { sessionId: 's-2', to: 'admin-1' },
