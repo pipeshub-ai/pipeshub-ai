@@ -501,7 +501,10 @@ export async function runCli(
             ? { failAt: p.failAt }
             : {}),
           ...(p.runJob !== undefined
-            ? { hold: { runJob: String(p.runJob), input: process.stdin } }
+            ? {
+                hold: { runJob: String(p.runJob), input: process.stdin },
+                onForced: () => process.exit(EX_TEMPFAIL),
+              }
             : {}),
         });
         out(r);

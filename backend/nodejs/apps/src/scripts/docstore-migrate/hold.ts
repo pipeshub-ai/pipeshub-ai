@@ -68,6 +68,39 @@ export class Stop {
   }
 }
 
+/** A held cut-over ended by the third signal before its step finished: MongoDB's unfreeze was attempted, nothing has flipped. */
+export class ForcedStop extends Error {
+  constructor() {
+    super(
+      'a third signal stopped the held cut-over: the unfreeze of MongoDB was attempted and nothing was flipped',
+    );
+    this.name = 'ForcedStop';
+  }
+}
+
+/**
+ * The third signal's way out: `escape` tries `unfreeze`, then calls `onForced` (the command line ends the process there) or, without
+ * it, rejects `forced` with `ForcedStop` for the caller to race against the cut.
+ */
+export function forcedEscape(
+  unfreeze: () => Promise<unknown>,
+  onForced?: () => never,
+): { escape: () => void; forced: Promise<never> } {
+  let fail: (e: ForcedStop) => void = () => undefined;
+  const forced = new Promise<never>((_resolve, reject) => {
+    fail = reject;
+  });
+  const escape = (): void => {
+    void unfreeze()
+      .catch(() => false)
+      .finally(() => {
+        if (onForced) onForced();
+        else fail(new ForcedStop());
+      });
+  };
+  return { escape, forced };
+}
+
 /**
  * SIGINT and SIGTERM trip `stop` instead of ending the process, until the returned function takes the trap off. The third signal also
  * calls `escape` once: the way out for an operator who will not wait for the step in progress.

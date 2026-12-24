@@ -39,10 +39,10 @@ import type { MigrationRuntime } from './runtime';
 import { postLoad } from './schema';
 import { JobState } from './state';
 import {
-  EX_TEMPFAIL,
   STORE_READ_TIMEOUT_MS,
   Stop,
   flipWhileRunAt,
+  forcedEscape,
   takeDocsHold,
   trapSignals,
   waitForWord,
@@ -596,6 +596,8 @@ export interface CutoverOptions {
   failAt?: string;
   /** Wait after F7 for `flip <runJob> <gen>` on `input`; the flip commits only while that run job is running at that generation. */
   hold?: { runJob: string; input: Readable };
+  /** Called after the third signal's unfreeze attempt (the command line exits there); without it the call rejects with `ForcedStop`. */
+  onForced?: () => never;
 }
 
 export interface CutoverReport {
@@ -618,6 +620,15 @@ export interface CutoverReport {
 export async function cutover(
   rt: MigrationRuntime,
   o: CutoverOptions,
+): Promise<CutoverReport> {
+  const f = forcedEscape(() => unfreeze(rt), o.onForced);
+  return Promise.race([cutoverSteps(rt, o, f.escape), f.forced]);
+}
+
+async function cutoverSteps(
+  rt: MigrationRuntime,
+  o: CutoverOptions,
+  escape: () => void,
 ): Promise<CutoverReport> {
   const steps: CutoverReport['steps'] = [];
   const js = await JobState.attach(rt);
@@ -782,9 +793,7 @@ export async function cutover(
       untrap = trapSignals(stop, () => {
         if (flipping) return;
         o.log('forced', { job: js.id });
-        void unfreeze(rt)
-          .catch(() => false)
-          .finally(() => process.exit(EX_TEMPFAIL));
+        escape();
       });
     frozenAt = Date.now();
     await mark('F4 read-only', async () => {
