@@ -775,7 +775,10 @@ class TestTheRepairCompletesTheBumpThatFailed:
     async def _assert_repaired_to(self, graph, blob, artifact_id: str, version: int, *, carried: bool = True) -> None:
         """``carried``: the marker named the bump's run and type, so its version entry does too (and ``artifact_version_writer``
         names the run, which erasure matches); a marker that did not carry them leaves both unknown."""
-        from app.models.entities import ARTIFACT_VERSION_RUN_KEY, artifact_version_writer
+        from app.models.entities import (
+            ARTIFACT_VERSION_RUN_KEY,
+            artifact_version_writer,
+        )
         from app.services.artifact_registry.versioning import (
             PENDING_VERSION_RUN_KEY,
             compute_content_hash,
