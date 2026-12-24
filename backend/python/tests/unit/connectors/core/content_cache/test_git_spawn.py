@@ -1,9 +1,11 @@
 """The spawn chain and hostile-repository settings of the content fetch."""
 
 import asyncio
+import errno
 import os
 import re
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 
@@ -111,39 +113,78 @@ async def test_a_fetch_is_killed_when_no_byte_arrives_in_time_and_bytes_received
     assert stalled.stalled and stalled.stall == "first_byte"
 
 
-def test_a_fetch_trusts_the_certificate_file_the_server_is_set_up_with(tmp_path, monkeypatch) -> None:
-    """git starts with an empty environment, so ``SSL_CERT_FILE`` and its like reach it only as ``http.sslCAInfo``: without it a
-    GitLab behind a private certificate answers the API and refuses every fetch."""
-    url = "https://gitlab.example.com/acme/web.git"
+@pytest.fixture
+def company_ca(tmp_path, monkeypatch) -> Path:
+    """The file of a private CA, named by no variable yet. The combined files made from it stay this test's own."""
     for name in ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"):
         monkeypatch.delenv(name, raising=False)
-    assert not any("sslCAInfo" in a for a in fetch_config(tmp_path, url, threads=1))
-    monkeypatch.setenv("REQUESTS_CA_BUNDLE", "/etc/pki/company.pem")
-    assert "http.sslCAInfo=/etc/pki/company.pem" in fetch_config(tmp_path, url, threads=1)
-    assert "http.sslCAInfo=/given.pem" in fetch_config(tmp_path, url, threads=1, ca_file="/given.pem")
+    (tmp_path / "temp").mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "temp"))
+    monkeypatch.setattr(git_spawn, "_bundles", {})
+    ca = tmp_path / "company.pem"
+    ca.write_text("-----COMPANY CA-----")
+    return ca
+
+
+def ca_given(repo: Path, ca_file: str | None = None) -> str | None:
+    """The CA file a fetch hands git; None when git is left with its own roots."""
+    args = fetch_config(repo, "https://github.com/acme/widgets.git", threads=1, ca_file=ca_file)
+    return next((a.removeprefix("http.sslCAInfo=") for a in args if a.startswith("http.sslCAInfo=")), None)
+
+
+def test_a_fetch_trusts_the_certificate_file_the_server_is_set_up_with(tmp_path, monkeypatch, company_ca) -> None:
+    """git starts with an empty environment, so ``SSL_CERT_FILE`` and its like reach it only as ``http.sslCAInfo``: without it a
+    GitLab behind a private certificate answers the API and refuses every fetch."""
+    assert ca_given(tmp_path) is None
+    monkeypatch.setenv("REQUESTS_CA_BUNDLE", str(company_ca))
+    assert "-----COMPANY CA-----" in Path(ca_given(tmp_path)).read_text()
+    assert ca_given(tmp_path, ca_file="/given.pem") == "/given.pem"
     monkeypatch.setenv("SSL_CERT_FILE", str(tmp_path))
-    assert f"http.sslCAPath={tmp_path}" in fetch_config(tmp_path, url, threads=1)
-    assert not any("sslCAInfo" in a for a in fetch_config(tmp_path, url, threads=1)), "git reads a folder given there as a file"
+    assert f"http.sslCAPath={tmp_path}" in fetch_config(tmp_path, "https://gitlab.example.com/acme/web.git", threads=1)
+    assert ca_given(tmp_path) is None, "git reads a folder given there as a file"
 
 
-def test_a_certificate_file_of_the_server_does_not_take_the_public_roots_from_a_fetch(tmp_path, monkeypatch) -> None:
+def test_a_certificate_file_of_the_server_does_not_take_the_public_roots_from_a_fetch(tmp_path, monkeypatch, company_ca) -> None:
     """``SSL_CERT_FILE`` can hold a private CA alone, and git trusts only the file it is given: github.com would be refused."""
-    url = "https://github.com/acme/widgets.git"
-    own = tmp_path / "company.pem"
-    own.write_text("-----COMPANY CA-----")
-    monkeypatch.setenv("SSL_CERT_FILE", str(own))
-
-    def given() -> str:
-        [arg] = [a for a in fetch_config(tmp_path, url, threads=1) if a.startswith("http.sslCAInfo=")]
-        return arg.removeprefix("http.sslCAInfo=")
-
-    first = given()
+    monkeypatch.setenv("SSL_CERT_FILE", str(company_ca))
+    first = ca_given(tmp_path)
     content = Path(first).read_text()
     assert "-----COMPANY CA-----" in content and Path(certifi.where()).read_text() in content
-    assert given() == first, "written once, not for every fetch"
-    own.write_text("-----RENEWED CA-----")
-    os.utime(own, ns=(1, 1))
-    assert "-----RENEWED CA-----" in Path(given()).read_text()
+    assert ca_given(tmp_path) == first, "written once, not for every fetch"
+    before = company_ca.stat()
+    company_ca.write_text("-----RENEWED CA-----")
+    os.utime(company_ca, ns=(before.st_atime_ns, before.st_mtime_ns))  # as a restored copy keeps its time
+    assert "-----RENEWED CA-----" in Path(ca_given(tmp_path)).read_text()
+
+
+def test_a_certificate_file_that_cannot_be_read_leaves_git_its_own_roots(tmp_path, monkeypatch, company_ca) -> None:
+    """Given a path it cannot read, git refuses every host, github.com included."""
+    monkeypatch.setenv("SSL_CERT_FILE", str(company_ca.with_name("missing.pem")))
+    assert ca_given(tmp_path) is None
+
+
+def test_without_room_for_a_combined_file_the_private_host_keeps_its_certificate(tmp_path, monkeypatch, company_ca) -> None:
+    monkeypatch.setenv("SSL_CERT_FILE", str(company_ca))
+
+    class FullDisk:
+        def __init__(self, fd: int, _mode: str) -> None:
+            self.fd = fd
+
+        def __enter__(self) -> "FullDisk":
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            os.close(self.fd)
+
+        def write(self, _data: bytes) -> int:
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+    with monkeypatch.context() as full:
+        full.setattr(git_spawn.os, "fdopen", FullDisk)
+        assert ca_given(tmp_path) == str(company_ca)
+    assert not list((tmp_path / "temp").iterdir()), "the half-written file is removed"
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "no-such-folder"))
+    assert ca_given(tmp_path) == str(company_ca)
 
 
 def test_the_fetch_config_and_env_keep_the_token_off_argv_and_the_url_on_argv_only(tmp_path) -> None:

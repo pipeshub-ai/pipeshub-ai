@@ -108,26 +108,34 @@ def fsck_check_args() -> list[str]:
     )
 
 
-# The bundles written by ``_with_public_roots``: (the server's file, its mtime) -> the file git is given.
-_bundles: dict[tuple[str, int], str] = {}
+# The bundles written by ``_with_public_roots``: the certificates of the server's file -> the file git is given.
+_bundles: dict[bytes, str] = {}
 
 
-def _with_public_roots(ca_file: str) -> str:
+def _with_public_roots(ca_file: str) -> str | None:
     """The server's CA file with the public roots added, as one file: git trusts nothing but the file it is given, so with a
-    file that holds only a private CA it would refuse github.com. A file that cannot be read or written is given as it is."""
+    file that holds only a private CA it would refuse github.com. None when the server's file cannot be read, so that git
+    keeps its own roots. The server's file as it is when no combined one can be written: it is set for the private host,
+    which would fail without it, and set up as documented it holds the public roots already."""
     try:
-        key = (ca_file, os.stat(ca_file).st_mtime_ns)
-        if (made := _bundles.get(key)) and os.path.exists(made):
-            return made
-        with open(ca_file, "rb") as own, open(certifi.where(), "rb") as public:
-            content = own.read() + b"\n" + public.read()
+        own = Path(ca_file).read_bytes()
+    except OSError:
+        return None
+    if (made := _bundles.get(own)) and os.path.exists(made):
+        return made
+    path = None
+    try:
+        public = Path(certifi.where()).read_bytes()
         fd, path = tempfile.mkstemp(prefix="git-ca-", suffix=".pem")
         with os.fdopen(fd, "wb") as out:
-            out.write(content)
+            out.write(own + b"\n" + public)
     except OSError:
+        if path:
+            with contextlib.suppress(OSError):
+                os.unlink(path)
         return ca_file
     atexit.register(Path(path).unlink, missing_ok=True)
-    _bundles[key] = path
+    _bundles[own] = path
     return path
 
 
