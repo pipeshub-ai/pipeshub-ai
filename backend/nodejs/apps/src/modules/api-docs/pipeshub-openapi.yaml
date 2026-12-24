@@ -62150,9 +62150,10 @@ paths:
         '422':
           description: |
             None of the sources the question was asked with is open to the caller
-            (`HTTP_UNPROCESSABLE_ENTITY`). A regenerate searches what the stored question
-            was asked with, never more. On a stream that has begun, an error frame with the
-            same text.
+            (`HTTP_UNPROCESSABLE_ENTITY`). A question of someone else, or one with a source
+            that is closed to the caller, searches at most the sources stored with it; the
+            caller's own question with all its sources open takes the `filters` of the
+            request. On a stream that has begun, an error frame with the same text.
           content:
             application/json:
               schema:
@@ -68526,9 +68527,10 @@ paths:
         '422':
           description: |
             None of the sources the question was asked with is open to the caller
-            (`HTTP_UNPROCESSABLE_ENTITY`). A regenerate searches what the stored question
-            was asked with, never more. On a stream that has begun, an error frame with the
-            same text.
+            (`HTTP_UNPROCESSABLE_ENTITY`). A question of someone else, or one with a source
+            that is closed to the caller, searches at most the sources stored with it; the
+            caller's own question with all its sources open takes the `filters` of the
+            request. On a stream that has begun, an error frame with the same text.
           content:
             application/json:
               schema:
