@@ -16,6 +16,7 @@ import {
   type ReaderSession,
 } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
 import { VerdictStore } from '../../../../src/modules/enterprise_search/services/conversation/privacy/verdict-store'
+import { storedAnswerShown } from '../../../../src/modules/enterprise_search/utils/viewer-redaction'
 import { conversationForViewer, getMessages } from '../../../../src/modules/enterprise_search/utils/utils'
 import { copySessionUpToMessage } from '../../../../src/modules/enterprise_search/utils/fork-conversation'
 import { accessCheckBreakers } from '../../../../src/modules/enterprise_search/utils/access-check-breaker'
@@ -30,6 +31,7 @@ import { asRequestUser } from '../../../helpers/request-org-context'
 
 const SVC = 'svc-agent'
 const D = 'rec-of-the-agent'
+const R = 'rec-somebody-attached'
 const FACT = 'The budget is 4.2M'
 const appConfig = { aiBackend: 'http://ai.test', iamBackend: 'http://iam.test', jwtSecret: 'test-jwt-secret', scopedJwtSecret: 'test-scoped-secret' } as never
 type How = 'its own run read it' | 'an earlier answer it was given did'
@@ -67,7 +69,7 @@ describe('an answer that rests on what a service agent read, wherever it is judg
         status: 200,
         body: {
           ...(agentKey !== undefined && { agentKey }),
-          accessible: ids.filter((id) => (agentKey === undefined ? mine.includes(id) : agentKey === SVC && id === D && agent === 'opens')),
+          accessible: ids.filter((id) => (agentKey === undefined ? mine.includes(id) : agentKey === SVC && (id === D || id === R) && agent === 'opens')),
           deleted: [], published: [], publishedUnread: [], accessibleUrls: [], unmatchedUrls: [], names: {},
         },
       }
@@ -168,11 +170,11 @@ describe('an answer that rests on what a service agent read, wherever it is judg
       it("a check that can't be made refuses a member's fork, to try again, and leaves no copy; the asker's own goes through", async () => {
         const w = await world(how)
         agent = 'down'
-        const before = store.sessions.size
+        const before = store.sessions.length
         const error = await failureOf(fork(w, carol))
         expect(error.statusCode).to.equal(503)
         expect(error.message).to.include('try again')
-        expect(store.sessions.size, 'no half-made fork stays').to.equal(before)
+        expect(store.sessions.length, 'no half-made fork stays').to.equal(before)
         const { conversation, stored } = await fork(w, dana)
         expect(stored?.content).to.equal(FACT)
         accessCheckBreakers.reset()
@@ -306,6 +308,78 @@ describe('an answer that rests on what a service agent read, wherever it is judg
         })
     })
   }
+
+  describe('a source somebody attached that the agent read itself, which its label does not name', () => {
+    /** `world`, with `R` attached to an earlier turn by Dana and read by the answer's run as the agent. */
+    const attached = async (how: How) => {
+      const w = await world(how)
+      const rows = store.messages.filter((m) => String(m.sessionId) === String(w.chat._id)) as unknown as Array<Record<string, unknown>>
+      const live = store.sessions.find((s) => String(s._id) === String(w.chat._id))
+      const early = store.addMessage(live as never, {
+        messageType: 'user_query', content: 'here it is', authorUserId: dana,
+        attachments: [{ recordId: R, recordName: 'plan.txt', mimeType: 'text/plain', extension: 'txt', virtualRecordId: 'v-plan' }],
+      } as never) as unknown as { seq: number }
+      early.seq = 0
+      const answer = rows[1] as { sourcesRead: { recordIds: string[] }; sourcesGiven: { read?: string[]; asAgents?: Array<{ recordIds: string[] }> } }
+      if (how === 'its own run read it') answer.sourcesRead.recordIds = [D, R]
+      else {
+        answer.sourcesGiven.read = [D, R]
+        answer.sourcesGiven.asAgents![0]!.recordIds = [D, R]
+      }
+      const stored = await inOrg(() => getMessages(String(w.chat._id), { orgId }))
+      return { ...w, answer: stored.find((m) => String(m._id) === String(w.answer._id)) as unknown as ReaderRow & { _id: unknown } }
+    }
+
+    /** Where `userId` is given the answer's words. */
+    const shownTo = async (w: Awaited<ReturnType<typeof world>>, userId: string): Promise<Record<string, boolean>> => {
+      const id = String(w.answer._id)
+      const reader = { userId, orgId }
+      const rows = async () => inOrg(() => getMessages(String(w.chat._id), { orgId, populateCitations: true }))
+      const read = async (perRecord: boolean) => {
+        accessCheckBreakers.reset()
+        const all = await rows()
+        const reply = {
+          _id: String(oid()), sessionId: String(w.chat._id), orgId, seq: 9, messageType: 'user_query', authorUserId: dana, content: 'and next year?',
+          createdAt: new Date(), replyTo: { messageId: id, kind: 'answer', ver: w.ver, excerpt: FACT },
+        }
+        return JSON.stringify((await inOrg(() =>
+          readerView(reader, w.chat, [...all, reply] as object[], { member: true, appConfig, ...(!perRecord && { perRecordFor: unlabelledAnswers }) }),
+        )).rows)
+      }
+      const page = await inOrg(async () => conversationForViewer(appConfig, reader, { ...w.chat, messages: await rows() } as never, {} as never))
+      const [told] = await inOrg(() => visibleToEach([reader], w.chat, w.answer, { member: true }))
+      const found = await inOrg(() => visibleRows({ ...reader, member: true }, w.chat, [{ _id: id, sessionId: String(w.chat._id), messageType: 'bot_response' }], { member: true, fresh: true }))
+      const { conversation, stored } = await fork(w, userId)
+      return {
+        page: JSON.stringify(page).includes(FACT),
+        'page and quote': (await read(false)).includes(FACT),
+        'end of a run and quote': (await read(true)).includes(FACT),
+        copy: JSON.stringify([stored ?? null, await pageFor(userId, conversation)]).includes(FACT),
+        // One judged as from before labels is the per-record view's to show, as who sends a notice asks it.
+        'share or notice':
+          ['visible', 'consented'].includes(told?.verdict ?? '') &&
+          (told?.basis !== 'before_labels' ||
+            (await inOrg(() => storedAnswerShown(appConfig, reader, String(w.chat._id), Number((w.answer as { seq?: unknown }).seq), () => dana)))),
+        // With the rule off a search finds the searcher's own answers alone.
+        search: rule && ['visible', 'consented'].includes(found.get(id)?.verdict ?? ''),
+      }
+    }
+
+    for (const how of ['its own run read it', 'an earlier answer it was given did'] as const)
+      for (const on of [true, false])
+        it(`${how}: nobody who may not use the agent is given the answer anywhere (label rule ${on ? 'on' : 'off'})`, async () => {
+          rule = on
+          const w = await attached(how)
+          for (const now of ['opens', 'lost'] as const) {
+            agent = now
+            for (const [where, shown] of Object.entries(await shownTo(w, left))) expect(shown, `${where}, the agent ${now}`).to.equal(false)
+          }
+          // The same answer is given to a member who may use it, though they can't open what was attached.
+          if (!on) return
+          agent = 'opens'
+          expect(await shownTo(w, carol)).to.include({ page: true, 'page and quote': true, copy: true, 'share or notice': true, search: true })
+        })
+  })
 
   it('rows that say nothing of it are read from the store together, once for the page', async () => {
     rule = false
