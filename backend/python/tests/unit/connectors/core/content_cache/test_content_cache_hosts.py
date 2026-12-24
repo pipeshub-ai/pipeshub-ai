@@ -110,8 +110,8 @@ async def test_namespaced_state() -> None:
     await learned.save(kv, "org1", "acct", a_rates, FittedRss(boot), "github")
     await learned.save(kv, "org1", "acct", b_rates, FittedRss(boot), "fakehost")
     assert len(kv.data) == 2 and len({k.split("/")[3] for k in kv.data}) == 2
-    got_a, _ = await learned.load(kv, "org1", "acct", boot, "github")
-    got_b, _ = await learned.load(kv, "org1", "acct", boot, "fakehost")
+    got_a, _, _ = await learned.load(kv, "org1", "acct", boot, "github")
+    got_b, _, _ = await learned.load(kv, "org1", "acct", boot, "fakehost")
     assert got_a.to_dict()["listing_s"] == [11.0] and got_b.to_dict()["listing_s"] == [99.0]
     assert (await learned.load(KV(), "org1", "acct", boot, "third"))[0].to_dict().get("listing_s") in (None, [])
     # the owed-calls ledger: one host's owed calls are not the other's on the same account name

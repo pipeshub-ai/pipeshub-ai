@@ -485,6 +485,46 @@ async def test_a_silent_host_costs_bounded_seconds_across_syncs_then_its_files_a
     assert repos.git.key_of(rig.source.repo().id) not in repos.git._stalled_syncs
 
 
+async def test_the_stall_streak_outlives_a_rebuilt_connector_and_the_switch_to_rest_backs_off_index_time_git_reads(
+    rig: SyncRig, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An evicted or replaced connector instance (or a restart) builds a new ``GitSync``: the streak is kept with what the
+    account learned, so the fourth sync still reads the held files per file. That switch also backs off index-time git
+    reads of the repository, so a held file's read goes straight to REST instead of waiting on the silent host first."""
+    from app.connectors.core.base.content_cache.content_fetch import (
+        ChunkResult,
+        ContentCache,
+    )
+    from harness_core.repos import git_cli
+    from tests.support.config_double import bridge_cas
+
+    bridge_cas(rig.kv)  # a store that saves, as the configuration service does
+    fetches = [0]
+
+    async def silent(self: object, key: object, plan: ChunkPlan, **kw: object) -> ChunkResult:
+        fetches[0] += 1
+        return ChunkResult(0, (), 0, git_cli.GitFailure("stalled", "first_byte"))
+
+    monkeypatch.setattr(ContentCache, "fetch_chunk", silent)
+    repo = rig.source.repo()
+    for _ in range(git_sync.STALLED_SYNCS_TO_REST):
+        repos, _ = rig.repos()  # a fresh connector for every sync
+        assert await repos._full_sync(repo, rig.source.head()) is False
+        assert repos.git.stats.source == "git" and repos.git.stats.rest == 0
+    repos, _ = rig.repos()
+    await repos._full_sync(repo, rig.source.head())
+    g = repos.git
+    assert g.stats.source == "api", "the streak started again on a rebuilt connector"
+    assert g.key_of(repo.id) not in g._stalled_syncs
+    meta, path = git("ls-tree", "-r", rig.source.head(), cwd=rig.source.seed).splitlines()[0].split("\t")
+    before = fetches[0]
+    assert await g.fetch_blobs(repo, {meta.split()[2]: [path]}) is False
+    assert fetches[0] == before, "an index-time read tried git first after the switch to per-file reads"
+    again, _ = rig.repos()
+    await again.git._ensure_learned()
+    assert not again.git._stalled_syncs, "the cleared streak was not saved"
+
+
 async def test_a_sync_whose_chunks_stalled_is_recovered_by_git_at_the_next_sync_with_no_rest(
     rig: SyncRig, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

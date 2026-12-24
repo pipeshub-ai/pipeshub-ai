@@ -409,7 +409,9 @@ class GitSync:
         self._owed_mine: dict[RepoKey, int] = {}
         self._top_folders: dict[RepoKey, int] = {}
         self._deferrals: dict[RepoKey, int] = {}
-        self._stalled_syncs: dict[RepoKey, int] = {}  # syncs running whose chunks were deferred for a stall (not memory, not a stop)
+        # syncs running whose chunks were deferred for a stall (not memory, not a stop); saved with the learned rates, so a
+        # rebuilt connector instance or a restart continues the count
+        self._stalled_syncs: dict[RepoKey, int] = {}
         self._kill_bps: dict[str, float] = {}  # per fetch kind: the rate of the last kill, until its stall is learned
         self._retry_bps: dict[str, float] = {}  # per fetch kind: the rate its retry is priced at, until a fetch finishes
         self._held_listing: dict[RepoKey, FetchObservation] = {}
@@ -545,14 +547,16 @@ class GitSync:
         if kv is None:
             self._learned_for = account
             return
-        rates, rss = await learned.load(
-            kv, str(self.c.data_entities_processor.org_id), account, self._rss_bootstrap, self.host.connector_type
+        rates, rss, stalled = await learned.load(
+            kv, str(self.c.data_entities_processor.org_id), account, self._rss_bootstrap, self.host.connector_type,
+            connector_id=str(self.c.connector_id),
         )
         # What this process saw before the load was observed first-hand: it goes on top of the saved history.
         for kind, values in self.rates.to_dict().items():
             for value in values:
                 rates.observe(kind, value)
         self.rates, self.rss = rates, rss
+        self._stalled_syncs = {**{self.key_of(repo_id): n for repo_id, n in stalled.items()}, **self._stalled_syncs}
         self._learned_for = account  # only after the load: a load that was cancelled leaves the next sync to do it
 
     async def _lease(self, key: RepoKey) -> Lease | None:
@@ -634,7 +638,8 @@ class GitSync:
         kv = getattr(self.c, "config_service", None)
         if kv is not None and self._learned_for is not None:
             await learned.save(
-                kv, str(self.c.data_entities_processor.org_id), self._learned_for, self.rates, self.rss, self.host.connector_type
+                kv, str(self.c.data_entities_processor.org_id), self._learned_for, self.rates, self.rss, self.host.connector_type,
+                connector_id=str(self.c.connector_id), stalled={key.repo_id: n for key, n in self._stalled_syncs.items()},
             )
 
     def _hold_listing(self, key: RepoKey, fetch: FetchObservation) -> None:
@@ -1375,6 +1380,8 @@ class GitSync:
             # the host stalled every chunk of this repository so many syncs running: its files are read per file this once
             # (persisted, they leave the held set; a file that changes later tries git again)
             logger.warning("github.git_sync.decision source=api reason=stalled_syncs syncs=%d", self._stalled_syncs.pop(key))
+            # index-time reads of these files go to REST too, not to the silent host first (the listing cleared the back-off)
+            self._back_off(key)
             await self._owed(repo, key, n_need, persisted=False)
             return "api"
         decision = await self._price(n_need, n_known, known)

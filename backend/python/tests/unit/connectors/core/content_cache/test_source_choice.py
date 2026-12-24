@@ -663,10 +663,28 @@ async def test_what_an_account_learned_is_saved_and_loaded_and_an_unreadable_sto
     rss.observe(100, 1000, 10 * MB)
     await learned.save(kv, "org1", "acct/1", rates, rss)
     assert list(kv.data) == [learned.learned_key("org1", "acct/1")] and "acct/1" not in learned.learned_key("org1", "acct/1")
-    got_rates, got_rss = await learned.load(kv, "org1", "acct/1", RssModel(1, 1, 1))
+    got_rates, got_rss, _ = await learned.load(kv, "org1", "acct/1", RssModel(1, 1, 1))
     assert got_rates.to_dict() == rates.to_dict() and got_rss.to_list() == rss.to_list()
-    fresh_rates, fresh_rss = await learned.load(FakeKV(fail="get"), "org1", "acct/1", RssModel(1, 1, 1))
-    assert fresh_rates.to_dict() == {} and fresh_rss.to_list() == []
+    fresh_rates, fresh_rss, fresh_stalled = await learned.load(FakeKV(fail="get"), "org1", "acct/1", RssModel(1, 1, 1))
+    assert fresh_rates.to_dict() == {} and fresh_rss.to_list() == [] and fresh_stalled == {}
+
+
+async def test_each_connectors_stall_streaks_are_saved_with_the_account_and_never_read_by_another() -> None:
+    """Two connectors on one account share the learned record: each one's save keeps the other's streaks, and a load
+    returns only the loading connector's. A malformed count is dropped, not read."""
+    kv = FakeKV()
+    rates, rss = ObservedRates(), FittedRss(RssModel(1, 1, 1))
+    await learned.save(kv, "org1", "acct", rates, rss, connector_id="a", stalled={"1": 2, "2": 1})
+    await learned.save(kv, "org1", "acct", rates, rss, connector_id="b", stalled={"1": 1})
+    assert (await learned.load(kv, "org1", "acct", RssModel(1, 1, 1), connector_id="a"))[2] == {"1": 2, "2": 1}
+    assert (await learned.load(kv, "org1", "acct", RssModel(1, 1, 1), connector_id="b"))[2] == {"1": 1}
+    await learned.save(kv, "org1", "acct", rates, rss, connector_id="a", stalled={})
+    assert (await learned.load(kv, "org1", "acct", RssModel(1, 1, 1), connector_id="a"))[2] == {}
+    assert (await learned.load(kv, "org1", "acct", RssModel(1, 1, 1), connector_id="b"))[2] == {"1": 1}
+    await learned.save(kv, "org1", "acct", rates, rss)  # a save with no connector leaves every streak as it was
+    assert (await learned.load(kv, "org1", "acct", RssModel(1, 1, 1), connector_id="b"))[2] == {"1": 1}
+    kv.data[learned.learned_key("org1", "acct")]["stalled"] = {"b": {"1": "3", "2": True, "3": -1, "4": 2}}
+    assert (await learned.load(kv, "org1", "acct", RssModel(1, 1, 1), connector_id="b"))[2] == {"4": 2}
 
 
 async def test_the_owed_sum_is_read_at_most_as_often_as_the_read_pays_for_itself() -> None:
