@@ -36,6 +36,7 @@ import {
 import { mongoStoreMoving, untilMongoWritable } from '../repositories/fence';
 import { spawnDetached } from '../context/orgContext';
 import { OUTAGE_ERROR_AFTER_MS, OutageLevel } from '../utils/outage-level';
+import { withDeliveryHeartbeat } from './delivery-heartbeat';
 import {
   announcePublished,
   announceUnparseable,
@@ -383,14 +384,18 @@ export abstract class BaseKafkaConsumerConnection
                   retried: isRetryableStoreError,
                 },
                 () =>
-                  runWithRequestContext(
-                    contextFromEnvelope(parsedValue, newSystemRoot),
+                  withDeliveryHeartbeat(
+                    () => payload.heartbeat(),
                     () =>
-                      runWithEnvelope<T, unknown>(
-                        topic,
-                        parsedValue as T,
-                        (value) => handler({ ...parsedMessage, value }),
-                        this.groupId,
+                      runWithRequestContext(
+                        contextFromEnvelope(parsedValue, newSystemRoot),
+                        () =>
+                          runWithEnvelope<T, unknown>(
+                            topic,
+                            parsedValue as T,
+                            (value) => handler({ ...parsedMessage, value }),
+                            this.groupId,
+                          ),
                       ),
                   ),
               );

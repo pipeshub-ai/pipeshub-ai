@@ -49,6 +49,11 @@ on:
       - 'backend/python/app/services/messaging/**'
       - 'backend/python/app/services/vector_db/**'
       - 'backend/python/app/services/graph_db/**'
+      # The age check of a consumed message (tests/integration/messaging/test_stage_consumer_it.py).
+      - 'backend/python/app/core/envelope.py'
+      # What a code edge build reads of its repository (tests/integration/graph_db/test_repository_reads_real_backends.py).
+      - 'backend/python/app/modules/code_graph/edge_builder.py'
+      - 'backend/python/app/modules/code_graph/edge_build_trigger.py'
       # The graph call metrics every graph client reports to (tests/integration/graph_db/test_graph_call_metrics_real_backends.py).
       - 'backend/python/app/utils/graph_call_metrics.py'
       - 'backend/python/app/utils/indexing_timing.py'
@@ -116,6 +121,7 @@ on:
       - 'backend/python/app/connectors/sources/linear/**'
       - 'backend/python/app/sources/client/linear/**'
       - 'backend/python/app/sources/external/linear/**'
+      - 'backend/python/app/connectors/sources/drupal_wiki/**'
       - 'backend/python/app/connectors/sources/atlassian/jira_data_center/connector.py'
       - 'backend/python/app/indexing_main.py'
       # The local repository browse migration graph_db/test_local_repo_browse_real_backends.py runs on each store.
@@ -130,6 +136,10 @@ on:
       - 'backend/python/tests/integration/messaging/**'
       - 'backend/python/tests/integration/paid_results/**'
       - 'backend/python/tests/integration/vector_db/**'
+      # the memory index (MEM-V2 V1.3): its scenarios run on each vector store in tests/integration/vector_db
+      - 'backend/python/app/modules/memory_index/**'
+      - 'backend/python/tests/support/memory_index_contract.py'
+      - 'backend/python/tests/support/memory_authority.py'
       # test_people_lookup_real_backends.py (GET /search/people on Neo4j and ArangoDB)
       - 'backend/python/tests/integration/graph_db/people_lookup_support.py'
       - 'backend/python/tests/integration/graph_db/test_people_lookup_real_backends.py'

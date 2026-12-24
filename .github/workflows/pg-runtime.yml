@@ -60,6 +60,7 @@ on:
       - 'backend/python/app/services/graph_db/**'
       # The start-up backfill of a code path's scope runs on the PostgreSQL graph (graph_db/postgres/test_code_path_scope.py).
       - 'backend/python/app/migrations/code_path_scope_migration.py'
+      - 'backend/python/app/migrations/store_migrate/**'
       # The startup removal of the creator-to-admin link, and the connectors whose credentials act as an admin account: their real-store tests.
       - 'backend/python/app/migrations/workspace_admin_link_migration.py'
       - 'backend/python/app/connectors/sources/google/gmail/team/**'
@@ -87,6 +88,8 @@ on:
       - 'backend/python/tests/integration/graph_db/app_level_reach_support.py'
       - 'backend/python/tests/support/vrid_release_world.py'
       - 'backend/python/app/modules/indexing/taxonomy_cleanup.py'
+      # The read-time connector-off filter runs against the PostgreSQL graph in graph_db/postgres/test_connector_off_filter_pg.py.
+      - 'backend/python/app/modules/indexing/connector_off_events.py'
       - 'backend/python/app/modules/transformers/graphdb.py'
       - 'backend/python/tests/support/unindex_world.py'
       - 'backend/python/app/models/entities.py'
@@ -169,8 +172,13 @@ on:
       - 'backend/python/tests/integration/graph_db/test_code_graph_real_backends.py'
       - 'backend/python/tests/integration/graph_db/test_accessible_containers_real_backends.py'
       - 'backend/python/tests/integration/graph_db/test_stage_states_it.py'
+      # postgres/test_drupal_wiki_access.py drives the connector through drupal_wiki_world.py.
+      - 'backend/python/tests/integration/graph_db/drupal_wiki_world.py'
+      - 'backend/python/app/connectors/sources/drupal_wiki/**'
       - 'backend/python/tests/integration/graph_db/fresh_org_support.py'
       - 'backend/python/tests/integration/graph_db/sync_point_contract.py'
+      # What a code edge build reads of its repository (postgres/test_repository_reads.py).
+      - 'backend/python/tests/integration/graph_db/repository_reads_contract.py'
       # The GitLab deleted-item check's state document (postgres/test_gitlab_deletion_state.py) and the compare-and-set it goes through.
       - 'backend/python/tests/integration/graph_db/deletion_state_contract.py'
       - 'backend/python/app/connectors/sources/gitlab/deletion_state.py'
@@ -297,6 +305,7 @@ jobs:
       PG_BIN: /usr/lib/postgresql/${{ matrix.pg }}/bin
       CI: 'true'
       KERNEL_TEST_PORT_BASE: '62500'
+      PG_TEST_PGBOUNCER: /usr/sbin/pgbouncer   # test_store_migrate_run_pg.py: a migrate URL through a pooler is refused
       QDRANT_IT_HOST: localhost
       QDRANT_IT_PORT: '6333'
     steps:
@@ -527,8 +536,9 @@ jobs:
           if-no-files-found: warn
 
   # Infrastructure faults while every component is under load (tests/integration/pg_fault): the server restarted (fast and
-  # immediate), the pooler restarted, every service role's sessions terminated, the server away for 60 s. It restarts its own
-  # throwaway cluster, so it runs in a job of its own. The `chaos` cases of tests/integration/pg_runtime (a consumer killed
+  # immediate), the pooler restarted, every service role's sessions terminated, the server away for 60 s; and the path to the server or
+  # the pooler reset, down, silent, slow or dropped while a pooled connection sat idle (test_connection_loss.py, a Toxiproxy
+  # container). It restarts its own throwaway cluster, so it runs in a job of its own. The `chaos` cases of tests/integration/pg_runtime (a consumer killed
   # mid-message, a LISTEN connection gone silent or terminated) run here too.
   faults:
     if: >-

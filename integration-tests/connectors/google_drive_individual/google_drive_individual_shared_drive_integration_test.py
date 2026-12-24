@@ -62,6 +62,7 @@ from connectors.google_drive_workspace.drive_workspace_test_utils import (  # no
 )
 from helper.graph_provider import GraphProviderProtocol  # noqa: E402
 from helper.oauth_token_helper import inject_connector_credentials  # noqa: E402
+from helper.source_removal import group_removed  # noqa: E402
 from pipeshub_client import PipeshubClient, PipeshubClientError  # noqa: E402
 
 logger = logging.getLogger("drive-individual-sd-test")
@@ -191,8 +192,7 @@ class TestDriveIndividualSharedDrives:
 
             async def _gone() -> bool:
                 record = await graph_provider.get_record_by_external_id(connector_id, state["b_file_id"])
-                group = await graph_provider.get_record_group_by_external_id(connector_id, drive_id)
-                return record is None and group is None
+                return record is None and await group_removed(graph_provider, connector_id, drive_id)
 
             try:
                 await sync_until(
@@ -201,10 +201,9 @@ class TestDriveIndividualSharedDrives:
                 )
             except TimeoutError:
                 record = await graph_provider.get_record_by_external_id(connector_id, state["b_file_id"])
-                group = await graph_provider.get_record_group_by_external_id(connector_id, drive_id)
                 raise AssertionError(
                     f"after removal from Shared Drive {drive_id}: file present={record is not None}, "
-                    f"RecordGroup present={group is not None}"
+                    f"RecordGroup present={not await group_removed(graph_provider, connector_id, drive_id)}"
                 ) from None
         finally:
             await delete_shared_drive(b_drive, drive_id, admin_drive=await _admin_drive())
