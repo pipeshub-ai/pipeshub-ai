@@ -814,6 +814,18 @@ export interface DeletedSessionCursor {
   id: string;
 }
 
+/** Keyset position of the temporary-chat sweep, which reads every org: `(expiresAt in ms, id)`. */
+export interface ExpiredTemporaryCursor {
+  expiresAt: number;
+  id: string;
+}
+
+/** An expired temporary chat of any org, with the org and owner its clean-up acts for. */
+export interface ExpiredTemporaryDto extends ExpiredTemporaryCursor {
+  orgId: string;
+  userId: string;
+}
+
 /** A deleted session of any org, as the chat lifecycle sweeps list it. */
 export interface DeletedSessionDto {
   orgId: string;
@@ -1347,11 +1359,15 @@ export interface ConversationRepository {
     actor: SessionActor,
     tx?: Tx,
   ): Promise<{ session: ChatSessionDto; citationIds: string[] } | null>;
-  /** Expired temporary rows the sweep can delete. */
+  /**
+   * Temporary chats of every org past their expiry, by (expiresAt, id) after `after`. A deleted one is left out: it
+   * belongs to the deleted-chat purge or the erasure it was handed to, and `hardDeleteTemporary` never removes it.
+   */
   listExpiredTemporary(
     now: Date,
+    after: ExpiredTemporaryCursor | null,
     limit: number,
-  ): Promise<Array<{ id: string; orgId: string; userId: string }>>;
+  ): Promise<ExpiredTemporaryDto[]>;
   /**
    * The owner pins or unpins their own chat. Pinning an archived chat finds nothing; unpinning always works so a stale pin can be
    * cleared. Neither changes `updatedAt`. Repeating either is a no-op that still returns the row.
