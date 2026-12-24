@@ -3798,16 +3798,15 @@ export class MongoConversationRepository implements ConversationRepository {
         (sessions.has(session) || legacySessions.has(session))
       );
     };
-    // What a named row loses: an answer that cites or read the records goes whole, as one that cannot say what it read
-    // (`rowWithoutRecords`). The approvals a redaction expired on it, this one or an earlier one, go to the caller to
-    // refuse in their own stores.
+    // What a named row loses: an answer that cites or read the records goes whole, one that cannot say what it read loses
+    // its tool results (`rowWithoutRecords`). The approvals a redaction expired on it, this one or an earlier one, go to
+    // the caller to refuse in their own stores.
     const approvals: SettledApproval[] = [];
     const redact = (row: RedactRow): RowRedaction | null => {
       const change = rowWithoutRecords(
         row,
         goneRecords,
-        readRecordIds([row.sourcesRead?.recordIds]).some((r) => gone.has(r)) ||
-          row.sourcesRead === undefined,
+        readRecordIds([row.sourcesRead?.recordIds]).some((r) => gone.has(r)),
       );
       approvals.push(...redactionExpiredApprovals(change?.parts ?? row.parts));
       return change;
@@ -3910,8 +3909,8 @@ export class MongoConversationRepository implements ConversationRepository {
           const set: Record<string, unknown> = {};
           let changed = 0;
           messages.forEach((m, at) => {
-            // These rows carry no `sourcesRead`: each one in a chat that cites the record may hold it.
-            const change = rowWithoutRecords(m, goneRecords, true);
+            // These rows carry no `sourcesRead`: the ones that cite the record go whole, the others lose their tool results.
+            const change = rowWithoutRecords(m, goneRecords, false);
             if (change === null) return;
             changed += 1;
             for (const [k, v] of Object.entries(change))

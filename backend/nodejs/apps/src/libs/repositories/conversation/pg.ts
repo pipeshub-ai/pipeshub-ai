@@ -4593,7 +4593,7 @@ export class PgConversationRepository
                 provenance: r.provenance ?? undefined,
               },
               goneRecords,
-              reads || !r.has_sources_read,
+              reads,
             );
             // The approvals a redaction expired on it, this one or an earlier one, for the caller to refuse in their
             // own stores.

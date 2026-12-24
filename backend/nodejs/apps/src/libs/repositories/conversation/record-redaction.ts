@@ -247,9 +247,23 @@ const strings = (list: unknown): string[] =>
 const nonEmpty = (list: unknown): boolean =>
   Array.isArray(list) && list.length > 0;
 
+/** Whether a reference of the row is one of the records, by id. */
+const namesByReference = (
+  row: RedactableFields,
+  records: ReadonlySet<string>,
+): boolean =>
+  Array.isArray(row.referenceData) &&
+  (row.referenceData as unknown[]).some(
+    (ref) =>
+      isObj(ref) &&
+      (records.has(String(ref.id)) ||
+        (isObj(ref.metadata) && records.has(String(ref.metadata.recordId)))),
+  );
+
 /**
  * The fields of a row that change once `gone`'s records are deleted; null when none does. `reads`: the row read one of
- * them (`sourcesRead`), or cannot say what it read and sits beside a row that cites one.
+ * them (`sourcesRead`). A row that cannot say what it read used a record it cites or references by id; naming none, it is
+ * any other row: removing its text could not be undone, and nothing shows that it used the record.
  *
  * - An answer that used a deleted record (cites it, or `reads`) is removed whole: a kept fragment can change what the
  *   rest means, and text the model wrote from the record without citing it cannot be told apart. Its text (`content`
@@ -270,7 +284,10 @@ export function rowWithoutRecords(
     (row.citations as unknown[]).some(
       (c) => isObj(c) && gone.citations.has(String(c.citationId)),
     );
-  const removed = row.messageType === 'bot_response' && (reads || cites);
+  const names =
+    row.sourcesRead === undefined && namesByReference(row, gone.records);
+  const removed =
+    row.messageType === 'bot_response' && (reads || cites || names);
   const out: RowRedaction = {};
   if (removed && typeof row.content === 'string' && row.content !== '')
     out.content = '';

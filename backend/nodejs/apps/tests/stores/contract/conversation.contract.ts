@@ -3211,17 +3211,20 @@ export function describeConversationContract(fx: ConversationFixture): void {
           expect({ ...(await read()), updatedAt: undefined }).to.deep.equal({ ...removed, updatedAt: undefined });
         });
 
-        it("goes whole beside a citing answer when it cannot say what it read, though it has no steps", async () => {
+        it("stays beside a citing answer when it cannot say what it read and has no steps", async () => {
           const org = fx.newId(), user = fx.newId();
           const [gone] = await repo.createCitations([{ content: 'Carol earns 185k', chunkIndex: 1, citationType: 'vectordb|document', metadata: meta(org, 'gone') }]);
           const s = await open(org, user);
           const [, older] = await repo.appendMessages(s._id, org, [
             botMsg('Carol earns 185k [1].', { citations: [{ citationId: gone!._id }], sourcesRead: { recordIds: ['gone'], complete: true } } as unknown as Partial<NewMessage>),
-            // Migrated from before `sourcesRead`: no steps kept, its reasoning still says what it read.
+            // Migrated from before `sourcesRead`: no steps kept.
             botMsg('An older answer.', { reasoning: [{ content: 'Carol is paid most' }] } as unknown as Partial<NewMessage>),
           ]);
           await repo.redactRecordText(org, ['gone']);
-          expect(await rowOf({ org, s }, older!._id)).to.deep.include({ content: '', reasoning: [], sourceRemoved: true });
+          const kept = await rowOf({ org, s }, older!._id);
+          expect(kept.content).to.equal('An older answer.');
+          expect((kept.reasoning as Array<{ content: string }>).map((r) => r.content)).to.deep.equal(['Carol is paid most']);
+          expect(kept).to.not.have.property('sourceRemoved');
         });
 
         /** One chat with rows that hold no `sourcesRead`: an answer citing the record, and answers that name nothing of it. */
@@ -3257,11 +3260,20 @@ export function describeConversationContract(fx: ConversationFixture): void {
           const w = await unreadWorld();
           await repo.redactRecordText(w.org, ['gone']);
           expect(await rowOf(w, w.citing._id)).to.deep.include({ content: '', sourceRemoved: true });
-          for (const id of [w.plain._id, w.steps._id]) {
-            const row = await rowOf(w, id);
-            expect(row).to.deep.include({ content: '', sourceRemoved: true });
-            expect(textsOf(row.parts)).to.deep.equal(['']);
-          }
+          const plain = await rowOf(w, w.plain._id);
+          expect(plain).to.not.have.property('sourceRemoved');
+          expect(plain.content).to.equal('Paris is the capital of France.');
+          expect(textsOf(plain.parts)).to.deep.equal(['Paris is the capital of France.']);
+          expect(plain.followUpQuestions).to.have.length(1);
+          // Its tool results may hold the record's text, and a reference names the record: those go, its own words stay.
+          const steps = await rowOf(w, w.steps._id);
+          expect(steps).to.not.have.property('sourceRemoved');
+          expect(steps.content).to.equal('Q3 grew 12% [1].');
+          expect(textsOf(steps.parts)).to.deep.equal(['Q3 grew 12% [1].']);
+          expect(steps.parts[0]).to.deep.equal({ type: 'tool_call', toolCallId: 't2', toolName: 'search', status: 'completed', args: '{"q":"Q3"}' });
+          expect((steps.reasoning as Array<{ content: string }>).map((r) => r.content)).to.deep.equal(['Look at Q3']);
+          expect(steps.referenceData).to.deep.equal([{ name: 'Q3 deck', id: 'kept' }]);
+          expect(linkedIds(steps)).to.have.length(1);
           // It holds no step, reasoning, follow-up question or reference: nothing in it is looked at.
           const bare = await rowOf(w, w.bare._id);
           expect(bare.content).to.equal('Hello!');

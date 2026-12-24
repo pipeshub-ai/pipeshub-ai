@@ -1279,8 +1279,8 @@ describe('MongoConversationRepository against a real MongoDB', function () {
       // It cites the deleted record: the whole answer goes.
       expect(raw!.messages[1].parts).to.deep.equal([{ type: 'tool_call', toolName: 'search' }, { type: 'text', content: '' }]);
       expect(raw!.messages[1]).to.deep.include({ content: '', sourceRemoved: true });
-      // It cannot say what it read, in a chat that cites the record: it goes whole too. The question stays.
-      expect(raw!.messages[2]).to.deep.include({ content: '', sourceRemoved: true });
+      // It cannot say what it read, in a chat that cites the record: its tool results go, its text stays. So does the question.
+      expect(raw!.messages[2]).to.deep.equal({ messageType: 'bot_response', content: 'older', parts: [{ type: 'tool_call', toolName: 'search' }] });
       expect(raw!.messages[0]).to.deep.equal({ messageType: 'user_query', content: 'q' });
     }
     expect(JSON.stringify(await Conversation.collection.findOne({ _id: other.insertedId }))).to.include('185000');
@@ -1308,7 +1308,9 @@ describe('MongoConversationRepository against a real MongoDB', function () {
 
     const raw = await ChatSessionMessage.collection.findOne({ _id: row.insertedId });
     expect(JSON.stringify(raw)).to.not.include('185000');
-    expect(raw).to.deep.include({ content: '', sourceRemoved: true });
+    expect(raw!.content).to.equal('older');
+    expect(raw!.parts).to.deep.equal([{ type: 'tool_call', toolName: 'search' }, { type: 'text', content: 'older' }]);
+    expect(raw).to.not.have.property('sourceRemoved');
   });
 
   it("a concurrent change to an answer's references is read again, never overwritten with what the redaction read before it", async () => {

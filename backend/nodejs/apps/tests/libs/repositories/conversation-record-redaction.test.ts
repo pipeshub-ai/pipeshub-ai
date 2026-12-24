@@ -337,6 +337,41 @@ describe('conversation record redaction', () => {
       });
     });
 
+    it('keeps its text when it cannot say what it read and cites none of them: only its tool results and references to them go', () => {
+      const unread = answer({
+        sourcesRead: undefined,
+        citations: [{ citationId: 'c-kept' }],
+        referenceData: [
+          { name: 'salaries.pdf', webUrl: 'https://x/salaries' },
+          { name: 'Q3', id: 'kept' },
+        ],
+      });
+      const change = rowWithoutRecords(unread, gone, false)!;
+      expect(Object.keys(change).sort()).to.deep.equal([
+        'parts',
+        'referenceData',
+      ]);
+      const parts = change.parts as Array<Record<string, any>>;
+      expect(parts[1]).to.not.have.property('resultPreview');
+      expect(parts[4]).to.deep.equal(unread.parts[4]);
+      expect(change.referenceData).to.deep.equal([{ name: 'Q3', id: 'kept' }]);
+      expect(rowWithoutRecords({ ...unread, ...change }, gone, false)).to.equal(
+        null,
+      );
+    });
+
+    it('is removed whole when it cannot say what it read and a reference is the record, by id', () => {
+      const unread = answer({ sourcesRead: undefined, citations: [] });
+      for (const ref of [{ id: 'gone' }, { metadata: { recordId: 'gone' } }]) {
+        const change = rowWithoutRecords(
+          { ...unread, referenceData: [ref] },
+          gone,
+          false,
+        );
+        expect(change).to.deep.include({ content: '', sourceRemoved: true });
+      }
+    });
+
     it('changes nothing a second time', () => {
       const once = rowWithoutRecords(answer(), gone, true)!;
       expect(rowWithoutRecords({ ...answer(), ...once }, gone, true)).to.equal(
