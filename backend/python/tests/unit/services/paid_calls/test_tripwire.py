@@ -31,13 +31,16 @@ async def test_planted_bypasses_raise_outside_a_legacy_record(wired) -> None:
     from app.modules.ocr.azure_di import AzureDocumentIntelligenceProvider
     from app.modules.ocr.vlm import LocalVlmProvider
     from app.services.llm_gateway.gateway import get_llm_gateway
-    from app.utils.llm import get_llm, get_llm_for_role
+    from app.utils.llm import get_llm, get_llm_for_role, get_vision_llm
     from app.utils.streaming import invoke_with_structured_output_and_reflection
 
     with pytest.raises(PaidCallOutsideCore):
         await get_llm_for_role(object(), "indexing")
     with pytest.raises(PaidCallOutsideCore):
         await get_llm(object())
+    # On its own: it goes on to build another model when `get_llm_for_role` raises.
+    with pytest.raises(PaidCallOutsideCore):
+        await get_vision_llm(object())
     with pytest.raises(PaidCallOutsideCore):
         get_llm_gateway()
     with pytest.raises(PaidCallOutsideCore):

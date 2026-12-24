@@ -25,7 +25,7 @@ ENTRY_MODULES = ("app.parsing_main", "app.docling_main", "app.modules.parsers.pa
 
 #: Names a paid call can start from, wherever they are imported or accessed.
 PAID_NAMES = frozenset({
-    "get_llm_for_role", "get_llm", "get_llm_gateway", "cached_model_call", "invoke_with_structured_output_and_reflection",
+    "get_llm_for_role", "get_llm", "get_vision_llm", "get_llm_gateway", "cached_model_call", "invoke_with_structured_output_and_reflection",
     "resolve_configured_ocr", "_call_llm_for_markdown",
 })
 #: Modules that are a paid entry point by themselves.

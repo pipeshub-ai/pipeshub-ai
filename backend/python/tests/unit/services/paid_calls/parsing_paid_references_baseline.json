@@ -110,8 +110,8 @@
   "get_llm_gateway"
  ],
  "app.modules.transformers.image_description:ImageDescriber._vision_model": [
-  "get_llm_for_role",
-  "import get_llm_for_role"
+  "get_vision_llm",
+  "import get_vision_llm"
  ],
  "app.parsing_main:<module>": [
   "import get_llm_gateway"
@@ -125,6 +125,7 @@
   "get_llm",
   "get_llm_for_role",
   "get_llm_gateway",
+  "get_vision_llm",
   "invoke_with_structured_output_and_reflection"
  ],
  "app.services.paid_calls.vlm_page:read_vlm_page": [
@@ -152,6 +153,9 @@
  ],
  "app.utils.llm:get_llm_for_role": [
   "get_llm"
+ ],
+ "app.utils.llm:get_vision_llm": [
+  "get_llm_for_role"
  ],
  "app.utils.pattern_match:<module>": [
   "import get_llm_for_role"

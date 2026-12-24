@@ -13,6 +13,7 @@ import logging
 from difflib import get_close_matches
 from typing import TYPE_CHECKING
 
+from app.modules.attributes.catalog_store import GenerationalCatalogStore
 from app.modules.record_index.catalog import (
     MAX_MATCHES,
     AttributeMatch,
@@ -20,7 +21,6 @@ from app.modules.record_index.catalog import (
     closest_by_spelling,
 )
 from app.modules.record_index.packs import pack_registry
-from app.modules.record_index.stores import ConfigCatalogStore
 from app.modules.retrieval.record_fields import FIELDS
 
 if TYPE_CHECKING:
@@ -52,7 +52,7 @@ def _match_line(m: AttributeMatch, app_names: Mapping[str, str]) -> str:
 def _cache(config: ConfigurationService) -> CatalogCache:
     cache = _caches.get(id(config))
     if cache is None:
-        cache = _caches[id(config)] = CatalogCache(ConfigCatalogStore(config))
+        cache = _caches[id(config)] = CatalogCache(GenerationalCatalogStore(config))
     return cache
 
 

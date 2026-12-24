@@ -38,6 +38,7 @@ _installed: dict[str, tuple[Any, Any, Any, str]] = {}
 ENTRY_POINTS: tuple[tuple[str, str], ...] = (
     ("app.utils.llm", "get_llm_for_role"),
     ("app.utils.llm", "get_llm"),
+    ("app.utils.llm", "get_vision_llm"),
     ("app.services.llm_gateway.gateway", "get_llm_gateway"),
     ("app.services.paid_cache.access", "cached_model_call"),
     ("app.utils.streaming", "invoke_with_structured_output_and_reflection"),
