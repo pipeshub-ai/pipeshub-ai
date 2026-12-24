@@ -4352,9 +4352,9 @@ export class MongoConversationRepository implements ConversationRepository {
     fromUserId: string,
     toUserId: string,
     tx?: Tx,
-  ): Promise<number> {
+  ): Promise<string[]> {
     const valid = ids.filter((id) => mongoose.Types.ObjectId.isValid(id));
-    if (valid.length === 0 || !validIds(orgId, fromUserId, toUserId)) return 0;
+    if (valid.length === 0 || !validIds(orgId, fromUserId, toUserId)) return [];
     const to = oid(toUserId);
     return inChangeUnit(tx, async (unit) => {
       const owned = {
@@ -4368,7 +4368,7 @@ export class MongoConversationRepository implements ConversationRepository {
           .batchSize(valid.length + 1)
           .lean()
       ).map((r) => String(r._id));
-      if (ids.length === 0) return 0;
+      if (ids.length === 0) return [];
       // row-writer-exempt: who wrote the turns that name no author, kept for the memory parts registry only (their text, revision and readers do not change); before the owner moves, so a standalone retry still finds the old owner
       await ChatSessionMessage.collection.updateMany(
         {
@@ -4395,8 +4395,10 @@ export class MongoConversationRepository implements ConversationRepository {
         ],
         opts(unit) ?? {},
       );
-      const result = await ChatSession.updateMany(
-        owned,
+      // Moved by the ids read in the same unit: a transfer of one of them that commits first fails this write, so the
+      // ids returned are the ones this call moved.
+      await ChatSession.updateMany(
+        { ...owned, _id: { $in: oids(ids) } },
         {
           $set: { userId: to, initiator: to },
           $pull: { sharedWith: { userId: to } },
@@ -4404,7 +4406,7 @@ export class MongoConversationRepository implements ConversationRepository {
         opts(unit),
       );
       await this.sessionsChanged(orgId, 'session.owner', ids, unit);
-      return result.matchedCount;
+      return ids;
     });
   }
 

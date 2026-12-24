@@ -392,6 +392,7 @@ from app.services.graph_db.interface.graph_db_provider import (
     refuse_key_field,
     requested_scope_ids,
 )
+from app.services.graph_db.memory_collections import MEMORY_NODE_COLLECTIONS
 from app.services.graph_db.neo4j import kh_scope
 from app.services.graph_db.neo4j.explorer import Neo4jExplorerMixin
 from app.services.graph_db.neo4j.index_retirement import (
@@ -2044,7 +2045,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
         # dict.fromkeys preserves order while de-duplicating the sources.
         collections = dict.fromkeys(
-            [*NODE_SCHEMA_REGISTRY, *RECORD_TYPE_COLLECTION_MAPPING.values(), *extra_node_collections()]
+            [*NODE_SCHEMA_REGISTRY, *RECORD_TYPE_COLLECTION_MAPPING.values(), *extra_node_collections(), *MEMORY_NODE_COLLECTIONS]
         )
 
         for collection in collections:
@@ -2114,7 +2115,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         # Collections a build adds (app.edition.extra_node_collections), with the indexes it declares. A node keeps its
         # key as `id` here (`_arango_to_neo4j_node`), so a declared `_key` is indexed as `id`. The name carries a digest of
         # the exact field list: `IF NOT EXISTS` also matches by name, and joined names alone can collide.
-        for collection, declared in extra_node_collections().items():
+        for collection, declared in {**extra_node_collections(), **MEMORY_NODE_COLLECTIONS}.items():
             label = collection_to_label(collection)
             for fields in declared:
                 props = ["id" if f == "_key" else f for f in fields]
@@ -23814,6 +23815,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             "mimeType": f"{node_var}.mimeType",
             "extension": f"{node_var}.extension",
             "webUrl": _cypher_shown_weburl(node_var),
+            # A link the node hides is withheld from the row (``answered_link``), so the flag travels with it.
+            "hideWeburl": f"{node_var}.hideWeburl",
+            # The record's own source name: the link rule checks it against its app (``keeps_source_link``).
+            "connectorName": f"{node_var}.connectorName",
             "sharingStatus": f"{node_var}.sharingStatus",
             "isInternal": f"coalesce({node_var}.isInternal, false)",
             "isPlaceholder": f"coalesce({node_var}.isPlaceholder, false)",
@@ -30056,7 +30061,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             params[f"lists_{i}"] = [str(v).upper() for v in entry["values"]]
             where.append(
                 f"NOT EXISTS {{ MATCH (rec)-[:IS_OF_TYPE]->(t:Ticket) WHERE t.{prop} IS NOT NULL "
-                f"AND none(v IN t.{prop} WHERE toUpper(toString(v)) IN $lists_{i}) }}"
+                f"AND none(v IN t.{prop} WHERE NOT toString(v) =~ '[ -~]*' "
+                f"OR toUpper(trim(toString(v))) IN $lists_{i}) }}"
             )
 
         seed = record_query_seed(pushed)
@@ -31147,17 +31153,18 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
               WHEN n:Record THEN {
                 id: n.id, name: n.recordName,
                 nodeType: CASE WHEN n.mimeType IN $folder_mime_types THEN 'folder' ELSE 'record' END,
-                subType: n.recordType, connector: n.connectorName, webUrl: """ + _cypher_shown_weburl("n") + """,
-                recordType: n.recordType, indexingStatus: n.indexingStatus}
+                subType: n.recordType, connector: n.connectorName, connectorId: n.connectorId, webUrl: """ + _cypher_shown_weburl("n") + """,
+                hideWeburl: n.hideWeburl, recordType: n.recordType, indexingStatus: n.indexingStatus}
               WHEN n:RecordGroup THEN {
                 id: n.id, name: n.groupName, nodeType: 'recordGroup',
                 subType: CASE WHEN n.connectorName = 'KB' THEN 'COLLECTION'
                               ELSE coalesce(n.groupType, n.connectorName) END,
-                connector: n.connectorName, webUrl: """ + _cypher_shown_weburl("n") + """,
+                connector: n.connectorName, connectorId: n.connectorId, webUrl: """ + _cypher_shown_weburl("n") + """, hideWeburl: n.hideWeburl,
                 recordType: null, indexingStatus: null}
               ELSE {
                 id: n.id, name: n.name, nodeType: 'app', subType: n.type,
-                connector: n.type, webUrl: n.webUrl, recordType: null, indexingStatus: null}
+                connector: n.type, connectorId: n.id, webUrl: n.webUrl, hideWeburl: null, recordType: null,
+                indexingStatus: null}
             END AS result, kb.id AS kbId
             LIMIT 1
         """
@@ -31238,6 +31245,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 name: v.recordName,
                 recordType: v.recordType,
                 connectorName: v.connectorName,
+                connectorId: v.connectorId,
                 webUrl: """ + _cypher_shown_weburl("v") + """,
                 relationshipType: relationshipType,
                 indexingStatus: v.indexingStatus,

@@ -40,6 +40,7 @@ from app.api.middlewares.auth import (
     deny_service_tokens,
     require_scopes,
 )
+from app.api.record_parents import hide_record_parents_from_reader
 from app.api.routes.chatbot import load_entity_vector_store
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.service import OAuthScopes
@@ -996,6 +997,12 @@ async def search(
                     results = _apply_result_limit(results, limit, cut_by)
                 if matches:
                     results = _with_unindexed_matches(results, matches)
+                # The reader's own answer first: the limit then narrows it, and never sees a parent it did not judge.
+                # The org the request is bound to: none (an unbound call) answers no parent at all.
+                await hide_record_parents_from_reader(
+                    graph_provider, ctx.org_id if (ctx := peek()) is not None else None, request.state.user.get("userId"),
+                    results,
+                )
                 await hide_record_parents_outside_connection(
                     request, graph_provider, request.state.user.get("orgId"), request.state.user.get("userId"), results,
                 )

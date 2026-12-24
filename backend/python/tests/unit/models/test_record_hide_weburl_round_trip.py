@@ -100,6 +100,7 @@ def test_the_base_builder_and_the_converter_load_a_null_setting_visible() -> Non
 def test_the_model_context_leaves_a_hidden_link_out(
     cls: type[E.Record], record_type: E.RecordType, extra: dict[str, Any]
 ) -> None:
+    E.remember_app_types({"conn-1": "S3"})       # the record's app, as the store holds it
     hidden = cls.from_arango_record(*_stored(cls, record_type, extra, hidden=True))
     shown = cls.from_arango_record(*_stored(cls, record_type, extra, hidden=False))
     assert _HIDDEN_LINK not in hidden.to_llm_context()

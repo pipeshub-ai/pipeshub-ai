@@ -43,7 +43,6 @@ from app.agent_loop_lib.modules.providers.skills.base import SkillSource
 from app.agent_loop_lib.modules.providers.skills.evaluator import RubricSkillEvaluator
 from app.agent_loop_lib.modules.providers.skills.extractor import LLMSkillExtractor
 from app.agent_loop_lib.modules.providers.skills.governor import (
-    AutoApproveGovernor,
     ManualReviewGovernor,
     SkillGovernor,
 )
@@ -124,8 +123,11 @@ def skills_manager_config() -> SkillManagerConfig:
     """Env-driven config, identical for both profiles — governance/limits
     are an org/deployment policy, not something that should vary between
     "the agent this turn" and "the management UI"."""
+    # Learned skills always wait for review; the old switch is read only to say it is ignored.
+    if env_flag(PIPESHUB_SKILLS_AUTO_APPROVE) and log_once("skills.auto_approve_ignored"):
+        log_event(logger, "skills.auto_approve_ignored", level=logging.WARNING, flag=PIPESHUB_SKILLS_AUTO_APPROVE)
     return SkillManagerConfig(
-        auto_approve=env_flag(PIPESHUB_SKILLS_AUTO_APPROVE),
+        auto_approve=False,
         write_approval=env_flag(PIPESHUB_SKILLS_WRITE_APPROVAL),
         learning_enabled=env_flag(PIPESHUB_SKILLS_LEARNING_ENABLED),
         catalog_render_limit=int(os.getenv("PIPESHUB_SKILLS_CATALOG_RENDER_LIMIT", "40")),
@@ -138,15 +140,9 @@ def build_governor(
     org_id: str,
     user_id: str,
 ) -> SkillGovernor:
-    """Mirrors `manager.py::_default_governor` (kept private there — the
-    manager itself doesn't need to know which concrete governor it got)
-    and layers `AuditGovernor` on top whenever a graph provider is
-    available, regardless of which profile is asking."""
-    base: SkillGovernor = (
-        ManualReviewGovernor() if config.write_approval
-        else AutoApproveGovernor() if config.auto_approve
-        else ManualReviewGovernor()
-    )
+    """Every learned skill waits for an org admin's review (the product has no auto-approve), with
+    `AuditGovernor` layered on top whenever a graph provider is available, regardless of which profile is asking."""
+    base: SkillGovernor = ManualReviewGovernor()
     if graph_provider is None:
         return base
     return AuditGovernor(base, graph_provider, org_id, user_id)
