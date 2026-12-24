@@ -946,13 +946,22 @@ describe('agent-harness projection: RunStreamService', () => {
           runId: world.run.runId,
           content: 'STORED answer',
           reasoning: [{ content: TOOL }],
-          tools: [{ toolName: 'read', toolResult: TOOL }],
+          tools: [{ toolName: 'knowledgegraph__search', toolResult: TOOL }],
           parts: [
             { type: 'text', content: `narration ${TOOL}` },
-            { type: 'tool_call', resultPreview: TOOL },
+            {
+              type: 'tool_call',
+              toolCallId: 'call-search',
+              toolName: 'knowledgegraph__search',
+              args: '{"query":"paid leave"}',
+              status: 'completed',
+              resultPreview: TOOL,
+            },
             { type: 'text', content: 'STORED answer', isFinal: true },
           ],
           notFound: { subject: 's', hits: 0, line: 'l', near: [TOOL] },
+          sourcesRead: { recordIds: [], complete: true, callsCounted: true },
+          sourcesGiven: { recordIds: [], complete: true },
           ...over.answer,
         },
       ],
@@ -1061,6 +1070,18 @@ describe('agent-harness projection: RunStreamService', () => {
       expect(sink.body).to.include('STORED answer');
       expect(sink.body).to.not.include(NOTICE);
       expect(sink.body).to.not.include(TOOL);
+    });
+
+    // The same row with a step that doesn't say which tool it was: nothing tells what it read, so it stays with its asker.
+    it('a step that names no tool keeps the answer from other readers, during the run and after', async () => {
+      const world = new World('agent_quick_tool_call');
+      readable([FILE]);
+      const sink = await watch(world, conversation(world, {
+        question: { attachments: [{ recordId: FILE }] },
+        answer: { parts: [{ type: 'tool_call', resultPreview: TOOL }, { type: 'text', content: 'STORED answer', isFinal: true }] },
+      }));
+      expect(sink.body).to.include(NOTICE);
+      for (const leaked of [JSON.stringify(await answerOf(world)).slice(1, -1), 'STORED answer', TOOL]) expect(sink.body, leaked).to.not.include(leaked);
     });
 
     it('what a reader gets of a durable answer they may see: its final text, never a step, and that steps were left out', async () => {

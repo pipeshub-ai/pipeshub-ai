@@ -2548,7 +2548,7 @@ describe('the reader check: who may see an answer', () => {
   describe('readerView: rows as the reader is given them', () => {
     it("Bob gets Dana's hidden answer as the fixed view, Carol gets it without Dana's steps", async () => {
       const q = question('What does R say?')
-      const a = answer('R says.', { reasoning: [{ content: 'thinking about R' }], parts: [{ type: 'tool_call', resultSummary: 'R-step' }, { type: 'text', content: 'R says.' }] }, { direct: { records: [R] } })
+      const a = answer('R says.', { reasoning: [{ content: 'thinking about R' }], parts: [{ type: 'tool_call', toolName: 'knowledgegraph__fetch_record', resultSummary: 'R-step' }, { type: 'text', content: 'R says.' }] }, { direct: { records: [R] } })
       // The label was sealed over the stored parts.
       a.provenance = label({ direct: { records: [R] } }, String(a.labelVer), labelContentHash(String(a.content), a.parts))
       const w = world([q, a])
@@ -2562,6 +2562,21 @@ describe('the reader check: who may see an answer', () => {
       expect(JSON.stringify(carol.rows[1])).to.not.include('thinking about R')
       const dana = await readerView(reader(DANA), session, [q, a], { deps: w.deps, member: true, perRecordView })
       expect(JSON.stringify(dana.rows[1])).to.include('R-step')
+    })
+
+    it("an answer with a step that names no tool stays with its asker, whatever its label allows", async () => {
+      const q = question('What does R say?')
+      const a = answer('R says.', { parts: [{ type: 'tool_call', resultSummary: 'R-step' }, { type: 'text', content: 'R says.' }] }, { direct: { records: [R] } })
+      a.provenance = label({ direct: { records: [R] } }, String(a.labelVer), labelContentHash(String(a.content), a.parts))
+      const w = world([q, a])
+      const perRecordView = async <M extends object>(rows: M[]): Promise<M[]> => rows
+      for (const who of [BOB, CAROL]) {
+        const { rows } = await readerView(reader(who), session, [q, a], { deps: w.deps, member: true, perRecordView })
+        expect(rows[1], who).to.deep.include({ content: "You can't see this answer. It was made with the access of the person who asked.", answerHidden: { redacted: true, reason: 'personal' } })
+        expect(JSON.stringify(rows[1]), who).to.not.include('R says.')
+      }
+      const dana = await readerView(reader(DANA), session, [q, a], { deps: w.deps, member: true, perRecordView })
+      expect(JSON.stringify(dana.rows[1])).to.include('R says.')
     })
 
     it('marks a source the asker narrowed the question to as deleted once it is, for them only', async () => {
@@ -2580,7 +2595,7 @@ describe('the reader check: who may see an answer', () => {
 
     it("tells a reader of another person's answer that its steps were left out, and never its asker", async () => {
       const q = question('What does R say?')
-      const a = answer('R says.', { reasoning: [{ content: 'thinking about R' }], parts: [{ type: 'tool_call', resultSummary: 'R-step' }, { type: 'text', content: 'R says.' }] }, { direct: { records: [R] } })
+      const a = answer('R says.', { reasoning: [{ content: 'thinking about R' }], parts: [{ type: 'tool_call', toolName: 'knowledgegraph__fetch_record', resultSummary: 'R-step' }, { type: 'text', content: 'R says.' }] }, { direct: { records: [R] } })
       a.provenance = label({ direct: { records: [R] } }, String(a.labelVer), labelContentHash(String(a.content), a.parts))
       const plain = answer('R says it plainly.', {}, { direct: { records: [R] } })
       const w = world([q, a, plain])
