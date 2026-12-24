@@ -204,6 +204,19 @@ def _telemetry_consent_on() -> None:
 
 
 @pytest.fixture(autouse=True)
+def _no_app_types_learned() -> Iterator[None]:
+    """The app types the link rule reads (``learn_app_types``) are process-wide: one a test learned must not decide a
+    later test's links. Loaded only when the test module imported the models."""
+    module = sys.modules.get("app.models.entities")
+    if module is not None:
+        module.forget_app_types()
+    yield
+    module = sys.modules.get("app.models.entities")
+    if module is not None:
+        module.forget_app_types()
+
+
+@pytest.fixture(autouse=True)
 def _fresh_lane_assignments(monkeypatch: pytest.MonkeyPatch) -> None:
     # The lane maps producers share are process-wide. One a test left behind
     # made every later stale-recovery pass run lane upkeep against a Redis

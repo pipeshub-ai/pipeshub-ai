@@ -15,6 +15,11 @@ import {
   AGENT_HARNESS_EXECUTION_STORE,
   AGENT_HARNESS_OWN_ANSWER_CHECK,
 } from './tokens';
+import { PERSONAL_MEMORY } from '../domain/memory';
+import {
+  AGENT_HARNESS_MEMORY_SETTINGS,
+  type MemorySettings,
+} from '../ports/memory-store';
 
 /**
  * What every binder shares: the stores composition builds once per call, so
@@ -61,3 +66,11 @@ export const ownRunViewsOf = (container: interfaces.Container): OwnRunViews =>
       boundOrNull<OwnAnswerCheck>(container, AGENT_HARNESS_OWN_ANSWER_CHECK) ??
       undefined,
   );
+
+/** The org memory policy an edition binds; unbound, every org runs under `PERSONAL_MEMORY`. One default for every reader. */
+export const memorySettingsOf = (
+  container: interfaces.Container,
+): MemorySettings =>
+  boundOrNull<MemorySettings>(container, AGENT_HARNESS_MEMORY_SETTINGS) ?? {
+    read: () => Promise.resolve(PERSONAL_MEMORY),
+  };

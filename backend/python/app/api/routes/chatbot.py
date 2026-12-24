@@ -30,6 +30,7 @@ from app.agents.agent_loop.cancellation.registry import (
 )
 from app.agents.agent_loop.cancellation.validation import validate_run_id
 from app.agents.agent_loop.error_classification import classify_exception
+from app.agents.agent_loop.prompt_cache.principal import cache_principal
 from app.agents.agent_loop.protocol import AGUIEventType, frame, resolve_protocol
 from app.agents.agent_loop.protocol.stream_collector import collect_stream_outcome
 from app.agents.agent_loop.skills.graph_store import (
@@ -252,6 +253,9 @@ class ChatQuery(BaseModel):
     timezone: UserTimeZone = None  # IANA timezone id from the client (e.g., "America/New_York")
     currentTime: str | None = None  # ISO 8601 datetime string from the client
     conversationId: str | None = None  # Passed by Node.js layer for background task tracking
+    # The person a service caller relays (a chat bot's user). Only keeps that person's provider prompt cache apart
+    # from the others it relays (``cache_principal``); never the run's identity or its access.
+    callerEmail: str | None = None
     # Author-set instructions from the Project this conversation is linked
     # to (Node `ProjectService.buildContext`). Additive — rendered as its
     # own prompt section, never merged into system_prompt/instructions.
@@ -2463,7 +2467,7 @@ async def erase_org(
 
     Node calls it when the org is deleted and from the org's erasure job once every session's erasure completed, again while
     `remaining` and after a crash: artifacts, then chat attachments (sent or not), then skill candidates,
-    then agent versions.
+    then agent versions, then memory's chat nodes.
     """
     org_id = bound_org_id()
     if not org_id:
@@ -2478,9 +2482,9 @@ async def erase_org(
             page=payload.pageLimit,
         )
         logger.info(
-            "org.erased_page artifacts=%d attachments=%d blobs=%d skillCandidates=%d agentVersions=%d remaining=%s",
+            "org.erased_page artifacts=%d attachments=%d blobs=%d skillCandidates=%d agentVersions=%d chatNodes=%d remaining=%s",
             report.artifacts, report.attachments, report.blobs, report.skill_candidates, report.agent_versions,
-            report.remaining,
+            report.chat_nodes, report.remaining,
         )
         return {
             "attachments": report.attachments,
@@ -3074,6 +3078,8 @@ async def _stream_chat_via_agent_loop(
         "runId": query_info.runId,
         "aclVersion": query_info.aclVersion,
         "is_service_account": bool(user.get("isServiceAccount")),
+        # The request's authenticated caller, never the identity the agent runs as.
+        "cache_principal_id": cache_principal(user, query_info.callerEmail),
         "resolvedFlowRules": resolved.flow if resolved is not None else None,
         "scheduleFiring": scheduled_turn(request.headers),
         "nodeAuthorization": request.headers.get("authorization"),

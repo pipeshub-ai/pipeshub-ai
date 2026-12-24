@@ -32,6 +32,16 @@ from tests.support.provider_errors import SENTINELS, httpx_error, openai_error
 # Helpers to build a RetrievalService without real FastEmbedSparse / model load
 # ---------------------------------------------------------------------------
 
+@pytest.fixture(autouse=True)
+def _record_apps() -> None:
+    """The apps of the records these searches read, as the store holds them: the link rule reads each record's app."""
+    from app.models.entities import remember_app_types
+
+    remember_app_types({f"app-{n.lower().replace(' ', '-')}": t for n, t in {
+        "DRIVE": "Drive", "GMAIL WORKSPACE": "Gmail Workspace", "GMAIL": "Gmail", "POSTGRESQL": "PostgreSQL", "S3": "S3",
+    }.items()})
+
+
 
 @pytest.fixture(autouse=True)
 def _clear_user_cache():
@@ -1476,7 +1486,7 @@ class TestSearchWithFilters:
                 "_key": "rec1",
                 "virtualRecordId": "vr1",
                 "origin": "gmail",
-                "connectorName": "GMAIL",
+                "connectorName": "GMAIL", "connectorId": "app-gmail",
                 "recordName": "Email Subject",
                 "webUrl": "https://mail.google.com/mail?authuser={user.email}",
                 "mimeType": "text/html",
@@ -1683,6 +1693,7 @@ class TestSearchWithFilters:
             {
                 "_key": "rec1",
                 "virtualRecordId": "vr1",
+                "connectorName": "DRIVE", "connectorId": "app-drive",   # a source that keeps its link
                 "origin": "google_drive",
                 "recordName": "NoMime.bin",
                 "webUrl": "https://example.com/doc",
@@ -1716,6 +1727,34 @@ class TestSearchWithFilters:
         sr = result["searchResults"][0]
         assert sr["metadata"]["mimeType"] == "application/pdf"
         assert sr["metadata"]["webUrl"] == "https://example.com/file"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("mime", ["application/pdf", None])
+    async def test_a_link_the_record_hides_is_its_page_on_every_part_of_the_answer(
+        self, retrieval_service, mock_graph_provider, mime
+    ) -> None:
+        """One meaning for hideWeburl: the hit, the record and the file lookup give the record's page, never the
+        stored console link, even for a source that keeps its links."""
+        console = "https://console.aws.example/s3/buckets/fin/Board%20Only/plan.pdf"
+        mock_graph_provider.get_accessible_virtual_record_ids.return_value = {"vr1": "rec1"}
+        mock_graph_provider.get_user_by_user_id.return_value = {"_key": "user-key", "email": "u@t.com"}
+        mock_graph_provider.get_records_by_record_ids.return_value = [{
+            "_key": "rec1", "virtualRecordId": "vr1", "connectorName": "S3", "connectorId": "app-s3", "origin": "CONNECTOR",
+            "recordName": "plan.pdf", "webUrl": console, "hideWeburl": True, "recordType": "FILE",
+            **({"mimeType": mime} if mime else {}),
+        }]
+        mock_graph_provider.get_nodes_by_field_in.return_value = [
+            {"id": "rec1", "webUrl": console, "mimeType": "application/pdf"},
+        ]
+        retrieval_service._execute_parallel_searches = AsyncMock(return_value=[{
+            "score": 0.9, "content": "c", "citationType": "vectordb|document",
+            "metadata": {"virtualRecordId": "vr1", "orgId": "o1"},
+        }])
+        result = await retrieval_service.search_with_filters(queries=["test"], user_id="u1", org_id="o1")
+        assert "Board%20Only" not in str(result)
+        hit = result["searchResults"][0]["metadata"]
+        assert (hit["webUrl"], hit["hideWeburl"]) == ("/record/rec1", True)
+        assert [r.get("webUrl") for r in result.get("records") or []] in ([], ["/record/rec1"])
 
     @pytest.mark.asyncio
     async def test_a_hit_whose_file_is_looked_up_keeps_its_rank_among_equal_scores(
@@ -1756,7 +1795,7 @@ class TestSearchWithFilters:
                 "_key": "rec1",
                 "virtualRecordId": "vr1",
                 "origin": "gmail",
-                "connectorName": "GMAIL",
+                "connectorName": "GMAIL", "connectorId": "app-gmail",
                 "recordName": "Email Subject",
                 "webUrl": "https://example.com/mail",
                 "recordType": "MAIL",
@@ -1801,6 +1840,7 @@ class TestSearchWithFilters:
             {
                 "_key": "rec1",
                 "virtualRecordId": "vr1",
+                "connectorName": "DRIVE", "connectorId": "app-drive",   # a source that keeps its link
                 "origin": "sharepoint",
                 "recordName": "Doc.pdf",
                 "mimeType": "application/pdf",
@@ -1841,7 +1881,7 @@ class TestSearchWithFilters:
                 "recordName": "mx_keep",
                 "recordType": "SQL_TABLE",
                 "mimeType": "application/vnd.sql.table",
-                "connectorName": "POSTGRESQL",
+                "connectorName": "POSTGRESQL", "connectorId": "app-postgresql",
                 "webUrl": "",
             }
         ]
@@ -1929,7 +1969,7 @@ class TestSearchWithFilters:
         mock_graph_provider.get_records_by_record_ids.return_value = [
             {
                 "_key": "rec1", "virtualRecordId": "vr1", "origin": "gmail",
-                "connectorName": "GMAIL WORKSPACE",
+                "connectorName": "GMAIL WORKSPACE", "connectorId": "app-gmail-workspace",
                 "recordName": "resume.pdf", "recordType": "FILE",
                 "mimeType": "application/pdf", "webUrl": template,
             }
@@ -1960,7 +2000,7 @@ class TestSearchWithFilters:
                 "_key": "rec1",
                 "virtualRecordId": "vr1",
                 "origin": "gmail",
-                "connectorName": "GMAIL",
+                "connectorName": "GMAIL", "connectorId": "app-gmail",
                 "recordName": "resume.pdf",
                 "recordType": "FILE",
                 # webUrl and mimeType intentionally absent -- forces the files fetch
@@ -1998,6 +2038,7 @@ class TestSearchWithFilters:
             {
                 "_key": "rec1",
                 "virtualRecordId": "vr1",
+                "connectorName": "DRIVE", "connectorId": "app-drive",   # a source that keeps its link
                 "origin": "gmail",
                 "recordName": "Mail Subject",
                 "mimeType": "text/html",
@@ -2047,7 +2088,7 @@ class TestSearchWithFilters:
                 "_key": "rec2",
                 "virtualRecordId": "vr2",
                 "origin": "gmail",
-                "connectorName": "GMAIL",
+                "connectorName": "GMAIL", "connectorId": "app-gmail",
                 "recordName": "Mail Subject",
                 "webUrl": "https://mail.google.com/x",
                 "recordType": "MAIL",
@@ -3128,7 +3169,7 @@ class TestSearchWithFiltersBranches:
         mock_graph_provider.get_records_by_record_ids.return_value = [
             {
                 "_key": "rec1", "virtualRecordId": "vr1", "origin": "gmail",
-                "connectorName": "GMAIL",
+                "connectorName": "GMAIL", "connectorId": "app-gmail",
                 "recordName": "Email", "mimeType": "text/html",
                 "webUrl": "https://mail.google.com/mail?authuser={user.email}#inbox/1",
             }
@@ -3239,7 +3280,7 @@ class TestSearchWithFiltersBranches:
         mock_graph_provider.get_records_by_record_ids.return_value = [
             {
                 "_key": "rec1", "virtualRecordId": "vr1", "origin": "gmail",
-                "connectorName": "GMAIL WORKSPACE",
+                "connectorName": "GMAIL WORKSPACE", "connectorId": "app-gmail-workspace",
                 "recordName": "Mail Subject", "recordType": "MAIL",
                 "webUrl": "https://example.com",
                 # no mimeType to trigger fetch
