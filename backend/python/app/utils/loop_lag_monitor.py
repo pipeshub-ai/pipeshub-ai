@@ -12,7 +12,8 @@ the last line), and the figures are kept for ``/health``.
 A sleeping task cannot report a loop that never comes back, so a watchdog
 thread also checks how long ago the task last ran. Past ``stack_after`` it
 logs what the loop thread is executing at that moment, once per stall: the
-frame that is holding the loop.
+frame that is holding the loop. A thread that moves while its stack is read can
+give frames that do not belong together, so the line then ends with a note.
 
 Overhead: one wake-up per interval on the loop and one on the thread.
 
@@ -39,6 +40,7 @@ from app.core.org_context import spawn_detached
 if TYPE_CHECKING:
     import logging
     from collections.abc import Callable
+    from types import FrameType
 
 __all__ = ["LoopLagMonitor", "loop_held_seconds", "loop_lag_monitor_from_env"]
 
@@ -48,6 +50,11 @@ _DEFAULT_STACK_AFTER_SECONDS = 5.0
 _DEFAULT_WARN_EVERY_SECONDS = 10.0
 _RECENT_WINDOW_SECONDS = 60.0
 _STACK_FRAMES = 12
+# Ends a logged stack when the loop thread moved while it was read.
+_MOVED_NOTE = (
+    "(The loop thread was running while this stack was read: the frames may be from different moments "
+    "and may not show what held the loop.)"
+)
 # A tick this late or later is a hold; an earlier one is on time and ends a run of holds.
 _LATE_SECONDS = 0.05
 # Holds are kept this long for held_since. Ticks are at least an interval apart, so this bounds the deque too.
@@ -277,12 +284,15 @@ class LoopLagMonitor:
             return False
         self._stall_reported = True
         self.stalls += 1
-        frame = sys._current_frames().get(self._loop_thread_id) if self._loop_thread_id else None
-        stack = (
-            "".join(traceback.format_stack(frame, limit=_STACK_FRAMES)).rstrip()
-            if frame is not None
-            else "<loop thread not found>"
-        )
+        frame = self._loop_frame()
+        if frame is None:
+            stack = "<loop thread not found>"
+        else:
+            # The loop thread is not paused while its stack is read. Holding *frame* keeps its identity unique.
+            position = frame.f_lasti
+            stack = "".join(traceback.format_stack(frame, limit=_STACK_FRAMES)).rstrip()
+            if self._loop_frame() is not frame or frame.f_lasti != position:
+                stack = f"{stack}\n{_MOVED_NOTE}"
         self.logger.warning(
             "Event loop %s has not run for %.1fs; it is executing:\n%s",
             self.name,
@@ -290,6 +300,10 @@ class LoopLagMonitor:
             stack,
         )
         return True
+
+    def _loop_frame(self) -> FrameType | None:
+        """The frame the loop thread is in now; ``None`` when there is no such thread."""
+        return sys._current_frames().get(self._loop_thread_id) if self._loop_thread_id else None
 
     def _watch(self) -> None:
         while not self._stop.wait(self.interval):
