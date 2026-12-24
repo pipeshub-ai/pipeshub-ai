@@ -56,6 +56,9 @@ class Graph:
     async def get_document(self, key, collection, **_kw) -> object:
         return self.app
 
+    async def get_edges_to_node(self, _node_id, _edge_collection, *, raise_on_error=False) -> list[dict]:
+        return [{"_from": f"organizations/{ORG}"}]
+
 
 async def reconciler(app: dict | None, *, age_ms: int, finish=None, lease=None, heartbeat=0.01, attempts=0, leader=True) -> tuple[StorageReleaseReconciler, Config, SimpleNamespace]:
     config = Config()
