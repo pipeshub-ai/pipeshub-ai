@@ -40,13 +40,23 @@ def compose_app_names() -> set[str]:
 
 
 def chart_sets(name: str, templates: str) -> bool:
-    # An env entry (`name: X`) or a key of a name-to-value dict (`"X" $value`); a comment does not count.
+    # An env entry (`name: X`) or a key of a name-to-value dict (`"X" $value`). A comment does not count, and neither
+    # does a member of `list "X" "Y"`: a template that only compares or refuses those names does not set them.
+    templates = re.sub(r'\blist(?:\s+"[^"]*")+', "", templates)
     return re.search(r'(?:name:\s*|")' + re.escape(name) + r"\b", templates) is not None
 
 
 def known_gaps() -> set[str]:
     lines = KNOWN_GAPS.read_text(encoding="utf-8").splitlines()
     return {line.strip() for line in lines if line.strip() and not line.startswith("#")}
+
+
+class ChartSetsTest(unittest.TestCase):
+    def test_only_an_env_entry_or_a_dict_key_counts(self) -> None:
+        for text, expected in (("- name: X_Y", True), ('dict "A" 1 "X_Y" $v', True), ('"X_Y" (list "A" "B")', True),
+                               ('range list "A" "X_Y"', False), ('list "X_Y" "A"', False), ("reads X_Y", False)):
+            with self.subTest(text=text):
+                self.assertEqual(chart_sets("X_Y", text), expected)
 
 
 class ComposeEnvParityTest(unittest.TestCase):
