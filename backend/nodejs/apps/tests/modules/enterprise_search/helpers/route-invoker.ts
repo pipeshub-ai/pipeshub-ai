@@ -58,6 +58,7 @@ export function invokeRoute(router: Router, options: InvokeRouteOptions): Promis
       baseUrl: '',
       path,
       headers: { authorization: 'Bearer token', ...options.headers },
+      header: (name: string) => (request['headers'] as Record<string, string>)[name.toLowerCase()],
       body: options.body ?? {},
       query,
       context: { requestId: 'req-route-invoker' },

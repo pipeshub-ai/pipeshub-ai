@@ -41,6 +41,7 @@ import { Container } from 'inversify';
 import { createSessionRoles as createStoredSessionRoles } from '../../../libs/repositories/agent-harness/session-roles';
 import type { SessionRoleLookup } from '../../agent-harness/ports/session-roles';
 import { refuseNonOwnerTurns, storedAsker } from '../utils/turn-role-guard';
+import { keepChatScopeForMcp } from '../utils/mcp-chat-scope';
 import { forkConversation as forkConversationPrivately } from '../controller/session-fork.controller';
 import {
   grepRecords,
@@ -698,6 +699,7 @@ export function createConversationalRouter(container: Container): Router {
       ),
     ),
     harnessTurnRoleGuard,
+    keepChatScopeForMcp,
     defaultChatModel,
     chatTurn,
     turnRoleGuard,
@@ -1469,6 +1471,7 @@ export function createAgentConversationalRouter(container: Container): Router {
     ),
     agentModel,
     turnRoleGuard,
+    keepChatScopeForMcp,
     agentTurn,
     legacyAgentTurn,
     guards.authorize('send', 'agent'),
