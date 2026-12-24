@@ -12,7 +12,10 @@ the last line), and the figures are kept for ``/health``.
 A sleeping task cannot report a loop that never comes back, so a watchdog
 thread also checks how long ago the task last ran. Past ``stack_after`` it
 logs what the loop thread is executing at that moment, once per stall: the
-frame that is holding the loop.
+frame that is holding the loop. Past ``warn_after`` it takes that stack without
+logging it, and the lateness line of the same stall carries it. The thread looks
+once per ``interval``, so a stall that ends within one of ``warn_after`` may have
+no stack.
 
 Overhead: one wake-up per interval on the loop and one on the thread.
 
@@ -115,6 +118,11 @@ class LoopLagMonitor:
         self._pending_max = 0.0
         self._last_warned: float | None = None
         self._stall_reported = False
+        # Written by the watchdog: (the tick the stall follows, seconds late when read, stack). The tick
+        # says which stall it is of, so one stored after its stall ended is never shown for the next.
+        self._stall_sample: tuple[float, float, str] | None = None
+        # Loop thread only: the sample of the stall that the current tick ended.
+        self._ended_stall: tuple[float, float, str] | None = None
         # Loop thread only: when the sleeping tick is due (None while awake), and the late
         # wake-ups as (due, woke) pairs, oldest first.
         self._due: float | None = None
@@ -177,6 +185,8 @@ class LoopLagMonitor:
                 while self._holds and self._holds[0][1] < now - _HOLDS_HORIZON_SECONDS:
                     self._holds.popleft()
                 self._due = None
+                sample = self._stall_sample
+                self._ended_stall = sample if sample is not None and sample[0] == self._last_tick else None
                 self._last_tick = now
                 # The loop ran again, so the next stall gets its own stack.
                 self._stall_reported = False
@@ -250,15 +260,20 @@ class LoopLagMonitor:
             self._pending_max = lag
         if self._last_warned is not None and now - self._last_warned < self.warn_every:
             return
+        executing = ""
+        if self._ended_stall is not None:
+            _, held_for, stack = self._ended_stall
+            executing = f" After {held_for:.2f}s its thread was executing:\n{stack}"
         self.logger.warning(
             "Event loop %s lagged %.2fs (worst %.2fs over %d late wake-up(s) "
             "since the last report; threshold %.2fs). Everything on this loop "
-            "was stalled that long; look for blocking work, not slow I/O.",
+            "was stalled that long; look for blocking work, not slow I/O.%s",
             self.name,
             lag,
             self._pending_max,
             self._pending_count,
             self.warn_after,
+            executing,
         )
         self._last_warned = now
         self._pending_count = 0
@@ -267,29 +282,35 @@ class LoopLagMonitor:
     def check_stalled(self, now: float | None = None) -> bool:
         """Log the loop thread's stack if the loop has not run for ``stack_after``.
 
-        Returns True when a stack was logged. Called by the watchdog thread.
+        Past ``warn_after`` it also keeps one stack per stall for the line ``observe`` logs when the
+        loop runs again. Returns True when a stack was logged. Called by the watchdog thread.
         """
-        if self.stack_after is None or self._last_tick is None:
+        last_tick = self._last_tick
+        if self.stack_after is None or last_tick is None:
             return False
         now = self._clock() if now is None else now
-        silent_for = now - self._last_tick - self.interval
+        silent_for = now - last_tick - self.interval
+        sample = self._stall_sample
+        if silent_for >= self.warn_after and (sample is None or sample[0] != last_tick):
+            self._stall_sample = (last_tick, silent_for, self._loop_stack())
         if silent_for < self.stack_after or self._stall_reported:
             return False
         self._stall_reported = True
         self.stalls += 1
-        frame = sys._current_frames().get(self._loop_thread_id) if self._loop_thread_id else None
-        stack = (
-            "".join(traceback.format_stack(frame, limit=_STACK_FRAMES)).rstrip()
-            if frame is not None
-            else "<loop thread not found>"
-        )
         self.logger.warning(
             "Event loop %s has not run for %.1fs; it is executing:\n%s",
             self.name,
             silent_for,
-            stack,
+            self._loop_stack(),
         )
         return True
+
+    def _loop_stack(self) -> str:
+        """What the loop thread is executing right now."""
+        frame = sys._current_frames().get(self._loop_thread_id) if self._loop_thread_id else None
+        if frame is None:
+            return "<loop thread not found>"
+        return "".join(traceback.format_stack(frame, limit=_STACK_FRAMES)).rstrip()
 
     def _watch(self) -> None:
         while not self._stop.wait(self.interval):
