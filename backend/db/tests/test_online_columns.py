@@ -89,6 +89,7 @@ def test_graph_nodes_rv_is_added_online_outside_the_upgrade_transaction(db):
     holder = psycopg.connect(host="127.0.0.1", port=cluster.port, user="postgres", dbname=name)
     holder.execute("SELECT count(*) FROM graph.nodes")            # the reader's lock, held until the commit below
     refused: list[str] = []
+    reads: list[int] = []
     stop = threading.Event()
 
     def poll() -> None:
@@ -97,6 +98,7 @@ def test_graph_nodes_rv_is_added_online_outside_the_upgrade_transaction(db):
             while not stop.is_set():
                 try:
                     c.execute("SELECT count(*) FROM graph.nodes").fetchone()
+                    reads.append(1)
                 except psycopg.errors.LockNotAvailable as exc:
                     refused.append(str(exc).splitlines()[0])
                 time.sleep(0.05)
@@ -114,6 +116,8 @@ def test_graph_nodes_rv_is_added_online_outside_the_upgrade_transaction(db):
         poller.join()
     assert proc.returncode == 0, out
     assert "column graph.nodes.rv: added online" in out, out
+    # an upgrade that finished before the poller's first read would show nothing about readers
+    assert reads, "the poller completed no read during the upgrade"
     assert refused == [], refused
     with connect(cluster, name) as c:
         assert _rv(c)

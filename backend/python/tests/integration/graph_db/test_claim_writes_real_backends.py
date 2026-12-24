@@ -408,6 +408,19 @@ async def test_a_read_to_compare_and_set_never_returns_half_of_a_write(graph) ->
     assert torn == [], torn[:5]
 
 
+async def _until_blocked_on_lock(provider: Neo4jProvider, marker: str, timeout_s: float = 30.0) -> None:
+    """Return once a Neo4j transaction running a query that names ``marker`` reports it is blocked by another."""
+    deadline = asyncio.get_running_loop().time() + timeout_s
+    while True:
+        rows = await provider.client.execute_query(
+            "SHOW TRANSACTIONS YIELD currentQuery, status WHERE status STARTS WITH 'Blocked' AND currentQuery CONTAINS $marker "
+            "RETURN count(*) AS blocked", parameters={"marker": marker})
+        if rows and rows[0]["blocked"]:
+            return
+        assert asyncio.get_running_loop().time() < deadline, "the read never waited on the held record"
+        await asyncio.sleep(0.05)
+
+
 async def test_a_claim_writer_reading_while_another_write_holds_the_record_loses_neither(graph) -> None:
     # The read lands while a write of the record is open; whichever version it returns, it returns whole, and Neo4j's
     # waits for the open write (its plain read would run past it, and one landing during the commit reads half of it).
@@ -420,9 +433,12 @@ async def test_a_claim_writer_reading_while_another_write_holds_the_record_loses
             key, RECORDS, {claims.SOURCE_ATTRIBUTES: encode_map({f"{org}/held": 1})}, transaction=held)
         read = asyncio.create_task(provider.get_nodes_to_compare_and_set(RECORDS, [key]))
         writer = asyncio.create_task(_until_written(provider, key, _adding(f"{org}/after", 2), "w"))
-        await asyncio.sleep(1.0)
         if isinstance(provider, Neo4jProvider):
+            # Seen waiting on the held record's lock, not just slow to start: only then does the commit below meet it mid-read.
+            await _until_blocked_on_lock(provider, "matchLock")
             assert not read.done()
+        else:
+            await asyncio.sleep(0)
     except BaseException:
         await provider.rollback_transaction(held)
         raise

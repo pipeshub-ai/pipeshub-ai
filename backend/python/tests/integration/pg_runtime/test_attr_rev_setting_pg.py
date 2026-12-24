@@ -45,6 +45,9 @@ async def test_every_unit_carries_the_code_switch(monkeypatch: pytest.MonkeyPatc
 
 async def _start_with_role_default(monkeypatch: pytest.MonkeyPatch, role: str | None, value: str, *, switch: bool) -> None:
     """Start a KernelDB while ``role`` (None: the app's own login) has ``value`` as its default in the test database."""
+    # Both before any connection: without the runtime URL the role and database below would be "None" and "".
+    if not URL:
+        missing("PG_RUNTIME_TEST_URL is not set")
     if not ADMIN_URL:
         missing("PG_ADMIN_URL is not set")
     monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", switch)
