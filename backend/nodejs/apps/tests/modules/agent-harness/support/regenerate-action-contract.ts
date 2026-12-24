@@ -4,6 +4,7 @@
  * transaction, and the stored turn is as it was.
  */
 import { expect } from 'chai';
+import { makeOrgContext, runWithOrgContext } from '../../../../src/libs/context/orgContext';
 import { BadRequestError, ConflictError } from '../../../../src/libs/errors/http.errors';
 import { refuseRepeatedAction } from '../../../../src/modules/agent-harness/application/started-actions';
 import { HarnessRun, StoreClock } from '../../../../src/modules/agent-harness/domain/execution';
@@ -48,7 +49,7 @@ export function describeRegenerateActionContract(
       admitted: HarnessRun,
       calls: ReturnType<typeof workerEvent>[],
       transition: Record<string, unknown>,
-      outcome = 'answered',
+      answer: Record<string, unknown> | null = {},
     ): Promise<void> => {
       const run = await h.claim(admitted);
       await h.service.commit({
@@ -60,11 +61,15 @@ export function describeRegenerateActionContract(
         fence: run.fence,
         events: [
           ...calls,
-          workerEvent(
-            'x.pipeshub.answer.finalized',
-            { outcome, answer: 'Done.', partTexts: ['Done.'], citations: [], confidence: null },
-            { critical: false },
-          ),
+          ...(answer === null
+            ? []
+            : [
+                workerEvent(
+                  'x.pipeshub.answer.finalized',
+                  { outcome: 'answered', answer: 'Done.', partTexts: ['Done.'], citations: [], confidence: null, ...answer },
+                  { critical: false },
+                ),
+              ]),
         ],
         legacyEvents: [],
         transition: transition as never,
@@ -75,10 +80,14 @@ export function describeRegenerateActionContract(
     /** A turn ended with `calls` in its journal, and what generating its answer again gives. */
     const again = async (
       calls: ReturnType<typeof workerEvent>[],
-      options: { transition?: Record<string, unknown>; outcome?: string; before?: (run: HarnessRun) => Promise<void> } = {},
+      options: {
+        transition?: Record<string, unknown>;
+        answer?: Record<string, unknown> | null;
+        before?: (run: HarnessRun) => Promise<void>;
+      } = {},
     ) => {
       const { run, sessionId } = await h.admit();
-      await finish(run, calls, options.transition ?? { status: 'completed', outcome: 'answer' }, options.outcome);
+      await finish(run, calls, options.transition ?? { status: 'completed', outcome: 'answer' }, options.answer);
       await options.before?.(run);
       const before = await backend.rows(run.orgId, sessionId);
       const result = await h
@@ -98,7 +107,18 @@ export function describeRegenerateActionContract(
     it('is refused for a failed run too: Try again would act again', async () => {
       const { result, before, after } = await again([intent('write', 'external')], {
         transition: { status: 'failed', errorType: 'model_failed' },
-        outcome: 'error',
+        // What the worker writes for a failed model call: it makes the stored row an `error` answer.
+        answer: { outcome: 'error', confidence: 'Low', answerMatchType: 'Error', errorCode: 'model_failed' },
+      });
+      expect(before.at(-1)?.type).to.equal('error');
+      expect(result).to.be.instanceOf(BadRequestError);
+      expect(after).to.deep.equal(before);
+    });
+
+    it('is refused for a run that failed without an answer', async () => {
+      const { result, before, after } = await again([intent('write', 'external')], {
+        transition: { status: 'failed', errorType: 'worker_lost' },
+        answer: null,
       });
       expect(before.at(-1)?.type).to.equal('error');
       expect(result).to.be.instanceOf(BadRequestError);
@@ -123,10 +143,16 @@ export function describeRegenerateActionContract(
       const read = await backend.journal.readRun(run.orgId, run.runId, 0, 10, { types });
       expect(read.map((event) => event.type)).to.deep.equal(types);
       expect(read[1]?.data?.['effect']).to.equal('write');
+      // Bound as a request of the other organisation binds it, so the store itself has to keep the run from it.
       const other = h.newTenant().orgId;
-      expect(await backend.journal.readRun(other, run.runId, 0, 10, { types })).to.deep.equal([]);
-      const refused = await refuseRepeatedAction(backend.journal, other, { runId: run.runId }).catch((e: unknown) => e);
-      expect(refused, 'nothing of the other organisation is told').to.be.instanceOf(ConflictError);
+      await runWithOrgContext(makeOrgContext({ orgId: other, userId: 'u1', kind: 'user', source: 'jwt' }), async () => {
+        expect(await backend.journal.readRun(other, run.runId, 0, 10, { types })).to.deep.equal([]);
+        const refused = await refuseRepeatedAction(backend.journal, other, { runId: run.runId }).catch((e: unknown) => e);
+        expect(refused, 'nothing of the other organisation is told').to.be.instanceOf(ConflictError);
+        // A store that refuses to read for an organisation that is not the bound one never reads as "it ran nothing".
+        const crossed = await refuseRepeatedAction(backend.journal, run.orgId, { runId: run.runId }).catch((e: unknown) => e);
+        expect(crossed instanceof ConflictError || crossed instanceof BadRequestError).to.equal(true);
+      });
     });
   });
 }
