@@ -37,3 +37,6 @@ class Status(Enum):
     SELECTION_EMPTY = "selection_empty"
     # ``codeVectorScope: summary`` before the code files already indexed are marked for it (symbol_unit_kind): nothing was searched.
     CODE_VECTOR_SCOPE_NOT_READY = "code_vector_scope_not_ready"
+    # Every match was left out because storage could not say whether its stored text exists: nothing could be read. Not
+    # EMPTY_RESPONSE: nothing is known to be missing.
+    STORAGE_UNAVAILABLE = "storage_unavailable"
