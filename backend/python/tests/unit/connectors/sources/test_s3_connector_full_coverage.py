@@ -428,12 +428,16 @@ class TestS3EmptyPathSegments:
         processor.get_record_by_external_revision_id.assert_not_awaited()
         assert record.id != "other"
 
-    async def test_a_file_never_takes_over_a_folder_record_with_the_same_content(self, s3_connector) -> None:
+    @pytest.mark.parametrize("folder", [
+        {"mime_type": MimeTypes.FOLDER.value},
+        {"is_file": False, "mime_type": MimeTypes.UNKNOWN.value},
+    ], ids=["base-record", "typed-record"])
+    async def test_a_file_never_takes_over_a_folder_record_with_the_same_content(self, s3_connector, folder) -> None:
         # An empty file has the ETag every marker has; the folder record it matches is not its source.
         processor = s3_connector.data_entities_processor
         processor.get_record_by_external_id = AsyncMock(return_value=None)
         processor.get_record_by_external_revision_id = AsyncMock(return_value=MagicMock(
-            id="folder", external_record_id="bucket/a", mime_type=MimeTypes.FOLDER.value))
+            id="folder", external_record_id="bucket/a", **folder))
         s3_connector._still_in_bucket = AsyncMock(return_value=False)
 
         record, _ = await s3_connector._process_s3_object({"Key": "c.txt", "ETag": '"e"', "Size": 0}, "bucket")
