@@ -976,6 +976,7 @@
       "collectionExists": "Sie haben bereits eine Sammlung namens \"{{name}}\". Wählen Sie einen anderen Namen."
     },
     "sourcesNotReady": "Einige Quellen werden noch vorbereitet und sind noch nicht aufgeführt ({{count}}). Versuchen Sie es gleich noch einmal.",
+    "fewerThanOverview": "Diese Liste ist kürzer als die Zahl beim Connector, weil einige Datensätze an Orten liegen, die Ihr Konto nicht öffnen kann.",
     "sourcePreparing": "Diese Quelle wird vorbereitet… Ihre Einträge erscheinen hier gleich.",
     "selectionActionsNotice": "Zuerst indexieren",
     "selectionActionsNoticeEnterprise": "Auszuwählen, welche markierten Elemente zuerst indexiert werden, ist Teil der Enterprise Edition.",
@@ -2022,6 +2023,7 @@
       "downloadFile": "{{name}} herunterladen"
     },
     "deleteChatArtifactsNote": "Dateien, die der Assistent in diesem Chat erstellt hat, werden ebenfalls gelöscht.",
+    "sourcesSettingUp": "Wird noch eingerichtet: {{sources}}. Antworten enthalten eventuell noch nicht alles aus diesen Quellen.",
     "noResultsFor": "Keine Ergebnisse für „{{query}}“",
     "matchedByName": "Nach Name gefunden",
     "contentNotIndexedYet": "Inhalt noch nicht indexiert",
@@ -2066,6 +2068,8 @@
       "keysHintTick": "↑ ↓ zum Wechseln · Eingabe zum Auswählen · Alt+Eingabe zum Ankreuzen · → öffnet eine Quelle · Esc zum Schließen",
       "tooManySources": "Eine Nachricht kann bis zu {{max}} Quellen nennen. Entfernen Sie einige und senden Sie erneut.",
       "projectFiles": "Projektdateien",
+      "internalSearchOff": "Die interne Suche ist aus, daher werden die gewählten Quellen nicht durchsucht.",
+      "internalSearchTurnOn": "Interne Suche einschalten",
       "notInProject": "Nicht in diesem Projekt, daher nicht gesendet: {{names}}",
       "projectSourcesFailed": "Einige Projektquellen konnten nicht geladen werden.",
       "someSourcesNotSearched": "Einige Quellen wurden nicht durchsucht. Öffnen Sie eine Quelle, um darin zu suchen."
@@ -2104,6 +2108,8 @@
       "description": "Prüfen Sie den Link oder fragen Sie die Person, die ihn geteilt hat.",
       "back": "Zurück zu den Chats"
     },
+    "loadOlderMessages": "Ältere Nachrichten laden",
+    "loadOlderMessagesFailed": "Ältere Nachrichten konnten nicht geladen werden. Versuchen Sie es erneut.",
     "latestMessages": "Neueste Nachrichten",
     "questionRail": "Fragen in diesem Chat",
     "sendFeedback": "Feedback senden",
@@ -2578,6 +2584,8 @@
         "successDescriptionCount_other": "{{count}} Benutzer wurden eingeladen",
         "alreadyMembersSkipped_one": "{{count}} Adresse gehört bereits einem Mitglied, daher wurde keine Einladung gesendet.",
         "alreadyMembersSkipped_other": "{{count}} Adressen gehören bereits Mitgliedern, daher wurden keine Einladungen gesendet.",
+        "noSeatsTitle": "Nicht alle wurden eingeladen",
+        "noSeatsDescription": "Für die noch aufgeführten Adressen war kein Platz frei. Senden Sie erneut, sobald Benutzer entfernt oder Plätze hinzugefügt wurden.",
         "alreadyMembersTitle": "Bereits Mitglieder – keine Einladungen gesendet",
         "alreadyMembersDescription_one": "Diese Adresse gehört bereits einem aktiven Mitglied.",
         "alreadyMembersDescription_other": "Jede Adresse gehört bereits einem aktiven Mitglied.",
@@ -3272,6 +3280,8 @@
         "indexingRoleDescription": "Modell für Dokumentzusammenfassung, Klassifizierung und Datenextraktion während der Indizierung. Ein kleineres, kostengünstigeres Modell reduziert Kosten.",
         "indexingRoleAssigned": "Verwende {{model}} für die Indizierung",
         "indexingRoleFallback": "Nicht gesetzt – fällt auf Ihr Abfragemodell zurück.",
+        "noImageReader": "Kein konfiguriertes Modell kann Bilder lesen, daher beschreibt kein Modell Bilder und liest keine gescannten Seiten oder Bilddateien. Fügen Sie ein Modell mit aktiviertem Multimodal hinzu und wählen Sie es als Indexierungsmodell.",
+        "imageReaderOther": "Bilder und gescannte Seiten liest {{model}}, weil das Indexierungsmodell keine Bilder lesen kann.",
         "requiredHint": "Bitte wählen Sie das Verhalten des Indizierungsmodells, um fortzufahren.",
         "useDefaultModel": "Wie Abfragemodell",
         "selectModel": "Modell auswählen",
@@ -5045,6 +5055,177 @@
           }
         }
       },
+      "progress": {
+        "label": "Status",
+        "removing": "Dieser Konnektor wird entfernt…",
+        "off": "Aus. Es wird nichts synchronisiert.",
+        "queued": "Wartet auf einen freien Synchronisierungsplatz",
+        "notSyncedYet": "Noch nicht synchronisiert",
+        "noSyncRecorded": "Durchsuchbar · der Verlauf beginnt mit der nächsten Synchronisierung",
+        "upToDate": "Aktuell",
+        "upToDateAgo": "Aktuell · synchronisiert {{time}}",
+        "withFailures": "{{base}} · nicht indiziert: {{n, number}}",
+        "lastFailed": "Letzte Synchronisierung fehlgeschlagen: {{reason}}",
+        "skipped": "Letzte Synchronisierung übersprungen: Die Desktop-App war nicht verbunden",
+        "stopped": "Letzte Synchronisierung wurde vor dem Ende angehalten",
+        "partial": "Letzte Synchronisierung abgeschlossen, aber nicht alles wurde erfasst",
+        "stoppedAfterFailure": "Letzte Synchronisierung wurde angehalten. Die davor ist fehlgeschlagen: {{reason}}",
+        "approximate": "Diese Synchronisierung ist zu groß, um jedes Element genau zu zählen. Deshalb werden keine Zahlen angezeigt.",
+        "viewRecords": "Datensätze anzeigen",
+        "run": {
+          "starting": "Lesen aus {{source}} wird gestartet",
+          "people": "Personen und Gruppen werden aus {{source}} gelesen",
+          "containers": "Zu lesende Bereiche in {{source}} werden ermittelt · Orte bisher: {{containers, number}}",
+          "content": "Lesen aus {{source}} · gefunden: {{found, number}} · neu oder geändert: {{changed, number}}",
+          "finishing": "Abschluss: Was {{source}} nicht mehr enthält, wird entfernt",
+          "units": "Lesen aus {{source}} · {{unitName}}: {{done, number}} von {{total, number}} · gefunden: {{found, number}}",
+          "ofTotal": "Lesen aus {{source}} · {{found, number}} von {{total, number}}",
+          "throttled": "Pausiert: {{source}} hat um langsameres Lesen gebeten · weiter ca. {{time}}",
+          "stalled": "Seit {{n, number}} Min. kein Fortschritt. Die Quelle ist eventuell langsam oder nicht erreichbar."
+        },
+        "indexing": {
+          "left": "Wird durchsuchbar gemacht · verbleibend: {{n, number}}",
+          "leftWithEta": "Wird durchsuchbar gemacht · verbleibend: {{n, number}} · {{eta}}",
+          "inLine": "Warten auf Indizierung: {{n, number}}. Derzeit wird keines davon indiziert.",
+          "inLineHelp": "Die Indizierung wird mit anderen Konnektoren geteilt. Diese Elemente warten möglicherweise, bis andere Aufgaben erledigt sind."
+        },
+        "eta": {
+          "underMinute": "weniger als eine Minute",
+          "minutes": "ca. {{n, number}} Min.",
+          "hours": "ca. {{n, number}} Std.",
+          "longer": "mehrere Stunden",
+          "unknown": "Noch keine Schätzung"
+        },
+        "duration": {
+          "underMinute": "unter einer Minute",
+          "minutes": "{{n, number}} Min."
+        },
+        "stage": {
+          "reading": "Lesen aus {{source}}"
+        },
+        "count": {
+          "found": "Gefunden",
+          "changed": "Neu oder geändert",
+          "unchanged": "Unverändert",
+          "removed": "Entfernt",
+          "filtered": "Durch Filter ausgeschlossen",
+          "failed": "Nicht indiziert"
+        },
+        "units": {
+          "user": "Personen",
+          "mailbox": "Postfächer",
+          "drive": "Laufwerke",
+          "site": "Websites",
+          "bucket": "Buckets",
+          "share": "Freigaben",
+          "channel": "Kanäle",
+          "space": "Bereiche",
+          "project": "Projekte",
+          "repository": "Repositorys",
+          "table": "Tabellen",
+          "feed": "Feeds",
+          "page": "Seiten",
+          "container": "Container",
+          "folder": "Ordner",
+          "item": "Elemente"
+        },
+        "attention": {
+          "title": "Erfordert Aufmerksamkeit"
+        },
+        "records": {
+          "title": "Datensätze",
+          "viewAll": "Alle Datensätze anzeigen",
+          "searchable": "Durchsuchbar",
+          "ofTotal": "von {{total, number}} Datensätzen",
+          "indexing": "Wird indiziert",
+          "notIndexed": "Nicht indiziert",
+          "byType": "Nach Typ",
+          "showDetails": "Details anzeigen",
+          "hideDetails": "Details ausblenden"
+        },
+        "actions": {
+          "syncNow": "Jetzt synchronisieren",
+          "reindexFailed": "Fehlgeschlagene neu indizieren ({{n, number}})",
+          "manualIndex": "Manuell indizieren ({{n, number}})"
+        },
+        "list": {
+          "showAll": "Alle {{n, number}} anzeigen",
+          "showFewer": "Weniger anzeigen"
+        },
+        "notIndexed": {
+          "title": "Nicht indiziert – wegen Einstellungen oder der Art des Inhalts"
+        },
+        "status": {
+          "FAILED": "Konnte nicht indiziert werden",
+          "ENABLE_MULTIMODAL_MODELS": "Benötigt ein KI-Modell, das Bilder lesen kann",
+          "AUTO_INDEX_OFF": "Nur manuelle Indizierung",
+          "FILE_TYPE_NOT_SUPPORTED": "Dateityp nicht unterstützt",
+          "EMPTY": "Leer",
+          "SKIPPED": "Übersprungen",
+          "PAUSED": "Pausiert",
+          "PASSWORD_PROTECTED": "Passwortgeschützt"
+        },
+        "history": {
+          "title": "Letzte Synchronisierungen",
+          "full": "Vollständige Synchronisierung",
+          "quick": "Synchronisierung",
+          "line": "{{kind}} · {{trigger}} · {{time}}",
+          "counts": "gefunden: {{found, number}} · neu oder geändert: {{changed, number}}",
+          "removed": "entfernt: {{removed, number}}"
+        },
+        "trigger": {
+          "manual": "manuell gestartet",
+          "schedule": "geplant",
+          "enable": "Konnektor eingeschaltet",
+          "startup": "nach einem Neustart",
+          "resume": "nach einem Neustart fortgesetzt",
+          "follow_up": "angefordert, während eine andere Synchronisierung lief",
+          "unknown": "gestartet"
+        },
+        "error": {
+          "detail": "Details: {{detail}}",
+          "auth": {
+            "title": "{{source}} hat die Anmeldung abgelehnt",
+            "action": "Verbinden Sie das Konto in den Einstellungen dieses Konnektors erneut. Wenn es weiterhin fehlschlägt, muss eventuell ein Admin die App oder ihre Berechtigungen genehmigen."
+          },
+          "permission": {
+            "title": "PipesHub hat keinen Zugriff auf einen Teil von {{source}}",
+            "action": "Geben Sie dem verbundenen Konto Zugriff auf alles, was dieser Konnektor lesen soll, und synchronisieren Sie dann erneut."
+          },
+          "rate_limit": {
+            "title": "{{source}} hat die Lesegeschwindigkeit begrenzt",
+            "action": "Im Moment ist nichts zu tun: Die nächste Synchronisierung macht weiter. Wenn das häufiger passiert, synchronisieren Sie seltener."
+          },
+          "network": {
+            "title": "{{source}} war nicht erreichbar",
+            "action": "Prüfen Sie, ob {{source}} von dort erreichbar ist, wo PipesHub läuft, und synchronisieren Sie dann erneut."
+          },
+          "source_unavailable": {
+            "title": "Bei {{source}} ist ein Problem aufgetreten",
+            "action": "Das ist meist nur vorübergehend. Synchronisieren Sie in ein paar Minuten erneut."
+          },
+          "not_found": {
+            "title": "Etwas, das dieser Konnektor liest, gibt es in {{source}} nicht mehr",
+            "action": "Prüfen Sie die Einstellungen des Konnektors: Ein ausgewählter Ordner, eine Website oder ein Projekt wurde eventuell entfernt oder umbenannt."
+          },
+          "config": {
+            "title": "Die Einstellungen des Konnektors müssen geprüft werden",
+            "action": "Öffnen Sie die Einstellungen des Konnektors, prüfen Sie Adresse und Optionen und synchronisieren Sie dann erneut."
+          },
+          "incomplete": {
+            "title": "Ein Teil von {{source}} konnte nicht gelesen werden",
+            "action": "Alles andere wurde synchronisiert. Die nächste Synchronisierung versucht den fehlenden Teil erneut."
+          },
+          "interrupted": {
+            "title": "PipesHub wurde während der Synchronisierung neu gestartet",
+            "action": "Die Synchronisierung läuft von selbst erneut: zum nächsten geplanten Termin oder sofort, wenn es eine vollständige Synchronisierung war."
+          },
+          "unknown": {
+            "title": "Etwas ist schiefgelaufen",
+            "action": "Synchronisieren Sie erneut. Wenn es weiterhin fehlschlägt, prüfen Sie die Einstellungen des Konnektors oder wenden Sie sich an Ihren Admin."
+          }
+        }
+      },
       "teamVisibilityDialog": {
         "title": "Alle in Ihrer Organisation sehen diese Daten",
         "noPermissions": "Der {{name}}-Connector wendet keine Berechtigungen an. Alles, was ein Team-Connector synchronisiert, kann von allen in Ihrer Organisation durchsucht werden.",
@@ -6195,7 +6376,9 @@
         "title": "Der Suchindex passt nicht in den Arbeitsspeicher der Vektordatenbank",
         "message": "Der Suchindex braucht etwa {{needed}} GB Arbeitsspeicher, um schnell zu bleiben; die Vektordatenbank hat etwa {{available}} GB. Suchen lesen deshalb von der Festplatte und werden noch langsamer, wenn mehrere gleichzeitig laufen.",
         "messageHost": "Der Suchindex braucht etwa {{needed}} GB Arbeitsspeicher, um schnell zu bleiben; der Server der Vektordatenbank hat insgesamt nur etwa {{available}} GB. Suchen lesen deshalb von der Festplatte und werden noch langsamer, wenn mehrere gleichzeitig laufen.",
-        "guide": "Leitfaden zur Größe der Vektordatenbank"
+        "guide": "Leitfaden zur Größe der Vektordatenbank",
+        "layoutColdTitle": "Ein Teil des Suchindex wird von der Festplatte gelesen",
+        "layoutColdMessage": "Ein Teil dessen, was jede Suche liest, liegt auf der Festplatte. Suchen sind daher langsamer als nötig. Der Leitfaden zur Dimensionierung erklärt, wie er im Arbeitsspeicher bleibt."
       }
     },
     "tenants": {
@@ -7059,6 +7242,7 @@
       },
       "notForProduction": "Nicht für den Produktivbetrieb",
       "unlimitedSeats": "Unbegrenzt",
+      "seatsInUse": "{{used}} von {{seats}} belegt",
       "fields": {
         "type": "Plan",
         "licensee": "Lizenziert für",
@@ -7141,6 +7325,9 @@
         "seatsChanged": "Plätze geändert.",
         "seatsGoDown": "Ab {{date}} beträgt die Zahl der Benutzer {{seats}}. Bis dahin behalten Sie die bezahlten Plätze.",
         "seatsHint": "Mehr Benutzer: Die Differenz für den restlichen Zeitraum wird sofort berechnet. Weniger Benutzer: gilt ab der nächsten Verlängerung, ohne Gutschrift.",
+        "seatsHintCancelled": "Dieses Abonnement endet am {{date}}, daher gibt es keine Verlängerung, ab der eine niedrigere Zahl gelten könnte. Mehr Benutzer: Die Differenz für den restlichen Zeitraum wird sofort berechnet.",
+        "seatsRenewalShort": "Derzeit belegen {{used}} Personen einen Platz, ab dem {{date}} sind aber nur {{seats}} abgedeckt. Entfernen Sie vorher Benutzer oder wählen Sie eine höhere Zahl. Andernfalls können keine neuen Benutzer mehr hinzugefügt werden, und die kostenpflichtigen Funktionen werden 14 Tage später abgeschaltet.",
+        "seatsTooMany": "Für mehr als {{max}} Benutzer schreiben Sie an {{email}}.",
         "manageSubscription": "Abonnement verwalten",
         "subscriptionLoadFailed": "Das Abonnement konnte nicht gelesen werden. Der Schlüssel hier funktioniert weiter; versuchen Sie es später erneut.",
         "errors": {
@@ -7163,6 +7350,7 @@
           "seats_in_use": "Mehr Personen haben bereits einen Platz. Wählen Sie eine größere Zahl oder entfernen Sie zuerst Personen.",
           "payment_failed": "Die Karte wurde abgelehnt, daher hat sich nichts geändert. Aktualisieren Sie sie unter Abonnement verwalten.",
           "subscription_not_active": "Das Abonnement ist nicht aktiv. Klären Sie das zuerst unter Abonnement verwalten.",
+          "subscription_cancelled": "Dieses Abonnement ist gekündigt, daher gibt es keine Verlängerung, ab der eine niedrigere Zahl gelten könnte.",
           "license_expired": "Der Schlüssel hier ist abgelaufen. Er wird bei der nächsten täglichen Aktualisierung ersetzt, oder öffnen Sie Abonnement verwalten.",
           "license_revoked": "Dieses Abonnement wurde widerrufen.",
           "rate_limited": "Zu viele Anfragen. Warten Sie eine Minute und versuchen Sie es erneut.",
@@ -9470,6 +9658,9 @@
     "editedByYou": "Von Ihnen bearbeitet",
     "unknownOrigin": "Das stammt aus Inhalten unbekannter Herkunft. Nur Sie sehen es, und es wird erst verwendet, wenn Sie es akzeptieren.",
     "followedOutsideContent": "Das wurde vorgeschlagen, nachdem der Assistent Inhalte von außerhalb Ihrer Organisation gelesen hat, etwa eine Webseite oder eine externe E-Mail. Prüfen Sie, ob Sie das wirklich möchten, bevor Sie es akzeptieren.",
+    "targetChanged": "Die Erinnerung, die hiermit korrigiert wird, wurde geändert, nachdem dies vorgeschlagen wurde. Wenn Sie es akzeptieren, ersetzt es die aktuelle Version.",
+    "targetChangedTo": "Die Erinnerung, die hiermit korrigiert wird, wurde geändert, nachdem dies vorgeschlagen wurde. Wenn Sie es akzeptieren, ersetzt es die aktuelle Version: „{{content}}“.",
+    "targetDeleted": "Die Erinnerung, die hiermit korrigiert wird, wurde gelöscht, nachdem dies vorgeschlagen wurde. Wenn Sie es akzeptieren, wird es als neue Erinnerung gespeichert.",
     "status": {
       "pending": "Noch nicht geprüft",
       "proposed": "Wartet auf Prüfung",
@@ -9506,7 +9697,8 @@
       "notReviewable": "Diese Erinnerung wurde bereits geprüft.",
       "policyInvalid": "Prüfen Sie die Erinnerungseinstellungen.",
       "replaceUnknown": "Diese Erinnerung kann hier nicht ersetzt werden.",
-      "forgetNotApproved": "Diese Erinnerung wurde nicht vergessen: Deine Zustimmung zu dieser Anfrage konnte nicht bestätigt werden. Du kannst sie hier löschen."
+      "forgetNotApproved": "Diese Erinnerung wurde nicht vergessen: Deine Zustimmung zu dieser Anfrage konnte nicht bestätigt werden. Du kannst sie hier löschen.",
+      "changed": "Diese Erinnerung wurde inzwischen geändert. Laden Sie neu, um die aktuelle Version zu sehen."
     },
     "notSaving": "Der Agent speichert keine neuen Erinnerungen, solange der dauerhafte Agent-Chat ausgeschaltet ist. Sie können Gespeichertes hier weiterhin prüfen, bearbeiten und löschen."
   },
@@ -11851,8 +12043,9 @@
     "graceKeyWithoutSync": "Ihr Lizenzschlüssel gilt ab {{start}}, umfasst aber nicht das Übernehmen von Zugriffsrechten aus Quellen. Dank der Kulanzzeit nach dem Upgrade übernehmen unternehmensweite Connectors bis {{date}} weiter Zugriffsrechte aus ihren Quellen. Danach werden sie auf die Personen beschränkt, die sie erstellt haben, auch nach dem Start des Schlüssels. Es wird nichts gelöscht.",
     "graceKeyEnded": "Ihr Lizenzschlüssel ist am {{ended}} abgelaufen. Dank der Kulanzzeit nach dem Upgrade übernehmen unternehmensweite Connectors bis {{date}} weiter Zugriffsrechte aus ihren Quellen. Danach werden sie ohne neuen Schlüssel auf die Personen beschränkt, die sie erstellt haben. Es wird nichts gelöscht.",
     "openLicensePage": "Lizenzeinstellungen öffnen",
-    "seatsOver": "Ihre Installation hat {{used}} aktive Benutzer; Ihre Lizenz deckt {{seats}} ab. Ab dem {{date}} können keine neuen Benutzer mehr hinzugefügt werden, und die kostenpflichtigen Funktionen werden abgeschaltet.",
-    "seatsRefusing": "Ihre Installation hat mehr Benutzer, als die Lizenz abdeckt. Es können keine neuen Benutzer hinzugefügt werden, und die kostenpflichtigen Funktionen sind abgeschaltet, bis Sie Benutzer entfernen oder einen Schlüssel für mehr Benutzer installieren.",
+    "seatsFull": "Alle {{seats}} Plätze Ihrer Lizenz sind belegt, eingeladene und deaktivierte Benutzer mitgezählt. Um weitere hinzuzufügen, buchen Sie Plätze hinzu oder entfernen Sie Benutzer.",
+    "seatsOver": "Ihre Installation hat {{used}} Benutzer, eingeladene und deaktivierte mitgezählt; Ihre Lizenz deckt {{seats}} ab. Es können keine neuen Benutzer hinzugefügt werden, und die kostenpflichtigen Funktionen werden am {{date}} abgeschaltet.",
+    "seatsRefusing": "Ihre Installation hat mehr Benutzer, als die Lizenz abdeckt. Es können keine neuen Benutzer hinzugefügt werden, und die kostenpflichtigen Funktionen sind abgeschaltet, bis Sie Benutzer entfernen (Deaktivieren gibt keinen Platz frei) oder einen Schlüssel für mehr Benutzer installieren.",
     "syncEndingKeyEnded": "Ihr Lizenzschlüssel ist am {{ended}} abgelaufen. Dank seiner Kulanzzeit übernehmen unternehmensweite Konnektoren bis {{date}} weiter Zugriffsrechte aus ihren Quellen. Danach werden sie ohne neuen Schlüssel auf die Personen beschränkt, die sie erstellt haben. Es wird nichts gelöscht.",
     "syncEndingKeyEnds": "Ihr Lizenzschlüssel läuft am {{ended}} ab. Mit seiner Kulanzzeit übernehmen unternehmensweite Konnektoren bis {{date}} weiter Zugriffsrechte aus ihren Quellen. Danach werden sie ohne neuen Schlüssel auf die Personen beschränkt, die sie erstellt haben. Es wird nichts gelöscht."
   },
