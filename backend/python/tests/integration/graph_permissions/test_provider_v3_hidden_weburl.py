@@ -36,7 +36,8 @@ pytestmark = pytest.mark.integration
 APP = "hw-app"
 HIDDEN_LINK = "https://console.example.com/bucket/hidden.pdf"
 SHOWN_LINK = "https://drive.example.com/shown.pdf"
-FILE = {"record_type": "FILE", "connector_id": APP, "mimeType": "application/pdf"}
+# Records of the S3 app, named as its connector writes them (the link rule checks the name against the app).
+FILE = {"record_type": "FILE", "connector_id": APP, "connectorName": "S3", "mimeType": "application/pdf"}
 
 
 def _graph() -> tuple[list, list]:

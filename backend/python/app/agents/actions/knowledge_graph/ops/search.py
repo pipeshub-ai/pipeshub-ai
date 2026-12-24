@@ -50,6 +50,7 @@ from app.agents.actions.knowledge_graph.ops.people_args import with_people_claus
 from app.agents.actions.knowledge_graph.ops.results import (
     compose_result_tail,
     dedupe_append_final_results,
+    dedupe_append_tool_records,
     tool_output,
 )
 from app.agents.actions.knowledge_graph.ops.scope import (
@@ -1098,6 +1099,8 @@ async def _execute_search(
                 **({"scope_flights": scope_flights} if scope_flights is not None else {}),
                 **({"code_vector_scope": scope} if (scope := state.get("code_vector_scope")) else {}),
                 evidence_for=query,
+                # A hosted rerank keeps one search's count and a fan-out has one per source: no such plan is asked for.
+                **({"hosted_rerank": False} if fan_out_sources else {}),
             )
             if isinstance(result, dict) and result.get("evidencePlan") is not None:
                 evidence_plan = result["evidencePlan"]
@@ -1183,9 +1186,10 @@ async def _execute_search(
                         continue
                     any_success = True
                     incomplete = incomplete or raw.get("searchIncomplete") or None
+                    hits = raw.get("searchResults", [])
                     per_source.append(CollectionResults(
                         collection_name=f"source-{len(per_source)}",
-                        results=raw.get("searchResults", []),
+                        results=hits,
                     ))
                     attempt_map.update(raw.get("virtual_to_record_map", {}))
 
@@ -1541,14 +1545,7 @@ async def _execute_search(
         if not isinstance(live_virtual_map, dict):
             live_virtual_map = state["virtual_record_id_to_result"] = {}
         merge_into_records_map(live_virtual_map, shown_records)
-        existing_tool_records = state.get("tool_records")
-        if not isinstance(existing_tool_records, list):
-            existing_tool_records = []
-        existing_ids = {r.get("_id") for r in existing_tool_records if isinstance(r, dict)}
-        state["tool_records"] = existing_tool_records + [
-            r for r in shown_records.values()
-            if not (isinstance(r, dict) and r.get("_id") in existing_ids)
-        ]
+        state["tool_records"] = dedupe_append_tool_records(state.get("tool_records"), list(shown_records.values()))
         state["fetch_coverage"] = result_frame.coverage
         state["fetch_plan"] = result_frame.plan
 

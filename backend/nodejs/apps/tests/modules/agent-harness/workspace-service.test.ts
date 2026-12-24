@@ -51,11 +51,14 @@ const claims = (r: HarnessRun): AttemptClaims => ({
   workerId: r.workerId ?? '',
 });
 
-describeWorkspaceStoresContract('in-memory', async () => ({
-  repository: new InMemoryWorkspaceRepository(),
-  keys: new InMemoryWorkspaceKeyStore(),
-  writers: new InMemoryWorkspaceWriterStore(),
-}));
+describeWorkspaceStoresContract('in-memory', async () => {
+  const writers = new InMemoryWorkspaceWriterStore();
+  return {
+    repository: new InMemoryWorkspaceRepository(writers),
+    keys: new InMemoryWorkspaceKeyStore(),
+    writers,
+  };
+});
 
 describe('P3.2 workspace service', () => {
   let runs: Map<string, HarnessRun>;

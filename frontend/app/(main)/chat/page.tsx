@@ -97,7 +97,6 @@ import {
   useFeatureFlagsStore,
   selectProjectsEnabled,
   selectApiToolsetsEnabled,
-  selectAgentHarnessResumeEnabled,
   selectContinuePrivatelyEnabled,
 } from '@/lib/store/feature-flags-store';
 import { ApiToolsetsApi } from '@/app/(main)/workspace/api-toolsets/api';
@@ -1029,14 +1028,13 @@ function ChatContent() {
             : { conversationProjectId: projectIdOf(detail.conversation), conversationProjectOpen: askedInOpen }),
           pendingAskUserQuestion: unansweredAskUserQuestion,
         });
-        if (selectAgentHarnessResumeEnabled(useFeatureFlagsStore.getState())) {
-          void resumeActiveDurableRunForSlot(
-            activeSlotId,
-            historyAndShareAgentId ?? undefined,
-            convId,
-            detail.conversation.activeRunId,
-          );
-        }
+        // Not asked here whether runs are followed: the flags may not have answered yet, and this load runs only once.
+        void resumeActiveDurableRunForSlot(
+          activeSlotId,
+          historyAndShareAgentId ?? undefined,
+          convId,
+          detail.conversation.activeRunId,
+        );
       } catch (error) {
         if (!cancelled && generationOf() !== generation) {
           return retryStale(attempt);
@@ -1994,7 +1992,8 @@ function ChatContent() {
                       >
                         {agentDetail?.agent?.startMessage?.trim() || t('chat.greeting')}
                       </Text>
-                      <MemberWelcome />
+                      {/* Not true of a service agent, which does not search as the reader. */}
+                      {(!agentId || (agentDetail?.agent && agentDetail.agent.isServiceAccount !== true)) && <MemberWelcome />}
                     </Box>
                   </>
                 )}

@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.core import envelope
+from app.core.db.errors import ConnectionLost
 from app.core.envelope import derive_key, refresh_envelope, sign
 from app.core.org_context import OrgContext
 from app.services.messaging.config import StreamMessage
@@ -39,11 +40,12 @@ class _Queue:
         self.claimed_attempts = 1
         self.fail_admit = False
         self.fail_nack = False
+        self.accepted_at: float | None = None  # when the row was inserted: a new value or an admission leaves it as it is
         self.ack = AsyncMock()
 
     def claim(self, attempts: int | None = None) -> Delivery:
         self.claimed_attempts = attempts or self.claimed_attempts
-        return Delivery(TOPIC, 7, self.claimed_attempts, self.value, None, *self.admission)
+        return Delivery(TOPIC, 7, self.claimed_attempts, self.value, None, *self.admission, self.accepted_at)
 
     async def admit(self, group, d, ms, mac):  # noqa: ANN202
         if self.fail_admit:
@@ -251,6 +253,66 @@ async def test_a_failed_admission_write_stops_the_handler_and_the_delivery_is_re
     consumer._drive_indexing.assert_not_awaited()
     consumer._abandon.assert_not_awaited()
     assert [(n["refund"], "admission" in n["error"]) for n in queue.nacks] == [(False, True)]
+
+
+@pytest.mark.parametrize("error", [RuntimeError("bad stamp"), ConnectionLost("terminated", retry_safe=False)], ids=["failed write", "outage"])
+async def test_a_message_whose_admission_could_not_be_written_takes_it_along_when_it_is_handed_back(clock, monkeypatch, error: Exception) -> None:
+    """An outage hand-back signs the message again, and the row keeps the time it was inserted: without the admission the second wait
+    would find a signature made long after the queue took the message, and refuse it as stale."""
+    queue = _Queue(_signed(clock[0]))
+    queue.accepted_at = clock[0]
+    clock[0] += 600
+    first = _consumer(queue)
+    with monkeypatch.context() as failing:
+        failing.setattr(queue, "admit", AsyncMock(side_effect=error))
+        await first._settle(_claim(queue))
+    first._drive_indexing.assert_not_awaited()
+    assert queue.admits == [] and queue.nacks[-1]["admission"] == queue.admission
+
+    clock[0] += 2 * LIFETIME
+    second = _consumer(queue)
+    await second._settle(_claim(queue, attempts=2))
+    second._abandon.assert_not_awaited()
+    second._drive_indexing.assert_awaited_once()
+
+
+async def test_a_late_message_whose_admission_cannot_be_written_is_not_counted_as_refused(clock, monkeypatch) -> None:
+    counted: list[str] = []
+    monkeypatch.setattr(envelope.platform_events, "emit", lambda name, **_: counted.append(name))
+    queue = _Queue(_signed(clock[0]))
+    queue.accepted_at = clock[0]
+    clock[0] += 2 * LIFETIME
+    monkeypatch.setattr(queue, "admit", AsyncMock(side_effect=ConnectionLost("terminated", retry_safe=False)))
+    consumer = _consumer(queue)
+    await consumer._settle(_claim(queue))
+    consumer._abandon.assert_not_awaited()
+    assert "message.envelope.accepted_late" in counted
+    assert not {"message.envelope.rejected", "message.envelope.expired"} & set(counted)
+    assert queue.nacks[-1] == {**queue.nacks[-1], "refund": True, "reissued": False, "admission": queue.admission}
+
+
+async def test_a_handler_does_not_run_on_an_admission_the_precision_check_failed_to_write(clock) -> None:
+    """The check opens the message first and swallows the failure; the handler's own open must write the admission, not take it as written."""
+    queue = _Queue(_signed(clock[0]))
+    queue.fail_admit = True
+    consumer = _consumer(queue)
+    await consumer._settle(_claim(queue))
+    consumer._drive_indexing.assert_not_awaited()
+
+    queue = _Queue(_signed(clock[0]))
+    works = queue.admit
+    tries = iter([RuntimeError("bad stamp")])
+
+    async def fails_once(*args):  # noqa: ANN202
+        for error in tries:
+            raise error
+        return await works(*args)
+
+    queue.admit = fails_once
+    consumer = _consumer(queue)
+    await consumer._settle(_claim(queue))
+    consumer._drive_indexing.assert_awaited_once()
+    assert len(queue.admits) == 1
 
 
 async def test_a_retry_nack_renews_the_admission_and_leaves_the_message_alone(clock) -> None:

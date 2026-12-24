@@ -18,8 +18,8 @@ covers: [A] sign-in, [B] first sync, [C] unchanged sync, [D] changes, [E] access
   TC-ZDSIM-SYNC-005  An account with no Help Center: tickets still sync [M]
   TC-ZDSIM-SYNC-006  A second sync with nothing changed creates, removes and re-versions nothing [C]
   TC-ZDSIM-SYNC-007  The platform's full sync rebuilds the same records with the same ids, no duplicates [F]
-  TC-ZDSIM-SYNC-008  The seeded ticket and article of the live suite: name, web link, timestamps, tags, status, group,
-                     its grant, the assignee's identity, the article's title and section [B] (live 04-15)
+  TC-ZDSIM-SYNC-008  The seeded ticket and article of the live suite: name, web link, timestamps, no tags and no assignee,
+                     status, group, its grant, the assignee's identity, the article's title and section [B] (live 04-15)
   TC-ZDSIM-SYNC-009  The ticket stream holds the public comments and never an internal note; the article stream holds
                      the live body [J] (live 16-17)
   TC-ZDSIM-SYNC-010  The seeded ticket reaches completed indexing [K] (live 18)
@@ -112,8 +112,10 @@ class TestZendeskSimSync:
         assert record.source_created_at == _ms(ticket["created_at"])
         assert record.source_updated_at == _ms(ticket["updated_at"])
         typed = await graph_provider.get_typed_record_by_external_id(cid, "4")
-        assert set(typed.labels) == set(ticket["tags"])
-        assert typed.status.value == {"new": "NEW", "open": "OPEN", "pending": "PENDING", "hold": "BLOCKED",
+        # Zendesk shows tags and the assignee to agents only, and end users may read this ticket.
+        assert ticket["tags"] and ticket["assignee_id"], "the seeded ticket has nothing to leave out"
+        assert not typed.labels and not typed.assignee and not typed.assignee_email, typed
+        assert typed.status.value == {"new": "NEW", "open": "OPEN", "pending": "PENDING", "hold": "OPEN",
                                       "solved": "RESOLVED", "closed": "CLOSED"}[ticket["status"]]
         group = _source(w, f"/api/v2/groups/{ticket['group_id']}.json")["group"]
         stored = await graph_provider.get_record_group_by_external_id(cid, f"group_{group['id']}")

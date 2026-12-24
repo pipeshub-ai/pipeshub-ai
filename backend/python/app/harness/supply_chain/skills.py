@@ -9,12 +9,19 @@ keeps it), never a claim of the package.
 
 from __future__ import annotations
 
+import asyncio
+from collections import OrderedDict
 from typing import TYPE_CHECKING, Any, Final, Protocol, cast
 
 import yaml
 
 from harness_core.logs import HarnessLog
-from harness_core.skills.types import SkillBundleUnavailable
+from harness_core.skills.types import (
+    SkillBundleInvalid,
+    SkillBundleUnavailable,
+    skill_bundle_digest,
+    validate_skill_files,
+)
 from harness_core.supply_chain.skill_scan import scan_skill
 from harness_core.supply_chain.trust import (
     ArtefactKind,
@@ -24,13 +31,15 @@ from harness_core.supply_chain.trust import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Awaitable, Callable, Mapping
 
     from harness_core.engines.types import JsonValue
 
 IMPORTED: Final = "imported"
 # An imported skill the content scanner flags: held back until its content changes.
 CONTENT_FLAGGED: Final = "skill_content_flagged"
+# The policy could not decide (its records could not be read): not used, but not refused for what it holds either.
+REVIEW_UNREADABLE: Final = "review_unreadable"
 _AGENT_LOOP: Final = "agent-loop"
 _LOG = HarnessLog.named("app.harness.supply_chain")
 
@@ -58,6 +67,11 @@ class SkillUntrusted(SkillBundleUnavailable):
     def __init__(self, message: str, *, code: str) -> None:
         super().__init__(message)
         self.code = code
+
+    @property
+    def undecided(self) -> bool:
+        """Whether the check could not be made now, rather than refused the content."""
+        return self.code == REVIEW_UNREADABLE
 
 
 def _mapping(value: object) -> dict[str, object]:
@@ -100,8 +114,39 @@ def with_imported_source(content: str) -> str:
     return f"---\n{yaml.safe_dump(front, sort_keys=False)}---{parts[2]}"
 
 
+# Whether the content scanner flags a bundle, by its content digest. The scan depends on the content alone, so a result
+# never goes stale. A key is always computed here from the bytes that were scanned, never taken from a caller.
+_SCANS: OrderedDict[str, bool] = OrderedDict()
+_SCANS_MAX: Final = 4096
+
+
+def _scan(files: Mapping[str, bytes]) -> tuple[str | None, bool]:
+    try:
+        # The canonical paths: what the digest names and a run is given.
+        files = validate_skill_files(files)
+    except SkillBundleInvalid:
+        return None, bool(scan_skill(files))
+    digest = skill_bundle_digest(files)
+    known = _SCANS.get(digest)
+    return digest, bool(scan_skill(files)) if known is None else known
+
+
+async def _flagged(files: Mapping[str, bytes]) -> bool:
+    """Whether the scanner flags these files. Hashing and scanning run off the event loop: files can be megabytes."""
+    digest, flagged = await asyncio.to_thread(_scan, files)
+    if digest is not None:
+        _SCANS[digest] = flagged
+        _SCANS.move_to_end(digest)
+        while len(_SCANS) > _SCANS_MAX:
+            _ = _SCANS.popitem(last=False)
+    return flagged
+
+
 class SkillAdmission(Protocol):
-    """Whether an imported skill's exact content may be used (``edition_config.skill_admission``)."""
+    """Whether an imported skill's exact content may be used (``edition_config.skill_admission``).
+
+    A policy may also have ``verdict_by_digest`` (``verdict`` without the files; None: it needs them), which spares
+    reading a skill's files at every chat start. Without it, ``verdict`` is always given all of them."""
 
     async def verdict(
         self,
@@ -144,7 +189,27 @@ class ScannedSkillAdmission:
         digest: str,
         files: Mapping[str, bytes],
     ) -> TrustVerdict:
-        if scan_skill(files):
+        return self._decided(name, flagged=await _flagged(files))
+
+    async def verdict_by_digest(
+        self,
+        config: TrustConfig | None,
+        roots: TrustRoots,
+        org_id: str,
+        name: str,
+        digest: str,
+    ) -> TrustVerdict | None:
+        """The verdict on content scanned before; None when it was not, or for a subclass, whose ``verdict`` may ask
+        for more than the scan."""
+        flagged = _SCANS.get(digest) if type(self) is ScannedSkillAdmission else None
+        if flagged is None:
+            return None
+        _SCANS.move_to_end(digest)
+        return self._decided(name, flagged=flagged)
+
+    @staticmethod
+    def _decided(name: str, *, flagged: bool) -> TrustVerdict:
+        if flagged:
             raise ArtefactUntrusted(
                 CONTENT_FLAGGED,
                 "the content scanner flagged this skill",
@@ -225,8 +290,33 @@ class SkillTrust:
         self, org_id: str, name: str, digest: str, files: Mapping[str, bytes]
     ) -> None:
         """Refuses an untrusted skill as ``SkillUntrusted`` (logged), so every reader treats it as not there."""
+        _ = await self._refusing(
+            self.verdict(org_id, name, digest, files), org_id, name, digest
+        )
+
+    async def check_by_digest(self, org_id: str, name: str, digest: str) -> bool:
+        """``check`` of an imported skill without its files, where the policy can decide so; False: it needs them, use
+        ``check``. ``digest`` must be the one the stored sha256 of every file gives, which each read is held to."""
+        decide = getattr(skill_admission(), "verdict_by_digest", None)
+        if decide is None:
+            return False
+        verdict = await self._refusing(
+            decide(self._config, self._roots(), org_id, name, digest),
+            org_id,
+            name,
+            digest,
+        )
+        return verdict is not None
+
+    async def _refusing(
+        self,
+        verdict: Awaitable[TrustVerdict | None],
+        org_id: str,
+        name: str,
+        digest: str,
+    ) -> TrustVerdict | None:
         try:
-            _ = await self.verdict(org_id, name, digest, files)
+            return await verdict
         except ArtefactUntrusted as refused:
             _LOG.warning(
                 "supply_chain.skill_refused",
@@ -243,10 +333,10 @@ class SkillTrust:
                 "supply_chain.skill_refused",
                 orgId=org_id,
                 skill=name,
-                reasonCode="review_unreadable",
+                reasonCode=REVIEW_UNREADABLE,
             )
             raise SkillUntrusted(
-                f"Skill {name!r} could not be checked", code="review_unreadable"
+                f"Skill {name!r} could not be checked", code=REVIEW_UNREADABLE
             ) from exc
 
     async def standing(
@@ -284,6 +374,7 @@ def _findings(files: Mapping[str, bytes]) -> list[JsonValue]:
 __all__ = [
     "CONTENT_FLAGGED",
     "IMPORTED",
+    "REVIEW_UNREADABLE",
     "SCANNED_SKILL_ADMISSION",
     "ScannedSkillAdmission",
     "SkillAdmission",
