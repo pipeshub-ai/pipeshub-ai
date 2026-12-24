@@ -250,6 +250,27 @@ async def _release(deps: EndpointDeps, run_id: str, digest: str) -> None:
         deps.log.warning("paid_calls.inflight_release_failed", exc_info=True)
 
 
+async def _memo_or_claim(deps: EndpointDeps, run_id: str, digest: str) -> tuple[str | None, bool]:
+    """The memo's answer for ``digest``, or the claim to compute it: ``(memo, False)``, ``(None, True)`` (claimed: the
+    caller must release it), or ``(None, False)`` (another request holds it). The memo is read again once the claim is
+    held: a request that finished between the first read and the claim has freed the digest, and without the second
+    read this one would pay the provider again for an answer the memo already holds."""
+    memo = await deps.run_store.memo_get(run_id, digest)
+    if memo is not None:
+        return memo, False
+    if not await deps.run_store.claim_inflight(run_id, digest):
+        return None, False
+    try:
+        memo = await deps.run_store.memo_get(run_id, digest)
+    except BaseException:
+        await _release(deps, run_id, digest)
+        raise
+    if memo is not None:
+        await _release(deps, run_id, digest)
+        return memo, False
+    return None, True
+
+
 router = APIRouter(prefix=API_PREFIX)
 
 
@@ -337,10 +358,10 @@ async def ocr_page(
         digest = hashlib.sha256(
             f"ocr:{page_number}:{attempt}:{media_type}:".encode() + hashlib.sha256(data).digest(),
         ).hexdigest()
-        memo = await deps.run_store.memo_get(_run_id, digest)
+        memo, claimed = await _memo_or_claim(deps, _run_id, digest)
         if memo is not None:
             return JSONResponse(json.loads(memo))
-        if not await deps.run_store.claim_inflight(_run_id, digest):
+        if not claimed:
             return _in_flight()
         try:
             async with scope_from_claims(
@@ -402,15 +423,15 @@ async def table_call(
         site = check_variables(purpose, variables)
         _state, run_id, scope = await _open_scope(deps, grant, run_ref or "")
         digest = hashlib.sha256(json.dumps([purpose.value, variables], sort_keys=True).encode()).hexdigest()
-        memo = await deps.run_store.memo_get(run_id, digest)
-        if memo is not None:
-            return JSONResponse({"success": True, "answer": json.loads(memo)})
         rows = len(variables["keys"]) if purpose is TablePurpose.TABLE_ROWS else 0
 
         async def charge(_kind: str) -> None:
             await deps.ceilings.charge_table(grant.jti, purpose, rows=rows)
 
-        if not await deps.run_store.claim_inflight(run_id, digest):
+        memo, claimed = await _memo_or_claim(deps, run_id, digest)
+        if memo is not None:
+            return JSONResponse({"success": True, "answer": json.loads(memo)})
+        if not claimed:
             return _in_flight()
         try:
             async with scope_from_claims(

@@ -38,6 +38,9 @@ class Reference:
     module: str
     scope: str
     name: str
+    #: An import statement names the paid entry point; it runs nothing. Every other reference (a call, an attribute, a
+    #: string handed to ``getattr``) can run it, at module level as much as in a function.
+    is_import: bool = False
 
     @property
     def where(self) -> str:
@@ -125,8 +128,8 @@ class _Scan(ast.NodeVisitor):
         self.stack: list[str] = []
         self.found: list[Reference] = []
 
-    def _note(self, name: str) -> None:
-        self.found.append(Reference(self.module, ".".join(self.stack) or MODULE_LEVEL, name))
+    def _note(self, name: str, *, is_import: bool = False) -> None:
+        self.found.append(Reference(self.module, ".".join(self.stack) or MODULE_LEVEL, name, is_import))
 
     def _scoped(self, node: ast.AST, name: str) -> None:
         self.stack.append(name)
@@ -155,17 +158,17 @@ class _Scan(ast.NodeVisitor):
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         base = node.module or ""
         if any(base == m or base.startswith(m + ".") for m in PAID_MODULES):
-            self._note(base)
+            self._note(base, is_import=True)
         for alias in node.names:
             if alias.name in self.names:
-                self._note(alias.name)
+                self._note(alias.name, is_import=True)
             if any(f"{base}.{alias.name}" == m for m in PAID_MODULES):
-                self._note(f"{base}.{alias.name}")
+                self._note(f"{base}.{alias.name}", is_import=True)
 
     def visit_Import(self, node: ast.Import) -> None:
         for alias in node.names:
             if any(alias.name == m or alias.name.startswith(m + ".") for m in PAID_MODULES):
-                self._note(alias.name)
+                self._note(alias.name, is_import=True)
 
     def visit_Constant(self, node: ast.Constant) -> None:
         # ``importlib.import_module("app.modules.ocr.vlm")`` and ``__import__`` name a module as a string.

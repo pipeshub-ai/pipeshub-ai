@@ -129,3 +129,56 @@ async def test_a_ninth_ocr_call_on_one_page_is_refused_and_eight_pass() -> None:
 
 def test_refused_is_a_leaving_class() -> None:
     assert issubclass(PaidCallRefused, PaidCallsLeaves)
+
+
+class _ExpireFailsOnce:
+    """fakeredis whose first ``EXPIRE`` command fails, as a dropped connection between two commands would."""
+
+    def __init__(self, redis: fakeredis.FakeAsyncRedis) -> None:
+        self._redis = redis
+        self._failed = False
+
+    async def expire(self, *args: object, **kwargs: object) -> object:
+        if not self._failed:
+            self._failed = True
+            raise ConnectionError("dropped")
+        return await self._redis.expire(*args, **kwargs)
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._redis, name)
+
+
+@pytest.mark.parametrize("op", ["incr_by", "add_member"])
+async def test_a_counter_always_gets_its_expiry_even_after_a_failed_step(op: str) -> None:
+    redis = fakeredis.FakeAsyncRedis()
+    flaky = _ExpireFailsOnce(redis)
+    counters = RedisCounters(lambda: flaky, lambda k: f"qa:{k}")
+    for _ in range(2):  # the first try may fail; the retry must leave a counter that expires
+        try:
+            if op == "incr_by":
+                await counters.incr_by("k", 5, 60)
+            else:
+                await counters.add_member("k", "1", 60)
+        except ConnectionError:
+            continue
+    assert 0 < await redis.ttl("qa:k") <= 60
+
+
+async def test_a_counter_left_without_an_expiry_gets_one_on_its_next_count() -> None:
+    redis = fakeredis.FakeAsyncRedis()
+    await redis.set("qa:k", 3)
+    await redis.sadd("qa:s", "1")
+    counters = RedisCounters(lambda: redis, lambda k: f"qa:{k}")
+    assert await counters.incr_by("k", 2, 60) == 5
+    assert await counters.add_member("s", "2", 60) == 2
+    assert 0 < await redis.ttl("qa:k") <= 60
+    assert 0 < await redis.ttl("qa:s") <= 60
+
+
+async def test_a_counter_keeps_the_expiry_of_its_first_count() -> None:
+    redis = fakeredis.FakeAsyncRedis()
+    counters = RedisCounters(lambda: redis, lambda k: f"qa:{k}")
+    await counters.incr_by("k", 1, 60)
+    await redis.expire("qa:k", 10)
+    await counters.incr_by("k", 1, 60)
+    assert await redis.ttl("qa:k") <= 10

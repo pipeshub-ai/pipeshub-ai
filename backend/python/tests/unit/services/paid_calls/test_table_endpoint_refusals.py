@@ -122,7 +122,7 @@ def test_an_earlier_header_attempt_of_a_wide_table_is_not_held_to_the_row_limit(
     """A 502-column sheet whose first generation came back with 501 headers sends them as ``prior``: that list is bounded by
     a sheet's column limit, not by the 500-row limit (which refused the retry the in-process path makes)."""
     from app.services.paid_calls.table_sites import (
-        MAX_PRIOR_HEADERS,
+        MAX_HEADERS,
         _max_rows,
         check_variables,
     )
@@ -131,4 +131,22 @@ def test_an_earlier_header_attempt_of_a_wide_table_is_not_held_to_the_row_limit(
     wide = [f"h{i}" for i in range(_max_rows() + 1)]
     check_variables(TablePurpose.EXCEL_HEADER_GENERATION, {**good, "column_count": len(wide) + 1, "prior": [wide]})
     with pytest.raises(PaidCallRefused):
-        check_variables(TablePurpose.EXCEL_HEADER_GENERATION, {**good, "prior": [["h"] * (MAX_PRIOR_HEADERS + 1)]})
+        check_variables(TablePurpose.EXCEL_HEADER_GENERATION, {**good, "prior": [["h"] * (MAX_HEADERS + 1)]})
+
+
+@pytest.mark.parametrize("purpose", [TablePurpose.TABLE_FIRST, TablePurpose.TABLE_SUMMARY_HEADERS])
+def test_the_known_headers_of_a_wide_table_are_held_to_the_column_limit(purpose: TablePurpose) -> None:
+    """A table wider than the row limit whose first row is its header sends that row as ``known_headers``: the list is one
+    entry per column, so the row limit refused a table the in-process path enriches."""
+    from app.services.paid_calls.table_sites import (
+        MAX_HEADERS,
+        _max_rows,
+        check_variables,
+    )
+
+    good = dict(variables()[purpose])
+    check_variables(purpose, {**good, "known_headers": [f"h{i}" for i in range(_max_rows() * 4 + 1)]})
+    check_variables(purpose, {**good, "known_headers": ["h"] * MAX_HEADERS})
+    with pytest.raises(PaidCallRefused):
+        check_variables(purpose, {**good, "known_headers": ["h"] * (MAX_HEADERS + 1)})
+

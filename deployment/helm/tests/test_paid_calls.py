@@ -102,8 +102,19 @@ class PaidCalls(unittest.TestCase):
                     "--set-json", f'parsing.extraEnv=[{{"name":"{name}","value":"50"}}]')
             _, pod_env = parsing_pod(*ON, *both)
             self.assertEqual(pod_env[name], "50")
-            # valueFrom entries are not compared (documented in the template): the render is accepted.
-            parsing_pod(*ON, *core, "--set-json", f'extraEnv=[{{"name":"{name}","valueFrom":{{"configMapKeyRef":{{"name":"c","key":"k"}}}}}}]')
+            # valueFrom entries are not compared (the render cannot read what they resolve to): a reference on either
+            # side, with a literal or a reference on the other, is accepted.
+            ref = f'{{"name":"{name}","valueFrom":{{"configMapKeyRef":{{"name":"c","key":"k"}}}}}}'
+            lit = f'{{"name":"{name}","value":"50"}}'
+            parsing_pod(*ON, *core, "--set-json", f"extraEnv=[{ref}]")
+            parsing_pod(*ON, *core, "--set-json", f"parsing.extraEnv=[{ref}]")
+            parsing_pod(*ON, *core, "--set-json", f"extraEnv=[{lit}]", "--set-json", f"parsing.extraEnv=[{ref}]")
+            parsing_pod(*ON, *core, "--set-json", f"extraEnv=[{ref}]", "--set-json", f"parsing.extraEnv=[{lit}]")
+            parsing_pod(*ON, *core, "--set-json", f"extraEnv=[{ref}]", "--set-json", f"parsing.extraEnv=[{ref}]")
+            # a later literal entry of the same name replaces a reference, and is compared again
+            replaced = render_error(*ON, *core, "--set-json", f"extraEnv=[{lit}]",
+                                    "--set-json", f'parsing.extraEnv=[{ref},{{"name":"{name}","value":"60"}}]')
+            self.assertIn("must use one value", replaced, name)
             app_env = {e["name"]: e.get("value") for e in app_pod(docs(*ON, *both))["spec"]["containers"][0]["env"]}
             self.assertEqual(app_env[name], "50")
 

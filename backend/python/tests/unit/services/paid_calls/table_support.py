@@ -154,14 +154,16 @@ class Remote:
 
 
 async def open_remote(
-    *, plan: Any = None, model: CountingModel | None = None, jti: str = "jti1", counters: Any = None, **deploy: Any,
+    *, plan: Any = None, model: CountingModel | None = None, jti: str = "jti1", counters: Any = None,
+    world: World | None = None, **deploy: Any,
 ) -> Remote:
+    """A run against a new endpoint, or against ``world`` (one endpoint and Redis shared by several runs)."""
     model = model or CountingModel("indexing")
 
     async def table_model(_config: Any, _org: str) -> Any:
         return model
 
-    world = make_world(plan=plan, table_model=table_model, counters=counters)
+    world = world or make_world(plan=plan, table_model=table_model, counters=counters)
     fabric = Fabric({"core": world.app})
     paid = remote_for(fabric, **deploy)
     run = await paid.open_run(grant_context(jti=jti, plan=plan), orphan={})

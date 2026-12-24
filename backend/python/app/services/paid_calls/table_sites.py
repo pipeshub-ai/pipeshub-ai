@@ -33,9 +33,11 @@ if TYPE_CHECKING:
 MAX_VARIABLE_CHARS = 4 << 20
 #: ``MAX_HEADER_COUNT_RETRIES`` of the Excel parser: the wrong answers a generation can carry into its next turn.
 MAX_PRIOR_ATTEMPTS = 2
-#: The most headers one earlier attempt can carry: a sheet's column limit (XFD), not the row limit. A prior attempt is a
-#: header list of a wide table, often one off its column count, so the 500-row limit refused a legitimate retry.
-MAX_PRIOR_HEADERS = 16384
+#: The most headers one list can carry (an earlier attempt's in ``prior``, or ``known_headers``): a sheet's column limit
+#: (XFD), not the row limit. A header list is as long as a wide table is wide, so the row limit refused legitimate calls.
+MAX_HEADERS = 16384
+#: List variables that hold one entry per column; every other list holds at most a few entries per row.
+_HEADER_LISTS = frozenset({"known_headers"})
 _KEY = re.compile(r"^[A-Z2-7]{4}$")
 
 
@@ -309,12 +311,13 @@ def check_variables(purpose: TablePurpose, variables: object) -> Site:
         elif name == "prior":
             # The header lists of the earlier attempts, at most two, each a list of strings.
             if len(value) > MAX_PRIOR_ATTEMPTS or not all(
-                isinstance(h, list) and all(isinstance(c, str) for c in h) and len(h) <= MAX_PRIOR_HEADERS for h in value
+                isinstance(h, list) and all(isinstance(c, str) for c in h) and len(h) <= MAX_HEADERS for h in value
             ):
                 raise PaidCallRefused("bad_variables")
             total += sum(len(c) for h in value for c in h)
         elif isinstance(value, list):
-            if not all(isinstance(item, str) for item in value) or len(value) > _max_rows() * 4:
+            limit = MAX_HEADERS if name in _HEADER_LISTS else _max_rows() * 4
+            if not all(isinstance(item, str) for item in value) or len(value) > limit:
                 raise PaidCallRefused("bad_variables")
             total += sum(len(item) for item in value)
     if total > MAX_VARIABLE_CHARS:

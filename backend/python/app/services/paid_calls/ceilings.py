@@ -88,6 +88,22 @@ class MemoryCounters:
         return len(members)
 
 
+#: The count and its expiry are one atomic step: with a separate EXPIRE, a failure between the two answered a retryable
+#: store error, the retry counted again and found the key already set, and the counter never expired. A key found without
+#: an expiry (left by such a failure before this script) gets one. The TTL is set once, so a busy grant does not keep
+#: its counters alive past ``COUNTER_TTL_S`` from its first call.
+_INCR_BY_WITH_TTL = """
+local total = redis.call('INCRBY', KEYS[1], ARGV[1])
+if redis.call('TTL', KEYS[1]) < 0 then redis.call('EXPIRE', KEYS[1], ARGV[2]) end
+return total
+"""
+_ADD_MEMBER_WITH_TTL = """
+redis.call('SADD', KEYS[1], ARGV[1])
+if redis.call('TTL', KEYS[1]) < 0 then redis.call('EXPIRE', KEYS[1], ARGV[2]) end
+return redis.call('SCARD', KEYS[1])
+"""
+
+
 class RedisCounters:
     """Counters on the fleet's Redis; ``client`` is called per use (the client of the calling event loop)."""
 
@@ -99,19 +115,10 @@ class RedisCounters:
         return await self.incr_by(key, 1, ttl_s)
 
     async def incr_by(self, key: str, amount: int, ttl_s: int) -> int:
-        redis = self._client()
-        full = self._key(key)
-        total = int(await redis.incrby(full, amount))
-        if total == amount:
-            await redis.expire(full, ttl_s)
-        return total
+        return int(await self._client().eval(_INCR_BY_WITH_TTL, 1, self._key(key), amount, ttl_s))
 
     async def add_member(self, key: str, member: str, ttl_s: int) -> int:
-        redis = self._client()
-        full = self._key(key)
-        await redis.sadd(full, member)
-        await redis.expire(full, ttl_s)
-        return int(await redis.scard(full))
+        return int(await self._client().eval(_ADD_MEMBER_WITH_TTL, 1, self._key(key), member, ttl_s))
 
 
 class SpendCeilings:

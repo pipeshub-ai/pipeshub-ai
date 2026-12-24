@@ -43,8 +43,9 @@ def baseline() -> dict[str, list[str]]:
 def _allowed(ref: Reference, scopes: set[str], site_modules: set[str]) -> bool:
     if ref.where in scopes:
         return True
-    # A module that holds a registered site imports the paid names its sites call at module level.
-    return ref.scope == MODULE_LEVEL and ref.module in site_modules
+    # A module that holds a registered site imports the paid names its sites call. Only the import is exempt: a call
+    # or any other reference at module level runs outside every site.
+    return ref.is_import and ref.scope == MODULE_LEVEL and ref.module in site_modules
 
 
 def outside_registry() -> dict[str, list[str]]:
@@ -151,3 +152,28 @@ def test_a_helper_loaded_by_a_literal_dynamic_import_is_in_the_closure(tmp_path:
     modules = pr.closure(("app.entry",))
     assert {"app.planted", "app.other"} <= set(modules)
     assert any(ref.where == "app.planted:f" for ref in pr.scan_closure(("app.entry",)))
+
+
+@pytest.mark.parametrize("source", [
+    "from app.services.llm_gateway.gateway import get_llm_gateway\nGATEWAY = get_llm_gateway()\n",
+    "from app.services.llm_gateway import gateway\nGATEWAY = gateway.get_llm_gateway()\n",
+    "import app.services.llm_gateway.gateway as gw\nGATEWAY = getattr(gw, 'get_llm_gateway')()\n",
+])
+def test_a_module_level_call_in_a_site_module_fails_the_registry_check(source: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The site module's import of a paid name is exempt; a module-level call of it is not, though it is scoped to
+    ``<module>`` like the import."""
+    module = "app.utils.table_enrichment"
+    real = scan_closure
+    planted = references(source, module)
+    assert any(not ref.is_import and ref.scope == MODULE_LEVEL for ref in planted), source
+    monkeypatch.setattr(f"{__name__}.scan_closure", lambda: [*real(), *planted])
+    assert f"{module}:{MODULE_LEVEL}" in outside_registry(), source
+
+
+def test_a_site_modules_import_of_a_paid_name_stays_exempt(monkeypatch: pytest.MonkeyPatch) -> None:
+    module = "app.utils.table_enrichment"
+    real = scan_closure
+    planted = references("from app.services.llm_gateway.gateway import get_llm_gateway\n", module)
+    assert planted and all(ref.is_import for ref in planted)
+    monkeypatch.setattr(f"{__name__}.scan_closure", lambda: [*real(), *planted])
+    assert f"{module}:{MODULE_LEVEL}" not in outside_registry()

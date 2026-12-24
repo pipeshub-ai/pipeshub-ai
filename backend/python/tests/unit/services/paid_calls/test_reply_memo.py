@@ -7,6 +7,7 @@ answer in Redis under the run, keyed by the purpose and the request, so a repeat
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import httpx
@@ -109,7 +110,8 @@ async def test_a_dropped_table_answer_core_does_not_store_is_not_paid_twice(monk
 
 
 async def test_a_memo_belongs_to_its_run(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Another run, and the same record under another grant, ask for the memo's request and pay for their own."""
+    """Another run of the same grant, and the same record under another grant, ask for the memo's request and pay for
+    their own. All runs share one endpoint and one Redis, so a memo keyed without its run would answer them."""
 
     def half(schema: type, _messages: list, _n: int) -> Any:  # noqa: ANN401
         if schema is KeyedRowDescriptions:
@@ -123,13 +125,68 @@ async def test_a_memo_belongs_to_its_run(monkeypatch: pytest.MonkeyPatch) -> Non
         await first.paid.table_purpose(first.run, TablePurpose.TABLE_ROWS, given)
         await first.paid.table_purpose(first.run, TablePurpose.TABLE_ROWS, given)   # a repeat in the same run: the memo
         assert provider.total == 1
-        second = await open_remote(jti="jti-b")                                      # the same record, another grant
-        await second.paid.table_purpose(second.run, TablePurpose.TABLE_ROWS, given)
+        same_grant = await open_remote(jti="jti-a", world=first.world)              # another run, the same grant
+        assert same_grant.run.token != first.run.token
+        await same_grant.paid.table_purpose(same_grant.run, TablePurpose.TABLE_ROWS, given)
         assert provider.total == 2
-        third = await open_remote(jti="jti-c")
-        await third.paid.table_purpose(third.run, TablePurpose.TABLE_ROWS, given)
+        other_grant = await open_remote(jti="jti-b", world=first.world)             # the same record, another grant
+        await other_grant.paid.table_purpose(other_grant.run, TablePurpose.TABLE_ROWS, given)
         assert provider.total == 3
     assert results(store) == {}
+
+
+async def test_a_request_answered_while_it_waited_for_its_claim_is_not_paid_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A twin request stores its answer and frees the digest between this request's memo read and its claim: the claim
+    succeeds, and the memo, read again under it, answers."""
+    install_provider(monkeypatch, Provider())
+    remote = await open_remote()
+    store = remote.world.deps.run_store
+    claim = store.claim_inflight
+    twin = {"answer": None}
+
+    async def twin_finishes_first(run_id: str, digest: str) -> bool:
+        await store.memo_set(run_id, digest, json.dumps(twin["answer"]))
+        return await claim(run_id, digest)
+
+    given = variables()[TablePurpose.TABLE_ROWS]
+    with paid_cache(monkeypatch):
+        twin["answer"] = await remote.paid.table_purpose(remote.run, TablePurpose.TABLE_ROWS, given)
+    provider = install_provider(monkeypatch, Provider())
+    other = await open_remote(world=remote.world)
+    monkeypatch.setattr(store, "claim_inflight", twin_finishes_first)
+    with paid_cache(monkeypatch):
+        answer = await other.paid.table_purpose(other.run, TablePurpose.TABLE_ROWS, given)
+    assert provider.total == 0, "the memo the twin stored answered; the provider was not paid again"
+    assert answer == twin["answer"]
+    keys = [k async for k in remote.world.redis.scan_iter(match="*busy*")]
+    assert keys == [], "the claim taken to read the memo again was released"
+
+
+async def test_an_ocr_page_answered_while_it_waited_for_its_claim_is_not_paid_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    core = Core(cacheable=False)
+    world = make_world(reader=core)
+    store = world.deps.run_store
+    claim = store.claim_inflight
+    stored = {
+        "success": True, "kind": "vlm", "page_number": 1, "markdown": "from the twin", "truncated": False,
+        "resend_possible": False, "sent": 1,
+    }
+
+    async def twin_finishes_first(run_id: str, digest: str) -> bool:
+        await store.memo_set(run_id, digest, json.dumps(stored))
+        return await claim(run_id, digest)
+
+    monkeypatch.setattr(store, "claim_inflight", twin_finishes_first)
+    paid = remote_for(Fabric({"core": world.app}))
+    run = await paid.open_run(grant_context(jti="j-race"), orphan={})
+    answer = await paid.ocr_page(run, b"img", "image/png", PageRef(1, 0))
+    assert core.provider_calls == 0
+    assert answer.markdown == "from the twin"
+    assert [k async for k in world.redis.scan_iter(match="*busy*")] == []
 
 
 async def test_a_closed_run_keeps_none_of_its_memo(monkeypatch: pytest.MonkeyPatch) -> None:
