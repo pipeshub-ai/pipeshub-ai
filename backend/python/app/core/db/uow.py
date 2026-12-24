@@ -223,6 +223,9 @@ class Tx:
         self._con, self._db, self._class, self.idempotent, self.request_id = con, db, klass, idempotent, request_id
         self.completed = 0  # the unit's own statements that answered (the kernel's settings, lineage and savepoints not counted)
         self.begun = False  # BEGIN and the prologue answered: the unit holds a server connection (a pooler's queue is behind it)
+        # A statement lost its connection or got no reply in time (that reply may still come, and the transaction go on without the
+        # unit): nothing more is sent on it and the unit never commits, even if the body caught the error.
+        self.lost: ConnectionLost | None = None
         self.commit_sent = False
         task = None
         self.started: object = None  # transaction_timestamp() read by the prologue
@@ -259,6 +262,8 @@ class Tx:
     async def _run(self, op: str, sql: str, *args: object, internal: bool = False) -> Any:  # noqa: ANN401
         if not self._open:
             raise RuntimeError("transaction handle used outside its unit of work")
+        if self.lost is not None:
+            raise self.lost
         text = _text(sql)
         if not internal and text.refusal:
             raise UowUsageError(text.refusal)
@@ -402,6 +407,8 @@ class Tx:
 
     async def _roll_back_to(self, name: str, mark: int) -> None:
         """ROLLBACK TO and RELEASE the savepoint in one round trip; the unit no longer counts as failed."""
+        if self.lost is not None:  # a lost connection is not recovered by a savepoint
+            raise self.lost
         t0 = time.perf_counter()
         try:
             # in a multi-statement string a failed ROLLBACK TO skips the RELEASE, as two calls would
@@ -798,13 +805,16 @@ class KernelDB:
         statement_ms = min(x for x in (tc.statement_ms, timeout_ms, limits and limits.statement_timeout_ms) if x)
         work_kb = min((x for x in (tc.work_mem_kb, limits and limits.work_mem_kb) if x), default=None)
         t_start = time.perf_counter()
+        deadline = time.monotonic() + (pool_wait_ms or statement_ms) / 1000  # one bound for the wait, pings and replacements included
         try:
-            con = await pool.acquire(timeout=(pool_wait_ms or statement_ms) / 1000)
+            con = await pool.acquire(timeout=deadline - time.monotonic())
             # Not a re-run of the unit: nothing of it was sent. Ends: a replaced connection comes back newly opened, so is not pinged.
-            while await went_silent(con, self.cfg.pool_idle_seconds):
+            while await went_silent(con, self.cfg.pool_idle_seconds, deadline - time.monotonic()):
                 _terminate(con)
                 await self._release(pool, con)
-                con = await pool.acquire(timeout=(pool_wait_ms or statement_ms) / 1000)
+                if (left := deadline - time.monotonic()) <= 0:
+                    raise TimeoutError
+                con = await pool.acquire(timeout=left)
         except TimeoutError as e:
             raise PoolTimeout("no pooled connection became free in time") from e
         except (OSError, asyncpg.PostgresError) as e:  # the OS or the server refused a new connection
@@ -855,6 +865,8 @@ class KernelDB:
                 await tx._run("execute", "/* pipeshub:kernel.lineage */ SELECT set_config('app.org_lineage', "
                               "array_to_string(kernel.org_lineage(current_setting('app.org_id')), ','), true)", internal=True)
             yield tx
+            if tx.lost is not None:  # the body caught it
+                raise tx.lost
             if write and self.pre_commit_hook is not None and not tx.failed:
                 await self.pre_commit_hook(tx)
             for step in tx.before_commit:
@@ -1019,7 +1031,8 @@ class KernelDB:
             # A reply that never came before BEGIN and the prologue answered may be a wait in the pooler's queue, which a re-run only
             # lengthens: not re-run. After that the path itself is dead, and the usual rule applies.
             safe = not tx.commit_sent and (tx.begun or not isinstance(e, TimeoutError)) and (tx.idempotent or tx.completed == 0)
-            return ConnectionLost(str(e) or type(e).__name__, retry_safe=safe)
+            tx.lost = ConnectionLost(str(e) or type(e).__name__, retry_safe=safe)
+            return tx.lost
         if prologue:
             return PrologueFailed(f"{type(e).__name__}: {e}")
         return e

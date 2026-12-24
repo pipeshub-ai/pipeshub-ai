@@ -59,7 +59,10 @@ result = await db.run(fn, write=True)            # re-runs fn on 40001 / 40P01 a
   cloud load balancers drops it without a reset. asyncpg keeps the `PG_POOL_MIN` floor open however long it is idle, so a
   connection idle that long is first asked `SELECT 1` (`pool.went_silent`, `PING_S` = 2 s): no reply or an error, and it is
   terminated and the unit takes the next one (a newly opened connection is not pinged). Nothing of the unit has been sent, so
-  this is not a re-run of it. `PG_POOL_IDLE_SECONDS=0` turns off both the idle close and the ping.
+  this is not a re-run of it. `PG_POOL_IDLE_SECONDS=0` turns off both the idle close and the ping. The wait for a connection
+  (`pool_wait_ms`, or the statement budget) covers the pings and replacements too: past it, `PoolTimeout`.
+  Once a statement of the unit is lost (`Tx.lost`), later statements and `ROLLBACK TO` fail with that loss and the unit never
+  commits, even if the body caught the error: a reply that never came may still come.
 * **Capabilities** (`capabilities.py`, `backend/db/capabilities.yaml`): floors and tested-up-to versions as data.
 * **Catalog and lints** (`catalog.py`, `sql_lint.py`): tag every statement `/* pipeshub:<module>.<fn> */`; record with
   `catalog.recording()`, export JSON, and run `explain_gate` in tests; `sql_lint.scan_paths` flags session SQL,

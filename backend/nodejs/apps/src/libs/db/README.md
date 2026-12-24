@@ -64,6 +64,8 @@ Event listeners that outlive a request must capture the org (from the event payl
   The bound also cuts a wait in PgBouncer's queue for a server connection (before, `query_wait_timeout`, 120 s by default, ended it).
   Statements of one unit issued together (`Promise.all`) go out one after another, each timed from when it is sent.
   No reply before the unit's first statement is not retried (`ConnectionLost.noReply`): the wait may be the pooler's queue.
+  Once a query of the unit is lost, its later queries fail with that loss unsent and the unit never commits, even if it caught the
+  error (node-pg keeps a timed-out connection, so a late reply could otherwise leave the transaction usable).
 - Typed errors in `errors.ts`: 23505 `UniqueConstraintError`, 23503 `ForeignKeyError`, 25006 `DbReadOnly`, 55P04/55000
   `DbFenced`, 25P02 `FailedTransaction`, 42501 `PermissionDenied`, plus `PrologueFailed`, `PoolTimeout`. The repository seam's `VersionConflictError` (libs/repositories/errors) is what a guarded update raises.
 - Write units run at read committed only (`WriteIsolationRefused` otherwise); the write fence asserts it server-side too. Higher levels are for read-only units.

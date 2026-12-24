@@ -26,6 +26,7 @@ from app.core.db import (
     DeadlockDetected,
     KernelDB,
     LockTimeout,
+    PoolTimeout,
     ProfileEpochMismatch,
     PrologueFailed,
     SerializationConflict,
@@ -1137,6 +1138,63 @@ async def test_a_unit_cancelled_during_the_ping_drops_that_connection() -> None:
     with org_context.bind(org_context.OrgContext("a" * 24, None, "job", "job:t", "r")), pytest.raises(asyncio.CancelledError):
         await db.run(lambda tx: tx.fetchval("SELECT 2"))
     assert (con.terminated, con.ran) == (1, [])
+
+
+async def test_the_idle_ping_and_its_replacement_stay_within_the_wait_for_a_connection() -> None:
+    """``pool_wait_ms`` bounds getting a connection, ping and replacement included: past it the held one is dropped (PoolTimeout)."""
+    class _SlowPing(_Idle):
+        async def fetchval(self, sql: str, *args: object, timeout: float | None = None) -> object:
+            if timeout is not None:
+                self.pinged += 1
+                await asyncio.sleep(timeout)  # no reply: asyncpg gives up after the timeout it was given
+                raise TimeoutError
+            return await super().fetchval(sql, *args)
+
+    db = KernelDB(DbConfig(service="query", dsn="postgresql://x@h/db"))
+    db._home_loop = asyncio.get_running_loop()
+    old, fresh = _SlowPing(181, answers=False), _Idle(0, answers=True)
+    db._pool = _TwoConnections(old, fresh)
+    t0 = time.monotonic()
+    with org_context.bind(org_context.OrgContext("a" * 24, None, "job", "job:t", "r")), pytest.raises(PoolTimeout):
+        async with db.uow(pool_wait_ms=100) as tx:
+            await tx.fetchval("SELECT 2")
+    assert time.monotonic() - t0 < 0.5 and (old.pinged, old.terminated) == (1, 1) and fresh.ran == []
+
+
+class _LateReply(_Idle):
+    """Its first unit statement gets no reply within the bound (asyncpg's TimeoutError); the connection still answers the rest."""
+
+    async def fetchval(self, sql: str, *args: object, timeout: float | None = None) -> object:
+        if sql == "SELECT 'slow'":
+            self.ran.append(sql)
+            raise TimeoutError
+        return await super().fetchval(sql, *args, timeout=timeout)
+
+
+@pytest.mark.parametrize("in_savepoint", [False, True])
+async def test_a_unit_that_catches_its_lost_connection_still_fails_and_drops_the_connection(in_savepoint: bool) -> None:
+    """A reply that never came may still come: the transaction may have gone on without the unit, so the unit never commits on it,
+    sends nothing more on it, and the connection is dropped, whatever the body did with the error."""
+    db = KernelDB(DbConfig(service="query", dsn="postgresql://x@h/db"))
+    db._home_loop = asyncio.get_running_loop()
+    con = _LateReply(0, answers=True)
+    db._pool = _TwoConnections(con)
+
+    async def body(tx: Tx) -> str:
+        try:
+            if in_savepoint:
+                async with tx.savepoint("s"):
+                    await tx.fetchval("SELECT 'slow'")
+            else:
+                await tx.fetchval("SELECT 'slow'")
+        except ConnectionLost:
+            pass  # a body that swallows the error
+        return "done"
+
+    with org_context.bind(org_context.OrgContext("a" * 24, None, "job", "job:t", "r")), pytest.raises(ConnectionLost):
+        async with db.uow() as tx:
+            await body(tx)
+    assert "COMMIT" not in con.ran and not any("ROLLBACK" in s for s in con.ran) and con.terminated == 1, con.ran
 
 
 def test_an_idle_pooled_connection_is_closed_before_a_load_balancer_drops_it(monkeypatch: pytest.MonkeyPatch) -> None:

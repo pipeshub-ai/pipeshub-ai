@@ -24,6 +24,7 @@ import {
   SessionRoleLeak,
   UowUsageError,
   WriteIsolationRefused,
+  isConnectionLoss,
   isRetryable,
   mapPgError,
 } from './errors';
@@ -173,16 +174,32 @@ const lower = (base: number, ...want: Array<number | undefined>): number =>
 /**
  * `c` with a reply bound on every query: no reply within `ms` fails the query ('Query read timeout', a ConnectionLost, so the
  * connection is destroyed) instead of holding the unit forever on a connection that went silent.
+ *
+ * node-pg rejects a timed-out query but keeps the connection, and a late reply could leave the transaction usable. So once a query
+ * is lost, `lost` holds its error and every later query fails with it unsent: a unit that caught the error never commits there.
  */
-function withReplyBound(c: PgClient, ms: number): PgClient {
+function withReplyBound(
+  c: PgClient,
+  ms: number,
+): PgClient & { readonly lost: Error | undefined } {
   // node-pg starts query_timeout when query() is called, so a statement queued behind another of the unit (Promise.all) would be
   // timed from the queue: send them one after another, in call order as node-pg's own queue does, each timed from when it goes out
   let last: Promise<unknown> = Promise.resolve();
+  let lost: Error | undefined;
   return {
     query: (q) => {
-      const run = last.then(() => c.query({ ...q, query_timeout: ms }));
+      const run = last.then(() => {
+        if (lost !== undefined) throw lost;
+        return c.query({ ...q, query_timeout: ms }).catch((e: unknown) => {
+          if (isConnectionLoss(e)) lost ??= e as Error; // node-pg rejects with Error objects
+          throw e;
+        });
+      });
       last = run.catch(() => undefined);
       return run;
+    },
+    get lost() {
+      return lost;
     },
     release: (d) => c.release(d),
     getTransactionStatus: c.getTransactionStatus?.bind(c),
@@ -484,7 +501,7 @@ export class PgRuntime {
   ): Promise<T> {
     const waited = process.hrtime.bigint();
     const statementMs = this.statementMs(b, opts);
-    let client: PgClient;
+    let client: ReturnType<typeof withReplyBound>;
     try {
       client = withReplyBound(
         await pool.connect(),
@@ -550,6 +567,7 @@ export class PgRuntime {
       );
       const unit = tx;
       out = await unitStorage.run(unit, () => fn(unit));
+      if (client.lost !== undefined) throw client.lost; // the unit caught it
       if (opts.write) await this.confirmStillOpen(client, run);
       run.commitSent = true;
       const done = await client.query({ text: 'COMMIT' });

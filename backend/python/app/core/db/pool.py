@@ -35,8 +35,9 @@ class PooledConnection(asyncpg.Connection):
         await super().reset(timeout=timeout)
 
 
-async def went_silent(con: asyncpg.Connection, idle_s: float) -> bool:
-    """True for a connection idle for ``idle_s`` or more that does not answer a ``SELECT 1`` within PING_S.
+async def went_silent(con: asyncpg.Connection, idle_s: float, left_s: float = PING_S) -> bool:
+    """True for a connection idle for ``idle_s`` or more that does not answer a ``SELECT 1`` within PING_S, or within ``left_s``,
+    what remains of the caller's wait for a connection (none left: True, it is not checked).
 
     A load balancer or NAT past its idle timeout (4 minutes by default on Azure Load Balancer) drops a flow without a reset, and
     asyncpg keeps the pool's floor (``min_size``) open however long it is idle; the unit's BEGIN would then wait the whole reply
@@ -46,7 +47,9 @@ async def went_silent(con: asyncpg.Connection, idle_s: float) -> bool:
     if not idle_s or not isinstance(since, float) or time.monotonic() - since < idle_s:
         return False
     try:
-        await con.fetchval("SELECT 1", timeout=PING_S)
+        if left_s <= 0:
+            return True
+        await con.fetchval("SELECT 1", timeout=min(PING_S, left_s))
     except Exception:  # no reply in time, or any error: the connection is not handed to the unit
         return True
     except BaseException:  # cancelled mid-ping: its reply may still come, so it is not reused (terminate frees its pool slot)
