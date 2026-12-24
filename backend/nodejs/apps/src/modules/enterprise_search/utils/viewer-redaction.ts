@@ -913,14 +913,22 @@ const idsPicked = (filters: unknown): string[] =>
   filterLists(filters as object | undefined).flatMap(([, list]) =>
     list.flatMap(refIds),
   );
-/** What a row's filters name that its asker did not (`namedByAsker`): an agent's or a project's own knowledge. */
-export const picksNotNamed = (row: { appliedFilters?: unknown }): string[] => {
-  const named = new Set(idsPicked(namedByAsker(row.appliedFilters)));
-  return idsPicked(row.appliedFilters).filter((id) => !named.has(id));
-};
 /** A source a view already replaced because the reader can't open it: it names something unreadable, with no id left. */
 const isMarker = (e: RefEntry | null): boolean => e?.redacted === true;
-
+/**
+ * What a row's filters name that its asker did not (`namedByAsker`): an agent's or a project's own knowledge. A pick
+ * already replaced by its marker says no id, so it is one nobody can open.
+ */
+export const picksNotNamed = (row: { appliedFilters?: unknown }): string[] => {
+  const named = new Set(idsPicked(namedByAsker(row.appliedFilters)));
+  const markers = filterLists(row.appliedFilters as object | undefined)
+    .flatMap(([, list]) => list.filter(isMarker))
+    .map(() => '');
+  return [
+    ...markers,
+    ...idsPicked(row.appliedFilters).filter((id) => !named.has(id)),
+  ];
+};
 /**
  * A citation the harness's per-viewer check (P1b C-6) already replaced with its placeholder: it names no document,
  * so there is nothing to look up and nothing left to withhold.

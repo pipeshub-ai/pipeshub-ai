@@ -7150,7 +7150,7 @@ const quotesAnswer = (message: ReaderRow): boolean =>
   answersACard(message) ||
   (message.replyTo ?? null) !== null ||
   (typeof message.content === 'string' &&
-    message.content.startsWith(QUOTE_HEADER));
+    message.content.trimStart().startsWith(QUOTE_HEADER));
 
 /** An answer whose run took in such a message: its row keeps what was added while it was written as parts of itself. */
 const tookInQuote = (row: ReaderRow): boolean =>

@@ -361,6 +361,7 @@ for (const [loop, stored] of Object.entries(LOOPS)) {
 
       for (const [what, question] of [
         ['quotes an answer', { content: 'Quoted excerpt:\n"""\nthe closed words\n"""\n\nsay it in French' }],
+        ['quotes an answer after a blank line', { content: '\n  Quoted excerpt:\n"""\nthe closed words\n"""\n\nsay it in French' }],
         ['replies to an answer', { replyTo: { messageId: '2'.padStart(24, '0'), excerpt: 'the closed words' } }],
         ['answers a question card', { content: 'User selections:\nWhich one?: the closed words' }],
         ['decides an approval card', { content: 'Tool approval: allow' }],
@@ -412,6 +413,11 @@ for (const [loop, stored] of Object.entries(LOOPS)) {
           deleted = ['kb-gone'];
           expect(await turns(picked('kb-gone')), 'deleted').to.deep.equal(['no_access', 'no_access']);
           expect(await turns(picked('kb-gone', true)), 'named with @, so listed where it was given').to.deep.equal(['no_access', 'open']);
+        });
+
+        it("the reader can't open, its entry already cut to a marker with no id", async () => {
+          agent = { agentKey: 'agent-1' };
+          expect(await turns({ appliedFilters: { kb: [{ redacted: true }] } })).to.deep.equal(['no_access', 'no_access']);
         });
 
         it('in a project as well', async () => {
