@@ -276,7 +276,7 @@ sequenceDiagram
     else the connection stalls (ETIMEDOUT in the cause)
         N->>DB: Failed ("interrupted"), errorType internal_error
         N-->>C: 503 "trouble reaching one of its services"
-    else the connection drops (ECONNRESET, EPIPE, UND_ERR_SOCKET)
+    else the connection drops (ECONNRESET, EPIPE, UND_ERR_SOCKET, or an answer cut before its end)
         N->>DB: Failed ("interrupted"), errorType internal_error
         N-->>C: 503 "trouble reaching one of its services"
     else the connection drops with no network code ("socket hang up")
@@ -349,7 +349,7 @@ run the same handler, so this contract holds for them too.
 | a coded refusal (raised before the stream: `detail.code` in upper case) | 400 | 502 with that code, `failed` (as the streaming route) | that code |
 | any other non-200 whose body has no `code` (for example a proxy's error page) | 4xx / 5xx | a 4xx kept with the body's message; a 5xx is 502 (501, 503, 504 kept), `brieflyUnavailable` when Python's status is 502 / 503, `timedOut` when it is 504, else `failed` | `ai_service_error` |
 | Node cannot reach Python (refused, DNS failure, no response) | — | 503 `SERVICE_UNAVAILABLE_MESSAGE` | `internal_error` |
-| the connection drops with a network code (`ECONNRESET`, `EPIPE`, `UND_ERR_SOCKET`) | — | 503 `SERVICE_UNAVAILABLE_MESSAGE`; the saved reason is `interrupted` | `internal_error` |
+| the connection drops with a network code (`ECONNRESET`, `EPIPE`, `UND_ERR_SOCKET`), or closes before the answer's end (`HTTPParserError`, "Invalid EOF state") | — | 503 `SERVICE_UNAVAILABLE_MESSAGE`; the saved reason is `interrupted` | `internal_error` |
 | the connection to Python times out while opening (`UND_ERR_CONNECT_TIMEOUT`) | — | 503 `SERVICE_UNAVAILABLE_MESSAGE`; the saved reason is `unavailable` | `internal_error` |
 | the connection stalls (`ETIMEDOUT` in the cause) | — | 503 `SERVICE_UNAVAILABLE_MESSAGE`; the saved reason is `interrupted` | `internal_error` |
 | Node's call to Python times out | — | 504, `timedOut` | `timeout` |
@@ -361,7 +361,7 @@ run the same handler, so this contract holds for them too.
 Python 500 becomes a 502 that says `failed`, a Python 502 or 503 says `brieflyUnavailable`, and a Python 504 says `timedOut`. A non-200 saves the body's `code` (`errorCodeOf` in `non-streaming-chat.ts`), or `ai_service_error` when the body has
 none. Every row after the first marks the conversation `Failed` with the client's message as its `failReason`, except
 four: a saved error answer keeps its own words, a timeout saves `timedOut`, a dropped connection with a
-network code, or a stall whose cause is `ETIMEDOUT`, saves `interrupted` while the client gets
+network code, an answer cut before its end, or a stall whose cause is `ETIMEDOUT`, saves `interrupted` while the client gets
 `SERVICE_UNAVAILABLE_MESSAGE`, and any other thrown call saves the reason `userFacingChatError` gives
 ("a service couldn't be reached" / "interrupted").
 

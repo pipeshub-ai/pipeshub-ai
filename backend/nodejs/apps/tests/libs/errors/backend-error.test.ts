@@ -843,6 +843,31 @@ describe('unansweredCallError', () => {
     expect(unansweredCallError(withCode('UND_ERR_REQ_CONTENT_LENGTH_MISMATCH'))).to.equal(null)
   })
 
+  describe('an answer cut before its end (undici\'s HTTPParserError)', () => {
+    const parserError = (reason: string, code?: string) =>
+      Object.assign(new TypeError('terminated'), {
+        cause: Object.assign(new Error(`Response does not match the HTTP/1.1 protocol (${reason})`), {
+          name: 'HTTPParserError',
+          code,
+        }),
+      })
+
+    for (const code of [undefined, 'HPE_INVALID_EOF_STATE']) {
+      it(`is unavailable, a 503, with ${code ?? 'no code'}`, () => {
+        const cut = parserError('Invalid EOF state', code)
+        expect(unansweredKind(cut)).to.equal('unavailable')
+        expect(unansweredCallError(cut)).to.be.instanceOf(ServiceUnavailableError)
+      })
+    }
+
+    it('is null for an answer that is not valid HTTP, and for the same words from another error', () => {
+      expect(unansweredKind(parserError('Invalid header token'))).to.equal(null)
+      expect(unansweredKind(parserError('Invalid header token', 'HPE_INVALID_HEADER_TOKEN'))).to.equal(null)
+      const other = Object.assign(new TypeError('x'), { cause: new Error('Invalid EOF state') })
+      expect(unansweredKind(other)).to.equal(null)
+    })
+  })
+
   it('is null for anything that is not a failed call', () => {
     expect(unansweredCallError(new Error('boom'))).to.equal(null)
     expect(unansweredCallError(new DOMException('aborted', 'AbortError'))).to.equal(null)

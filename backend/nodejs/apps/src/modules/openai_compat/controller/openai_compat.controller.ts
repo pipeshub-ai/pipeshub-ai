@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 
 import { AppConfig } from '../../tokens_manager/config/config';
+import { isAnswerCutShort } from '../../../libs/errors/backend-error';
 import { Logger } from '../../../libs/services/logger.service';
 import { markRequestError } from '../../../libs/middlewares/access-log.middleware';
 import { classifyError } from '../../../libs/utils/error-class';
@@ -98,7 +99,7 @@ export function noteRunFailure(res: Response, error: unknown): void {
     logger.warn('openai_compat.request.failed', {
       error_class: errorClass,
       code:
-        network && DISCONNECT_CODES.has(network)
+        (network && DISCONNECT_CODES.has(network)) || isAnswerCutShort(error)
           ? 'upstream_disconnected'
           : errorClass,
       network_code: network,
