@@ -9,6 +9,8 @@ overwritten (O-6).
 """
 from __future__ import annotations
 
+import json
+import logging
 import random
 import time
 from dataclasses import dataclass
@@ -19,6 +21,7 @@ from uuid import uuid4
 from app.config.constants.arangodb import CollectionNames
 from app.modules.code_graph.version import EDGE_RULES_VERSION
 from app.utils.env_config import env_int, env_positive_int
+from app.utils.error_class import log_failure
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
@@ -148,7 +151,8 @@ class BuildState(NamedTuple):
     unfinished: int | None = None
     unfinished_since: int | None = None
     # What the last settled build left out for good, until a later build finds it gone: FAILED code files and stuck records it built
-    # around, and up to ``GAP_SAMPLE_MAX`` of them as {"path", "status"}, ordered by record key.
+    # around, and up to ``GAP_SAMPLE_MAX`` of them as {"path", "status"}, ordered by record key (stored as JSON strings: a Neo4j
+    # property cannot hold a map).
     failed_files: int = 0
     stuck_files: int = 0
     gap_sample: tuple[dict[str, str], ...] = ()
@@ -348,8 +352,20 @@ def _state_from_row(row: dict[str, Any]) -> BuildState:
         _ms_or_none(row.get("edgeBuildUnfinishedSince")),
         _ms_or_none(row.get("edgeBuildFailedFiles")) or 0,
         _ms_or_none(row.get("edgeBuildStuckFiles")) or 0,
-        tuple(g for g in row.get("edgeBuildGapSample") or () if isinstance(g, dict))[:GAP_SAMPLE_MAX],
+        _gap_sample(row.get("edgeBuildGapSample")),
     )
+
+
+def _gap_sample(value: object) -> tuple[dict[str, str], ...]:
+    out = []
+    for item in _str_tuple(value)[:GAP_SAMPLE_MAX]:
+        try:
+            entry = json.loads(item)
+        except ValueError:
+            continue
+        if isinstance(entry, dict):
+            out.append(entry)
+    return tuple(out)
 
 
 def _str_tuple(value: object) -> tuple[str, ...]:
@@ -565,6 +581,7 @@ class BuildStateStore:
         around also make it partial, but not owed: a reindex or a delete of one asks for its own build, which counts again.
         """
         owed_files = tuple(sorted(set(start.skipped if skipped is None else skipped)))
+        sample = [json.dumps(g, ensure_ascii=False) for g in list(gap_sample)[:GAP_SAMPLE_MAX]]
 
         owed_attempts = (start.owed_attempts + 1) if owed_files else 0
         gap_ms = min(_OWED_FILES_RETRY_MAX_MS, _OWED_FILES_RETRY_MS * 2 ** min(max(owed_attempts - 1, 0), 10))
@@ -574,7 +591,7 @@ class BuildStateStore:
                 "edgeBuildStatus": (BuildOutcome.PARTIAL if owed_files or failed or stuck else BuildOutcome.READY).value,
                 "edgeBuildFailedFiles": failed or None,
                 "edgeBuildStuckFiles": stuck or None,
-                "edgeBuildGapSample": list(gap_sample)[:GAP_SAMPLE_MAX] or None,
+                "edgeBuildGapSample": sample or None,
                 "edgeBuildUnfinished": None,
                 "edgeBuildUnfinishedSince": None,
                 "edgeBuildOwedAttempts": owed_attempts,
@@ -617,7 +634,17 @@ class BuildStateStore:
                 out["edgeBuildLastEdgesRemoved"] = result.edges_removed
                 out["edgeBuildLastFilesReresolved"] = result.files_reresolved
             return out
-        return await self._settle(org_id, record_group_id, lease_token, data)
+        try:
+            return await self._settle(org_id, record_group_id, lease_token, data)
+        except Exception as exc:
+            if not sample:
+                raise
+            # The sample only names files for the agent note: a build that ran is not failed for it, so it settles without one.
+            if self._log:
+                log_failure(self._log, "code_edge_build.gap_sample_not_saved", exc, level=logging.WARNING,
+                            include_error_text=False, record_group_id=record_group_id)
+            sample = []
+            return await self._settle(org_id, record_group_id, lease_token, data)
 
     async def settle_deferred(self, org_id: str, record_group_id: str, *, lease_token: str,
                               now_ms: int, unfinished: int | None = None, since: int | None = None,
@@ -644,7 +671,8 @@ class BuildStateStore:
                 "edgeBuildPending": True,
                 "edgeBuildAttempts": failures,
                 "edgeBuildNextAttemptAt": retry_at,
-                "edgeBuildLastError": f"{type(error).__name__}: {error}"[:500],
+                # The type only: a store's error text can quote the values it was sent (file paths).
+                "edgeBuildLastError": type(error).__name__,
             }
         return await self._settle(org_id, record_group_id, lease_token, data)
 

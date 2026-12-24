@@ -161,8 +161,9 @@ def _explain(status: str) -> str:
 
 def _gaps(state: BuildState) -> str | None:
     """What a partial graph leaves out for good: FAILED files and records stuck in indexing, with up to five of their paths."""
-    parts = [f"{n} file(s) {why}" for n, why in ((state.failed_files, "failed indexing"),
-                                                 (state.stuck_files, "are stuck in indexing")) if n]
+    parts = [f"{n} file{'' if n == 1 else 's'} {why}" for n, why in (
+        (state.failed_files, "that failed indexing"),
+        (state.stuck_files, f"that {'is' if state.stuck_files == 1 else 'are'} stuck in indexing")) if n]
     if not parts:
         return None
     # Paths are file names an author chose: quoted, so none reads as part of this sentence.
@@ -173,6 +174,10 @@ def _gaps(state: BuildState) -> str | None:
 def _note(status: str, state: BuildState | None) -> str:
     """The explanation for ``status``; for a partial graph, what it leaves out (gaps left by an earlier build are not shown)."""
     explain = _explain(status)
+    if (status == GraphStatus.WAITING_ON_INDEXING.value and state is not None
+            and state.outcome == GraphStatus.WAITING_ON_INDEXING.value and state.last_error):
+        # A deferral says why only when too many files are stuck to build without: the wait may not end.
+        explain = "too many of its files are stuck in indexing to build its edges without them; edges wait until they finish"
     gaps = _gaps(state) if state is not None and status == GraphStatus.PARTIAL.value else None
     if gaps is None:
         return explain

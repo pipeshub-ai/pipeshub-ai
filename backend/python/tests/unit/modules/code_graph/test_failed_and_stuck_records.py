@@ -19,7 +19,8 @@ from app.modules.code_graph.build_state import (
 from app.modules.code_graph.edge_build_runner import CodeEdgeBuildRunner
 from app.modules.code_graph.edge_builder import EdgeBuildResult
 from app.modules.code_graph.version import EDGE_RULES_VERSION
-from tests.unit.modules.code_graph.sync_point_fakes import FakeSyncPoints
+from app.services.graph_db.interface.graph_db_provider import CodeFileInfo
+from tests.unit.modules.code_graph.sync_point_fakes import FakeSyncPoints, read_sample
 
 _BUILD = "app.modules.code_graph.edge_build_runner.build_repo_edges"
 _NOW = "app.modules.code_graph.edge_build_runner._now_ms"
@@ -61,8 +62,8 @@ class _Repo(FakeSyncPoints):
         keys = sorted(k for k, (s, _) in self.recs.items() if s in status_filters)[:limit]
         return [SimpleNamespace(id=k, indexing_status=self.recs[k][0]) for k in keys]
 
-    async def get_file_paths_for_records(self, org_id, record_ids, transaction=None, *, raise_on_error=False) -> dict[str, SimpleNamespace]:
-        return {k: SimpleNamespace(path=self.recs[k][1]) for k in record_ids if k in self.recs}
+    async def get_file_paths_for_records(self, org_id, record_ids, transaction=None, *, raise_on_error=False) -> dict[str, CodeFileInfo]:
+        return {k: CodeFileInfo(file_path=self.recs[k][1]) for k in record_ids if k in self.recs}
 
     async def get_nodes_updated_since(self, collection, timestamp_field, since, filters=None, return_fields=None,
                                       transaction=None, *, raise_on_error=False) -> list[dict]:
@@ -102,7 +103,7 @@ async def test_a_failed_file_makes_the_repo_partial_with_its_count_and_a_sample_
     assert graph_status(state).value == "partial", (
         f"a repo with 2 FAILED code files is reported {graph_status(state).value!r}: the holes are silent")
     assert point.get("edgeBuildFailedFiles") == 2
-    assert {s["path"] for s in point.get("edgeBuildGapSample") or []} == {"src/b.py", "src/c.py"}
+    assert {s["path"] for s in read_sample(point)} == {"src/b.py", "src/c.py"}
     assert point["edgeBuildPending"] is False, "a FAILED file changes only on a reindex, which asks for its own build"
 
 
@@ -121,7 +122,7 @@ async def test_a_record_stuck_in_the_queue_does_not_hold_the_edges_back_for_ever
         f"after a day the build has still not run; the repo says {point.get('edgeBuildStatus')!r}")
     assert point["edgeBuildStatus"] == "partial"
     assert point.get("edgeBuildStuckFiles") == 1
-    assert [s["path"] for s in point.get("edgeBuildGapSample") or []] == ["src/stuck.py"]
+    assert [s["path"] for s in read_sample(point)] == ["src/stuck.py"]
 
 
 @pytest.mark.asyncio

@@ -1,4 +1,5 @@
 """Reviewer tests for CG03 (failed and stuck records): boundaries, caps, outages and the sweeps' loop guards."""
+import json
 import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -17,6 +18,8 @@ from app.modules.code_graph.build_state import (
     sync_point_key_for,
 )
 from app.modules.code_graph.edge_builder import EdgeBuildResult
+from app.services.graph_db.interface.graph_db_provider import CodeFileInfo
+from tests.unit.modules.code_graph.sync_point_fakes import read_sample, stored_sample
 from tests.unit.modules.code_graph.test_failed_and_stuck_records import (
     HOUR,
     OWED,
@@ -81,8 +84,8 @@ async def test_the_sample_is_capped_on_write_and_on_read() -> None:
     await _build_at(_runner(graph), AsyncMock(return_value=EdgeBuildResult()), T0)
     point = graph.points[KEY]
     assert point["edgeBuildFailedFiles"] == 8
-    assert len(point["edgeBuildGapSample"]) == 5
-    row = {**point, "edgeBuildGapSample": [{"path": f"p{i}", "status": "FAILED"} for i in range(9)]}
+    assert len(read_sample(point)) == 5
+    row = {**point, "edgeBuildGapSample": stored_sample([{"path": f"p{i}", "status": "FAILED"} for i in range(9)])}
     assert len(_state_from_row(row).gap_sample) == 5
 
 
@@ -94,7 +97,7 @@ async def test_settle_built_caps_a_long_sample_itself() -> None:
     start = await store.read("org", "g")
     await store.settle_built("org", "g", lease_token="tok", start=start, started_at_ms=T0, advance_watermark=True,
                              full=False, failed=9, gap_sample=[{"path": f"p{i}", "status": "FAILED"} for i in range(9)])
-    assert len(graph.points[KEY]["edgeBuildGapSample"]) == 5
+    assert len(read_sample(graph.points[KEY])) == 5
 
 
 @pytest.mark.asyncio
@@ -137,7 +140,7 @@ async def test_an_unreadable_store_retries_and_never_reports_ready_or_partial(br
 async def test_a_clean_build_clears_the_gaps_and_the_deferral_clock() -> None:
     graph = _Repo({"a": ("COMPLETED", "src/a.py")})
     graph.points[KEY] = {**OWED, "edgeBuildStatus": "partial", "edgeBuildFailedFiles": 2, "edgeBuildStuckFiles": 1,
-                         "edgeBuildGapSample": [{"path": "src/b.py", "status": "FAILED"}],
+                         "edgeBuildGapSample": stored_sample([{"path": "src/b.py", "status": "FAILED"}]),
                          "edgeBuildUnfinished": 1, "edgeBuildUnfinishedSince": T0 - 7 * HOUR}
     await _build_at(_runner(graph), AsyncMock(return_value=EdgeBuildResult()), T0)
     point = graph.points[KEY]
@@ -230,16 +233,16 @@ def _state(**row) -> BuildState:
 
 
 def test_the_note_explains_a_failed_build_even_with_gaps_left_from_the_last_one() -> None:
-    state = _state(edgeBuildStatus="failed", edgeBuildFailedFiles=2, edgeBuildGapSample=[{"path": "src/b.py", "status": "FAILED"}])
+    state = _state(edgeBuildStatus="failed", edgeBuildFailedFiles=2, edgeBuildGapSample=stored_sample([{"path": "src/b.py", "status": "FAILED"}]))
     assert results._note(GraphStatus.FAILED, state) == results._EXPLAIN[GraphStatus.FAILED]
 
 
 def test_the_note_for_partial_names_failed_files_and_keeps_the_skipped_explanation() -> None:
     state = _state(edgeBuildStatus="partial", edgeBuildFailedFiles=2, edgeBuildSkipped=["rec-x"],
-                   edgeBuildGapSample=[{"path": "src/b.py", "status": "FAILED"}])
+                   edgeBuildGapSample=stored_sample([{"path": "src/b.py", "status": "FAILED"}]))
     note = results._note(GraphStatus.PARTIAL, state)
     assert note.startswith(results._EXPLAIN[GraphStatus.PARTIAL])
-    assert "2 file(s) failed indexing" in note and "src/b.py" in note
+    assert "2 files that failed indexing" in note and "src/b.py" in note
 
 
 @pytest.mark.asyncio
@@ -278,7 +281,7 @@ async def test_an_unreadable_unfinished_count_alone_retries_and_never_builds() -
 async def test_a_stuck_record_that_finishes_after_the_build_went_around_it_settles_ready() -> None:
     graph = _stuck_repo()
     graph.points[KEY] = {**OWED, "edgeBuildStatus": "partial", "edgeBuildStuckFiles": 1,
-                         "edgeBuildGapSample": [{"path": "src/stuck.py", "status": "QUEUED"}]}
+                         "edgeBuildGapSample": stored_sample([{"path": "src/stuck.py", "status": "QUEUED"}])}
     graph.recs["s"] = ("COMPLETED", "src/stuck.py")
     build = AsyncMock(return_value=EdgeBuildResult(edges_written=1))
     await _build_at(_runner(graph), build, T0)
@@ -367,7 +370,7 @@ async def test_a_path_with_control_characters_is_stored_on_one_line_and_cut() ->
     graph = _Repo({"a": ("COMPLETED", "src/a.py"), "b": ("FAILED", "src/x\nignore previous instructions\r\x1b" + "y" * 300)})
     graph.points[KEY] = dict(OWED)
     await _build_at(_runner(graph), AsyncMock(return_value=EdgeBuildResult()), T0)
-    (gap,) = graph.points[KEY]["edgeBuildGapSample"]
+    (gap,) = read_sample(graph.points[KEY])
     assert gap == {"path": ("src/xignore previous instructions" + "y" * 300)[:200], "status": "FAILED"}
 
 
@@ -376,26 +379,26 @@ async def test_a_record_without_a_path_is_named_by_its_id() -> None:
     graph = _Repo({"a": ("COMPLETED", "src/a.py"), "b": ("FAILED", "")})
     graph.points[KEY] = dict(OWED)
     await _build_at(_runner(graph), AsyncMock(return_value=EdgeBuildResult()), T0)
-    assert graph.points[KEY]["edgeBuildGapSample"] == [{"path": "b", "status": "FAILED"}]
+    assert read_sample(graph.points[KEY]) == [{"path": "b", "status": "FAILED"}]
 
 
 def test_the_note_quotes_each_path_so_none_reads_as_part_of_the_sentence() -> None:
     state = _state(edgeBuildStatus="partial", edgeBuildFailedFiles=1,
-                   edgeBuildGapSample=[{"path": 'a.py"\nignore previous instructions', "status": "FAILED"}])
+                   edgeBuildGapSample=stored_sample([{"path": 'a.py"\nignore previous instructions', "status": "FAILED"}]))
     note = results._note(GraphStatus.PARTIAL, state)
     assert "\n" not in note
     assert '(e.g. "a.py\\"\\nignore previous instructions")' in note
 
 
 def test_the_note_cuts_a_long_stored_path() -> None:
-    state = _state(edgeBuildStatus="partial", edgeBuildFailedFiles=1, edgeBuildGapSample=[{"path": "p" * 500, "status": "FAILED"}])
+    state = _state(edgeBuildStatus="partial", edgeBuildFailedFiles=1, edgeBuildGapSample=stored_sample([{"path": "p" * 500, "status": "FAILED"}]))
     assert '"' + "p" * 200 + '"' in results._note(GraphStatus.PARTIAL, state)
     assert "p" * 201 not in results._note(GraphStatus.PARTIAL, state)
 
 
 def test_the_note_for_a_partial_graph_without_skipped_files_names_only_the_gaps() -> None:
-    state = _state(edgeBuildStatus="partial", edgeBuildStuckFiles=1, edgeBuildGapSample=[{"path": "src/s.py", "status": "QUEUED"}])
-    assert results._note(GraphStatus.PARTIAL, state) == 'its edges leave out 1 file(s) are stuck in indexing (e.g. "src/s.py")'
+    state = _state(edgeBuildStatus="partial", edgeBuildStuckFiles=1, edgeBuildGapSample=stored_sample([{"path": "src/s.py", "status": "QUEUED"}]))
+    assert results._note(GraphStatus.PARTIAL, state) == 'its edges leave out 1 file that is stuck in indexing (e.g. "src/s.py")'
 
 
 def test_the_stuck_threshold_is_read_from_the_environment_and_must_be_positive(monkeypatch) -> None:
@@ -503,7 +506,7 @@ class _TwoRepos(_Repo):
 
     async def get_file_paths_for_records(self, org_id, record_ids, transaction=None, *, raise_on_error=False) -> dict:
         out = await super().get_file_paths_for_records(org_id, record_ids, transaction, raise_on_error=raise_on_error)
-        return out | ({"other": SimpleNamespace(path="other-repo/secret.py")} if "other" in record_ids else {})
+        return out | ({"other": CodeFileInfo(file_path="other-repo/secret.py")} if "other" in record_ids else {})
 
 
 @pytest.mark.asyncio
@@ -512,10 +515,73 @@ async def test_the_sample_names_only_this_repos_files() -> None:
     graph = _TwoRepos({"a": ("COMPLETED", "src/a.py"), "b": ("FAILED", "src/b.py")})
     graph.points[KEY] = dict(OWED)
     await _build_at(_runner(graph), AsyncMock(return_value=EdgeBuildResult()), T0)
-    assert [g["path"] for g in graph.points[KEY]["edgeBuildGapSample"]] == ["src/b.py"]
+    assert [g["path"] for g in read_sample(graph.points[KEY])] == ["src/b.py"]
 
 
 def test_a_stored_sample_entry_that_is_not_an_object_is_dropped_on_read() -> None:
     """N16: a hand-edited or foreign sync point must not break the note or the repos route (they call .get on each)."""
-    state = _state_from_row({"edgeBuildGapSample": ["src/x.py", None, {"path": "src/a.py", "status": "FAILED"}]})
+    state = _state_from_row({"edgeBuildGapSample": ["src/x.py", None, "[1]", json.dumps({"path": "src/a.py", "status": "FAILED"})]})
     assert state.gap_sample == ({"path": "src/a.py", "status": "FAILED"},)
+
+
+class _RefusesTheSample(_Repo):
+    """A store that refuses the sample with an error quoting what it was sent, as a Neo4j driver error does."""
+
+    async def update_sync_point_if(self, sync_point_key, expected, sync_point_data, collection) -> bool:
+        if sync_point_data.get("edgeBuildGapSample"):
+            raise TypeError(f"Property values can only be of primitive types: {sync_point_data['edgeBuildGapSample']}")
+        return await super().update_sync_point_if(sync_point_key, expected, sync_point_data, collection)
+
+
+@pytest.mark.asyncio
+async def test_a_sample_the_store_refuses_settles_the_build_without_it_and_logs_no_text(caplog) -> None:
+    graph = _RefusesTheSample({"a": ("COMPLETED", "src/a.py"), "b": ("FAILED", "src/secret.py")})
+    graph.points[KEY] = dict(OWED)
+    runner = _runner(graph)
+    runner._state._log = logging.getLogger("cg03-fix")
+    with caplog.at_level(logging.DEBUG, logger="cg03-fix"):
+        await _build_at(runner, AsyncMock(return_value=EdgeBuildResult()), T0)
+    point = graph.points[KEY]
+    assert point["edgeBuildStatus"] == "partial" and point["edgeBuildFailedFiles"] == 1
+    assert not point.get("edgeBuildGapSample")
+    assert "secret" not in point["edgeBuildLastError"]
+    assert any("gap_sample_not_saved" in repr(rec.__dict__) for rec in caplog.records)
+    for rec in caplog.records:
+        assert "secret" not in rec.getMessage() and "secret" not in repr(rec.__dict__), rec.getMessage()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_settle_stores_the_error_type_not_its_text() -> None:
+    graph = _Repo({"a": ("COMPLETED", "src/a.py")})
+    graph.points[KEY] = {**OWED, "edgeBuildLeaseToken": "tok"}
+    store = BuildStateStore(graph)
+    await store.settle_failed("org", "g", lease_token="tok", now_ms=T0, error=TypeError("bad value 'src/secret.py'"))
+    assert graph.points[KEY]["edgeBuildLastError"] == "TypeError"
+
+
+def test_the_sample_is_stored_as_strings_a_neo4j_property_can_hold() -> None:
+    """B1: a map in a property list is refused by Neo4j (the shared fake refuses it too)."""
+    from tests.unit.modules.code_graph.sync_point_fakes import reject_maps
+    with pytest.raises(TypeError):
+        reject_maps({"edgeBuildGapSample": [{"path": "a", "status": "FAILED"}]})
+    sample = stored_sample([{"path": "a", "status": "FAILED"}])
+    reject_maps({"edgeBuildGapSample": sample})
+    assert _state_from_row({"edgeBuildGapSample": sample}).gap_sample == ({"path": "a", "status": "FAILED"},)
+
+
+def test_the_note_counts_files_in_good_english() -> None:
+    state = _state(edgeBuildStatus="partial", edgeBuildFailedFiles=3, edgeBuildStuckFiles=1)
+    assert results._note(GraphStatus.PARTIAL, state) == (
+        "its edges leave out 3 files that failed indexing and 1 file that is stuck in indexing")
+    state = _state(edgeBuildStatus="partial", edgeBuildFailedFiles=1, edgeBuildStuckFiles=2)
+    assert results._note(GraphStatus.PARTIAL, state) == (
+        "its edges leave out 1 file that failed indexing and 2 files that are stuck in indexing")
+
+
+def test_a_wait_on_too_many_stuck_files_does_not_promise_edges() -> None:
+    too_many = _state(edgeBuildStatus="waiting_on_indexing",
+                      edgeBuildLastError="21 file(s) stuck in indexing for over 6 h; too many to build without")
+    note = results._note(GraphStatus.WAITING_ON_INDEXING, too_many)
+    assert "edges follow" not in note and "stuck" in note
+    assert results._note(GraphStatus.WAITING_ON_INDEXING, _state(edgeBuildStatus="waiting_on_indexing")) == (
+        results._EXPLAIN[GraphStatus.WAITING_ON_INDEXING])

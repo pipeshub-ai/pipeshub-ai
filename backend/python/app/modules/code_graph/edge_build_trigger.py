@@ -188,7 +188,7 @@ async def record_gaps(graph_provider: "IGraphDBProvider", org_id: str, connector
     records = await graph_provider.get_records_by_status(org_id, connector_id, statuses, limit=limit,
                                                          record_group_id=record_group_id)
     paths = await graph_provider.get_file_paths_for_records(org_id, [r.id for r in records], raise_on_error=True)
-    return failed, [{"path": _clean_path(getattr(paths.get(r.id), "path", None) or r.id),
+    return failed, [{"path": _clean_path(getattr(paths.get(r.id), "file_path", None) or r.id),
                      "status": str(r.indexing_status)} for r in records]
 
 

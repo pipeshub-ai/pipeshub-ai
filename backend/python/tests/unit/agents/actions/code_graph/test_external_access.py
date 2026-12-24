@@ -29,6 +29,7 @@ from app.services.graph_db.interface.graph_db_provider import AccessCheck
 from app.utils.error_class import classify_error
 from tests.support.log_capture import failure_line
 from tests.support.openapi_spec import openapi_spec
+from tests.unit.modules.code_graph.sync_point_fakes import stored_sample
 
 from .conftest import CONN, ORG, USER, FakeBlobStore, QueryGraphProvider
 from .test_repo_identity import BLOBS, MAIN, TwoRepos
@@ -763,7 +764,7 @@ class _Partial(Repos):
             admin = filters.get("syncPointKey", "").startswith("g-admin-code")
             return [{"lastEdgeBuildAt": 1700, "edgeBuildStatus": "failed" if admin else "partial",
                      "edgeBuildVersion": EDGE_RULES_VERSION, "edgeBuildFailedFiles": 2, "edgeBuildStuckFiles": 1,
-                     "edgeBuildGapSample": [{"path": f"src/{n}.py", "status": "FAILED"} for n in "abcdefg"]}]
+                     "edgeBuildGapSample": stored_sample([{"path": f"src/{n}.py", "status": "FAILED"} for n in "abcdefg"])}]
         return await super().get_nodes_by_filters(collection, filters, return_fields, transaction, raise_on_error)
 
 
@@ -784,7 +785,7 @@ class _StuckOnly(Repos):
                                    raise_on_error=False) -> list[dict]:
         if collection == "syncPoints":
             return [{"lastEdgeBuildAt": 1700, "edgeBuildStatus": "partial", "edgeBuildVersion": EDGE_RULES_VERSION,
-                     "edgeBuildStuckFiles": 2, "edgeBuildGapSample": [{"path": "src/s.py", "status": "QUEUED"}]}]
+                     "edgeBuildStuckFiles": 2, "edgeBuildGapSample": stored_sample([{"path": "src/s.py", "status": "QUEUED"}])}]
         return await super().get_nodes_by_filters(collection, filters, return_fields, transaction, raise_on_error)
 
 

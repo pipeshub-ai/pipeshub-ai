@@ -1,5 +1,23 @@
 """In-memory sync points for build-state tests."""
+import json
+
 from app.config.constants.arangodb import CollectionNames
+
+
+def stored_sample(entries: list) -> list[str]:
+    """A gap sample as the build state stores it: one JSON string per entry."""
+    return [json.dumps(e) for e in entries]
+
+
+def read_sample(point: dict) -> list[dict]:
+    return [json.loads(e) for e in point.get("edgeBuildGapSample") or []]
+
+
+def reject_maps(data: dict) -> None:
+    """What Neo4j does with a map property, or a list holding one (``CypherTypeError``): every store must take what it takes."""
+    for field, value in data.items():
+        if isinstance(value, dict) or (isinstance(value, (list, tuple)) and any(isinstance(v, dict) for v in value)):
+            raise TypeError(f"Property values can only be of primitive types or arrays thereof ({field})")
 
 
 class FakeSyncPoints:
@@ -52,6 +70,7 @@ class FakeSyncPoints:
 
     async def upsert_sync_point(self, sync_point_key, sync_point_data, collection,
                                 transaction=None) -> bool:
+        reject_maps(sync_point_data)
         self.points.setdefault(sync_point_key, {"syncPointKey": sync_point_key}).update(
             sync_point_data
         )
@@ -78,6 +97,7 @@ class FakeSyncPoints:
         if self.before_cas is not None:
             hook, self.before_cas = self.before_cas, None
             await hook()
+        reject_maps(sync_point_data)
         point = self.points.get(sync_point_key)
         if point is None or any(point.get(f) != v for f, v in expected.items()):
             return False
