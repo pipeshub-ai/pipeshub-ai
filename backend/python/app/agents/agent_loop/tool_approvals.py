@@ -214,10 +214,11 @@ def organization_toolset_tool_rules() -> bool:
 
 def agent_credentials_admin_only() -> bool:
     """Whether only an org admin sets a service account agent's own credentials and changes its
-    tools (an edition extension point): everyone who uses the agent acts with them."""
+    tools (an edition extension point): everyone who uses the agent acts with them. An edition that does
+    not say is admin-only."""
     from app import edition_config
 
-    return bool(getattr(edition_config, "agent_credentials_admin_only", False))
+    return bool(getattr(edition_config, "agent_credentials_admin_only", True))
 
 
 @dataclass(frozen=True)
