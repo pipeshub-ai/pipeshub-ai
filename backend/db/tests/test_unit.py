@@ -1530,3 +1530,120 @@ def test_a_quiet_answer_is_what_libpq_itself_parses():
         assert {"local": local, "tls": mode in ("require", "verify-ca", "verify-full"), "disabled": mode == "disable"}[got], (
             url, env, got, d)
     assert checked > 40  # the grammar still reaches the quiet answers
+
+
+def test_the_lock_report_holds_a_session_only_while_an_attempt_has_one(monkeypatch):
+    """Between attempts the report holds no session, so it never takes the connection slot the next attempt needs; it reads while an
+    attempt's own session is open, and once more at the deadline."""
+    import time
+    import types
+    opened, open_now = [], set()
+
+    class Conn:
+        def __init__(self) -> None:
+            self.info = types.SimpleNamespace(backend_pid=900 + len(opened))
+            opened.append(self)
+            open_now.add(self)
+
+        def execute(self, sql, params=()):
+            return types.SimpleNamespace(fetchall=lambda: [])
+
+        def close(self) -> None:
+            open_now.discard(self)
+
+        def __enter__(self) -> "Conn":
+            return self
+
+        def __exit__(self, *exc) -> None:
+            self.close()
+
+    def until(cond):
+        deadline = time.monotonic() + 5
+        while not cond() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        return cond()
+
+    monkeypatch.setattr(migrate.psycopg, "connect", lambda *a, **k: Conn())
+    cfg = migrate.alembic_config("postgresql+psycopg://nobody@127.0.0.1:1/none")
+    blockers = migrate._Blockers(cfg).start()
+    try:
+        time.sleep(4 * blockers.POLL_S)
+        assert opened == [], "a session before any attempt has one"
+        cfg.attributes["sampling_pid"] = 42                         # an attempt connected
+        assert until(lambda: len(open_now) == 1)
+        cfg.attributes["sampling_pid"] = None                       # it ended: the next attempt may need the slot
+        assert until(lambda: not open_now), "still holding a session between attempts"
+        blockers.describe()                                         # the final read at the deadline has a session of its own
+        assert len(opened) == 2 and not open_now
+    finally:
+        blockers.stop()
+
+
+def test_only_a_blocker_of_the_last_wait_is_named_as_still_holding_the_lock():
+    """One attempt can wait for table A, get it when its holder rolls back to a savepoint, then time out on table B. The holder of A that
+    takes A again later did not end the run: it is named among the earlier ones, never as holding the lock."""
+    blockers = migrate._Blockers(migrate.alembic_config("postgresql+psycopg://nobody@127.0.0.1:1/none"))
+    blockers.attempt = 1
+    blockers._sample(_fake_locks([(7, "app", "worker", "3/1", *_T_A, "ShareLock")], [], (*_T_A, "ShareLock")), 42, set(), 1)
+    blockers._sample(_fake_locks([(8, "ops", "psql", "4/1", *_T_B, "ShareLock")], [], (*_T_B, "ShareLock")), 42, set(), 1)
+    blockers._started, blockers._still = True, {(7, "s3/1"), (8, "s4/1")}   # both still hold a lock on their own table
+    blockers._final_ready.set()
+    text = blockers.describe()
+    now, _, earlier = text.partition("also seen blocking earlier")
+    assert "pid 8 " in now and "pid 7 " not in now and "pid 7 " in earlier, text
+
+
+def test_current_does_not_read_the_ddl_wait(monkeypatch):
+    """``current`` never waits for a DDL lock: a bad PG_MIGRATE_DDL_WAIT_S left in the environment does not stop it."""
+    class Reached(Exception):
+        pass
+
+    def locked(url, wait_s=None):
+        raise Reached
+    monkeypatch.setenv("PG_MIGRATE_URL", "postgresql://nobody@127.0.0.1:1/none")
+    monkeypatch.setenv("PG_MIGRATE_DDL_WAIT_S", "soon")
+    monkeypatch.setattr(migrate, "locked", locked)
+    with pytest.raises(Reached):
+        migrate.run(["current"])
+    with pytest.raises(migrate.RunnerError) as excinfo:
+        migrate.run(["upgrade"])
+    assert excinfo.value.code == migrate.EXIT_CONFIG
+
+
+def test_a_development_downgrade_retries_a_lock_timeout_to_the_deadline(monkeypatch):
+    """A downgrade's statements wait ``ddl.LOCK_WAIT`` like an upgrade's: a lock timeout is retried to PG_MIGRATE_DDL_WAIT_S, not fatal."""
+    import contextlib
+    import types
+
+    import psycopg
+    calls = []
+
+    def downgrade(cfg, target):
+        calls.append(target)
+        cfg.attributes["sampling_pid"] = 101                       # what env.py does when the attempt connects
+        if len(calls) == 1:
+            raise psycopg.errors.LockNotAvailable("canceling statement due to lock timeout")
+
+    @contextlib.contextmanager
+    def locked(url, wait_s=None):
+        yield types.SimpleNamespace(info=types.SimpleNamespace(backend_pid=1))
+
+    class Blockers:
+        def __init__(self, cfg) -> None:
+            self.attempt = 0
+
+        def __enter__(self) -> "Blockers":
+            return self
+
+        def __exit__(self, *exc) -> None:
+            return None
+
+    monkeypatch.setenv("PG_MIGRATE_URL", "postgresql://nobody@127.0.0.1:1/none")
+    monkeypatch.setenv("PG_MIGRATE_ALLOW_DOWNGRADE", "1")
+    monkeypatch.setenv("PG_MIGRATE_RETRY_BASE_S", "0")
+    monkeypatch.setattr(migrate, "locked", locked)
+    monkeypatch.setattr(migrate, "_ensure_kernel_schema", lambda conn: None)
+    monkeypatch.setattr(migrate, "_Blockers", Blockers)
+    monkeypatch.setattr(migrate.command, "downgrade", downgrade)
+    migrate.run(["downgrade", "kernel_0001"])
+    assert calls == ["kernel_0001", "kernel_0001"]

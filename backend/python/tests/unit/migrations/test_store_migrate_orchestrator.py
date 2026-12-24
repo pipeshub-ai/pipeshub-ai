@@ -229,17 +229,21 @@ async def test_a_verify_that_outlasts_the_window_thaws_and_sends_no_flip() -> No
 async def test_an_act_is_cut_short_at_the_window_deadline() -> None:
     r = Rig()
     hung = asyncio.Event()
+    cut: list[bool] = []
 
     class Hangs(FakeStage):
         async def drain(self) -> None:
             self.w.act(self.name, "drain")
             if not hung.is_set():
                 hung.set()
-                await asyncio.sleep(30)                  # far past the window: the deadline must cut it
+                try:
+                    await asyncio.sleep(30)              # far past the window: the deadline must cut it
+                except asyncio.CancelledError:
+                    cut.append(True)
+                    raise
     r.stages[1] = Hangs("graph", r.w)
-    started = time.monotonic()
     out = await r.orch(window_s=0.3, now=time.time, sleep=asyncio.sleep, retry_every=0.01).drive(**ALL)
-    assert out is Outcome.RETIRED and time.monotonic() - started < 10
+    assert out is Outcome.RETIRED and cut == [True]
     v = r.verbs()
     assert v.index("docs.thaw") == v.index("graph.drain") + 1
 

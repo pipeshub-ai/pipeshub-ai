@@ -155,6 +155,7 @@ spec:
             - name: tmp
               mountPath: /tmp
             {{- include "pipeshub-ai.etcdTlsMount" . | nindent 12 }}
+            {{- include "pipeshub-ai.storeTlsMount" . | nindent 12 }}
         {{- if .Values.sandbox.dind.enabled }}
         {{- include "pipeshub-ai.dindContainer" . | nindent 8 }}
         {{- if not .Values.config.dockerHost }}
@@ -186,6 +187,7 @@ spec:
         - name: tmp
           emptyDir: {}
         {{- include "pipeshub-ai.etcdTlsVolume" (dict "root" . "client" "sandbox-broker") | nindent 8 }}
+        {{- include "pipeshub-ai.storeTlsVolume" . | nindent 8 }}
         {{- if .Values.sandbox.dind.enabled }}
         {{- include "pipeshub-ai.dindVolume" . | nindent 8 }}
         {{- end }}
