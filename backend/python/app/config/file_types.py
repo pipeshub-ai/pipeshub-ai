@@ -18,12 +18,12 @@ import sys
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING, Final, Literal
+from typing import TYPE_CHECKING, Final, Literal, NamedTuple
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
 
-REGISTRY_VERSION: Final = 7
+REGISTRY_VERSION: Final = 8
 # An extension an existing type gained after it was first indexable, with the version that did: the re-queue runs
 # again for it so a record the gate refused before is taken back, with no change to the type's own routing.
 EXTENSION_ADDED_IN: Final = {
@@ -201,6 +201,9 @@ _MIME_ROLES: dict[str, frozenset[MimeRole]] = {
     "image/jpg": _roles("gate", "parse", "ext_hint"),
     "image/webp": _GPT_X,
     "image/svg+xml": _GPT_X,
+    "image/gif": _GPT_X,
+    "image/bmp": _GPT_X,
+    "image/tiff": _GPT_X,
     "image/heic": _PARSE,
     "image/heif": _PARSE,
     "application/epub+zip": _roles("gate", "parse"),
@@ -317,14 +320,24 @@ _EXT_HINT_OVERRIDES: dict[str, str] = {
 }
 
 
-def requeue_extensions_since(version: int) -> frozenset[str] | None:
-    """The extensions a re-queue from registry *version* must look at, or None when it must look at every refused record.
+class RequeueScope(NamedTuple):
+    """What a re-queue from an older registry version looks at: the records the gate judges by an extension an existing
+    type gained since, and the records it reads as a type made indexable or routed since (by extension or by mime). A
+    refused record of any other type is as it was, and stays so."""
 
-    When no type became indexable or routed after *version*, the only news is an extension an existing type gained
-    (``EXTENSION_ADDED_IN``): a refused record of any other extension is as it was, and stays so."""
-    if any(max(ft.since, ft.route_since) > version for ft in FILE_TYPES):
-        return None
-    return frozenset(ext for ext, added in EXTENSION_ADDED_IN.items() if added > version)
+    extensions: frozenset[str]
+    type_keys: frozenset[str]
+
+    def covers(self, judged_extension: object, type_key: str | None) -> bool:
+        return str(judged_extension or "").lstrip(".").lower() in self.extensions or type_key in self.type_keys
+
+
+def requeue_scope_since(version: int) -> RequeueScope:
+    """The ``RequeueScope`` of a re-queue from registry *version*."""
+    return RequeueScope(
+        extensions=frozenset(ext for ext, added in EXTENSION_ADDED_IN.items() if added > version),
+        type_keys=frozenset(ft.key for ft in FILE_TYPES if max(ft.since, ft.route_since) > version),
+    )
 
 
 def _offer(**kw: object) -> FileType:
@@ -486,6 +499,16 @@ FILE_TYPES: tuple[FileType, ...] = (
                   "application/xml-svg"),
            mime_indexable=True, tier="heavy", mime_tier="heavy", route=Route.IMAGE, legacy_parser=True,
            file_mime_map=True, upload=True),
+    # Read as PNG (``ImageParser.parse_image``): vision models refuse these media types. A TIFF gives one image per frame.
+    _offer(key="gif", format="gif", extensions=("gif",), mimes=("image/gif",),
+           mime_indexable=True, tier="heavy", mime_tier="heavy", route=Route.IMAGE, legacy_parser=True,
+           file_mime_map=True, upload=True, since=8, route_since=8),
+    _offer(key="bmp", format="bmp", extensions=("bmp",), mimes=("image/bmp",),
+           mime_indexable=True, tier="heavy", mime_tier="heavy", route=Route.IMAGE, legacy_parser=True,
+           file_mime_map=True, upload=True, since=8, route_since=8),
+    _offer(key="tiff", format="tiff", extensions=("tiff", "tif"), mimes=("image/tiff",),
+           mime_indexable=True, tier="heavy", mime_tier="heavy", route=Route.IMAGE, legacy_parser=True,
+           file_mime_map=True, upload=True, since=8, route_since=8),
     FileType(key="heic", format="heic", extensions=("heic",), mimes=("image/heic",),
              filter=FilterRole.OFFER_LEGACY, preview=True, legacy_parser=True, file_mime_map=True,
              upload=True),
@@ -668,10 +691,7 @@ FILE_TYPES: tuple[FileType, ...] = (
     _stored("jpm", "image/jpm"),
     _stored("jxl", "image/jxl"),
     _stored("jxs", "image/jxs"),
-    FileType(key="gif", extensions=("gif",), mimes=("image/gif",), file_mime_map=True, upload=True),
-    _stored("bmp", "image/bmp"),
     _stored("ico", "image/x-icon"),
-    _stored("tiff", "image/tiff"),
     _stored("psd", "image/vnd.adobe.photoshop"),
     _stored("avif", "image/avif"),
     _stored("jxr", "image/jxr"),

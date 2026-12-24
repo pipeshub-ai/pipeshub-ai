@@ -1580,7 +1580,10 @@ vendor's status and code in the error's `metadata`. The vendor's text is never l
 path and the file name. The providers (`storage/providers/*.ts`) read the status and code through `vendorFailure`
 (`storage/providers/vendor-failure.ts`) and hand the text to the error as `vendorText`, never its metadata; a local read's
 disk failure is wrapped the same way. Only the S3 settings check reads `vendorText`, for the admin's dialog; its lines never
-carry it.
+carry it. A local file the open cannot find (`ENOENT`) is a 404 (WARNING `not_found`) only when its folder is there before and
+after the open; a missing folder (an unmounted storage root) is a 500 whose line's `error_message` is
+`storage.local_folder_missing`, and any other failure to open the file (`ENOTDIR` included) is a 500 with the OS code as its
+`cause`.
 
 - Each upload, update, read, copy, rename and removal is DEBUG, with the object path and never its URL.
 - The S3 client (`storage/providers/s3-client.ts`, service `S3Client`) writes one WARNING per process, on first storage use,
@@ -1798,7 +1801,8 @@ with `TS_MODULE=backend/nodejs/apps/node_modules/typescript python3 -m unittest 
   `error_type`, `outcome`, `method`, `route`, `client_ip`, `reason`, `topic`, `message_id`, `event_type`, `disposition`. Node
   audit lines also have `actor`, `target`, `group_id` and `auth_method`. Python also has `ctx_kind`, `ctx_source`, `target_org_id` (the org a cross-org job acted on, outside its bound context), `error_message`
   and `cause_type`, plus `upstream` (on `service.health_check_failed` and `service.call_failed`) and `operation` (on `service.call_failed`); Node's `error` is an object (`error.message`), and Node has `error_message` on `http.request.error` only. Node also has `caused_by_request_id` (see below), `smtp_code` and `email_template_type` (on `mail.send.end`), `upstream` and `network_code` (on
-  `upstream.call.end`), and `code`, `events`, `bytes`, `ttfb_ms` and `frame` (on `chat_stream.*`). A Node name that is not a
+  `upstream.call.end`), `code`, `events`, `bytes`, `ttfb_ms` and `frame` (on `chat_stream.*`), and `citation_id` (on
+  `citation_verify.*`, as Python logs it). A Node name that is not a
   typed field (`target_user_id` and `admitted` on the connector explain line; `files`, `succeeded` and `failed` on
   `kb.upload.batch.end`) is kept in the JSON `metadata`, not the ` | k=v`
   suffix; `outcome` is a field only as `success`, `failure`, `partial` or `skipped`.

@@ -32,6 +32,7 @@ def provider(monkeypatch: pytest.MonkeyPatch) -> ArangoHTTPProvider:
     p.http_client.commit_transaction = AsyncMock()
     p.http_client.execute_aql = AsyncMock(return_value=[1])
     monkeypatch.setattr(p, "_with_added", AsyncMock(side_effect=lambda r, w: (r, w)))
+    monkeypatch.setattr(p, "_ensure_deletion_log", AsyncMock(), raising=False)
     monkeypatch.setattr(module.asyncio, "sleep", AsyncMock())
     token = module._LOCKS_LOST.set(None)
     yield p
