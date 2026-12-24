@@ -17,6 +17,7 @@ from app.services.graph_db.common.name_match import name_query_key
 from app.services.graph_db.common.utils import (
     CANONICAL_PARENT_RELATION_TYPES,
     PATH_MAX_CANDIDATES,
+    counted_in_stats,
     deleted_record_taxonomy_refs,
     select_canonical_chain_names,
 )
@@ -49,6 +50,10 @@ if TYPE_CHECKING:
 _ORG_FIELD = "orgId"  # the org property of a graph document
 _EDGE_COLLS = sorted({*EDGE_COLLECTION_TO_RELATIONSHIP, CollectionNames.RECORD_LINKS.value, CollectionNames.INTER_CATEGORY_RELATIONS.value})
 _NODE_COLLS = ["records", "blocks", *_TYPE_COLLS]
+
+
+def _removed(record: dict) -> dict:
+    return {"record_id": record["id"], "name": record.get("recordName", "Unknown"), "counted": counted_in_stats(record)}
 
 
 async def _remove_records(tx: Tx, org: str, ids: list[str]) -> int:
@@ -561,7 +566,7 @@ class HierarchyMixin(PgBase):
                 await self.commit_transaction(txn)
             gone = {r.get("externalRecordId") for r, _ in recs}
             reparented = [{k: v for k, v in r.items() if k != "parent_external_id"} for r in reparented if r.get("parent_external_id") in gone]
-            return {"success": True, "deleted_records": [{"record_id": r["id"], "name": r.get("recordName", "Unknown")} for r, _ in recs],
+            return {"success": True, "deleted_records": [_removed(r) for r, _ in recs],
                     "failed_records": failed, "total_requested": len(record_ids), "successfully_deleted": len(roots), "failed_count": len(failed),
                     "eventData": await self._delete_events(recs, refs), "reparented": reparented}
         except BaseException as e:   # a cancel too: the unit must be rolled back and its connection given up
@@ -586,7 +591,7 @@ class HierarchyMixin(PgBase):
             await self._q(lambda tx: _remove_records(tx, org, keys), txn, write=True)
             if transaction is None:
                 await self.commit_transaction(txn)
-            return {"success": True, "deleted_records": [{"record_id": r["id"], "name": r.get("recordName", "Unknown")} for r, _ in recs], "failed_records": [],
+            return {"success": True, "deleted_records": [_removed(r) for r, _ in recs], "failed_records": [],
                     "total_requested": 1, "successfully_deleted": len(roots), "failed_count": 0, "eventData": await self._delete_events(recs, refs)}
         except BaseException as e:   # a cancel too: the unit must be rolled back and its connection given up
             if transaction is None:

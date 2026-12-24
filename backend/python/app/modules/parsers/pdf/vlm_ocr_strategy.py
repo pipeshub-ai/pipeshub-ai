@@ -50,6 +50,7 @@ from app.utils.llm import (
     build_chat_model,
     get_llm_for_role,
     load_ai_models,
+    pick_vision_model_config,
 )
 from app.utils.opik import get_llm_invoke_config
 
@@ -410,34 +411,12 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
                     details={"required": "multimodal LLM"},
                 )
 
-            default_config = None
-            first_multimodal_config = None
-
-            for config in llm_configs:
-                is_default = config.get("isDefault", False)
-                is_multimodal = is_multimodal_llm(config)
-
-                if is_default and is_multimodal:
-                    self.logger.debug(f"Using default multimodal LLM: {config.get('provider')}")
-                    return await self._create_llm_from_config(config)
-
-                if is_default:
-                    default_config = config
-
-                if is_multimodal and first_multimodal_config is None:
-                    first_multimodal_config = config
-
-            if default_config:
-                provider = default_config.get("provider", "unknown")
-                model_string = default_config.get("configuration", {}).get("model", "unknown")
-                self.logger.warning(
-                    f"Default LLM does not support multimodal capabilities. "
-                    f"Provider: {provider}, Model: {model_string}. "
-                    f"Using first available multimodal LLM..."
-                )
-
-            if first_multimodal_config:
-                return await self._create_llm_from_config(first_multimodal_config)
+            # The same rule image descriptions follow (`app.utils.llm.pick_vision_model_config`).
+            vision_config = pick_vision_model_config(llm_configs)
+            if vision_config is not None:
+                if not vision_config.get("isDefault"):
+                    self.logger.warning("vlm_ocr.default_not_multimodal")
+                return await self._create_llm_from_config(vision_config)
 
             error_msg = (
                 "No multimodal LLM found in configuration. "

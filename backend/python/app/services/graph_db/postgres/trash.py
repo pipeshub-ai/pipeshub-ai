@@ -94,7 +94,8 @@ class TrashMixin(PgBase):
                 WHERE v.org_id = $1 AND v.coll = 'records' AND v.id = ANY($2::text[]) AND coalesce((v.doc->>'isDeleted')::boolean, false) = false
                 RETURNING v.id, v.doc->>'recordName' AS name, v.doc->>'virtualRecordId' AS vrid, v.doc->>'orgId' AS oid""",
                                     org, list(docs), get_epoch_timestamp_in_ms(), delete_source, batch_id, deleted_by_user_id)
-            return {"root_keys": roots, "marked": [{"id": m["id"], "name": m["name"], "vrid": m["vrid"], "orgId": m["oid"]} for m in marked]}
+            return {"root_keys": roots, "marked": [{"id": m["id"], "name": m["name"], "vrid": m["vrid"], "orgId": m["oid"],
+                                               **{k: docs[m["id"]].get(k) for k in ("isInternal", "isPlaceholder", "mimeType")}} for m in marked]}
 
         try:
             row = await self._q(go, transaction, write=True)

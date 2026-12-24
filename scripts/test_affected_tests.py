@@ -115,6 +115,20 @@ class SelectTest(unittest.TestCase):
         self.assertIn("tests/contracts", sel.python)
         self.assertIn("tests/contracts/**/*.test.ts", sel.node)
 
+    def test_a_test_package_marker_or_conftest_selects_every_test_beneath_it(self):
+        # The marker sets the import name of every module under its folder, and a conftest the fixtures they get, so
+        # a component that claims only the marker does not own all the tests it changes.
+        comps = [*COMPONENTS, {"id": "PKG", "depends": [], "source": [],
+                               "tests": [PY + "tests/unit/shared/__init__.py", PY + "tests/unit/shared/conftest.py"]}]
+        files = [*TEST_FILES, PY + "tests/unit/shared/test_a.py", PY + "tests/unit/shared/sub/test_b.py",
+                 PY + "tests/unit/shared_other/test_c.py"]
+        for marker in ("__init__.py", "conftest.py"):
+            sel = at.select([PY + "tests/unit/shared/" + marker], comps, files)
+            self.assertFalse(sel.everything, marker)
+            self.assertEqual(sel.components, ["PKG"], marker)
+            self.assertEqual(sel.python, ["tests/cohesion", "tests/unit/shared/sub/test_b.py",
+                                          "tests/unit/shared/test_a.py"], marker)
+
     def test_top_level_script_selects_the_scripts_tests(self):
         sel = select("scripts/qa_matrix.py")
         self.assertFalse(sel.everything)
@@ -218,6 +232,17 @@ class RealMapTest(unittest.TestCase):
     def test_composition_roots_are_shared_not_one_component(self):
         sel = at.select(["backend/nodejs/apps/src/modules/agent-harness/composition.ts"], [], [])
         self.assertEqual(sel.reasons, ["shared: backend/nodejs/apps/src/modules/agent-harness/composition.ts"])
+
+    def test_a_claimed_test_conftest_of_the_real_map_selects_every_test_beneath_it(self):
+        # Not a fail-safe path, so this is the folder rule at work on the real map, not "run everything".
+        folder = PY + "tests/harness_replay/"
+        files = at.walk()
+        sel = at.select([folder + "conftest.py"], at.load_components()["components"], files)
+        self.assertFalse(sel.everything, sel.reasons)
+        beneath = {t[len(PY):] for t in files if t.startswith(folder) and at._looks_like_test(t)}
+        self.assertTrue(beneath)
+        self.assertLessEqual(beneath, set(sel.python))
+        self.assertNotIn("tests/harness_replay/conftest.py", sel.python)
 
     def test_a_worker_change_selects_the_worker_suites_of_the_real_map(self):
         comps = at.load_components()["components"]
