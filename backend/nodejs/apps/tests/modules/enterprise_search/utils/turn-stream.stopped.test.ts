@@ -92,6 +92,23 @@ describe('a stopped run keeps what it streamed', () => {
       expect(parts[2]).to.include({ toolName: 'create_issue', approved: true })
     })
 
+    it("marks a call that was let through after its start, and keeps a sub-agent's", () => {
+      const transcript = new StreamedTranscript()
+      const allowed = (value: unknown, runId = 'run-child') => feed(transcript, 'CUSTOM', { name: 'tool_call_allowed', value, runId })
+      feed(transcript, 'TOOL_CALL_START', toolStart('c1', { toolCallName: 'create_issue' }))
+      allowed({ toolCallId: 'c1', toolCallName: 'create_issue' })
+      feed(transcript, 'TOOL_CALL_START', toolStart('c2'))
+      feed(transcript, 'TOOL_CALL_START', { runId: 'run-child', toolCallId: 'x1', toolCallName: 'send_mail' })
+      allowed({ toolCallId: 'x1', toolCallName: 'send_mail' })
+      allowed({ toolCallName: 'no id' })
+      allowed(null)
+
+      const calls = transcript.getParts().filter((p) => p.type === 'tool_call')
+      expect(calls.map((p) => [p.toolCallId, p.toolName, p.approved])).to.deep.equal([
+        ['c1', 'create_issue', true], ['c2', calls[1].toolName, undefined], ['x1', 'send_mail', true],
+      ])
+    })
+
     it('ignores frames it does not keep and frames that are not JSON', () => {
       const transcript = new StreamedTranscript()
       transcript.feed('TEXT_MESSAGE_CONTENT', '{not json')

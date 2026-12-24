@@ -293,6 +293,16 @@ describe('sending in compare mode', () => {
     expect(turn()?.branchSlotId).toBeNull();
   });
 
+  it('says why when the server refuses another try of the second model', async () => {
+    enableCompare();
+    const message = 'This reply ran an action. Regenerating it could run that action again, so ask again instead.';
+    fakeApi({ 'POST /api/v1/conversations/conv-1/compare/branch': { status: 400, data: { error: { code: 'HTTP_BAD_REQUEST', message } } } });
+    streams[PRIMARY] = planOf([turnStarted(), ...finish('conv-1', 'Primary answer', MODEL_A)]);
+    await send();
+    await vi.waitFor(() => expect(turn()?.phase).toBe('failed'));
+    expect(useToastStore.getState().toasts.map((t) => t.title)).toEqual([message]);
+  });
+
   it('drops the turn when the primary ends without ever announcing its question', async () => {
     enableCompare();
     streams[PRIMARY] = planOf(finish('conv-1', 'Primary answer', MODEL_A));

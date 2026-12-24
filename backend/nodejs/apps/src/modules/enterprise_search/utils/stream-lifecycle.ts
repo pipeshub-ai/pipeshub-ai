@@ -202,19 +202,26 @@ export class StreamedContentAccumulator {
         toolCallName?: unknown;
         approved?: unknown;
       };
-      if (data.approved === true && typeof data.toolCallId === 'string') {
-        this.approvedCalls.push({
-          type: 'tool_call',
-          toolCallId: data.toolCallId,
-          toolName:
-            typeof data.toolCallName === 'string' ? data.toolCallName : 'tool',
-          status: 'completed',
-          approved: true,
-        });
-      }
+      if (data.approved === true) this.feedAllowedCall(data);
     } catch {
       // Not ours to fail: the frame is still forwarded.
     }
+  }
+
+  /** A call that acts outside the chat and was let through (`TOOL_CALL_ALLOWED`) is kept as a part. */
+  feedAllowedCall(call: {
+    toolCallId?: unknown;
+    toolCallName?: unknown;
+  }): void {
+    if (typeof call.toolCallId !== 'string') return;
+    this.approvedCalls.push({
+      type: 'tool_call',
+      toolCallId: call.toolCallId,
+      toolName:
+        typeof call.toolCallName === 'string' ? call.toolCallName : 'tool',
+      status: 'completed',
+      approved: true,
+    });
   }
 
   /** What a stopped reply saves besides its text: the approved calls it ran, so it isn't regenerated. */

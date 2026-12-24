@@ -40,6 +40,7 @@ import {
   aguiErrorCodeFromPayload,
   frameAGUI,
   readRunFrame,
+  TOOL_CALL_ALLOWED,
 } from './agui';
 import { AIRequestRefusedError } from './ai-stream';
 import { ChatStreamRun, logBadFrame, type StreamEnd } from './chat-stream-run';
@@ -308,8 +309,12 @@ export class StreamedTranscript {
     ) {
       return;
     }
-    // Of the custom events, only a discarded model call.
-    if (type === AGUIEventType.CUSTOM && !data.includes(MESSAGE_DISCARDED)) {
+    // Of the custom events, only a discarded model call and an action that was let through.
+    if (
+      type === AGUIEventType.CUSTOM &&
+      !data.includes(MESSAGE_DISCARDED) &&
+      !data.includes(TOOL_CALL_ALLOWED)
+    ) {
       return;
     }
     let frame: Record<string, unknown>;
@@ -330,6 +335,11 @@ export class StreamedTranscript {
         this.numbered = undefined;
         this.awaitingDiscard = false;
       }
+    } else if (
+      type === AGUIEventType.CUSTOM &&
+      frame.name === TOOL_CALL_ALLOWED
+    ) {
+      this.allowCall(frame.value);
     } else if (type === AGUIEventType.CUSTOM) {
       if (frame.name !== MESSAGE_DISCARDED || !this.fromRoot(frame)) return;
       this.discardCall(
@@ -382,6 +392,28 @@ export class StreamedTranscript {
             : 'completed';
       }
     }
+  }
+
+  /** Marks a call that acts outside the chat, and keeps a sub-agent's: its start was left out. */
+  private allowCall(value: unknown): void {
+    const { toolCallId, toolCallName } = (value ?? {}) as {
+      toolCallId?: unknown;
+      toolCallName?: unknown;
+    };
+    if (typeof toolCallId !== 'string') return;
+    let call = this.calls.get(toolCallId);
+    if (!call) {
+      call = {
+        type: 'tool_call',
+        toolCallId,
+        toolName: typeof toolCallName === 'string' ? toolCallName : 'tool',
+        status: 'blocked',
+      };
+      this.parts.push(call);
+      this.calls.set(toolCallId, call);
+      this.numbered = undefined;
+    }
+    call.approved = true;
   }
 
   /** The legacy protocol's running full text, which replaces the answer so far. */

@@ -105,6 +105,17 @@ describe('es_controller: an answer a run wrote, generated again', () => {
     await refused({ bot: { runId: ACTED }, body: { query: 'Create another issue' } }, ACTION)
   })
 
+  it('is refused for an answer of the chat loop that acted without a card, regenerated or edited, stopped or not', async () => {
+    const part = { type: 'tool_call', toolCallId: 'c1', toolName: 'jira_create_issue', status: 'completed', approved: true }
+    for (const bot of [{ parts: [part] }, { status: 'stopped', parts: [part] }, { parts: [{ type: 'sub_agent', parts: [part] }] }]) {
+      await refused({ bot }, ACTION)
+      sinon.restore()
+      await refused({ bot, body: { query: 'Create another issue' } }, ACTION)
+      sinon.restore()
+    }
+    await askedAgain({ bot: { parts: [{ ...part, approved: undefined }] } })
+  })
+
   it('is refused when the answer was stopped or failed after the action', async () => {
     await refused({ bot: { runId: ACTED, status: 'stopped' } }, ACTION)
     sinon.restore()

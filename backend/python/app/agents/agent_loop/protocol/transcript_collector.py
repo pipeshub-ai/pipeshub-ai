@@ -185,7 +185,7 @@ class MessagePart(TypedDict, total=False):
     artifactId: str
     # A call waiting for a person's approval: what the approval card shows.
     approval: dict[str, Any]
-    # The call a person approved, run when they answered.
+    # A call a person approved on a card, or one that acts outside the chat and ran without a card.
     approved: bool
     # How a call that waited for approval was settled: allowed, declined or expired.
     approvalAnswer: Literal["allowed", "declined", "expired"]
@@ -446,6 +446,12 @@ class TranscriptCollector(EventEmitter):
                 part["approvalReason"] = "access_lost"
             self._container_for(run_id).append(part)
             self._open_tool_calls[tool_call_id] = part
+            return
+
+        if event.event_type == EventType.TOOL_CALL_ALLOWED:
+            part = self._open_tool_calls.get(payload.get("tool_call_id") or "")
+            if part is not None:
+                part["approved"] = True
             return
 
         if event.event_type == EventType.TOOL_CALL_END:

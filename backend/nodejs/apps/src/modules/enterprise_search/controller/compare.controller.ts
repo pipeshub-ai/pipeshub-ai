@@ -17,6 +17,11 @@ import {
   InternalServerError,
   NotFoundError,
 } from '../../../libs/errors/http.errors';
+import {
+  refuseRepeatedAction,
+  type StoredAnswer,
+} from '../../agent-harness/application/started-actions';
+import type { ConversationTurnDeps } from '../services/conversation/turn/turn-deps';
 import { CONVERSATION_STATUS } from '../constants/constants';
 import { Logger } from '../../../libs/services/logger.service';
 import {
@@ -89,6 +94,79 @@ const contentsOf = async (
     skip += limit;
   }
   return out;
+};
+
+/** The journal of the runs that wrote a chat's answers: it says whether such an answer acted. */
+type RunJournal = ConversationTurnDeps['runJournal'];
+
+/** Refuses when an answer from the `skip`th row on carried out an action: it is not asked for again. */
+const refuseActedFrom = async (
+  c: ChatSessionDto,
+  skip: number,
+  runJournal: RunJournal,
+): Promise<void> => {
+  for (;;) {
+    const rows = await repo().listMessages(c._id, {
+      orgId: c.orgId,
+      skip,
+      limit: 200,
+    });
+    for (const { dto } of rows) {
+      if (dto.messageType !== 'bot_response' && dto.messageType !== 'error') {
+        continue;
+      }
+      await refuseRepeatedAction(
+        runJournal?.(),
+        c.orgId,
+        dto as unknown as StoredAnswer,
+      );
+    }
+    if (rows.length < 200) return;
+    skip += 200;
+  }
+};
+
+/** How many rows of the chat come before the compared question; its branch begins with a copy of them. */
+const rowsBefore = async (
+  parent: ChatSessionDto,
+  questionSeq: number,
+): Promise<number> => {
+  let count = 0;
+  for await (const batch of messagesUpTo(
+    parent._id,
+    parent.orgId,
+    questionSeq - 1,
+  )) {
+    count += batch.length;
+  }
+  return count;
+};
+
+/**
+ * Refuses a choice that would remove an answer that carried out an action and keep one that did not: the kept one could
+ * be asked for again, and nothing would tell of the action. When both acted, either may stay.
+ */
+const refuseLostAction = async (
+  removed: ChatSessionDto,
+  kept: ChatSessionDto,
+  skip: number,
+  runJournal: RunJournal,
+): Promise<void> => {
+  const acted = async (c: ChatSessionDto): Promise<boolean> => {
+    try {
+      await refuseActedFrom(c, skip, runJournal);
+      return false;
+    } catch (error) {
+      // An action found; a journal that cannot be read stays a refusal of its own.
+      if (error instanceof BadRequestError) return true;
+      throw error;
+    }
+  };
+  if ((await acted(removed)) && !(await acted(kept))) {
+    throw new BadRequestError(
+      "The other answer ran an action, so it can't be removed. Keep that answer instead.",
+    );
+  }
 };
 
 /** Best effort: a branch artifact left behind is invisible, never worth failing the request. */
@@ -243,7 +321,7 @@ const reserve = async (
 
 /** POST /:conversationId/compare/branch */
 export const createCompareBranchHandler =
-  (artifacts?: CompareArtifacts) =>
+  (artifacts?: CompareArtifacts, runJournal?: RunJournal) =>
   async (
     req: AuthenticatedUserRequest,
     res: Response,
@@ -262,6 +340,19 @@ export const createCompareBranchHandler =
       );
       if (!question || question.messageType !== 'user_query') {
         throw new NotFoundError('Message not found');
+      }
+
+      // A second model, or another try of it, would carry out again what an answer to this question already did.
+      const before = await rowsBefore(parent, question.seq);
+      await refuseActedFrom(parent, before, runJournal);
+      for (const tried of await repo().listBranches(
+        parent.orgId,
+        parent._id,
+        actor.userId,
+      )) {
+        if (tried.compareFromMessageId === question._id) {
+          await refuseActedFrom(tried, before, runJournal);
+        }
       }
 
       // A branch of an earlier try is stale the moment the question is asked again.
@@ -339,7 +430,7 @@ const fromSeqOf = (branch: ChatSessionDto): number => {
 
 /** POST /:conversationId/compare/choose */
 export const chooseCompare =
-  (artifacts?: CompareArtifacts) =>
+  (artifacts?: CompareArtifacts, runJournal?: RunJournal) =>
   async (
     req: AuthenticatedUserRequest,
     res: Response,
@@ -353,6 +444,14 @@ export const chooseCompare =
       const parent = await loadParent(req);
 
       if (choice === 'primary') {
+        for (const branch of await repo().listBranches(
+          parent.orgId,
+          parent._id,
+          actor.userId,
+        )) {
+          const before = await rowsBefore(parent, fromSeqOf(branch));
+          await refuseLostAction(branch, parent, before, runJournal);
+        }
         await discardWithArtifacts(parent, actor, req, artifacts);
         res.status(200).json({ ok: true });
         return;
@@ -380,21 +479,14 @@ export const chooseCompare =
       reservations.push(await reserve(branch._id, actor, 'The other answer'));
       reservations.push(await reserve(parent._id, actor, 'This conversation'));
 
-      const fromSeq = fromSeqOf(branch);
-      let keep = 0;
-      for await (const batch of messagesUpTo(
-        parent._id,
-        parent.orgId,
-        fromSeq - 1,
-      )) {
-        keep += batch.length;
-      }
+      const keep = await rowsBefore(parent, fromSeqOf(branch));
       const total = await repo().countMessages(branch._id, branch.orgId);
       if (total - keep < 2) {
         throw new ConflictError('The other answer has no response to keep yet');
       }
       // Before anything is copied; checked again where the rows are replaced.
       await assertOnlyOwnersRowsFrom(parent, keep);
+      await refuseLostAction(parent, branch, keep, runJournal);
 
       // Filed under the branch, which is deleted below: copy them under the parent first.
       const moved = artifacts

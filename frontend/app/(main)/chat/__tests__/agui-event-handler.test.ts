@@ -966,6 +966,21 @@ describe('createAGUIEventHandler — live agent-activity parts timeline', () => 
     expect(parts.map((p: { approved?: boolean }) => p.approved)).toEqual([true, undefined]);
   });
 
+  it('marks a call that was let through after its start, without saying that anyone answered a card', () => {
+    const { callbacks, spies } = makeCallbacks();
+    const handle = createAGUIEventHandler(callbacks);
+
+    handle(frame('TOOL_CALL_START', { runId: 'root', toolCallId: 'c1', toolCallName: 'jira_create_issue' }));
+    handle(frame('TOOL_CALL_START', { runId: 'root', toolCallId: 'c2', toolCallName: 'search' }));
+    handle(frame('CUSTOM', { runId: 'root', name: 'tool_call_allowed', value: { toolCallId: 'c1', toolCallName: 'jira_create_issue' } }));
+    handle(frame('CUSTOM', { runId: 'root', name: 'tool_call_allowed', value: { toolCallId: 'unknown' } }));
+    handle(frame('CUSTOM', { runId: 'root', name: 'tool_call_allowed', value: null }));
+
+    const parts = spies.onParts.mock.calls.at(-1)?.[0];
+    expect(parts.map((p: { approved?: boolean }) => p.approved)).toEqual([true, undefined]);
+    expect(parts.some((p: { approvalAnswer?: string }) => p.approvalAnswer !== undefined)).toBe(false);
+  });
+
   it('ignores approval details on a call that ran, and malformed ones', () => {
     const { callbacks, spies } = makeCallbacks();
     const handle = createAGUIEventHandler(callbacks);

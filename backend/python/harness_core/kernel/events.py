@@ -40,6 +40,10 @@ class EventType(str, Enum):
     # `{"tool": str, "toolset": str | None, "reason": str, "message": str | None}`.
     TOOL_UNAVAILABLE = "tool_unavailable"
 
+    # A call that acts outside the chat passed every check and is about to run, whoever or whatever allowed it.
+    # Its start was already told, before the checks. Payload: `{"tool": str, "tool_call_id": str}`.
+    TOOL_CALL_ALLOWED = "tool_call_allowed"
+
     # Run-lifecycle and tool-call boundary events a surface may derive from
     # the events above (see `AgentRuntime.derive_events`); the kernel never
     # emits RUN_* or TOOL_CALL_START/END itself. TEXT_MESSAGE_* and

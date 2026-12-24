@@ -1652,3 +1652,27 @@ class TestApprovalDecisionLines:
 
         rendered = caplog.text + " ".join(str(log_record_fields(r)) for r in caplog.records)
         assert "Login is broken" not in rendered
+
+
+class TestACallNobodyWasAskedAbout:
+    async def test_a_call_the_persons_saved_answer_let_through_is_told_as_allowed(self) -> None:
+        """After "Don't ask again" the tool runs without a card: only this event says that the reply acted."""
+        store, mcp = _Store(), _Server()
+        await approvals.save_own_rules(store, ToolRules(tools={"create_issue": "allow"}), user_id="user-1", instance_id="inst-1")  # type: ignore[arg-type]
+
+        request = await _request(_context(store), mcp, _FILE_IT, _DONE)
+
+        assert len(mcp.calls) == 1
+        assert request.events.of(EventType.TOOL_CALL_ALLOWED) == [{"tool": "mcp_jira_create_issue", "tool_call_id": "c1"}]
+
+    async def test_a_call_waiting_on_its_card_is_not_told_and_its_answer_marks_it_once(self) -> None:
+        store, mcp = _Store(), _Server()
+        asked = await _request(_context(store), mcp, _FILE_IT, _DONE)
+        assert asked.events.of(EventType.TOOL_CALL_ALLOWED) == []
+
+        (blocked,) = asked.events.of(EventType.TOOL_BLOCKED)
+        answered = await _answer(store, mcp, blocked["approval"]["approvalId"], "allow")
+
+        assert len(mcp.calls) == 1
+        assert answered.events.of(EventType.TOOL_CALL_ALLOWED) == []
+        assert [s.get("approved") for s in answered.events.of(EventType.TOOL_CALL_START)][:1] == [True]

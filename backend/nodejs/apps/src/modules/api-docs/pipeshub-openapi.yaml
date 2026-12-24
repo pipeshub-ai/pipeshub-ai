@@ -15032,8 +15032,8 @@ components:
           maxLength: 100000
           description: |
             The edited question to answer in place of the stored one. Only the
-            last question of a conversation can be edited, and not one that ran
-            an approved action or is itself a tool-approval or question-card
+            last question of a conversation can be edited, and not one whose
+            answer ran an action or that is itself a tool-approval or question-card
             answer. A turn that went through an answered question card can be
             edited: the question is rewritten and the whole turn, including its
             card and the card's answers, is replaced by the new answer. A card
@@ -61515,7 +61515,7 @@ paths:
                     type: string
                     format: objectId
         '400':
-          description: Invalid body, or the conversation is an agent chat.
+          description: Invalid body, the conversation is an agent chat, or an answer to the question already ran an action.
           content:
             application/json:
               schema:
@@ -61644,7 +61644,7 @@ paths:
                     type: boolean
                     description: True when the conversation has no branch left, i.e. the choice was already made.
         '400':
-          description: Invalid body, or the conversation is an agent chat.
+          description: Invalid body, the conversation is an agent chat, or the answer that would be removed ran an action and the kept one did not.
           content:
             application/json:
               schema:

@@ -544,6 +544,12 @@ class LivePartsBuilder {
     this.openToolCalls.set(toolCallId, part);
   }
 
+  /** A call that acts outside the chat was let through, whoever allowed it: its reply isn't regenerated. */
+  handleToolCallAllowed({ toolCallId }: { toolCallId?: unknown }): void {
+    const part = typeof toolCallId === 'string' ? this.openToolCalls.get(toolCallId) : undefined;
+    if (part) part.approved = true;
+  }
+
   handleToolCallArgs(data: AGUIEventEnvelope): void {
     const toolCallId = typeof data.toolCallId === 'string' ? data.toolCallId : undefined;
     if (!toolCallId) return;
@@ -1086,6 +1092,9 @@ export function createAGUIEventHandler(
             partsBuilder.handleSlashCommand(data);
             emitParts();
           }
+        } else if (name === 'tool_call_allowed') {
+          partsBuilder.handleToolCallAllowed((value ?? {}) as { toolCallId?: unknown });
+          emitParts();
         } else if (name === 'message_discarded') {
           const runId = typeof data?.runId === 'string' ? data.runId : undefined;
           const discarded = (value ?? {}) as { messageId?: unknown };

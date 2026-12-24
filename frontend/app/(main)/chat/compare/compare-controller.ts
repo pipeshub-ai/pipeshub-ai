@@ -6,6 +6,7 @@ import {
   useChatStore,
 } from '../store';
 import { ChatApi } from '../api';
+import { toast } from '@/lib/store/toast-store';
 import { isAskUserQuestionResumeQuery, loadHistoricalMessages } from '../runtime';
 import { cancelStreamForSlot, streamMessageForSlot } from '../streaming';
 import { isToolApprovalResumeQuery } from '../tool-approval';
@@ -226,6 +227,9 @@ async function startBranch(slotId: string): Promise<void> {
   } catch (error) {
     console.error('[compare] Could not create the branch', error);
     patchTurn(slotId, turnId, { phase: 'failed' });
+    // Refused: another try is refused too, so the server's reason is said.
+    const reason = statusOf(error) === 400 ? failureReason(error) : undefined;
+    if (reason) toast.error(reason);
     return;
   }
   if (turnOf(slotId)?.turnId !== turnId) {

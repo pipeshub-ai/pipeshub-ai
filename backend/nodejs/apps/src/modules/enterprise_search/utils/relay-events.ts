@@ -80,6 +80,7 @@ export const RELAYED_EVENT_FIELDS: ReadonlyMap<
 export const RELAYED_CUSTOM_EVENTS: ReadonlySet<string> = new Set([
   'ask_user_question',
   'message_discarded',
+  'tool_call_allowed',
   'tool_unavailable',
   'tools_unavailable',
   'artifact',

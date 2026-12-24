@@ -65,6 +65,7 @@ from app.modules.agents.privacy.ledger import (
 from app.utils.env_utils import env_bool
 from app.utils.error_class import log_failure
 from app.utils.logging_fields import log_event
+from harness_core.tools.tags import EFFECT_TAG_KEY, TAG_SINK_NONE
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -539,16 +540,64 @@ def unresolved_message(path: str) -> str:
     )
 
 
-def _target(context: "AgentContext", path: str) -> Optional[ApprovalTarget]:
-    """The tool a call is for, when the gate checks that kind of tool."""
+def _known_target(context: "AgentContext", path: str) -> Optional[ApprovalTarget]:
+    """The connected or platform tool a call is for, whether or not its approvals are turned on."""
     adapter: Optional[MCPToolAdapter] = context.tool_state.get(TOOLS_BY_PATH, {}).get(path)
     if adapter is not None:
-        return _mcp_target(adapter) if enabled("mcp") else None
+        return _mcp_target(adapter)
     platform: Optional[ApprovalTarget] = context.tool_state.get(PLATFORM_TOOLS_BY_PATH, {}).get(path)
-    if platform is not None:
-        return platform
-    target: Optional[ApprovalTarget] = context.tool_state.get(TOOLSET_TOOLS_BY_PATH, {}).get(path)
-    return target if target is not None and enabled("toolset") else None
+    return platform or context.tool_state.get(TOOLSET_TOOLS_BY_PATH, {}).get(path)
+
+
+def _target(context: "AgentContext", path: str) -> Optional[ApprovalTarget]:
+    """The tool a call is for, when the gate checks that kind of tool."""
+    target = _known_target(context, path)
+    return target if target is not None and enabled(target.source) else None
+
+
+# PipesHub's own tools whose write or code stays with the answer: the files it makes for the chat, a database query
+# (it only reads, and saves its rows as a file of the chat) and packages for the sandbox. The API keeps the same list
+# for durable runs (`STAYS_IN_CHAT_TOOLS` in the harness's `started-actions.ts`).
+_STAYS_IN_CHAT_PATHS = frozenset({
+    "/tools/artifacts/save_artifact",
+    "/tools/artifacts/update_artifact",
+    "/tools/artifacts/promote_artifact",
+    "/tools/image_generator/generate_image",
+    "/dynamic/sql/execute_sql_query",
+    "/toolsets/coding_sandbox/install_packages",
+})
+
+
+def acts_outside_chat(context: "AgentContext", ctx: "ToolCallContext") -> bool:
+    """Whether this call changes something outside the chat, so that answering again could change it twice.
+
+    A connected tool by what the call does to data; one that doesn't say counts as a change, as its rule does. One of
+    PipesHub's own by its declared effect: a write, or code that isn't kept off the network."""
+    target = _known_target(context, ctx.tool_path)
+    if target is not None:
+        check = _CALL_CHECKS.get(ctx.tool_path)
+        if check is not None and check[1] is sql_keeps_its_kind and sql_keeps_its_kind(ctx.tool_input.get(check[0], "")):
+            return False
+        return call_kind(target, ctx.tool_path, ctx.tool_input) != "read"
+    if ctx.tool_path in _STAYS_IN_CHAT_PATHS:
+        return False
+    effects = {tag.value for tag in ctx.tags if tag.key == EFFECT_TAG_KEY}
+    return "write" in effects or ("execute" in effects and TAG_SINK_NONE not in ctx.tags)
+
+
+async def _tell_allowed(context: "AgentContext", ctx: "ToolCallContext") -> None:
+    """Says that a call which acts outside the chat is about to run, so its reply isn't generated again: nobody may
+    have been asked about it. A durable run journals this itself, and the call on an answered card (which has no
+    scope) is told as approved when it starts."""
+    if (
+        ctx.decision == PreDecision.ALLOW
+        and ctx.scope is not None
+        and not context.tool_state.get(KERNEL_ASKS)
+        and not ctx.metadata.get(RESTRICTED_CALL)
+        and acts_outside_chat(context, ctx)
+    ):
+        call = ctx.scope.call
+        await _emit(ctx.scope.turn.run, EventType.TOOL_CALL_ALLOWED, {"tool": call.name, "tool_call_id": call.id})
 
 
 @dataclass(frozen=True)
@@ -708,6 +757,10 @@ def approval_gate(context: "AgentContext") -> Any:  # noqa: ANN401
     a call one of them denies never leaves a card waiting, whatever order they were added in."""
 
     async def _gate(ctx: "ToolCallContext", next_fn: Any) -> None:  # noqa: ANN401
+        await _decide_call(ctx, next_fn)
+        await _tell_allowed(context, ctx)
+
+    async def _decide_call(ctx: "ToolCallContext", next_fn: Any) -> None:  # noqa: ANN401
         target = _target(context, ctx.tool_path)
         if target is None:
             if unresolved_mcp_call(context, ctx.tool_path):

@@ -929,7 +929,7 @@ export function createConversationalRouter(container: Container): Router {
     ValidationMiddleware.validate(compareBranchParamsSchema),
     // Reading is enough to reach the chat; the handler compares only on the caller's own.
     guards.authorize('read', 'chat'),
-    createCompareBranchHandler(compareArtifacts),
+    createCompareBranchHandler(compareArtifacts, turnDeps.runJournal),
   );
 
   /**
@@ -959,7 +959,7 @@ export function createConversationalRouter(container: Container): Router {
     requireChatCompareEnabled,
     ValidationMiddleware.validate(compareChooseParamsSchema),
     guards.authorize('read', 'chat'),
-    chooseCompare(compareArtifacts),
+    chooseCompare(compareArtifacts, turnDeps.runJournal),
   );
 
   /**
