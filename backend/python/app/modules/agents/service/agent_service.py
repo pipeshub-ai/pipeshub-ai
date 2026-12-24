@@ -138,6 +138,8 @@ class AgentWriteHooks:
 class _HeldAgent:
     """The transaction that holds the agent while it is saved, or None."""
     transaction: str | None = None
+    # Set by a save that confirms the agent's tools: run once the save is committed, and says whether it did.
+    confirm_tools: Callable[[], Awaitable[bool]] | None = None
 
 
 class AgentService:
@@ -685,6 +687,9 @@ class AgentService:
                 except Exception as abort_error:
                     _rollback_failed(self._logger, abort_error)
             raise
+        # The confirmation is kept outside the graph, so a rollback could not give back the one it replaces.
+        if held.confirm_tools:
+            result["toolsConfirmed"] = await held.confirm_tools()
         return result
 
     async def _update(
@@ -1332,21 +1337,24 @@ class AgentService:
                         _rollback_failed(logger, abort_error)
                 raise
 
-        answer: dict[str, Any] = {"status": "success", "message": "Agent updated successfully"}
         if tools_set_by_admin:
             saved_toolsets = list(toolsets_in_body.values()) if "toolsets" in body else agent.get("toolsets")
-            try:
-                await confirm_agent_tools(
-                    self._config, org_key, agent_id, actor.user_id, toolsets=saved_toolsets, reason="tool_edit",
-                )
-                answer["toolsConfirmed"] = True
-            except Exception as e:
-                # The edit is saved; the tools it added that list people stay held until an admin confirms the
-                # agent. Said apart from the save, since saving the same list again is no change and confirms
-                # nothing.
-                error_class.log_failure(logger, "agent.tools_confirm_failed", e, agent_key=agent_id, include_error_text=False)
-                answer["toolsConfirmed"] = False
-        return answer
+
+            async def confirm_tools() -> bool:
+                try:
+                    await confirm_agent_tools(
+                        self._config, org_key, agent_id, actor.user_id, toolsets=saved_toolsets, reason="tool_edit",
+                    )
+                except Exception as e:
+                    # The edit is saved; the tools it added that list people stay held until an admin confirms the
+                    # agent. Said apart from the save, since saving the same list again is no change and confirms
+                    # nothing.
+                    error_class.log_failure(logger, "agent.tools_confirm_failed", e, agent_key=agent_id, include_error_text=False)
+                    return False
+                return True
+
+            held.confirm_tools = confirm_tools
+        return {"status": "success", "message": "Agent updated successfully"}
 
 
 def _tool_list(toolsets: object, mcp_servers: object, api_tools: object) -> dict[str, frozenset[tuple[str, ...]]]:

@@ -386,10 +386,13 @@ export class ProjectService {
     const movesAccess =
       patch.visibility !== undefined && patch.visibility !== project.visibility;
     if (movesAccess) refuseUnkeptAclVersions();
-    const saved = await this.write(projectId, changes, expected);
-    if (movesAccess) {
-      await bumpAclVersions('project', orgId, [projectId]);
-    }
+    // One write with the access version: a save that fails has changed neither, and one that stands has moved both.
+    const saved = await this.write(
+      projectId,
+      changes,
+      expected,
+      movesAccess && keepsAclVersions(),
+    );
     return extension ? extension.afterSave(saved) : saved;
   }
 
@@ -398,11 +401,14 @@ export class ProjectService {
     projectId: string,
     changes: ProjectPatch,
     expected?: ProjectPatch,
+    bumpAcl = false,
   ): Promise<ProjectDto> {
     const repository = getProjectRepository();
-    const saved = await (expected
-      ? repository.update(projectId, changes, expected)
-      : repository.update(projectId, changes));
+    const saved = await (bumpAcl
+      ? repository.update(projectId, changes, expected, true)
+      : expected
+        ? repository.update(projectId, changes, expected)
+        : repository.update(projectId, changes));
     if (!saved) {
       throw new NotFoundError('Project not found');
     }

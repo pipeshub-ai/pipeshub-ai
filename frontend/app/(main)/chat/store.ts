@@ -37,7 +37,7 @@ import type { PreviewCitation } from '@/app/components/file-preview/types';
 import type { RecordRangeSource } from '@/lib/record-content/pdf-range-transport';
 import type { AgentSidebarRowMenuAccess } from './sidebar/agent-sidebar-row-access';
 import { isHiddenSource, type ProjectSummary } from './project-types';
-import { hasAnyFilter, openSources } from './utils/tree-selection';
+import { BELOW_APP_KEYS, hasAnyFilter, openSources } from './utils/tree-selection';
 import type { ProjectConversationSection } from './project-api';
 import type { AgentGates } from '@/app/(main)/agents/agent-gates';
 import type { AgentChatUnusableMcpServer } from '@/app/(main)/agents/api';
@@ -1871,7 +1871,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       const defaults = scope.knowledgeDefaults;
       const pick = state.projectKnowledgeScope;
       const openPick = pick && openSources(pick);
-      const narrowedBelowApps = Boolean(openPick?.recordGroups?.length) || Boolean(openPick?.records?.length);
+      const narrowedBelowApps = BELOW_APP_KEYS.some((key) => Boolean(openPick?.[key]?.length));
       // The stand-ins of the sources the person can't open: a selection keeps only those the project still sends.
       const standInsOf = (filters: ChatKnowledgeFilters) => (filters.records ?? []).filter(isHiddenSource);
       const standIns = new Set(standInsOf(defaults));
