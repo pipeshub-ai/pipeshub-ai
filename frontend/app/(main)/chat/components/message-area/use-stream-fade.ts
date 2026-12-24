@@ -11,7 +11,7 @@ const STAGES = [
 
 type Arrival = { start: number; end: number; at: number };
 
-/** Ranges over `root`'s text for character offsets `[start, end)` in its text order. */
+/** Ranges over `root`'s text for character offsets `[start, end)`; `spans` are in text order and do not overlap. */
 export function textRanges(root: Node, spans: ReadonlyArray<readonly [number, number]>): Range[] {
   const ranges: Range[] = [];
   if (spans.length === 0) return ranges;
@@ -69,8 +69,17 @@ export function useStreamFade(box: RefObject<HTMLElement | null>, streaming: boo
       return;
     }
     const length = textLength(root);
-    // The first draw is what was there already (a reload, a remount): it does not come in again.
-    if (s.length >= 0 && length > s.length) s.arrivals.push({ start: s.length, end: length, at: performance.now() });
+    if (s.length < 0) {
+      // The first draw is what was there already (a reload, a remount): it does not come in again. Spans still fading
+      // from an earlier stream measured another text.
+      s.arrivals = [];
+    } else if (length < s.length) {
+      // The drawn text can get shorter (another text replaces it, markup closes). What is gone fades no more, so the
+      // spans stay in text order without overlap, as `textRanges` needs them.
+      s.arrivals = s.arrivals.filter((a) => a.start < length).map((a) => ({ ...a, end: Math.min(a.end, length) }));
+    } else if (length > s.length) {
+      s.arrivals.push({ start: s.length, end: length, at: performance.now() });
+    }
     s.length = length;
     if (s.frame || s.arrivals.length === 0) return;
     const paint = (now: number) => {
