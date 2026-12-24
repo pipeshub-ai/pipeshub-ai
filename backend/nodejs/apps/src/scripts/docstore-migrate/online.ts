@@ -39,6 +39,8 @@ import type { MigrationRuntime } from './runtime';
 import { postLoad } from './schema';
 import { JobState } from './state';
 import {
+  EX_TEMPFAIL,
+  STORE_READ_TIMEOUT_MS,
   Stop,
   flipWhileRunAt,
   takeDocsHold,
@@ -551,8 +553,7 @@ export async function unfreeze(rt: MigrationRuntime): Promise<boolean> {
   return casMongoFence(rt, ['readonly', 'draining'], 'active');
 }
 
-/** How long the store row may take to read on a new connection: an unreachable PostgreSQL must not hold a frozen MongoDB for the OS timeout. */
-export const STORE_READ_TIMEOUT_MS = 10_000;
+export { STORE_READ_TIMEOUT_MS };
 
 /** The store row on a connection opened for the purpose, so a connection that failed at commit is not asked (`fail`: a test hook). */
 export async function storeEpochOnFreshConnection(
@@ -610,6 +611,8 @@ export interface CutoverReport {
   aborted?: boolean;
   /** The held cut ended on the end of its input or a signal: MongoDB was unfrozen and the cut can be started again. */
   resumable?: boolean;
+  /** The held cut's input broke the protocol: MongoDB was unfrozen. */
+  badInput?: boolean;
 }
 
 export async function cutover(
@@ -677,6 +680,8 @@ export async function cutover(
       message: 'another cut-over is held on this store; nothing was changed',
     };
   let untrap = (): void => undefined;
+  // set once the flip transaction is about to begin: from then on not even the third signal stops the cut
+  let flipping = false;
 
   let frozenAt = 0;
   // how far the flip got decides what an abort may do: `stuck` is PostgreSQL live with MongoDB frozen and PostgreSQL not closable again,
@@ -688,6 +693,7 @@ export async function cutover(
     stage: string,
     why: string,
     resumable = false,
+    badInput = false,
   ): Promise<CutoverReport> => {
     if (flip === 'unknown')
       return {
@@ -732,6 +738,7 @@ export async function cutover(
       precheck: pc,
       message: `${why}. Aborted: MongoDB is the store and writable again (${unfrozen ? 'unfrozen' : 'fence unchanged'}); nothing was written to PostgreSQL by the application`,
       ...(resumable ? { resumable } : {}),
+      ...(badInput ? { badInput } : {}),
     };
   };
   // a stop from outside (a signal, the hold lost) ends a held cut at its next step; nothing has flipped, so it can start again
@@ -771,7 +778,14 @@ export async function cutover(
     if (stop.now()) return await stopped('F2');
     // F4: read-only. From here until the flip commits a held cut ends on a signal by giving MongoDB back at its next step
     if (o.failAt === 'F4') throw new Error('injected failure at F4');
-    if (o.hold) untrap = trapSignals(stop);
+    if (o.hold)
+      untrap = trapSignals(stop, () => {
+        if (flipping) return;
+        o.log('forced', { job: js.id });
+        void unfreeze(rt)
+          .catch(() => false)
+          .finally(() => process.exit(EX_TEMPFAIL));
+      });
     frozenAt = Date.now();
     await mark('F4 read-only', async () => {
       await setMongoFence(rt, 'readonly');
@@ -859,7 +873,12 @@ export async function cutover(
         stop,
       );
       if (word.kind === 'abort')
-        return await abort('hold', word.why, word.resumable);
+        return await abort(
+          'hold',
+          word.why,
+          word.resumable,
+          word.badInput === true,
+        );
       if (word.runJob !== o.hold.runJob)
         return await abort(
           'hold',
@@ -906,6 +925,8 @@ export async function cutover(
     )
       await new Promise((r) => setTimeout(r, 3000));
     if (stop.now()) return await stopped('F8');
+    // a hold lost from here to the commit is not seen (milliseconds); the generation check still fences a caller that lost its run
+    flipping = true;
     const pgBefore = (
       await rt.migratePool.query<{ epoch: number }>(
         'SELECT epoch FROM platform.store_epoch',
@@ -958,9 +979,12 @@ export async function cutover(
             up = await flipWhileRunAt(c, o.hold.runJob, gen, () =>
               toPostgres(c),
             );
-          } finally {
-            c.release();
+          } catch (e) {
+            // a client whose transaction failed may be broken: it is closed, not given back to the pool
+            c.release(true);
+            throw e;
           }
+          c.release();
         } else up = await toPostgres(rt.migratePool);
         if (o.failAt === 'F8-after-commit' || o.failAt === 'F8-reread-fails')
           throw new Error('injected failure after the update committed');

@@ -6,8 +6,14 @@ import { readMongoFence } from './fence';
 import { follow, followStart } from './follow';
 import { MAPPINGS } from './mapping';
 import { migrateOffline } from './offline';
-import { cutover, onlineStart, onlineVerify, unfreeze } from './online';
-import { unlessHeld } from './hold';
+import {
+  CutoverReport,
+  cutover,
+  onlineStart,
+  onlineVerify,
+  unfreeze,
+} from './online';
+import { EX_TEMPFAIL, unlessHeld } from './hold';
 import { preflight } from './preflight';
 import { reset } from './reset';
 import { MigrationRuntime } from './runtime';
@@ -279,14 +285,18 @@ export const HELP = `commands: preflight, schema, bulk, follow, post_load, verif
 --hold-before-flip --run-job ID (cutover): after the final verify, wait frozen for one line on standard input. Only
   \`flip ID GEN\` goes on, and the flip commits only while run job ID is running at generation GEN; any other line, the end of the input,
   SIGINT, SIGTERM or the freeze budget unfreezes MongoDB (exit 75 for the end of the input, a signal or a lost hold connection).
-  A line counts only once its newline is read. PG_MIGRATE_URL must reach PostgreSQL directly, not through a transaction pooler.
+  A line counts only once its newline is read; a line over 4096 characters is a protocol error (MongoDB unfrozen, exit 2).
+  From the freeze until the flip begins, SIGINT or SIGTERM ends the cut at its next step; the third one unfreezes MongoDB at once
+  and exits 75 without a report; once the flip has begun, signals are ignored and the cut finishes.
+  PG_MIGRATE_URL must reach PostgreSQL directly, not through any connection pooler or proxy.
   A process killed outright (SIGKILL) while held leaves MongoDB read-only until its caller thaws it or \`unfreeze\` runs
-  (which refuses while a cut is held).
+  (which needs PG_MIGRATE_URL and refuses while a cut is held).
 --allow-clients (migrate --offline, preflight): go on although an application is still connected to MongoDB. WRITES THAT APPLICATION
   MAKES AFTER THE COPY BEGINS CAN BE LOST (they are fenced off or land after the copy read the data). Stop the application instead.`;
 
-/** A held cut that ended on the end of its input or a signal (sysexits EX_TEMPFAIL): MongoDB was unfrozen, start it again. */
-export const EX_TEMPFAIL = 75;
+/** A cut-over's exit: 0 flipped, 75 a held cut to start again (MongoDB unfrozen), 2 a protocol error on the hold's input, 1 otherwise. */
+export const cutoverExit = (r: CutoverReport): number =>
+  r.ok ? 0 : r.resumable ? EX_TEMPFAIL : r.badInput ? 2 : 1;
 
 /** Exit codes: 0 done, 1 findings (red preflight, diffs, refused), 2 error, 75 a held cut-over to start again. */
 export async function runCli(
@@ -495,13 +505,17 @@ export async function runCli(
             : {}),
         });
         out(r);
-        return r.ok ? 0 : r.resumable ? EX_TEMPFAIL : 1;
+        return cutoverExit(r);
       }
       case 'unfreeze': {
-        // a held cut needs PostgreSQL, so without PG_MIGRATE_URL there is none to wait for
-        const r = rt.cfg.pgMigrateUrl
-          ? await unlessHeld(rt, () => unfreeze(rt))
-          : { held: false as const, value: await unfreeze(rt) };
+        // whether a cut is held is known only from PostgreSQL: without the migrate login this process cannot tell, so it does not unfreeze
+        if (!rt.cfg.pgMigrateUrl) {
+          process.stderr.write(
+            '`unfreeze` checks that no cut-over is held: set PG_MIGRATE_URL\n',
+          );
+          return 2;
+        }
+        const r = await unlessHeld(rt, () => unfreeze(rt));
         if (r.held) {
           out({
             ok: false,

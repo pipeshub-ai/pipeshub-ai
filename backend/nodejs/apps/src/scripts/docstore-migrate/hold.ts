@@ -5,8 +5,16 @@
  */
 import type { Readable } from 'node:stream';
 import { Client, PoolClient } from 'pg';
-import { STORE_READ_TIMEOUT_MS } from './online';
 import type { MigrationRuntime } from './runtime';
+
+/** How long the store row may take to read on a new connection: an unreachable PostgreSQL must not hold a frozen MongoDB for the OS timeout. */
+export const STORE_READ_TIMEOUT_MS = 10_000;
+
+/** A held cut that ended on the end of its input, a signal or a lost hold (sysexits EX_TEMPFAIL): MongoDB was unfrozen, start it again. */
+export const EX_TEMPFAIL = 75;
+
+/** The longest input line read; a longer one is a protocol error (a flip line is under 50). */
+export const MAX_LINE = 4096;
 
 /** Session lock held while a cut is held: `unfreeze` and a second cut refuse while it is taken (key 7_041_201 is the copy lock). */
 export const K_DOCS_HOLD = 7_041_202;
@@ -14,7 +22,13 @@ export const K_DOCS_HOLD = 7_041_202;
 /** The run row of the caller, a `platform.jobs` row of this kind with its generation in `progress.gen`. */
 export const RUN_KIND = 'store_migration';
 
-export type HoldAbort = { kind: 'abort'; why: string; resumable: boolean };
+export type HoldAbort = {
+  kind: 'abort';
+  why: string;
+  resumable: boolean;
+  /** The input broke the protocol (a line past `MAX_LINE`). */
+  badInput?: true;
+};
 export type HoldWord =
   { kind: 'flip'; runJob: string; gen: string } | HoldAbort;
 
@@ -22,10 +36,10 @@ const FLIP = /^flip ([1-9][0-9]{0,18}) ([1-9][0-9]{0,18})$/;
 
 /** What one input line asks for: only an exact `flip <id> <gen>` is a flip. */
 export function readWord(line: string): HoldWord {
-  const m = FLIP.exec(line.replace(/\r$/, ''));
-  const [, runJob, gen] = m ?? [];
+  const t = line.trim();
+  const [, runJob, gen] = FLIP.exec(t) ?? [];
   if (runJob && gen) return { kind: 'flip', runJob, gen };
-  return line.trim() === 'abort'
+  return t === 'abort'
     ? { kind: 'abort', why: 'the caller asked to abort', resumable: false }
     : {
         kind: 'abort',
@@ -54,10 +68,16 @@ export class Stop {
   }
 }
 
-/** SIGINT and SIGTERM trip `stop` instead of ending the process, until the returned function takes the trap off. */
-export function trapSignals(stop: Stop): () => void {
+/**
+ * SIGINT and SIGTERM trip `stop` instead of ending the process, until the returned function takes the trap off. The third signal also
+ * calls `escape` once: the way out for an operator who will not wait for the step in progress.
+ */
+export function trapSignals(stop: Stop, escape?: () => void): () => void {
+  let n = 0;
   const on = (s: NodeJS.Signals): void => {
     stop.trip(`the cut was held and got ${s}`);
+    n += 1;
+    if (n === 3) escape?.();
   };
   process.on('SIGINT', on);
   process.on('SIGTERM', on);
@@ -90,7 +110,14 @@ export function waitForWord(
     const onData = (d: Buffer | string): void => {
       buf += String(d);
       const i = buf.indexOf('\n');
-      if (i >= 0) done(readWord(buf.slice(0, i)));
+      if ((i < 0 ? buf.length : i) > MAX_LINE)
+        done({
+          kind: 'abort',
+          why: `the caller sent a line longer than ${String(MAX_LINE)} characters`,
+          resumable: false,
+          badInput: true,
+        });
+      else if (i >= 0) done(readWord(buf.slice(0, i)));
     };
     const onEnd = (): void => {
       done({
@@ -143,7 +170,7 @@ export async function takeDocsHold(
     ).rows[0]?.pid;
     if (pid !== (c as Client & { processID?: number | null }).processID)
       throw new Error(
-        'PG_MIGRATE_URL must be a direct address to PostgreSQL, not a transaction pooler: the hold is a session lock',
+        'PG_MIGRATE_URL must be a direct address to PostgreSQL, not through any connection pooler or proxy: the hold is a session lock',
       );
     const got = (
       await c.query<{ ok: boolean }>(
