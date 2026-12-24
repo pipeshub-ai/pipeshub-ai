@@ -12,7 +12,7 @@ import logging
 import threading
 import time
 import weakref
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
@@ -863,6 +863,10 @@ class BaseServiceClient:
         The scope, the org and the caller's identity are this client's own: a subclass's values for them are dropped."""
         return {}
 
+    def _token_ttl(self) -> timedelta | None:
+        """How long the token it signs lives; ``None`` is the service default (one hour)."""
+        return None
+
     async def _auth_headers(self, org_id: str | None) -> dict[str, str]:
         """Bearer header for a client that declares a service scope; empty otherwise."""
         if self._service_scope is None:
@@ -883,7 +887,10 @@ class BaseServiceClient:
         if propagated is not None and (not org_id or propagated["org"] in ("", org_id)):
             claims[PCP_CLAIM] = propagated
         try:
-            token = await generate_jwt(self._config_service, claims)
+            ttl = self._token_ttl()
+            token = await (
+                generate_jwt(self._config_service, claims) if ttl is None else generate_jwt(self._config_service, claims, ttl)
+            )
         except Exception as exc:
             # Nothing was sent: the caller treats it as the service not serving (fallback, then a retry), never as
             # the file's fault, and the secrets read may succeed on the next attempt.

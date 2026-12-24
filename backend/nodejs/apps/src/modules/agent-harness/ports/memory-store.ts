@@ -1,6 +1,7 @@
 import type { MemoryTombstone } from '../domain/memory-tombstones';
 import type {
   CorrectionPrecondition,
+  MemoryCitation,
   MemoryEntry,
   MemoryKind,
   MemoryOrigin,
@@ -106,6 +107,14 @@ export interface MemoryStore {
     recordId: string,
     page: CitingPage,
   ): Promise<MemoryEntry[]>;
+  /**
+   * The org's memory citations among `citationIds`, one per id (MEM-V2-CIT-3b): what the citation sweep re-checks,
+   * and, by absence, which verification rows no memory citation holds any more.
+   */
+  citationsByIds(
+    orgId: string,
+    citationIds: readonly string[],
+  ): Promise<MemoryCitation[]>;
   /** Newest first (ties by id), at most `filter.limit`. */
   list(orgId: string, filter: MemoryFilter): Promise<MemoryEntry[]>;
   /**

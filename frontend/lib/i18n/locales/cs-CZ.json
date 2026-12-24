@@ -97,6 +97,7 @@
   },
   "chatStream": {
     "thinkingFallback": "Přemýšlím…",
+    "takingLonger": "Trvá to déle než obvykle. Můžete dál čekat, nebo to zastavit.",
     "refiningResponse": "Upřesňuji odpověď…",
     "reconnecting": "Obnovování připojení…",
     "durableStreamLost": "Spojení se přerušilo, ale na odpovědi se stále pracuje. Načtěte stránku znovu a uvidíte ji.",
@@ -1413,6 +1414,8 @@
     },
     "loadFailedTitle": "Tento chat se nepodařilo načíst",
     "loadFailedDescription": "Zkontrolujte připojení a zkuste to znovu.",
+    "loadRefusedTitle": "Tento chat není k dispozici",
+    "loadRefusedDescription": "Možná byl smazán nebo k němu nemáte přístup.",
     "toasts": {
       "stopStreamTitle": "Zastavování…",
       "stopStreamDescription": "Odpověď se za okamžik zastaví. Případná částečná odpověď zůstane zachována.",
@@ -2146,6 +2149,8 @@
       "keysHintTick": "↑ ↓ pohyb · Enter výběr · Alt+Enter zaškrtnutí · → otevřít zdroj · Esc zavřít",
       "tooManySources": "Zpráva může uvádět nejvýše {{max}} zdrojů. Některé odeberte a odešlete ji znovu.",
       "projectFiles": "Soubory projektu",
+      "internalSearchOff": "Interní vyhledávání je vypnuté, proto se vybrané zdroje neprohledají.",
+      "internalSearchTurnOn": "Zapnout interní vyhledávání",
       "notInProject": "Není v tomto projektu, proto se neodešle: {{names}}",
       "projectSourcesFailed": "Některé zdroje projektu se nepodařilo načíst.",
       "someSourcesNotSearched": "Některé zdroje nebyly prohledány. Otevřete zdroj a hledejte v něm."
@@ -2186,6 +2191,8 @@
       "description": "Zkontrolujte odkaz nebo se zeptejte osoby, která vám ho sdílela.",
       "back": "Zpět na chaty"
     },
+    "loadOlderMessages": "Načíst starší zprávy",
+    "loadOlderMessagesFailed": "Starší zprávy se nepodařilo načíst. Zkuste to znovu.",
     "latestMessages": "Nejnovější zprávy",
     "questionRail": "Otázky v tomto chatu",
     "sendFeedback": "Odeslat zpětnou vazbu",
@@ -6921,7 +6928,9 @@
         "title": "Vyhledávací index se nevejde do paměti vektorové databáze",
         "message": "Vyhledávací index potřebuje asi {{needed}} GB paměti, aby zůstal rychlý; vektorová databáze má asi {{available}} GB, takže vyhledávání čte z disku a při více souběžných dotazech se dál zpomaluje.",
         "messageHost": "Vyhledávací index potřebuje asi {{needed}} GB paměti, aby zůstal rychlý; server s vektorovou databází má celkem jen asi {{available}} GB, takže vyhledávání čte z disku a při více souběžných dotazech se dál zpomaluje.",
-        "guide": "Průvodce dimenzováním vektorové databáze"
+        "guide": "Průvodce dimenzováním vektorové databáze",
+        "layoutColdTitle": "Část vyhledávacího indexu se čte z disku",
+        "layoutColdMessage": "Část toho, co čte každé vyhledávání, je uložena na disku, takže vyhledávání je pomalejší, než musí být. Průvodce dimenzováním vysvětluje, jak ji udržet v paměti."
       }
     },
     "tenants": {
