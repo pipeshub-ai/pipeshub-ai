@@ -21221,6 +21221,11 @@
      "markers": []
     },
     {
+     "path": "frontend/app/(main)/chat/__tests__/resume-after-flags.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/app/(main)/chat/__tests__/saved-agent-capabilities.test.ts",
      "level": "unit",
      "markers": []
