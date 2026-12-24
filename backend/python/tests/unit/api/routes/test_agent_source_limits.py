@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.api.middlewares.caller_role import CallerRole, CallerRoleStatus
 from app.modules.agents.service.agent_service import AgentService, AgentWriteHooks
 from app.modules.agents.service.models import AgentActor, AgentPatch
 from tests.support.agent_routes import (
@@ -35,7 +36,7 @@ from tests.support.edition_defaults import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
 
     from fastapi.testclient import TestClient
 
@@ -320,11 +321,42 @@ def test_a_refused_save_changes_nothing(client: TestClient, graph: InMemoryGraph
     assert (graph.nodes, graph.edges) == before
 
 
+def _with_tools(graph: InMemoryGraph, agent: str) -> None:
+    """A tool of each kind on ``agent``."""
+    graph.add_node("agentTools", {"_key": "t-slack", "name": "post_message"})
+    graph.add_node("agentToolsets", {"_key": "ts-slack", "name": "slack"})
+    graph.add_edge("agentHasToolset", {"_from": f"{AGENTS}/{agent}", "_to": "agentToolsets/ts-slack"})
+    graph.add_edge("toolsetHasTool", {"_from": "agentToolsets/ts-slack", "_to": "agentTools/t-slack"})
+    graph.add_node("agentMcpServers", {"_key": "mcp-git", "name": "git", "instanceId": "inst-git", "allTools": True})
+    graph.add_edge("agentHasMcpServer", {"_from": f"{AGENTS}/{agent}", "_to": "agentMcpServers/mcp-git"})
+    graph.nodes[AGENTS][agent]["apiToolsetTools"] = ["crm:list"]
+
+
+def _tools(graph: InMemoryGraph, agent: str) -> dict[str, Any]:
+    """The tool lists of ``agent`` as they are stored."""
+    return copy.deepcopy({
+        "toolsets": graph.edges_from("agentHasToolset", f"{AGENTS}/{agent}"),
+        "mcpServers": graph.edges_from("agentHasMcpServer", f"{AGENTS}/{agent}"),
+        "apiToolsetTools": graph.nodes[AGENTS][agent].get("apiToolsetTools"),
+    })
+
+
+@pytest.fixture
+def an_admin_saves() -> Iterator[None]:
+    """Only an org admin changes a service agent's tools."""
+    role = CallerRole(CallerRoleStatus.VALID, "admin")
+    with patch("app.api.routes.agent.fetch_caller_role", AsyncMock(return_value=role)):
+        yield
+
+
+@pytest.mark.usefixtures("an_admin_saves")
 @pytest.mark.parametrize("tools", [{"toolsets": []}, {"mcpServers": []}, {"apiToolsetTools": []}], ids=lambda t: next(iter(t)))
 def test_a_save_of_a_service_agents_tools_is_checked_against_the_agent_as_it_is_now(
     client: TestClient, graph: InMemoryGraph, tools: dict[str, Any],
 ) -> None:
     agent = _agent(graph, "sa-bound", "drive-team", STORED)
+    _with_tools(graph, agent)  # so that an empty list changes them: a list sent as it is stored is not saved
+    before = _tools(graph, agent)
     _meanwhile(graph, lambda: graph.nodes[AGENTS][agent].update(serviceAccountUserId=None))
 
     def save(**body: Any) -> tuple[int, str]:  # noqa: ANN401 - any agent field
@@ -335,6 +367,35 @@ def test_a_save_of_a_service_agents_tools_is_checked_against_the_agent_as_it_is_
     assert not graph.calls_to("begin_transaction")
     assert save(name="again", **tools) == CHANGED
     assert graph.nodes[AGENTS][agent]["name"] == "renamed"
+    assert _tools(graph, agent) == before
+
+
+@pytest.mark.parametrize("tools", [
+    {"toolsets": [{"name": "slack", "tools": [{"name": "post_message"}]}]},
+    {"mcpServers": [{"name": "git", "instanceId": "inst-git", "allTools": True}]},
+    {"apiToolsetTools": ["crm:list"]},
+], ids=lambda t: next(iter(t)))
+def test_tools_sent_as_they_were_read_do_not_undo_a_change_made_meanwhile(
+    client: TestClient, graph: InMemoryGraph, tools: dict[str, Any],
+) -> None:
+    agent = _agent(graph, "sa-bound", "drive-team", STORED)
+    _with_tools(graph, agent)
+    real, theirs = graph.update_agent, {}
+
+    async def after_another_save(*args: Any, **kwargs: Any) -> bool:  # noqa: ANN401 - the provider's arguments
+        graph.edges["agentHasToolset"] = []
+        graph.edges["agentHasMcpServer"] = []
+        graph.nodes[AGENTS][agent].update(serviceAccountUserId=None, apiToolsetTools=["crm:update"])
+        theirs.update(_tools(graph, agent))
+        return await real(*args, **kwargs)
+    graph.update_agent = after_another_save
+
+    response = client.put(f"/api/v1/agent/{agent}", headers=as_user("alice"), json={"name": "renamed", **tools})
+
+    assert response.status_code == 200, response.json()
+    assert graph.nodes[AGENTS][agent]["name"] == "renamed"
+    assert _tools(graph, agent) == theirs
+    assert graph.nodes[AGENTS][agent]["serviceAccountUserId"] is None
 
 
 @pytest.mark.parametrize("fields", [{}, {"isServiceAccount": False}], ids=["sources alone", "with what it was"])

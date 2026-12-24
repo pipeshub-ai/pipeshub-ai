@@ -348,6 +348,7 @@ class TestChangingAServiceAgentsTools:
             graph=graph, config=config or FakeConfigurationService({}), logger=MagicMock(), admin_check=admin_check,
         )
         stored = {**SERVICE_AGENT, "toolsets": STORED_TOOLS}
+        graph.get_agent.return_value = stored  # read again before the write: nobody changed it meanwhile
         actor = AgentActor(user_key="k-1", user_id="u-1", org_id=ORG)
         with patch.object(service_module, "check_agent_permission_or_503", new=AsyncMock(return_value={"can_edit": True, "user_role": "WRITER"})), \
              patch.object(service_module, "get_agent_or_503", new=AsyncMock(return_value=stored)), \
