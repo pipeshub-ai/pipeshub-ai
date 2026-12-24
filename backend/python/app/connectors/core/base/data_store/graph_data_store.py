@@ -6,7 +6,7 @@ import inspect
 import logging
 import random
 import re
-from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
 from logging import Logger
 from typing import Any, AsyncContextManager, Optional, TypeVar
@@ -45,6 +45,8 @@ from app.models.entities import (
     User,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from app.modules.attributes.claims import ClaimWriteOutcome
+from app.modules.attributes.values_pass import ChunkRead, write_chunk
 from app.services.graph_db import edge_effects
 from app.services.graph_db.common.app_visibility import is_app_deleting
 from app.services.graph_db.common.record_visibility import RecordVisibility
@@ -52,7 +54,10 @@ from app.services.graph_db.common.transaction_timeout import transaction_timeout
 from app.services.graph_db.errors import UniqueConstraintViolation, error_text_matches
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.graph_db.taxonomy import MAX_TAXONOMY_ALIASES
-from app.services.permissions.mode import scope_fields_enabled
+from app.services.permissions.mode import (
+    graph_serves_scope_fields,
+    scope_fields_enabled,
+)
 from app.services.permissions.structure_generation import (
     UNSAFE_KEY,
     ScopeGenerationConflict,
@@ -492,7 +497,7 @@ class GraphTransactionStore(TransactionStore):
     def __init__(self, graph_provider: IGraphDBProvider, txn: str, *, explicit: bool = False) -> None:
         # The structure bookkeeping (the guarded provider, the reads before and after a structural write, the bump) exists only while the
         # scope fields are on: with them off the store reaches the provider directly and makes no query it did not make before.
-        self.tracked = scope_fields_enabled()
+        self.tracked = scope_fields_enabled() and graph_serves_scope_fields(graph_provider)
         self.graph_provider = (
             _GuardedProvider(graph_provider) if self.tracked else graph_provider)
         self.txn = txn  # Transaction ID (string) for HTTP provider
@@ -1973,6 +1978,13 @@ class GraphDataStore(DataStoreProvider):
 
     async def get_existing_record_keys(self, record_ids: list[str]) -> set[str]:
         return await self.graph_provider.get_existing_record_keys(record_ids)
+
+    async def write_claim_chunk(
+        self, connector_id: str, chunk: int, chunk_keys: Sequence[str], reads: Sequence[ChunkRead],
+    ) -> ClaimWriteOutcome:
+        # Claim maps never decide access or place: no connector moves, so nothing is fenced or bumped.
+        return await write_chunk(self.graph_provider, CollectionNames.RECORDS.value, chunk, chunk_keys, reads,
+                                 connector_id=connector_id)
 
     @asynccontextmanager
     async def transaction(self, explicit: bool | None = None) -> AsyncContextManager["TransactionStore"]:

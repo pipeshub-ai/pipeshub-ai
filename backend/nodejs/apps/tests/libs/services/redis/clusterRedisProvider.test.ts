@@ -1,4 +1,5 @@
 import { expect } from 'chai';
+import tls from 'tls';
 
 import { createIoredisCapture } from '../../../helpers/mock-ioredis-capture';
 import { RedisConnectionConfig } from '../../../../src/libs/services/redis/connectionConfig';
@@ -101,6 +102,30 @@ describe('ClusterRedisProvider', () => {
       const [, clusterOptions] = capture.capturedClusterArgs[0];
       expect(clusterOptions.lazyConnect).to.equal(false);
     });
+  });
+
+  it('refuses anything below TLS 1.2', () => {
+    const provider = new ClusterRedisProvider(
+      config({ tls: true, clusterEndpoints: ['clustercfg.example.amazonaws.com:6379'] }),
+    );
+    provider.createClient();
+    const [, clusterOptions] = capture.capturedClusterArgs[0];
+    expect(clusterOptions.redisOptions.tls.minVersion).to.equal('TLSv1.2');
+  });
+
+  it('keeps a higher process TLS floor (--tls-min-v1.3)', () => {
+    const before = tls.DEFAULT_MIN_VERSION;
+    tls.DEFAULT_MIN_VERSION = 'TLSv1.3';
+    try {
+      const provider = new ClusterRedisProvider(
+        config({ tls: true, clusterEndpoints: ['clustercfg.example.amazonaws.com:6379'] }),
+      );
+      provider.createClient();
+      const [, clusterOptions] = capture.capturedClusterArgs[0];
+      expect(clusterOptions.redisOptions.tls.minVersion).to.equal('TLSv1.3');
+    } finally {
+      tls.DEFAULT_MIN_VERSION = before;
+    }
   });
 
   describe('dnsLookup under TLS', () => {

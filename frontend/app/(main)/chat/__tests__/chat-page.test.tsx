@@ -95,8 +95,12 @@ vi.mock('@/config', async (importOriginal) => ({
 
 const fetchConversations = vi.fn();
 const fetchConversation = vi.fn();
+const cancelStream = vi.fn();
+const purgeTemporaryConversation = vi.fn();
 vi.mock('@/chat/api', () => ({
   ChatApi: {
+    cancelStream: (...args: unknown[]) => cancelStream(...args),
+    purgeTemporaryConversation: (...args: unknown[]) => purgeTemporaryConversation(...args),
     fetchConversations: (...args: unknown[]) => fetchConversations(...args),
     fetchConversation: (...args: unknown[]) => fetchConversation(...args),
   },
@@ -418,6 +422,38 @@ describe('Chat page — new chat', () => {
     renderPage();
     expect(screen.queryByText(member)).toBeNull();
     expect(window.localStorage.getItem('pipeshub:member-welcome:seen:admin-1')).toBeNull();
+  });
+
+  it('does not promise a member their own access in the chat of a service agent, and keeps the line for a chat where it holds', async () => {
+    const member = (text: string) => text.startsWith('Ask about your team\'s docs, tickets and conversations.');
+    const seen = 'pipeshub:member-welcome:seen:member-1';
+    window.localStorage.removeItem(seen);
+    useUserStore.setState({
+      profile: {
+        userId: 'member-1', firstName: 'Sam', lastName: null, fullName: 'Sam', email: 'sam@acme.test',
+        isAdmin: false, avatarUrl: null, hasLoggedIn: true,
+      },
+    });
+    getAgent.mockResolvedValue({
+      agent: { _key: 'agent-s', name: 'Service bot', startMessage: 'I am a service agent.', isServiceAccount: true, toolsets: [] },
+      toolFullNames: [],
+    });
+    renderPage('agentId=agent-s');
+    // Nor while the page does not know yet what kind of agent it is.
+    expect(screen.queryByText(member)).toBeNull();
+    await screen.findByText('I am a service agent.');
+    expect(screen.queryByText(member)).toBeNull();
+    expect(window.localStorage.getItem(seen)).toBeNull();
+    cleanup();
+
+    getAgent.mockResolvedValue({
+      agent: { _key: 'agent-o', name: 'Own bot', startMessage: 'I search as you.', toolsets: [] },
+      toolFullNames: [],
+    });
+    renderPage('agentId=agent-o');
+    await screen.findByText('I search as you.');
+    expect(await screen.findByText(member)).toBeTruthy();
+    expect(window.localStorage.getItem(seen)).toBe('1');
   });
 
   it('falls back to the email name, then to a neutral greeting', () => {
@@ -1399,6 +1435,43 @@ describe('Chat page — keyboard shortcuts and the address bar', () => {
     dialog.unmount();
     ctrl('k');
     expect(screen.getByRole('dialog', { name: 'Search chats' })).toBeTruthy();
+  });
+
+  describe('leaving a temporary chat', () => {
+    const open = (regenerateMessageId: string | null) => {
+      cancelStream.mockResolvedValue({ cancelled: true });
+      purgeTemporaryConversation.mockResolvedValue(undefined);
+      const store = useChatStore.getState();
+      const id = store.createSlot('conv-temp');
+      store.updateSlot(id, { isTemporaryChat: true, isStreaming: true, runId: 'run-1', regenerateMessageId });
+      store.setActiveSlot(id);
+    };
+    const newChat = () => useCommandStore.getState().dispatch('newChat');
+
+    it('stops an answer that is being regenerated, then deletes the chat', () => {
+      renderPage();
+      act(() => open('answer-1'));
+      act(newChat);
+      expect(cancelStream).toHaveBeenCalledWith('conv-temp', 'run-1', undefined);
+      expect(purgeTemporaryConversation).toHaveBeenCalledWith('conv-temp');
+      expect(cancelStream.mock.invocationCallOrder[0]).toBeLessThan(purgeTemporaryConversation.mock.invocationCallOrder[0]);
+    });
+
+    it('stops it too when the address moves to another chat', () => {
+      fetchConversation.mockReturnValue(new Promise(() => undefined));
+      act(() => open('answer-1'));
+      renderPage('conversationId=conv-other');
+      expect(cancelStream).toHaveBeenCalledWith('conv-temp', 'run-1', undefined);
+      expect(purgeTemporaryConversation).toHaveBeenCalledWith('conv-temp');
+    });
+
+    it('leaves stopping the answer to the last question to the delete', () => {
+      renderPage();
+      act(() => open(null));
+      act(newChat);
+      expect(purgeTemporaryConversation).toHaveBeenCalledTimes(1);
+      expect(cancelStream).not.toHaveBeenCalled();
+    });
   });
 
   it('opens the chat search when another part of the app asks for it', () => {

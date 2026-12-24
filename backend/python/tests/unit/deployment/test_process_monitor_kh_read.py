@@ -4,6 +4,7 @@ points Node at it only then, and starts nothing for it at 0."""
 import pathlib
 import subprocess
 import time
+from collections.abc import Callable
 
 import pytest
 
@@ -11,8 +12,12 @@ SCRIPT = pathlib.Path(__file__).resolve().parents[5] / "deployment" / "process_m
 
 
 def _run(tmp_path: pathlib.Path, count: str, env: dict[str, str] | None = None, *, kh_read_exits: bool = False,
-         connector_healthy: bool = True, seconds: float = 5) -> tuple[int, list[str], str]:
-    """Run the real script against stub python/node/curl; return (exit code, events in order, log)."""
+         connector_healthy: bool = True, seconds: float = 5,
+         until: Callable[[list[str], str], bool] | None = None) -> tuple[int, list[str], str]:
+    """Run the real script against stub python/node/curl; return (exit code, events in order, log).
+
+    With ``until``, the run ends as soon as it holds for (events, log) or the script exits, and ``seconds`` is only the
+    bound: a slow machine waits longer instead of failing, and a fast one does not sample before startup is done."""
     app = tmp_path / "app"
     (app / "python").mkdir(parents=True)
     (app / "backend").mkdir()
@@ -45,7 +50,15 @@ def _run(tmp_path: pathlib.Path, count: str, env: dict[str, str] | None = None, 
                  **(env or {})},
             stdout=sink, stderr=subprocess.STDOUT, text=True,
         )
-        time.sleep(seconds)
+        if until is None:
+            time.sleep(seconds)
+        else:
+            deadline = time.monotonic() + seconds
+            while proc.poll() is None and time.monotonic() < deadline:
+                seen = events.read_text().splitlines() if events.exists() else []
+                if until(seen, log.read_text()):
+                    break
+                time.sleep(0.05)
         code = proc.poll()
         if code is None:
             proc.terminate()  # the script's own trap stops its children
