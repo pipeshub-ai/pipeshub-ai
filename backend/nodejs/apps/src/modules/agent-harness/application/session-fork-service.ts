@@ -180,6 +180,7 @@ export class SessionForkService<Tx> {
     const forker: CitationViewer = {
       authorization: request.authorization,
       orgId: request.orgId,
+      userId: request.actorId,
       sessionId: request.sessionId,
       ...(request.requestId !== undefined
         ? { requestId: request.requestId }
@@ -188,7 +189,7 @@ export class SessionForkService<Tx> {
     };
     // Another participant's turn is copied only when the page shows it and its label passes for the
     // forker, decided now with the forker's own credential (P2.5a).
-    const passing = await this.options.citations.passingTurns(
+    const passing = await this.options.citations.passingAnswers(
       forker,
       foreign.filter(({ id }) => shown?.has(id) ?? true),
       notNow,
