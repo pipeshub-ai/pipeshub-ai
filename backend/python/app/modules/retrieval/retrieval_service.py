@@ -24,6 +24,7 @@ from langchain_core.embeddings import Embeddings
 from langchain_core.language_models.chat_models import BaseChatModel
 
 from app import platform_events
+from app.agents.actions.knowledge_graph.location import LOCATION_GROUP_IDS_KEY
 from app.config.configuration_service import (
     ConfigStoreUnavailable,
     ConfigurationService,
@@ -2547,6 +2548,8 @@ class RetrievalService:
                     mail_record_ids_to_fetch, CollectionNames.MAILS.value
                 )
 
+            location_groups: dict[str, list[str]] = {}
+
             async def fetch_locations() -> dict[str, str]:
                 """Resolve permission-aware Location trails for retrieved records.
 
@@ -2581,6 +2584,7 @@ class RetrievalService:
                         connection_limit=limit_scope,
                         trails_out=display_trails,
                         failed_out=display_failed,
+                        shown_groups=location_groups,
                     )
                     self.logger.debug(
                         "fetch_locations: %d/%d trails resolved",
@@ -2647,6 +2651,8 @@ class RetrievalService:
                     rid = vr_entry.get("_key")
                     if rid and rid in locations_map:
                         vr_entry["location"] = locations_map[rid]
+                        if location_groups.get(rid):
+                            vr_entry[LOCATION_GROUP_IDS_KEY] = location_groups[rid]
 
             # OPTIMIZATION: Get full record documents from Arango using list comprehension
             records = [

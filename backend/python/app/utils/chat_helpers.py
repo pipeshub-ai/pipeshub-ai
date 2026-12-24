@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, Optional
 if TYPE_CHECKING:
     from jinja2 import Template
 
+from app.agents.actions.knowledge_graph.location import LOCATION_GROUP_IDS_KEY
 from app.config import file_types
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import CollectionNames, RecordRelations
@@ -4376,6 +4377,8 @@ async def get_record(virtual_record_id: str,virtual_record_id_to_result: dict[st
                 await note_version_time_demand([graphDb_record])
                 if graphDb_record.get("location"):
                     record["location"] = graphDb_record["location"]
+                    if graphDb_record.get(LOCATION_GROUP_IDS_KEY):
+                        record[LOCATION_GROUP_IDS_KEY] = graphDb_record[LOCATION_GROUP_IDS_KEY]
                 if graphDb_record.get("publicationId"):
                     # Only a publication put this record in reach (P2.13): labels and raw reads key off it.
                     record["publicationId"] = graphDb_record["publicationId"]

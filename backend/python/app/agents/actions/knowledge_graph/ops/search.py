@@ -25,6 +25,7 @@ from app.agents.actions.knowledge_graph.ops.entity_filters import (
     RECORD_SCOPED_ENTITY_CACHE_KEY,
     load_entity_access_context,
     merge_filter_groups,
+    remember_trail_groups,
 )
 from app.agents.actions.knowledge_graph.ops.entity_records import (
     resolve_entity_virtual_ids,
@@ -1555,6 +1556,7 @@ async def _execute_search(
 
         _note_provenance(state, final_results, shown_records, raw_pattern_records)
         remember_shown_results(state, [*final_results, *pm_shown], shown_records)
+        remember_trail_groups(state, [*final_results, *pm_shown], shown_records)
         if targeted:
             remember_shown(state, final_results)
         text = (

@@ -58,7 +58,10 @@ from app.agent_loop_lib.hooks.middleware.builtin.budget_reduction import (
     DEFAULT_MAX_RESULT_CHARS,
 )
 from app.agents.actions.knowledge_graph.ops import INVALID_CALL
-from app.agents.actions.knowledge_graph.ops.entity_filters import merge_filter_groups
+from app.agents.actions.knowledge_graph.ops.entity_filters import (
+    merge_filter_groups,
+    remember_trail_groups,
+)
 from app.agents.actions.knowledge_graph.ops.entity_records import (
     resolve_entity_virtual_ids,
 )
@@ -1215,6 +1218,7 @@ def _remember_shown(state: ChatState, shown: _Shown) -> None:
         for vrid, record in shown.records.items() if isinstance(record, dict)
     ])
     remember_shown_results(state, shown.units, shown.records)
+    remember_trail_groups(state, shown.units, shown.records)
     if shown.named:
         remember_record_ids(state, shown.named, names=shown.named)
 
