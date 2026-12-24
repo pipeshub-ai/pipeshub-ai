@@ -123,6 +123,24 @@ fields:
   parsing_status:
     required: false
     type: string
+  source_version_at:
+    required: false
+    type: integer
+  source_version_pending_at:
+    required: false
+    type: integer
+  source_version_revision:
+    required: false
+    type: string
+  stated_document_at:
+    required: false
+    type: integer
+  stated_document_date_by:
+    required: false
+    type: string
+  stated_document_date_via:
+    required: false
+    type: string
   strand_republish:
     required: false
     type: boolean

@@ -25,6 +25,8 @@ from app.core.org_context import (
     SystemContextNotAllowed,
     current_org_id,
 )
+from app.harness.memory_graph import MAX_PAGE as CHAT_NODE_PAGE
+from app.harness.memory_graph import ChatNode, MemoryGraph
 from app.services.cache.invalidation_hooks import (
     notify_connector_sync_completed,
     notify_principals_changed,
@@ -34,7 +36,7 @@ from app.services.personal_instance_erasure import (
     PersonalDataRemainsError,
     erase_personal_instances,
 )
-from app.utils.error_class import error_text
+from app.utils.error_class import error_text, log_failure
 from app.utils.logger import create_logger
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_lookup import caller_node_ensurer, get_user_or_503
@@ -1191,3 +1193,78 @@ async def erase_personal_instances_route(request: Request, body: PersonalInstanc
         # The control plane drops the user's installations now; a deleted org's go with its stores.
         await sync_capabilities(config_service, org_id)
     return JSONResponse(status_code=200, content=erased)
+
+
+_CHAT_RECORD_ID = r"^chat:[A-Za-z0-9_-]{1,128}$"
+_CHAT_NODES_MAX = 500
+
+
+class MemoryChatNodeIn(BaseModel):
+    """A chat record's node: its id and dates, nothing of its content."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    recordId: str = Field(pattern=_CHAT_RECORD_ID)
+    createdAt: int | None = None
+    lastActivityAt: int | None = None
+
+
+class MemoryChatNodesSync(BaseModel):
+    """What Node's memory reconciliation brings in line: nodes to write and chat record ids to remove. No org."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    put: list[MemoryChatNodeIn] = Field(default_factory=list, max_length=_CHAT_NODES_MAX)
+    remove: list[str] = Field(default_factory=list, max_length=_CHAT_NODES_MAX)
+
+    @field_validator("remove")
+    @classmethod
+    def _chat_ids(cls, ids: list[str]) -> list[str]:
+        if any(re.fullmatch(_CHAT_RECORD_ID, i) is None for i in ids):
+            raise ValueError("remove names chat record ids only")
+        return ids
+
+
+_CHAT_NODES_UNAVAILABLE = "The memory graph could not be reached; try again"
+
+
+@router.get(
+    "/internal/memory/chat-nodes",
+    dependencies=[Depends(require_service_token(TokenScopes.MEMORY_GRAPH))],
+)
+async def memory_chat_node_ids_route(
+    request: Request,
+    after: str | None = Query(default=None, pattern=_CHAT_RECORD_ID),
+    limit: int = Query(default=CHAT_NODE_PAGE, ge=1, le=CHAT_NODE_PAGE),
+) -> JSONResponse:
+    """The token's org's chat-record node ids in key order, a page after ``after`` (memory v2 CHAT-3)."""
+    org_id = service_token_org(request.state.user)
+    try:
+        ids = await MemoryGraph(request.app.state.graph_provider).chat_node_ids(org_id, after, limit)
+    except Exception as e:
+        # A failed read is never an empty page: the caller removes what it does not see listed.
+        log_failure(_log, "memory_graph.chat_nodes_failed", e, include_error_text=False, org_id=org_id)
+        raise HTTPException(status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value, detail=_CHAT_NODES_UNAVAILABLE) from e
+    return JSONResponse(status_code=200, content={"ids": ids})
+
+
+@router.post(
+    "/internal/memory/chat-nodes",
+    dependencies=[Depends(require_service_token(TokenScopes.MEMORY_GRAPH))],
+)
+async def sync_memory_chat_nodes_route(request: Request, body: MemoryChatNodesSync) -> JSONResponse:
+    """Writes and removes the token's org's chat-record nodes in memory's own graph collection (memory v2 CHAT-3).
+
+    Node's reconciliation decides which exist, from the conversation store; the org is the token's, never the body's.
+    """
+    org_id = service_token_org(request.state.user)
+    graph = MemoryGraph(request.app.state.graph_provider)
+    try:
+        put = await graph.put_chat_nodes(
+            org_id, [ChatNode(n.recordId, n.createdAt, n.lastActivityAt) for n in body.put]
+        )
+        removed = await graph.remove_chat_nodes(org_id, body.remove)
+    except Exception as e:
+        log_failure(_log, "memory_graph.chat_nodes_failed", e, include_error_text=False, org_id=org_id)
+        raise HTTPException(status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value, detail=_CHAT_NODES_UNAVAILABLE) from e
+    return JSONResponse(status_code=200, content={"put": put, "removed": removed})

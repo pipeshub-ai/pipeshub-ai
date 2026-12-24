@@ -8,9 +8,11 @@
  */
 import { createHash } from 'node:crypto';
 import { appliedFiltersFor } from '../../../libs/utils/applied-filters';
+import { splitQuotedSelection } from '../../../libs/utils/quoted-selection';
 import { FOREIGN_TURN_STUB, projectTurns } from './session-audience';
 import type { SessionRole } from './session-roles';
 import type { LabelledTurn, TurnLabel } from './turn-labels';
+import { PART_AUTHOR_FIELD } from './memory-parts';
 
 /** The messages a turn keeps: its question and its final answer. */
 export type ForkMessageType = 'user_query' | 'bot_response';
@@ -45,6 +47,8 @@ export interface ForkedMessageFields {
   modelInfo?: Record<string, unknown>;
   appliedFilters?: Record<string, unknown>;
   metadata?: Record<string, unknown>;
+  /** When the original was said (ms): a copy keeps it, so the parts layer sees the same words, not new ones. */
+  createdAt?: number;
 }
 
 /** A source conversation message as the fork reads it (tool rows, reasoning and the like left behind). */
@@ -75,14 +79,28 @@ export interface ForkedMessage {
   passed?: boolean;
 }
 
-const stubPair = (): ForkedMessage[] =>
-  (['user_query', 'bot_response'] as const).map((messageType) => ({
-    messageType,
-    content: FOREIGN_TURN_STUB,
-    citations: [],
-    fields: {},
-    foreignTurn: true,
-  }));
+/**
+ * The pair standing for a run of someone else's messages, at the times of the run's first and last: copies keep their
+ * original times and a conversation is read in time order, so a stub at the fork's time would move after them.
+ */
+const stubPair = (
+  run: ReadonlyArray<{ message: ForkSourceMessage }>,
+): ForkedMessage[] => {
+  const at = [
+    run[0]?.message.fields.createdAt,
+    run.at(-1)?.message.fields.createdAt,
+  ];
+  return (['user_query', 'bot_response'] as const).map((messageType, i) => {
+    const createdAt = at[i];
+    return {
+      messageType,
+      content: FOREIGN_TURN_STUB,
+      citations: [],
+      fields: createdAt === undefined ? {} : { createdAt },
+      foreignTurn: true,
+    };
+  });
+};
 
 /**
  * A copied message's fields. The people filter the asker chose (ids and names) stay only with the asker's own
@@ -102,6 +120,31 @@ function withPeopleOfSenderOnly(
       message.senderId ?? ownerId,
       forkerId,
     ),
+  };
+}
+
+/**
+ * Another member's turn copied because it passed for the forker keeps who said it for the parts registry only
+ * (`metadata.partAuthorId`): the copy is the same part as the original, the fork owner's memory never takes it as
+ * theirs, and erasing that member reaches it. The fields a reader is judged by (`senderId`, `authorUserId`,
+ * `requestedBy`) stay unset, so the forker still reads the copy as a turn of their own conversation.
+ */
+const recordedAuthor = (fields: ForkedMessageFields): string | undefined => {
+  const value = fields.metadata?.[PART_AUTHOR_FIELD];
+  return typeof value === 'string' && value !== '' ? value : undefined;
+};
+
+function withPartAuthor(
+  fields: ForkedMessageFields,
+  authorId: string,
+): ForkedMessageFields {
+  return {
+    ...fields,
+    metadata: {
+      ...fields.metadata,
+      // An author already recorded (a hand-over) stays: the conversation's owner then is not who said it.
+      [PART_AUTHOR_FIELD]: recordedAuthor(fields) ?? authorId,
+    },
   };
 }
 
@@ -127,9 +170,18 @@ export function forkTranscript(
     ({ message, answer }) => own(message) || passing.has(String(answer)),
     ({ message }) => ({
       messageType: message.messageType as ForkMessageType,
-      content: message.content,
+      // Another person's question goes without the excerpt it quotes: only its author reads that.
+      content:
+        own(message) || message.messageType !== 'user_query'
+          ? message.content
+          : splitQuotedSelection(message.content).question,
       citations: message.citations,
-      fields: withPeopleOfSenderOnly(message, forkerId, ownerId),
+      fields: own(message)
+        ? withPeopleOfSenderOnly(message, forkerId, ownerId)
+        : withPartAuthor(
+            withPeopleOfSenderOnly(message, forkerId, ownerId),
+            message.senderId ?? ownerId,
+          ),
       foreignTurn: false,
       ...(own(message) ? {} : { passed: true }),
     }),

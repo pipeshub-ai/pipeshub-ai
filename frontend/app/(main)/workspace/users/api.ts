@@ -84,6 +84,8 @@ export interface InviteUsersResult {
   reinvited?: number;
   restored?: number;
   alreadyActive?: number;
+  /** Addresses not invited because the license has no free seat for them. */
+  refused?: string[];
 }
 
 /** What an address already is in the workspace: has signed in, or has a pending invite. */
@@ -275,6 +277,7 @@ export const UsersApi = {
       reinvited: count(data?.reinvited),
       restored: count(data?.restored),
       alreadyActive: count(data?.alreadyActive),
+      refused: Array.isArray(data?.refused) ? data.refused : undefined,
     };
   },
 

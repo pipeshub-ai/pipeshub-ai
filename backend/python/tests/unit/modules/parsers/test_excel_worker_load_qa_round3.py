@@ -156,8 +156,8 @@ def test_a_huge_cell_is_not_copied_into_the_llm_prompts_past_what_was_charged(mo
     async def call_llm(_messages: object, *a: object, **k: object) -> SimpleNamespace:
         return SimpleNamespace(content="summary")
 
-    monkeypatch.setattr(module, "invoke_with_structured_output_and_reflection", structured)
-    monkeypatch.setattr(parser, "_call_llm", call_llm)
+    monkeypatch.setattr("app.utils.streaming.invoke_with_structured_output_and_reflection", structured)
+    monkeypatch.setattr("app.services.paid_calls.table_sites.call_summary_model", lambda _llm, messages: call_llm(messages))
     monkeypatch.setenv("MAX_TABLE_ROWS_FOR_LLM", "0")
     start = parser._output.left
     lowest = [start]

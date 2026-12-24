@@ -92,8 +92,8 @@ async def check_shared_vrid_shows_the_readable_copys_people(store: Store) -> Non
     assert answers[0] == answers[1]
 
 
-# ---- folder trails (review S3 R1-1, R1-2): the trail is the one the record has in the world where every node the
-# reader cannot read is deleted. A hidden folder neither shortens it nor changes it.
+# ---- folder trails (review S3 R1-1, R1-2): the trail is the one the record has in the world where no node the
+# reader cannot read ever existed (its children hang from its parents). A hidden folder neither shortens it nor changes it.
 
 VAULT = "vault"
 _PEOPLE = (rp.MEI, rp.ARJUN)
@@ -159,14 +159,43 @@ def _ungrouped(rec: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _spliced(w: World, rid: str, rec: dict[str, Any], gone: set[str], spaces: frozenset[str]) -> dict[str, Any]:
+    """``rec`` as if the records ``gone`` had never existed: each of its folders that is gone is replaced by that
+    folder's own parents, and a record of no group takes the group of a gone folder it now hangs from (kept read by its
+    grants alone, as before). A folder of another org is dropped, as before: this org's graph never holds it."""
+    parents: list[str] = []
+    space = rec.get("space")
+    todo, seen = list(rec.get("parents") or ()), {rid}
+    while todo:
+        p = todo.pop(0)
+        if p in seen or p not in w.records:
+            continue
+        seen.add(p)
+        if w.records[p].get("org") != rec.get("org"):
+            continue        # another org's folder is not in this org's graph: nothing hangs from it
+        if p not in gone:
+            parents.append(p)
+            continue
+        todo[:0] = list(w.records[p].get("parents") or ())
+        inherited = w.records[p].get("space")
+        if space is None and inherited and inherited not in spaces:
+            space = inherited
+    out = {**rec, "parents": list(dict.fromkeys(parents))}
+    if space is not None and rec.get("space") is None:
+        out.pop("noGroup", None)
+        out.update(space=space, rule="RESTRICTED")
+    return out
+
+
 def without(w: World, gone: set[str], spaces: frozenset[str] = frozenset()) -> World:
-    """``w`` with the records ``gone`` and the record groups of ``spaces`` deleted: their grants, edges and the folder
-    links to them go too, and a record that was in such a group belongs to none."""
+    """``w`` as if the records ``gone`` and the record groups of ``spaces`` had never existed: a record that hung from
+    a gone folder hangs from that folder's parents instead (``_spliced``), their grants and edges go, and a record that
+    was in a gone group belongs to none."""
     out = World(
         orgs=list(w.orgs), users=dict(w.users), person_nodes=dict(w.person_nodes),
         records={r: (_ungrouped(kept) if kept.get("space") in spaces else kept)
                  for r, rec in w.records.items() if r not in gone
-                 for kept in [{**rec, "parents": [p for p in rec.get("parents") or () if p not in gone]}]},
+                 for kept in [_spliced(w, r, rec, gone, spaces)]},
         edges=[e for e in w.edges if e.src not in gone and e.dst not in gone],
         grants=[g for g in w.grants if g.get("record") not in gone and g.get("space") not in spaces],
     )
