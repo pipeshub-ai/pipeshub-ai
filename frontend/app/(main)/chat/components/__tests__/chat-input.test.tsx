@@ -3622,6 +3622,21 @@ describe('ChatInput — keeping an unsent message', () => {
     expect(loadDraft(KEY_CONV_1)).toBe('Which vendors renew in Q4?');
   });
 
+  it('a send refused after another chat was opened is the draft of the chat it was asked in', async () => {
+    openConversation('conv-1');
+    let finishSend!: (ok: boolean) => void;
+    renderInput({ persistDraft: true, onSend: vi.fn(() => new Promise<boolean>((resolve) => (finishSend = resolve))) });
+    type('Asked in the first chat');
+    fireEvent.click(sendButton());
+    act(() => openConversation('conv-2'));
+    await act(async () => finishSend(false));
+    pause();
+
+    expect(composer().value).toBe('');
+    act(() => openConversation('conv-1'));
+    expect(composer().value).toBe('Asked in the first chat');
+  });
+
   it('keeps the message across a reload of the page', () => {
     openConversation('conv-1');
     const first = renderInput({ persistDraft: true });
@@ -3782,6 +3797,20 @@ describe('ChatInput — keeping an unsent message', () => {
     await act(async () => {});
 
     expect(composer().value).toBe('Not sent yet');
+  });
+
+  it('a refused send comes back before what was typed since, and both are the draft', async () => {
+    openConversation('conv-1');
+    let finishSend!: (ok: boolean) => void;
+    renderInput({ persistDraft: true, onSend: vi.fn(() => new Promise<boolean>((resolve) => (finishSend = resolve))) });
+    type('Not sent yet');
+    fireEvent.click(sendButton());
+    type('typed since');
+    await act(async () => finishSend(false));
+    pause();
+
+    expect(composer().value).toBe('Not sent yet\ntyped since');
+    expect(loadDraft(KEY_CONV_1)).toBe('Not sent yet\ntyped since');
   });
 
   it('keeps text typed while a new chat is still answering', () => {

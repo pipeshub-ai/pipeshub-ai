@@ -624,13 +624,19 @@ describe('es_controller editing the last question', () => {
     for (const edit of [undefined, 'What changed in v2?']) {
       it(`keeps the turn when a message was added before its card, ${edit ? 'edited' : 'not edited'}`, async () => {
         const run = await startStream(editFlow({ edit, turn: 'card', addedBeforeCard: 'And the older ones?' }), controllerModule, undefined, { wait: false })
-        const before = rowsOf(run)
         await run.done
         await settle()
 
         expect(run.res.eventsOf('RUN_ERROR')[0]?.data.message).to.match(/You added messages while this answer was being written/)
         expect(run.ai.streamCalls).to.deep.equal([])
-        expect(rowsOf(run)).to.deep.equal(before)
+        expect(rowsOf(run)).to.deep.equal([
+          `user_query: ${FIRST_QUESTION}`,
+          'bot_response: Which one do you enjoy?',
+          'tool_call: ',
+          `user_query: ${CARD_ANSWERS}`,
+          'bot_response: An older answer.',
+        ])
+        expect(run.messages()[1]?.parts).to.deep.equal([{ type: 'user_input', content: 'And the older ones?', messageSeq: 1 }])
       })
     }
 

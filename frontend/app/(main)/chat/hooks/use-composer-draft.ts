@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
-import { clearDraft, loadDraftFields, saveDraft } from '../utils/composer-draft';
+import { clearDraft, loadDraftFields, saveDraft, type DraftQuote } from '../utils/composer-draft';
 
 /** How long typing must pause before the draft is written to storage. */
 export const DRAFT_SAVE_DEBOUNCE_MS = 400;
@@ -22,11 +22,21 @@ interface UseComposerDraftOptions {
   paused?: boolean;
 }
 
+/** Whose box a text was sent from: its key follows a new chat to its real id. */
+interface SentFrom {
+  key: string | null;
+  userId: string | null;
+}
+
 interface ComposerDraftControls {
   /** The text in the box has just been sent: drop its draft and stop saving it. */
-  markSent: () => void;
-  /** The send did not go through: keep `text` as the draft again. */
-  unmarkSent: (text: string) => void;
+  markSent: () => SentFrom;
+  /**
+   * The send did not go through: keep `text` as the draft again. False when the box is not for it by now: it holds a
+   * question being edited, or shows another conversation. The text (with its `quote`) is then the draft of the
+   * conversation it was sent from, before what was typed there since; after an edit it is put back in the box.
+   */
+  unmarkSent: (text: string, from?: SentFrom, quote?: DraftQuote) => boolean;
 }
 
 /**
@@ -68,6 +78,10 @@ export function useComposerDraft({
   // moves the composer to another place in the page, so the old composer is
   // unmounted in that window. A ref, not state, so its last save already sees it.
   const sentRef = useRef(false);
+  const sentFromRef = useRef<SentFrom | null>(null);
+  // Text that came back while a question was being edited, for the box once the edit is over.
+  // `since`: what was typed after it was sent, already joined to it in the stored draft.
+  const heldRef = useRef<{ key: string; text: string; since: string } | null>(null);
   const canSave = useCallback(() => !pausedRef.current && !sentRef.current, []);
   const lastRef = useRef<{ key: string | null; slotId: string | null } | null>(null);
   // The last user seen, kept across a signed-out gap so A -> signed out -> B is
@@ -88,6 +102,8 @@ export function useComposerDraft({
       // A new chat just got its real id: the text in the box moves with it.
       clearDraft(leavingKey);
       ownerKeyRef.current = draftKey;
+      if (sentFromRef.current?.key === leavingKey) sentFromRef.current.key = draftKey;
+      if (heldRef.current?.key === leavingKey) heldRef.current.key = draftKey;
       if (canSave()) persist(draftKey, messageRef.current);
       return;
     }
@@ -117,6 +133,19 @@ export function useComposerDraft({
   }, [message, quotedExcerpt]);
 
   useEffect(() => {
+    const held = heldRef.current;
+    if (paused || !held) return;
+    heldRef.current = null;
+    // In another conversation by now: it is that one's stored draft.
+    if (held.key !== ownerKeyRef.current) return;
+    const stored = loadDraftFields(held.key);
+    const back = stored.text || held.text;
+    setMessage((current) => (!current || (stored.text && current === held.since) ? back : `${held.text}\n${current}`));
+    setQuotedExcerpt?.((current) => current ?? stored.quotedExcerpt);
+    setQuotedExcerptTruncated?.((current) => current || stored.quotedExcerptTruncated);
+  }, [paused, setMessage, setQuotedExcerpt, setQuotedExcerptTruncated]);
+
+  useEffect(() => {
     const key = ownerKeyRef.current;
     if (!key || paused) return;
     const timer = setTimeout(() => {
@@ -143,12 +172,32 @@ export function useComposerDraft({
     sentRef.current = true;
     const key = ownerKeyRef.current;
     if (key) clearDraft(key);
+    sentFromRef.current = { key, userId: knownUserRef.current };
+    return sentFromRef.current;
   }, []);
 
-  const unmarkSent = useCallback((text: string) => {
-    sentRef.current = false;
+  const unmarkSent = useCallback((text: string, from?: SentFrom, quote?: DraftQuote) => {
     const key = ownerKeyRef.current;
+    if (from?.key && (from.key !== key || pausedRef.current)) {
+      // Never kept for one person once another is signed in.
+      if (from.userId === knownUserRef.current) {
+        const since = loadDraftFields(from.key);
+        saveDraft(from.key, [text, since.text].filter(Boolean).join('\n'), {
+          excerpt: quote?.excerpt || since.quotedExcerpt,
+          truncated: quote?.excerpt ? quote.truncated : since.quotedExcerptTruncated,
+        });
+        if (from.key === key) {
+          const held = heldRef.current?.key === key ? heldRef.current : null;
+          heldRef.current = held
+            ? { key, text: `${text}\n${held.text}`, since: held.since }
+            : { key, text, since: since.text };
+        }
+      }
+      return false;
+    }
+    sentRef.current = false;
     if (key && !pausedRef.current) persist(key, text);
+    return !pausedRef.current;
   }, [persist]);
 
   return { markSent, unmarkSent };
