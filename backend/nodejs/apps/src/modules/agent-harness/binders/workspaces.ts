@@ -24,7 +24,10 @@ import { EngineSignInService } from '../application/engine-signin-service';
 import { HarnessCapabilityService } from '../application/capability-service';
 import { CodingEngineService } from '../application/coding-engine-service';
 import { SessionRepositoryService } from '../application/session-repository-service';
-import { sessionPullRequests } from '../application/session-pull-requests';
+import {
+  sessionClonedRepository,
+  sessionPullRequests,
+} from '../application/session-pull-requests';
 import type { ExecutionStore } from '../ports/execution-store';
 import { boundOrNull, HarnessBinder, HarnessBindingContext } from './context';
 import {
@@ -219,9 +222,14 @@ export const bindSessionRepositories: HarnessBinder = ({
   }
   container
     .bind<SessionRepositoryService>(AGENT_HARNESS_SESSION_REPOSITORIES)
-    .toDynamicValue(
-      (context) =>
-        new SessionRepositoryService({
+    .toDynamicValue((context) => {
+      const runJournals = {
+        runs: context.container.get<ExecutionStore>(
+          AGENT_HARNESS_EXECUTION_STORE,
+        ),
+        journal: journal.runJournal,
+      };
+      return new SessionRepositoryService({
           sessions: dependencies.sessions,
           preferences,
           transaction: controlPlane,
@@ -232,14 +240,10 @@ export const bindSessionRepositories: HarnessBinder = ({
           engines: context.container.get<CodingEngineService>(
             AGENT_HARNESS_CODING_ENGINES,
           ),
-          pullRequests: sessionPullRequests({
-            runs: context.container.get<ExecutionStore>(
-              AGENT_HARNESS_EXECUTION_STORE,
-            ),
-            journal: journal.runJournal,
-          }),
+          pullRequests: sessionPullRequests(runJournals),
+          clonedRepository: sessionClonedRepository(runJournals),
           ...(logger !== undefined ? { logger } : {}),
-        }),
-    )
+        });
+    })
     .inSingletonScope();
 };

@@ -31,7 +31,7 @@ import { ExecutionService } from '../../../src/modules/agent-harness/application
 import { JournalService } from '../../../src/modules/agent-harness/application/journal-service';
 import { RunAdmissionService } from '../../../src/modules/agent-harness/application/run-admission-service';
 import { SessionRepositoryService } from '../../../src/modules/agent-harness/application/session-repository-service';
-import { pullRequestOf, sessionPullRequests } from '../../../src/modules/agent-harness/application/session-pull-requests';
+import { pullRequestOf, sessionClonedRepository, sessionPullRequests } from '../../../src/modules/agent-harness/application/session-pull-requests';
 import { runSpecSchema, type RunSpec } from '../../../src/modules/agent-harness/contracts/generated/core/run-spec';
 import { capabilitySnapshot, LEAST_CAPABILITIES } from '../../../src/modules/agent-harness/domain/capabilities';
 import { childGrants, childRunSpec } from '../../../src/modules/agent-harness/domain/child-runs';
@@ -153,6 +153,8 @@ describe('WP-26 GIT-FLOW: GET/PUT/DELETE …/repository', () => {
   /** By `session/person`. */
   const opened = new Map<string, { number: number; url: string; state: string }>();
   const takenOver = new Set<string>();
+  /** `owner/name` by `session/person`, as their runs journaled the clone. */
+  const held = new Map<string, string>();
   let engine: string | null = 'codex';
   const agentEngines: Record<string, unknown> = { 'agent-coder': { engines: ['codex'] }, 'agent-plain': undefined };
 
@@ -191,6 +193,7 @@ describe('WP-26 GIT-FLOW: GET/PUT/DELETE …/repository', () => {
         workspaces: workspaces as never,
         engines: { forTurn: async () => (engine === null ? { engine: null, source: 'none' } : { engine, source: 'user' }) } as never,
         pullRequests: async (_orgId, sessionId, actorId) => opened.get(`${sessionId}/${actorId}`) ?? null,
+        clonedRepository: async (_orgId, sessionId, actorId) => held.get(`${sessionId}/${actorId}`) ?? null,
       }),
     );
     const app = express();
@@ -345,6 +348,10 @@ describe('WP-26 GIT-FLOW: GET/PUT/DELETE …/repository', () => {
     opened.set(`s-10/${USER}`, pr);
     opened.set('s-10/user-2', { number: 5, url: `${URL}/pull/5`, state: 'open' });
     expect((await call('GET', '/conversations/s-10/repository')).status).to.equal(204);
+    // Their workspace still holds the clone: another repository would run on top of it.
+    held.set(`s-10/${USER}`, 'acme/widgets');
+    expect(await code(await call('PUT', '/conversations/s-10/repository', { ...REPO, url: 'https://github.com/acme/other' }))).to.equal('HTTP_AGENT_HARNESS_REPOSITORY_LOCKED');
+    expect((await call('GET', '/conversations/s-10/repository')).status).to.equal(204);
     expect((await call('PUT', '/conversations/s-10/repository', REPO)).status).to.equal(200);
     expect(await (await call('GET', '/conversations/s-10/repository')).json()).to.deep.include({ url: URL, cloned: true, pullRequest: pr });
   });
@@ -399,6 +406,23 @@ describe('WP-26 GIT-FLOW: the pull request the chat opened, from its runs\' jour
       journal: { read: async (_orgId: string, runId: string) => journals[runId] as never },
     });
     expect(await none(ORG, 's-1', USER)).to.equal(null);
+  });
+
+  it("PR-3: the repository a person's workspace holds is the one their own latest run cloned", async () => {
+    const journals: Record<string, unknown[]> = {
+      newest: [progress(1, 'tool', 'open_pull_request', { callId: 'c1' })],
+      theirs: [progress(1, 'repository', 'acme/other', { action: 'copied', branch: 'pipeshub/session-s' })],
+      mine: [progress(1, 'repository', 'acme/widgets', { action: 'copied', branch: 'pipeshub/session-s' }), progress(2, 'tool', 'bash', {})],
+    };
+    const read = sessionClonedRepository({
+      runs: {
+        completedRootChildren: async () => Object.keys(journals).map((runId) => ({ runId, actorId: runId === 'theirs' ? 'user-2' : USER })) as never,
+      },
+      journal: { read: async (_orgId: string, runId: string) => journals[runId] as never },
+    });
+    expect(await read(ORG, 's-1', USER)).to.equal('acme/widgets');
+    expect(await read(ORG, 's-1', 'user-2')).to.equal('acme/other');
+    expect(await read(ORG, 's-1', 'user-3')).to.equal(null);
   });
 });
 
