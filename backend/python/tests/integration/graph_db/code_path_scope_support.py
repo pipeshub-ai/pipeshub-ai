@@ -406,6 +406,8 @@ async def generic_write(g: Any, how: str, record_id: str, doc: dict, group: str,
         await g.update_node_if_match(record_id, "records", {**doc, **fields}, "recordType", "CODE_FILE")
     elif how == "update_node_if_unchanged":
         await g.update_node_if_unchanged(record_id, "records", fields, doc, {"recordType": "CODE_FILE"})
+    elif how == "compare_and_set_nodes":
+        assert await g.compare_and_set_nodes("records", "recordType", [(record_id, fields, "CODE_FILE")]) == [record_id]
     elif how == "compare_and_set_record_fields":
         await g.batch_update_nodes([{"id": record_id, "contentRev": "rev-1"}], "records")
         await g.compare_and_set_record_fields([record_id], "rev-1", fields)

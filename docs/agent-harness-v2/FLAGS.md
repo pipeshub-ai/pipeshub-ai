@@ -39,17 +39,17 @@ durable engine runs cover coding-agent work.
 "Durable path for the org" means: `REPLICA_SET_AVAILABLE`, `AGENT_HARNESS_RELAY_ENABLED` and
 `AGENT_HARNESS_WORKER_ENABLED` all `true` and a durable journal (a replica set, not standalone or PSA), the
 org's Labs flag `ENABLE_AGENT_HARNESS` ("Agent harness") on, the operator's env kill switch `AGENT_HARNESS_KILL_SWITCH` off, and the
-chat's model family allowed. All of these hold at defaults on Compose, and on Helm with the presets marked on in the
-table below. They do not hold on Helm's own `values.yaml` or with `values-openshift.yaml`: their MongoDB is two data
-members and an arbiter, the journal probe answers `arbiter`, and durable chat stays off there (chat runs on today's
-loop). A request whose chat mode the durable loop does not run (`planExecute`, Universal Agent Mode, project chats)
+chat's model family allowed. The Labs flag is off until an org admin turns it on. All the others hold at defaults on
+Compose, and on Helm with the presets marked on in the table below. They do not hold on Helm's own `values.yaml` or with
+`values-openshift.yaml`: their MongoDB is two data members and an arbiter, the journal probe answers `arbiter`, and
+durable chat stays off there (chat runs on today's loop). A request whose chat mode the durable loop does not run (`planExecute`, Universal Agent Mode, project chats)
 stays on legacy.
 
 **Where the journal is durable.** What Node's startup probe (`probeJournalDurability`) answers on the MongoDB each
 shipped file deploys; C-16 FM-10 runs the probe on each and fails when this table, `flags.json` or the files differ.
 Anything but `majority` keeps durable chat off, and `GET /api/v1/health` says why in `agentHarness.detail`.
 
-| Deployment | Journal probe | Durable chat |
+| Deployment | Journal probe | Durable chat, once Labs is on |
 |---|---|---|
 | Compose (`docker-compose.yml`) | `majority` | on |
 | Helm, `values.yaml` | `arbiter` | off |

@@ -162,8 +162,8 @@ class Neo4jReader:
     async def streams(self) -> list[Stream]:
         labels = [r["label"] for r in await self._read("CALL db.labels() YIELD label RETURN label")]
         types = [r["t"] for r in await self._read("CALL db.relationshipTypes() YIELD relationshipType AS t RETURN t")]
-        unknown = sorted({*(x for x in labels if x not in self._labels and x not in DERIVED_LABELS),
-                          *(t for t in types if t not in self._types)} - NOT_GRAPH.keys() - {DELETION_LOG_LABEL})
+        unknown = sorted({*(x for x in labels if x not in self._labels and x not in DERIVED_LABELS and x != DELETION_LOG_LABEL),
+                          *(t for t in types if t not in self._types)} - NOT_GRAPH.keys())
         if unknown:
             raise UnknownShape(f"labels or relationship types with no mapping to the PostgreSQL graph: {unknown}")
         if DELETION_LOG_LABEL in labels:
