@@ -293,7 +293,7 @@ export function AppSection({
                   width: 6,
                   height: 6,
                   marginRight: 'var(--space-1)',
-                  borderRadius: 'var(--radius-full)',
+                  borderRadius: '50%',
                   backgroundColor: 'var(--accent-9)',
                   flexShrink: 0,
                   animation: 'shimmer-pulse 1.6s ease-in-out infinite',
