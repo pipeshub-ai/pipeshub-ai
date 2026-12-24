@@ -581,6 +581,13 @@ export interface CitationDto {
   __v?: number;
 }
 
+/** A citation's block references found by the backfill (MEM-V2-CIT-5). */
+export interface CitationBlockFill {
+  citationId: string;
+  blockId: string;
+  blockHash?: string;
+}
+
 export interface NewCitation {
   /** Allocated by the caller when a message names the citation before it is stored. */
   id?: string;
@@ -1404,8 +1411,9 @@ export interface ConversationRepository {
     opts?: { onlyDeleted?: boolean },
   ): Promise<{ sessions: number; messages: number }>;
   /**
-   * Hard-deletes a temporary chat the actor owns: session, messages and
-   * citations. Null when the row is missing, not theirs, or not temporary.
+   * Hard-deletes a temporary chat the actor owns: session, messages, and the
+   * citations no other chat names (with their verification rows); `citationIds`
+   * are all its messages named. Null when the row is missing, not theirs, or not temporary.
    */
   hardDeleteTemporary(
     id: string,
@@ -1815,6 +1823,20 @@ export interface ConversationRepository {
   getCitations(ids: string[], orgId: string): Promise<CitationDto[]>;
   /** Removes citations of the org outright (erasure); the count removed. */
   deleteCitations(ids: string[], orgId: string, tx?: Tx): Promise<number>;
+  /** The org's citations in id order after `page.after`, at most `page.limit` (the citation backfill's resumable page). */
+  citationsAfter(
+    orgId: string,
+    page: { after?: string; limit: number },
+  ): Promise<CitationDto[]>;
+  /**
+   * Sets `blockId` and `blockHash` on citations of the org that have no `blockId` (MEM-V2-CIT-5): never a chat or a
+   * redacted citation, never anything else. A malformed block id refuses its fill; a malformed hash is left out.
+   * Counts the citations written.
+   */
+  fillCitationBlocks(
+    orgId: string,
+    fills: readonly CitationBlockFill[],
+  ): Promise<number>;
   /** Which of `ids` a message of the org still names, the messages of `exceptSession` aside. */
   citationIdsInUse(
     orgId: string,
