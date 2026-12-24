@@ -724,6 +724,44 @@ def test_a_bad_ddl_wait_is_a_configuration_error_before_any_connection(monkeypat
     assert "PG_MIGRATE_DDL_WAIT_S" in out and "cannot connect" not in out, out
 
 
+
+def test_no_upgrade_attempt_starts_after_the_ddl_deadline(monkeypatch):
+    """The backoff sleep is cut short at the deadline; what follows it is the end of the run, never one more attempt."""
+    import types
+
+    import psycopg
+    clock, starts = [0.0], []
+
+    def upgrade(cfg, target):
+        starts.append(clock[0])
+        clock[0] += 1.0                                                 # each attempt waits out its 1 s lock wait
+        raise psycopg.errors.LockNotAvailable("canceling statement due to lock timeout")
+
+    class Blockers:
+        def __init__(self, cfg):
+            self.attempt = 0
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return None
+
+        def describe(self):
+            return "pid 1 (login l, application a), seen blocking for 9s"
+
+    monkeypatch.setattr(migrate.command, "upgrade", upgrade)
+    monkeypatch.setattr(migrate, "_Blockers", Blockers)
+    monkeypatch.setattr(migrate, "time", types.SimpleNamespace(monotonic=lambda: clock[0],
+                                                               sleep=lambda s: clock.__setitem__(0, clock[0] + s)))
+    monkeypatch.setenv("PG_MIGRATE_RETRY_BASE_S", "4")
+    cfg = migrate.alembic_config("postgresql+psycopg://nobody@127.0.0.1:1/none")
+    cfg.attributes["ddl_wait_s"] = 10.0
+    with pytest.raises(migrate.RunnerError) as excinfo:
+        migrate._upgrade_with_retries(cfg, "heads")
+    assert excinfo.value.code == migrate.EXIT_DDL_LOCK and "pid 1 " in str(excinfo.value)
+    assert starts == [0.0, 5.0], starts                                 # 0, then 5 after a 4 s backoff; the next would start at 10
+
 def test_the_migration_session_waits_for_a_lock_as_long_as_every_other_ddl_step():
     from db.lib import ddl
     env = (Path(lint.__file__).parent / "env.py").read_text()

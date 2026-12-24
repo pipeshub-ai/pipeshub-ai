@@ -511,9 +511,9 @@ def _probe_then(tmp_path, cluster, name, second_sql, extra=""):
     return env
 
 
-def _holder(cluster, name, sql="SELECT count(*) FROM probe.t1", snapshot=False):
+def _holder(cluster, name, sql="SELECT count(*) FROM probe.t1", snapshot=False, app="lock-holder"):
     """A session idle in a transaction that ran ``sql``: it keeps the locks that took, and with ``snapshot`` its snapshot too."""
-    h = psycopg.connect(host="127.0.0.1", port=cluster.port, user="postgres", dbname=name, application_name="lock-holder")
+    h = psycopg.connect(host="127.0.0.1", port=cluster.port, user="postgres", dbname=name, application_name=app)
     if snapshot:
         h.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
     h.execute(sql)
@@ -549,6 +549,44 @@ def test_a_held_lock_ends_the_upgrade_at_its_deadline_and_names_the_holder(db, t
     with connect(cluster, name) as c:                                  # nothing of the revision stays
         assert c.execute("SELECT count(*) FROM information_schema.columns WHERE table_schema = 'probe' AND column_name = 'c'").fetchone()[0] == 0
 
+
+
+def test_at_the_deadline_a_holder_that_already_ended_is_named_only_as_seen_earlier(db, tmp_path):
+    cluster, name = db
+    env = _probe_then(tmp_path, cluster, name, "ALTER TABLE probe.t1 ADD COLUMN c int")
+    with _holder(cluster, name, app="early-holder") as early, _holder(cluster, name, app="late-holder") as late:
+        p = start_migrate(cluster.url(name, MIGRATE), PG_MIGRATE_DDL_WAIT_S="8", PG_MIGRATE_RETRY_BASE_S="0.5", **env)
+        try:
+            _upgrade_waits_on(cluster, name, early.info.backend_pid)
+            time.sleep(0.6)                                            # sampled at 5 Hz while the attempt waits
+            early.commit()                                             # the session stays; its transaction, and its lock, end
+            out, _ = p.communicate(timeout=120)
+        finally:
+            p.kill()
+        early_pid, late_pid = early.info.backend_pid, late.info.backend_pid
+    assert p.returncode == 7, out
+    current, _, earlier = out.split("held after", 1)[-1].partition("also seen blocking earlier")
+    assert f"pid {late_pid} " in current and "application late-holder" in current, out
+    assert f"pid {early_pid} " not in current and "early-holder" not in current, out
+    assert f"pid {early_pid} " in earlier and "application early-holder" in earlier, out
+
+
+def test_no_attempt_starts_after_the_deadline_even_when_the_lock_is_freed_in_the_last_backoff(db, tmp_path):
+    cluster, name = db
+    env = _probe_then(tmp_path, cluster, name, "ALTER TABLE probe.t1 ADD COLUMN c int")
+    with _holder(cluster, name) as h:
+        p = start_migrate(cluster.url(name, MIGRATE), PG_MIGRATE_DDL_WAIT_S="4", PG_MIGRATE_RETRY_BASE_S="30", **env)
+        try:
+            _upgrade_waits_on(cluster, name, h.info.backend_pid)
+            time.sleep(1.5)                                            # the 1 s wait has timed out: the backoff runs to the deadline
+            h.commit()
+            out, _ = p.communicate(timeout=120)
+        finally:
+            p.kill()
+    assert p.returncode == 7 and out.count("lock timeout, retrying") == 1, out
+    assert "also seen blocking earlier" in out, out                    # it had ended by the deadline
+    with connect(cluster, name) as c:
+        assert c.execute("SELECT count(*) FROM information_schema.columns WHERE table_schema = 'probe' AND column_name = 'c'").fetchone()[0] == 0
 
 def test_a_held_lock_is_retried_and_readers_queued_behind_the_wait_get_their_rows(db, tmp_path):
     """The table's lock is the last step of the revision, so what readers wait behind is the upgrade's lock wait, not its hold (that one lasts
