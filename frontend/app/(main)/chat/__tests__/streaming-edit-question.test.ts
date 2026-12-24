@@ -933,4 +933,13 @@ describe("regenerating in a plain chat whose source the person can't open any mo
     await streamRegenerateForSlot(newSlot(), 'a1', MODEL, { apps: ['lost'], kb: [] });
     expect(sentBody().filters).toEqual({ apps: ['lost'], kb: [] });
   });
+
+  it('is asked once when it is asked for twice during that check', async () => {
+    vi.mocked(KnowledgeHubApi.getNodeChildren).mockResolvedValue({} as never);
+    fetchMock.mockImplementation(async () => sseResponse([frame('RUN_FINISHED', { result: {} })]));
+    const slotId = newSlot();
+    const again = () => streamRegenerateForSlot(slotId, 'a1', MODEL, { apps: ['lost'], kb: [] });
+    await Promise.all([again(), again()]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
 });

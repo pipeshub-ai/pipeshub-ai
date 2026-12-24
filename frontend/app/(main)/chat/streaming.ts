@@ -2453,6 +2453,8 @@ export async function streamRegenerateForSlot(
     const asked = originalFilters ?? store.settings.filters;
     if (nothingOpenIn(asked, store.collectionMetaCache)) {
       const here = await askedAgainHere(asked, slotId);
+      // Asked for twice during the check: the first one is already being answered.
+      if (here && useChatStore.getState().slots[slotId]?.isStreaming) return;
       if (here && !nothingOpenIn(asked, useChatStore.getState().collectionMetaCache)) {
         return streamRegenerateForSlot(slotId, messageId, modelOverride, originalFilters, edit, answers);
       }
