@@ -440,7 +440,7 @@ if [[ -n "$OFFLINE_BUNDLE" ]]; then
   FLAG_NO_PULL=true
   # The tag the bundle's images carry; the signature over this line is checked before anything is loaded.
   if [[ -z "$CLI_VERSION" && -z "${PIPESHUB_VERSION:-}" && -f "$OFFLINE_BUNDLE" ]]; then
-    CLI_VERSION="$(sed -n 's/^version \([A-Za-z0-9._-]*\)$/\1/p' "$OFFLINE_BUNDLE" | head -1)"
+    CLI_VERSION="$(sed -n 's/^version \([A-Za-z0-9._-]*\)$/\1/p' "$OFFLINE_BUNDLE" | sed -n 1p)"
   fi
 fi
 
@@ -583,15 +583,15 @@ explain_bind_address() {
 sandbox_data_device() {
   local root src majmin name kind parent
   root="$(docker info --format '{{.DockerRootDir}}' 2>/dev/null)" || return 0
-  src="$(findmnt -no SOURCE --target "$root" 2>/dev/null | head -n1)" || return 0
+  src="$(findmnt -no SOURCE --target "$root" 2>/dev/null | sed -n 1p)" || return 0
   src="${src%%\[*}"
   [[ "$src" == /dev/* ]] || return 0
-  kind="$(lsblk -dno TYPE "$src" 2>/dev/null | head -n1)"
-  parent="$(lsblk -dno PKNAME "$src" 2>/dev/null | head -n1)"
+  kind="$(lsblk -dno TYPE "$src" 2>/dev/null | sed -n 1p)"
+  parent="$(lsblk -dno PKNAME "$src" 2>/dev/null | sed -n 1p)"
   if [[ -z "$kind" ]]; then
     # Cloud images mount / as /dev/root, a name with no device node behind it: the mount's device number finds the
     # real one, and a name the kernel cannot cap is never written.
-    majmin="$(findmnt -no MAJ:MIN --target "$root" 2>/dev/null | head -n1)"
+    majmin="$(findmnt -no MAJ:MIN --target "$root" 2>/dev/null | sed -n 1p)"
     majmin="${majmin// /}"
     read -r name kind parent < <(lsblk -rno MAJ:MIN,NAME,TYPE,PKNAME 2>/dev/null |
       awk -v m="$majmin" '$1 == m { print $2, $3, $4; exit }') || return 0
@@ -653,7 +653,7 @@ app_image_capabilities() {
     return 0
   fi
   if out="$(docker buildx imagetools inspect "$ref" --format '{{ json .Image }}' 2>/dev/null)"; then
-    out="$(printf '%s' "$out" | grep -oE '"ai\.pipeshub\.capabilities": *"[^"]*"' | head -1 | sed -E 's/.*: *"([^"]*)"$/\1/')"
+    out="$(printf '%s' "$out" | grep -oE '"ai\.pipeshub\.capabilities": *"[^"]*"' | sed -n 1p | sed -E 's/.*: *"([^"]*)"$/\1/')"
     printf '%s' "${out:-none}"
     return 0
   fi
@@ -1365,7 +1365,7 @@ manual_prefetch_command() { # the fetch an operator runs by hand, through the im
 }
 
 prefetch_private_models() {
-  local mode rc=0 new_install=false fetch="cd /app/python && python -m app.ai_mode.prefetch"
+  local mode rc=0 new_install=false checked="" fetch="cd /app/python && python -m app.ai_mode.prefetch"
   [[ "${_ai_mode_env_existed:-true}" != false ]] || new_install=true
   # The service's own entrypoint starts the app whatever the command: the image's runs the command given, after it
   # hands the model volume to the app user and drops to that user.
@@ -1374,10 +1374,18 @@ prefetch_private_models() {
     -e "PIPESHUB_PREFETCH_NEW_INSTALL=${new_install}" pipeshub-ai sh -c)
   mode="$(ai_mode_floor)"
   [[ -n "$mode" && "$mode" != cloud ]] || return 0
-  "${run[@]}" "$fetch --check" >/dev/null 2>&1 || rc=$?
+  # Kept for the failure message: the check also loads Docling's PDF models and names a damaged directory.
+  checked="$("${run[@]}" "$fetch --check" 2>&1 >/dev/null)" || rc=$?
   if [[ "$rc" == 0 ]]; then
     success "AI mode ${mode}: its models are already in the model volume"
     return 0
+  fi
+  # Exit 3: Docling's PDF models are where Docling reads them but do not load, and a fetch cannot change that (the
+  # operator's DOCLING_ARTIFACTS_PATH, or a load that ran out of memory or did not finish): say so now, fetch nothing.
+  if [[ "$rc" == 3 ]]; then
+    [[ -z "$checked" ]] || printf '%s\n' "$checked" >&2
+    die "AI mode ${mode}: Docling's PDF models do not load, and fetching the models would not change that; the stack was not started.
+  Fix what the message above names, then re-run install.sh."
   fi
   if [[ "$rc" != 2 ]]; then
     info "AI mode ${mode}: fetching its models into the model volume (about 3 to 5 GB, once)..."
@@ -1392,6 +1400,7 @@ prefetch_private_models() {
     warn "AI mode ${mode}: the pinned models are in the model volume, but the saved embedding model was not checked: the settings store is not running. If the app then logs ai_mode.model_missing, run the command it names."
     return 0
   fi
+  [[ -z "$checked" ]] || printf '%s\n' "$checked" >&2
   die "Could not fetch the AI mode's models (this needs a route to huggingface.co); the stack was not started.
   Where huggingface.co is reachable, re-run install.sh, or run:
     $(manual_prefetch_command)
@@ -1522,7 +1531,7 @@ COMPOSE_FILES=("${BASE_COMPOSE_FILES[@]}")
 # (no healthcheck) or missing (no container yet).
 service_health() { # args: service
   local cid
-  cid="$(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" ps -q "$1" 2>/dev/null | head -n 1)"
+  cid="$(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" ps -q "$1" 2>/dev/null | sed -n 1p)"
   [[ -n "$cid" ]] || { echo missing; return; }
   docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$cid" 2>/dev/null || echo missing
 }
@@ -1685,7 +1694,7 @@ gvisor_plan() {
 # The release a runsc binary reports ("runsc version release-20261130.0") as
 # YYYYMMDD.N, or empty when it reports none.
 runsc_release() { # args: runsc_path
-  gvisor_release_normal "$("$1" --version 2>/dev/null | sed -n 's/^runsc version release-\([0-9.]*\).*/\1/p' | head -n 1)"
+  gvisor_release_normal "$("$1" --version 2>/dev/null | sed -n 's/^runsc version release-\([0-9.]*\).*/\1/p' | sed -n 1p)"
 }
 
 # A release as YYYYMMDD.N (a bare YYYYMMDD is its .0), or empty when it is not one.
@@ -1791,7 +1800,7 @@ install_gvisor() { # args: arch(uname -m) sudo_prefix("" | sudo)
   if command -v systemctl >/dev/null 2>&1; then
     $sudo systemctl reload docker >/dev/null 2>&1 || true
   fi
-  if ! docker info --format '{{json .Runtimes}}' 2>/dev/null | grep -q '"runsc"'; then
+  if ! docker info --format '{{json .Runtimes}}' 2>/dev/null | grep '"runsc"' >/dev/null; then
     warn "runsc is registered, but Docker does not list it yet: restart Docker to pick it up (sudo systemctl restart docker)."
     return 1
   fi
@@ -2197,10 +2206,10 @@ engines_service_running() { # args: service
 check_stateful_images() {
   local svc cid running want
   for svc in "${STATEFUL_SERVICES[@]}"; do
-    cid="$(engines_compose ps -aq "$svc" 2>/dev/null | head -n 1)"
+    cid="$(engines_compose ps -aq "$svc" 2>/dev/null | sed -n 1p)"
     [[ -n "$cid" ]] || continue
     running="$(docker inspect --format '{{.Config.Image}}' "$cid" 2>/dev/null)" || continue
-    want="$(engines_compose config --images "$svc" 2>/dev/null | head -n 1)" || want=""
+    want="$(engines_compose config --images "$svc" 2>/dev/null | sed -n 1p)" || want=""
     [[ -n "$want" && -n "$running" ]] || continue
     if [[ "$want" != "$running" ]]; then
       die "${svc} runs ${running}, but the compose files this run reads (${COMPOSE_FILES_SHOWN}) would run ${want}. Nothing was changed: the installer does not recreate a data store on another image. Make COMPOSE_FILE or PIPESHUB_COMPOSE_OVERRIDES in .env name the files this stack was started with, then re-run."
@@ -2223,7 +2232,7 @@ engines_check_upgrade() {
 # Whether the app container must be recreated to run with HARNESS_ENGINE_RUNS=<value> (and, on, on the broker).
 engines_app_env_differs() { # args: true|false
   local cid env
-  cid="$(engines_compose ps -q pipeshub-ai 2>/dev/null | head -n 1)"
+  cid="$(engines_compose ps -q pipeshub-ai 2>/dev/null | sed -n 1p)"
   [[ -n "$cid" ]] || return 0
   env="$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$cid" 2>/dev/null)" || return 0
   env=$'\n'"${env}"$'\n'
@@ -2641,7 +2650,7 @@ claude_code_add() { # args: [binary path]
   esac
   [[ "$status" == ok ]] || return 1
   success "${path} is Claude Code ${version}, the binary PipesHub tested (${digest})"
-  img="$(printf '%s\n' "$pins" | awk -F '\t' -v v="$version" '$1 == v {print $3; exit}')"
+  img="$(printf '%s\n' "$pins" | awk -F '\t' -v v="$version" '$1 == v && !n++ {print $3}')"
   effective="$(engines_effective_images "$img")"
   if docker image inspect "$effective" >/dev/null 2>&1; then
     success "${effective} is already on this Docker host; nothing to build."
@@ -3074,7 +3083,7 @@ project_has_pinned_container_names() {
   docker ps -a \
     --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
     --format '{{.Names}}' 2>/dev/null \
-    | grep -qxE 'pipeshub-ai|mongodb|redis|qdrant|sandbox-image|arango|neo4j|etcd|zookeeper|kafka-1'
+    | grep -xE 'pipeshub-ai|mongodb|redis|qdrant|sandbox-image|arango|neo4j|etcd|zookeeper|kafka-1' >/dev/null
 }
 
 warn_pinned_container_rename() {
@@ -3083,7 +3092,7 @@ warn_pinned_container_rename() {
   info "  docker compose -p ${PROJECT_NAME} exec -T pipeshub-ai …"
   info "  docker compose -p ${PROJECT_NAME} logs -f pipeshub-ai"
   info "Replace docker exec / docker logs of the old container name in any scripts or runbooks."
-  if docker network ls --format '{{.Name}}' 2>/dev/null | grep -qx 'pipeshub-ai_network'; then
+  if docker network ls --format '{{.Name}}' 2>/dev/null | grep -x 'pipeshub-ai_network' >/dev/null; then
     info "The old network pipeshub-ai_network may remain unused after this start. Remove it with: docker network rm pipeshub-ai_network"
   fi
 }
@@ -3204,7 +3213,7 @@ app_service_is_running() {
   docker ps \
     --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
     --filter "label=com.docker.compose.service=pipeshub-ai" \
-    --format '{{.ID}}' 2>/dev/null | grep -q .
+    --format '{{.ID}}' 2>/dev/null | grep . >/dev/null
 }
 
 # Return 0 if a RUNNING container in our project already publishes the given host
@@ -3213,7 +3222,7 @@ port_owned_by_project() {
   local port="$1"
   docker ps \
     --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
-    --format '{{.Ports}}' 2>/dev/null | grep -q ":${port}->"
+    --format '{{.Ports}}' 2>/dev/null | grep ":${port}->" >/dev/null
 }
 
 # Check if a Docker volume (by exact name) exists.
@@ -3288,18 +3297,18 @@ mongo_root_user_state() {
     echo none; return 0
   fi
   id="$(docker ps -q --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
-    --filter "label=com.docker.compose.service=mongodb" 2>/dev/null | head -1)"
+    --filter "label=com.docker.compose.service=mongodb" 2>/dev/null | sed -n 1p)"
   if [[ -n "$id" ]]; then
     count="$(mongo_user_count "$id" "$user")" || count=""
     # The value is only tested, never printed: a non-empty root password means the volume holds the root user.
     if [[ ! "$count" =~ ^[0-9]+$ ]] && docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$id" 2>/dev/null \
-         | grep -q '^MONGO_INITDB_ROOT_PASSWORD=.'; then
+         | grep '^MONGO_INITDB_ROOT_PASSWORD=.' >/dev/null; then
       echo user; return 0
     fi
   elif ${FLAG_PRINT_ENV_ONLY:-false}; then
     echo unchecked; return 0
   else
-    image="$(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" config --images mongodb 2>/dev/null | head -1)"
+    image="$(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" config --images mongodb 2>/dev/null | sed -n 1p)"
     if [[ -n "$image" ]] && start_mongo_probe "$volume" "$image"; then
       count="$(mongo_user_count "$(mongo_probe_name)" "$user")" || count=""
     fi
@@ -3347,7 +3356,7 @@ port_in_use() {
   local port="$1"
   # ss: Linux (iproute2) — server-side listening check, most reliable
   if command -v ss >/dev/null 2>&1; then
-    ss -tln 2>/dev/null | grep -q ":${port}\b" && return 0
+    ss -tln 2>/dev/null | grep ":${port}\b" >/dev/null && return 0
     return 1
   fi
   # bash /dev/tcp: GNU/Linux bash, Homebrew bash on macOS
@@ -5558,7 +5567,7 @@ MONGO_RSEQ_PROBE_SECS=12
 # id means a recreated container starts with a clean history.
 mongo_last_die_code() {
   local id
-  id="$(mongo_container_ids | head -1)"
+  id="$(mongo_container_ids | sed -n 1p)"
   [[ -n "$id" ]] || return 0
   docker events --since 1h --until "$(date +%s)" \
     --filter "container=$id" --filter "event=die" \
@@ -5627,7 +5636,7 @@ mongo_restart_delta() {
   local id n base total=0
   for id in $(mongo_container_ids); do
     n="$(docker inspect "$id" --format '{{.RestartCount}}' 2>/dev/null || echo 0)"
-    base="$(printf '%s' "${_MONGO_RESTART_BASELINE:-}" | awk -v i="$id" '$1==i{print $2; exit}')"
+    base="$(printf '%s' "${_MONGO_RESTART_BASELINE:-}" | awk -v i="$id" '$1==i && !n++{print $2}')"
     total=$(( total + ${n:-0} - ${base:-0} ))
   done
   if (( total < 0 )); then total=0; fi
@@ -5684,7 +5693,7 @@ repair_redis_aof() {
   if $REDIS_AOF_HEAL_TRIED; then return 1; fi
   local id started logs image volume report line file size cut backup reply
   id="$(docker ps -aq --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
-    --filter "label=com.docker.compose.service=redis" 2>/dev/null | head -1)" || id=""
+    --filter "label=com.docker.compose.service=redis" 2>/dev/null | sed -n 1p)" || id=""
   [[ -n "$id" ]] || return 1
   # Only since its last start: a container keeps its log across restarts, so an error from before a repair would
   # otherwise stop a Redis that now starts. Read in full before matching: grep -q closing the pipe early fails
@@ -5798,7 +5807,7 @@ ensure_mongo_root_user() {
   if [[ -n "$(mongo_container_ids)" ]]; then
     "${compose_cmd[@]}" stop pipeshub-ai mongodb >/dev/null 2>&1 || true
   fi
-  image="$("${compose_cmd[@]}" config --images mongodb 2>/dev/null | head -1)"
+  image="$("${compose_cmd[@]}" config --images mongodb 2>/dev/null | sed -n 1p)"
   [[ -n "$image" ]] || die "Could not resolve the MongoDB image from ${COMPOSE_FILE}."
   probe="$(mongo_probe_name)"
   if ! start_mongo_probe "$volume" "$image"; then
@@ -5843,9 +5852,9 @@ migrate_mongo_to_replset() {
   local -a compose_cmd=(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE")
   volume_exists "$volume" || return 0
 
-  id="$(mongo_container_ids | head -1)"
+  id="$(mongo_container_ids | sed -n 1p)"
   if [[ -n "$id" ]]; then
-    if docker inspect -f '{{join .Config.Cmd " "}}' "$id" 2>/dev/null | grep -q -- '--replSet'; then
+    if docker inspect -f '{{join .Config.Cmd " "}}' "$id" 2>/dev/null | grep -- '--replSet' >/dev/null; then
       return 0
     fi
     # The standalone mongod holds the data directory lock; the app must not
@@ -5854,7 +5863,7 @@ migrate_mongo_to_replset() {
     "${compose_cmd[@]}" stop pipeshub-ai mongodb >/dev/null 2>&1 || true
   fi
 
-  image="$("${compose_cmd[@]}" config --images mongodb 2>/dev/null | head -1)"
+  image="$("${compose_cmd[@]}" config --images mongodb 2>/dev/null | sed -n 1p)"
   [[ -n "$image" ]] || die "Could not resolve the MongoDB image from ${COMPOSE_FILE}."
   probe="$(mongo_probe_name)"
   if ! start_mongo_probe "$volume" "$image"; then
@@ -5965,7 +5974,7 @@ qdrant_container_served() {
   # From inside the container, on the port its own environment sets: the image has bash but no curl, and /readyz needs
   # no API key.
   docker exec "$1" bash -c 'port="$(printenv QDRANT__SERVICE__HTTP_PORT || echo 6333)" && exec 3<>"/dev/tcp/127.0.0.1/$port" &&
-    printf "GET /readyz HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3 && head -n 1 <&3' 2>/dev/null | grep -q ' 200'
+    printf "GET /readyz HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3 && head -n 1 <&3' 2>/dev/null | grep ' 200' >/dev/null
 }
 
 # One upgrade of a project's Qdrant volume at a time. Docker refuses a second container with the same name, so creating
@@ -6015,7 +6024,7 @@ qdrant_volume_remove() { # args: volume image path
 qdrant_volume_release() { # args: volume image path
   local out
   out="$(qdrant_volume_read "$1" "$2" "$3")" || return 1
-  printf '%s\n' "$out" | head -n 1 | tr -d '[:space:]'
+  printf '%s\n' "$out" | sed -n 1p | tr -d '[:space:]'
 }
 
 stop_qdrant_probe() {
@@ -6158,7 +6167,7 @@ qdrant_probe_counts() {
     status="$(grep -o '"result":{"status":"[a-z]*"' <<<"$reply" | cut -d'"' -f6)" || true
     [[ -n "$status" && "$status" != "red" ]] || return 1
     reply="$(qdrant_probe_http POST "/collections/${path}/points/count" '{"exact":true}')" || return 1
-    count="$(grep -o '"count":[0-9]*' <<<"$reply" | head -1 | cut -d: -f2)" || true
+    count="$(grep -o '"count":[0-9]*' <<<"$reply" | sed -n 1p | cut -d: -f2)" || true
     [[ -n "$count" ]] || return 1
     out+="${name} ${count}"$'\n'
   done <<<"$names"
@@ -6220,7 +6229,7 @@ run_qdrant_step() { # args: volume version [image]
   QDRANT_STEP_DEADLINE=$(( SECONDS + QDRANT_STEP_READY_SECS ))
   while (( SECONDS < QDRANT_STEP_DEADLINE )); do
     [[ "$(docker inspect -f '{{.State.Running}}' "$probe" 2>/dev/null)" == "true" ]] || break
-    if qdrant_probe_get /readyz | head -1 | grep -q ' 200' && qdrant_probe_counts >/dev/null; then
+    if qdrant_probe_get /readyz | sed -n 1p | grep ' 200' >/dev/null && qdrant_probe_counts >/dev/null; then
       rocksdb=1
       # Status captured in an if: under set -e a bare call that returns 1 or 2 would end the installer.
       if (( $(qdrant_minor "$version") == 16 )); then
@@ -6271,7 +6280,7 @@ upgrade_qdrant_storage_locked() {
   local before after backup="" reply do_backup=true need free differed="" opened baseline pending="" base_from=""
   local -a compose_cmd=(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE")
   # A project without a Qdrant service (docker-compose.postgres-only.yml) has no storage to upgrade; Compose fails there.
-  image="$("${compose_cmd[@]}" config --images qdrant 2>/dev/null | head -1)" || return 0
+  image="$("${compose_cmd[@]}" config --images qdrant 2>/dev/null | sed -n 1p)" || return 0
   [[ -n "$image" ]] || return 0
   target="$(qdrant_image_version "$image")"
   target_minor="$(qdrant_minor "$target")"
@@ -6287,7 +6296,7 @@ upgrade_qdrant_storage_locked() {
   marker_read="$from"
   from_src="the volume's record"
   id="$(docker ps -aq --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
-    --filter "label=com.docker.compose.service=qdrant" | head -1)"
+    --filter "label=com.docker.compose.service=qdrant" | sed -n 1p)"
   ran="" unproven=""
   if [[ -n "$id" ]]; then
     # The container's image says which release opened the volume only if its command is the Qdrant server (an install
@@ -6469,7 +6478,7 @@ upgrade_qdrant_storage_locked() {
     || die "Qdrant ${from} (${from_src}) could not open ${volume} to count its points. If another release last opened it, write that release into ${QDRANT_MARKER} on the volume and run install.sh again."
   if [[ -n "$baseline" ]]; then
     # The original counts: a rerun compares against them, not against what an interrupted upgrade left.
-    base_from="$(printf '%s\n' "$baseline" | head -n 1)"
+    base_from="$(printf '%s\n' "$baseline" | sed -n 1p)"
     before="$(printf '%s\n' "$baseline" | tail -n +2)"
     from="${base_from:-$from}"
     info "Qdrant ${from}: $(printf '%s\n' "$before" | grep -c . || true) collections counted when this upgrade began."
@@ -6946,7 +6955,7 @@ load_offline_bundle() { # args: manifest mode
     rm -f "$_COSIGN_ERR"
     success "Signature verified: offline bundle ${manifest##*/}"
   fi
-  version="$(sed -n 's/^version \([A-Za-z0-9._-]*\)$/\1/p' "$manifest" | head -1)"
+  version="$(sed -n 's/^version \([A-Za-z0-9._-]*\)$/\1/p' "$manifest" | sed -n 1p)"
   [[ -n "$version" ]] || refuse_bundle "$manifest" "it names no version"
   [[ -z "${IMAGE_TAG:-}" || "$IMAGE_TAG" == "$version" ]] \
     || refuse_bundle "$manifest" "it holds version ${version}, but this install asks for ${IMAGE_TAG}"
@@ -7011,7 +7020,7 @@ record_previous_image() {
   local label='{{ index .Config.Labels "org.opencontainers.image.version" }}'
   prev="$(env_unquoted IMAGE_TAG)"
   cid="$(docker ps -q --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
-    --filter "label=com.docker.compose.service=pipeshub-ai" 2>/dev/null | head -1)" || cid=""
+    --filter "label=com.docker.compose.service=pipeshub-ai" 2>/dev/null | sed -n 1p)" || cid=""
   if [[ -n "$cid" ]]; then
     [[ "$(docker inspect "$cid" --format '{{.Image}}' 2>/dev/null)" != "$(docker image inspect "$_APP_IMAGE" --format '{{.Id}}' 2>/dev/null)" ]] || return 0
     version="$(docker inspect "$cid" --format "$label" 2>/dev/null)" || version=""
@@ -7251,7 +7260,7 @@ crash_looping_containers() {
       || echo 0 -)
     # A container this run created or recreated has a new id, so all of its restarts are this run's.
     read -r base_count base_running base_started < <(printf '%s' "${_RESTART_BASELINE:-}" \
-      | awk -v i="$id" '$1==i{print $2, $3, $4; exit}') || true
+      | awk -v i="$id" '$1==i && !n++{print $2, $3, $4}') || true
     if [[ -n "${base_started:-}" && "$started" == "$base_started" ]]; then
       continue  # not started during this run, so none of its restarts are this run's
     elif [[ "${base_running:-}" == true ]]; then

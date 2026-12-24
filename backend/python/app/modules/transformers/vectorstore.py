@@ -24,6 +24,7 @@ import json
 import logging
 import math
 import os
+import re
 import time
 import unicodedata
 import uuid
@@ -1308,15 +1309,18 @@ def _build_text_documents(
             )
             continue
 
-        if _word_count(block_text) > _min_words_for_sentence_embeddings():
-            sentences = split_into_sentences(block_text, language=language)
+        table = _table_parts(block_text)
+        # A table's rows are not sentences: only the text before the table is split into them.
+        sentence_text = table[0] if table else block_text
+        if _word_count(sentence_text) > _min_words_for_sentence_embeddings():
+            sentences = split_into_sentences(sentence_text, language=language)
             cap = _sentence_points_per_block() if policy == "W" else _sentence_points_cap()
             if len(sentences) > cap:
                 sentences = _sentence_windows(sentences, cap)
                 if packed is not None:
                     packed["sentences"] += 1
-            # One window is the whole block again: the block point below already holds it.
-            if len(sentences) > 1:
+            # One window is the whole block again: the block point below already holds it. Not so before a table.
+            if len(sentences) > 1 or table:
                 ceiling = _embed_token_ceiling()
                 min_alnum = _min_alnum_for_sentence_point()
                 documents.extend(
@@ -1325,6 +1329,13 @@ def _build_text_documents(
                     for piece in _split_to_token_ceiling(sentence, ceiling)
                     if _has_alnum(piece, min_alnum)
                 )
+        if table and not _fits_window(block_text, window):
+            # The model reads only the start of an over-long block point (bge: 512 tokens), so the rows past it get
+            # points of their own, each led by the header so a row keeps its column names.
+            documents.extend(
+                Document(page_content=piece, metadata={**metadata, "isBlock": False})
+                for piece in _table_pieces(table[1], table[2], window)
+            )
         documents.append(
             Document(
                 page_content=block_text,
@@ -1332,6 +1343,55 @@ def _build_text_documents(
             )
         )
     return documents
+
+
+_TABLE_SEPARATOR = re.compile(r"^\|(?:\s*:?-{3,}:?\s*\|)+$", re.MULTILINE)
+
+
+def _is_table_text(text: str) -> bool:
+    """Text that ends in a markdown table, as a slide chart's blocks do."""
+    return _table_parts(text) is not None
+
+
+def _table_parts(text: str) -> tuple[str, str, str] | None:
+    """(text before the table, its header and separator rows, its other rows) when *text* ends in a markdown table;
+    None otherwise."""
+    separator = _TABLE_SEPARATOR.search(text)
+    if separator is None:
+        return None
+    lines = text[separator.end():].split("\n")
+    # A blank line ends the table: whatever follows it is prose, even when it starts with a pipe ("|x| is ...").
+    rows = next((i for i, line in enumerate(lines) if i and not line.strip()), len(lines))
+    if not all(line.startswith("|") for line in lines[1:rows]) or any(line.strip() for line in lines[rows:]):
+        return None
+    before = text[:separator.start()].rstrip("\n")
+    lead, _, header = before.rpartition("\n")
+    if not header.startswith("|"):
+        lead, header = before, ""
+    head = f"{header}\n{separator.group()}" if header else separator.group()
+    return lead, head, "\n".join(lines[1:rows])
+
+
+def _fits_window(text: str, window: _Window | None) -> bool:
+    if window is None:
+        return not _exceeds_token_ceiling(text, _embed_token_ceiling())
+    if window.count is None:
+        return not _exceeds_token_ceiling(text, window.limit)
+    return window.count([text])[0] <= window.limit
+
+
+def _table_pieces(head: str, rows: str, window: _Window | None) -> list[str]:
+    """*rows* packed whole into pieces that fit *window*, each led by *head*. No row is left out."""
+    limit = window.limit if window is not None else _embed_token_ceiling()
+    # Packed in cl100k; the local model may read the same text in up to this many times the tokens.
+    ratio = _WORST_CASE_TOKEN_RATIO if window is not None and window.count is not None else 1
+    room = int(limit / ratio) - _token_len(head) - 1
+    if room < _MIN_CODE_PIECE_TOKENS or not rows.strip():
+        # A header this long leaves rows no room: plain windows, still covering every row.
+        return _window_pieces(f"{head}\n{rows}", window)
+    pieces = _pieces(rows, room, _token_len, _split_to_token_ceiling)
+    # Verified with the model's own count: a piece still over the window is cut again rather than read in part.
+    return [part for piece in pieces for part in _window_pieces(f"{head}\n{piece}", window)]
 
 
 def _is_code_text(block: object) -> bool:
@@ -2067,9 +2127,9 @@ class VectorStore(Transformer):
                     # Written from payloads read moments earlier: membership is re-applied from the graph, as after any write of
                     # points, and also after a write that failed part way (a store may have taken some of its points).
                     await self._resync_membership_after_write(vrid, record.id)
-            self.logger.info(f"Record {record.id}: refreshed the position or revision of {written} kept point(s)")
+            self.logger.debug(f"Record {record.id}: refreshed the position or revision of {written} kept point(s)")
         except VectorsNotFetchable:
-            self.logger.info(f"Record {record.id}: the vector store cannot return stored vectors; kept points keep their stored position")
+            self.logger.debug(f"Record {record.id}: the vector store cannot return stored vectors; kept points keep their stored position")
         except LeaseLost:
             raise  # the delivery is handed back, as for every other write under the lease
         except Exception as e:
@@ -2137,7 +2197,7 @@ class VectorStore(Transformer):
                 log.recordable = recorded is not None
 
             if not blocks_to_index_ids and not block_ids_to_delete and not rekey_ids:
-                self.logger.info(
+                self.logger.debug(
                     f"Reconciliation: No changes detected for record {record_id}"
                 )
                 all_ids = {b.id for b in block_containers.blocks} | {g.id for g in block_containers.block_groups}
@@ -2163,7 +2223,7 @@ class VectorStore(Transformer):
                     recorded=ctx.reconciliation_context.recorded_points,
                 )
                 if not blocks_to_index_ids and not block_ids_to_delete:
-                    self.logger.info(f"Re-key: every block of record {record_id} moved, nothing to embed")
+                    self.logger.debug(f"Re-key: every block of record {record_id} moved, nothing to embed")
                     # The moved points were written from payloads read moments earlier: membership is re-applied from the graph, and
                     # a record deleted meanwhile is released, as after any other write of points.
                     with stage("vector.cleanup"):
@@ -3378,7 +3438,7 @@ class VectorStore(Transformer):
             )
             async with _fenced("a delete of replaced blocks"):
                 await self.vector_db_service.delete_points(collection_name, filter_dict)
-            self.logger.info(
+            self.logger.debug(
                 f"Deleted {len(block_ids)} blocks from vector store "
                 f"for virtual_record_id {virtual_record_id}"
             )
@@ -3536,7 +3596,7 @@ class VectorStore(Transformer):
         self, points: List[VectorPoint], collection_name: str
     ) -> None:
         if not points:
-            self.logger.info("No image embeddings to upsert.")
+            self.logger.debug("No image embeddings to upsert.")
             return
         start = time.perf_counter()
         # Batch image upserts to avoid holding all VectorPoints in one call
@@ -3546,7 +3606,7 @@ class VectorStore(Transformer):
                 collection_name=collection_name, points=points[i:i + batch_size]
             )
             _note_points(points[i:i + batch_size])
-        self.logger.info(
+        self.logger.debug(
             f"Stored {len(points)} image points in {time.perf_counter() - start:.2f}s"
         )
 
@@ -4480,7 +4540,7 @@ class VectorStore(Transformer):
             with stage("vector.exists"):
                 present = await self._existing_ids(collection_name, list(dict.fromkeys(point_ids)))
             todo = [d for d, pid in zip(documents, point_ids) if pid not in present]
-            self.logger.info(
+            self.logger.debug(
                 "Record %s: resuming embedding, %d of %d points exist, %d to embed",
                 record_id, len(present), len(set(point_ids)), len(todo),
             )
@@ -4858,7 +4918,7 @@ class VectorStore(Transformer):
                         _record_context_line(record), member_blocks=member_blocks,
                     )
                 )
-                self.logger.info("Added code documents for embedding")
+                self.logger.debug("Added code documents for embedding")
 
             # ── Text blocks ──
             repo_record = (getattr(record, "connector_name", None), getattr(record, "record_type", None))
@@ -4995,7 +5055,7 @@ class VectorStore(Transformer):
                             documents_to_embed.extend(_bounded_documents(
                                 "\n\n".join(parts), sql_base_metadata,
                             ))
-                            self.logger.info(
+                            self.logger.debug(
                                 f"Added SQL TABLE DDL+Summary for embedding: {fqn}"
                             )
 
@@ -5032,7 +5092,7 @@ class VectorStore(Transformer):
                             documents_to_embed.extend(_bounded_documents(
                                 view_context, sql_base_metadata,
                             ))
-                            self.logger.info(
+                            self.logger.debug(
                                 f"Added SQL VIEW for embedding: {fqn}"
                             )
                         else:

@@ -93,8 +93,9 @@ spec:
               readOnly: true
           resources:
             {{- toYaml .Values.etcd.resources | nindent 12 }}
+          # etcd writes only to its data directory, so a read-only root needs no other volume.
           securityContext:
-            {{- toYaml .Values.etcd.securityContext | nindent 12 }}
+            {{- include "pipeshub-ai.storeSecurityContext" (dict "root" . "securityContext" .Values.etcd.securityContext) | nindent 12 }}
       volumes:
         - name: etcd-tls
           secret:

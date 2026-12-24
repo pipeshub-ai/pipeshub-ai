@@ -160,6 +160,14 @@ export const EXTRA_FEATURE_FLAG_SAFE_VALUES: Readonly<
 > = {};
 
 /**
+ * Configuration keys this build stores as plain JSON beyond the shared
+ * registry's `unencryptedKeys` (exact unscoped paths). Merged into
+ * `UNENCRYPTED_KEYS` in `libs/secrets/secretKeys`; a key the shared registry
+ * already classifies is refused there. Here there are none.
+ */
+export const EXTRA_UNENCRYPTED_KEYS: readonly string[] = [];
+
+/**
  * The edition this build stamps on an empty store at start-up (`enforceDataEdition`, libs/config/data-edition.ts).
  * Editions keep their configuration in different layouts, so a build reading another edition's data finds it empty.
  */
