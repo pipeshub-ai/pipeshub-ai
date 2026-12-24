@@ -40,6 +40,7 @@ the next boundary does not read it again.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import re
 from dataclasses import dataclass, field, replace
@@ -1002,6 +1003,9 @@ class _ClaimedRun:
                 self.log.warning("run.lease_lost", reason=type(exc).__name__, cause=cause)
             return Disposition("lost", str(exc))
         except CommitRejected as refused:
+            stopped = await self._stopped_meanwhile()
+            if stopped is not None:
+                return stopped
             # Refused for good (a 4xx validation): another attempt would repeat the run's work to be refused again.
             self.log.error("run.commit_rejected", refusal=type(refused).__name__, reason=str(refused)[:200])
             return await self._fail_safely(COMMIT_REJECTED, str(refused))
@@ -4342,6 +4346,16 @@ class _ClaimedRun:
             leftInputs=len(self.run.queued_inputs),
         )
         return Disposition(status, reason)
+
+    async def _stopped_meanwhile(self) -> Disposition | None:
+        """The person's Stop reached Node just before a commit (a yield, a completion), so the journal refused it: a run
+        being cancelled only ends. It ends as stopped, not as failed; ``None`` when no Stop explains the refusal."""
+        with contextlib.suppress(Exception):
+            await self._sync()
+            if self.run.cancel_requested:
+                self.log.info("run.cancel", reason="cancel_requested", during="commit")
+                return await self._terminate(Cancelled(), "cancelled", "stopped")
+        return None
 
     async def _fail_safely(self, error_type: str, message: str) -> Disposition:
         try:
