@@ -899,21 +899,21 @@ def _cypher_waiting_state(v: str, status: object = None) -> str:
     )
 
 
-def _cypher_kh_state_for(v: str, label: str, keys: Iterable[str]) -> str:
+def _cypher_kh_state_for(v: str, label: str, keys: Iterable[str], *, created: str | None = None) -> str:
     """`_cypher_kh_node_state` for a write of ``keys`` to ``v``, a ``label`` node: empty when the write cannot change that state. A write of a
     Record's ``indexingStatus`` also keeps its waiting label (`_cypher_waiting_state`)."""
     if label in _KH_STATE_LABELS and _KH_STATE_INPUTS.intersection(keys):
-        return _cypher_kh_node_state(v)
+        return _cypher_kh_node_state(v, created=created)
     if label != Neo4jLabel.RECORDS.value:
         return ""
-    parts = [_cypher_attr_bump(v)]
+    parts = [_cypher_attr_bump(v, created=created)]
     if "indexingStatus" in keys:
         written = keys.get("indexingStatus") if isinstance(keys, dict) else None          # the status the write carries, when the caller gave the fields
         parts.insert(0, _cypher_waiting_state(v, written))
     return "\n            ".join(p for p in parts if p)
 
 
-def _cypher_kh_node_state(v: str) -> str:
+def _cypher_kh_node_state(v: str, *, created: str | None = None) -> str:
     """Rewrite the property-derived listing state of Record or RecordGroup `v`: the
     lowercased sort name and one label per flag the listing tests."""
     folders = ", ".join(f"'{m}'" for m in FOLDER_MIME_TYPES)
@@ -928,7 +928,7 @@ def _cypher_kh_node_state(v: str) -> str:
         lines.append(f"FOREACH (_ IN CASE WHEN {holds} THEN [] ELSE [1] END | REMOVE {v}:{label})")
     lines.append(_cypher_kh_edge_order(v))
     lines.append(_cypher_waiting_state(v))
-    lines.append(_cypher_attr_bump(v))
+    lines.append(_cypher_attr_bump(v, created=created))
     return "\n            ".join(lines)
 
 
@@ -974,12 +974,14 @@ def _cypher_replace_keeping(v: str, label: str) -> str:
     return f"WITH {v}, {{{kept}}} AS replaceKeeps\n            SET {v} = $node\n            SET {v} += replaceKeeps\n            WITH {v}"
 
 
-def _cypher_attr_bump(v: str) -> str:
+def _cypher_attr_bump(v: str, *, created: str | None = None) -> str:
     """Bump a written Record's ``attrRev`` and set ``changedAt`` from the store's clock, in the statement that writes it
-    (``app/modules/attributes/claims.py``). ArangoDB and PostgreSQL do this in the store for every write."""
+    (``app/modules/attributes/claims.py``). ArangoDB and PostgreSQL do this in the store for every write. ``created``, the
+    variable a create-if-absent sets: a MERGE that found the node wrote nothing, so it bumps nothing."""
     if not attr_rev.ATTR_REV_WRITE:
         return ""
-    return (f"FOREACH (_ IN CASE WHEN {v}:Record THEN [1] ELSE [] END | "
+    holds = f"{v}:Record AND {created}" if created else f"{v}:Record"
+    return (f"FOREACH (_ IN CASE WHEN {holds} THEN [1] ELSE [] END | "
             f"SET {v}.attrRev = coalesce({v}.attrRev, 0) + 1, {v}.changedAt = timestamp())")
 
 
@@ -3772,7 +3774,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         ON CREATE SET n += node, n.{_CREATED_MARK} = true
         WITH n, coalesce(n.{_CREATED_MARK}, false) AS created
         REMOVE n.{_CREATED_MARK}
-        {_cypher_kh_node_state("n") if label in _KH_STATE_LABELS else ""}
+        {_cypher_kh_node_state("n", created="created") if label in _KH_STATE_LABELS else ""}
         {_cypher_created_type_row_bump("n", collection, "created")}
         RETURN count(n) AS ensured
         """
@@ -7266,7 +7268,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 ON CREATE SET n += $props, n.{_CREATED_MARK} = true
                 WITH n, coalesce(n.{_CREATED_MARK}, false) AS created
                 REMOVE n.{_CREATED_MARK}
-                {_cypher_kh_state_for("n", label, props)}
+                {_cypher_kh_state_for("n", label, props, created="created")}
                 {_cypher_created_type_row_bump("n", collection, "created")}
                 RETURN created
                 """,
