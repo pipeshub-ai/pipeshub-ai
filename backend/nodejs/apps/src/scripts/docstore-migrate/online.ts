@@ -11,6 +11,7 @@
  *  `unfreeze` the same abort, by hand.
  */
 import { randomUUID } from 'node:crypto';
+import type { Readable } from 'node:stream';
 import { Timestamp } from 'mongodb';
 import { Client } from 'pg';
 import { Log, bulk } from './bulk';
@@ -37,6 +38,15 @@ import { PreflightReport, preflight } from './preflight';
 import type { MigrationRuntime } from './runtime';
 import { postLoad } from './schema';
 import { JobState } from './state';
+import {
+  STORE_READ_TIMEOUT_MS,
+  Stop,
+  flipWhileRunAt,
+  forcedEscape,
+  takeDocsHold,
+  trapSignals,
+  waitForWord,
+} from './hold';
 import { VerifyReport, verifyAll } from './verify';
 import { ACTIVE_FENCE_TRUST_MS } from '../../libs/repositories/fence';
 
@@ -543,8 +553,7 @@ export async function unfreeze(rt: MigrationRuntime): Promise<boolean> {
   return casMongoFence(rt, ['readonly', 'draining'], 'active');
 }
 
-/** How long the store row may take to read on a new connection: an unreachable PostgreSQL must not hold a frozen MongoDB for the OS timeout. */
-export const STORE_READ_TIMEOUT_MS = 10_000;
+export { STORE_READ_TIMEOUT_MS };
 
 /** The store row on a connection opened for the purpose, so a connection that failed at commit is not asked (`fail`: a test hook). */
 export async function storeEpochOnFreshConnection(
@@ -585,6 +594,10 @@ export interface CutoverOptions {
   shadowClean: boolean;
   /** Test hook: fail in this step (as a check would), to prove the abort path. */
   failAt?: string;
+  /** Wait after F7 for `flip <runJob> <gen>` on `input`; the flip commits only while that run job is running at that generation. */
+  hold?: { runJob: string; input: Readable };
+  /** Called after the third signal's unfreeze attempt (the command line exits there); without it the call rejects with `ForcedStop`. */
+  onForced?: () => never;
 }
 
 export interface CutoverReport {
@@ -598,11 +611,24 @@ export interface CutoverReport {
   /** The write roles taken from the application's MongoDB users after the flip. */
   mongoAppWrites?: AppWritesReport;
   aborted?: boolean;
+  /** The held cut ended on the end of its input or a signal: MongoDB was unfrozen and the cut can be started again. */
+  resumable?: boolean;
+  /** The held cut's input broke the protocol: MongoDB was unfrozen. */
+  badInput?: boolean;
 }
 
 export async function cutover(
   rt: MigrationRuntime,
   o: CutoverOptions,
+): Promise<CutoverReport> {
+  const f = forcedEscape(() => unfreeze(rt), o.onForced);
+  return Promise.race([cutoverSteps(rt, o, f.escape), f.forced]);
+}
+
+async function cutoverSteps(
+  rt: MigrationRuntime,
+  o: CutoverOptions,
+  escape: () => void,
 ): Promise<CutoverReport> {
   const steps: CutoverReport['steps'] = [];
   const js = await JobState.attach(rt);
@@ -653,13 +679,33 @@ export async function cutover(
       precheck: pc,
       message: 'dry run: all pre-checks passed; nothing was changed',
     };
+  // a held cut holds K_DOCS_HOLD from before the freeze to its end, so a frozen MongoDB with the lock free always means the cut is gone
+  const stop = new Stop();
+  const held = o.hold ? await takeDocsHold(rt, stop) : null;
+  if (o.hold && !held)
+    return {
+      ok: false,
+      stage: 'hold',
+      steps,
+      precheck: pc,
+      message: 'another cut-over is held on this store; nothing was changed',
+    };
+  let untrap = (): void => undefined;
+  // set once the flip transaction is about to begin: from then on not even the third signal stops the cut
+  let flipping = false;
 
   let frozenAt = 0;
   // how far the flip got decides what an abort may do: `stuck` is PostgreSQL live with MongoDB frozen and PostgreSQL not closable again,
   // `complete` is PostgreSQL live with MongoDB retired
   let flip: 'none' | 'stuck' | 'unknown' | 'complete' = 'none';
   let epoch = 0;
-  const abort = async (stage: string, why: string): Promise<CutoverReport> => {
+  let gen: string | undefined;
+  const abort = async (
+    stage: string,
+    why: string,
+    resumable = false,
+    badInput = false,
+  ): Promise<CutoverReport> => {
     if (flip === 'unknown')
       return {
         ok: false,
@@ -702,8 +748,13 @@ export async function cutover(
       ...(frozenAt ? { freezeMs: Date.now() - frozenAt } : {}),
       precheck: pc,
       message: `${why}. Aborted: MongoDB is the store and writable again (${unfrozen ? 'unfrozen' : 'fence unchanged'}); nothing was written to PostgreSQL by the application`,
+      ...(resumable ? { resumable } : {}),
+      ...(badInput ? { badInput } : {}),
     };
   };
+  // a stop from outside (a signal, the hold lost) ends a held cut at its next step; nothing has flipped, so it can start again
+  const stopped = (stage: string): Promise<CutoverReport> =>
+    abort(stage, stop.now()?.why ?? 'the cut was stopped', true);
   const overBudget = (): boolean =>
     frozenAt > 0 && Date.now() - frozenAt > o.maxFreezeMs;
 
@@ -735,8 +786,15 @@ export async function cutover(
         'paused by the application while the fence is not active; writes in flight are waited out before F4',
     });
 
-    // F4: read-only
+    if (stop.now()) return await stopped('F2');
+    // F4: read-only. From here until the flip commits a held cut ends on a signal by giving MongoDB back at its next step
     if (o.failAt === 'F4') throw new Error('injected failure at F4');
+    if (o.hold)
+      untrap = trapSignals(stop, () => {
+        if (flipping) return;
+        o.log('forced', { job: js.id });
+        escape();
+      });
     frozenAt = Date.now();
     await mark('F4 read-only', async () => {
       await setMongoFence(rt, 'readonly');
@@ -765,6 +823,7 @@ export async function cutover(
         'the final catch-up did not complete in its budget',
       );
     if (overBudget()) return await abort('F5', 'the freeze budget was used up');
+    if (stop.now()) return await stopped('F5');
 
     // F6: the counters behind user and group slugs: the stream brings the users and groups, not the counter changes
     await mark(
@@ -777,6 +836,7 @@ export async function cutover(
       (o.failAt === 'over-after-F6' && process.env.MIGRATE_TEST_HOOKS === '1')
     )
       return await abort('F6', 'the freeze budget was used up');
+    if (stop.now()) return await stopped('F6');
 
     // F6: the outbox rows travel with their state through the same stream (published rows are not copied, publishing becomes pending)
     steps.push({
@@ -812,6 +872,34 @@ export async function cutover(
         `the final verify found ${String(failed)} differing documents${other.length ? ` and ${other.join('; ')}` : ''}`,
       );
     if (overBudget()) return await abort('F7', 'the freeze budget was used up');
+    if (stop.now()) return await stopped('F7');
+
+    if (o.hold) {
+      o.log('held', { job: js.id, runJob: o.hold.runJob });
+      const word = await waitForWord(
+        o.hold.input,
+        o.maxFreezeMs - (Date.now() - frozenAt),
+        stop,
+      );
+      if (word.kind === 'abort')
+        return await abort(
+          'hold',
+          word.why,
+          word.resumable,
+          word.badInput === true,
+        );
+      if (word.runJob !== o.hold.runJob)
+        return await abort(
+          'hold',
+          `the flip names run job ${word.runJob}, not ${o.hold.runJob}`,
+        );
+      if (overBudget())
+        return await abort(
+          'hold',
+          'the flip came after the freeze budget was used up and was ignored',
+        );
+      gen = word.gen;
+    }
 
     // test aid: a writer that ignored the fence, after the verify
     if (o.failAt === 'leak-after-F7')
@@ -840,6 +928,14 @@ export async function cutover(
         'F8',
         `${String(leaked)} application writes reached MongoDB after the freeze check began (F5 or later): the fence leaked`,
       );
+    if (
+      o.failAt === 'pause-before-flip' &&
+      process.env.MIGRATE_TEST_HOOKS === '1'
+    )
+      await new Promise((r) => setTimeout(r, 3000));
+    if (stop.now()) return await stopped('F8');
+    // a hold lost from here to the commit is not seen (milliseconds); the generation check still fences a caller that lost its run
+    flipping = true;
     const pgBefore = (
       await rt.migratePool.query<{ epoch: number }>(
         'SELECT epoch FROM platform.store_epoch',
@@ -875,10 +971,30 @@ export async function cutover(
         return 'unknown';
       };
       try {
-        const up = await rt.migratePool.query(
-          "UPDATE platform.store_epoch SET backend = 'postgres', epoch = $1, readonly = false, updated_at = now()",
-          [epoch],
-        );
+        const toPostgres = (q: {
+          query: (
+            t: string,
+            v: unknown[],
+          ) => Promise<{ rowCount: number | null }>;
+        }): Promise<{ rowCount: number | null }> =>
+          q.query(
+            "UPDATE platform.store_epoch SET backend = 'postgres', epoch = $1, readonly = false, updated_at = now()",
+            [epoch],
+          );
+        let up: { rowCount: number | null };
+        if (o.hold && gen !== undefined) {
+          const c = await rt.migratePool.connect();
+          try {
+            up = await flipWhileRunAt(c, o.hold.runJob, gen, () =>
+              toPostgres(c),
+            );
+          } catch (e) {
+            // a client whose transaction failed may be broken: it is closed, not given back to the pool
+            c.release(true);
+            throw e;
+          }
+          c.release();
+        } else up = await toPostgres(rt.migratePool);
         if (o.failAt === 'F8-after-commit' || o.failAt === 'F8-reread-fails')
           throw new Error('injected failure after the update committed');
         if (up.rowCount !== 1)
@@ -913,6 +1029,11 @@ export async function cutover(
       }
     });
     const freezeMs = Date.now() - frozenAt;
+    if (
+      o.failAt === 'pause-after-flip' &&
+      process.env.MIGRATE_TEST_HOOKS === '1'
+    )
+      await new Promise((r) => setTimeout(r, 3000));
     // after the flip, not at F4: an abort then never has roles to give back, and F5 and F8 already count any write that got through
     const writes = await mark('F8 revoke app writes', () =>
       revokeAppWrites(rt),
@@ -938,5 +1059,10 @@ export async function cutover(
       'error',
       `the cut failed: ${e instanceof Error ? e.message : String(e)}`,
     );
+  } finally {
+    // a signal after the flip committed is not an abort: the cut finishes first
+    untrap();
+    // let go only after the abort unfroze MongoDB: a caller reads a free lock with a frozen store as a cut that is gone
+    await held?.end().catch(() => undefined);
   }
 }

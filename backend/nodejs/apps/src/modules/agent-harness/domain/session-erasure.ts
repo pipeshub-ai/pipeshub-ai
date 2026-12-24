@@ -215,6 +215,13 @@ export const SESSION_DATA_STORES: readonly SessionDataStore[] = [
     coverage: { step: 'conversation' },
   },
   { store: 'citations', kind: 'mongo', coverage: { step: 'conversation' } },
+  // A citation's verification (CIT-2): a status, the source's revision token and which checks passed, by citation id.
+  // Deleted with the citation it verifies (`dropVerificationsOf`), so a citation another chat still names keeps its row.
+  {
+    store: 'citationVerifications',
+    kind: 'mongo',
+    coverage: { step: 'conversation' },
+  },
   // Frozen pre-chatSessions copies, migrated under the same _id.
   { store: 'conversations', kind: 'mongo', coverage: { step: 'conversation' } },
   {

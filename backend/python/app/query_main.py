@@ -20,6 +20,7 @@ from app.api.middlewares.request_log import (
 from app.api.middlewares.turn_gate import TurnGate
 from app.api.middlewares.websocket_auth import AuthenticateWebSockets
 from app.api.routes.chatbot import warm_up_entity_vector_store
+from app.api.routes.citation_verification import router as citation_verification_router
 from app.api.routes.code_graph import router as code_graph_router
 from app.api.routes.control_plane_drivers import router as control_plane_drivers_router
 from app.api.routes.data_explorer import router as data_explorer_router
@@ -499,10 +500,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     app.state.sandbox_warmup_task = spawn_detached(_warmup_coding_sandbox())
 
     # The code-execution tools leave each run's files in a temp folder for the artifact upload; this removes them
-    # once they are older than ARTIFACT_TEMP_TTL_HOURS (CLEANUP-2).
+    # once they are older than ARTIFACT_TEMP_TTL_HOURS (CLEANUP-2), and repairs an artifact whose version bump was
+    # stored but not recorded (PENDING_RECONCILE).
+    from app.modules.transformers.blob_storage import BlobStorage
     from app.sandbox.artifact_cleanup import start_cleanup_task, stop_cleanup_task
 
-    start_cleanup_task()
+    start_cleanup_task(graph_provider, BlobStorage(logger, app_container.config_service(), graph_provider))
 
     # Sandboxes and conversions a killed worker left behind; a live sibling worker's are kept by their owner marker.
     try:
@@ -853,6 +856,8 @@ app.include_router(health_router, prefix="/api/v1", dependencies=[Depends(requir
 # The in-process claimer of durable runs exists only with the agent harness switched on (ADR-OPS-06).
 if env_flag(AGENT_HARNESS_WORKER_ENABLED):
     app.include_router(harness_router, prefix="/api/v1/harness")
+    # Node's citation checks (MEM-V2-CIT-3b) run only for harness orgs: switched off, the route does not exist.
+    app.include_router(citation_verification_router, prefix="/api/v1")
 app.include_router(record_access_router, prefix="/api/v1")
 app.include_router(control_plane_drivers_router, prefix="/api/v1/control-plane/drivers")
 app.include_router(knowledge_publications_router, prefix="/api/v1")

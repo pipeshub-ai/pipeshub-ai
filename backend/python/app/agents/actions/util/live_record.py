@@ -11,9 +11,10 @@ from app.core.org_context import bound_org_id
 from app.harness.tool_identity.settings import instance_tool_ids_enabled
 from app.models.citation_source import live_record_id
 from app.models.entities import FileRecord, LlmTextContent, RecordType
+from app.utils.citation_fields import mark_fetched
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, MutableMapping
+    from collections.abc import Awaitable, Callable, Mapping, MutableMapping
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +43,20 @@ def live_connector_id(state: Mapping[str, Any] | None, tool: str, instance_id: s
     return str(toolsets.get(tool) or "")
 
 
+async def revision_if_unchanged(
+    revision: object, current: Callable[[], Awaitable[object]],
+) -> str | None:
+    """The revision read before a download, kept only while the item still has it after the download: an edit in
+    between would otherwise name the new content by the old revision. A re-read that fails keeps none."""
+    if not revision:
+        return None
+    try:
+        after = await current()
+    except Exception:
+        return None
+    return str(revision) if after == revision else None
+
+
 def live_file_record(
     state: Mapping[str, Any] | None,
     *,
@@ -52,11 +67,13 @@ def live_file_record(
     mime_type: str | None,
     extension: str,
     instance_id: str | None = None,
+    revision: str | None = None,
 ) -> FileRecord:
     """A never-saved `FileRecord` marked live (P1b C-18): a live id, the run's
     org, the connector kind, the toolset instance that fetched it (``tool`` is
     its full name in ``tool_to_toolset_map``; ``instance_id`` the action's own,
-    see ``live_connector_id``) and the item's external id. No record page exists
+    see ``live_connector_id``), the item's external id and, when the tool read it, the
+    revision token its connector stores (so a citation can be checked against the index). No record page exists
     for it, so it is not preview-renderable."""
     state = state or {}
     return FileRecord(
@@ -65,6 +82,7 @@ def live_file_record(
         record_name=record_name,
         record_type=RecordType.FILE,
         external_record_id=external_record_id,
+        external_revision_id=str(revision) if revision else None,
         version=1,
         origin=OriginTypes.CONNECTOR,
         connector_name=connector,
@@ -87,6 +105,7 @@ def _tool_record(record: FileRecord) -> dict[str, Any]:
     for position, block in enumerate(blocks):
         if block.get("index") is None:
             block["index"] = position
+    mark_fetched(tool_record)
     tool_record["context_metadata"] = record.to_llm_context()
     tool_record["frontend_url"] = ""
     return tool_record
