@@ -422,6 +422,8 @@ class GraphNavigator:
                     node_info["nodeType"],
                     node_info.get("subType"),
                 )
+                # The catalog may not have learned this app (a failed or earlier lookup), and the link is fixed here.
+                await learn_app_types(self._graph, [node_info.get("connectorId")])
                 web_url = answered_link(
                     node_info.get("webUrl"), node_info.get("hideWeburl"), node_info.get("connector"), node_id,
                     connector_id=node_info.get("connectorId"), is_record=node_info["nodeType"] in ("record", "folder"),

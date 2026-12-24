@@ -739,6 +739,9 @@ _AUDITED_CYPHER_WRITERS = frozenset({
     # hard_delete_agent: only the matchLock flag, set and removed within one statement to lock the toolsets, MCP servers and tools it
     # may delete; no caller payload, nothing kept (the statement otherwise deletes)
     'hard_delete_agent',
+    # get_nodes_to_compare_and_set: only the matchLock flag, set and removed in the statement that reads, so the read waits out a commit
+    # in flight; no caller payload, nothing kept
+    'get_nodes_to_compare_and_set',
     # set_connector_declaration: sets one string on the connector's app node (connectorDeclaration, a string in the app schema), validated by
     # the connector before the call; no record field
     'set_connector_declaration',
@@ -748,6 +751,14 @@ _AUDITED_CYPHER_WRITERS = frozenset({
     # lock_external_app_memberships: only the matchLock flag, set and removed in the same statement on the flagged user-app edges a grant keeps,
     # to take their write lock before the grant is written; no caller payload, nothing kept
     'lock_external_app_memberships', 'delete_nodes_if',
+    # compare_and_set_nodes: each row's payload is checked by validate_node_update before the statement, as update_nodes_if's
+    'compare_and_set_nodes',
+    # _cypher_attr_bump: sets a record's attrRev and changedAt from its stored value and the store's clock; no caller payload
+    '_cypher_attr_bump',
+    # _cypher_log_deletion: creates a deletion log node from the deleted node's own id, org and connector; no caller payload
+    '_cypher_log_deletion',
+    # log_scope_deletion: creates a deletion log node of a fixed scope, the given org and connector, and the store's clock
+    'log_scope_deletion',
     # _copy_relationships_of_type_fenced: copies the edges of one type from a record to another (the type, createdAtTimestamp and the spellings of the
     # source's own edges; no caller payload), and, in the fenced form, sets a record's id to the value it already holds to take its write lock
     '_copy_relationships_of_type_fenced',
