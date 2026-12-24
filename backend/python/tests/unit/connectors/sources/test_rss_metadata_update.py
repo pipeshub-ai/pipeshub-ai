@@ -15,6 +15,10 @@ from app.models.entities import FileRecord, Record
 from app.models.permission import Permission
 
 FEED = "https://blog.example.com/rss"
+JAN_1 = (2026, 1, 1, 0, 0, 0, 0, 1, 0)
+FEB_1 = (2026, 2, 1, 0, 0, 0, 0, 32, 0)
+JAN_1_MS = 1767225600000
+FEB_1_MS = 1769904000000
 
 
 class FakeRecordStore:
@@ -84,12 +88,12 @@ def _entry(title: str, summary: str = "The same body.", guid: str = "urn:post-1"
     return {"title": title, "link": link, "id": guid, "summary": summary}
 
 
-async def _sync(conn: RSSConnector, *entries: dict) -> None:
+async def _sync(conn: RSSConnector, *entries: dict, feed_url: str = FEED) -> None:
     conn.processed_urls.clear()
     with patch.object(conn, "create_record_group", new_callable=AsyncMock), \
          patch.object(conn, "_fetch_and_parse_feed", new_callable=AsyncMock,
                       return_value=_feed(*entries)):
-        await conn._process_feed(FEED, [])
+        await conn._process_feed(feed_url, [])
 
 
 class TestRetitledEntry:
@@ -226,12 +230,12 @@ class TestArticleThatDoesNotLoad:
 
     @staticmethod
     async def _sync_with_failing_article(
-        conn: RSSConnector, store: FakeRecordStore, entry: dict
+        conn: RSSConnector, store: FakeRecordStore, entry: dict, feed_url: str = FEED
     ) -> AsyncMock:
         with patch.object(conn, "_fetch_article_content", new_callable=AsyncMock,
                           side_effect=HTTPException(status_code=404)), \
              patch.object(store, "on_new_records", wraps=store.on_new_records) as new_records:
-            await _sync(conn, entry)
+            await _sync(conn, entry, feed_url=feed_url)
         return new_records
 
     @pytest.mark.asyncio
@@ -280,3 +284,46 @@ class TestArticleThatDoesNotLoad:
 
         assert store.metadata_updates == []
         new_records.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_an_update_date_alone_leaves_the_stored_publication_date(self) -> None:
+        store = FakeRecordStore()
+        both = {"published_parsed": JAN_1, "updated_parsed": JAN_1}
+        conn = await self._synced(store, _entry("Post") | both)
+
+        await self._sync_with_failing_article(conn, store, _entry("Post") | {"updated_parsed": FEB_1})
+
+        after = store.by_external_id["urn:post-1"]
+        assert after.source_created_at == JAN_1_MS
+        assert after.source_updated_at == FEB_1_MS
+        assert store.metadata_updates == ["urn:post-1"]
+
+    @pytest.mark.asyncio
+    async def test_a_publication_date_alone_leaves_the_stored_update_date(self) -> None:
+        store = FakeRecordStore()
+        conn = await self._synced(store, _entry("Post") | {"published_parsed": JAN_1, "updated_parsed": FEB_1})
+
+        # An older publication date alone must not replace the newer stored update date.
+        await self._sync_with_failing_article(conn, store, _entry("Post") | {"published_parsed": JAN_1})
+
+        after = store.by_external_id["urn:post-1"]
+        assert (after.source_created_at, after.source_updated_at) == (JAN_1_MS, FEB_1_MS)
+        assert store.metadata_updates == []
+
+    @pytest.mark.asyncio
+    async def test_another_feed_with_the_same_entry_id_changes_nothing(self) -> None:
+        # A URN id is not prefixed with the feed URL, so two feeds can name one record.
+        store = FakeRecordStore()
+        conn = await self._synced(store, _entry("Post"))
+        before = store.by_external_id["urn:post-1"].model_copy()
+
+        new_records = await self._sync_with_failing_article(
+            conn, store, _entry("Other feed's title", link="https://other.example.com/post-1"),
+            feed_url="https://other.example.com/rss")
+
+        after = store.by_external_id["urn:post-1"]
+        assert (after.record_name, after.weburl, after.external_record_group_id) == \
+               (before.record_name, before.weburl, FEED)
+        assert store.metadata_updates == []
+        new_records.assert_not_called()
+

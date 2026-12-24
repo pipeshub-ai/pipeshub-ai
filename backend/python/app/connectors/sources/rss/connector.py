@@ -757,9 +757,14 @@ class RSSConnector(BaseConnector):
             revision_id = stored.external_revision_id
             md5_hash = stored.md5_hash
             size_in_bytes = stored.size_in_bytes
-            # The whole record is written back, so a date the feed does not give keeps the stored one.
-            source_created_at = source_created_at or stored.source_created_at
-            source_updated_at = source_updated_at or stored.source_updated_at
+            # The whole record is written back, so a date the feed does not give keeps the
+            # stored one: each date is read from its own field, not filled in from the other.
+            source_created_at = (
+                self._parse_feed_timestamp(entry.get("published_parsed")) or stored.source_created_at
+            )
+            source_updated_at = (
+                self._parse_feed_timestamp(entry.get("updated_parsed")) or stored.source_updated_at
+            )
         else:
             content_bytes = content_text.encode("utf-8")
             revision_id = md5_hash = hashlib.md5(content_bytes).hexdigest()
@@ -800,7 +805,13 @@ class RSSConnector(BaseConnector):
         if content_text is None:
             # Kept out of on_new_records, which can queue a re-index (a new title with
             # a dot reads as a new file type) that would find no article to read.
-            if metadata_updates is not None and self._feed_metadata_changed(file_record, stored):
+            # An id that is a URL or URN is shared by every feed of the connector; only the
+            # feed the record was synced from may change it without reading its article.
+            if (
+                metadata_updates is not None
+                and stored.external_record_group_id == feed_url
+                and self._feed_metadata_changed(file_record, stored)
+            ):
                 metadata_updates.append(file_record)
             return None
 
