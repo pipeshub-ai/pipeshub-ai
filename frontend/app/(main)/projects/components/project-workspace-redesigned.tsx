@@ -543,11 +543,16 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
         return false;
       }
       const composerExtra = projectComposer.sendExtra();
+      const picked = useChatStore.getState();
+      const narrowed =
+        picked.projectScope?.projectId === projectId &&
+        (picked.projectKnowledgeScope !== null || picked.projectStreamTools !== null);
       usePendingChatStore.getState().setPending({
         message,
         attachments,
         extra: composerExtra ? { ...extra, ...composerExtra } : extra,
         ...(nodes && nodes.length > 0 ? { mentions: nodes } : {}),
+        ...(narrowed ? { projectPick: { knowledge: picked.projectKnowledgeScope, tools: picked.projectStreamTools } } : {}),
         pageContext: {},
         referrerPage: pathname,
       });

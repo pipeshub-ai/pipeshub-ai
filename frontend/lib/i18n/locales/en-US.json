@@ -998,6 +998,7 @@
       "collectionExists": "You already have a collection named \"{{name}}\". Choose a different name."
     },
     "sourcesNotReady": "Some sources are still being prepared and are not listed yet ({{count}}). Try again in a moment.",
+    "fewerThanOverview": "This list is shorter than the connector's count because some records are in places your account can't open.",
     "sourcePreparing": "Preparing this source… Its items will show here in a moment.",
     "selectionActionsNotice": "Index first",
     "selectionActionsNoticeEnterprise": "Choosing which selected items are indexed first is part of the Enterprise Edition.",
@@ -2044,6 +2045,7 @@
       "downloadFile": "Download {{name}}"
     },
     "deleteChatArtifactsNote": "Files the assistant created in this chat will be deleted too.",
+    "sourcesSettingUp": "Still being set up: {{sources}}. Answers may not include everything there yet.",
     "noResultsFor": "No results found for “{{query}}”",
     "matchedByName": "Matched by name",
     "contentNotIndexedYet": "Content not indexed yet",
@@ -2088,6 +2090,8 @@
       "keysHintTick": "↑ ↓ to move · Enter to pick · Alt+Enter to tick · → to open a source · Esc to close",
       "tooManySources": "A message can name up to {{max}} sources. Remove some and send again.",
       "projectFiles": "Project files",
+      "internalSearchOff": "Internal search is off, so the sources you picked won't be searched.",
+      "internalSearchTurnOn": "Turn on internal search",
       "notInProject": "Not in this project, so not sent: {{names}}",
       "projectSourcesFailed": "Some project sources couldn't be loaded.",
       "someSourcesNotSearched": "Some sources weren't searched. Open a source to search inside it."
@@ -2126,6 +2130,8 @@
       "description": "Check the link, or ask the person who shared it with you.",
       "back": "Back to chats"
     },
+    "loadOlderMessages": "Load older messages",
+    "loadOlderMessagesFailed": "Couldn't load older messages. Try again.",
     "latestMessages": "Latest messages",
     "questionRail": "Questions in this chat",
     "sendFeedback": "Send feedback",
@@ -2600,6 +2606,8 @@
         "successDescriptionCount_other": "{{count}} users have been invited",
         "alreadyMembersSkipped_one": "{{count}} address already belongs to a member, so no invite was sent to it.",
         "alreadyMembersSkipped_other": "{{count}} addresses already belong to members, so no invites were sent to them.",
+        "noSeatsTitle": "Not everyone was invited",
+        "noSeatsDescription": "There was no free seat for the addresses still listed. Once users are removed or seats are added, send again.",
         "alreadyMembersTitle": "Already members — no invites sent",
         "alreadyMembersDescription_one": "This address already belongs to an active member.",
         "alreadyMembersDescription_other": "Every address already belongs to an active member.",
@@ -2843,13 +2851,13 @@
           "included": "Included",
           "notIncluded": "Not included",
           "communityHas": {
-            "permissionSync": "Limited to each connector's creator after a 21-day grace, once license keys are required",
+            "permissionSync": "Limited to each connector's creator",
             "samlSso": "Password, email one-time code, Google and Microsoft",
             "scim": "Manual user management",
             "collaborativeChat": "Share a chat to read",
             "groups": "Teams",
             "oidc": "Google and Microsoft",
-            "personalConnectors": "Up to 5 people per app after a 21-day grace, once license keys are required"
+            "personalConnectors": "Up to 5 people per app"
           }
         },
         "faq": {
@@ -3386,6 +3394,8 @@
         "indexingRoleDescription": "Model used for document summarization, classification, and data extraction during indexing. Assign a smaller, cost-effective model to reduce costs.",
         "indexingRoleAssigned": "Using {{model}} for indexing",
         "indexingRoleFallback": "Not set — falls back to your query model.",
+        "noImageReader": "No configured model reads images, so no model describes pictures or reads scanned pages and image files. Add a model with Multimodal turned on, then choose it as the Indexing model.",
+        "imageReaderOther": "Images and scanned pages are read by {{model}}, because the Indexing model can't read images.",
         "requiredHint": "Please choose how the indexing model should behave to continue.",
         "useDefaultModel": "Same as query model",
         "selectModel": "Select a model",
@@ -5159,6 +5169,177 @@
           }
         }
       },
+      "progress": {
+        "label": "Status",
+        "removing": "Removing this connector…",
+        "off": "Off. Nothing syncs.",
+        "queued": "Waiting for a free sync slot",
+        "notSyncedYet": "Not synced yet",
+        "noSyncRecorded": "Searchable · history starts with the next sync",
+        "upToDate": "Up to date",
+        "upToDateAgo": "Up to date · synced {{time}}",
+        "withFailures": "{{base}} · {{n, number}} couldn't be indexed",
+        "lastFailed": "Last sync failed: {{reason}}",
+        "skipped": "Last sync was skipped: the desktop app wasn't connected",
+        "stopped": "Last sync was stopped before it finished",
+        "partial": "Last sync finished, but didn't cover everything",
+        "stoppedAfterFailure": "Last sync was stopped. The one before it failed: {{reason}}",
+        "approximate": "This sync is too large to count every item exactly, so its counts are not shown.",
+        "viewRecords": "View records",
+        "run": {
+          "starting": "Starting to read from {{source}}",
+          "people": "Reading people and groups from {{source}}",
+          "containers": "Finding what to read in {{source}} · places so far: {{containers, number}}",
+          "content": "Reading from {{source}} · {{found, number}} found · {{changed, number}} new or changed",
+          "finishing": "Finishing up: removing what {{source}} no longer has",
+          "units": "Reading from {{source}} · {{unitName}}: {{done, number}} of {{total, number}} · {{found, number}} found",
+          "ofTotal": "Reading from {{source}} · {{found, number}} of {{total, number}}",
+          "throttled": "Paused: {{source}} asked us to slow down · resumes about {{time}}",
+          "stalled": "No progress for {{n, number}} min. The source may be slow or unreachable."
+        },
+        "indexing": {
+          "left": "Making searchable · {{n, number}} left",
+          "leftWithEta": "Making searchable · {{n, number}} left · {{eta}}",
+          "inLine": "{{n, number}} waiting to be made searchable. None are being indexed right now.",
+          "inLineHelp": "Indexing is shared with other connectors, so these items may be waiting behind other work."
+        },
+        "eta": {
+          "underMinute": "less than a minute",
+          "minutes": "about {{n, number}} min",
+          "hours": "about {{n, number}} h",
+          "longer": "several hours",
+          "unknown": "No estimate yet"
+        },
+        "duration": {
+          "underMinute": "under a minute",
+          "minutes": "{{n, number}} min"
+        },
+        "stage": {
+          "reading": "Reading from {{source}}"
+        },
+        "count": {
+          "found": "Found",
+          "changed": "New or changed",
+          "unchanged": "Unchanged",
+          "removed": "Removed",
+          "filtered": "Left out by filters",
+          "failed": "Couldn't be indexed"
+        },
+        "units": {
+          "user": "People",
+          "mailbox": "Mailboxes",
+          "drive": "Drives",
+          "site": "Sites",
+          "bucket": "Buckets",
+          "share": "Shares",
+          "channel": "Channels",
+          "space": "Spaces",
+          "project": "Projects",
+          "repository": "Repositories",
+          "table": "Tables",
+          "feed": "Feeds",
+          "page": "Pages",
+          "container": "Containers",
+          "folder": "Folders",
+          "item": "Items"
+        },
+        "attention": {
+          "title": "Needs attention"
+        },
+        "records": {
+          "title": "Records",
+          "viewAll": "View all records",
+          "searchable": "Searchable",
+          "ofTotal": "of {{total, number}} records",
+          "indexing": "Being indexed",
+          "notIndexed": "Not indexed",
+          "byType": "By type",
+          "showDetails": "Show details",
+          "hideDetails": "Hide details"
+        },
+        "actions": {
+          "syncNow": "Sync now",
+          "reindexFailed": "Reindex failed ({{n, number}})",
+          "manualIndex": "Manual index ({{n, number}})"
+        },
+        "list": {
+          "showAll": "Show all {{n, number}}",
+          "showFewer": "Show fewer"
+        },
+        "notIndexed": {
+          "title": "Not indexed, by setting or by nature"
+        },
+        "status": {
+          "FAILED": "Couldn't be indexed",
+          "ENABLE_MULTIMODAL_MODELS": "Needs an AI model that reads images",
+          "AUTO_INDEX_OFF": "Manual indexing only",
+          "FILE_TYPE_NOT_SUPPORTED": "File type not supported",
+          "EMPTY": "Empty",
+          "SKIPPED": "Skipped",
+          "PAUSED": "Paused",
+          "PASSWORD_PROTECTED": "Password-protected"
+        },
+        "history": {
+          "title": "Recent syncs",
+          "full": "Full sync",
+          "quick": "Sync",
+          "line": "{{kind}} · {{trigger}} · {{time}}",
+          "counts": "{{found, number}} found · {{changed, number}} new or changed",
+          "removed": "{{removed, number}} removed"
+        },
+        "trigger": {
+          "manual": "started by hand",
+          "schedule": "scheduled",
+          "enable": "connector turned on",
+          "startup": "after a restart",
+          "resume": "resumed after a restart",
+          "follow_up": "requested while another sync ran",
+          "unknown": "started"
+        },
+        "error": {
+          "detail": "Details: {{detail}}",
+          "auth": {
+            "title": "{{source}} rejected the sign-in",
+            "action": "Reconnect the account in this connector's settings. If it keeps failing, an admin may need to approve the app or its permissions."
+          },
+          "permission": {
+            "title": "PipesHub can't access part of {{source}}",
+            "action": "Give the connected account access to what this connector should read, then sync again."
+          },
+          "rate_limit": {
+            "title": "{{source}} limited how fast we can read",
+            "action": "Nothing to do now: the next sync carries on. If this keeps happening, sync less often."
+          },
+          "network": {
+            "title": "Couldn't reach {{source}}",
+            "action": "Check that {{source}} is reachable from where PipesHub runs, then sync again."
+          },
+          "source_unavailable": {
+            "title": "{{source}} had a problem on its side",
+            "action": "This is usually temporary. Sync again in a few minutes."
+          },
+          "not_found": {
+            "title": "Something this connector reads no longer exists in {{source}}",
+            "action": "Check the connector's settings: a selected folder, site or project may have been removed or renamed."
+          },
+          "config": {
+            "title": "The connector's settings need attention",
+            "action": "Open the connector's settings, check the address and options, then sync again."
+          },
+          "incomplete": {
+            "title": "Part of {{source}} couldn't be read",
+            "action": "Everything else was synced. The next sync tries the missing part again."
+          },
+          "interrupted": {
+            "title": "PipesHub restarted during the sync",
+            "action": "The sync runs again on its own: on the next schedule, or right away if it was a full sync."
+          },
+          "unknown": {
+            "title": "Something went wrong",
+            "action": "Sync again. If it keeps failing, check the connector's settings or ask your admin."
+          }
+        }
+      },
       "teamVisibilityDialog": {
         "title": "Everyone in your organization will see this data",
         "noPermissions": "The {{name}} connector does not apply permissions. Everything a team connector syncs is searchable by everyone in your organization.",
@@ -6580,7 +6761,9 @@
         "title": "Search index doesn't fit in the vector database's memory",
         "message": "The search index needs about {{needed}} GB of memory to stay fast; the vector database has about {{available}} GB, so searches read from disk and slow down further when several run at once.",
         "messageHost": "The search index needs about {{needed}} GB of memory to stay fast; the server running the vector database has only about {{available}} GB in total, so searches read from disk and slow down further when several run at once.",
-        "guide": "Vector database sizing guide"
+        "guide": "Vector database sizing guide",
+        "layoutColdTitle": "Part of the search index is read from disk",
+        "layoutColdMessage": "Part of what every search reads is kept on disk, so searches are slower than they need to be. The sizing guide explains how to keep it in memory."
       }
     },
     "tenants": {
@@ -7081,6 +7264,7 @@
       },
       "notForProduction": "Not for production",
       "unlimitedSeats": "Unlimited",
+      "seatsInUse": "{{used}} of {{seats}} in use",
       "fields": {
         "type": "Plan",
         "licensee": "Licensed to",
@@ -7092,7 +7276,6 @@
       },
       "on": "On",
       "off": "Off",
-      "notEnforced": "This version doesn't require a license key yet, so permission sync stays on. SAML sign-in needs a key that includes it.",
       "installTitle": "Install a license key",
       "installDescription": "Paste the contents of your license key file, or upload the file. The status on this page shows which key is in use.",
       "keyLabel": "License key",
@@ -7161,7 +7344,12 @@
         "pastDue": "The last payment failed. Update your card in Manage subscription to keep your license.",
         "revoked": "This subscription was revoked. The key here keeps working until it ends, then for its grace period.",
         "changeSeats": "Change seats",
-        "seatsChanged": "Seats changed. The new key is installed.",
+        "seatsChanged": "Seats changed.",
+        "seatsGoDown": "The number of users goes down to {{seats}} on {{date}}. Until then you keep the seats you paid for.",
+        "seatsHint": "More users: the difference for the rest of the period is charged now. Fewer users: starts at the next renewal, with no credit.",
+        "seatsHintCancelled": "This subscription ends on {{date}}, so there is no renewal for a lower number to start at. More users: the difference for the rest of the period is charged now.",
+        "seatsRenewalShort": "{{used}} people hold a seat now, but only {{seats}} are covered from {{date}}. Remove users or choose a higher number before then. Otherwise no new users can be added, and paid features stop 14 days later.",
+        "seatsTooMany": "For more than {{max}} users, email {{email}}.",
         "manageSubscription": "Manage subscription",
         "subscriptionLoadFailed": "Couldn't read the subscription. The key here keeps working; try again later.",
         "errors": {
@@ -7184,6 +7372,7 @@
           "seats_in_use": "More people already hold a seat than that. Choose a larger number, or remove people first.",
           "payment_failed": "The card was declined, so nothing changed. Update it in Manage subscription.",
           "subscription_not_active": "The subscription isn't active. Settle it in Manage subscription first.",
+          "subscription_cancelled": "This subscription is cancelled, so there is no renewal for a lower number to start at.",
           "license_expired": "The key here has ended. It is replaced at the next daily refresh, or open Manage subscription.",
           "license_revoked": "This subscription was revoked.",
           "rate_limited": "Too many requests. Wait a minute and try again.",
@@ -9533,6 +9722,9 @@
     "editedByYou": "Edited by you",
     "unknownOrigin": "This came from content of unknown origin. Only you can see it, and it is not used until you accept it.",
     "followedOutsideContent": "This was suggested after the assistant read content from outside your organization, such as a web page or an outside email. Check that it is something you want before you accept it.",
+    "targetChanged": "The memory this corrects was changed after it was suggested. Accepting it replaces the current version.",
+    "targetChangedTo": "The memory this corrects was changed after it was suggested. Accepting it replaces the current version: “{{content}}”.",
+    "targetDeleted": "The memory this corrects was deleted after it was suggested. Accepting it keeps it as a new memory.",
     "status": {
       "pending": "Not reviewed yet",
       "proposed": "Waiting for review",
@@ -9569,7 +9761,8 @@
       "notReviewable": "This memory was already reviewed.",
       "policyInvalid": "Check the memory settings.",
       "replaceUnknown": "That memory can't be replaced here.",
-      "forgetNotApproved": "This memory wasn't forgotten: your approval of that request couldn't be confirmed. You can delete it here."
+      "forgetNotApproved": "This memory wasn't forgotten: your approval of that request couldn't be confirmed. You can delete it here.",
+      "changed": "This memory changed meanwhile. Reload to see its current version."
     },
     "notSaving": "The agent is not saving new memories while durable agent chat is switched off. You can still review, edit and delete what is stored here."
   },
@@ -11850,8 +12043,9 @@
     "graceKeyWithoutSync": "Your license key starts on {{start}}, but it does not include copying access from sources. The upgrade grace keeps company-wide connectors copying access from their sources until {{date}}. After that, they'll be limited to the people who created them, even once the key starts. Nothing is deleted.",
     "graceKeyEnded": "Your license key ended on {{ended}}. The upgrade grace keeps company-wide connectors copying access from their sources until {{date}}. After that, without a new key, they'll be limited to the people who created them. Nothing is deleted.",
     "openLicensePage": "Open license settings",
-    "seatsOver": "Your install has {{used}} active users; your license covers {{seats}}. New users can be added until {{date}}.",
-    "seatsRefusing": "Your install is over its licensed users. New users can't be added until you remove users or install a key with more users.",
+    "seatsFull": "All {{seats}} seats on your license are in use, counting invited and deactivated users. To add anyone else, add seats or remove users.",
+    "seatsOver": "Your install has {{used}} users, counting invited and deactivated ones; your license covers {{seats}}. No new users can be added, and paid features stop on {{date}}.",
+    "seatsRefusing": "Your install is over its licensed users. New users can't be added and paid features are off until you remove users (deactivating them does not free a seat) or install a key with more users.",
     "syncEndingKeyEnded": "Your license key ended on {{ended}}. Its grace keeps company-wide connectors copying access from their sources until {{date}}. After that, without a new key, they'll be limited to the people who created them. Nothing is deleted.",
     "syncEndingKeyEnds": "Your license key ends on {{ended}}. With its grace, company-wide connectors keep copying access from their sources until {{date}}. After that, without a new key, they'll be limited to the people who created them. Nothing is deleted."
   },

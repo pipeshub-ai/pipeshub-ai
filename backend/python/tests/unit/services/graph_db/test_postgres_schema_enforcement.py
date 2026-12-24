@@ -244,7 +244,7 @@ CLASSIFICATION: dict[str, str] = {
     **dict.fromkeys(["create_node_if_absent", "ensure_nodes", "stage_state_create"], "create"),
     **dict.fromkeys(["batch_upsert_nodes", "batch_upsert_records"], "upsert"),
     **dict.fromkeys(["update_node", "batch_update_nodes", "update_node_fields_if_match", "update_node_fields_if", "update_knowledge_base", "compare_and_set_record_fields",
-                     "write_attempt_start", "update_nodes_if", "settle_owed_copy"], "update"),
+                     "write_attempt_start", "update_nodes_if", "settle_owed_copy", "compare_and_set_nodes"], "update"),
     "update_node_if_match": "replace",
     "import_nodes": "replace",
     "update_record_fields_for_ids": "update", "update_queued_duplicates_status": "targeted",
@@ -256,6 +256,7 @@ CLASSIFICATION: dict[str, str] = {
                      "upsert_authenticated_as", "set_directory_link", "link_record_to_group", "batch_update_team_member_roles", "update_edge", "update_user_sync_state",
                      "batch_create_entity_relations", "replace_record_entity_relations",
                      "replace_records_entity_relations"], "edge"),
+    "set_connector_declaration": "targeted",     # one string on the app node, validated by the connector before it is written
     "create_named_entities_if_absent": "create", "replace_named_entity_values": "replace",
     **dict.fromkeys(["schedule_named_entity_persist_retry", "schedule_named_entity_reextract", "schedule_named_entity_reproject"], "create"),
     **dict.fromkeys(["add_named_entity_aliases", "mark_orphan_named_entities"], "targeted"),
@@ -285,7 +286,7 @@ CLASSIFICATION: dict[str, str] = {
 }
 #: Targeted writers whose every value comes from a typed argument that no schema narrows (a count, a free string, a constant), so no caller
 #: input can be invalid; they are classified for completeness and exercised only by the valid-path matrix where that is cheap.
-TYPED_ONLY = {"update_queued_duplicates_status", "set_owed_due_time",   # the due time is a typed argument; the others' fields are constants or typed
+TYPED_ONLY = {"update_queued_duplicates_status", "set_owed_due_time", "set_connector_declaration",   # the due time is a typed argument; the others' fields are constants or typed
               "stage_state_followers_cas",   # its fields come from typed arguments and constants, validated when the copies are written
               "restore_records", "record_purge_failure", "retag_push_record", "claim_push_record", "take_back_kept_record_group",
               "update_kb_permission",      # its role is checked against OWNER/WRITER/READER first and its timestamps are generated
@@ -338,6 +339,7 @@ INVALID: list[tuple[str, str, tuple, dict]] = [
     ("fields_if_match bad", "update_node_fields_if_match", ("r1", "records", {"indexingStatus": "NOT_A_STATUS"}, {"indexingStatus": "NOT_STARTED"}), {}),
     ("fields_if bad", "update_node_fields_if", ("r1", "records", {"propsVer": "one"}, [Cond("propsVer", "is_null")]), {}),
     ("nodes_if bad member", "update_nodes_if", ("records", {"r1": {"propsVer": 1}, "r2": {"propsVer": "one"}}, [Cond("propsVer", "is_null")]), {}),
+    ("cas bad member", "compare_and_set_nodes", ("records", "attrRev", [("r1", {"propsVer": 1}, 1), ("r2", {"propsVer": "one"}, 1)]), {}),
     ("update_knowledge_base bad", "update_knowledge_base", ("kb1", {"scope": "NOT_A_SCOPE"}), {}),
     ("batch_update_team_member_roles bad", "batch_update_team_member_roles", ("t1", [{"userId": "u1", "role": "NOT_A_ROLE"}], 1), {}),
     ("update_edge bad role", "update_edge", ("users/u1", "records/r1", {"role": "NOT_A_ROLE"}, "permission"), {}),
@@ -406,6 +408,7 @@ VALID: list[tuple[str, str, tuple, dict]] = [
     ("fields_if_match", "update_node_fields_if_match", ("r1", "records", {"indexingStatus": "COMPLETED"}, {"indexingStatus": "NOT_STARTED"}), {}),
     ("fields_if", "update_node_fields_if", ("r1", "records", {"recordProps": {"a": "1"}, "propsVer": 1}, [Cond("propsVer", "is_null")]), {}),
     ("nodes_if", "update_nodes_if", ("records", {"r1": {"purgeAttempts": 0}, "r2": {"purgeAttempts": 0}}, [Cond("isDeleted", "is_true")]), {}),
+    ("cas", "compare_and_set_nodes", ("records", "attrRev", [("r1", {"sourceAttributes": "{}"}, 1)]), {}),
     ("update_knowledge_base", "update_knowledge_base", ("kb1", {"name": "KB", "scope": "personal"}), {}),
     ("batch_update_team_member_roles", "batch_update_team_member_roles", ("t1", [{"userId": "u1", "role": "OWNER"}], 1), {}),
     ("update_edge", "update_edge", ("users/u1", "records/r1", {"role": "WRITER"}, "permission"), {}),

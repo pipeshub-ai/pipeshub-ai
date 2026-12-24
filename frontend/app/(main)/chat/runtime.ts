@@ -284,6 +284,14 @@ export function buildStreamChatRequestForSlot(
   // Project context is hydrated from the URL/workspace (`useProjectScopeHydration`), the same
   // way `agentId` is read from the URL above. The server re-applies the allow-list regardless.
   const projectScope = effectiveAgentId ? null : currentState.projectScope;
+  // What was narrowed for the slot's project before this page read that project (handed over by the project page, or
+  // restored from the chat's last question): it holds for a question asked meanwhile.
+  const pickAhead =
+    !effectiveAgentId &&
+    !projectScope &&
+    Boolean(currentSlot.projectId) &&
+    currentState.projectKnowledgeScopeRestoredFor === currentSlot.projectId;
+  const projectPicked = projectScope || pickAhead ? currentState.projectKnowledgeScope : null;
   const projectIdForCaps = effectiveAgentId
     ? null
     : currentSlot.projectId ?? projectScope?.projectId ?? null;
@@ -291,7 +299,7 @@ export function buildStreamChatRequestForSlot(
   const toolsSel = effectiveAgentId
     ? currentState.agentStreamTools
     : isUniversalAgentMode
-      ? projectScope
+      ? projectScope || (pickAhead && currentState.projectStreamTools)
         ? currentState.projectStreamTools
         : currentState.universalAgentStreamTools
       : null;
@@ -323,8 +331,8 @@ export function buildStreamChatRequestForSlot(
   const isWebSearch = currentState.settings.queryMode === 'web-search' && !isUniversalAgentMode;
   const scopedKnowledge = isAgent
     ? resolvedAgentKnowledge
-    : projectScope && !isWebSearch
-      ? (currentState.projectKnowledgeScope ?? projectScope.knowledgeDefaults)
+    : !isWebSearch
+      ? (projectPicked ?? projectScope?.knowledgeDefaults ?? null)
       : null;
   // The composer lists the project's sources the person can't open; a question never carries their stand-ins.
   const resolvedScopedKnowledge = scopedKnowledge && openSources(scopedKnowledge);
@@ -389,10 +397,10 @@ export function buildStreamChatRequestForSlot(
   const sentFilters: ChatKnowledgeFilters = projectUnnarrowed ? { apps: [], kb: [], ...turnFilters } : resolvedFilters;
   // Every project source turned off is not nothing picked: the server then searches only the project's own files.
   // A retry reads it back from the question, which keeps an empty scope for it (nothing narrowed keeps the defaults).
-  const projectPick = !isAgent && projectScope && !isWebSearch ? currentState.projectKnowledgeScope : null;
+  const projectPick = !isWebSearch ? projectPicked : null;
   const noSources =
     !isAgent &&
-    Boolean(projectScope) &&
+    Boolean(projectScope || projectPick) &&
     !isWebSearch &&
     mentionIds.size === 0 &&
     (resent ? !hasAnyFilter(resent) : Boolean(projectPick && !hasAnyFilter(openSources(projectPick))));
@@ -432,7 +440,15 @@ export function buildStreamChatRequestForSlot(
       : undefined;
   // A resent question carries the people it was first sent with; otherwise the composer's go with it.
   const appliedFilters: AppliedFilters | undefined =
-    resent ?? (placeApplied ? { ...placeApplied, ...composerApplied } : undefined);
+    resent ??
+    (placeApplied
+      ? {
+          ...placeApplied,
+          // Named sources scope one question, so the lists alone can't tell a reopened chat what it goes on with.
+          ...(!isAgent && (projectScope || projectPick) && !isWebSearch ? { narrowed: !unnarrowed } : {}),
+          ...composerApplied,
+        }
+      : undefined);
 
   const sendFields = outgoingMessage
     ? chatExtension.send.requestFields(currentSlot, outgoingMessage, { isAgent })

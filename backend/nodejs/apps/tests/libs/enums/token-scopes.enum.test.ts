@@ -65,6 +65,10 @@ describe('TokenScopes', () => {
     expect(TokenScopes.AGENT_NAMES).to.equal('agent:names');
   });
 
+  it('should have CITATION_VERIFY as "citation:verify"', () => {
+    expect(TokenScopes.CITATION_VERIFY).to.equal('citation:verify');
+  });
+
   it('should have DESKTOP_COMMAND as "desktop:command"', () => {
     expect(TokenScopes.DESKTOP_COMMAND).to.equal('desktop:command');
   });
@@ -98,7 +102,7 @@ describe('TokenScopes', () => {
   });
 
   it('should have exactly 31 scopes', () => {
-    expect(Object.keys(TokenScopes)).to.have.lengthOf(31);
+    expect(Object.keys(TokenScopes)).to.have.lengthOf(32);
   });
 
   it('should contain only the expected keys', () => {
@@ -115,6 +119,7 @@ describe('TokenScopes', () => {
       'CONVERSATION_FORK',
       'AGENT_ERASE',
       'AGENT_NAMES',
+      'CITATION_VERIFY',
       'VALIDATE_EMAIL',
       'ENTITY_USER_WRITE',
       'ORG_EMAIL_VERIFY',

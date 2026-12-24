@@ -8,6 +8,7 @@ import { CHAT_TOP_FADE_HEIGHT_PX, CHAT_TOP_FADE_INSET, ChatFrameTopContext } fro
 import { AgentNotFound } from './components/agent-not-found';
 import { useDemoDataActive, useDemoDataStatus } from '@/app/(main)/workspace/connectors/demo-data/use-demo-data';
 import { DemoDataRemovalNotice } from '@/app/(main)/workspace/connectors/demo-data/components';
+import { SourcesSettingUpNotice } from './components/sources-setting-up-notice';
 import { AgentChatHeader, chatSlots, chatExtension } from '@/config';
 import { ChatTitleBar } from './components/chat-title-bar';
 import { useLingeringValue } from '@/lib/hooks/use-lingering-value';
@@ -21,14 +22,13 @@ import {
   pickModelInfoFromConversationBundle,
 } from '@/chat/utils/apply-conversation-model-info';
 import { ChatSuggestion, type AppliedFilters } from '@/chat/types';
-import { appliedFiltersFromNodes, opensTurn, replayComposerFilters, restoreAppliedFilters } from '@/chat/utils/restore-applied-filters';
+import { appliedFiltersFromNodes, filtersToRestore, opensTurn, replayComposerFilters, restoreAppliedFilters } from '@/chat/utils/restore-applied-filters';
 import { mentionMeta } from '@/chat/utils/node-mentions';
 import { useComposerFiltersStore } from '@/chat/stores/composer-filters-store';
 import { ChatApi } from '@/chat/api';
 import { resumeActiveDurableRunForSlot } from '@/chat/streaming';
 import { buildChatHref, chatHrefWithProject } from '@/chat/build-chat-url';
 import {
-  clearTemporaryChatPurgePending,
   clearTemporaryChatSession,
   consumeTemporaryChatPurgePending,
   markTemporaryChatPurgePending,
@@ -36,6 +36,7 @@ import {
   temporaryChatIdToPurgeOnNavigate,
   writeTemporaryChatSession,
 } from '@/chat/utils/temporary-chat-session';
+import { deleteTemporaryChat } from '@/chat/utils/delete-temporary-chat';
 import { useAuthStore } from '@/config';
 import { restoreSession } from '@/lib/store/auth-store';
 import {
@@ -97,7 +98,6 @@ import {
   useFeatureFlagsStore,
   selectProjectsEnabled,
   selectApiToolsetsEnabled,
-  selectAgentHarnessResumeEnabled,
   selectContinuePrivatelyEnabled,
 } from '@/lib/store/feature-flags-store';
 import { ApiToolsetsApi } from '@/app/(main)/workspace/api-toolsets/api';
@@ -426,11 +426,8 @@ function ChatContent() {
       const projectIdInUrl = !agentIdInUrl && rawProjectInUrl?.trim() ? rawProjectInUrl : null;
 
       const leaving = store.activeSlotId ? store.slots[store.activeSlotId] : null;
-      if (leaving?.isTemporaryChat && leaving.convId) {
-        clearTemporaryChatSession();
-        clearTemporaryChatPurgePending(leaving.convId);
-        void ChatApi.purgeTemporaryConversation(leaving.convId).catch(() => undefined);
-        toast.info(i18n.t('chat.temporaryChatDeleted'));
+      if (store.activeSlotId && leaving?.isTemporaryChat && leaving.convId) {
+        deleteTemporaryChat(store.activeSlotId, leaving.convId);
       } else if (leaving?.isTemporaryChat) {
         clearTemporaryChatSession();
       }
@@ -691,12 +688,7 @@ function ChatContent() {
       conversationId,
       scopedNewChat: Boolean(agentId || projectId),
     });
-    if (leavingTempId) {
-      clearTemporaryChatSession();
-      clearTemporaryChatPurgePending(leavingTempId);
-      void ChatApi.purgeTemporaryConversation(leavingTempId).catch(() => undefined);
-      toast.info(i18n.t('chat.temporaryChatDeleted'));
-    }
+    if (store.activeSlotId && leavingTempId) deleteTemporaryChat(store.activeSlotId, leavingTempId);
 
     if (!conversationId) {
       const activeSlot = store.activeSlotId ? store.slots[store.activeSlotId] : null;
@@ -774,16 +766,16 @@ function ChatContent() {
         // no scope (an agent chat's own sources, elsewhere none narrowed).
         const cachedSlot = store.slots[existing.slotId];
         if (cachedSlot?.isInitialized) {
-          const lastWithFilters = [...cachedSlot.messages]
-            .reverse()
-            .find(
-              (msg) =>
-                msg.role === 'user' &&
-                opensTurn(rowText(msg)) &&
-                chatExtension.history.restoresFiltersOf(msg.metadata?.custom ?? {}, { isOwner: cachedSlot.isOwner === true })
-            );
-          const af = (lastWithFilters?.metadata as { custom?: { appliedFilters?: AppliedFilters } } | undefined)
-            ?.custom?.appliedFilters;
+          const asked = cachedSlot.messages.filter(
+            (msg) =>
+              msg.role === 'user' &&
+              opensTurn(rowText(msg)) &&
+              chatExtension.history.restoresFiltersOf(msg.metadata?.custom ?? {}, { isOwner: cachedSlot.isOwner === true })
+          );
+          const af = filtersToRestore(
+            asked.map((msg) => (msg.metadata as { custom?: { appliedFilters?: AppliedFilters } } | undefined)?.custom?.appliedFilters),
+            !urlAgentId && Boolean(projectId)
+          );
           if (af) {
             restoreAppliedFilters(af, Boolean(urlAgentId), projectId);
           } else {
@@ -968,12 +960,15 @@ function ChatContent() {
         // caller that sent no filters): in an agent chat it ran on the agent's own sources, elsewhere on
         // none narrowed, which the reset above already holds.
         const forAgentChat = Boolean(historyAndShareAgentId);
-        const latest = [...messages]
-          .reverse()
-          .find(
-            (msg) =>
-              msg.messageType === 'user_query' && opensTurn(msg.content) && chatExtension.history.restoresFiltersOf(msg, { isOwner })
-          );
+        const asked = messages.filter(
+          (msg) =>
+            msg.messageType === 'user_query' && opensTurn(msg.content) && chatExtension.history.restoresFiltersOf(msg, { isOwner })
+        );
+        const lastAsked = asked.at(-1);
+        const latest = lastAsked && {
+          ...lastAsked,
+          appliedFilters: filtersToRestore(asked.map((msg) => msg.appliedFilters), !forAgentChat && Boolean(restoreProjectId)),
+        };
 
         if (latest) restoreAppliedFilters(latest.appliedFilters, forAgentChat, restoreProjectId);
         // The effort the last question was sent with, unless one was chosen since the page opened. From the question,
@@ -1029,14 +1024,13 @@ function ChatContent() {
             : { conversationProjectId: projectIdOf(detail.conversation), conversationProjectOpen: askedInOpen }),
           pendingAskUserQuestion: unansweredAskUserQuestion,
         });
-        if (selectAgentHarnessResumeEnabled(useFeatureFlagsStore.getState())) {
-          void resumeActiveDurableRunForSlot(
-            activeSlotId,
-            historyAndShareAgentId ?? undefined,
-            convId,
-            detail.conversation.activeRunId,
-          );
-        }
+        // Not asked here whether runs are followed: the flags may not have answered yet, and this load runs only once.
+        void resumeActiveDurableRunForSlot(
+          activeSlotId,
+          historyAndShareAgentId ?? undefined,
+          convId,
+          detail.conversation.activeRunId,
+        );
       } catch (error) {
         if (!cancelled && generationOf() !== generation) {
           return retryStale(attempt);
@@ -1233,6 +1227,10 @@ function ChatContent() {
       });
     } else if (projectId) {
       store.updateSlot(slotId, { projectId });
+      // Before the send below, which goes out before this page has read the project.
+      if (pending.projectPick) {
+        store.restoreProjectKnowledgeScope(projectId, pending.projectPick.knowledge, pending.projectPick.tools);
+      }
     }
 
     // 1. Set collection filters so they scope the AI query
@@ -1728,6 +1726,10 @@ function ChatContent() {
       )}
       {showChatInput && <ChatInputWrapper />}
       {showComposerSkeleton && <ComposerSkeleton />}
+      {/* A new chat shows it under the greeting; a phone keeps the room for the conversation. */}
+      {!showNewChatView && showChatInput && !isMobile && (
+        <SourcesSettingUpNotice style={{ marginTop: 'var(--space-2)' }} />
+      )}
       {conversationAccess.readOnlyNote && (
         <SharedReadOnlyNote ownerName={sharedByName} onNewChat={() => useCommandStore.getState().dispatch('newChat')} />
       )}
@@ -2005,6 +2007,7 @@ function ChatContent() {
                   // switch: others may still show it, and its sample accounts can sign in.
                   <DemoDataRemovalNotice isAdmin={isAdmin} style={{ marginTop: 'var(--space-5)' }} />
                 )}
+                {showChatInput && <SourcesSettingUpNotice style={{ marginTop: 'var(--space-3)' }} />}
                 {demoDataActive && showChatInput && !demoHidden && (
                   <DemoSuggestions isAdmin={isAdmin} isMobile={isMobile} onPick={handleSuggestionClick} />
                 )}

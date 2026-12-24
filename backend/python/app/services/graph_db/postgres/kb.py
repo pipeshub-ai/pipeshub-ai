@@ -28,7 +28,7 @@ from app.services.graph_db.common.utils import (
     KB_LIST_FOLDERS_CAP,
     uploaded_document_id,
 )
-from app.services.graph_db.postgres.base import _VALIDATOR, PgBase, _arango, _doc, _j
+from app.services.graph_db.postgres.base import PgBase, _arango, _doc, _j
 from app.services.graph_db.postgres.kg import hierarchy as kg_hier
 from app.services.graph_db.postgres.records import _vis
 from app.utils import error_class
@@ -140,7 +140,7 @@ class KbMixin(PgBase):
             return {"success": False, "reason": f"Invalid role. Must be one of: {', '.join(_ROLES)}", "code": "400"}
         now = get_epoch_timestamp_in_ms()
         # Outside the try below: it answers every error with a 500 result, and a schema rejection must not become one.
-        _VALIDATOR.validate_edge_update("permission", {"role": new_role, "updatedAtTimestamp": now, "lastUpdatedTimestampAtSource": now})
+        self._validator.validate_edge_update("permission", {"role": new_role, "updatedAtTimestamp": now, "lastUpdatedTimestampAtSource": now})
         try:
             rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.update_kb_permission */ UPDATE graph.edges e SET doc = e.doc || $5::jsonb
                 FROM graph.edges o, graph.nodes k, graph.nodes u

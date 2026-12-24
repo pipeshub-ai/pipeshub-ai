@@ -421,6 +421,8 @@ export interface AppliedFilters {
   recordGroups?: AppliedFilterNode[];
   records?: AppliedFilterNode[];
   recordsExact?: AppliedFilterNode[];
+  /** In a project chat, whether its sources were narrowed when the question was asked. Absent on older messages. */
+  narrowed?: boolean;
   /**
    * The people clauses with the names the asker saw, for replay. The server leaves this out for
    * anyone but the message's sender.
@@ -2264,6 +2266,8 @@ export interface ChatSlot {
    * Not the same as `isTemp` (which only means the server has not assigned an id yet).
    */
   isTemporaryChat: boolean;
+  /** The person closed this temporary chat, which deletes it: nothing about it is announced any more. */
+  temporaryChatDeleted?: boolean;
   /** Title of the loaded conversation, for the pane header when the sidebar has not loaded its row. */
   conversationTitle?: string;
   /** True once messages have been loaded (or immediately for new chats). */

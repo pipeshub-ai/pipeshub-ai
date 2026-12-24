@@ -1098,8 +1098,9 @@ services:
   # The app's own MongoDB login, written on every start (rotating MONGO_APP_PASSWORD takes a restart): readWrite on MONGO_DB_NAME
   # and collMod there (to change a TTL index's expiry), nothing on admin or any other database. The administrator (MONGO_USERNAME)
   # stays the installer's and the document-store migration's. An existing user keeps its roles: a move to PostgreSQL takes its
-  # readWrite away, and a restart must not give it back. It only gains the collMod role, which writes no document (a login made
-  # by hand for the opt-in file of an earlier release has readWrite alone). Without MONGO_APP_PASSWORD (an .env from before it;
+  # readWrite and collMod away, and a restart must not give them back. It only gains the collMod role (a login made by hand for
+  # the opt-in file of an earlier release has readWrite alone), and not while the fence in docstore_fence reads retired: changing a
+  # TTL index's expiry makes MongoDB delete documents. Without MONGO_APP_PASSWORD (an .env from before it;
   # ./install.sh --upgrade --store-users adds it) it changes nothing and the app signs in as the administrator.
   # MONGO_APP_USERNAME defaults to pipeshub_app.
   mongodb-users:
@@ -1151,7 +1152,9 @@ services:
         }
         if (existing) {
           admin.updateUser(user, { pwd: pwd });
-          admin.grantRolesToUser(user, [{ role: "pipeshub_app_ttl", db: dbName }]);
+          // While the store fence reads retired, the move to PostgreSQL has taken this role away; going back to MongoDB gives it back.
+          if (app.getCollection("docstore_fence").findOne({ _id: "fence" })?.mode !== "retired")
+            admin.grantRolesToUser(user, [{ role: "pipeshub_app_ttl", db: dbName }]);
         } else admin.createUser({ user: user, pwd: pwd, roles: [{ role: "readWrite", db: dbName }, { role: "pipeshub_app_ttl", db: dbName }] });
         print("mongodb-users: " + (existing ? "password of " : "created ") + user + " (" + dbName + ")");
     networks:
@@ -1342,7 +1345,7 @@ services:
       dockerfile: backend/db/Dockerfile
     command: ["python", "-m", "db.migrate"]
     environment:
-      - PG_MIGRATE_URL=postgresql+psycopg://pipeshub_migrate:${PG_MIGRATE_PASSWORD:-}@postgres:5432/pipeshub
+      - PG_MIGRATE_URL=postgresql+psycopg://pipeshub_migrate:${PG_MIGRATE_PASSWORD:-}@postgres:5432/pipeshub?sslmode=disable
       - PG_MIGRATE_LOCK_TIMEOUT_S=${PG_MIGRATE_LOCK_TIMEOUT_S:-600}
       - PG_MIGRATE_DDL_WAIT_S=${PG_MIGRATE_DDL_WAIT_S:-360}
       # key-value access by prefix per service role: enforce (the default since platform_0014) or shadow (logs what enforce would
@@ -2222,6 +2225,9 @@ services:
         if (!app !== !pw) throw new Error("set both ARANGO_APP_USERNAME and ARANGO_APP_PASSWORD in .env, or neither");
         if (app === "root" || app === "pipeshub_fencer") throw new Error("ARANGO_APP_USERNAME must not be root or pipeshub_fencer");
         if (app) {
+          // An existing account that reaches another database is not the app's own: refused before its password changes.
+          const elsewhere = users.exists(app) ? db._databases().filter((d) => d !== dbName && users.permission(app, d) !== "none") : [];
+          if (elsewhere.length) throw new Error(app + " already reaches " + elsewhere.join(", ") + ": it is not the app's own login; choose another ARANGO_APP_USERNAME");
           if (!db._databases().includes(dbName)) db._createDatabase(dbName);
           put(app, pw);
           users.grantDatabase(app, dbName, "rw");

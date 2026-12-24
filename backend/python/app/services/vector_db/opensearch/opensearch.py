@@ -1000,6 +1000,7 @@ class OpenSearchService(IVectorDBService):
         must_not: Optional[Dict[str, FilterValue]] = None,
         min_should_match: Optional[int] = None,
         max_values: Optional[Dict[str, int]] = None,
+        ranges: Mapping[str, tuple[int | None, int | None]] | None = None,
         **kwargs: FilterValue,
     ) -> FilterExpression:
         from app.services.vector_db.filters import build_filter_expression
@@ -1010,7 +1011,7 @@ class OpenSearchService(IVectorDBService):
             should=should,
             must_not=must_not,
             min_should_match=min_should_match,
-            max_values=max_values,
+            max_values=max_values, ranges=ranges,
             extra_kwargs=kwargs or None,
             build_conditions=OpenSearchUtils.build_conditions,
         )
@@ -1836,8 +1837,10 @@ class OpenSearchService(IVectorDBService):
 
 
 def _mapping_type(field_name: str, field_schema: dict) -> str:
-    """The mapping type ``create_index`` gives a payload field (a ``parent.child`` field is keyword or text only)."""
+    """The mapping type ``create_index`` gives a payload field (a ``parent.child`` field is keyword, long or text)."""
     if len(field_name.split(".")) == 2:
+        if field_schema.get("type") == "integer":
+            return "long"
         return "keyword" if field_schema.get("type") == "keyword" else "text"
     return {"keyword": "keyword", "integer": "long"}.get(field_schema.get("type"), "text")
 
