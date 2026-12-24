@@ -211,7 +211,10 @@ async def test_create_whose_sharing_meets_an_outage_after_the_write_is_a_500_wit
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # A retry would write a second knowledge base, so the outage in the sharing step must not invite one.
-    service = _service(Graph(ConnectionError(DRIVER_TEXT)))
+    graph = Graph(ConnectionError(DRIVER_TEXT))
+    # The new collection reads back as the create wrote it.
+    graph.get_document = AsyncMock(return_value={"orgId": "org1", "status": "ACTIVE", "isHidden": True})
+    service = _service(graph)
     service.graph_data_store = MagicMock(execute_idempotent_in_transaction=AsyncMock())
     service._validate_hidden_member_grants = AsyncMock(return_value=None)  # the outage starts after the write
     monkeypatch.setattr(kb_module, "assign_lane_to_new_connector", AsyncMock())
