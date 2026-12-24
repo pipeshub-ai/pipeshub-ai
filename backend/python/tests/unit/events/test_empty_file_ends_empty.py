@@ -46,6 +46,8 @@ def _graph(name: str, ext: str, mime: str) -> MagicMock:
     graph.write_attempt_start = attempt_start_via(graph)
     graph.find_duplicate_records = AsyncMock(return_value=[])
     graph.get_records_by_virtual_record_id = AsyncMock(return_value=["rec-1"])
+    # the records standing for a virtual record, as the scope fence reads them before a record leaves one
+    graph.get_nodes_by_field_in = AsyncMock(side_effect=lambda _c, field, values, **_: [dict(doc)] if doc.get(field) in values else [])
     return graph
 
 

@@ -599,7 +599,7 @@ destroy() {
     fi
     # The ALB is deleted by its controller; wait so it does not block VPC deletion.
     for _ in $(seq 1 30); do
-      kubectl get ingress -n "$NAMESPACE" --no-headers 2>/dev/null | grep -q . || break
+      kubectl get ingress -n "$NAMESPACE" --no-headers 2>/dev/null | grep . >/dev/null || break
       sleep 10
     done
   fi
@@ -752,7 +752,7 @@ else
     if [[ -z "$ZONES" ]]; then
       ZONES="$(aws ec2 describe-instance-type-offerings --location-type availability-zone \
         --filters Name=instance-type,Values=m7i.2xlarge --query 'InstanceTypeOfferings[].Location' --output text \
-        | tr '\t' '\n' | sort | head -3 | paste -sd, -)"
+        | tr '\t' '\n' | sort | sed -n 1,3p | paste -sd, -)"
     fi
     [[ "$(tr ',' '\n' <<<"$ZONES" | grep -c .)" -eq 3 ]] || die "need three availability zones with m7i.2xlarge in ${REGION}, found: ${ZONES}"
     render_cluster_config >"$CLUSTER_CONFIG"
@@ -953,7 +953,7 @@ if $BACKUPS && $EXISTING_CLUSTER; then
     --query 'length(Volumes)' --output text)"
   if ! kubectl get storageclass "$STORAGE_CLASS" \
     -o go-template='{{range $k, $v := .parameters}}{{$k}}={{$v}}{{"\n"}}{{end}}' \
-    | grep -qE '^tagSpecification_[0-9]+=pipeshub-backup=true$'; then
+    | grep -E '^tagSpecification_[0-9]+=pipeshub-backup=true$' >/dev/null; then
     step "Daily EBS backups"
     note "skipped: the backup plan selects volumes tagged pipeshub-backup=true, and ${STORAGE_CLASS} does not add that tag."
     note "Add tagSpecification_1: \"pipeshub-backup=true\" to a storage class only PipesHub uses (see storageclass-gp3.yaml), or back up the volumes your own way."

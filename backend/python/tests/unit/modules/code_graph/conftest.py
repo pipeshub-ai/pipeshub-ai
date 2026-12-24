@@ -171,11 +171,12 @@ class FakeGraphProvider:
         ]
         return original_count - len(self.edges)
 
+    async def get_code_file_ids(self, org_id, record_group_id) -> list[str]:
+        """The repo's code files, empty ones included."""
+        return list(self.code_files)
+
     async def get_nodes_by_filters(self, collection, filters, return_fields=None, transaction=None,
                                    *, raise_on_error=False) -> list[dict]:
-        if collection == CollectionNames.RECORDS.value:
-            # The repo's code files, empty ones included, as the builder lists them.
-            return [{"_key": record_id} for record_id in self.code_files]
         fields = [f for f in return_fields or ("name", "kind") if f != "_key"]
         candidates = self.blocks.items()
         if "recordId" in filters and isinstance(self.blocks, _Blocks):

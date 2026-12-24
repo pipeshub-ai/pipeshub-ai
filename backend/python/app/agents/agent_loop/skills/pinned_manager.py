@@ -16,6 +16,7 @@ from app.agent_loop_lib.core.exceptions import RegistryError
 from app.agent_loop_lib.modules.providers.skills.loader import parse_skill_md
 from app.agents.agent_loop.skills.graph_store import (
     _resource_listing,  # pyright: ignore[reportPrivateUsage]
+    unchecked_text,
 )
 from harness_core.skills import SKILL_ENTRYPOINT, SkillBundleError
 
@@ -35,13 +36,17 @@ __all__ = ["PinnedSkillManager"]
 
 def _refusal(name: str, exc: SkillBundleError) -> RegistryError:
     """What the model reads when a pinned skill cannot be served: files that cannot be read now (storage down, a file
-    that no longer matches its hash) may come back, a withdrawn or changed skill does not."""
+    that no longer matches its hash) and a check that cannot be made now may come back, a withdrawn or changed skill
+    does not."""
     from app.agents.agent_loop.skills.bundle_source import SkillFilesUnreadable
+    from app.harness.supply_chain.skills import SkillUntrusted
 
     if isinstance(exc, SkillFilesUnreadable):
         from app.agents.agent_loop.skills.resource_blobs import skill_files_refusal_text
 
         return RegistryError(skill_files_refusal_text(name, exc.__cause__))
+    if isinstance(exc, SkillUntrusted) and exc.undecided:
+        return RegistryError(unchecked_text(name))
     return RegistryError(f"Skill {name!r} is no longer available to this run")
 
 

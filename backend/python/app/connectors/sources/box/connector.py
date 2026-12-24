@@ -2027,7 +2027,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         With ``readers``, the account's stored records the walk did not reach are then read again by the sweep's rule
         (``_sweep_returning``): while the account could not be acted as, no sweep could read them."""
         try:
-            self.logger.info("Starting the walk of a Box account's files", extra={"source_user_id": user.source_user_id})
+            self.logger.debug("Starting the walk of a Box account's files", extra={"source_user_id": user.source_user_id})
             walk = BoxWalk(
                 self, [user], {**self._linked_users, user.source_user_id: user}, await self.data_source.service_account_id(),
                 budget=self._walk_budget,
@@ -3328,7 +3328,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
             tried.add(owner)
             response = await self.data_source.for_user(owner).folders_get_folder_by_id(folder_id, fields=ITEM_FIELDS)
             if not response.success:
-                self.logger.info("box.scope.chosen_folder_unread", extra={"item_id": folder_id})
+                self.logger.debug("box.scope.chosen_folder_unread", extra={"item_id": folder_id})
                 if response.status == 404 and response.code == 'trashed':
                     self._trashed_chosen(folder_id)
                 continue
@@ -4931,7 +4931,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
             return False
         if str(box_user_id) in self._refused_ids:
             self._read_complete = False
-        self.logger.info(
+        self.logger.debug(
             "Not reading changed items as a Box account that cannot be acted as this run",
             extra={"source_user_id": str(box_user_id), "items": count},
         )
@@ -5042,7 +5042,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                     continue  # Folder already exists, skip
 
                 # Fetch folder from Box and create it
-                self.logger.info(f"📁 Parent folder {folder_id} not found in DB, fetching and creating...")
+                self.logger.debug(f"📁 Parent folder {folder_id} not found in DB, fetching and creating...")
                 folder_response = await ds.folders_get_folder_by_id(folder_id, fields=ITEM_FIELDS)
 
                 if not folder_response.success:
@@ -5074,7 +5074,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                 if update_obj:
                     # Create folder record immediately (not batched)
                     await self.data_entities_processor.on_new_records([(update_obj.record, update_obj.new_permissions)])
-                    self.logger.info(f"✅ Created parent folder {folder_id} in database")
+                    self.logger.debug(f"✅ Created parent folder {folder_id} in database")
 
             except Exception as e:
                 log_skipped_part(self.logger, e, f"Error ensuring parent folder {folder_id} exists: {e}")
@@ -5141,7 +5141,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
 
             # 5. Commit any remaining records
             if batch_records:
-                self.logger.info(f"Processing batch of {len(batch_records)} records from folder sync")
+                self.logger.debug(f"Processing batch of {len(batch_records)} records from folder sync")
                 await self.data_entities_processor.on_new_records(batch_records)
 
         except Exception as e:
@@ -5213,7 +5213,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
 
                         # Process batch if it gets too large
                         if len(batch_records) >= self.batch_size:
-                            self.logger.info(f"Processing batch of {len(batch_records)} records")
+                            self.logger.debug(f"Processing batch of {len(batch_records)} records")
                             await self.data_entities_processor.on_new_records(batch_records)
                             batch_records.clear()
                             await asyncio.sleep(0.1)
@@ -5255,7 +5255,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                 )
                 if existing_record and existing_record.mime_type != MimeTypes.FOLDER.value:
                     await self.data_entities_processor.on_record_deleted(record_id=existing_record.id)
-                    self.logger.info(f"🗑️ Removed {existing_record.record_name} (Box {external_id}), deleted or moved to trash in Box")
+                    self.logger.debug(f"🗑️ Removed {existing_record.record_name} (Box {external_id}), deleted or moved to trash in Box")
                     continue
                 if existing_record:
                     root_ids = [existing_record.id]
@@ -5278,7 +5278,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                     )
                     self._read_complete = False
                     continue
-                self.logger.info(f"🗑️ Removed Box folder {external_id} and its contents, deleted or moved to trash in Box")
+                self.logger.debug(f"🗑️ Removed Box folder {external_id} and its contents, deleted or moved to trash in Box")
             except Exception as e:
                 log_skipped_part(self.logger, e, f"❌ Failed to remove deleted Box item {external_id}: {e}")
                 self._mark_read_incomplete(e)
@@ -5428,10 +5428,10 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         """
         try:
             if not records:
-                self.logger.info("No records to reindex")
+                self.logger.debug("No records to reindex")
                 return
 
-            self.logger.info(f"Starting reindex for {len(records)} Box records")
+            self.logger.debug(f"Starting reindex for {len(records)} Box records")
             # Read now and strictly: this instance's own may be stale, or empty in a process that never synced. What
             # the filters leave out by a fresh read is not published; the change's event removes it.
             saved_sync, _ = await read_saved_filters(self.config_service, self.connector_id, self.logger)
@@ -5506,12 +5506,12 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
 
             # 3. Commit Updates
             if updated_records_batch:
-                self.logger.info(f"📝 Updating {len(updated_records_batch)} records that changed at source.")
+                self.logger.debug(f"📝 Updating {len(updated_records_batch)} records that changed at source.")
                 await self.data_entities_processor.on_new_records(updated_records_batch)
 
             # 4. Non-Updated Records
             if non_updated_records_batch:
-                self.logger.info(f"✅ Verified {len(non_updated_records_batch)} records (no changes).")
+                self.logger.debug(f"✅ Verified {len(non_updated_records_batch)} records (no changes).")
                 await self.data_entities_processor.reindex_existing_records(non_updated_records_batch)
 
         except Exception as e:
@@ -5536,10 +5536,10 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
             after_iso, before_iso = modified_date_filter.get_datetime_iso()
             if after_iso:
                 modified_after = datetime.fromisoformat(after_iso).replace(tzinfo=timezone.utc)
-                self.logger.info(f"Applying modified date filter: after {modified_after}")
+                self.logger.debug(f"Applying modified date filter: after {modified_after}")
             if before_iso:
                 modified_before = datetime.fromisoformat(before_iso).replace(tzinfo=timezone.utc)
-                self.logger.info(f"Applying modified date filter: before {modified_before}")
+                self.logger.debug(f"Applying modified date filter: before {modified_before}")
 
         # Get created date filter
         created_date_filter = self.sync_filters.get(SyncFilterKey.CREATED)
@@ -5547,10 +5547,10 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
             after_iso, before_iso = created_date_filter.get_datetime_iso()
             if after_iso:
                 created_after = datetime.fromisoformat(after_iso).replace(tzinfo=timezone.utc)
-                self.logger.info(f"Applying created date filter: after {created_after}")
+                self.logger.debug(f"Applying created date filter: after {created_after}")
             if before_iso:
                 created_before = datetime.fromisoformat(before_iso).replace(tzinfo=timezone.utc)
-                self.logger.info(f"Applying created date filter: before {created_before}")
+                self.logger.debug(f"Applying created date filter: before {created_before}")
 
         return modified_after, modified_before, created_after, created_before
 

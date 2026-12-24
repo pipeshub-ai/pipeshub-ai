@@ -238,6 +238,8 @@ class TestEntityIndexIsNotIndexedContent:
         await check_collection_info(svc, MagicMock(), 1536, MagicMock())
 
         svc.collection_registry.recreate_records_collections.assert_not_awaited()
+        # no records to rebuild, but the memory projection is of the outgoing model
+        svc.collection_registry.drop_memory_collections.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_records_points_still_refuse_with_the_records_dimension(self) -> None:
