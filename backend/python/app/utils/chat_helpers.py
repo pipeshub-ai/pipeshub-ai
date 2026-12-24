@@ -11,7 +11,6 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
 from itertools import groupby
 from typing import TYPE_CHECKING, Any, Optional
-from uuid import uuid4
 
 if TYPE_CHECKING:
     from jinja2 import Template
@@ -84,6 +83,14 @@ from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.vector_db.collection_registry import CollectionRegistry  # noqa: TC001
 from app.services.vector_db.filters import org_for_filter
 from app.services.vector_db.strategy import QueryContext
+from app.utils.citation_fields import (
+    CHAT_SOURCE_KIND,
+    CONTENT_REVISION,
+    citation_fields,
+    is_chat_record,
+    mark_fetched,
+    rfc3339,
+)
 from app.utils.concurrency import GRAPH_FANOUT_CONCURRENCY, gather_with_concurrency
 from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.image_utils import get_extension_from_mimetype
@@ -1043,8 +1050,11 @@ def graph_record_dates(base_doc: dict[str, Any]) -> dict[str, Any]:
 
 
 def _put_graph_dates(record: dict[str, Any], base_doc: dict[str, Any], *, copy_of_another: bool) -> None:
-    """Sets ``record``'s dates from its graph document. A stored copy that belongs
-    to another record keeps none of its own, even where the graph has none."""
+    """Sets ``record``'s dates, and when its content was indexed, from its graph document. A stored
+    copy that belongs to another record keeps none of its own, even where the graph has none: nor
+    the revision it was stored at, which a citation of this record must not carry."""
+    # The graph's revision, put in its place below, may be newer than the stored text: a citation names the text's own.
+    record.setdefault(CONTENT_REVISION, "" if copy_of_another else record.get("external_revision_id") or "")
     if copy_of_another:
         for name in _GRAPH_DATE_FIELDS.values():
             record.pop(name, None)
@@ -1054,6 +1064,9 @@ def _put_graph_dates(record: dict[str, Any], base_doc: dict[str, Any], *, copy_o
         for name in _GRAPH_OWNED_FIELDS:
             record.pop(name, None)
     record.update(graph_record_dates(base_doc))
+    indexed_at = rfc3339(base_doc.get("lastIndexTimestamp"))
+    if indexed_at:
+        record["indexed_at"] = indexed_at
 
 
 def _record_date_args(record_dict: dict[str, Any]) -> dict[str, Any]:
@@ -1432,6 +1445,7 @@ def _build_record_dict_from_graph_base(base_doc: dict[str, Any]) -> dict[str, An
     record_dict["source_created_at"] = base_doc.get("sourceCreatedAtTimestamp")
     record_dict["source_updated_at"] = base_doc.get("sourceLastModifiedTimestamp")
     record_dict.update(graph_record_dates(base_doc))
+    record_dict[CONTENT_REVISION] = ""  # no stored text was read
     record_dict["hide_weburl"] = bool(base_doc.get("hideWeburl"))
     record_dict["location"] = base_doc.get("location") or ""
     record_dict["parent_external_record_id"] = base_doc.get("externalParentId")
@@ -3139,6 +3153,7 @@ async def enrich_virtual_record_id_to_result_with_fk_children(
                     logger.warning("FK enrichment: could not fetch blob for vrid %s", vrid)
                     virtual_record_id_to_result[vrid] = None
                     continue
+                mark_fetched(rec)
                 # Graph DB returns camelCase — normalize to snake_case on rec
                 try:
                     graph_rec = await graph_provider.get_document(
@@ -4270,6 +4285,10 @@ def get_enhanced_metadata(record:dict[str, Any],block:dict[str, Any]|None,meta:d
                     }
             if live:
                 enhanced_metadata.update(live_citation_metadata(record))
+            enhanced_metadata.update(citation_fields(record, block, record_id=recordId))
+            if is_chat_record(record, recordId):
+                # Reduced to references once resolved as the answer's citation (`finish_answer_citations`).
+                enhanced_metadata["sourceKind"] = CHAT_SOURCE_KIND
             slide_number = (citation_metadata or {}).get("slide_number") or meta.get("slideNumber")
             if slide_number:
                 enhanced_metadata["slideNumber"] = slide_number
@@ -4309,6 +4328,7 @@ async def get_record(virtual_record_id: str,virtual_record_id_to_result: dict[st
     try:
         record = await record_artifact_reader(blob_store).read_record(virtual_record_id, org_id, lookup=lookup_result)
         if record:
+            mark_fetched(record)
             # A stored copy's source fields are never this record's: the content is one copy for every record with the
             # same bytes. They come from the record's own graph document below, or the record holds none.
             record.pop("edition_fields", None)
@@ -4442,7 +4462,7 @@ async def create_record_from_vector_metadata(
             "record_name": metadata.get("recordName", ""),
             "record_type": metadata.get("recordType", ""),
             "external_record_id": metadata.get("externalRecordId", virtual_record_id),
-            "external_revision_id": metadata.get("externalRevisionId", virtual_record_id),
+            "external_revision_id": metadata.get("externalRevisionId"),
             "version": metadata.get("version",""),
             "origin": metadata.get("origin",""),
             "connector_name": metadata.get("connector") or metadata.get("connectorName",""),
@@ -4612,9 +4632,10 @@ def create_block_from_metadata(metadata: dict[str, Any],page_content: str) -> di
         else:
             data = metadata.get("blockText",page_content)
 
-        # Create the Block structure
+        block_id = metadata.get("blockId")
+        # The point's own block id, or none: a made-up id would be published as the cited block's identity.
         return {
-            "id": str(uuid4()),  # Generate unique ID
+            **({"id": block_id} if isinstance(block_id, str) and block_id else {}),
             "index": metadata.get("blockNum")[0] if metadata.get("blockNum") and len(metadata.get("blockNum")) > 0 else 0, # TODO: blockNum indexing might be different for different file types
             "type": block_type,
             "format": "txt",
