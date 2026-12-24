@@ -333,3 +333,25 @@ def test_a_revision_that_needs_a_superuser_fails_the_lint_and_the_migration(mana
     edition.write_text(f"EXTRA_MIGRATION_LOCATIONS = {[str(d)]!r}\n")
     r = run_migrate(cluster.url(name, "pipeshub_migrate"), PIPESHUB_EDITION_FILE=str(edition), PG_MIGRATE_SURFACE_CHECK="skip")
     assert r.returncode == 1, r.stdout + r.stderr
+
+
+def test_known_gap_an_administrator_that_holds_bypassrls_fails_the_catalog_check(cluster):
+    """Azure Database for PostgreSQL 16 and later hands out an administrator that holds BYPASSRLS (only the platform's superuser can
+    remove it) and is a member of the platform's NOLOGIN azure_pg_admin. The catalog check does not accept such an administrator
+    yet: it is not kernel.bootstrap_admin(), so the migration's check reports it. When the check learns to accept it, this test fails
+    and is replaced by the regression test of that change."""
+    with cluster.admin() as su:
+        made = su.execute("SELECT 1 FROM pg_roles WHERE rolname = 'azure_pg_admin'").fetchone() is None
+        if made:
+            su.execute("CREATE ROLE azure_pg_admin NOLOGIN")
+    try:
+        with _managed(cluster, ADMIN, "LOGIN CREATEROLE CREATEDB NOSUPERUSER BYPASSRLS IN ROLE azure_pg_admin") as (c, name):
+            r = _migrate(c, name)
+            assert r.returncode != 0, r.stdout
+            for v in (("22 role can bypass RLS", ADMIN), ("41 role holds CREATEROLE", ADMIN),
+                      (f"37 unexpected membership {ADMIN} -> azure_pg_admin", ADMIN)):
+                assert f"VIOLATION {v!r}" in r.stdout, r.stdout
+    finally:
+        if made:
+            with cluster.admin() as su:
+                su.execute("DROP ROLE azure_pg_admin")

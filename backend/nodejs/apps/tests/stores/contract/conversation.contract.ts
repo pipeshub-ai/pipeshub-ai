@@ -3538,6 +3538,42 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(await repo.listCarriedAttachments(fx.newId(), ['r1'])).to.deep.equal([]);
       expect(await repo.listSessionAttachmentRefs(fx.newId(), s._id)).to.deep.equal([]);
     });
+
+    it('liveOnly counts an upload as carried only while a chat that carries it is live', async () => {
+      const org = fx.newId(), user = fx.newId();
+      const carrying = () => open(org, user, {}, { ...userMsg('q'), attachments: [{ recordId: 'r1' }] });
+      const ending = await carrying(), deleted = await carrying();
+      await repo.softDelete(deleted._id, actor(org, user));
+      expect(await repo.listCarriedAttachments(org, ['r1'], ending._id)).to.deep.equal(['r1']);
+      expect(await repo.listCarriedAttachments(org, ['r1'], ending._id, { liveOnly: true })).to.deep.equal([]);
+      await carrying();
+      expect(await repo.listCarriedAttachments(org, ['r1'], ending._id, { liveOnly: true })).to.deep.equal(['r1']);
+      expect(await repo.listCarriedAttachments(fx.newId(), ['r1'], ending._id, { liveOnly: true })).to.deep.equal([]);
+    });
+
+    it('pages expired temporary chats by (expiresAt, id); deleted, unexpired and ordinary chats are left out', async () => {
+      const org = fx.newId(), user = fx.newId();
+      // Long past, so chats other tests left behind sort after these.
+      const at = (ms: number) => ({ isTemporary: true, expiresAt: new Date(ms) });
+      const tied = [await open(org, user, at(1_000)), await open(org, user, at(1_000))].map((s) => s._id).sort();
+      const last = await open(org, user, at(2_000));
+      const deleted = await open(org, user, at(1_500));
+      await repo.softDelete(deleted._id, actor(org, user));
+      await open(org, user, at(Date.now() + 60_000));
+      await open(org, user);
+      const now = new Date();
+      const ours = async (after: { expiresAt: number; id: string } | null, limit = 10_000) =>
+        (await repo.listExpiredTemporary(now, after, limit)).filter((r) => r.orgId === org);
+      const all = await ours(null);
+      expect(all).to.deep.equal([
+        { id: tied[0], orgId: org, userId: user, expiresAt: 1_000 },
+        { id: tied[1], orgId: org, userId: user, expiresAt: 1_000 },
+        { id: last._id, orgId: org, userId: user, expiresAt: 2_000 },
+      ]);
+      expect((await ours(all[0]!)).map((r) => r.id)).to.deep.equal([tied[1], last._id]);
+      expect((await ours(all[0]!, 1)).map((r) => r.id)).to.deep.equal([tied[1]]);
+      expect(await ours(all[2]!)).to.deep.equal([]);
+    });
   });
 
   describe('the org a call runs as', () => {
