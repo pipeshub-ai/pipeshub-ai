@@ -8,6 +8,7 @@ import { requireScopes } from '../../../libs/middlewares/require-scopes.middlewa
 import { ValidationMiddleware } from '../../../libs/middlewares/validation.middleware';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
 import { createMulter } from '../../../libs/utils/multer.utils';
+import { requireLabsFlag } from '../../configuration_manager/utils/labs-flag';
 import { readStoredAiModelsConfig } from '../../configuration_manager/utils/util';
 import { AppConfig } from '../../tokens_manager/config/config';
 import {
@@ -57,6 +58,9 @@ import {
 // Buffered in memory only to forward it: the collection upload route enforces the platform's own size limit.
 const MAX_FILE_BYTES = 100 * 1024 * 1024;
 
+export const OPENAI_COMPATIBLE_API_DISABLED_MESSAGE =
+  'The OpenAI-compatible API is turned off for this workspace. An admin can turn it on in Workspace > Labs.';
+
 /**
  * OpenAI-compatible surface, mounted at `/api/v1/openai`: a client whose base
  * URL is `{origin}/api/v1/openai` lists the organization's configured chat
@@ -78,7 +82,17 @@ export function createOpenAICompatRouter(container: Container): Router {
       ? container.get<() => Promise<unknown>>('AiModelsReader')
       : () => readStoredAiModelsConfig(keyValueStoreService),
   };
-  const authenticate = authMiddleware.authenticate.bind(authMiddleware);
+  const signIn = authMiddleware.authenticate.bind(authMiddleware);
+  const apiOn = requireLabsFlag(
+    'ENABLE_OPENAI_COMPATIBLE_API',
+    OPENAI_COMPATIBLE_API_DISABLED_MESSAGE,
+    true,
+  );
+  // The flag is read after sign-in: a build with settings per workspace reads the caller's workspace.
+  const authenticate: RequestHandler = (req, res, next) =>
+    signIn(req, res, (error?: unknown) =>
+      error ? next(error) : void apiOn(req, res, next),
+    );
   const guards = [
     authenticate,
     requireScopes(OAuthScopeNames.CONVERSATION_CHAT),

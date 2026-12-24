@@ -1395,6 +1395,7 @@ const labsDecision = (save: {
   agentHarness?: unknown;
   dataRetention?: unknown;
   responseLanguage?: unknown;
+  defaultLanguage?: unknown;
 }): { decided: Record<string, unknown>; paths: string[] } => {
   const decided = Object.fromEntries(
     Object.entries(save).filter(([, value]) => value !== undefined),
@@ -1427,6 +1428,7 @@ export const setPlatformSettings =
         agentHarness,
         dataRetention,
         responseLanguage,
+        defaultLanguage,
         expected,
       } = req.body as PlatformSettingsSave;
       if (
@@ -1476,6 +1478,7 @@ export const setPlatformSettings =
         agentHarness,
         dataRetention,
         responseLanguage,
+        defaultLanguage,
       });
       const changed = await watchSetting(
         keyValueStoreService,
@@ -1494,6 +1497,7 @@ export const setPlatformSettings =
                 agentHarness,
                 dataRetention,
                 responseLanguage,
+                defaultLanguage,
                 expected,
               }),
             ),
@@ -1649,9 +1653,8 @@ export const getEffectivePlatformFeatureFlags =
     // booleans (no secrets), and non-admin UI (chat, agent builder, personal
     // pages) needs them to decide whether to render flag-gated features.
     try {
-      const { featureFlags } = await getPlatformSettingsFromStore(
-        keyValueStoreService,
-      );
+      const { featureFlags, defaultLanguage } =
+        await getPlatformSettingsFromStore(keyValueStoreService);
       for (const key of unavailableFlags(env).keys()) featureFlags[key] = false;
       if (!agentHarnessSwitchedOn(env)) {
         // ADR-OPS-06: the browser shows nothing of the harness; the fields stay for clients that read them.
@@ -1659,6 +1662,7 @@ export const getEffectivePlatformFeatureFlags =
           .status(200)
           .json({
             featureFlags: withoutHarnessFlags(featureFlags),
+            defaultLanguage,
             agentHarness: null,
             harnessReconcile: false,
             continuePrivately: false,
@@ -1690,6 +1694,7 @@ export const getEffectivePlatformFeatureFlags =
         .status(200)
         .json({
           featureFlags,
+          defaultLanguage,
           agentHarness,
           harnessReconcile,
           continuePrivately,

@@ -102,6 +102,21 @@ export interface AIServiceResponse {
   msg?: string;
 }
 
+/** The app's screen languages; keep in step with frontend/lib/i18n/supported-languages.ts. */
+export const SCREEN_LANGUAGES = [
+  'en-US',
+  'de-DE',
+  'es-ES',
+  'en-IN',
+  'hi-IN',
+  'ko-KR',
+  'zh-TW',
+  'zh-SG',
+  'zh-CN',
+  'cs-CZ',
+  'it-IT',
+] as const;
+
 // Platform feature flags (maintainable list)
 export interface PlatformFeatureFlagDef {
   key: string;
@@ -196,6 +211,20 @@ export const PLATFORM_FEATURE_FLAGS: PlatformFeatureFlagDef[] = [
     description:
       'Organize conversations, files, and instructions into dedicated project workspaces. Disable to hide Projects from the chat sidebar and workspace.',
     defaultEnabled: false,
+  },
+  {
+    key: 'ENABLE_TEMPORARY_CHAT',
+    label: 'Enable Temporary Chats',
+    description:
+      'Let people start a temporary chat that is not kept in their history and is deleted after a while. Disable to hide the option and reject new temporary chats; temporary chats already open keep working until they expire.',
+    defaultEnabled: true,
+  },
+  {
+    key: 'ENABLE_OPENAI_COMPATIBLE_API',
+    label: 'Enable OpenAI-compatible API',
+    description:
+      'Let people use PipesHub from tools that speak the OpenAI API (chat completions, responses, files, vector stores and projects under /api/v1/openai) with their own access token. Disable to reject every request there. The model list at /v1/models is not affected.',
+    defaultEnabled: true,
   },
   {
     key: 'ENABLE_CHAT_COMPARE',

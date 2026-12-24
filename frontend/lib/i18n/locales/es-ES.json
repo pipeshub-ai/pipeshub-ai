@@ -4243,6 +4243,11 @@
         "description": "El chat y el agente global responden en este idioma. Los agentes creados en Agent Builder mantienen sus propias instrucciones.",
         "default": "Igual que la pregunta (predeterminado)"
       },
+      "defaultLanguage": {
+        "title": "Idioma de pantalla predeterminado",
+        "description": "El idioma de la aplicación para quienes no han elegido el suyo. Cualquiera puede elegir otro idioma desde su menú.",
+        "none": "Sin definir (inglés)"
+      },
       "fileUploadLimitPlaceholder": "max. 1024",
       "callout": "Los cambios se aplican de inmediato a todas las subidas de archivos, incluidas las de Knowledge Hub y otras subidas controladas por el backend",
       "toasts": {

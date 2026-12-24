@@ -4265,6 +4265,11 @@
         "description": "聊天和全局智能体使用此语言回答。在 Agent Builder 中创建的智能体仍使用各自的指令。",
         "default": "与提问语言一致（默认）"
       },
+      "defaultLanguage": {
+        "title": "默认界面语言",
+        "description": "未自行选择语言的用户看到的应用语言。任何人都可以在菜单中选择其他语言。",
+        "none": "未设置（英语）"
+      },
       "fileUploadLimitPlaceholder": "最大 1024",
       "callout": "更改将立即应用于所有文件上传，包括 Knowledge Hub 及其他由后端强制执行的上传",
       "toasts": {

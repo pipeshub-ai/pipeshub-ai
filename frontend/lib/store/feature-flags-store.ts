@@ -6,6 +6,7 @@ import { immer } from 'zustand/middleware/immer';
 import { apiClient } from '@/lib/api/axios-instance';
 import { onSessionEnd } from '@/lib/api/session-cache';
 import { ErrorType, type ProcessedError } from '@/lib/api/api-error';
+import { useLanguageStore } from '@/lib/store/language-store';
 
 /** The server's harness rollout decision for this org; the UI never recomputes it. */
 export interface AgentHarnessRollout {
@@ -85,6 +86,7 @@ interface EffectiveFlagsResponse {
   continuePrivately?: unknown;
   engineRuns?: unknown;
   dataExplorer?: unknown;
+  defaultLanguage?: unknown;
 }
 
 /** One read: asked again on no answer (NO_ANSWER_RETRY_MS); a read that still fails falls back and retries later. */
@@ -164,6 +166,9 @@ export const useFeatureFlagsStore = create<FeatureFlagsStore>()(
             });
             attempt = 0;
             lastAnsweredAt = Date.now();
+            useLanguageStore
+              .getState()
+              .applyWorkspaceDefault(typeof data?.defaultLanguage === 'string' ? data.defaultLanguage : '');
           } catch {
             // Mark the load as finished rather than leaving `flags` null forever.
             // An indefinite `null` would permanently block pages that wait for
@@ -248,6 +253,8 @@ export const selectChatCompareEnabled = (s: FeatureFlagsStore) =>
 /** The prompt library (Beta) defaults to disabled; admins opt in from Labs. */
 export const selectPromptLibraryEnabled = (s: FeatureFlagsStore) =>
   s.flags?.ENABLE_PROMPT_LIBRARY === true;
+/** Temporary chats default to enabled; admins opt out from Labs. */
+export const selectTemporaryChatEnabled = (s: FeatureFlagsStore) => s.flags?.ENABLE_TEMPORARY_CHAT !== false;
 /** Skills default to enabled (Beta); admins opt out from Labs. */
 export const selectSkillsEnabled = (s: FeatureFlagsStore) => s.flags?.ENABLE_SKILLS !== false;
 /** User/org prompt context defaults to enabled; admins opt out from Labs. */

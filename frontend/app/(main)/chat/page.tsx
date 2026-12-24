@@ -99,6 +99,7 @@ import {
   selectApiToolsetsEnabled,
   selectAgentHarnessResumeEnabled,
   selectContinuePrivatelyEnabled,
+  selectTemporaryChatEnabled,
 } from '@/lib/store/feature-flags-store';
 import { ApiToolsetsApi } from '@/app/(main)/workspace/api-toolsets/api';
 import { buildApiActionGroups } from '@/chat/tool-groups';
@@ -320,6 +321,8 @@ function ChatContent() {
   const activeSlotIsTemp = useChatStore((s) =>
     s.activeSlotId ? s.slots[s.activeSlotId]?.isTemp ?? false : false
   );
+  // Off in Labs: no new temporary chat can start; one already open still shows its chip, so it can be closed.
+  const temporaryChatEnabled = useFeatureFlagsStore(selectTemporaryChatEnabled);
   const activeSlotIsTemporaryChat = useChatStore((s) =>
     s.activeSlotId ? s.slots[s.activeSlotId]?.isTemporaryChat ?? false : false
   );
@@ -1795,7 +1798,7 @@ function ChatContent() {
         )}
         panelToggle={<ContextButton slotId={activeSlotId} />}
         temporaryToggle={
-          !agentId && !projectId && (showNewChatView || activeSlotIsTemporaryChat) ? (
+          !agentId && !projectId && (activeSlotIsTemporaryChat || (showNewChatView && temporaryChatEnabled)) ? (
             activeSlotIsTemporaryChat ? (
               // On: a state chip in the temporary chat's orange, saying what this is; its × closes it.
               <Button

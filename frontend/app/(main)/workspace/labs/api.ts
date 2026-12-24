@@ -27,6 +27,8 @@ export interface PlatformSettingsPayload {
   notices?: { durableAgentDefault?: DurableDefaultNotice };
   /** English language name agents answer in; '' leaves agents to their own prompt. Absent on older servers. */
   responseLanguage?: string;
+  /** Screen language for people who have not chosen their own; '' for none. Absent on older servers. */
+  defaultLanguage?: string;
 }
 
 /** What a save sends: only what changed. A flag set to its release default follows that default again. */
@@ -36,8 +38,15 @@ export interface PlatformSettingsChanges {
   notices?: { durableAgentDefault: DurableDefaultChoice };
   /** '' clears the language. */
   responseLanguage?: string;
+  /** '' clears the default screen language. */
+  defaultLanguage?: string;
   /** What the page showed for each setting sent (UX2): the server refuses a save over someone else's newer choice. */
-  expected?: { featureFlags?: Record<string, boolean>; fileUploadMaxSizeBytes?: number; responseLanguage?: string };
+  expected?: {
+    featureFlags?: Record<string, boolean>;
+    fileUploadMaxSizeBytes?: number;
+    responseLanguage?: string;
+    defaultLanguage?: string;
+  };
 }
 
 /** The server's reason code when someone else changed a setting this save decides (UX2). */

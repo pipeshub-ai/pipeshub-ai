@@ -29,6 +29,7 @@ import { useToastStore } from '@/lib/store/toast-store';
 import { describeFailure, isUntoldFailure } from '@/lib/api/error-description';
 import { labsChanges, useLabsStore } from './store';
 import { RESPONSE_LANGUAGES } from './response-languages';
+import { SUPPORTED_LANGUAGES } from '@/lib/i18n/supported-languages';
 
 // Radix Select items cannot have an empty value, so "no language set" travels as this.
 const NO_LANGUAGE = '__none__';
@@ -310,6 +311,7 @@ export default function LabsPage() {
   const setFileSizeLimitMb = useLabsStore((s) => s.setFileSizeLimitMb);
   const setFlagValue = useLabsStore((s) => s.setFlagValue);
   const setResponseLanguage = useLabsStore((s) => s.setResponseLanguage);
+  const setDefaultLanguage = useLabsStore((s) => s.setDefaultLanguage);
   const resetFlag = useLabsStore((s) => s.resetFlag);
   const overrides = useLabsStore((s) => s.overrides);
   const setForm = useLabsStore((s) => s.setForm);
@@ -401,6 +403,7 @@ export default function LabsPage() {
             featureFlags,
             resets: [],
             responseLanguage: settings?.responseLanguage ?? '',
+            defaultLanguage: settings?.defaultLanguage ?? '',
           },
           flags,
           settings?.featureFlagOverrides ?? {},
@@ -452,6 +455,7 @@ export default function LabsPage() {
               fileUploadMaxSizeBytes: mbToBytes(Number(form.fileSizeLimitMb)),
               featureFlags: form.featureFlags,
               responseLanguage: form.responseLanguage,
+              defaultLanguage: form.defaultLanguage,
             }
           : labsChanges(form, savedForm, availableFlags, savedFileUploadBytes),
         replacing,
@@ -682,6 +686,44 @@ export default function LabsPage() {
                       {RESPONSE_LANGUAGES.map((language) => (
                         <Select.Item key={language.value} value={language.value}>
                           {language.label}
+                        </Select.Item>
+                      ))}
+                    </Select.Content>
+                  </Select.Root>
+                </Flex>
+              </SettingsSection>
+            </Box>
+
+            {/* ── Default Screen Language Section ── */}
+            <Box data-testid="labs-default-language" style={{ marginBottom: 'var(--space-5)' }}>
+              <SettingsSection>
+                <Flex align="center" justify="between" gap="4" style={{ width: '100%' }}>
+                  <Box style={{ flex: 1 }}>
+                    <Text size="2" weight="medium" style={{ color: 'var(--slate-12)', display: 'block' }}>
+                      {t('workspace.labs.defaultLanguage.title', 'Default screen language')}
+                    </Text>
+                    <Text size="1" style={{ color: 'var(--slate-11)', display: 'block', marginTop: 2, lineHeight: '16px', fontWeight: 300 }}>
+                      {t(
+                        'workspace.labs.defaultLanguage.description',
+                        "The app's language for people who have not chosen their own. Anyone can still pick another language from their menu."
+                      )}
+                    </Text>
+                  </Box>
+                  <Select.Root
+                    value={form.defaultLanguage || NO_LANGUAGE}
+                    onValueChange={(value) => setDefaultLanguage(value === NO_LANGUAGE ? '' : value)}
+                  >
+                    <Select.Trigger
+                      aria-label={t('workspace.labs.defaultLanguage.title', 'Default screen language')}
+                      style={{ width: 220, flexShrink: 0 }}
+                    />
+                    <Select.Content>
+                      <Select.Item value={NO_LANGUAGE}>
+                        {t('workspace.labs.defaultLanguage.none', 'Not set (English)')}
+                      </Select.Item>
+                      {Object.values(SUPPORTED_LANGUAGES).map((language) => (
+                        <Select.Item key={language.value} value={language.value}>
+                          {language.menuName}
                         </Select.Item>
                       ))}
                     </Select.Content>

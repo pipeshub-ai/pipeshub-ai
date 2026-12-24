@@ -24154,6 +24154,11 @@ components:
           maxLength: 64
           description: Language the chat assistant and the global agent answer in (agents built in Agent Builder keep their own instructions), as an English name such as `Hindi`. Empty leaves each agent to its own prompt and the language of the question.
           example: Hindi
+        defaultLanguage:
+          type: string
+          enum: ['', en-US, de-DE, es-ES, en-IN, hi-IN, ko-KR, zh-TW, zh-SG, zh-CN, cs-CZ, it-IT]
+          description: Screen language of the app for people who have not chosen their own. Empty leaves the app's default (English).
+          example: hi-IN
         featureFlags:
           type: object
           additionalProperties:
@@ -24167,6 +24172,8 @@ components:
             - ENABLE_ACTIONS: Allow agents to use toolset actions and show Actions management in the UI
             - ENABLE_VECTOR_STORE_REBUILD: Allow admins to clean up and reindex the vector store
             - ENABLE_PROJECTS: Organize conversations, files and instructions into project workspaces (default: false)
+            - ENABLE_TEMPORARY_CHAT: Let people start temporary chats; off refuses new ones with 403 (default: true)
+            - ENABLE_OPENAI_COMPATIBLE_API: Serve the OpenAI-compatible API under /api/v1/openai; off refuses every request there with 403 (default: true)
             - ENABLE_CHAT_COMPARE: Let users send one question to two models and choose the better answer (default: false)
             - ENABLE_SKILLS: Allow users to create, import and manage Skills (SKILL.md packages) and let agents load them (default: true)
             - ENABLE_SOFT_DELETE: Move records a connector sync finds deleted at the source to the trash instead of removing them at once; deleting from a collection is always permanent (default: true)
@@ -25112,7 +25119,8 @@ components:
           type: string
           description: |
             Unique feature flag key. Current keys: ENABLE_MCP, ENABLE_API_TOOLSETS, ENABLE_ACTIONS,
-            ENABLE_VECTOR_STORE_REBUILD, ENABLE_PROJECTS, ENABLE_CHAT_COMPARE, ENABLE_SKILLS, ENABLE_SOFT_DELETE,
+            ENABLE_VECTOR_STORE_REBUILD, ENABLE_PROJECTS, ENABLE_TEMPORARY_CHAT, ENABLE_OPENAI_COMPATIBLE_API,
+            ENABLE_CHAT_COMPARE, ENABLE_SKILLS, ENABLE_SOFT_DELETE,
             ENABLE_NAMED_ENTITY_EXTRACTION, ENABLE_ARTIFACT_WRITE,
             ENABLE_ARTIFACT_READ_SHADOW, ENABLE_ARTIFACT_READ, ENABLE_USER_CONTEXT, ENABLE_RECORD_PREVIEW_CACHE,
             ENABLE_KH_SCOPE_LISTING, KNOWLEDGE_GRAPH_TOOLS, KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES,
@@ -34075,6 +34083,9 @@ paths:
         model `id` as `model` to `/openai/chat/completions` or
         `/openai/responses`; the chat then runs PipesHub's assistant with that
         model.
+
+        Every `/openai/...` route answers 403 while an admin has turned off
+        `ENABLE_OPENAI_COMPATIBLE_API` in Labs (on by default).
 
         The `id` is the model name (`gpt-5`). A name configured under more than
         one provider is listed as `provider/name` (`azureOpenAI/gpt-5`), and as
@@ -91346,6 +91357,8 @@ paths:
         - ENABLE_SKILLS: Enable Skills — SKILL.md packages agents can load (default: true)
         - ENABLE_USER_CONTEXT: Include user name, email, and organization in default assistant / Universal Agent system prompts (default: true)
         - ENABLE_PROJECTS: Enable Projects — project workspaces for conversations, files and instructions (default: false)
+        - ENABLE_TEMPORARY_CHAT: Temporary chats; off refuses new ones (default: true)
+        - ENABLE_OPENAI_COMPATIBLE_API: The OpenAI-compatible API under /api/v1/openai; off refuses every request there (default: true)
         - ENABLE_CHAT_COMPARE: Compare models in chat — one question answered by two models side by side (default: false)
         - ENABLE_SOFT_DELETE: Move records a connector sync finds deleted at the source to the trash instead of removing them at once; deleting from a collection is always permanent (default: true)
         - ENABLE_AGENT_HARNESS: Use the durable agent harness for new chats (default: true since DUR3)
@@ -91397,6 +91410,11 @@ paths:
                   maxLength: 64
                   description: Language the chat assistant and the global agent answer in (agents built in Agent Builder keep their own instructions), as an English name such as `Hindi`. Left out keeps the stored language; an empty string clears it, so each agent follows its own prompt and the language of the question.
                   example: Hindi
+                defaultLanguage:
+                  type: string
+                  enum: ['', en-US, de-DE, es-ES, en-IN, hi-IN, ko-KR, zh-TW, zh-SG, zh-CN, cs-CZ, it-IT]
+                  description: Screen language of the app for people who have not chosen their own. Left out keeps the stored value; an empty string clears it. Another value is refused with 400.
+                  example: hi-IN
                 featureFlags:
                   type: object
                   additionalProperties:
@@ -91425,6 +91443,12 @@ paths:
                     fileUploadMaxSizeBytes:
                       type: integer
                       minimum: 1
+                    responseLanguage:
+                      type: string
+                      maxLength: 64
+                    defaultLanguage:
+                      type: string
+                      maxLength: 16
             examples:
               default30MB:
                 summary: Default settings (30MB limit)
@@ -91719,6 +91743,10 @@ paths:
                       ENABLE_VECTOR_STORE_REBUILD: false
                       ENABLE_SKILLS: true
                       ENABLE_USER_CONTEXT: true
+                  defaultLanguage:
+                    type: string
+                    description: The org's default screen language (a code such as `hi-IN`), which the app uses for a person who has not chosen their own; empty when none is set.
+                    example: hi-IN
                   agentHarness:
                     type: object
                     nullable: true

@@ -6,6 +6,7 @@ import {
   storageTypes,
 } from '../constants/constants';
 import { REASONING_EFFORT_VALUES } from '../../enterprise_search/constants/constants';
+import { SCREEN_LANGUAGES } from '../constants/constants';
 import {
   resolveS3Credentials,
   S3_PARTIAL_CREDENTIALS_MESSAGE,
@@ -398,6 +399,7 @@ export const platformSettingsSchema = z.object({
         featureFlags: z.record(z.string(), z.boolean()).optional(),
         fileUploadMaxSizeBytes: z.number().int().positive().optional(),
         responseLanguage: z.string().trim().max(64).optional(),
+        defaultLanguage: z.string().max(16).optional(),
       })
       .strict()
       .optional()
@@ -429,6 +431,12 @@ export const platformSettingsSchema = z.object({
       .optional()
       .describe(
         'Language agents answer in, e.g. "Hindi"; empty clears it, left out keeps the stored value',
+      ),
+    defaultLanguage: z
+      .enum(['', ...SCREEN_LANGUAGES])
+      .optional()
+      .describe(
+        'Screen language for people who have not chosen their own, e.g. "hi-IN"; empty clears it, left out keeps the stored value',
       ),
   }),
 });
