@@ -22,6 +22,7 @@ from harness_core.context.notes import (
     resolved_items,
     resolved_note_message,
 )
+from harness_core.context.quoted_selection import split_quoted_selection
 from harness_core.context.types import Attribution, HistoryItem
 from harness_core.contracts import canonical_json, validate_contract
 from harness_core.contracts.generated.labels import Labels
@@ -505,8 +506,11 @@ class TranscriptRenderer:
         return HistoryItem(first_seq=run.first_seq, last_seq=run.last_seq, messages=tuple(messages))
 
     async def _passed(self, turn: _PassedTurn) -> HistoryItem:
-        """A turn whose label passed: its question and its final answer's text, nothing it read or called."""
-        question = (await self.blob(turn.question)).decode("utf-8") if turn.question is not None else ""
+        """A turn whose label passed: its question in the asker's own words, without an excerpt it quotes, and its
+        final answer's text, nothing it read or called."""
+        question = ""
+        if turn.question is not None:
+            question = split_quoted_selection((await self.blob(turn.question)).decode("utf-8")).question.strip()
         answer = ""
         if turn.answer is not None:
             answer = text_of(decode_assistant(await self.blob(turn.answer.message_ref))).strip()

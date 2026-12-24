@@ -22,7 +22,7 @@ export interface PreferencesWorld {
 /** What a chat's hand-over leaves of its choices, on both stores: no repository, twice over; other chats keep theirs. */
 export async function handOverClearsRepository(
   { store, orgId, users: [bob, ann], session }: Omit<PreferencesWorld, 'stranger'>,
-  transfer: (sessionId: string, from: string, to: string) => Promise<number>,
+  transfer: (sessionId: string, from: string, to: string) => Promise<string[]>,
 ): Promise<void> {
   const [moved, kept, none] = [await session(), await session(), await session()];
   const chosenBy = (name: string) => ({ url: `https://github.com/acme/${name}`, toolsetInstanceId: `ti-${name}` });
@@ -30,10 +30,10 @@ export async function handOverClearsRepository(
     await store.writeSession(orgId, sessionId, 'codex');
     await store.writeSessionRepository(orgId, sessionId, chosenBy('bob'));
   }
-  expect(await transfer(moved, ann, bob), 'not hers to hand over').to.equal(0);
+  expect(await transfer(moved, ann, bob), 'not hers to hand over').to.deep.equal([]);
   expect(await store.readSessionRepository(orgId, moved)).to.deep.equal(chosenBy('bob'));
 
-  expect(await transfer(moved, bob, ann)).to.equal(1);
+  expect(await transfer(moved, bob, ann)).to.deep.equal([moved]);
   expect(await store.readSessionRepository(orgId, moved)).to.equal(null);
   expect(await store.readSession(orgId, moved)).to.equal('codex');
   expect(await store.readSessionRepository(orgId, kept)).to.deep.equal(chosenBy('bob'));
@@ -41,9 +41,9 @@ export async function handOverClearsRepository(
   expect(await store.readSessionRepository(orgId, moved)).to.deep.equal(chosenBy('ann'));
 
   // Back with its first owner: not the choice of the one between.
-  expect(await transfer(moved, ann, bob)).to.equal(1);
+  expect(await transfer(moved, ann, bob)).to.deep.equal([moved]);
   expect(await store.readSessionRepository(orgId, moved)).to.equal(null);
-  expect(await transfer(none, bob, ann), 'a chat with no choices').to.equal(1);
+  expect(await transfer(none, bob, ann), 'a chat with no choices').to.deep.equal([none]);
   expect(await store.readSessionRepository(orgId, none)).to.equal(null);
 }
 

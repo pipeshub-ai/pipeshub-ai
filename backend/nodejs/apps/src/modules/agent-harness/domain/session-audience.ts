@@ -186,26 +186,27 @@ export function projectHistoryTurns(
 
 /**
  * The one projection rule (SS2, SS3): `own` items mapped by `keep`, each run
- * of consecutive foreign items replaced once by `stub()`.
+ * of consecutive foreign items replaced once by `stub(run)`.
  */
 export function projectTurns<T, U>(
   items: readonly T[],
   isOwn: (item: T) => boolean,
   keep: (item: T) => U,
-  stub: () => U[],
+  stub: (run: readonly T[]) => U[],
 ): U[] {
   const projected: U[] = [];
-  let inForeign = false;
+  let run: T[] = [];
+  const closeRun = (): void => {
+    if (run.length > 0) projected.push(...stub(run));
+    run = [];
+  };
   for (const item of items) {
     if (isOwn(item)) {
+      closeRun();
       projected.push(keep(item));
-      inForeign = false;
-      continue;
-    }
-    if (inForeign) continue;
-    projected.push(...stub());
-    inForeign = true;
+    } else run.push(item);
   }
+  closeRun();
   return projected;
 }
 

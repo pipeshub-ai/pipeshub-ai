@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -13,6 +14,7 @@ from app.modules.authz.shared_chat_files import closed_chat_files
 from app.services.artifact_registry.access import reader_edge
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.utils.chat_helpers import accessible_node_ids
+from tests.support.log_capture import assert_not_logged, logged_line
 from tests.support.shared_chats import SharedChats
 
 ORG, OTHER_ORG = "org-1", "org-2"
@@ -153,9 +155,8 @@ async def test_an_undecided_file_is_left_out_of_a_list_and_is_an_error_to_open(
     with caplog.at_level("WARNING"):
         found = await provider.check_access(CAROL, ORG, node_ids=[FILE, MADE], virtual_record_ids=[f"v-{FILE}"])
     assert (found.node_ids, found.records_by_vrid, found.undecided) == ({MADE}, {}, {FILE})
-    [line] = [r.getMessage() for r in caplog.records if "too many chats" in r.getMessage()]
-    assert line.endswith(": 1")
-    assert not any(name in line for name in (FILE, "u-carol", "u-bob", ORG))
+    assert logged_line(caplog.records, logging.WARNING, "too many chats").getMessage().endswith(": 1")
+    assert_not_logged(caplog.records, FILE, "u-carol", "u-bob", ORG)
     assert await provider.filter_accessible_record_ids([FILE, MADE], "u-carol", ORG) == {MADE}
 
     assert found.opens(MADE)

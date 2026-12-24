@@ -44,6 +44,7 @@ import {
 } from '../../../src/libs/repositories/agent-harness/workspace/pg';
 import { inPgDurableTransaction } from '../../../src/libs/repositories/agent-harness/durable-transaction/pg';
 import { newObjectId } from '../../../src/libs/repositories/ids';
+import { SHARE_ROW_TABLE } from '../../support/edition-stores';
 import type { Tx } from '../../../src/libs/repositories/uow';
 import { AuditedJournalStore } from '../../../src/modules/agent-harness/application/audited-journal-store';
 import { JournalService } from '../../../src/modules/agent-harness/application/journal-service';
@@ -202,7 +203,7 @@ for (const bin of pgBins()) {
           },
           unshare: async (sessionId, userId) => {
             await stack.admin((c) =>
-              c.query(`DELETE FROM conversation.chat_session_members WHERE session_id = $1 AND user_id = $2`, [
+              c.query(`DELETE FROM ${SHARE_ROW_TABLE} WHERE session_id = $1 AND user_id = $2`, [
                 sessionId,
                 userId,
               ]),
