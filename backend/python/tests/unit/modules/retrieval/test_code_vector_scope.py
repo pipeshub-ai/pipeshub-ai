@@ -41,17 +41,33 @@ from tests.unit.modules.retrieval.test_narrow_access_fallback import (
     _service as _base_service,
 )
 
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+# The container arms need the container filter on: the imported helpers do not bring the other module's marks with them.
+pytestmark = pytest.mark.usefixtures("container_filter_on")
+_graphs: list[tuple[Any, Any]] = []
+
+
+@pytest.fixture(autouse=True)
+def _every_search_asked_for_containers() -> Iterator[None]:
+    """Each arm takes the route it names: the store serves containers (the container path) or declines them (the record-id
+    path), and either way it is asked before the vector store is. A search that never asks has lost the route its arm names."""
+    _graphs.clear()
+    yield
+    for store, graph in _graphs:
+        if store.requests:
+            graph.get_accessible_containers.assert_awaited()
+
 
 def _service(store: Any, graph: Any, *, containers: bool = True, marked: bool = True) -> Any:  # noqa: ANN401
     """The service of the other retrieval tests, its configuration service saying whether the symbol points are marked (default: they are)."""
     service = _base_service(store, graph, containers=containers)
     service.config_service = AsyncMock()
     service.config_service.get_config = AsyncMock(return_value=marked)
+    _graphs.append((store, graph))
     return service
 
-
-if TYPE_CHECKING:
-    from collections.abc import Iterator
 
 READABLE_CODE, OTHER_CODE = "code-a", "code-b"
 TEXT, TABLE = "text-a", "table-a"

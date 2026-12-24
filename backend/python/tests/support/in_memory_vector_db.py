@@ -32,6 +32,7 @@ from app.services.vector_db.filters import (
     forbid_org_in_payload,
     is_missing,
     keep_org_in_overwrite,
+    nested_payload_parts,
     require_filter_org,
     split_metadata_keys,
 )
@@ -403,4 +404,9 @@ class InMemoryVectorDBService(IVectorDBService):
         forbid_org_in_payload(payload)
         for point in self._points(collection_name).values():
             if _passes(point.payload, filter):
-                point.payload.update(copy.deepcopy(payload))
+                # A dotted key is a path, merged into the object it names, as on the real stores.
+                for parent, part in nested_payload_parts(copy.deepcopy(payload)):
+                    target = point.payload
+                    for key in (parent.split(".") if parent else ()):
+                        target = target.setdefault(key, {})
+                    target.update(part)
