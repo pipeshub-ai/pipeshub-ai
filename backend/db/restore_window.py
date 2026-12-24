@@ -11,9 +11,11 @@ Credentials (environment): ``PG_ADMIN_URL`` (CREATEROLE: switches logins), ``PG_
 ``PG_BACKUP_URL`` (reads the rows ``kernel.backup_allows`` admits, all of them here, to prove emptiness and to find the org tables'
 sequence maxima, which the migrator reads for global tables;
 an org it may not read is refused, not taken as empty), ``PG_RESTORE_PASSWORD``
-(the restore login's password for this window). ``export [--org <id>] --dir <d>`` (migrate and backup credentials) writes one CSV per table with
-ONLY that org's rows; ``load [--org <id>] --dir <d>`` (``PG_RESTORE_URL``) inserts them in key order and refuses, loudly and before
-inserting, a file holding another org's rows: a multi-row INSERT with one foreign row is rejected whole by the database.
+(the restore login's password for this window). ``export [--org <id>] --dir <d>`` (migrate and backup credentials) writes one CSV per table
+that holds that org's rows, with ONLY those rows; ``load [--org <id>] --dir <d>`` (``PG_RESTORE_URL``) inserts them in key order and refuses,
+loudly and before inserting, a file holding another org's rows: a multi-row INSERT with one foreign row is rejected whole by the database.
+A listed table this database does not have is skipped while its file is empty and refused once it holds rows. The graph store move's
+bookkeeping (schema ``migration``) is never exported, loaded, checked for emptiness or sequenced.
 An install has one org, so ``export`` and ``load`` default to it: the only org with rows (``export``) or the only org in the
 files (``load``); with none or several, they refuse and ask for ``--org``. ``open`` always needs ``--org``: its target is empty.
 """
@@ -120,6 +122,18 @@ def _backup_snapshot(migrate: psycopg.Connection, backup: psycopg.Connection, or
         yield
 
 
+# store-move bookkeeping is install state, not org data: its rows name keys in this install's source store
+_INSTALL_STATE_SCHEMA = "migration"
+_ORG_TABLES = ("SELECT g.rel::text, n.nspname, c.relname FROM kernel.rls_registry g JOIN pg_class c ON c.oid = g.rel "
+               "JOIN pg_namespace n ON n.oid = c.relnamespace WHERE g.class NOT IN ('global', 'internal') AND n.nspname <> %s ORDER BY 1")
+_PLAIN_TABLE = re.compile(r"[a-z_][a-z0-9_$]*\.[a-z_][a-z0-9_$]*")
+
+
+def _org_tables(migrate: psycopg.Connection) -> list[tuple[str, str, str]]:
+    """The registered org-scoped tables (registry spelling, schema, name), the store-move bookkeeping left out."""
+    return migrate.execute(_ORG_TABLES, (_INSTALL_STATE_SCHEMA,)).fetchall()
+
+
 WINDOW_LOCK = "pipeshub:restore_window"
 _WINDOW_BUSY = "another load, sequences or close is running on this window; run it again when it has finished"
 
@@ -167,9 +181,7 @@ def open_window(admin: psycopg.Connection, migrate: psycopg.Connection, backup: 
             time.sleep(0.1)
         else:
             raise Refused(f"{left} application session(s) could not be disconnected")
-        rels = migrate.execute(
-            "SELECT g.rel::text, n.nspname, c.relname FROM kernel.rls_registry g JOIN pg_class c ON c.oid = g.rel "
-            "JOIN pg_namespace n ON n.oid = c.relnamespace WHERE g.class NOT IN ('global', 'internal') ORDER BY 1").fetchall()
+        rels = _org_tables(migrate)
         with _backup_snapshot(migrate, backup, org):        # the check again, with every emptiness probe
             for rel, schema, name in rels:
                 # identifiers composed with psycopg.sql.Identifier; values are parameters
@@ -196,8 +208,9 @@ def restore_sequences(migrate: psycopg.Connection, backup: psycopg.Connection) -
             "JOIN pg_depend d ON d.objid = s.oid AND d.classid = 'pg_class'::regclass AND d.refclassid = 'pg_class'::regclass "
             "AND d.deptype IN ('a', 'i') JOIN pg_attribute a ON a.attrelid = d.refobjid AND a.attnum = d.refobjsubid "
             "JOIN pg_class t ON t.oid = d.refobjid JOIN pg_namespace tn ON tn.oid = t.relnamespace "
-            "JOIN pg_namespace n ON n.oid = s.relnamespace WHERE s.relkind = 'S' AND n.nspname NOT IN ('kernel', 'pg_catalog') "
-            "AND NOT EXISTS (SELECT 1 FROM kernel.rls_registry g WHERE g.rel = d.refobjid AND g.class = 'internal') ORDER BY 1").fetchall()
+            "JOIN pg_namespace n ON n.oid = s.relnamespace WHERE s.relkind = 'S' AND n.nspname NOT IN ('kernel', 'pg_catalog') AND tn.nspname <> %s "
+            "AND NOT EXISTS (SELECT 1 FROM kernel.rls_registry g WHERE g.rel = d.refobjid AND g.class = 'internal') ORDER BY 1",
+            (_INSTALL_STATE_SCHEMA,)).fetchall()
         window = migrate.execute("SELECT org FROM kernel.restore_window").fetchone()
         if window is None:
             raise Refused("no restore window is open")
@@ -237,9 +250,10 @@ def close_window(admin: psycopg.Connection, migrate: psycopg.Connection, *, aban
 
 
 def export_org(migrate: psycopg.Connection, backup: psycopg.Connection, org: str, directory: Path) -> list[str]:
-    """Write one CSV per registered org-scoped table holding ONLY ``org``'s rows, parents before children, plus ``order.txt``, all read in
-    one REPEATABLE READ snapshot."""
-    tables = [r[0] for r in migrate.execute("SELECT rel::text FROM kernel.rls_registry WHERE class NOT IN ('global', 'internal')")]
+    """Write one CSV per registered org-scoped table that holds ``org``'s rows, with ONLY those rows, parents before children, plus
+    ``order.txt``, all read in one REPEATABLE READ snapshot. A table without the org's rows is left out, so a destination that lacks it
+    still loads the export."""
+    tables = [r[0] for r in _org_tables(migrate)]
     deps = {t: set() for t in tables}
     for child, parent in migrate.execute(
             "SELECT conrelid::regclass::text, confrelid::regclass::text FROM pg_constraint WHERE contype = 'f' AND conparentid = 0"):
@@ -255,7 +269,8 @@ def export_org(migrate: psycopg.Connection, backup: psycopg.Connection, org: str
             del deps[t]
     # one snapshot for every table: derived rows (counters, term frequencies) must agree with the rows they are derived from
     with _backup_snapshot(migrate, backup, org):
-        if not any(backup.execute(sql.SQL("SELECT 1 FROM {} WHERE org_id = %s LIMIT 1").format(sql.SQL(t)), (org,)).fetchone() for t in ordered):
+        ordered = [t for t in ordered if backup.execute(sql.SQL("SELECT 1 FROM {} WHERE org_id = %s LIMIT 1").format(sql.SQL(t)), (org,)).fetchone()]
+        if not ordered:
             raise Refused(f"{org} has no rows in any table; nothing to export")
         directory.mkdir(parents=True, exist_ok=True)
         for t in ordered:
@@ -279,7 +294,7 @@ def sole_org(migrate: psycopg.Connection, backup: psycopg.Connection) -> str:
     with _rule_unchanged(migrate) as rule:
         if rule[2].strip() != "SELECT true":
             raise Refused("the backup read rule (kernel.backup_allows) is not the default, so an org it hides would look absent; pass --org")
-        for (rel,) in migrate.execute("SELECT rel::text FROM kernel.rls_registry WHERE class NOT IN ('global', 'internal') ORDER BY 1").fetchall():
+        for rel, _, _ in _org_tables(migrate):
             found |= {r[0] for r in backup.execute(sql.SQL("SELECT DISTINCT org_id FROM {} LIMIT 2").format(sql.SQL(rel))).fetchall()}
             if len(found) > 1:
                 raise Refused(f"more than one org has rows ({', '.join(sorted(found))}); pass --org")
@@ -346,18 +361,28 @@ def restore_rows(restore: psycopg.Connection, migrate: psycopg.Connection, org: 
 
 def load_org(restore: psycopg.Connection, migrate: psycopg.Connection, org: str, directory: Path, registered: set[str]) -> dict[str, int]:
     """Load what ``export_org`` wrote, in order, in ONE transaction: either every table is loaded or none is. Every file is
-    checked first: a table name that is not in ``registered`` (the registry's own spelling) or a file holding another org's
-    rows fails the whole load before anything is inserted. File contents never reach SQL as identifiers."""
+    checked first: a missing file, a table name that is not in ``registered`` (the registry's own spelling) and whose file holds
+    rows, or a file holding another org's rows fails the whole load before anything is inserted. A name not in ``registered`` opens
+    a file only when it is a plain ``schema.table``, and its empty file is skipped (older exports list every org table, empty or not).
+    File contents never reach SQL as identifiers."""
     files = {}
     for table in (directory / "order.txt").read_text(encoding="utf-8").split():
-        if table not in registered:
+        if table not in registered and not _PLAIN_TABLE.fullmatch(table):
             raise Refused(f"{table!r} is not a registered table; nothing was inserted")
-        with (directory / f"{table}.csv").open(newline="", encoding="utf-8") as f:
+        path = directory / f"{table}.csv"
+        if not path.is_file():
+            raise Refused(f"{table}: {path.name} is missing; nothing was inserted")
+        with path.open(newline="", encoding="utf-8") as f:
             reader = csv.reader(f)
             columns = next(reader)
-            files[table] = (columns, [[None if v == "\\N" else v for v in r] for r in reader])
+            rows = [[None if v == "\\N" else v for v in r] for r in reader]
+        if table not in registered:
+            if rows:
+                raise Refused(f"{table!r} is not a registered table and its file holds rows (migrate this database first); nothing was inserted")
+            continue
+        files[table] = (columns, rows)
         at = columns.index("org_id")
-        if foreign := sorted({r[at] or "" for r in files[table][1] if r[at] != org}):
+        if foreign := sorted({r[at] or "" for r in rows if r[at] != org}):
             raise Refused(f"{table}: rows belong to other orgs ({foreign}); nothing was inserted")
     with _loading(restore, migrate, org):
         return {table: restore_rows(restore, migrate, org, table, columns, rows) for table, (columns, rows) in files.items()}
@@ -411,7 +436,7 @@ def main(argv: list[str]) -> int:
                 org = opts.get("--org") or org_in_files(directory)
                 with _connect("PG_MIGRATE_URL") as migrate:
                     _check_org(migrate, org)
-                    registered = {r[0] for r in migrate.execute("SELECT rel::text FROM kernel.rls_registry WHERE class NOT IN ('global', 'internal')")}
+                    registered = {r[0] for r in _org_tables(migrate)}
                     with _connect("PG_RESTORE_URL") as restore:
                         counts = load_org(restore, migrate, org, directory, registered)
                 print("loaded " + ", ".join(f"{t}={n}" for t, n in counts.items()))
