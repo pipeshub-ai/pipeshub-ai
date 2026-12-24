@@ -271,7 +271,8 @@ def graph_status(state: BuildState | None) -> GraphStatus:
         return GraphStatus(state.outcome)
     if state.last_build is None:
         return GraphStatus.NEVER_BUILT
-    return GraphStatus.STALE if state.pending else GraphStatus.READY
+    # Edges resolved by other rules are stale until the full rebuild the reconciler owes them runs.
+    return GraphStatus.STALE if state.pending or state.build_version != EDGE_RULES_VERSION else GraphStatus.READY
 
 
 async def reported_graph_status(graph_provider: IGraphDBProvider, org_id: str, record_group_id: str,
