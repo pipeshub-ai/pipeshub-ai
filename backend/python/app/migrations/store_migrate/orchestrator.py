@@ -21,6 +21,7 @@ from app.migrations.store_migrate.machine import (
     Mode,
     Position,
     State,
+    can_move,
     docs_decision,
     move,
     on_failure,
@@ -38,7 +39,8 @@ MAX_TRIES = 3                      # a step that fails this often in a row block
 # line: the line's write and read (milliseconds), a stall of either process's event loop or garbage collector (seconds), and a step
 # of the wall clock both read (seconds). The cut-over's budget starts when it froze, after the run set its deadline, so the freeze
 # itself is extra slack. Too small a margin is safe, only slower: a flip that comes too late is refused, the cut-over unfreezes,
-# and the run counts a try and goes round again.
+# and the run counts a try and goes round again. The window also covers the cut-over's drain before its freeze (up to its
+# ``--drain-wait``, 300 s by default), which spends window time with nothing frozen yet: safe, only less time for the final steps.
 FREEZE_MARGIN_S = 15.0
 
 _VERB = {
@@ -132,15 +134,17 @@ def _flag(progress: dict[str, Any], key: str) -> bool:
     return v
 
 
-def _check_row(g: dict[str, Any], mode: Mode) -> None:
+def _check_row(g: dict[str, Any], p: Position) -> None:
     """The rest of the row the orchestrator reads: the step in hand, the tries, the window's deadline and the docs epoch."""
-    if mode is Mode.ONLINE and type(g.get("docs_epoch")) is not int:       # without it a resumed run would follow anyone's flip
+    if p.mode is Mode.ONLINE and type(g.get("docs_epoch")) is not int:       # without it a resumed run would follow anyone's flip
         raise TypeError(f"an online run's docs_epoch is {g.get('docs_epoch')!r}, not the store epoch its flip sets")
     entering = g.get("entering")
     if entering is not None:
         if not isinstance(entering, dict):
             raise TypeError(f"entering is {entering!r}, not a position")
-        Position(mode, State(entering["state"]), _flag(entering, "docs_flipped"), _flag(entering, "graph_switched"))
+        to = State(entering["state"])
+        if not can_move(p, to, docs_flipped=_flag(entering, "docs_flipped"), graph_switched=_flag(entering, "graph_switched")):
+            raise ValueError(f"entering {entering!r} is not a step from {p.state}")
     tries = g.get("tries", {})
     if not isinstance(tries, dict) or any(not isinstance(k, str) or type(v) is not int or v < 0 for k, v in tries.items()):
         raise TypeError(f"tries is {tries!r}, not counts by step")
@@ -156,7 +160,7 @@ def load_position(run: Run) -> Position:
         blocked, mode = g.get("blocked_at"), Mode(g["mode"])
         p = Position(mode, State(g["state"]), _flag(g, "docs_flipped"), _flag(g, "graph_switched"),
                      None if blocked is None else State(blocked))
-        _check_row(g, mode)
+        _check_row(g, p)
         return p
     except (KeyError, ValueError, TypeError) as e:
         saved = {k: g.get(k) for k in ("mode", "state", "docs_flipped", "graph_switched", "blocked_at", "docs_epoch", "entering",
@@ -171,11 +175,12 @@ class Orchestrator:
     """Drives one run, led by this process (the store attached it). ``stages`` come with the document store's first."""
 
     def __init__(self, store: RunStore, run: Run, stages: Sequence[Stage], *, switch_graph: Callable[[Run], Awaitable[None]],
-                 window_s: float = 900.0, retry_every: float = 5.0, now: Callable[[], float] = time.time,
+                 window_s: float | None = None, retry_every: float = 5.0, now: Callable[[], float] = time.time,
                  sleep: Callable[[float], Awaitable[None]] = asyncio.sleep) -> None:
         if not stages or stages[0].name != "docs":
             raise ValueError("the document store's stage comes first: it freezes first and thaws first")
         budget = cast("DocsStage", stages[0]).max_freeze_s
+        window_s = budget - FREEZE_MARGIN_S if window_s is None else window_s
         if window_s > budget - FREEZE_MARGIN_S:
             raise ValueError(f"the window ({window_s:g} s) must end {FREEZE_MARGIN_S:g} s before the cut-over's freeze budget "
                              f"({budget:g} s)")
@@ -369,7 +374,9 @@ class Orchestrator:
 
     async def _reconcile_docs(self, p: Position) -> Position:
         until = self._run.progress.get("window_until")
-        # A cut-over that still holds the store ends by its own budget, which runs out by the window's deadline plus the margin.
+        # Waited on until the deadline plus the margin, the earliest a cut-over's budget can end. It may hold longer (its drain
+        # comes before its budget, and it holds through its last freeze check). Then this run blocks and that cut-over unfreezes
+        # the store itself. Only a resume while an old cut-over lives meets it, and that one sees its input close and aborts.
         limit = self._window_s if until is None else max(0.0, until + FREEZE_MARGIN_S - self._now())
         waited = 0.0
         while True:
