@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { installMemoryStorage, jwtExpiringIn, sseResponse } from '@/lib/api/__tests__/sse-response';
-import { RUN_ID, SESSION_ID, completedRun, toWire } from './durable-frames';
+import { ANSWER, RUN_ID, SESSION_ID, cancelledRun, completedRun, runError, toWire, type DurableFrame } from './durable-frames';
 
 installMemoryStorage('localStorage');
 installMemoryStorage('sessionStorage');
@@ -20,7 +20,10 @@ vi.mock('@/config', async () => {
 const { useAuthStore } = await import('@/config');
 const { useFeatureFlagsStore } = await import('@/lib/store/feature-flags-store');
 const { useChatStore } = await import('../store');
-const { resumeActiveDurableRunForSlot } = await import('../streaming');
+const { cancelStreamForSlot, resumeActiveDurableRunForSlot } = await import('../streaming');
+const { sendChatMessage } = await import('../send-chat-message');
+const { startRemoteRunPoll } = await import('../hooks/use-remote-run-poll');
+const { loadHistoricalMessages } = await import('../runtime');
 const { fakeApi } = await import('@/lib/api/__tests__/fake-api');
 
 const AGENT = 'agent-1';
@@ -158,5 +161,121 @@ describe('a reloaded chat whose run goes on', () => {
     const page = readFileSync(resolve(__dirname, '../page.tsx'), 'utf8');
     expect(page.includes('resumeActiveDurableRunForSlot(')).toBe(true);
     expect(page.includes('selectAgentHarnessResumeEnabled')).toBe(false);
+  });
+});
+
+describe('a send after the followed run', () => {
+  const row = (_id: string, messageType: string, content: string) =>
+    ({ _id, messageType, content, citations: [], createdAt: '2026-09-25T00:00:00Z' }) as never;
+  const slot = (slotId: string) => useChatStore.getState().slots[slotId];
+  /** The composer's send, as the page makes it: whether the message went to the runtime. */
+  const send = () => {
+    const append = vi.fn();
+    const sent = sendChatMessage({ thread: () => ({ append }) } as never, 'And then?');
+    expect(append).toHaveBeenCalledTimes(sent ? 1 : 0);
+    return sent;
+  };
+  /** The final frame as the server sends it: the turn's rows only, and the chat's status. */
+  const withFrame = (frames: DurableFrame[], status: string): DurableFrame[] =>
+    frames.map((frame) => {
+      const data = frame.data as { result?: { conversation: object } };
+      return data.result === undefined
+        ? frame
+        : { ...frame, data: { ...data, result: { ...data.result, conversation: { ...data.result.conversation, frame: 'turn', status } } } };
+    });
+  /** The reloaded chat, an earlier turn in it, whose run the page then follows. */
+  const reload = () => {
+    flagsAnswer(true);
+    const slotId = useChatStore.getState().createSlot(SESSION_ID);
+    useChatStore.setState({ activeSlotId: slotId });
+    const rows = [row('u0', 'user_query', 'Earlier'), row('b0', 'bot_response', 'Before.'), row('u1', 'user_query', 'Question')];
+    useChatStore.getState().updateSlot(slotId, {
+      isInitialized: true,
+      hasLoaded: true,
+      remoteRunInProgress: true,
+      remoteRunId: RUN_ID,
+      rawMessages: rows,
+      messages: loadHistoricalMessages(rows).messages,
+    });
+    return { slotId, ended: resumeActiveDurableRunForSlot(slotId, AGENT, SESSION_ID, RUN_ID) };
+  };
+  const answer = (frames: DurableFrame[]) =>
+    fetchMock.mockImplementation(async (_url, init) => sseResponse({ chunks: [toWire(frames)], signal: init?.signal }));
+
+  it('goes out at once when the run is finished, and the earlier turns stay', async () => {
+    answer(withFrame(completedRun(), 'Complete'));
+    const { slotId, ended } = reload();
+    expect(send()).toBe(false);
+    await ended;
+
+    expect(slot(slotId)).toMatchObject({ isStreaming: false, remoteRunInProgress: false, remoteRunId: null });
+    expect(slot(slotId).rawMessages?.map((m) => m._id)).toEqual(['u0', 'b0', 'u1', 'b1']);
+    expect(slot(slotId).messages.map((m) => m.id)).toEqual(['u0', 'b0', 'u1', 'b1']);
+    expect(JSON.stringify(slot(slotId).messages[3].content)).toContain(ANSWER);
+    expect(send()).toBe(true);
+  });
+
+  it('goes out at once when the run failed', async () => {
+    answer(runError());
+    const { slotId, ended } = reload();
+    await ended;
+    expect(slot(slotId)).toMatchObject({ isStreaming: false, remoteRunInProgress: false, remoteRunId: null });
+    expect(send()).toBe(true);
+  });
+
+  it('goes out at once when the run was stopped', async () => {
+    let release = (): void => {};
+    const held = new Promise<void>((done) => { release = done; });
+    fetchMock.mockImplementation(async (url, init) => {
+      if (!String(url).endsWith('/stream')) return new Response('{}', { status: 200 });
+      await held;
+      return sseResponse({ chunks: [toWire(withFrame(cancelledRun(), 'Stopped'))], signal: init?.signal });
+    });
+    const { slotId, ended } = reload();
+    cancelStreamForSlot(slotId);
+    expect(slot(slotId).stopping).toBe(true);
+    release();
+    await ended;
+    expect(slot(slotId)).toMatchObject({ isStreaming: false, stopping: false, remoteRunInProgress: false });
+    expect(send()).toBe(true);
+  });
+
+  it("waits while the chat's next run is going", async () => {
+    answer(withFrame(completedRun(), 'Inprogress'));
+    const { slotId, ended } = reload();
+    await ended;
+    expect(slot(slotId)).toMatchObject({ isStreaming: false, remoteRunInProgress: true, remoteRunId: RUN_ID });
+    expect(send()).toBe(false);
+  });
+
+  it('waits while the stream is open, as it stays while the run holds a call for approval', async () => {
+    const waiting = completedRun().slice(0, 9);
+    fetchMock.mockImplementation(async (_url, init) => sseResponse({ chunks: [toWire(waiting)], hang: true, signal: init?.signal }));
+    const { slotId, ended } = reload();
+    await settle();
+    expect(slot(slotId)).toMatchObject({ isStreaming: true, remoteRunInProgress: true });
+    expect(send()).toBe(false);
+    slot(slotId).abortController?.abort();
+    await ended;
+  });
+
+  it('waits after a stream that only broke, until the status check finds the run ended', async () => {
+    fetchMock.mockImplementation(async () => new Response('{}', { status: 403 }));
+    const { slotId, ended } = reload();
+    await ended;
+    expect(slot(slotId)).toMatchObject({ isStreaming: false, remoteRunInProgress: true });
+    expect(send()).toBe(false);
+
+    const { AgentsApi } = await import('@/app/(main)/agents/api');
+    vi.spyOn(AgentsApi, 'fetchAgentConversation').mockResolvedValue({ conversation: { status: 'Complete' } } as never);
+    vi.useFakeTimers();
+    try {
+      startRemoteRunPoll({ slotId, convId: SESSION_ID, agentId: AGENT });
+      await vi.advanceTimersByTimeAsync(3000);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(slot(slotId).remoteRunInProgress).toBe(false);
+    expect(send()).toBe(true);
   });
 });
