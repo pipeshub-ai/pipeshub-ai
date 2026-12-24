@@ -14,6 +14,14 @@ from app.config.constants.arangodb import (
     OriginTypes,
     RecordRelations,
 )
+from app.models.source_dates import (
+    DATE_ONLY_FIELDS,
+    SOURCE_VERSION_TIME_FIELD,
+    date_only_api_name,
+    iso_day,
+    served_version_time,
+    stated_day_ms,
+)
 from app.modules.retrieval.record_fields import (
     PERSON_EDGES_FROM_PERSON,
     PERSON_EDGES_TO_PERSON,
@@ -893,6 +901,11 @@ INTERNAL_RECORD_FIELDS = frozenset({
     "embedSeconds",
     "embedUncounted",
     "embedDone",
+    "pendingVersionRunId",
+    "sourceVersionRevisionId",   # the revision a version time was read for, and the marker of a read still owed
+    "sourceVersionPendingAt",
+    "statedDocumentDateBy",      # who stated a knowledge-base document date: kept for the record, never answered to readers
+    "statedDocumentTimestamp",   # a stored date-only value: answered as its YYYY-MM-DD day instead (DATE_ONLY_FIELDS)
 })
 
 #: A projected property value on a Neo4j record node (``p_<name>``); never part of a record the API returns.
@@ -905,10 +918,22 @@ def api_record(record: dict[str, Any], *, keep: Collection[str] = ()) -> dict[st
     ``keep`` names fields a response documents although they are internal elsewhere (the trash
     fields on the record update response); only those are left in.
     """
-    return {
+    out = {
         key: value for key, value in record.items()
         if (key not in INTERNAL_RECORD_FIELDS or key in keep) and not _PROJECTED_PROPERTY_KEY.match(key)
     }
+    # A date-only value is answered as its day, formatted in UTC here at the edge, never as the stored epoch ms.
+    for field in DATE_ONLY_FIELDS:
+        if (ms := stated_day_ms(record.get(field))) is not None:
+            out[date_only_api_name(field)] = iso_day(ms)
+    # A version time is answered only while it is valid for the content held: never one read for another revision.
+    if SOURCE_VERSION_TIME_FIELD in out:
+        served = served_version_time(record)
+        if served is None:
+            del out[SOURCE_VERSION_TIME_FIELD]
+        else:
+            out[SOURCE_VERSION_TIME_FIELD] = served
+    return out
 
 
 def api_records(records: list[object] | dict[str, object]) -> list[object] | dict[str, object]:

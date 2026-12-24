@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://schemas.pipeshub.com/harness/v2/ext/pipeshub/events/x.pipeshub.citation.recorded.schema.json",
   "title": "PipeshubCitationRecordedEvent",
-  "description": "Citations produced by a knowledge tool result.",
+  "description": "Citations produced by a knowledge tool result. The verification fields (externalRevisionId through indexedAt) are accepted since MEM-V2-CIT-1a and written from CIT-1b on: readers first, writers one release later.",
   "x-writer": [
     "worker"
   ],
@@ -37,27 +37,202 @@
           "type": "array",
           "minItems": 1,
           "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-              "citationId",
-              "recordId"
-            ],
-            "properties": {
-              "citationId": {
-                "$ref": "../../../core/common.schema.json#/$defs/Id"
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PipeshubRecordCitation"
               },
-              "recordId": {
-                "$ref": "../../../core/common.schema.json#/$defs/Id"
-              },
-              "blockIndex": {
-                "$ref": "../../../core/common.schema.json#/$defs/UInt"
-              },
-              "virtualRecordId": {
-                "$ref": "../../../core/common.schema.json#/$defs/Id"
+              {
+                "$ref": "#/$defs/PipeshubChatCitation"
               }
+            ]
+          }
+        }
+      }
+    },
+    "SourceToken": {
+      "description": "A token as the source writes it.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "CitationHash": {
+      "description": "A hash written with its algorithm, `<alg>-<digest>` (SRI style, e.g. sha256-...), never a bare digest.",
+      "type": "string",
+      "pattern": "^[a-z0-9]+-[A-Za-z0-9+/=_-]{8,256}$"
+    },
+    "PipeshubRecordCitation": {
+      "title": "PipeshubRecordCitation",
+      "description": "A citation of a record, an attachment, a generated artifact, a live file or a web page.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "citationId",
+        "recordId"
+      ],
+      "properties": {
+        "citationId": {
+          "$ref": "../../../core/common.schema.json#/$defs/Id"
+        },
+        "recordId": {
+          "$ref": "../../../core/common.schema.json#/$defs/Id"
+        },
+        "blockIndex": {
+          "$ref": "../../../core/common.schema.json#/$defs/UInt"
+        },
+        "virtualRecordId": {
+          "$ref": "../../../core/common.schema.json#/$defs/Id"
+        },
+        "sourceKind": {
+          "description": "Where the cited content came from; absent means indexed.",
+          "enum": [
+            "indexed",
+            "attachment",
+            "generated",
+            "live",
+            "web"
+          ]
+        },
+        "externalRevisionId": {
+          "$ref": "#/$defs/SourceToken",
+          "description": "The source's own revision token when the content was read (ETag, rev, change key); for chat, the message's content revision. Absent when unknown, never a stand-in id."
+        },
+        "blockId": {
+          "$ref": "#/$defs/SourceToken",
+          "description": "Stable identity of the cited block; for chat, the message part version."
+        },
+        "span": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "start",
+            "end"
+          ],
+          "description": "Offsets in the block's normalised text, end excluded.",
+          "properties": {
+            "start": {
+              "$ref": "../../../core/common.schema.json#/$defs/UInt"
+            },
+            "end": {
+              "$ref": "../../../core/common.schema.json#/$defs/UInt"
             }
           }
+        },
+        "quote": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "exact"
+          ],
+          "description": "The verbatim text the citation rests on, with context to find it again (W3C TextQuoteSelector). A chat citation on an answer never carries one.",
+          "properties": {
+            "exact": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 8192
+            },
+            "prefix": {
+              "type": "string",
+              "maxLength": 1024
+            },
+            "suffix": {
+              "type": "string",
+              "maxLength": 1024
+            }
+          }
+        },
+        "blockHash": {
+          "$ref": "#/$defs/CitationHash",
+          "description": "The block's reconciliation hash."
+        },
+        "quoteHash": {
+          "$ref": "#/$defs/CitationHash",
+          "description": "Hash of the normalised quote."
+        },
+        "recordHash": {
+          "$ref": "#/$defs/CitationHash",
+          "description": "Hash of the whole item, when the source gives one."
+        },
+        "fetchedAt": {
+          "$ref": "../../../core/common.schema.json#/$defs/Timestamp",
+          "description": "When the quoted content was read."
+        },
+        "indexedAt": {
+          "$ref": "../../../core/common.schema.json#/$defs/Timestamp",
+          "description": "When that content was last synced from its source."
+        }
+      }
+    },
+    "PipeshubChatCitation": {
+      "title": "PipeshubChatCitation",
+      "description": "A citation of a chat message: references and hashes only, never its text (R4-1). An answer can be shared with people who may not read the cited conversation; the text is resolved for each viewer.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "citationId",
+        "recordId",
+        "sourceKind"
+      ],
+      "properties": {
+        "citationId": {
+          "$ref": "../../../core/common.schema.json#/$defs/Id"
+        },
+        "recordId": {
+          "$ref": "../../../core/common.schema.json#/$defs/Id"
+        },
+        "blockIndex": {
+          "$ref": "../../../core/common.schema.json#/$defs/UInt"
+        },
+        "virtualRecordId": {
+          "$ref": "../../../core/common.schema.json#/$defs/Id"
+        },
+        "sourceKind": {
+          "description": "A message of a conversation.",
+          "const": "chat"
+        },
+        "externalRevisionId": {
+          "$ref": "#/$defs/SourceToken",
+          "description": "The source's own revision token when the content was read (ETag, rev, change key); for chat, the message's content revision. Absent when unknown, never a stand-in id."
+        },
+        "blockId": {
+          "$ref": "#/$defs/SourceToken",
+          "description": "Stable identity of the cited block; for chat, the message part version."
+        },
+        "span": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "start",
+            "end"
+          ],
+          "description": "Offsets in the block's normalised text, end excluded.",
+          "properties": {
+            "start": {
+              "$ref": "../../../core/common.schema.json#/$defs/UInt"
+            },
+            "end": {
+              "$ref": "../../../core/common.schema.json#/$defs/UInt"
+            }
+          }
+        },
+        "blockHash": {
+          "$ref": "#/$defs/CitationHash",
+          "description": "The block's reconciliation hash."
+        },
+        "quoteHash": {
+          "$ref": "#/$defs/CitationHash",
+          "description": "Hash of the normalised quote."
+        },
+        "recordHash": {
+          "$ref": "#/$defs/CitationHash",
+          "description": "Hash of the whole item, when the source gives one."
+        },
+        "fetchedAt": {
+          "$ref": "../../../core/common.schema.json#/$defs/Timestamp",
+          "description": "When the quoted content was read."
+        },
+        "indexedAt": {
+          "$ref": "../../../core/common.schema.json#/$defs/Timestamp",
+          "description": "When that content was last synced from its source."
         }
       }
     }
@@ -82,6 +257,59 @@
             "citationId": "c1",
             "recordId": "rec_1",
             "blockIndex": 3
+          }
+        ]
+      },
+      "attemptId": "att_1",
+      "fence": 3
+    },
+    {
+      "orgId": "org_1",
+      "sessionId": "ses_1",
+      "streamId": "ses_1",
+      "seq": 7,
+      "runId": "run_1",
+      "type": "x.pipeshub.citation.recorded",
+      "schemaVersion": 1,
+      "critical": true,
+      "ts": "2026-10-01T12:00:00.123Z",
+      "writer": "worker",
+      "visibility": "owner",
+      "data": {
+        "invocationId": "inv_1",
+        "citations": [
+          {
+            "citationId": "c2",
+            "recordId": "rec_2",
+            "blockIndex": 0,
+            "sourceKind": "indexed",
+            "externalRevisionId": "\"0x8DC1\"",
+            "blockId": "blk_1",
+            "span": {
+              "start": 4,
+              "end": 16
+            },
+            "quote": {
+              "exact": "ships in May",
+              "prefix": "The plan ",
+              "suffix": "."
+            },
+            "blockHash": "sha256-9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+            "quoteHash": "sha256-n4bQgYhMfWWaL+qgxVrQFaO/TxsrC4Is0V1sFbDwCgg=",
+            "recordHash": "md5-1B2M2Y8AsgTpgAmY7PhCfg==",
+            "fetchedAt": "2026-12-15T10:00:00.000Z",
+            "indexedAt": "2026-12-14T09:30:00Z"
+          },
+          {
+            "citationId": "c3",
+            "recordId": "chat_1",
+            "sourceKind": "chat",
+            "blockId": "pv_1",
+            "span": {
+              "start": 0,
+              "end": 7
+            },
+            "quoteHash": "sha256-n4bQgYhMfWWaL+qgxVrQFaO/TxsrC4Is0V1sFbDwCgg="
           }
         ]
       },

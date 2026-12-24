@@ -109,7 +109,12 @@ from app.connectors.core.base.error.stream_errors import (
     to_stream_error,
 )
 from app.utils.api_call import ApiCallError
-from app.utils.error_class import log_failure
+from app.utils.error_class import (
+    log_failure,
+    log_skipped_failure,
+    log_skipped_part,
+    skipped_part_level,
+)
 from app.utils.logging_fields import log_event
 from app.utils.streaming import create_stream_record_response, stream_content
 from app.utils.time_conversion import datetime_to_epoch_ms, get_epoch_timestamp_in_ms
@@ -594,149 +599,141 @@ class GCSConnector(BaseConnector):
 
     async def run_sync(self) -> None:
         """Runs a full synchronization from buckets."""
-        try:
-            self.logger.info("Starting GCS full sync.")
+        self.logger.info("Starting GCS full sync.")
 
-            if not self.data_source:
-                raise ConnectionError("GCS connector is not initialized.")
-            self._sync_incomplete = False
-            self._bucket_problems = {}
-            self._folder_problems = {}
-            self._prefix_problems = {}
+        if not self.data_source:
+            raise ConnectionError("GCS connector is not initialized.")
+        self._sync_incomplete = False
+        self._bucket_problems = {}
+        self._folder_problems = {}
+        self._prefix_problems = {}
 
-            # Reload sync and indexing filters to pick up configuration changes
-            self.sync_filters, self.indexing_filters = await load_connector_filters(
-                self.config_service, self.filter_key, self.connector_id, self.logger
+        # Reload sync and indexing filters to pick up configuration changes
+        self.sync_filters, self.indexing_filters = await load_connector_filters(
+            self.config_service, self.filter_key, self.connector_id, self.logger
+        )
+
+        if self.scope == ConnectorScope.TEAM.value:
+            await self.data_entities_processor.ensure_team_app_edge(
+                self.connector_id
             )
-
-            if self.scope == ConnectorScope.TEAM.value:
-                await self.data_entities_processor.ensure_team_app_edge(
-                    self.connector_id
-                )
-            else:
-                # Personal: create user-app edge only for the creator
-                if self.created_by:
-                    creator_user = await self.data_entities_processor.get_user_by_user_id(self.created_by, org_id=self.data_entities_processor.org_id)
-                    if creator_user and getattr(creator_user, "email", None):
-                        app_users = self.get_app_users([creator_user])
-                        await self.data_entities_processor.on_new_app_users(app_users)
-                    else:
-                        self.logger.warning(
-                            "Creator user not found or has no email for created_by %s; skipping user-app edges.",
-                            self.created_by,
-                        )
+        else:
+            # Personal: create user-app edge only for the creator
+            if self.created_by:
+                creator_user = await self.data_entities_processor.get_user_by_user_id(self.created_by, org_id=self.data_entities_processor.org_id)
+                if creator_user and getattr(creator_user, "email", None):
+                    app_users = self.get_app_users([creator_user])
+                    await self.data_entities_processor.on_new_app_users(app_users)
                 else:
                     self.logger.warning(
-                        "Personal connector has no created_by; skipping user-app edges."
+                        "Creator user not found or has no email for created_by %s; skipping user-app edges.",
+                        self.created_by,
                     )
-
-            # Get sync filters
-            sync_filters = self.sync_filters if hasattr(self, 'sync_filters') and self.sync_filters else FilterCollection()
-
-            # Get bucket filter if specified
-            selected_buckets = included_names(sync_filters, "buckets")
-            if not self.bucket_name:
-                await remove_deselected_containers(
-                    self.data_entities_processor, self.config_service, self.connector_id, "buckets", sync_filters, self.logger
+            else:
+                self.logger.warning(
+                    "Personal connector has no created_by; skipping user-app edges."
                 )
 
-            # List all buckets or use configured bucket
-            buckets_to_sync: list[str] = []
-            buckets_list_payload: list[dict[str, Any]] | None = None
-            if self.bucket_name:
-                buckets_to_sync = [self.bucket_name]
-                self.logger.info(f"Using configured bucket: {self.bucket_name}")
-            elif selected_buckets:
-                buckets_to_sync = selected_buckets
-                self.logger.info(f"Using filtered buckets: {buckets_to_sync}")
-            else:
-                self.logger.info("Listing all buckets...")
-                buckets_response = await self.data_source.list_buckets()
-                if not buckets_response.success:
-                    await self._fail_listing_buckets(buckets_response)
+        # Get sync filters
+        sync_filters = self.sync_filters if hasattr(self, 'sync_filters') and self.sync_filters else FilterCollection()
 
-                buckets_data = buckets_response.data
-                if buckets_data and "Buckets" in buckets_data:
-                    buckets_list_payload = buckets_data["Buckets"]
-                    buckets_to_sync = [
-                        bucket.get("name") for bucket in buckets_list_payload
-                        if name_passes_filter(sync_filters, "buckets", bucket.get("name"))
-                    ]
-                    self.logger.info(f"Found {len(buckets_to_sync)} bucket(s) to sync")
-                else:
-                    self.logger.warning("No buckets found")
-                    return
-
-            target_names = {n for n in buckets_to_sync if n}
-            bucket_ts_map = _gcs_bucket_source_timestamps_ms_from_api_buckets(
-                buckets_list_payload, target_names
+        # Get bucket filter if specified
+        selected_buckets = included_names(sync_filters, "buckets")
+        if not self.bucket_name:
+            await remove_deselected_containers(
+                self.data_entities_processor, self.config_service, self.connector_id, "buckets", sync_filters, self.logger
             )
-            if buckets_list_payload is None and target_names:
-                try:
-                    names_for_ts = sorted(n for n in target_names if n)
-                    if (
-                        names_for_ts
-                        and len(names_for_ts) <= _MAX_BUCKETS_FOR_PER_PROPERTY_TIMESTAMP_FETCH
-                    ):
-                        rows: list[dict[str, Any]] = []
-                        for bname in names_for_ts:
-                            one = await self.data_source.get_bucket_properties(bname)
-                            if one.success and one.data:
-                                rows.append(one.data)
-                        if rows:
-                            bucket_ts_map = _gcs_bucket_source_timestamps_ms_from_api_buckets(
-                                rows, target_names
-                            )
-                        else:
-                            extra = await self.data_source.list_buckets()
-                            if extra.success and extra.data and "Buckets" in extra.data:
-                                bucket_ts_map = _gcs_bucket_source_timestamps_ms_from_api_buckets(
-                                    extra.data["Buckets"], target_names
-                                )
+
+        # List all buckets or use configured bucket
+        buckets_to_sync: list[str] = []
+        buckets_list_payload: list[dict[str, Any]] | None = None
+        if self.bucket_name:
+            buckets_to_sync = [self.bucket_name]
+            self.logger.info(f"Using configured bucket: {self.bucket_name}")
+        elif selected_buckets:
+            buckets_to_sync = selected_buckets
+            self.logger.info(f"Using filtered buckets: {buckets_to_sync}")
+        else:
+            self.logger.info("Listing all buckets...")
+            buckets_response = await self.data_source.list_buckets()
+            if not buckets_response.success:
+                await self._fail_listing_buckets(buckets_response)
+
+            buckets_data = buckets_response.data
+            if buckets_data and "Buckets" in buckets_data:
+                buckets_list_payload = buckets_data["Buckets"]
+                buckets_to_sync = [
+                    bucket.get("name") for bucket in buckets_list_payload
+                    if name_passes_filter(sync_filters, "buckets", bucket.get("name"))
+                ]
+                self.logger.info(f"Found {len(buckets_to_sync)} bucket(s) to sync")
+            else:
+                self.logger.warning("No buckets found")
+                return
+
+        target_names = {n for n in buckets_to_sync if n}
+        bucket_ts_map = _gcs_bucket_source_timestamps_ms_from_api_buckets(
+            buckets_list_payload, target_names
+        )
+        if buckets_list_payload is None and target_names:
+            try:
+                names_for_ts = sorted(n for n in target_names if n)
+                if (
+                    names_for_ts
+                    and len(names_for_ts) <= _MAX_BUCKETS_FOR_PER_PROPERTY_TIMESTAMP_FETCH
+                ):
+                    rows: list[dict[str, Any]] = []
+                    for bname in names_for_ts:
+                        one = await self.data_source.get_bucket_properties(bname)
+                        if one.success and one.data:
+                            rows.append(one.data)
+                    if rows:
+                        bucket_ts_map = _gcs_bucket_source_timestamps_ms_from_api_buckets(
+                            rows, target_names
+                        )
                     else:
                         extra = await self.data_source.list_buckets()
                         if extra.success and extra.data and "Buckets" in extra.data:
                             bucket_ts_map = _gcs_bucket_source_timestamps_ms_from_api_buckets(
                                 extra.data["Buckets"], target_names
                             )
-                except Exception as e:
-                    self.logger.warning(
-                        f"Failed to fetch bucket timestamps: {e}"
-                    )
+                else:
+                    extra = await self.data_source.list_buckets()
+                    if extra.success and extra.data and "Buckets" in extra.data:
+                        bucket_ts_map = _gcs_bucket_source_timestamps_ms_from_api_buckets(
+                            extra.data["Buckets"], target_names
+                        )
+            except Exception as e:
+                self.logger.warning(
+                    f"Failed to fetch bucket timestamps: {e}"
+                )
 
-            # Create record groups for buckets first
-            await self._create_record_groups_for_buckets(buckets_to_sync, bucket_ts_map)
+        # Create record groups for buckets first
+        await self._create_record_groups_for_buckets(buckets_to_sync, bucket_ts_map)
 
-            # Sync each bucket
-            for bucket_name in buckets_to_sync:
-                if not bucket_name:
-                    continue
-                try:
-                    self.logger.info(f"Syncing bucket: {bucket_name}")
-                    await self._sync_bucket(bucket_name)
-                except Exception as e:
-                    # The text of a Google or network error can name the project, the account or a URL.
-                    log_failure(
-                        self.logger, "connector.bucket_sync_failed", e, include_error_text=False,
-                        connector_id=self.connector_id, bucket=bucket_name,
-                    )
-                    self._sync_incomplete = True
-                    self._bucket_problems.setdefault(bucket_name, ("sync_failed", type(e).__name__))
-                    continue
+        # Sync each bucket
+        for bucket_name in buckets_to_sync:
+            if not bucket_name:
+                continue
+            try:
+                self.logger.debug(f"Syncing bucket: {bucket_name}")
+                await self._sync_bucket(bucket_name)
+            except Exception as e:
+                # The text of a Google or network error can name the project, the account or a URL.
+                log_skipped_failure(
+                    self.logger, "connector.bucket_sync_failed", e, include_error_text=False,
+                    connector_id=self.connector_id, bucket=bucket_name,
+                )
+                self._sync_incomplete = True
+                self._bucket_problems.setdefault(bucket_name, ("sync_failed", type(e).__name__))
+                continue
 
-            await self._report_bucket_problems([b for b in buckets_to_sync if b])
-            self.logger.info("GCS full sync completed.")
-        except Exception as ex:
-            self.logger.error(f"❌ Error in GCS connector run: {ex}", exc_info=True)
-            raise
+        await self._report_bucket_problems([b for b in buckets_to_sync if b])
+        self.logger.info("GCS full sync completed.")
 
     async def _fail_listing_buckets(self, response: GCSResponse) -> None:
         """Tell the user the bucket list failed (code only) and fail the run; no record is touched."""
         code = _gcs_error_code(response)
-        log_event(
-            self.logger, "connector.list_buckets_failed", level=logging.ERROR,
-            connector_id=self.connector_id, error_code=code,
-        )
         self._sync_incomplete = True
         await self.notify(
             type=NotificationType.CONNECTOR_SYNC_ERROR,
@@ -865,8 +862,8 @@ class GCSConnector(BaseConnector):
                         )
                         await asyncio.sleep(delay)
                     else:
-                        self.logger.error(
-                            f"Failed to create record group for bucket {bucket_name} "
+                        log_skipped_part(
+                            self.logger, e, f"Failed to create record group for bucket {bucket_name} "
                             f"after {attempt + 1} attempts: {e}"
                         )
                         failed_buckets.append(bucket_name)
@@ -892,11 +889,11 @@ class GCSConnector(BaseConnector):
             if after_iso:
                 after_dt = datetime.fromisoformat(after_iso).replace(tzinfo=timezone.utc)
                 modified_after_ms = int(after_dt.timestamp() * 1000)
-                self.logger.info(f"Applying modified date filter: after {after_dt}")
+                self.logger.debug(f"Applying modified date filter: after {after_dt}")
             if before_iso:
                 before_dt = datetime.fromisoformat(before_iso).replace(tzinfo=timezone.utc)
                 modified_before_ms = int(before_dt.timestamp() * 1000)
-                self.logger.info(f"Applying modified date filter: before {before_dt}")
+                self.logger.debug(f"Applying modified date filter: before {before_dt}")
 
         created_date_filter = self.sync_filters.get(SyncFilterKey.CREATED)
         if created_date_filter and not created_date_filter.is_empty():
@@ -904,11 +901,11 @@ class GCSConnector(BaseConnector):
             if after_iso:
                 after_dt = datetime.fromisoformat(after_iso).replace(tzinfo=timezone.utc)
                 created_after_ms = int(after_dt.timestamp() * 1000)
-                self.logger.info(f"Applying created date filter: after {after_dt}")
+                self.logger.debug(f"Applying created date filter: after {after_dt}")
             if before_iso:
                 before_dt = datetime.fromisoformat(before_iso).replace(tzinfo=timezone.utc)
                 created_before_ms = int(before_dt.timestamp() * 1000)
-                self.logger.info(f"Applying created date filter: before {before_dt}")
+                self.logger.debug(f"Applying created date filter: before {before_dt}")
 
         return modified_after_ms, modified_before_ms, created_after_ms, created_before_ms
 
@@ -956,7 +953,7 @@ class GCSConnector(BaseConnector):
                     )
                     await asyncio.sleep(delay)
                 else:
-                    self.logger.error(
+                    self.logger.debug(
                         f"Failed to process {len(records_with_permissions)} records "
                         f"after {attempt + 1} attempts: {e}"
                     )
@@ -1012,7 +1009,7 @@ class GCSConnector(BaseConnector):
         sync_filters = self.sync_filters if hasattr(self, 'sync_filters') and self.sync_filters else FilterCollection()
         scope = FolderScope.from_filters(sync_filters)
         if not scope.is_everything:
-            self.logger.info(f"Folder filter for bucket {bucket_name}: {scope.describe()}")
+            self.logger.debug(f"Folder filter for bucket {bucket_name}: {scope.describe()}")
         recorded = await recorded_record_ids(self.data_entities_processor, self.connector_id, bucket_name)
         listed: set[str] = set()
         unrecorded: list[dict] = []
@@ -1021,6 +1018,7 @@ class GCSConnector(BaseConnector):
             prefix_listed, prefix_complete = await self._sync_bucket_prefix(bucket_name, prefix, scope, recorded, unrecorded)
             listed |= prefix_listed
             complete = complete and prefix_complete
+        self.logger.info("Listed the bucket", extra={"bucket": bucket_name, "records_listed": len(listed), "complete": complete})
         self._sort_listing_problems(bucket_name, scope.list_prefixes)
         # One pass after every prefix: a rename into a folder listed later is
         # still stored under its old path until that folder is processed.
@@ -1079,7 +1077,7 @@ class GCSConnector(BaseConnector):
                 elif holder is not None:
                     listed.add(held_at)
             except Exception as e:
-                self.logger.error(f"Error giving {key} the record of its content: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"Error giving {key} the record of its content: {e}")
                 if holder is not None:
                     # Keep the record rather than delete content that is still listed.
                     listed.add(holder.external_record_id or "")
@@ -1098,7 +1096,7 @@ class GCSConnector(BaseConnector):
 
         extensions_filter = sync_filters.get(SyncFilterKey.FILE_EXTENSIONS)
         if extensions_filter and not extensions_filter.is_empty():
-            self.logger.info(
+            self.logger.debug(
                 f"File extensions filter active for bucket {bucket_name}: "
                 f"operator={extensions_filter.operator_value}, extensions={extensions_filter.value}"
             )
@@ -1152,12 +1150,12 @@ class GCSConnector(BaseConnector):
 
                     objects_data = response.data
                     if not objects_data or "Contents" not in objects_data:
-                        self.logger.info(f"No objects found in bucket {bucket_name}")
+                        self.logger.debug(f"No objects found in bucket {bucket_name}")
                         has_more = False
                         continue
 
                     objects = objects_data["Contents"]
-                    self.logger.info(
+                    self.logger.debug(
                         f"Processing {len(objects)} objects from bucket {bucket_name}"
                     )
 
@@ -1222,9 +1220,8 @@ class GCSConnector(BaseConnector):
                                 failed.add(cutoff_ts)
                                 self._keep_stored_record(recorded, bucket_name, key)
                         except Exception as e:
-                            self.logger.error(
-                                f"Error processing object {obj.get('Key', 'unknown')}: {e}",
-                                exc_info=True,
+                            log_skipped_part(
+                                self.logger, e, f"Error processing object {obj.get('Key', 'unknown')}: {e}",
                             )
                             failed.add(cutoff_ts)
                             # An object that errored before it was judged may still be kept.
@@ -1246,7 +1243,7 @@ class GCSConnector(BaseConnector):
 
             except Exception as e:
                 log_failure(
-                    self.logger, "connector.bucket_list_failed", e, include_error_text=False,
+                    self.logger, "connector.bucket_list_failed", e, level=skipped_part_level(e), include_error_text=False,
                     connector_id=self.connector_id, bucket=bucket_name,
                 )
                 self._prefix_problems.setdefault((bucket_name, prefix), ("not_listed", type(e).__name__))
@@ -1262,8 +1259,8 @@ class GCSConnector(BaseConnector):
                 try:
                     await self.record_sync_point.update_sync_point(sync_point_key, {"page_token": None})
                 except Exception as clear_error:
-                    self.logger.error(
-                        f"Failed to clear the resume token for bucket {bucket_name}: {clear_error}"
+                    log_skipped_part(
+                        self.logger, clear_error, f"Failed to clear the resume token for bucket {bucket_name}: {clear_error}"
                     )
                 raise
 
@@ -1431,7 +1428,7 @@ class GCSConnector(BaseConnector):
 
                 # Content changed or missing revision - sync properly from GCS
                 if current_revision_id and stored_revision and current_revision_id != stored_revision:
-                    self.logger.info(
+                    self.logger.debug(
                         f"Content change detected: {normalized_key} - externalRevisionId changed from {stored_revision} to {current_revision_id}"
                     )
                 elif not current_revision_id or not stored_revision:
@@ -1450,14 +1447,14 @@ class GCSConnector(BaseConnector):
                 if existing_record and (
                     existing_record.id in self._moved_record_ids or await self._still_in_bucket(existing_record)
                 ):
-                    self.logger.info(
+                    self.logger.debug(
                         f"New document: {normalized_key} is a copy of {existing_record.external_record_id}, not a move"
                     )
                     existing_record = None
 
                 if existing_record:
                     self._moved_record_ids[existing_record.id] = existing_record.external_record_id
-                    self.logger.info(
+                    self.logger.debug(
                         f"Move/rename detected: {normalized_key} - file moved from {existing_record.external_record_id} to {external_record_id}"
                     )
                 else:
@@ -1525,7 +1522,7 @@ class GCSConnector(BaseConnector):
             return file_record, permissions
 
         except Exception as e:
-            self.logger.error(f"Error processing GCS object: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"Error processing GCS object: {e}")
             return None, []
 
     async def _still_in_bucket(self, record: Record) -> bool:
@@ -1839,10 +1836,10 @@ class GCSConnector(BaseConnector):
         """Reindex records by checking for updates at source and publishing reindex events."""
         try:
             if not record_results:
-                self.logger.info("No records to reindex")
+                self.logger.debug("No records to reindex")
                 return
 
-            self.logger.info(f"Starting reindex for {len(record_results)} GCS records")
+            self.logger.debug(f"Starting reindex for {len(record_results)} GCS records")
 
             if not self.data_source:
                 self.logger.error("GCS connector is not initialized.")
@@ -1863,16 +1860,16 @@ class GCSConnector(BaseConnector):
                     else:
                         non_updated_records.append(record)
                 except Exception as e:
-                    self.logger.error(f"Error checking record {record.id} at source: {e}")
+                    log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
                     continue
 
             if updated_records:
                 await self.data_entities_processor.on_new_records(updated_records)
-                self.logger.info(f"Updated {len(updated_records)} records in DB")
+                self.logger.debug(f"Updated {len(updated_records)} records in DB")
 
             if non_updated_records:
                 await self.data_entities_processor.reindex_existing_records(non_updated_records)
-                self.logger.info(f"Published reindex events for {len(non_updated_records)} records")
+                self.logger.debug(f"Published reindex events for {len(non_updated_records)} records")
 
         except Exception as e:
             self.logger.error(f"Error during GCS reindex: {e}", exc_info=True)
@@ -2006,74 +2003,70 @@ class GCSConnector(BaseConnector):
             return updated_record, permissions
 
         except Exception as e:
-            self.logger.error(f"Error checking record {record.id} at source: {e}")
+            log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
             return None
 
     async def run_incremental_sync(self) -> None:
         """Run an incremental synchronization from buckets."""
-        try:
-            self.logger.info("Starting GCS incremental sync.")
+        self.logger.info("Starting GCS incremental sync.")
 
-            if not self.data_source:
-                raise ConnectionError("GCS connector is not initialized.")
+        if not self.data_source:
+            raise ConnectionError("GCS connector is not initialized.")
 
-            self._bucket_problems = {}
-            self._folder_problems = {}
-            self._prefix_problems = {}
-            self.sync_filters, self.indexing_filters = await load_connector_filters(
-                self.config_service, self.filter_key, self.connector_id, self.logger
+        self._bucket_problems = {}
+        self._folder_problems = {}
+        self._prefix_problems = {}
+        self.sync_filters, self.indexing_filters = await load_connector_filters(
+            self.config_service, self.filter_key, self.connector_id, self.logger
+        )
+
+        sync_filters = self.sync_filters if hasattr(self, 'sync_filters') and self.sync_filters else FilterCollection()
+
+        selected_buckets = included_names(sync_filters, "buckets")
+        if not self.bucket_name:
+            await remove_deselected_containers(
+                self.data_entities_processor, self.config_service, self.connector_id, "buckets", sync_filters, self.logger
             )
 
-            sync_filters = self.sync_filters if hasattr(self, 'sync_filters') and self.sync_filters else FilterCollection()
+        buckets_to_sync = []
+        if self.bucket_name:
+            buckets_to_sync = [self.bucket_name]
+            self.logger.info(f"Using configured bucket: {self.bucket_name}")
+        elif selected_buckets:
+            buckets_to_sync = selected_buckets
+            self.logger.info(f"Using filtered buckets: {buckets_to_sync}")
+        else:
+            buckets_response = await self.data_source.list_buckets()
+            if not buckets_response.success:
+                await self._fail_listing_buckets(buckets_response)
+            if buckets_response.data:
+                buckets_data = buckets_response.data
+                if "Buckets" in buckets_data:
+                    buckets_to_sync = [
+                        bucket.get("name") for bucket in buckets_data["Buckets"]
+                        if name_passes_filter(sync_filters, "buckets", bucket.get("name"))
+                    ]
 
-            selected_buckets = included_names(sync_filters, "buckets")
-            if not self.bucket_name:
-                await remove_deselected_containers(
-                    self.data_entities_processor, self.config_service, self.connector_id, "buckets", sync_filters, self.logger
+        if not buckets_to_sync:
+            self.logger.warning("No buckets to sync")
+            return
+
+        for bucket_name in buckets_to_sync:
+            if not bucket_name:
+                continue
+            try:
+                self.logger.debug(f"Incremental sync for bucket: {bucket_name}")
+                await self._sync_bucket(bucket_name)
+            except Exception as e:
+                log_skipped_failure(
+                    self.logger, "connector.bucket_sync_failed", e, include_error_text=False,
+                    connector_id=self.connector_id, bucket=bucket_name,
                 )
+                self._bucket_problems.setdefault(bucket_name, ("sync_failed", type(e).__name__))
+                continue
 
-            buckets_to_sync = []
-            if self.bucket_name:
-                buckets_to_sync = [self.bucket_name]
-                self.logger.info(f"Using configured bucket: {self.bucket_name}")
-            elif selected_buckets:
-                buckets_to_sync = selected_buckets
-                self.logger.info(f"Using filtered buckets: {buckets_to_sync}")
-            else:
-                buckets_response = await self.data_source.list_buckets()
-                if not buckets_response.success:
-                    await self._fail_listing_buckets(buckets_response)
-                if buckets_response.data:
-                    buckets_data = buckets_response.data
-                    if "Buckets" in buckets_data:
-                        buckets_to_sync = [
-                            bucket.get("name") for bucket in buckets_data["Buckets"]
-                            if name_passes_filter(sync_filters, "buckets", bucket.get("name"))
-                        ]
-
-            if not buckets_to_sync:
-                self.logger.warning("No buckets to sync")
-                return
-
-            for bucket_name in buckets_to_sync:
-                if not bucket_name:
-                    continue
-                try:
-                    self.logger.info(f"Incremental sync for bucket: {bucket_name}")
-                    await self._sync_bucket(bucket_name)
-                except Exception as e:
-                    log_failure(
-                        self.logger, "connector.bucket_sync_failed", e, include_error_text=False,
-                        connector_id=self.connector_id, bucket=bucket_name,
-                    )
-                    self._bucket_problems.setdefault(bucket_name, ("sync_failed", type(e).__name__))
-                    continue
-
-            await self._report_bucket_problems([b for b in buckets_to_sync if b])
-            self.logger.info("GCS incremental sync completed.")
-        except Exception as ex:
-            self.logger.error(f"❌ Error in GCS incremental sync: {ex}", exc_info=True)
-            raise
+        await self._report_bucket_problems([b for b in buckets_to_sync if b])
+        self.logger.info("GCS incremental sync completed.")
 
     @classmethod
     async def create_connector(

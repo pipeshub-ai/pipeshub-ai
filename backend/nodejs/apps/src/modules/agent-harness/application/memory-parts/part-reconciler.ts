@@ -1,0 +1,228 @@
+import {
+  detachedInterval,
+  forEnumeratedOrg,
+  spawnDetached,
+} from '../../../../libs/context/orgContext';
+import type { ConversationRepository } from '../../../../libs/repositories/conversation/types';
+import type { LeaderLease } from '../../ports/leader-lease';
+import type { PartRegistry } from '../../ports/part-registry';
+import { harnessLogMeta, type HarnessLogger } from '../harness-log';
+import type { PartIngestion } from './part-ingestion';
+
+/** N3 (design 10.1): the reconciliation period. */
+export const PART_RECONCILE_INTERVAL_MS = 60 * 60 * 1000;
+const LEASE_NAME = 'memory-part-reconciler';
+const LEASE_MS = 10 * 60 * 1000;
+const PAGE = 100;
+
+export interface PartReconcileReport {
+  sessions: number;
+  put: number;
+  removed: number;
+  /** Conversations that failed; logged, and tried again at the next pass. */
+  skipped: number;
+  /** Orgs the registry still held rows of after they were deleted (an erasure run by a node without the registry). */
+  erasedOrgs: number;
+}
+
+/**
+ * The part reconciler (design 3.9): the repair path that does not need the change rows. For each org it brings every
+ * conversation the store has, and every conversation the registry still holds parts of, in line with the store, by the
+ * same per-conversation sync the consumer runs, which compares content hashes. A dropped, late or never-written change
+ * row (a standalone server's crash, a restore, a store tool, code rolled back to before change rows) is repaired by
+ * one pass. Runs hourly under a lease, and at once after a bulk operation asks for its org.
+ */
+export class PartReconciler {
+  private timer: NodeJS.Timeout | null = null;
+  private running: Promise<unknown> | null = null;
+  private readonly asked = new Set<string>();
+
+  constructor(
+    private readonly deps: {
+      ingestion: PartIngestion;
+      registry: PartRegistry;
+      conversations: Pick<ConversationRepository, 'listSessionIdsAfter'>;
+      orgs: () => Promise<string[]>;
+      /**
+       * Whether the org is positively deleted, by its own record (an erased org stays as a removed tombstone). A read
+       * that fails throws: an outage is never read as "deleted".
+       */
+      orgDeleted: (orgId: string) => Promise<boolean>;
+      lease: LeaderLease;
+      holderId: string;
+      logger: HarnessLogger;
+    },
+  ) {}
+
+  start(intervalMs = PART_RECONCILE_INTERVAL_MS): void {
+    if (this.timer) return;
+    this.timer = detachedInterval(() => void this.tick(), intervalMs);
+    // Once now: a conversation restored while the process was down (the offline backup CLI) registers at this start.
+    spawnDetached(() => void this.tick());
+  }
+
+  async stop(): Promise<void> {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+    await this.running?.catch(() => undefined);
+    await this.deps.lease
+      .release(LEASE_NAME, this.deps.holderId)
+      .catch(() => undefined);
+  }
+
+  /** After a bulk operation (a restore, an import, a store tool): the org is reconciled now, not at the next tick. */
+  reconcileSoon(orgId: string): void {
+    this.asked.add(orgId);
+    void this.tick([orgId]);
+  }
+
+  async tick(only?: readonly string[]): Promise<PartReconcileReport | null> {
+    if (this.running) return null;
+    const pass = (async () => {
+      if (
+        !(await this.deps.lease.tryAcquire(
+          LEASE_NAME,
+          this.deps.holderId,
+          LEASE_MS,
+        ))
+      )
+        return null;
+      const orgs = only ?? (await this.deps.orgs());
+      const total: PartReconcileReport = {
+        sessions: 0,
+        put: 0,
+        removed: 0,
+        skipped: 0,
+        erasedOrgs: 0,
+      };
+      if (only === undefined) total.erasedOrgs = await this.sweepGoneOrgs(orgs);
+      for (const orgId of orgs) {
+        this.asked.delete(orgId);
+        try {
+          const r = await forEnumeratedOrg(
+            orgId,
+            'memory-parts-reconcile',
+            () => this.reconcileOrg(orgId),
+          );
+          total.sessions += r.sessions;
+          total.put += r.put;
+          total.removed += r.removed;
+          total.skipped += r.skipped;
+        } catch (error) {
+          this.deps.logger.warn(
+            'memory_parts.reconcile_failed',
+            harnessLogMeta('memory_parts.reconcile_failed', {
+              orgId,
+              errorType: error instanceof Error ? error.name : typeof error,
+            }),
+          );
+        }
+      }
+      this.deps.logger.info(
+        'memory_parts.reconciled',
+        harnessLogMeta('memory_parts.reconciled', { ...total }),
+      );
+      return total;
+    })();
+    this.running = pass;
+    try {
+      return await pass;
+    } finally {
+      this.running = null;
+      if (this.asked.size > 0 && only === undefined)
+        void this.tick([...this.asked]);
+    }
+  }
+
+  /**
+   * Removes the registry rows of orgs that are deleted (an erasure run by a node without the registry). An org missing
+   * from the active list is only a candidate: it is erased only when its own lookup says it is not active (deleted, or
+   * purged with its record), so a short or failed list read never erases anything; a lookup that fails throws. The
+   * rows are derived from the conversations: an org restored with them is registered again by the next pass. How many
+   * orgs.
+   */
+  private async sweepGoneOrgs(active: readonly string[]): Promise<number> {
+    const live = new Set(active);
+    let erased = 0;
+    for (const orgId of await this.deps.registry.orgs()) {
+      if (live.has(orgId)) continue;
+      try {
+        const deleted = await forEnumeratedOrg(
+          orgId,
+          'memory-parts-reconcile',
+          async () => {
+            if (!(await this.deps.orgDeleted(orgId))) return false;
+            await this.deps.registry.eraseOrg(orgId);
+            return true;
+          },
+        );
+        if (deleted) erased += 1;
+      } catch (error) {
+        this.deps.logger.warn(
+          'memory_parts.reconcile_failed',
+          harnessLogMeta('memory_parts.reconcile_failed', {
+            orgId,
+            errorType: error instanceof Error ? error.name : typeof error,
+          }),
+        );
+      }
+    }
+    return erased;
+  }
+
+  /** One org: every conversation of the store, then every one the registry holds that the store no longer lists. */
+  async reconcileOrg(orgId: string): Promise<PartReconcileReport> {
+    const report: PartReconcileReport = {
+      sessions: 0,
+      put: 0,
+      removed: 0,
+      skipped: 0,
+      erasedOrgs: 0,
+    };
+    // First: a holder left without its content is removed here and put again by its conversation's sync below.
+    await this.deps.registry.repairOrphans(orgId);
+    const seen = new Set<string>();
+    const sync = async (sessionId: string): Promise<void> => {
+      if (seen.has(sessionId)) return;
+      seen.add(sessionId);
+      let r;
+      try {
+        r = await this.deps.ingestion.syncSession(orgId, sessionId);
+      } catch (error) {
+        // One conversation that cannot be processed does not stop its org; the next pass tries it again.
+        report.skipped += 1;
+        this.deps.logger.warn(
+          'memory_parts.reconcile_skipped',
+          harnessLogMeta('memory_parts.reconcile_skipped', {
+            orgId,
+            sessionId,
+            errorType: error instanceof Error ? error.name : typeof error,
+          }),
+        );
+        return;
+      }
+      report.sessions += 1;
+      report.put += r.put;
+      report.removed += r.removed;
+    };
+    for (let after: string | null = null; ;) {
+      const page = await this.deps.conversations.listSessionIdsAfter(
+        orgId,
+        after,
+        PAGE,
+      );
+      for (const id of page) await sync(id);
+      const last = page.at(-1);
+      if (page.length < PAGE || last === undefined) break;
+      after = last;
+    }
+    for (let after: string | null = null; ;) {
+      const page = await this.deps.registry.sessionsAfter(orgId, after, PAGE);
+      for (const id of page) await sync(id);
+      const last = page.at(-1);
+      if (page.length < PAGE || last === undefined) break;
+      after = last;
+    }
+    return report;
+  }
+}

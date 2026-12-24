@@ -68,7 +68,7 @@ from app.services.notification.types import (
 from app.sources.client.http.http_response import HTTPResponse
 from app.sources.client.http.http_retry import call_with_retry
 from app.sources.external.jira.jira import JiraDataSource
-from app.utils.error_class import error_text
+from app.utils.error_class import error_text, log_skipped_part
 
 
 def _browse_holders_of(answer: object) -> list[dict[str, Any]] | None:
@@ -223,9 +223,12 @@ class JiraDataCenterPermissionsMixin:
                     "connector owner can access this project's issues in PipesHub."
                 ),
             )
+            # The authenticated account's user key (``/myself``) names it, so after its address passes to another
+            # account this grant reaches only the account the connector signs in as.
             return [Permission(
                 entity_type=EntityType.USER,
                 email=self.creator_email,
+                external_id=self._own_key,
                 type=PermissionType.READ,
             )]
 
@@ -421,6 +424,7 @@ class JiraDataCenterPermissionsMixin:
                             permissions.append(Permission(
                                 entity_type=EntityType.USER,
                                 email=self.creator_email,
+                                external_id=self._own_key,
                                 type=PermissionType.READ,
                             ))
                             self.logger.info(
@@ -459,9 +463,11 @@ class JiraDataCenterPermissionsMixin:
                         self._projects_naming_unproven.add(project_key)
                     resolved_email = listed.email if listed else None
                     if resolved_email:
+                        # The user key lets the processor tell a re-used address's new holder from an earlier account.
                         permissions.append(Permission(
                             entity_type=EntityType.USER,
                             email=resolved_email,
+                            external_id=holder_param,
                             type=PermissionType.READ
                         ))
                     else:
@@ -514,7 +520,7 @@ class JiraDataCenterPermissionsMixin:
         except ReconnectRequiredError:
             raise
         except Exception as e:
-            self.logger.error(f"Error fetching permission scheme for project {project_key}: {error_text(e)}", exc_info=True)
+            log_skipped_part(self.logger, e, f"Error fetching permission scheme for project {project_key}: {error_text(e)}")
             return None
 
     async def _notify_group_sync_failed(self) -> None:
@@ -626,7 +632,7 @@ class JiraDataCenterPermissionsMixin:
                         self.logger.debug(f"Group {group_name}: no members with email")
 
                 except Exception as group_error:
-                    self.logger.error(f"Failed to process group {group.get('name')}: {error_text(group_error)}")
+                    log_skipped_part(self.logger, group_error, f"Failed to process group {group.get('name')}: {error_text(group_error)}")
                     # Unknown members, not no members: roles that include this group keep what is stored.
                     self._note_unread(None)
                     if group.get("name"):
@@ -653,7 +659,7 @@ class JiraDataCenterPermissionsMixin:
         except StoredAccessReadError:
             raise
         except Exception as e:
-            self.logger.error(f"Error syncing user groups: {error_text(e)}")
+            log_skipped_part(self.logger, e, f"Error syncing user groups: {error_text(e)}")
             self._note_unread(None)
             await self._notify_group_sync_failed()
             return None
@@ -728,7 +734,7 @@ class JiraDataCenterPermissionsMixin:
             return GroupPickerPage(groups, cut_off)
 
         except Exception as e:
-            self.logger.error("Error fetching groups via /groups/picker: %s", error_text(e))
+            log_skipped_part(self.logger, e, "Error fetching groups via /groups/picker: %s", error_text(e))
             self._note_unread(None)
             return None
 
@@ -971,8 +977,9 @@ class JiraDataCenterPermissionsMixin:
                         total_members += len(member_users)
 
                     except Exception as role_error:
-                        self.logger.error(
-                            f"  {project_key}: Error processing role {role_name}: {error_text(role_error)}"
+                        log_skipped_part(
+                            self.logger, role_error,
+                            f"  {project_key}: Error processing role {role_name}: {error_text(role_error)}",
                         )
                         self._note_unread(None)
                         role_detail_failed = True
@@ -984,7 +991,7 @@ class JiraDataCenterPermissionsMixin:
             except Exception as project_error:
                 self._note_unread(None)
                 failed_project_keys.append(project_key)
-                self.logger.error(f"Error syncing roles for project {project_key}: {error_text(project_error)}")
+                log_skipped_part(self.logger, project_error, f"Error syncing roles for project {project_key}: {error_text(project_error)}")
                 continue
 
         if failed_project_keys:
@@ -1103,7 +1110,7 @@ class JiraDataCenterPermissionsMixin:
 
             except Exception as lead_error:
                 self._note_unread(None)
-                self.logger.error(f"Error processing lead for project {project.get('key')}: {error_text(lead_error)}")
+                log_skipped_part(self.logger, lead_error, f"Error processing lead for project {project.get('key')}: {error_text(lead_error)}")
                 continue
 
         if unresolved_leads:
@@ -1127,6 +1134,8 @@ class JiraDataCenterPermissionsMixin:
         try:
             response = await call_with_retry(op, logger=self.logger, label=label)
         except httpx.HTTPStatusError as e:
+            # Status only: the retry's give-up is DEBUG, and the body may quote the source's data.
+            self.logger.warning("Could not read %s: HTTP %s after retries", label, e.response.status_code)
             return e.response.status_code, None
         except httpx.HTTPError as e:
             self.logger.warning("Could not read %s: %s", label, error_text(e))

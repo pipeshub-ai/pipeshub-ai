@@ -84,3 +84,58 @@ describe('a live citation the viewer may see (C-18)', () => {
     expect(maps.sourcesOrder).toEqual([]);
   });
 });
+
+// MEM-V2-CIT-1a: the verification fields and the `chat` kind are accepted by every store before any writer sets
+// them. Until CIT-6 teaches the client the chat kind, a citation carrying them must read exactly as one without.
+describe('a citation with the verification fields or a kind this client does not know (CIT-1a)', () => {
+  const verification = {
+    externalRevisionId: 'etag-7',
+    blockId: 'blk-1',
+    span: { start: 4, end: 16 },
+    quote: { exact: 'ships in May', prefix: 'The plan ', suffix: '.' },
+    blockHash: 'sha256-9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08',
+    quoteHash: 'sha256-n4bQgYhMfWWaL+qgxVrQFaO/TxsrC4Is0V1sFbDwCgg=',
+    recordHash: 'md5-1B2M2Y8AsgTpgAmY7PhCfg==',
+    fetchedAt: '2026-12-15T10:00:00.000Z',
+    indexedAt: '2026-12-14T09:30:00.000Z',
+  };
+
+  it.each([
+    ['the new fields', verification],
+    ['a kind from a later release', { sourceKind: 'something-new', futureField: { nested: true } }],
+  ])('maps %s exactly as the same citation without them, saved or streaming', (_label, extra) => {
+    expect(buildCitationMapsFromApi(saved(extra))).toEqual(buildCitationMapsFromApi(saved({})));
+    expect(buildCitationMapsFromStreaming(streamed(extra))).toEqual(buildCitationMapsFromStreaming(streamed({})));
+  });
+
+  it.each(['chat', ' Chat '])(
+    'shows a text-free chat citation (kind %j) as the placeholder, saved or streaming, until CIT-6',
+    (sourceKind) => {
+      const chat = { ...verification, quote: undefined, sourceKind, recordName: '', recordId: 'chat-1' };
+      const fromApi = buildCitationMapsFromApi(
+        [{ citationId: 'c1', citationData: { _id: 'c1', content: '', chunkIndex: 1, citationType: 't', metadata: { ...metadata, ...chat } } }] as unknown as CitationApiResponse[],
+      );
+      const fromStream = buildCitationMapsFromStreaming(streamed({ ...chat }).map((c) => ({ ...c, content: '' })));
+      for (const maps of [fromApi, fromStream]) {
+        expect(Object.values(maps.citations)[0]).toMatchObject({ unavailable: true, content: '', recordId: '' });
+        expect(maps.sourcesOrder).toEqual([]);
+      }
+      render(
+        <Theme>
+          <InlineCitationBadge chunkIndex={1} citation={fromApi.citations.c1} />
+        </Theme>,
+      );
+      expect(screen.getByTestId('citation-unavailable')).toBeTruthy();
+    },
+  );
+
+  it('renders a record citation with the new fields as an ordinary citation', () => {
+    const maps = buildCitationMapsFromApi(saved({ ...verification }));
+    render(
+      <Theme>
+        <InlineCitationBadge chunkIndex={1} citation={maps.citations.c1} />
+      </Theme>,
+    );
+    expect(screen.queryByTestId('citation-unavailable')).toBeNull();
+  });
+});

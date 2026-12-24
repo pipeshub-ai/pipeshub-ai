@@ -10,8 +10,13 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** The grace period of a license that does not name its own `graceDays`; 0 is honored as no grace. */
 export const DEFAULT_GRACE_DAYS = 14;
-/** The most `graceDays` a file may name; a file with more is refused as malformed. */
-export const MAX_GRACE_DAYS = 30;
+/**
+ * The most `graceDays` a file may name; a file with more is refused as malformed.
+ * A site that cannot reach the issuer gets its renewal by hand, so a key may
+ * carry up to a quarter of grace. A build only accepts what it was built with:
+ * ship a release with a higher value before issuing a key that needs it.
+ */
+export const MAX_GRACE_DAYS = 90;
 
 /** Admins are warned this long before the license ends. */
 export const EXPIRY_WARNING_DAYS = 7;
@@ -40,10 +45,14 @@ export const PERMISSION_SYNC_FEATURE = 'permissionSync';
 /** The paid feature that offers SAML single sign-on. */
 export const SSO_FEATURE = 'sso';
 
+/** The paid feature that lets a source tell this install about a change as it happens. */
+export const LIVE_UPDATES_FEATURE = 'liveUpdates';
+
 /** Every paid feature this version knows. */
 export const PAID_FEATURES: readonly string[] = [
   PERMISSION_SYNC_FEATURE,
   SSO_FEATURE,
+  LIVE_UPDATES_FEATURE,
 ];
 
 /**
