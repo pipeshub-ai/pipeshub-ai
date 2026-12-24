@@ -1093,6 +1093,11 @@ async def test_connector_stats_count_the_entities_stage_on_the_current_revision(
         assert entities[ProgressStatus.FAILED.value] == 1, entities
         assert sum(entities.values()) == 1, entities
         assert stats["data"]["stats"]["total"] == 2, stats
+
+        without = await g.get_connector_stats(world.org_id, world.kb_id, include_entities=False)
+        assert without["success"] is True, without
+        for kept in ("total", "indexingStatus", "extractionStatus"):
+            assert without["data"]["stats"][kept] == stats["data"]["stats"][kept], (kept, without)
     finally:
         await g.stage_states_delete_for_virtual_records([world.vrids[name] for name in states])
 
@@ -1124,23 +1129,21 @@ def _processor(world: _World) -> DataSourceEntitiesProcessor:
 
 
 @pytest.mark.usefixtures("hard_delete_by_default")
-async def test_a_full_listing_removes_a_trashed_record_the_source_no_longer_has(world: _World) -> None:
-    """Nextcloud's full-sync removal scan on the real store: a trashed record the
-    listing no longer returns still goes through ``on_record_deleted``.
-
-    The trash off (``hard_delete_by_default``): this is the hard-delete path; the trash-on default is
-    ``test_with_the_trash_on_a_full_listing_leaves_a_trashed_record_for_the_purge``."""
+async def test_with_the_trash_off_a_full_listing_deletes_live_records_and_leaves_the_trash(world: _World) -> None:
+    """Nextcloud's full-sync removal scan on the real store: turning the trash off makes new deletes hard deletes,
+    and what is already in the trash stays for the purge."""
     processor = _processor(world)
     connector = SimpleNamespace(
         data_entities_processor=processor, connector_id=world.connector_id, logger=logger
     )
-    listed = {world.ext(name) for name in (*LIVE_CONNECTOR, *TRASHED_CONNECTOR) if name != "trashed"}
+    gone = ("trashed", "live_shared")
+    listed = {world.ext(name) for name in (*LIVE_CONNECTOR, *TRASHED_CONNECTOR) if name not in gone}
 
     assert await NextcloudConnector._remove_records_not_listed(connector, listed) is True
 
     records = CollectionNames.RECORDS.value
-    assert await world.graph.get_document(world.ids["trashed"], records) is None
-    for name in ("live", "trashed_shared"):
+    assert await world.graph.get_document(world.ids["live_shared"], records) is None
+    for name in ("live", "trashed", "trashed_shared"):
         assert await world.graph.get_document(world.ids[name], records) is not None, name
 
 
@@ -1195,12 +1198,10 @@ async def _put_shared_records_in_group(world: _World, group_external_id: str, ex
 
 
 @pytest.mark.usefixtures("hard_delete_by_default")
-async def test_the_folder_scope_cleanup_removes_a_trashed_record_outside_the_scope(world: _World) -> None:
-    """The cleanup S3, Azure Blob, GCS and network shares run when the synced folders narrow.
-
-    The trash off (``hard_delete_by_default``): this is the hard-delete path, where the record leaves the store."""
+async def test_with_the_trash_off_the_folder_scope_cleanup_leaves_the_trash(world: _World) -> None:
+    """The cleanup S3, Azure Blob, GCS and network shares run when the synced folders narrow."""
     await _put_shared_records_in_group(world, "bucket-vis", {
-        "live_shared": "bucket-vis/reports/a.pdf",
+        "live_shared": "bucket-vis/legal/a.pdf",
         "trashed_shared": "bucket-vis/legal/old.pdf",
     })
 
@@ -1209,18 +1210,16 @@ async def test_the_folder_scope_cleanup_removes_a_trashed_record_outside_the_sco
     )
 
     records = CollectionNames.RECORDS.value
-    assert (result.removed, result.failed) == (1, 0)
-    assert await world.graph.get_document(world.ids["trashed_shared"], records) is None
-    assert await world.graph.get_document(world.ids["live_shared"], records) is not None
+    assert result.failed == 0
+    assert await world.graph.get_document(world.ids["live_shared"], records) is None
+    assert await world.graph.get_document(world.ids["trashed_shared"], records) is not None
 
 
 @pytest.mark.usefixtures("hard_delete_by_default")
-async def test_the_github_prune_removes_a_trashed_record_the_tree_no_longer_has(world: _World) -> None:
-    """The trash off (``hard_delete_by_default``): this is the hard-delete path; the trash-on default is
-    ``test_with_the_trash_on_the_github_prune_leaves_a_trashed_record_for_the_purge``."""
+async def test_with_the_trash_off_the_github_prune_deletes_live_records_and_leaves_the_trash(world: _World) -> None:
     repo = SimpleNamespace(id=4242, full_name="org/repo")
     await _put_shared_records_in_group(world, f"{repo.id}-code-repository", {
-        "live_shared": blob_external_id(repo.id, "kept.py"),
+        "live_shared": blob_external_id(repo.id, "old.py"),
         "trashed_shared": blob_external_id(repo.id, "gone.py"),
     })
     connector = SimpleNamespace(
@@ -1230,8 +1229,8 @@ async def test_the_github_prune_removes_a_trashed_record_the_tree_no_longer_has(
     await ReposSync(connector)._prune_deleted_paths(repo, {"kept.py"})
 
     records = CollectionNames.RECORDS.value
-    assert await world.graph.get_document(world.ids["trashed_shared"], records) is None
-    assert await world.graph.get_document(world.ids["live_shared"], records) is not None
+    assert await world.graph.get_document(world.ids["live_shared"], records) is None
+    assert await world.graph.get_document(world.ids["trashed_shared"], records) is not None
 
 
 async def test_the_cascade_delete_takes_a_trashed_root_only_when_asked(world: _World) -> None:
@@ -1283,11 +1282,8 @@ async def test_a_child_listing_finds_the_trash_only_when_asked(world: _World) ->
 
 
 @pytest.mark.usefixtures("hard_delete_by_default")
-async def test_confluence_dc_removes_a_trashed_page_and_its_trashed_comment(world: _World) -> None:
-    """A page the space no longer lists is deleted even from the trash, with the comments under it.
-
-    The trash off (``hard_delete_by_default``): this is the hard-delete path; the trash-on default is
-    ``test_with_the_trash_on_confluence_dc_trashes_what_hangs_under_a_trashed_page``."""
+async def test_with_the_trash_off_confluence_dc_leaves_a_trashed_page_and_its_comment(world: _World) -> None:
+    """A page the space no longer lists, already in the trash with its comment, stays there for the purge."""
     records = CollectionNames.RECORDS.value
     page_id, comment_id = world.ids["trashed_shared"], world.ids["trashed"]
     await world.graph.update_node(
@@ -1304,9 +1300,8 @@ async def test_confluence_dc_removes_a_trashed_page_and_its_trashed_comment(worl
 
     assert await ConfluenceDataCenterConnector._delete_content_records(connector, [page]) is True
 
-    assert await world.graph.get_document(page_id, records) is None
-    assert await world.graph.get_document(comment_id, records) is None
-    assert await world.graph.get_document(world.ids["live_shared"], records) is not None
+    for kept in (page_id, comment_id, world.ids["live_shared"]):
+        assert await world.graph.get_document(kept, records) is not None
 
 
 async def _attach(world: _World, parent: str, child: str) -> None:

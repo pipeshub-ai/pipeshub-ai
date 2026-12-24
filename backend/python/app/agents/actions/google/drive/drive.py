@@ -40,6 +40,7 @@ from app.connectors.sources.google.common.scopes import GOOGLE_TOOLSET_SCOPES
 from app.modules.agents.qna.chat_state import ChatState
 from app.sources.client.google.google import GoogleClient
 from app.sources.external.google.drive.drive import GoogleDriveDataSource
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -446,7 +447,7 @@ class GoogleDrive:
 
             return True, json.dumps(response_data)
         except Exception as e:
-            logger.error(f"Failed to get files list: {e}")
+            logger.error(f"Failed to get files list: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     def _filter_files_by_size(self, files: list, size_condition: str) -> list:
@@ -481,7 +482,7 @@ class GoogleDrive:
             return filtered_files
 
         except Exception as e:
-            logger.error(f"Error filtering files by size: {e}")
+            logger.error(f"Error filtering files by size: {error_text(e)}")
             return files
 
     @tool(
@@ -530,7 +531,7 @@ class GoogleDrive:
 
             return True, json.dumps(file)
         except Exception as e:
-            logger.error(f"Failed to get file details for {fileId}: {e}")
+            logger.error(f"Failed to get file details for {fileId}: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -610,7 +611,7 @@ class GoogleDrive:
                 "folder_webViewLink": folder.get("webViewLink", "")
             })
         except Exception as e:
-            logger.error(f"Failed to create folder {folderName}: {e}")
+            logger.error(f"Failed to create folder {folderName}: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -704,7 +705,7 @@ class GoogleDrive:
                 "importFormats": about.get("importFormats", {})
             })
         except Exception as e:
-            logger.error(f"Failed to get drive info: {e}")
+            logger.error(f"Failed to get drive info: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -747,7 +748,7 @@ class GoogleDrive:
                 "totalResults": len(drives.get("drives", []))
             })
         except Exception as e:
-            logger.error(f"Failed to get shared drives: {e}")
+            logger.error(f"Failed to get shared drives: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -790,7 +791,7 @@ class GoogleDrive:
                 "file_id": file_id
             })
         except Exception as e:
-            logger.error(f"Failed to get permissions for file {file_id}: {e}")
+            logger.error(f"Failed to get permissions for file {file_id}: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
 
@@ -912,7 +913,7 @@ class GoogleDrive:
                 return True, json.dumps(serialized)
             return False, json.dumps(serialized)
         except Exception as e:
-            logger.error("Failed to get content for file %s: %s", file_id, e)
+            logger.error("Failed to get content for file %s: %s", file_id, error_text(e))
             return False, json.dumps({"error": str(e)})
 
     # @tool(

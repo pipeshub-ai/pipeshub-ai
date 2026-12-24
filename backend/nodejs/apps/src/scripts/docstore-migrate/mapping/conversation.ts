@@ -89,6 +89,7 @@ export const MESSAGE_HARNESS_FIELDS = [
   'runOutcome',
   'notFound',
   'limits',
+  'sourceRemoved',
   'command',
   'earlierResults',
   'sourcesRead',
@@ -141,6 +142,8 @@ export const chatSessions: CollectionMapping = {
       readAbsentAs: false,
     },
     { col: 'expires_at', path: 'expiresAt', type: 'date' },
+    // a conversation's own memory switch, stored only when off (conversation_0016)
+    { col: 'memory_on', path: 'memoryOn', type: 'bool' },
     { col: 'last_activity_at', path: 'lastActivityAt', type: 'epoch_ms' },
     { col: 'status', path: 'status', type: 'text' },
     { col: 'fail_reason', path: 'failReason', type: 'text' },
@@ -212,6 +215,11 @@ export const chatSessions: CollectionMapping = {
       ? 'a Compare models branch: Compare models is off on the PostgreSQL document store, so branches are not copied'
       : null,
   dropped: [
+    {
+      path: 'copyFence',
+      reason:
+        'a counter a MongoDB copy bumps so a concurrent memory switch conflicts with it; PostgreSQL locks the row instead',
+    },
     {
       path: 'projectVisibleAt',
       reason:
@@ -290,6 +298,8 @@ export const chatSessionMessages: CollectionMapping = {
     { col: 'change_rev', path: 'changeRev', type: 'int' },
     { col: 'removed_at', path: 'removedAt', type: 'date' },
     { col: 'removed_by', path: 'removedBy', type: 'oid' },
+    // the content revision: moved by every write of the row's text, absent (NULL) on a row never rewritten (conversation_0015)
+    { col: 'content_rev', path: 'contentRev', type: 'int' },
   ],
   derived: [],
   // An answer with no confidence is saved with `confidence: null` (the legacy chat and the durable projection both; R48MIGFIX-1):
@@ -415,6 +425,11 @@ export const redactedRecords: CollectionMapping = {
     { col: 'org_id', path: 'orgId', type: 'oid' },
     { col: 'record_id', path: 'recordId', type: 'text' },
     { col: 'at', path: 'at', type: 'date' },
+    // The redaction version it finished at, and when; absent while unfinished (conversation_0018).
+    { col: 'version', path: 'version', type: 'int' },
+    { col: 'done_at', path: 'doneAt', type: 'date' },
+    // The request that reached it last, which only its caller finishes.
+    { col: 'request', path: 'request', type: 'text' },
   ],
   derived: [],
 };

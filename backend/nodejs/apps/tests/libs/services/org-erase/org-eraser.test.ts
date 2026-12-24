@@ -326,6 +326,18 @@ describe('OrgEraser', () => {
     expect(repo.markChecked.lastCall.args[2]).to.deep.equal({ at: NOW, ok: true, residual: {} });
   });
 
+  it('the permission epochs and the indexing places of the org go, so the zero check passes', async () => {
+    redisKeys = [
+      'state:epoch:ge:o1:conn-1', 'ns:state:epoch:ge:o1:kb', 'state:epoch:pe:o1:u1',
+      'state:indexing:lost_handoff_walk:o1', 'ns:state:indexing:owed_copy_repair:o1',
+      'state:epoch:ge:o2:kb', 'state:indexing:lost_handoff_walk:o2',
+    ];
+    answer({ state: 'done', graph: 0, vector: 0, kv: 0 });
+    expect(await eraser().advance(org({ requestedAt: NOW }), NOW, opts)).to.equal('erased');
+    expect(redisKeys).to.deep.equal(['state:epoch:ge:o2:kb', 'state:indexing:lost_handoff_walk:o2']);
+    expect(repo.markChecked.lastCall.args[2]).to.deep.equal({ at: NOW, ok: true, residual: {} });
+  });
+
   it('removes the keys of every pattern that names the org in one pass, and scans any other pattern on its own', async () => {
     const inner = deps.redis()!;
     const scanned: string[] = [];

@@ -16,23 +16,41 @@ import logging
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
-from gitlab.v4.objects import GroupMember
-
 from app.connectors.core.base.connector.source_user_listing import SourceUserListing
 from app.connectors.core.registry.filters import FilterOperator, SyncFilterKey
 from app.models.entities import AppUser
+from app.utils.error_class import log_skipped_part
 from app.utils.logging_fields import log_event
+from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from gitlab.v4.objects import GroupMember
 
 from .constants import _GITLAB_USER_ENRICHMENT_CONCURRENCY
+from .leavers import LeaverWithdrawal
+from .listing import WholePages
 
 if TYPE_CHECKING:
     from app.connectors.sources.gitlab.connector import GitLabConnector
+
+
+def token_user_id_of(c: Any) -> int | None:
+    """The numeric GitLab id the connector's token signs in as this run, else the one read at start-up.
+
+    A connector stays cached across a sign-in as another account, so the start-up id may name the earlier account;
+    it is kept as it is because the token-id memory records it as a former one.
+    """
+    token_id = getattr(c, "_token_account_id", None)
+    if isinstance(token_id, str) and token_id.isdigit():
+        return int(token_id)
+    return c._gitlab_user_id
 
 
 def _filter_op_val(f: Any) -> str:
     """Lower-cased string value of a Filter's operator."""
     op = f.operator
     return (op.value if hasattr(op, "value") else str(op)).lower()
+
+
+_GUEST = 10
 
 
 def _note_member(dict_member: dict, member: object) -> None:
@@ -58,6 +76,19 @@ class UsersSync:
         self.logger = connector.logger
         # Built anew by each sync_users; GitLab member listings name blocked and deactivated users too.
         self._listing = SourceUserListing(includes_inactive=True)
+        # Whether every member read this run returned rows; a missing id is evidence only then.
+        self._member_ids_complete = False
+        # The configured projects (PROJECT_IDS IN), the GitLab ids their own members/all rows named this run, whether
+        # every one of those reads returned rows, and when they started and ended (ms).
+        self._configured_projects: list[str] | None = None
+        self._project_member_ids: set[str] = set()
+        self._project_rows_complete = False
+        self._project_read_started: int | None = None
+        self._project_read_ended: int | None = None
+        # Why member ids are incomplete: a configured project GitLab refused for good (403, 404: deleted, moved or no
+        # longer readable), or any other read that failed or proved nothing.
+        self._members_refused = False
+        self._members_unread = False
 
     # ------------------------------------------------------------------
     # Entry point
@@ -74,6 +105,13 @@ class UsersSync:
         """
         c = self.c
         self._listing = c._user_listing = SourceUserListing(includes_inactive=True)
+        self._member_ids_complete = True
+        self._configured_projects = None
+        self._project_member_ids = set()
+        self._project_rows_complete = True
+        self._project_read_started = self._project_read_ended = None
+        self._members_refused = self._members_unread = False
+        c._member_row_emails = {}
         scope = await self._resolve_user_sync_scope()
         if scope is not None:
             group_paths, project_paths = scope
@@ -89,6 +127,40 @@ class UsersSync:
     def _cut(self) -> None:
         """A group or project member read was skipped or failed: what was read is partial."""
         self._listing.cut("a GitLab group or project member read was skipped or failed")
+
+    def _linkable_ids(self) -> set[str] | None:
+        """The GitLab ids a row may be linked under: the configured project's own members and the token's accounts.
+        None without a configured project, where every row is linked."""
+        if self._configured_projects is None:
+            return None
+        return self._project_member_ids | self.c.current_token_ids()
+
+    async def _after_failed_member_read(self, project_id: int | str) -> tuple[bool, int | None]:
+        """Why a configured project's member read failed: ``(refused, moved_id)``, from a read of the project itself.
+        Refused: the project answers 403 or 404 (deleted, no longer readable). A member list refused while the project
+        reads is not that: a token may read a project but not its members. Moved: the project answers under its id
+        while its old path only redirects (renamed or transferred)."""
+        c = self.c
+        try:
+            found = await c.runtime.ds_call(c.data_source.get_project, project_id)
+        except Exception:
+            return False, None
+        if not found.success:
+            return getattr(found, "status_code", None) in (403, 404), None
+        moved_id = getattr(found.data, "id", None)
+        if (not isinstance(project_id, str) or moved_id is None
+                or getattr(found.data, "path_with_namespace", project_id) == project_id):
+            return False, None
+        return False, int(moved_id)
+
+    def _cut_members(self, *, refused: bool = False) -> None:
+        """A read of member rows failed or proved nothing: an id it did not show may still be a member."""
+        self._cut()
+        self._member_ids_complete = False
+        if refused:
+            self._members_refused = True
+        else:
+            self._members_unread = True
 
     # ------------------------------------------------------------------
     # Scope resolution
@@ -140,8 +212,8 @@ class UsersSync:
                 progress_label="list_groups NOT_IN user-sync scope",
             )
             if not groups_res.success:
-                self._cut()
-                self.logger.error(
+                self._cut_members()
+                self.logger.warning(
                     "Could not list groups for NOT_IN user-sync scope: %s", groups_res.error
                 )
             else:
@@ -158,6 +230,7 @@ class UsersSync:
 
         if proj_active and proj_op == FilterOperator.IN:
             project_targets = list(proj_f.value)  # type: ignore[arg-type]
+            self._configured_projects = sorted(str(p) for p in project_targets)
         elif proj_active and proj_op == FilterOperator.NOT_IN:
             excluded_proj = list(proj_f.value)  # type: ignore[arg-type]
             # When GROUP_IDS NOT_IN is also configured, projects under any
@@ -176,8 +249,8 @@ class UsersSync:
                 progress_label="list_projects NOT_IN user-sync scope",
             )
             if not proj_res.success:
-                self._cut()
-                self.logger.error(
+                self._cut_members()
+                self.logger.warning(
                     "Could not list projects for NOT_IN user-sync scope: %s", proj_res.error
                 )
             else:
@@ -228,26 +301,36 @@ class UsersSync:
         walked_project_ids: set[int] = set()
 
         async def _walk_project_members(
-            project_id: int | str, label: str
+            project_id: int | str, label: str, *, configured: bool = False,
         ) -> tuple[bool, int]:
-            """Returns ``(succeeded_with_data, member_rows_returned)``."""
+            """Returns ``(succeeded_with_data, member_rows_returned)``. A project's ``members/all`` always holds at
+            least the owners it inherits, so an empty answer is unknown, not nobody."""
             try:
                 pres = await c.runtime.ds_call(
-                    c.data_source.list_project_members_all,
-                    project_id=project_id,
-                    get_all=True,
+                    WholePages(c.data_source.list_project_members_all), project_id=project_id,
                 )
                 if not pres.success:
-                    self._cut()
-                    self.logger.error("Error fetching members for %s: %s", label, pres.error)
+                    refused = False
+                    if configured:
+                        refused, moved_id = await self._after_failed_member_read(project_id)
+                        if moved_id is not None:
+                            self.logger.warning("Members of %s: the project moved, reading them by its id", label)
+                            return await _walk_project_members(moved_id, label, configured=True)
+                    self._cut_members(refused=refused)
+                    self.logger.warning("Error fetching members for %s: %s", label, pres.error)
                     return False, 0
                 rows = list(pres.data or [])
                 for member in rows:
                     _note_member(dict_member, member)
+                    # Minimal Access (5) cannot read the project: such a row is no evidence of membership.
+                    if configured and int(getattr(member, "access_level", None) or _GUEST) >= _GUEST:
+                        self._project_member_ids.add(str(member.id))
+                if not rows:
+                    self._cut_members()
                 return bool(rows), len(rows)
             except Exception as e:
-                self._cut()
-                self.logger.error("Error in syncing users for %s: %s", label, e, exc_info=True)
+                self._cut_members()
+                log_skipped_part(self.logger, e, "Error in syncing users for %s: %s", label, e)
                 return False, 0
 
         for i, group_path in enumerate(group_paths, start=1):
@@ -257,13 +340,11 @@ class UsersSync:
             )
             try:
                 members_res = await c.runtime.ds_call(
-                    c.data_source.list_group_members_all,
-                    group_id=group_path,
-                    get_all=True,
+                    WholePages(c.data_source.list_group_members_all), group_id=group_path,
                 )
                 if not members_res.success:
-                    self._cut()
-                    self.logger.error(
+                    self._cut_members()
+                    self.logger.warning(
                         "Error fetching members for configured group %s: %s",
                         group_path, members_res.error,
                     )
@@ -274,11 +355,14 @@ class UsersSync:
                         _note_member(dict_member, member)
                     if rows:
                         any_success = True
+                    else:
+                        # A group's members/all holds at least its owners: empty is unknown, not nobody.
+                        self._cut_members()
                     total_groups_synced += 1
             except Exception as e:
-                self._cut()
-                self.logger.error(
-                    "Error in syncing users for group %s: %s", group_path, e, exc_info=True
+                self._cut_members()
+                log_skipped_part(
+                    self.logger, e, "Error in syncing users for group %s: %s", group_path, e
                 )
 
             try:
@@ -289,12 +373,12 @@ class UsersSync:
                     progress_label=f"list_group_projects user-sync({group_path})",
                 )
             except Exception as e:
-                self._cut()
-                self.logger.error("Error expanding subgroup projects for %s: %s", group_path, e, exc_info=True)
+                self._cut_members()
+                log_skipped_part(self.logger, e, "Error expanding subgroup projects for %s: %s", group_path, e)
                 continue
             if not gres.success:
-                self._cut()
-                self.logger.error(
+                self._cut_members()
+                self.logger.warning(
                     "Could not fully list subgroup projects for user sync of "
                     "group %s: %s. Walking partial list (%s project(s)).",
                     group_path, gres.error, len(gres.data or []),
@@ -330,12 +414,19 @@ class UsersSync:
                 group_member_rows, len(dict_member),
             )
 
+        configured = self._configured_projects is not None
+        if configured:
+            self._project_read_started = get_epoch_timestamp_in_ms()
         for i, project_path in enumerate(project_paths, start=1):
             self.logger.info(
                 "syncing users for configured project %s/%s (%s)",
                 i, len(project_paths), project_path,
             )
-            ok, n_rows = await _walk_project_members(project_path, f"configured project {project_path}")
+            ok, n_rows = await _walk_project_members(
+                project_path, f"configured project {project_path}", configured=configured,
+            )
+            if configured and not ok:
+                self._project_rows_complete = False
             if ok:
                 any_success = True
                 total_projects_synced += 1
@@ -343,6 +434,8 @@ class UsersSync:
                 self.logger.info("Configured project %s: members_all returned %s row(s)", project_path, n_rows)
             else:
                 total_projects_skipped += 1
+        if configured:
+            self._project_read_ended = get_epoch_timestamp_in_ms()
 
         # A walk cut short by dead credentials is not the membership.
         c.run_state.raise_if_rejected()
@@ -384,6 +477,8 @@ class UsersSync:
         prefer scoping via ``GROUP_IDS`` / ``PROJECT_IDS`` sync filters.
         """
         c = self.c
+        # Without a configured project there is no member list that decides who reads what this connector stores.
+        self._member_ids_complete = False
         scope_kwargs = c.scope.list_groups_scope_kwargs()
         groups_res = await c.scope.paged_list_groups_with_role_fallback(
             per_page=100,
@@ -395,7 +490,7 @@ class UsersSync:
         groups_failed = not groups_res.success
         if groups_failed:
             self._cut()
-            self.logger.error(
+            self.logger.warning(
                 "Error in fetching groups: %s, continuing with projects members", groups_res.error
             )
         if groups_res.data:
@@ -427,8 +522,8 @@ class UsersSync:
                     total_groups_synced += 1
                 except Exception as e:
                     self._cut()
-                    self.logger.error(
-                        "Error in syncing users for group %s: %s", group_id, e, exc_info=True
+                    log_skipped_part(
+                        self.logger, e, "Error in syncing users for group %s: %s", group_id, e
                     )
 
         proj_scope_kwargs = c.scope.list_projects_scope_kwargs()
@@ -442,7 +537,7 @@ class UsersSync:
         projects_failed = not projects_res.success
         if projects_failed:
             self._cut()
-            self.logger.error("Error in fetching projects: %s", projects_res.error)
+            self.logger.warning("Error in fetching projects: %s", projects_res.error)
 
         # A walk cut short by dead credentials is not the membership.
         c.run_state.raise_if_rejected()
@@ -484,7 +579,7 @@ class UsersSync:
                     )
                     if not members_res.success:
                         self._cut()
-                        self.logger.error("Error in fetching members for project %s", project_id)
+                        self.logger.warning("Error in fetching members for project %s", project_id)
                         total_projects_skipped += 1
                         continue
                     for member in members_res.data:
@@ -492,7 +587,7 @@ class UsersSync:
                     total_projects_synced += 1
                 except Exception as e:
                     self._cut()
-                    self.logger.error("Error in syncing users for project: %s", e, exc_info=True)
+                    log_skipped_part(self.logger, e, "Error in syncing users for project: %s", e)
 
         self.logger.info(
             "Total groups synced: %s, Total groups skipped: %s",
@@ -590,10 +685,11 @@ class UsersSync:
         python-gitlab SDK constructor coupling.
         """
         c = self.c
-        if not c.creator_email or c._gitlab_user_id is None:
+        token_user_id = token_user_id_of(c)
+        if not c.creator_email or token_user_id is None:
             return None
         return SimpleNamespace(
-            id=c._gitlab_user_id,
+            id=token_user_id,
             username=(c.creator_email.split("@")[0] or "creator"),
             name=c.creator_email,
             public_email=c.creator_email,
@@ -651,11 +747,17 @@ class UsersSync:
         listing = self._listing
         creator = (c.creator_email or "").strip().lower()
         creator_holds_token = bool(creator) and c._token_account_email == creator
-        total_users_synced = total_users_skipped = 0
+        # ``skipped`` counts only members no email is shown for; an account or membership that is not active is
+        # left unlinked on purpose and counted apart, so the warning below is about missing emails alone.
+        total_users_synced = total_users_skipped = total_users_inactive = total_users_outside = 0
         app_users: list[AppUser] = []
         blocked: set[str] = set()
+        linkable = self._linkable_ids()
         for member_id, member in dict_member.items():
             seen_as = (member, (listed or {}).get(member_id))
+            c._member_row_emails[str(member_id)] = {
+                e.lower() for e in (*_shown_emails("email", *seen_as), *_shown_emails("public_email", *seen_as))
+            }
             # Member and user rows carry the account `state` ("active" in the docs' examples), members also a
             # membership state, "one of awaiting or active" (https://docs.gitlab.com/api/members/). Anything else
             # cannot use GitLab: "A banned user: Cannot sign in or access any repositories", a deactivated one
@@ -676,7 +778,7 @@ class UsersSync:
                     listing.add_row(email, str(member_id))
                 if not own:
                     listing.add_row(None, str(member_id))
-                total_users_skipped += 1
+                total_users_inactive += 1
                 continue
             raw_email = getattr(member, "public_email", None)
             if isinstance(raw_email, str) and raw_email.strip():
@@ -690,8 +792,8 @@ class UsersSync:
             if (
                 not user_email
                 and creator_holds_token
-                and c._gitlab_user_id is not None
-                and member_id == c._gitlab_user_id
+                and token_user_id_of(c) is not None
+                and member_id == token_user_id_of(c)
             ):
                 user_email = c.creator_email
                 self.logger.info(
@@ -709,7 +811,11 @@ class UsersSync:
             if not own:
                 # This member may be the authenticator under an address GitLab does not show.
                 listing.add_row(None, str(member_id))
-            if not user_email:
+            if linkable is not None and str(member_id) not in linkable:
+                # Listed only by a group walk: records are filed only in the configured project's groups, which
+                # this account cannot read, so it is not linked.
+                total_users_outside += 1
+            elif not user_email:
                 total_users_skipped += 1
                 self.logger.debug(
                     "Email not found for user %s with id %s, skipping",
@@ -780,15 +886,21 @@ class UsersSync:
                 if gone:
                     await c.data_entities_processor.withdraw_app_user_access(c.connector_id, gone)
             except Exception as e:
-                self.logger.error("Withdrawing blocked accounts failed; tried again next sync: %s", e, exc_info=True)
+                log_skipped_part(self.logger, e, "Withdrawing blocked accounts failed; tried again next sync: %s", e)
+
+        await LeaverWithdrawal(self, {str(i) for i in dict_member}).run()
 
         self.logger.info(
-            "Total users synced: %s, Total users skipped: %s",
-            total_users_synced, total_users_skipped,
+            "Total users synced: %s, Total users skipped: %s, not active in GitLab: %s, "
+            "outside the configured project: %s",
+            total_users_synced, total_users_skipped, total_users_inactive, total_users_outside,
         )
         if total_users_skipped:
-            # A skipped member's grants sit on a pseudo-group no PipesHub user is in, so they see nothing.
+            # A skipped member's grants sit on a pseudo-group no PipesHub user is in, so they see nothing. Only a
+            # missing email raises this: a blocked, banned, deactivated or awaiting member is meant to see nothing,
+            # and is given in ``inactive`` for the reader of the line.
             log_event(
                 self.logger, "gitlab.users.skipped_without_email", level=logging.WARNING,
                 skipped=total_users_skipped, members=len(dict_member), admin_token=bool(c._is_admin),
+                inactive=total_users_inactive,
             )

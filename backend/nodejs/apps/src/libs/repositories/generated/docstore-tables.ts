@@ -143,6 +143,7 @@ export interface ConversationChatMessages {
   author_user_id: string | null;
   requested_by: string | null;
   in_reply_to: string | null;
+  content_rev: number | null;
 }
 
 export interface ConversationChatSessionMembers {
@@ -200,6 +201,7 @@ export interface ConversationChatSessions {
   failed_run_by: string | null;
   is_temporary: Generated<boolean>;
   expires_at: Date | null;
+  memory_on: boolean | null;
 }
 
 export interface ConversationCitationVerifications {
@@ -236,6 +238,9 @@ export interface ConversationRedactedRecords {
   id: string;
   record_id: string;
   at: Date;
+  version: number | null;
+  done_at: Date | null;
+  request: string | null;
 }
 
 export interface ConversationSemanticSearchMembers {

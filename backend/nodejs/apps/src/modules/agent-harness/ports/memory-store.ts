@@ -45,6 +45,18 @@ export interface PendingRun {
   runId: string;
 }
 
+/** How the sweeper shares one batch between orgs (`pendingRuns`). */
+export interface PendingRunsOptions {
+  /** At most this many runs of any one org, its oldest first, so one org's backlog cannot fill the batch. */
+  perOrg?: number;
+  /** Orgs left out (the sweeper is backing off them). */
+  skipOrgs?: readonly string[];
+  /** Runs left out (the sweeper already looked at them in this tick). */
+  skipRuns?: readonly PendingRun[];
+  /** People whose runs are left out, each in their org (the sweeper is backing off them). */
+  skipOwners?: readonly { orgId: string; ownerId: string }[];
+}
+
 /**
  * Governed memories, one document per memory. Every method but
  * `pendingRuns` (the sweeper's, across orgs) is scoped by org; none reads
@@ -106,8 +118,13 @@ export interface MemoryStore {
   /**
    * Runs with proposals still pending that were made before `before`,
    * oldest proposal first, at most `limit`: where a settlement was missed.
+   * `options` caps the runs of each org and leaves orgs out.
    */
-  pendingRuns(before: number, limit: number): Promise<PendingRun[]>;
+  pendingRuns(
+    before: number,
+    limit: number,
+    options?: PendingRunsOptions,
+  ): Promise<PendingRun[]>;
   /**
    * ADR-MEM-03 D4: remembers that a person deleted a memory, without its words (idempotent). Tombstones are never
    * memories: no list, count or recall reads them. They go with the person's, the session's and the org's erasure.

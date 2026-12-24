@@ -178,22 +178,23 @@ async def proxy_sealed_tokens(config_service: ConfigurationService, clock: Clock
 
 
 async def refresh_upstreams(server: EgressServer, config_service: ConfigurationService) -> bool:
-    """Re-read the gateway endpoints; a change is logged once, an unreadable store leaves the table as it is."""
+    """Re-read the gateway endpoints and the refused addresses; a change is logged once, an unreadable store leaves both
+    as they are, so a gateway is never forwarded to at an address that is not refused yet."""
     try:
         upstreams = await gateway_upstreams(config_service)
     except Exception as exc:
         _LOG.warning("egress.upstreams_refresh_failed", errorType=type(exc).__name__)
         return False
-    changed = server.proxy.replace_upstreams(upstreams)
-    if changed:
-        _LOG.info("egress.upstreams_changed", gateways=sorted(upstreams))
     try:
         internals = await pipeshub_internal_networks(config_service, upstreams, SystemResolver())
     except Exception as exc:
         _LOG.warning("egress.internals_refresh_failed", errorType=type(exc).__name__)
-        return changed
+        return False
     if server.proxy.replace_internal_networks(internals):
         _LOG.info("egress.internals_changed", networks=len(internals))
+    changed = server.proxy.replace_upstreams(upstreams)
+    if changed:
+        _LOG.info("egress.upstreams_changed", gateways=sorted(upstreams))
     return changed
 
 

@@ -1,3 +1,9 @@
+import { hostname } from 'os';
+import {
+  PART_CONSUMER_TUNING,
+  PART_REGISTRY_GROUP,
+  partConsumerCount,
+} from '../../agent-harness/application/memory-parts/part-change-consumer';
 import { AGENT_HARNESS_CLASSIC_TURNS } from '../../agent-harness/binders/tokens';
 import {
   type ClassicTurnPipelines,
@@ -149,6 +155,7 @@ import {
 } from '../adapters/harness-record-access';
 import { controlPlaneEventBroker } from '../../agent-harness/adapters/messaging/control-plane-event-broker';
 import { harnessRedisProvider } from '../../agent-harness/adapters/redis/harness-redis';
+import { NoRedisProvider } from '../../../libs/services/redis/noRedisProvider';
 import { configurationCipher } from '../../agent-harness/adapters/configuration/encrypted-config-document-store';
 import { ProjectServiceAccessAdapter } from '../../projects/services/project-access.adapter';
 import { resolveCallerTeamIds } from '../../projects/utils/team-membership';
@@ -156,6 +163,7 @@ import { MongoUserDirectory } from '../../user_management/services/user-director
 import { CONVERSATION_TYPES } from '../services/conversation/conversation.types';
 import { IConversationGuards } from '../services/conversation/http/conversation-guards';
 import { DefaultConversationGuards } from '../services/conversation/http/default-conversation-guards';
+import { useChatReaders } from '../utils/chat-section-change';
 import { RepositoryConversationHistory } from '../services/conversation/persistence/message-history';
 import { ConversationTurnDeps } from '../services/conversation/turn/turn-deps';
 import { configureVisibility } from '../services/conversation/privacy/visibility';
@@ -245,6 +253,16 @@ export class EnterpriseSearchAgentContainer {
             teamIdsOf: (req) => resolveCallerTeamIds(req, appConfig),
           }),
         );
+      // Who is told of a chat's change is checked by the guards bound when it is sent, an override's included.
+      const boundGuards = (): IConversationGuards =>
+        container.get<IConversationGuards>(
+          CONVERSATION_TYPES.ConversationGuards,
+        );
+      useChatReaders(
+        (chat, userIds) =>
+          boundGuards().readersAmong?.(chat, userIds) ?? Promise.resolve([]),
+        (chat, userIds) => boundGuards().admittedByShare?.(chat, userIds) ?? [],
+      );
       container
         .bind<ConversationTurnDeps>(CONVERSATION_TYPES.ConversationTurnDeps)
         .toConstantValue({
@@ -268,8 +286,11 @@ export class EnterpriseSearchAgentContainer {
               ACTIVITY_LIVE_CHANNEL,
             )
           : null;
+      // Without a Redis server there is nothing in it to erase, and asking it would fail the erasure for ever. A
+      // configured Redis that is down still fails the step, so the erasure is retried.
+      const redisToErase = redis instanceof NoRedisProvider ? null : redis;
       const liveStreams: LiveBusEraser | null =
-        liveBus !== null && activityBus !== null
+        redisToErase !== null && liveBus !== null && activityBus !== null
           ? {
               erase: async (runIds) =>
                 (await liveBus.erase(runIds)) +
@@ -484,6 +505,18 @@ export class EnterpriseSearchAgentContainer {
             streams: () => recordEventStreams(isRedisBroker(), laneCount()),
           },
         },
+        // MEM-V2 V1.1: the parts registry reads conversation changes in its own group, trimmed behind on Redis.
+        memoryParts: {
+          consumer: (index) =>
+            createDedicatedMessageConsumer(
+              appConfig,
+              container.get<Logger>('Logger'),
+              `${PART_REGISTRY_GROUP}-${hostname()}-${String(process.pid)}-${String(index)}`,
+              PART_REGISTRY_GROUP,
+              PART_CONSUMER_TUNING,
+            ),
+          concurrency: partConsumerCount(),
+        },
         forks: {
           store: createSessionForkStore(),
           artifacts: new HarnessArtifactCopier(() => ({
@@ -557,7 +590,9 @@ export class EnterpriseSearchAgentContainer {
               ? { signInRelay: new RedisEngineSignInRelay(redis) }
               : {}),
           }),
-          ...(redis !== null ? { orgRedis: new RedisOrgEraser(redis) } : {}),
+          ...(redisToErase !== null
+            ? { orgRedis: new RedisOrgEraser(redisToErase) }
+            : {}),
           orgDeletedAnnouncer: createOrgDeletedAnnouncer(),
         },
       });

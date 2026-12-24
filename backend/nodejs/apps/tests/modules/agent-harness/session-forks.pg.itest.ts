@@ -76,6 +76,11 @@ import {
 
 const repo = () => getConversationRepository();
 
+const partAuthorOf = (metadata: unknown): { partAuthorId?: string } => {
+  const value = (metadata as Record<string, unknown> | undefined)?.['partAuthorId'];
+  return typeof value === 'string' ? { partAuthorId: value } : {};
+};
+
 for (const bin of pgBins()) {
   pgSuite(
     `agent harness session forks on PostgreSQL (${bin}) behind PgBouncer`,
@@ -158,6 +163,7 @@ for (const bin of pgBins()) {
                   ? { sessionType: 'agent' as const, agentKey: conversation.agentKey }
                   : { sessionType: 'chat' as const }),
                 ...(conversation.durable === true ? { harnessVersion: 'durable-v1' as const } : {}),
+                ...(conversation.memoryOff === true ? { memoryOn: false } : {}),
               });
               if (conversation.shares.length > 0) {
                 await repo().setSharing({ kind: session.sessionType ?? 'chat', ...(conversation.agentKey !== undefined ? { agentKey: conversation.agentKey } : {}) } as never, session._id, {
@@ -182,6 +188,11 @@ for (const bin of pgBins()) {
               }
               return session._id;
             }),
+          memoryOff: async (sessionId) => {
+            const orgId = await orgOf(sessionId);
+            if (orgId === null) return false;
+            return (await inOrg(orgId, () => repo().findHarnessSession(sessionId, orgId)))?.memoryOff === true;
+          },
           unshare: async (sessionId, userId) => {
             await stack.admin((c) =>
               c.query(`DELETE FROM conversation.chat_session_members WHERE session_id = $1 AND user_id = $2`, [
@@ -214,6 +225,8 @@ for (const bin of pgBins()) {
               repo().listMessages(sessionId, { orgId, withCitations: true, withLabels: true }),
             );
             return rows.map(({ dto }): StoredMessage => ({
+              ...(dto.createdAt !== undefined ? { saidAt: new Date(dto.createdAt).getTime() } : {}),
+              ...partAuthorOf(dto.metadata),
               messageType: dto.messageType,
               content: dto.content,
               senderId: dto.senderId ?? null,
@@ -245,7 +258,7 @@ for (const bin of pgBins()) {
 
       describe('the SS3 contract', () => {
         after(pgAuditLinksIdle);
-        describeSessionForkContract('postgres', pgForkBackend);
+        describeSessionForkContract('postgres', pgForkBackend, { keepsSaidAt: true, keepsPartAuthor: true });
       });
 
       const forks = scopedStore(new PgHarnessSessionForkStore());

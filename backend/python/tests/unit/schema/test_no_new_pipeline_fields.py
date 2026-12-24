@@ -20,7 +20,7 @@ from app.schema.arango.documents import (
 from app.schema.node_schema_registry import NODE_SCHEMA_REGISTRY, adapt_schema
 
 #: sha256 of the canonical JSON of the stage-state schema as the previous release defined it.
-PREVIOUS_STAGE_STATE_SCHEMA_SHA256 = "212a0338e61877b32027c2367c30f833d1905f34a2034adea2eba51f135e899d"  # + followersDue, followersAfterKey, superseded
+PREVIOUS_STAGE_STATE_SCHEMA_SHA256 = "7793ca15f896f735478c9d1d2b13b34d7c5cb14ef3b4d56a7a9d1b4677aafe8a"  # + followersDue, followersAfterKey, superseded, pausedOutput, pausedFingerprint, forceId, forceAnswered
 
 STAGE_STATE_PROPERTIES = frozenset({
     "attempt", "blocksDigest", "connectorId", "fingerprint", "finishedAtMs", "force", "hasImages", "hasTables",
@@ -30,6 +30,12 @@ STAGE_STATE_PROPERTIES = frozenset({
     # Duplicate-copy follow-up: the terminal outcome of a revision owes its owed copies (followersDue), how far the
     # follower chain got (followersAfterKey), and a STALE outcome's structured flag (superseded). Optional.
     "followersDue", "followersAfterKey", "superseded",
+    # A paid output a pause could not keep in the pause budget (the KV store was down, so it cannot live there). Optional; a
+    # release without them accepts the row (additionalProperties) and ignores them.
+    "pausedOutput", "pausedFingerprint",
+    # The forced request of the last claim (the sweep sends its job again from here), and the latest ones a run has answered, so
+    # that a copy left over does not run again. Optional; a release without them accepts the row and ignores them, as above.
+    "forceId", "forceAnswered",
 })
 
 #: The record schema's property names: the previous release's, and the ones this release only accepts.
@@ -74,6 +80,9 @@ RECORD_PROPERTIES = frozenset({
     # The virtual record a record is writing a replacement copy into while it keeps serving the old one (keep_old_copy). This
     # release accepts it and its writes are off by default (INDEXING_KEEP_OLD_COPY); the next turns them on.
     "pendingVirtualRecordId",
+    # The revision a record's indexed copy was built from (connector_off_events.revision_indexed). Optional; written by the
+    # COMPLETED write. A process on the previous schema writes no such field, and validates only the fields it writes.
+    "indexedRevisionId",
     # The parser that built a record's indexed copy, with the timestamp and virtual record it was written with and the source of
     # the label. This release accepts them and writes none unless RECORD_PARSER_IDENTITY_WRITE is on (off by default).
     "indexedParser", "indexedParserAt", "indexedParserVrid", "indexedParserSource",

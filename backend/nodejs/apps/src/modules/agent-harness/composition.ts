@@ -54,6 +54,10 @@ import {
 import { hostname } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { ExecutionService } from './application/execution-service';
+import { APPROVAL_EXPIRY_PRINCIPAL, type HarnessRun } from './domain/execution';
+import type { RunAdmissionStore } from './domain/admission';
+import type { ExecutionStore } from './ports/execution-store';
+import { InteractionService } from './application/interaction-service';
 import { SessionRunService } from './application/session-run-service';
 import { ActivityPanelSetting } from './ports/activity-panel';
 import { ActivityFrame } from './projection/activity';
@@ -125,6 +129,8 @@ import { PayloadReferencingJournalStore } from './application/payload-referencin
 import { SnapshotRecordingJournalStore } from './application/snapshot-recording-journal-store';
 import { createSandboxSnapshotIndex } from '../../libs/repositories/agent-harness/sandbox-snapshots';
 import { createJournalRecordIndex } from '../../libs/repositories/agent-harness/journal-record-index';
+import { createRunHistoryRedactionStore } from '../../libs/repositories/agent-harness/run-history-redaction';
+import { createMemoryStore } from '../../libs/repositories/agent-harness/memory';
 import {
   JournalRecordRedaction,
   recordIndexRecorder,
@@ -159,7 +165,11 @@ import { RunStreamService } from './projection/stream-service';
 import { createJournalTail } from '../../libs/repositories/agent-harness/journal-tail';
 import type { JournalTail } from './ports/journal-tail';
 import { CapabilityProbe } from './ports/capability-probe';
-import { activeRunIdMiddleware } from './transport/active-run';
+import { getConversationRepository } from '../../libs/repositories/conversation';
+import {
+  activeRunIdMiddleware,
+  setAsideWaitingRun,
+} from './transport/active-run';
 import { ChatTurnService, WaitingOnReader } from './application/chat-turns';
 import type { RunTimelineService } from './application/run-timeline-service';
 import {
@@ -180,6 +190,10 @@ import { EnvelopeCipher } from './application/envelope-cipher';
 import { SealedJournalStore } from './application/sealed-journal-store';
 import { SessionImportContent } from './application/session-import-content';
 import { RunHistoryContent } from './application/run-history-content';
+import {
+  RecordApprovalExpiry,
+  RunHistoryRecordRedaction,
+} from './application/run-history-record-redaction';
 import { RunInputSeal } from './application/run-input-seal';
 import {
   RunInputMigration,
@@ -299,6 +313,10 @@ import {
   bindEngineProfiles,
 } from './binders/policy-settings';
 import { bindDirectoryCaches } from './binders/directory-caches';
+import {
+  bindMemoryParts,
+  type MemoryPartServices,
+} from './binders/memory-parts';
 import { chatModelGroupsOf } from './binders/group-access';
 import type {
   ActorGroupMembership,
@@ -345,6 +363,7 @@ import {
 import type { ComponentCredentialPublisher } from './application/component-credential-publisher';
 import {
   AGENT_HARNESS_AUDIT_ANCHORING,
+  AGENT_HARNESS_ADMITTED_HISTORY_CHECK,
   AGENT_HARNESS_AUDIT_LINK_WATCH,
   AGENT_HARNESS_AUTHORITY,
   AGENT_HARNESS_COMPONENT_PUBLISHER,
@@ -357,7 +376,10 @@ import {
   AGENT_HARNESS_MEMORIES,
   AGENT_HARNESS_NEXT_RUNS,
   AGENT_HARNESS_RETENTION_SWEEPER,
+  AGENT_HARNESS_MEMORY_PARTS,
   AGENT_HARNESS_RUN_ADMISSION_SERVICE,
+  AGENT_HARNESS_ADMISSION_STORE,
+  AGENT_HARNESS_EXECUTION_STORE,
   AGENT_HARNESS_RUN_STREAMS,
   AGENT_HARNESS_RUN_TIMELINES,
   AGENT_HARNESS_RUN_WATCHERS,
@@ -378,11 +400,68 @@ import {
   CONTROL_PLANE_CAPABILITY_REPAIR,
   CONTROL_PLANE_TRANSACTION,
 } from './binders/tokens';
+import {
+  type AdmittedHistoryCheck,
+  recheckHeldRuns,
+  withAdmittedHistoryCheck,
+} from './application/admitted-history-check';
 
 export * from './binders/tokens';
 export { createHarnessAuthority } from './binders/authority';
 export { agentDataEraser, orgPrincipalErasers } from './binders/erasure';
 export type { HarnessBinder, HarnessBindingContext } from './binders/context';
+
+/** The conversation module's admitted-history check, when it bound one. */
+const admittedHistoryCheckOf = (
+  container: Container,
+): AdmittedHistoryCheck | undefined =>
+  container.isBound(AGENT_HARNESS_ADMITTED_HISTORY_CHECK)
+    ? container.get<AdmittedHistoryCheck>(AGENT_HARNESS_ADMITTED_HISTORY_CHECK)
+    : undefined;
+
+/** Cancels a new run whose admitted-history check failed, at its admission revision. */
+const cancelUncheckedRun =
+  (container: Container) =>
+  async (run: HarnessRun): Promise<void> => {
+    const commandId = `record-redaction-check:${run.runId}`;
+    await container
+      .get<ExecutionService>(AGENT_HARNESS_EXECUTION_SERVICE)
+      .control({
+        orgId: run.orgId,
+        runId: run.runId,
+        expectedRevision: run.revision,
+        action: 'cancel',
+        by: APPROVAL_EXPIRY_PRINCIPAL,
+        commandId,
+        dispatchCommandId: `${commandId}:dispatch`,
+      });
+  };
+
+/** The sweeper's recheck of runs held for an admitted-history check their admitting Node never finished. */
+const heldRunRecheck = (
+  container: Container,
+): { recheck(limit: number): Promise<number> } | null => {
+  if (
+    !container.isBound(AGENT_HARNESS_EXECUTION_STORE) ||
+    !container.isBound(AGENT_HARNESS_ADMISSION_STORE)
+  ) {
+    return null;
+  }
+  const runs = container.get<ExecutionStore>(AGENT_HARNESS_EXECUTION_STORE);
+  const admissions = container.get<RunAdmissionStore>(
+    AGENT_HARNESS_ADMISSION_STORE,
+  );
+  return {
+    recheck: (limit) =>
+      recheckHeldRuns(
+        (minHoldMs, ageMs, max) => runs.heldRuns(minHoldMs, ageMs, max),
+        admissions,
+        admittedHistoryCheckOf(container),
+        cancelUncheckedRun(container),
+        limit,
+      ),
+  };
+};
 
 /** Adapters the harness needs from the modules that own conversations. */
 export interface AgentHarnessDependencies {
@@ -598,6 +677,15 @@ export interface AgentHarnessDependencies {
    * `teamMembershipChanged` / `agentChanged` drop the directory caches, and the
    * directory those caches front. Absent: no directory caches are bound.
    */
+  /**
+   * MEM-V2 V1.1: the `conversation-changes` consumers of the parts layer (one per index, all in the group
+   * `memory-part-registry`). Absent: no registry consumer or reconciler runs.
+   */
+  memoryParts?: {
+    consumer: (index: number) => IMessageConsumer;
+    /** Consumers per process; absent: 32. */
+    concurrency?: number;
+  };
   directory?: {
     events: () => IMessageConsumer;
     membership: MembershipPort;
@@ -671,6 +759,8 @@ export interface HarnessJournal {
   verifier: AuditVerifier;
   /** A deleted record's text leaves the journal; the record index's reads for the deleted-record sweep. */
   records: JournalRecordRedaction<StoreSession>;
+  /** A deleted record's text leaves the histories runs were admitted with and the memories turns proposed. */
+  runHistory: RunHistoryRecordRedaction<StoreSession>;
 }
 
 const hasPayloadReferences = (
@@ -681,7 +771,7 @@ const hasPayloadReferences = (
 export function createHarnessJournal(
   dependencies: Pick<
     AgentHarnessDependencies,
-    'payloads' | 'keyEncryptionKey' | 'edition'
+    'payloads' | 'keyEncryptionKey' | 'edition' | 'erasure'
   >,
   logger?: HarnessLogger,
 ): HarnessJournal {
@@ -720,20 +810,35 @@ export function createHarnessJournal(
     journals: service,
     logger,
   });
+  const history = new RunHistoryContent(
+    cipher,
+    payloads,
+    hasPayloadReferences(payloads) ? payloads : null,
+  );
+  const runInput = new RunInputSeal(cipher);
+  const runHistoryStore = createRunHistoryRedactionStore();
   return {
     keys,
     cipher,
     payloads,
-    history: new RunHistoryContent(
-      cipher,
-      payloads,
-      hasPayloadReferences(payloads) ? payloads : null,
-    ),
-    runInput: new RunInputSeal(cipher),
+    history,
+    runInput,
+    runHistory: new RunHistoryRecordRedaction({
+      store: runHistoryStore,
+      history,
+      input: runInput,
+      index: recordIndex,
+      memories: createMemoryStore(),
+      transaction: (work) => inDurableTransaction(work),
+    }),
     runJournal,
     records: new JournalRecordRedaction({
       index: recordIndex,
       journal: createJournalStore(),
+      // The conversations naming a record, whose `session.imported` transcripts are rewritten.
+      importedHistory: runHistoryStore,
+      // The stored engine state and sandbox snapshots a rewritten checkpoint stops naming are deleted.
+      objects: dependencies.erasure?.snapshotObjects,
       cipher,
       payloads,
       transaction: (work) => inDurableTransaction(work),
@@ -917,6 +1022,7 @@ export const AGENT_HARNESS_BINDERS: readonly HarnessBinder[] = [
   bindRunLists,
   bindPublications,
   bindDirectoryCaches,
+  bindMemoryParts,
   bindControlPlaneAdmin,
   bindRunFeedback,
   bindInbox,
@@ -954,23 +1060,28 @@ function createBindingContext(
       .toConstantValue(dependencies.runKeys ?? platformRunKeyDigest());
   }
   const runKeys = container.get<RunKeyDigest>(AGENT_HARNESS_RUN_KEYS);
-  const admissionStore = createRunAdmissionStore({
-    sessions: dependencies.sessions,
-    history: dependencies.history,
-    conversations: dependencies.conversations,
-    dispatches,
-    journal: journal.store,
-    journals: journal.service,
-    importContent: new SessionImportContent(journal.cipher, journal.payloads),
-    // Written by reference unless the operator is rolling back; read either way (the execution service's reader).
-    ...(runHistoryByReferenceEnabled()
-      ? { historyContent: journal.history }
-      : {}),
-    inputs: journal.runInput,
-    runKeys,
-    ...(logger !== undefined ? { logger } : {}),
-    quotaMetrics: prometheusAdmissionQuotaMetrics,
-  });
+  // A run admitted while a record delete ran is checked once committed; a failed check cancels it (fail closed).
+  const admissionStore = withAdmittedHistoryCheck(
+    createRunAdmissionStore({
+      sessions: dependencies.sessions,
+      history: dependencies.history,
+      conversations: dependencies.conversations,
+      dispatches,
+      journal: journal.store,
+      journals: journal.service,
+      importContent: new SessionImportContent(journal.cipher, journal.payloads),
+      // Written by reference unless the operator is rolling back; read either way (the execution service's reader).
+      ...(runHistoryByReferenceEnabled()
+        ? { historyContent: journal.history }
+        : {}),
+      inputs: journal.runInput,
+      runKeys,
+      ...(logger !== undefined ? { logger } : {}),
+      quotaMetrics: prometheusAdmissionQuotaMetrics,
+    }),
+    () => admittedHistoryCheckOf(container),
+    cancelUncheckedRun(container),
+  );
   const budgets = createBudgetLedger(edition.costEntries?.() ?? null);
   const childRuns = createChildRunStore({
     dispatches,
@@ -979,6 +1090,11 @@ function createBindingContext(
     runKeys,
     inputs: journal.runInput,
   });
+  if (!container.isBound(AGENT_HARNESS_ADMISSION_STORE)) {
+    container
+      .bind<RunAdmissionStore>(AGENT_HARNESS_ADMISSION_STORE)
+      .toConstantValue(admissionStore);
+  }
   let sharedTail: JournalTail | null = null;
   return {
     container,
@@ -1346,6 +1462,7 @@ export function startAgentHarnessBackgroundServices(
     recordCapabilitySettlement(() => capabilities.settled());
   }
   startCapabilityRepair(container);
+  startMemoryParts(container);
   const sweeper = new RunSweeper({
     executions: container.get<ExecutionService>(
       AGENT_HARNESS_EXECUTION_SERVICE,
@@ -1370,6 +1487,7 @@ export function startAgentHarnessBackgroundServices(
     operatorControls: container.isBound(AGENT_HARNESS_OPERATOR_CONTROLS)
       ? container.get<OperatorStops>(AGENT_HARNESS_OPERATOR_CONTROLS)
       : null,
+    heldRuns: heldRunRecheck(container),
   });
   sweeper.start();
   container
@@ -1400,6 +1518,20 @@ export function startAgentHarnessBackgroundServices(
       .toConstantValue(linkWatch);
     startEditionWorkers(container);
   }
+}
+
+/** MEM-V2 V1.1: the parts registry's change consumer and its hourly reconciler; a consumer that cannot start is logged and the reconciler still repairs. */
+function startMemoryParts(container: Container): void {
+  if (!container.isBound(AGENT_HARNESS_MEMORY_PARTS)) return;
+  const parts = container.get<MemoryPartServices>(AGENT_HARNESS_MEMORY_PARTS);
+  parts.reconciler.start();
+  parts.consumer.start().catch((error: unknown) => {
+    container
+      .get<Logger>('Logger')
+      .error('memory_parts.consumer_start_failed', {
+        errorType: error instanceof Error ? error.name : typeof error,
+      });
+  });
 }
 
 /** Seals the plaintext queries stored before LCFIX and drops `/review` diffs from messages (LC2FIX); a failure is logged and the next boot resumes it. */
@@ -1602,6 +1734,11 @@ async function stopBackgroundServicesOnce(container: Container): Promise<void> {
   if (container.isBound(AGENT_HARNESS_RUN_SWEEPER)) {
     await container.get<RunSweeper>(AGENT_HARNESS_RUN_SWEEPER).stop();
   }
+  if (container.isBound(AGENT_HARNESS_MEMORY_PARTS)) {
+    const parts = container.get<MemoryPartServices>(AGENT_HARNESS_MEMORY_PARTS);
+    await parts.consumer.stop();
+    await parts.reconciler.stop();
+  }
   if (container.isBound(AGENT_HARNESS_ERASURE_WORKER)) {
     await container
       .get<SessionErasureWorker<StoreSession>>(AGENT_HARNESS_ERASURE_WORKER)
@@ -1685,6 +1822,10 @@ export function createChatTurnMiddleware(
   return chatTurnMiddleware(service, {
     ...options,
     enabled: () => isAgentHarnessInfrastructureReady(),
+    setAsideWaiting: setAsideWaitingRun(
+      container.get<SessionRunService>(AGENT_HARNESS_SESSION_RUN_SERVICE),
+      getConversationRepository,
+    ),
     ...(modelGroups !== undefined ? { modelGroups } : {}),
     ...(container.isBound(AGENT_HARNESS_RUN_WATCHERS)
       ? {
@@ -1773,6 +1914,32 @@ export function journalRecords(
 ): JournalRecordRedaction<StoreSession> | undefined {
   return container.isBound(AGENT_HARNESS_DATA_KEYS)
     ? container.get<HarnessJournal>(AGENT_HARNESS_DATA_KEYS).records
+    : undefined;
+}
+
+/**
+ * The pending approvals side of a record delete: the runs that read the record, or were given its text, have their
+ * open interactions expired. Absent where no harness is composed.
+ */
+export function recordApprovals(
+  container: Container,
+): RecordApprovalExpiry | undefined {
+  if (!container.isBound(AGENT_HARNESS_EXECUTION_SERVICE)) return undefined;
+  const executions = container.get<ExecutionService>(
+    AGENT_HARNESS_EXECUTION_SERVICE,
+  );
+  return new RecordApprovalExpiry({
+    executions,
+    interactions: new InteractionService(executions),
+  });
+}
+
+/** The run histories and memories side of a record delete; absent where no harness is composed. */
+export function runHistoryRecords(
+  container: Container,
+): RunHistoryRecordRedaction<StoreSession> | undefined {
+  return container.isBound(AGENT_HARNESS_DATA_KEYS)
+    ? container.get<HarnessJournal>(AGENT_HARNESS_DATA_KEYS).runHistory
     : undefined;
 }
 
