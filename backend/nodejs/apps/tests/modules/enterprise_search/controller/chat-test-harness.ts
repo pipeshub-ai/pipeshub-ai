@@ -389,7 +389,7 @@ export class FakeQuery<T> implements PromiseLike<T> {
     return this
   }
   /** The rows one by one, as Mongoose's query cursor gives them. */
-  async *cursor(): AsyncGenerator<unknown> {
+  async *cursor(): AsyncGenerator {
     yield* (await this.exec()) as unknown as unknown[]
   }
   exec(): Promise<T> {
