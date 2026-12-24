@@ -15,6 +15,7 @@ from mcp.shared.exceptions import MCPError
 
 from app.agents.agent_loop import mcp_session as mcp_session_module
 from app.agents.agent_loop.mcp_access import ResolvedMCPServer
+from app.agents.agent_loop.mcp_known import remember_listing
 from app.agents.agent_loop.mcp_session import MCPSessionManager, is_http_unauthorized
 from app.agents.constants.mcp_server_constants import get_mcp_step_up_scopes_path
 from app.agents.mcp.client import ToolListing
@@ -34,6 +35,8 @@ from app.agents.mcp.errors import (
 from app.agents.mcp.models import OAuthTokens
 from app.agents.mcp.token_refresh import MCPTokenRefreshError
 from app.utils.logger import log_record_fields
+from harness_core.mcp_hub.annotations import declared_hints
+from harness_core.mcp_hub.manifest import ToolDescriptor
 from tests.support.config_double import bridge_cas_class
 from tests.unit.agents.adapter.conftest import make_context
 from tests.unit.api.routes.mcp_route_fakes import FakeConfigService
@@ -961,6 +964,19 @@ class TestATurnTakesItsToolsFromTheCache:
 
         third, _ = await MCPSessionManager(make_context(config_service=store)).tools(_server(), "jira")
         assert (third[0].input_schema, third[0].annotations) == (changed["inputSchema"], changed["annotations"])
+
+    async def test_a_titled_tool_a_harness_run_stored_isnt_taken_for_a_changed_one(
+        self, client_manager_factory: _FakeClientManagerFactory, listing_tools: list[Any],
+    ) -> None:
+        annotations = {"title": "Search", "readOnlyHint": True}
+        listing_tools[:] = [{"name": "search", "inputSchema": {}, "annotations": annotations}]
+        store = _Store()
+        listed = [ToolDescriptor("search", None, {}, hints=declared_hints(annotations))]
+        await remember_listing(make_context(config_service=store), _server(), listed, None)
+        session_manager, _, _ = await _turn(store)
+        assert client_manager_factory.built == []
+
+        assert await session_manager.call(_server(), "search", {}) == "ok"
 
     async def test_a_changed_description_alone_doesnt_stop_the_call(
         self, client_manager_factory: _FakeClientManagerFactory, listing_tools: list[Any],

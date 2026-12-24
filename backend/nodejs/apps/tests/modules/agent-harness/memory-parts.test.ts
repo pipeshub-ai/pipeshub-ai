@@ -32,6 +32,7 @@ import { withMemoryParts } from '../../../src/modules/agent-harness/application/
 import { silentHarnessLogger } from '../../../src/modules/agent-harness/application/harness-log';
 import type { IMessageConsumer } from '../../../src/libs/types/messaging.types';
 import { ServiceUnavailableError } from '../../../src/libs/errors/http.errors';
+import { getCurrentOrgId, makeOrgContext, runWithOrgContext } from '../../../src/libs/context/orgContext';
 
 const ORG = '0000000000000000000000a1';
 const OWNER = '0000000000000000000000b1';
@@ -602,6 +603,143 @@ describe('memory parts (MEM-V2 V1.1 PR 3)', () => {
         'disconnect 0',
         'disconnect 1',
       ]);
+    });
+
+    it('a stop while a consumer is still connecting lets it go: it never subscribes or reads, and no other starts', async () => {
+      const calls: string[] = [];
+      let connected!: () => void;
+      const gate = new Promise<void>((resolve) => (connected = resolve));
+      let up = false;
+      const fake = (i: number): IMessageConsumer =>
+        ({
+          connect: async () => {
+            calls.push(`connect ${i}`);
+            await gate;
+            up = true;
+          },
+          subscribe: () => Promise.resolve(void calls.push(`subscribe ${i}`)),
+          consume: () => Promise.resolve(void calls.push(`consume ${i}`)),
+          isConnected: () => up,
+          disconnect: () => Promise.resolve(void calls.push(`disconnect ${i}`)),
+        }) as unknown as IMessageConsumer;
+      const consumer = new PartChangeConsumer(ingestion, fake, silentHarnessLogger, 2);
+      const started = consumer.start();
+      const stopped = consumer.stop();
+      connected();
+      await Promise.all([started, stopped]);
+      expect(calls).to.deep.equal(['connect 0', 'disconnect 0']);
+    });
+
+    it('a stop does not wait for ever on a setup that hangs, and the consumer is let go once that setup ends', async () => {
+      const calls: string[] = [];
+      let connected!: () => void;
+      const gate = new Promise<void>((resolve) => (connected = resolve));
+      const fake = (i: number): IMessageConsumer =>
+        ({
+          connect: async () => {
+            calls.push(`connect ${i}`);
+            await gate;
+          },
+          subscribe: () => Promise.resolve(void calls.push(`subscribe ${i}`)),
+          consume: () => Promise.resolve(void calls.push(`consume ${i}`)),
+          isConnected: () => false, // a connection that is down: disconnect must not depend on it
+          disconnect: () => Promise.resolve(void calls.push(`disconnect ${i}`)),
+        }) as unknown as IMessageConsumer;
+      const consumer = new PartChangeConsumer(
+        ingestion, fake, silentHarnessLogger, 2, undefined, undefined, undefined, undefined, 20,
+      );
+      const started = consumer.start();
+      const outcome = await Promise.race([
+        consumer.stop().then(() => 'stopped'),
+        new Promise((resolve) => setTimeout(() => resolve('stop still waiting'), 1_000)),
+      ]);
+      expect(outcome).to.equal('stopped');
+      expect(calls).to.deep.equal(['connect 0', 'disconnect 0']);
+      connected();
+      await started;
+      expect(calls).to.deep.equal(['connect 0', 'disconnect 0', 'disconnect 0']);
+    });
+
+    it('a stop does not wait for ever on a disconnect that never settles: every consumer is still disconnected, and the bound is logged once', async () => {
+      const calls: string[] = [];
+      const lines: Array<[string, Record<string, unknown> | undefined]> = [];
+      const fake = (i: number): IMessageConsumer =>
+        ({
+          connect: () => Promise.resolve(),
+          subscribe: () => Promise.resolve(),
+          consume: () => Promise.resolve(),
+          isConnected: () => false,
+          // A streams consumer whose read loop waits on a broker that is down: its disconnect never returns.
+          disconnect: () => (calls.push(`disconnect ${i}`), new Promise<void>(() => undefined)),
+        }) as unknown as IMessageConsumer;
+      const logger = { ...silentHarnessLogger, warn: (m: string, meta?: Record<string, unknown>) => void lines.push([m, meta]) };
+      const consumer = new PartChangeConsumer(
+        ingestion, fake, logger, 2, undefined, undefined, undefined, undefined, 20,
+      );
+      await consumer.start();
+      const outcome = await Promise.race([
+        consumer.stop().then(() => 'stopped'),
+        new Promise((resolve) => setTimeout(() => resolve('stop still waiting'), 1_000)),
+      ]);
+      expect(outcome).to.equal('stopped');
+      expect(calls).to.deep.equal(['disconnect 0', 'disconnect 1']);
+      expect(lines).to.deep.equal([
+        ['memory_parts.consumer_stop_timed_out', { event: 'memory_parts.consumer_stop_timed_out', consumers: 2, waitMs: 20 }],
+      ]);
+    });
+
+    it('one bound covers a start-up and a disconnect that both hang: the waits do not stack', async () => {
+      const calls: string[] = [];
+      const fake = (i: number): IMessageConsumer =>
+        ({
+          connect: () => (calls.push(`connect ${i}`), new Promise<void>(() => undefined)),
+          subscribe: () => Promise.resolve(),
+          consume: () => Promise.resolve(),
+          isConnected: () => false,
+          disconnect: () => (calls.push(`disconnect ${i}`), new Promise<void>(() => undefined)),
+        }) as unknown as IMessageConsumer;
+      const bound = 300;
+      const consumer = new PartChangeConsumer(
+        ingestion, fake, silentHarnessLogger, 2, undefined, undefined, undefined, undefined, bound,
+      );
+      void consumer.start();
+      const began = Date.now();
+      await consumer.stop();
+      const elapsed = Date.now() - began;
+      // Two stacked waits would take 2 * bound.
+      expect(elapsed).to.be.below(bound * 1.5);
+      expect(calls).to.deep.equal(['connect 0', 'disconnect 0']);
+    });
+
+    it('a stop cancels a batch waiting for the flush: nothing is applied after it', async () => {
+      let synced = 0;
+      const counting = { syncMany: async () => ((synced += 1), []) } as unknown as PartIngestion;
+      const consumer = new PartChangeConsumer(counting, () => ({}) as IMessageConsumer, silentHarnessLogger, 1, undefined, () => Promise.resolve());
+      const delivery = consumer.handle({
+        key: 's',
+        value: { eventType: 'conversation.changed', payload: { orgId: ORG, sessionId: 's', kind: 'messages.added', messageIds: ['m'] } },
+      });
+      await consumer.stop();
+      await delivery.catch(() => undefined);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(synced).to.equal(0);
+    });
+
+    it('applies one flush of batches from deliveries of different orgs, each under its own org', async () => {
+      const OTHER = '0000000000000000000000b2';
+      const seen: string[] = [];
+      const recording = {
+        syncMany: async (orgId: string, targets: Array<{ sessionId: string }>) => {
+          seen.push(`${orgId}=${String(getCurrentOrgId())}`);
+          return targets.map(({ sessionId }) => ({ sessionId, report: { put: 0, removed: 0, restated: 0 } }));
+        },
+      } as unknown as PartIngestion;
+      const consumer = new PartChangeConsumer(recording, () => ({}) as IMessageConsumer, silentHarnessLogger, 1, undefined, () => Promise.resolve());
+      const change = (orgId: string) => ({ orgId, sessionId: `s-${orgId}`, kind: 'messages.added', messageIds: ['m'] }) as never;
+      const asOrg = <T>(orgId: string, fn: () => T) =>
+        runWithOrgContext(makeOrgContext({ orgId, userId: null, kind: 'job', source: 'job:test' }), fn);
+      await Promise.all([asOrg(ORG, () => consumer.apply(change(ORG))), asOrg(OTHER, () => consumer.apply(change(OTHER)))]);
+      expect(seen.sort()).to.deep.equal([`${ORG}=${ORG}`, `${OTHER}=${OTHER}`].sort());
     });
   });
 

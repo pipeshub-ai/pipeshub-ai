@@ -147,7 +147,7 @@ class McpAdmin:
         return (api or self.api).request("GET", f"/api/v1/mcp-servers/instances/{server.instance_id}/manifest")
 
     def listed_manifest(self, server: Server, *, attempts: int = 4) -> Any:  # noqa: ANN401
-        """The manifest once the server answers: a cold STDIO runner can outlast one listing (502/504)."""
+        """The manifest once the server answers: a cold STDIO runner can outlast one listing."""
         return _listed(lambda: self.manifest(server), f"the manifest of {server.name}", attempts)
 
     def approves_tools(self, server: Server) -> bool:
@@ -164,8 +164,8 @@ class McpAdmin:
             return False
         answer = self.manifest(server)
         for _ in range(3):
-            # A cold STDIO runner can outlast one listing (502/504).
-            if answer.status not in (502, 504):
+            # A cold STDIO runner can outlast one listing.
+            if not _no_answer_yet(answer):
                 break
             time.sleep(5)
             answer = self.manifest(server)
@@ -288,13 +288,26 @@ def _redirect(url: str) -> str:
     raise StackError("the OAuth provider did not redirect")
 
 
+def _reason_code(body: Json) -> str:
+    error = body.get("error")
+    return str((error if isinstance(error, dict) else body).get("reasonCode") or "")
+
+
+def _no_answer_yet(answer: Any) -> bool:
+    """The MCP server was too slow or not up: a 400 that says so, or a 502/504 of a proxy or an earlier version."""
+    if answer.status in (502, 504):
+        return True
+    body = answer.body
+    return answer.status == 400 and isinstance(body, dict) and _reason_code(body) in ("timeout", "unreachable")
+
+
 def _listed(read: Callable[[], Any], what: str, attempts: int) -> Any:
-    """A listing once the server answers with JSON: a cold STDIO runner can outlast one listing (502/504)."""
+    """A listing once the server answers with JSON: a cold STDIO runner can outlast one listing."""
     for attempt in range(attempts):
         listed = read()
         if listed.status == 200 and isinstance(listed.body, dict):
             return listed
-        if listed.status not in (502, 504) or attempt == attempts - 1:
+        if not _no_answer_yet(listed) or attempt == attempts - 1:
             break
         time.sleep(5)
     raise StackError(f"{what} -> {listed.status}: {str(listed.body)[:400]}")

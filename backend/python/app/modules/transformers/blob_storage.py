@@ -3473,14 +3473,14 @@ class BlobStorage(Transformer):
         try:
             fresh = await self.get_document_id_by_virtual_record_id(virtual_record_id)
         except Exception as e:
-            self.logger.warning(
-                "Re-lookup of virtual_record_id %s after a failed read failed: %s",
-                virtual_record_id, _error_text(e),
-            )
             platform_events.emit("record.reader.relooked_up", outcome="lookup_failed", trigger=trigger)
             if trigger == "not_found":
                 # Every caller reads StorageDocumentNotFoundError as "no content"; an outage must not pass for that.
                 raise StorageLookupUnavailableError("the record's document mapping could not be re-read after a 404") from e
+            self.logger.warning(
+                "Re-lookup of virtual_record_id %s after a failed read failed: %s",
+                virtual_record_id, _error_text(e),
+            )
             return None
         fresh_id = (fresh or {}).get("record_doc_id")
         if not fresh_id:
@@ -4295,6 +4295,12 @@ class BlobStorage(Transformer):
         public_base_url = await self._get_public_download_base_url()
         version_query = f"?version={version}" if version is not None else ""
         return f"{public_base_url}{Routes.KB_STREAM_RECORD.value.format(recordId=record_id)}{version_query}"
+
+    async def get_record_page_url(self, record_id: str) -> str:
+        """Link to the record's page in the app, for a person to open: the page reads the record with the viewer's
+        own sign-in, so it shows only to people with access, and offers the download. The stream route above needs a
+        bearer header, which a link a person clicks never sends."""
+        return f"{await self._get_public_download_base_url()}/record/{record_id}"
 
     async def read_binary_from_storage(
         self,
