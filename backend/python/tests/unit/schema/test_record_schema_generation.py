@@ -71,6 +71,7 @@ PINNED = {
 RECORD_GROUPS_PINNED = {
     1: "dc77da539f5b1945ade1c17b978919b1eea54a4ad46b0a210670978ef85114d6",  # + repoKey
     2: "dca9132d25e5109d8e5297f64fc30ce5080db23ce356888bd04205be58e6b77d",  # + BOX PERSONAL connectorName
+    3: "b8b8121def2dddc0fc7c66e1a0311299e9c96cedd46e7e90ae7283f0df6b87a9",  # + hideWeburl
 }
 # Change app_schema's rule -> bump APP_SCHEMA_GENERATION, then pin the new hash here.
 APPS_PINNED = {
@@ -95,6 +96,10 @@ APPS_PINNED = {
     # and 13 (c665d55a2a604692354bdca08452c16356f1d01a0d51d5c28da1c1d0360f383d: + handedOffSeq) collide with those above and are
     # recorded here only; 14 is above both.
     14: "83c2dc2d988acd7b13fe3d5a29e4f106bc8e32c01102f6274932ef924f9c6f53",  # + recordsWhenOff, adminOffAt, credentialsRevokedAt, configSaveOffAt, handedOffSeq
+    # Builds of the connector-declarations change stamped 13 for their own rule (12 + connectorDeclaration:
+    # 800236d223fa7b95607e94d8427a34c7b309a589114cd766a7bd732508a4169e), which collides with main's 13 above and is recorded
+    # here only; 15 is above both.
+    15: "69ea6f6fa7b342211a87d3001a0af8027f6f8729e76273027cffaef1dd345e76",  # + connectorDeclaration
 }
 
 

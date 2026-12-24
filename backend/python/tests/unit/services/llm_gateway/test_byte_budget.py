@@ -570,6 +570,7 @@ async def test_reserve_admit_send_and_release_before_backoff() -> None:
 # --- calibration and the wire gate -----------------------------------------------------------------------
 
 
+@pytest.mark.timeout(180)        # 24 s on its own (tracemalloc over 16 shapes): a loaded runner passes 60 s
 def test_point_charge_calibration() -> None:
     """``measured <= point_charge``, and ``<= 1.5 x`` for the sentence and block shapes with a small membership; the large
     membership (8,420 ids) only needs the lower bound, and without the ``8 * ids`` term it is far under."""
