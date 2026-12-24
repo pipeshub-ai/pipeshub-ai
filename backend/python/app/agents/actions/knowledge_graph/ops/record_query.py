@@ -30,8 +30,10 @@ from app.agents.actions.knowledge_graph.ops.entity_filters import (
 )
 from app.agents.actions.knowledge_graph.ops.record_attributes import (
     CATALOG_UNREADABLE_MSG,
+    COVERAGE_UNREADABLE_MSG,
     LOOKUP_UNAVAILABLE,
     CatalogUnreadable,
+    CoverageUnavailable,
     bind_held,
     check_visible,
     describe_lines,
@@ -116,6 +118,7 @@ from app.services.vector_db.errors import EXACT_BUSY, EXACT_TOO_MANY
 from app.utils import clock
 from app.utils.chat_helpers import get_record_id_shortener_if_enabled
 from app.utils.exact_text_index import INDEX_CANDIDATE_CHUNKS
+from app.utils.logging_fields import log_event
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -324,6 +327,7 @@ async def execute_find_records(
         return await _text_only(state, query)
     _resolve_ids(query, state)
     by_id = _names_by_id(conditions)
+    qid = uuid.uuid4().hex[:12]
     try:
         context = await load_entity_access_context(state)
         refused, people = await resolve_person_names(state, context, query)
@@ -332,7 +336,6 @@ async def execute_find_records(
         apps = [s for s in sources or () if s in context.app_ids]
         if sources and not apps:
             query.where.append(FieldCondition.model_validate({"field": "container", "in": list(sources)}))
-        qid = uuid.uuid4().hex[:12]
         # The question, its holder checks included, answers within one deadline.
         deadline = question_deadline()
         catalog, binding, attribute_lines = None, None, []
@@ -376,6 +379,11 @@ async def execute_find_records(
     except attr.AttributeQueryError as exc:
         # Raised before any figure is shown: a key no record the asker reads holds answers as one that does not exist.
         return False, str(exc)
+    except CoverageUnavailable as exc:
+        # Read as "nothing indexed", every key of the connector would answer unknown and a total would look complete.
+        log_event(logger, "record_query.coverage_unreadable", level=logging.WARNING, query_id=qid,
+                  connector_id=exc.connector_id, error_class=type(exc.__cause__).__name__)
+        return False, COVERAGE_UNREADABLE_MSG
     except EntityAccessError:
         logger.warning("find_records failed", exc_info=True)
         return False, LOOKUP_FAILED_MSG
@@ -926,8 +934,10 @@ def render(
         lacking[STATE_CATEGORY] += result.unknown[STATE_CATEGORY]
     for key in bound:
         if result.unknown.get(key):
-            lines.append(f"Not counted: {result.unknown[key]} records whose {named(key)} is not known yet (read before "
-                         "the record last changed): neither a match nor a miss.")
+            why = ("read before the record last changed" if attributes.answers(key)
+                   else "the source's values for it are still being read")
+            lines.append(f"Not counted: {result.unknown[key]} records whose {named(key)} is not known yet ({why}): "
+                         "neither a match nor a miss.")
     if result.no_state_category:
         lines.append("No state category: " + ", ".join(
             f"{n} records with status '{status}'" for status, n in result.no_state_category.items())

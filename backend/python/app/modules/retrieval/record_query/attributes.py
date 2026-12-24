@@ -14,8 +14,9 @@ a reader of it exists. The graph path is exact: it reads every admitted holder's
 A record's value for a key is one of three:
 
 - a value: the source's own (or a correction, or the best automatic extraction), canonical;
-- unknown: the values chunk holding the key was read before the record last changed, a draft extraction, or a claim
-  that is not a value of the key's type; neither a match nor a miss, counted apart;
+- unknown: the key's values are still being read for its connector (its coverage is not ``indexed``), the values chunk
+  holding the key was read before the record last changed, a draft extraction, or a claim that is not a value of the
+  key's type; neither a match nor a miss, counted apart;
 - absent: the record's connector carries the key and the record holds no value for it (``missing``).
 
 A record of another connector is outside the key: never a match, never ``missing``.
@@ -107,16 +108,35 @@ class RouteReason(str, Enum):
     NO_INDEX_READER = "no_index_reader"
 
 
+def needs_coverage(d: AttributeDefinition) -> bool:
+    """Whether the key's values come from its connector's values pass, so whether a record holds one is known only once
+    the key's coverage is ``indexed``."""
+    return d.connector_id != ANY_SOURCE and ClaimMethod.CONNECTOR in d.claim_methods
+
+
 @dataclass(frozen=True)
 class AttributeBinding:
-    """The definitions of the keys a query names, as the asker may see them, and each key's values chunk."""
+    """The definitions of the keys a query names, as the asker may see them, and which connector keys are ``indexed``
+    (``needs_coverage``): every other one is unknown on every record of its connector."""
 
     definitions: Mapping[str, AttributeDefinition]
-    chunks: Mapping[str, int] = field(default_factory=dict)
+    indexed: frozenset[str] = frozenset()
 
     @property
     def keys(self) -> list[str]:
         return list(self.definitions)
+
+    def answers(self, key: str) -> bool:
+        """Whether a record's stored claims decide ``key``: a key read by a values pass only once that pass finished."""
+        d = self.definitions.get(key)
+        return d is not None and (not needs_coverage(d) or key in self.indexed)
+
+    def chunk(self, key: str) -> int:
+        """The values chunk whose stamp says whether a record's value of ``key`` is current: the one stored on the
+        definition, else chunk 1, the only chunk a pass marks ``indexed`` without a stored place. Never derived from
+        the key's place in a list, which the writer and the reader would each order their own way."""
+        d = self.definitions.get(key)
+        return (d.values_chunk if d is not None else 0) or 1
 
     def connectors(self, keys: Iterable[str]) -> set[str]:
         return {self.definitions[k].connector_id for k in keys if k in self.definitions}
@@ -133,8 +153,9 @@ def route(binding: AttributeBinding) -> tuple[Route, RouteReason]:
     return Route.GRAPH, RouteReason.NO_INDEX_READER
 
 
-def bind(query: RecordQuery, definitions: Mapping[str, AttributeDefinition], chunks: Mapping[str, int]) -> AttributeBinding:
-    """The binding of every key ``query`` names. ``definitions`` holds only what the asker may see (``visible``).
+def bind(query: RecordQuery, definitions: Mapping[str, AttributeDefinition]) -> AttributeBinding:
+    """The binding of every key ``query`` names, with no key ``indexed`` yet: the caller reads coverage only once the
+    query is shown to be well formed. ``definitions`` holds only what the asker may see (``visible``).
 
     Raises:
         UnknownAttribute: a key the asker may not see, or that does not exist.
@@ -158,7 +179,7 @@ def bind(query: RecordQuery, definitions: Mapping[str, AttributeDefinition], chu
         d = bound[str(query.aggregate.field)]
         if d.type is not AttributeType.NUMBER:
             raise AttributeQueryError(f"{query.aggregate.op} needs a number; {d.label} is {d.type.value}")
-    return AttributeBinding(bound, {k: chunks.get(k, 0) for k in bound})
+    return AttributeBinding(bound)
 
 
 def _check_condition(cond: FieldCondition, d: AttributeDefinition) -> None:
@@ -210,7 +231,7 @@ def _chunk_stale(row: Mapping[str, Any], chunk: int) -> bool:
     holds the values of that write, so they are current."""
     if row.get(SOURCE_VERSION) is None and not row.get(VALUES_AS_OF):
         return False
-    return not chunk_is_current(row, max(chunk, 1))
+    return not chunk_is_current(row, chunk)
 
 
 def _row_value(value: object) -> object:
@@ -238,12 +259,13 @@ def resolve_row(row: dict[str, Any], binding: AttributeBinding | None) -> dict[s
     for key, d in binding.definitions.items():
         if not _applies(d, row):
             continue
-        if source is None:
-            # A claim map that is not readable says nothing: every key of it is unknown, never absent.
+        if source is None or not binding.answers(key):
+            # A claim map that is not readable says nothing, and neither does one whose key's values are still being
+            # read for the connector: unknown, never absent.
             unknown.append(key)
             continue
         resolution = resolve(
-            d, connector_value=source.get(key), connector_stale=_chunk_stale(row, binding.chunks.get(key, 0)),
+            d, connector_value=source.get(key), connector_stale=_chunk_stale(row, binding.chunk(key)),
             extracted=parse_extracted_claims(found_extracted, key), content_rev=content_rev,
         )
         if resolution.state is ResolvedState.VALUE:
@@ -331,5 +353,5 @@ __all__ = [
     "CALENDAR", "is_bare_date", "is_calendar",
     "ABSENT", "EXTRACTED", "MAX_ATTRIBUTE_VALUES", "UNKNOWN", "VALUES", "AttributeBinding", "AttributeQueryError",
     "AttributeSummary", "Route", "RouteReason", "UnknownAttribute", "applies", "bind", "is_unknown", "relative_bounds",
-    "resolve_row", "route", "summarize", "value_of", "visible",
+    "needs_coverage", "resolve_row", "route", "summarize", "value_of", "visible",
 ]

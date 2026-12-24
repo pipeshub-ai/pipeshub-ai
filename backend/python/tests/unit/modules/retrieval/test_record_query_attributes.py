@@ -61,7 +61,7 @@ DEFS = {
 
 def _binding(*keys: str, defs: dict[str, AttributeDefinition] | None = None) -> attr.AttributeBinding:
     defs = defs or DEFS
-    return attr.AttributeBinding({k: defs[k] for k in keys}, dict.fromkeys(keys, 1))
+    return attr.AttributeBinding({k: defs[k] for k in keys}, frozenset(keys))
 
 
 def _row(i: int, values: dict[str, Any] | None, *, connector: str = JIRA, priority: str = "HIGH",
@@ -211,7 +211,7 @@ def test_a_key_outside_the_askers_view_is_one_unknown_attribute_whatever_the_rea
     messages = set()
     for key in (restricted.key, other.key, f"{JIRA}/customfield_404"):
         with pytest.raises(attr.UnknownAttribute) as raised:
-            attr.bind(q(where=[{"field": key, "in": ["x"]}]), view, {})
+            attr.bind(q(where=[{"field": key, "in": ["x"]}]), view)
         messages.add(str(raised.value).replace(key, "<k>"))
     assert len(messages) == 1
 
@@ -225,13 +225,13 @@ def test_a_key_outside_the_askers_view_is_one_unknown_attribute_whatever_the_rea
 ])
 def test_a_key_used_against_its_type_is_refused_with_the_rule(query: dict[str, Any], message: str) -> None:
     with pytest.raises(attr.AttributeQueryError, match=message):
-        attr.bind(q(**query), DEFS, {})
+        attr.bind(q(**query), DEFS)
 
 
 def test_binding_reads_number_bounds_and_enum_labels_as_stored() -> None:
     enum = _definition(f"{JIRA}/customfield_7", "Tier", AttributeType.ENUM, enum_values=(("opt:1", "Gold"),))
     query = q(where=[{"field": POINTS, "from": "3", "to": 8}, {"field": enum.key, "in": ["gold", "opt:1", "Tin"]}])
-    attr.bind(query, {**DEFS, enum.key: enum}, {})
+    attr.bind(query, {**DEFS, enum.key: enum})
     assert query.where[0].from_ == 3.0
     assert query.where[1].in_ == ["opt:1", "opt:1", "Tin"]
 
@@ -275,7 +275,7 @@ def test_an_extracted_value_answers_only_where_the_key_takes_extraction_and_is_f
                                 claim_methods=(ClaimMethod.CONNECTOR, ClaimMethod.EXTRACTED))
     claims = {"x@1": {SEVERITY: [{"v": "Low", "c": 0.9, "x": "x@1", "r": "auto", "cr": "cr1"}]}}
     row = _row(1, None, extracted=claims)
-    out = attr.resolve_row(row, attr.AttributeBinding({SEVERITY: extracted_def}, {}))
+    out = attr.resolve_row(row, attr.AttributeBinding({SEVERITY: extracted_def}, frozenset({SEVERITY})))
     assert out[attr.VALUES] == {SEVERITY: "Low"} and out[attr.EXTRACTED] == [SEVERITY]
     assert attr.resolve_row(_row(1, None, extracted=claims), _binding(SEVERITY))[attr.VALUES] == {}
 
@@ -324,7 +324,7 @@ def test_unknown_is_neither_a_match_nor_a_miss_and_another_connector_is_never_mi
 def test_a_condition_that_must_hold_prunes_by_its_key_and_ascii_values_only() -> None:
     pushed = pushdown(q(where=[{"field": SEVERITY, "in": ["High", "Critical"]}, {"field": POINTS, "from": 3},
                                {"field": TEAMS, "in": ["Équipe"]}, {"field": SHIP, "missing": True},
-                               {"field": SHIP, "missing": False}]))
+                               {"field": SHIP, "missing": False}]), _binding(*DEFS))
     assert pushed["attributes"] == [
         {"needle": f'"{SEVERITY}":', "values": ["critical", "high"]},
         {"needle": f'"{POINTS}":', "values": []},
@@ -335,7 +335,7 @@ def test_a_condition_that_must_hold_prunes_by_its_key_and_ascii_values_only() ->
 
 def test_a_nested_or_negated_attribute_condition_prunes_nothing() -> None:
     query = q(where=[{"not": {"field": SEVERITY, "in": ["High"]}}, {"any_of": [{"field": POINTS, "from": 1}]}])
-    assert "attributes" not in pushdown(query)
+    assert "attributes" not in pushdown(query, _binding(*DEFS))
 
 
 # --- the engine ---------------------------------------------------------------------------------------------------
@@ -411,12 +411,12 @@ async def test_a_value_extraction_decided_is_labelled(readable: set[str]) -> Non
     with use_clock(NOW):
         result = await engine.run_record_query(
             FakeProvider(rows), CONTEXT, q(where=[{"field": SEVERITY, "in": ["High"]}]),
-            attributes=attr.AttributeBinding({SEVERITY: extracted_def}, {}))
+            attributes=attr.AttributeBinding({SEVERITY: extracted_def}, frozenset({SEVERITY})))
     assert (result.total, result.includes_extracted) == (2, True)
     with use_clock(NOW):
         described = await engine.run_record_query(
             FakeProvider(rows), CONTEXT, q(where=[{"field": SEVERITY, "in": ["High"]}], describe=[SEVERITY]),
-            attributes=attr.AttributeBinding({SEVERITY: extracted_def}, {}))
+            attributes=attr.AttributeBinding({SEVERITY: extracted_def}, frozenset({SEVERITY})))
     # Also described, the key still decided the match.
     assert (described.total, described.includes_extracted) == (2, True)
     plain = await _run(FakeProvider([rows[1]]), q(where=[{"field": SEVERITY, "in": ["High"]}]), SEVERITY)

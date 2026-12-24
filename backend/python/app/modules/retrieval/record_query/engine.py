@@ -212,7 +212,7 @@ async def run_record_query(
     started = clock.monotonic()
     deadline = started + deadline_seconds
     query = await resolve_extensions(graph_provider, context, query, query_id=qid, timeout_seconds=deadline_seconds)
-    pushed = pushdown(query)
+    pushed = pushdown(query, attributes)
     logger.debug("record query %s: scan start org=%s connectors=%d keys=%s", qid, context.org_id,
                  len(connector_ids), sorted(pushed))
     decided: dict[str, Row | None] = {}

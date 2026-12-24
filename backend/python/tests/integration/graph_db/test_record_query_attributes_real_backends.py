@@ -135,7 +135,8 @@ def _binding(g: Graph, *field_ids: str) -> attr.AttributeBinding:
         label, kind, cardinality = DEFS[f]
         defs[g.key(f)] = AttributeDefinition(key=g.key(f), label=label, type=kind, connector_name="JIRA",
                                              connector_id=g.apps["jira"], cardinality=cardinality)
-    return attr.AttributeBinding(defs, dict.fromkeys(defs, 1))
+    # Every key indexed, as the coverage document of a finished values pass says.
+    return attr.AttributeBinding(defs, frozenset(defs))
 
 
 def _record(g: Graph, name: str, spec: Spec, i: int) -> TicketRecord:

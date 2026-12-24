@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import logging
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -13,6 +14,7 @@ import pytest
 
 from app.agents.actions.knowledge_graph.ops import record_attributes as ra
 from app.agents.actions.knowledge_graph.ops import record_query as op
+from app.modules.attributes.coverage import BUILDING, INDEXED, CoverageUnreadable
 from app.modules.attributes.definition import AttributeType, Visibility
 from app.modules.retrieval import entity_permissions as access_module
 from app.modules.retrieval.entity_permissions import EntityAccessContext
@@ -20,6 +22,7 @@ from app.modules.retrieval.record_query import attributes as attr
 from app.modules.retrieval.record_query import engine
 from app.modules.retrieval.record_query.model import RecordQuery
 from app.utils.clock import use_clock, use_monotonic
+from tests.support.log_capture import logged_line
 from tests.unit.agents.actions.knowledge_graph.test_record_query_tool import _state
 from tests.unit.modules.retrieval.test_record_query_attributes import (
     CONTEXT,
@@ -42,6 +45,21 @@ UNHELD = _definition(f"{JIRA}/customfield_3", "Escalation team", AttributeType.K
 EVERY = [*DEFS.values(), RESTRICTED, HIDDEN, UNHELD]
 
 
+def _indexed(definitions: Any) -> Any:  # noqa: ANN401
+    """A coverage reader that says every connector key of ``definitions`` is ``indexed``."""
+    every = list(definitions)
+
+    async def load(connector_id: str) -> dict[str, str]:
+        return {d.key: INDEXED for d in every if d.connector_id == connector_id}
+
+    return load
+
+
+def _catalog(view: Any, every: Any, coverage: Any = None) -> ra.Catalog:  # noqa: ANN401
+    every = list(every)
+    return ra.Catalog(view, every, coverage or _indexed(every))
+
+
 def _world() -> list[dict[str, Any]]:
     many = [_row(10 + i, {SEVERITY: f"S{i}", TEAMS: ["Web"]}, due=_day("2026-12-25")) for i in range(14)]
     return [
@@ -62,8 +80,18 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def admitted(_provider: object, _context: object, keys: Any) -> frozenset[str]:  # noqa: ANN401
         return frozenset(k for k in keys if k in readable)
 
+    coverage: dict[str, Any] = {"loads": [], "states": None, "error": None}
+
+    async def load(connector_id: str) -> dict[str, str]:
+        coverage["loads"].append(connector_id)
+        if coverage["error"] is not None:
+            raise coverage["error"]
+        if coverage["states"] is not None:
+            return dict(coverage["states"])
+        return {d.key: INDEXED for d in EVERY if d.connector_id == connector_id}
+
     async def catalog(_state: object, context: Any) -> ra.Catalog:  # noqa: ANN401
-        return ra.Catalog(attr.visible(EVERY, context.app_ids), EVERY)
+        return _catalog(attr.visible(EVERY, context.app_ids), EVERY, load)
 
     monkeypatch.setattr(engine, "admitted_node_ids", admitted)
     monkeypatch.setattr(access_module, "admitted_node_ids", admitted)
@@ -77,7 +105,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     state["graph_provider"] = provider
     state["current_time"] = "2026-12-20T10:00:00+00:00"
     state["timezone"] = "UTC"
-    return {"state": state, "provider": provider}
+    return {"state": state, "provider": provider, "coverage": coverage}
 
 
 async def _find(world: dict[str, Any], **kw: Any) -> tuple[bool, str]:  # noqa: ANN401
@@ -190,7 +218,7 @@ async def test_every_use_of_a_key_the_asker_cannot_see_answers_as_a_missing_key(
 
     async def catalog(_state: object, context: Any) -> ra.Catalog:  # noqa: ANN401
         every = [*EVERY, *UNSEEN[3:]]
-        return ra.Catalog(attr.visible(every, context.app_ids), every)
+        return _catalog(attr.visible(every, context.app_ids), every)
 
     monkeypatch.setattr(op, "load_catalog", catalog)
     hidden = await _find(world, **_use(use, unseen.key))
@@ -239,7 +267,7 @@ async def test_describe_by_name_shows_at_most_five_attributes_each_held_by_a_rea
 
     async def catalog(_state: object, context: Any) -> ra.Catalog:  # noqa: ANN401
         every = [*EVERY, *names]
-        return ra.Catalog(attr.visible(every, context.app_ids), every)
+        return _catalog(attr.visible(every, context.app_ids), every)
 
     monkeypatch.setattr(engine, "admitted_node_ids", admitted)
     monkeypatch.setattr(access_module, "admitted_node_ids", admitted)
@@ -356,7 +384,7 @@ async def test_only_a_check_that_decided_every_candidate_says_no_record_holds_a_
         return ra.Holders(summary, complete=complete, approximate=False)
 
     monkeypatch.setattr(ra, "probe", ended)
-    catalog = ra.Catalog({UNHELD.key: UNHELD}, [UNHELD])
+    catalog = _catalog({UNHELD.key: UNHELD}, [UNHELD])
     check = ra.require_held({}, CONTEXT, catalog, [UNHELD.key], apps=None, anchor=None, correlation_id="")
     if holders or unknown:
         await check
@@ -372,7 +400,7 @@ async def test_a_probe_reads_candidates_until_they_run_out_whatever_their_number
 ) -> None:
     _ceiling_lowered(monkeypatch)
     _hidden_holders(world, hidden)
-    held = await ra.probe(world["state"], CONTEXT, ra.Catalog({UNHELD.key: UNHELD}, [UNHELD]), UNHELD.key, apps=None,
+    held = await ra.probe(world["state"], CONTEXT, _catalog({UNHELD.key: UNHELD}, [UNHELD]), UNHELD.key, apps=None,
                           anchor=None, correlation_id="", deadline=None)
     assert (held.held, held.complete) == (False, True)
 
@@ -550,7 +578,7 @@ async def test_describe_by_name_ranks_and_cuts_only_attributes_a_readable_record
 
     async def catalog(_state: object, context: Any) -> ra.Catalog:  # noqa: ANN401
         every = [*EVERY, held, *ghosts]
-        return ra.Catalog(attr.visible(every, context.app_ids), every)
+        return _catalog(attr.visible(every, context.app_ids), every)
 
     monkeypatch.setattr(op, "load_catalog", catalog)
     ok, text = await _find(world, describe=["region"])
@@ -568,7 +596,7 @@ async def test_an_unheld_near_match_never_blocks_the_spelling_fallback_to_a_held
 
     async def catalog(_state: object, context: Any) -> ra.Catalog:  # noqa: ANN401
         every = [*EVERY, misspelt, ghost]
-        return ra.Catalog(attr.visible(every, context.app_ids), every)
+        return _catalog(attr.visible(every, context.app_ids), every)
 
     monkeypatch.setattr(op, "load_catalog", catalog)
     ok, text = await _find(world, describe=["region"])
@@ -585,7 +613,7 @@ async def test_describe_by_name_over_hundreds_of_unheld_matches_takes_a_bounded_
 
     async def catalog(_state: object, context: Any) -> ra.Catalog:  # noqa: ANN401
         every = [*EVERY, *ghosts]
-        return ra.Catalog(attr.visible(every, context.app_ids), every)
+        return _catalog(attr.visible(every, context.app_ids), every)
 
     monkeypatch.setattr(op, "load_catalog", catalog)
     before = len(world["provider"].pushed)
@@ -626,7 +654,7 @@ async def test_a_holder_older_than_a_full_scan_of_records_that_hold_the_key_empt
 
     async def catalog(_state: object, context: Any) -> ra.Catalog:  # noqa: ANN401
         every = [*EVERY, tier]
-        return ra.Catalog(attr.visible(every, context.app_ids), every)
+        return _catalog(attr.visible(every, context.app_ids), every)
 
     async def admitted(_provider: object, _context: object, keys: Any) -> frozenset[str]:  # noqa: ANN401
         return frozenset(k for k in keys if k != "r004")
@@ -650,7 +678,7 @@ async def test_a_condition_on_a_key_held_behind_readable_records_that_name_it_em
 
     async def catalog(_state: object, context: Any) -> ra.Catalog:  # noqa: ANN401
         every = [*EVERY, tier]
-        return ra.Catalog(attr.visible(every, context.app_ids), every)
+        return _catalog(attr.visible(every, context.app_ids), every)
 
     async def admitted(_provider: object, _context: object, keys: Any) -> frozenset[str]:  # noqa: ANN401
         return frozenset(k for k in keys if k != "r004")
@@ -676,7 +704,7 @@ async def test_holders_under_a_company_condition_keep_the_requests_people_policy
     for row in world["provider"].rows[:2]:
         row["organizations"] = [{"id": "acme", "name": "Acme"}]
     where = RecordQuery.model_validate({"where": [{"organization": {"ids": ["acme"]}}]}).where
-    catalog = ra.Catalog(attr.visible(EVERY, CONTEXT.app_ids), EVERY)
+    catalog = _catalog(attr.visible(EVERY, CONTEXT.app_ids), EVERY)
     with use_clock(NOW):
         held = await ra.holders(world["state"], CONTEXT, catalog, POINTS, where=where, correlation_id="q")
     assert held.summary.holders == 2  # r001, r002
@@ -688,3 +716,94 @@ def test_two_keys_that_share_a_label_each_keep_their_value() -> None:
     binding = attr.AttributeBinding({SEVERITY: DEFS[SEVERITY], other.key: other, ship.key: ship})
     shown = op._attribute_view({SEVERITY: "High", other.key: "Sev-2", ship.key: _day("2026-12-25")}, binding)
     assert shown == {f"Severity ({SEVERITY})": "High", f"Severity ({other.key})": "Sev-2", "Ship date": "2026-12-25"}
+
+
+# --- a key answers only once its connector's values pass has read it (coverage ``indexed``) --------------------------
+
+
+def _current(world: dict[str, Any]) -> None:
+    """Every record's values chunk read at its current version, as after a finished sync."""
+    for row in world["provider"].rows:
+        row["sourceVersion"], row["valuesAsOf"] = 100, json.dumps({"1": 100})
+
+
+async def test_a_key_whose_coverage_is_building_answers_unknown_not_missing(world: dict[str, Any]) -> None:
+    _current(world)
+    world["coverage"]["states"] = {SEVERITY: BUILDING, POINTS: INDEXED}
+    ok, text = await _find(world, where=[{"field": SEVERITY, "missing": True}], limit=0)
+    # r005 holds no severity under a current stamp: while the key is being read that says nothing.
+    assert ok and "Total: 0 matching records you can open (exact)" in text.splitlines()
+    assert ("records whose Severity is not known yet (the source's values for it are still being read): neither a "
+            "match nor a miss.") in text
+    ok, text = await _find(world, where=[{"field": POINTS, "missing": True}], limit=0)
+    assert ok and text.splitlines()[0].startswith("Total: 15 ")  # an indexed key still answers absence
+
+
+async def test_a_key_with_no_coverage_document_is_unknown(world: dict[str, Any]) -> None:
+    _current(world)
+    world["coverage"]["states"] = {}
+    ok, text = await _find(world, where=[{"field": SEVERITY, "in": ["High"]}], limit=0)
+    assert ok and "Total: 0 matching records you can open (exact)" in text.splitlines()
+    assert "not known yet (the source's values for it are still being read)" in text
+
+
+@pytest.mark.parametrize("error", [CoverageUnreadable("coverage document is malformed"), ConnectionError("down")])
+async def test_an_unreadable_coverage_document_fails_the_question_and_is_not_an_empty_answer(
+    world: dict[str, Any], error: Exception, caplog: pytest.LogCaptureFixture,
+) -> None:
+    world["coverage"]["error"] = error
+    for args in ({"where": [{"field": SEVERITY, "in": ["High"]}]}, {"describe": ["severity"]}):
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            assert await _find(world, **args) == (False, ra.COVERAGE_UNREADABLE_MSG)
+        line = logged_line(caplog.records, logging.WARNING, "record_query.coverage_unreadable")
+        assert line.connector_id == JIRA and line.error_class == type(error).__name__
+        assert "down" not in caplog.text and "malformed" not in caplog.text
+
+
+async def test_a_connector_with_more_fields_than_one_chunk_reads_no_chunk_from_its_place(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fields = [_definition(f"{JIRA}/customfield_{20000 + i}", f"Field {i}", AttributeType.KEYWORD) for i in range(501)]
+    first, last = fields[0], fields[-1]
+    states = {first.key: BUILDING, last.key: INDEXED}
+
+    async def catalog(_state: object, context: Any) -> ra.Catalog:  # noqa: ANN401
+        async def load(_connector_id: str) -> dict[str, str]:
+            return dict(states)
+
+        return _catalog(attr.visible(fields, context.app_ids), fields, load)
+
+    monkeypatch.setattr(op, "load_catalog", catalog)
+    world["provider"].rows = [_row(1, {first.key: "a", last.key: "z"}), _row(2, {POINTS: 1})]
+    _current(world)
+    # The key last in catalog order was read with the chunk-1 stamp: it answers, value and absence alike.
+    ok, text = await _find(world, where=[{"field": last.key, "missing": True}], limit=0)
+    assert ok and text.splitlines()[0] == "Total: 1 matching records you can open (exact)"
+    ok, text = await _find(world, where=[{"field": last.key, "in": ["z"]}], limit=0)
+    assert ok and text.splitlines()[0] == "Total: 1 matching records you can open (exact)"
+    # The key first in catalog order is still being read: unknown on every record, never a value or a miss.
+    ok, text = await _find(world, where=[{"field": first.key, "missing": True}], limit=0)
+    assert ok and "Total: 0 matching records you can open (exact)" in text.splitlines()
+    assert "Not counted: 2 records whose Field 0" in text
+
+
+async def test_coverage_is_read_only_for_the_connectors_of_the_keys_the_query_names(world: dict[str, Any]) -> None:
+    await _find(world, where=[{"field": "priority", "in": ["HIGH"]}])
+    assert world["coverage"]["loads"] == []
+    ok, _ = await _find(world, where=[{"field": POINTS, "from": 100}], describe=[SEVERITY])
+    # One read for the question, its holder probes and describe included.
+    assert ok and world["coverage"]["loads"] == [JIRA]
+
+
+async def test_a_key_that_is_not_indexed_pushes_no_prune(world: dict[str, Any]) -> None:
+    _current(world)
+    world["coverage"]["states"] = {POINTS: INDEXED}
+    provider: FakeProvider = world["provider"]
+    await _find(world, where=[{"field": SEVERITY, "in": ["High"]}, {"field": POINTS, "from": 1}], limit=0)
+    pushed = provider.pushed[0]
+    assert [a["needle"] for a in pushed["attributes"]] == [f'"{POINTS}":']
+    provider.pushed.clear()
+    await _find(world, where=[{"any_of": [{"field": SEVERITY, "in": ["High"]}, {"field": POINTS, "from": 1}]}],
+                limit=0)
+    assert "any_attributes" not in provider.pushed[0]

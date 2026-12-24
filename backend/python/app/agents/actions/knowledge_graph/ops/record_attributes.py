@@ -10,13 +10,14 @@ the asker can read holds answers exactly as a key that does not exist (``Unknown
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import datetime as dt
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from app.agents.agent_loop.knowledge_graph_policy import knowledge_graph_policy_in
-from app.modules.attributes.coverage import chunk_of
+from app.modules.attributes.coverage import INDEXED, CoverageStore
 from app.modules.attributes.definition import AttributeType
 from app.modules.record_index.catalog import (
     AttributeCatalog,
@@ -44,7 +45,7 @@ from app.utils import clock
 from app.utils.logging_fields import log_event
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping, Sequence
+    from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 
     from app.modules.agents.qna.chat_state import ChatState
     from app.modules.attributes.definition import AttributeDefinition
@@ -63,6 +64,8 @@ HELD_SCAN_CAP = 200
 #: How much a single-key probe's scan cap grows each time every readable record it admitted held no value for the key.
 PROBE_SCAN_GROWTH = 4
 CATALOG_UNREADABLE_MSG = "The attribute catalog could not be read - try again. This is not an empty result."
+COVERAGE_UNREADABLE_MSG = ("Whether the attribute's values have been read could not be checked - try again. This is not "
+                           "an empty result.")
 NOT_FOUND_IN_SCOPE_MSG = (
     'No attribute "{key}" found on the records you can open that were checked; narrow the question to a project, '
     "space, team, person or date range to look further."
@@ -77,6 +80,14 @@ class CatalogUnreadable(RuntimeError):
     pass
 
 
+class CoverageUnavailable(RuntimeError):
+    """A connector's attribute coverage could not be read: the question fails, never read as nothing indexed."""
+
+    def __init__(self, connector_id: str) -> None:
+        super().__init__("attribute coverage could not be read")
+        self.connector_id = connector_id
+
+
 class NotFoundInScope(attr.AttributeQueryError):
     """The check for a holder reached the deadline before it found one: not read as "no such attribute", never cached."""
 
@@ -87,21 +98,41 @@ class NotFoundInScope(attr.AttributeQueryError):
 
 @dataclass(frozen=True)
 class Catalog:
-    """The definitions the asker may name, and the values chunk of each."""
+    """The definitions the asker may name, and each connector's coverage, read when a key of it is first bound.
+
+    ``load_coverage`` reads one connector's coverage; it is called at most once per connector for the whole question
+    (its holder checks included), and only for a connector whose key the question binds."""
 
     definitions: Mapping[str, AttributeDefinition]
     all_definitions: Sequence[AttributeDefinition]
+    load_coverage: Callable[[str], Awaitable[Mapping[str, str]]]
+    _coverage: dict[str, asyncio.Future[Mapping[str, str]]] = field(default_factory=dict, compare=False, repr=False)
 
-    def chunks(self, keys: Iterable[str]) -> dict[str, int]:
-        connectors = {self.definitions[k].connector_id for k in keys if k in self.definitions}
-        out: dict[str, int] = {}
-        for connector in connectors:
-            out.update(chunk_of(d for d in self.all_definitions if d.connector_id == connector))
-        return out
+    async def _coverage_of(self, connector_id: str) -> Mapping[str, str]:
+        task = self._coverage.get(connector_id)
+        if task is None:
+            task = self._coverage[connector_id] = asyncio.ensure_future(self.load_coverage(connector_id))
+        try:
+            # Shielded: one holder check cancelled at its deadline must not cancel the read the others wait on.
+            return await asyncio.shield(task)
+        except Exception as exc:
+            raise CoverageUnavailable(connector_id) from exc
 
-    def binding(self, keys: Iterable[str]) -> attr.AttributeBinding:
+    async def covered(self, binding: attr.AttributeBinding) -> attr.AttributeBinding:
+        """``binding`` with its ``indexed`` keys: a connector key answers only while its coverage says ``indexed``.
+
+        Raises:
+            CoverageUnavailable: a connector's coverage could not be read.
+        """
+        needing = [d for d in binding.definitions.values() if attr.needs_coverage(d)]
+        connectors = sorted({d.connector_id for d in needing})
+        states = dict(zip(connectors, await asyncio.gather(*(self._coverage_of(c) for c in connectors)), strict=True))
+        indexed = frozenset(d.key for d in needing if states[d.connector_id].get(d.key) == INDEXED)
+        return dataclasses.replace(binding, indexed=indexed)
+
+    async def binding(self, keys: Iterable[str]) -> attr.AttributeBinding:
         keys = [k for k in keys if k in self.definitions]
-        return attr.AttributeBinding({k: self.definitions[k] for k in keys}, self.chunks(keys))
+        return await self.covered(attr.AttributeBinding({k: self.definitions[k] for k in keys}))
 
 
 async def load_catalog(state: ChatState, context: EntityAccessContext) -> Catalog:
@@ -119,7 +150,12 @@ async def load_catalog(state: ChatState, context: EntityAccessContext) -> Catalo
         raise CatalogUnreadable(type(exc).__name__) from exc
     catalog.add(pack_registry().attributes(context.org_id))
     every = list(catalog.definitions.values())
-    return Catalog(attr.visible(every, context.app_ids), every)
+    store = CoverageStore(config)
+
+    async def load_coverage(connector_id: str) -> Mapping[str, str]:
+        return await store.load(context.org_id, connector_id)
+
+    return Catalog(attr.visible(every, context.app_ids), every, load_coverage)
 
 
 @dataclass
@@ -157,7 +193,7 @@ async def holders(
     # key or a person condition evaluated over rows stripped of people matches nothing, and the holders read as none.
     result = await run_record_query(
         state["graph_provider"], context, query, apps=apps, correlation_id=correlation_id,
-        user_id=state.get("user_id") or "", attributes=catalog.binding(query.attribute_keys), anchor=anchor,
+        user_id=state.get("user_id") or "", attributes=await catalog.binding(query.attribute_keys), anchor=anchor,
         scan_cap=scan_cap, deadline_seconds=_left(deadline), until_deadline=until_deadline,
         people_and_companies=knowledge_graph_policy_in(state).people_and_companies,
     )
@@ -277,14 +313,16 @@ async def bind_held(
 
     Raises:
         AttributeQueryError: as ``attributes.bind``, after the holder check when the query misuses a key.
+        CoverageUnavailable: the coverage of a bound key's connector could not be read.
     """
     try:
-        return attr.bind(query, catalog.definitions, catalog.chunks(query.attribute_keys))
+        bound = attr.bind(query, catalog.definitions)
     except attr.AttributeQueryError:
         # Raises for the first key no readable record holds; a key outside the view only after the keys before it.
         await require_held(state, context, catalog, query.attribute_keys, apps=apps, anchor=anchor,
                            correlation_id=correlation_id, deadline=deadline, narrowing=narrowing_of(query))
         raise
+    return await catalog.covered(bound)
 
 
 def _day(epoch_ms: float) -> str:
@@ -415,7 +453,7 @@ async def held_keys(
         })
         result = await run_record_query(
             state["graph_provider"], context, query, apps=apps, correlation_id=correlation_id,
-            user_id=state.get("user_id") or "", attributes=catalog.binding(left), anchor=anchor,
+            user_id=state.get("user_id") or "", attributes=await catalog.binding(left), anchor=anchor,
             scan_cap=cap, deadline_seconds=_left(deadline), until_deadline=True,
         )
         scans += 1
@@ -457,6 +495,7 @@ async def unmatched_value_lines(
 
 
 __all__ = [
+    "COVERAGE_UNREADABLE_MSG", "CoverageUnavailable",
     "CATALOG_UNREADABLE_MSG", "LOOKUP_UNAVAILABLE", "MAX_DESCRIBED_ATTRIBUTES", "Catalog", "CatalogUnreadable",
     "Holders", "NotFoundInScope", "held_keys", "narrowing_of", "probe", "question_deadline", "bind_held", "held_by_name", "check_visible", "require_held", "definition_line", "describe_lines", "holders", "load_catalog",
     "summary_text", "unmatched_value_lines",

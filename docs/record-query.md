@@ -523,6 +523,17 @@ value, summaries) and `agents/actions/knowledge_graph/ops/record_attributes.py`
 - **Values are exact.** `in` compares the stored value, trimmed, case
   included; enum labels are read as their option ids. When nothing matched,
   the answer lists the values that exist in the asker's scope.
+- **A key answers only once it is indexed.** A key its connector's values
+  pass reads answers only while the key's coverage
+  (`/services/attributeCoverage/`) is `indexed`, meaning every record of
+  the connector was read with it. Any other state, no entry and no coverage
+  document make the key unknown on every record of that connector, never
+  absent and never a value, and the answer says its values are still being
+  read. Coverage is read once per connector of the keys the question binds,
+  holder checks included; a failed read fails the question ("could not be
+  checked - try again"), never read as nothing indexed. The key's values
+  chunk is the one stored on its definition, else chunk 1; the reader never
+  works out a chunk from a key's place in a list.
 - **Resolved per row.** A value is known only when the record's values chunk
   was read at the record's current source version (`valuesAsOf`,
   `sourceVersion`); a map written with the record holds both at once. A
