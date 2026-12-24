@@ -109,6 +109,7 @@ kubectl label namespace "$NAMESPACE" pod-security.kubernetes.io/enforce=privileg
 ```bash
 kubectl create secret generic pipeshub-ai-secrets -n "$NAMESPACE" \
   --from-literal=secret-key="$(openssl rand -hex 32)" \
+  --from-literal=setup-token="$(openssl rand -hex 32)" \
   --from-literal=mongodb-username=root \
   --from-literal=mongodb-password="$(openssl rand -hex 24)" \
   --from-literal=redis-password="$(openssl rand -hex 24)" \
@@ -180,13 +181,19 @@ With a release after 1.3.0, set its tag and delete the `capabilities` line and t
 
 ## 7. Create the first admin, before anything is public
 
-Until an admin exists, anyone who reaches the app can create it. No route exists yet, so reach the app through your own connection to the cluster:
+Until an admin exists, anyone who reaches the app on 1.3.0 can create it. Later releases also ask for a one-time setup token. No route exists yet, so reach the app through your own connection to the cluster:
 
 ```bash
 kubectl port-forward -n "$NAMESPACE" svc/pipeshub-ai 3001:3001
 ```
 
-Open `http://localhost:3001`, create the first admin account and check that you can sign in. Finish all the setup steps on localhost: Storage comes after the AI model step. Then stop the port-forward with Ctrl-C.
+Open `http://localhost:3001`, create the first admin account and check that you can sign in. If the page asks for the setup token, read it in another terminal:
+
+```bash
+kubectl get secret pipeshub-ai-secrets -n "$NAMESPACE" -o jsonpath='{.data.setup-token}' | base64 -d
+```
+
+Finish all the setup steps on localhost: Storage comes after the AI model step. Then stop the port-forward with Ctrl-C.
 
 **Storage:** if you are asked to choose it, pick Amazon S3, never Local, on 1.3.0. The setup page of that release offers only those two. That release writes Local uploads to a temporary disk inside each pod, not to the shared volume: they are lost when the pod is replaced, and the two pods do not see each other's files. Local is preselected, so change it. Local becomes safe with a release after 1.3.0.
 
@@ -269,7 +276,7 @@ gcloud filestore backups create "pipeshub-files-$(date +%Y%m%d)" --region="$REGI
 
 Snapshots are crash-consistent and each disk is taken on its own. For a consistent set, stop writes first. Uploaded files are in your S3 bucket, not in these backups; protect them there. A restore without the matching `secret-key` cannot read the key-value store. Test a restore before you rely on it.
 
-Before you start PipesHub on an **empty or replaced database**, set `enabled: false` under `httpRoute` again and run the install command. A new database has no administrator, so with the route on, the first visitor could become it. Sign in and check the accounts, as after a first install, before you turn the route back on.
+Before you start PipesHub on an **empty or replaced database**, set `enabled: false` under `httpRoute` again and run the install command. A new database has no administrator, so with the route on, the first visitor could become it on 1.3.0. Sign in and check the accounts, as after a first install, before you turn the route back on.
 
 ## 12. Remove everything
 

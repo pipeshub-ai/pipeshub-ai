@@ -89,6 +89,8 @@ helm upgrade --install pipeshub-ai ./deployment/helm/pipeshub-ai -n pipeshub --c
 ```
 
 **4. Create the admin account** through a port-forward: open `http://localhost:3001` and sign up.
+Releases after 1.3.0 ask for a one-time setup token. The chart makes it; read it with
+`kubectl get secret pipeshub-ai-secrets -n pipeshub -o jsonpath='{.data.setup-token}' | base64 -d`.
 On the Storage step, choose Amazon S3, not Local: in this release the chart writes Local uploads to a temporary disk,
 and they are lost when the app pod is replaced. The setup page of 1.3.0 offers only those two. The access key needs `s3:PutObject`, `s3:GetObject` and `s3:DeleteObject` on the bucket;
 [step 8 of the EKS guide](aws-eks.md#8-store-files-in-s3) shows how to create the bucket and its policy.
