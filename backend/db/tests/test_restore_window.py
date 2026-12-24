@@ -321,6 +321,44 @@ def test_a_load_after_sequences_makes_close_refuse_until_they_are_set_again(conn
     restore_window.close_window(admin, migrate)
 
 
+def test_sequences_that_overlap_a_load_are_refused_so_close_waits_for_a_later_run(conns, tmp_path, monkeypatch):
+    """`sequences` started while a load's rows are in but not committed would set its mark from data without them. load,
+    sequences and close take one lock on the migrate login's session, so the overlapping run is refused and `close` waits for
+    a run that starts after the load. The overlapping run is made deterministic: it runs inside the load, after its insert."""
+    org_db, admin, migrate, backup = conns
+    (tmp_path / "order.txt").write_text("kt.docs\n")
+    (tmp_path / "kt.docs.csv").write_text(f"org_id,id,title\n{NEW_ORG},o1,t\n")
+    restore_window.open_window(admin, migrate, backup, NEW_ORG, PASSWORD, hours=1)
+    real, overlapped = restore_window.restore_rows, []
+
+    def mid_load(*args):
+        n = real(*args)                                          # inserted, not committed
+        with psycopg.connect(host="127.0.0.1", port=org_db.cluster.port, user="pipeshub_migrate", dbname=org_db.name, autocommit=True) as other:
+            try:
+                overlapped.append(restore_window.restore_sequences(other, backup))
+            except restore_window.Refused as exc:
+                overlapped.append(str(exc))
+        return n
+    monkeypatch.setattr(restore_window, "restore_rows", mid_load)
+    with as_restore(org_db) as r:
+        assert restore_window.load_org(r, migrate, NEW_ORG, tmp_path, {"kt.docs"}) == {"kt.docs": 1}
+    with pytest.raises(restore_window.Refused, match="sequences have not been restored"):
+        restore_window.close_window(admin, migrate)
+    assert "another load, sequences or close" in overlapped[0]
+    restore_window.restore_sequences(migrate, backup)
+    restore_window.close_window(admin, migrate)
+
+
+def test_the_window_steps_refuse_a_pooled_migrate_connection(conns):
+    """The steps' lock is a session lock, which a transaction pooler would not keep: through PgBouncer the server session is not
+    the one the client was told about, so the step is refused."""
+    org_db, admin, migrate, backup = conns
+    with org_db.pooled_as("pipeshub_jobs", autocommit=True) as pooled:     # the fixture's pooler serves no migrate login; refused first
+        for step in (lambda: restore_window.restore_sequences(pooled, backup), lambda: restore_window.close_window(admin, pooled)):
+            with pytest.raises(restore_window.Refused, match="connection pooler"):
+                step()
+
+
 def test_export_and_load_move_one_org_without_losing_a_row(conns, tmp_path):
     org_db, admin, migrate, backup = conns
     admin.execute("INSERT INTO kt.cfg (org_id, k, v) VALUES (%s, 'empty', ''), (%s, 'null', NULL)", (ORG_B, ORG_B))

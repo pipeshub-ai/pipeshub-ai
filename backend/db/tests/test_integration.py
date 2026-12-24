@@ -724,6 +724,41 @@ def test_sole_org_refuses_while_the_backup_read_rule_may_hide_rows(db):
         assert restore_window.sole_org(migrate, backup) == mine
 
 
+def test_sole_org_refuses_when_the_backup_read_rule_is_replaced_while_it_lists_orgs(db):
+    """sole_org checks that the rule is the default, then lists orgs table by table. A replacement that commits in between is
+    used by the listing (the policy reads the function through the catalog, not the transaction snapshot), so sole_org reads
+    the function's row again after the listing and refuses when it changed. The replacement is injected at the registry read
+    that starts the listing."""
+    cluster, name = db
+    assert run_migrate(cluster.url(name, MIGRATE)).returncode == 0
+    mine = "a" * 24
+    with connect(cluster, name) as su, connect(cluster, name, MIGRATE) as migrate, connect(cluster, name, "pipeshub_backup") as backup:
+        def backup_body(body: str) -> None:
+            su.execute("SET ROLE pipeshub_owner")
+            su.execute(f"CREATE OR REPLACE FUNCTION kernel.backup_allows(p_org text) RETURNS boolean LANGUAGE sql STABLE AS $fn$ {body} $fn$")
+            su.execute("RESET ROLE")
+
+        class ReplacedAtListing:
+            def __init__(self, body: str) -> None:
+                self.body = body
+
+            def execute(self, query, *args):
+                if self.body and "rls_registry" in str(query):
+                    backup_body(self.body)
+                    self.body = ""
+                return migrate.execute(query, *args)
+
+        su.execute("INSERT INTO graph.nodes (org_id, coll, id, doc) VALUES (%s, 'records', 'r1', '{}')", (mine,))
+        try:
+            for body in ("SELECT false", "SELECT true"):        # hidden, and replaced by the same body
+                backup_body("SELECT true")
+                with pytest.raises(restore_window.Refused, match="was replaced while"):
+                    restore_window.sole_org(ReplacedAtListing(body), backup)
+            assert restore_window.sole_org(migrate, backup) == mine
+        finally:
+            backup_body("SELECT true")
+
+
 def test_the_backup_read_rule_downgrades_to_the_open_policy_and_back(db):
     """The downgrade gives the backup login back what it read before the rule, even where a narrowed rule had taken the global
     tables' SELECT and nothing re-granted it: every global table is secured again from its registry row."""
