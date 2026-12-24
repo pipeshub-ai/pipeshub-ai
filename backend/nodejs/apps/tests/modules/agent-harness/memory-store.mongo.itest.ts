@@ -6,6 +6,7 @@
  */
 import 'reflect-metadata';
 import { Model } from 'mongoose';
+import sinon from 'sinon';
 import { ChatSession } from '../../../src/modules/enterprise_search/schema/chat.session.schema';
 import { AgentMemoryModel } from '../../../src/libs/repositories/agent-harness/memory/schema/memory.schema';
 import { MongoMemoryStore } from '../../../src/libs/repositories/agent-harness/memory/mongo';
@@ -30,6 +31,9 @@ describe('governed memory on a MongoDB replica set (P7.3)', function () {
     return new MongoMemoryStore();
   };
 
-  describeMemoryStoreContract('mongo replica set', fresh);
+  describeMemoryStoreContract('mongo replica set', fresh, () => {
+    const stub = sinon.stub(AgentMemoryModel, 'updateOne').throws(new Error('retiring failed'));
+    return () => stub.restore();
+  });
   describeMemoryAdmissionContract('mongo replica set', mongoCollaboratorBackend, fresh);
 });

@@ -162,6 +162,14 @@ describe('the sources of the earlier answers an answer was given', () => {
     expect(parseSourcesGiven({ recordIds: [], unopened: [1], complete: true })?.complete).to.equal(false);
   });
 
+  it('says one of them was reached by a memory, also joined, left by a regenerate, kept for others or read back', () => {
+    const told = { recordIds: ['a'], memories: true as const, complete: true };
+    const none = { recordIds: ['b'], complete: true };
+    for (const given of [joinSourcesGiven([none, told]), withSourcesLeft(none, told), sourcesGivenToOthers(told), parseSourcesGiven(told)])
+      expect(given?.memories).to.equal(true);
+    expect(joinSourcesGiven([none])).to.not.have.property('memories');
+  });
+
   it('none stored is not known, an empty list is; a malformed one is incomplete', () => {
     for (const none of [undefined, null]) expect(parseSourcesGiven(none)).to.equal(undefined);
     expect(parseSourcesGiven({ recordIds: [], complete: true })).to.deep.equal({ recordIds: [], complete: true });
