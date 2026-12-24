@@ -2117,6 +2117,8 @@
       "keysHintTick": "↑ ↓ per spostarti · Invio per scegliere · Alt+Invio per spuntare · → per aprire una fonte · Esc per chiudere",
       "tooManySources": "Un messaggio può citare fino a {{max}} fonti. Rimuovine alcune e invia di nuovo.",
       "projectFiles": "File del progetto",
+      "internalSearchOff": "La ricerca interna è disattivata, quindi le fonti scelte non verranno consultate.",
+      "internalSearchTurnOn": "Attiva la ricerca interna",
       "notInProject": "Non in questo progetto, quindi non inviato: {{names}}",
       "projectSourcesFailed": "Non è stato possibile caricare alcune fonti del progetto.",
       "someSourcesNotSearched": "Alcune fonti non sono state cercate. Apri una fonte per cercare al suo interno."
@@ -2156,6 +2158,8 @@
       "description": "Controlla il link o chiedi alla persona che lo ha condiviso con te.",
       "back": "Torna alle chat"
     },
+    "loadOlderMessages": "Carica messaggi precedenti",
+    "loadOlderMessagesFailed": "Impossibile caricare i messaggi precedenti. Riprova.",
     "latestMessages": "Messaggi più recenti",
     "questionRail": "Domande in questa chat",
     "sendFeedback": "Invia feedback",

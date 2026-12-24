@@ -2067,6 +2067,8 @@
       "keysHintTick": "↑ ↓ zum Wechseln · Eingabe zum Auswählen · Alt+Eingabe zum Ankreuzen · → öffnet eine Quelle · Esc zum Schließen",
       "tooManySources": "Eine Nachricht kann bis zu {{max}} Quellen nennen. Entfernen Sie einige und senden Sie erneut.",
       "projectFiles": "Projektdateien",
+      "internalSearchOff": "Die interne Suche ist aus, daher werden die gewählten Quellen nicht durchsucht.",
+      "internalSearchTurnOn": "Interne Suche einschalten",
       "notInProject": "Nicht in diesem Projekt, daher nicht gesendet: {{names}}",
       "projectSourcesFailed": "Einige Projektquellen konnten nicht geladen werden.",
       "someSourcesNotSearched": "Einige Quellen wurden nicht durchsucht. Öffnen Sie eine Quelle, um darin zu suchen."
@@ -2105,6 +2107,8 @@
       "description": "Prüfen Sie den Link oder fragen Sie die Person, die ihn geteilt hat.",
       "back": "Zurück zu den Chats"
     },
+    "loadOlderMessages": "Ältere Nachrichten laden",
+    "loadOlderMessagesFailed": "Ältere Nachrichten konnten nicht geladen werden. Versuchen Sie es erneut.",
     "latestMessages": "Neueste Nachrichten",
     "questionRail": "Fragen in diesem Chat",
     "sendFeedback": "Feedback senden",

@@ -2145,6 +2145,8 @@
       "keysHintTick": "↑ ↓ pohyb · Enter výběr · Alt+Enter zaškrtnutí · → otevřít zdroj · Esc zavřít",
       "tooManySources": "Zpráva může uvádět nejvýše {{max}} zdrojů. Některé odeberte a odešlete ji znovu.",
       "projectFiles": "Soubory projektu",
+      "internalSearchOff": "Interní vyhledávání je vypnuté, proto se vybrané zdroje neprohledají.",
+      "internalSearchTurnOn": "Zapnout interní vyhledávání",
       "notInProject": "Není v tomto projektu, proto se neodešle: {{names}}",
       "projectSourcesFailed": "Některé zdroje projektu se nepodařilo načíst.",
       "someSourcesNotSearched": "Některé zdroje nebyly prohledány. Otevřete zdroj a hledejte v něm."
@@ -2185,6 +2187,8 @@
       "description": "Zkontrolujte odkaz nebo se zeptejte osoby, která vám ho sdílela.",
       "back": "Zpět na chaty"
     },
+    "loadOlderMessages": "Načíst starší zprávy",
+    "loadOlderMessagesFailed": "Starší zprávy se nepodařilo načíst. Zkuste to znovu.",
     "latestMessages": "Nejnovější zprávy",
     "questionRail": "Otázky v tomto chatu",
     "sendFeedback": "Odeslat zpětnou vazbu",
