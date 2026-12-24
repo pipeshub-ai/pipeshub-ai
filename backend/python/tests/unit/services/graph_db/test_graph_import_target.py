@@ -8,15 +8,22 @@ import ast
 import json
 import logging
 from pathlib import Path
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from app.core.org_context import MissingOrgContext, OrgContext, bind
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
-from app.services.graph_db.interface.graph_import import GraphImportTarget, ImportRefusal
+from app.services.graph_db.interface.graph_import import (
+    GraphImportTarget,
+    ImportRefusal,
+)
 from app.services.graph_db.postgres.kg.registry import PROJECTED, WRITERS
 from app.services.graph_db.postgres.provider import PostgresGraphProvider
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
 
 APP = Path(__file__).resolve().parents[4] / "app"
 # The copy is the only caller: it replaces whole documents, so a live write through it would drop what the application keeps on a node.
@@ -92,7 +99,7 @@ async def test_a_sync_point_another_row_holds_is_refused_and_the_rest_written(pr
     the same key, would decide which point a connector resumes from."""
     tx = _Tx([{"id": "conn-1/drive", "point": "conn-1/drive"}, {"id": "sp_same", "point": "conn-1/mail"}])
 
-    async def run(go, _transaction, *, write: bool):  # noqa: ANN001, ANN202
+    async def run(go: Callable[[_Tx], Awaitable[list[str]]], _transaction: str | None, *, write: bool) -> list[str]:
         assert write
         return await go(tx)
     provider._q = AsyncMock(side_effect=run)
