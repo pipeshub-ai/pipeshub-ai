@@ -146,8 +146,8 @@
 .dark, .dark-theme,
 [data-is-root-theme="true"].dark,
 :root[class~="dark"] {
-  --frost-bg: rgba(29, 29, 33, 0.58);
-  --frost-bg-strong: rgba(29, 29, 33, 0.6);
+  --frost-bg: rgba(29, 30, 28, 0.58);
+  --frost-bg-strong: rgba(29, 30, 28, 0.6);
   --effects-translucent: color-mix(in oklab, var(--gray-2) 70%, transparent);
   --tokens-colors-surface: rgba(0, 0, 0, 0.25);
   --accent-surface: rgba(18, 249, 157, 0.04);
@@ -273,6 +273,33 @@
   --gray-a10: var(--olive-a10);
   --gray-a11: var(--olive-a11);
   --gray-a12: var(--olive-a12);
+
+  /* Many screens still name the blue-gray slate scale. It takes the theme gray
+     too, so no page is bluer than its neighbours. */
+  --slate-1: var(--gray-1);
+  --slate-2: var(--gray-2);
+  --slate-3: var(--gray-3);
+  --slate-4: var(--gray-4);
+  --slate-5: var(--gray-5);
+  --slate-6: var(--gray-6);
+  --slate-7: var(--gray-7);
+  --slate-8: var(--gray-8);
+  --slate-9: var(--gray-9);
+  --slate-10: var(--gray-10);
+  --slate-11: var(--gray-11);
+  --slate-12: var(--gray-12);
+  --slate-a1: var(--gray-a1);
+  --slate-a2: var(--gray-a2);
+  --slate-a3: var(--gray-a3);
+  --slate-a4: var(--gray-a4);
+  --slate-a5: var(--gray-a5);
+  --slate-a6: var(--gray-a6);
+  --slate-a7: var(--gray-a7);
+  --slate-a8: var(--gray-a8);
+  --slate-a9: var(--gray-a9);
+  --slate-a10: var(--gray-a10);
+  --slate-a11: var(--gray-a11);
+  --slate-a12: var(--gray-a12);
 }
 
 /* ========================
@@ -354,6 +381,8 @@
   --motion-ease: cubic-bezier(0.25, 0.1, 0.25, 1);
   /* Settle: fast start, long soft landing, for a block that opens to its height */
   --motion-ease-settle: cubic-bezier(0.22, 1, 0.36, 1);
+  /* Spring: a critically damped spring (no overshoot) for a surface opening from where it came from */
+  --motion-ease-spring: linear(0.0, 0.0384, 0.1263, 0.2348, 0.347, 0.4533, 0.549, 0.6322, 0.703, 0.762, 0.8106, 0.8501, 0.882, 0.9074, 0.9277, 0.9437, 0.9563, 0.9662, 0.9739, 0.9799, 0.9845, 0.9881, 0.9909, 0.993, 0.9947, 0.9959, 0.9969, 0.9976, 0.9982, 0.9986, 1);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -488,7 +517,10 @@ body {
   overflow: hidden;
 }
 
-
+/* The browser gives a plain button its own font. */
+button {
+  font-family: inherit;
+}
 
 /* Override Radix DropdownMenu item hover: the design's soft muted fill, and the text
    pinned to primary text because Radix's solid highlight flips it to the accent contrast. */
@@ -497,6 +529,14 @@ body {
 .radix-themes [role="menuitemcheckbox"][data-highlighted] {
   background-color: var(--fill-muted) !important;
   color: var(--text-primary) !important;
+}
+
+/* An option's second line is gray, and takes the text colour of the solid highlight with its option. */
+.select-option-description {
+  color: var(--gray-11);
+}
+[role="option"][data-highlighted] .select-option-description {
+  color: inherit;
 }
 
 /* Red hover for destructive (delete) menu items */
@@ -561,8 +601,20 @@ body {
   transition: background-color 120ms ease;
 }
 .kb-col-resize:hover::after,
-.kb-col-resize:active::after {
+.kb-col-resize:active::after,
+.kb-col-resize[data-active]::after {
   background: var(--accent-8);
+}
+/* Pointing anywhere on the header shows every column boundary, so the drag targets are easy to find. */
+.table-head:hover .kb-col-resize:not(:hover):not([data-active])::after {
+  background: var(--gray-a6);
+}
+/* While dragging, the divider becomes a 2px guide down the header that stays lit even when the pointer runs ahead of it. */
+.kb-col-resize[data-active]::after {
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 2px;
 }
 
 /* Settings entity tables (users, groups, teams): keyboard focus on a row, hover on the page-size pill */
@@ -570,6 +622,249 @@ body {
   outline: 2px solid var(--focus-8);
   outline-offset: -2px;
 }
+/* Records rows: the same ring, only for keyboard focus (a click does not draw it) */
+.kb-table-row {
+  outline: none;
+  transition: background-color var(--motion-micro) var(--motion-ease);
+}
+.kb-table-row:focus-visible {
+  outline: 2px solid var(--focus-8);
+  outline-offset: -2px;
+}
+
+/* List tables (records, users, groups, teams, artifacts)
+   Sort arrow: one glyph that rotates for descending instead of swapping icons.
+   Unsorted columns hide it and show it faintly on hover, so the column says it can sort. */
+.table-sort-arrow {
+  display: inline-flex;
+  flex-shrink: 0;
+  transition:
+    transform var(--motion-control) var(--motion-ease-settle),
+    opacity var(--motion-micro) var(--motion-ease);
+}
+.table-sort-arrow[data-dir="desc"] {
+  transform: rotate(180deg);
+}
+.table-sort-arrow[data-dir="none"] {
+  opacity: 0;
+}
+@media (hover: hover) and (pointer: fine) {
+  .table-sort-button:hover .table-sort-arrow[data-dir="none"] {
+    opacity: 0.4;
+  }
+}
+.table-sort-button:focus-visible .table-sort-arrow[data-dir="none"] {
+  opacity: 0.4;
+}
+
+/* Menus, popovers, selects and tooltips grow out of their trigger: Radix scaled them from their own centre, so a menu
+   seemed to appear next to its button. Radix measures the point nearest the trigger after placement (it flips with the
+   menu); they start at .9 there, 6px back toward the trigger, are opaque in 120ms and settle on a spring, and close in
+   140ms, quicker than they open. Dialogs grow out of their button in surface-morph.ts. */
+.rt-PopperContent {
+  transform-origin: var(--radix-popper-transform-origin);
+}
+/* The side Radix placed it on, after any flip: it slides out from the trigger, not toward it. */
+.rt-PopperContent[data-side='bottom'] { --surface-slide: 0 -6px; }
+.rt-PopperContent[data-side='top'] { --surface-slide: 0 6px; }
+.rt-PopperContent[data-side='right'] { --surface-slide: -6px 0; }
+.rt-PopperContent[data-side='left'] { --surface-slide: 6px 0; }
+.rt-PopperContent[data-state] {
+  animation:
+    surface-grow 200ms var(--motion-ease-spring) both,
+    surface-fade-in 120ms var(--motion-ease) both;
+}
+.rt-PopperContent[data-state='closed'] {
+  animation: surface-shrink 140ms cubic-bezier(0.4, 0, 0.2, 1) both;
+}
+/* Tooltips follow the theme (the class doubled: a tooltip is its own .radix-themes root under <body>): a raised panel with the page's text colour, not Radix's inverted gray-12 chip */
+.rt-TooltipContent.rt-TooltipContent {
+  background-color: var(--color-panel-solid);
+  box-shadow: var(--shadow-3);
+}
+.rt-TooltipText.rt-TooltipText {
+  color: var(--gray-12);
+}
+.rt-TooltipArrow.rt-TooltipArrow {
+  fill: var(--color-panel-solid);
+}
+/* Radix Themes tooltips are not PopperContent; the origin is Radix's own, on the side nearest the trigger */
+.rt-TooltipContent[data-state] {
+  transform-origin: var(--radix-tooltip-content-transform-origin);
+  animation:
+    surface-grow-small 140ms var(--motion-ease-spring) both,
+    surface-fade-in 90ms var(--motion-ease) both;
+}
+.rt-TooltipContent[data-state='closed'] {
+  animation: surface-shrink-small 98ms cubic-bezier(0.4, 0, 0.2, 1) both;
+}
+/* A list a component draws and places itself, not through Radix: it opens like the others. `--menu-origin` is the side
+   nearest its trigger, and `--surface-slide` the way it slides out (default: down from a trigger above it). */
+.menu-in {
+  --surface-slide: 0 -6px;
+  transform-origin: var(--menu-origin, top);
+  animation:
+    surface-grow 200ms var(--motion-ease-spring) both,
+    surface-fade-in 90ms var(--motion-ease) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .menu-in {
+    animation: surface-fade-in 150ms var(--motion-ease) both;
+  }
+}
+@keyframes surface-grow {
+  from { scale: 0.9; translate: var(--surface-slide, 0 0); }
+  to { scale: 1; translate: 0 0; }
+}
+@keyframes surface-grow-small {
+  from { scale: 0.98; }
+  to { scale: 1; }
+}
+@keyframes surface-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes surface-shrink {
+  from { opacity: 1; scale: 1; translate: 0 0; }
+  to { opacity: 0; scale: 0.94; translate: var(--surface-slide, 0 0); }
+}
+@keyframes surface-shrink-small {
+  from { opacity: 1; scale: 1; }
+  to { opacity: 0; scale: 0.98; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .rt-PopperContent[data-state],
+  .rt-TooltipContent[data-state] {
+    animation: surface-fade-in 150ms var(--motion-ease) both;
+  }
+  .rt-PopperContent[data-state='closed'],
+  .rt-TooltipContent[data-state='closed'] {
+    animation: surface-shrink-fade 100ms var(--motion-ease) both;
+  }
+}
+@keyframes surface-shrink-fade {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+/* Selection tray (knowledge-base selection-action-bar.tsx): floats over the bottom of the list, where the chat composer
+   sits, while rows are ticked. Slides up 24px as it arrives and back down, faster, as it goes. */
+.selection-tray-dock {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: var(--space-9);
+  padding: 0 var(--space-4);
+  z-index: 20;
+  pointer-events: none;
+}
+.selection-tray {
+  pointer-events: auto;
+  max-width: 100%;
+  min-height: 40px;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-1) var(--space-1) var(--space-3);
+  background: var(--frost-bg-strong);
+  backdrop-filter: var(--frost-filter);
+  -webkit-backdrop-filter: var(--frost-filter);
+  border: 1px solid var(--gray-a5);
+  border-radius: var(--radius-2);
+  box-shadow: 0 12px 32px -8px rgba(0, 0, 0, 0.28), 0 2px 6px rgba(0, 0, 0, 0.12);
+  animation: selection-tray-in var(--motion-surface) var(--motion-ease-settle) both;
+}
+.selection-tray[data-state="closed"] {
+  pointer-events: none;
+  animation: selection-tray-out 160ms var(--motion-ease) both;
+}
+@keyframes selection-tray-in {
+  from { opacity: 0; transform: translateY(24px) scale(0.98); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes selection-tray-out {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translateY(16px); }
+}
+.selection-tray-count {
+  display: inline-flex;
+  align-items: center;
+  line-height: 20px;
+  white-space: pre;
+  padding-right: var(--space-2);
+  font-size: var(--font-size-2);
+  font-weight: 500;
+  color: var(--gray-12);
+}
+/* The number rolls in its own slot: up as the count grows, down as it shrinks */
+.selection-tray-number {
+  display: inline-block;
+  height: 20px;
+  overflow: hidden;
+  font-variant-numeric: tabular-nums;
+}
+.selection-tray-number > span {
+  display: inline-block;
+  animation: selection-tray-roll-up var(--motion-control) var(--motion-ease-settle) both;
+}
+.selection-tray-number > span[data-roll="down"] {
+  animation-name: selection-tray-roll-down;
+}
+@keyframes selection-tray-roll-up {
+  from { opacity: 0; transform: translateY(70%); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes selection-tray-roll-down {
+  from { opacity: 0; transform: translateY(-70%); }
+  to { opacity: 1; transform: none; }
+}
+.selection-tray-divider {
+  width: 1px;
+  height: 16px;
+  margin: 0 var(--space-1);
+  flex-shrink: 0;
+  background: var(--gray-a5);
+}
+/* Every action in the tray looks the same: quiet until hovered. Chat is in the accent, delete in red. */
+.selection-tray .selection-tray-action {
+  margin: 0;
+  height: 28px;
+  padding: 0 var(--space-2);
+  gap: 6px;
+  border-radius: var(--radius-1);
+  cursor: pointer;
+  color: var(--gray-12);
+  font-weight: 500;
+}
+.selection-tray .selection-tray-action.rt-IconButton {
+  width: 28px;
+  padding: 0;
+  color: var(--gray-11);
+}
+.selection-tray .selection-tray-action[data-tone="accent"] {
+  color: var(--accent-11);
+}
+.selection-tray .selection-tray-action[data-tone="danger"] {
+  color: var(--red-11);
+}
+.selection-tray .selection-tray-action:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+@media (prefers-reduced-motion: reduce) {
+  .selection-tray,
+  .selection-tray[data-state="closed"],
+  .selection-tray-number > span {
+    animation-duration: 0ms;
+  }
+}
+
+/* The header casts a shadow only once rows scroll under it */
+.table-head {
+  transition: box-shadow var(--motion-control) var(--motion-ease);
+}
+.table-head[data-stuck="true"] {
+  box-shadow: 0 4px 8px -6px rgba(0, 0, 0, 0.18);
+}
+
 .entity-pager-select {
   transition: background-color 120ms ease, border-color 120ms ease;
 }
@@ -578,13 +873,51 @@ body {
   border-color: var(--border-strong) !important;
 }
 
+/* DetailList (app/components/data-display/detail-list.tsx) */
+.detail-list {
+  border: 1px solid var(--gray-a4);
+  border-radius: var(--radius-2);
+}
+.detail-list > * + * {
+  border-top: 1px solid var(--gray-a4);
+}
+
+/* A press-to-filter chip: outlined, ringed in the text colour while on */
+.filter-chip {
+  padding: 0 var(--space-3);
+  font: inherit;
+  font-size: var(--font-size-2);
+  color: var(--gray-12);
+  background: var(--gray-a2);
+  border: 1px solid var(--gray-a5);
+  border-radius: var(--radius-2);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+.filter-chip:hover {
+  background: var(--gray-a3);
+}
+.filter-chip:is([aria-pressed='true'], [aria-checked='true']) {
+  background: var(--gray-a4);
+  border-color: var(--gray-12);
+}
+
 /* SegmentedTabs (app/components/ui/segmented-tabs.tsx): soft hover on unselected segments */
 .segmented-tab {
   background: transparent;
+  color: var(--gray-11);
   transition: background-color 120ms ease, color 120ms ease;
 }
 .segmented-tab[data-state="off"]:not(:disabled):hover {
   background: var(--gray-a3);
+  color: var(--gray-12);
+}
+.segmented-tab[data-state="on"] {
+  color: var(--gray-12);
+}
+.segmented-tab:disabled {
+  color: var(--gray-7);
 }
 /* The selected pill slides and resizes between segments */
 .segmented-tab-indicator.is-animated {
@@ -614,6 +947,12 @@ body {
   outline-offset: -2px;
 }
 
+/* Hand-made buttons and links show the house focus ring for the keyboard. No specificity, so any component rule wins. */
+:where(.radix-themes :is(button, a, [role='button']):focus-visible) {
+  outline: 2px solid var(--focus-8);
+  outline-offset: 2px;
+}
+
 /* Every Radix Dialog / AlertDialog sits over the light frost scrim instead of Radix's heavy
    overlay. Its surface is opaque: frost over the scrim composited to grey in light, which
    dimmed every line and edge in it (WCAG 1.4.11, QAFINAL-FU-AXE-2). Side panels that set
@@ -630,6 +969,47 @@ body {
    over 3:1 on white and on gray-2 cards (WCAG 1.4.11). */
 :is(.light, .light-theme) .rt-SwitchRoot.rt-variant-surface[data-state='unchecked']:not([data-disabled])::before {
   box-shadow: inset 0 0 0 1px var(--gray-a9);
+}
+
+/* A disabled switch still shows whether it is on: Radix greys the track of both states alike,
+   so a read-only "on" looked off. The checked track keeps a dimmed accent. */
+.rt-SwitchRoot.rt-variant-surface[data-disabled][data-state='checked']::before {
+  background-color: var(--accent-a7);
+  box-shadow: inset 0 0 0 1px var(--accent-a7);
+}
+
+/* Graph details panel: grows out of its 40px rail and folds back into it, the canvas giving way
+   as it goes. Its content keeps the open width, so text doesn't rewrap mid-motion. Narrow
+   screens lay it over the canvas, so there it slides in from the edge instead. */
+.graph-details:not(.is-compact) {
+  overflow: hidden;
+  animation: graph-details-in 220ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.graph-details:not(.is-compact) > * {
+  min-width: 340px;
+  animation: graph-details-fade 220ms ease-out both;
+}
+.graph-details.is-compact {
+  animation: graph-details-slide 220ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.graph-details.is-closing:not(.is-compact) {
+  animation: graph-details-out 180ms ease-in both;
+}
+.graph-details.is-closing:not(.is-compact) > * {
+  animation: graph-details-fade-out 140ms ease-in both;
+}
+.graph-details.is-compact.is-closing {
+  animation: graph-details-slide-out 180ms ease-in both;
+}
+@keyframes graph-details-in { from { width: 40px; } }
+@keyframes graph-details-out { to { width: 40px; } }
+@keyframes graph-details-fade { from { opacity: 0; } }
+@keyframes graph-details-slide { from { transform: translateX(100%); } }
+/* Own names for the way out: reversing the way in reuses a finished animation, which jumps. */
+@keyframes graph-details-fade-out { to { opacity: 0; } }
+@keyframes graph-details-slide-out { to { transform: translateX(100%); } }
+@media (prefers-reduced-motion: reduce) {
+  .graph-details, .graph-details > * { animation: none !important; }
 }
 
 /* Workspace side panels (WorkspaceRightPanel): the frost tokens below, one layer only;
@@ -679,6 +1059,20 @@ body {
   .workspace-drawer-backdrop.is-closing,
   .side-panel-slide[data-state] {
     animation: none !important;
+  }
+}
+
+/* A file preview that takes the whole window comes up into place instead of cutting in. */
+.fullscreen-view {
+  animation: fullscreen-view-in 200ms var(--motion-ease-settle) both;
+}
+@keyframes fullscreen-view-in {
+  from { opacity: 0; transform: translateY(12px) scale(0.985); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .fullscreen-view {
+    animation: none;
   }
 }
 
@@ -774,6 +1168,10 @@ body {
 .radix-themes .rt-SegmentedControlRoot {
   background-color: var(--fill-ghost-hover);
   --segmented-control-transition-duration: 220ms;
+}
+/* The other segments step back, so the selected one is plain at a glance. */
+.radix-themes .rt-SegmentedControlItem[data-state='off']:not(:disabled, :hover) {
+  color: var(--gray-11);
 }
 .radix-themes .rt-SegmentedControlIndicator {
   transition-timing-function: cubic-bezier(0.32, 0.72, 0, 1);
@@ -884,8 +1282,9 @@ input.secret-field-masked::placeholder {
 
    Escape hatches: .keep-scrollbar, for a surface where position in a long
    document is itself the information (file previews, including the PDF
-   viewer the highlighter library creates), and the chat answer table scroll area
-   below, whose last columns would otherwise look cut off.
+   viewer the highlighter library creates), and the table scroll area below
+   (chat answer tables, whose last columns would otherwise look cut off, and the
+   list tables, where the bar shows how far down a long list you are).
    ======================== */
 :where(*:not(.keep-scrollbar, .file-preview-pdf-root .PdfHighlighter):not([data-table-scroll-area]))::-webkit-scrollbar {
   display: none;
@@ -934,6 +1333,22 @@ input.secret-field-masked::placeholder {
   [data-table-scroll-area] {
     scrollbar-width: thin;
     scrollbar-color: var(--gray-8) var(--fill-muted);
+  }
+}
+/* Lists keep the slim bar for a mouse or trackpad. A styled bar turns off a phone's overlay bar and keeps a
+   track beside every row, so on touch screens a list hides it, as other scroll areas do. */
+:root {
+  --table-scrollbar: 8px;
+}
+@media (pointer: coarse) {
+  :root {
+    --table-scrollbar: 0px;
+  }
+  [data-table-scroll-area='list'] {
+    scrollbar-width: none;
+  }
+  [data-table-scroll-area='list']::-webkit-scrollbar {
+    display: none;
   }
 }
 
@@ -1024,7 +1439,7 @@ li > blockquote {
 }
 
 .generating-shimmer-base {
-  color: var(--accent-a11);
+  color: var(--gray-11);
 }
 
 .generating-shimmer-overlay {
@@ -1033,9 +1448,9 @@ li > blockquote {
   background-image: linear-gradient(
     90deg,
     transparent 0%,
-    transparent 35%,
-    var(--accent-12) 50%,
-    transparent 65%,
+    transparent 38%,
+    var(--gray-12) 50%,
+    transparent 62%,
     transparent 100%
   );
   background-size: 200% 100%;
@@ -1044,17 +1459,318 @@ li > blockquote {
           background-clip: text;
   -webkit-text-fill-color: transparent;
           color: transparent;
-  animation: generatingShimmer 1.5s linear infinite;
+  animation: generatingShimmer 1.8s linear infinite;
   pointer-events: none;
 }
 
+/* A thinking block's reasoning: while it streams, the newest lines show in a short window and the older ones fade
+   out at its top; opened, the whole text folds down (rows 0fr to 1fr, no bounce). */
+.thinking-window {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  max-height: 4.5em;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, transparent, #000 70%);
+          mask-image: linear-gradient(to bottom, transparent, #000 70%);
+}
+.thinking-fold {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 220ms cubic-bezier(0.2, 0, 0, 1);
+}
+.thinking-fold[data-open] {
+  grid-template-rows: 1fr;
+}
+.thinking-fold > * {
+  min-height: 0;
+  overflow: hidden;
+}
+.disclosure-chevron {
+  flex-shrink: 0;
+  transition: transform 220ms cubic-bezier(0.2, 0, 0, 1);
+}
+[aria-expanded='true'] > .disclosure-chevron {
+  transform: rotate(90deg);
+}
+
+/* A running step's words: the same gray sweep as the status line, on one element (it may hold no links). */
+.text-shimmer {
+  background-image: linear-gradient(90deg, var(--gray-11) 38%, var(--gray-12) 50%, var(--gray-11) 62%);
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+          background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: generatingShimmer 1.8s linear infinite;
+}
+
+/* The trail's steps are rows, not cards: a line as tall as the rail's node, lit on hover; opened, the details sit
+   under a thin rule, as a thinking block's text does. */
+.trail-row-head {
+  min-height: 22px;
+  width: fit-content;
+  max-width: 100%;
+  margin: 0 calc(-1 * var(--space-2));
+  padding: 1px var(--space-2);
+  border-radius: var(--radius-2);
+  transition: background-color 120ms;
+}
+.trail-row-head:hover {
+  background-color: var(--gray-a3);
+}
+.trail-row-detail {
+  margin: 2px 0 var(--space-1);
+  padding-left: var(--space-3);
+  border-left: 2px solid var(--gray-5);
+}
+/* A page a web step found or read: its site's letter and name, linked. They come in one after another. */
+.trail-site {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  box-sizing: border-box;
+  max-width: 200px;
+  height: 26px;
+  padding: 0 8px 0 4px;
+  border: 1px solid var(--gray-a5);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--gray-11);
+  font: inherit;
+  font-size: 12px;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background-color 120ms, color 120ms;
+  animation: activity-fade-in 200ms ease-out both;
+}
+button.trail-site {
+  padding: 0 8px;
+}
+.trail-site:hover {
+  background-color: var(--gray-a3);
+  color: var(--gray-12);
+}
+.trail-site-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  font-size: 10px;
+  font-weight: 600;
+}
+.trail-site-host {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.trail-app-label {
+  flex-shrink: 0;
+  font-size: 11px;
+  line-height: 18px;
+  padding: 0 6px;
+  border-radius: var(--radius-1);
+  color: var(--gray-11);
+  background-color: var(--gray-a3);
+  white-space: nowrap;
+}
+
+/* A running step's node: a thin arc turns round it instead of the glyph spinning. A glyph that changes (a failure,
+   a stop) blurs in. */
+.trail-node {
+  position: relative;
+}
+.trail-node-running::after {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  border-radius: 50%;
+  border: 1.5px solid transparent;
+  border-top-color: var(--gray-11);
+  animation: spin 0.9s linear infinite;
+}
+.trail-icon-swap {
+  display: inline-flex;
+  animation: trail-icon-swap 240ms cubic-bezier(0.2, 0, 0, 1) both;
+}
+@keyframes trail-icon-swap {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+    filter: blur(3px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .thinking-fold,
+  .disclosure-chevron,
+  .trail-row-head {
+    transition: none;
+  }
+  .generating-shimmer-overlay {
+    display: none;
+  }
+  .text-shimmer {
+    animation: none;
+    background-image: none;
+    -webkit-text-fill-color: currentColor;
+  }
+  .trail-icon-swap,
+  .trail-site {
+    animation: none;
+  }
+  .trail-node-running::after {
+    animation-duration: 2.4s;
+  }
+}
+
 /* Skeleton shimmer: a loading bar's --fill-active surface fades softly in and
-   out, so loading reads as "working on it" without a moving highlight. A bar may
-   set an animation-delay to ripple with its neighbours. Static under reduced
-   motion (below). */
+   out, so loading reads as "working on it" without a moving highlight. Once a
+   pulse starts, app/components/ui/shimmer-clock.ts sets its timing by its height
+   on the page, so every skeleton ripples top to bottom on one clock. The row
+   delay here is the fallback before that runs: negative (one period back), so
+   every row is mid-wave on its first frame. Static under reduced motion (below). */
 .skeleton-shimmer {
   animation: shimmer-pulse 1.4s ease-in-out infinite;
-  animation-delay: calc(var(--skeleton-row, 0) * 80ms);
+  animation-delay: calc(var(--skeleton-row, 0) * 80ms - 1.4s);
+}
+
+/* The page loader: public/lottie-files/Loader.lottie redrawn in SVG and CSS (app/components/ui/loader-mark.tsx),
+   so it plays from the page's first HTML, before any script or the animation player loads. Same shapes,
+   colour, 2.4s loop and easing as the file. Every copy runs on the page's clock (startTime 0), so a loading
+   screen replacing another one carries the motion on instead of restarting it. */
+.loader-mark path {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation-duration: 2.4s;
+  animation-iteration-count: infinite;
+  animation-timing-function: cubic-bezier(0.4, 0, 0.8, 1);
+}
+.loader-mark .loader-mark-spin {
+  animation-name: loader-mark-spin;
+  animation-timing-function: cubic-bezier(0, -3.49, 0.098, 0.899);
+}
+@keyframes loader-mark-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.loader-mark .loader-mark-0 {
+  animation-name: loader-mark-0;
+}
+@keyframes loader-mark-0 {
+  0% {
+    transform: scale(1);
+  }
+  7.5% {
+    transform: scale(0.64);
+  }
+  25.42% {
+    transform: scale(0.8);
+  }
+  33.33% {
+    transform: scale(1);
+  }
+}
+.loader-mark .loader-mark-1 {
+  animation-name: loader-mark-1;
+}
+@keyframes loader-mark-1 {
+  2.5% {
+    transform: scale(1);
+  }
+  5.83% {
+    transform: scale(0.64);
+  }
+  36.25% {
+    transform: scale(1);
+  }
+}
+.loader-mark .loader-mark-2 {
+  animation-name: loader-mark-2;
+}
+@keyframes loader-mark-2 {
+  5.83% {
+    transform: scale(1);
+  }
+  12.92% {
+    transform: scale(0.64);
+  }
+  40% {
+    transform: scale(1);
+  }
+}
+.loader-mark .loader-mark-3 {
+  animation-name: loader-mark-3;
+}
+@keyframes loader-mark-3 {
+  10% {
+    transform: scale(1);
+  }
+  15% {
+    transform: scale(0.64);
+  }
+  43.33% {
+    transform: scale(1);
+  }
+}
+.loader-mark .loader-mark-4 {
+  animation-name: loader-mark-4;
+}
+@keyframes loader-mark-4 {
+  12.92% {
+    transform: scale(1);
+  }
+  19.17% {
+    transform: scale(0.64);
+  }
+  46.67% {
+    transform: scale(1);
+  }
+}
+.loader-mark .loader-mark-5 {
+  animation-name: loader-mark-5;
+}
+@keyframes loader-mark-5 {
+  16.67% {
+    transform: scale(1);
+  }
+  23.33% {
+    transform: scale(0.64);
+  }
+  51.67% {
+    transform: scale(1);
+  }
+}
+.loader-mark .loader-mark-6 {
+  animation-name: loader-mark-6;
+}
+@keyframes loader-mark-6 {
+  20.83% {
+    transform: scale(1);
+  }
+  28.33% {
+    transform: scale(0.64);
+  }
+  55% {
+    transform: scale(1);
+  }
+}
+.loader-mark .loader-mark-7 {
+  animation-name: loader-mark-7;
+}
+@keyframes loader-mark-7 {
+  25.42% {
+    transform: scale(1);
+  }
+  35.83% {
+    transform: scale(0.5);
+  }
+  60.42% {
+    transform: scale(1);
+  }
 }
 
 /* A toast arriving: slides in from the right edge and fades, on the surface motion role. */
@@ -1074,6 +1790,7 @@ li > blockquote {
    older shimmer-pulse and pulse recipes) are reached by their style text. */
 @media (prefers-reduced-motion: reduce) {
   .skeleton-shimmer,
+  .loader-mark path,
   [class*="shimmer"],
   [style*="shimmer-pulse"],
   [style*="pulse"] {
@@ -1195,33 +1912,6 @@ li > blockquote {
   }
 }
 
-/* ========================
-   Landscape Block Overlay
-   Shown on small screens in landscape to prompt users to rotate to portrait.
-   Pure CSS — no JS or React state required.
-   ======================== */
-
-/* Height and pointer, not width: large phones (up to ~932px wide) are caught, and keyboards or narrow desktop windows are not. */
-@media screen and (orientation: landscape) and (max-height: 500px) and (pointer: coarse) {
-  .landscape-block-overlay {
-    display: flex !important;
-  }
-}
-
-.landscape-block-overlay {
-  display: none;
-  position: fixed;
-  inset: 0;
-  z-index: 9999;
-  background-color: var(--color-background);
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: var(--space-4);
-  padding: var(--space-6);
-  text-align: center;
-}
-
 @keyframes chatWidgetExpandIn {
   from {
     opacity: 0;
@@ -1329,6 +2019,11 @@ html:not(.icons-filled-ready) .material-icons {
   color: var(--agent-flow-text);
 }
 
+.agent-builder-flow .react-flow__node:focus-visible {
+  outline: 2px solid var(--focus-8);
+  outline-offset: 2px;
+}
+
 .agent-builder-flow .flow-node-card,
 .agent-builder-flow .flow-node-surface {
   color: var(--agent-flow-text);
@@ -1339,6 +2034,16 @@ html:not(.icons-filled-ready) .material-icons {
    12-14 px text (axe on the UX captures, QA-FINAL). accent-12 passes in every hue; in dark accent-11 already does. */
 :is(.light, .light-theme) :is(.rt-Badge, .rt-Button).rt-variant-soft:not([data-accent-color='gray']):not([data-disabled]):not(:disabled) {
   color: var(--accent-12);
+}
+
+/* Solid red badges (the Inbox's unread count): Radix writes white on red-9, 3.9:1 in both themes, under WCAG AA's
+   4.5:1 for their 9-12 px number (axe on the Inbox count). Light takes the raised red-11 above (5.9:1), dark red-8
+   (5.4:1): still red, a step darker. TEXTSTEP-8 holds both. */
+:is(.light, .light-theme) .rt-Badge.rt-variant-solid[data-accent-color='red']:not(.rt-high-contrast) {
+  background-color: var(--red-11);
+}
+:is(.dark, .dark-theme) .rt-Badge.rt-variant-solid[data-accent-color='red']:not(.rt-high-contrast) {
+  background-color: var(--red-8);
 }
 
 /* Field placeholders: Radix draws surface and classic ones in gray-a10, 3.9:1 on white, under WCAG AA's 4.5:1 for
@@ -1556,39 +2261,12 @@ html:not(.icons-filled-ready) .material-icons {
 .agent-builder-palette-nest {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 2px;
   min-width: 0;
-  margin-left: 10px;
-  padding-left: 14px;
+  /* The guide line runs under the section icon's centre. */
+  margin: 0 0 8px 14px;
+  padding-left: 8px;
   border-left: 1px solid var(--border-default);
-}
-
-.agent-builder-toolsets-search.rt-TextFieldRoot.rt-variant-surface {
-  --text-field-focus-color: var(--gray-9);
-  width: 100%;
-  min-width: 0;
-  background-color: var(--surface-subtle) !important;
-  background-clip: border-box;
-  box-shadow: inset 0 0 0 1px var(--border-default) !important;
-  border-radius: var(--radius-2);
-  transition:
-    box-shadow 0.15s ease,
-    background-color 0.15s ease;
-}
-
-.agent-builder-toolsets-search.rt-TextFieldRoot.rt-variant-surface:focus-within {
-  box-shadow:
-    inset 0 0 0 1px var(--gray-6),
-    0 0 0 2px color-mix(in srgb, var(--gray-9) 18%, transparent) !important;
-}
-
-.agent-builder-toolsets-search .rt-TextFieldInput::placeholder {
-  color: var(--text-secondary);
-}
-
-.agent-builder-toolsets-search.rt-TextFieldRoot:has(.rt-TextFieldInput:disabled) {
-  opacity: 0.65;
-  cursor: not-allowed;
 }
 
 .agent-builder-section-header {
@@ -1597,19 +2275,156 @@ html:not(.icons-filled-ready) .material-icons {
   color: inherit;
   text-align: start;
   background: none;
-  min-height: 40px;
-  padding: 6px 6px 6px 10px;
-  margin-left: -4px;
-  margin-right: -4px;
+  min-height: 36px;
+  padding: 4px 8px 4px 6px;
   border-radius: var(--radius-2);
   cursor: pointer;
   border: 1px solid transparent;
-  transition: background-color 0.12s ease, border-color 0.12s ease;
+  transition: background-color 0.12s ease;
 }
 
 .agent-builder-section-header:hover {
   background-color: var(--fill-muted);
-  border-color: var(--border-default);
+}
+
+.agent-builder-section-header:focus-visible {
+  outline: 2px solid var(--focus-8);
+  outline-offset: -2px;
+}
+
+/* A palette row's "+" (add to canvas): with a mouse it waits for the row's hover or for keyboard focus. */
+.palette-add-hover {
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+:is([draggable], .agent-builder-sidebar-category-row):hover .palette-add-hover,
+.palette-add-hover:focus-visible {
+  opacity: 1;
+}
+
+/* A collapsible section's title row on the agent card: a <button> that looks like the other title rows. */
+.core-node-section-toggle {
+  font: inherit;
+  text-align: start;
+  width: 100%;
+  border: none;
+  cursor: pointer;
+  border-radius: var(--radius-2) var(--radius-2) 0 0;
+}
+
+.core-node-section-toggle[aria-expanded='false'] {
+  border-radius: var(--radius-2);
+}
+
+.core-node-section-toggle:focus-visible {
+  outline: 2px solid var(--focus-8);
+  outline-offset: -2px;
+}
+
+/* The desktop palette: slides its width shut and open, its content clipped at its own width meanwhile. */
+.agent-builder-palette-slide {
+  display: flex;
+  flex-shrink: 0;
+  min-height: 0;
+  overflow: hidden;
+  transition: width 260ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-builder-palette-slide {
+    transition: none;
+  }
+}
+
+/* Floats over the canvas, so showing, hiding or resizing it never moves the diagram. */
+.agent-builder-palette-slide {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 10;
+}
+
+.agent-builder-canvas-controls {
+  transition: left 260ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-builder-canvas-controls {
+    transition: none;
+  }
+}
+
+/* Following the pointer while its edge is dragged: no transition to lag behind it. */
+
+.agent-builder-palette-slide[data-resizing] {
+  transition: none;
+}
+
+/* The palette's resize edge, as the chat sidebar's: a 2px line that shows on hover, drag and keyboard focus. */
+.agent-builder-palette-resize {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 6px;
+  height: 100%;
+  cursor: col-resize;
+  touch-action: none;
+  z-index: 20;
+  outline: none;
+}
+
+.agent-builder-palette-resize::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 2px;
+  height: 100%;
+  border-radius: 1px;
+  background-color: var(--gray-8);
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+
+.agent-builder-palette-resize:hover::after,
+.agent-builder-palette-slide[data-resizing] .agent-builder-palette-resize::after {
+  opacity: 1;
+}
+
+.agent-builder-palette-resize:focus-visible::after {
+  opacity: 1;
+  width: 3px;
+  background-color: var(--focus-8);
+}
+
+.agent-builder-section-count {
+  flex-shrink: 0;
+  min-width: 20px;
+  padding: 0 6px;
+  border-radius: var(--radius-1);
+  background: var(--fill-muted);
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 20px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.agent-builder-section-chevron {
+  transition: transform 200ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+.agent-builder-section-header[aria-expanded='false'] .agent-builder-section-chevron,
+.core-node-section-toggle[aria-expanded='false'] .agent-builder-section-chevron {
+  transform: rotate(-90deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-builder-section-chevron {
+    transition: none;
+  }
 }
 
 .agent-builder-sidebar-category-row {
@@ -2001,6 +2816,7 @@ th code {
     position: relative;
   }
   .touch-hit::after,
+  .segmented-tab::after,
   .rt-SegmentedControlItem::after,
   .rt-BaseCheckboxRoot::after {
     content: '';
@@ -2021,6 +2837,186 @@ th code {
     min-width: 44px;
     min-height: 44px;
     margin: 0;
+  }
+}
+
+/* Many cards and dialogs size their buttons to 44px inline for fingers. With a mouse a filled or outlined button goes
+   back to its own Radix size, level with the fields beside it. Ghost buttons and auto-height rows keep theirs: there the
+   44px is the row's height. New code should use .touch-size instead. */
+@media (hover: hover) and (pointer: fine) {
+  .rt-Button:not(.rt-variant-ghost, [style*='height: auto'], [style*='height:auto']):is([style*='min-height: 44px'], [style*='min-height:44px']),
+  .rt-IconButton:not(.rt-variant-ghost):is([style*='min-height: 44px'], [style*='min-height:44px']) {
+    min-height: 0 !important;
+  }
+  .rt-IconButton:not(.rt-variant-ghost):is([style*='min-width: 44px'], [style*='min-width:44px']) {
+    min-width: 0 !important;
+  }
+}
+
+/* Native selects and checkboxes, drawn like the Radix fields beside them. Radix's own Select also renders a hidden native
+   one (aria-hidden), which stays as it is. !important beats the inline styles these controls carry today. */
+.radix-themes {
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%23646464' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4.5 6.5 3.5 3.5 3.5-3.5'/%3E%3C/svg%3E");
+}
+.radix-themes:is(.dark, .dark-theme, .dark *, .dark-theme *) {
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%23b4b4b4' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4.5 6.5 3.5 3.5 3.5-3.5'/%3E%3C/svg%3E");
+}
+.radix-themes select:not([aria-hidden='true'], [multiple]) {
+  appearance: none;
+  min-height: var(--space-6);
+  padding: 0 28px 0 var(--space-2) !important;
+  border: 1px solid var(--gray-a7) !important;
+  border-radius: var(--radius-2) !important;
+  background: var(--color-surface) var(--select-chevron) no-repeat right 8px center !important;
+  color: var(--gray-12);
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.radix-themes select:not([aria-hidden='true'], [multiple]):focus-visible {
+  outline: 2px solid var(--focus-8) !important;
+  outline-offset: -1px;
+}
+.radix-themes select:not([aria-hidden='true'], [multiple]):disabled {
+  color: var(--gray-a11);
+  background-color: var(--gray-a3) !important;
+  cursor: not-allowed;
+}
+@media (hover: hover) {
+  .radix-themes select:not([aria-hidden='true'], [multiple]):enabled:hover {
+    border-color: var(--gray-a8) !important;
+  }
+}
+@media (hover: hover) and (pointer: fine) {
+  .radix-themes select:not([aria-hidden='true'], [multiple]) {
+    height: var(--space-6) !important;
+    min-height: var(--space-6) !important;
+    font-size: var(--font-size-2) !important;
+  }
+}
+/* Where the browser lets a page style the open list, it is the house menu and grows open like one */
+@supports (appearance: base-select) {
+  .radix-themes select:not([aria-hidden='true'], [multiple]),
+  .radix-themes select:not([aria-hidden='true'], [multiple])::picker(select) {
+    appearance: base-select;
+  }
+  .radix-themes select:not([aria-hidden='true'], [multiple]) {
+    align-items: center;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  .radix-themes select:not([aria-hidden='true'], [multiple])::picker-icon {
+    display: none;
+  }
+  .radix-themes select:not([aria-hidden='true'], [multiple])::picker(select) {
+    margin: var(--space-1) 0;
+    padding: var(--space-1);
+    max-height: min(320px, 60vh);
+    scrollbar-width: thin;
+    color: var(--gray-12);
+    background: var(--color-panel-solid);
+    border: 1px solid var(--gray-a5);
+    border-radius: var(--radius-2);
+    box-shadow: var(--shadow-5);
+    opacity: 0;
+    scale: 0.98;
+    transition: opacity 120ms var(--motion-ease), scale 120ms var(--motion-ease), overlay 120ms allow-discrete, display 120ms allow-discrete;
+  }
+  .radix-themes select:not([aria-hidden='true'], [multiple]):open::picker(select) {
+    opacity: 1;
+    scale: 1;
+  }
+  @starting-style {
+    .radix-themes select:not([aria-hidden='true'], [multiple]):open::picker(select) {
+      opacity: 0;
+      scale: 0.98;
+    }
+  }
+  .radix-themes select:not([aria-hidden='true'], [multiple]) option {
+    align-items: center;
+    min-height: var(--space-6);
+    padding: 0 var(--space-2);
+    border-radius: var(--radius-1);
+    font-size: var(--font-size-2);
+    cursor: pointer;
+  }
+  .radix-themes select:not([aria-hidden='true'], [multiple]) option:is(:hover, :focus-visible):enabled {
+    background: var(--gray-a4);
+    outline: none;
+  }
+  .radix-themes select:not([aria-hidden='true'], [multiple]) option:disabled {
+    color: var(--gray-a11);
+    cursor: default;
+  }
+  .radix-themes select:not([aria-hidden='true'], [multiple]) option::checkmark {
+    order: 1;
+    margin-left: auto;
+    padding-left: var(--space-3);
+    color: var(--accent-11);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .radix-themes select:not([aria-hidden='true'], [multiple])::picker(select) {
+    transition: none;
+  }
+}
+/* Rows and chips that act as buttons (app/components/ui/pressable.ts). */
+[data-pressable] {
+  cursor: pointer;
+}
+[data-pressable][aria-disabled='true'] {
+  cursor: default;
+}
+[data-pressable]:focus-visible {
+  outline: 2px solid var(--focus-8);
+  outline-offset: 1px;
+}
+
+/* A way back in the Collections breadcrumb: text that underlines, with a ring for the keyboard. */
+.crumb-link:hover {
+  text-decoration: underline;
+}
+.crumb-link:focus-visible {
+  outline: 2px solid var(--focus-8);
+  outline-offset: 1px;
+  border-radius: var(--radius-1);
+}
+
+/* Native checkboxes and radios look like the Radix ones. Radix's own are aria-hidden or .rt-reset. */
+.radix-themes input:is([type='checkbox'], [type='radio']):not([aria-hidden='true'], .rt-reset) {
+  appearance: none;
+  flex: none;
+  width: var(--space-4);
+  height: var(--space-4);
+  margin: 0;
+  border: 1px solid var(--gray-a7);
+  border-radius: var(--radius-1);
+  background: var(--color-surface) center / 12px no-repeat;
+  cursor: inherit;
+}
+.radix-themes input[type='radio']:not([aria-hidden='true'], .rt-reset) {
+  border-radius: 50%;
+}
+.radix-themes input:is([type='checkbox'], [type='radio']):not([aria-hidden='true'], .rt-reset):checked {
+  border-color: var(--accent-indicator);
+  background-color: var(--accent-indicator);
+}
+.radix-themes input[type='checkbox']:not([aria-hidden='true'], .rt-reset):checked {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='white' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 6.3 5 8.7l4.5-5.2'/%3E%3C/svg%3E");
+}
+.radix-themes input[type='radio']:not([aria-hidden='true'], .rt-reset):checked {
+  background-image: radial-gradient(circle, white 3px, transparent 3.5px);
+}
+.radix-themes input:is([type='checkbox'], [type='radio']):not([aria-hidden='true'], .rt-reset):disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.radix-themes input:is([type='checkbox'], [type='radio']):not([aria-hidden='true'], .rt-reset):focus-visible {
+  outline: 2px solid var(--focus-8);
+  outline-offset: 2px;
+}
+@media (forced-colors: active) {
+  .radix-themes input:is([type='checkbox'], [type='radio']):not([aria-hidden='true'], .rt-reset) {
+    appearance: auto;
   }
 }
 
@@ -2457,6 +3453,101 @@ th code {
   pointer-events: auto;
 }
 
+/* Fold (app/components/ui/fold.tsx): a section opens to its own height and fades in, and closes the same way a
+   little faster. Reduced motion keeps a 1ms run so the closed fold still ends and is removed. */
+.fold {
+  display: grid;
+  animation: fold-open 220ms cubic-bezier(0.2, 0, 0, 1) both;
+}
+.fold[data-state='closed'] {
+  animation: fold-close 160ms cubic-bezier(0.4, 0, 1, 1) both;
+}
+.fold[data-settled] {
+  animation: none;
+}
+.fold > * {
+  min-height: 0;
+  min-width: 0;
+}
+.fold[data-moving] > *,
+.fold[data-state='closed'] > * {
+  overflow: hidden;
+}
+@keyframes fold-open {
+  from {
+    grid-template-rows: 0fr;
+    opacity: 0;
+  }
+  to {
+    grid-template-rows: 1fr;
+    opacity: 1;
+  }
+}
+@keyframes fold-close {
+  from {
+    grid-template-rows: 1fr;
+    opacity: 1;
+  }
+  to {
+    grid-template-rows: 0fr;
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .fold,
+  .fold[data-state='closed'] {
+    animation-duration: 1ms;
+  }
+}
+
+/* A question card's options are rows: lit on hover, held in the accent once picked. A new step comes in from the side
+   out of a short blur, so the card reads as turning a page rather than redrawing. */
+.ask-option {
+  display: block;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-2);
+  transition: background-color 150ms, box-shadow 150ms;
+}
+.ask-option:hover {
+  background-color: var(--gray-a3);
+}
+.ask-option[data-checked] {
+  background-color: var(--accent-a3);
+  box-shadow: inset 0 0 0 1px var(--accent-a6);
+}
+.question-step-enter {
+  animation: question-step-enter 240ms cubic-bezier(0.2, 0, 0, 1) both;
+}
+@keyframes question-step-enter {
+  from {
+    opacity: 0;
+    transform: translateX(8px);
+    filter: blur(2px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ask-option {
+    transition: none;
+  }
+  .question-step-enter {
+    animation: none;
+  }
+}
+
+/* A streamed answer's newest characters come in out of a blur (use-stream-fade.ts): each stage holds about 100ms. */
+::highlight(stream-fresh-1) {
+  color: transparent;
+  text-shadow: 0 0 6px var(--gray-a8);
+}
+::highlight(stream-fresh-2) {
+  color: var(--gray-a11);
+  text-shadow: 0 0 3px var(--gray-a8);
+}
+::highlight(stream-fresh-3) {
+  color: var(--gray-a11);
+  text-shadow: 0 0 1px var(--gray-a6);
+}
+
 /* ========================
    Chat answers: the typing caret and the right column's tabs.
 
@@ -2516,17 +3607,17 @@ th code {
 .secondary-panel-header > * { background-color: transparent !important; }
 
 /* AnimatedTabsList (app/components/ui/animated-tabs-list.tsx): one underline that slides between tabs */
-.tabs-slide { position: relative; --tab-left: 0px; --tab-width: 0px; }
+.tabs-slide { position: relative; --tab-left: 0px; --tab-top: 0px; --tab-width: 0px; }
 .tabs-slide .rt-TabsTrigger[data-state="active"]::before,
 .tabs-slide .rt-TabsTrigger[data-state="active"]::after { display: none; }
 .tabs-slide::after {
   content: '';
   position: absolute;
-  bottom: 0;
+  top: 0;
   left: 0;
   height: 2px;
   width: var(--tab-width, 0);
-  transform: translateX(var(--tab-left, 0));
+  transform: translate(var(--tab-left, 0), var(--tab-top, 0));
   background-color: var(--accent-8);
   pointer-events: none;
 }
@@ -2535,6 +3626,18 @@ th code {
 }
 @media (prefers-reduced-motion: reduce) {
   .tabs-slide[data-ready]::after { transition: none; }
+}
+
+/* A list whose rows are parted by hairlines, flush with the box around it */
+.hairline-rows > * { padding-block: 10px; }
+.hairline-rows > * + * { border-top: 1px solid var(--gray-3); }
+.hairline-rows > :first-child { padding-top: 0; }
+.hairline-rows > :last-child { padding-bottom: 0; }
+
+/* The panel of a newly picked tab eases up into place */
+.tab-panel-in { animation: tab-panel-in var(--motion-surface) var(--motion-ease-settle) backwards; }
+@keyframes tab-panel-in {
+  from { opacity: 0; transform: translateY(8px); }
 }
 
 /* Connector filters: hover feedback on collapsible headers and clickable cards */
@@ -2556,3 +3659,212 @@ th code {
 /* Setup list: the highlight follows the pointer (and keyboard focus). */
 .setup-list-row { background: transparent; }
 .setup-list-row:hover, .setup-list-row:focus-visible { background: var(--gray-4); }
+
+/* The setup steps fold open and shut; the chevron turns with them. */
+.setup-list-fold {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 220ms cubic-bezier(0.2, 0, 0, 1);
+}
+.setup-list-fold[data-open] { grid-template-rows: 1fr; }
+.setup-list-fold > * { min-height: 0; overflow: hidden; }
+.setup-list-chevron { transition: transform 220ms cubic-bezier(0.2, 0, 0, 1); }
+
+/* First-visit spotlight: the dim fades in, then the note grows out of the list; both fade out on the way. */
+@keyframes setup-dim-in { from { opacity: 0; } }
+@keyframes setup-dim-out { to { opacity: 0; } }
+@keyframes setup-coach-in { from { opacity: 0; transform: var(--coach-from) scale(0.97); } }
+@keyframes setup-coach-out { to { opacity: 0; transform: var(--coach-from) scale(0.98); } }
+.setup-spotlight-dim { animation: setup-dim-in 240ms ease-out both; }
+.setup-spotlight-coach { animation: setup-coach-in 280ms var(--motion-ease-settle) 60ms both; }
+.setup-spotlight[data-closing] .setup-spotlight-dim { animation: setup-dim-out 180ms ease-in both; }
+.setup-spotlight[data-closing] .setup-spotlight-coach { animation: setup-coach-out 160ms ease-in both; pointer-events: none; }
+@media (prefers-reduced-motion: reduce) {
+  .setup-list-fold, .setup-list-chevron { transition: none; }
+  .setup-spotlight-dim, .setup-spotlight-coach { animation: none; }
+}
+
+/* Chat attachments. Every file is a 56px tile: an image shows itself; any other file is a card with its type icon,
+   name and type (· size before sending), 8px in from every side. Sent ones open the preview. */
+.attachment-tile {
+  position: relative;
+  flex-shrink: 0;
+  height: 56px;
+  box-sizing: border-box;
+  border-radius: var(--radius-3);
+}
+
+.attachment-tile-image {
+  width: 56px;
+  overflow: hidden;
+  background-color: var(--fill-muted);
+}
+
+.attachment-tile-image img,
+.attachment-sent-image img {
+  display: block;
+  height: 100%;
+  object-fit: cover;
+}
+
+.attachment-tile-image img {
+  width: 100%;
+}
+
+/* A hairline over the image, so a white picture keeps its edge on a light page. */
+.attachment-tile-image::after,
+.attachment-sent-image::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px var(--gray-a5);
+  pointer-events: none;
+}
+
+.attachment-tile-image[data-failed]::after {
+  box-shadow: inset 0 0 0 1px var(--red-8);
+}
+
+.attachment-tile-scrim {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background-color: var(--black-a8);
+  color: var(--white-a12);
+}
+
+.attachment-tile-file {
+  width: 216px;
+  padding: 8px;
+  background-color: var(--surface-subtle);
+  border: 1px solid var(--border-subtle);
+}
+
+.attachment-tile-file[data-failed] {
+  border-color: var(--red-7);
+}
+
+.attachment-tile-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 38px;
+  height: 38px;
+  color: var(--text-secondary);
+}
+
+/* The type glyph on its own, large enough that its badge reads: no box behind it. */
+.attachment-tile-glyph {
+  display: flex;
+}
+
+.attachment-tile-corners {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+}
+
+.attachment-tile-corners {
+  z-index: 1;
+}
+
+/* The filter chips' soft gray clear button, made opaque so it reads the same over a picture. */
+.attachment-tile-corner.rt-IconButton {
+  background: linear-gradient(var(--gray-a3), var(--gray-a3)), var(--color-panel-solid);
+  box-shadow: var(--shadow-1);
+}
+
+@media (hover: hover) {
+  .attachment-tile-corner.rt-IconButton:hover {
+    background: linear-gradient(var(--gray-a4), var(--gray-a4)), var(--color-panel-solid);
+  }
+}
+
+/* The tile itself opens the side preview. */
+.attachment-tile-open {
+  position: absolute;
+  inset: 0;
+  padding: 0;
+  border: none;
+  border-radius: inherit;
+  background: none;
+  cursor: pointer;
+}
+
+.attachment-tile-file:has(.attachment-tile-open):hover {
+  background-color: var(--fill-hover);
+}
+
+.attachment-tile-image:has(.attachment-tile-open):hover img {
+  filter: brightness(0.92);
+}
+
+/* Inside the edge: an image tile clips what is drawn outside it. */
+.attachment-tile-open:focus-visible {
+  outline: 2px solid var(--focus-8);
+  outline-offset: -2px;
+}
+
+.attachment-sent-image:focus-visible,
+.attachment-sent-file:focus-visible {
+  outline: 2px solid var(--focus-8);
+  outline-offset: 2px;
+}
+
+/* Where there is a pointer, remove waits for it (or for focus); a failed upload keeps its retry in view. */
+@media (hover: hover) and (pointer: fine) {
+  .attachment-tile-corners:not([data-pinned]) {
+    opacity: 0;
+    transition: opacity 0.12s ease;
+  }
+  .attachment-tile:hover .attachment-tile-corners,
+  .attachment-tile:focus-within .attachment-tile-corners {
+    opacity: 1;
+  }
+}
+
+.attachment-sent-image {
+  position: relative;
+  flex-shrink: 0;
+  height: 56px;
+  min-width: 56px;
+  max-width: 112px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-3);
+  overflow: hidden;
+  background-color: var(--fill-muted);
+  cursor: zoom-in;
+}
+
+.attachment-sent-image img {
+  width: auto;
+  min-width: 100%;
+  max-width: 112px;
+  transition: filter 0.15s ease;
+}
+
+.attachment-sent-image:not(:has(img)) {
+  width: 56px;
+}
+
+.attachment-sent-image:hover img {
+  filter: brightness(0.92);
+}
+
+.attachment-sent-file {
+  width: auto;
+  min-width: 160px;
+  max-width: 240px;
+  padding-right: 12px;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.attachment-sent-file:hover {
+  background-color: var(--fill-hover);
+}

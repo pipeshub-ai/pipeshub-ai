@@ -1,3 +1,9 @@
+import { hostname } from 'os';
+import {
+  PART_CONSUMER_TUNING,
+  PART_REGISTRY_GROUP,
+  partConsumerCount,
+} from '../../agent-harness/application/memory-parts/part-change-consumer';
 import { AGENT_HARNESS_CLASSIC_TURNS } from '../../agent-harness/binders/tokens';
 import {
   type ClassicTurnPipelines,
@@ -107,6 +113,11 @@ import {
 import { sandboxBrokerEndpoint } from '../../agent-harness/adapters/configuration/sandbox-broker-endpoint';
 import { RedisLiveBus } from '../../agent-harness/adapters/redis/redis-live-bus';
 import {
+  ACTIVITY_BUFFER_FRAMES,
+  InMemoryLiveBus,
+} from '../../agent-harness/adapters/in-memory-live-bus';
+import { LiveFrameIngest } from '../../agent-harness/application/live-frame-ingest';
+import {
   ACTIVITY_LIVE_CHANNEL,
   ActivityFrame,
 } from '../../agent-harness/projection/activity';
@@ -136,6 +147,7 @@ import {
 } from '../adapters/harness-record-access';
 import { controlPlaneEventBroker } from '../../agent-harness/adapters/messaging/control-plane-event-broker';
 import { harnessRedisProvider } from '../../agent-harness/adapters/redis/harness-redis';
+import { NoRedisProvider } from '../../../libs/services/redis/noRedisProvider';
 import { configurationCipher } from '../../agent-harness/adapters/configuration/encrypted-config-document-store';
 import { ProjectServiceAccessAdapter } from '../../projects/services/project-access.adapter';
 import { resolveCallerTeamIds } from '../../projects/utils/team-membership';
@@ -143,6 +155,7 @@ import { MongoUserDirectory } from '../../user_management/services/user-director
 import { CONVERSATION_TYPES } from '../services/conversation/conversation.types';
 import { IConversationGuards } from '../services/conversation/http/conversation-guards';
 import { DefaultConversationGuards } from '../services/conversation/http/default-conversation-guards';
+import { useChatReaders } from '../utils/chat-section-change';
 import { RepositoryConversationHistory } from '../services/conversation/persistence/message-history';
 import { ConversationTurnDeps } from '../services/conversation/turn/turn-deps';
 import { configureVisibility } from '../services/conversation/privacy/visibility';
@@ -230,6 +243,16 @@ export class EnterpriseSearchAgentContainer {
             teamIdsOf: (req) => resolveCallerTeamIds(req, appConfig),
           }),
         );
+      // Who is told of a chat's change is checked by the guards bound when it is sent, an override's included.
+      const boundGuards = (): IConversationGuards =>
+        container.get<IConversationGuards>(
+          CONVERSATION_TYPES.ConversationGuards,
+        );
+      useChatReaders(
+        (chat, userIds) =>
+          boundGuards().readersAmong?.(chat, userIds) ?? Promise.resolve([]),
+        (chat, userIds) => boundGuards().admittedByShare?.(chat, userIds) ?? [],
+      );
       container
         .bind<ConversationTurnDeps>(CONVERSATION_TYPES.ConversationTurnDeps)
         .toConstantValue({
@@ -244,23 +267,44 @@ export class EnterpriseSearchAgentContainer {
       const redis = isAgentHarnessInfrastructureReady()
         ? harnessRedisProvider(configurationManagerConfig.redisConfig)
         : null;
-      const liveBus = redis !== null ? new RedisLiveBus(redis) : null;
+      // Without a Redis server the workers post their frames to this process (`…/internal/runs/{runId}/live`), and
+      // erasure clears them here. Asking a Redis that is not there would fail the erasure for ever; a configured
+      // Redis that is down still fails the step, so the erasure is retried.
+      const redisToErase = redis instanceof NoRedisProvider ? null : redis;
+      const inMemory =
+        redis instanceof NoRedisProvider
+          ? {
+              chat: new InMemoryLiveBus(),
+              activity: new InMemoryLiveBus<ActivityFrame>(
+                ACTIVITY_BUFFER_FRAMES,
+                ACTIVITY_LIVE_CHANNEL,
+              ),
+            }
+          : null;
+      const liveFrames =
+        inMemory !== null
+          ? new LiveFrameIngest(inMemory.chat, inMemory.activity)
+          : null;
+      const liveBus =
+        inMemory?.chat ?? (redis !== null ? new RedisLiveBus(redis) : null);
       const activityBus =
-        redis !== null
+        inMemory?.activity ??
+        (redis !== null
           ? new RedisLiveBus<ActivityFrame>(
               redis,
               undefined,
               ACTIVITY_LIVE_CHANNEL,
             )
-          : null;
+          : null);
       const liveStreams: LiveBusEraser | null =
-        liveBus !== null && activityBus !== null
+        liveFrames ??
+        (liveBus !== null && activityBus !== null
           ? {
               erase: async (runIds) =>
                 (await liveBus.erase(runIds)) +
                 (await activityBus.erase(runIds)),
             }
-          : null;
+          : null);
       const approvalsDocument = createApprovalsStore(keyValueStoreService);
       const personalChoices = createCodingEnginePreferences();
       const approverDirectory = new HarnessApproverDirectory(
@@ -347,6 +391,7 @@ export class EnterpriseSearchAgentContainer {
         roles: createSessionRoles(),
         collaboratorTurns: createCollaboratorTurns(keyValueStoreService),
         liveBus: liveBus,
+        liveFrames,
         activity: {
           setting: new PlatformActivityPanel(),
           bus: activityBus,
@@ -438,6 +483,18 @@ export class EnterpriseSearchAgentContainer {
             streams: () => recordEventStreams(isRedisBroker(), laneCount()),
           },
         },
+        // MEM-V2 V1.1: the parts registry reads conversation changes in its own group, trimmed behind on Redis.
+        memoryParts: {
+          consumer: (index) =>
+            createDedicatedMessageConsumer(
+              appConfig,
+              container.get<Logger>('Logger'),
+              `${PART_REGISTRY_GROUP}-${hostname()}-${String(process.pid)}-${String(index)}`,
+              PART_REGISTRY_GROUP,
+              PART_CONSUMER_TUNING,
+            ),
+          concurrency: partConsumerCount(),
+        },
         forks: {
           store: createSessionForkStore(),
           artifacts: new HarnessArtifactCopier(() => ({
@@ -511,7 +568,9 @@ export class EnterpriseSearchAgentContainer {
               ? { signInRelay: new RedisEngineSignInRelay(redis) }
               : {}),
           }),
-          ...(redis !== null ? { orgRedis: new RedisOrgEraser(redis) } : {}),
+          ...(redisToErase !== null
+            ? { orgRedis: new RedisOrgEraser(redisToErase) }
+            : {}),
           orgDeletedAnnouncer: createOrgDeletedAnnouncer(),
         },
       });

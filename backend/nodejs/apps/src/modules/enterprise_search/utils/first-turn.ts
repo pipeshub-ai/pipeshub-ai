@@ -94,7 +94,9 @@ export async function createPlainFirstTurn(
     body.chatMode,
     input.attachments,
     input.command,
-    { authorUserId },
+    // The run's id too, so its asker can still stop it after a reload.
+    { authorUserId, ...sentRunId(body) },
+    body.reasoningEffort,
   );
   const { conversation, userRow } = await openConversation(
     sessionFields(input, authorUserId, orgId),

@@ -74,4 +74,16 @@ def build_output_language(locale: str | None) -> str:
     )
 
 
-__all__ = ["LOCALE_PATTERN", "MAX_LOCALE_CHARS", "build_output_language", "language_name", "output_locale"]
+def build_response_language(language: str | None) -> str:
+    """The section naming the language an admin set for every answer of the assistant, or ``""`` when none is set. It
+    wins over the question's language and the person's own."""
+    if not language:
+        return ""
+    return (
+        f"## Response Language\nWrite every answer to the user in {language}, whatever language the "
+        "question, the sources or the other instructions above are in. Keep names, code, quotes and "
+        "citation markers as they are. Use a different language only when the user explicitly asks for one."
+    )
+
+
+__all__ = ["LOCALE_PATTERN", "MAX_LOCALE_CHARS", "build_output_language", "build_response_language", "language_name", "output_locale"]

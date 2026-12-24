@@ -496,3 +496,22 @@ def test_the_functions_named_as_bump_scope_roots_open_one() -> None:
     for fn in ast.walk(tree):
         if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) and fn.name in BUMP_SCOPE_ROOTS:
             assert "_bump_unless_fresh" in ast.unparse(fn), fn.name
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("holder", "answer"), [("org-1", {"org-1"}), ("org-2", set())])
+async def test_a_store_that_refuses_a_read_without_an_org_answers_for_the_bound_org(holder: str, answer: set[str]) -> None:
+    from app.core import org_context
+    from app.services.vector_db.errors import OrgRequired
+
+    async def count(_collection: str, filt: dict[str, Any]) -> int:
+        return int(filt["must"]["orgId"] == holder)
+
+    vdb = AsyncMock()
+    vdb.filter_collection = AsyncMock(side_effect=lambda **kw: kw)
+    vdb.scroll = AsyncMock(side_effect=OrgRequired("the filter carries no organisation"))
+    vdb.count_points = AsyncMock(side_effect=count)
+    with org_context.bind(org_context.OrgContext("org-1", None, "job", "job:test", "-")):
+        assert await membership_mod.orgs_holding_points(vdb, ["records"], "v1") == answer
+    with org_context.system("test"), pytest.raises(OrgRequired):
+        await membership_mod.orgs_holding_points(vdb, ["records"], "v1")

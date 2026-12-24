@@ -25,7 +25,5 @@ def upgrade():
 
 
 def downgrade():
-    for ix in ONLINE_INDEXES:
-        op.execute(f"DROP INDEX IF EXISTS retrieval.{ix['name']}")
-    for name in ("item_status", "item_id", "owner_id", "partition_key"):
-        op.execute(f"ALTER TABLE retrieval.points DROP COLUMN {name}")
+    op.execute("DROP INDEX IF EXISTS retrieval.points_memory")
+    op.execute("ALTER TABLE retrieval.points DROP COLUMN item_status, DROP COLUMN item_id, DROP COLUMN owner_id, DROP COLUMN partition_key")

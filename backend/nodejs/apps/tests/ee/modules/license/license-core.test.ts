@@ -22,6 +22,7 @@ import {
 import {
   CLOCK_ROLLBACK_TOLERANCE_MS,
   DEFAULT_GRACE_DAYS,
+  MAX_GRACE_DAYS,
 } from '../../../../src/ee/modules/license/license-policy';
 import {
   evaluateLicenses,
@@ -269,6 +270,23 @@ describe('license core', () => {
     expect(pastGrace.status).to.equal('expired');
     expect(pastGrace.effective).to.equal(null);
     expect(pastGrace.latest?.licenseId).to.equal('lic_core_test');
+  });
+
+  it('accepts 90 grace days, keeping the license in force through day 90 after its end, and refuses 91', () => {
+    expect(MAX_GRACE_DAYS).to.be.at.least(90);
+    const verified = checkLicense(signed(payload({ graceDays: 90 })), NOW);
+    expect(verified.graceDays).to.equal(90);
+    const afterEnd = (days: number): Date =>
+      new Date(verified.endDate.getTime() + days * DAY_MS);
+    expect(evaluateLicenses([verified], afterEnd(89)).status).to.equal('grace');
+    expect(evaluateLicenses([verified], afterEnd(90.5)).status).to.equal(
+      'expired',
+    );
+    expect(
+      reasonOf(() =>
+        checkLicense(signed(payload({ graceDays: MAX_GRACE_DAYS + 1 })), NOW),
+      ),
+    ).to.equal('MALFORMED');
   });
 
   it('does not let a clock set back move license time back', () => {
