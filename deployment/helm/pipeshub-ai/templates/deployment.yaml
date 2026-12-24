@@ -23,8 +23,9 @@ spec:
   strategy:
     type: RollingUpdate
     rollingUpdate:
-      maxSurge: {{ .Values.rollingUpdate.maxSurge }}
-      maxUnavailable: {{ .Values.rollingUpdate.maxUnavailable }}
+      {{- $rollout := include "pipeshub-ai.appRollout" . | fromJson }}
+      maxSurge: {{ $rollout.maxSurge }}
+      maxUnavailable: {{ $rollout.maxUnavailable }}
   selector:
     matchLabels:
       {{- include "pipeshub-ai.selectorLabels" . | nindent 6 }}
@@ -238,6 +239,7 @@ spec:
               value: {{ .Values.parsing.clientConcurrency | quote }}
             {{- end }}
             {{- end }}
+          {{- with include "pipeshub-ai.hooks.appContainerEnv" . }}{{ . | trim | nindent 12 }}{{- end }}
           {{- with .Values.extraEnvFrom }}
           envFrom:
             {{- toYaml . | nindent 12 }}
@@ -288,6 +290,7 @@ spec:
             {{- with .Values.extraVolumeMounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
+            {{- with include "pipeshub-ai.hooks.appVolumeMounts" . }}{{ . | trim | nindent 12 }}{{- end }}
             {{- if .Values.s3SignatureV4Preload }}
             - name: s3-sigv4
               mountPath: /etc/pipeshub/s3-sigv4
@@ -374,7 +377,7 @@ spec:
               readOnly: true
             {{- end }}
         {{- end }}
-        {{- if and .Values.sandbox.dind.enabled (ne (include "pipeshub-ai.sandboxMode" .) "broker") }}
+        {{- if and .Values.sandbox.dind.enabled (not (has (include "pipeshub-ai.sandboxMode" .) (list "broker" "off"))) }}
         {{- include "pipeshub-ai.dindContainer" . | nindent 8 }}
         {{- include "pipeshub-ai.dockerProxyContainer" (dict "root" . "profile" "legacy") | nindent 8 }}
         {{- end }}
@@ -388,7 +391,8 @@ spec:
       {{- if .Values.affinity }}
       affinity:
         {{- toYaml .Values.affinity | nindent 8 }}
-      {{- else if .Values.spreadAcrossNodes }}
+      {{- else if and .Values.spreadAcrossNodes (not (include "pipeshub-ai.appHoldsADisk" .)) }}
+      {{- /* Not with a disk only one node attaches: a replacement steered to another node would wait for it. */}}
       affinity:
         podAntiAffinity:
           preferredDuringSchedulingIgnoredDuringExecution:
@@ -399,6 +403,17 @@ spec:
                     {{- include "pipeshub-ai.selectorLabels" . | nindent 20 }}
                     app.kubernetes.io/component: main
                 topologyKey: kubernetes.io/hostname
+      # Pod anti-affinity still counts a Terminating pod, so while a rolling update replaces a pod the scheduler sees
+      # both nodes as equally taken and may put the new pod beside the one that is still serving. Topology spread
+      # ignores Terminating pods, so it breaks that tie toward the node being vacated. Soft: a pod is never left Pending.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "pipeshub-ai.selectorLabels" . | nindent 14 }}
+              app.kubernetes.io/component: main
       {{- end }}
       {{- with .Values.tolerations }}
       tolerations:
@@ -407,7 +422,7 @@ spec:
       volumes:
         {{- include "pipeshub-ai.etcdTlsVolume" (dict "root" . "client" "pipeshub-ai") | nindent 8 }}
         {{- include "pipeshub-ai.secretKeyVolume" . | nindent 8 }}
-        {{- if and .Values.sandbox.dind.enabled (ne (include "pipeshub-ai.sandboxMode" .) "broker") }}
+        {{- if and .Values.sandbox.dind.enabled (not (has (include "pipeshub-ai.sandboxMode" .) (list "broker" "off"))) }}
         {{- include "pipeshub-ai.dindVolume" . | nindent 8 }}
         {{- end }}
         - name: cache
@@ -440,6 +455,7 @@ spec:
         {{- with .Values.extraVolumes }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
+        {{- with include "pipeshub-ai.hooks.appVolumes" . }}{{ . | trim | nindent 8 }}{{- end }}
         {{- if .Values.s3SignatureV4Preload }}
         - name: s3-sigv4
           configMap:

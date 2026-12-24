@@ -3,6 +3,7 @@
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { Flex, Text } from '@radix-ui/themes';
+import type { TFunction } from 'i18next';
 import type { LastSyncSummary } from '../../types';
 
 /** Counts worth a line, in the order they are shown; zero and missing counts are left out. */
@@ -16,7 +17,7 @@ const COUNT_KEYS = [
   'sitemapUrls',
 ] as const satisfies readonly (keyof LastSyncSummary)[];
 
-export type LastRunLine = { key: string; count?: number };
+export type LastRunLine = { key: string; count?: number; days?: number };
 
 export function lastRunLines(summary: LastSyncSummary | null | undefined): LastRunLine[] {
   if (!summary) return [];
@@ -27,7 +28,22 @@ export function lastRunLines(summary: LastSyncSummary | null | undefined): LastR
     const count = summary[key];
     if (typeof count === 'number' && count > 0) lines.push({ key, count });
   }
+  const pending = summary.versionTimes?.pending;
+  if (typeof pending === 'number' && pending > 0) {
+    const etaMs = summary.versionTimes.etaMs;
+    const eta = typeof etaMs === 'number' ? etaMs / 86_400_000 : null;
+    lines.push(
+      typeof eta === 'number' && eta >= 0
+        ? // Under a day still reads as one day, never "0 days".
+          { key: 'versionTimesEta', count: pending, days: Math.max(1, Math.ceil(eta)) }
+        : { key: 'versionTimesPending', count: pending },
+    );
+  }
   return lines;
+}
+
+export function lastRunText(line: LastRunLine, t: TFunction): string {
+  return t(`workspace.connectors.overview.lastRun.${line.key}`, { count: line.count, days: line.days });
 }
 
 /** Why the last sync stopped and what it left out. Its time and outcome are on the connector card. */
@@ -42,7 +58,7 @@ export function LastRunSummary({ summary }: { summary: LastSyncSummary | null | 
       </Text>
       {lines.map((line) => (
         <Text key={line.key} size="2" style={{ color: 'var(--gray-11)' }}>
-          {t(`workspace.connectors.overview.lastRun.${line.key}`, { count: line.count })}
+          {lastRunText(line, t)}
         </Text>
       ))}
     </Flex>
