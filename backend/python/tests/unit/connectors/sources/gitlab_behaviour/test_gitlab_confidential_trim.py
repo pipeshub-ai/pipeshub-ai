@@ -52,6 +52,12 @@ def add_people(gitlab) -> None:
     gitlab.projects[WEB].members[CAROL] = REPORTER
 
 
+@pytest.fixture(params=["on_users", "on_accounts"])
+def grant_node(request: pytest.FixtureRequest, db) -> None:
+    """Where a grant that names a GitLab account is stored: on its user, or on the account's own node."""
+    db.accounts_in_graph = request.param == "on_accounts"
+
+
 async def token_ticket(harness, gitlab, db, assignees: list[int], *, scoped: bool, iid: int = 7) -> str:
     build_acme(gitlab)
     add_people(gitlab)
@@ -67,6 +73,7 @@ async def token_ticket(harness, gitlab, db, assignees: list[int], *, scoped: boo
 
 
 # ---- several leavers on one add-only ticket
+@pytest.mark.usefixtures("grant_node")
 @pytest.mark.parametrize("scoped", [True, False], ids=["filtered", "unfiltered"])
 async def test_several_leavers_on_a_token_ticket_go_and_everyone_else_stays(harness, gitlab, db, scoped) -> None:
     key = await token_ticket(harness, gitlab, db, [BOB, ERIN, FRED, CAROL, DAVE], scoped=scoped)
@@ -82,6 +89,7 @@ async def test_several_leavers_on_a_token_ticket_go_and_everyone_else_stays(harn
 
 
 # ---- the leaver is the author; a dormant assignee
+@pytest.mark.usefixtures("grant_node")
 @pytest.mark.parametrize("scoped", [True, False], ids=["filtered", "unfiltered"])
 async def test_a_leaving_author_loses_the_ticket_a_dormant_assignee_keeps(harness, gitlab, db, scoped) -> None:
     build_acme(gitlab)
@@ -122,6 +130,7 @@ async def test_a_leaver_beside_a_holder_the_lookup_cannot_reach_loses_the_ticket
 
 
 # ---- a leaver who rejoins
+@pytest.mark.usefixtures("grant_node")
 async def test_a_leaver_who_rejoins_gets_the_token_ticket_back_without_an_edit(harness, gitlab, db) -> None:
     key = await token_ticket(harness, gitlab, db, [BOB], scoped=False)
     del gitlab.projects[WEB].members[BOB]
@@ -185,6 +194,7 @@ async def test_a_token_account_linked_to_somebody_else_gives_them_nothing(harnes
     assert "alice@example.com" not in grants(db, issue_key(7)), grants(db, issue_key(7))
 
 
+@pytest.mark.usefixtures("grant_node")
 async def test_the_token_accounts_grant_is_withheld_while_the_members_are_unread(harness, gitlab, db) -> None:
     """As every other author's is; the grant an earlier version gave the token's id stays, as nothing could give it back."""
     build_acme(gitlab)
@@ -202,6 +212,7 @@ async def test_the_token_accounts_grant_is_withheld_while_the_members_are_unread
     assert "bot@example.com" in grants(db, key), grants(db, key)
 
 
+@pytest.mark.usefixtures("grant_node")
 async def test_a_token_account_that_gave_up_the_token_and_left_loses_its_own_issue(harness, gitlab, db) -> None:
     build_acme(gitlab)
     guest_token(gitlab, "bot@example.com")
@@ -327,6 +338,7 @@ async def test_trims_obey_the_ceiling_and_finish_over_later_runs(harness, gitlab
 
 
 # ---- a withholding run never trims
+@pytest.mark.usefixtures("grant_node")
 async def test_a_failed_member_read_trims_no_current_member_from_a_token_ticket(harness, gitlab, db) -> None:
     key = await token_ticket(harness, gitlab, db, [BOB, CAROL, DAVE], scoped=False)
     gitlab.fail("GET", MEMBERS, 503)

@@ -241,6 +241,7 @@ class TestRejudgeConfidentialExceptions:
 @pytest.mark.parametrize(("edge", "principal"), [
     ({"from_collection": "users", "from_id": "u1"}, "users/u1"),                    # Neo4j
     ({"_from": "groups/g1"}, "groups/g1"),                                         # ArangoDB
+    ({"from_collection": "sourceAccounts", "from_id": "a1"}, "sourceAccounts/a1"),
     ({"_from": "users/u1", "from_collection": "users", "from_id": "u1"}, "users/u1"),  # PostgreSQL
     ({"from_collection": "organizations", "from_id": "o1"}, None),
     ({"_from": "organizations/o1"}, None),

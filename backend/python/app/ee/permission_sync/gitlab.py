@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from app.config.constants.arangodb import CollectionNames, Connectors, RecordTypes
+from app.connectors.core.base.data_processor.source_accounts import account_node_id
 from app.connectors.sources.gitlab.constants import PSEUDO_USER_GROUP_PREFIX
 from app.connectors.sources.gitlab.listing import WholePages
 from app.models.entities import AppUserGroup
@@ -86,6 +87,7 @@ _REMOVALS_NOTICE_INTERVAL_MS = 24 * 60 * 60 * 1000
 _READ_CHUNK = 1000
 _PRINCIPAL_COLLECTIONS = frozenset({
     CollectionNames.USERS.value, CollectionNames.GROUPS.value, CollectionNames.PEOPLE.value,
+    CollectionNames.SOURCE_ACCOUNTS.value,
 })
 
 
@@ -510,6 +512,8 @@ class GitLabProjectsPermissionsMixin:
                 shown = c.current_token_addresses(user_id)
                 known = shown | c._remembered_token_addresses.get(user_id, set())
                 ticket.left.extend(_account_grant(a, user_id) for a in sorted(known if withhold else known - shown))
+                if withhold:
+                    ticket.left_principals.add(self._account_node(user_id))
         await self._resolve_wanted_edges(tickets)
         # After the wanted grants: one with no principal yet makes its ticket add-only, and so a ticket to trim.
         for ticket in tickets:
@@ -526,6 +530,7 @@ class GitLabProjectsPermissionsMixin:
                         ticket.lookup_failed = True
                     elif isinstance(found, list):
                         ticket.left.extend(found)
+                        ticket.left_principals.add(self._account_node(user_id))
         await self._resolve_left_principals(tickets)
 
         kept = [t for t in tickets if t.lookup_failed or t.unmappable]
@@ -631,8 +636,11 @@ class GitLabProjectsPermissionsMixin:
         found: dict[tuple[str, str, str | None], str | None] = {}
         async with c.data_store_provider.transaction() as tx:
             for ticket in tickets:
+                held = {principal for principal, _ in ticket.stored}
                 for permission in ticket.wanted:
-                    principal = await self._stored_principal(permission, tx, found)
+                    named = permission.entity_type == EntityType.USER and permission.external_id
+                    account = self._account_node(permission.external_id) if named else None
+                    principal = account if account in held else await self._stored_principal(permission, tx, found)
                     if principal:
                         edge = (principal, permission.type.value)
                         ticket.wanted_edges.add(edge)
@@ -655,10 +663,19 @@ class GitLabProjectsPermissionsMixin:
                     if principal:
                         ticket.left_principals.add(principal)
 
+    def _account_node(self, gitlab_id: str) -> str:
+        """``<collection>/<key>`` of a GitLab account's own node. With the connector's accounts kept in the graph
+        (``graph_mode_key``), a grant that names the account is written on it and not on its user. The key is derived, so
+        this reads nothing, and without that setting no grant has it."""
+        c = self.c
+        key = account_node_id(c.data_entities_processor.org_id, c.connector_id, gitlab_id)
+        return f"{CollectionNames.SOURCE_ACCOUNTS.value}/{key}"
+
     async def _stored_principal(
         self, permission: Permission, tx: object, found: dict[tuple[str, str, str | None], str | None],
     ) -> str | None:
-        """``<collection>/<key>`` of the node a grant write would give ``permission`` to, without creating one."""
+        """``<collection>/<key>`` of the user, person or group a grant write would give ``permission`` to, without creating
+        one."""
         c = self.c
         if permission.entity_type == EntityType.USER:
             principal = ("email", str(permission.email), permission.external_id)

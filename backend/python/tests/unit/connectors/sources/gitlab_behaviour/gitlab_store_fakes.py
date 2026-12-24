@@ -15,6 +15,7 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
+from app.connectors.core.base.data_processor.source_accounts import account_node_id
 from app.models.permission import EntityType, Permission, PermissionType
 from app.services.graph_db.common.record_visibility import is_live_record
 
@@ -85,6 +86,8 @@ class FakeRecordsDb:
         # An address another GitLab account had before -> the id that holds it now: the processor takes a grant to it only
         # when the grant names that id (``SourceAccounts.holds``).
         self.reused_addresses: dict[str, str] = {}
+        # The connector keeps its accounts in the graph: a grant that names an account sits on the account's node.
+        self.accounts_in_graph = False
         self.unlicensed = False
         self.fail_identity_reads = False
         # PARENT_CHILD edges (parent record id, child record id), drawn as the processor draws them.
@@ -171,12 +174,17 @@ class FakeRecordsDb:
 
         def node(p: Permission) -> str:
             if p.entity_type == EntityType.USER:
-                return f"users/{user_key(str(p.email))}"
+                return self.user_node(p, record.connector_id)
             group = self.user_groups.get(str(p.external_id))
             return f"groups/{group.id}" if group else f"groups/missing-{p.external_id}"
 
         key = record.external_record_id
         self.record_permissions[key] = [p for p in self.record_permissions.get(key, []) if node(p) not in principals]
+
+    def user_node(self, permission: Permission, connector_id: str) -> str:
+        if self.accounts_in_graph and permission.external_id:
+            return f"sourceAccounts/{account_node_id(self.org_id, connector_id, permission.external_id)}"
+        return f"users/{user_key(str(permission.email))}"
 
     async def on_updated_record_permissions(self, record: Record, permissions: list[Permission]) -> None:
         if await self.skips_permission_writes(record.connector_id):
@@ -628,7 +636,7 @@ class FakeDataStore:
         edges = []
         for p in self.db.record_permissions.get(record.external_record_id, []) if record else []:
             if p.entity_type == EntityType.USER:
-                source = f"users/{user_key(str(p.email))}"
+                source = self.db.user_node(p, record.connector_id)
             elif p.entity_type == EntityType.GROUP:
                 group = self.db.user_groups.get(str(p.external_id))
                 source = f"groups/{group.id}" if group else f"groups/missing-{p.external_id}"

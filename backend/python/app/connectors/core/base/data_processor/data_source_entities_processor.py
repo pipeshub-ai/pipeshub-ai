@@ -3642,15 +3642,18 @@ class DataSourceEntitiesProcessor:
     @retry_on_deadlock()
     async def remove_record_permissions(self, record: Record, principals: list[str]) -> None:
         """Delete the direct grants into a stored record from the given principals (``<collection>/<key>`` of a user,
-        group or person) and keep every other grant: for a caller that may remove some grants but cannot name every
-        stored one. The access cache is dropped even when the write fails after a delete (see ``_drop_access_after``),
-        and a deadlock runs it again. Raises on failure, so the caller can try again."""
+        group, person or source account) and keep every other grant: for a caller that may remove some grants but cannot
+        name every stored one. The access cache is dropped even when the write fails after a delete (see
+        ``_drop_access_after``), and a deadlock runs it again. Raises on failure, so the caller can try again."""
         if not record.connector_id:
             # Without it the ownership check cannot compare connectors and no access cache would be told.
             raise ValueError("record has no connector_id")
         if not principals or await self.skips_permission_writes(record.connector_id):
             return
-        named = {CollectionNames.USERS.value, CollectionNames.GROUPS.value, CollectionNames.PEOPLE.value}
+        named = {
+            CollectionNames.USERS.value, CollectionNames.GROUPS.value, CollectionNames.PEOPLE.value,
+            CollectionNames.SOURCE_ACCOUNTS.value,
+        }
         edges = [
             {"from_id": key, "from_collection": collection, "to_id": record.id,
              "to_collection": CollectionNames.RECORDS.value}

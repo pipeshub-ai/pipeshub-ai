@@ -5,6 +5,7 @@ import contextlib
 import pytest
 import requests
 
+from app.config.constants.arangodb import CollectionNames
 from tests.integration.gitlab_simulated.glsim.model import Membership
 from tests.integration.gitlab_simulated.helpers import ends, fail, pid
 
@@ -268,7 +269,11 @@ async def _linked_ids(world) -> set[str]:
     return {str(link.source_user_id) for link in await world.processor.get_app_user_links(world.connector_id)}
 
 
-async def test_a_removed_confidential_author_and_assignee_lose_access(world, org, monkeypatch) -> None:
+on_users_and_on_accounts = pytest.mark.parametrize("on_accounts", [False, True], ids=["on-users", "on-accounts"])
+
+
+@on_users_and_on_accounts
+async def test_a_removed_confidential_author_and_assignee_lose_access(world, org, monkeypatch, on_accounts) -> None:
     _member_reads_on_gitlab_time(world, monkeypatch)
     gl, p = world.gl, org["project"]
     gina = gl.add_user("gina", world.email("gina"))
@@ -278,6 +283,8 @@ async def test_a_removed_confidential_author_and_assignee_lose_access(world, org
     gl.add_issue(p, "Assigned to a guest", author=org["dev"], confidential=True, assignees=[gina])
     gl.clock.advance(60)  # a later issue holds the checkpoint, so the issue step does not list the others again
     gl.add_issue(p, "Later work", author=org["dev"])
+    if on_accounts:
+        await world.keep_accounts_in_graph()
     await world.sync()
     assert {str(org["gus"].id), str(gina.id)} <= await _linked_ids(world)
 
@@ -291,6 +298,42 @@ async def test_a_removed_confidential_author_and_assignee_lose_access(world, org
     diff = await world.diff()
     assert diff.clean(), diff
     assert not {str(org["gus"].id), str(gina.id)} & await _linked_ids(world)
+
+
+@on_users_and_on_accounts
+async def test_a_token_owner_who_leaves_loses_their_confidential_issue(world, org, monkeypatch, on_accounts) -> None:
+    """A guest connects GitLab with their own token; later an admin's token replaces it and the guest leaves."""
+    _member_reads_on_gitlab_time(world, monkeypatch)
+    gl, p, gus = world.gl, org["project"], org["gus"]
+    gus.public_email = gus.email
+    issue = gl.add_issue(p, "Reported by a guest", author=gus, confidential=True)
+    gl.clock.advance(60)  # a later issue holds the checkpoint, so the issue step does not list the other again
+    gl.add_issue(p, "Later work", author=org["dev"])
+    gl.set_sync_account(gus)
+    world.configure(p)
+    if on_accounts:
+        await world.keep_accounts_in_graph()
+    await world.sync(expect_error=True)  # a guest's token cannot read the merge requests, so each of its runs says so
+    assert str(issue.id) in await world.visible_to(gus.email)
+    stored = await world.graph.get_edges_to_node(
+        f"{CollectionNames.RECORDS.value}/{(await world.record(str(issue.id))).id}", CollectionNames.PERMISSION.value)
+    assert any(CollectionNames.SOURCE_ACCOUNTS.value in str(e.get("from_collection") or e["_from"]) for e in stored) == on_accounts
+
+    fail(world, ends(f"{pid(p)}/members/all"), status=503, times=200)
+    await world.sync(expect_error=True)
+    gl.faults.clear()
+    assert str(issue.id) not in await world.visible_to(gus.email), "withheld while the members are unread"
+    await world.sync(expect_error=True)
+    assert str(issue.id) in await world.visible_to(gus.email)
+
+    gl.set_sync_account(org["admin"])
+    world.config["auth"]["token"] = gl.sync_token.value
+    del p.members[gus.id]
+    await world.restart()
+    await world.sync()
+    assert str(issue.id) not in await world.visible_to(gus.email)
+    diff = await world.diff()
+    assert diff.clean(), diff
 
 
 async def test_a_demoted_or_rejoining_author_reads_their_confidential_issue(world, org, monkeypatch) -> None:
