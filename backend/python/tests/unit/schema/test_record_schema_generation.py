@@ -91,6 +91,11 @@ APPS_PINNED = {
     11: "eb8613495d79a9dae4c0cced61e444bb2eb12527d65373bccfb7686b75d4c771",  # + failedSyncsInARow
     12: "239de0ad84910230520c8d70c4db0238f1a7c9a297ee513923232ee8a8a1a16c",  # + syncRunPod, syncStopRequestedFor
     13: "01c5ea72ff86ef69762f89c0e09fb732dd75227b37bb46347c7987fd0d24804f",  # + versionTimeMarkAfterKey, versionTimeMarkDone, versionTimeBackfilled
+    # Builds of the records-when-off change stamped 12 and 13 for their own rules, without the fields of main's 12 and 13. Their 12
+    # (75159e118d8f0b577f69f34e6693d0bbde9e6b75d72aa8dca5dc05076d3bb6a8: + recordsWhenOff, adminOffAt, credentialsRevokedAt, configSaveOffAt)
+    # and 13 (c665d55a2a604692354bdca08452c16356f1d01a0d51d5c28da1c1d0360f383d: + handedOffSeq) collide with those above and are
+    # recorded here only; 14 is above both.
+    14: "83c2dc2d988acd7b13fe3d5a29e4f106bc8e32c01102f6274932ef924f9c6f53",  # + recordsWhenOff, adminOffAt, credentialsRevokedAt, configSaveOffAt, handedOffSeq
 }
 
 
