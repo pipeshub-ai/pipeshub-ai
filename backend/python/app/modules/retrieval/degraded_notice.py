@@ -11,6 +11,11 @@ from collections.abc import AsyncGenerator, Callable, Iterator
 from contextvars import ContextVar
 from typing import Any, ParamSpec, TypeVar
 
+#: The reason noted when storage could not read a record that is not known to be gone (search, and the answer's context read).
+STORAGE_UNAVAILABLE = "storage_unavailable"
+#: What a page or answer that lost such a record says: the results are incomplete, not that nothing more matched.
+STORAGE_INCOMPLETE_MESSAGE = "Some sources couldn't be read just now, so these results are incomplete."
+
 _P = ParamSpec("_P")
 _T = TypeVar("_T")
 
