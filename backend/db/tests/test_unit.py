@@ -1141,6 +1141,9 @@ def test_the_db_tools_read_their_urls_as_libpq_does(monkeypatch, caplog):
     ("postgresql://m@localhost/x", {"PGHOSTADDR": "10.0.0.5"}, "unknown"),
     ("postgresql://m@localhost/x", {"PGHOSTADDR": "10.0.0.5", "PGSSLMODE": "disable"}, "disabled"),
     ("postgresql://pipeshub_migrate:pw@postgres:5432/pipeshub?sslmode=disable", {}, "disabled"),
+    # libpq reads sslrootcert=system as its own CA store, unlike the services' drivers: the tools keep it
+    ("postgresql://m@db.example.com/x?sslmode=verify-full&sslrootcert=system", {}, "tls"),
+    ("postgresql://m@db.example.com/x?sslmode=verify-full", {"PGSSLROOTCERT": "system"}, "tls"),
 ])
 def test_the_libpq_reading_of_a_url(url, env, want):
     from db import tls

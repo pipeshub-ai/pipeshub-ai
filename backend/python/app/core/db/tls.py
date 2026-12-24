@@ -15,6 +15,8 @@ because node-pg reads ``sslmode`` differently.
   module does not model (``hostaddr``, a parse it cannot follow) is ``unknown`` too, unless that sslmode decided.
 * An explicit ``sslmode=disable`` is the URL's own choice: it is logged once at info, never as a warning.
 * ``PG_ALLOW_PLAINTEXT=1`` allows plaintext for every URL of the process, which is logged once.
+* ``sslrootcert=system`` (the URL's, else ``PGSSLROOTCERT``) is ``system_ca`` for asyncpg, whatever sslmode says: asyncpg opens a file
+  named ``system`` and cannot verify the server. It warns even with ``PG_ALLOW_PLAINTEXT``. libpq (the db tools) reads it as its CA store.
 
 A later release refuses what warns today, unless one of the two opt-outs is set.
 """
@@ -31,18 +33,23 @@ from urllib.parse import parse_qs, parse_qsl, urlsplit
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-State = Literal["local", "tls", "disabled", "plaintext", "unknown"]
+State = Literal["local", "tls", "disabled", "plaintext", "unknown", "system_ca"]
 
 _LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
 _MAYBE_PLAINTEXT = ("allow", "prefer")
 _TLS_MODES = ("require", "verify-ca", "verify-full")
-WARNING = ("%s may connect to a non-local PostgreSQL server without TLS; a later release will refuse it. Add ?sslmode=verify-full "
-           "(with sslrootcert=<CA file> when the server's CA is private), add ?sslmode=disable to keep this connection in plaintext "
-           "on a private network, or set PG_ALLOW_PLAINTEXT=1 for every connection")
+# asyncpg never reads the system's CA store, so verify-full needs a CA file even for a public CA; "set, once each" because a URL may
+# already have a query and a repeated key is "unknown". pool.ts words all three texts the same.
+WARNING = ("%s may connect to a non-local PostgreSQL server without TLS; a later release will refuse it. Set sslmode=verify-full and "
+           "sslrootcert=<CA file> in the URL's query, once each (for a public CA, the image's bundle /etc/ssl/certs/ca-certificates.crt), "
+           "or sslmode=disable to keep this connection in plaintext on a private network; or set PG_ALLOW_PLAINTEXT=1 for every "
+           "connection")
 UNKNOWN = ("%s: cannot tell whether this connection uses TLS; give the URL a plain host with no service and a single sslmode=require "
            "(or sslmode=disable for an in-network server), or set PG_ALLOW_PLAINTEXT=1 to accept the connection as it is")
+SYSTEM_CA = ("%s: sslrootcert=system is read only by libpq; asyncpg and node-pg read it as a file named system and cannot verify the "
+             "server. Set sslrootcert to a CA file path (for a public CA, the image's bundle /etc/ssl/certs/ca-certificates.crt)")
 # Every environment variable this module reads; the tests clear exactly these.
-ENV_VARS = ("PGHOST", "PGHOSTADDR", "PGSSLMODE", "PGSERVICE", "PG_ALLOW_PLAINTEXT")
+ENV_VARS = ("PGHOST", "PGHOSTADDR", "PGSSLMODE", "PGSERVICE", "PGSSLROOTCERT", "PG_ALLOW_PLAINTEXT")
 _SCHEME = re.compile(r"postgres(?:ql)?(?:\+\w+)?://", re.IGNORECASE)
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")  # Unicode Cc, as pool.ts's \p{Cc}
 # The whitespace either runtime trims that is not a control character: str.isspace() plus U+FEFF (which JS trim() removes);
@@ -123,6 +130,8 @@ def _resolve(url: str, env: Mapping[str, str] | None, driver: Driver) -> tuple[S
         return None
     if _hidden(t, env):
         return "unknown", ""
+    if driver == "asyncpg" and t.query.get("sslrootcert", env.get("PGSSLROOTCERT")) == "system":   # asyncpg's precedence
+        return "system_ca", ""
     # then an explicit sslmode decides, so a user can settle a target this module does not model
     stated = (t.query.get("sslmode") or env.get("PGSSLMODE", "")).lower()
     if stated in _TLS_MODES:
@@ -135,7 +144,7 @@ def _resolve(url: str, env: Mapping[str, str] | None, driver: Driver) -> tuple[S
     where = ",".join(hosts)
     if all(not h or h.startswith("/") or h in _LOCAL_HOSTS for h in hosts):
         return "local", where
-    # shortcut: libpq 16+ reads sslrootcert=system as verify-full but asyncpg does not, so it still warns; add sslmode to silence it
+    # shortcut: libpq 16+ reads sslrootcert=system as verify-full, but older libpq reads it as a file, so with no sslmode it still warns
     if mode == "disable":
         return "disabled", where
     return ("plaintext" if mode in _MAYBE_PLAINTEXT else "tls"), where
@@ -151,10 +160,10 @@ def note_plaintext(var: str, url: str, logger: logging.Logger | None = None, dri
     """Log once per process per (variable, effective hosts, state) when ``url`` may connect without TLS. Names the variable, never
     the URL."""
     r = _resolve(url, None, driver)
-    if r is None or r[0] not in ("disabled", "plaintext", "unknown"):
+    if r is None or r[0] not in ("disabled", "plaintext", "unknown", "system_ca"):
         return
     s, where = r
-    allowed = os.environ.get("PG_ALLOW_PLAINTEXT", "").strip().lower() in ("1", "true", "yes")
+    allowed = s != "system_ca" and os.environ.get("PG_ALLOW_PLAINTEXT", "").strip().lower() in ("1", "true", "yes")
     key = ("*", "", "allowed") if allowed else (var, where, s)
     with _SEEN_LOCK:
         if key in _SEEN:
@@ -166,4 +175,4 @@ def note_plaintext(var: str, url: str, logger: logging.Logger | None = None, dri
     elif s == "disabled":
         log.info("%s connects to PostgreSQL without TLS (sslmode=disable)", var)
     else:
-        log.warning(UNKNOWN if s == "unknown" else WARNING, var)
+        log.warning({"unknown": UNKNOWN, "system_ca": SYSTEM_CA}.get(s, WARNING), var)

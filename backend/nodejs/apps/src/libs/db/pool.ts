@@ -14,7 +14,8 @@ const LOCAL_HOSTS = ['localhost', '127.0.0.1', '[::1]', '::1'];
 // Pools are created many times per process; each note is logged once per label|host|state.
 const plaintextNoted = new Set<string>();
 
-export type TlsState = 'local' | 'tls' | 'disabled' | 'plaintext' | 'unknown';
+export type TlsState =
+  'local' | 'tls' | 'disabled' | 'plaintext' | 'unknown' | 'system_ca';
 
 const TLS_MODES = ['require', 'verify-ca', 'verify-full'];
 
@@ -90,12 +91,15 @@ function hidden(t: UrlParts): boolean {
  * differently (see `hidden`) is `unknown`. Otherwise the answer comes from node-pg's own Client: it reads sslmode its own way
  * (`prefer` and `allow` require TLS, no sslmode falls back to PGSSLMODE and then to plaintext) and takes `?host=` over the
  * authority and PGHOST when neither is given. A URL node-pg cannot read is `unknown` (a warning) unless its sslmode says TLS or
- * disable.
+ * disable. `sslrootcert=system` is `system_ca`, a warning of its own.
  */
 function resolve(url: string): { state: TlsState; host: string } | undefined {
   const t = tokens(url);
   if (t === undefined) return undefined;
   if (hidden(t)) return { state: 'unknown', host: '' };
+  // node-pg reads sslrootcert as a file path whatever sslmode says, so "system" (libpq's CA store) fails at connect
+  if (t.query.get('sslrootcert') === 'system')
+    return { state: 'system_ca', host: '' };
   const mode = t.query.get('sslmode') ?? process.env.PGSSLMODE;
   let client: Client;
   try {
@@ -123,7 +127,7 @@ export function plaintextRemoteWarning(
   url: string,
 ): string | undefined {
   if (tlsState(url) !== 'plaintext') return undefined;
-  return `PostgreSQL URL of ${label} may connect to a non-local server without TLS; a later release will refuse it. Add ?sslmode=verify-full (with sslrootcert=<CA file> when the server's CA is private), add ?sslmode=disable to keep this connection in plaintext on a private network, or set PG_ALLOW_PLAINTEXT=1 for every connection`;
+  return `PostgreSQL URL of ${label} may connect to a non-local PostgreSQL server without TLS; a later release will refuse it. Set sslmode=verify-full and sslrootcert=<CA file> in the URL's query, once each (for a public CA, the image's bundle /etc/ssl/certs/ca-certificates.crt), or sslmode=disable to keep this connection in plaintext on a private network; or set PG_ALLOW_PLAINTEXT=1 for every connection`;
 }
 
 /** Logs once per process when `url` may connect without TLS: a warning, or an info line for an explicit opt-out. */
@@ -131,9 +135,12 @@ export function notePlaintext(label: string, url: string): void {
   const r = resolve(url);
   if (r === undefined || r.state === 'local' || r.state === 'tls') return;
   const { state, host } = r;
-  const allowed = ['1', 'true', 'yes'].includes(
-    (process.env.PG_ALLOW_PLAINTEXT ?? '').trim().toLowerCase(),
-  );
+  // the plaintext opt-out does not hide a connection that cannot verify the server
+  const allowed =
+    state !== 'system_ca' &&
+    ['1', 'true', 'yes'].includes(
+      (process.env.PG_ALLOW_PLAINTEXT ?? '').trim().toLowerCase(),
+    );
   const key = allowed ? 'allowed' : [label, host, state].join('|');
   if (plaintextNoted.has(key)) return;
   plaintextNoted.add(key);
@@ -145,6 +152,10 @@ export function notePlaintext(label: string, url: string): void {
   else if (state === 'disabled')
     log.info(
       `PostgreSQL URL of ${label} connects without TLS (sslmode=disable)`,
+    );
+  else if (state === 'system_ca')
+    log.warn(
+      `PostgreSQL URL of ${label}: sslrootcert=system is read only by libpq; asyncpg and node-pg read it as a file named system and cannot verify the server. Set sslrootcert to a CA file path (for a public CA, the image's bundle /etc/ssl/certs/ca-certificates.crt)`,
     );
   else if (state === 'unknown')
     log.warn(

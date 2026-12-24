@@ -225,7 +225,8 @@ def test_unknown_warns_and_says_how_to_settle_it(caplog: pytest.LogCaptureFixtur
 _HOSTS = ["", "localhost", "127.0.0.1", "[::1]", "db.example.com", "db.example.com:5432", "localhost,db.example.com",
           "db%2Eexample.com", "%2Ftmp", "x@db.example.com"]
 _PARAMS = [f"sslmode={m}" for m in ("disable", "allow", "prefer", "require")] + [
-    "host=db.example.com", "host=localhost", "host=/tmp", "service=remote", "%73slmode=disable", "sslmode=%64isable", "user=app"]
+    "host=db.example.com", "host=localhost", "host=/tmp", "service=remote", "%73slmode=disable", "sslmode=%64isable", "user=app",
+    "sslrootcert=system"]
 _URLS = st.builds(
     lambda scheme, user, host, params, fragment: f"{scheme}://{user}{host}/x" + ("?" + "&".join(params) if params else "") + fragment,
     st.sampled_from(["postgresql", "postgres", "POSTGRESQL", "PostgreSQL", "postgresql+asyncpg"]),
@@ -273,6 +274,9 @@ def test_a_quiet_answer_is_what_asyncpg_itself_does(url: str, env: dict[str, str
     if _CONTROL.search(url) or url != url.strip().strip("\ufeff"):
         assert got == "unknown", (url, got)
         return
+    if "sslrootcert=system" in url:   # asyncpg opens a file named "system": never a quiet answer
+        assert got in ("system_ca", "unknown"), (url, got)
+        return
     said = _asyncpg_reads(url, env)
     if said is None:
         return
@@ -283,3 +287,62 @@ def test_a_quiet_answer_is_what_asyncpg_itself_does(url: str, env: dict[str, str
     local, mode = said
     assert {"local": local, "tls": mode in ("require", "verify-ca", "verify-full"), "disabled": mode == "disable"}[got], (
         url, env, got, said)
+
+
+WARNING_TEXT = ("PG_CORE_URL may connect to a non-local PostgreSQL server without TLS; a later release will refuse it. Set "
+                "sslmode=verify-full and sslrootcert=<CA file> in the URL's query, once each (for a public CA, the image's bundle "
+                "/etc/ssl/certs/ca-certificates.crt), or sslmode=disable to keep this connection in plaintext on a private network; or "
+                "set PG_ALLOW_PLAINTEXT=1 for every connection")
+SYSTEM_CA_TEXT = ("PG_CORE_URL: sslrootcert=system is read only by libpq; asyncpg and node-pg read it as a file named system and "
+                  "cannot verify the server. Set sslrootcert to a CA file path (for a public CA, the image's bundle "
+                  "/etc/ssl/certs/ca-certificates.crt)")
+
+
+def test_the_warning_says_to_name_a_ca_file(caplog: pytest.LogCaptureFixture) -> None:
+    """asyncpg never reads the system's CA store: ``sslmode=verify-full`` alone fails to start, even for a public CA."""
+    with caplog.at_level(logging.INFO):
+        tls.note_plaintext("PG_CORE_URL", REMOTE)
+    assert [r.getMessage() for r in caplog.records] == [WARNING_TEXT]
+
+
+@pytest.mark.parametrize(("url", "env"), [
+    (REMOTE + "?sslrootcert=system", {}),
+    (REMOTE + "?sslmode=verify-full&sslrootcert=system", {}),
+    (REMOTE + "?sslrootcert=system&sslmode=require", {}),
+    (REMOTE + "?sslmode=disable&sslrootcert=system", {}),
+    (REMOTE + "?sslrootcert=%73ystem&sslmode=verify-full", {}),
+    ("postgresql://app@localhost/x?sslmode=verify-full&sslrootcert=system", {}),
+    (REMOTE, {"PGSSLROOTCERT": "system", "PGSSLMODE": "verify-full"}),
+    (REMOTE + "?sslmode=verify-full", {"PGSSLROOTCERT": "system"}),
+])
+def test_sslrootcert_system_is_its_own_state_for_asyncpg(url: str, env: dict[str, str]) -> None:
+    assert tls.state(url, env=env) == "system_ca"
+
+
+def test_a_ca_file_named_in_the_url_wins_over_pgsslrootcert() -> None:
+    assert tls.state(REMOTE + "?sslmode=verify-full&sslrootcert=/certs/ca.pem", env={"PGSSLROOTCERT": "system"}) == "tls"
+
+
+def test_libpq_still_reads_sslrootcert_system_as_its_own_ca_store() -> None:
+    """The db tools connect with libpq, where ``system`` is valid: no new warning for them."""
+    assert tls.state(REMOTE + "?sslmode=verify-full&sslrootcert=system", env={}, driver="libpq") == "tls"
+
+
+def test_sslrootcert_system_warns_even_with_pg_allow_plaintext(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The plaintext opt-out does not hide a connection that cannot verify the server."""
+    monkeypatch.setenv("PG_ALLOW_PLAINTEXT", "1")
+    with caplog.at_level(logging.INFO):
+        tls.note_plaintext("PG_CORE_URL", REMOTE + "?sslmode=verify-full&sslrootcert=system")
+    assert [(r.levelno, r.getMessage()) for r in caplog.records] == [(logging.WARNING, SYSTEM_CA_TEXT)]
+
+
+def test_node_words_every_tls_note_as_python_does() -> None:
+    """pool.ts puts its own label where Python puts the variable; the rest of each text is the same."""
+    from pathlib import Path
+
+    pool_ts = (Path(tls.__file__).parents[4] / "nodejs" / "apps" / "src" / "libs" / "db" / "pool.ts").read_text()
+    for text in (tls.WARNING, tls.UNKNOWN, tls.SYSTEM_CA):
+        assert text.startswith("%s")
+        assert text[2:] in pool_ts, text

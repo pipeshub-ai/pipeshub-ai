@@ -25,4 +25,4 @@ def _urls() -> list[tuple[str, str]]:
 @pytest.mark.parametrize(("where", "url"), _urls())
 def test_a_shipped_url_never_warns(where: str, url: str) -> None:
     plain = re.sub(r"\$\{[^}]*\}|\$\([^)]*\)", "x", url)
-    assert tls.state(plain, env={}) in ("local", "tls", "disabled"), f"{where}: add ?sslmode=disable on the private network"
+    assert tls.state(plain, env={}) in ("local", "tls", "disabled"), f"{where}: set sslmode=disable in the URL on the private network"

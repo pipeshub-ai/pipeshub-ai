@@ -164,6 +164,7 @@ describe('tlsState (as node-pg connects)', () => {
             'sslmode=%64isable',
             'ssl=true',
             'user=app',
+            'sslrootcert=system',
           ),
           { maxLength: 3 },
         ),
@@ -205,6 +206,11 @@ describe('tlsState (as node-pg connects)', () => {
           const got = tlsState(u);
           if (control !== '' || edge !== '') {
             expect(got, JSON.stringify(u)).to.equal('unknown');
+            return;
+          }
+          // node-pg opens a file named "system": never a quiet answer
+          if (clean.includes('sslrootcert=system')) {
+            expect(['system_ca', 'unknown'], u).to.include(got);
             return;
           }
           let client: Client;
@@ -256,6 +262,25 @@ describe('tlsState (as node-pg connects)', () => {
   it('is undefined for what is not a URL', () => {
     expect(tlsState('not a url')).to.equal(undefined);
   });
+
+  // node-pg reads sslrootcert as a file path: "system" fails at connect, whatever sslmode says
+  for (const q of [
+    'sslrootcert=system',
+    'sslmode=verify-full&sslrootcert=system',
+    'sslrootcert=system&sslmode=require',
+    'sslmode=disable&sslrootcert=system',
+    'sslrootcert=%73ystem&sslmode=verify-full',
+  ]) {
+    it(`is system_ca, never tls, for ?${q}`, () => {
+      expect(tlsState(url(`db.example.com/x?${q}`))).to.equal('system_ca');
+    });
+  }
+
+  it('is system_ca for a local host too', () => {
+    expect(
+      tlsState(url('localhost/x?sslmode=verify-full&sslrootcert=system')),
+    ).to.equal('system_ca');
+  });
 });
 
 describe('plaintextRemoteWarning', () => {
@@ -270,6 +295,14 @@ describe('plaintextRemoteWarning', () => {
     process.env.PGSSLMODE = 'disable';
     expect(plaintextRemoteWarning('x', url('db.example.com/x'))).to.equal(
       undefined,
+    );
+  });
+
+  it('says to name a CA file, as Python does', () => {
+    expect(
+      plaintextRemoteWarning('service "node"', url('db.example.com/x')),
+    ).to.equal(
+      `PostgreSQL URL of service "node" may connect to a non-local PostgreSQL server without TLS; a later release will refuse it. Set sslmode=verify-full and sslrootcert=<CA file> in the URL's query, once each (for a public CA, the image's bundle /etc/ssl/certs/ca-certificates.crt), or sslmode=disable to keep this connection in plaintext on a private network; or set PG_ALLOW_PLAINTEXT=1 for every connection`,
     );
   });
 
@@ -351,6 +384,21 @@ describe('createPgPool TLS note', () => {
       );
     expect(w).to.deep.equal([
       'PostgreSQL URL of service "unknown-url": cannot tell whether this connection uses TLS; give the URL a plain host with no service and a single sslmode=require (or sslmode=disable for an in-network server), or set PG_ALLOW_PLAINTEXT=1 to accept the connection as it is',
+    ]);
+  });
+
+  it('warns about sslrootcert=system, also with PG_ALLOW_PLAINTEXT=1', async () => {
+    process.env.PG_ALLOW_PLAINTEXT = '1';
+    await open(
+      'system-ca',
+      'db.example.com/x?sslmode=verify-full&sslrootcert=system',
+    ).catch(() => undefined);
+    const w = warn
+      .getCalls()
+      .map((c) => String(c.args[0]))
+      .filter((m) => m.includes('sslrootcert=system'));
+    expect(w).to.deep.equal([
+      `PostgreSQL URL of service "system-ca": sslrootcert=system is read only by libpq; asyncpg and node-pg read it as a file named system and cannot verify the server. Set sslrootcert to a CA file path (for a public CA, the image's bundle /etc/ssl/certs/ca-certificates.crt)`,
     ]);
   });
 
