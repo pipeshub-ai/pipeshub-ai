@@ -167,6 +167,7 @@ class _RacedDeletes:
         self.races -= 1
         kwargs = kwargs | {"wait_for_completion": False, "scroll_size": 10, "requests_per_second": 1}
         task = (await self._client.delete_by_query(**kwargs))["task"]
+        await self._until_first_batch(task)
         # Rewrite every document after the snapshot (with a new value each time: an unchanged one is a no-op that keeps the
         # version): all but the first batch are now newer than what the delete saw.
         await self._client.bulk(body=[x for rid in self._ids for x in (
@@ -176,6 +177,18 @@ class _RacedDeletes:
         done = got["response"]
         self.answers.append(done)
         return done
+
+
+    async def _until_first_batch(self, task: str, timeout_s: float = 30.0) -> None:
+        """Return once the delete has run its first batch: only then is its snapshot taken, so the rewrite lands after it.
+        A task id alone says the request was accepted, not that the snapshot exists."""
+        deadline = asyncio.get_running_loop().time() + timeout_s
+        while True:
+            got = await self._client.tasks.get(task_id=task)
+            if got.get("completed") or int(got["task"]["status"].get("batches", 0)) >= 1:
+                return
+            assert asyncio.get_running_loop().time() < deadline, "the delete never ran its first batch"
+            await asyncio.sleep(0.05)
 
 
 async def _raced_writer(writer: IndexWriterV2, races: int) -> tuple[IndexWriterV2, _RacedDeletes, str, list[str]]:

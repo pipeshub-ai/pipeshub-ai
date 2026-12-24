@@ -273,11 +273,38 @@ async def _held_open(provider: Any) -> AsyncIterator[str]:  # noqa: ANN401
         raise
 
 
+async def _blocked(provider: Any) -> bool:  # noqa: ANN401
+    """Whether the store shows a statement waiting on another transaction's lock."""
+    store = _store(provider)
+    if store == "neo4j":
+        rows = await provider.client.execute_query(
+            "SHOW TRANSACTIONS YIELD status WHERE status STARTS WITH 'Blocked' RETURN count(*) AS n")
+        return bool(rows and rows[0]["n"])
+    if store == "postgres":
+        return bool(await provider._db.run(lambda tx: tx.fetchval(
+            "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0")))
+    client = provider.http_client
+    session = await client._get_session()
+    async with session.get(f"{client.base_url}/_db/{client.database}/_api/query/current") as resp:
+        return resp.status == 200 and bool(await resp.json())
+
+
+async def _until_it_meets(provider: Any, task: asyncio.Task, timeout_s: float = 30.0) -> None:  # noqa: ANN401
+    """Return once ``task`` has met the held transaction: it finished (a store that does not wait answers at once) or the
+    store shows it waiting on a lock. A fixed sleep let a slow start commit the held change first, and the race went untested."""
+    deadline = asyncio.get_running_loop().time() + timeout_s
+    while not task.done():
+        if await _blocked(provider):
+            return
+        assert asyncio.get_running_loop().time() < deadline, "the competing write neither finished nor waited on the held change"
+        await asyncio.sleep(0.05)
+
+
 async def _write_while_open(provider: Any, org: str, txn: str, row: ResolvedValuesRow) -> list[str] | None:  # noqa: ANN401
     """Write ``row`` while ``txn`` holds its change, then commit ``txn``. The write may wait for the other writer and then lose to
     it (a conflict raises, ``None`` here); what it must never do is commit values the other writer's change makes wrong."""
     write = asyncio.create_task(provider.write_resolved_values(org, [row]))
-    await asyncio.sleep(0.5)
+    await _until_it_meets(provider, write)
     await provider.commit_transaction(txn)
     try:
         return await write
@@ -344,7 +371,7 @@ async def test_on_arango_a_change_committed_inside_the_write_of_values_never_lea
         other = asyncio.create_task(provider.delete_nodes_and_edges([key], RECORDS))
     else:
         other = asyncio.create_task(provider.update_node(key, RECORDS, {"recordName": "renamed"}))
-    await asyncio.sleep(0.5)
+    await _until_it_meets(provider, other)
     try:
         await client.commit_transaction(txn)
     except Exception as exc:
