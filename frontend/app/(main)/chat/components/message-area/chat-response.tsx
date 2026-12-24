@@ -107,7 +107,7 @@ import type { ChatResponseLayout, ChatResponseParts } from '../../chat-extension
 import { allProjectSourcesOff, withoutFailedTurn, type MessagePair, type RetryTurn } from './message-pairs';
 import { useCommandStore } from '@/lib/store/command-store';
 import { useChatStore } from '../../store';
-import { resendScope } from '../../utils/restore-applied-filters';
+import { resendApplied, resendScope } from '../../utils/restore-applied-filters';
 import { answerSlotIdNow, useAnswerSlotId, useScopedSlotId } from './answer-slot-scope';
 import { debugLog } from '../../debug-logger';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
@@ -479,7 +479,7 @@ export const ChatResponse = React.memo(function ChatResponse({
     // The turn's own scope and files, not what the composer holds now. The server's usual
     // checks apply: a file the person can no longer read is refused as always.
     if (appliedFilters) {
-      request.appliedFilters = appliedFilters;
+      request.appliedFilters = resendApplied(appliedFilters);
       // A list the question left out ran on the agent's own sources of that kind, as reopening the chat restores it.
       request.filters = buildAssistantApiFilters(resendScope(appliedFilters, Boolean(request.agentId)));
     } else {

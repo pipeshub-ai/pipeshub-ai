@@ -207,6 +207,18 @@ describe('ChatResponse hidden answer', () => {
     expect(request.attachments).toEqual([att]);
   });
 
+  it('Ask again sends no source that is shown without its id, in the filters or in what is stored of them', () => {
+    const request: Record<string, unknown> = { query: 'q', filters: { apps: [], kb: [] } };
+    buildRequest.mockReturnValueOnce(request as never);
+    const node = { id: 'app-1', name: 'Jira', nodeType: 'app', connector: 'Jira' };
+    const closed = { redacted: true, name: 'Restricted source' };
+    renderRow({ answerHidden: { redacted: true, reason: 'no_longer_accessible' }, appliedFilters: { apps: [closed, node], kb: [closed] } as never });
+    fireEvent.click(screen.getByRole('button', { name: 'Ask again' }));
+    const [, , sent] = streamMessageForSlot.mock.calls[0]!;
+    expect(sent.appliedFilters).toEqual({ apps: [node], kb: [] });
+    expect(sent.filters).toMatchObject({ apps: ['app-1'], kb: [] });
+  });
+
   it('Ask again resets to no filters when the original turn had none', () => {
     const request: Record<string, unknown> = { query: 'q', filters: { apps: ['composer'], kb: ['picked'] }, appliedFilters: { apps: [], kb: [] } };
     buildRequest.mockReturnValueOnce(request as never);
