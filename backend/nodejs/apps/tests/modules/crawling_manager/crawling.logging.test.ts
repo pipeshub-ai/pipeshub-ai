@@ -270,45 +270,6 @@ describe('crawling manager logging', function () {
       expect(lines.map(level)).to.deep.equal(['debug']);
     });
 
-    describe('the worker’s own errors', () => {
-      const listening = () => {
-        const worker = new EventEmitter();
-        (CrawlingWorkerService.prototype as any).setupWorkerListeners.call({
-          worker,
-          logger: Logger.getInstance({ service: 'CrawlingWorkerService' }),
-        });
-        return (error: Error) => inRequestContext(requestId, () => worker.emit('error', error));
-      };
-      const refused = () => Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:6379'), { code: 'ECONNREFUSED' });
-      const levels = () => mine().filter((r) => r.message === 'Worker error').map(level);
-
-      it('a lost connection: one WARNING when it begins, one ERROR once it has lasted 30 seconds', () => {
-        const clock = sinon.useFakeTimers({ now: Date.now(), toFake: ['Date'] });
-        try {
-          const fail = listening();
-          fail(refused());
-          clock.tick(2_000);
-          fail(refused());
-          expect(levels()).to.deep.equal(['warn']);
-          for (let i = 0; i < 30; i += 1) {
-            clock.tick(2_000);
-            fail(refused());
-          }
-          expect(levels()).to.deep.equal(['warn', 'error']);
-        } finally {
-          clock.restore();
-        }
-      });
-
-      it('any other error is ERROR each time, during a lost connection too', () => {
-        const fail = listening();
-        fail(refused());
-        fail(new Error('WRONGPASS invalid username-password pair'));
-        fail(new TypeError('a bug'));
-        expect(levels()).to.deep.equal(['warn', 'error', 'error']);
-      });
-    });
-
     it('a run the broker refuses (unavailable): its one line is WARNING, not ERROR', async () => {
       const task = new ConnectorsCrawlingService({ publishEvent: sinon.stub().rejects(new ServiceUnavailableError('broker down')) } as any);
       await tick(task).catch(() => undefined);

@@ -18,8 +18,6 @@ import {
   setContextIdentity,
 } from '../../../libs/context/request-context';
 import { classifyError, levelFor } from '../../../libs/utils/error-class';
-import { oncePerOutage } from '../../../libs/utils/outage-level';
-import { isStoreUnreachable } from '../../../libs/keyValueStore/outageGuard';
 import { getOrgRepository } from '../../../libs/repositories/org';
 import {
   ambientOrg,
@@ -189,15 +187,7 @@ export class CrawlingWorkerService {
       });
     });
 
-    // The worker reconnects by itself, so a lost connection alerts only if it lasts; any other error is ERROR each time.
-    const onConnectionError = oncePerOutage((level, error) => {
-      this.logger[level]('Worker error', { error });
-    });
     this.worker.on('error', (error: Error) => {
-      if (isStoreUnreachable(error)) {
-        onConnectionError(error);
-        return;
-      }
       this.logger.error('Worker error', { error });
     });
   }
