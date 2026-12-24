@@ -18,6 +18,7 @@ import {
   resolveConnectorType,
 } from '@/app/components/ui/ConnectorIcon';
 import { i18n } from '@/lib/i18n';
+import { safeRecordUrl } from '@/lib/utils/safe-record-url';
 
 /**
  * Backend page/paragraph arrays sometimes contain `null` entries (e.g. a
@@ -285,12 +286,11 @@ export function emptyCitationMaps(): CitationMaps {
 /**
  * URL for a real `<a href>` so the browser context menu offers "Copy link" /
  * "Open in new tab" (modifier-click). Returns undefined when the backend hides
- * the URL or none is present.
+ * the URL, none is present, or it is not one `safeRecordUrl` allows (as for the other source links).
  */
 export function getCitationCopyHref(citation: CitationData): string | undefined {
   if (citation.hideWeburl) return undefined;
-  const raw = citation.webUrl?.trim();
-  return raw ? raw : undefined;
+  return safeRecordUrl(citation.webUrl);
 }
 
 // ---------------------------------------------------------------------------
