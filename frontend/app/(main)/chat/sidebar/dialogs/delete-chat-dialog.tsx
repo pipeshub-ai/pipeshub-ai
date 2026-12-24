@@ -38,7 +38,7 @@ export function DeleteChatDialog({
       }
       note={
         <Text size="2" style={{ color: 'var(--slate-11)' }}>
-          {t('chat.deleteChatArtifactsNote')}
+          {t('chat.deleteChatArtifactsNote')} {t('chat.deleteChatSkillsNote')}
         </Text>
       }
       isDeleting={isDeleting}

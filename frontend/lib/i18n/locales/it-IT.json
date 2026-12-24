@@ -2071,6 +2071,7 @@
       "downloadFile": "Scarica {{name}}"
     },
     "deleteChatArtifactsNote": "Verranno eliminati anche i file creati dall'assistente in questa chat.",
+    "deleteChatSkillsNote": "Anche le skill che l'assistente ha salvato o modificato in questa chat possono essere eliminate, pure per le persone con cui sono condivise.",
     "noResultsFor": "Nessun risultato per “{{query}}”",
     "matchedByName": "Corrispondenza per nome",
     "contentNotIndexedYet": "Contenuto non ancora indicizzato",

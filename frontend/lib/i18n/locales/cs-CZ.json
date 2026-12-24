@@ -2099,6 +2099,7 @@
       "downloadFile": "Stáhnout {{name}}"
     },
     "deleteChatArtifactsNote": "Soubory, které asistent v tomto chatu vytvořil, budou smazány také.",
+    "deleteChatSkillsNote": "Dovednosti, které asistent v tomto chatu uložil nebo změnil, mohou být smazány také, i pro lidi, se kterými jsou sdíleny.",
     "noResultsFor": "Pro „{{query}}“ nebyly nalezeny žádné výsledky",
     "matchedByName": "Shoda podle názvu",
     "contentNotIndexedYet": "Obsah zatím není indexován",

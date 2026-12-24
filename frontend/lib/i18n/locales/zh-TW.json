@@ -2036,6 +2036,7 @@
       "downloadFile": "下載 {{name}}"
     },
     "deleteChatArtifactsNote": "助理在此聊天中建立的檔案也會一併刪除。",
+    "deleteChatSkillsNote": "助理在此聊天中儲存或變更的技能也可能一併刪除，對共享了這些技能的人同樣如此。",
     "noResultsFor": "找不到「{{query}}」的結果",
     "matchedByName": "依名稱符合",
     "contentNotIndexedYet": "內容尚未索引",

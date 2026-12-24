@@ -2043,6 +2043,7 @@
       "downloadFile": "Download {{name}}"
     },
     "deleteChatArtifactsNote": "Files the assistant created in this chat will be deleted too.",
+    "deleteChatSkillsNote": "Skills the assistant saved or changed in this chat may be deleted too, also for the people they're shared with.",
     "noResultsFor": "No results found for “{{query}}”",
     "matchedByName": "Matched by name",
     "contentNotIndexedYet": "Content not indexed yet",

@@ -2036,6 +2036,7 @@
       "downloadFile": "{{name}} 다운로드"
     },
     "deleteChatArtifactsNote": "이 채팅에서 어시스턴트가 만든 파일도 함께 삭제됩니다.",
+    "deleteChatSkillsNote": "이 채팅에서 어시스턴트가 저장하거나 변경한 스킬도 함께 삭제될 수 있으며, 스킬을 공유받은 사람에게도 적용됩니다.",
     "noResultsFor": "“{{query}}”에 대한 결과가 없습니다",
     "matchedByName": "이름으로 일치",
     "contentNotIndexedYet": "콘텐츠가 아직 색인되지 않음",

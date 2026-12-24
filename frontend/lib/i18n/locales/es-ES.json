@@ -2049,6 +2049,7 @@
       "downloadFile": "Descargar {{name}}"
     },
     "deleteChatArtifactsNote": "Los archivos que el asistente creó en este chat también se eliminarán.",
+    "deleteChatSkillsNote": "Las habilidades que el asistente guardó o cambió en este chat también pueden eliminarse, incluso para las personas con quienes se comparten.",
     "noResultsFor": "No se encontraron resultados para «{{query}}»",
     "matchedByName": "Coincidencias por nombre",
     "contentNotIndexedYet": "Contenido aún no indexado",

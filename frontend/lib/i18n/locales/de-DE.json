@@ -2021,6 +2021,7 @@
       "downloadFile": "{{name}} herunterladen"
     },
     "deleteChatArtifactsNote": "Dateien, die der Assistent in diesem Chat erstellt hat, werden ebenfalls gelöscht.",
+    "deleteChatSkillsNote": "Skills, die der Assistent in diesem Chat gespeichert oder geändert hat, können ebenfalls gelöscht werden, auch für die Personen, mit denen sie geteilt sind.",
     "noResultsFor": "Keine Ergebnisse für „{{query}}“",
     "matchedByName": "Nach Name gefunden",
     "contentNotIndexedYet": "Inhalt noch nicht indexiert",
