@@ -35,10 +35,18 @@ async def arango() -> AsyncIterator[Any]:
     await provider.disconnect()
 
 
+async def _drop(arango: Any, coll: str, key: str) -> None:  # noqa: ANN401
+    await arango.http_client.execute_aql(f"FOR d IN {coll} FILTER d._key == @k REMOVE d IN {coll}", {"k": key})
+
+
+@pytest.mark.parametrize("app", ["with-app", "no-app-document"])
 @pytest.mark.parametrize("write", ["add", "replace"])
-async def test_a_writer_that_began_before_the_last_holders_commit_is_refused(arango: Any, write: str) -> None:  # noqa: ANN401
+async def test_a_writer_that_began_before_the_last_holders_commit_is_refused(arango: Any, write: str, app: str) -> None:  # noqa: ANN401
+    """With no app document for the record's connector (a connector removed while its records stay), the org's document is the lock."""
     w = await gw.seed(arango, 2, 1)
     rec, first, second = w.shared, gw._grant(w.users[0], w.shared), gw._grant(w.users[0 if write == "add" else 1], w.shared)
+    if app == "no-app-document":
+        await _drop(arango, "apps", w.conn)
     try:
         with for_org(w.org, job="grant-writers"):
             late = await arango.begin_transaction([R, P], WRITE)
@@ -57,4 +65,22 @@ async def test_a_writer_that_began_before_the_last_holders_commit_is_refused(ara
             await arango.rollback_transaction(late)
             assert sorted(gw._holder(e) for e in await arango.get_edges_to_node(f"{R}/{rec}", P, raise_on_error=True)) == [w.users[0]]
     finally:
+        await gw.remove(arango, w)
+
+
+async def test_a_grant_into_a_node_with_no_lock_document_is_refused(arango: Any) -> None:  # noqa: ANN401
+    """Neither the record's app nor its org has a document: the grant is not written, unlocked or otherwise."""
+    from app.exceptions.graph_db_exceptions import GraphWriteError
+
+    w = await gw.seed(arango, 2, 1)
+    try:
+        await _drop(arango, "apps", w.conn)
+        await _drop(arango, "organizations", w.org)
+        with for_org(w.org, job="grant-writers"), pytest.raises(GraphWriteError, match="not written"):
+            await arango.batch_create_edges([gw._grant(w.users[0], w.shared)], P)
+        with for_org(w.org, job="grant-writers"):
+            assert await arango.get_edges_to_node(f"{R}/{w.shared}", P, raise_on_error=True) == []
+    finally:      # the org's document back, so the clean-up's own grant deletes have a lock
+        await arango.batch_upsert_nodes([{"_key": w.org, "id": w.org, "name": "gw", "accountType": "individual", "isActive": True,
+                                          "createdAtTimestamp": 1, "updatedAtTimestamp": 1}], "organizations")
         await gw.remove(arango, w)

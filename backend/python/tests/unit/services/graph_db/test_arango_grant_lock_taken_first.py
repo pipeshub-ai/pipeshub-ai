@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from app.exceptions.graph_db_exceptions import GraphWriteError
 from app.services.graph_db.arango import arango_http_provider as module
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.common.grant_locks import retried_work, work
@@ -49,8 +50,20 @@ def test_a_lock_document_is_replaced_by_itself_never_updated_with_nothing() -> N
 def test_every_node_a_grant_goes_into_is_locked_and_one_with_no_document_locks_the_bound_org() -> None:
     _, binds = ArangoHTTPProvider._app_lock_aql([("organizations", "o", "records", "r"), ("users", "u", "apps", "kb"), ("users", "u", "agentInstances", "a")])
     assert binds["lock_targets"] == [{"c": "agentInstances", "k": "a"}, {"c": "apps", "k": "kb"}, {"c": "records", "k": "r"}]
-    assert '{connectorId: null, orgId: @lock_org}' in module._LOCK_NODES_AQL
-    assert 'g.c == "apps" ? t._key : t.connectorId' in module._LOCK_NODES_AQL
+    assert "(t == null ? @lock_org : t.orgId)" in module._LOCK_NODES_AQL
+    assert '(g.c == "apps" ? t._key : t.connectorId)' in module._LOCK_NODES_AQL
+    # a connector with no app document locks its org's instead, and a node with no lock document at all fails the statement
+    assert 'DOCUMENT(CONCAT("apps/", app)) != null' in module._LOCK_NODES_AQL
+    head, _ = ArangoHTTPProvider._app_lock_aql([("users", "u", "records", "r")])
+    assert "ASSERT(LENGTH(lock_missing) == 0" in head and "lock_checked ?" in head
+
+
+async def test_a_grant_with_no_lock_document_is_refused_not_written(provider: ArangoHTTPProvider) -> None:
+    provider.http_client.execute_aql = AsyncMock(side_effect=[Exception(
+        'Query failed (status=400): {"errorNum":1598,"errorMessage":"' + module._NO_LOCK + '"}')])
+    with pytest.raises(GraphWriteError, match="not written"):
+        await provider._run_under_app_lock("RETURN 1", {}, [("users", "u", "records", "r")], set(), "t0")
+    assert provider.http_client.execute_aql.await_count == 1
 
 
 async def test_an_org_grant_written_alone_still_takes_its_nodes_lock(provider: ArangoHTTPProvider) -> None:

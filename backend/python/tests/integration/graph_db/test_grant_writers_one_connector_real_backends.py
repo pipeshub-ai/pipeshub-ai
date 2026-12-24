@@ -131,3 +131,23 @@ async def test_org_grant_replacers_take_turns(graph: Any, sets: tuple[str, str],
             await graph.delete_edges_to(rec, gw.R, gw.P)
             await graph.delete_nodes([rec], gw.R)
         await gw.remove(graph, w)
+
+
+async def test_writers_of_a_connector_with_no_app_document_leave_the_serial_grants(graph: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: ANN401
+    """The connector's app document is gone while its records and grants stay: the writers lock the org's document instead, never nothing."""
+    if "neo4j" in type(graph).__module__:
+        pytest.skip("not applicable on neo4j: a relationship write locks its nodes there")
+    # structure tracking writes the app's document, so with tracking on a batch of a connector with none is refused anyway
+    monkeypatch.setattr(graph_data_store, "scope_fields_enabled", lambda: False)
+    seed = gw.seed
+
+    async def seed_without_app(provider: Any, writers: int, records_each: int) -> gw.World:  # noqa: ANN401
+        w = await seed(provider, writers, records_each)
+        await provider.http_client.execute_aql("FOR d IN apps FILTER d._key == @k REMOVE d IN apps", {"k": w.conn})
+        return w
+    monkeypatch.setattr(gw, "seed", seed_without_app)
+    serial = await gw.run(graph, WRITERS, 10, concurrent=False)
+    together = await gw.run(graph, WRITERS, 10, concurrent=True)
+    assert serial.failures == [] and together.failures == [], together.failures[:2]
+    assert together.comparable() == serial.comparable()
+    assert together.replaced_by_one_writer(), together.grants[together.world.replaced]

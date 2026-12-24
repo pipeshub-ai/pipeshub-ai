@@ -594,11 +594,19 @@ _TEAM_GRANT_ROLE_AQL = aql_team_grant_role("team_grant", "team_member")
 
 _WRITE_CONFLICT_ATTEMPTS = 6
 # The lock document of each node a grant is written into: an app's is itself; a node of a connector's, its app; any other (a team, an agent,
-# a node without a connector), its org's; a node with no document (grants can outlive it), the bound org's.
+# a node without a connector), or a node whose connector has no app document, its org's; a node with no document (grants can outlive it),
+# the bound org's.
 _LOCK_NODES_AQL = """
             LET lock_nodes = (FOR g IN @lock_targets LET t = DOCUMENT(CONCAT(g.c, "/", g.k))
-                              RETURN t == null ? {connectorId: null, orgId: @lock_org}
-                                   : {connectorId: g.c == "apps" ? t._key : t.connectorId, orgId: t.orgId})"""
+                              LET app = t == null ? null : (g.c == "apps" ? t._key : t.connectorId)
+                              LET own_app = app != null AND DOCUMENT(CONCAT("apps/", app)) != null
+                              RETURN {c: g.c, k: g.k, connectorId: own_app ? app : null, orgId: own_app ? null : (t == null ? @lock_org : t.orgId)})"""
+# A grant is never written unlocked: a node none of whose lock documents exists fails the statement (``GraphWriteError``).
+_NO_LOCK = "grant lock: no lock document exists for a node a grant is written into"
+_LOCK_CHECK_AQL = f"""
+            LET lock_missing = (FOR t IN lock_nodes FILTER t.connectorId == null
+                                  FILTER t.orgId == null OR DOCUMENT(CONCAT("organizations/", t.orgId)) == null RETURN CONCAT(t.c, "/", t.k))
+            LET lock_checked = ASSERT(LENGTH(lock_missing) == 0, "{_NO_LOCK}")"""
 # A key-locked document of another stream transaction is refused at once ("timeout waiting to lock key"), never waited for, and a
 # transaction that began before its holder committed can never write it. So a lock lost at a grant is taken first by the task's next
 # transaction (``_LOCKS_LOST``, ``ArangoHTTPProvider._begin_holding``), with jittered waits between fresh tries, as a Neo4j or PostgreSQL
@@ -11962,8 +11970,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         if not targets:
             return "", {}
         # a node without a connector (a team) keeps memberships of every app of its org: its org's document is written, as every reaper does
-        return _LOCK_NODES_AQL + _lock_docs_aql(
-            "UNIQUE(FOR t IN lock_nodes FILTER t.connectorId == null AND t.orgId != null RETURN t.orgId)[* FILTER CURRENT NOT IN @lock_held]",
+        return _LOCK_NODES_AQL + _LOCK_CHECK_AQL + _lock_docs_aql(
+            # through lock_checked, so the check is part of what the statement computes and is not left out as unused
+            "(lock_checked ? UNIQUE(FOR t IN lock_nodes FILTER t.connectorId == null AND t.orgId != null RETURN t.orgId) : [])[* FILTER CURRENT NOT IN @lock_held]",
             "UNIQUE(FOR t IN lock_nodes FILTER t.connectorId != null RETURN t.connectorId)[* FILTER CURRENT NOT IN @lock_held]"), {
             "lock_targets": [{"c": c, "k": k} for c, k in targets], "lock_held": sorted(lock_held or ()), "lock_org": bound_org_id()}
 
@@ -12061,6 +12070,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             out = await self.http_client.execute_aql(f"{head}\n            {rows}\n            RETURN {{rows, locked: APPEND(lock_orgs, lock_apps)}}",
                                                      {**bind_vars, **lock_vars}, txn_id=transaction)
         except Exception as exc:
+            if _NO_LOCK in str(exc):
+                raise GraphWriteError("a grant is not written: none of the lock documents of a node it goes into exists") from exc
             if transaction is not None and _is_write_conflict(exc):
                 await self._note_locks_lost(lock_vars, transaction)
             raise
