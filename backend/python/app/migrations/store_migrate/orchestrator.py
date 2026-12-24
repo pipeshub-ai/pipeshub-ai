@@ -77,6 +77,11 @@ class _Stopped(RuntimeError):
     pass
 
 
+class SwitchOutcomeUnknown(RuntimeError):
+    """The graph switch failed and the run row could not be read to see whether it committed. Nothing is saved over the row:
+    the next leader resumes from it."""
+
+
 class Outcome(StrEnum):
     RETIRED = "retired"
     PAUSED = "paused"                      # waits for the operator's confirmation of the next step
@@ -125,7 +130,7 @@ class DocsStage(Stage, Protocol):
 
     async def flip(self, job: int, gen: int) -> None: ...   # returns once the flip committed
 
-    async def finish_retire(self) -> None: ...
+    async def finish_retire(self) -> None: ...     # idempotent: revokes the old store's write roles, reports writers left
 
 
 def _entering(p: Position) -> dict[str, Any]:
@@ -163,8 +168,12 @@ def _check_row(g: dict[str, Any], p: Position) -> None:
     thaw = g.get("to_thaw", [])
     if not isinstance(thaw, list) or any(not isinstance(name, str) for name in thaw):
         raise TypeError(f"to_thaw is {thaw!r}, not the names of the stages still to thaw")
-    if not isinstance(g.get("block_after", ""), str):
-        raise TypeError(f"block_after is {g.get('block_after')!r}, not the step that used its tries")
+    marker = g.get("block_after")
+    if marker is not None:                      # the step whose last try failed: a step, with its tries spent
+        src, sep, dst = marker.partition(">") if isinstance(marker, str) else ("", "", "")
+        if not sep or src not in State.__members__.values() or dst not in State.__members__.values() \
+                or tries.get(marker, 0) < MAX_TRIES:
+            raise ValueError(f"block_after is {marker!r}, not a step whose {MAX_TRIES} tries are spent")
     until = g.get("window_until")
     if until is not None and (isinstance(until, bool) or not isinstance(until, (int, float))):
         raise TypeError(f"window_until is {until!r}, not a time")
@@ -226,6 +235,10 @@ class Orchestrator:
         if p.state is S.NEEDS_OPERATOR:
             self._run.progress["tries"] = {}
             p = await self._commit(p, move(p, cast("State", p.blocked_at), resume=True))
+            if p.docs_flipped and not p.graph_switched and p.state is not S.FENCED:
+                # Blocked after the docs flip: the graph's fence may have lapsed and come back since its last verify, which a probe
+                # cannot tell. Fence, drain and verify again before the switch.
+                self._run.progress["entering"] = _entering(move(p, S.FENCED))
         p = await self._reconcile(p)
         if "block_after" in self._run.progress and p.state is not S.NEEDS_OPERATOR:   # the undo of a last try, now finished
             p = await self._commit(p, move(p, S.NEEDS_OPERATOR))
@@ -282,6 +295,8 @@ class Orchestrator:
         self._flip_sent = False
         try:
             await self._act(p, nxt, key)
+        except SwitchOutcomeUnknown:
+            raise
         except Exception as e:  # any failed act is recorded and routed by the machine; a crash is not caught
             return await self._failed(p, nxt, key, e)
         if nxt.graph_switched and not p.graph_switched:
@@ -313,10 +328,18 @@ class Orchestrator:
             self._run.note("transition", src=str(p.state), dst=str(nxt.state), at=self._now())
             try:
                 await self._switch_graph(self._run)
-            except Exception:
+            except Exception as e:
+                # The switch and its save commit together, so the row says whether it did, even when the error came after the commit.
+                try:
+                    saved = await self._store.load(self._run)
+                except Exception as le:
+                    raise SwitchOutcomeUnknown("the graph switch failed and the run row could not be read") from le
+                committed = saved.get("graph_switched") is True and saved.get("gen") == self._run.gen
                 self._run.progress.clear()
-                self._run.progress.update(before)
-                raise
+                self._run.progress.update(saved if committed else before)
+                if not committed:
+                    raise
+                self._run.note("switch_reported", error=type(e).__name__, at=self._now())   # committed: kept, not undone
             return
         verb = "thaw" if nxt.state is S.THAWING else "fence" if nxt.state is S.FENCED else _VERB[p.mode][(p.state, nxt.state)]
         for s in stages:
@@ -440,11 +463,12 @@ class Orchestrator:
             await self._sleep(self._retry_every)            # a cut-over still holds it: it flips, retires or thaws itself
             waited += self._retry_every
         if action in (DocsAction.SWITCH_FORWARD, DocsAction.FINISH_RETIRE) and p.state is S.VERIFIED_FINAL:
-            if action is DocsAction.FINISH_RETIRE:
-                try:
-                    await self._docs.finish_retire()
-                except Exception:  # never thaw after the flip: an operator finishes the retire
-                    return await self._commit(p, move(p, S.NEEDS_OPERATOR))
+            # A retired fence does not prove the retire's cleanup (its write roles revoked, its writers reported) ran: the cut-over
+            # marks the store retired first. finish_retire is idempotent, so it runs whenever a run finds the flip already made.
+            try:
+                await self._docs.finish_retire()
+            except Exception:  # never thaw after the flip: an operator finishes the retire
+                return await self._commit(p, move(p, S.NEEDS_OPERATOR))
             self._run.progress.pop("block_after", None)     # the flip committed: the step did not fail
             return await self._commit(p, move(p, S.VERIFIED_FINAL, docs_flipped=True))
         if action in (DocsAction.THAW, DocsAction.NONE):
