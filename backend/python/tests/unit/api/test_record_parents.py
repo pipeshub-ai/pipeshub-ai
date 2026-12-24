@@ -262,13 +262,36 @@ async def test_a_link_the_record_hides_is_its_page_even_for_a_source_that_keeps_
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("connector", sorted(SOURCE_PATH_AS_STORED))
-async def test_a_source_that_keeps_its_links_still_answers_paths_only_up_to_what_the_reader_opens(connector: str) -> None:
-    """One rule for every source: an item can be shared without its folders on any of them (a Nextcloud or Dropbox
-    share, a repository file, a bucket object), so the stored path is rebuilt from the reader's own trail."""
-    told = await _run(_graph({"file"}), _details(connector))
+async def test_a_source_that_keeps_its_links_answers_its_stored_path_only_to_a_reader_of_its_container(connector: str) -> None:
+    """An item can be shared without its folders on any source (a Nextcloud or Dropbox share, a repository file, a
+    bucket object): a reader of the file alone is told a path from their own trail; a reader of the record's
+    container gets the stored path, which some readers open locally."""
+    told = await _run(_graph({"file"}, app_type=connector), _details(connector))
     assert (told["path"], told["localFsRelativePath"]) == ("/", None), told
-    full = await _run(_graph({"file", "visible", "hidden", "root", "drive"}), _details(connector))
+    with_folders = await _run(_graph({"file", "visible", "hidden", "root"}, app_type=connector), _details(connector))
+    # The trail of a reader of every folder but not the drive: no drive, and not the stored path.
+    assert with_folders["path"].endswith("/Hidden Name/Visible") and not with_folders["path"].startswith(("/drive", "/Ops")), with_folders
+    full = await _run(_graph({"file", "visible", "hidden", "root", "drive"}, app_type=connector), _details(connector))
+    assert (full["path"], full["localFsRelativePath"]) == ("/drive/root:/Hidden Name/Visible", "Hidden Name/Visible"), full
+
+
+@pytest.mark.asyncio
+async def test_a_stored_source_name_that_is_not_the_apps_keeps_no_stored_path() -> None:
+    # A record of a OneDrive app that holds a container-level source's name: the app decides, as for the link.
+    full = await _run(_graph({"file", "visible", "hidden", "root", "drive"}), _details(Connectors.NEXTCLOUD.value))
     assert full["path"] == "/Ops Drive/Hidden Name/Visible", full
+
+
+@pytest.mark.asyncio
+async def test_a_hidden_folder_changes_nothing_a_container_level_sources_file_only_reader_is_told() -> None:
+    readable = {"file", "visible", "root"}
+    nextcloud = Connectors.NEXTCLOUD.value
+    with_hidden = await _run(_graph(readable, app_type=nextcloud), _details(nextcloud))
+    details = _details(nextcloud)
+    for holder in (details["record"], details["record"]["fileRecord"]):
+        holder["webUrl"] = holder["webUrl"].replace("Hidden Name/", "")
+    details["record"]["fileRecord"]["path"] = "/drive/root:/Visible"
+    assert with_hidden == await _run(_graph(readable, app_type=nextcloud), details)
 
 
 @pytest.mark.asyncio

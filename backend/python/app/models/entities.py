@@ -99,8 +99,8 @@ def _sources(*names: str) -> frozenset[str]:
 
 
 #: Sources whose access is never finer than the container a record sits in (a bucket, a repository, a collection,
-#: one person's own account), so their source link is answered as stored. Their stored path is not: a record can be
-#: shared without its folders on any source, so every path is rebuilt from the reader's trail
+#: one person's own account), so their source link is answered as stored, and their stored path (which some readers
+#: open locally) to a reader of the record's containers; any other reader gets a path rebuilt from their own trail
 #: (``app/api/record_parents.py``). Not on it: SMB/CIFS (permissions can be set on
 #: each file), GitLab (links carry the group path, and a project member's view of a private parent
 #: group is not proven), the demo fixtures (links are whatever a fixture holds).
