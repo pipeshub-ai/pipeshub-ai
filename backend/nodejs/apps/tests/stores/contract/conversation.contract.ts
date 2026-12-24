@@ -1130,6 +1130,18 @@ export function describeConversationContract(fx: ConversationFixture): void {
       ]);
     });
 
+    it('listAttachmentsAndCitedRecords says who added a file to a question, where it is noted', async () => {
+      const org = fx.newId(), user = fx.newId(), editor = fx.newId();
+      const s = await open(org, user);
+      const [question] = await repo.appendMessages(s._id, org, [{ ...userMsg('q'), attachments: [{ recordId: 'r1' }] } as NewMessage]);
+      const stored = async () => (await repo.listAttachmentsAndCitedRecords(s._id)).at(-1)!;
+      expect(await stored()).to.not.have.property('filesPutBy');
+      await repo.updateUserQueryContent(question!._id, org, s._id, 'edited', { attachments: ['r1', 'r2'].map((recordId) => ({ recordId, recordName: 'f' })), putBy: editor });
+      // Only the added file is noted: one without a note counts for the question's author.
+      expect((await stored()).filesPutBy!.map(({ recordId, userId }) => ({ recordId, userId }))).to.deep.equal([{ recordId: 'r2', userId: editor }]);
+      expect((await repo.listMessages(s._id, { orgId: org })).pop()!.dto).to.not.have.property('filesPutBy');
+    });
+
     it('replaceMessage keeps id and seq; deleteMessages and appendFeedback', async () => {
       const org = fx.newId(), user = fx.newId();
       const s = await open(org, user);
@@ -3140,7 +3152,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
       const own = await open(org, bob), others = await open(org, bob), live = await open(org, bob);
       await repo.setArchived(CHAT, own._id, org, { by: bob });
       await repo.setArchived(CHAT, others._id, org, { by: eve });
-      expect(await repo.transferOwners(org, [own._id, others._id, live._id], bob, ann)).to.equal(3);
+      expect(await repo.transferOwners(org, [own._id, others._id, live._id], bob, ann)).to.have.members([own._id, others._id, live._id]);
       expect(await repo.findById(own._id)).to.include({ userId: ann, initiator: ann, isArchived: true, archivedBy: ann });
       expect((await repo.findById(others._id))!.archivedBy).to.equal(eve);
       expect((await repo.findById(live._id))!.archivedBy ?? null).to.equal(null);
@@ -3161,11 +3173,11 @@ export function describeConversationContract(fx: ConversationFixture): void {
         return chats.some((c) => c.sessionId === chat._id && c.recordIds.includes(recordId));
       };
 
-      expect(await repo.transferOwners(org, [chat._id], bob, ann)).to.equal(1);
+      expect(await repo.transferOwners(org, [chat._id], bob, ann)).to.deep.equal([chat._id]);
       // Ann's own messages: a file of hers, and ids of Bob's files that were never in the chat.
       await repo.appendMessages(chat._id, org, [att('ann-1'), att('bob-3'), await citing('bob-4')]);
       for (const again of [false, true]) {
-        if (again) expect(await repo.transferOwners(org, [chat._id], ann, eve)).to.equal(1);
+        if (again) expect(await repo.transferOwners(org, [chat._id], ann, eve)).to.deep.equal([chat._id]);
         expect(await holds(bob, 'bob-1'), 'attached').to.equal(true);
         expect(await holds(bob, 'bob-2'), 'cited').to.equal(true);
         expect(await holds(bob, 'made', chat._id), 'made in it').to.equal(true);
@@ -3935,7 +3947,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(archived[0]).to.not.have.property('metadata');
       const agentKey = `agent-${fx.newId()}`;
       const agentChat = await open(org, user, { sessionType: 'agent', agentKey });
-      expect(await repo.transferOwners(org, [agentChat._id], user, admin)).to.equal(1);
+      expect(await repo.transferOwners(org, [agentChat._id], user, admin)).to.deep.equal([agentChat._id]);
       expect(await repo.renameSession(agent(agentKey), agentChat._id, org, 'renamed'), 'renamed').to.include({ title: 'renamed' }).and.not.have.property('metadata');
       await repo.setArchived(agent(agentKey), agentChat._id, org, { by: admin });
       const { groups } = await repo.listArchivedAgentGroups({ orgId: org, userId: admin, deletedAgentKeys: null, agentSkip: 0, agentLimit: 10, chatsPerAgent: 3 });

@@ -3838,9 +3838,9 @@ export class PgConversationRepository
     const sid = oidOf(sessionId);
     if (!sid) return [];
     return inUnit(undefined, { write: false }, async (k) => {
-      const { rows } = await k.query<MessageSqlRow>(
+      const { rows } = await k.query<MessageSqlRow & { files_put_by: unknown }>(
         SQL(`/* pipeshub:conversation.attachments_and_cited */ SELECT m.id, m.message_type, m.sender_id, m.author_user_id, m.requested_by,
-            m.attachments, m.citations FROM conversation.chat_messages m
+            m.harness->'filesPutBy' AS files_put_by, m.attachments, m.citations FROM conversation.chat_messages m
           WHERE m.org_id = $1 AND m.session_id = $2::text ORDER BY m.seq`),
         [k.orgId, sid],
       );
@@ -3853,6 +3853,7 @@ export class PgConversationRepository
           ? { authorUserId: r.author_user_id }
           : {}),
         ...(r.requested_by !== null ? { requestedBy: r.requested_by } : {}),
+        ...(r.files_put_by !== null ? { filesPutBy: r.files_put_by } : {}),
         attachments: r.attachments,
         citations: r.citations.map((c) => {
           const d = docs.get(String(c.citationId));

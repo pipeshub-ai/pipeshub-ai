@@ -20,6 +20,7 @@ from app.models.blocks import BlockType
 from app.modules.authz import chat_content_access
 from app.modules.demo_data import access as demo_access
 from app.utils.fetch_full_record import STORAGE_ERROR, UNAVAILABLE
+from app.utils.user_messages import DATABASE_UNREACHABLE
 from tests.support.record_access import InMemoryRecordAccess
 
 if TYPE_CHECKING:
@@ -106,6 +107,14 @@ class TestAccess:
             await _read(request)
         graph.check_access.assert_awaited_once()
         assert fetch.await_args.kwargs["accessible"] == {"r-1"}
+
+    async def test_a_store_that_failed_mid_read_is_a_503_not_no_record(self) -> None:
+        request, _, _ = _request()
+        failed = {"ok": False, "not_available_ids": ["r-1"], "unavailable_reasons": {"r-1": "storage_error"}}
+        with patch.object(route, "_fetch_multiple_records_impl", AsyncMock(return_value=failed)), \
+                pytest.raises(HTTPException) as err:
+            await _read(request)
+        assert (err.value.status_code, err.value.headers) == (503, {"Retry-After": "5"})
 
     async def test_no_access_to_the_thread_record_is_the_same_404(self) -> None:
         request, _, _ = _request(access=False)
@@ -310,8 +319,8 @@ class TestRecordMode:
 
         assert "preparing" not in body
 
-    async def test_a_store_that_failed_is_a_500_not_no_record_found(self) -> None:
-        """The reader answers a failed graph or blob read with a reason, not an exception: it is still a read failure."""
+    async def test_a_store_that_failed_with_no_records_is_the_503_with_the_outage_sentence(self) -> None:
+        """The reader answers a failed graph or blob read with a reason, not an exception: it is still an outage."""
         request, _, _ = _request()
         fetch = AsyncMock(return_value={
             "ok": False, "records": [], "not_indexed_records": {}, "unavailable_reasons": {"r-1": STORAGE_ERROR},
@@ -320,7 +329,7 @@ class TestRecordMode:
         with patch.object(route, "_fetch_multiple_records_impl", fetch), pytest.raises(HTTPException) as err:
             await _read(request)
 
-        assert (err.value.status_code, err.value.detail) == (500, "Failed to fetch record content")
+        assert (err.value.status_code, err.value.detail) == (503, DATABASE_UNREACHABLE)
 
     async def test_a_record_that_is_not_there_still_reads_no_record_found(self) -> None:
         request, _, _ = _request()
@@ -532,9 +541,9 @@ class TestOverHttp:
 
 
 def test_the_spec_documents_both_answers_of_a_record_without_content() -> None:
-    """Node maps the service's 500 to 502. The spec names the 502 of a failed store read on both record routes, and
-    keeps the 200 `No record found` of an indexed record with no stored content: clients, the MCP tool among them,
-    key on that literal."""
+    """The spec names the retryable 503 of a failed store read on both record routes (Node keeps an upstream 503 and its
+    Retry-After), and keeps the 200 `No record found` of an indexed record with no stored content: clients, the MCP
+    tool among them, key on that literal."""
     from pathlib import Path
 
     import yaml
@@ -544,7 +553,9 @@ def test_the_spec_documents_both_answers_of_a_record_without_content() -> None:
     )
     content = spec["paths"]["/connectors/record/{recordId}/content"]["get"]["responses"]
     assert "No record found" in content["200"]["description"]
-    assert "502" in content
+    assert "failed in a store" in content["503"]["description"] and "Retry-After" in content["503"]["headers"]
+    assert "502" not in content
     schema = spec["components"]["schemas"]["GetRecordContentResponseSchema"]["description"]
-    assert "No record found" in schema and "502" in schema
-    assert "502" in spec["paths"]["/connectors/record/{recordId}/blocks/{blockIndex}"]["get"]["responses"]
+    assert "No record found" in schema and "`503`" in schema
+    blocks = spec["paths"]["/connectors/record/{recordId}/blocks/{blockIndex}"]["get"]["responses"]
+    assert "a store failed" in blocks["503"]["description"] and "502" not in blocks

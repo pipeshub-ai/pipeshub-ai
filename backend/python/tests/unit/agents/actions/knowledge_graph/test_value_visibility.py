@@ -177,13 +177,11 @@ def _slow(graph: AsyncMock, monkeypatch: pytest.MonkeyPatch, seconds_per_batch: 
     clock = _Clock()
     monkeypatch.setattr(values, "time", clock)
     monkeypatch.setattr(values, "_CHECK_BATCH", 10)
-    check = graph.filter_accessible_record_ids
 
-    async def costly(record_ids: list[str], *args: object, **kwargs: object) -> set[str]:
+    def charge() -> None:
         clock.now += seconds_per_batch
-        return await check(record_ids, *args, **kwargs)
 
-    graph.filter_accessible_record_ids = costly
+    graph.access.on_batch = charge
     return graph
 
 

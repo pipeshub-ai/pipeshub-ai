@@ -709,6 +709,8 @@ export interface AttachmentsAndCitedRecords {
   senderId?: string;
   authorUserId?: string;
   requestedBy?: string;
+  /** Who put each file there, where it was not the message's author: for the server only, never in an answer. */
+  filesPutBy?: FilePutBy[];
   attachments?: Array<{ recordId?: string }>;
   citations?: Array<{
     citationId?:

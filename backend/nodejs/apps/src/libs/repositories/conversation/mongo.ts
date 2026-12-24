@@ -3188,6 +3188,7 @@ export class MongoConversationRepository implements ConversationRepository {
         senderId: 1,
         authorUserId: 1,
         requestedBy: 1,
+        filesPutBy: 1,
         attachments: 1,
         citations: 1,
       },
