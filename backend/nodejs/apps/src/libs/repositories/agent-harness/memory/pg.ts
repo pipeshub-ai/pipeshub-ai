@@ -26,7 +26,7 @@ const REASON = 'memories';
 
 /**
  * `citing`'s statement: $1 org, $2 record, $3 limit, $4 the last id answered. Equality on `memory_cited_records`' btree
- * (harness_0015), which row security lets the planner use; a containment test over `doc->'citations'` it cannot.
+ * (harness_0017), which row security lets the planner use; a containment test over `doc->'citations'` it cannot.
  */
 export const citingQuery = (after: boolean): string =>
   `/* pipeshub:harness.memories_citing */ SELECT m.doc FROM harness.memory_cited_records r

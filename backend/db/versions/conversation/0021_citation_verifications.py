@@ -2,8 +2,8 @@
 from alembic import op
 from db.lib.run_sql import run_sql
 
-revision = "conversation_0015"
-down_revision = "conversation_0014"
+revision = "conversation_0021"
+down_revision = "conversation_0020"
 branch_labels = None
 depends_on = ("platform_data_0003",)
 older_code_compatible = "adds a table no older code reads or writes, with its own import grants and change-log trigger; no existing table, column, privilege or function changes"

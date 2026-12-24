@@ -26,10 +26,7 @@
  *   words (their messages, inputs and answers) stay.
  */
 import { isChatCitation } from '../../../libs/repositories/conversation/citation-fields';
-import {
-  namesGraphRecord,
-  redactedCitationMetadata,
-} from '../../../libs/repositories/conversation/record-redaction';
+import { namesGraphRecord } from '../../../libs/repositories/conversation/record-redaction';
 import { canonicalJsonBytes } from '../contracts/canonical-json';
 import { inlineContentRef, parseContentRef } from './run-content';
 

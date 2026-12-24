@@ -8,7 +8,7 @@ import {
 /**
  * A citation's verification row (`libs/repositories/citation-verification`), by `<orgId>:<citationId>`. Ids, a status,
  * the source revision, which checks passed and the latest attempt: no text of the citation or its source. The value
- * sets match the PostgreSQL CHECKs (`conversation_0015`).
+ * sets match the PostgreSQL CHECKs (`conversation_0021`).
  */
 export interface ICitationVerification {
   _id: string;
