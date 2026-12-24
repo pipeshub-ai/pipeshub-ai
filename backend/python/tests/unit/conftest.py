@@ -131,6 +131,10 @@ def _toolset_registry_as_found() -> Iterator[None]:
     if registry is not None:
         registry._toolsets.clear()
         registry._toolsets.update(toolsets)
+    # What it said of a tool is remembered for the process: said of a test's registry, it is not true of the next one's.
+    labels = sys.modules.get("app.harness.labels")
+    if labels is not None:
+        labels.derived_output.cache_clear()
 
 
 @pytest.fixture(autouse=True)
