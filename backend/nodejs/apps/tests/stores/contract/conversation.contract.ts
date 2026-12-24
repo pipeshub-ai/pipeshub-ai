@@ -3366,7 +3366,11 @@ export function describeConversationContract(fx: ConversationFixture): void {
         await repo.transferOwners(org, [chat._id], bob, ann);
         expect(JSON.stringify(await detail())).to.not.include('bobs reason');
         expect((await repo.findById(chat._id))!.conversationErrors ?? []).to.deep.equal([]);
+        const summary = async (userId: string) => (await repo.findVisibleSummary(q(org, userId, { id: chat._id })))!;
+        expect((await summary(ann)).failReason).to.equal(undefined);
         await fail('anns reason', ann);
+        expect((await summary(ann)).failReason, 'a list row says why too').to.equal('anns reason');
+        expect(await summary(ann)).to.not.have.property('conversationErrors');
         expect((await detail()).failReason).to.equal('anns reason');
         expect((await repo.findById(chat._id))!.conversationErrors!.map((e) => e.message)).to.deep.equal(['anns reason']);
         await repo.transferOwners(org, [chat._id], ann, bob);

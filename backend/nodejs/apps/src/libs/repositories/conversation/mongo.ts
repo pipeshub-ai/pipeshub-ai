@@ -42,6 +42,7 @@ import {
   HANDED_OVER,
   putByOf,
   whoPutFiles,
+  keepEarlierOwners,
   withoutHandOvers,
   placesOfOthers,
   writerOf,
@@ -554,6 +555,8 @@ const SUMMARY_FIELDS = {
   sharedWith: 1,
   status: 1,
   failReason: 1,
+  // Whose run `failReason` is from, in a chat that was handed over; `summaryOf` takes it off.
+  conversationErrors: { $slice: -1 },
   modelInfo: 1,
   projectId: 1,
   projectVisibility: 1,
@@ -594,6 +597,13 @@ const toRow = (dto: MessageDto): MessageRow => ({ dto });
 /** A session as it leaves the repository: never with its hand-overs. */
 const sessionOfDoc = (doc: unknown): ChatSessionDto =>
   withoutHandOvers(toPlain<ChatSessionDto>(doc));
+
+/** The same of a row read with `SUMMARY_FIELDS`. */
+const summaryOf = (doc: unknown): ChatSessionDto => {
+  const read = sessionOfDoc(doc);
+  const { conversationErrors: _newest, ...summary } = read;
+  return keepEarlierOwners(read, summary as ChatSessionDto);
+};
 
 /** What tells who put a file on a row. */
 const FILE_ROW_FIELDS = {
@@ -1016,7 +1026,7 @@ export class MongoConversationRepository implements ConversationRepository {
       .select(SUMMARY_FIELDS)
       .sort({ createdAt: 1 })
       .limit(50);
-    return docs.map((d) => sessionOfDoc(d));
+    return docs.map((d) => summaryOf(d));
   }
 
   async findForShare(
@@ -1159,7 +1169,7 @@ export class MongoConversationRepository implements ConversationRepository {
       .select(SUMMARY_FIELDS)
       .lean()
       .exec();
-    return row ? withoutHandOvers(toPlain<SessionSummary>(row)) : null;
+    return row ? summaryOf(row) : null;
   }
 
   async listSessions(q: SessionListQuery): Promise<SessionPage> {
