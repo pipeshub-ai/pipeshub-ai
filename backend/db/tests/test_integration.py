@@ -1842,6 +1842,10 @@ KV_MATRIX = [
     ("query", "/services/memory_index/watermark/o1/memory/person/u1", True, False),
     ("kv", "/services/memory_index/watermark/o1/memory/person/u1", False, False),
     ("indexing", "/services/memory_index/watermarkx", False, False), ("indexing", "/services/memory_index/other", False, False),
+    # the attribute catalog's generations and pointers (platform_0027): written by connectors, read by query too; indexing and kv neither
+    ("connectors", "/services/attributeCatalog/v2/o1/jira-1/pointer", True, True), ("query", "/services/attributeCatalog/v2/o1/jira-1/pointer", True, False),
+    *[(r, "/services/attributeCatalog/v2/o1/jira-1/pointer", False, False) for r in ("indexing", "kv")],
+    ("connectors", "/services/attributeCatalogx", True, False),
     *[("kv", k, False, False) for k in ("/services/connectors/c1/config", "/services/oauth/jira", "/services/toolset-instances",
                                         "/services/mcp/credentials/i1/u1", "/services/webSearch", "/services/smtp", "crawl:reconcile:c1",
                                         "state:lock:x:leader", "/services/connectors/c1/metadataSchemas/latest",
@@ -2287,6 +2291,29 @@ def test_platform_0026_downgrades_to_the_matrix_of_platform_0024_and_upgrades_ag
             c.execute(UPSERT, (mark,))
     with _as(cluster, name, "connectors") as c:                                 # and the key fence still
         c.execute(UPSERT, ("/services/keyFence",))
+        c.rollback()
+
+
+def test_platform_0027_downgrades_to_the_matrix_of_platform_0026_and_upgrades_again(kv_db):
+    cluster, name = kv_db
+    url = cluster.url(name, MIGRATE)
+    pointer = "/services/attributeCatalog/v2/o1/jira-1/pointer2"
+    assert run_migrate(url, "downgrade", "platform_0026", PG_MIGRATE_ALLOW_DOWNGRADE="1").returncode == 0
+    _set_mode(cluster, name, True)
+    with _as(cluster, name, "connectors") as c:
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            c.execute(UPSERT, (pointer,))
+    with _as(cluster, name, "connectors") as c:                                  # platform_0024's key fence is kept
+        c.execute(UPSERT, ("/services/keyFence",))
+        c.rollback()
+    with _as(cluster, name, "indexing") as c:                                    # and platform_0026's memory watermarks
+        c.execute(UPSERT, ("/services/memory_index/watermark/o1/memory/person/u3",))
+        c.rollback()
+    _set_mode(cluster, name, False)
+    assert run_migrate(url).returncode == 0
+    _set_mode(cluster, name, True)
+    with _as(cluster, name, "connectors") as c:
+        c.execute(UPSERT, (pointer,))
         c.rollback()
 
 

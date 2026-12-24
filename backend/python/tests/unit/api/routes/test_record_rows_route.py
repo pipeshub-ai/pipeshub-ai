@@ -196,6 +196,41 @@ def _copies(graph: RowsGraph) -> list[str]:
     return asyncio.run(read())
 
 
+LINK_CASES = [
+    ("Drive", "DRIVE", {}, "source"),
+    ("OneDrive", "ONEDRIVE", {}, "page"),  # its links spell the folders above the file
+    ("SharePoint Online", "SHAREPOINT ONLINE", {}, "page"),
+    ("SharePoint Online", "KB", {}, "page"),  # a write put the knowledge base's name over the source's
+    ("Drive", None, {}, "page"),
+    ("Drive", "DRIVE", {"hideWeburl": True}, None),
+]
+
+
+@pytest.mark.parametrize(("app_type", "name", "props", "want"), LINK_CASES)
+def test_a_rows_link_follows_the_link_rule(app_type: str, name: str | None, props: dict[str, Any], want: str | None) -> None:
+    """A source link can spell folders the reader may not read, so a row gives it only for a source that keeps links."""
+    graph = RowsGraph(WORLD)
+    for app in graph.apps.values():
+        app["type"] = app_type
+    for record in graph.records.values():
+        record.update(connectorName=name, **props)
+    rows = _post(_client(graph), "session", {"columns": ["webUrl"], "limit": 200}).json()["rows"]
+    assert rows
+    for row in rows:
+        rid = row["recordId"]
+        assert row["webUrl"] == {"source": graph.records[rid]["webUrl"], "page": f"/record/{rid}", None: None}[want]
+
+
+def test_a_row_whose_app_the_store_does_not_answer_gives_the_records_page() -> None:
+    graph = RowsGraph(WORLD, faults=["get_document"])
+    for app in graph.apps.values():
+        app["type"] = "Drive"
+    for record in graph.records.values():
+        record["connectorName"] = "DRIVE"
+    rows = _post(_client(graph), "session", {"columns": ["webUrl"], "limit": 200}).json()["rows"]
+    assert rows and all(row["webUrl"] == f"/record/{row['recordId']}" for row in rows)
+
+
 FAULTS = ["get_user_by_user_id", "get_knowledge_hub_access_v3", "record_filter_readable", "get_vrid_copies", "check_access_rows",
           "get_records_by_record_ids", "get_org_apps"]
 
