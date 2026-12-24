@@ -14,6 +14,7 @@ on:
       - 'main'
     paths:
       - 'backend/python/app/migrations/graph_to_pg/**'
+      - 'backend/python/app/services/graph_db/memory_collections.py'
       - 'backend/python/app/migrations/code_path_scope_migration.py'
       - 'backend/python/tests/integration/graph_to_pg/**'
       - 'backend/python/app/services/graph_db/postgres/**'
@@ -76,7 +77,6 @@ jobs:
     env:
       NEO4J_IT_URI: bolt://localhost:17690
       NEO4J_IT_PASSWORD: graph-migrate-pass
-      NEO4J_IT_CONTAINER: ${{ job.services.neo4j.id }}
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -106,6 +106,9 @@ jobs:
 
       - name: Copy tests (Neo4j)
         working-directory: backend/python
+        env:
+          # the job context is only available to steps, not to the job's own env
+          NEO4J_IT_CONTAINER: ${{ job.services.neo4j.id }}
         run: |
           PG_PORT="$("$GITHUB_WORKSPACE/scripts/ensure_pg_cluster.sh" "${{ matrix.pg }}")"
           eval "$(PG_ADMIN_URL="postgresql://postgres@127.0.0.1:${PG_PORT}/postgres" PREPARE_PG_PYTHON="$RUNNER_TEMP/migrate-venv/bin/python" "$GITHUB_WORKSPACE/scripts/prepare_pg_test_db.sh")"
