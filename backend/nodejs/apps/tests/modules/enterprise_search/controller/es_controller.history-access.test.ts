@@ -254,11 +254,16 @@ describe('the history a turn sends the AI service follows what its asker can ope
       const flow = flowNamed(base)
       const prepare = (store: InMemoryChatStore): Prepared => {
         const prepared = flow.prepare(store)
-        const body = { ...prepared.body, appliedFilters: { apps: [], kb: [] }, filters: { apps: [], kb: ['kb-sent', 'kb-closed'] } }
+        const body = {
+          ...prepared.body,
+          appliedFilters: { apps: [], kb: [] },
+          filters: { apps: [], kb: ['kb-sent', 'kb-closed'] },
+          recordIds: ['rec-closed'],
+        }
         return { ...prepared, body }
       }
       const { run } = await send({ ...flow, prepare }, ['kb-sent'])
-      expect(run.answer()?.sourcesGiven).to.deep.include({ picked: ['kb-sent'], unopened: ['kb-closed'] })
+      expect(run.answer()?.sourcesGiven).to.deep.include({ picked: ['kb-sent'], unopened: ['kb-closed', 'rec-closed'] })
     })
   }
 
@@ -268,7 +273,7 @@ describe('the history a turn sends the AI service follows what its asker can ope
       [['kb-stored', 'kb-both'], ['kb-sent']],
       [[], ['kb-both', 'kb-sent']],
     ] as const) {
-      const flow = withHistory(flowNamed('regenerateAnswers'), {}, { filters: { apps: [], kb: ['kb-both', 'kb-sent'] } })
+      const flow = withHistory(flowNamed('regenerateAnswers'), {}, { filters: { apps: [], kb: ['kb-both'] }, recordIds: ['kb-sent'] })
       const prepare = (store: InMemoryChatStore): Prepared => {
         const prepared = flow.prepare(store)
         if (stored.length > 0) store.messages.at(-2)?.set('appliedFilters', { kb: stored.map(pick) })

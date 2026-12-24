@@ -400,6 +400,21 @@ describe("the harness's checks of a person's own answers", () => {
         expect(await given({ picks: hidden })).to.deep.equal({ ...NONE, picked: ['kb-2'], unopened: ['kb-1'] })
       })
 
+      it('so does a record named beside the filters', async () => {
+        readable = []
+        rows = []
+        const named = { appliedFilters: { kb: [] }, filters: {}, recordIds: ['rec-9'] }
+        expect(await given({ sessionId: undefined, picks: named })).to.deep.equal({ ...NONE, unopened: ['rec-9'] })
+      })
+
+      it("an agent's own source its question shows as not named by its asker does not count", async () => {
+        readable = []
+        rows = []
+        const node = { id: 'folder-1', name: 'Plans', nodeType: 'folder', mentioned: false }
+        const own = { appliedFilters: { kb: [], recordGroups: [node] }, filters: { kb: [], recordGroups: ['folder-1'] } }
+        expect(await given({ sessionId: undefined, agentKey: 'agent-1', picks: own })).to.deep.equal(NONE)
+      })
+
       it('a regenerate goes by what its stored question picked', async () => {
         const appliedFilters = { kb: [{ id: 'kb-1', name: 'Plans', nodeType: 'kb' }] }
         rows = [ask(1, 'budget?', { appliedFilters }), answer(2, 'Nothing found.', { sourcesRead: NONE, sourcesGiven: { ...NONE, unopened: ['kb-1'] } })]
