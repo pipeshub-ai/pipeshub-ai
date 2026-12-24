@@ -1496,7 +1496,9 @@ export interface ConversationRepository {
   ): Promise<number>;
   /**
    * Rewrites a stored `user_query` row of the session (an edited question): only `content`, and `attachments` when given
-   * (omitted keeps the stored files); stamped. Mentions and seq stay. Null when the id is not a live question of that session.
+   * (omitted keeps the stored files); stamped. Mentions and seq stay. When the text changes, `saidBy` is whose words it
+   * holds now, for the memory parts registry only (null: the row names nobody; omitted: as it was). Null when the id is
+   * not a live question of that session.
    */
   updateUserQueryContent(
     messageId: string,
@@ -1505,6 +1507,7 @@ export interface ConversationRepository {
     content: string,
     attachments?: IChatAttachmentRef[],
     tx?: Tx,
+    saidBy?: string | null,
   ): Promise<MessageDto | null>;
   /**
    * Records one user's feedback, replacing the entry the same `feedbackProvider` gave before; not stamped (a reader

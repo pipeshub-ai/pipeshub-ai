@@ -153,6 +153,10 @@ function editFlow(options: {
 const lastQuestion = (run: Awaited<ReturnType<typeof startStream>>) =>
   run.messages().filter((m) => m.messageType === 'user_query').at(-1)?.content
 
+/** Whose words the last question holds, for the memory parts registry. */
+const lastQuestionSaidBy = (run: Awaited<ReturnType<typeof startStream>>) =>
+  (run.messages().filter((m) => m.messageType === 'user_query').at(-1)?.metadata as { partAuthorId?: string } | undefined)?.partAuthorId
+
 const filesOf = (row: Record<string, unknown> | undefined): string[] =>
   ((row?.attachments as Array<{ recordId: string }> | undefined) ?? []).map((file) => file.recordId)
 const lastQuestionFiles = (run: Awaited<ReturnType<typeof startStream>>) =>
@@ -189,6 +193,7 @@ describe('es_controller editing the last question', () => {
     expect(run.ai.streamCalls[0]?.url).to.equal('http://ai.test/api/v1/chat/stream')
     expect(JSON.stringify(run.ai.streamCalls[0])).to.contain('What changed in v2?')
     expect(lastQuestion(run)).to.equal('What changed in v2?')
+    expect(lastQuestionSaidBy(run)).to.equal(String(OWNER))
     expect(run.answer()?.content).to.equal('Two things.')
   })
 
@@ -1046,6 +1051,7 @@ describe('es_controller editing the last question', () => {
       await end(run)
 
       expect(lastQuestion(run)).to.equal(FIRST_QUESTION)
+      expect(lastQuestionSaidBy(run)).to.equal(undefined)
       expect(lastQuestionFiles(run)).to.deep.equal(['rec-a'])
       expect(run.conversation().title).to.equal(FIRST_QUESTION)
       // The error saved after it must not carry the edited title either.

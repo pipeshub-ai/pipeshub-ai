@@ -4,6 +4,7 @@
  * own row writes (`setMessageFields`) come through here.
  */
 import mongoose, { ClientSession, QueryFilter, UpdateQuery } from 'mongoose';
+import { PART_AUTHOR_FIELD } from '../../../../modules/agent-harness/domain/memory-parts';
 import { ChatSession } from '../../../../modules/enterprise_search/schema/chat.session.schema';
 import {
   ChatSessionMessage,
@@ -491,7 +492,10 @@ const textAfter = (
   return draft;
 };
 
-/** Rewrites a question's text (and its files, when given), stamped; a removed row is never matched. */
+/**
+ * Rewrites a question's text (and its files, when given), stamped; a removed row is never matched. New text is `saidBy`'s
+ * words for the memory parts registry (null: the row names nobody; omitted: as it was).
+ */
 export async function rewriteQuestion(
   messageId: string,
   orgId: string,
@@ -500,6 +504,7 @@ export async function rewriteQuestion(
   attachments: unknown,
   tx?: Tx,
   onRewritten?: (textChanged: boolean) => void,
+  saidBy?: string | null,
 ): Promise<MessageDto | null> {
   const session = sessionOf(tx);
   // Only a session of the org takes the stamp: an id from elsewhere changes nothing.
@@ -522,6 +527,14 @@ export async function rewriteQuestion(
     changeRev,
     ...(attachments ? { attachments } : {}),
   };
+  const note = `metadata.${PART_AUTHOR_FIELD}`;
+  // A field cannot be set inside a stored null.
+  if (saidBy)
+    await ChatSessionMessage.updateOne(
+      { ...question, metadata: { $type: 'null' } },
+      { $set: { metadata: {} } },
+      { session },
+    );
   // New text is a new version; the same text written again (with new files, say) keeps the one it has. Without a
   // transaction the text can change between the two tries, so they are tried again.
   for (let attempt = 1; ; attempt += 1) {
@@ -541,7 +554,11 @@ export async function rewriteQuestion(
     };
     const rewritten: unknown = await ChatSessionMessage.findOneAndUpdate(
       { ...question, $expr: { $not: [same] } },
-      { $set, $inc: { contentRev: 1 } },
+      {
+        $set: saidBy ? { ...$set, [note]: saidBy } : $set,
+        ...(saidBy === null ? { $unset: { [note]: 1 } } : {}),
+        $inc: { contentRev: 1 },
+      },
       { returnDocument: 'after', session },
     );
     const updated: unknown =

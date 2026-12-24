@@ -368,9 +368,14 @@ export class PartIngestion {
             sessionId,
             candidates.filter((id) => !leftOutHere.has(id)),
           )),
-          ...w.holders
-            .filter((h) => leftOutHere.has(h.messageId))
-            .map((h) => h.messageId),
+          ...(await this.stillLeftOut(
+            orgId,
+            w.state,
+            erased,
+            w.holders
+              .filter((h) => leftOutHere.has(h.messageId))
+              .map((h) => h.messageId),
+          )),
         ];
         const removed =
           gone.length === 0
@@ -515,6 +520,26 @@ export class PartIngestion {
       await this.registry.setSessionState(orgId, sessionId, want);
       last = want;
     }
+  }
+
+  /**
+   * Of the rows this sync left out, those that still are: an edit since says whose words a row holds now, and the edit's
+   * own sync registers it.
+   */
+  private async stillLeftOut(
+    orgId: string,
+    state: SessionState,
+    erased: ReadonlySet<string>,
+    ids: readonly string[],
+  ): Promise<string[]> {
+    if (ids.length === 0) return [];
+    const now = new Set<string>();
+    for (const v of await this.conversations.currentPartVersions(orgId, ids)) {
+      if (v.removed) continue;
+      const r = registrationFrom(v, state, undefined);
+      if (r !== null && !erased.has(r.part.authorId)) now.add(v.messageId);
+    }
+    return ids.filter((id) => !now.has(id));
   }
 
   /** Of `ids`, the rows the store no longer has live in this conversation (deleted, retired, or never a part). */

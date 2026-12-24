@@ -217,8 +217,8 @@ const timeOf = (value: PartSource['createdAt']): number | null => {
 
 /**
  * The registration of one stored message, or null when it is not a part (another type, another member's copied turn,
- * no timestamp, a copy that does not say whose it is). The author is the speaker the row names (a harness row's sender, a question's author, an answer's
- * requester); a row that names none keeps the author it was first registered with (`state.registeredAuthor`), and only
+ * no timestamp, a copy that does not say whose it is). The author is the speaker the row names (a harness row's sender, a
+ * question's author, an answer's requester; a copy's note before these); a row that names none keeps the author it was first registered with (`state.registeredAuthor`), and only
  * at its first registration is it the conversation's owner, so an owner hand-over re-keys nothing.
  */
 export function registrationOf(
@@ -242,10 +242,14 @@ export function registrationOf(
   const saidAt = timeOf(message.createdAt);
   if (saidAt === null) return null;
   const speaker: PartSpeaker = kind === 'user' ? 'user' : 'assistant';
-  const named =
+  const byFields =
     message.senderId ??
-    (kind === 'user' ? message.authorUserId : message.requestedBy) ??
-    copiedAuthorOf(message);
+    (kind === 'user' ? message.authorUserId : message.requestedBy);
+  // In a copy the note says it: its other fields can name who copied it (a card's answer does).
+  const named =
+    message.copied === true
+      ? (copiedAuthorOf(message) ?? byFields)
+      : (byFields ?? copiedAuthorOf(message));
   // Whose words it holds is not known, and a wrong author is worse than none: also what it was registered with goes.
   if (named === undefined && message.copied === true) return null;
   const authorId = named ?? state.registeredAuthor ?? ownerId;

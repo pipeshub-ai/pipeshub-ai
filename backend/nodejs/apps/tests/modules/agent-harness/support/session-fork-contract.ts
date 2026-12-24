@@ -804,9 +804,9 @@ export function describeSessionForkContract<Tx>(
         ]);
         expect(messages[1]!.citations.map((c) => (c.data?.metadata as { recordId?: string }).recordId)).to.deep.equal(['rec-A']);
         expect(messages.every((m) => m.senderId === null)).to.equal(true);
-        // Alice's copied turn stays hers in the parts registry (review #8109); Bob's own turn needs no author.
+        // Alice's copied turn stays hers in the parts registry (review #8109), and Bob's says that it is his.
         if (capabilities.keepsPartAuthor) {
-          expect(messages.map((m) => m.partAuthorId)).to.deep.equal([s.alice, s.alice, undefined, undefined, undefined, undefined]);
+          expect(messages.map((m) => m.partAuthorId)).to.deep.equal([s.alice, s.alice, undefined, undefined, s.bob, s.bob]);
         }
         expect(world.records.queries.every((q) => q.authorization === bearer(s.bob))).to.equal(true);
         const dump = JSON.stringify(messages);

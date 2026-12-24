@@ -2626,6 +2626,7 @@ export class MongoConversationRepository implements ConversationRepository {
     content: string,
     attachments?: IChatAttachmentRef[],
     tx?: Tx,
+    saidBy?: string | null,
   ): Promise<MessageDto | null> {
     return inChangeUnit(tx, async (unit) => {
       const text = { changed: false };
@@ -2637,6 +2638,7 @@ export class MongoConversationRepository implements ConversationRepository {
         attachments,
         unit,
         (changed) => (text.changed = changed),
+        saidBy,
       );
       if (updated && text.changed) await this.rewritten(orgId, updated, unit);
       return updated;
@@ -4321,6 +4323,8 @@ export class MongoConversationRepository implements ConversationRepository {
           orgId: oid(orgId),
           sessionId: { $in: oids(ids) },
           senderId: null,
+          // An older copy that names nobody: whose words it holds is not known, so not the leaving owner's either.
+          copied: { $ne: true },
           'metadata.partAuthorId': null,
           $or: [
             { messageType: 'user_query', authorUserId: null },

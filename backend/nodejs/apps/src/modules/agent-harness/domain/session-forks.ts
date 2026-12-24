@@ -61,6 +61,8 @@ export interface ForkSourceMessage {
   fields: ForkedMessageFields;
   /** A durable run's answer: its turn's label (P2.5a); absent: unlabelled. */
   label?: TurnLabel | null;
+  /** Itself a copy: one that names nobody was made before copies kept who said them. */
+  copied?: boolean;
 }
 
 export interface ForkedMessage {
@@ -110,8 +112,9 @@ function withPeopleOfSenderOnly(
 
 /**
  * A copied turn keeps who said it for the parts registry only (`metadata.partAuthorId`): the copy is the same part as
- * the original, the fork owner's memory never takes another member's as theirs, and erasing that member reaches it. The fields a reader is judged by (`senderId`, `authorUserId`,
- * `requestedBy`) stay unset, so the forker still reads the copy as a turn of their own conversation.
+ * the original, the fork owner's memory never takes another member's as theirs, and erasing that member reaches it. An
+ * older copy that names nobody stays so: whose words it holds is not known. The fields a reader is judged by (`senderId`,
+ * `authorUserId`, `requestedBy`) stay unset, so the forker still reads the copy as a turn of their own conversation.
  */
 const recordedAuthor = (fields: ForkedMessageFields): string | undefined => {
   const value = fields.metadata?.[PART_AUTHOR_FIELD];
@@ -120,16 +123,16 @@ const recordedAuthor = (fields: ForkedMessageFields): string | undefined => {
 
 function withPartAuthor(
   fields: ForkedMessageFields,
-  authorId: string,
+  authorId: string | undefined,
 ): ForkedMessageFields {
-  return {
-    ...fields,
-    metadata: {
-      ...fields.metadata,
-      // An author already recorded (a hand-over) stays: the conversation's owner then is not who said it.
-      [PART_AUTHOR_FIELD]: recordedAuthor(fields) ?? authorId,
-    },
-  };
+  // An author already recorded (a hand-over) stays: the conversation's owner then is not who said it.
+  const saidBy = recordedAuthor(fields) ?? authorId;
+  return saidBy === undefined
+    ? fields
+    : {
+        ...fields,
+        metadata: { ...fields.metadata, [PART_AUTHOR_FIELD]: saidBy },
+      };
 }
 
 /**
@@ -158,7 +161,7 @@ export function forkTranscript(
       citations: message.citations,
       fields: withPartAuthor(
         withPeopleOfSenderOnly(message, forkerId, ownerId),
-        message.senderId ?? ownerId,
+        message.senderId ?? (message.copied === true ? undefined : ownerId),
       ),
       foreignTurn: false,
       ...(own(message) ? {} : { passed: true }),

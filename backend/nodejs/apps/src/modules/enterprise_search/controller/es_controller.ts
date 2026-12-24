@@ -3254,6 +3254,7 @@ async function regenerateAnswersInternal(
         existingConversation.orgId,
         session,
         editedAttachments,
+        String(userId),
       );
       if (!editedRow) {
         throw new InternalServerError('Failed to save the edited question');
@@ -3279,6 +3280,8 @@ async function regenerateAnswersInternal(
             existingConversation._id,
             existingConversation.orgId,
             session,
+            undefined,
+            userQuery.metadata?.partAuthorId ?? null,
           );
         } catch (err: unknown) {
           logger.error('Failed to put the original answers back', {
@@ -3299,6 +3302,7 @@ async function regenerateAnswersInternal(
           existingConversation.orgId,
           session,
           editedAttachments ? (shownQuestion.attachments ?? []) : undefined,
+          shownQuestion.metadata?.partAuthorId ?? null,
         );
       } catch (err: unknown) {
         logger.error('Failed to put the original question back', {
@@ -3558,6 +3562,8 @@ async function regenerateAnswersInternal(
               existingConversation._id,
               existingConversation.orgId,
               session,
+              undefined,
+              String(userId),
             );
             if (!answersRow) {
               throw new InternalServerError(

@@ -254,6 +254,7 @@ const WRITTEN_ROWS = new Set(['user_query', 'note']);
 function withOwnAuthor(
   message: IMessage,
   authorId: string | undefined,
+  source: ReaderRow,
 ): IMessage {
   if (authorId === undefined)
     return message.sourcesRead == null
@@ -264,10 +265,11 @@ function withOwnAuthor(
             message.sourcesRead,
           ) as IMessage['sourcesRead'],
         };
-  // A former owner's question reads as the owner's without an author too, and naming one would claim its words.
-  const formerOwner = message.metadata?.partAuthorId;
+  // A question that is a former owner's, or an older copy's that says nobody's, reads as the owner's without an author
+  // too, and naming one would claim its words.
+  const saidBy = message.metadata?.partAuthorId ?? saidByOf(source, authorId);
   return WRITTEN_ROWS.has(message.messageType) &&
-    (formerOwner == null || formerOwner === authorId || answersACard(message))
+    (saidBy === authorId || answersACard(message))
     ? { ...message, authorUserId: authorId }
     : message;
 }
@@ -291,6 +293,20 @@ function withPartAuthor(
     metadata: { ...message.metadata, [PART_AUTHOR_FIELD]: saidBy },
   };
 }
+
+/**
+ * Who said a row that is copied on, for `withPartAuthor`; undefined: not known. A row that names nobody is the owner's,
+ * unless it is a copy itself: one made before copies kept who said them does not say whose words it holds.
+ */
+const saidByOf = (
+  row: ReaderRow,
+  ownerId: string | undefined,
+): string | undefined =>
+  rowAuthorOf(
+    row,
+    idOfValue(row.senderId) ??
+      ((row as { copied?: unknown }).copied === true ? undefined : ownerId),
+  );
 
 /** The forker's own row: theirs by its author or asker, and, for a turn named only by `senderId`, by its sender. */
 const isForkersOwn = (
@@ -708,8 +724,9 @@ export async function copySessionUpToMessage(
                   isForkersOwn(row as ReaderRow, ownerId, userId)
                     ? userId
                     : undefined,
+                  row as ReaderRow,
                 ),
-                rowAuthorOf(row as ReaderRow, ownerId || undefined),
+                saidByOf(row as ReaderRow, ownerId || undefined),
               ),
               userId,
             ),
@@ -1025,6 +1042,7 @@ const copyOf = (
         stripMessageForCopy(row.dto as unknown as Record<string, unknown>),
       ),
       authorId,
+      row.dto,
     ),
     saidBy,
   ) as unknown as NewMessage;
@@ -1065,7 +1083,8 @@ const compareCopyOf =
         ) as unknown as typeof shown.dto,
       },
       theirs ? undefined : userId,
-      asker,
+      // What stands for another person's answer to a card is nobody's words.
+      theirs && answersACard(dto) ? undefined : saidByOf(dto, ownerId),
     );
   };
 
@@ -1333,7 +1352,7 @@ export async function replaceTurnWithBranch(
               copyOf(
                 r,
                 isOwnersRow(r.dto, branch.userId) ? branch.userId : undefined,
-                rowAuthorOf(r.dto as unknown as ReaderRow, branch.userId),
+                saidByOf(r.dto as unknown as ReaderRow, branch.userId),
               ) as unknown as IMessage,
               copies,
             ) as unknown as NewMessage,

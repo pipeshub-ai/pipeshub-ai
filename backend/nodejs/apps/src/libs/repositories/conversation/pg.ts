@@ -3239,6 +3239,7 @@ export class PgConversationRepository
     content: string,
     attachments?: IChatAttachmentRef[],
     tx?: Tx,
+    saidBy?: string | null,
   ): Promise<MessageDto | null> {
     const mid = oidOf(messageId);
     const sid = oidOf(sessionId);
@@ -3262,7 +3263,10 @@ export class PgConversationRepository
       >(
         SQL(`/* pipeshub:conversation.update_user_query */ UPDATE conversation.chat_messages m SET content = $4,
             attachments = COALESCE($5::jsonb, m.attachments), updated_at = $6, change_rev = $7,
-            content_rev = CASE WHEN m.content IS DISTINCT FROM $4 THEN COALESCE(m.content_rev, 0) + 1 ELSE m.content_rev END
+            content_rev = CASE WHEN m.content IS DISTINCT FROM $4 THEN COALESCE(m.content_rev, 0) + 1 ELSE m.content_rev END,
+            metadata = CASE WHEN NOT $8::boolean OR m.content IS NOT DISTINCT FROM $4 THEN m.metadata
+              WHEN $10::text IS NULL THEN m.metadata - $9::text
+              ELSE COALESCE(m.metadata, '{}'::jsonb) || jsonb_build_object($9::text, $10::text) END
           WHERE m.org_id = $1 AND m.id = $2::text AND m.session_id = $3::text AND m.message_type = 'user_query'
             AND @{LIVE} RETURNING @{M}, m.content_rev AS content_rev_after`),
         [
@@ -3281,6 +3285,9 @@ export class PgConversationRepository
             : null,
           new Date(),
           changeRev,
+          saidBy !== undefined,
+          PART_AUTHOR_FIELD,
+          saidBy ?? null,
         ],
       );
       if (!rows[0]) return null;
@@ -4956,12 +4963,13 @@ export class PgConversationRepository
       );
       if (rows.length === 0) return 0;
       // Who wrote the turns that name no author, kept for the memory parts registry only: once the owner changes, nothing
-      // else says it (their text, revision and readers do not change).
+      // else says it (their text, revision and readers do not change). Not an older copy that names nobody: whose words it
+      // holds is not known, so not the leaving owner's either.
       await k.query(
         `/* pipeshub:conversation.transfer_owners_part_authors */ UPDATE conversation.chat_messages m
             SET metadata = COALESCE(m.metadata, '{}'::jsonb) || jsonb_build_object($4::text, $3::text)
           WHERE m.org_id = $1 AND m.session_id = ANY($2::text[]) AND m.sender_id IS NULL
-            AND m.metadata->>$4::text IS NULL
+            AND m.metadata->>$4::text IS NULL AND (m.harness->>'copied') IS DISTINCT FROM 'true'
             AND ((m.message_type = 'user_query' AND m.author_user_id IS NULL)
                  OR (m.message_type = 'bot_response' AND m.requested_by IS NULL))`,
         [k.orgId, rows.map((r) => r.id), from, PART_AUTHOR_FIELD],

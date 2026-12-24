@@ -539,7 +539,7 @@ export const updateMessageById = async (
  * Rewrite a stored `user_query` row, used when the user edits the last question and regenerates its answer. Only
  * `content` changes, and `attachments` when the edit replaced them (omitted keeps the stored files); mentions and seq
  * stay as they were. Scoped to the conversation, so an id from anywhere else matches nothing. The row gets a fresh
- * change stamp, so a reader that already holds it learns of the edit.
+ * change stamp, so a reader that already holds it learns of the edit. `saidBy`: who wrote the new text.
  */
 export const updateUserQueryContent = (
   messageId: { toString(): string } | string,
@@ -548,6 +548,7 @@ export const updateUserQueryContent = (
   orgId: { toString(): string } | string,
   tx?: Tx | null,
   attachments?: IChatAttachmentRef[],
+  saidBy?: string | null,
 ): Promise<MessageDto | null> =>
   getConversationRepository().updateUserQueryContent(
     String(messageId),
@@ -556,6 +557,7 @@ export const updateUserQueryContent = (
     content,
     attachments,
     tx ?? undefined,
+    saidBy,
   );
 
 export const hasAskUserQuestionTool = (msg: IMessage | undefined): boolean =>
