@@ -3338,10 +3338,27 @@ class TestChecklistAudit:
         self.edit_when_listed(server, "Docs", lambda: server.delete("Docs"))
         due_for_full_listing(store)
 
-        assert await sync(connector)
+        await sync(connector)
+        # A search by ID that misses it can't tell a deletion from storage that is unavailable.
+        assert {"Docs", "Reports", "q1.pdf", "notes.txt"} <= db.names(), "kept while that can't be told"
 
-        assert not {"Docs", "Reports", "q1.pdf", "notes.txt"} & db.names(), "confirmed gone by its ID"
+        await sync(connector)
+        assert not {"Docs", "Reports", "q1.pdf", "notes.txt"} & db.names(), "its deletion comes in by the feed"
         assert {"cat.png", "readme.txt"} <= db.names()
+
+    async def test_a_subfolder_the_walk_loses_to_unavailable_storage_keeps_its_root_owed(
+            self, server, db, store) -> None:
+        # "Handover" is seen inside a folder that came in, then moves into storage that is
+        # unavailable before it is listed: the search by ID leaves it out, so it is not a deletion.
+        connector = await synced(server, db, store)
+        handover = server.move_in("Docs/Handover", {"Inner/plan.txt": b"plan"})
+        self.edit_when_listed(server, "Docs/Handover/Inner", lambda: server.move("Docs/Handover/Inner", "Offline/Inner"))
+        server.unavailable.add("Offline/Inner")
+
+        await sync(connector)
+
+        owed = set(zip(store.checkpoint().get("pending_subtrees", []), store.checkpoint().get("pending_subtree_ids", [])))
+        assert handover.file_id in {i for _, i in owed}, "not finished while a folder inside it is unaccounted for"
 
     async def test_a_change_inside_an_unavailable_mount_is_held_not_saved_as_minus_one(self, server, db, store) -> None:
         server.add_file("Mount/inside.txt", b"v1")

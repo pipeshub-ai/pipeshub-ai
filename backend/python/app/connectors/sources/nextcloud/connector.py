@@ -1411,9 +1411,9 @@ class NextcloudConnector(BaseConnector):
         and the subfolders that could not be read (path in the home -> why).
 
         One Depth 1 PROPFIND per folder, LISTING_CONCURRENCY at a time, so no answer holds more
-        than one folder and there is no depth limit. A subfolder deleted while the walk runs is
-        left out, one that moved is listed where it now is, and one Nextcloud answers for with an
-        error or file id -1 (storage that is unavailable) goes in the unread folders. Any other
+        than one folder and there is no depth limit. A subfolder that moved while the walk runs is
+        listed where it now is. One that can't be found again, or that Nextcloud answers for with
+        an error or file id -1 (storage that is unavailable), goes in the unread folders. Any other
         failure raises (FileNotFoundError when ``path`` itself is gone).
         """
         top = await self._list_folder(user_id, path)
@@ -1432,9 +1432,6 @@ class NextcloudConnector(BaseConnector):
                 for folder, children in zip(chunk, answers):
                     if isinstance(children, str):
                         unread["/" + path_inside_user_home(folder.get("path", ""), user_id)] = children
-                        continue
-                    if not children:
-                        entries.remove(folder)
                         continue
                     level.extend(self._add_readable(children, entries, unread, user_id, seen))
         return entries, unread
@@ -1461,8 +1458,7 @@ class NextcloudConnector(BaseConnector):
         return folders
 
     async def _list_subfolder(self, user_id: str, folder: dict) -> list[dict] | str:
-        """A subfolder's listing (from where it now is, if it moved), [] when Nextcloud confirms
-        it gone, or why Nextcloud would not list it."""
+        """A subfolder's listing (from where it now is, if it moved), or why Nextcloud would not list it."""
         try:
             listing = await self._list_folder(user_id, path_inside_user_home(folder.get("path", ""), user_id))
             file_id = str(folder.get("file_id") or "")
@@ -1476,17 +1472,22 @@ class NextcloudConnector(BaseConnector):
 
     async def _list_moved_folder(self, user_id: str, folder: dict) -> list[dict]:
         """The listing of a folder whose listed path now 404s or holds another folder, taken
-        where it now is; [] once a lookup by ID confirms it gone. Raises when neither can be told.
+        where it now is. Raises when it can't be found, so the folder counts as unread.
 
         A 404 alone can't tell a rename from a deletion, and read as a deletion it would remove
-        everything stored below a folder renamed while the drive was listed. The folder's own
-        entry is updated in place, so it is saved where it now is.
+        everything stored below a folder renamed while the drive was listed. A search by ID that
+        misses it can't tell either: storage that is unavailable is left out of the search. Left
+        unread, a folder that was deleted is gone from the next listing of its parent, and its
+        deletion comes in through the activity feed. The folder's own entry is updated in place,
+        so it is saved where it now is.
         """
         path = path_inside_user_home(folder.get("path", ""), user_id)
         file_id = str(folder.get("file_id") or "")
         found, href = await self._find_in_nextcloud_by_id(file_id) if file_id else (None, "")
         if found is False:
-            return []
+            raise NextcloudSyncError(
+                f"/{path} left its path while the drive was listed, and the search by ID does not find it"
+            )
         if not found:
             raise NextcloudSyncError(
                 f"/{path} moved or was deleted while the drive was listed, and it could not be looked up by ID"
