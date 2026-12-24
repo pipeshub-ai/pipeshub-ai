@@ -11,6 +11,11 @@
 #   --project the project at DIR (backend/python) after its dependencies, --editable as an editable install
 #   PIP_ARGS  passed to every pip call, e.g. -- --dry-run --report out.json
 #
+# In GitHub Actions the runtime and dev sets are installed by uv, itself installed by pip from its hashed entry in
+# tools.lock: the same locks, files and sha256 checks, unpacked in parallel (pip unpacks one wheel at a time, about
+# two of the three and a half minutes a job spent here). Image builds and local installs use pip, as does any call
+# with PIP_ARGS. INSTALL_WITH=pip or INSTALL_WITH=uv chooses by hand.
+#
 # PYTHON names the interpreter (default python3): CPython 3.12, the only one the locks are resolved for.
 # Changing a dependency: docs/agent-harness-v2/guides/SUPPLY-CHAIN.md.
 set -eu
@@ -40,9 +45,35 @@ v = sys.version_info
 if sys.implementation.name != "cpython" or (v.major, v.minor) != (3, 12):
     sys.exit("the locks are resolved for CPython 3.12; this is %s %s" % (sys.implementation.name, sys.version.split()[0]))'
 
+with=${INSTALL_WITH:-}
+if [ -z "$with" ]; then
+  with=pip
+  if [ "${GITHUB_ACTIONS:-}" = true ] && [ $# -eq 0 ]; then
+    case "$set_name" in runtime | dev) with=uv ;; esac
+  fi
+fi
+case "$with" in pip | uv) ;; *) echo "INSTALL_WITH is pip or uv, not $with" >&2; exit 2 ;; esac
+if [ "$with" = uv ] && [ $# -gt 0 ]; then echo "PIP_ARGS are pip's: use INSTALL_WITH=pip" >&2; exit 2; fi
+
+uv=''
 pip_install() {
-  "$py" -m pip install --disable-pip-version-check --no-input --no-deps "$@"
+  if [ -n "$uv" ]; then
+    # --no-config: no uv.toml or [tool.uv] steers the install. unsafe-best-match: look for a version on every index, as
+    # pip does; the hash in the lock, not the index, decides which file is accepted.
+    "$uv" pip install --python "$py_path" --no-config --no-deps --index-strategy unsafe-best-match "$@"
+  else
+    "$py" -m pip install --disable-pip-version-check --no-input --no-deps "$@"
+  fi
 }
+if [ "$with" = uv ]; then
+  py_path=$("$py" -c 'import sys; print(sys.executable)')
+  uv_dir=$(mktemp -d)
+  trap 'rm -rf "$uv_dir"' EXIT
+  # uv's own entry of tools.lock: its first line and the indented hashes under it.
+  awk '/^uv==/ { on = 1; print; next } /^[^ ]/ { on = 0 } on' "$here/tools.lock" > "$uv_dir/uv.lock"
+  pip_install --quiet --require-hashes --target "$uv_dir/lib" -r "$uv_dir/uv.lock"
+  uv="$uv_dir/lib/bin/uv"
+fi
 # torch and torchvision are locked to their CPU builds, which only the PyTorch index serves; a hash pins
 # each file, so where it is served from cannot change what is installed.
 indexes="--index-url https://pypi.org/simple --extra-index-url https://download.pytorch.org/whl/cpu"

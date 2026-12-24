@@ -9,6 +9,12 @@
     },
     {
       "rule": "PY-INSTALL",
+      "file": "backend/python/requirements/install.sh",
+      "match": "pip install --python",
+      "reason": "The hashed installer's uv form, used in GitHub Actions (INSTALL_WITH): the same callers pass the same --require-hashes for every lock, and uv itself comes from its hashed entry in tools.lock."
+    },
+    {
+      "rule": "PY-INSTALL",
       "file": "integration-tests/sdk_tests/run_sdk_tests.sh",
       "match": "-m pip install --disable-pip-version-check --quiet --editable",
       "reason": "The generated or released Python SDK under test, from its own pyproject with its dependencies resolved as its users' installs resolve them: that install is what the suite tests. Its test tools come before it from the hashed integration-tests/sdk_tests/requirements/tests.lock."

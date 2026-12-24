@@ -255,6 +255,23 @@ class TestSecSc07HashedPythonLocks(SupplyChainCase):
             self.assertIn("--require-hashes", line)
         self.assertIn("--no-deps", text)
 
+    def test_sec_sc_07_install_sh_gets_uv_from_its_hashed_entry_and_refuses_what_it_cannot_honour(self) -> None:
+        script = REAL_REPO / "backend/python/requirements/install.sh"
+        text = script.read_text(encoding="utf-8")
+        line = next(line for line in text.splitlines() if '"$uv_dir/uv.lock"' in line and "pip_install" in line)
+        self.assertIn("--require-hashes", line)
+        self.assertIn("--no-config --no-deps", text)
+        entry = re.search(r"^uv==.*\\\n(?:    --hash=sha256:[0-9a-f]{64}(?: \\)?\n)+",
+                          (REAL_REPO / "backend/python/requirements/tools.lock").read_text(encoding="utf-8"), re.M)
+        self.assertIsNotNone(entry, "tools.lock has no hashed uv entry for install.sh to install")
+        fake = Path(self._tmp.name) / "python"
+        fake.write_text("#!/bin/sh\nexit 0\n")
+        fake.chmod(0o755)
+        for how, args in (("conda", []), ("uv", ["--", "--dry-run"])):
+            r = subprocess.run(["sh", str(script), "dev", *args], capture_output=True, text=True, check=False,
+                               env={**os.environ, "PYTHON": str(fake), "INSTALL_WITH": how})
+            self.assertEqual(r.returncode, 2, r.stderr)
+
     def test_sec_sc_07_git_requirements_are_split_out_of_the_resolver_output(self) -> None:
         body, vcs = sc._split_vcs(
             "etcd3 @ git+https://github.com/x/y.git@" + "1" * 40 + " ; sys_platform == 'linux'\n"
