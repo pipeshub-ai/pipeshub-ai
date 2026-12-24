@@ -113,7 +113,7 @@ _GATE_SQL = """/* pipeshub:graph.access_gate_one */ WITH via AS MATERIALIZED (SE
               AND ut.to_coll = 'teams' AND ut.to_id = e.from_id AND ut.doc->>'type' = 'USER' LIMIT 1) END) = ANY($4::text[]))
         UNION SELECT nullif(cid, '') FROM lk WHERE nullif(cid, '') IS NOT NULL),
     ga AS MATERIALIZED (SELECT a.id FROM graph.nodes a WHERE a.org_id = $1 AND a.coll = 'apps'
-        AND ((__LINKS_COUNT__ AND a.doc->>'orgId' = $1 AND a.id = ANY(ARRAY(SELECT to_id FROM ap)))
+        AND ((__LINKS_COUNT__ AND (a.doc->>'orgId' = $1 OR (a.doc->>'accessLimit' IS NOT NULL AND __APP_OF_ORG__)) AND a.id = ANY(ARRAY(SELECT to_id FROM ap)))
           OR (__ORG_LIMIT_ADMITS__ AND __APP_OF_ORG__ AND __USER_OF_ORG__))
         AND coalesce(a.doc->>'status', '') <> 'DELETING')
 SELECT 'grantee' AS kind, c AS coll, id, NULL::text AS cid, NULL::text AS via, 0::bigint AS n FROM gr
@@ -128,8 +128,8 @@ ORDER BY kind, n, id""".replace("__APP_OF_ORG__", access_sql.app_of_org("a", "$1
     "__ORG_LIMIT_ADMITS__", access_sql.org_limit_admits("a", "$1", "$2"))
 # Every arm needs the user's own row of this org (__USER_OF_ORG__: its orgId names the org), as ``kh_user_ok`` on ArangoDB and ``cypher_user_in_org``
 # on Neo4j: without it the user is no grantee, holds no link and gates nothing, so ``_gate_rows`` answers None. The edges and links above to an app
-# limited to its creator count for the creator alone. One limited to the org ignores them and is gated for the org's members, when it is this org's
-# (access_sql.app_of_org: its orgId, or none and the org links it); an orgId naming another org, on the app or on the user, stays out.
+# limited to its creator count for the creator alone. One limited to the org ignores them and is gated for the org's members. A limited app must be this
+# org's (access_sql.app_of_org: its orgId, or none and the org links it); an orgId naming another org, on the app or on the user, stays out.
 _ROLE_RANK = {"OWNER": 4, "WRITER": 3, "READER": 2}
 _KB_TYPE = Connectors.KNOWLEDGE_BASE.value
 _CTX_RANK = {"OWNER": 6, "ADMIN": 5, "EDITOR": 4, "WRITER": 3, "READER": 1}
