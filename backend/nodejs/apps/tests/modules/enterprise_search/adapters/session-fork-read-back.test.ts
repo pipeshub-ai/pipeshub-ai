@@ -77,7 +77,7 @@ describe('a private copy of a chat, read back on its page', () => {
       runs: { runsOf: async () => [] } as never,
       journal: { lastSeq: async () => ({}) },
       recorder: { forked: async () => undefined } as never,
-      citations: { passingTurns: async (_viewer: unknown, turns: Array<{ id: string }>) => new Set(turns.map((t) => t.id)), decide: async () => ({ shows: () => true }) } as never,
+      citations: { passingAnswers: async (_viewer: unknown, turns: Array<{ id: string }>) => new Set(turns.map((t) => t.id)), decide: async () => ({ shows: () => true }) } as never,
       shown: answersShownTo(() => appConfig),
       artifacts: {} as never,
       copier: null,
