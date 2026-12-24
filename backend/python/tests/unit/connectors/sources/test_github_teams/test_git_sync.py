@@ -15,8 +15,10 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.connectors.core.base.content_cache.content_fetch import GitRemote
+from app.connectors.core.base.content_cache.git_host import GitHubHost
 from app.connectors.sources.github_teams.git_sync import GitSync
 from app.connectors.sources.github_teams.repos import ReposSync
+from tests.support.config_double import bridge_cas_class
 from tests.support.git_host import (
     GitHttpHost,
     bare_repository,
@@ -24,6 +26,7 @@ from tests.support.git_host import (
     https_pki,
     working_copy,
 )
+from tests.support.log_capture import logged_line
 from tests.support.setpriv import needs_setpriv
 
 if TYPE_CHECKING:
@@ -50,6 +53,14 @@ class FakeProcessor:
         self.before_persist: Any = None  # async callable(record) run for every file record at persist time
         self.data_store_provider = SimpleNamespace(graph_provider=None)
         self.deleted: list[str] = []
+        self.kept: set[str] = set()
+        self.gaps = 0
+
+    def note_kept_records(self, connector_id: str, record_ids: list[str]) -> None:
+        self.kept.update(record_ids)
+
+    def note_full_sync_gap(self, connector_id: str) -> None:
+        self.gaps += 1
 
     async def on_new_records(self, items: list[tuple[Any, Any]]) -> None:
         for record, _perms in items:
@@ -79,6 +90,9 @@ class FakeProcessor:
 
     async def get_record_by_external_id(self, connector_id, external_id) -> object:
         return self.records.get(external_id)
+
+    async def get_records_by_external_ids(self, connector_id, external_ids) -> dict[str, Any]:
+        return {e: self.records[e] for e in external_ids if e in self.records}
 
     async def get_records_by_parent(self, connector_id, external_id) -> list[Any]:
         return []
@@ -114,6 +128,9 @@ class KV:
         return [k for k in self.data if k.startswith(directory)]
 
 
+bridge_cas_class(KV)
+
+
 class Rig:
     def __init__(self, tmp: Path, host: GitHttpHost, ca: str, seed: Path, bare: Path) -> None:
         self.tmp, self.host, self.ca, self.seed, self.bare = tmp, host, ca, seed, bare
@@ -140,7 +157,7 @@ class Rig:
                                         compare_commits=self.rest, _budgets={}),
             external_client=SimpleNamespace(get_token=lambda: TOKEN),
             runtime=SimpleNamespace(ds_call=self.rest, forget_repo_lookup=self.rest, get_repo_by_id=self.repo_lookup),
-            display_name="GitHub", config_service=self.kv,
+            display_name="GitHub", config_service=self.kv, _github_login="rig-user",
         )
         repos = ReposSync(c)
         repos.timestamps.fetch_commit_dates = AsyncMock(return_value={})  # type: ignore[method-assign]
@@ -364,7 +381,7 @@ async def test_a_stop_before_persist_writes_no_record(rig: Rig) -> None:
 
 
 
-# --- round 2: gates, derived rates, admission, the owed ledger ------------------------------------------------------------
+# --- gates, derived rates, admission, the owed ledger ------------------------------------------------------------
 
 
 def _graph_with_status(state: dict[str, str]) -> SimpleNamespace:
@@ -439,20 +456,18 @@ async def test_a_delete_between_slices_keeps_the_slices_before_it_and_writes_not
     assert len(blobs(rig.proc)) == SLICE, "records were written after the delete, or the first slice was cut short"
 
 
-async def test_an_empty_listing_never_prunes_what_is_stored(rig: Rig) -> None:
-    """A listing that came back with no kept path (a failed or truncated read that looked complete) must not delete
-    the repository's records: the prune is refused and the stored records stay."""
+async def test_a_branch_emptied_by_a_commit_prunes_what_is_stored(rig: Rig) -> None:
+    """The head's tree is the empty tree: git proves the branch has no file, so the records go and the sync is complete. An
+    empty answer that git does not prove (a failed or truncated read that looked complete) is
+    ``test_git_sync_cases.py::test_empty_listing_rule``."""
     repos, _ = rig.repos()
     assert await repos._full_sync(rig.repo(), rig.head()) is True
     rig.proc.complete_all()
     git("rm", "-rq", ".", cwd=rig.seed)
     git("commit", "-q", "--allow-empty", "-m", "empty", cwd=rig.seed)
     rig.push()
-    # a complete listing of an empty tree is still never trusted to prune everything (the prune is refused, the sync reports it
-    # done, the stored records stay): an incomplete listing is a different case, the truncated-listing tests
     assert await repos._full_sync(rig.repo(), rig.head()) is True, "the empty commit was not listed"
-    assert not rig.proc.deleted, "an empty listing pruned the stored records"
-    assert len(blobs(rig.proc)) == N_FILES
+    assert not blobs(rig.proc), "the emptied branch left its records"
 
 
 async def test_the_path_policy_sees_the_decoded_path_not_the_stored_encoding(rig: Rig) -> None:
@@ -551,6 +566,19 @@ async def test_a_memory_that_never_frees_defers_the_chunk_to_the_next_sync_not_t
     assert await repos._full_sync(rig.repo(), rig.head()) is False, "a deferred chunk holds the checkpoint back"
     assert repos.git.stats.rest == 0 and repos.git.stats.deferred == N_FILES
     assert not blobs(rig.proc) and not rig.rest.await_count
+
+
+async def test_deferred_chunks_are_summed_in_one_info_line(rig: Rig, caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG, logger="app.connectors.sources.github_teams.git_sync")
+    repos, _ = rig.repos()
+    repos.git._ledger = _Ledger(refusals=float("inf"))  # type: ignore[assignment]
+    repos.git.rates.observe("chunk_s", 0.05)
+    repos.git.rates.observe("sync_s", 0.3)
+    repos.git.rates.observe("listing_s", 0.3)
+    assert await repos._full_sync(rig.repo(), rig.head()) is False
+    logged_line(caplog.records, logging.INFO, "github.git_sync.deferred", f"blobs={N_FILES}", "reasons=")
+    chunks = [r.levelno for r in caplog.records if r.getMessage().startswith("github.git_sync.chunk ")]
+    assert chunks and set(chunks) == {logging.DEBUG}
 
 
 async def test_the_owed_ledger_key_survives_a_token_refresh_and_old_keys_are_removed(rig: Rig) -> None:
@@ -804,6 +832,7 @@ async def test_a_renamed_repository_is_fetched_under_its_new_name_by_every_later
     plain = SimpleNamespace(
         c=SimpleNamespace(external_client=SimpleNamespace(get_token=lambda: "t", client=SimpleNamespace(get_base_url=lambda: "https://api.github.com"))),
         _remote_for=None, _names={42: "acme/renamed"}, _web_base=lambda: "https://github.com",
+        host=GitHubHost(lambda: "https://github.com"),
     )
     from app.connectors.sources.github_teams.git_sync import GitSync
 

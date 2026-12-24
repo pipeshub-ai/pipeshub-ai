@@ -53,6 +53,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, cast
 
+from app.agent_loop_lib.core.exceptions import RunAborted
 from app.agent_loop_lib.hooks.middleware.builtin.budget_reduction import (
     DEFAULT_MAX_RESULT_CHARS,
 )
@@ -75,6 +76,7 @@ from app.agents.actions.knowledge_graph.ops.people_args import with_people_claus
 from app.agents.actions.knowledge_graph.ops.results import (
     _RECORD_NAME_RE,
     dedupe_append_final_results,
+    dedupe_append_tool_records,
     result_text,
     search_result_summary,
     tool_output,
@@ -95,6 +97,7 @@ from app.agents.actions.knowledge_graph.ops.search import (
 )
 from app.agents.actions.knowledge_graph.ops.time_range import parse_time_range
 from app.agents.actions.util.tool_summaries import bullet_list
+from app.config.configuration_service import STORE_FAILURES
 from app.harness.knowledge.caller import caller_user_id_of
 from app.models.source_dates import (
     DATED_ONLY_TIME_RANGE_KEY,
@@ -118,6 +121,7 @@ from app.modules.retrieval.turn_filters import (
 from app.services.graph_db.dated_scope import shared_dated_scope
 from app.services.graph_db.interface.graph_db_provider import STRICT_SCOPE_FILTER_KEY
 from app.utils.env_utils import enabled_unless_off
+from app.utils.error_class import error_text
 from app.utils.record_access import knowledge_user_id_of
 
 if TYPE_CHECKING:
@@ -473,6 +477,8 @@ def _add_whole_span_hits(
 
 
 def _failed(result: Any, log: logging.Logger) -> bool:  # noqa: ANN401
+    if isinstance(result, STORE_FAILURES):
+        raise result  # no period can be searched: not a failed period
     if isinstance(result, BaseException):
         log.warning("knowledgegraph__search_timeline: a search failed: %s", result)
         return True
@@ -722,8 +728,10 @@ async def execute_timeline_search(
         return await _render_timeline(
             state, query, date_field, "".join(f"{n}\n" for n in notes), collected, tail=outside_text,
         )
+    except STORE_FAILURES as exc:
+        raise RunAborted("The settings the search needs can't be read") from exc
     except Exception as exc:
-        log.error("knowledgegraph__search_timeline error: %s", exc, exc_info=True)
+        log.error("knowledgegraph__search_timeline error: %s", error_text(exc), exc_info=True)
         return _json("error", f"Timeline search error: {exc}")
     finally:
         if outside_task is not None and not outside_task.done():
@@ -1192,12 +1200,7 @@ def _remember_shown(state: ChatState, shown: _Shown) -> None:
     if not isinstance(live, dict):
         live = state["virtual_record_id_to_result"] = {}
     merge_into_records_map(live, shown.records)
-    existing = state.get("tool_records")
-    existing = existing if isinstance(existing, list) else []
-    existing_ids = {r.get("_id") for r in existing if isinstance(r, dict)}
-    state["tool_records"] = existing + [
-        r for r in shown.records.values() if not (isinstance(r, dict) and r.get("_id") in existing_ids)
-    ]
+    state["tool_records"] = dedupe_append_tool_records(state.get("tool_records"), list(shown.records.values()))
     note_retrieved_by(state, "vector", [
         (vrid, record.get("id") or record.get("_key"), record.get("record_name") or record.get("recordName"))
         for vrid, record in shown.records.items() if isinstance(record, dict)

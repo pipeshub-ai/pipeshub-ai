@@ -26,6 +26,7 @@ from app.config import file_types
 from app.config.constants.service import TokenScopes
 from app.exceptions.indexing_exceptions import PasswordProtectedError
 from app.models.blocks import BlocksContainer
+from app.modules.parsers.pptx.pptx_parser import mark_slides_of_deck
 from app.services.base_client import (
     BaseServiceClient,
     ServiceBackpressureError,
@@ -401,8 +402,9 @@ class ParsingClient(BaseServiceClient):
                     code=ParseErrorCode.PARSE_FAILED,
                     message=f"Malformed raw_document from parsing service: {exc}",
                 ) from exc
-            block_container = await self._get_docling_processor().create_blocks(
-                doc, skip_table_enrichment=skip_table_enrichment
+            block_container = mark_slides_of_deck(
+                doc,
+                await self._get_docling_processor().create_blocks(doc, skip_table_enrichment=skip_table_enrichment),
             )
             caption_map = metadata.get("caption_map")
             if isinstance(caption_map, dict) and caption_map:

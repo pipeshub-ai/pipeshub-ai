@@ -13,14 +13,18 @@ import logging
 import time
 from contextlib import AbstractContextManager
 from datetime import datetime, timedelta, timezone
-from typing import Dict, Optional
+from typing import Any, Dict, Optional
 
 from app.agents.constants.mcp_server_constants import get_mcp_oauth_states_prefix
 from app.agents.mcp import lifecycle as mcp_lifecycle
 from app.agents.mcp import oauth_client as oauth_client_module
 from app.agents.mcp import token_refresh as mcp_token_refresh
 from app.agents.mcp.models import OAuthTokens
-from app.config.configuration_service import ConfigurationService
+from app.config.configuration_service import (
+    NO_CHANGE,
+    ConfigurationService,
+    update_config_changed,
+)
 from app.core.org_context import spawn_detached
 from app.utils.credential_refresh_log import (
     EVENT_DEAUTHENTICATE_FAILED,
@@ -34,6 +38,7 @@ from app.utils.credential_refresh_log import (
     log_strike,
     org_of,
 )
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.logging_fields import log_event
 from app.utils.request_context import new_system_root, reset_context, set_context
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -75,6 +80,7 @@ class MCPTokenRefreshService:
 
     def __init__(self, configuration_service: ConfigurationService) -> None:
         self.configuration_service = configuration_service
+        self._graph_provider: Any = None  # unused here; a subclass may read it
         self.logger = logger
         self._refresh_tasks: Dict[str, asyncio.Task] = {}
         self._background_tasks: list[asyncio.Task] = []
@@ -91,6 +97,11 @@ class MCPTokenRefreshService:
         if config_path not in self._credential_locks:
             self._credential_locks[config_path] = asyncio.Lock()
         return self._credential_locks[config_path]
+
+    def set_graph_provider(self, graph_provider: Any) -> None:  # noqa: ANN401
+        """Hand over the graph provider the startup service holds. Called before ``start()``; the constructor keeps
+        its one-argument form so a subclass that overrides ``__init__(self, configuration_service)`` still works."""
+        self._graph_provider = graph_provider
 
     def _get_schedule_lock(self, config_path: str) -> asyncio.Lock:
         if config_path not in self._schedule_locks:
@@ -241,13 +252,26 @@ class MCPTokenRefreshService:
             if not isinstance(record, dict):
                 log_event(self.logger, EVENT_DEAUTHENTICATE_FAILED, level=logging.ERROR, outcome="failure", reason="not_found")
                 return
-            record["isAuthenticated"] = False
-            record["deauthReason"] = "refresh_token_invalid"
-            record["updatedAt"] = get_epoch_timestamp_in_ms()
-            if await self.configuration_service.set_config(config_path, record):
+            now_ms = get_epoch_timestamp_in_ms()
+
+            removed = {"gone": False}
+
+            def sign_out(current: object) -> object:
+                # From the stored record, re-read on a lost race: a credential removed meanwhile is not restored.
+                if not isinstance(current, dict):
+                    removed["gone"] = True
+                    return NO_CHANGE
+                return {**current, "isAuthenticated": False, "deauthReason": "refresh_token_invalid", "updatedAt": now_ms}
+
+            if await update_config_changed(self.configuration_service, config_path, sign_out):
                 log_deauthenticated(self.logger, reason="refresh_token_invalid", strikes=failures)
+            elif removed["gone"]:
+                # Removed while this ran (Disconnect, Reconnect): nothing to sign out, so not an error.
+                log_event(self.logger, EVENT_DEAUTHENTICATE_FAILED, level=logging.INFO, outcome="skipped", reason="credential_removed")
             else:
                 log_event(self.logger, EVENT_DEAUTHENTICATE_FAILED, level=logging.ERROR, outcome="failure", reason="not_updated")
+        except SecretUnavailable:
+            raise
         except Exception as e:
             log_refresh_failure(self.logger, EVENT_DEAUTHENTICATE_FAILED, e, level=logging.ERROR)
 

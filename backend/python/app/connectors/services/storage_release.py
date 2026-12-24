@@ -27,6 +27,7 @@ from app.connectors.core.base.user_access import (
     delete_all_connections,
     list_connections,
 )
+from app.connectors.core.base.version_time import drop_version_time_demand
 from app.connectors.core.sync.sync_coordinator import leader_owner_identity
 from app.connectors.services.connector_intents import (
     ConnectorIntentStore,
@@ -61,6 +62,7 @@ from app.services.cache.invalidation_hooks import (
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from app.services.messaging.lanes.lifecycle import free_lane_of_deleted_connector
 from app.services.messaging.utils import MessagingUtils
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
@@ -153,8 +155,12 @@ async def delete_connector_credentials(
         # schemas) belongs to no other connector and would outlive this one.
         for leftover in await config_service.list_keys_in_directory(directory):
             gone = await delete_config_confirmed(config_service, leftover) and gone
+        # The ids of its records waiting for a version-time read go too (they would expire with their TTL).
+        await drop_version_time_demand([connector_id])
         if gone:
             return True
+    except SecretUnavailable:
+        raise
     except Exception:
         logger.warning("Connector credentials not confirmed deleted | connector=%s", connector_id, exc_info=True)
         return False

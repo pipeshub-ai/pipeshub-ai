@@ -14,13 +14,14 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 
 from app.api.connection_limit import refuse_outside_connection
 from app.api.middlewares.auth import connection_limit, require_scopes
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.http_status_code import HttpStatusCode
 from app.config.constants.service import OAuthScopes
+from app.core.org_context import current_org_id
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.modules.demo_data.access import refuse_hidden_demo_record
 from app.modules.pipeline.parse_now import ParseNow, optional_redis
@@ -28,7 +29,8 @@ from app.modules.retrieval.selection_scope import within_connection
 from app.services.model_identity.boundary import principal_from_request_user
 from app.services.model_identity.runtime import call_scope
 from app.services.model_identity.workload import Workload
-from app.utils.chat_helpers import accessible_node_ids
+from app.utils.chat_helpers import accessible_node_ids, get_enhanced_metadata
+from app.utils.error_class import error_text, log_failure
 from app.utils.fetch_full_record import _fetch_multiple_records_impl
 from app.utils.fetch_slack_thread import (
     _fetch_thread_records_impl,
@@ -44,7 +46,7 @@ from app.utils.record_reader import (
     read_record,
     read_thread,
 )
-from app.utils.user_lookup import get_document_or_503
+from app.utils.user_lookup import get_document_or_503, refuse_failed_record_read
 from app.utils.user_messages import DATABASE_UNREACHABLE
 
 if TYPE_CHECKING:
@@ -164,7 +166,7 @@ async def read_record_content(
                 record_id, graph_provider, raise_on_error=True,
             )
         except Exception as exc:
-            logger.error("Error resolving the thread of %s: %s", record_id, exc, exc_info=True)
+            logger.error("Error resolving the thread of %s: %s", record_id, error_text(exc), exc_info=True)
             raise HTTPException(
                 status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
                 detail="Failed to read the thread",
@@ -191,7 +193,7 @@ async def read_record_content(
                 scope_state=None if limit is None else {"filters": within_connection({}, limit)},
             )
         except Exception as exc:
-            logger.error("Error reading the thread of %s: %s", record_id, exc, exc_info=True)
+            logger.error("Error reading the thread of %s: %s", record_id, error_text(exc), exc_info=True)
             raise HTTPException(
                 status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
                 detail="Failed to read the thread",
@@ -249,18 +251,19 @@ async def read_record_content(
             ),
         )
     except Exception as exc:
-        logger.error("Error fetching record content for %s: %s", record_id, exc, exc_info=True)
+        logger.error("Error fetching record content for %s: %s", record_id, error_text(exc), exc_info=True)
         raise HTTPException(
             status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
             detail="Failed to fetch record content",
         ) from exc
+    refuse_failed_record_read(result, record_id)
 
     if not result.get("ok") or not result.get("records"):
         # Past the access check, so a record without indexed content is
         # described rather than reported as missing.
         unindexed = (result.get("not_indexed_records") or {}).get(record_id)
         content = (
-            f"{unindexed['context']}\n\n{not_indexed_note(unindexed['status'], preparing=unindexed.get('preparing'))}"
+            f"{unindexed['context']}\n\n{not_indexed_note(unindexed['status'], preparing=unindexed.get('preparing'), waited=unindexed.get('waited'))}"
             if unindexed else "No record found"
         )
         body = {"content": content, "mode": "record", "recordId": record_id, "complete": True,
@@ -293,7 +296,7 @@ async def read_record_content(
         except HTTPException:
             raise
         except Exception as exc:
-            logger.error("Error extracting from record %s: %s", record_id, exc, exc_info=True)
+            logger.error("Error extracting from record %s: %s", record_id, error_text(exc), exc_info=True)
             raise HTTPException(
                 status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
                 detail="Failed to format record content",
@@ -309,8 +312,66 @@ async def read_record_content(
             org_id=org_id,
         )
     except Exception as exc:
-        logger.error("Error formatting record content for %s: %s", record_id, exc, exc_info=True)
+        logger.error("Error formatting record content for %s: %s", record_id, error_text(exc), exc_info=True)
         raise HTTPException(
             status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
             detail="Failed to format record content",
         ) from exc
+
+
+# A block index is a signed 32-bit integer wherever it is stored or linked.
+MAX_BLOCK_INDEX = 2**31 - 1
+
+# What a block's position says, as a citation's metadata names it, and the name the route answers with.
+_POSITION_FIELDS = {
+    "pageNum": "pageNum", "blockNum": "blockNum", "bounding_box": "boundingBox",
+    "sheetName": "sheetName", "sheetNum": "sheetNum", "slideNumber": "slideNumber", "blockText": "text",
+}
+
+
+@router.get(
+    "/records/{record_id}/blocks/{block_index}",
+    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ))],
+)
+async def get_block_position(
+    record_id: str,
+    request: Request,
+    block_index: int = Path(..., ge=0, le=MAX_BLOCK_INDEX),
+) -> dict[str, Any]:
+    """Where a block sits in its record's file: page, slide, sheet and row, box, and its text.
+
+    A citation link (`/record/{id}/preview#blockIndex=N`) carries only the block's index, so the
+    record page asks this to open the preview at the block. Behind the read route's gate: a record
+    the caller can't open is the 404 a missing one gets.
+    """
+    container: QueryAppContainer = request.app.container
+    logger = container.logger()
+    graph_provider = await container.graph_provider()
+    accessible = await _check_access(request, graph_provider, record_id)
+    try:
+        result = await _fetch_multiple_records_impl(
+            record_ids=[record_id],
+            virtual_record_id_to_result={},
+            graph_provider=graph_provider,
+            blob_store=await container.blob_store(),
+            org_id=current_org_id(),
+            user_id=request.state.user.get("userId"),
+            connection_sources=connection_limit(request.state.user),
+            accessible=accessible,
+            parse_now=None,
+        )
+        records = (result.get("records") or []) if result.get("ok") else []
+        blocks = ((records[0].get("block_containers") or {}).get("blocks") or []) if records else []
+        meta = get_enhanced_metadata(records[0], blocks[block_index], {}) if block_index < len(blocks) else None
+    except Exception as exc:
+        log_failure(logger, "record_block.read", exc, include_error_text=False, record_id=record_id, block_index=block_index)
+        raise HTTPException(
+            status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail="Failed to read the block",
+        ) from exc
+    if meta is None:
+        # A store failure is the retryable 503 (the reader logged it where it failed). Otherwise the refusal's own
+        # answer: an out-of-range link and a record the caller can't open look alike.
+        refuse_failed_record_read(result, record_id)
+        raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found")
+    position = {out: meta[key] for key, out in _POSITION_FIELDS.items() if meta.get(key) not in (None, "", [None])}
+    return {"recordId": record_id, "blockIndex": block_index, **position}

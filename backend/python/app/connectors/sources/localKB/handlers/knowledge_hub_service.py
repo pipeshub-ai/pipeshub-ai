@@ -58,7 +58,12 @@ from app.exceptions.graph_db_exceptions import (
     is_out_of_memory,
     listing_busy,
 )
-from app.models.entities import RecordType, substitute_user_email
+from app.models.entities import (
+    RecordType,
+    answered_link,
+    learn_app_types,
+    substitute_user_email,
+)
 from app.modules.demo_data.access import excluded_demo_connector_ids
 from app.modules.retrieval.result_provenance import people_view, read_people
 from app.modules.retrieval.selection_scope import NamedNode
@@ -67,6 +72,7 @@ from app.services.graph_db.interface.graph_db_provider import (
     IGraphDBProvider,
 )
 from app.utils import error_class
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.kh_cursor import (
     Boundary,
     CursorError,
@@ -225,6 +231,9 @@ def _only_apps(access: dict[str, Any], app_ids: frozenset[str]) -> dict[str, Any
     return out
 
 
+WARM_RECORD_OPEN_TIMEOUT_SECONDS = 60
+
+
 class KnowledgeHubService:
     """Service for unified Knowledge Hub browse API"""
 
@@ -278,8 +287,9 @@ class KnowledgeHubService:
         if self._cursor_secret is None:
             if self.config_service is None:
                 return None
+            # Cached, as the auth middleware reads it: this service is built per request, so its own copy never outlives one.
             secret_keys = await self.config_service.get_config(
-                config_node_constants.SECRET_KEYS.value
+                config_node_constants.SECRET_KEYS.value, use_cache=True
             )
             self._cursor_secret = derive_cursor_secret(
                 (secret_keys or {}).get("scopedJwtSecret")
@@ -840,6 +850,7 @@ class KnowledgeHubService:
         """The listing rows of a provider page as response items: collection roles, the item, its people and the viewer's own web address. One place, so a row the listing
         builds anywhere is the row ``get_nodes`` builds."""
         await self._stamp_collection_roles(rows, user_key, org_id)
+        await learn_app_types(self.graph_provider, [row.get("connectorId") for row in rows])
         items = [self._doc_to_node_item(row) for row in rows]
         await self.attach_people(items, org_id, user_key)
         user_email = user.get('email')
@@ -901,8 +912,10 @@ class KnowledgeHubService:
         """Browse each kind of place once, as the UI does, for a sample user, and
         drop the answers: the database plans a statement the first time it sees
         it (seconds for the listing and the access check) and again when its
-        statistics move, and this takes that cost off a person's click. Returns
-        how many requests were made."""
+        statistics move, and this takes that cost off a person's click. The grants
+        read of a flat listing and the check of opening a record, which no browse
+        makes, are run beside them (``kh_warm_flat_reads``,
+        ``check_record_access_with_details``). Returns how many browses were made."""
         sample, user_id, org_id = None, "", ""
         for candidate in await self.graph_provider.get_knowledge_hub_warm_samples():
             user_id, org_id = candidate["userId"], candidate["orgId"]
@@ -914,6 +927,23 @@ class KnowledgeHubService:
                 break
         if sample is None:
             return 0
+        try:
+            with for_org(org_id, job="kh_plan_keeper"):
+                user = await self._resolve_user(user_id, org_id)
+                if user:
+                    await self.graph_provider.kh_warm_flat_reads(user["_key"], sample["appId"])
+        except Exception as exc:
+            error_class.log_failure(self.logger, "kh_plan_keeper.flat_reads_failed", exc, level=logging.WARNING, include_error_text=False)
+        if sample.get("recordId") is not None:
+            try:
+                with for_org(org_id, job="kh_plan_keeper"):
+                    # No request deadline here, so the wait is bounded: a slow start must not hold up the browses below.
+                    await asyncio.wait_for(
+                        self.graph_provider.check_record_access_with_details(user_id, org_id, sample["recordId"]),
+                        WARM_RECORD_OPEN_TIMEOUT_SECONDS,
+                    )
+            except Exception as exc:
+                error_class.log_failure(self.logger, "kh_plan_keeper.record_open_failed", exc, level=logging.WARNING, include_error_text=False)
         full = ["counts", "permissions", "breadcrumbs", "availableFilters"]
         main = {"limit": 50, "sort_by": "updatedAt", "sort_order": "desc", "include": full}
         requests: list[dict[str, Any]] = [
@@ -1311,6 +1341,9 @@ class KnowledgeHubService:
                 return self._refusal(parent_id, page, limit, str(listing.unavailable().detail), 503)
             self.logger.warning("⚠️ Browse request refused: %s", request_error.message)
             return self._refusal(parent_id, page, limit, request_error.message, request_error.status_code)
+        except SecretUnavailable:
+            # The cursor key cannot be read (wrong SECRET_KEY): a 503 that says so, not a failed listing.
+            raise
         except Exception as e:
             if listing.active:
                 # Whatever the cause, an extended listing answers one way, so the answer tells nothing of why.
@@ -1554,6 +1587,7 @@ class KnowledgeHubService:
                 "nodeType": node.node_type,
                 "origin": "COLLECTION" if node.in_collection else "CONNECTOR",
                 "connector": doc.get("connectorName"),
+                "connectorName": doc.get("connectorName"),
                 "connectorId": doc.get("connectorId"),
                 "recordType": doc.get("recordType"),
                 "recordGroupType": doc.get("groupType"),
@@ -1568,12 +1602,14 @@ class KnowledgeHubService:
                 "mimeType": doc.get("mimeType"),
                 "extension": doc.get("extension"),
                 "webUrl": doc.get("webUrl"),
+                "hideWeburl": doc.get("hideWeburl"),
                 # A container opens whether or not it holds anything; a file is
                 # listed without the extra read that would tell.
                 "hasChildren": node.node_type in ("recordGroup", "folder"),
             })
         if user and user.get("_key"):
             await self._stamp_collection_roles(rows, user["_key"], org_id)
+        await learn_app_types(self.graph_provider, [row.get("connectorId") for row in rows])
         items = [self._doc_to_node_item(row) for row in rows]
         for item, extra in zip(items, extras, strict=True):
             # Set after the row is built, and never over a field the row has: a node cannot change what the listing says of it.
@@ -1628,6 +1664,18 @@ class KnowledgeHubService:
             view = people_view(people.get(item.id), viewer)
             item.author = PersonRef(**view["author"]) if view["author"] else None
             item.lastModifiedBy = PersonRef(**view["lastModifiedBy"]) if view["lastModifiedBy"] else None
+
+    @staticmethod
+    def _shown_web_url(doc: dict[str, Any], doc_id: str, node_type: NodeType) -> str | None:
+        """A node's link: none when it hides it; for a source whose links spell folders, a record's own page (none for
+        a group); an App's own page, which the listing builds from its id and no source ever stores."""
+        if node_type == NodeType.APP:
+            url = doc.get('webUrl')
+            return url if isinstance(url, str) and url == f"/app/{doc_id}" else None
+        return answered_link(
+            doc.get('webUrl'), doc.get('hideWeburl'), doc.get('connectorName'), doc_id or None,
+            connector_id=doc.get('connectorId'), is_record=node_type in (NodeType.RECORD, NodeType.FOLDER),
+        )
 
     def _doc_to_node_item(self, doc: dict[str, Any]) -> NodeItem:
         """Convert a database document to a NodeItem"""
@@ -1697,7 +1745,7 @@ class KnowledgeHubService:
             sizeInBytes=doc.get('sizeInBytes'),
             mimeType=doc.get('mimeType'),
             extension=doc.get('extension'),
-            webUrl=doc.get('webUrl'),
+            webUrl=self._shown_web_url(doc, doc_id, node_type),
             hasChildren=doc.get('hasChildren', False),
             previewRenderable=doc.get('previewRenderable'),
             permission=permission,

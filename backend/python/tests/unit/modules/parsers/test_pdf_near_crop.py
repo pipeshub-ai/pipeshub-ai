@@ -114,7 +114,7 @@ def test_real_page_rows_read_the_same_words() -> None:
 def test_extract_layout_regions_drops_the_page_entry() -> None:
     page = _Page()
 
-    def _reads_page(p: _Page, *_args: object) -> list:
+    def _reads_page(p: _Page, *_args: object, **_kwargs: object) -> list:
         oa._objects_near(p, "char", [], (0, 0, 1, 1))
         assert p in oa._OBJECT_BOXES
         return []

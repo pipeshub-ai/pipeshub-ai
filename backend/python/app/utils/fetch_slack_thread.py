@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field
 from app.config.constants.arangodb import FOLDER_MIME_TYPES, CollectionNames, Connectors
 from app.connectors.core.registry.connector_builder import ConnectorScope
 from app.harness.knowledge.read_gate import RecordReadGate
+from app.utils.error_class import error_text
 from app.utils.logger import create_logger
 
 if TYPE_CHECKING:
@@ -103,7 +104,7 @@ async def has_slack_connector_configured(
             for i in (instances or [])
         )
     except Exception as e:
-        logger.warning(f"Slack connector check failed: {e}")
+        logger.warning(f"Slack connector check failed: {error_text(e)}")
         return False
 
 
@@ -143,7 +144,7 @@ async def resolve_user_key(
     try:
         user = await graph_provider.get_user_by_user_id(user_id=user_id, org_id=org_id)
     except Exception as e:
-        logger.warning("Failed to resolve user key for %s: %s", user_id, e)
+        logger.warning("Failed to resolve user key for %s: %s", user_id, error_text(e))
         return None
     if not user:
         return None
@@ -165,7 +166,7 @@ async def user_can_access_node(
             folder_mime_types=FOLDER_MIME_TYPES,
         )
     except Exception as e:
-        logger.warning("Access check failed for node %s: %s", node_id, e)
+        logger.warning("Access check failed for node %s: %s", node_id, error_text(e))
         return False
     # A placeholder is listed for browsing but is not a record to open: it is refused like one the user cannot read.
     return node is not None and node.get("isPlaceholder") is not True
@@ -257,27 +258,15 @@ async def _fetch_record_by_id(
         if vrid in virtual_record_id_to_result:
             return virtual_record_id_to_result.get(vrid)
 
-        record_id_value = meta.get("id") or meta.get("_key") or record_id
-        virtual_to_record_map: Dict[str, Dict[str, Any]] = {
-            vrid: {
-                "id": record_id_value,
-                "_key": record_id_value,
-                "recordName": meta.get("record_name"),
-                "recordType": meta.get("record_type"),
-                "version": meta.get("version"),
-                "origin": meta.get("origin"),
-                "connectorName": meta.get("connector_name"),
-                "connectorId": meta.get("connector_id"),
-                "webUrl": meta.get("weburl"),
-                "previewRenderable": meta.get("preview_renderable", True),
-                "hideWeburl": meta.get("hide_weburl", False),
-                "mimeType": meta.get("mime_type"),
-                "sourceCreatedAtTimestamp": meta.get("source_created_at"),
-                "sourceLastModifiedTimestamp": meta.get("source_updated_at"),
-            }
-        }
+        from app.utils.chat_helpers import (
+            attach_connector_instance_names,
+            get_record,
+            record_graph_map,
+        )
 
-        from app.utils.chat_helpers import attach_connector_instance_names, get_record
+        record_id_value = meta.get("id") or meta.get("_key") or record_id
+        # The map carries the source name the stored document held: a missing one stays missing.
+        virtual_to_record_map: Dict[str, Dict[str, Any]] = {vrid: record_graph_map(graph_record, record_id_value)}
 
         await attach_connector_instance_names(graph_provider, virtual_to_record_map.values(), connection_sources)
         await get_record(
@@ -307,7 +296,7 @@ async def _fetch_record_by_id(
         return record
 
     except Exception as e:
-        logger.warning("Error fetching record %s: %s", record_id, str(e))
+        logger.warning("Error fetching record %s: %s", record_id, error_text(e))
         return None
 
 
@@ -342,7 +331,7 @@ async def _resolve_thread_record_group(
     try:
         record = await graph_provider.get_record_by_id(record_id)
     except Exception as e:
-        logger.warning(f"Failed to fetch record {record_id} from graph: {e}")
+        logger.warning(f"Failed to fetch record {record_id} from graph: {error_text(e)}")
         if raise_on_error:
             raise
         return None
@@ -397,7 +386,7 @@ async def _resolve_thread_record_group(
             )
         except Exception as e:
             logger.warning(
-                f"Failed to look up thread RG external_id={ext_thread_id}: {e}"
+                f"Failed to look up thread RG external_id={ext_thread_id}: {error_text(e)}"
             )
             if raise_on_error:
                 raise
@@ -434,7 +423,7 @@ async def _resolve_slack_channel_record(
     try:
         record = await graph_provider.get_record_by_id(record_id)
     except Exception as e:
-        logger.warning(f"Failed to fetch record {record_id} from graph: {e}")
+        logger.warning(f"Failed to fetch record {record_id} from graph: {error_text(e)}")
         if raise_on_error:
             raise
         return None
@@ -532,7 +521,7 @@ def _blob_store_for(
             graph_provider=graph_provider,
         )
     except Exception as e:
-        logger.warning("Slack thread tool: could not initialise BlobStorage: %s", e)
+        logger.warning("Slack thread tool: could not initialise BlobStorage: %s", error_text(e))
         return None
 
 
@@ -638,7 +627,7 @@ async def _read_channel_record(
                 timestamps, channel["channel_id"], channel["connector_id"], graph_provider,
             )
         except Exception as e:
-            logger.error(f"Looking up the threads of record {record_id} failed: {e}")
+            logger.error(f"Looking up the threads of record {record_id} failed: {error_text(e)}")
             return {"ok": False, "error": f"Failed to look up the threads of this record: {e}"}
     read_groups, unread_groups = groups[:MAX_THREADS_PER_RECORD], groups[MAX_THREADS_PER_RECORD:]
 
@@ -653,7 +642,7 @@ async def _read_channel_record(
             )
         except Exception as e:
             logger.error(
-                f"get_records_by_record_group failed for thread {group['record_group_id']}: {e}"
+                f"get_records_by_record_group failed for thread {group['record_group_id']}: {error_text(e)}"
             )
             return {"ok": False, "error": f"Failed to list thread records: {e}"}
         listings.append((group, list(listed or [])))
@@ -849,7 +838,7 @@ async def _fetch_thread_records_impl(
             depth=0,
         )
     except Exception as e:
-        logger.error(f"get_records_by_record_group failed for thread {thread_rg_id}: {e}")
+        logger.error(f"get_records_by_record_group failed for thread {thread_rg_id}: {error_text(e)}")
         return {"ok": False, "error": f"Failed to list thread records: {e}"}
 
     if scope_state is not None:

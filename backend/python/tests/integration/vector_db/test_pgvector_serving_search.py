@@ -47,7 +47,8 @@ from tests.integration.vector_db.test_pgvector_scope_filter import A, point
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterator
 
-pytestmark = [pytest.mark.integration, pytest.mark.timeout(900)]
+# The serving planner reads the container path only (SEARCH_CONTAINER_FILTER=on).
+pytestmark = [pytest.mark.integration, pytest.mark.timeout(900), pytest.mark.usefixtures("container_filter_on")]
 G2 = {v for v, (_, groups, _r, stamp) in WORLD.items() if "g2" in groups and (stamp or {}).get("scopeStamp") == "container"}
 
 
@@ -207,19 +208,28 @@ async def test_the_record_id_path_does_not_carry_the_filter(store) -> None:
 
 async def test_a_filter_that_hides_many_rows_does_not_make_the_lexical_leg_report_degraded(store) -> None:
     """More rows match the query than the leg can ask for, and the stamps hide nearly all of them: the unchanged request reports nothing for the rows
-    the access check will drop, and the served one must not report them as a degraded search."""
-    hidden = [VectorPoint(id=f"00000000-0000-0000-0000-{i:012d}", dense_vector=[1.0, 0.5, 0.0, 0.0], sparse_vector=SparseVector([3, 7], [1.0, 1.0]),
-                          payload={"page_content": "x", "metadata": {"orgId": A, "virtualRecordId": f"h{i}", "blockId": f"h{i}", "embeddingModel": "p:m:4"},
-                                   "connectorIds": ["c1"], "recordGroupIds": ["g2"], "rootRecordGroupIds": [], "scopeStamp": "container", "pathIds": [],
-                                   "aclScope": [], "scopeFieldsVersion": SCOPE_FIELDS_VERSION, "scopeGeneration": GENERATION}) for i in range(1100)]
+    the access check will drop, and the served one must not report them as a degraded search.
+
+    Every point ties on the query, and a tie is ranked by point id at the leg's 1,000-row cut: the 997 hidden points sort first, then the 3
+    visible ones, then the world's. The cut holds the 3 visible points, fewer than the leg wants."""
+    def tied(pid: str, vrid: str, group: str) -> VectorPoint:
+        return VectorPoint(id=pid, dense_vector=[1.0, 0.5, 0.0, 0.0], sparse_vector=SparseVector([3, 7], [1.0, 1.0]),
+                           payload={"page_content": "x", "metadata": {"orgId": A, "virtualRecordId": vrid, "blockId": vrid, "embeddingModel": "p:m:4"},
+                                    "connectorIds": ["c1"], "recordGroupIds": [group], "rootRecordGroupIds": [], "scopeStamp": "container", "pathIds": [],
+                                    "aclScope": [], "scopeFieldsVersion": SCOPE_FIELDS_VERSION, "scopeGeneration": GENERATION})
+
+    hidden = [tied(f"00000000-0000-0000-0000-{i:012d}", f"h{i}", "g2") for i in range(997)]
+    visible = [tied(f"00000000-0000-0000-0001-{i:012d}", f"v{i}", "g1") for i in range(3)]
     for s in range(0, len(hidden), 500):
         await store.upsert_points("records", hidden[s:s + 500])
+    await store.upsert_points("records", visible)
     flt = ScopeFilter(current=frozenset({"c1"}), readable_groups=frozenset({"g1"}), version=SCOPE_FIELDS_VERSION, generation=GENERATION, defer=True)
     arms = FilterExpression(must=[FieldCondition(key="metadata.orgId", value=A)], should=[FieldCondition(key="recordGroupIds", values=["g1", "g2"])])
     for scope in (None, flt):
         req = HybridSearchRequest(sparse_query=SparseVector([3, 7], [1.0, 1.0]), filter=arms, limit=10, scope_filter=scope)
         [hits] = await store.query_nearest_points("records", [req])
         assert hits and not any(h.degraded for h in hits), scope
+    assert {h.id for h in hits} == {p.id for p in visible}       # the served leg answers the visible points within its cut
 
 
 class StarvedViewer(Viewer):

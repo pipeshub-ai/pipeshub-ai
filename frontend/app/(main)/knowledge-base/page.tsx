@@ -1,5 +1,6 @@
 'use client';
 
+import { recordStep } from '@/app/(main)/components/getting-started/store';
 import type { KbPreviewOptions } from './utils/kb-table-item-actions';
 import React, { useEffect, useCallback, useState, useMemo, useRef, Suspense, useReducer } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -12,6 +13,7 @@ import {
   MoveFolderSidebar,
   CreateFolderDialog,
   UploadDataSidebar,
+  readDroppedItems,
   ReplaceFileDialog,
   // KB components (mode-aware)
   Header,
@@ -29,7 +31,9 @@ import { CollectionStatsPanel } from './components/collection-stats-panel';
 import type { UploadFileItem } from './components';
 import { SelectionActionBar, useKbUploadExtras, useListingExtraKeys, normalizeListingExtras, interpretExtraListing } from '@/config';
 import { extrasKey, pickExtras, usableExtraKeys } from './listing-extras';
-import { useUploadStore, generateUploadId } from '@/lib/store/upload-store';
+import { useUploadStore, generateUploadId, dropRefusedUpload } from '@/lib/store/upload-store';
+import { SETUP_REQUIRED, missingSetupOf } from '@/lib/api/setup-required';
+import { checkUploadReady } from '@/lib/api/upload-readiness';
 import { notifyUploadFailures } from '@/lib/utils/upload-failure-feedback';
 import { useUploadLimits } from '@/lib/hooks/use-upload-limits';
 import { FileRejectionReason, parseFileRejectionReason } from '@/lib/constants/file-rejection-reason';
@@ -39,6 +43,7 @@ import { uploadStreamErrorMessage } from './utils/upload-stream-error';
 import { collectionStatsTargetOf } from './utils/collection-stats-target';
 import { useKnowledgeBaseStore, DEFAULT_PAGE_SIZE } from './store';
 import { hasIndexingInFlight, preparingKey, usePreparingRetry } from './hooks/use-preparing-retry';
+import { useOpenCollectionInList } from './hooks/use-open-collection-in-list';
 import type {
   KnowledgeBaseItem,
   FolderTreeNode,
@@ -46,6 +51,7 @@ import type {
   EnhancedFolderTreeNode,
   PageViewMode,
   AllRecordItem,
+  KnowledgeHubApiResponse,
   KnowledgeHubNode,
   RecordDetailsResponse,
   Breadcrumb,
@@ -62,7 +68,7 @@ import {
   applyClientSideFilters,
   isKbCollectionsHubApp,
 } from './utils/all-records-transformer';
-import { buildFilterParams, buildAllRecordsFilterParams, hasKnowledgeHubFlatteningFilters, toTablePagination } from './utils';
+import { buildFilterParams, buildAllRecordsFilterParams, hasKnowledgeHubFlatteningFilters, toTablePagination, withCollectionsInFront } from './utils';
 import { ShareSidebar } from '@/app/components/share';
 import type { SharedAvatarMember } from '@/app/components/share';
 import { createKBShareAdapter } from './share-adapter';
@@ -88,7 +94,7 @@ import { createSizeBatches } from './utils/batch-files';
 import { canDeleteKbTableItem, needsCollectionContext, type KbTableItem } from './utils/kb-table-item-actions';
 import { sidebarNodeChildrenMetaFromResponse } from './utils/sidebar-child-pagination-meta';
 import { refreshKbTree } from './utils/refresh-kb-tree';
-import { collectionNameError, folderNameError } from './utils/name-rules';
+import { collectionNameError, folderNameError, NameRefusedError, renameFailureText } from './utils/name-rules';
 import {
   loadRootAppListFirstPage,
   restoreOpenFoldersInSidebar,
@@ -98,6 +104,8 @@ import { openFolderChildren, seedChildrenFromListing, storeChildrenList } from '
 import { kbSessionToken } from './utils/kb-session';
 import { onSessionEnd } from '@/lib/api/session-cache';
 import { openRecordContent, type Pending, type RecordLease, type Variant, type Grant } from '@/lib/record-content';
+import { openPreviewRange } from '@/lib/record-content/open-preview-range';
+import type { RecordRangeSource } from '@/lib/record-content/pdf-range-transport';
 // Registers the sign-out reset for the knowledge base's cached state.
 import './utils/sidebar-session';
 import {
@@ -117,7 +125,6 @@ import { fetchAppDirectChildren } from './utils/fetch-app-direct-children';
 import {
   resolveHubNodeNotFoundNavigation,
   resolvePostDeleteNavigation,
-  shouldSilentlyRecoverHubNotFound,
 } from './utils/post-delete-navigation';
 import { toast } from '@/lib/store/toast-store';
 import { toastApiFailure } from '@/lib/api/error-toast';
@@ -299,15 +306,18 @@ function KnowledgeBasePageContent() {
   const selectedKbId = useMemo(() => {
     const currentTableData = isAllRecordsMode ? allRecordsTableData : tableData;
     const crumbs = currentTableData?.breadcrumbs;
-    if (crumbs?.length && categorizedNodes) {
+    if (crumbs?.length) {
+      // Not loaded on a phone until the sidebar was opened once.
       const allRootNodes = [
-        ...(categorizedNodes.shared ?? []),
-        ...(categorizedNodes.private ?? []),
+        ...(categorizedNodes?.shared ?? []),
+        ...(categorizedNodes?.private ?? []),
       ];
       const kbBreadcrumb = crumbs.find(
         (b) => allRootNodes.some((n) => n.id === b.id) || b.nodeType === 'kb'
       );
       if (kbBreadcrumb) return kbBreadcrumb.id;
+      // In Collections the trail starts at the collection itself.
+      if (!isAllRecordsMode && crumbs[0].nodeType === 'app') return crumbs[0].id;
     }
     return crumbs?.[1]?.id || kbId;
   }, [isAllRecordsMode, allRecordsTableData, tableData, kbId, categorizedNodes]);
@@ -338,6 +348,11 @@ function KnowledgeBasePageContent() {
     [categorizedNodes]
   );
   const hasCollections = collectionRootNodes.length > 0;
+  // The collections list could not be read: said as an error with a way to retry, never as "no collections".
+  // An open collection, or a list read since by a refresh, stands on its own.
+  const [collectionsListFailed, setCollectionsListFailed] = useState(false);
+  const showCollectionsListError =
+    collectionsListFailed && !isAllRecordsMode && !hasCollections && !isLoadingFlatCollections && !tableData && !tableDataError;
   const kbApp = useMemo(() => appNodes.find((node) => isKbCollectionsHubApp(node)) ?? null, [appNodes]);
 
   /**
@@ -350,6 +365,8 @@ function KnowledgeBasePageContent() {
     const isKbAppLoading = kbApp ? loadingAppIds.has(kbApp.id) : false;
     return !(categorizedNodes === null && (isLoadingFlatCollections || isKbAppLoading));
   }, [isAllRecordsMode, kbApp, categorizedNodes, isLoadingFlatCollections, loadingAppIds]);
+
+  useOpenCollectionInList(tableData?.breadcrumbs, !isAllRecordsMode && !!nodeId);
 
   // Search bar state
   const [isSearchOpen, setIsSearchOpen] = useState(false);
@@ -563,6 +580,7 @@ function KnowledgeBasePageContent() {
 
   // Upload sidebar state
   const [isUploadSidebarOpen, setIsUploadSidebarOpen] = useState(false);
+  const [droppedItems, setDroppedItems] = useState<UploadFileItem[]>();
   const [isUploading, setIsUploading] = useState(false);
 
   // Replace file dialog state
@@ -605,6 +623,8 @@ function KnowledgeBasePageContent() {
     url: string;
     /** Raw Blob — populated for DOCX so `DocxRenderer` can skip the blob-URL round-trip. */
     blob?: Blob;
+    /** A large PDF read by byte ranges (the pages shown); `url` is empty. Sidebar and fullscreen share it. */
+    rangeSource?: RecordRangeSource;
     type: string;
     size?: number;
     isLoading?: boolean;
@@ -637,6 +657,22 @@ function KnowledgeBasePageContent() {
     setCurrentFolderId(folderId);
   }, [folderId, isAllRecordsMode, setCurrentFolderId, searchParams]);
 
+  const fetchAppNodesCollections = useCallback(async () => {
+    try {
+      setCollectionsListFailed(false);
+      setLoadingFlatCollections(true);
+      await loadRootAppListFirstPage();
+    } catch (error) {
+      console.error('Error fetching KB app nodes:', error);
+      toastApiFailure(error, 'Failed to load Collections', 'Could not load collections. Please refresh the page.');
+      setAppNodes([]);
+      setAppRootListPagination(null);
+      setCollectionsListFailed(true);
+    } finally {
+      setLoadingFlatCollections(false);
+    }
+  }, [setAppNodes, setAppRootListPagination, setLoadingFlatCollections]);
+
   useEffect(() => {
     async function fetchAppNodesAllRecords() {
       try {
@@ -650,31 +686,12 @@ function KnowledgeBasePageContent() {
       }
     }
 
-    async function fetchAppNodesCollections() {
-      try {
-        setLoadingFlatCollections(true);
-        await loadRootAppListFirstPage();
-      } catch (error) {
-        console.error('Error fetching KB app nodes:', error);
-        toastApiFailure(error, 'Failed to load Collections', 'Could not load collections. Please refresh the page.');
-        setAppNodes([]);
-        setAppRootListPagination(null);
-      } finally {
-        setLoadingFlatCollections(false);
-      }
-    }
-
     if (isAllRecordsMode) {
       void fetchAppNodesAllRecords();
     } else {
       void fetchAppNodesCollections();
     }
-  }, [
-    isAllRecordsMode,
-    setAppNodes,
-    setAppRootListPagination,
-    setLoadingFlatCollections,
-  ]);
+  }, [isAllRecordsMode, fetchAppNodesCollections, setLoadingFlatCollections]);
 
   // Collections mode: use KB apps themselves as the collections in the sidebar tree.
   // Each KB is now a standalone root-level app (no hub/children model).
@@ -860,10 +877,11 @@ function KnowledgeBasePageContent() {
         }, 1000);
         return;
       }
-      // A view too large to list answers 422 with the sentence to show; asking again cannot change that.
+      // A view too large to list answers 422 with the sentence to show; asking again cannot change that, nor a 404.
       const refused = isProcessedError(error) && error.statusCode === 422;
-      setAllRecordsRefused(refused);
-      setAllRecordsTableError(refused ? error.message : t('kb.allRecordsLoadFailed'));
+      const gone = isProcessedError(error) && error.statusCode === 404;
+      setAllRecordsRefused(refused || gone);
+      setAllRecordsTableError(gone ? t('accessNotice.noAccess.title') : refused ? error.message : t('kb.allRecordsLoadFailed'));
     } finally {
       if (
         allRecordsFetchRef.current === controller &&
@@ -985,6 +1003,32 @@ function KnowledgeBasePageContent() {
     if (stillCurrent()) router.push('/knowledge-base');
   }, [clearTableData, refreshKbTree, router]);
 
+  // Rows just moved out of a folder. The list can still name them for a moment, so they are left out until it has caught up.
+  const movedOutRef = useRef(new Map<string, { from: string; until: number }>());
+  // After an upload the list can lack the new files for a moment: until then it is asked again quietly.
+  const uploadedUntilRef = useRef(0);
+  const withoutMovedOut = useCallback((data: KnowledgeHubApiResponse, nodeId: string): KnowledgeHubApiResponse => {
+    const { filter, searchQuery } = useKnowledgeBaseStore.getState();
+    // A search lists the folders below too, where a moved row may still belong.
+    if (movedOutRef.current.size === 0 || hasKnowledgeHubFlatteningFilters(filter, searchQuery)) return data;
+    const items = data.items.filter((item) => {
+      const moved = movedOutRef.current.get(item.id);
+      return !moved || moved.from !== nodeId || Date.now() > moved.until;
+    });
+    const gone = data.items.length - items.length;
+    if (gone === 0) return data;
+    const { pagination } = data;
+    return {
+      ...data,
+      items,
+      pagination: pagination && {
+        ...pagination,
+        totalItems: Math.max(0, pagination.totalItems - gone),
+        endIndex: pagination.endIndex && pagination.endIndex - gone,
+      },
+    };
+  }, []);
+
   // Fetch table data when node is selected
   const fetchTableData = useCallback(
     // `statusOnly`: a retry of a listing already on screen, asked again only for its rows' indexing status.
@@ -1024,29 +1068,21 @@ function KnowledgeBasePageContent() {
           currentPagination
         );
 
-        const urlNodeIdForFetch =
-          searchParams.get('nodeId') ?? searchParams.get('folderId');
-        const tableSnapshot = useKnowledgeBaseStore.getState().tableData;
-        const suppressNotFoundToast = shouldSilentlyRecoverHubNotFound({
-          failedNodeId: nodeId,
-          urlNodeId: urlNodeIdForFetch,
-          tableData: tableSnapshot,
-          pendingSilentNotFoundNodeIds: pendingSilentNotFoundNodeIdsRef.current,
-        });
-
-        const data = await KnowledgeHubApi.loadFolderData(
+        const answer = await KnowledgeHubApi.loadFolderData(
           nodeType as NodeType,
           nodeId,
           params,
-          { suppressErrorToast: suppressNotFoundToast, background: statusOnly, signal: controller.signal }
+          { background: statusOnly, signal: controller.signal }
         );
         if (controller.signal.aborted || !stillSignedIn() || stale()) return;
+        const data = withoutMovedOut(answer, nodeId);
 
         pendingSilentNotFoundNodeIdsRef.current.delete(nodeId);
 
         setTableData(data);
-        // Asked again quietly while the source is being prepared or a row is still being indexed (no event says when it ends).
-        if (key) settlePreparing(key, data.preparing || hasIndexingInFlight(data.items), () => {
+        // Asked again quietly while the source is being prepared, a row is still being indexed or a moved row is still named
+        // (no event says when it ends).
+        if (key) settlePreparing(key, data.preparing || data !== answer || Date.now() < uploadedUntilRef.current || hasIndexingInFlight(data.items), () => {
           // Asked again only under the session that scheduled it: another account's token never reads this listing.
           if (stillSignedIn()) void fetchTableDataRef.current?.(nodeType, nodeId, fetchGeneration, !data.preparing);
         });
@@ -1134,7 +1170,10 @@ function KnowledgeBasePageContent() {
           useKnowledgeBaseStore.getState().purgeDeletedIdsFromSidebarChildrenCaches([nodeId]);
           const td = useKnowledgeBaseStore.getState().tableData;
           const urlNodeId = searchParams.get('nodeId') ?? searchParams.get('folderId');
-          pendingSilentNotFoundNodeIdsRef.current.delete(nodeId);
+          // Silent only for what this user just deleted; anyone else learns why the page they had open went away.
+          if (!pendingSilentNotFoundNodeIdsRef.current.delete(nodeId)) {
+            toast.error(t('accessNotice.noAccess.title'), { description: t('accessNotice.noAccess.body') });
+          }
 
           const nav = resolveHubNodeNotFoundNavigation(nodeId, {
             breadcrumbs: td?.breadcrumbs ?? null,
@@ -1201,6 +1240,7 @@ function KnowledgeBasePageContent() {
       debouncedAllRecordsSearchQuery,
       settlePreparing,
       isPreparingCurrent,
+      withoutMovedOut,
     ]
   );
   useEffect(() => {
@@ -1248,7 +1288,12 @@ function KnowledgeBasePageContent() {
         currentSearchQuery
       );
 
-      const data = await KnowledgeHubApi.getNavigationNodes(
+      // The search below looks inside the collections, never at their own names: those are asked apart. Not with a filter
+      // set, which no collection can match. shortcut: 200 matching collections at most; page them if someone has more.
+      const namedCollections = params.q && !hasKnowledgeHubFlatteningFilters(currentFilter) && !currentFilter.nodeTypes?.length
+        ? KnowledgeHubApi.searchNodes({ q: params.q, origins: 'COLLECTION', flattened: false, limit: 200, signal: controller.signal })
+        : null;
+      const listing = KnowledgeHubApi.getNavigationNodes(
         useFlattenedSearch
           ? {
               // File-level filters: search records across collections (not app nodes).
@@ -1264,7 +1309,9 @@ function KnowledgeBasePageContent() {
             },
         { signal: controller.signal }
       );
+      const [found, named] = await Promise.all([listing, namedCollections]);
       if (controller.signal.aborted || !stillSignedIn()) return;
+      const data = named ? withCollectionsInFront(found, named.items) : found;
 
       setTableData(data);
       setSelectedNode(null);
@@ -1633,6 +1680,15 @@ function KnowledgeBasePageContent() {
     console.log('✅ Data refresh complete');
   }, [refetchMainTableForCurrentRoute]);
 
+  // A refresh that failed while the network was away (after an upload, for one) is made up for once it is back.
+  useEffect(() => {
+    const refreshAgain = () => {
+      refreshData().catch(() => {});
+    };
+    window.addEventListener('online', refreshAgain);
+    return () => window.removeEventListener('online', refreshAgain);
+  }, [refreshData]);
+
   /** After deletes (or store-driven refresh with deleted ids), navigate to parent/root or full refresh. */
   const refreshDataAfterDelete = useCallback(
     async (deletedIds?: string[]) => {
@@ -1762,7 +1818,7 @@ function KnowledgeBasePageContent() {
         ? collectionNameError(newName, useKnowledgeBaseStore.getState().categorizedNodes, t, nodeId)
         : folderNameError(newName, t);
       // The caller's catch shows this message in its "Failed to rename" toast.
-      if (error) throw new Error(error);
+      if (error) throw new NameRefusedError(error);
     },
     [t]
   );
@@ -1843,10 +1899,49 @@ function KnowledgeBasePageContent() {
   );
 
   // Handle upload - opens the upload sidebar
+  // A second press while the first is asked about must not open the panel again after a Cancel.
+  const uploadAsking = useRef(false);
+  // The panel uploads to wherever the page is when it opens: an answer that comes after a move is dropped.
+  const uploadTarget = `${selectedKbId ?? ''}/${storeFolderId ?? ''}`;
+  const uploadTargetRef = useRef(uploadTarget);
+  uploadTargetRef.current = uploadTarget;
   const handleUpload = useCallback(() => {
-    if (!canEditCollection) return;
-    setIsUploadSidebarOpen(true);
+    if (!canEditCollection || uploadAsking.current) return;
+    uploadAsking.current = true;
+    const pressedAt = uploadTargetRef.current;
+    // Setup that is missing is asked for here, before any file is picked.
+    void checkUploadReady('files')
+      .then((ready) => {
+        if (ready && uploadTargetRef.current === pressedAt) setIsUploadSidebarOpen(true);
+      })
+      .finally(() => {
+        uploadAsking.current = false;
+      });
   }, [canEditCollection]);
+
+  // Files dropped on the page go to the upload panel where the person may upload; anywhere else, only keep the browser from opening them.
+  const canDropFiles =
+    !isAllRecordsMode && !!selectedKbId && canEditCollection && tableData?.permissions?.canUpload !== false;
+  const handleFileDrag = (event: React.DragEvent) => {
+    if (event.defaultPrevented || !event.dataTransfer.types.includes('Files')) return;
+    event.preventDefault();
+    // An open dialog's events arrive here too, from outside this element.
+    if (!canDropFiles || !event.currentTarget.contains(event.target as Node)) {
+      event.dataTransfer.dropEffect = 'none';
+      return;
+    }
+    if (event.type !== 'drop') return;
+    void readDroppedItems(event.dataTransfer).then((items) => {
+      if (items.length === 0) return;
+      setDroppedItems(items);
+      setIsUploadSidebarOpen(true);
+    });
+  };
+
+  // Taken by the panel once: what was dropped before must not come back when it is opened again.
+  useEffect(() => {
+    if (!isUploadSidebarOpen) setDroppedItems(undefined);
+  }, [isUploadSidebarOpen]);
 
   const uploadExtras = useKbUploadExtras(selectedKbId);
   const { onUploadStart, onFileSucceeded, onUploadEnd } = uploadExtras;
@@ -2017,6 +2112,7 @@ function KnowledgeBasePageContent() {
                 const id = findStoreId(data);
                 if (id) completeUpload(id);
                 anySuccess = true;
+                recordStep('upload');
                 if (typeof data?.recordId === 'string') onFileSucceeded?.(data.recordId);
               } else if (evt.event === 'file:failed') {
                 const id = findStoreId(data);
@@ -2048,6 +2144,11 @@ function KnowledgeBasePageContent() {
             },
           },
         );
+
+        if ((streamError as { code?: string } | null)?.code === SETUP_REQUIRED) {
+          dropRefusedUpload(uploadId, batch.map((e) => e.storeId));
+          return;
+        }
 
         // Resolve any row whose terminal event was missed. NEVER mark a row
         // completed unless the server confirmed the batch finished (`done`) and
@@ -2200,6 +2301,7 @@ function KnowledgeBasePageContent() {
       notifyUploadFailures(failedInSession, maxFileSizeMB);
 
       if (anySuccess) {
+        uploadedUntilRef.current = Date.now() + 10_000;
         await refreshData();
       }
     },
@@ -2334,11 +2436,18 @@ function KnowledgeBasePageContent() {
     [],
   );
 
-  // The preview's hold on the cached content. Replacing or closing the preview releases it.
+  // The preview's hold on the cached content or its range source. Replacing or closing the preview, or leaving the
+  // page, releases it and moves the token, so an open still in flight drops what it gets.
   const previewLeaseRef = useRef<RecordLease | null>(null);
   const previewPendingRef = useRef<Pending | null>(null);
+  const previewRangeRef = useRef<RecordRangeSource | null>(null);
   const previewTokenRef = useRef(0);
+  // Range mode ended mid-document: the record shown opens again, whole (set below, once `handlePreviewFile` exists).
+  const reopenWholeRef = useRef<(item: KnowledgeBaseItem | KnowledgeHubNode, opts?: KbPreviewOptions) => void>(() => {});
   const releasePreviewLease = useCallback(() => {
+    previewTokenRef.current += 1;
+    previewRangeRef.current?.destroy();
+    previewRangeRef.current = null;
     previewPendingRef.current?.leave();
     previewPendingRef.current = null;
     previewLeaseRef.current?.release();
@@ -2347,16 +2456,30 @@ function KnowledgeBasePageContent() {
   useEffect(() => releasePreviewLease, [releasePreviewLease]);
 
   // Handle file preview
-  const handlePreviewFile = useCallback(async (item: KnowledgeBaseItem | KnowledgeHubNode, opts?: KbPreviewOptions) => {
-    const token = ++previewTokenRef.current;
-    // Each open picks its tab; the panel remounts (see its key) so it lands there even if one is already open
-    setPreviewTabRequest((prev) => ({ tab: opts?.tab ?? 'preview', n: prev.n + 1 }));
+  // `wholeOnly` re-opens the record shown, whole, after its range mode ended: same tab, same sidebar or fullscreen.
+  const handlePreviewFile = useCallback(async (item: KnowledgeBaseItem | KnowledgeHubNode, opts?: KbPreviewOptions, wholeOnly = false) => {
+    // Check if item is a KnowledgeHubNode
+    const isKnowledgeHubNode = 'nodeType' in item && 'origin' in item;
+    // Only record nodes (files) have a preview. Checked before the preview shown is released, so it stays usable.
+    if (isKnowledgeHubNode && item.nodeType !== 'record') {
+      // A row's Details on a folder, collection or connector opens the same details panel as the header's info icon
+      if (opts?.tab === 'file-details') {
+        setDetailsNode(item);
+        setIsFolderDetailsOpen(true);
+      }
+      return;
+    }
     releasePreviewLease();
+    const token = previewTokenRef.current;
+    const isStale = () => token !== previewTokenRef.current;
+    // Each open picks its tab; the panel remounts (see its key) so it lands there even if one is already open
+    if (!wholeOnly) setPreviewTabRequest((prev) => ({ tab: opts?.tab ?? 'preview', n: prev.n + 1 }));
     const acquirePreviewLease = async (id: string, variant: Variant, grant: Grant | null) => {
+      if (isStale()) return null;
       const pending = openRecordContent(id, variant, grant ?? undefined);
       previewPendingRef.current = pending;
       const lease = await pending.promise;
-      if (token !== previewTokenRef.current) {
+      if (isStale()) {
         lease.release();
         return null;
       }
@@ -2364,21 +2487,39 @@ function KnowledgeBasePageContent() {
       previewLeaseRef.current = lease;
       return lease;
     };
-
-    // Check if item is a KnowledgeHubNode
-    const isKnowledgeHubNode = 'nodeType' in item && 'origin' in item;
+    // A large PDF opens by ranges, the pages shown, instead of downloading whole first. True when nothing is left
+    // to do: the range preview is shown, or the preview moved on meanwhile.
+    const openByRange = async (
+      record: RecordDetailsResponse['record'],
+      grant: Grant | null,
+      shown: { name: string; size?: number; recordDetails: RecordDetailsResponse; webUrl?: string; connector: string },
+    ): Promise<boolean> => {
+      if (wholeOnly) return false;
+      const rangeSource = await openPreviewRange({
+        recordId: item.id,
+        record,
+        grant,
+        isStale,
+        onFallback: (source) => {
+          if (previewRangeRef.current === source) reopenWholeRef.current(item, opts);
+        },
+      });
+      if (isStale()) return true;
+      if (!rangeSource) return false;
+      previewRangeRef.current = rangeSource;
+      setPreviewFile({
+        id: item.id,
+        ...shown,
+        url: '',
+        rangeSource,
+        type: 'application/pdf',
+        isLoading: false,
+        previewRenderable: record.previewRenderable,
+      });
+      return true;
+    };
 
     if (isKnowledgeHubNode) {
-      // Only preview record type nodes (files)
-      if (item.nodeType !== 'record') {
-        // A row's Details on a folder, collection or connector opens the same details panel as the header's info icon
-        if (opts?.tab === 'file-details') {
-          setDetailsNode(item);
-          setIsFolderDetailsOpen(true);
-        }
-        return;
-      }
-
       const connector = item.connector ?? '';
       try {
         // 1. Show loading state immediately
@@ -2392,11 +2533,11 @@ function KnowledgeBasePageContent() {
           webUrl: item.webUrl,
           connector,
         });
-        setPreviewMode('sidebar');
+        if (!wholeOnly) setPreviewMode('sidebar');
 
         // 2. Fetch details first so non-previewable records skip the stream.
         const { details: recordDetails, grant } = await KnowledgeBaseApi.getRecordDetailsForOpen(item.id);
-        if (token !== previewTokenRef.current) return;
+        if (isStale()) return;
         const record = recordDetails?.record;
         if (!record) {
           throw new Error('Record details unavailable');
@@ -2419,6 +2560,10 @@ function KnowledgeBasePageContent() {
           });
           return;
         }
+
+        const size = record.sizeInBytes ?? record.fileRecord?.sizeInBytes ?? undefined;
+        const webUrl = record.webUrl || undefined;
+        if (await openByRange(record, grant, { name: item.name, size, recordDetails, webUrl, connector })) return;
 
         // Prefer fresh record metadata for conversion; list-item fields are fallbacks.
         const previewMime = record.mimeType || item.mimeType;
@@ -2470,7 +2615,7 @@ function KnowledgeBasePageContent() {
         });
 
       } catch (error) {
-        if (token !== previewTokenRef.current) return;
+        if (isStale()) return;
         const errorMessage = getPreviewErrorMessage(error);
         console.error('Failed to load file preview:', { error, message: errorMessage });
         setPreviewFile(prev => prev ? {
@@ -2495,10 +2640,10 @@ function KnowledgeBasePageContent() {
           size: item.size,
           isLoading: true,
         });
-        setPreviewMode('sidebar');
+        if (!wholeOnly) setPreviewMode('sidebar');
 
         const { details: recordDetails, grant } = await KnowledgeBaseApi.getRecordDetailsForOpen(item.id);
-        if (token !== previewTokenRef.current) return;
+        if (isStale()) return;
         const record = recordDetails?.record;
         if (!record) {
           throw new Error('Record details unavailable');
@@ -2520,6 +2665,10 @@ function KnowledgeBasePageContent() {
           });
           return;
         }
+
+        const size = record.sizeInBytes ?? record.fileRecord?.sizeInBytes ?? undefined;
+        const webUrl = record.webUrl || undefined;
+        if (await openByRange(record, grant, { name: item.name, size, recordDetails, webUrl, connector: '' })) return;
 
         const previewMime = record.mimeType || item.fileType;
         const previewName = record.recordName || item.name;
@@ -2568,7 +2717,7 @@ function KnowledgeBasePageContent() {
         });
 
       } catch (error) {
-        if (token !== previewTokenRef.current) return;
+        if (isStale()) return;
         const errorMessage = getPreviewErrorMessage(error);
         console.error('Failed to load file preview:', { error, message: errorMessage });
         setPreviewFile(prev => prev ? {
@@ -2579,6 +2728,9 @@ function KnowledgeBasePageContent() {
       }
     }
   }, [getPreviewErrorMessage, releasePreviewLease]);
+  useEffect(() => {
+    reopenWholeRef.current = (item, opts) => void handlePreviewFile(item, opts, true);
+  }, [handlePreviewFile]);
 
   // The preview dialog covers the selection bar, so Chat for this record lives on the preview.
   const handlePreviewChat = useCallback(() => {
@@ -2711,7 +2863,7 @@ function KnowledgeBasePageContent() {
 
       await refreshData();
     } catch (error: unknown) {
-      toastApiFailure(error, 'Failed to rename', "We couldn't rename it. Please try again in a moment.");
+      toastApiFailure(error, 'Failed to rename', renameFailureText(error));
       throw error;
     }
   }, [selectedKbId, refreshData, canEditCollection, assertRenameAllowed]);
@@ -2754,7 +2906,7 @@ function KnowledgeBasePageContent() {
 
       await refreshData();
     } catch (error: unknown) {
-      toastApiFailure(error, 'Failed to rename', "We couldn't rename it. Please try again in a moment.");
+      toastApiFailure(error, 'Failed to rename', renameFailureText(error));
       throw error;
     }
   }, [selectedKbId, refreshData, assertRenameAllowed]);
@@ -3013,6 +3165,7 @@ function KnowledgeBasePageContent() {
   const handleMoveConfirm = useCallback(
     async (newParentId: string) => {
       if (!itemToMove || !selectedKbId) return;
+      const from = searchParams.get('nodeId');
 
       setIsMoving(true);
 
@@ -3023,6 +3176,11 @@ function KnowledgeBasePageContent() {
           itemToMove.id,
           newParentId
         );
+        if (from && from !== newParentId) {
+          movedOutRef.current.set(itemToMove.id, { from, until: Date.now() + 10_000 });
+          const shown = useKnowledgeBaseStore.getState().tableData;
+          if (shown) setTableData(withoutMovedOut(shown, from));
+        }
 
         // Show success toast
         toast.success('Item moved successfully', {
@@ -3044,7 +3202,7 @@ function KnowledgeBasePageContent() {
         setIsMoving(false);
       }
     },
-    [itemToMove, selectedKbId, refreshData]
+    [itemToMove, selectedKbId, refreshData, searchParams, setTableData, withoutMovedOut]
   );
 
   // Handle replace - opens the replace file dialog
@@ -3083,6 +3241,11 @@ function KnowledgeBasePageContent() {
         await refreshData();
       } catch (error: unknown) {
         console.error('Failed to replace file:', error);
+        // An open dialog blocks every click on the setup card.
+        if (missingSetupOf(error)) {
+          setIsReplaceDialogOpen(false);
+          setItemToReplace(null);
+        }
 
         toastApiFailure(error, 'Failed to replace file', "We couldn't replace the file. Please try again in a moment.");
       } finally {
@@ -3265,7 +3428,7 @@ function KnowledgeBasePageContent() {
   }, [tickedRows, selectedKbId, bulkDeleteSelected, refreshDataAfterDelete]);
 
   // Derive current title based on mode. A search keeps the scope's name, so the
-  // chat box still says what it searches ("Ask in 'Docs'", not "Ask in 'Results'").
+  // chat box still says what it searches ("Ask about Docs", not "Ask about Results").
   const currentTitle = useMemo(() => {
     if (isAllRecordsMode) {
       if (allRecordsSidebarSelection.type === 'collection') {
@@ -3350,7 +3513,7 @@ function KnowledgeBasePageContent() {
   const previewShown = useLingeringValue(previewFile);
 
   return (
-    <Flex style={{ height: '100%', width: '100%' }}>
+    <Flex style={{ height: '100%', width: '100%' }} onDragOver={handleFileDrag} onDrop={handleFileDrag}>
       {/* Main Content */}
       <Flex
         direction="column"
@@ -3368,7 +3531,7 @@ function KnowledgeBasePageContent() {
           : ((nodeId && tableData?.breadcrumbs) ||
             (!nodeId &&
               hasCollections &&
-              ((tableData?.items?.length ?? 0) > 0 || hasActiveFilters || hasSearchQuery)))) && (
+              ((tableData?.items?.length ?? 0) > 0 || hasActiveFilters || hasSearchQuery || isSearchOpen)))) && (
           <>
             <Header
               pageViewMode={pageViewMode}
@@ -3436,7 +3599,12 @@ function KnowledgeBasePageContent() {
           items={isAllRecordsMode ? allRecordsItems : tableItems}
           isLoading={isAllRecordsMode ? isLoadingAllRecordsTable : isLoadingTableData}
           isRefreshing={isRefreshing}
-          error={isAllRecordsMode ? allRecordsTableError : tableDataError}
+          keepRows={((isAllRecordsMode ? allRecordsTableData : tableData)?.currentNode?.id ?? null) === searchParams.get('nodeId')}
+          error={
+            isAllRecordsMode
+              ? allRecordsTableError
+              : (tableDataError ?? (showCollectionsListError ? t('kb.collectionsLoadFailed', { action: t('action.tryAgain') }) : null))
+          }
           errorRetryable={!(isAllRecordsMode && allRecordsRefused)}
           preparing={!!(isAllRecordsMode ? allRecordsTableData : tableData)?.preparing}
           pagination={isAllRecordsMode ? allRecordsTableData?.pagination : tableData?.pagination}
@@ -3451,8 +3619,15 @@ function KnowledgeBasePageContent() {
           onClearSearch={handleSearchClose}
           extrasRefreshKey={extrasRefreshKey}
           hasCollections={hasCollections}
-          onRefresh={() => { void handleRefresh(); }}
+          onRefresh={() => { void (showCollectionsListError ? fetchAppNodesCollections() : handleRefresh()); }}
           onCursorChange={(cursor, direction) => {
+            // A cursor carries the filters of the list it came from. While a list for other filters or another search is on its way, the
+            // arrows still hold the old list's cursors: following one would show unfiltered rows under the new filter.
+            const now = useKnowledgeBaseStore.getState();
+            const typed = isAllRecordsMode ? now.allRecordsSearchQuery : now.searchQuery;
+            const searched = isAllRecordsMode ? debouncedAllRecordsSearchQuery : debouncedSearchQuery;
+            const loading = isAllRecordsMode ? now.isLoadingAllRecordsTable : now.isLoadingTableData;
+            if (loading || (typed.length < 2 ? '' : typed) !== searched) return;
             if (!isAllRecordsMode) {
               setCollectionsCursor(cursor);
               return;
@@ -3539,6 +3714,8 @@ function KnowledgeBasePageContent() {
                 transform: 'translateX(-50%)',
                 zIndex: 20,
                 pointerEvents: 'none',
+                // Comes back after the selection tray has slid away, instead of under it
+                animation: 'side-panel-fade-in var(--motion-control) var(--motion-ease) 120ms backwards',
               }}
             >
               <ChatWidgetWrapper
@@ -3645,6 +3822,7 @@ function KnowledgeBasePageContent() {
             isSaving={isUploading}
             remainingFolderLevels={remainingFolderLevels}
             maxFolderDepth={maxFolderDepth}
+            droppedItems={droppedItems}
             extras={uploadExtras.panel}
           />
 
@@ -3671,6 +3849,7 @@ function KnowledgeBasePageContent() {
             name: previewShown.value.name,
             url: previewShown.value.url,
             blob: previewShown.value.blob,
+            rangeSource: previewShown.value.rangeSource,
             type: previewShown.value.type,
             size: previewShown.value.size,
             ...(previewShown.value.webUrl ? { webUrl: previewShown.value.webUrl } : {}),
@@ -3699,6 +3878,7 @@ function KnowledgeBasePageContent() {
             name: previewFile.name,
             url: previewFile.url,
             blob: previewFile.blob,
+            rangeSource: previewFile.rangeSource,
             type: previewFile.type,
             size: previewFile.size,
             ...(previewFile.webUrl ? { webUrl: previewFile.webUrl } : {}),

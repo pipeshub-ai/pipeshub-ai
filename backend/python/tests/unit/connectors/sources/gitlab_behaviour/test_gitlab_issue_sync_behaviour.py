@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 from fastapi import HTTPException
-from gitlab_server_fake import FakeGitLab, SeenRequest, parse_time
+from gitlab_server_fake import GUEST, PLANNER, FakeGitLab, SeenRequest, parse_time
 from gitlab_world import ALICE, BOB, WEB, build_acme, web_issue_ids, web_mr_ids
 
 from app.config.constants.arangodb import ProgressStatus
@@ -396,3 +396,68 @@ async def test_a_live_issue_is_never_removed_when_the_namespace_number_is_no_iss
     remaining = set(db.by_type("TICKET"))
     assert {str(NS_PROJ * 1000 + 7), str(NS_PROJ * 1000 + 8)} <= remaining
     assert str(NS_PROJ * 1000 + 9) not in remaining
+
+
+async def test_a_planner_demoted_to_guest_keeps_only_the_confidential_issues_they_wrote(harness, gitlab, db) -> None:
+    build_acme(gitlab)
+    harness.set_sync_filter("project_ids", "in", ["acme/web"], "select")
+    gitlab.add_user(6, "erin", email="erin@example.com")
+    gitlab.projects[WEB].members[BOB] = PLANNER
+    gitlab.projects[WEB].members[6] = PLANNER
+    gitlab.add_issue(WEB, 2, "Salary review", "2026-09-02T10:00:00Z", confidential=True, author=ALICE)
+    gitlab.add_issue(WEB, 3, "Bob's report", "2026-09-03T10:00:00Z", confidential=True, author=BOB)
+    gitlab.add_issue(WEB, 4, "Later work", "2026-09-04T10:00:00Z", author=ALICE)
+    await harness.sync()
+    assert {"bob@example.com", "erin@example.com"} <= db.access("11002") & db.access("11003")
+
+    gitlab.projects[WEB].members[BOB] = GUEST
+    gitlab.projects[WEB].members[6] = GUEST
+    await harness.sync()
+
+    assert "bob@example.com" in db.access("11003")
+    assert "bob@example.com" not in db.access("11002")
+    assert "erin@example.com" not in db.access("11002") | db.access("11003")
+
+
+async def test_unreadable_members_withhold_a_confidential_issues_exceptions(harness, gitlab, db) -> None:
+    build_acme(gitlab)
+    harness.set_sync_filter("project_ids", "in", ["acme/web"], "select")
+    gitlab.add_issue(WEB, 3, "Bob's report", "2026-09-03T10:00:00Z", confidential=True, author=BOB)
+    connector = await harness.sync()
+    assert "bob@example.com" in db.access("11003")
+
+    gitlab.fail("GET", r"/members/all", 200, body=[])
+    gitlab.add_issue(WEB, 3, "Bob's report, edited", "2026-09-05T10:00:00Z", confidential=True, author=BOB)
+    connector = await harness.sync_incomplete(connector)
+    assert any("GitLab listed none" in p for p in connector.sync_problems), "the unchecked access is reported"
+
+    assert db.records["11003"].record_name == "Bob's report, edited", "the issue is written, not failed"
+    assert "bob@example.com" not in db.access("11003"), "who may read it is unknown: no exception"
+    assert harness.checkpoints.issues_checkpoint(WEB) >= ms("2026-09-05T10:00:00Z")
+
+    await connector.reindex_records([db.records["11003"]])
+    assert "bob@example.com" not in db.access("11003")
+
+    gitlab.clear_faults()
+    await harness.sync(connector)
+    assert "bob@example.com" in db.access("11003"), "the next run that reads the members gives it back"
+
+
+async def test_unknown_readers_are_read_once_and_do_not_hold_the_checkpoint(harness, gitlab, db) -> None:
+    build_acme(gitlab)
+    harness.set_sync_filter("project_ids", "in", ["acme/web"], "select")
+    await harness.sync()
+    gitlab.fail("GET", r"/members/all", 200, body=[])
+
+    checkpoints = []
+    for day in (5, 6):
+        for iid in (1, 2, 3):
+            gitlab.add_issue(WEB, iid, f"secret {iid}", f"2026-09-0{day}T1{iid}:00:00Z", confidential=True,
+                             author=BOB)
+        seen = len(gitlab.requests)
+        await harness.sync_incomplete()
+        by_id = [r for r in gitlab.requests[seen:] if r.path.endswith(f"/projects/{WEB}/members/all")]
+        assert len(by_id) == 1, "the grant step's read only: the issues reuse its unknown answer"
+        checkpoints.append(harness.checkpoints.issues_checkpoint(WEB))
+    assert checkpoints[0] >= ms("2026-09-05T13:00:00Z")
+    assert checkpoints[1] >= ms("2026-09-06T13:00:00Z"), "every issue was written: the checkpoint moves on"

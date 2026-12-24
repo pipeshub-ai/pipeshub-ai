@@ -41,6 +41,7 @@ from app.services.messaging.config import messaging_env
 from app.services.paid_cache.access import remember_cache
 from app.services.resource_governor.kinds import ParseKind
 from app.utils.aimodels import INDEXING_SDK_RETRIES
+from app.utils.error_class import error_text
 from app.utils.indexing_helpers import generate_simple_row_text, unique_column_keys
 from app.utils.indexing_metrics import track_indexing_enrichment
 from app.utils.jwt import SERVICE_TOKEN_TTL
@@ -430,7 +431,7 @@ class PDFPlumberOpenCVProcessor:
                 except Exception as e:
                     # Without an LLM the tables still index as plain rows; failing the
                     # parse would send the whole document to OCR, which needs one too.
-                    self.logger.warning("No indexing LLM for table enrichment, keeping plain rows: %s", e)
+                    self.logger.warning("No indexing LLM for table enrichment, keeping plain rows: %s", error_text(e))
                     skip_llm_enrichment = True
                 else:
                     # The table calls reach the paid-result cache through the ambient cache, as on the Docling path.

@@ -117,12 +117,16 @@ export async function handOverUserApps(
   if (heirUserId) await apps.transferCreatedBy(orgId, userId, heirUserId);
 }
 
-/** The person's live projects become the heir's (only those of `onlyIds` when given); returns their ids. */
+/**
+ * The person's live projects become the heir's (only those of `onlyIds` when given); returns their ids. No transfer
+ * starts once `signal` has aborted.
+ */
 export async function transferProjects(
   orgId: string,
   userId: string,
   heirUserId: string,
   onlyIds?: string[],
+  signal?: AbortSignal,
 ): Promise<string[]> {
   if (onlyIds?.length === 0) return [];
   return getProjectRepository().transferOwner(
@@ -130,6 +134,7 @@ export async function transferProjects(
     userId,
     heirUserId,
     onlyIds,
+    signal,
   );
 }
 
@@ -162,17 +167,27 @@ export const isSharedProject = (
 /**
  * A delete with `deleteData`, at the purge: the shared projects the person still owns go to the heir, the private
  * ones are deleted (their chats with them; the project purge takes them after its grace window). Returns the counts.
+ * Once `signal` aborts no further project write starts.
  */
 export async function settleProjectsForDataDelete(
   orgId: string,
   userId: string,
   heirUserId: string,
+  signal?: AbortSignal,
 ): Promise<{ transferred: number; deleted: number }> {
   const owned = await ownedProjects(orgId, userId);
   const shared = owned.filter(isSharedProject).map((p) => p._id);
-  const transferred = await transferProjects(orgId, userId, heirUserId, shared);
+  signal?.throwIfAborted();
+  const transferred = await transferProjects(
+    orgId,
+    userId,
+    heirUserId,
+    shared,
+    signal,
+  );
   let deleted = 0;
   for (const p of owned.filter((x) => !isSharedProject(x))) {
+    signal?.throwIfAborted();
     if (await ProjectService.markDeletedFor(orgId, p._id, userId)) deleted += 1;
   }
   return { transferred: transferred.length, deleted };

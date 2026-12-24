@@ -37,6 +37,7 @@ from pdfplumber.page import CroppedPage
 from PIL import Image
 
 from app.modules.parsers.pdf.table_rows import band_lines, split_band_records
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from pdfplumber.page import Page
@@ -2996,7 +2997,7 @@ def _detect_model_boxes(
         img, _ = _rasterize_page(page, MODEL_DPI, pdf_path=pdf_path, raster_cache=raster_cache)
         return detect_layout_boxes(img)
     except Exception as e:
-        logger.warning("Page render for the table model failed, using rule-based tables: %s", e)
+        logger.warning("Page render for the table model failed, using rule-based tables: %s", error_text(e))
         return None
 
 

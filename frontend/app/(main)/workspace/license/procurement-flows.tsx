@@ -7,7 +7,7 @@ import { Button, Callout, Flex, RadioGroup, Text, TextField } from '@radix-ui/th
 import { SettingsSection } from '@/app/(main)/workspace/components/settings-section';
 import { SWR_NS } from '@/lib/api/swr-cache';
 import { LicenseApi, licenseErrorReason, procurementReason } from './api';
-import type { CodeSent, InstallResult, Plan, PlansView, SubscriptionAnswer } from './types';
+import type { CodeSent, InstallResult, Plan, PlansView, SubscriptionAnswer, SubscriptionView } from './types';
 import { installErrorMessage, procurementErrorMessage } from './license-text';
 
 type Installed = (result: InstallResult, toast: string) => void;
@@ -151,7 +151,7 @@ function EmailCode({
               {t('workspace.license.procurement.sendCode')}
             </Button>
             {/* Locked while a request runs, so its answer never reopens a flow that was cancelled. */}
-            <Button variant="soft" color="gray" onClick={onCancel} disabled={busy}>
+            <Button variant="outline" color="gray" onClick={onCancel} disabled={busy}>
               {t('workspace.license.procurement.cancel')}
             </Button>
           </Flex>
@@ -179,7 +179,7 @@ function EmailCode({
             >
               {verifyLabel}
             </Button>
-            <Button variant="soft" color="gray" onClick={() => setStep('email')} disabled={busy}>
+            <Button variant="outline" color="gray" onClick={() => setStep('email')} disabled={busy}>
               {t('workspace.license.procurement.cancel')}
             </Button>
           </Flex>
@@ -516,7 +516,7 @@ export function SubscriptionPanel({
         if (!live) return;
         setAnswer(read);
         onEnded?.(read.revoked || !read.subscription || read.subscription.status === 'canceled');
-        if (read.subscription) setSeats(String(read.subscription.seats));
+        if (read.subscription) setSeats(String(read.subscription.renewalSeats ?? read.subscription.seats));
         if (read.keyUpdated) onKeyUpdated();
       })
       .catch(() => {
@@ -530,7 +530,16 @@ export function SubscriptionPanel({
   const subscription = answer?.subscription ?? null;
   const count = Number(seats);
   const seatsChanged =
-    !!subscription && Number.isInteger(count) && count >= 1 && count <= MAX_SEATS && count !== subscription.seats;
+    !!subscription && Number.isInteger(count) && count >= 1 && count <= MAX_SEATS &&
+    count !== (subscription.renewalSeats ?? subscription.seats);
+
+  const seatsGoDown = ({ renewalSeats, currentPeriodEnd }: SubscriptionView): string | null =>
+    renewalSeats !== null && currentPeriodEnd
+      ? t('workspace.license.procurement.seatsGoDown', {
+          seats: renewalSeats,
+          date: formatDate(currentPeriodEnd, i18n.language),
+        })
+      : null;
 
   const changeSeats = async () => {
     setError(null);
@@ -538,7 +547,7 @@ export function SubscriptionPanel({
     try {
       const result = await LicenseApi.changeSeats(count);
       setAnswer({ subscription: result.subscription, revoked: false, keyUpdated: false });
-      onInstalled(result, t('workspace.license.procurement.seatsChanged'));
+      onInstalled(result, seatsGoDown(result.subscription) ?? t('workspace.license.procurement.seatsChanged'));
     } catch (failure) {
       setError(errorText(failure));
     }
@@ -603,12 +612,17 @@ export function SubscriptionPanel({
                     })}
               </Text>
             )}
+            {/* A cancelled subscription has no renewal for the lower count to start at. */}
+            {!subscription.cancelAtPeriodEnd && seatsGoDown(subscription) && (
+              <Text size="2">{seatsGoDown(subscription)}</Text>
+            )}
             <Flex gap="2" align="end" wrap="wrap">
               <TextField.Root
                 type="number"
                 min={1}
                 max={MAX_SEATS}
                 aria-label={t('workspace.license.procurement.seatsLabel')}
+                aria-describedby="license-seats-hint"
                 value={seats}
                 onChange={(e) => {
                   setSeats(e.target.value);
@@ -619,6 +633,9 @@ export function SubscriptionPanel({
                 {t('workspace.license.procurement.changeSeats')}
               </Button>
             </Flex>
+            <Text id="license-seats-hint" size="1" style={{ color: 'var(--slate-11)' }}>
+              {t('workspace.license.procurement.seatsHint')}
+            </Text>
             <Flex>
               <Button variant="soft" onClick={() => void openPortal()} disabled={busy !== null} loading={busy === 'portal'}>
                 {t('workspace.license.procurement.manageSubscription')}

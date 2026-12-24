@@ -2,7 +2,8 @@
 
 import React, { useCallback, useEffect, useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Badge, Box, Button, Checkbox, Flex, RadioGroup, Text, TextField } from '@radix-ui/themes';
+import { Badge, Box, Button, Checkbox, Flex, IconButton, RadioGroup, Text, TextField } from '@radix-ui/themes';
+import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import { ShareCommonApi } from '@/app/components/share/api';
 import { fetchShareUsersPaginated } from '@/app/components/share/utils';
@@ -158,15 +159,17 @@ function CreateForm({
             {people.map((person) => (
               <Badge key={person.id} variant="soft">
                 {person.name}
-                <Button
+                <IconButton
                   type="button"
                   size="1"
                   variant="ghost"
+                  className="touch-hit"
+                  style={{ margin: 0 }}
                   aria-label={t('publications.audience.removePerson', { name: person.name })}
                   onClick={() => setPeople((prev) => prev.filter((p) => p.id !== person.id))}
                 >
-                  ×
-                </Button>
+                  <MaterialIcon name="close" size={14} color="currentColor" />
+                </IconButton>
               </Badge>
             ))}
           </Flex>

@@ -33,6 +33,7 @@ import { PermissionFreshness } from './permission-freshness';
 import { ActionItemsCallout } from './action-items-callout';
 import { AccessCheckDialog } from './access-check-dialog';
 import { ConnectedUsers } from '../user-access/connected-users';
+import { isPerUserAccess } from '../../utils/user-access-mode';
 
 // ========================================
 // Props
@@ -343,15 +344,9 @@ export function OverviewTab({
       {stats?.byRecordType?.some((t) => t.recordType === 'CODE_FILE' && t.total > 0) && (
         <CodeGraphStatus connectorId={instance._key} />
       )}
-      <LastRunSummary instance={instance} />
-
-      {/* keyed by connector: its save feedback and any save still in flight belong to that connector alone */}
-      <PermissionFreshness
-        key={instance._key}
-        instance={instance}
-        onSyncNow={instance.isActive && !isSyncRunning(instance.status) ? handleOverviewResync : undefined}
-        syncBusy={isHeaderSyncBusy}
-      />
+      <LastRunSummary summary={instance.lastSyncSummary} />
+      {/* Only when permissions need someone; renders nothing otherwise. */}
+      <PermissionFreshness key={instance._key} instance={instance} />
 
       {/* Shared stats panel */}
       <IndexingStatsPanel
@@ -421,7 +416,8 @@ export function OverviewTab({
         isLoading={isStopBusy}
         onConfirm={() => void handleConfirmStopSync()}
       />
-      {isAdmin === true && instance._key && instance.scope === 'team' ? (
+      {/* The roster exists only for a team connector in per-user mode; for any other it answers 404. */}
+      {isAdmin === true && instance._key && instance.scope === 'team' && isPerUserAccess(configForDerive) ? (
         <ConnectedUsers connectorId={instance._key} container={nestedModalHost} />
       ) : null}
       {isAdmin === true && instance._key ? (

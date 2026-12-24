@@ -29,6 +29,7 @@ from app.utils.llm import (
     LLMNotConfiguredError,
     LLMUnavailableError,
 )
+from app.utils.logger import log_record_fields
 from tests.support.log_capture import assert_text_free, failure_line
 from tests.support.provider_errors import MARK, SENTINELS, openai_error, with_cause
 
@@ -894,3 +895,88 @@ async def test_a_classify_the_gateway_refused_for_budget_reaches_the_stage_as_a_
 
         result = await ClassifyStage.run(object.__new__(ClassifyStage), hs.make_job(), IO())  # type: ignore[arg-type]
     assert result.outcome is StageOutcome.PAUSED and result.waited_for == "model budget"
+
+
+# ---------------------------------------------------------------------------
+# A model call the gateway refused for model access, through the route and the client (service mode)
+# ---------------------------------------------------------------------------
+
+
+async def test_a_classify_refused_for_model_access_in_the_service_fails_the_stage_instead_of_retrying() -> None:
+    """The refusal is met in the extraction service, where the worker's watcher cannot see it. The route names it, the
+    client tells the watcher, and the worker fails the stage as it does for an in-process refusal."""
+    from unittest.mock import patch
+
+    import httpx
+
+    from app.models.blocks import BlocksContainer
+    from app.modules.pipeline.models import StageOutcome
+    from app.modules.pipeline.stages.classify import ClassifyStage
+    from app.modules.pipeline.worker import (
+        MODEL_ACCESS_REFUSED,
+        _fail_refused_model_access,
+    )
+    from app.services.extraction.client import ExtractionClient, ExtractionClientError
+    from app.services.model_identity.errors import (
+        MODEL_ACCESS_DENIED_CODE,
+        GatewayPolicyError,
+        GatewayPolicyKind,
+        record_refusal,
+        watch_refusals,
+    )
+    from tests.support import stage_worker_harness as hs
+
+    async def refused(**_kwargs: object) -> None:
+        record_refusal(GatewayPolicyError(GatewayPolicyKind.MODEL_ACCESS, status=403), "background")
+        raise ExtractionLLMError("Document classification call failed")
+
+    extraction = MagicMock()
+    extraction.classify = AsyncMock(side_effect=refused)
+    wire = TestClient(_build_app(extraction)).post(
+        "/api/v1/extract/classify", json={"block_container": _empty_bc_dict(), "org_id": "org-123"}
+    )
+    assert wire.status_code == 424 and wire.json()["error_code"] == MODEL_ACCESS_DENIED_CODE
+
+    client = ExtractionClient(service_url="http://fake-extraction:8093", max_retries=1, config_service=MagicMock())
+    client._context_length_ceiling = AsyncMock(return_value=None)  # type: ignore[method-assign]
+
+    class IO:
+        async def current_record_ids(self, job: object) -> list[str]:
+            return list(job.record_ids)  # type: ignore[attr-defined]
+
+        async def load_blocks(self, job: object) -> object:
+            return BlocksContainer(blocks=[], block_groups=[])
+
+        async def departments(self, org: str) -> list[str]:
+            return []
+
+        async def classify(self, blocks: object, org: str, departments: object = None) -> object:
+            return await client.classify(blocks, org, departments)
+
+    for answer, fails in ((wire.json(), True), ({**wire.json(), "error_code": ExtractionLLMError.code}, False)):
+        reply = httpx.Response(424, json=answer)
+        with patch.object(client, "_post_for_job", new=AsyncMock(return_value=reply)), watch_refusals() as seen:
+            with pytest.raises(ExtractionClientError):
+                await client.classify(BlocksContainer(blocks=[], block_groups=[]), "org-123")
+            result = await ClassifyStage.run(object.__new__(ClassifyStage), hs.make_job(), IO())  # type: ignore[arg-type]
+        assert result.outcome is StageOutcome.RETRY
+        # Any other failed call is still retried.
+        final = _fail_refused_model_access(result, seen)
+        assert (final.outcome, MODEL_ACCESS_REFUSED in (final.reason or "")) == (
+            (StageOutcome.FAILED, True) if fails else (StageOutcome.RETRY, False)
+        )
+
+
+def test_a_refused_key_alerts_once_and_its_repeats_warn(caplog) -> None:
+    caplog.set_level(logging.DEBUG)
+    async def refused(*_args: object, **_kwargs: object) -> None:
+        raise with_cause(ExtractionLLMError(f"call failed: {MARK}"), openai_error(401))
+
+    client = TestClient(_build_app(MagicMock(classify=refused)))
+    for _ in range(2):
+        client.post("/api/v1/extract/classify", json={"block_container": _empty_bc_dict(), "org_id": "org-123"})
+
+    lines = [r for r in caplog.records if r.getMessage() == "document_classify.failed"]
+    assert [(log_record_fields(r)["org_id"], r.levelno) for r in lines] == [
+        ("org-123", logging.ERROR), ("org-123", logging.WARNING),
+    ]

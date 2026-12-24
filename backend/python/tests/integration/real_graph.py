@@ -23,6 +23,7 @@ from app.services.graph_db.arango.arango_http_provider import (
     NODE_COLLECTIONS,
     ArangoHTTPProvider,
 )
+from app.services.graph_db.memory_collections import MEMORY_NODE_COLLECTIONS
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from tests.support import it_backends
 
@@ -50,6 +51,7 @@ async def connect_neo4j(logger: logging.Logger, monkeypatch: pytest.MonkeyPatch)
         raise ConnectionError("Neo4jProvider.connect returned False")
     if not await _neo4j_schema_present(provider):
         await provider.ensure_schema()
+        await provider._await_indexes_online()      # a start does not wait for its indexes; the cases that read a plan need them online
     return provider
 
 
@@ -100,7 +102,7 @@ async def _arango_schema_present(provider: ArangoHTTPProvider) -> bool:
     """
     client = provider.http_client
     session = await client._get_session()
-    for name, schema in [*NODE_COLLECTIONS, *EDGE_COLLECTIONS]:
+    for name, schema in [*NODE_COLLECTIONS, *EDGE_COLLECTIONS, *((n, None) for n in MEMORY_NODE_COLLECTIONS)]:
         async with session.get(f"{client.base_url}/_db/{client.database}/_api/collection/{name}/properties") as resp:
             if resp.status != 200:
                 return False

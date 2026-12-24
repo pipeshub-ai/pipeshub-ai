@@ -14,6 +14,7 @@ from app.modules.indexing.symbol_unit_kind_backfill import (
 )
 from app.services.vector_db.const.const import UNIT_KIND_FIELD
 from app.services.vector_db.symbol_unit_kind import MARKER_KEY, POSITION_KEY
+from tests.support.config_double import bridge_cas
 from tests.support.log_capture import assert_text_free, failure_line
 
 LOG = logging.getLogger("test.symbol_unit_kind")
@@ -72,6 +73,7 @@ def _config() -> tuple[MagicMock, dict]:
     service = MagicMock()
     service.get_config = AsyncMock(side_effect=lambda key, default=None, **_: store.get(key, default))
     service.set_config = AsyncMock(side_effect=lambda key, value, **_: store.__setitem__(key, value) or True)
+    bridge_cas(service)  # update_config reads and writes through the two above
     return service, store
 
 
@@ -275,6 +277,23 @@ async def test_a_position_inside_an_org_resumes_after_its_key() -> None:
     assert _vrids_of(call) == ["v2", "v3"]
 
 
+async def test_the_position_and_the_marker_are_rewritten_through_the_real_encrypted_store(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The position is saved after every page and the marker may be written again: a blind overwrite of a key the store
+    encrypts is refused (``PlainWriteRefused``), so both go through compare-and-set, whatever class the key has."""
+    from app.services.vector_db.symbol_unit_kind import mark_backfilled
+    from tests.unit.config.test_secret_keys import make
+
+    monkeypatch.setattr("app.modules.indexing.symbol_unit_kind_backfill._PAGE", 2)
+    config, _ = make()
+    graph = _graph({"o": [_rec(f"r{i}", f"v{i}") for i in range(5)]})
+
+    assert await _run(graph, _vector_db(), config, ["c"]) == 5            # three pages: the position is written three times
+    assert await config.get_config(POSITION_KEY, use_cache=False) == {"org": "o", "after": "r4", "collections": ["c"], "held": []}
+    await mark_backfilled(config)
+    await mark_backfilled(config)
+    assert await config.get_config(MARKER_KEY, use_cache=False) is True
+
+
 async def test_a_position_that_cannot_be_saved_ends_the_pass_with_an_error() -> None:
     graph = _graph({"o": [_rec("a", "vr-a")]})
     db, (config, _) = _vector_db(), _config()
@@ -310,6 +329,7 @@ async def test_the_loop_marks_when_done_and_returns_and_does_nothing_once_marked
     service = MagicMock()
     service.get_config = AsyncMock(side_effect=lambda key, default=None, **_: config.get(key, default))
     service.set_config = AsyncMock(side_effect=lambda key, value, **_: config.__setitem__(key, value) or True)
+    bridge_cas(service)  # update_config reads and writes through the two above
     container = MagicMock()
     container.config_service = lambda: service
     container.logger = lambda: LOG
@@ -336,6 +356,7 @@ async def test_a_replica_without_the_lease_waits_and_a_failed_pass_leaves_no_mar
     service = MagicMock()
     service.get_config = AsyncMock(side_effect=lambda key, default=None, **_: config.get(key, default))
     service.set_config = AsyncMock(side_effect=lambda key, value, **_: config.__setitem__(key, value) or True)
+    bridge_cas(service)  # update_config reads and writes through the two above
     container = MagicMock()
     container.config_service = lambda: service
     container.logger = lambda: LOG
@@ -364,6 +385,7 @@ async def test_a_lease_lost_during_a_pass_is_a_warning_that_says_the_next_pass_r
     service = MagicMock()
     service.get_config = AsyncMock(side_effect=lambda key, default=None, **_: config.get(key, default))
     service.set_config = AsyncMock(side_effect=lambda key, value, **_: config.__setitem__(key, value) or True)
+    bridge_cas(service)  # update_config reads and writes through the two above
     log = logging.getLogger("test.symbol_unit_kind.loop")
     container = MagicMock()
     container.config_service = lambda: service
@@ -397,6 +419,7 @@ async def test_a_failed_pass_is_one_classified_failure_line_without_the_error_te
     service = MagicMock()
     service.get_config = AsyncMock(side_effect=lambda key, default=None, **_: config.get(key, default))
     service.set_config = AsyncMock(side_effect=lambda key, value, **_: config.__setitem__(key, value) or True)
+    bridge_cas(service)  # update_config reads and writes through the two above
     log = logging.getLogger("test.symbol_unit_kind.failed_pass")
     container = MagicMock()
     container.config_service = lambda: service
@@ -487,6 +510,7 @@ async def test_a_pass_held_back_by_unreadable_records_logs_their_count_and_first
     service = MagicMock()
     service.get_config = AsyncMock(side_effect=lambda key, default=None, **_: config.get(key, default))
     service.set_config = AsyncMock(side_effect=lambda key, value, **_: config.__setitem__(key, value) or True)
+    bridge_cas(service)  # update_config reads and writes through the two above
     log = logging.getLogger("test.symbol_unit_kind.held")
     container = MagicMock()
     container.config_service = lambda: service
@@ -556,6 +580,7 @@ async def test_the_marker_is_not_set_when_a_collection_joined_while_the_pass_ran
     service = MagicMock()
     service.get_config = AsyncMock(side_effect=lambda key, default=None, **_: config.get(key, default))
     service.set_config = AsyncMock(side_effect=lambda key, value, **_: config.__setitem__(key, value) or True)
+    bridge_cas(service)  # update_config reads and writes through the two above
     container = MagicMock()
     container.config_service = lambda: service
     container.logger = lambda: LOG
@@ -598,6 +623,7 @@ async def test_a_failed_pass_releases_the_lease_so_the_next_pass_does_not_wait_f
     service = MagicMock()
     service.get_config = AsyncMock(side_effect=lambda key, default=None, **_: config.get(key, default))
     service.set_config = AsyncMock(side_effect=lambda key, value, **_: config.__setitem__(key, value) or True)
+    bridge_cas(service)  # update_config reads and writes through the two above
     container = MagicMock()
     container.config_service = lambda: service
     container.logger = lambda: LOG
@@ -622,18 +648,36 @@ async def test_a_failed_pass_releases_the_lease_so_the_next_pass_does_not_wait_f
 
 async def test_a_saved_position_that_cannot_be_read_is_logged_and_the_pass_starts_from_the_first_org(caplog: pytest.LogCaptureFixture) -> None:
     graph = _graph({"o1": [_rec("a", "va")], "o2": [_rec("b", "vb")]})
-    db, (config, _) = _vector_db(), _config()
+    db, (config, store) = _vector_db(), _config()
+    failed: list[str] = []
 
     async def get_config(key: str, default: object = None, **_: object) -> object:
-        if key == POSITION_KEY:
+        if key == POSITION_KEY and not failed:      # the store comes back before the first position is saved
+            failed.append(key)
             raise RuntimeError("store down")
-        return default
+        return store.get(key, default)
 
     config.get_config = AsyncMock(side_effect=get_config)
     with caplog.at_level(logging.WARNING, logger=LOG.name):
         assert await _run(graph, db, config, ["c"]) == 2
     assert {o for o, _, _ in graph.pages} == {"o1", "o2"}, "it starts again from the first org"
     failure_line(caplog.records, "symbol_unit_kind_backfill.position_unreadable", "internal", logging.WARNING, "store down")
+
+
+async def test_a_saved_position_that_stays_unreadable_is_not_overwritten() -> None:
+    """The position is saved through update_config: a stored value that cannot be read is never replaced unseen."""
+    graph = _graph({"o1": [_rec("a", "va")]})
+    db, (config, _) = _vector_db(), _config()
+
+    async def get_config(key: str, default: object = None, **_: object) -> object:
+        if key == POSITION_KEY:
+            raise ConnectionError("store down")
+        return default
+
+    config.get_config = AsyncMock(side_effect=get_config)
+    with pytest.raises(ConnectionError):
+        await _run(graph, db, config, ["c"])
+    config.set_config.assert_not_awaited()
 
 
 async def test_a_page_whose_update_left_a_point_unmarked_is_not_passed_and_no_marker_follows() -> None:
@@ -764,3 +808,138 @@ async def test_the_wait_between_failed_passes_doubles_up_to_an_hour(monkeypatch:
 
     assert waits[:5] == [60.0, 120.0, 240.0, 480.0, 960.0], waits
     assert max(waits) == 3600.0 and waits[-1] == 3600.0, waits
+
+
+def _paced(
+    monkeypatch: pytest.MonkeyPatch, *, update_takes: float, waiting: list[int] | None = None, count_takes: float = 0.0,
+    at_rest: object = None,
+) -> tuple[MagicMock, list[float]]:
+    """A store whose payload update takes ``update_takes`` seconds on the job's clock (and a count ``count_takes``), the rests the job
+    takes, and the number of indexing calls waiting for a permit at each look (the last value repeats). ``at_rest`` is called at each rest."""
+    import app.modules.indexing.symbol_unit_kind_backfill as mod
+
+    now = [0.0]
+    rests: list[float] = []
+    looks = list(waiting or [0])
+
+    async def update(*_: object, **__: object) -> None:
+        now[0] += update_takes
+
+    async def count(*_: object, **__: object) -> int:
+        now[0] += count_takes
+        return 1 if count_takes else 0
+
+    async def rest(seconds: float) -> None:
+        rests.append(seconds)
+        if at_rest is not None:
+            at_rest()
+
+    db = _vector_db()
+    db.set_payload = AsyncMock(side_effect=update)
+    db.count_points = AsyncMock(side_effect=count)
+    monkeypatch.setattr(mod, "_clock", lambda: now[0])
+    monkeypatch.setattr(mod.asyncio, "sleep", rest)
+    monkeypatch.setattr(mod, "lane_waiting", lambda _lane: looks.pop(0) if len(looks) > 1 else looks[0])
+    return db, rests
+
+
+async def test_the_job_rests_after_each_page_for_a_multiple_of_the_time_its_store_calls_took(monkeypatch: pytest.MonkeyPatch) -> None:
+    import app.modules.indexing.symbol_unit_kind_backfill as mod
+
+    monkeypatch.setattr(mod, "_PAGE", 2)
+    config, store = _config()
+    saved_at_rest: list[str] = []
+    db, rests = _paced(monkeypatch, update_takes=1.5, at_rest=lambda: saved_at_rest.append(store[POSITION_KEY]["after"]))
+    graph = _graph({"o": [_rec(f"r{i}", f"v{i}") for i in range(4)]})
+
+    assert await _run(graph, db, config, ["c1", "c2"]) == 4
+
+    # two pages, each two collections x 1.5 s of store time: the rest is that page's time, not the run's
+    assert rests == [3.0 * mod._REST_FACTOR, 3.0 * mod._REST_FACTOR]
+    assert saved_at_rest == ["r1", "r3"]                                # each page's position was saved before its rest, so a restart loses nothing
+
+
+async def test_the_rest_after_a_slow_page_is_bounded_so_the_lease_is_kept(monkeypatch: pytest.MonkeyPatch) -> None:
+    import app.modules.indexing.symbol_unit_kind_backfill as mod
+
+    db, rests = _paced(monkeypatch, update_takes=400.0)
+    config, _ = _config()
+
+    await _run(_graph({"o": [_rec("a", "vr-a")]}), db, config, ["c"])
+
+    assert rests == [mod._MAX_REST_SECONDS]
+    assert mod._MAX_REST_SECONDS + mod._MAX_YIELD_SECONDS < 600          # the lease of the job lasts ten minutes and is renewed once a page
+
+
+async def test_the_job_waits_while_indexing_calls_are_queued_for_the_store_and_goes_on_when_they_are_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import app.modules.indexing.symbol_unit_kind_backfill as mod
+
+    db, rests = _paced(monkeypatch, update_takes=0.0, waiting=[3, 1, 0])
+    config, _ = _config()
+
+    assert await _run(_graph({"o": [_rec("a", "vr-a")]}), db, config, ["c"]) == 1
+
+    assert rests == [mod._YIELD_STEP_SECONDS, mod._YIELD_STEP_SECONDS]
+
+
+async def test_the_wait_for_a_busy_lane_is_bounded_so_the_job_still_finishes(monkeypatch: pytest.MonkeyPatch) -> None:
+    import app.modules.indexing.symbol_unit_kind_backfill as mod
+
+    db, rests = _paced(monkeypatch, update_takes=0.0, waiting=[5])
+    config, store = _config()
+
+    assert await _run(_graph({"o": [_rec("a", "vr-a")]}), db, config, ["c"]) == 1
+
+    assert sum(rests) == mod._MAX_YIELD_SECONDS
+    assert store[POSITION_KEY]["after"] == "a"
+
+
+async def test_a_page_with_no_code_record_and_an_idle_lane_costs_no_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    db, rests = _paced(monkeypatch, update_takes=9.0)
+    config, _ = _config()
+
+    assert await _run(_graph({"o": [_rec("d", "vr-pdf", record_type="FILE", mime="application/pdf", name="a.pdf")]}), db, config, ["c"]) == 0
+
+    assert rests == []
+    db.set_payload.assert_not_called()
+
+
+async def test_a_lost_lease_ends_the_pass_before_any_rest(monkeypatch: pytest.MonkeyPatch) -> None:
+    db, rests = _paced(monkeypatch, update_takes=5.0)
+    config, _ = _config()
+    lease = MagicMock()
+    lease.refresh = AsyncMock(return_value=False)
+
+    with pytest.raises(RuntimeError, match="lease"):
+        await _run(_graph({"o": [_rec("a", "vr-a")]}), db, config, ["c"], lease=lease)
+
+    assert rests == []
+
+
+async def test_the_counts_made_for_a_record_that_cannot_be_decided_are_store_time_the_rest_counts_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    import app.modules.indexing.symbol_unit_kind_backfill as mod
+
+    db, rests = _paced(monkeypatch, update_takes=0.0, count_takes=4.0)
+    config, _ = _config()
+    graph = _graph({"o": [_rec("u", "vr-u")]}, untyped={"u": _base_doc("u", "vr-u", recordName="blob", mimeType="application/octet-stream")})
+
+    with pytest.raises(mod.UnreadableRecordsError):      # it has points and cannot be decided: held, as before
+        await _run(graph, db, config, ["c"])
+
+    db.set_payload.assert_not_called()
+    assert rests == [4.0 * mod._REST_FACTOR]
+
+
+async def test_the_lease_is_renewed_again_after_the_rest_and_a_lease_lost_meanwhile_ends_the_pass(monkeypatch: pytest.MonkeyPatch) -> None:
+    db, rests = _paced(monkeypatch, update_takes=5.0)
+    config, store = _config()
+    lease = MagicMock()
+    lease.refresh = AsyncMock(side_effect=[True, False])
+
+    with pytest.raises(RuntimeError, match="lease"):
+        await _run(_graph({"o": [_rec("a", "vr-a"), _rec("b", "vr-b")]}), db, config, ["c"], lease=lease)
+
+    assert len(rests) == 1 and lease.refresh.await_count == 2          # before the rest and after it
+    assert store[POSITION_KEY]["after"] == "b"                          # the page is done and saved: the next pass goes on after it

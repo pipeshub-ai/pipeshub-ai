@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { cleanStoredCitation } from '../../../libs/repositories/conversation/citation-fields';
 import type {
   ChildMap,
   CollectionMapping,
@@ -88,6 +89,7 @@ export const MESSAGE_HARNESS_FIELDS = [
   'runOutcome',
   'notFound',
   'limits',
+  'sourceRemoved',
   'command',
   'earlierResults',
   'sourcesRead',
@@ -140,6 +142,8 @@ export const chatSessions: CollectionMapping = {
       readAbsentAs: false,
     },
     { col: 'expires_at', path: 'expiresAt', type: 'date' },
+    // a conversation's own memory switch, stored only when off (conversation_0016)
+    { col: 'memory_on', path: 'memoryOn', type: 'bool' },
     { col: 'last_activity_at', path: 'lastActivityAt', type: 'epoch_ms' },
     { col: 'status', path: 'status', type: 'text' },
     { col: 'fail_reason', path: 'failReason', type: 'text' },
@@ -211,6 +215,11 @@ export const chatSessions: CollectionMapping = {
       ? 'a Compare models branch: Compare models is off on the PostgreSQL document store, so branches are not copied'
       : null,
   dropped: [
+    {
+      path: 'copyFence',
+      reason:
+        'a counter a MongoDB copy bumps so a concurrent memory switch conflicts with it; PostgreSQL locks the row instead',
+    },
     {
       path: 'projectVisibleAt',
       reason:
@@ -289,6 +298,8 @@ export const chatSessionMessages: CollectionMapping = {
     { col: 'change_rev', path: 'changeRev', type: 'int' },
     { col: 'removed_at', path: 'removedAt', type: 'date' },
     { col: 'removed_by', path: 'removedBy', type: 'oid' },
+    // the content revision: moved by every write of the row's text, absent (NULL) on a row never rewritten (conversation_0015)
+    { col: 'content_rev', path: 'contentRev', type: 'int' },
   ],
   derived: [],
   // An answer with no confidence is saved with `confidence: null` (the legacy chat and the durable projection both; R48MIGFIX-1):
@@ -389,6 +400,17 @@ export const citations: CollectionMapping = {
   ],
   // org_id, record_id and record_name are copies of metadata.orgId, .recordId and .recordName (checked by the invariants below)
   derived: ['org_id', 'record_id', 'record_name'],
+  transforms: [
+    {
+      // The rules every citation write keeps (citation-fields.ts): a row a raw MongoDB write left unclean is not copied so.
+      name: 'citation fields cleaned',
+      apply(doc: Doc): boolean {
+        const r = cleanStoredCitation(doc);
+        if (r.changed) Object.assign(doc, r.doc);
+        return r.changed;
+      },
+    },
+  ],
 };
 
 export const redactedRecords: CollectionMapping = {
@@ -403,6 +425,60 @@ export const redactedRecords: CollectionMapping = {
     { col: 'org_id', path: 'orgId', type: 'oid' },
     { col: 'record_id', path: 'recordId', type: 'text' },
     { col: 'at', path: 'at', type: 'date' },
+    // The redaction version it finished at, and when; absent while unfinished (conversation_0018).
+    { col: 'version', path: 'version', type: 'int' },
+    { col: 'done_at', path: 'doneAt', type: 'date' },
+    // The request that reached it last, which only its caller finishes.
+    { col: 'request', path: 'request', type: 'text' },
+  ],
+  derived: [],
+};
+
+export const citationVerifications: CollectionMapping = {
+  collection: 'citationVerifications',
+  repository: 'citation-verification',
+  table: 'conversation.citation_verifications',
+  idCol: 'id',
+  stringId: true,
+  orgPath: 'orgId',
+  orgCol: 'org_id',
+  fields: [
+    { col: 'org_id', path: 'orgId', type: 'text' },
+    { col: 'citation_id', path: 'citationId', type: 'text' },
+    { col: 'status', path: 'status', type: 'text' },
+    {
+      col: 'last_verified_at',
+      path: 'lastVerifiedAt',
+      type: 'date',
+      presence: 'null',
+    },
+    {
+      col: 'verified_revision',
+      path: 'verifiedRevision',
+      type: 'text',
+      presence: 'null',
+    },
+    { col: 'checks', path: 'checks', type: 'json' },
+    { col: 'policy_mode', path: 'policy.mode', type: 'text' },
+    {
+      col: 'policy_max_age_ms',
+      path: 'policy.maxAgeMs',
+      type: 'bigint',
+      presence: 'null',
+    },
+    {
+      col: 'last_attempt_at',
+      path: 'lastAttemptAt',
+      type: 'date',
+      presence: 'null',
+    },
+    {
+      col: 'last_attempt_status',
+      path: 'lastAttemptStatus',
+      type: 'text',
+      presence: 'null',
+    },
+    { col: 'version', path: 'version', type: 'bigint' },
   ],
   derived: [],
 };
@@ -413,6 +489,7 @@ export const CONVERSATION_MAPPINGS: CollectionMapping[] = [
   searches,
   citations,
   redactedRecords,
+  citationVerifications,
 ];
 
 export const CONVERSATION_IGNORED: IgnoredCollection[] = [

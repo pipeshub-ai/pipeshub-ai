@@ -27,6 +27,7 @@ import { createUnitOfWork } from '../../../libs/repositories/doc-store';
 import { kickOutbox } from '../../../libs/services/outbox/outbox.dispatcher';
 import { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
 import {
+  decodeUploadedImage,
   detectRasterImageFormat,
   readImageUpload,
   sharp,
@@ -84,6 +85,12 @@ import { withCause } from '../../../libs/errors/base.error';
 import { hardenedProfile } from '../../../libs/utils/security-profile';
 import { erasureOnDelete } from '../../agent-harness/config';
 import { orgLifecycleService } from '../services/org-lifecycle.service';
+import { notifyConfigChanged } from '../../notification/registry/config-events';
+import {
+  ORG_DETAILS_CHANGED,
+  mailAdminsWhenDeleted,
+  orgDetailsDiffer,
+} from '../../notification/registry/org-events';
 
 /**
  * How many pages of the query service's org erase one delete asks for. Each
@@ -272,6 +279,8 @@ export class OrgController {
                   admin: { fullName: adminFullName, email: contactEmail },
                   passwordHash: hashedPassword,
                   ipAddress: req.ip,
+                  // The count above answers early; two sign-ups at the same moment both pass it.
+                  onlyOrg: true,
                 },
                 tx,
               );
@@ -466,6 +475,13 @@ export class OrgController {
         updateData,
       );
       audit('org.update', { outcome: 'success' });
+      if (orgDetailsDiffer(org, updateData)) {
+        void notifyConfigChanged(
+          ORG_DETAILS_CHANGED,
+          String(orgId),
+          req.user?.userId as string | undefined,
+        );
+      }
 
       await this.eventService.start();
       let event: Event = {
@@ -519,6 +535,7 @@ export class OrgController {
           { reasonCode: ORG_DELETE_NAME_MISMATCH },
         );
       }
+      await mailAdminsWhenDeleted(res, orgId);
 
       const hook = orgLifecycle().orgLifecycleHook;
       if (hook !== null) {
@@ -653,19 +670,31 @@ export class OrgController {
         const MIN_JPEG_QUALITY = 10;
         const JPEG_QUALITY_STEP = 10;
 
+        // A see-through logo stays see-through, like an SVG one: it is shown on light and on dark. WebP keeps that; JPEG
+        // would make it black.
+        const { hasAlpha } = await decodeUploadedImage(() =>
+          sharp(logoBuffer).metadata(),
+        );
+        const encode = (quality: number): Promise<Buffer> =>
+          decodeUploadedImage(() => {
+            // Turned as the camera says.
+            const upright = sharp(logoBuffer).rotate();
+            return (
+              hasAlpha ? upright.webp({ quality }) : upright.jpeg({ quality })
+            ).toBuffer();
+          });
+
         let quality = INITIAL_JPEG_QUALITY + JPEG_QUALITY_STEP;
 
         do {
           quality -= JPEG_QUALITY_STEP;
-          processedBuffer = await sharp(logoBuffer)
-            .jpeg({ quality })
-            .toBuffer();
+          processedBuffer = await encode(quality);
         } while (
           processedBuffer.length > MAX_LOGO_SIZE_BYTES &&
           quality > MIN_JPEG_QUALITY
         );
 
-        mimeType = 'image/jpeg';
+        mimeType = hasAlpha ? 'image/webp' : 'image/jpeg';
       } else if (upload.mimetype === 'image/svg+xml') {
         // SVG is stored as text after a string check. It is not decoded.
         this.validateSVG(logoBuffer);

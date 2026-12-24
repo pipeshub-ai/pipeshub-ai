@@ -18,6 +18,7 @@ from app.exceptions.fastapi_responses import Status
 from app.modules.retrieval import degraded_notice
 from app.modules.retrieval.retrieval_service import (
     FILTER_TOO_LARGE_MESSAGE,
+    RECORD_SCOPE_TOO_LARGE_MESSAGE,
     SEARCH_INDEX_TIMEOUT_MESSAGE,
     SEARCH_INDEX_UNREACHABLE_MESSAGE,
     RetrievalService,
@@ -130,6 +131,7 @@ async def test_a_bad_request_is_not_retried_and_stays_a_server_error(service, mo
     assert mock_vector_db_service.query_nearest_points.await_count == 1
 
 
+@pytest.mark.usefixtures("container_filter_on")
 async def test_a_filter_too_large_for_the_store_is_a_422_that_says_to_narrow_it(service, mock_vector_db_service, caplog) -> None:
     mock_vector_db_service.query_nearest_points = AsyncMock(side_effect=FilterTooLarge("OpenSearch", 250_000, 200_000))
 
@@ -144,9 +146,30 @@ async def test_a_filter_too_large_for_the_store_is_a_422_that_says_to_narrow_it(
     assert (line.store, line.values, line.cap) == ("OpenSearch", 250_000, 200_000)
 
 
-async def test_a_filter_too_large_in_one_collection_refuses_the_search_rather_than_answering_without_it(
-    service, mock_vector_db_service,
+async def test_with_the_record_scoped_default_a_filter_too_large_says_so_and_names_the_switch(
+    service, mock_vector_db_service, caplog,
 ) -> None:
+    """The record-scoped path lists every record the user can open; a store that takes fewer values in one search
+    (OpenSearch: 200,000) refuses it. The answer says why and what an admin can do, not a generic invalid filter."""
+    mock_vector_db_service.query_nearest_points = AsyncMock(side_effect=FilterTooLarge("OpenSearch", 250_000, 200_000))
+
+    with caplog.at_level(logging.WARNING, logger="test"):
+        result = await _search(service)
+
+    assert (result["status"], result["status_code"]) == (Status.RECORD_SCOPE_TOO_LARGE.value, 422)
+    assert result["message"] == RECORD_SCOPE_TOO_LARGE_MESSAGE
+    assert "SEARCH_CONTAINER_FILTER=on" in result["message"]
+    assert "Narrow it" in result["message"]
+    assert result["searchResults"] == []
+    line = logged_line(caplog.records, logging.WARNING, "search.filter_too_large")
+    assert (line.store, line.values, line.cap) == ("OpenSearch", 250_000, 200_000)
+
+
+@pytest.mark.parametrize(("on", "status"), [(False, Status.RECORD_SCOPE_TOO_LARGE), (True, Status.INVALID_FILTER)])
+async def test_a_filter_too_large_in_one_collection_refuses_the_search_rather_than_answering_without_it(
+    service, mock_vector_db_service, monkeypatch, on, status,
+) -> None:
+    monkeypatch.setattr(mod, "SEARCH_CONTAINER_FILTER", on)
     service.collection_registry.resolve_for_query = AsyncMock(return_value=["records", "slack_records"])
 
     async def _query(collection_name: str, requests: list) -> list[list]:
@@ -158,7 +181,7 @@ async def test_a_filter_too_large_in_one_collection_refuses_the_search_rather_th
 
     result = await _search(service)
 
-    assert (result["status"], result["status_code"], result["searchResults"]) == (Status.INVALID_FILTER.value, 422, [])
+    assert (result["status"], result["status_code"], result["searchResults"]) == (status.value, 422, [])
 
 
 @pytest.mark.parametrize(("code", "message"), [
@@ -368,7 +391,6 @@ async def test_an_empty_partial_answer_flags_the_lexical_search(service, mock_ve
     mock_vector_db_service.get_capabilities = MagicMock(return_value=VectorDBCapabilities(supports_server_side_text_search=True))
     mock_vector_db_service.query_nearest_points = _partial_and_empty()
     service._capabilities = mock_vector_db_service.get_capabilities()
-    service._container_filter_enabled = AsyncMock(return_value=False)
 
     result = await service.search_lexical(["rollback"], user_id="u1", org_id="o1")
 
@@ -378,7 +400,6 @@ async def test_an_empty_partial_answer_flags_the_lexical_search(service, mock_ve
 async def test_a_complete_lexical_search_is_not_flagged(service, mock_vector_db_service, tracked_request) -> None:
     mock_vector_db_service.query_nearest_points = AsyncMock(return_value=[[]])
     service._capabilities = VectorDBCapabilities(supports_server_side_text_search=True)
-    service._container_filter_enabled = AsyncMock(return_value=False)
 
     assert (await service.search_lexical(["rollback"], user_id="u1", org_id="o1")).degraded is False
 
@@ -520,3 +541,51 @@ async def test_a_diversity_read_that_moved_to_the_record_ids_keeps_only_their_pa
 
     assert by_record_ids.await_count == 1
     assert plan.degraded is False and plan.incomplete_notice() is None
+
+
+async def test_a_settings_store_outage_is_raised_not_reported_as_no_results(service) -> None:
+    # The route answers the raised ConfigStoreUnavailable as 503; swallowed, it became 200 "no results".
+    from app.config.configuration_service import ConfigStoreUnavailable
+
+    service.get_embedding_model_instance = AsyncMock(side_effect=ConfigStoreUnavailable("/services/aiModels", read=True))
+
+    with pytest.raises(ConfigStoreUnavailable):
+        await _search(service)
+
+
+async def test_the_model_readers_raise_a_settings_store_outage(service, mock_config_service) -> None:
+    from app.config.configuration_service import ConfigStoreUnavailable
+
+    mock_config_service.get_config = AsyncMock(side_effect=ConfigStoreUnavailable("/services/aiModels", read=True))
+    del service.get_embedding_model_instance  # the real method, not the fixture's stub
+
+    for read in (service.get_llm_instance, service.get_embedding_model_instance, service.get_current_embedding_model_name):
+        with pytest.raises(ConfigStoreUnavailable):
+            await read()
+
+
+async def test_the_model_readers_raise_when_the_real_settings_service_cannot_reach_its_store(
+    service, logger, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A read that answers its default here embeds the query with the built-in model and searches another model's vectors.
+    import asyncio
+
+    from app.config.configuration_service import (
+        ConfigStoreUnavailable,
+        ConfigurationService,
+    )
+
+    class Paused:
+        async def get_key(self, key: str, **_: object) -> None:
+            await asyncio.Event().wait()  # _no_backoff patches asyncio.sleep
+
+    monkeypatch.setenv("KV_OPERATION_TIMEOUT_MS", "50")
+    monkeypatch.setenv("SECRET_KEY", "k")
+    monkeypatch.setenv("PIPESHUB_HARDENED", "false")  # a key this short
+    with patch.object(ConfigurationService, "_start_watch"):
+        service.config_service = ConfigurationService(logger, Paused())
+    del service.get_embedding_model_instance  # the real method, not the fixture's stub
+
+    for read in (service.get_llm_instance, service.get_embedding_model_instance, service.get_current_embedding_model_name):
+        with pytest.raises(ConfigStoreUnavailable):
+            await read()

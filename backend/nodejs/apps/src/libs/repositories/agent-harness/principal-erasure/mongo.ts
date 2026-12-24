@@ -1,4 +1,7 @@
-import { asMongoSession } from '../durable-transaction/mongo';
+import { randomUUID } from 'crypto';
+import { asMongoSession, asMongoTx } from '../durable-transaction/mongo';
+import { getConversationRepository } from '../../conversation';
+import { CONVERSATION_CHANGES_TOPIC } from '../../conversation/changes';
 import type { Tx } from '../../uow';
 import type { OrgDataKeys } from '../../../../modules/agent-harness/application/org-data-keys';
 import mongoose, { ClientSession, Types } from 'mongoose';
@@ -49,6 +52,7 @@ const toJob = (document: PrincipalErasureDocument): PrincipalErasureJob => ({
   cursor: document.cursor ?? null,
   transfers: [...document.transfers],
   journaled: document.journaled,
+  incarnation: document.incarnation ?? null,
   counts: { ...document.counts },
   extension: document.extension ?? null,
   failures: document.failures,
@@ -97,6 +101,7 @@ export class MongoPrincipalErasureJobs implements PrincipalErasureJobStore<Tx> {
           cursor: null,
           transfers: [],
           journaled: 0,
+          incarnation: randomUUID(),
           counts: {},
           extension: request.extension ?? null,
           failures: 0,
@@ -120,7 +125,10 @@ export class MongoPrincipalErasureJobs implements PrincipalErasureJobStore<Tx> {
     txHandle: Tx | ClientSession,
   ): Promise<void> {
     const tx = asMongoSession(txHandle);
-    // A user deleted again (re-invited, then deleted) adds to the waiting job rather than replacing it.
+    // A user deleted again (re-invited, then deleted) adds to the waiting job rather than replacing it, and starts it
+    // again from its first step: the new transfers' workspaces and whatever the person made since need every step.
+    // `journaled` is kept, so moves already journaled are not journaled twice. Every request gives it a new
+    // `incarnation`, so a pass that read the job before cannot write over or remove the re-armed or recreated job.
     await AgentPrincipalErasureModel.updateOne(
       { _id: userErasureJobId(request.orgId, request.userId) },
       {
@@ -129,16 +137,19 @@ export class MongoPrincipalErasureJobs implements PrincipalErasureJobStore<Tx> {
           orgId: request.orgId,
           userId: request.userId,
           by: request.by,
-          step: USER_ERASURE_STEPS[0],
           requestedAt: request.requestedAt,
           auditRetentionDays: 0,
           auditRemoveAfter: null,
-          cursor: null,
           journaled: 0,
           counts: {},
+        },
+        $set: {
+          step: USER_ERASURE_STEPS[0],
+          cursor: null,
           failures: 0,
           nextAttemptAt: request.requestedAt,
           lastErrorType: null,
+          incarnation: randomUUID(),
         },
         $push: { transfers: { $each: request.transfers } },
       },
@@ -173,7 +184,7 @@ export class MongoPrincipalErasureJobs implements PrincipalErasureJobStore<Tx> {
   ): Promise<boolean> {
     const tx = asMongoSession(txHandle);
     const written = await AgentPrincipalErasureModel.updateOne(
-      { _id: jobId(job), step: expectedStep },
+      { _id: jobId(job), ...sameIncarnation(job), step: expectedStep },
       {
         $set: {
           step: job.step,
@@ -194,11 +205,20 @@ export class MongoPrincipalErasureJobs implements PrincipalErasureJobStore<Tx> {
 
   async remove(job: PrincipalErasureJob): Promise<void> {
     await AgentPrincipalErasureModel.deleteOne(
-      { _id: jobId(job) },
+      { _id: jobId(job), ...sameIncarnation(job) },
       MAJORITY_WRITE,
     );
   }
 }
+
+/**
+ * A writer's copy is current only while no later request re-armed or recreated the job (each gives it a new
+ * `incarnation`, with or without transfers): a pass that read the job before is refused, and the next pass reads the
+ * current job. A job stored before `incarnation` was kept has none; `null` matches only that.
+ */
+const sameIncarnation = (
+  job: PrincipalErasureJob,
+): { incarnation: string | null } => ({ incarnation: job.incarnation });
 
 /** The collections keyed by a string `_id` are typed as ObjectId-keyed by the driver's default document. */
 const byId = (id: unknown): Filter<MongoDocument> => {
@@ -241,8 +261,17 @@ const ORG_FILTERS: Readonly<
   agentAdmissionQuotas: (orgId) =>
     byId({ $regex: `^\\["[a-z]+","${escapeRegExp(orgId)}"` }),
   outbox_events: (orgId) => ({
-    topic: 'agent-run-events',
-    value: { $regex: `"orgId":"${escapeRegExp(orgId)}"` },
+    $or: [
+      {
+        topic: 'agent-run-events',
+        value: { $regex: `"orgId":"${escapeRegExp(orgId)}"` },
+      },
+      // The org's conversation change rows, delivered or not: they name only its own conversations.
+      {
+        topic: CONVERSATION_CHANGES_TOPIC,
+        orderingKey: { $regex: `^conversation:${escapeRegExp(orgId)}:` },
+      },
+    ],
   }),
 };
 
@@ -322,24 +351,13 @@ export class MongoOrgData implements OrgDataStore<Tx> {
     sessionIds: readonly string[],
     txHandle: Tx | ClientSession,
   ): Promise<void> {
-    const tx = asMongoSession(txHandle);
-    if (!Types.ObjectId.isValid(orgId)) return;
-    const ids = sessionIds
-      .filter((id) => Types.ObjectId.isValid(id))
-      .map((id) => new Types.ObjectId(id));
-    if (ids.length === 0) return;
-    const at = Date.now();
-    await this.db.collection('chatSessions').updateMany(
-      { _id: { $in: ids }, orgId: new Types.ObjectId(orgId) },
-      [
-        {
-          $set: {
-            isDeleted: true,
-            erasureRequestedAt: { $ifNull: ['$erasureRequestedAt', at] },
-          },
-        },
-      ],
-      { session: tx },
+    if (sessionIds.length === 0) return;
+    // Through the repository, as on PostgreSQL, so each deletion's change row is written in the same transaction.
+    await getConversationRepository().markDeletedForErasure(
+      orgId,
+      sessionIds,
+      Date.now(),
+      asMongoTx(txHandle),
     );
   }
 

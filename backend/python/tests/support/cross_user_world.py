@@ -64,7 +64,7 @@ def graph() -> AsyncMock:
     async def accessible(user_id: str, org_id: str, filters: dict | None = None, **_: object) -> dict[str, str]:
         return {v: f"rec-{v}" for v in readable(user_id)}
 
-    async def records(record_ids: list[str], org_id: str) -> list[dict[str, Any]]:
+    async def records(record_ids: list[str], org_id: str, **_: object) -> list[dict[str, Any]]:
         return [
             {
                 "_key": rid, "virtualRecordId": rid.removeprefix("rec-"), "origin": "CONNECTOR", "recordName": rid,
@@ -104,7 +104,6 @@ def service(store: Any, collection: str) -> mod.RetrievalService:  # noqa: ANN40
     s.get_embedding_model_instance = AsyncMock(return_value=embedder)
     s._ensure_sparse_embedder = AsyncMock(return_value=None)  # no model download: the dense leg and the text leg
     s._excluded_demo_apps = AsyncMock(return_value=frozenset())
-    s._container_filter_enabled = AsyncMock(return_value=False)
     s._keep_permitted_hits = AsyncMock(side_effect=lambda hits, enumerated, *a, **k: enumerated)
     return s
 

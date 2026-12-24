@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 from app.config.constants.arangodb import CollectionNames, Connectors, PermissionModel
 from app.core.org_context import spawn_in_request
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
-from app.models.entities import facet_value
+from app.models.entities import facet_value, remember_app_types
 from app.modules.indexing.entity_facets import (
     EntityFacetsState,
     facets_complete,
@@ -140,6 +140,8 @@ class EntityAccessError(Exception):
 class EntitySearchTimedOut(EntityAccessError):
     """The deadline passed before any match was confirmed reachable. Not an
     empty result: reported as "no entities matched", it reads as a fact."""
+
+    log_error_class = "timeout"  # the search answers without this lookup
 
 
 @dataclass(frozen=True)
@@ -373,6 +375,8 @@ async def _load_access_context(
             app_level.add(app_id)
         else:
             record_level.add(app_id)
+    # Read from the store with the apps: the link rule decides each listed record's link by its app.
+    remember_app_types({app_id: t for app_id, t in app_types.items() if t})
 
     return EntityAccessContext(
         org_id=org_id,

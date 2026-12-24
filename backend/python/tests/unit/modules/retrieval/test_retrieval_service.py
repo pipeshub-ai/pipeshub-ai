@@ -18,8 +18,10 @@ from app.modules.retrieval.retrieval_service import (
     ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE,
     DEFAULT_SEARCH_LIMIT,
     PERMISSION_CHECK_UNAVAILABLE_MESSAGE,
+    SEARCH_STORAGE_UNAVAILABLE_MESSAGE,
     RetrievalService,
 )
+from app.modules.transformers.blob_storage import StorageDocumentNotFoundError, StorageLookupUnavailableError
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
 from app.services.vector_db.search_retry import VectorSearchUnavailableError
 from app.utils.chat_helpers import attach_connector_instance_names
@@ -29,6 +31,16 @@ from tests.support.provider_errors import SENTINELS, httpx_error, openai_error
 # ---------------------------------------------------------------------------
 # Helpers to build a RetrievalService without real FastEmbedSparse / model load
 # ---------------------------------------------------------------------------
+
+@pytest.fixture(autouse=True)
+def _record_apps() -> None:
+    """The apps of the records these searches read, as the store holds them: the link rule reads each record's app."""
+    from app.models.entities import remember_app_types
+
+    remember_app_types({f"app-{n.lower().replace(' ', '-')}": t for n, t in {
+        "DRIVE": "Drive", "GMAIL WORKSPACE": "Gmail Workspace", "GMAIL": "Gmail", "POSTGRESQL": "PostgreSQL", "S3": "S3",
+    }.items()})
+
 
 
 @pytest.fixture(autouse=True)
@@ -1400,7 +1412,7 @@ class TestSearchWithFilters:
             "vr-open": "rec-open", "vr-restricted": "rec-restricted",
         }
         mock_graph_provider.get_user_by_user_id.return_value = {"id": "user-key", "email": "u@test.com"}
-        mock_graph_provider.get_records_by_record_ids.side_effect = lambda ids, _org: [
+        mock_graph_provider.get_records_by_record_ids.side_effect = lambda ids, _org, **_: [
             {
                 "_key": rid, "virtualRecordId": rid.replace("rec", "vr"), "origin": "CONNECTOR",
                 "recordName": rid, "webUrl": f"https://example.com/{rid}", "mimeType": "text/html",
@@ -1474,7 +1486,7 @@ class TestSearchWithFilters:
                 "_key": "rec1",
                 "virtualRecordId": "vr1",
                 "origin": "gmail",
-                "connectorName": "GMAIL",
+                "connectorName": "GMAIL", "connectorId": "app-gmail",
                 "recordName": "Email Subject",
                 "webUrl": "https://mail.google.com/mail?authuser={user.email}",
                 "mimeType": "text/html",
@@ -1681,6 +1693,7 @@ class TestSearchWithFilters:
             {
                 "_key": "rec1",
                 "virtualRecordId": "vr1",
+                "connectorName": "DRIVE", "connectorId": "app-drive",   # a source that keeps its link
                 "origin": "google_drive",
                 "recordName": "NoMime.bin",
                 "webUrl": "https://example.com/doc",
@@ -1714,6 +1727,34 @@ class TestSearchWithFilters:
         sr = result["searchResults"][0]
         assert sr["metadata"]["mimeType"] == "application/pdf"
         assert sr["metadata"]["webUrl"] == "https://example.com/file"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("mime", ["application/pdf", None])
+    async def test_a_link_the_record_hides_is_its_page_on_every_part_of_the_answer(
+        self, retrieval_service, mock_graph_provider, mime
+    ) -> None:
+        """One meaning for hideWeburl: the hit, the record and the file lookup give the record's page, never the
+        stored console link, even for a source that keeps its links."""
+        console = "https://console.aws.example/s3/buckets/fin/Board%20Only/plan.pdf"
+        mock_graph_provider.get_accessible_virtual_record_ids.return_value = {"vr1": "rec1"}
+        mock_graph_provider.get_user_by_user_id.return_value = {"_key": "user-key", "email": "u@t.com"}
+        mock_graph_provider.get_records_by_record_ids.return_value = [{
+            "_key": "rec1", "virtualRecordId": "vr1", "connectorName": "S3", "connectorId": "app-s3", "origin": "CONNECTOR",
+            "recordName": "plan.pdf", "webUrl": console, "hideWeburl": True, "recordType": "FILE",
+            **({"mimeType": mime} if mime else {}),
+        }]
+        mock_graph_provider.get_nodes_by_field_in.return_value = [
+            {"id": "rec1", "webUrl": console, "mimeType": "application/pdf"},
+        ]
+        retrieval_service._execute_parallel_searches = AsyncMock(return_value=[{
+            "score": 0.9, "content": "c", "citationType": "vectordb|document",
+            "metadata": {"virtualRecordId": "vr1", "orgId": "o1"},
+        }])
+        result = await retrieval_service.search_with_filters(queries=["test"], user_id="u1", org_id="o1")
+        assert "Board%20Only" not in str(result)
+        hit = result["searchResults"][0]["metadata"]
+        assert (hit["webUrl"], hit["hideWeburl"]) == ("/record/rec1", True)
+        assert [r.get("webUrl") for r in result.get("records") or []] in ([], ["/record/rec1"])
 
     @pytest.mark.asyncio
     async def test_a_hit_whose_file_is_looked_up_keeps_its_rank_among_equal_scores(
@@ -1754,7 +1795,7 @@ class TestSearchWithFilters:
                 "_key": "rec1",
                 "virtualRecordId": "vr1",
                 "origin": "gmail",
-                "connectorName": "GMAIL",
+                "connectorName": "GMAIL", "connectorId": "app-gmail",
                 "recordName": "Email Subject",
                 "webUrl": "https://example.com/mail",
                 "recordType": "MAIL",
@@ -1799,6 +1840,7 @@ class TestSearchWithFilters:
             {
                 "_key": "rec1",
                 "virtualRecordId": "vr1",
+                "connectorName": "DRIVE", "connectorId": "app-drive",   # a source that keeps its link
                 "origin": "sharepoint",
                 "recordName": "Doc.pdf",
                 "mimeType": "application/pdf",
@@ -1839,7 +1881,7 @@ class TestSearchWithFilters:
                 "recordName": "mx_keep",
                 "recordType": "SQL_TABLE",
                 "mimeType": "application/vnd.sql.table",
-                "connectorName": "POSTGRESQL",
+                "connectorName": "POSTGRESQL", "connectorId": "app-postgresql",
                 "webUrl": "",
             }
         ]
@@ -1927,7 +1969,7 @@ class TestSearchWithFilters:
         mock_graph_provider.get_records_by_record_ids.return_value = [
             {
                 "_key": "rec1", "virtualRecordId": "vr1", "origin": "gmail",
-                "connectorName": "GMAIL WORKSPACE",
+                "connectorName": "GMAIL WORKSPACE", "connectorId": "app-gmail-workspace",
                 "recordName": "resume.pdf", "recordType": "FILE",
                 "mimeType": "application/pdf", "webUrl": template,
             }
@@ -1958,7 +2000,7 @@ class TestSearchWithFilters:
                 "_key": "rec1",
                 "virtualRecordId": "vr1",
                 "origin": "gmail",
-                "connectorName": "GMAIL",
+                "connectorName": "GMAIL", "connectorId": "app-gmail",
                 "recordName": "resume.pdf",
                 "recordType": "FILE",
                 # webUrl and mimeType intentionally absent -- forces the files fetch
@@ -1996,6 +2038,7 @@ class TestSearchWithFilters:
             {
                 "_key": "rec1",
                 "virtualRecordId": "vr1",
+                "connectorName": "DRIVE", "connectorId": "app-drive",   # a source that keeps its link
                 "origin": "gmail",
                 "recordName": "Mail Subject",
                 "mimeType": "text/html",
@@ -2045,7 +2088,7 @@ class TestSearchWithFilters:
                 "_key": "rec2",
                 "virtualRecordId": "vr2",
                 "origin": "gmail",
-                "connectorName": "GMAIL",
+                "connectorName": "GMAIL", "connectorId": "app-gmail",
                 "recordName": "Mail Subject",
                 "webUrl": "https://mail.google.com/x",
                 "recordType": "MAIL",
@@ -2253,6 +2296,102 @@ class TestSearchWithFilters:
         assert "table row content" in contents
         assert "text result" in contents
 
+    @pytest.mark.asyncio
+    async def test_a_record_whose_stored_file_is_gone_is_left_out(
+        self, retrieval_service: RetrievalService, mock_graph_provider: MagicMock
+    ) -> None:
+        """One lost file must not fail a search for everybody whose hits include that record."""
+        mock_graph_provider.get_accessible_virtual_record_ids.return_value = {"vr1": "rec1", "vr2": "rec2"}
+        mock_graph_provider.get_user_by_user_id.return_value = {"_key": "user-key", "email": "u@t.com"}
+        mock_graph_provider.get_records_by_record_ids.return_value = [
+            {"_key": f"rec{n}", "virtualRecordId": f"vr{n}", "origin": "UPLOAD", "recordName": f"Doc {n}",
+             "webUrl": "https://example.com/doc", "mimeType": "application/pdf"}
+            for n in (1, 2)
+        ]
+        retrieval_service._execute_parallel_searches = AsyncMock(return_value=[
+            {"score": 0.9, "content": "gone", "citationType": "vectordb|document",
+             "metadata": {"virtualRecordId": "vr1", "orgId": "o1", "isBlockGroup": True}},
+            {"score": 0.8, "content": "still here", "citationType": "vectordb|document",
+             "metadata": {"virtualRecordId": "vr2", "orgId": "o1", "origin": "UPLOAD", "recordName": "Doc 2",
+                          "recordId": "rec2", "mimeType": "application/pdf"}},
+        ])
+        gone = AsyncMock(side_effect=StorageDocumentNotFoundError("404"))
+        with patch("app.modules.retrieval.retrieval_service.get_record", new=gone):
+            result = await retrieval_service.search_with_filters(
+                queries=["test"], user_id="u1", org_id="o1", knowledge_search=True,
+            )
+        gone.assert_awaited()
+        assert result["status"] == "success"
+        assert [sr["content"] for sr in result["searchResults"]] == ["still here"]
+
+    @pytest.mark.asyncio
+    async def test_a_record_whose_storage_cannot_say_is_left_out_and_the_page_says_so(
+        self, retrieval_service: RetrievalService, mock_graph_provider: MagicMock, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Storage could not tell whether one record's stored text exists (its mapping re-read failed after a 404).
+        That record is unknown, not gone: the search still answers with the others, says it may have missed
+        documents, and logs the record at ERROR. It is never silent and never fails the whole search."""
+        mock_graph_provider.get_accessible_virtual_record_ids.return_value = {"vr1": "rec1", "vr2": "rec2"}
+        mock_graph_provider.get_user_by_user_id.return_value = {"_key": "user-key", "email": "u@t.com"}
+        mock_graph_provider.get_records_by_record_ids.return_value = [
+            {"_key": f"rec{n}", "virtualRecordId": f"vr{n}", "origin": "UPLOAD", "recordName": f"Doc {n}",
+             "webUrl": "https://example.com/doc", "mimeType": "application/pdf"}
+            for n in (1, 2)
+        ]
+        retrieval_service._execute_parallel_searches = AsyncMock(return_value=[
+            {"score": 0.9, "content": "unknown", "citationType": "vectordb|document",
+             "metadata": {"virtualRecordId": "vr1", "orgId": "o1", "isBlockGroup": True}},
+            {"score": 0.8, "content": "still here", "citationType": "vectordb|document",
+             "metadata": {"virtualRecordId": "vr2", "orgId": "o1", "origin": "UPLOAD", "recordName": "Doc 2",
+                          "recordId": "rec2", "mimeType": "application/pdf"}},
+        ])
+        retrieval_service.logger = logging.getLogger("tests.retrieval.storage")
+        down = AsyncMock(side_effect=StorageLookupUnavailableError("mapping-secret not re-read"))
+        with patch("app.modules.retrieval.retrieval_service.get_record", new=down), \
+                caplog.at_level(logging.DEBUG, logger="tests.retrieval.storage"):
+            result = await retrieval_service.search_with_filters(
+                queries=["test"], user_id="u1", org_id="o1", knowledge_search=True,
+            )
+        down.assert_awaited()
+        assert result["status"] == "success"
+        assert [sr["content"] for sr in result["searchResults"]] == ["still here"]
+        assert result["searchIncomplete"] == SEARCH_STORAGE_UNAVAILABLE_MESSAGE
+        assert result["searchDegraded"] is True
+        assert [r["_key"] for r in result["records"]] == ["rec2"]
+        lines = [r for r in caplog.records if r.getMessage() == "search.record_storage_unavailable"]
+        assert [r.levelno for r in lines] == [logging.ERROR]
+        assert getattr(lines[0], "record_id", None) == "rec1" or "rec1" in str(lines[0].__dict__)
+        assert_text_free(lines, "mapping-secret")
+
+    @pytest.mark.asyncio
+    async def test_when_storage_cannot_say_for_every_record_the_answer_is_an_incomplete_empty_one(
+        self, retrieval_service: RetrievalService, mock_graph_provider: MagicMock,
+    ) -> None:
+        """Every matching record's stored text is unknown: nothing was read, so the answer is empty and says why,
+        never "Relevant records retrieved" over records with no passage."""
+        mock_graph_provider.get_accessible_virtual_record_ids.return_value = {"vr1": "rec1"}
+        mock_graph_provider.get_user_by_user_id.return_value = {"_key": "user-key", "email": "u@t.com"}
+        mock_graph_provider.get_records_by_record_ids.return_value = [
+            {"_key": "rec1", "virtualRecordId": "vr1", "origin": "UPLOAD", "recordName": "Doc 1",
+             "webUrl": "https://example.com/doc", "mimeType": "application/pdf"},
+        ]
+        retrieval_service._execute_parallel_searches = AsyncMock(return_value=[
+            {"score": 0.9, "content": "unknown", "citationType": "vectordb|document",
+             "metadata": {"virtualRecordId": "vr1", "orgId": "o1", "isBlockGroup": True}},
+        ])
+        down = AsyncMock(side_effect=StorageLookupUnavailableError("down"))
+        with patch("app.modules.retrieval.retrieval_service.get_record", new=down):
+            result = await retrieval_service.search_with_filters(
+                queries=["test"], user_id="u1", org_id="o1", knowledge_search=True,
+            )
+        down.assert_awaited()
+        assert result["searchResults"] == []
+        assert result.get("records", []) == []
+        assert result["searchIncomplete"] == SEARCH_STORAGE_UNAVAILABLE_MESSAGE
+        assert result["message"].startswith(SEARCH_STORAGE_UNAVAILABLE_MESSAGE)
+        assert "Relevant records retrieved" not in result["message"]
+        assert result["searchDegraded"] is True
+
     async def _knowledge_search_over_a_thread(
         self, retrieval_service: RetrievalService, mock_graph_provider: MagicMock,
         *, passages: int, hit: int | list[int] | dict[int, float] | None, group_index: int | None = None,
@@ -2364,6 +2503,7 @@ class TestSearchWithFilters:
             {"id": "other", "isFile": True, "mimeType": "text/plain"},
             {"id": "folder-1", "isFile": False, "mimeType": "application/vnd.folder"},
         ])
+        mock_graph_provider.org_node_kinds = AsyncMock(side_effect=lambda org, ids: dict.fromkeys(ids, "records"))
         resolve = TestPeopleAndTypeFilters._people_scope({"vr1"})
         described = AsyncMock()
         with _engine_with(resolve, readable={"vr1": "rec1"}), \
@@ -2419,6 +2559,73 @@ class TestSearchWithFilters:
             assert await admit({"rec2"}) == {"rec2"}
 
         assert built.call_args.args[0] == expected
+
+    @staticmethod
+    def _graph_with_an_unindexed_link() -> MagicMock:
+        """org o1's record "queued" (not indexed when the scope was read, by the person) and "other" (not by them)."""
+        graph = MagicMock()
+        graph.org_node_kinds = AsyncMock(side_effect=lambda org, ids: {i: "records" for i in ids if org == "o1"})
+        graph.get_nodes_by_field_in = AsyncMock(side_effect=lambda _c, _f, ids, **_k: [
+            {"id": i, "isFile": True, "mimeType": "text/html"} for i in ids
+        ])
+        graph.get_record_ids_matching = AsyncMock(side_effect=lambda ids, org, *, people: frozenset(
+            i for i in ids if i == "queued" and org == "o1" and people == [{"userIds": ["u-dom"]}]
+        ))
+        return graph
+
+    @pytest.mark.asyncio
+    async def test_a_linked_record_not_indexed_yet_by_the_people_is_named(self) -> None:
+        """A hit's link to a record of the person that was not indexed when the scope was read: named, as the
+        knowledge tools admit it (asked about with the engine's own person refs); another author's stays out."""
+        from app.modules.retrieval.allowed_scope import Scope
+        from app.modules.retrieval.retrieval_service import _links_admission
+
+        graph = self._graph_with_an_unindexed_link()
+        scope = Scope(accessible={"vr1": "rec1"}, people_filtered=True, people_refs=({"userIds": ["u-dom"]},))
+        admit = _links_admission({"people": _PEOPLE}, scope, graph, "o1")
+        assert await admit({"rec1", "queued", "other"}) == {"rec1", "queued"}
+        asked = graph.get_record_ids_matching.await_args
+        assert sorted(asked.args[0]) == ["other", "queued"] and asked.args[1] == "o1"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("scope_fields", [
+        {"caller_checked": True, "people_refs": ({"userIds": ["u-dom"]},)},  # on a caller's behalf: the scope decides
+        {"people_refs": None},  # no refs carried (a scope built before them): the scope decides
+    ])
+    async def test_a_linked_record_the_scope_misses_is_not_asked_about_without_refs_for_the_reader(
+        self, scope_fields: dict,
+    ) -> None:
+        from app.modules.retrieval.allowed_scope import Scope
+        from app.modules.retrieval.retrieval_service import _links_admission
+
+        graph = self._graph_with_an_unindexed_link()
+        scope = Scope(accessible={"vr1": "rec1"}, people_filtered=True, **scope_fields)
+        admit = _links_admission({"people": _PEOPLE}, scope, graph, "o1")
+        assert await admit({"rec1", "queued"}) == {"rec1"}
+        graph.get_record_ids_matching.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_the_search_scope_carries_the_person_refs_it_matched(
+        self, retrieval_service: RetrievalService, mock_graph_provider: MagicMock,
+    ) -> None:
+        retrieval_service.publications = MagicMock(enabled=AsyncMock(return_value=False))
+        mock_graph_provider.record_filter_indexes_ready = AsyncMock(return_value=True)
+        mock_graph_provider.org_node_kinds = AsyncMock(side_effect=lambda org, ids: dict.fromkeys(ids, "records"))
+        mock_graph_provider.get_nodes_by_field_in = AsyncMock(return_value=[])
+        mock_graph_provider.get_record_ids_matching = AsyncMock(return_value=frozenset({"queued"}))
+        resolve = TestPeopleAndTypeFilters._people_scope({"vr1"})
+        described = AsyncMock()
+        with _engine_with(resolve, readable={"vr1": "rec1"}), \
+             patch("app.modules.retrieval.retrieval_service.describe_search_records", new=described):
+            await self._knowledge_search_over_a_thread(
+                retrieval_service, mock_graph_provider, passages=4, hit=2, filter_groups={"people": _PEOPLE},
+            )
+        mock_graph_provider.get_nodes_by_field_in = AsyncMock(return_value=[
+            {"id": "queued", "isFile": True, "mimeType": "text/html"},
+        ])
+        admit = described.await_args.kwargs["admit_ids"]
+        assert await admit({"rec1", "queued"}) == {"rec1", "queued"}
+        assert mock_graph_provider.get_record_ids_matching.await_args.kwargs["people"]
 
     @pytest.mark.asyncio
     async def test_search_api_records_carry_status_and_links(
@@ -2962,7 +3169,7 @@ class TestSearchWithFiltersBranches:
         mock_graph_provider.get_records_by_record_ids.return_value = [
             {
                 "_key": "rec1", "virtualRecordId": "vr1", "origin": "gmail",
-                "connectorName": "GMAIL",
+                "connectorName": "GMAIL", "connectorId": "app-gmail",
                 "recordName": "Email", "mimeType": "text/html",
                 "webUrl": "https://mail.google.com/mail?authuser={user.email}#inbox/1",
             }
@@ -3073,7 +3280,7 @@ class TestSearchWithFiltersBranches:
         mock_graph_provider.get_records_by_record_ids.return_value = [
             {
                 "_key": "rec1", "virtualRecordId": "vr1", "origin": "gmail",
-                "connectorName": "GMAIL WORKSPACE",
+                "connectorName": "GMAIL WORKSPACE", "connectorId": "app-gmail-workspace",
                 "recordName": "Mail Subject", "recordType": "MAIL",
                 "webUrl": "https://example.com",
                 # no mimeType to trigger fetch
@@ -3685,6 +3892,7 @@ class TestPeopleAndTypeFilters:
             )
         assert resolve.await_args.kwargs["user_id"] == "caller"
 
+    @pytest.mark.usefixtures("container_filter_on")
     @pytest.mark.asyncio
     @pytest.mark.parametrize("narrowing", [{"people": _PEOPLE}, {"people": []}], ids=["people", "people-empty"])
     async def test_people_forces_record_id_path(self, retrieval_service, mock_graph_provider, mock_vector_db_service, narrowing) -> None:
@@ -3703,6 +3911,7 @@ class TestPeopleAndTypeFilters:
             assert inputs == []
             mock_graph_provider.get_accessible_virtual_record_ids.assert_awaited()
 
+    @pytest.mark.usefixtures("container_filter_on")
     @pytest.mark.asyncio
     async def test_without_people_the_containers_still_serve(self, retrieval_service, mock_graph_provider) -> None:
         """The control for the test above: the same request without them takes the container path."""

@@ -760,7 +760,7 @@ export const updateConnectorInstanceConfig =
   ): Promise<void> => {
     try {
       const { connectorId } = req.params;
-      const { auth, sync, filters, baseUrl } = req.body;
+      const { auth, sync, filters, baseUrl, replaceUnreadable } = req.body;
 
       if (!connectorId) {
         throw new BadRequestError('Connector ID is required');
@@ -771,6 +771,8 @@ export const updateConnectorInstanceConfig =
         sync,
         filters,
         baseUrl: baseUrl,
+        // Forwarded as sent: the connector service grants the replacement only to an admin session.
+        ...(replaceUnreadable === true ? { replaceUnreadable: true } : {}),
       };
 
       const headers = buildProxyHeaders(req);
@@ -828,6 +830,10 @@ export const updateConnectorInstanceAuthConfig = (appConfig: AppConfig) =>
     (body) => ({
       auth: body.auth,
       baseUrl: body.baseUrl,
+      // Forwarded as sent: the connector service grants the replacement only to an admin session.
+      ...((body as { replaceUnreadable?: unknown }).replaceUnreadable === true
+        ? { replaceUnreadable: true }
+        : {}),
     }),
     'Updating connector instance auth config',
     'auth',
@@ -979,6 +985,48 @@ export const updateConnectorInstanceName =
         'update connector instance name',
       );
       next(handledError);
+    }
+  };
+
+/**
+ * Set what a connector's records do while it is off ('keep' or 'hide').
+ */
+export const updateConnectorRecordsWhenOff =
+  (appConfig: AppConfig) =>
+  async (
+    req: AuthenticatedUserRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const { connectorId } = req.params;
+      const { recordsWhenOff } = req.body as { recordsWhenOff: string };
+      if (!connectorId) {
+        throw new BadRequestError('Connector ID is required');
+      }
+      if (recordsWhenOff !== 'keep' && recordsWhenOff !== 'hide') {
+        throw new BadRequestError("recordsWhenOff must be 'keep' or 'hide'");
+      }
+
+      const connectorResponse = await executeConnectorCommand(
+        `${appConfig.connectorBackend}/api/v1/connectors/${encodeURIComponent(connectorId)}/records-when-off`,
+        HttpMethod.PUT,
+        buildProxyHeaders(req),
+        { recordsWhenOff },
+      );
+
+      handleConnectorResponse(
+        connectorResponse,
+        res,
+        'Updating what connector records do while it is off',
+        'Connector instance not found',
+      );
+      auditSettingsChange('connector', 'update', {
+        target: connectorId,
+        reason: 'records_when_off',
+      });
+    } catch (error) {
+      next(handleBackendError(error, 'update connector records when off'));
     }
   };
 
@@ -1316,7 +1364,8 @@ export const toggleConnectorInstance =
   ): Promise<void> => {
     try {
       const { connectorId } = req.params;
-      const { type, enabled, fullSync, deviceId, deviceName } = req.body;
+      const { type, enabled, fullSync, forConfigSave, deviceId, deviceName } =
+        req.body;
 
       if (!connectorId) {
         throw new BadRequestError('Connector ID is required');
@@ -1365,6 +1414,7 @@ export const toggleConnectorInstance =
         type: string;
         enabled?: boolean;
         fullSync?: boolean;
+        forConfigSave?: boolean;
         deviceId?: string;
         deviceName?: string;
       } = { type };
@@ -1372,6 +1422,7 @@ export const toggleConnectorInstance =
       if (typeof fullSync === 'boolean') {
         body.fullSync = fullSync;
       }
+      if (forConfigSave === true) body.forConfigSave = true;
       if (typeof deviceId === 'string') body.deviceId = deviceId;
       if (typeof deviceName === 'string') body.deviceName = deviceName;
       const connectorResponse = await executeConnectorCommand(
@@ -1989,6 +2040,41 @@ export const getRecordContent =
       const handleError = handleBackendError(error, 'get record content');
       next(handleError);
       return;
+    }
+  };
+
+/** A block's position in its record's file, from the query service, behind its record-read gate. */
+export const getRecordBlockPosition =
+  (appConfig: AppConfig) =>
+  async (
+    req: AuthenticatedUserRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const { recordId, blockIndex } = req.params as {
+        recordId: string;
+        blockIndex: string;
+      };
+      const { userId, orgId } = req.user || {};
+      if (!userId || !orgId) {
+        throw new UnauthorizedError(
+          'User not authenticated or missing organization ID',
+        );
+      }
+      const response = await executeConnectorCommand(
+        `${appConfig.aiBackend}/api/v1/records/${encodeURIComponent(recordId)}/blocks/${encodeURIComponent(blockIndex)}`,
+        HttpMethod.GET,
+        buildProxyHeaders(req),
+      );
+      handleConnectorResponse(
+        response,
+        res,
+        'Getting block position',
+        'Record not found',
+      );
+    } catch (error: unknown) {
+      next(handleBackendError(error, 'get block position'));
     }
   };
 
