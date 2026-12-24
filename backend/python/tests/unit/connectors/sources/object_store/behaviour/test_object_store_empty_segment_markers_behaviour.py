@@ -203,3 +203,33 @@ class TestASavedListingPosition:
         await connector.run_sync()
 
         assert all(int(token) <= 1 for token in saved), f"saved past b.txt (index 1): {saved}"
+
+
+class TestAListingResumedPastAMarker:
+    @pytest.mark.asyncio
+    async def test_waits_for_a_listing_from_the_start_to_move_its_record(self, kind, connector, store, db, checkpoints) -> None:
+        # "////d/" keeps the ID "d/" had ("bucket/d/": leading slashes drop) and lists before
+        # "d/x.txt". A listing resumed past it can't tell how many slashes it had, so "d/x.txt" waits.
+        store.put("////d/", "")
+        store.put("d/x.txt", "x")
+        await connector.run_sync()
+        template = db.by_path()[path("d")].id
+        legacy_copy(db, template, path("d/"), "legacy", "legacy-content")
+        for record_id in [r.id for r in db.records.values() if r.id != "legacy"]:
+            del db.records[record_id]
+        field = "page_token" if kind == "gcs" else "continuation_token"
+        listing = next(p for p in checkpoints.sync_points.values() if field in p)
+        # Resumed after the first key, as a run interrupted there leaves it.
+        listing.update({field: "1", "listing_started_at": 0, "last_sync_time": None})
+
+        await connector.run_sync()
+
+        assert path("d") not in db.paths(), "the folder is not written where the marker's record moves"
+        assert db.records["legacy"].external_record_id == path("d/")
+        assert listing[field] is None, "the next run lists from the start"
+
+        await connector.run_sync()
+
+        assert db.by_path()[path("d")].id == "legacy", "the marker's record moved to its folder"
+        assert db.by_path()[path("d/x.txt")].parent_external_record_id == path("d")
+        assert db.deleted == []
