@@ -28,6 +28,7 @@ _ROUTERS = {
     "toolsets": ("app.api.routes.toolsets", "router"),
     "health": ("app.api.routes.health", "router"),
     "record_access": ("app.api.routes.record_access", "router"),
+    "record_rows": ("app.api.routes.record_rows", "router"),
     "control_plane_drivers": ("app.api.routes.control_plane_drivers", "router"),
     "ai_models_registry": ("app.api.routes.ai_models_registry", "router"),
     "code_graph": ("app.api.routes.code_graph", "router"),
@@ -105,6 +106,9 @@ _SERVICE_TOKEN_ROUTES = {
     # Node user deletion and restore: the person's own access to project files, org from the token.
     ("entity", "POST", "/api/v1/entity/internal/project-access/end"): {"principal:erase"},
     ("entity", "POST", "/api/v1/entity/internal/user-node"): {"entity:user:ensure"},
+    # Node's memory reconciliation (memory v2 CHAT-3): the org's chat-record nodes in memory's own graph collection.
+    ("entity", "GET", "/api/v1/entity/internal/memory/chat-nodes"): {"memory:graph"},
+    ("entity", "POST", "/api/v1/entity/internal/memory/chat-nodes"): {"memory:graph"},
     ("extraction", "POST", "/api/v1/extract/entities"): {"document:classify"},
 }
 # The knowledge hub's two browse routes admit the edition's browse scopes; none here (app/edition.py).

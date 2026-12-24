@@ -189,7 +189,7 @@ class BoxPermissionsMixin:
             ]
 
             if not stale_groups:
-                self.logger.info("No stale groups found.")
+                self.logger.debug("No stale groups found.")
                 return
 
             self.logger.info(f"Found {len(stale_groups)} stale groups to delete.")
@@ -197,7 +197,7 @@ class BoxPermissionsMixin:
             # 3. Delete
             for group in stale_groups:
                 external_id = group.source_user_group_id
-                self.logger.info(f"Deleting stale group: {group.name} ({external_id})")
+                self.logger.debug(f"Deleting stale group: {group.name} ({external_id})")
 
                 # Use existing delete handler
                 try:

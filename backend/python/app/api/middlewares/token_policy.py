@@ -42,6 +42,7 @@ ACCEPTED_SERVICE_SCOPES: Final[frozenset[str]] = frozenset(
         TokenScopes.ENTITY_USER_WRITE.value,  # Node verified-email change -> connectors graph
         TokenScopes.PRINCIPAL_ERASE.value,  # Node user and org deletion -> connectors personal instances (C-14), project access
         TokenScopes.USER_NODE_ENSURE.value,  # query -> connectors: a new caller's graph user
+        TokenScopes.MEMORY_GRAPH.value,  # Node memory reconciliation -> connectors chat-record nodes (memory v2 CHAT-3)
     }
 )
 

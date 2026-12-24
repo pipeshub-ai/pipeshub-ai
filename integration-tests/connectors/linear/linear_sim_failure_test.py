@@ -91,10 +91,12 @@ class TestLinearSimFailure:
         assert succeeded(await w.start(workspace()))
         silent = []
         for op in [o for o in sorted(SYNC_OPERATIONS) if o not in ("organization", "document")]:
+            await w.wait_indexed()  # what the last case left waiting must not meet this fault
             before = await w.records()
             w.ops(*CHANGES[op])
             w.faults(op_fault(op, 403))
             await w.sync(full=True)
+            await w.wait_indexed()  # indexing alone reads the changed ticket's text (``issue``)
             if not w.fired():
                 silent.append(op)
             w.clear_faults() if w.fired() else w.sim.clear_faults()
@@ -131,6 +133,7 @@ class TestLinearSimFailure:
     async def test_tc_lnsim_fail_006_broken_cursors(self, linear_world: LinearWorld, mode: str) -> None:
         w = linear_world
         assert succeeded(await w.start(many(130, other=6)))
+        await w.wait_indexed()
         before = await w.records()
         w.ops({"op": "add_issue", "team": "BIG", "title": "waiting for the listing", "creator": "alice"})
         w.faults(core=({"match": {"path_regex": "^/graphql$"}, "effect": {"type": "page_token", "mode": mode}},))
