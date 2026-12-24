@@ -190,9 +190,14 @@ async def a_reader_is_given_what_is_known_to_have_no_source_and_not_what_is_unkn
 
 
 async def a_record_of_another_organization_opens_nothing(w: SourceWorld) -> None:
-    report = await w.make(["foreign"])
-    await w.give(report, "reader")
-    assert (await w.opens(report, w.maker), await w.opens(report, w.reader)) == (False, False)
+    """The twin differs in nothing but its source's organization: it opens, so what closes the other is that."""
+    report, twin = await w.make(["foreign"]), await w.make(["other"], name="twin.md")
+    for artifact_id in (report, twin):
+        await w.give(artifact_id, "reader")
+    (entry,) = await w.registry.lineage.provenance_of(report)
+    assert entry.source_record_ids == [w.id("foreign")]
+    assert [await w.opens(twin, who) for who in (w.maker, w.reader)] == [True, True]
+    assert [await w.opens(report, who) for who in (w.maker, w.reader)] == [False, False]
 
 
 async def the_files_page_follows_the_same_rule(w: SourceWorld) -> None:

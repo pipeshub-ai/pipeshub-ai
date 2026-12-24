@@ -4982,6 +4982,7 @@
     ]
    },
    "questionAnswered": "function",
+   "questionSources": "fake:questionSources",
    "references": "undefined",
    "repin": "function",
    "repositories": "undefined",
@@ -16497,6 +16498,7 @@
     ]
    },
    "questionAnswered": "function",
+   "questionSources": "fake:questionSources",
    "references": "fake:recordAccess",
    "repin": "function",
    "repositories": {

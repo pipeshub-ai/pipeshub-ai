@@ -9,7 +9,7 @@ import type {
   SenderHistoryQuery,
 } from './sender-history';
 import { openedByAsker } from '../domain/sources-given';
-import { broughtWithQuestion } from '../../enterprise_search/utils/stored-scope';
+import type { QuestionSources } from '../ports/question-sources';
 import { randomUUID } from 'node:crypto';
 import { performance } from 'perf_hooks';
 import type { AdmissionCodingEngine } from './coding-engine-service';
@@ -249,10 +249,11 @@ const picksOf = ({
 function withQuestionSources(
   checked: CheckedHistory,
   turn: Pick<AdmitRunCommand, 'input'> & { agentKey?: string },
+  questionSources: QuestionSources | undefined,
 ): CheckedHistory {
   const brought =
     turn.agentKey !== undefined && turn.agentKey !== ''
-      ? broughtWithQuestion(turn.input)
+      ? (questionSources?.(turn.input) ?? [])
       : [];
   return brought.length === 0
     ? checked
@@ -354,6 +355,8 @@ export interface RunAdmissionServiceOptions {
    * an existing chat; undefined while nothing is bound. Absent: the session's history as the store reads it.
    */
   senderHistory?: () => SenderHistoryCheck | undefined;
+  /** What an agent's asker brings with the question itself; the binder always gives it. */
+  questionSources?: QuestionSources;
   /** Steps that read every policy decision, after them (CPD-5's policy pinning). */
   policySteps?: readonly AdmissionStep<PolicyContext>[];
   /** Pins again on a refreshed snapshot when the store finds the org head moved (`CP_STALE`, CPD-5 `on`). */
@@ -401,6 +404,7 @@ export class RunAdmissionService {
   private readonly placement?: RunPlacement;
   private readonly questionAnswered?: QuestionAnswered;
   private readonly senderHistory: () => SenderHistoryCheck | undefined;
+  private readonly questionSources?: QuestionSources;
   private readonly capabilityRepair?: CapabilityRepairOnTurn;
 
   constructor(options: RunAdmissionServiceOptions) {
@@ -482,6 +486,8 @@ export class RunAdmissionService {
     this.placement = options.placement;
     this.questionAnswered = options.questionAnswered;
     this.senderHistory = options.senderHistory ?? (() => undefined);
+    if (options.questionSources !== undefined)
+      this.questionSources = options.questionSources;
   }
 
   /**
@@ -559,6 +565,7 @@ export class RunAdmissionService {
     const checked = withQuestionSources(
       await this.checkedHistory(request),
       request,
+      this.questionSources,
     );
     Object.assign(command, checked);
     if (checked.pinnedHistory !== undefined)
@@ -891,7 +898,7 @@ export class RunAdmissionService {
     }
     const readmitted = {
       ...structuredClone(command),
-      ...withQuestionSources(checked, command),
+      ...withQuestionSources(checked, command, this.questionSources),
     };
     recordDecisions(readmitted, decided);
     return readmitted;

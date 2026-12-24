@@ -4,6 +4,7 @@ import {
   jobGoalChanges,
 } from '../projection/job-brief-history';
 import { HarnessNotFoundError } from '../domain/errors';
+import { withTimeout } from '../../../libs/services/cache/fail-fast-cache';
 import { HarnessRun, TERMINAL_RUN_STATUSES } from '../domain/execution';
 import { Followup } from '../domain/followups';
 import { RecalledMemoryView, recalledMemoryView } from '../domain/memory';
@@ -25,6 +26,7 @@ import {
   Timeline,
 } from '../projection/timeline';
 import { buildParts, finalAnswer, MessagePart } from '../projection/transcript';
+import { CitationAccess } from '../projection/citation-access';
 import {
   answerCitations,
   type RunAnswerView,
@@ -136,6 +138,12 @@ export interface RunTimelineView {
    */
   answer?: RunAnswerView;
 }
+
+/**
+ * How long the timeline of a run still going waits for the check of what it read: a chat that is opened again reads it
+ * before it follows the run on.
+ */
+export const LIVE_CHECK_WAIT_MS = 2000;
 
 const ENDED: ReadonlySet<string> = new Set([
   'completed',
@@ -258,7 +266,8 @@ export class RunTimelineService {
 
   /**
    * `authorization`: the caller's own credential. A finished run shows no more than its chat does: only how it ended
-   * once the chat hides its answer, and no result of a call that read what the caller can't open now.
+   * once the chat hides its answer. No run, finished or not, shows the result of a call that read what the caller can't
+   * open now.
    */
   async timeline(
     scope: SessionExecutionScope,
@@ -367,16 +376,13 @@ export class RunTimelineService {
     };
   }
 
-  /** What the caller may still open of what a finished run read; a run still going just read it with their access. */
+  /** What the caller can open now of what the run read, whether it has ended or not. */
   private async ownerRecords(
     run: HarnessRun,
     events: readonly JournalEvent[],
     authorization: string | undefined,
   ): Promise<Pick<OwnerRecords, 'parts' | 'citations' | 'tool'>> {
-    if (
-      this.citations === undefined ||
-      !TERMINAL_RUN_STATUSES.has(run.status)
-    ) {
+    if (this.citations === undefined) {
       return {
         parts: (parts) => parts,
         citations: (citations) => citations,
@@ -391,7 +397,7 @@ export class RunTimelineService {
         read.push(...(cited as unknown[]));
       }
     }
-    const access = await this.citations.decide(
+    const check = this.citations.decide(
       {
         authorization,
         orgId: run.orgId,
@@ -401,6 +407,11 @@ export class RunTimelineService {
       },
       ownerSources(read),
     );
+    const access = TERMINAL_RUN_STATUSES.has(run.status)
+      ? await check
+      : await withTimeout(check, LIVE_CHECK_WAIT_MS).catch(() =>
+          CitationAccess.denyRecords(true),
+        );
     return new OwnerRecords(access, reads);
   }
 

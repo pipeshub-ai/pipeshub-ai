@@ -34,6 +34,11 @@ ARANGO_DB = "artifact_source_access_it"
 logger = logging.getLogger("artifact-source-access-it")
 
 
+async def _nothing_set(_key: str, default: object = None, **_: object) -> object:
+    """Every setting as it is before anyone changes it: what decides who opens a file reads one."""
+    return default
+
+
 @pytest.fixture(params=["neo4j", "arango"])
 async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[cases.SourceWorld]:
     async with contextlib.AsyncExitStack() as cleanup:
@@ -43,6 +48,7 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
             backend_unavailable(request.param, exc)
         if (disconnect := getattr(graph, "disconnect", None)) is not None:
             cleanup.push_async_callback(disconnect)
+        monkeypatch.setattr(graph.config_service, "get_config", _nothing_set)
         run = uuid.uuid4().hex[:10]
         w = cases.SourceWorld(graph, f"org-artsrc-{run}", run, monkeypatch)
 
