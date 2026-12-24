@@ -73,6 +73,7 @@ async def test_dur1_p3_the_runs_transport_is_capped_and_traced_as_the_factory_bu
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from app.agents.agent_loop.langchain_transport import LangChainTransport
+    from app.agents.agent_loop.model_call_events import principal_key
     from app.agents.agent_loop.output_cap_transport import OutputCappedTransport
     from app.agents.agent_loop.usage_transport import UsageReportingTransport
     from app.harness import unpinned
@@ -112,11 +113,13 @@ async def test_dur1_p3_the_runs_transport_is_capped_and_traced_as_the_factory_bu
     reported = registry.resolve("langchain")
     assert isinstance(reported, UsageReportingTransport)
     assert reported._inner is resolved.transport  # pyright: ignore[reportPrivateUsage]
-    # The prompt-cache metrics' ids: the session is the conversation, the actor the person; a run with no earlier
+    # The model-call events' ids: the session is the conversation, the actor the person; a run with no earlier
     # turn opens a new conversation.
-    request = reported._cache  # pyright: ignore[reportPrivateUsage]
-    assert (request.conversation_id, request.principal, request.opening) == ("conv-1", "org-1:user-1", True)
-    assert registry.resolve("direct")._cache is request, "one request object for both registrations"  # pyright: ignore[reportPrivateUsage]
+    request = reported._calls  # pyright: ignore[reportPrivateUsage]
+    assert (request.conversation_id, request.principal_key, request.opening) == (
+        "conv-1", principal_key("org-1", "user:user-1"), True,
+    )
+    assert registry.resolve("direct")._calls is request, "one request object for both registrations"  # pyright: ignore[reportPrivateUsage]
 
 
 @pytest.mark.parametrize("report", [True, False])

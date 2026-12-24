@@ -7,6 +7,7 @@ from __future__ import annotations
 import pytest
 
 from app.agents.agent_loop.factory import PipesHubAgentFactory
+from app.agents.agent_loop.model_call_events import principal_key
 from tests.unit.agents.adapter.conftest import FakeChatModel, make_context
 
 
@@ -61,8 +62,10 @@ class TestCacheMetricIds:
         )
         requests = set()
         for provider in runtime.transport_registry.providers():
-            request = runtime.transport_registry.resolve(provider)._cache
-            assert (request.conversation_id, request.principal, request.opening) == ("conv-7", "org-1:user-1", not history)
+            request = runtime.transport_registry.resolve(provider)._calls
+            assert (request.conversation_id, request.principal_key, request.opening) == (
+                "conv-7", principal_key("org-1", context.cache_principal_id or "user:user-1"), not history,
+            )
             requests.add(id(request))
         # Both registrations (LangChain and the provider's SDK): a request whose main calls use both has one first call.
         assert len(requests) == 1

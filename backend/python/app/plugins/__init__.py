@@ -56,9 +56,6 @@ HARNESS_GATEWAY_METRICS = "harness_gateway_metrics"  # -> harness_core.telemetry
 HARNESS_READ_CACHE_METRICS = "harness_read_cache_metrics"  # -> harness_core.telemetry.metrics.ReadCacheMetrics
 SANDBOX_BROKER_METRICS = "sandbox_broker_metrics"  # -> harness_core.sandbox.metering.BrokerMetrics
 EGRESS_VOLUME_METRICS = "egress_volume_metrics"  # -> harness_core.sandbox.egress.volume.VolumeMetrics
-# What the agent loop's model transports ask for (``app.agents.agent_loop.prompt_cache_metrics``): a zero-argument
-# factory. None provided: every call takes the port's no-op default.
-PROMPT_CACHE_METRICS = "prompt_cache_metrics"  # -> app.agents.agent_loop.prompt_cache_metrics.PromptCacheMetrics
 
 
 @dataclass(frozen=True)
@@ -224,7 +221,6 @@ def reset() -> None:
 
 
 __all__ = [
-    "PROMPT_CACHE_METRICS",
     "USAGE_COLLECTION",
     "Plugin",
     "PluginContext",

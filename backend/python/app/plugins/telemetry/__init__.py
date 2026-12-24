@@ -12,13 +12,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from app import platform_events
-from app.plugins import (
-    PROMPT_CACHE_METRICS,
-    USAGE_COLLECTION,
-    PluginContext,
-    ServiceRuntime,
-    get_capability,
-)
+from app.plugins import USAGE_COLLECTION, PluginContext, ServiceRuntime, get_capability
 
 # Provided by the push plug-in (app.plugins.telemetry_push) while it is loaded.
 USAGE_PUSH = "usage_push"
@@ -60,7 +54,7 @@ class TelemetryPlugin:
         if enabled:
             ctx.on_app(lambda app: _add_metrics_middleware(app, service_name))
             listeners.subscribe(ctx.on)
-            _provide_prompt_cache_metrics(ctx)
+            _bind_prompt_cache_store(ctx)
 
         watchers: list[CollectionSettingWatcher] = []
 
@@ -87,14 +81,7 @@ class TelemetryPlugin:
 _PROMPT_CACHE_STORE_SERVICES = frozenset({"query_service", "agent_harness_worker"})
 
 
-def _prompt_cache_metrics() -> object:
-    from app.plugins.telemetry.modules import prompt_cache_metrics
-
-    return prompt_cache_metrics
-
-
-def _provide_prompt_cache_metrics(ctx: PluginContext) -> None:
-    ctx.provide(PROMPT_CACHE_METRICS, _prompt_cache_metrics)
+def _bind_prompt_cache_store(ctx: PluginContext) -> None:
     if ctx.service_name not in _PROMPT_CACHE_STORE_SERVICES:
         return
 

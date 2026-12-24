@@ -1,4 +1,5 @@
-"""Prompt-cache metrics per route, for the operators of this install.
+"""Prompt-cache metrics per route, for the operators of this install, from the agent loop's model-call events
+(``agent.model_call.started`` and ``agent.model_call.finished``, ``app.agents.agent_loop.model_call_events``).
 
 - Token counters per (route, model): cache reads, writes, the part of the writes kept for an hour, uncached prompt
   tokens, and the prompt's cost in input-price tokens. Counters add across workers, so a dashboard divides them:
@@ -42,17 +43,18 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from app.agents.agent_loop.model_call_events import sent_tools
 from app.plugins.telemetry.backend import METRICS_BACKEND
 from app.plugins.telemetry.flag import telemetry_collecting
 from harness_core.contracts.canonical_json import canonical_sha256
 from harness_core.kernel.budget.pricing import get_pricing
+from harness_core.kernel.core.responses import TokenUsage
 from harness_core.kernel.core.usage_source import MAIN_SOURCE
 from harness_core.models.transports.prompt_cache import explicit_breakpoints
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Sequence
+    from collections.abc import Callable, Iterable, Mapping, Sequence
 
-    from harness_core.kernel.core.responses import TokenUsage
     from harness_core.kernel.core.tool_schema import ToolSchema
 
 logger = logging.getLogger(__name__)
@@ -338,49 +340,45 @@ class RedisSharedPrefixMatcher:
         return any(m.split(":", 1)[0] != me for m in members)
 
 
+# Each announced list's digest, by its id (ids are never reused in a process), so a request that sends one list call
+# after call has it digested once. Fixed-size entries: the bound holds the memo under 100 KB.
+_LIST_DIGESTS: OrderedDict[int, str] = OrderedDict()
+_LIST_DIGESTS_MAX = 1_024
+_LIST_DIGESTS_LOCK = threading.Lock()
+
+
+def _known_digest(list_id: int | None) -> str | None:
+    if list_id is None:
+        return None
+    with _LIST_DIGESTS_LOCK:
+        found = _LIST_DIGESTS.get(list_id)
+        if found is not None:
+            _LIST_DIGESTS.move_to_end(list_id)
+        return found
+
+
+def _remember_digest(list_id: int | None, digest: str) -> None:
+    if list_id is None:
+        return
+    with _LIST_DIGESTS_LOCK:
+        _LIST_DIGESTS[list_id] = digest
+        while len(_LIST_DIGESTS) > _LIST_DIGESTS_MAX:
+            _LIST_DIGESTS.popitem(last=False)
+
+
 class ToolList:
-    """A tool list as one request sends it, carrying its digest once the drain has computed it. A request sends the
-    same list call after call, so its digest is computed once per list, off the event loop, not once per call."""
+    """A tool list as one call sent it, under the id its request gave it; its digest is computed by the drain, off the
+    event loop, once per id."""
 
-    __slots__ = ("digest", "tools")
+    __slots__ = ("digest", "list_id", "tools")
 
-    def __init__(self, tools: Iterable[ToolSchema]) -> None:
+    def __init__(self, tools: Iterable[ToolSchema], list_id: int | None = None) -> None:
         self.tools = tuple(tools)
-        self.digest: str | None = None
+        self.list_id = list_id
+        self.digest: str | None = _known_digest(list_id)
 
     def __len__(self) -> int:
         return len(self.tools)
-
-
-class ToolLists:
-    """One request's tool lists, shared by every transport of the request, so each list's digest is computed once.
-    Bounded: a mode change or a lazily grown list adds one, and the oldest goes past ``max_lists``."""
-
-    def __init__(self, max_lists: int = 16) -> None:
-        self._max_lists = max_lists
-        self._lists: OrderedDict[tuple[object, ...], ToolList] = OrderedDict()
-
-    @staticmethod
-    def _key(tools: Sequence[ToolSchema]) -> tuple[object, ...]:
-        """Each tool's name and description, and each key of its schema with the identity of its value. Every turn
-        builds its schemas afresh from the same tools, whose parts are the same objects, and a list kept here holds
-        them, so an id cannot be reused while its entry lives. Same names with another schema are another list; the
-        same content from other objects is a miss, whose digest the per-tool memo makes cheap. Serialising the schemas
-        here would cost the call milliseconds."""
-        return tuple(
-            (tool.name, tool.description, tuple((k, id(v)) for k, v in tool.input_schema.items())) for tool in tools
-        )
-
-    def of(self, tools: Sequence[ToolSchema] | None) -> ToolList | None:
-        if not tools or not telemetry_collecting():
-            return None
-        names = self._key(tools)
-        found = self._lists.get(names)
-        if found is None:
-            found = self._lists[names] = ToolList(tools)
-            while len(self._lists) > self._max_lists:
-                self._lists.popitem(last=False)
-        return found
 
 
 def _skipped(started: float) -> bool:
@@ -432,7 +430,8 @@ class SenderQueue:
                 if _skipped(started):
                     continue
                 if tools.digest is None:
-                    tools.digest = await asyncio.to_thread(tools_digest, tools.tools)
+                    tools.digest = _known_digest(tools.list_id) or await asyncio.to_thread(tools_digest, tools.tools)
+                    _remember_digest(tools.list_id, tools.digest)
                     # Checked again: the digest took time, in which the sample aged and consent may have been withdrawn.
                     if _skipped(started):
                         continue
@@ -516,38 +515,46 @@ async def close_shared_prefix_store() -> None:
         await registry.aclose()
 
 
-def tool_lists() -> ToolLists:
-    """A fresh memo for one request's tool lists."""
-    return ToolLists()
-
-
-def call_started(conversation_id: str | None, source: str, *, at: float, new_conversation: bool) -> bool:
-    """A call of ``source`` in ``conversation_id`` started at ``at`` (``time.monotonic``). Observes the gap since the
-    previous start of that route, and returns whether this is the first main call of a conversation that had no turn
-    before this request."""
-    if not conversation_id or not telemetry_collecting():
-        return False
-    route = route_label(source)
-    gap = GAPS.gap(conversation_id, route, at=at)
-    if gap is not None:
-        CALL_GAP.observe(route, value=gap)
-    return gap is None and new_conversation and route == MAIN_SOURCE
-
-
-def sender_started(
-    *, source: str, provider: str, model: str, principal: str | None, first_call: bool,
-    tools: ToolList | Sequence[ToolSchema] | None,
-) -> None:
-    """A model call is sent now with ``tools``: its sender is queued for ``SENDERS`` as the call starts, so senders are
-    matched in the order calls start, not the order they end. ``first_call`` comes from ``call_started``. Never waits
+def call_started(_name: str, payload: Mapping[str, Any]) -> None:
+    """``agent.model_call.started``: observes the gap since the previous start of the call's route in its conversation,
+    and queues the sender of a main call that carries tools, so senders are matched in the order calls start, not the
+    order they end. The list is read now, while the request holds it; it is digested in the background. Never waits
     for a store."""
     if not telemetry_collecting():
         return
-    route = route_label(source)
-    model = model or "unknown"
+    route = route_label(payload["source"])
+    conversation_id = payload.get("conversation_id")
+    first_call = False
+    if conversation_id:
+        gap = GAPS.gap(conversation_id, route, at=time.monotonic())
+        if gap is not None:
+            CALL_GAP.observe(route, value=gap)
+        first_call = gap is None and bool(payload.get("new_conversation")) and route == MAIN_SOURCE
+    model = payload.get("model") or "unknown"
+    principal = payload.get("principal_key")
+    list_id = payload.get("tool_list_id")
     # Every main call that carries the tools registers its sender, so a colleague's call mid-conversation counts.
-    if route == MAIN_SOURCE and tools and principal and explicit_cache_model(model):
-        SENDERS.offer(model, tools, principal, first_call=first_call, provider=provider, route=route)
+    if route != MAIN_SOURCE or list_id is None or not principal or not explicit_cache_model(model):
+        return
+    tools = sent_tools(list_id)
+    if tools:
+        SENDERS.offer(
+            model, ToolList(tools, list_id), principal, first_call=first_call, provider=payload["provider"], route=route,
+        )
+
+
+def call_finished(_name: str, payload: Mapping[str, Any]) -> None:
+    """``agent.model_call.finished``: the cache counts the provider reported for one call."""
+    if not telemetry_collecting():
+        return
+    usage = TokenUsage(
+        input_tokens=payload["tokens_in"] or 0,
+        cache_read_tokens=payload["cache_read_tokens"],
+        cache_write_tokens=payload["cache_write_tokens"],
+        cache_write_1h_tokens=payload["cache_write_1h_tokens"],
+        cache_reported=payload["cache_reported"],
+    )
+    record_call(source=payload["source"], provider=payload["provider"], model=payload["model"], usage=usage)
 
 
 def record_call(*, source: str, provider: str, model: str, usage: TokenUsage) -> None:
@@ -577,13 +584,11 @@ __all__ = [
     "SenderQueue",
     "SharedPrefixMatcher",
     "ToolList",
-    "ToolLists",
     "bind_shared_prefix_store",
+    "call_finished",
     "call_started",
     "close_shared_prefix_store",
     "record_call",
     "route_label",
-    "sender_started",
-    "tool_lists",
     "tools_digest",
 ]

@@ -105,7 +105,7 @@ def run_transports(
     is wrapped in ``UsageReportingTransport`` (its ``llm_call.end`` line); with ``usage_sink``
     (an opted-in ``run_usage``), each call's usage is also reported as legacy's factory reports it."""
     from app.agents.agent_loop.factory import DIRECT_TRANSPORT, LANGCHAIN_TRANSPORT
-    from app.agents.agent_loop.prompt_cache_metrics import CacheMetricsRequest
+    from app.agents.agent_loop.model_call_events import ModelCallRequest, principal_key
     from app.agents.agent_loop.usage_transport import with_usage_reporting
     from app.harness.assembly.model import build_transport, run_cache_principal
     from harness_core.models.transports.opik_tracing import traced_transport_factory
@@ -124,12 +124,14 @@ def run_transports(
     registry = TransportRegistry()
     # Always wrapped, as legacy's factory is: each call logs its `llm_call.end`; usage is reported only when opted in.
     sink = usage_sink or _no_usage_report
-    # One object for both registrations: a run whose main calls use both still has one first call.
-    cache_metrics = CacheMetricsRequest(
-        conversation_id=run.session_id, principal=f"{run.org_id}:{run.actor_id}", opening=not run.previous_conversations,
+    # What each model call announces. One object for both registrations: a run whose main calls use both still opens
+    # its conversation once.
+    model_calls = ModelCallRequest(
+        conversation_id=run.session_id, principal_key=principal_key(run.org_id, run_cache_principal(run)),
+        opening=not run.previous_conversations,
     )
     for provider in (LANGCHAIN_TRANSPORT, DIRECT_TRANSPORT):
-        registry.register(provider, with_usage_reporting(lambda transport=transport: transport, sink, cache_metrics=cache_metrics))
+        registry.register(provider, with_usage_reporting(lambda transport=transport: transport, sink, model_calls=model_calls))
     return registry
 
 

@@ -39,7 +39,7 @@ CALLERS: dict[str, frozenset[str]] = {
     # usage_transport.py logs the uncached part of each call; prompt_cache_metrics.py counts it per route (prompt cache).
     "uncached_input_tokens": frozenset({
         "harness_core/gateway/messages_wire.py", "harness_core/access/spend.py",
-        "app/agents/agent_loop/usage_transport.py", "app/telemetry/modules/prompt_cache_metrics.py",
+        "app/agents/agent_loop/usage_transport.py", "app/plugins/telemetry/modules/prompt_cache_metrics.py",
     }),
 }
 DEFINED_IN = {

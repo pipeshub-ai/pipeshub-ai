@@ -176,6 +176,7 @@ from app.agents.agent_loop.loops.plan_execute import (
     register_planning_tools,
 )
 from app.agents.agent_loop.mcp_tool_loader import MCPToolProvider
+from app.agents.agent_loop.model_call_events import ModelCallRequest, principal_key
 from app.agents.agent_loop.model_call_interceptor import (
     model_fingerprint,
     with_model_call_interceptor,
@@ -196,7 +197,6 @@ from app.agents.agent_loop.private_turn import (
 )
 from app.agents.agent_loop.prompt_builder import PipesHubPromptBuilder
 from app.agents.agent_loop.prompt_cache import cache_strategy_for
-from app.agents.agent_loop.prompt_cache_metrics import CacheMetricsRequest
 from app.agents.agent_loop.protocol.agui_emitter import AGUIEventEmitter
 from app.agents.agent_loop.protocol.transcript_collector import TranscriptCollector
 from app.agents.agent_loop.resume import (  # noqa: F401  (re-exported)
@@ -631,10 +631,11 @@ class PipesHubAgentFactory:
         # Every agent of this request resolves its model from this registry, so
         # its transports are where each call's usage is counted and logged.
         usage_sink = context.usage_ledger.add
-        # For the prompt-cache metrics only: gaps per conversation, and tool lists another person sent.
-        # One object for both registrations below: a request whose main calls use both still has one first call.
-        cache_metrics = CacheMetricsRequest(
-            conversation_id=context.conversation_id, principal=f"{context.org_id}:{context.user_id}",
+        # What each model call announces (platform events). One object for both registrations below: a request whose
+        # main calls use both still opens its conversation once.
+        model_calls = ModelCallRequest(
+            conversation_id=context.conversation_id,
+            principal_key=principal_key(context.org_id, context.cache_principal_id or f"user:{context.user_id}"),
             opening=not context.previous_conversations,
         )
         # And each call's prompt is observed for the answer's label.
@@ -649,7 +650,7 @@ class PipesHubAgentFactory:
                 lambda: _private(with_output_cap(_langchain_transport(), output_cap, context_window=configured_window)),
                 opik_active=opik_active,
                 project_name=opik_project_name,
-            ), usage_sink, cache_metrics=cache_metrics), model_fingerprint(llm, arm="langchain", model_name=model_name, output_cap=output_cap), usage_sink), label_ledger),
+            ), usage_sink, model_calls=model_calls), model_fingerprint(llm, arm="langchain", model_name=model_name, output_cap=output_cap), usage_sink), label_ledger),
         )
         # Same model as "langchain" above, reached through the provider's own
         # SDK instead. LangChain builds an AIMessageChunk per streamed token and
@@ -695,7 +696,7 @@ class PipesHubAgentFactory:
                 _direct_or_langchain,
                 opik_active=opik_active,
                 project_name=opik_project_name,
-            ), usage_sink, cache_metrics=cache_metrics), model_fingerprint(llm, arm=DIRECT_TRANSPORT, model_name=model_name, output_cap=output_cap), usage_sink), label_ledger),
+            ), usage_sink, model_calls=model_calls), model_fingerprint(llm, arm=DIRECT_TRANSPORT, model_name=model_name, output_cap=output_cap), usage_sink), label_ledger),
         )
 
         # Gate on the SAME resolution the legacy LangGraph path uses
