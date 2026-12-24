@@ -109,8 +109,15 @@ def _rows(count: int, record_type: str = "FILE") -> list[dict[str, Any]]:
     return [{"recordId": f"r{i:03}", "recordType": record_type, "sortTs": 10_000 - i} for i in range(count)]
 
 
+class _Config:
+    """The configuration a run's state carries: only the secret a continuation is sealed under is read here."""
+
+    async def get_config(self, key: str, *args: object, **kwargs: object) -> Any:  # noqa: ANN401
+        return {"scopedJwtSecret": "test-scoped-secret"} if key.endswith("secretKeys") else None
+
+
 def _state(graph: AsyncMock) -> dict[str, Any]:
-    return {"graph_provider": graph, "org_id": "org", "user_id": "u1", "config_service": object()}
+    return {"graph_provider": graph, "org_id": "org", "user_id": "u1", "config_service": _Config()}
 
 
 def _listed(body: str) -> list[str]:

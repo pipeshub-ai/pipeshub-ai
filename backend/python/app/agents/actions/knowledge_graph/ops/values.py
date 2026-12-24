@@ -4,14 +4,23 @@ first, paged by cursor, each with the values that matched."""
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import bisect
+import hmac
+import json
 import logging
 import math
+import os
 import re
 import time
 from dataclasses import dataclass, replace
 from datetime import date
+from hashlib import sha256
 from typing import TYPE_CHECKING, Any
+
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from app.agents.actions.knowledge_graph.listing_citations import cite_listed_records
 from app.agents.actions.knowledge_graph.ops.entity_discovery import (
@@ -38,6 +47,7 @@ from app.agents.actions.knowledge_graph.ops.entity_search import (
 from app.agents.actions.knowledge_graph.ops.time_range import parse_iso_to_epoch_ms
 from app.agents.actions.knowledge_graph.views import _read_hint
 from app.agents.agent_loop.knowledge_graph_policy import knowledge_graph_policy_in
+from app.config.constants.service import config_node_constants
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.models.entities import RecordType
 from app.modules.agents.qna.chat_state import remember_record_ids
@@ -215,6 +225,15 @@ async def execute_find_records_by_value(
         return False, str(exc)
     org_id = state.get("org_id") or ""
     user_id = knowledge_user_id_of(state)
+    sealer = _BoundarySealer(state, org_id, user_id)
+    if isinstance(resume, _SealedAt):
+        try:
+            resume = _ReadableAfter(await sealer.unseal(resume.blob))
+        except ValueError as exc:
+            return False, str(exc)
+        except EntityAccessError as exc:
+            logger.warning("find_records_by_value failed", extra={"error_type": type(exc).__name__, "cause_type": innermost_type(exc)})
+            return False, LOOKUP_FAILED_MSG
     graph = state["graph_provider"]
     shortener = get_record_id_shortener_if_enabled(state)
     ids = [shortener.resolve(item) if shortener is not None else item for item in asked_ids]
@@ -272,13 +291,15 @@ async def execute_find_records_by_value(
             return True, NO_SOURCE_MSG if wanted_sources else NO_MATCH_MSG
         dates = entity_query_from(raw) if "mentionedDate" in raw else None
         hits = await _ranked(graph, org_id, match.hits, sources, wanted_types, dates)
-        if isinstance(resume, _ReadableAt):
-            # A walk over readable records was cut before it listed one: carry on along that list.
+        if isinstance(resume, _ReadableAfter):
+            # A walk over readable records was cut before it listed one: carry on along that list, after the last hit
+            # it checked. A key, not a position: the list is read again here and may have lost records before it.
             if readable is None:
                 readable = await _readable_records(graph, sources, user_id, org_id, window)
+            hits = [hit for hit in hits if hit.record_id in readable]
             page, next_cursor, budget_spent = await _readable_page(
-                graph, context, [hit for hit in hits if hit.record_id in readable], user_id, org_id, resume.position,
-                bounded_limit, readable_only=True,
+                graph, context, hits, user_id, org_id, bisect.bisect_right([_sort_key(h) for h in hits], resume.after),
+                bounded_limit, sealer=sealer,
             )
         else:
             start = resume if isinstance(resume, int) else bisect.bisect_right([_sort_key(h) for h in hits], resume)
@@ -298,7 +319,7 @@ async def execute_find_records_by_value(
                 hits = [hit for hit in hits if hit.record_id in readable]
                 start = 0 if after is None else bisect.bisect_right([_sort_key(h) for h in hits], after)
                 page, next_cursor, budget_spent = await _readable_page(
-                    graph, context, hits, user_id, org_id, start, bounded_limit, readable_only=True,
+                    graph, context, hits, user_id, org_id, start, bounded_limit, sealer=sealer,
                 )
         records = await _details(graph, org_id, page)
     except (EntityAccessError, EntityFilterUnavailableError, PermissionVerificationUnavailableError) as exc:
@@ -555,21 +576,78 @@ def _cursor_of(hit: EntityFilterHit) -> str:
 
 
 @dataclass(frozen=True)
-class _ReadableAt:
-    """A place in the hits the user can read, by position (cursor ``"v<n>"``)."""
+class _SealedAt:
+    """A sealed continuation (cursor ``"s<base64url>"``), not yet opened."""
 
-    position: int
+    blob: str
 
 
-def _parse_resume(cursor: str | None) -> tuple[int, int, str] | int | _ReadableAt:
+@dataclass(frozen=True)
+class _ReadableAfter:
+    """After this sort key in the hits the user can read: where a walk over them stopped before it listed one."""
+
+    after: tuple[int, int, str]
+
+
+_SEALED_PREFIX = "s"
+_BOUNDARY_KEY_LABEL = b"find-records-by-value-boundary-v1"
+_BAD_SEALED_CURSOR = "Invalid cursor - it was not issued to this user, or it was changed. Omit it to start from the first page."
+
+
+class _BoundarySealer:
+    """Seals the sort key of the last hit a walk over readable records checked, so the next call resumes after it
+    exactly however that list changed meanwhile. Sealed, not signed: the key holds a record id and a timestamp the
+    turn did not list (one outside its selection, or one whose grant went), and a signed payload is still readable.
+    Bound to the org and the reader, so another user's continuation opens nothing. The key is derived from the shared
+    ``scopedJwtSecret`` under its own label, as the knowledge hub's cursor does; no secret, or one that cannot be read,
+    fails the lookup rather than falling back to a cursor that could skip or reveal."""
+
+    def __init__(self, state: Any, org_id: str, user_id: str) -> None:  # noqa: ANN401
+        self._state, self._aad = state, f"{org_id}\x00{user_id}".encode()
+        self._key: bytes | None = None
+
+    async def _aesgcm(self) -> AESGCM:
+        if self._key is None:
+            config_service = self._state.get("config_service")
+            if config_service is None:
+                raise EntityAccessError("no configuration to seal a continuation with")
+            try:
+                keys = await config_service.get_config(config_node_constants.SECRET_KEYS.value, use_cache=True, raise_on_error=True)
+            except Exception as exc:
+                raise EntityAccessError("secret keys read failed") from exc
+            secret = (keys or {}).get("scopedJwtSecret") if isinstance(keys, dict) else None
+            if not secret:
+                raise EntityAccessError("no scopedJwtSecret to seal a continuation with")
+            self._key = hmac.new(str(secret).encode(), _BOUNDARY_KEY_LABEL, sha256).digest()
+        return AESGCM(self._key)
+
+    async def seal(self, after: tuple[int, int, str]) -> str:
+        nonce = os.urandom(12)
+        plain = json.dumps(list(after), separators=(",", ":")).encode()
+        blob = nonce + (await self._aesgcm()).encrypt(nonce, plain, self._aad)
+        return _SEALED_PREFIX + base64.urlsafe_b64encode(blob).decode("ascii").rstrip("=")
+
+    async def unseal(self, blob: str) -> tuple[int, int, str]:
+        aesgcm = await self._aesgcm()
+        try:
+            raw = base64.urlsafe_b64decode(blob + "=" * (-len(blob) % 4))
+            rank, neg_ts, record_id = json.loads(aesgcm.decrypt(raw[:12], raw[12:], self._aad))
+        except (binascii.Error, InvalidTag, ValueError, TypeError) as exc:
+            raise ValueError(_BAD_SEALED_CURSOR) from exc
+        if not (isinstance(rank, int) and isinstance(neg_ts, int) and isinstance(record_id, str)):
+            raise ValueError(_BAD_SEALED_CURSOR)
+        return rank, neg_ts, record_id
+
+
+def _parse_resume(cursor: str | None) -> tuple[int, int, str] | int | _SealedAt:
     """Where a page starts: after the ``"<sortTs>:<recordId>"`` (first tier) or
     ``"r<rank>:<sortTs>:<recordId>"`` this tool prints, so records changed between pages
-    neither repeat nor get skipped by a shifted position; at ``"v<n>"``, the position a
-    walk over readable records stopped at before it listed one; or a plain position, as
-    other listings print one."""
+    neither repeat nor get skipped by a shifted position; after the sealed key of
+    ``"s<base64url>"``, where a walk over readable records stopped before it listed one;
+    or a plain position, as other listings print one."""
     text = (cursor or "").strip()
-    if text[:1] == "v" and text[1:].isdigit():
-        return _ReadableAt(int(text[1:]))
+    if text[:1] == _SEALED_PREFIX and len(text) > 1 and re.fullmatch(r"[A-Za-z0-9_-]+", text[1:]):
+        return _SealedAt(text[1:])
     parts = text.split(":", 2)
     if len(parts) == 3 and parts[2] and parts[0][:1] == "r" and parts[0][1:].isdigit() and parts[1].lstrip("-").isdigit():
         return int(parts[0][1:]), -int(parts[1]), parts[2]
@@ -629,7 +707,7 @@ async def _readable_page(
     start: int,
     limit: int,
     *,
-    readable_only: bool = False,
+    sealer: _BoundarySealer | None = None,
 ) -> tuple[list[EntityFilterHit], str | None, bool]:
     """Up to ``limit`` readable hits from position ``start``; the cursor to continue
     after them (``None`` when no readable hit is left); and whether the page
@@ -641,11 +719,12 @@ async def _readable_page(
 
     Until a readable hit is found the walk is bounded by the deadline, not by
     ``_MAX_SCAN``, and stopping there raises ``_WalkUnfinished``: the caller
-    must not read it as "no readable hit". With ``readable_only`` (``hits`` holds
-    only records the user could read when the set was read) it hands back an empty
-    page and a ``"v<n>"`` cursor instead: a position in that list, never the key of a
-    hit the turn did not list, which would show a record outside the turn's limit or
-    one whose grant has gone.
+    must not read it as "no readable hit". With a ``sealer`` (``hits`` holds only
+    records the user could read when the set was read) it hands back an empty page
+    and the sealed key of the last hit it checked instead: never that key in the
+    clear, which would show a record outside the turn's limit or one whose grant has
+    gone, and never a position in the list, which is read again on the next call and
+    may have shrunk before it.
 
     Every key cursor is the last listed hit's, for the same reason."""
     page: list[EntityFilterHit] = []
@@ -657,8 +736,8 @@ async def _readable_page(
                 "find_records_by_value: walk stopped at its deadline with no readable hit org=%s checked=%d",
                 org_id, offset - start,
             )
-            if readable_only:
-                return [], f"v{offset}", True
+            if sealer is not None:
+                return [], await sealer.seal(_sort_key(hits[offset - 1])), True
             raise _WalkUnfinished
         batch = hits[offset:offset + _CHECK_BATCH]
         opened = set(await graph.filter_accessible_record_ids(

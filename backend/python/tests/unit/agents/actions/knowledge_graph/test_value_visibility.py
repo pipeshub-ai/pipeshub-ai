@@ -271,6 +271,54 @@ async def test_revoked_grants_ahead_of_a_readable_hit_never_end_the_lookup_early
         assert bodies[-1].startswith(values.NO_FURTHER_RECORDS_MSG)
 
 
+async def test_a_readable_set_that_shrinks_between_calls_never_skips_a_hit_still_readable(
+    env: AsyncMock, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The first call's walk runs out of time on hits whose grants went, so it hands back a continuation. Before the
+    # next call the readable set itself drops them. The continuation must still lead to r095: a position in the
+    # longer list would start past it in the shorter one.
+    graph = _revoked(_slow(_graph(_rows(100), {"r095"}), monkeypatch), 100)
+    ok, first = await _ask(graph, kinds=["date"])
+    assert ok and not _listed(first) and _cursor(first)
+
+    graph.get_accessible_virtual_record_copies = AsyncMock(return_value={"v-r095": ("r095",)})
+    graph.get_accessible_virtual_record_ids = AsyncMock(return_value={"v-r095": "r095"})
+    listed, bodies = await _follow_from(graph, _cursor(first), kinds=["date"])
+
+    assert listed == ["r095"]
+    # No continuation names a record or reads as a count of them.
+    assert not re.search(r"r\d{3}", first) and not re.fullmatch(r"v?\d+", _cursor(first) or "")
+
+
+async def test_a_continuation_from_another_user_or_a_tampered_one_is_refused(
+    env: AsyncMock, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    graph = _revoked(_slow(_graph(_rows(100), {"r095"}), monkeypatch), 100)
+    ok, first = await _ask(graph, kinds=["date"])
+    cursor = _cursor(first)
+    assert ok and cursor
+
+    other = {**_state(graph), "user_id": "u2"}
+    refused = await values.execute_find_records_by_value(other, kinds=["date"], cursor=cursor)
+    tampered = await _ask(graph, kinds=["date"], cursor=cursor[:-2] + ("AA" if cursor[-2:] != "AA" else "BB"))
+    for ok_, body in (refused, tampered):
+        assert not ok_ and "Invalid cursor" in body and not _listed(body)
+
+
+async def _follow_from(graph: AsyncMock, cursor: str | None, calls: int = 20, **args: object) -> tuple[list[str], list[str]]:
+    listed: list[str] = []
+    bodies: list[str] = []
+    for _ in range(calls):
+        if cursor is None:
+            break
+        ok, body = await _ask(graph, **args, cursor=cursor)
+        assert ok
+        bodies.append(body)
+        listed += _listed(body)
+        cursor = _cursor(body)
+    return listed, bodies
+
+
 async def _follow(graph: AsyncMock, calls: int = 10, **args: object) -> tuple[list[str], list[str]]:
     """Every record listed while the continue calls are followed, and each reply."""
     listed: list[str] = []
@@ -305,9 +353,9 @@ async def test_a_deadline_inside_a_selection_never_hides_the_one_record_the_sele
     listed, bodies = await _follow(selected(_slow(_graph(_rows(100)), monkeypatch)), kinds=["date"])
 
     assert listed == ["r090"] and all(values.NO_MATCH_MSG not in body for body in bodies)
-    # The pages before it say the walk is unfinished and hand back a cursor past the records it reached: a position,
-    # since the key of any of them would name a record outside the selection.
-    assert bodies[0].startswith(values.NONE_LISTABLE_YET_MSG) and _cursor(bodies[0]) == "v30"
+    # The pages before it say the walk is unfinished and hand back a cursor past the records it reached: their key
+    # sealed, since the key of any of them in the clear would name a record outside the selection.
+    assert bodies[0].startswith(values.NONE_LISTABLE_YET_MSG) and (_cursor(bodies[0]) or "").startswith("s")
     assert {found for body in bodies for found in re.findall(r"r\d{3}", body)} == {"r090"}
 
 
