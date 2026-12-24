@@ -77,7 +77,10 @@ class TestNeo4j:
 
         calls = provider.client.execute_query.await_args_list
         assert ["EXPLAIN " in call.args[0] for call in calls] == [False, True, False]
-        assert all(0 < call.kwargs["timeout"] <= 2.0 for call in calls)  # a read has what its planning left of the limit
+        grants, planning, rows = [call.kwargs["timeout"] for call in calls]
+        assert 0 < grants <= 2.0
+        assert 0 < rows <= 2.0  # a read has what its planning left of the limit
+        assert planning == Neo4jProvider._KH_QUERY_TIMEOUT_S  # shared with later checks: the check stops waiting, the planning goes on
 
 
 def _arango() -> tuple[ArangoHTTPProvider, list[dict[str, Any]]]:
