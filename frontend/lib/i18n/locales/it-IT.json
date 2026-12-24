@@ -2906,13 +2906,13 @@
           "included": "Incluso",
           "notIncluded": "Non incluso",
           "communityHas": {
-            "permissionSync": "Limitato al creatore di ogni connettore dopo un periodo di tolleranza di 21 giorni, quando le chiavi di licenza diventano obbligatorie",
+            "permissionSync": "Limitato al creatore di ogni connettore",
             "samlSso": "Password, codice monouso via email, Google e Microsoft",
             "scim": "Gestione manuale degli utenti",
             "collaborativeChat": "Condivisione di una chat in sola lettura",
             "groups": "Team",
             "oidc": "Google e Microsoft",
-            "personalConnectors": "Fino a 5 persone per app dopo un periodo di tolleranza di 21 giorni, quando le chiavi di licenza diventano obbligatorie"
+            "personalConnectors": "Fino a 5 persone per app"
           }
         },
         "faq": {
@@ -5243,15 +5243,15 @@
         "stopped": "Ultima sincronizzazione interrotta prima del termine",
         "partial": "Ultima sincronizzazione terminata, ma non ha coperto tutto",
         "stoppedAfterFailure": "Ultima sincronizzazione interrotta. Quella precedente non è riuscita: {{reason}}",
-        "approximate": "Questa sincronizzazione è molto grande, quindi alcuni elementi potrebbero essere contati più di una volta.",
+        "approximate": "Questa sincronizzazione è troppo grande per contare con esattezza ogni elemento, quindi i conteggi non vengono mostrati.",
         "viewRecords": "Visualizza record",
         "run": {
           "starting": "Avvio della lettura da {{source}}",
           "people": "Lettura di persone e gruppi da {{source}}",
-          "containers": "Ricerca di cosa leggere in {{source}} · {{containers, number}} trovati",
+          "containers": "Ricerca di cosa leggere in {{source}} · posizioni finora: {{containers, number}}",
           "content": "Lettura da {{source}} · {{found, number}} trovati · {{changed, number}} nuovi o modificati",
           "finishing": "Completamento: rimozione di ciò che {{source}} non contiene più",
-          "units": "Lettura da {{source}} · {{unit}}: {{done, number}} di {{total, number}} · {{found, number}} trovati",
+          "units": "Lettura da {{source}} · {{unitName}}: {{done, number}} di {{total, number}} · {{found, number}} trovati",
           "ofTotal": "Lettura da {{source}} · {{found, number}} di {{total, number}}",
           "throttled": "In pausa: {{source}} ha chiesto di rallentare · riprende circa {{time}}",
           "stalled": "Nessun avanzamento da {{n, number}} min. La fonte potrebbe essere lenta o irraggiungibile."
@@ -5274,8 +5274,7 @@
           "minutes": "{{n, number}} min"
         },
         "stage": {
-          "reading": "Lettura da {{source}}",
-          "searchable": "Indicizzazione in corso"
+          "reading": "Lettura da {{source}}"
         },
         "count": {
           "found": "Trovati",
@@ -5283,11 +5282,7 @@
           "unchanged": "Invariati",
           "removed": "Rimossi",
           "filtered": "Esclusi dai filtri",
-          "containers": "Cartelle, unità e spazi",
-          "waiting": "In attesa",
-          "inProgress": "In corso",
-          "failed": "Non indicizzabili",
-          "eta": "Tempo rimanente"
+          "failed": "Non indicizzabili"
         },
         "units": {
           "user": "Persone",
@@ -5308,8 +5303,7 @@
           "item": "Elementi"
         },
         "attention": {
-          "title": "Richiede attenzione",
-          "permissions": "Autorizzazioni"
+          "title": "Richiede attenzione"
         },
         "records": {
           "title": "Record",
@@ -7360,7 +7354,6 @@
       },
       "on": "Attiva",
       "off": "Disattivata",
-      "notEnforced": "Questa versione non richiede ancora una chiave di licenza, quindi la sincronizzazione dei permessi resta attiva. L'accesso SAML richiede una chiave che lo includa.",
       "installTitle": "Installa una chiave di licenza",
       "installDescription": "Incolla il contenuto del file della chiave di licenza oppure carica il file. Lo stato in questa pagina mostra quale chiave è in uso.",
       "keyLabel": "Chiave di licenza",
@@ -12243,8 +12236,8 @@
     "graceKeyWithoutSync": "La tua chiave di licenza inizia il {{start}}, ma non include la copia degli accessi dalle fonti. Il periodo di tolleranza dell'aggiornamento mantiene la copia degli accessi dalle fonti per i connettori aziendali fino al {{date}}. Dopo, saranno limitati alle persone che li hanno creati, anche dopo l'inizio della chiave. Non viene eliminato nulla.",
     "graceKeyEnded": "La tua chiave di licenza è scaduta il {{ended}}. Il periodo di tolleranza dell'aggiornamento mantiene la copia degli accessi dalle fonti per i connettori aziendali fino al {{date}}. Dopo, senza una nuova chiave, saranno limitati alle persone che li hanno creati. Non viene eliminato nulla.",
     "openLicensePage": "Apri le impostazioni della licenza",
-    "seatsOver": "La tua installazione ha {{used}} utenti attivi; la licenza ne copre {{seats}}. È possibile aggiungere nuovi utenti fino al {{date}}.",
-    "seatsRefusing": "La tua installazione supera gli utenti previsti dalla licenza. Non è possibile aggiungere nuovi utenti finché non ne rimuovi alcuni o installi una chiave con più utenti.",
+    "seatsOver": "La tua installazione ha {{used}} utenti attivi; la licenza ne copre {{seats}}. Dal {{date}} non sarà possibile aggiungere nuovi utenti e le funzionalità a pagamento smetteranno di funzionare.",
+    "seatsRefusing": "La tua installazione supera gli utenti previsti dalla licenza. Non è possibile aggiungere nuovi utenti e le funzionalità a pagamento sono disattivate finché non rimuovi alcuni utenti o installi una chiave con più utenti.",
     "syncEndingKeyEnded": "La tua chiave di licenza è scaduta il {{ended}}. Il periodo di tolleranza consente ai connettori a livello aziendale di continuare a copiare gli accessi dalle rispettive fonti fino al {{date}}. Dopo tale data, senza una nuova chiave, saranno limitati alle persone che li hanno creati. Nulla viene eliminato.",
     "syncEndingKeyEnds": "La tua chiave di licenza scade il {{ended}}. Con il periodo di tolleranza, i connettori a livello aziendale continuano a copiare gli accessi dalle rispettive fonti fino al {{date}}. Dopo tale data, senza una nuova chiave, saranno limitati alle persone che li hanno creati. Nulla viene eliminato."
   },

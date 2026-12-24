@@ -2822,13 +2822,13 @@
           "included": "Enthalten",
           "notIncluded": "Nicht enthalten",
           "communityHas": {
-            "permissionSync": "Nach einer Übergangsfrist von 21 Tagen, sobald Lizenzschlüssel erforderlich sind, auf den Ersteller des Connectors beschränkt",
+            "permissionSync": "Auf den Ersteller des Connectors beschränkt",
             "samlSso": "Passwort, Einmalcode per E-Mail, Google und Microsoft",
             "scim": "Manuelle Benutzerverwaltung",
             "collaborativeChat": "Einen Chat zum Lesen teilen",
             "groups": "Teams",
             "oidc": "Google und Microsoft",
-            "personalConnectors": "Nach einer Übergangsfrist von 21 Tagen, sobald Lizenzschlüssel erforderlich sind, bis zu 5 Personen pro App"
+            "personalConnectors": "Bis zu 5 Personen pro App"
           }
         },
         "faq": {
@@ -5061,15 +5061,15 @@
         "stopped": "Letzte Synchronisierung wurde vor dem Ende angehalten",
         "partial": "Letzte Synchronisierung abgeschlossen, aber nicht alles wurde erfasst",
         "stoppedAfterFailure": "Letzte Synchronisierung wurde angehalten. Die davor ist fehlgeschlagen: {{reason}}",
-        "approximate": "Diese Synchronisierung ist sehr groß, daher werden manche Elemente eventuell mehrfach gezählt.",
+        "approximate": "Diese Synchronisierung ist zu groß, um jedes Element genau zu zählen. Deshalb werden keine Zahlen angezeigt.",
         "viewRecords": "Datensätze anzeigen",
         "run": {
           "starting": "Lesen aus {{source}} wird gestartet",
           "people": "Personen und Gruppen werden aus {{source}} gelesen",
-          "containers": "Zu lesende Bereiche in {{source}} werden ermittelt · gefunden: {{containers, number}}",
+          "containers": "Zu lesende Bereiche in {{source}} werden ermittelt · Orte bisher: {{containers, number}}",
           "content": "Lesen aus {{source}} · gefunden: {{found, number}} · neu oder geändert: {{changed, number}}",
           "finishing": "Abschluss: Was {{source}} nicht mehr enthält, wird entfernt",
-          "units": "Lesen aus {{source}} · {{unit}}: {{done, number}} von {{total, number}} · gefunden: {{found, number}}",
+          "units": "Lesen aus {{source}} · {{unitName}}: {{done, number}} von {{total, number}} · gefunden: {{found, number}}",
           "ofTotal": "Lesen aus {{source}} · {{found, number}} von {{total, number}}",
           "throttled": "Pausiert: {{source}} hat um langsameres Lesen gebeten · weiter ca. {{time}}",
           "stalled": "Seit {{n, number}} Min. kein Fortschritt. Die Quelle ist eventuell langsam oder nicht erreichbar."
@@ -5092,8 +5092,7 @@
           "minutes": "{{n, number}} Min."
         },
         "stage": {
-          "reading": "Lesen aus {{source}}",
-          "searchable": "Wird durchsuchbar gemacht"
+          "reading": "Lesen aus {{source}}"
         },
         "count": {
           "found": "Gefunden",
@@ -5101,11 +5100,7 @@
           "unchanged": "Unverändert",
           "removed": "Entfernt",
           "filtered": "Durch Filter ausgeschlossen",
-          "containers": "Ordner, Laufwerke und Bereiche",
-          "waiting": "Wartend",
-          "inProgress": "In Bearbeitung",
-          "failed": "Nicht indiziert",
-          "eta": "Verbleibende Zeit"
+          "failed": "Nicht indiziert"
         },
         "units": {
           "user": "Personen",
@@ -5126,8 +5121,7 @@
           "item": "Elemente"
         },
         "attention": {
-          "title": "Erfordert Aufmerksamkeit",
-          "permissions": "Berechtigungen"
+          "title": "Erfordert Aufmerksamkeit"
         },
         "records": {
           "title": "Datensätze",
@@ -7248,7 +7242,6 @@
       },
       "on": "Ein",
       "off": "Aus",
-      "notEnforced": "Diese Version verlangt noch keinen Lizenzschlüssel, daher bleibt die Berechtigungssynchronisierung aktiv. Die SAML-Anmeldung braucht einen Schlüssel, der sie enthält.",
       "installTitle": "Lizenzschlüssel installieren",
       "installDescription": "Fügen Sie den Inhalt Ihrer Lizenzschlüsseldatei ein oder laden Sie die Datei hoch. Welcher Schlüssel gerade verwendet wird, zeigt der Status auf dieser Seite.",
       "keyLabel": "Lizenzschlüssel",
@@ -12030,8 +12023,8 @@
     "graceKeyWithoutSync": "Ihr Lizenzschlüssel gilt ab {{start}}, umfasst aber nicht das Übernehmen von Zugriffsrechten aus Quellen. Dank der Kulanzzeit nach dem Upgrade übernehmen unternehmensweite Connectors bis {{date}} weiter Zugriffsrechte aus ihren Quellen. Danach werden sie auf die Personen beschränkt, die sie erstellt haben, auch nach dem Start des Schlüssels. Es wird nichts gelöscht.",
     "graceKeyEnded": "Ihr Lizenzschlüssel ist am {{ended}} abgelaufen. Dank der Kulanzzeit nach dem Upgrade übernehmen unternehmensweite Connectors bis {{date}} weiter Zugriffsrechte aus ihren Quellen. Danach werden sie ohne neuen Schlüssel auf die Personen beschränkt, die sie erstellt haben. Es wird nichts gelöscht.",
     "openLicensePage": "Lizenzeinstellungen öffnen",
-    "seatsOver": "Ihre Installation hat {{used}} aktive Benutzer; Ihre Lizenz deckt {{seats}} ab. Neue Benutzer können bis zum {{date}} hinzugefügt werden.",
-    "seatsRefusing": "Ihre Installation hat mehr Benutzer, als die Lizenz abdeckt. Neue Benutzer können erst hinzugefügt werden, wenn Sie Benutzer entfernen oder einen Schlüssel für mehr Benutzer installieren.",
+    "seatsOver": "Ihre Installation hat {{used}} aktive Benutzer; Ihre Lizenz deckt {{seats}} ab. Ab dem {{date}} können keine neuen Benutzer mehr hinzugefügt werden, und die kostenpflichtigen Funktionen werden abgeschaltet.",
+    "seatsRefusing": "Ihre Installation hat mehr Benutzer, als die Lizenz abdeckt. Es können keine neuen Benutzer hinzugefügt werden, und die kostenpflichtigen Funktionen sind abgeschaltet, bis Sie Benutzer entfernen oder einen Schlüssel für mehr Benutzer installieren.",
     "syncEndingKeyEnded": "Ihr Lizenzschlüssel ist am {{ended}} abgelaufen. Dank seiner Kulanzzeit übernehmen unternehmensweite Konnektoren bis {{date}} weiter Zugriffsrechte aus ihren Quellen. Danach werden sie ohne neuen Schlüssel auf die Personen beschränkt, die sie erstellt haben. Es wird nichts gelöscht.",
     "syncEndingKeyEnds": "Ihr Lizenzschlüssel läuft am {{ended}} ab. Mit seiner Kulanzzeit übernehmen unternehmensweite Konnektoren bis {{date}} weiter Zugriffsrechte aus ihren Quellen. Danach werden sie ohne neuen Schlüssel auf die Personen beschränkt, die sie erstellt haben. Es wird nichts gelöscht."
   },

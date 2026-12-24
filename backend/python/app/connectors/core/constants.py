@@ -111,7 +111,7 @@ class SyncRunOutcome(str, Enum):
     """How the last sync run ended, stored on the app doc as ``lastSyncOutcome``."""
 
     SUCCEEDED = "succeeded"
-    # Ran to the end, but a full sync did not read all of the source or could not remove what is gone there.
+    # Ran to the end, but did not read all of the source, or a full sync could not remove what is gone there.
     PARTIAL = "partial"
     FAILED = "failed"
     STOPPED = "stopped"

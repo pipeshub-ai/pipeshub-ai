@@ -51,16 +51,19 @@ export function ConnectorProgressLine({
           aria-valuemax={100}
           aria-label={line.text}
         >
-          <Box
-            style={{
-              width: line.percent == null ? '100%' : `${line.percent}%`,
-              height: '100%',
-              borderRadius: 'var(--radius-full)',
-              backgroundColor: line.percent == null ? 'var(--accent-a6)' : 'var(--accent-9)',
-              transition: 'width 300ms ease',
-              animation: line.percent == null ? 'shimmer-pulse 1.6s ease-in-out infinite' : undefined,
-            }}
-          />
+          {line.percent == null ? (
+            <Box className="progress-moving" />
+          ) : (
+            <Box
+              style={{
+                width: `${line.percent}%`,
+                height: '100%',
+                borderRadius: 'var(--radius-full)',
+                backgroundColor: 'var(--accent-9)',
+                transition: 'width 300ms ease',
+              }}
+            />
+          )}
         </Box>
       ) : null}
     </Flex>

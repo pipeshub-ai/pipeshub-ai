@@ -165,9 +165,7 @@ class _LicenceConfig(InMemoryConfigService):
 
 
 def _licence(proc: DataSourceEntitiesProcessor, value: object) -> None:
-    """The licence the Node backend publishes. A new config service each time, so the answer cached for the old one
-    (``permission_sync_licensed``) is not reused: the change is seen at once, as it is once the cache has aged. The
-    store's other values carry over, as they do in the product's store."""
+    """The licence the Node backend publishes, on a store that keeps its other values."""
     proc._reads_licence = True
     proc.config_service = _LicenceConfig(value, getattr(proc.config_service, "values", None))
 
@@ -177,7 +175,7 @@ UNLICENSED = {"allowed": False}
 
 
 def _restart(sync: _Sync, licence: object) -> None:
-    """A new process: a fresh processor (nothing remembered in memory) on the same store."""
+    """A new process: a fresh processor on the same store."""
     proc = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, sync.graph), _LicenceConfig(None, sync.processor.config_service.values))
     proc.org_id = sync.org_id
     proc.messaging_producer = sync.processor.messaging_producer

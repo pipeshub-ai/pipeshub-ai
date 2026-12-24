@@ -2809,13 +2809,13 @@
           "included": "包含",
           "notIncluded": "不包含",
           "communityHas": {
-            "permissionSync": "需要授權金鑰後，經過 21 天寬限期，僅限各連接器的建立者使用",
+            "permissionSync": "僅限各連接器的建立者使用",
             "samlSso": "密碼、電子郵件一次性驗證碼、Google 和 Microsoft",
             "scim": "手動管理使用者",
             "collaborativeChat": "共用聊天供閱讀",
             "groups": "團隊",
             "oidc": "Google 和 Microsoft",
-            "personalConnectors": "需要授權金鑰後，經過 21 天寬限期，每個應用程式最多 5 人"
+            "personalConnectors": "每個應用程式最多 5 人"
           }
         },
         "faq": {
@@ -5136,15 +5136,15 @@
         "stopped": "上次同步在完成前已停止",
         "partial": "上次同步已完成，但未涵蓋全部內容",
         "stoppedAfterFailure": "上次同步已停止。再上一次同步失敗：{{reason}}",
-        "approximate": "此次同步規模很大，部分項目可能會被重複計算。",
+        "approximate": "此次同步規模過大，無法準確統計每個項目，因此不顯示數量。",
         "viewRecords": "檢視記錄",
         "run": {
           "starting": "開始從 {{source}} 讀取",
           "people": "正在從 {{source}} 讀取人員和群組",
-          "containers": "正在尋找 {{source}} 中要讀取的內容 · 已找到 {{containers, number}} 個",
+          "containers": "正在尋找 {{source}} 中要讀取的內容 · 目前位置數：{{containers, number}}",
           "content": "正在從 {{source}} 讀取 · 已找到 {{found, number}} 個 · {{changed, number}} 個新增或變更",
           "finishing": "即將完成：正在移除 {{source}} 中已不存在的內容",
-          "units": "正在從 {{source}} 讀取 · {{unit}}：{{done, number}} / {{total, number}} · 已找到 {{found, number}} 個",
+          "units": "正在從 {{source}} 讀取 · {{unitName}}：{{done, number}} / {{total, number}} · 已找到 {{found, number}} 個",
           "ofTotal": "正在從 {{source}} 讀取 · {{found, number}} / {{total, number}}",
           "throttled": "已暫停：{{source}} 要求我們放慢速度 · 預計 {{time}} 繼續",
           "stalled": "已有 {{n, number}} 分鐘沒有進度。來源可能速度較慢或無法連線。"
@@ -5167,8 +5167,7 @@
           "minutes": "{{n, number}} 分鐘"
         },
         "stage": {
-          "reading": "從 {{source}} 讀取",
-          "searchable": "處理以供搜尋"
+          "reading": "從 {{source}} 讀取"
         },
         "count": {
           "found": "已找到",
@@ -5176,11 +5175,7 @@
           "unchanged": "未變更",
           "removed": "已移除",
           "filtered": "被篩選條件排除",
-          "containers": "資料夾、磁碟機和空間",
-          "waiting": "等待中",
-          "inProgress": "處理中",
-          "failed": "無法建立索引",
-          "eta": "剩餘時間"
+          "failed": "無法建立索引"
         },
         "units": {
           "user": "人員",
@@ -5201,8 +5196,7 @@
           "item": "項目"
         },
         "attention": {
-          "title": "需要處理",
-          "permissions": "權限"
+          "title": "需要處理"
         },
         "records": {
           "title": "記錄",
@@ -7218,7 +7212,6 @@
       },
       "on": "開啟",
       "off": "關閉",
-      "notEnforced": "此版本暫不要求授權金鑰，因此權限同步維持開啟。SAML 登入需要包含此功能的金鑰。",
       "installTitle": "安裝授權金鑰",
       "installDescription": "貼上授權金鑰檔案的內容，或上傳該檔案。目前使用的金鑰顯示在本頁的狀態中。",
       "keyLabel": "授權金鑰",
@@ -11915,8 +11908,8 @@
     "graceKeyWithoutSync": "您的授權金鑰將於 {{start}} 生效，但不包含從資料來源複製存取權限。升級寬限期會讓全公司連接器繼續從資料來源複製存取權限，直至 {{date}}。之後，即使金鑰生效，它們也將僅限其建立者使用。不會刪除任何內容。",
     "graceKeyEnded": "您的授權金鑰已於 {{ended}} 到期。升級寬限期會讓全公司連接器繼續從資料來源複製存取權限，直至 {{date}}。之後如果沒有新金鑰，它們將僅限其建立者使用。不會刪除任何內容。",
     "openLicensePage": "開啟授權設定",
-    "seatsOver": "您的安裝有 {{used}} 位活躍使用者；您的授權涵蓋 {{seats}} 位。在 {{date}} 之前仍可新增使用者。",
-    "seatsRefusing": "您的安裝使用者數已超出授權範圍。在您移除使用者或安裝支援更多使用者的金鑰之前，無法新增使用者。",
+    "seatsOver": "您的安裝有 {{used}} 位活躍使用者；您的授權涵蓋 {{seats}} 位。自 {{date}} 起將無法新增使用者，付費功能也會停止。",
+    "seatsRefusing": "您的安裝使用者數已超出授權範圍。在您移除使用者或安裝支援更多使用者的金鑰之前，無法新增使用者，付費功能也會停用。",
     "syncEndingKeyEnded": "您的授權金鑰已於 {{ended}} 到期。其寬限期會讓全公司連接器繼續從資料來源複製存取權限，直至 {{date}}。之後如果沒有新金鑰，它們將僅限其建立者使用。不會刪除任何內容。",
     "syncEndingKeyEnds": "您的授權金鑰將於 {{ended}} 到期。加上其寬限期，全公司連接器會繼續從資料來源複製存取權限，直至 {{date}}。之後如果沒有新金鑰，它們將僅限其建立者使用。不會刪除任何內容。"
   },

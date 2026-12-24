@@ -130,9 +130,10 @@ export function errorAction(t: TFunction, code: SyncErrorCode | undefined, sourc
   return t(`${K}.error.${code ?? 'unknown'}.action`, { source });
 }
 
-function clampPercent(done: number, total: number): number {
-  if (total <= 0) return 0;
-  return Math.max(0, Math.min(99, Math.floor((done / total) * 100)));
+/** Null while nothing is done yet: an empty bar looks stuck, so the moving one is drawn until the first is read. */
+function clampPercent(done: number, total: number): number | null {
+  if (total <= 0 || done <= 0) return null;
+  return Math.min(99, Math.floor((done / total) * 100));
 }
 
 function minutesSince(timestamp: number, now: number): number {
@@ -168,7 +169,8 @@ function describeRun(t: TFunction, run: SyncRun, source: string, now: number): P
       tone: 'busy',
       text: t(`${K}.run.units`, {
         source,
-        unit: unitLabel(t, run.unit.kind),
+        // Not `unit`: the number formatter reads that name as its own option and gives up on the separators.
+        unitName: unitLabel(t, run.unit.kind),
         done: run.unit.done,
         total: run.unit.total,
         found: counts.found,

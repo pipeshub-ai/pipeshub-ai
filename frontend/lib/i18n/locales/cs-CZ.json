@@ -2968,13 +2968,13 @@
           "included": "Součástí",
           "notIncluded": "Není součástí",
           "communityHas": {
-            "permissionSync": "Po 21denní lhůtě od zavedení licenčních klíčů omezeno na autora konektoru",
+            "permissionSync": "Omezeno na autora konektoru",
             "samlSso": "Heslo, jednorázový kód e-mailem, Google a Microsoft",
             "scim": "Ruční správa uživatelů",
             "collaborativeChat": "Sdílení chatu ke čtení",
             "groups": "Týmy",
             "oidc": "Google a Microsoft",
-            "personalConnectors": "Po 21denní lhůtě od zavedení licenčních klíčů až 5 lidí na aplikaci"
+            "personalConnectors": "Až 5 lidí na aplikaci"
           }
         },
         "faq": {
@@ -5311,15 +5311,15 @@
         "stopped": "Poslední synchronizace byla zastavena před dokončením",
         "partial": "Poslední synchronizace doběhla, ale nepokryla vše",
         "stoppedAfterFailure": "Poslední synchronizace byla zastavena. Ta předchozí selhala: {{reason}}",
-        "approximate": "Tato synchronizace je velmi rozsáhlá, takže některé položky mohou být započítány víc než jednou.",
+        "approximate": "Tato synchronizace je příliš rozsáhlá na to, aby bylo možné každou položku přesně započítat, proto se počty nezobrazují.",
         "viewRecords": "Zobrazit záznamy",
         "run": {
           "starting": "Zahajuje se čtení ze zdroje {{source}}",
           "people": "Načítají se lidé a skupiny ze zdroje {{source}}",
-          "containers": "Zjišťuje se, co číst ve zdroji {{source}} · nalezeno: {{containers, number}}",
+          "containers": "Zjišťuje se, co číst ve zdroji {{source}} · míst zatím: {{containers, number}}",
           "content": "Čtení ze zdroje {{source}} · nalezeno: {{found, number}} · nové nebo změněné: {{changed, number}}",
           "finishing": "Dokončování: odebírá se to, co už zdroj {{source}} neobsahuje",
-          "units": "Čtení ze zdroje {{source}} · {{unit}}: {{done, number}} z {{total, number}} · nalezeno: {{found, number}}",
+          "units": "Čtení ze zdroje {{source}} · {{unitName}}: {{done, number}} z {{total, number}} · nalezeno: {{found, number}}",
           "ofTotal": "Čtení ze zdroje {{source}} · {{found, number}} z {{total, number}}",
           "throttled": "Pozastaveno: zdroj {{source}} požádal o zpomalení · pokračování přibližně {{time}}",
           "stalled": "Žádný postup za {{n, number}} min. Zdroj může být pomalý nebo nedostupný."
@@ -5342,8 +5342,7 @@
           "minutes": "{{n, number}} min"
         },
         "stage": {
-          "reading": "Čtení ze zdroje {{source}}",
-          "searchable": "Zpřístupňování pro vyhledávání"
+          "reading": "Čtení ze zdroje {{source}}"
         },
         "count": {
           "found": "Nalezeno",
@@ -5351,11 +5350,7 @@
           "unchanged": "Beze změny",
           "removed": "Odebráno",
           "filtered": "Vyřazeno filtry",
-          "containers": "Složky, disky a prostory",
-          "waiting": "Čeká",
-          "inProgress": "Probíhá",
-          "failed": "Nelze indexovat",
-          "eta": "Zbývající čas"
+          "failed": "Nelze indexovat"
         },
         "units": {
           "user": "Lidé",
@@ -5376,8 +5371,7 @@
           "item": "Položky"
         },
         "attention": {
-          "title": "Vyžaduje pozornost",
-          "permissions": "Oprávnění"
+          "title": "Vyžaduje pozornost"
         },
         "records": {
           "title": "Záznamy",
@@ -7450,7 +7444,6 @@
       },
       "on": "Zapnuto",
       "off": "Vypnuto",
-      "notEnforced": "Tato verze zatím licenční klíč nevyžaduje, takže synchronizace oprávnění zůstává zapnutá. Přihlášení přes SAML potřebuje klíč, který ho zahrnuje.",
       "installTitle": "Nainstalovat licenční klíč",
       "installDescription": "Vložte obsah souboru s licenčním klíčem, nebo soubor nahrajte. Který klíč se právě používá, ukazuje stav na této stránce.",
       "keyLabel": "Licenční klíč",
@@ -12456,8 +12449,8 @@
     "graceKeyWithoutSync": "Váš licenční klíč začíná platit {{start}}, ale nezahrnuje přebírání přístupových práv ze zdrojů. Ochranná lhůta po upgradu nechává celofiremní konektory přebírat přístupová práva ze zdrojů do {{date}}. Potom budou omezené na osoby, které je vytvořily, i po začátku platnosti klíče. Nic se nesmaže.",
     "graceKeyEnded": "Platnost vašeho licenčního klíče skončila {{ended}}. Ochranná lhůta po upgradu nechává celofiremní konektory přebírat přístupová práva ze zdrojů do {{date}}. Potom budou bez nového klíče omezené na osoby, které je vytvořily. Nic se nesmaže.",
     "openLicensePage": "Otevřít nastavení licence",
-    "seatsOver": "Počet aktivních uživatelů ve vaší instalaci: {{used}}. Vaše licence jich pokrývá {{seats}}. Nové uživatele lze přidávat do {{date}}.",
-    "seatsRefusing": "Vaše instalace má více uživatelů, než pokrývá licence. Nové uživatele nelze přidat, dokud některé uživatele neodeberete nebo nenainstalujete klíč pro více uživatelů.",
+    "seatsOver": "Počet aktivních uživatelů ve vaší instalaci: {{used}}. Vaše licence jich pokrývá {{seats}}. Od {{date}} nepůjde přidávat nové uživatele a placené funkce přestanou fungovat.",
+    "seatsRefusing": "Vaše instalace má více uživatelů, než pokrývá licence. Nové uživatele nelze přidat a placené funkce jsou vypnuté, dokud některé uživatele neodeberete nebo nenainstalujete klíč pro více uživatelů.",
     "syncEndingKeyEnded": "Platnost vašeho licenčního klíče skončila {{ended}}. Jeho ochranná lhůta nechává celofiremní konektory přebírat přístupová práva ze zdrojů do {{date}}. Potom budou bez nového klíče omezené na osoby, které je vytvořily. Nic se nesmaže.",
     "syncEndingKeyEnds": "Platnost vašeho licenčního klíče končí {{ended}}. Díky jeho ochranné lhůtě budou celofiremní konektory přebírat přístupová práva ze zdrojů do {{date}}. Potom budou bez nového klíče omezené na osoby, které je vytvořily. Nic se nesmaže."
   },

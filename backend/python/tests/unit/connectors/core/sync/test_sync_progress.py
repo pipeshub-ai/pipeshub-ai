@@ -18,7 +18,8 @@ import httplib2
 import httpx
 import pytest
 
-from app.config.constants.arangodb import AppStatus
+from app.config.constants.arangodb import AppStatus, ProgressStatus
+from app.connectors.core.base.connector.failure_notices import ReconnectRequiredError
 from app.connectors.core.constants import ConnectorStateKeys as Keys
 from app.connectors.core.constants import SyncRunOutcome
 from app.connectors.core.sync import sync_progress as sync_progress_module
@@ -45,6 +46,11 @@ from app.connectors.core.sync.sync_runner import (
     record_failed_start,
     run_sync_task,
 )
+from app.connectors.sources.atlassian.confluence_cloud.connector import (
+    SITE_LISTING_REFUSALS,
+)
+from app.connectors.sources.box_personal.tokens import NOT_SIGNED_IN, SIGN_IN_AGAIN
+from app.connectors.sources.slack.common.token_renewal import RECONNECT_MESSAGE
 from app.sources.client.google.send_safe_http import SendSafeHttp
 from app.sources.client.http.http_client import HTTPClient
 from app.sources.client.http.http_request import HTTPRequest
@@ -206,6 +212,17 @@ def _named(name: str) -> Exception:
 )
 def test_failures_are_classified(exc: BaseException, code: str) -> None:
     assert classify_sync_error(exc)["code"] == code
+
+
+@pytest.mark.parametrize("status, code", [(401, "auth"), (403, "permission"), (404, "not_found")])
+def test_a_refused_confluence_site_is_named_by_what_it_answered(status: int, code: str) -> None:
+    exc = ReconnectRequiredError(f"Confluence refused the user list. {SITE_LISTING_REFUSALS[status]}")
+    assert classify_sync_error(exc)["code"] == code
+
+
+@pytest.mark.parametrize("message", [SIGN_IN_AGAIN, NOT_SIGNED_IN, RECONNECT_MESSAGE])
+def test_a_connector_that_must_be_reconnected_says_so(message: str) -> None:
+    assert classify_sync_error(ReconnectRequiredError(message))["code"] == "auth"
 
 
 def test_a_wrapped_error_is_classified_by_its_cause() -> None:
@@ -903,6 +920,15 @@ async def test_many_viewers_at_once_cost_one_count() -> None:
     views = await asyncio.gather(*(build_progress_view(gp, "org-1", "many-1") for _ in range(25)))
     assert len(views) == 25
     assert gp.count_connector_records_by_status.await_count == 1
+
+
+async def test_a_run_that_just_ended_is_not_read_with_a_count_from_before_its_last_items() -> None:
+    doc = {"id": "ended-1", "status": "SYNCING", "isActive": True, Keys.SYNC_RUNS: "[]"}
+    gp = _counting_provider(doc)
+    assert (await build_progress_view(gp, "org-1", "ended-1"))["indexing"]["waiting"] == 0
+    doc.update({"status": "IDLE", Keys.SYNC_RUNS: json.dumps([{"runId": "r1", "outcome": "succeeded", "finishedAt": 1}])})
+    gp.count_connector_records_by_status.return_value = {ProgressStatus.QUEUED.value: 13}
+    assert (await build_progress_view(gp, "org-1", "ended-1"))["indexing"]["waiting"] == 13
 
 
 def test_a_run_that_just_left_a_long_pause_is_not_stalled() -> None:

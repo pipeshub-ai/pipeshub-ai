@@ -2809,13 +2809,13 @@
           "included": "포함",
           "notIncluded": "포함되지 않음",
           "communityHas": {
-            "permissionSync": "라이선스 키가 필요해지면 21일의 유예 기간 후 각 커넥터를 만든 사람으로 제한",
+            "permissionSync": "각 커넥터를 만든 사람으로 제한",
             "samlSso": "비밀번호, 이메일 일회용 코드, Google, Microsoft",
             "scim": "수동 사용자 관리",
             "collaborativeChat": "읽기용 채팅 공유",
             "groups": "팀",
             "oidc": "Google, Microsoft",
-            "personalConnectors": "라이선스 키가 필요해지면 21일의 유예 기간 후 앱당 최대 5명"
+            "personalConnectors": "앱당 최대 5명"
           }
         },
         "faq": {
@@ -5136,15 +5136,15 @@
         "stopped": "마지막 동기화가 완료되기 전에 중지되었습니다",
         "partial": "마지막 동기화가 끝났지만 일부는 포함되지 않았습니다",
         "stoppedAfterFailure": "마지막 동기화가 중지되었습니다. 그 전 동기화는 실패했습니다: {{reason}}",
-        "approximate": "이번 동기화는 규모가 매우 커서 일부 항목이 두 번 이상 집계될 수 있습니다.",
+        "approximate": "이번 동기화는 규모가 너무 커서 모든 항목을 정확히 셀 수 없으므로 개수를 표시하지 않습니다.",
         "viewRecords": "레코드 보기",
         "run": {
           "starting": "{{source}}에서 읽기 시작하는 중",
           "people": "{{source}}에서 사용자와 그룹을 읽는 중",
-          "containers": "{{source}}에서 읽을 대상을 찾는 중 · {{containers, number}}개 찾음",
+          "containers": "{{source}}에서 읽을 대상을 찾는 중 · 지금까지 위치: {{containers, number}}곳",
           "content": "{{source}}에서 읽는 중 · {{found, number}}개 찾음 · 신규 또는 변경 {{changed, number}}개",
           "finishing": "마무리 중: {{source}}에 더 이상 없는 항목을 제거하는 중",
-          "units": "{{source}}에서 읽는 중 · {{unit}}: {{total, number}}개 중 {{done, number}}개 · {{found, number}}개 찾음",
+          "units": "{{source}}에서 읽는 중 · {{unitName}}: {{total, number}}개 중 {{done, number}}개 · {{found, number}}개 찾음",
           "ofTotal": "{{source}}에서 읽는 중 · {{total, number}}개 중 {{found, number}}개",
           "throttled": "일시 중지됨: {{source}}에서 속도를 줄여 달라고 요청함 · 약 {{time}} 재개",
           "stalled": "{{n, number}}분 동안 진행이 없습니다. 소스가 느리거나 연결할 수 없는 상태일 수 있습니다."
@@ -5167,8 +5167,7 @@
           "minutes": "{{n, number}}분"
         },
         "stage": {
-          "reading": "{{source}}에서 읽기",
-          "searchable": "검색 가능하게 만들기"
+          "reading": "{{source}}에서 읽기"
         },
         "count": {
           "found": "찾음",
@@ -5176,11 +5175,7 @@
           "unchanged": "변경 없음",
           "removed": "제거됨",
           "filtered": "필터로 제외됨",
-          "containers": "폴더, 드라이브, 스페이스",
-          "waiting": "대기 중",
-          "inProgress": "진행 중",
-          "failed": "인덱싱 실패",
-          "eta": "남은 시간"
+          "failed": "인덱싱 실패"
         },
         "units": {
           "user": "사용자",
@@ -5201,8 +5196,7 @@
           "item": "항목"
         },
         "attention": {
-          "title": "확인 필요",
-          "permissions": "권한"
+          "title": "확인 필요"
         },
         "records": {
           "title": "레코드",
@@ -7218,7 +7212,6 @@
       },
       "on": "켜짐",
       "off": "꺼짐",
-      "notEnforced": "이 버전은 아직 라이선스 키가 필요하지 않으므로 권한 동기화가 계속 켜져 있습니다. SAML 로그인에는 이를 포함하는 키가 필요합니다.",
       "installTitle": "라이선스 키 설치",
       "installDescription": "라이선스 키 파일의 내용을 붙여넣거나 파일을 업로드하세요. 현재 사용 중인 키는 이 페이지의 상태에 표시됩니다.",
       "keyLabel": "라이선스 키",
@@ -11915,8 +11908,8 @@
     "graceKeyWithoutSync": "라이선스 키는 {{start}}에 시작되지만 소스의 접근 권한 복사는 포함하지 않습니다. 업그레이드 유예 기간 덕분에 회사 전체 커넥터가 {{date}}까지 소스의 접근 권한을 계속 복사합니다. 그 후에는 키가 시작된 뒤에도 만든 사람만 사용할 수 있도록 제한됩니다. 삭제되는 것은 없습니다.",
     "graceKeyEnded": "라이선스 키가 {{ended}}에 종료되었습니다. 업그레이드 유예 기간 덕분에 회사 전체 커넥터는 {{date}}까지 소스의 접근 권한을 계속 복사합니다. 그 후 새 키가 없으면 만든 사람만 사용할 수 있도록 제한됩니다. 삭제되는 것은 없습니다.",
     "openLicensePage": "라이선스 설정 열기",
-    "seatsOver": "설치에 활성 사용자가 {{used}}명 있으며, 라이선스는 {{seats}}명까지 허용합니다. 새 사용자는 {{date}}까지 추가할 수 있습니다.",
-    "seatsRefusing": "설치의 사용자 수가 라이선스 한도를 초과했습니다. 사용자를 제거하거나 더 많은 사용자를 허용하는 키를 설치할 때까지 새 사용자를 추가할 수 없습니다.",
+    "seatsOver": "설치에 활성 사용자가 {{used}}명 있으며, 라이선스는 {{seats}}명까지 허용합니다. {{date}}부터 새 사용자를 추가할 수 없고 유료 기능이 중지됩니다.",
+    "seatsRefusing": "설치의 사용자 수가 라이선스 한도를 초과했습니다. 사용자를 제거하거나 더 많은 사용자를 허용하는 키를 설치할 때까지 새 사용자를 추가할 수 없고 유료 기능이 꺼집니다.",
     "syncEndingKeyEnded": "라이선스 키가 {{ended}}에 종료되었습니다. 키의 유예 기간 덕분에 회사 전체 커넥터는 {{date}}까지 소스의 접근 권한을 계속 복사합니다. 그 후 새 키가 없으면 만든 사람만 사용할 수 있도록 제한됩니다. 삭제되는 것은 없습니다.",
     "syncEndingKeyEnds": "라이선스 키가 {{ended}}에 종료됩니다. 키의 유예 기간까지 회사 전체 커넥터는 {{date}}까지 소스의 접근 권한을 계속 복사합니다. 그 후 새 키가 없으면 만든 사람만 사용할 수 있도록 제한됩니다. 삭제되는 것은 없습니다."
   },

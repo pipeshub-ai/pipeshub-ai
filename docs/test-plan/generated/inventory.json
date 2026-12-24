@@ -1,6 +1,6 @@
 {
  "generatedBy": "scripts/harness_test_inventory.py",
- "componentMap": "docs\\test-plan\\data\\components.json",
+ "componentMap": "docs/test-plan/data/components.json",
  "components": [
   {
    "id": "CAT",
@@ -8233,7 +8233,7 @@
   {
    "id": "MEM",
    "name": "Governed memory",
-   "status": "built, off by default (policy unset)",
+   "status": "built; with no policy bound every org runs personal memory (user, auto) wherever the harness is on",
    "unmatchedTestGlobs": [
     "backend/python/tests/integration/graph_db/memory_chat_nodes_contract.py",
     "backend/python/tests/fixtures/memory/chat_nodes_sync_request.json",
@@ -8272,6 +8272,11 @@
      "markers": []
     },
     {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-admission.bench.ts",
+     "level": "perf",
+     "markers": []
+    },
+    {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-admission.test.ts",
      "level": "unit",
      "markers": []
@@ -8288,6 +8293,11 @@
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-controller.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-docs-truth.test.ts",
      "level": "unit",
      "markers": []
     },
@@ -18028,6 +18038,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/agents/agent_loop/skills/test_assigned_skill_creation.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/agents/agent_loop/skills/test_builtin_reconcile.py",
      "level": "unit",
      "markers": []
@@ -27427,6 +27442,11 @@
     },
     {
      "path": "deployment/helm/tests/test_store_readonly_root.py",
+     "level": "deployment",
+     "markers": []
+    },
+    {
+     "path": "deployment/helm/tests/test_store_tls.py",
      "level": "deployment",
      "markers": []
     },

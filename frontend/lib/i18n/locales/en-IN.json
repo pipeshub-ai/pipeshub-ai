@@ -2022,7 +2022,7 @@
       "downloadFile": "Download {{name}}"
     },
     "deleteChatArtifactsNote": "Files the assistant created in this chat will be deleted too.",
-    "sourcesSettingUp": "Still being set up: {{sources}}. Answers may not include everything from these sources yet.",
+    "sourcesSettingUp": "Still being set up: {{sources}}. Answers may not include everything there yet.",
     "noResultsFor": "No results found for “{{query}}”",
     "matchedByName": "Matched by name",
     "contentNotIndexedYet": "Content not indexed yet",
@@ -2822,13 +2822,13 @@
           "included": "Included",
           "notIncluded": "Not included",
           "communityHas": {
-            "permissionSync": "Limited to each connector's creator after a 21-day grace, once license keys are required",
+            "permissionSync": "Limited to each connector's creator",
             "samlSso": "Password, email one-time code, Google and Microsoft",
             "scim": "Manual user management",
             "collaborativeChat": "Share a chat to read",
             "groups": "Teams",
             "oidc": "Google and Microsoft",
-            "personalConnectors": "Up to 5 people per app after a 21-day grace, once license keys are required"
+            "personalConnectors": "Up to 5 people per app"
           }
         },
         "faq": {
@@ -5047,15 +5047,15 @@
         "stopped": "Last sync was stopped before it finished",
         "partial": "Last sync finished, but didn't cover everything",
         "stoppedAfterFailure": "Last sync was stopped. The one before it failed: {{reason}}",
-        "approximate": "This sync is very large, so some items may be counted more than once.",
+        "approximate": "This sync is too large to count every item exactly, so its counts are not shown.",
         "viewRecords": "View records",
         "run": {
           "starting": "Starting to read from {{source}}",
           "people": "Reading people and groups from {{source}}",
-          "containers": "Finding what to read in {{source}} · {{containers, number}} found",
+          "containers": "Finding what to read in {{source}} · places so far: {{containers, number}}",
           "content": "Reading from {{source}} · {{found, number}} found · {{changed, number}} new or changed",
           "finishing": "Finishing up: removing what {{source}} no longer has",
-          "units": "Reading from {{source}} · {{unit}}: {{done, number}} of {{total, number}} · {{found, number}} found",
+          "units": "Reading from {{source}} · {{unitName}}: {{done, number}} of {{total, number}} · {{found, number}} found",
           "ofTotal": "Reading from {{source}} · {{found, number}} of {{total, number}}",
           "throttled": "Paused: {{source}} asked us to slow down · resumes about {{time}}",
           "stalled": "No progress for {{n, number}} min. The source may be slow or unreachable."
@@ -5078,8 +5078,7 @@
           "minutes": "{{n, number}} min"
         },
         "stage": {
-          "reading": "Reading from {{source}}",
-          "searchable": "Making searchable"
+          "reading": "Reading from {{source}}"
         },
         "count": {
           "found": "Found",
@@ -5087,11 +5086,7 @@
           "unchanged": "Unchanged",
           "removed": "Removed",
           "filtered": "Left out by filters",
-          "containers": "Folders, drives and spaces",
-          "waiting": "Waiting",
-          "inProgress": "In progress",
-          "failed": "Couldn't be indexed",
-          "eta": "Time left"
+          "failed": "Couldn't be indexed"
         },
         "units": {
           "user": "People",
@@ -5112,8 +5107,7 @@
           "item": "Items"
         },
         "attention": {
-          "title": "Needs attention",
-          "permissions": "Permissions"
+          "title": "Needs attention"
         },
         "records": {
           "title": "Records",
@@ -7248,7 +7242,6 @@
       },
       "on": "On",
       "off": "Off",
-      "notEnforced": "This version doesn't require a license key yet, so permission sync stays on. SAML sign-in needs a key that includes it.",
       "installTitle": "Install a license key",
       "installDescription": "Paste the contents of your license key file, or upload the file. The status on this page shows which key is in use.",
       "keyLabel": "License key",
@@ -12030,8 +12023,8 @@
     "graceKeyWithoutSync": "Your license key starts on {{start}}, but it does not include copying access from sources. The upgrade grace keeps company-wide connectors copying access from their sources until {{date}}. After that, they'll be limited to the people who created them, even once the key starts. Nothing is deleted.",
     "graceKeyEnded": "Your license key ended on {{ended}}. The upgrade grace keeps company-wide connectors copying access from their sources until {{date}}. After that, without a new key, they'll be limited to the people who created them. Nothing is deleted.",
     "openLicensePage": "Open license settings",
-    "seatsOver": "Your install has {{used}} active users; your license covers {{seats}}. New users can be added until {{date}}.",
-    "seatsRefusing": "Your install is over its licensed users. New users can't be added until you remove users or install a key with more users.",
+    "seatsOver": "Your install has {{used}} active users; your license covers {{seats}}. From {{date}}, no new users can be added and paid features stop.",
+    "seatsRefusing": "Your install is over its licensed users. New users can't be added and paid features are off until you remove users or install a key with more users.",
     "syncEndingKeyEnded": "Your license key ended on {{ended}}. Its grace keeps company-wide connectors copying access from their sources until {{date}}. After that, without a new key, they'll be limited to the people who created them. Nothing is deleted.",
     "syncEndingKeyEnds": "Your license key ends on {{ended}}. With its grace, company-wide connectors keep copying access from their sources until {{date}}. After that, without a new key, they'll be limited to the people who created them. Nothing is deleted."
   },

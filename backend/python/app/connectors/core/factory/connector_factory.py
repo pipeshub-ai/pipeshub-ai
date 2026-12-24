@@ -11,6 +11,7 @@ from app.config.constants.arangodb import AppStatus, CollectionNames
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     dispose_connector,
+    init_connector,
 )
 
 # from app.connectors.core.interfaces.data_store.data_store_provider import DataStoreProvider
@@ -416,7 +417,7 @@ class ConnectorFactory:
 
         if connector:
             try:
-                success = await connector.init()
+                success = await init_connector(connector)
                 if not success:
                     # The connector logged why; a refused setup is the customer's to fix.
                     logger.warning(
