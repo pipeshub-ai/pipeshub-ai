@@ -11,6 +11,9 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 from fastapi import HTTPException
 
+from app.agents.agent_loop.tool_approvals import agent_credentials_admin_only
+from app.agents.agent_tool_confirmation import confirm as confirm_agent_tools
+from app.agents.constants.toolset_constants import normalize_app_name
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import CollectionNames
 from app.connectors.core.base.data_processor.permission_sync_gate import (
@@ -253,9 +256,11 @@ class AgentService:
                 bound=bool(service_account_binding),
                 licensed=lambda: permission_sync_licensed(self._config),
             )
-        else:
-            # A service agent's sources are checked above; every other agent's are checked here.
-            await _assert_knowledge_sources_exist(knowledge_sources, graph_provider, org_key)
+        if not is_service_account or service_account_binding:
+            # An unbound service agent takes no collection and no personal connector (checked above).
+            await _assert_knowledge_sources_exist(
+                knowledge_sources, graph_provider, org_key, user_id=actor.user_id, user_key=user_key,
+            )
         api_toolset_tools = await _checked_api_toolset_tools(
             spec.api_toolset_tools, self._config, org_key,
             service_account=is_service_account and get_agent_caller_policy().service_agents_keep_their_own_access(),
@@ -669,6 +674,21 @@ class AgentService:
                 ),
             )
 
+        # Everyone who uses a service agent runs its tools with its stored credentials, so where only an admin sets
+        # those (`agent_credentials_admin_only`), only an admin changes which tools it has. An admin's change also
+        # confirms the agent's tools (`agent_tool_confirmation`).
+        tools_set_by_admin = False
+        if final_service_account and agent_credentials_admin_only() and _changes_tool_list(body, agent):
+            await self._admin_check(
+                detail="Only an organization admin can change the tools of a service account agent.",
+            )
+            tools_set_by_admin = True
+        elif final_service_account and agent_credentials_admin_only():
+            # Unchanged, so nothing to write. Rewriting the attachments from this request's copy, read before an
+            # admin's concurrent change commits, would restore the list the admin replaced.
+            for field in ("toolsets", "mcpServers", "apiToolsetTools"):
+                body.pop(field, None)
+
         if "serviceAccountUserId" in body:
             body["serviceAccountUserId"] = await _checked_service_account_binding(
                 body["serviceAccountUserId"],
@@ -723,17 +743,18 @@ class AgentService:
                 error_class.mark_error(e, hide_text=True)  # the store's text can quote what was sent
                 raise _toolset_attachments_unreadable() from e
         _assert_no_personal_toolsets(attached_toolsets, shared_with_org=final_shared, service_account=final_service_account)
-        if "knowledge" in body and not final_service_account:
-            # A service agent's sources are checked below; every other agent's are checked here. Only the
+        bound = bool(body.get("serviceAccountUserId", agent.get("serviceAccountUserId")))
+        if "knowledge" in body and (not final_service_account or bound):
+            # An unbound service agent takes no collection and no personal connector (checked below). Only the
             # sources this save adds: one already on the agent was accepted when it was added, so an agent
-            # whose source has since gone can still be saved, and the source removed, as before.
+            # whose source has since gone, or that its editor cannot open, can still be saved, and the source removed.
             stored_knowledge: list[dict[str, Any]] = [
                 k for k in agent.get("knowledge") or [] if isinstance(k, dict)  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType]
             ]
             on_agent = {str(k.get("connectorId") or "").strip() for k in stored_knowledge}
             await _assert_knowledge_sources_exist(
                 [cid for cid in _parse_knowledge_sources(body.get("knowledge", [])) if cid not in on_agent],
-                graph_provider, org_key,
+                graph_provider, org_key, user_id=actor.user_id, user_key=user_key,
             )
         if final_service_account and ("knowledge" in body or converting or "serviceAccountUserId" in body):
             await _assert_service_account_knowledge(
@@ -742,7 +763,7 @@ class AgentService:
                 graph_provider,
                 org_key,
                 user_context["userId"],
-                bound=bool(body.get("serviceAccountUserId", agent.get("serviceAccountUserId"))),
+                bound=bound,
                 licensed=lambda: permission_sync_licensed(self._config),
             )
         # A service agent that keeps its own access takes only API actions with a shared credential.
@@ -1154,4 +1175,64 @@ class AgentService:
                         _rollback_failed(logger, abort_error)
                 raise
 
-        return {"status": "success", "message": "Agent updated successfully"}
+        answer: dict[str, Any] = {"status": "success", "message": "Agent updated successfully"}
+        if tools_set_by_admin:
+            saved_toolsets = list(toolsets_in_body.values()) if "toolsets" in body else agent.get("toolsets")
+            try:
+                await confirm_agent_tools(
+                    self._config, org_key, agent_id, actor.user_id, toolsets=saved_toolsets, reason="tool_edit",
+                )
+                answer["toolsConfirmed"] = True
+            except Exception as e:
+                # The edit is saved; the tools it added that list people stay held until an admin confirms the
+                # agent. Said apart from the save, since saving the same list again is no change and confirms
+                # nothing.
+                error_class.log_failure(logger, "agent.tools_confirm_failed", e, agent_key=agent_id, include_error_text=False)
+                answer["toolsConfirmed"] = False
+        return answer
+
+
+def _tool_list(toolsets: object, mcp_servers: object, api_tools: object) -> dict[str, frozenset[tuple[str, ...]]]:
+    """What an agent's tool fields select, in a form a save and the stored agent share: each toolset's (name,
+    instance, tool), each MCP server's (instance, tool) with ``*`` for all its tools, each API action."""
+    picked_toolsets: set[tuple[str, ...]] = set()
+    for ts in toolsets if isinstance(toolsets, list) else []:
+        if not isinstance(ts, dict):
+            continue
+        # Compared as stored: the toolset edge keeps `normalize_app_name` of the name.
+        name, instance = normalize_app_name(str(ts.get("name") or "").strip()), str(ts.get("instanceId") or "")
+        names = {str(t.get("name") or "") for t in ts.get("tools") or [] if isinstance(t, dict)} - {""}
+        picked_toolsets |= {(name, instance, tool) for tool in names or {""}}
+    picked_servers: set[tuple[str, ...]] = set()
+    for server in mcp_servers if isinstance(mcp_servers, list) else []:
+        if not isinstance(server, dict):
+            continue
+        instance = str(server.get("instanceId") or "").strip()
+        names = {str(t.get("name") or "").strip() for t in server.get("tools") or [] if isinstance(t, dict)} - {""}
+        if server.get("allTools") is True:
+            names = {"*"}
+        picked_servers |= {(instance, tool) for tool in names or {""}}
+    actions = {(str(a),) for a in api_tools} if isinstance(api_tools, list) else set()
+    return {
+        "toolsets": frozenset(picked_toolsets), "mcpServers": frozenset(picked_servers),
+        "apiToolsetTools": frozenset(actions),
+    }
+
+
+def _changes_tool_list(body: Mapping[str, Any], agent: Mapping[str, Any]) -> bool:
+    """Whether a save changes the agent's tools; a save that sends them unchanged does not. MCP servers that could
+    not be read count as changed."""
+    named = [field for field in ("toolsets", "mcpServers", "apiToolsetTools") if field in body]
+    if not named:
+        return False
+    if "mcpServers" in named and agent.get("mcpServersUnavailable"):
+        return True
+    # The selection the save writes, not the raw request: an entry the parsers drop (an MCP server without a
+    # name) detaches what it names, so it must not compare as unchanged.
+    sent = _tool_list(
+        list(_parse_toolsets(body.get("toolsets") or []).values()),
+        [{**server, "instanceId": key} for key, server in _parse_mcp_servers(body.get("mcpServers") or []).items()],
+        body.get("apiToolsetTools"),
+    )
+    stored = _tool_list(agent.get("toolsets"), agent.get("mcpServers"), agent.get("apiToolsetTools"))
+    return any(sent[field] != stored[field] for field in named)

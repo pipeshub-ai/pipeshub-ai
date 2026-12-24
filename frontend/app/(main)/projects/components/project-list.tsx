@@ -6,6 +6,7 @@ import {
   Box,
   DropdownMenu,
   Flex,
+  Heading,
   SegmentedControl,
   Text,
   TextField,
@@ -14,7 +15,6 @@ import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { IconMenuItem } from '@/app/components/ui/icon-menu-item';
 import { LoadingButton } from '@/app/components/ui/loading-button';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { ProjectApi } from '@/chat/project-api';
 import type { ProjectSummary } from '@/chat/project-types';
 import { useChatStore } from '@/chat/store';
@@ -26,6 +26,7 @@ import { formatRelativeTime } from '@/lib/utils/formatters';
 import { SidebarExpandButton } from '@/app/components/sidebar/sidebar-expand-button';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { pageInlinePadding } from '@/app/(main)/workspace/components/settings-page-container';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 
 const PROJECT_LIST_PAGE_SIZE = 30;
 type ProjectListTab = 'active' | 'archived';
@@ -414,9 +415,9 @@ export function ProjectList() {
       <Flex align="center" justify="between" wrap="wrap" gap="3">
         <Flex align="center" gap="3" style={{ minWidth: 0 }}>
           <SidebarExpandButton placement="inline" />
-          <Text size="6" weight="bold" style={{ color: 'var(--slate-12)' }}>
+          <Heading as="h1" size="5" weight="medium" style={{ color: 'var(--slate-12)' }}>
             {t('projects.pageTitle')}
-          </Text>
+          </Heading>
         </Flex>
         <LoadingButton data-tour="new-project" color="jade" className="touch-hit" onClick={() => setCreateOpen(true)}>
           <Flex align="center" gap="2">
@@ -452,11 +453,15 @@ export function ProjectList() {
       </TextField.Root>
 
       {isLoading ? (
-        <Flex align="center" justify="center" style={{ padding: 'var(--space-8) 0' }}>
-          <LottieLoader autoplay loop style={{ width: 48, height: 48 }} />
-        </Flex>
+        <ListSkeleton
+          variant="card"
+          count={6}
+          cardMinWidth={260}
+          cardHeight={168}
+          cardGap="var(--space-4)"
+        />
       ) : hasError ? (
-        <Text size="2" style={{ color: '#ef4444' }}>
+        <Text size="2" style={{ color: 'var(--red-11)' }}>
           {t('projects.failedToLoad')}
         </Text>
       ) : sorted.length === 0 && search.trim() ? (

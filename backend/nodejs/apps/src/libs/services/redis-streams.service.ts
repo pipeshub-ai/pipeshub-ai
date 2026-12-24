@@ -54,6 +54,7 @@ import {
   REDIS_STREAM_MAXLEN_STRATEGY,
   REDIS_STREAMS_DEFAULTS,
 } from '../constants/messaging.constants';
+import { withDeliveryHeartbeat } from './delivery-heartbeat';
 
 type RedisStreamEntry = [id: string, fields: string[]];
 type RedisXReadGroupResult = [stream: string, entries: RedisStreamEntry[]];
@@ -186,9 +187,7 @@ function createStreamsClient(config: RedisBrokerConfig): RedisClient {
 }
 
 @injectable()
-export abstract class BaseRedisStreamsProducerConnection
-  implements IMessageProducer
-{
+export abstract class BaseRedisStreamsProducerConnection implements IMessageProducer {
   protected redis: RedisClient;
   protected initialized = false;
   /** Set only in legacy `maxlen` retention mode; otherwise nothing is trimmed on write. */
@@ -409,9 +408,7 @@ export abstract class BaseRedisStreamsProducerConnection
 }
 
 @injectable()
-export abstract class BaseRedisStreamsConsumerConnection
-  implements IMessageConsumer
-{
+export abstract class BaseRedisStreamsConsumerConnection implements IMessageConsumer {
   protected redis: RedisClient;
   /** Dedicated connection for XACK so it is never queued behind a blocked XREADGROUP. */
   protected ackRedis: RedisClient;
@@ -573,6 +570,17 @@ export abstract class BaseRedisStreamsConsumerConnection
     message: StreamMessage<T>,
     handler: (message: StreamMessage<T>) => Promise<void>,
   ): Promise<void> {
+    // Claimed again by this consumer with JUSTID: its idle time starts over and its delivery count does not move.
+    const beat = async (): Promise<void> => {
+      await this.ackRedis.xclaim(
+        stream,
+        this.groupId,
+        this.consumerId,
+        0,
+        entryId,
+        'JUSTID',
+      );
+    };
     try {
       await consumeAnnounced(
         {
@@ -582,12 +590,14 @@ export abstract class BaseRedisStreamsConsumerConnection
           publishedAtMs: streamEntryMs(entryId),
         },
         () =>
-          runWithRequestContext(contextFromEnvelope(message.value), () =>
-            runWithEnvelope(
-              stream,
-              message.value,
-              (value) => handler({ ...message, value }),
-              this.groupId,
+          withDeliveryHeartbeat(beat, () =>
+            runWithRequestContext(contextFromEnvelope(message.value), () =>
+              runWithEnvelope(
+                stream,
+                message.value,
+                (value) => handler({ ...message, value }),
+                this.groupId,
+              ),
             ),
           ),
       );

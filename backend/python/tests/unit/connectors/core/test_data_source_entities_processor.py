@@ -2539,14 +2539,15 @@ class TestHandleRecordGroupKeptForTheTrash:
 class TestDeleteGroupOrganizationEdges:
     @pytest.mark.asyncio
     async def test_edge_deleted_successfully(self):
-        """Logs info when edge deleted."""
+        """A deleted edge is a per-item line: DEBUG."""
         proc = _make_processor()
         tx_store = _make_tx_store()
         tx_store.delete_edge.return_value = True
 
         await proc._delete_group_organization_edges(tx_store, "grp-1")
 
-        proc.logger.info.assert_called()
+        proc.logger.debug.assert_called()
+        proc.logger.info.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_edge_not_found(self):
@@ -2640,7 +2641,7 @@ class TestDeletePermissionFromRecord:
             collection="permission",
         )
         tx_store.delete_edge.assert_not_awaited()
-        proc.logger.info.assert_called()
+        proc.logger.debug.assert_called()
 
     @pytest.mark.asyncio
     async def test_a_failed_delete_is_raised(self) -> None:
@@ -3219,7 +3220,8 @@ class TestOnUpdatedRecordPermissionsAdditional:
         await proc.on_updated_record_permissions(record, [])
 
         # _process_record was called (it calls batch_upsert_records)
-        proc.logger.info.assert_called()
+        proc.logger.debug.assert_called()
+        tx_store.batch_upsert_records.assert_awaited()
 
 
 # ===========================================================================
@@ -5894,9 +5896,8 @@ class TestOnRecordMetadataUpdateAndDelete:
         assert proc.messaging_producer.send_message.await_args[0][1]["eventType"] == "deleteRecord"
 
     @pytest.mark.asyncio
-    async def test_record_deleted_removes_a_record_in_the_trash(self) -> None:
-        """The single-record delete skips a trashed record, and a removal scan
-        must still delete one the source no longer has."""
+    async def test_record_deleted_leaves_a_record_in_the_trash_for_the_purge(self) -> None:
+        """Also with the trash turned off: that changes new deletes only."""
         proc = _make_processor()
         tx_store = _make_tx_store()
         tx_store.get_record_by_key = AsyncMock(return_value={
@@ -5905,11 +5906,9 @@ class TestOnRecordMetadataUpdateAndDelete:
         proc.data_store_provider.transaction.return_value = _make_ctx(tx_store)
         proc.on_records_deleted_cascade = AsyncMock(return_value={"success": True})
 
-        await proc.on_record_deleted("rec-1")
+        assert await proc.on_record_deleted("rec-1") is True, "the caller keeps its file"
 
-        proc.on_records_deleted_cascade.assert_awaited_once_with(
-            ["rec-1"], "conn-1", cascade_children=False, include_trashed_roots=True,
-        )
+        proc.on_records_deleted_cascade.assert_not_awaited()
         tx_store.delete_single_record.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -8786,6 +8785,98 @@ class TestBatchLookups:
         assert await lookups.get_record_group_by_external_id(connector_id="c", external_id="P1") is created
 
     @pytest.mark.asyncio
+    async def test_a_member_looked_up_by_source_id_is_asked_once_found_or_not(self) -> None:
+        # No user is written inside on_new_records, so a miss stays a miss for the batch.
+        from app.connectors.core.base.data_processor.data_source_entities_processor import (
+            _BatchLookups,
+        )
+
+        store = _make_tx_store()
+        member = MagicMock(id="u-1")
+        store.get_user_by_source_id = AsyncMock(side_effect=lambda source_id, *_a, **_k: member if source_id == "s-1" else None)
+        lookups = _BatchLookups(store)
+
+        for _ in range(3):
+            assert await lookups.get_user_by_source_id("s-1", "c", raise_on_error=True) is member
+            assert await lookups.get_user_by_source_id("s-2", "c", raise_on_error=True) is None
+
+        assert store.get_user_by_source_id.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_a_person_is_kept_once_found_and_asked_again_while_missing(self) -> None:
+        # A missing person is created right after the miss; the next record has to find it.
+        from app.connectors.core.base.data_processor.data_source_entities_processor import (
+            _BatchLookups,
+        )
+
+        store = _make_tx_store()
+        person = MagicMock(id="p-1")
+        store.get_person_by_source_key = AsyncMock(side_effect=[None, person, AssertionError("kept")])
+        store.get_person_by_email = AsyncMock(side_effect=[person, AssertionError("kept")])
+        lookups = _BatchLookups(store)
+
+        assert await lookups.get_person_by_source_key("c:s-1", "org") is None
+        assert await lookups.get_person_by_source_key("c:s-1", "org") is person
+        assert await lookups.get_person_by_source_key("c:s-1", "org") is person
+        assert await lookups.get_person_by_email("a@x.com", "org", raise_on_error=True) is person
+        assert await lookups.get_person_by_email("a@x.com", "org", raise_on_error=True) is person
+
+    @staticmethod
+    def _prefetched(stored_external: dict, stored_keys: list[str]):  # noqa: ANN205
+        from app.connectors.core.base.data_processor.data_source_entities_processor import (
+            _BatchLookups,
+        )
+
+        store = _make_tx_store()
+        store.get_records_by_external_ids = AsyncMock(return_value=stored_external)
+        store.get_nodes_by_field_in = AsyncMock(return_value=[{"_key": k} for k in stored_keys])
+        store.get_record_by_external_id = AsyncMock(return_value=MagicMock(id="from-store"))
+        store.get_record_by_key = AsyncMock(return_value={"_key": "from-store"})
+        return store, _BatchLookups(store)
+
+    @staticmethod
+    def _rec(key: str, external_id: str) -> MagicMock:
+        return MagicMock(id=key, connector_id="c", external_record_id=external_id)
+
+    @pytest.mark.asyncio
+    async def test_a_record_the_batch_read_as_missing_is_not_looked_up_again(self) -> None:
+        store, lookups = self._prefetched({"x1": MagicMock(id="k1")}, ["k1"])
+        await lookups.prefetch_records([self._rec("k1", "x1"), self._rec("k2", "x2")])
+
+        store.get_records_by_external_ids.assert_awaited_once_with("c", ["x1", "x2"])
+        assert await lookups.get_record_by_external_id(connector_id="c", external_id="x2") is None
+        assert await lookups.get_record_by_key("k2", raise_on_error=True) is None
+        # A stored one is still read from the store, at the visibility the caller asks.
+        assert (await lookups.get_record_by_external_id(connector_id="c", external_id="x1")).id == "from-store"
+        assert await lookups.get_record_by_key("k1", raise_on_error=True) == {"_key": "from-store"}
+        assert store.get_record_by_external_id.await_count == 1
+        assert store.get_record_by_key.await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_upserting_a_missing_record_makes_it_looked_up_again(self) -> None:
+        store, lookups = self._prefetched({}, [])
+        await lookups.prefetch_records([self._rec("k1", "x1"), self._rec("k2", "x2")])
+
+        await lookups.batch_upsert_records([self._rec("k1", "x1")])
+
+        assert (await lookups.get_record_by_external_id("c", "x1")).id == "from-store"
+        assert await lookups.get_record_by_key("k1") == {"_key": "from-store"}
+        assert await lookups.get_record_by_external_id("c", "x2") is None   # still missing
+
+    @pytest.mark.asyncio
+    async def test_edge_writes_keep_the_misses_and_any_other_write_forgets_them(self) -> None:
+        store, lookups = self._prefetched({}, [])
+        await lookups.prefetch_records([self._rec("k1", "x1")])
+
+        await lookups.batch_create_edges([], collection="permission")
+        assert await lookups.get_record_by_external_id("c", "x1") is None
+
+        # A write that may store records without naming them (here a generic node upsert).
+        await lookups.batch_upsert_nodes([{"id": "k1", "externalRecordId": "x1"}], "records")
+        assert (await lookups.get_record_by_external_id("c", "x1")).id == "from-store"
+        assert await lookups.get_record_by_key("k1") == {"_key": "from-store"}
+
+    @pytest.mark.asyncio
     async def test_record_lookups_and_writes_go_to_the_store_every_time(self) -> None:
         from app.connectors.core.base.data_processor.data_source_entities_processor import (
             _BatchLookups,
@@ -8822,6 +8913,137 @@ class TestBatchLookups:
 
         assert tx_store.get_record_group_by_external_id.await_count == 1
         assert tx_store.link_record_to_group.await_count == 4
+
+
+class TestHeldEntityRelationWrites:
+    """Where a failed write fails the transaction, a slice's entity-relations replaces go to the store as one."""
+
+    @staticmethod
+    def _lookups(defers: bool = True):  # noqa: ANN205
+        from app.connectors.core.base.data_processor.data_source_entities_processor import (
+            _BatchLookups,
+        )
+
+        store = _make_tx_store()
+        store.graph_provider = MagicMock(defers_writes=defers)
+        store.replace_record_entity_relations = AsyncMock()
+        store.replace_records_entity_relations = AsyncMock()
+        store.get_person_by_source_key = AsyncMock(return_value=None)
+        store.get_record_people = AsyncMock(return_value=[])
+        return store, _BatchLookups(store)
+
+    @pytest.mark.asyncio
+    async def test_replaces_of_one_shape_are_sent_together_at_the_flush(self) -> None:
+        store, lookups = self._lookups()
+        await lookups.replace_record_entity_relations("r1", ["users", "person"], "INFERRED", [{"e": 1}], keep_edge_types=["X"])
+        await lookups.get_person_by_source_key("c:s", "org")       # cannot see the held edges: nothing is sent
+        await lookups.replace_record_entity_relations("r2", ["users", "person"], "INFERRED", [], keep_edge_types=["X"])
+        store.replace_records_entity_relations.assert_not_awaited()
+
+        await lookups.flush()
+        await lookups.flush()
+
+        store.replace_records_entity_relations.assert_awaited_once_with(
+            {"r1": [{"e": 1}], "r2": []}, ["users", "person"], "INFERRED", keep_edge_types=frozenset({"X"}),
+        )
+        store.replace_record_entity_relations.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_call_that_may_see_them_sends_the_held_writes_first(self) -> None:
+        store, lookups = self._lookups()
+        order: list[str] = []
+        store.replace_records_entity_relations.side_effect = lambda *a, **k: order.append("flush")
+        store.get_record_people.side_effect = lambda *a, **k: order.append("read")
+        await lookups.replace_record_entity_relations("r1", ["users"], "INFERRED", [])
+
+        await lookups.get_record_people("r1", "org")
+
+        assert order == ["flush", "read"]
+
+    @pytest.mark.asyncio
+    async def test_a_second_replace_of_a_record_or_another_shape_sends_the_first(self) -> None:
+        store, lookups = self._lookups()
+        await lookups.replace_record_entity_relations("r1", ["users"], "INFERRED", [{"e": 1}])
+        await lookups.replace_record_entity_relations("r1", ["users"], "INFERRED", [{"e": 2}])
+        await lookups.replace_record_entity_relations("r2", ["users"], "EXTRACTED", [])
+        await lookups.flush()
+
+        sent = [c.args[0] for c in store.replace_records_entity_relations.await_args_list]
+        assert sent == [{"r1": [{"e": 1}]}, {"r1": [{"e": 2}]}, {"r2": []}]
+
+    @pytest.mark.asyncio
+    async def test_a_store_that_retries_one_record_gets_each_replace_at_once(self) -> None:
+        store, lookups = self._lookups(defers=False)
+        await lookups.replace_record_entity_relations("r1", ["users"], "INFERRED", [], keep_edge_types=["X"])
+
+        store.replace_record_entity_relations.assert_awaited_once_with("r1", ["users"], "INFERRED", [], keep_edge_types=["X"])
+        await lookups.flush()
+        store.replace_records_entity_relations.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_record_to_record_edges_are_sent_per_collection_at_the_flush(self) -> None:
+        store, lookups = self._lookups()
+        store.batch_create_edges = AsyncMock(return_value=True)
+        await lookups.create_record_relation("p1", "c1", "PARENT_CHILD")
+        await lookups.create_inherit_permissions_relation_record("c1", "p1")
+        await lookups.link_record_to_group("c1", "g1", inherit=False)      # touches no held edge: nothing is sent
+        await lookups.create_record_relation("p1", "c2", "ATTACHMENT")
+        store.batch_create_edges.assert_not_awaited()
+
+        await lookups.flush()
+
+        sent = {c.kwargs["collection"]: c.args[0] for c in store.batch_create_edges.await_args_list}
+        assert [(e["from_id"], e["to_id"], e["relationshipType"]) for e in sent["nodeRelations"]] == [
+            ("p1", "c1", "PARENT_CHILD"), ("p1", "c2", "ATTACHMENT")]
+        assert [(e["from_id"], e["to_id"]) for e in sent["inheritPermissions"]] == [("c1", "p1")]
+        store.create_record_relation.assert_not_awaited()
+        store.create_inherit_permissions_relation_record.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_removing_an_inherit_edge_sends_the_held_one_first(self) -> None:
+        store, lookups = self._lookups()
+        order: list[str] = []
+        store.batch_create_edges = AsyncMock(side_effect=lambda *a, **k: order.append("create"))
+        store.delete_inherit_permissions_relation_record = AsyncMock(side_effect=lambda *a, **k: order.append("delete"))
+        await lookups.create_inherit_permissions_relation_record("c1", "p1")
+
+        await lookups.delete_inherit_permissions_relation_record("c1", "p1")
+
+        assert order == ["create", "delete"]
+
+    @pytest.mark.asyncio
+    async def test_a_store_that_retries_one_record_gets_each_edge_at_once(self) -> None:
+        store, lookups = self._lookups(defers=False)
+        await lookups.create_record_relation("p1", "c1", "PARENT_CHILD")
+        await lookups.create_inherit_permissions_relation_record("c1", "p1")
+        store.create_record_relation.assert_awaited_once_with("p1", "c1", "PARENT_CHILD")
+        store.create_inherit_permissions_relation_record.assert_awaited_once_with("c1", "p1")
+
+    @pytest.mark.asyncio
+    async def test_a_moved_record_path_is_built_after_its_held_parent_edge(self) -> None:
+        """The new storage path walks the stored parent edges: the edge to the new parent goes to the store first."""
+        store, lookups = self._lookups()
+        order: list[str] = []
+        store.batch_create_edges = AsyncMock(side_effect=lambda *a, **k: order.append("edges"))
+        await lookups.create_record_relation("new-parent", "rec1", "PARENT_CHILD")
+        proc = _make_processor()
+        cleanup = AsyncMock()
+        cleanup.build_record_path = AsyncMock(side_effect=lambda *a, **k: order.append("path") or "records/c/new-parent/a.txt")
+        proc._get_storage_cleanup = MagicMock(return_value=cleanup)
+        existing = _make_record(id="rec1", record_name="a.txt")
+        existing.parent_external_record_id = "old-parent"
+        record = _make_record(id="rec1", record_name="a.txt")
+        record.parent_external_record_id = "new-parent"
+
+        await proc._handle_updated_record(record, existing, lookups, old_path="records/c/old-parent/a.txt")
+
+        assert order[:2] == ["edges", "path"]
+
+    @pytest.mark.asyncio
+    async def test_a_held_replace_still_refuses_what_the_store_refuses(self) -> None:
+        _store, lookups = self._lookups()
+        with pytest.raises(ValueError):
+            await lookups.replace_record_entity_relations("r1", [], "INFERRED", [])
 
 
 class TestStaleGroupEdgesOfARecordWithANewExternalId:

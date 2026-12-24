@@ -8,7 +8,7 @@ import re
 import threading
 from dataclasses import dataclass, field
 from typing import Literal
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 from app.core.db.errors import DbConfigError
 
@@ -49,11 +49,23 @@ def warn_if_plaintext_remote(var: str, url: str) -> None:
         )
 
 
+# How much longer than the class's statement budget the client waits for any reply. The server ends a statement at its
+# statement_timeout and answers; no reply by then plus this means the server or the path to it is gone (a connection that
+# went silent). Above the in-unit raises of statement_timeout: kg samples raise query units to 10 s (kg/net.py compare,
+# kg/hierarchy.py SAMPLE_WALK); a raise past the class budget plus this would be cut as a lost connection.
+REPLY_SLACK_MS = 10_000
+
+
 @dataclass(frozen=True, slots=True)
 class TimeoutClass:
     statement_ms: int
     lock_ms: int
     work_mem_kb: int | None = None
+
+    @property
+    def reply_ms(self) -> int:
+        """The longest the client waits for a reply on a connection of this class (asyncpg ``command_timeout``)."""
+        return self.statement_ms + REPLY_SLACK_MS
 
 
 # Defaults by service class. An org limit can lower them, never raise them.
@@ -71,10 +83,13 @@ class DbConfig:
     service: str  # logical service; the UoW switches to role ``pipeshub_<service>``
     dsn: str = field(repr=False)
     jobs_dsn: str = field(default="", repr=False)  # only processes that run jobs get one
+    reserved_dsn: str = field(default="", repr=False)  # the reserved lane's (uow.reserved_lane); empty: ``dsn``
     pooler: Pooler = "pgbouncer_txn"
     pool_max: int = 10
     jobs_pool_max: int = 3
-    pool_idle_seconds: float = 300.0  # an idle connection older than this is closed (asyncpg's own default)
+    # Under the 4-minute idle timeout of cloud load balancers: an idle connection above pool_min is closed after this, and one at the
+    # floor is pinged before a unit uses it (pool.went_silent). 0 turns off both.
+    pool_idle_seconds: float = 180.0
     pool_min: int = 1  # connections a pool keeps open when idle; 0 lets an idle process hold none
     strict: bool = True
     fence: bool = True  # write UoWs assert the deployment-profile epoch read at start
@@ -104,7 +119,8 @@ class DbConfig:
         # Only a direct connection may cache prepared statements. Behind any pooler the cache is off: a pooler that
         # does not track them (max_prepared_statements = 0, e.g. managed ones) breaks only under load, not at start-up.
         # Measured cost of turning the cache off: about 45% throughput (a revisit signal for psycopg 3).
-        return 100 if self.pooler == "none" else 0
+        # PG_POOLER_PREPARED=1 turns it on behind a pooler that tracks them (PgBouncer 1.21+ with max_prepared_statements > 0).
+        return 100 if self.pooler == "none" or os.environ.get("PG_POOLER_PREPARED", "").lower() in ("1", "true") else 0
 
     @classmethod
     def from_env(cls, service: str) -> DbConfig:
@@ -115,10 +131,19 @@ class DbConfig:
             service=service,
             dsn=env.get("PG_CORE_URL", ""),
             jobs_dsn=env.get("PG_JOBS_URL", ""),
+            reserved_dsn=_with_database(env.get("PG_CORE_URL", ""), (env.get("PG_RESERVED_DATABASE") or "").strip()),
             pooler=(env.get("PG_POOLER") or "pgbouncer_txn").strip(),  # type: ignore[arg-type]
             strict=env.get("PG_STRICT", "true").strip().lower() not in ("0", "false", "no"),
             pool_max=int(env.get("PG_POOL_MAX") or 10),
             jobs_pool_max=int(env.get("PG_JOBS_POOL_MAX") or 3),
-            pool_idle_seconds=float(env.get("PG_POOL_IDLE_SECONDS") or 300),
+            pool_idle_seconds=float(env.get("PG_POOL_IDLE_SECONDS") or 180),
             pool_min=int(env.get("PG_POOL_MIN") or 1),
         )
+
+
+def _with_database(dsn: str, database: str) -> str:
+    """``dsn`` (a URL) naming ``database`` instead: the same login and server through another pooler database (alias). Empty when
+    no database is named or the DSN is not a URL."""
+    if not database or not dsn.startswith(("postgres://", "postgresql://")):
+        return ""
+    return urlunsplit(urlsplit(dsn)._replace(path="/" + database))

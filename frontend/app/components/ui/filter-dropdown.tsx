@@ -8,6 +8,7 @@ import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { Spinner } from '@/app/components/ui/spinner';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { MOBILE_SHEET_Z_INDEX } from '@/app/components/ui/mobile-bottom-sheet';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 
 /**
  * Option item for the filter dropdown
@@ -635,12 +636,7 @@ export function FilterDropdown({
           style={{ maxHeight: isMobile ? '320px' : '200px', overflowY: 'auto' }}
         >
           {isLoadingOptions && filteredOptions.length === 0 ? (
-            <Flex align="center" justify="center" gap="2" style={{ padding: '20px 12px' }}>
-              <Spinner size={14} />
-              <Text size="2" style={{ color: 'var(--slate-11)' }}>
-                {t('filterDropdown.loadingOptions')}
-              </Text>
-            </Flex>
+            <ListSkeleton variant="menu-row" count={4} statusLabel={t('filterDropdown.loadingOptions')} />
           ) : null}
           {isLoadingOptions && filteredOptions.length > 0 ? (
             <Flex

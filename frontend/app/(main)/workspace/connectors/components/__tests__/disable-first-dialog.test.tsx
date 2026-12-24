@@ -27,6 +27,7 @@ function renderDialog(
   props: {
     connectorName?: string;
     disabledNoticeSource?: string;
+    removes?: boolean;
     onProceed?: () => void | Promise<void>;
   } = {}
 ) {
@@ -38,7 +39,8 @@ function renderDialog(
       onOpenChange={onOpenChange}
       connectorId="conn-1"
       connectorName={'connectorName' in props ? props.connectorName : 'Jira (Engineering)'}
-      actionLabel="remove this connector instance"
+      actionLabel="save configuration changes"
+      removes={props.removes}
       disabledNoticeSource={props.disabledNoticeSource}
       onProceed={onProceed}
     />
@@ -61,16 +63,27 @@ describe('DisableFirstDialog', () => {
     expect(screen.getByText('Connector is currently enabled')).toBeTruthy();
     expect(
       screen.getByText(
-        '"Jira (Engineering)" is currently enabled. To remove this connector instance, it will be automatically disabled first. Do you want to proceed?'
+        '"Jira (Engineering)" is currently enabled. To save configuration changes, it will be automatically disabled first. Do you want to proceed?'
       )
     ).toBeTruthy();
+  });
+
+  it('says that removing deletes the records for good, on a button that names it', async () => {
+    const { onProceed } = renderDialog({ removes: true });
+    expect(screen.getByRole('dialog', { name: 'Remove connector instance?' })).toBeTruthy();
+    expect(
+      screen.getByText('This turns off "Jira (Engineering)" and deletes it with all its records. This cannot be undone.')
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Remove connector' }));
+    await waitFor(() => expect(onProceed).toHaveBeenCalledOnce());
+    expect(toggleConnector).toHaveBeenCalledWith('conn-1', 'sync', false);
   });
 
   it('falls back to a generic sentence without a name', () => {
     renderDialog({ connectorName: undefined });
     expect(
       screen.getByText(
-        'This connector is currently enabled. To remove this connector instance, it will be automatically disabled first. Do you want to proceed?'
+        'This connector is currently enabled. To save configuration changes, it will be automatically disabled first. Do you want to proceed?'
       )
     ).toBeTruthy();
   });

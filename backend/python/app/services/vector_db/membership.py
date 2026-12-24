@@ -718,7 +718,9 @@ _ORG_KEY = "orgId"  # the key inside a point's metadata; a constant so the direc
 async def orgs_holding_points(vector_db, collections: Sequence[str], virtual_record_id: str) -> set[str]:  # noqa: ANN001
     """The orgs that hold points of this virtual record, read from the points themselves (a read, one scroll per org found).
 
-    For a pass with no org bound that must still reach every owner of the record's points, and only those.
+    For a pass with no org bound that must still reach every owner of the record's points, and only those. A store that keeps each
+    org's points apart (pgvector) refuses a read that names no org: there the answer is about the bound org alone, and with none
+    bound the refusal is raised.
     """
     orgs: set[str] = set()
     while len(orgs) < _MAX_ORGS_PER_VIRTUAL_RECORD:
@@ -727,7 +729,12 @@ async def orgs_holding_points(vector_db, collections: Sequence[str], virtual_rec
         )
         found = None
         for name in collections:
-            page = await vector_db.scroll(collection_name=name, scroll_filter=filt, limit=1, with_payload=["metadata.orgId"])
+            try:
+                page = await vector_db.scroll(collection_name=name, scroll_filter=filt, limit=1, with_payload=["metadata.orgId"])
+            except OrgRequired:
+                bound = org_for_filter()
+                filt = await vector_db.filter_collection(must={"virtualRecordId": virtual_record_id, "orgId": bound})
+                return {bound} if [n for n in collections if await vector_db.count_points(n, filt)] else set()
             points = list(getattr(page, "points", None) or [])
             if points:
                 found = ((points[0].payload or {}).get("metadata") or {}).get(_ORG_KEY)

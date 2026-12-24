@@ -570,7 +570,10 @@ async def _agent_environment(
         exclude_from_state,
         note_org_real_data,
     )
-    from app.services.featureflag.platform_settings import is_user_context_enabled
+    from app.services.featureflag.platform_settings import (
+        is_user_context_enabled,
+        response_language,
+    )
     from app.utils.attachment_utils import keep_accessible_attachments
     from app.utils.connector_instances import fetch_user_connector_instances
     from app.utils.execute_query import connector_instances_have_sql
@@ -704,8 +707,11 @@ async def _agent_environment(
             if system_assistant
             else None
         ),
+        # As legacy's: the Labs answer language is the assistant's; a saved agent follows its own instructions.
+        "response_language": await response_language(config_service) if agent is None or system_assistant else None,
         "timezone": run.timezone,
         "currentTime": run.prompt_time,
+        "admittedOn": run.admitted_on,
         "locale": run.locale,
         "includeRetrievalContext": run.include_retrieval_context,
         "keywordSearchBudget": run.keyword_search_budget,
@@ -784,6 +790,9 @@ async def _agent_environment(
         is_reasoning_model=model.is_reasoning,
         run_id=run.run_id,
     )
+    context.agent_assigned_skills = [
+        skill["name"] for skill in (agent or {}).get("skills") or [] if isinstance(skill, dict) and skill.get("name")
+    ]
     _log(run).info(
         "run.tool_environment",
         toolsets=len(toolsets),
