@@ -171,7 +171,7 @@ jobs:
 
       # The licence public keys the image trusts (PEM blocks; several while a key is rotated), from the repository
       # variable. A build argument holds one line, so the PEM lines are joined with spaces. When this is empty the
-      # build fails once the licence is enforced (LICENSE_ENFORCED), and until then builds as before with a warning.
+      # build fails.
       - name: Licence public keys
         id: licence
         env:

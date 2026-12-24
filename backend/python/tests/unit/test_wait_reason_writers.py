@@ -265,6 +265,8 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/graph_db/arango/arango_http_provider.py', 'dict', 'reason'): 2,
     ('services/graph_db/arango/arango_http_provider.py', 'dict', 'str(e)'): 10,
     ('services/graph_db/arango/arango_http_provider.py', 'subscript', 'reason'): 2,
+    ('services/graph_db/arango/arango_http_provider.py', 'text', 'COLLECT recordType2 = recordType, indexingStatus2 = indexing'): 1,  # the stats read the stored reason to group byReason; writes nothing
+    ('services/graph_db/common/utils.py', 'dict', 'reason'): 1,  # byReason's key in the stats reply, read from records; writes nothing
     ('services/graph_db/common/utils.py', 'dict', "'Not found, already deleted, or outside this connector'"): 1,
     ('services/graph_db/common/utils.py', 'dict', "f'Record not found: {record_id}'"): 1,
     ('services/graph_db/interface/graph_db_provider.py', 'dict', "'not supported by this backend'"): 1,
@@ -388,6 +390,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'too_large'"): 2,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'too_large' if decision.refusal == 'too_large' else 'unsupported_type'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'CONNECTOR_OFF'): 2,
+    ('services/messaging/kafka/handlers/record.py', 'keyword', 'CONNECTOR_REMOVED'): 1,  # the FAILED parse-now marker of a removed connector, never a queued reason
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'FIELDS_ONLY_NOTHING_TO_INDEX'): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'FOLDER_NOTHING_TO_INDEX'): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'RETRIES_EXHAUSTED'): 3,
