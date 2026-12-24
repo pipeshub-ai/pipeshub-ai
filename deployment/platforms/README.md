@@ -14,10 +14,15 @@ An SSH tunnel does not reserve that port for you: until your account exists, any
 any program on it, can sign up first. Deploy on a server that only you use, and create the account as soon as the app
 answers.
 
-If the instance already has an account that you did not create, someone or something else can reach that port. Stop the
-deployment, and do not start it again on this server until you know who or what it was and have removed its access:
-deleting the volumes alone lets it sign up first again. If you cannot tell, use a new server. Whoever signed up was an
-administrator, so also replace every password and API key you entered, and every secret you set for the deployment.
+If the instance already has an account that you did not create, someone or something else can reach that port, and
+whoever signed up is its administrator. Do all of this, in this order:
+
+1. Stop the deployment.
+2. Find out who or what signed up, and remove its access to the server. If you cannot tell, use a new server.
+3. Delete the deployment **and all its volumes**. The account is stored in them, so it would still work after a
+   restart. This deletes everything in the instance.
+4. Replace every API key and password you entered in the app, at the service it belongs to.
+5. Deploy again with new values for every secret. New store passwords work only because the volumes are new too.
 
 Use Docker Engine 28 or newer: [older releases](https://docs.docker.com/engine/network/port-publishing/) let
 machines on the same network segment reach ports published to localhost.
