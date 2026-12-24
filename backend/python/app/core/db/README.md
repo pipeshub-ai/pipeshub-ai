@@ -48,16 +48,17 @@ result = await db.run(fn, write=True)            # re-runs fn on 40001 / 40P01 a
 * **Timeouts by class** (`config.py`): query 5 s, api 15 s, indexing 60 s, jobs 15 min; an `org_limits` hook
   (`KernelDB(cfg, org_limits=async fn(org) -> OrgLimits | None)`, default `app.edition.db_org_limits()`) can only lower them.
 * **Capabilities** (`capabilities.py`, `backend/db/capabilities.yaml`): floors and tested-up-to versions as data.
-* **Login check** (`login_check.py`, `backend/db/lib/login_check.sql`): `start` refuses, whatever `PG_STRICT` says, when the main or
-  the jobs login reaches a role that can read around row security: a superuser, BYPASSRLS, REPLICATION, CREATEROLE, a managed
-  service's administrator group, `pg_read_all_data`/`pg_write_all_data`, the server-file roles, a role whose policies are
-  `USING (true)` (`pipeshub_backup`, `pipeshub_import`, `pipeshub_vetted_*`), an owner of a SECURITY DEFINER function, or an owner
-  of a table with row security. The role switch is no boundary (any statement can `RESET ROLE`), so membership counts with or
-  without INHERIT or SET. A runtime connects with a `pipeshub_<service>_login` or `pipeshub_jobs`, never an administrator or
-  `pipeshub_migrate`. The check runs on the login's own session before any role switch (under the service role `pg_stat_ssl`
-  hides the session's TLS row). Left to the migration catalog check (`db.migrate`, `db.doctor`): `pipeshub_jobs`'s own
-  `USING (true)` policies (it is the jobs pool's login; rule 18 keeps other roles out of it). Not checked: `PG_LISTEN_URL`, which
-  runs only `LISTEN`, and `pg_monitor`/`pg_read_all_stats`, which show other sessions' statement text but no rows.
+* **Login check** (`login_check.py`, `backend/db/lib/login_check.sql`): `start` refuses, whatever `PG_STRICT` says, when the main
+  login, the jobs login or the reserved database (`PG_RESERVED_DATABASE`, when it is set) reaches a role that can read around row
+  security: a superuser, BYPASSRLS, REPLICATION, CREATEROLE, a managed service's administrator group,
+  `pg_read_all_data`/`pg_write_all_data`, the server-file roles, a role whose policies are `USING (true)` (`pipeshub_backup`,
+  `pipeshub_import`, `pipeshub_vetted_*`, and `pipeshub_jobs` except on the jobs pool), an owner of a SECURITY DEFINER function, or
+  an owner of a table with row security. The role switch is no boundary (any statement can `RESET ROLE`), so membership counts with
+  or without INHERIT or SET. A runtime connects with a `pipeshub_<service>_login` or `pipeshub_jobs`, never an administrator or
+  `pipeshub_migrate`. The check runs on the login's own session before any role switch (under the service role `pg_stat_ssl` hides
+  the session's TLS row), with `search_path` pinned to `pg_catalog, pg_temp` so no other schema can shadow a catalog name. Not
+  checked: `PG_LISTEN_URL`, which runs only `LISTEN`, and `pg_monitor`/`pg_read_all_stats`, which show other sessions' statement
+  text but no rows.
 * **Catalog and lints** (`catalog.py`, `sql_lint.py`): tag every statement `/* pipeshub:<module>.<fn> */`; record with
   `catalog.recording()`, export JSON, and run `explain_gate` in tests; `sql_lint.scan_paths` flags session SQL,
   string-built SQL and untagged statements in modules that use the runtime; `org_predicate_violations` (needs

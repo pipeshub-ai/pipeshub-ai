@@ -596,11 +596,14 @@ class KernelDB:
             table = caps_mod.load_table()
             # on the login's own session, before any role switch: under the service role pg_stat_ssl hides this session's row
             async with self._pool.acquire() as con:
-                self.login = login_check.evaluate(await con.fetchrow(login_check.CHECK_SQL))
+                self.login = await login_check.run(con)
             login_check.refuse(self.login, "main", cfg.service)
             if self._jobs_pool is not None:  # its own login: an administrator DSN is most likely pasted here
                 async with self._jobs_pool.acquire() as con:
-                    login_check.refuse(login_check.evaluate(await con.fetchrow(login_check.CHECK_SQL)), "jobs", cfg.service)
+                    login_check.refuse(await login_check.run(con), "jobs", cfg.service)
+            if cfg.reserved_dsn:  # the main login on another database name, whose catalog (row security owners, definers) may differ
+                async with self._reserved_pool.acquire() as con:
+                    login_check.refuse(await login_check.run(con), "reserved", cfg.service)
             async with self._open(self._pool, role=cfg.role, org_id="", request_id="boot", klass=cfg.timeout_class, write=False) as tx:
                 sql, names = caps_mod.probe_sql(table)
                 row = await tx.fetchrow(sql, names)

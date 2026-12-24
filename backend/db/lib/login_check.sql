@@ -4,7 +4,8 @@
 -- login holds. So every role the login reaches must be plain: pg_has_role MEMBER is direct or indirect membership, with or without
 -- INHERIT and SET, and the login itself. One row: problems (one 'key role' per role that is not plain, empty when the login is
 -- fine), then this connection's TLS state as the server sees it (behind a pooler: the pooler's own connection to the server) and
--- io_method (NULL before PostgreSQL 18). Read-only, no parameters, readable by any login.
+-- io_method (NULL before PostgreSQL 18). Read-only, no parameters, readable by any login. Run it with search_path pinned to
+-- pg_catalog, pg_temp (app.core.db.login_check.run): a schema listed before pg_catalog could otherwise shadow its names.
 WITH denied (rolname, problem) AS (VALUES
   -- a managed service's administrator group: Aurora and RDS, Cloud SQL, AlloyDB, Azure Database for PostgreSQL
   ('rds_superuser', 'login_admin_member'), ('cloudsqlsuperuser', 'login_admin_member'),
@@ -13,9 +14,9 @@ WITH denied (rolname, problem) AS (VALUES
   ('pg_read_all_data', 'login_reads_all'), ('pg_write_all_data', 'login_writes_all'),
   ('pg_read_server_files', 'login_server_files'), ('pg_write_server_files', 'login_server_files'),
   ('pg_execute_server_program', 'login_server_files'),
-  -- policies USING (true) on every org's rows (as are the pipeshub_vetted_* roles'). pipeshub_jobs has them too, but it is the
-  -- jobs pool's own login: the migration catalog check (rule 18) keeps every other role out of it
-  ('pipeshub_backup', 'login_unscoped_role'), ('pipeshub_import', 'login_unscoped_role')),
+  -- policies USING (true) on every org's rows (as are the pipeshub_vetted_* roles'). pipeshub_jobs is the jobs pool's own login:
+  -- the service refuses it on every other pool
+  ('pipeshub_backup', 'login_unscoped_role'), ('pipeshub_import', 'login_unscoped_role'), ('pipeshub_jobs', 'login_unscoped_role')),
 me AS MATERIALIZED (SELECT r.rolsuper FROM pg_roles r WHERE r.rolname = session_user),
 rls_owners AS MATERIALIZED (SELECT DISTINCT c.relowner FROM pg_class c WHERE c.relrowsecurity),
 definers AS MATERIALIZED (   -- a SECURITY DEFINER function runs as its owner, whatever the caller's row security
