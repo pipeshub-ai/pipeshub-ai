@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.config.configuration_service import ConfigStoreUnavailable
 from app.exceptions.fastapi_responses import Status
+from app.modules.retrieval import degraded_notice
 from app.modules.retrieval.context.builder import KnowledgeContextBuilder
 from app.modules.retrieval.context.ordering import relevance_ordered_context
 from app.modules.retrieval.context.renderer import render_knowledge
@@ -258,6 +259,9 @@ async def prefetch_retrieval(
         evidence=result.get("evidencePlan"),
     )
     virtual_record_id_to_result = knowledge.virtual_record_id_to_result
+    if knowledge.storage_incomplete and not incomplete_notice:
+        # A record of the page could not be read for the answer: the model is told, as for a partial page.
+        incomplete_notice = degraded_notice.STORAGE_INCOMPLETE_MESSAGE
     if not knowledge.ranked:
         return PrefetchResult(
             formatted_context="",

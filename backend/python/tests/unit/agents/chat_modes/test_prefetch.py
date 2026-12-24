@@ -402,6 +402,50 @@ class TestSearchFailureNotice:
         assert result.incomplete_notice == notice
 
 
+class TestStorageFailures:
+    async def test_a_search_storage_could_read_nothing_of_is_a_failure_notice(self) -> None:
+        """``storage_unavailable`` (503) is a failed search: the model is told the search did not complete, never that
+        nothing matched. Fails if the status leaves prefetch's list of failed searches."""
+        from app.modules.retrieval.retrieval_service import SEARCH_STORAGE_OUTAGE_MESSAGE
+
+        retrieval_service = AsyncMock()
+        retrieval_service.search_with_filters.return_value = {
+            "status": "storage_unavailable", "status_code": 503, "searchResults": [], "records": [],
+            "message": SEARCH_STORAGE_OUTAGE_MESSAGE,
+        }
+
+        result = await prefetch_retrieval(**_make_kwargs(retrieval_service=retrieval_service))
+
+        assert result.is_empty is True
+        assert result.failure_notice == SEARCH_STORAGE_OUTAGE_MESSAGE
+
+    async def test_a_record_storage_could_not_read_while_the_context_was_built_marks_the_results_incomplete(self) -> None:
+        from app.modules.retrieval import degraded_notice
+        from app.modules.retrieval.retrieval_service import SEARCH_STORAGE_UNAVAILABLE_MESSAGE
+
+        retrieval_service = AsyncMock()
+        retrieval_service.search_with_filters.return_value = {
+            "status": "success", "status_code": 200, "searchResults": [{"metadata": {"recordId": "r1"}}],
+            "virtual_to_record_map": {},
+        }
+
+        def _build(final_results, vr_map, **kwargs) -> tuple[list, Any]:
+            return [[{"type": "text", "text": "Relevant excerpt from r1"}]], kwargs["ref_mapper"]
+
+        units = [{"virtual_record_id": "vr1", "recordId": "r1"}]
+
+        async def flatten(_results, _blob, _org, _mm, vr_map, *_a, **_kw) -> list[dict]:
+            degraded_notice.note("storage_unavailable")  # another record of the page could not be read
+            vr_map.setdefault("vr1", {"id": "vr1"})
+            return [dict(u) for u in units]
+
+        with _pipeline(units, build=_build), patch(f"{_BUILDER}.get_flattened_results", side_effect=flatten):
+            result = await prefetch_retrieval(**_make_kwargs(retrieval_service=retrieval_service))
+
+        assert result.is_empty is False
+        assert result.incomplete_notice == SEARCH_STORAGE_UNAVAILABLE_MESSAGE
+
+
 class TestSearchFailureConstraints:
     def test_the_failure_constraint_says_the_search_failed_and_what_to_do(self) -> None:
         from app.agents.chat_modes.prefetch import search_failure_constraint

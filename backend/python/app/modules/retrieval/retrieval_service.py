@@ -652,15 +652,13 @@ SEARCH_PARTIAL_MESSAGE = (
     "Part of this search could not run in full, so this search may have missed documents."
 )
 # ... or storage could not say whether a matching document's stored text exists (its mapping could not be read), so that document is left out.
-SEARCH_STORAGE_UNAVAILABLE_MESSAGE = (
-    "Some sources couldn't be read just now, so these results are incomplete."
-)
+SEARCH_STORAGE_UNAVAILABLE_MESSAGE = degraded_notice.STORAGE_INCOMPLETE_MESSAGE
 # Every matching document was left out for that reason: nothing could be read, which is an outage, not "nothing matched". Like the
 # other 503 messages, the Node gateway allowlists it (READER_WRITTEN_MESSAGES in backend/nodejs/apps/src/libs/errors/reader-friendly.ts).
 SEARCH_STORAGE_OUTAGE_MESSAGE = (
     "The matching documents couldn't be read from storage just now, so no results are shown. Please try again in a minute."
 )
-_STORAGE_UNAVAILABLE = "storage_unavailable"
+_STORAGE_UNAVAILABLE = degraded_notice.STORAGE_UNAVAILABLE
 _OUT_OF_TIME_REASONS = frozenset({"timeout", "admission", "overload"})
 # Flagged but complete: with the bit index off pgvector reads exactly (or the index with a deeper rerank), and misses nothing a full search finds.
 _COMPLETE_DEGRADED_REASONS = frozenset({"quantization"})
