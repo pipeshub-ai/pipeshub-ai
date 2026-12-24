@@ -6127,22 +6127,25 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         in_filters: dict[str, list[Any]] | None = None,
         transaction: str | None = None,
     ) -> bool:
-        try:
-            label = collection_to_label(collection)
-            conditions, parameters = self._filter_conditions(filters, in_filters, var="node")
-            where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
-            query = f"""
-            MATCH (node:{label})
-            {where_clause}
-            RETURN 1 AS matched
-            LIMIT 1
-            """
-            rows = await self.client.execute_query(
-                query, parameters=parameters, txn_id=transaction
-            )
-            return bool(rows)
-        except Exception:
-            raise
+        label = collection_to_label(collection)
+        conditions, parameters = self._filter_conditions(filters, in_filters, var="node")
+        # Asked of every repository a code-graph answer touches (is it still indexing?): the seek of the repository's index, not a read of the org.
+        hint, tail_set, index = _repository_seek(label, [*(filters or ()), *(in_filters or ())])
+        if tail_set:
+            conditions.append(tail_set)
+        where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        query = f"""
+        MATCH (node:{label})
+        {hint}
+        {where_clause}
+        RETURN 1 AS matched
+        LIMIT 1
+        """
+        if index:
+            rows = await self._execute_hinted(query, query.replace(hint, ""), parameters, transaction, index=index)
+        else:
+            rows = await self.client.execute_query(query, parameters=parameters, txn_id=transaction)
+        return bool(rows)
 
     async def get_nodes_updated_since(
         self,

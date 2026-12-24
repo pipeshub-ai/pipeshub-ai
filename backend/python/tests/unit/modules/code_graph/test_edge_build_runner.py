@@ -494,3 +494,47 @@ async def test_a_repo_whose_connector_is_being_deleted_is_not_built_and_stays_ow
     assert await _run(runner, build) is False
     build.assert_not_awaited()
     assert _point(graph)["edgeBuildPending"] is True
+
+
+@pytest.mark.asyncio
+async def test_the_build_names_the_commit_read_before_its_drain_check() -> None:
+    """A sync that stamps C while the drain check runs: C's files may not be in this build, so it says B."""
+    runner, graph = _runner(OWED)
+    graph.record_groups = {"g": {"_key": "g", "lastSyncedCommit": "B"}}
+
+    async def drain(*_a, **_k) -> bool:
+        graph.record_groups["g"]["lastSyncedCommit"] = "C"
+        return False
+
+    graph.has_nodes_by_filters = drain
+    await _run(runner, AsyncMock(return_value=EdgeBuildResult(edges_written=1)))
+    assert _point(graph)["graphCommit"] == "B"
+
+
+@pytest.mark.asyncio
+async def test_a_build_with_files_missing_facts_keeps_the_earlier_commit() -> None:
+    runner, graph = _runner({**OWED, "graphCommit": "A"})
+    graph.record_groups = {"g": {"_key": "g", "lastSyncedCommit": "B"}}
+    await _run(runner, AsyncMock(return_value=EdgeBuildResult(facts_missing=2)))
+    assert _point(graph)["graphCommit"] == "A"
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_record_group_fails_the_build_rather_than_stamping() -> None:
+    runner, graph = _runner({**OWED, "graphCommit": "A"})
+    graph.get_document = AsyncMock(side_effect=ConnectionError("graph down"))
+    with pytest.raises(ConnectionError):
+        await _run(runner, AsyncMock(return_value=EdgeBuildResult(edges_written=1)))
+    point = _point(graph)
+    assert point["graphCommit"] == "A" and point.get("edgeBuildStatus") != "ready"
+
+
+@pytest.mark.asyncio
+async def test_a_build_that_finds_nothing_new_still_names_the_synced_commit() -> None:
+    """A sync of B that changed no code file the graph reads: the graph is current at B."""
+    runner, graph = _runner({**OWED, "graphCommit": "A"}, touched=())
+    graph.record_groups = {"g": {"_key": "g", "lastSyncedCommit": "B"}}
+    build = AsyncMock()
+    await _run(runner, build)
+    build.assert_not_awaited()
+    assert _point(graph)["graphCommit"] == "B"

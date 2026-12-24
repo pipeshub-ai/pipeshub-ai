@@ -43,7 +43,7 @@ from app.agents.agent_loop.public_error import PUBLIC_ERROR_KEY
 from app.api.connection_limit import groups_outside_limit
 from app.api.middlewares.auth import connection_limit, require_scopes
 from app.config.constants.service import OAuthScopes
-from app.modules.code_graph.build_state import BuildStateStore, graph_status
+from app.modules.code_graph.build_state import BuildStateStore, reported_graph_status
 from app.modules.transformers.blob_storage import BlobStorage
 
 if TYPE_CHECKING:
@@ -437,12 +437,15 @@ async def code_repos(request: Request) -> JSONResponse:
         }
         try:
             state = await store.read(org_id, r.group_id)
+            status = await reported_graph_status(graph_provider, org_id, r.group_id, state)
         except Exception:
             container.logger().warning("code-graph build state unreadable for %s", r.group_id,
                                        exc_info=True)
             entry["graph_status"] = "unknown"
         else:
-            entry["graph_status"] = graph_status(state).value
+            entry["graph_status"] = status.value
+            if state is not None and state.graph_commit:
+                entry["graph_commit"] = state.graph_commit
             if state is not None and state.last_build is not None:
                 entry["last_built_at"] = state.last_build
             if state is not None and state.last_error:

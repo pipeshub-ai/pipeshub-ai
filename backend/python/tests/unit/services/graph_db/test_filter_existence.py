@@ -3,8 +3,10 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.config.constants.arangodb import CollectionNames, ProgressStatus
+from app.core.org_context import for_org
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+from app.services.graph_db.postgres.provider import PostgresGraphProvider
 
 FILTERS = {"orgId": "org-1", "recordGroupId": "repo-1"}
 IN_FILTERS = {
@@ -21,6 +23,9 @@ async def test_arango_existence_query_stops_after_first_match() -> None:
     provider = ArangoHTTPProvider(MagicMock(), MagicMock())
     provider.http_client = AsyncMock()
     provider.http_client.execute_aql.return_value = [1]
+    provider.http_client.get_indexes.return_value = [
+        {"type": "persistent", "fields": ["orgId", "recordGroupId", "indexingStatus"], "name": "idx_repo"},
+    ]
 
     exists = await provider.has_nodes_by_filters(
         collection=CollectionNames.RECORDS.value,
@@ -33,11 +38,14 @@ async def test_arango_existence_query_stops_after_first_match() -> None:
     query = provider.http_client.execute_aql.await_args.args[0]
     assert "LIMIT 1" in query
     assert "COLLECT WITH COUNT" not in query
+    # A drained repository has no match: without the hint the optimizer may read the org's records to say so.
+    assert "OPTIONS { indexHint: @repository_index }" in query
     assert provider.http_client.execute_aql.await_args.kwargs == {
         "bind_vars": {
             "filter_orgId": "org-1",
             "filter_recordGroupId": "repo-1",
             "in_filter_indexingStatus": IN_FILTERS["indexingStatus"],
+            "repository_index": "idx_repo",
         },
         "txn_id": "txn-1",
     }
@@ -60,14 +68,14 @@ async def test_neo4j_existence_query_stops_after_first_match() -> None:
     query = provider.client.execute_query.await_args.args[0]
     assert "LIMIT 1" in query
     assert "count(node)" not in query
-    assert provider.client.execute_query.await_args.kwargs == {
-        "parameters": {
-            "filter_orgId": "org-1",
-            "filter_recordGroupId": "repo-1",
-            "in_filter_indexingStatus": IN_FILTERS["indexingStatus"],
-        },
-        "txn_id": "txn-1",
+    assert "USING INDEX SEEK node:Record(orgId, recordGroupId, indexingStatus)" in query
+    kwargs = provider.client.execute_query.await_args.kwargs
+    assert kwargs["parameters"] == {
+        "filter_orgId": "org-1",
+        "filter_recordGroupId": "repo-1",
+        "in_filter_indexingStatus": IN_FILTERS["indexingStatus"],
     }
+    assert kwargs["txn_id"] == "txn-1"
 
 
 @pytest.mark.asyncio
@@ -92,3 +100,35 @@ async def test_existence_query_returns_false_without_matches(
         )
         is False
     )
+
+
+def _postgres(sent: list) -> PostgresGraphProvider:
+    provider = object.__new__(PostgresGraphProvider)
+
+    class Tx:
+        async def fetchval(self, sql: str, *args: object) -> int:
+            sent.append((sql.split("*/")[0] + "*/", args))
+            return 1
+
+    async def q(fn, transaction=None) -> object:
+        return await fn(Tx())
+
+    provider._q = q  # type: ignore[method-assign]
+    return provider
+
+
+@pytest.mark.asyncio
+async def test_postgres_existence_of_a_groups_records_reads_the_index_on_the_group() -> None:
+    """The generic statement cannot use the group's index under row-level security: for a drained group it reads the org."""
+    sent: list = []
+    with for_org("org-1", job="t"):
+        assert await _postgres(sent).has_nodes_by_filters(CollectionNames.RECORDS.value, FILTERS, IN_FILTERS) is True
+    assert sent == [("/* pipeshub:graph.records_count_by_group */", ("repo-1", IN_FILTERS["indexingStatus"], "org-1"))]
+
+
+@pytest.mark.asyncio
+async def test_postgres_existence_of_anything_else_stays_on_the_generic_statement() -> None:
+    sent: list = []
+    with for_org("org-1", job="t"):
+        await _postgres(sent).has_nodes_by_filters(CollectionNames.RECORDS.value, {**FILTERS, "recordType": "CODE_FILE"}, IN_FILTERS)
+    assert [sql for sql, _ in sent] == ["/* pipeshub:graph.has_nodes_by_filters */"]

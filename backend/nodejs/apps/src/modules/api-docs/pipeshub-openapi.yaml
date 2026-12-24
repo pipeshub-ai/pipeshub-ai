@@ -102973,7 +102973,10 @@ paths:
                         graph_status:
                           type: string
                           enum: [never_built, building, ready, stale, waiting_on_indexing, retrying, failed, too_large, partial, waiting_on_memory, deferred_disk, unknown]
-                          description: State of the repository's code graph; `unknown` when its build state could not be read.
+                          description: State of the repository's code graph; `waiting_on_indexing` while files of the repository are still indexing (the edges may not include them yet), `unknown` when its build state could not be read.
+                        graph_commit:
+                          type: string
+                          description: The graph covers at least this commit, the one the connector had synced when the last build that left no file out began. It can lag `indexed_commit` after a sync that changed no code file. Absent until such a build has run.
                         last_built_at:
                           type: integer
                           format: int64

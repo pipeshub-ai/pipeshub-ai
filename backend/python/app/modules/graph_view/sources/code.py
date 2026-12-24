@@ -21,7 +21,7 @@ from app.agents.actions.code_graph.ops import (
 from app.agents.actions.code_graph.path import _bfs_edges, constructor_target
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.service import OAuthScopes
-from app.modules.code_graph.build_state import BuildStateStore, graph_status
+from app.modules.code_graph.build_state import BuildStateStore, reported_graph_status
 from app.modules.parsers.code_parser.models import FILLER_KINDS
 
 from ..models import Candidates, GraphEdge, GraphNode
@@ -199,7 +199,8 @@ class CodeSource:
         states = []
         for group_id in sorted(g for g in group_ids if g):
             try:
-                states.append(graph_status(await store.read(self._org_id, group_id)).value)
+                state = await store.read(self._org_id, group_id)
+                states.append((await reported_graph_status(self._graph, self._org_id, group_id, state)).value)
             except Exception:  # a build state we cannot read must not fail a read of the graph
                 states.append("unknown")
         # A status this ranking does not know is the least ready one: a reader is never told "ready" by an omission.

@@ -432,6 +432,11 @@ class CodeGraphMixin(PgBase):
     async def has_nodes_by_filters(self, collection: str, filters: dict[str, Any] | None = None, in_filters: dict[str, list[Any]] | None = None,
                                    transaction: str | None = None) -> bool:
         org = current_org_id()
+        if (group := _records_by_group(collection, filters, in_filters)) is not None:
+            # Whether a repository is still indexing, asked by every code-graph answer: the generic statement below reads every record of the org when
+            # none matches. The count reads the group's index entries at those statuses only.
+            return bool(await self._q(lambda tx: tx.fetchval(
+                "/* pipeshub:graph.records_count_by_group */ SELECT graph.records_count_by_group($1, $2, $3) > 0", *group), transaction))
         keys, vals, ins = _filters(filters, in_filters)
         return bool(await self._q(lambda tx: tx.fetchval("""/* pipeshub:graph.has_nodes_by_filters */ SELECT EXISTS (SELECT 1 FROM graph.nodes n
             WHERE n.org_id = $1 AND n.coll = $2
