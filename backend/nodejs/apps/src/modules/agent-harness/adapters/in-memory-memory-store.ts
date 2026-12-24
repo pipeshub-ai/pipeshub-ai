@@ -150,6 +150,11 @@ export class InMemoryMemoryStore implements MemoryStore, MemoryEraser {
             filter.scopes.includes(entry.scope)) &&
           (filter.statuses === undefined ||
             filter.statuses.includes(entry.status)) &&
+          (filter.current !== true || isCurrent(entry)) &&
+          (filter.sessionOf === undefined ||
+            entry.scope !== 'session' ||
+            (filter.sessionOf !== null &&
+              entry.sessionId === filter.sessionOf)) &&
           (filter.after === undefined ||
             entry.createdAt < filter.after.createdAt ||
             (entry.createdAt === filter.after.createdAt &&

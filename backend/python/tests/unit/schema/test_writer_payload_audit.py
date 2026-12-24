@@ -369,7 +369,7 @@ def test_literal_edge_keys_values_and_required_match_the_edge_schema(site: Site)
 # --------------------------------------------------------------------------- record converters
 
 
-def _converter_literals() -> list[tuple[str, str, str, frozenset[str]]]:
+def _converter_literals() -> list[tuple[str, str, str, frozenset[str] | None]]:
     """(class, method, collection, keys) for each ``to_arango_*`` that returns one dict literal."""
     collection_of = {
         ("FileRecord", "to_arango_record"): "files",
@@ -407,10 +407,30 @@ def _converter_literals() -> list[tuple[str, str, str, frozenset[str]]]:
                 named = {n.value.id for n in ast.walk(fn) if isinstance(n, ast.Return) and isinstance(n.value, ast.Name)}
                 returns += [n.value for n in ast.walk(fn) if isinstance(n, ast.Assign) and isinstance(n.value, ast.Dict)
                             and [getattr(t, "id", None) for t in n.targets] in ([x] for x in named)]
-                if len(returns) == 1 and all(isinstance(k, ast.Constant) for k in returns[0].keys):
-                    keys = frozenset(k.value for k in returns[0].keys if isinstance(k, ast.Constant))
-                    out.append((cls.name, fn.name, collection_of[(cls.name, fn.name)], keys))
+                if len(returns) == 1:
+                    out.append((cls.name, fn.name, collection_of[(cls.name, fn.name)], _literal_keys(returns[0])))
     return out
+
+
+def _literal_keys(node: ast.expr) -> frozenset[str] | None:
+    """The keys a dict literal writes, through ``**`` spreads of dict literals and conditionals; None when one cannot be read."""
+    if isinstance(node, ast.IfExp):
+        body, orelse = _literal_keys(node.body), _literal_keys(node.orelse)
+        return None if body is None or orelse is None else body | orelse
+    if not isinstance(node, ast.Dict):
+        return None
+    keys: set[str] = set()
+    for key, value in zip(node.keys, node.values):
+        if key is None:
+            spread = _literal_keys(value)
+            if spread is None:
+                return None
+            keys |= spread
+        elif isinstance(key, ast.Constant):
+            keys.add(key.value)
+        else:
+            return None
+    return frozenset(keys)
 
 
 _CONVERTERS = _converter_literals()
@@ -418,6 +438,24 @@ _CONVERTERS = _converter_literals()
 
 def test_the_converter_scan_reads_the_record_types() -> None:
     assert len(_CONVERTERS) >= 18
+    # A converter whose keys the scan cannot read fails here instead of passing the key audit unchecked.
+    assert [c[:2] for c in _CONVERTERS if c[3] is None] == []
+
+
+@pytest.mark.parametrize(
+    "source,keys",
+    [
+        ("{'a': 1, **({'b': 1} if c else {})}", {"a", "b"}),
+        ("{'a': 1, **({'b': 1} if c else {'d': 1} if e else {})}", {"a", "b", "d"}),
+        ("{'a': 1, **dict(b=1)}", None),
+        ("{'a': 1, **other}", None),
+        ("{'a': 1, **({'b': 1} if c else other)}", None),
+        ("{'a': 1, name: 2}", None),
+    ],
+)
+def test_the_converter_scan_reads_every_key_or_reports_it_cannot(source: str, keys: set[str] | None) -> None:
+    node = ast.parse(source, mode="eval").body
+    assert _literal_keys(node) == (None if keys is None else frozenset(keys))
 
 
 @pytest.mark.parametrize(
@@ -426,10 +464,11 @@ def test_the_converter_scan_reads_the_record_types() -> None:
     ids=[f"{c[0]}.{c[1]}" for c in _CONVERTERS if c[0] != "MeetingRecord"],
 )
 def test_a_converter_emits_only_keys_its_collection_schema_declares(
-    cls: str, method: str, collection: str, keys: frozenset[str]
+    cls: str, method: str, collection: str, keys: frozenset[str] | None
 ) -> None:
     schema = _node_schema(collection)
     assert schema is not None
+    assert keys is not None, "the scan cannot read every key this converter writes"
     assert _undeclared(schema, set(keys)) == []
 
 
@@ -700,6 +739,9 @@ _AUDITED_CYPHER_WRITERS = frozenset({
     # hard_delete_agent: only the matchLock flag, set and removed within one statement to lock the toolsets, MCP servers and tools it
     # may delete; no caller payload, nothing kept (the statement otherwise deletes)
     'hard_delete_agent',
+    # set_connector_declaration: sets one string on the connector's app node (connectorDeclaration, a string in the app schema), validated by
+    # the connector before the call; no record field
+    'set_connector_declaration',
     # reap_stale_external_app_relations: sets each flagged user-app edge's isExternalUser to the value it already holds (true), only to take
     # the edge's write lock before the grants are read, then deletes the stale edges and the people they stranded; no caller payload
     'reap_stale_external_app_relations',

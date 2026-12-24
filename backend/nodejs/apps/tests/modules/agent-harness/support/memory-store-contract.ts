@@ -7,6 +7,7 @@ import { MemoryEntry, UNACCEPTED_STATUSES } from '../../../../src/modules/agent-
 import { tombstoneFor } from '../../../../src/modules/agent-harness/domain/memory-tombstones';
 import {
   MemoryEraser,
+  MemoryFilter,
   MemoryStore,
 } from '../../../../src/modules/agent-harness/ports/memory-store';
 
@@ -363,6 +364,24 @@ export function describeMemoryStoreContract(
       expect(await edit(gone, { currentHead: 'mem_head' }, 96)).to.equal(null);
       expect(await edit(gone, null, 97)).to.equal(null);
       expect(await edit(gone, { currentHead: null }, 98)).to.deep.include({ content: 'edited 98' });
+    });
+
+    it('a list can leave out replaced memories and other conversations\' own ones', async () => {
+      const user = memoryFixture({ ownerId: 'erin', scope: 'user', createdAt: 10 });
+      const here = memoryFixture({ ownerId: 'erin', scope: 'session', sessionId: 'ses-here', createdAt: 9 });
+      const there = memoryFixture({ ownerId: 'erin', scope: 'session', sessionId: 'ses-there', createdAt: 8 });
+      const replaced = memoryFixture({ ownerId: 'erin', scope: 'user', supersededBy: 'mem_x', createdAt: 7 });
+      for (const entry of [user, here, there, replaced]) await store.propose(entry);
+      const ids = async (extra: Partial<MemoryFilter>) =>
+        (await store.list(MEMORY_ORG, { ownerId: 'erin', limit: 10, ...extra })).map((m) => m.memoryId);
+      expect(await ids({})).to.deep.equal([user, here, there, replaced].map((m) => m.memoryId));
+      expect(await ids({ current: true })).to.deep.equal([user, here, there].map((m) => m.memoryId));
+      expect(await ids({ sessionOf: 'ses-here' })).to.deep.equal([user, here, replaced].map((m) => m.memoryId));
+      expect(await ids({ sessionOf: null })).to.deep.equal([user, replaced].map((m) => m.memoryId));
+      expect(await ids({ current: true, sessionOf: 'ses-here', limit: 2 })).to.deep.equal([user, here].map((m) => m.memoryId));
+      expect(
+        await ids({ current: true, sessionOf: 'ses-here', after: { createdAt: user.createdAt, memoryId: user.memoryId } }),
+      ).to.deep.equal([here.memoryId]);
     });
 
     it('MS-4: byIds answers the org\'s named memories only', async () => {

@@ -18,6 +18,13 @@ export interface MemoryFilter {
   scopes?: readonly MemoryScope[];
   statuses?: readonly MemoryStatus[];
   runId?: string;
+  /** Only memories no accepted correction replaced (`supersededBy` null), so replaced ones never use up `limit`. */
+  current?: true;
+  /**
+   * `session` memories only of this conversation; null keeps none of them, while omitting it keeps every
+   * conversation's. Pass null, never undefined, for a run with no conversation. Other scopes are unaffected.
+   */
+  sessionOf?: string | null;
   /** Only memories after this one in the list's order (newest first, ties by id): the next page. */
   after?: { createdAt: number; memoryId: string };
   limit: number;

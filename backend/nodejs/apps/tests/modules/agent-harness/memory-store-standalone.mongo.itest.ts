@@ -251,6 +251,34 @@ describe('governed memory on a MongoDB without transactions', function () {
         ).to.equal(0);
       });
 
+      it('a list of current memories repairs a move that died: given back, or left out without using up the limit', async () => {
+        const later = new MongoMemoryStore({
+          transactions: false,
+          repairAfterMs: 0,
+        });
+        const current = async (limit: number) =>
+          (
+            await later.list(memoryFixture().orgId, {
+              statuses: ['accepted'],
+              current: true,
+              limit,
+            })
+          ).map((m) => m.memoryId);
+        const { old, fix } = await pair();
+        crashAccepting();
+        await outcome(accept(fix, old.memoryId));
+        sinon.restore();
+        expect(await current(10)).to.deep.equal([old.memoryId]);
+
+        // Accepted, but the stamp stayed: the replaced memory, the newest here, must not take the only place.
+        await accept(fix, old.memoryId);
+        await AgentMemoryModel.updateOne(
+          { memoryId: old.memoryId },
+          { $set: { retiringSince: 1, createdAt: fix.createdAt + 1_000 } },
+        );
+        expect(await current(1)).to.deep.equal([fix.memoryId]);
+      });
+
       it('giving the old memory back: a crash after the correction moved gives it back on the next read', async () => {
         const { old, fix } = await pair();
         expect(await accept(fix, old.memoryId)).to.deep.include({

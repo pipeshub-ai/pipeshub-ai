@@ -5,6 +5,7 @@ import {
   CorrectionPrecondition,
   correctionPreconditionOf,
   definedOf,
+  isCurrent,
   MemoryEntry,
   MemoryPrecondition,
   MemoryStatus,
@@ -132,6 +133,27 @@ export class MongoMemoryStore implements MemoryStore, MemoryEraser {
     if (filter.statuses !== undefined) {
       query.status = { $in: [...filter.statuses] };
     }
+    const all: QueryFilter<MemoryDocument>[] = [];
+    if (filter.current === true) {
+      // A move that died left its memory hidden and maybe still current: read it too, so `settled` finishes it.
+      all.push({
+        $or: [
+          { supersededBy: null },
+          { retiringSince: { $lte: Date.now() - this.repairAfterMs } },
+        ],
+      });
+    }
+    if (filter.sessionOf !== undefined) {
+      all.push({
+        $or: [
+          { scope: { $ne: 'session' } },
+          ...(filter.sessionOf !== null
+            ? [{ sessionId: filter.sessionOf }]
+            : []),
+        ],
+      });
+    }
+    if (all.length > 0) query.$and = all;
     if (filter.after !== undefined) {
       query.$or = [
         { createdAt: { $lt: filter.after.createdAt } },
@@ -145,7 +167,11 @@ export class MongoMemoryStore implements MemoryStore, MemoryEraser {
       .sort({ createdAt: -1, memoryId: 1 })
       .limit(filter.limit)
       .lean();
-    return this.settled(stored);
+    const entries = await this.settled(stored);
+    // One settled as replaced took a place in the limit. Its move is finished, so the next read leaves it out.
+    return filter.current === true && !entries.every(isCurrent)
+      ? this.list(orgId, filter)
+      : entries;
   }
 
   /**
