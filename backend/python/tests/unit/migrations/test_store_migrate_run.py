@@ -55,3 +55,34 @@ async def test_a_pooled_migrate_url_is_refused_and_its_connection_dropped() -> N
 def test_the_jobs_store_implements_the_run_store_port() -> None:
     for name in ("attach", "save", "finish", "close"):
         assert inspect.signature(getattr(JobsRunStore, name)) == inspect.signature(getattr(RunStore, name)), name
+
+
+async def test_the_watchdog_fires_while_a_stalled_write_holds_the_connection() -> None:
+    import asyncio
+
+    store = JobsRunStore("postgresql://db/db")
+    store._con = _PooledConnection()
+    lost = asyncio.Event()
+    await store._io.acquire()                         # a save that never returns keeps the connection
+    try:
+        await asyncio.wait_for(store.watch(on_lost=lost.set, every=0.05), timeout=3)
+    finally:
+        store._io.release()
+    assert lost.is_set()
+
+
+def test_the_fail_stop_exits_even_when_stderr_is_gone(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.migrations.store_migrate import run as run_mod
+
+    class _Closed:
+        def write(self, _s: str) -> int:
+            raise BrokenPipeError
+
+        def flush(self) -> None:
+            raise BrokenPipeError
+
+    codes: list[int] = []
+    monkeypatch.setattr(run_mod.sys, "stderr", _Closed())
+    monkeypatch.setattr(run_mod.os, "_exit", codes.append)
+    run_mod._fail_stop()
+    assert codes == [run_mod.EX_TEMPFAIL]

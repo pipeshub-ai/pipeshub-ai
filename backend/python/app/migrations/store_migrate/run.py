@@ -107,9 +107,13 @@ class RunStore(Protocol):
 
 
 def _fail_stop() -> None:
-    sys.stderr.write(json.dumps({"event": "store_migrate.leadership_lost"}) + "\n")
-    sys.stderr.flush()
-    os._exit(EX_TEMPFAIL)
+    try:
+        sys.stderr.write(json.dumps({"event": "store_migrate.leadership_lost"}) + "\n")
+        sys.stderr.flush()
+    except (OSError, ValueError):                     # a closed or broken stderr must not keep a lost leader running
+        pass
+    finally:
+        os._exit(EX_TEMPFAIL)
 
 
 class JobsRunStore:
@@ -202,8 +206,9 @@ class JobsRunStore:
         while True:
             await asyncio.sleep(every)
             try:
-                async with self._io:
-                    held = await asyncio.wait_for((await self._c()).fetchval(_IS_HELD, RUN_LOCK), timeout=max(every, 1.0))
+                async with asyncio.timeout(max(every, 1.0)):    # a write stalled on the connection counts as lost too
+                    async with self._io:
+                        held = await (await self._c()).fetchval(_IS_HELD, RUN_LOCK)
             except (asyncpg.PostgresError, asyncpg.InterfaceError, ConnectionError, OSError, TimeoutError):
                 held = False
             if not held:
