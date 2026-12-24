@@ -29,137 +29,60 @@ DEFAULT_TTL_HOURS = 1
 DEFAULT_INTERVAL_MINUTES = 30
 
 _cleanup_task: asyncio.Task | None = None
-# Cap per sweep — this is a slow-drip repair path (a rare failure mode),
-# not a bulk migration; an unbounded scan could stall the cleanup loop.
-_MAX_RECONCILE_PER_SWEEP = 200
+# A slow-drip repair path (a rare failure mode), not a bulk migration: one sweep reads at most this many marked records,
+# a page at a time in key order, and the next sweep resumes after the last one read.
+_RECONCILE_PAGE = 200
+_MAX_RECONCILE_ROWS_PER_SWEEP = 2000
+# The key an org's next sweep resumes after, set only when a sweep stopped at its row bound or on a failed read: markers
+# that keep failing never hold the ones behind them back. A short page ends a round, and the next sweep starts over.
+_reconcile_after: dict[str, str] = {}
 
 
 async def reconcile_pending_artifacts(graph_provider: Any, blob_store: Any, org_id: str) -> int:
-    """Repair the artifacts of ``org_id`` left in `PENDING_RECONCILE` by `VersionManager.add_version`
-    — the blob write for a version bump succeeded, but a graph write after it
-    failed, so the `artifacts` doc still shows the OLD hash/size/bookkeeping.
-    The blob layer's `versionHistory` is the ground truth here (the write DID
-    happen), so this pass:
-
-    1. Finds the org's `records` docs with `reason == PENDING_RECONCILE_REASON`.
-    2. Re-downloads the CURRENT bytes for that artifact's document and
-       re-hashes them (the graph never got the new hash, and there is no
-       other authoritative source for it).
-    3. Completes the version the failed bump was making: the marker wrote it
-       to `records.version`. A marker written before it carried the version
-       leaves the last completed one there instead (version 1, or one recorded
-       at an older storage index), which is then bumped by one. Stamps that
-       version's `versions` entry at the latest storage index, replacing any
-       entry a cut-short repair left, so a re-run changes nothing. The entry names the
-       run the marker carries (`PENDING_VERSION_RUN_KEY`) and the record's type, as
-       `add_version` would have: erasing that run then finds this version.
-    4. Clears `reason` only after both graph writes succeed, so a second
-       failure leaves the marker in place for the next sweep instead of
-       silently giving up.
-
-    Best-effort: assumes no OTHER version bump raced in between the
-    original failure and this reconcile (writes to one artifact are not
-    expected to be concurrent in practice — see `fix-version-races`).
-    Returns the number of artifacts successfully reconciled.
-    """
+    """Repair ``org_id``'s artifacts left `PENDING_RECONCILE` by `VersionManager.add_version` (see
+    `complete_pending_version`), reading the marked records a page at a time in key order. Returns how many were
+    repaired; a record that fails is logged and left marked for a later sweep."""
     from app.config.constants.arangodb import CollectionNames
-    from app.models.entities import (
-        ARTIFACT_VERSION_RUN_KEY,
-        deserialize_artifact_versions,
-        serialize_artifact_versions,
-    )
     from app.services.artifact_registry.versioning import (
         PENDING_RECONCILE_REASON,
-        PENDING_VERSION_RUN_KEY,
-        compute_content_hash,
+        complete_pending_version,
     )
 
-
-    try:
-        pending = await graph_provider.get_documents_paginated(
-            CollectionNames.RECORDS.value, skip=0, limit=_MAX_RECONCILE_PER_SWEEP,
-            filters={"reason": PENDING_RECONCILE_REASON, "orgId": org_id},
-        )
-    except Exception:
-        logger.exception("reconcile_pending_artifacts: failed to query PENDING_RECONCILE records")
-        return 0
-
-    reconciled = 0
-    for record in pending:
-        artifact_id = record.get("_key") or record.get("id")
-        document_id = record.get("externalRecordId")
-        if not artifact_id or not document_id:
-            logger.warning(
-                "reconcile_pending_artifacts: skipping malformed PENDING_RECONCILE record: %s",
-                artifact_id or "<unknown>",
-            )
-            continue
-        # Removed with the marker, and only where the marker carries it: this release writes no new field on a record.
-        cleared = {"reason": None, **({PENDING_VERSION_RUN_KEY: None} if PENDING_VERSION_RUN_KEY in record else {})}
+    reconciled = read = 0
+    after = _reconcile_after.pop(org_id, None)
+    while read < _MAX_RECONCILE_ROWS_PER_SWEEP:
+        limit = min(_RECONCILE_PAGE, _MAX_RECONCILE_ROWS_PER_SWEEP - read)
         try:
-            artifact_doc = await graph_provider.get_document(artifact_id, CollectionNames.ARTIFACTS.value)
-            if not artifact_doc:
-                logger.warning(
-                    "reconcile_pending_artifacts: no artifacts doc for %s, clearing stale marker", artifact_id,
-                )
-                await graph_provider.update_node(artifact_id, CollectionNames.RECORDS.value, cleared)
-                continue
-
-            version_history = await blob_store.get_document_version_history(org_id, document_id)
-            if not version_history:
-                continue
-
-            from app.agents.actions.util.blob_staging import fetch_blob_bytes
-
-            content = await fetch_blob_bytes(
-                org_id=org_id, config_service=blob_store.config_service, storage_document_id=document_id,
-            )
-            content_hash = compute_content_hash(content)
-            storage_version = version_history[-1].get("version")
-            versions = deserialize_artifact_versions(artifact_doc.get("versions"))
-
-            new_version = int(record.get("version", 1))
-            recorded = {e.get("registryVersion"): e.get("storageVersion") for e in versions}
-            # No bump makes version 1, and a version recorded at an older index was completed: the marker did not carry the bump.
-            carried = new_version != 1 and recorded.get(new_version, storage_version) == storage_version
-            if not carried:
-                new_version += 1
-            # The writer as add_version records it (present, None for no run, when known): an entry a cut-short repair left
-            # keeps its own, else the marker's.
-            left = next((e for e in versions if e.get("registryVersion") == new_version), {})
-            marked = record.get(PENDING_VERSION_RUN_KEY)
-            if ARTIFACT_VERSION_RUN_KEY in left:
-                run = {ARTIFACT_VERSION_RUN_KEY: left[ARTIFACT_VERSION_RUN_KEY]}
-            else:
-                run = {ARTIFACT_VERSION_RUN_KEY: marked or None} if marked is not None else {}
-            mime_type = record.get("mimeType") if carried else None
-            versions = [e for e in versions if e.get("registryVersion") != new_version]
-            versions.append({
-                "registryVersion": new_version,
-                "storageVersion": storage_version,
-                "contentHash": content_hash,
-                "sizeBytes": len(content),
-                "createdAt": record.get("updatedAtTimestamp"),
-                **({"mimeType": mime_type} if mime_type else {}),
-                **run,
-            })
-
-            await graph_provider.update_node(
-                artifact_id, CollectionNames.ARTIFACTS.value,
-                {"contentHash": content_hash, "sizeInBytes": len(content),
-                 "versions": serialize_artifact_versions(versions) if versions else None,
-                 **({"mimeType": mime_type} if mime_type else {})},
-            )
-            await graph_provider.update_node(
-                artifact_id, CollectionNames.RECORDS.value,
-                {"version": new_version, "sizeInBytes": len(content), "isLatestVersion": True, **cleared},
-            )
-            reconciled += 1
-            logger.info(
-                "reconcile_pending_artifacts: repaired artifact=%s to version=%d", artifact_id, new_version,
+            page = await graph_provider.get_documents_paginated(
+                CollectionNames.RECORDS.value, limit=limit,
+                filters={"reason": PENDING_RECONCILE_REASON, "orgId": org_id},
+                sort_field="_key", after_key=after, raise_on_error=True,
             )
         except Exception:
-            logger.exception("reconcile_pending_artifacts: failed to reconcile artifact=%s", artifact_id)
+            logger.exception("reconcile_pending_artifacts: failed to query PENDING_RECONCILE records")
+            if after is not None:
+                _reconcile_after[org_id] = after
+            return reconciled
+        for record in page:
+            artifact_id = record.get("_key") or record.get("id")
+            if not artifact_id or not record.get("externalRecordId"):
+                logger.warning(
+                    "reconcile_pending_artifacts: skipping malformed PENDING_RECONCILE record: %s",
+                    artifact_id or "<unknown>",
+                )
+                continue
+            try:
+                if await complete_pending_version(
+                    graph_provider=graph_provider, blob_store=blob_store, org_id=org_id, record=record,
+                ):
+                    reconciled += 1
+            except Exception:
+                logger.exception("reconcile_pending_artifacts: failed to reconcile artifact=%s", artifact_id)
+        read += len(page)
+        if len(page) < limit or not page:
+            return reconciled
+        after = str(page[-1].get("_key") or page[-1].get("id"))
+    _reconcile_after[org_id] = after
     return reconciled
 
 

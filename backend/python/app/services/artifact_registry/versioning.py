@@ -55,6 +55,7 @@ __all__ = [
     "VersionMappingNotFoundError",
     "PENDING_RECONCILE_REASON",
     "PENDING_VERSION_RUN_KEY",
+    "complete_pending_version",
     "compute_content_hash",
     "resolve_storage_version",
     "to_metadata",
@@ -219,6 +220,90 @@ async def recover_and_persist_version_mapping(
             "the reconstructed bookkeeping", version, artifact_id, exc_info=True,
         )
     return storage_version
+
+
+async def complete_pending_version(*, graph_provider: Any, blob_store: Any, org_id: str, record: dict[str, Any]) -> bool:
+    """Complete the version bump whose graph write failed after its blob write, on the `records` doc ``record`` that
+    carries `PENDING_RECONCILE_REASON`: the `artifacts` doc still shows the old hash, size and bookkeeping, and the blob
+    layer's `versionHistory` is the ground truth (the write did happen).
+
+    1. Re-downloads the current bytes and re-hashes them (the graph never got the new hash).
+    2. Completes the version the marker carries in `records.version`. A marker written before it carried the version
+       leaves the last completed one there instead (version 1, or one recorded at an older storage index), which is then
+       bumped by one. Stamps that version's `versions` entry at the latest storage index, replacing any entry a
+       cut-short repair left, so a re-run changes nothing. The entry names the run the marker carries
+       (`PENDING_VERSION_RUN_KEY`) and the record's type, as `add_version` would have: erasing that run finds it.
+    3. Writes the artifact, then clears the marker, each only while what it read is unchanged, so a write that lands in
+       between is never overwritten; the marker then stays for a later attempt.
+
+    True once repaired. False when left marked (no storage history yet, or something moved since it was read), or when
+    a stale marker was cleared because the artifact is gone. Raises on a store failure, which leaves the marker.
+    """
+    artifact_id = str(record.get("_key") or record.get("id"))
+    document_id = record.get("externalRecordId")
+    # Removed with the marker, and only where the marker carries it: this release writes no new field on a record.
+    cleared = {"reason": None, **({PENDING_VERSION_RUN_KEY: None} if PENDING_VERSION_RUN_KEY in record else {})}
+    # A failed read raises: an outage is not an artifact that is gone, whose marker would then be dropped.
+    artifact_doc = await graph_provider.get_document(artifact_id, CollectionNames.ARTIFACTS.value, raise_on_error=True)
+    if not artifact_doc:
+        logger.warning("complete_pending_version: no artifacts doc for %s, clearing stale marker", artifact_id)
+        await graph_provider.update_node(artifact_id, CollectionNames.RECORDS.value, cleared)
+        return False
+
+    version_history = await blob_store.get_document_version_history(org_id, document_id)
+    if not version_history:
+        return False
+
+    from app.agents.actions.util.blob_staging import fetch_blob_bytes
+
+    content = await fetch_blob_bytes(org_id=org_id, config_service=blob_store.config_service, storage_document_id=document_id)
+    content_hash = compute_content_hash(content)
+    storage_version = version_history[-1].get("version")
+    versions = deserialize_artifact_versions(artifact_doc.get("versions"))
+
+    new_version = int(record.get("version", 1))
+    recorded = {e.get("registryVersion"): e.get("storageVersion") for e in versions}
+    # No bump makes version 1, and a version recorded at an older index was completed: the marker did not carry the bump.
+    carried = new_version != 1 and recorded.get(new_version, storage_version) == storage_version
+    if not carried:
+        new_version += 1
+    # The writer as add_version records it (present, None for no run, when known): an entry a cut-short repair left
+    # keeps its own, else the marker's.
+    left = next((e for e in versions if e.get("registryVersion") == new_version), {})
+    marked = record.get(PENDING_VERSION_RUN_KEY)
+    if ARTIFACT_VERSION_RUN_KEY in left:
+        run = {ARTIFACT_VERSION_RUN_KEY: left[ARTIFACT_VERSION_RUN_KEY]}
+    else:
+        run = {ARTIFACT_VERSION_RUN_KEY: marked or None} if marked is not None else {}
+    mime_type = record.get("mimeType") if carried else None
+    versions = [e for e in versions if e.get("registryVersion") != new_version]
+    versions.append({
+        "registryVersion": new_version,
+        "storageVersion": storage_version,
+        "contentHash": content_hash,
+        "sizeBytes": len(content),
+        "createdAt": record.get("updatedAtTimestamp"),
+        **({"mimeType": mime_type} if mime_type else {}),
+        **run,
+    })
+
+    if not await graph_provider.update_node_fields_if_match(
+        artifact_id, CollectionNames.ARTIFACTS.value,
+        {"contentHash": content_hash, "sizeInBytes": len(content), "versions": serialize_artifact_versions(versions),
+         **({"mimeType": mime_type} if mime_type else {})},
+        {"contentHash": artifact_doc.get("contentHash"), "versions": artifact_doc.get("versions")},
+    ):
+        logger.warning("complete_pending_version: artifact %s changed while it was repaired, left for a later pass", artifact_id)
+        return False
+    if not await graph_provider.update_node_fields_if_match(
+        artifact_id, CollectionNames.RECORDS.value,
+        {"version": new_version, "sizeInBytes": len(content), "isLatestVersion": True, **cleared},
+        {"version": record.get("version"), "reason": PENDING_RECONCILE_REASON},
+    ):
+        logger.warning("complete_pending_version: record %s changed while it was repaired, left for a later pass", artifact_id)
+        return False
+    logger.info("complete_pending_version: repaired artifact=%s to version=%d", artifact_id, new_version)
+    return True
 
 
 class VersionManager:
@@ -408,6 +493,8 @@ class VersionManager:
         if writer == "actor":
             writer = ArtifactVersionWriter(run_id=actor.run_id)
         record = await self._access.authorize_write(actor, artifact_id)
+        if record.get("reason") == PENDING_RECONCILE_REASON:
+            record = await self._complete_pending(actor, artifact_id, record)
         artifact_doc = await self._graph_provider.get_document(artifact_id, CollectionNames.ARTIFACTS.value)
         if not artifact_doc:
             from .access import ArtifactNotFoundError
@@ -506,6 +593,23 @@ class VersionManager:
         )
         logger.info("Artifact %s bumped to version %d by user=%s", artifact_id, new_version, actor.user_id)
         return version, to_metadata_from_docs(record, artifact_doc)
+
+    async def _complete_pending(self, actor: Actor, artifact_id: str, record: dict[str, Any]) -> dict[str, Any]:
+        """The record after completing the bump its marker carries, as the cleanup sweep does. A bump on top of it would
+        build on bookkeeping that lacks that version and never complete it; one that cannot be completed yet is refused
+        as a conflict, which the caller retries."""
+        try:
+            await complete_pending_version(
+                graph_provider=self._graph_provider, blob_store=self._blob_store, org_id=actor.org_id, record=record,
+            )
+        except Exception as exc:
+            raise VersionConflictError(
+                f"Artifact {artifact_id} has a version still being recorded — retry shortly."
+            ) from exc
+        record = await self._access.authorize_write(actor, artifact_id)
+        if record.get("reason") == PENDING_RECONCILE_REASON:
+            raise VersionConflictError(f"Artifact {artifact_id} has a version still being recorded — retry shortly.")
+        return record
 
     @staticmethod
     def _append_version_bookkeeping(

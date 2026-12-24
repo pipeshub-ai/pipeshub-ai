@@ -214,8 +214,9 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/artifact_registry/erasure.py', 'dict', 'DRAFT_DISCARDED_REASON'): 1,
     ('services/artifact_registry/registry.py', 'dict', 'DRAFT_DISCARDED_REASON'): 1,
     ('services/artifact_registry/registry.py', 'dict', 'reason'): 1,
-    ('services/artifact_registry/versioning.py', 'dict', 'None'): 1,
-    ('services/artifact_registry/versioning.py', 'dict', 'PENDING_RECONCILE_REASON'): 1,
+    # a bump clears the reconcile marker, and so does its repair (complete_pending_version), whose own write expects it
+    ('services/artifact_registry/versioning.py', 'dict', 'None'): 2,
+    ('services/artifact_registry/versioning.py', 'dict', 'PENDING_RECONCILE_REASON'): 2,
     ('services/docling/client.py', 'attribute', 'reason'): 1,
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "'Agent not found or no permission'"): 1,
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "'Cannot reindex deleted record'"): 1,
