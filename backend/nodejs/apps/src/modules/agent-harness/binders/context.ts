@@ -9,6 +9,11 @@ import type { StoreSession } from '../../../libs/repositories/agent-harness/dura
 import type { JournalTail } from '../ports/journal-tail';
 import type { HarnessAdmissionStore } from '../../../libs/repositories/agent-harness/run-admission-store';
 import { RunKeyDigest } from '../domain/run-key-digest';
+import { PERSONAL_MEMORY } from '../domain/memory';
+import {
+  AGENT_HARNESS_MEMORY_SETTINGS,
+  type MemorySettings,
+} from '../ports/memory-store';
 
 /**
  * What every binder shares: the stores composition builds once per call, so
@@ -41,3 +46,11 @@ export const boundOrNull = <T>(
   container: interfaces.Container,
   token: interfaces.ServiceIdentifier<T>,
 ): T | null => (container.isBound(token) ? container.get<T>(token) : null);
+
+/** The org memory policy an edition binds; unbound, every org runs under `PERSONAL_MEMORY`. One default for every reader. */
+export const memorySettingsOf = (
+  container: interfaces.Container,
+): MemorySettings =>
+  boundOrNull<MemorySettings>(container, AGENT_HARNESS_MEMORY_SETTINGS) ?? {
+    read: () => Promise.resolve(PERSONAL_MEMORY),
+  };

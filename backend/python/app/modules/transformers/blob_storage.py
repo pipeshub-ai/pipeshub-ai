@@ -4296,6 +4296,12 @@ class BlobStorage(Transformer):
         version_query = f"?version={version}" if version is not None else ""
         return f"{public_base_url}{Routes.KB_STREAM_RECORD.value.format(recordId=record_id)}{version_query}"
 
+    async def get_record_page_url(self, record_id: str) -> str:
+        """Link to the record's page in the app, for a person to open: the page reads the record with the viewer's
+        own sign-in, so it shows only to people with access, and offers the download. The stream route above needs a
+        bearer header, which a link a person clicks never sends."""
+        return f"{await self._get_public_download_base_url()}/record/{record_id}"
+
     async def read_binary_from_storage(
         self,
         org_id: str,

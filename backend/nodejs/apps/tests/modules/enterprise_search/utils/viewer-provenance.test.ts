@@ -36,7 +36,7 @@ const PROV_OK = {
 const SECRET_PROV = { location: ['Secret folder'], author: { id: 'u-x', name: 'Hidden Person', isCurrentUser: false } }
 
 const cite = (id: string, recordId: string) => ({
-  citationId: { _id: id, content: `text of ${recordId}`, chunkIndex: 1, metadata: { recordId, recordName: `${recordId}.pdf`, orgId: ORG } },
+  citationId: { _id: id, content: `text of ${recordId}`, chunkIndex: 1, metadata: { recordId, recordName: `${recordId}.pdf`, connector: 'BOX', orgId: ORG } },
 })
 /** Another person's question turn: per-record redaction shows there (an answer would be hidden whole). */
 const peerTurn = () => ({ messageType: 'user_query', senderId: OWNER, content: 'q', citations: [cite('c1', 'rec-ok'), cite('c2', 'rec-no')] })
