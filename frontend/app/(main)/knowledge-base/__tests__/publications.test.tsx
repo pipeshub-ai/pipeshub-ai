@@ -9,6 +9,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { Theme } from '@radix-ui/themes';
 import { apiClient } from '@/lib/api';
 import { i18n } from '@/lib/i18n';
+import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 import { nodeRefusal } from '@/workspace/harness-ui/__tests__/fake-refusal';
 import { canPublishCollection } from '../publications/api';
 import { expiryFromDate, PublicationsPanel } from '../publications/publications-panel';
@@ -62,6 +63,7 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
+  useFeatureFlagsStore.setState({ agentHarness: { harnessOn: true } as never });
   list = [publication(), publication({ id: 'pub-2', audience: { userIds: [], teamIds: ['t-sales'], org: false }, mode: 'full', revokedAt: Date.UTC(2026, 9, 2) })];
   listFailure = null;
   createFailure = null;
@@ -123,6 +125,16 @@ describe('PublicationsPanel', () => {
     list = [];
     renderPanel();
     expect(await screen.findByText('This collection is not published to anyone.')).toBeTruthy();
+  });
+
+  it('with the harness off, publications are listed and can be revoked, and nothing offers a new one', async () => {
+    useFeatureFlagsStore.setState({ agentHarness: null });
+    renderPanel();
+    const [first] = await items();
+    expect(screen.queryByRole('group', { name: 'Publish to more people' })).toBeNull();
+    fireEvent.click(within(first).getByRole('button', { name: 'Revoke' }));
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Revoke' }));
+    await waitFor(() => expect(del).toHaveBeenCalledWith('/api/v1/agent-harness/publications/pub-1', expect.anything()));
   });
 
   it('KP-3: publishing sends the audience, the mode and the expiry; an empty audience cannot be published', async () => {

@@ -1086,6 +1086,11 @@ export class Application {
     // guard; each request answers 404 while the org's Labs scheduled runs is off.
     this.app.use(SCHEDULES_PREFIX, createScheduleRouter(this.esAgentContainer));
     this.app.use(TRIGGERS_PREFIX, createTriggerRouter(this.esAgentContainer));
+    // Ahead of the guard too: a publication can be listed and revoked whatever the harness switch says.
+    this.app.use(
+      PUBLICATIONS_PREFIX,
+      createPublicationRouter(this.esAgentContainer, { existingOnly: true }),
+    );
     this.app.use(AGENT_HARNESS_API_PREFIX, harnessNamespaceWhileOff());
     this.app.use(AGENT_HARNESS_INTERNAL_PREFIX, internalRoutesElsewhere());
     if (internalListenerWanted()) {

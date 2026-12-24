@@ -102126,7 +102126,7 @@ paths:
         its records as well as what they can open themselves; a service-account agent answers each caller only
         from what that caller can read or was published to them. Only an owner of the container or an org admin
         may publish, decided from the caller's own credential (the org and the publisher are never read from the
-        body). Labs `ENABLE_KNOWLEDGE_PUBLICATIONS` must be on.
+        body). Labs `ENABLE_KNOWLEDGE_PUBLICATIONS` and the agent harness must be on.
       security:
         - bearerAuth: []
         - oauth2: [kb:write]
@@ -102152,7 +102152,9 @@ paths:
       tags: [Knowledge Base]
       summary: List a container's publications
       operationId: listKnowledgePublications
-      description: Every publication of the container, revoked ones included (audit), for its owners and org admins.
+      description: |
+        Every publication of the container, revoked ones included (audit), for its owners and org admins. Served
+        whatever the agent harness switch says.
       security:
         - bearerAuth: []
         - oauth2: [kb:read]
@@ -102188,7 +102190,9 @@ paths:
       tags: [Knowledge Base]
       summary: Revoke a publication
       operationId: revokeKnowledgePublication
-      description: Revoked at once; the next search no longer uses it. The publication is kept with who revoked it and when.
+      description: |
+        Revoked at once; the next search no longer uses it. The publication is kept with who revoked it and when.
+        Served whatever the agent harness switch says.
       security:
         - bearerAuth: []
         - oauth2: [kb:write]
