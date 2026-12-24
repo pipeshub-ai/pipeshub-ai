@@ -1,5 +1,6 @@
 import { Client } from 'pg';
 import { Logger } from '../services/logger.service';
+import { notePlaintext } from './pool';
 
 /**
  * The one LISTEN connection of this process (per URL). LISTEN needs a session, so it never goes through the unit of work or a
@@ -30,6 +31,7 @@ export class ListenHub {
   static forUrl(url: string): ListenHub {
     let hub = ListenHub.hubs.get(url);
     if (hub === undefined) {
+      notePlaintext('the LISTEN connection', url);
       hub = new ListenHub(url);
       ListenHub.hubs.set(url, hub);
     }
