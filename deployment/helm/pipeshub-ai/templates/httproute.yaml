@@ -7,14 +7,18 @@
 {{- end }}
 {{- end -}}
 {{- range $parentRefs }}
-{{- if or (not (or .sectionName .port)) (eq (toString .port) "80") }}
+{{- if or (not (or .sectionName .port)) (eq (toString .port) "80") (eq (toString .sectionName) "http") }}
 {{- fail "httpRoute.parentRefs: give each entry the sectionName (or port) of the Gateway's HTTPS listener. Without it the route also attaches to the port 80 listener and serves sign-in over plain HTTP." }}
 {{- end }}
 {{- end -}}
 {{- $fullname := include "pipeshub-ai.fullname" . -}}
 {{- $routes := list (dict "name" $fullname "port" 3001 "hostnames" .Values.httpRoute.hostnames) -}}
 {{- with .Values.httpRoute.connectorHostnames -}}
-{{- $routes = append $routes (dict "name" (printf "%s-connector" ($fullname | trunc 53 | trimSuffix "-")) "port" 8088 "hostnames" .) -}}
+{{- $connector := printf "%s-connector" ($fullname | trunc 53 | trimSuffix "-") -}}
+{{- if eq $connector $fullname }}
+{{- fail (printf "fullnameOverride: %s would name both the app's route and the connector route. Choose a shorter name." $fullname) }}
+{{- end -}}
+{{- $routes = append $routes (dict "name" $connector "port" 8088 "hostnames" .) -}}
 {{- end -}}
 {{- range $routes }}
 ---

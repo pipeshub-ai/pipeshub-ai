@@ -252,11 +252,13 @@ gcloud container clusters update "$CLUSTER" --region "$REGION" --update-addons=B
 gcloud beta container backup-restore backup-plans create pipeshub-daily \
   --project="$PROJECT_ID" --location="$REGION" \
   --cluster="projects/${PROJECT_ID}/locations/${REGION}/clusters/${CLUSTER}" \
-  --all-namespaces --include-secrets --include-volume-data \
+  --all-namespaces --include-secrets --include-volume-data --permissive-mode \
   --cron-schedule="0 3 * * *" --backup-retain-days=30
 ```
 
-It does **not** copy the data on Filestore. Back that up separately, and on a schedule of your own:
+`--permissive-mode` is needed here: without it, [every backup fails](https://docs.cloud.google.com/kubernetes-engine/docs/add-on/backup-for-gke/how-to/handle-filestore-volumes), because the app's volume is on Filestore. It also means that other problems no longer fail the backup, so check a finished backup and test a restore.
+
+The plan does **not** copy the data on Filestore. Back that up separately, and on a schedule of your own:
 
 ```bash
 HANDLE="$(kubectl get pv "$(kubectl get pvc -n "$NAMESPACE" pipeshub-ai -o jsonpath='{.spec.volumeName}')" -o jsonpath='{.spec.csi.volumeHandle}')"

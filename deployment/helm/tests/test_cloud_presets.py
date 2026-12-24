@@ -127,12 +127,26 @@ class GatewayTemplates(ChartBuilt):
 
     def test_a_route_never_attaches_to_the_plain_http_listener(self) -> None:
         for refs in ('[{"name":"pipeshub-gateway"}]', '[{"name":"g","sectionName":"https"},{"name":"g2"}]',
-                     '[{"name":"g","port":80}]'):
+                     '[{"name":"g","port":80}]', '[{"name":"g","sectionName":"http"}]'):
             with self.subTest(refs=refs):
                 out = helm("-f", str(CHART / "values-gke.yaml"), *OPERATOR, "--set-json", f"httpRoute.parentRefs={refs}")
                 self.assertNotEqual(out.returncode, 0)
                 self.assertIn("sectionName", out.stderr)
         preset("gke", "--set-json", 'httpRoute.parentRefs=[{"name":"g","port":443}]')
+
+    def test_two_routes_never_get_the_same_name(self) -> None:
+        # 63 characters ending in "-connector": cutting it to make room for the suffix gives the same name back.
+        name = "a" * 53 + "-connector"
+        out = helm("-f", str(CHART / "values-gke.yaml"), *OPERATOR, "--set", f"fullnameOverride={name}",
+                   "--set", "httpRoute.enabled=true", "--set-json", 'httpRoute.connectorHostnames=["c.example.com"]')
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn("fullnameOverride", out.stderr)
+
+    def test_the_gke_backup_plan_survives_the_filestore_volume(self) -> None:
+        # Backup for GKE fails a backup that meets a Filestore volume, unless the plan is permissive.
+        guide = (CHART.parents[2] / "docs" / "deployment" / "gke.md").read_text()
+        (plan,) = re.findall(r"backup-plans create .*?[^\\\\]\n", guide, re.S)
+        self.assertIn("--permissive-mode", plan)
 
     def test_a_name_given_without_braces_is_refused(self) -> None:
         for key in ("hostnames", "connectorHostnames", "parentRefs"):
