@@ -696,7 +696,7 @@ describe('memory parts (MEM-V2 V1.1 PR 3)', () => {
 
       it('gives a lease back that came only after the stop', async () => {
         const released: string[] = [];
-        let grant = (_: boolean): void => undefined;
+        let grant: (held: boolean) => void = () => undefined;
         const r = reconciler({
           lease: {
             ...ALWAYS,

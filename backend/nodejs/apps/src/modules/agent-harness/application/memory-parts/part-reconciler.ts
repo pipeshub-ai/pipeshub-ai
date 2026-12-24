@@ -84,6 +84,11 @@ export class PartReconciler {
     ]).finally(() => clearTimeout(timeUp));
   }
 
+  /** A call, so that a check after an await is not taken for the one before it. */
+  private isStopping(): boolean {
+    return this.stopping;
+  }
+
   private async giveUpLease(): Promise<void> {
     await this.deps.lease
       .release(LEASE_NAME, this.deps.holderId)
@@ -108,7 +113,7 @@ export class PartReconciler {
       )
         return null;
       // Taken only after the stop had given it up: nobody else would release it.
-      if (this.stopping) {
+      if (this.isStopping()) {
         await this.giveUpLease();
         return null;
       }
@@ -122,7 +127,7 @@ export class PartReconciler {
       };
       if (only === undefined) total.erasedOrgs = await this.sweepGoneOrgs(orgs);
       for (const orgId of orgs) {
-        if (this.stopping) return total;
+        if (this.isStopping()) return total;
         this.asked.delete(orgId);
         try {
           const r = await forEnumeratedOrg(
@@ -144,7 +149,7 @@ export class PartReconciler {
           );
         }
       }
-      if (this.stopping) return total;
+      if (this.isStopping()) return total;
       this.deps.logger.info(
         'memory_parts.reconciled',
         harnessLogMeta('memory_parts.reconciled', { ...total }),
