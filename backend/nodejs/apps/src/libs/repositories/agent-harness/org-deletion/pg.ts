@@ -59,8 +59,8 @@ export class PgOrgDeletionData implements OrgDeletionData {
     sessionIds: readonly string[],
     toUserId: string,
     tx: Tx,
-  ): Promise<void> {
-    await orgUnit(tx, orgId, { write: true }, () =>
+  ): Promise<string[]> {
+    return orgUnit(tx, orgId, { write: true }, () =>
       getConversationRepository().transferOwners(
         orgId,
         sessionIds,

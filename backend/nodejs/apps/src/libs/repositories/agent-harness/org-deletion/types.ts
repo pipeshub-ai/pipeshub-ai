@@ -19,14 +19,17 @@ export interface OrgDeletionData {
     orgId: string,
     userId: string,
   ): Promise<OwnedForHandover[]>;
-  /** The user's conversations among `sessionIds` become `to`'s (owner and initiator), and `to` no longer holds a share of them, in `tx`. */
+  /**
+   * The user's conversations among `sessionIds` become `to`'s (owner and initiator), and `to` no longer holds a share
+   * of them, in `tx`; the ids this call moved (one another call moved first is not among them).
+   */
   transferConversations(
     orgId: string,
     fromUserId: string,
     sessionIds: readonly string[],
     toUserId: string,
     tx: Tx,
-  ): Promise<void>;
+  ): Promise<string[]>;
   /** The conversations are marked deleted, their erasure asked for at `now`, in `tx`. */
   markConversationsErased(
     orgId: string,

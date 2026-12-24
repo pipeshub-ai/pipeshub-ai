@@ -1133,6 +1133,18 @@ export function describeConversationContract(fx: ConversationFixture): void {
       ]);
     });
 
+    it('listAttachmentsAndCitedRecords says who added a file to a question, where it is noted', async () => {
+      const org = fx.newId(), user = fx.newId(), editor = fx.newId();
+      const s = await open(org, user);
+      const [question] = await repo.appendMessages(s._id, org, [{ ...userMsg('q'), attachments: [{ recordId: 'r1' }] } as NewMessage]);
+      const stored = async () => (await repo.listAttachmentsAndCitedRecords(s._id)).at(-1)!;
+      expect(await stored()).to.not.have.property('filesPutBy');
+      await repo.updateUserQueryContent(question!._id, org, s._id, 'edited', { attachments: ['r1', 'r2'].map((recordId) => ({ recordId, recordName: 'f' })), putBy: editor });
+      // Only the added file is noted: one without a note counts for the question's author.
+      expect((await stored()).filesPutBy!.map(({ recordId, userId }) => ({ recordId, userId }))).to.deep.equal([{ recordId: 'r2', userId: editor }]);
+      expect((await repo.listMessages(s._id, { orgId: org })).pop()!.dto).to.not.have.property('filesPutBy');
+    });
+
     it('replaceMessage keeps id and seq; deleteMessages and appendFeedback', async () => {
       const org = fx.newId(), user = fx.newId();
       const s = await open(org, user);
@@ -2969,7 +2981,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
       const own = await open(org, bob), others = await open(org, bob), live = await open(org, bob);
       await repo.setArchived(CHAT, own._id, org, { by: bob });
       await repo.setArchived(CHAT, others._id, org, { by: eve });
-      expect(await repo.transferOwners(org, [own._id, others._id, live._id], bob, ann)).to.equal(3);
+      expect(await repo.transferOwners(org, [own._id, others._id, live._id], bob, ann)).to.have.members([own._id, others._id, live._id]);
       expect(await repo.findById(own._id)).to.include({ userId: ann, initiator: ann, isArchived: true, archivedBy: ann });
       expect((await repo.findById(others._id))!.archivedBy).to.equal(eve);
       expect((await repo.findById(live._id))!.archivedBy ?? null).to.equal(null);
@@ -2990,11 +3002,11 @@ export function describeConversationContract(fx: ConversationFixture): void {
         return chats.some((c) => c.sessionId === chat._id && c.recordIds.includes(recordId));
       };
 
-      expect(await repo.transferOwners(org, [chat._id], bob, ann)).to.equal(1);
+      expect(await repo.transferOwners(org, [chat._id], bob, ann)).to.deep.equal([chat._id]);
       // Ann's own messages: a file of hers, and ids of Bob's files that were never in the chat.
       await repo.appendMessages(chat._id, org, [att('ann-1'), att('bob-3'), await citing('bob-4')]);
       for (const again of [false, true]) {
-        if (again) expect(await repo.transferOwners(org, [chat._id], ann, eve)).to.equal(1);
+        if (again) expect(await repo.transferOwners(org, [chat._id], ann, eve)).to.deep.equal([chat._id]);
         expect(await holds(bob, 'bob-1'), 'attached').to.equal(true);
         expect(await holds(bob, 'bob-2'), 'cited').to.equal(true);
         expect(await holds(bob, 'made', chat._id), 'made in it').to.equal(true);
@@ -3789,8 +3801,10 @@ export function describeConversationContract(fx: ConversationFixture): void {
         ].sort((a, b) => a.sessionId.localeCompare(b.sessionId)),
       );
       expect(await repo.listOwnedForHandover(fx.newId(), user)).to.deep.equal([]);
-      expect(await repo.transferOwners(org, [shared._id], reader, admin)).to.equal(0);
-      expect(await repo.transferOwners(org, [shared._id, 'bad'], user, admin)).to.equal(1);
+      expect(await repo.transferOwners(org, [shared._id], reader, admin)).to.deep.equal([]);
+      expect(await repo.transferOwners(org, [shared._id, 'bad'], user, admin)).to.deep.equal([shared._id]);
+      // Moved already: a second transfer names none, so its caller retires and journals nothing again.
+      expect(await repo.transferOwners(org, [shared._id], user, admin)).to.deep.equal([]);
       const moved = await repo.findById(shared._id);
       expect(moved).to.include({ userId: admin, initiator: admin });
       expect((moved!.sharedWith ?? []).map((m) => m.userId)).to.deep.equal([reader]);
@@ -3811,7 +3825,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(archived[0]).to.not.have.property('metadata');
       const agentKey = `agent-${fx.newId()}`;
       const agentChat = await open(org, user, { sessionType: 'agent', agentKey });
-      expect(await repo.transferOwners(org, [agentChat._id], user, admin)).to.equal(1);
+      expect(await repo.transferOwners(org, [agentChat._id], user, admin)).to.deep.equal([agentChat._id]);
       expect(await repo.renameSession(agent(agentKey), agentChat._id, org, 'renamed'), 'renamed').to.include({ title: 'renamed' }).and.not.have.property('metadata');
       await repo.setArchived(agent(agentKey), agentChat._id, org, { by: admin });
       const { groups } = await repo.listArchivedAgentGroups({ orgId: org, userId: admin, deletedAgentKeys: null, agentSkip: 0, agentLimit: 10, chatsPerAgent: 3 });
@@ -3911,6 +3925,42 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(await repo.listCarriedAttachments(org, ['r1'], s._id)).to.deep.equal([]);
       expect(await repo.listCarriedAttachments(fx.newId(), ['r1'])).to.deep.equal([]);
       expect(await repo.listSessionAttachmentRefs(fx.newId(), s._id)).to.deep.equal([]);
+    });
+
+    it('liveOnly counts an upload as carried only while a chat that carries it is live', async () => {
+      const org = fx.newId(), user = fx.newId();
+      const carrying = () => open(org, user, {}, { ...userMsg('q'), attachments: [{ recordId: 'r1' }] });
+      const ending = await carrying(), deleted = await carrying();
+      await repo.softDelete(deleted._id, actor(org, user));
+      expect(await repo.listCarriedAttachments(org, ['r1'], ending._id)).to.deep.equal(['r1']);
+      expect(await repo.listCarriedAttachments(org, ['r1'], ending._id, { liveOnly: true })).to.deep.equal([]);
+      await carrying();
+      expect(await repo.listCarriedAttachments(org, ['r1'], ending._id, { liveOnly: true })).to.deep.equal(['r1']);
+      expect(await repo.listCarriedAttachments(fx.newId(), ['r1'], ending._id, { liveOnly: true })).to.deep.equal([]);
+    });
+
+    it('pages expired temporary chats by (expiresAt, id); deleted, unexpired and ordinary chats are left out', async () => {
+      const org = fx.newId(), user = fx.newId();
+      // Long past, so chats other tests left behind sort after these.
+      const at = (ms: number) => ({ isTemporary: true, expiresAt: new Date(ms) });
+      const tied = [await open(org, user, at(1_000)), await open(org, user, at(1_000))].map((s) => s._id).sort();
+      const last = await open(org, user, at(2_000));
+      const deleted = await open(org, user, at(1_500));
+      await repo.softDelete(deleted._id, actor(org, user));
+      await open(org, user, at(Date.now() + 60_000));
+      await open(org, user);
+      const now = new Date();
+      const ours = async (after: { expiresAt: number; id: string } | null, limit = 10_000) =>
+        (await repo.listExpiredTemporary(now, after, limit)).filter((r) => r.orgId === org);
+      const all = await ours(null);
+      expect(all).to.deep.equal([
+        { id: tied[0], orgId: org, userId: user, expiresAt: 1_000 },
+        { id: tied[1], orgId: org, userId: user, expiresAt: 1_000 },
+        { id: last._id, orgId: org, userId: user, expiresAt: 2_000 },
+      ]);
+      expect((await ours(all[0]!)).map((r) => r.id)).to.deep.equal([tied[1], last._id]);
+      expect((await ours(all[0]!, 1)).map((r) => r.id)).to.deep.equal([tied[1]]);
+      expect(await ours(all[2]!)).to.deep.equal([]);
     });
   });
 

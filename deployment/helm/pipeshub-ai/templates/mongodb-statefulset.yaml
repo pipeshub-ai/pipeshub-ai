@@ -2,6 +2,8 @@
 {{- $name := printf "%s-mongodb" .Release.Name }}
 {{- $headless := printf "%s-headless" $name }}
 {{- $keyName := printf "%s-keyfile" $name }}
+{{- $tls := include "pipeshub-ai.mongodbBuiltinTls" . }}
+{{- $readOnlyRoot := include "pipeshub-ai.storeReadOnlyRoot" (dict "root" .) }}
 {{- $existing := lookup "v1" "Secret" .Release.Namespace $keyName }}
 {{- $key := "" }}
 {{- if $existing }}
@@ -123,20 +125,18 @@ spec:
           imagePullPolicy: {{ .Values.mongodb.builtin.image.pullPolicy }}
           {{- if include "pipeshub-ai.mongodbNonRoot" . }}
           # The copy is made as the mongodb user, so it owns it without a chown.
-          {{- include "pipeshub-ai.restrictedContainer" . | nindent 10 }}
+          {{- include "pipeshub-ai.storeContainerSecurity" (dict "root" . "restricted" true) | nindent 10 }}
           command:
             - /bin/sh
             - -c
-            - rm -f /keyfile/keyfile && cp /secret/keyfile /keyfile/keyfile && chmod 400 /keyfile/keyfile
+            - rm -f /keyfile/keyfile && cp /secret/keyfile /keyfile/keyfile && chmod 400 /keyfile/keyfile{{ if $tls }} && rm -f /keyfile/server.pem && cat /tls-secret/tls.crt /tls-secret/tls.key > /keyfile/server.pem && chmod 400 /keyfile/server.pem{{ end }}
           {{- else }}
           # The pod runs mongod as root, whose entrypoint drops to the mongodb user: the copy is handed to that user.
-          securityContext:
-            runAsUser: 0
-            runAsNonRoot: false
+          {{- include "pipeshub-ai.storeContainerSecurity" (dict "root" . "securityContext" (dict "runAsUser" 0 "runAsNonRoot" false)) | nindent 10 }}
           command:
             - /bin/sh
             - -c
-            - cp /secret/keyfile /keyfile/keyfile && chown 999:999 /keyfile/keyfile && chmod 400 /keyfile/keyfile
+            - cp /secret/keyfile /keyfile/keyfile && chown 999:999 /keyfile/keyfile && chmod 400 /keyfile/keyfile{{ if $tls }} && cat /tls-secret/tls.crt /tls-secret/tls.key > /keyfile/server.pem && chown 999:999 /keyfile/server.pem && chmod 400 /keyfile/server.pem{{ end }}
           {{- end }}
           volumeMounts:
             - name: keyfile-secret
@@ -144,13 +144,17 @@ spec:
               readOnly: true
             - name: keyfile
               mountPath: /keyfile
+            {{- if $tls }}
+            # mongod reads the certificate and its key from one file.
+            - name: mongodb-tls
+              mountPath: /tls-secret
+              readOnly: true
+            {{- end }}
       containers:
         - name: mongodb
           image: {{ include "pipeshub-ai.image" (dict "image" .Values.mongodb.builtin.image "global" .Values.global) | quote }}
           imagePullPolicy: {{ .Values.mongodb.builtin.image.pullPolicy }}
-          {{- if include "pipeshub-ai.mongodbNonRoot" . }}
-          {{- include "pipeshub-ai.restrictedContainer" . | nindent 10 }}
-          {{- end }}
+          {{- include "pipeshub-ai.storeContainerSecurity" (dict "root" . "restricted" (include "pipeshub-ai.mongodbNonRoot" .)) | nindent 10 }}
           ports:
             - name: mongo
               containerPort: 27017
@@ -175,6 +179,9 @@ spec:
               set -euo pipefail
               {{- include "pipeshub-ai.raiseOpenFiles" .Values.mongodb.builtin.openFiles | nindent 14 }}
               common=(--bind_ip_all --replSet {{ .Values.mongodb.replicaSetName | quote }} --keyFile /keyfile/keyfile --wiredTigerCacheSizeGB {{ .Values.mongodb.builtin.cacheSizeGB | quote }})
+              {{- if $tls }}
+              common+=(--tlsMode requireTLS --tlsCertificateKeyFile /keyfile/server.pem --tlsCAFile {{ include "pipeshub-ai.storeTlsCaPath" . | quote }} --tlsAllowConnectionsWithoutCertificates --tlsDisabledProtocols TLS1_0,TLS1_1)
+              {{- end }}
               if [ "${HOSTNAME##*-}" = "0" ]; then
                 exec docker-entrypoint.sh mongod "${common[@]}"
               fi
@@ -184,6 +191,17 @@ spec:
               mountPath: /data/db
             - name: keyfile
               mountPath: /keyfile
+            {{- if $tls }}
+            {{- include "pipeshub-ai.storeTlsMount" . | nindent 12 }}
+            {{- end }}
+            {{- if $readOnlyRoot }}
+            # mongod's socket (/tmp/mongodb-27017.sock) and the entrypoint's first-start config and pid files go to
+            # /tmp; /data/configdb is the image's other volume.
+            - name: tmp
+              mountPath: /tmp
+            - name: configdb
+              mountPath: /data/configdb
+            {{- end }}
           readinessProbe:
             tcpSocket:
               port: mongo
@@ -207,6 +225,19 @@ spec:
             defaultMode: 0400
         - name: keyfile
           emptyDir: {}
+        {{- if $tls }}
+        - name: mongodb-tls
+          secret:
+            secretName: {{ .Values.mongodb.builtin.tls.certSecretName | quote }}
+            defaultMode: 0440
+        {{- include "pipeshub-ai.storeTlsVolume" . | nindent 8 }}
+        {{- end }}
+        {{- if $readOnlyRoot }}
+        - name: tmp
+          emptyDir: {}
+        - name: configdb
+          emptyDir: {}
+        {{- end }}
   volumeClaimTemplates:
     - metadata:
         name: data
@@ -283,18 +314,20 @@ spec:
                   key: mongodb-password
             - name: MONGO_HOST
               value: {{ printf "%s-0.%s.%s.svc.cluster.local" $name $headless .Release.Namespace | quote }}
+            - name: MONGOSH_TLS
+              value: {{ if $tls }}{{ printf "--tls --tlsCAFile %s" (include "pipeshub-ai.storeTlsCaPath" .) | quote }}{{ else }}""{{ end }}
           command:
             - /bin/bash
             - -c
             - |
               set -euo pipefail
               for i in $(seq 1 60); do
-                if mongosh --quiet --host "$MONGO_HOST" --username "$MONGO_USER" --password "$MONGO_PASSWORD" --authenticationDatabase admin --eval 'db.adminCommand({ping:1})' >/dev/null; then
+                if mongosh --quiet $MONGOSH_TLS --host "$MONGO_HOST" --username "$MONGO_USER" --password "$MONGO_PASSWORD" --authenticationDatabase admin --eval 'db.adminCommand({ping:1})' >/dev/null; then
                   break
                 fi
                 sleep 5
               done
-              mongosh --quiet --host "$MONGO_HOST" --username "$MONGO_USER" --password "$MONGO_PASSWORD" --authenticationDatabase admin --eval '
+              mongosh --quiet $MONGOSH_TLS --host "$MONGO_HOST" --username "$MONGO_USER" --password "$MONGO_PASSWORD" --authenticationDatabase admin --eval '
                 const members = [
                 {{- range $i := until (int .Values.mongodb.replicaCount) }}
                   { _id: {{ $i }}, host: "{{ $name }}-{{ $i }}.{{ $headless }}.{{ $.Release.Namespace }}.svc.cluster.local:27017" },
@@ -323,4 +356,12 @@ spec:
                   }
                 }
               '
+          {{- if $tls }}
+          volumeMounts:
+            {{- include "pipeshub-ai.storeTlsMount" . | nindent 12 }}
+          {{- end }}
+      {{- if $tls }}
+      volumes:
+        {{- include "pipeshub-ai.storeTlsVolume" . | nindent 8 }}
+      {{- end }}
 {{- end }}

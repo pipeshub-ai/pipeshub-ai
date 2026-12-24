@@ -62,7 +62,7 @@ def _point(org: str, vrid: str, i: int) -> VectorPoint:
 class _ScopeFilterContract:
     @pytest.fixture
     async def loaded(self, vector_service, monkeypatch):  # noqa: ANN202
-        monkeypatch.setenv("ACL_SCOPE_FIELDS", "true")                 # indexes and mappings of the scope fields are created while the fields are on
+        monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", True)                 # indexes and mappings of the scope fields are created while the fields are on
         svc, col = vector_service, make_collection(vector_service.get_service_name())
         await svc.create_collection(col, make_collection_config())
         for field, schema in (*PAYLOAD_KEYWORD_INDEXES, *SCOPE_KEYWORD_INDEXES, *SCOPE_INTEGER_INDEXES):

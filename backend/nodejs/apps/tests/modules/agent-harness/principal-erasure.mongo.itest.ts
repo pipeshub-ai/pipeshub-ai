@@ -32,6 +32,15 @@ import { SessionParticipantJournal } from '../../../src/modules/agent-harness/ap
 import { ChatSession } from '../../../src/modules/enterprise_search/schema/chat.session.schema';
 import { ChatSessionMessage } from '../../../src/modules/enterprise_search/schema/chat.session.message.schema';
 import { PrincipalDeletionService } from '../../../src/modules/user_management/services/principal-deletion.service';
+import { WorkspaceService } from '../../../src/modules/agent-harness/application/workspace-service';
+import { SessionWorkspaceKeys } from '../../../src/modules/agent-harness/application/session-workspace-keys';
+import { sessionWorkspaceId } from '../../../src/modules/agent-harness/domain/workspace';
+import {
+  MongoWorkspaceKeyStore,
+  MongoWorkspaceRepository,
+  MongoWorkspaceWriterStore,
+} from '../../../src/libs/repositories/agent-harness/workspace/mongo';
+import { dataKeyRing } from './support/data-protection';
 import { Users } from '../../../src/modules/user_management/schema/users.schema';
 import {
   ControlPlaneUserEraser,
@@ -56,6 +65,19 @@ registerHarnessModels([
   AgentScheduleFiringModel,
   AgentScheduleCounterModel,
 ] as unknown as Array<Model<never>>);
+
+const workspaces = new MongoWorkspaceRepository();
+/** The moved conversations' workspaces, reopened by the user job's `owner_workspaces` step. */
+const ownerWorkspaces = () => {
+  const ring = dataKeyRing();
+  return new WorkspaceService({
+    runs: { get: async () => null },
+    repository: workspaces,
+    cipher: ring.cipher,
+    keys: new SessionWorkspaceKeys({ store: new MongoWorkspaceKeyStore(), cipher: ring.cipher }),
+    writers: new MongoWorkspaceWriterStore(),
+  });
+};
 
 /** Collections of the platform, not the harness: the org's and its people's records, and the entity event telling the platform. */
 
@@ -128,6 +150,7 @@ describe('CLEANUP-G2: user deletion on a MongoDB replica set', function () {
       orgSteps: null,
       recorder: new SessionParticipantJournal(rig.w.journal, rig.w.journals),
       unsent: null,
+      ownerWorkspaces: ownerWorkspaces(),
       transaction: inMongoDurableTransaction,
     });
 
@@ -139,6 +162,14 @@ describe('CLEANUP-G2: user deletion on a MongoDB replica set', function () {
 
     const handed = await new PrincipalDeletionService().handOverUser(o.orgId, o.memberId, o.adminId);
     expect(handed).to.deep.equal({ erased: 1, transferred: 1 });
+    // The move and the cut commit together: the moved conversation's workspace is retired for the admin; the
+    // erased private one is not touched.
+    const retired = await workspaces.head(o.orgId, sessionWorkspaceId(sharedOne.sessionId));
+    expect(retired).to.deep.include({ retired: true, principal: o.adminId });
+    const written = retired!.revision;
+    expect(written, 'the seeded conversation has files').to.be.greaterThan(0);
+    expect(await workspaces.manifest(o.orgId, sessionWorkspaceId(sharedOne.sessionId), written)).to.not.equal(null);
+    expect((await workspaces.head(o.orgId, sessionWorkspaceId(privateOne.sessionId)))?.retired ?? false).to.equal(false);
     // The account's own stores, as deleteUser's hooks erase them.
     await o.vault.eraseUser(o.orgId, o.memberId);
     await new MongoScheduleStore().eraseUser(o.orgId, o.memberId);
@@ -146,6 +177,14 @@ describe('CLEANUP-G2: user deletion on a MongoDB replica set', function () {
     expect(await drain(rig, composedWorker(rig), privateOne)).to.equal('completed');
     await runner().tick(Date.now());
     await expectErasedByCensus(rig, privateOne);
+    const reopened = await workspaces.head(o.orgId, sessionWorkspaceId(sharedOne.sessionId));
+    // The previous owner's revision is gone; the admin gets an empty one on top.
+    expect(reopened).to.deep.include({ revision: written + 1, principal: o.adminId });
+    expect(reopened?.retired ?? false).to.equal(false);
+    for (let revision = 1; revision <= written; revision += 1) {
+      expect(await workspaces.manifest(o.orgId, sessionWorkspaceId(sharedOne.sessionId), revision)).to.equal(null);
+    }
+    expect(await workspaces.manifest(o.orgId, sessionWorkspaceId(sharedOne.sessionId), written + 1)).to.not.equal(null);
     expect(await AgentPrincipalErasureModel.countDocuments({})).to.equal(0);
 
     const moved = await ChatSession.findById(sharedOne.sessionId).lean();
@@ -280,6 +319,7 @@ describe('CLEANUP-G2c: a deleted user\'s control-plane data on a MongoDB replica
       recorder: new SessionParticipantJournal(rig.w.journal, rig.w.journals),
       unsent: null,
       controlPlane: new ControlPlaneUserEraser({ installations, bindings, grants }),
+      ownerWorkspaces: ownerWorkspaces(),
       transaction: inMongoDurableTransaction,
     }).tick(Date.now());
     expect(await AgentPrincipalErasureModel.countDocuments({})).to.equal(0);

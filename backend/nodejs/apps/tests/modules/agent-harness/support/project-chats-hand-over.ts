@@ -6,6 +6,8 @@ import { expect } from 'chai';
 import sinon from 'sinon';
 import { randomUUID } from 'node:crypto';
 import { getConversationRepository } from '../../../../src/libs/repositories/conversation';
+import { createPrincipalErasureJobs } from '../../../../src/libs/repositories/agent-harness/principal-erasure';
+import { createWorkspaceRepository } from '../../../../src/libs/repositories/agent-harness/workspace';
 import { getProjectRepository } from '../../../../src/libs/repositories/project';
 import { DefaultConversationGuards } from '../../../../src/modules/enterprise_search/services/conversation/http/default-conversation-guards';
 import { filesReadableThroughChats } from '../../../../src/modules/enterprise_search/services/conversation/sharing/readable-chat-files';
@@ -75,24 +77,34 @@ export async function purgeAccount(
     ).failed;
   const live = () => inOrg(org, async () => (await getConversationRepository().listOwnedForHandover(org, userId)).length);
 
-  const before = await live();
-  const readable = sinon.stub(getProjectRepository(), 'getLive').rejects(new Error('no answer'));
+  // Both stores of this suite have transactions, as an install that runs the purge with workspaces does.
+  const env = sinon.stub(process, 'env').value({ ...process.env, REPLICA_SET_AVAILABLE: 'true' });
   try {
-    expect(await run(), 'a read without an answer').to.equal(1);
+    return await purge();
   } finally {
-    readable.restore();
+    env.restore();
   }
-  expect([await live(), events.length], 'nothing handed over, asked for or erased').to.deep.equal([before, 0]);
 
-  expect(await run()).to.equal(0);
-  const taken = await inOrg(org, () => getConversationRepository().listTakenFrom(org, userId, 100));
-  const { passedOnChats } = events[0]!.payload as { passedOnChats: string[] };
-  expect(passedOnChats, 'the files made in these stay').to.include.members(taken);
-  expect(passedOnChats, 'and in the ones without a receiver').to.have.length(taken.length + left);
-  const kept = await live();
-  answers.set(purgeResultKey(org, userId), JSON.stringify({ state: 'done', counts: {} }));
-  expect(await run()).to.equal(0);
-  return { erased: kept - (await live()), transferred: taken.length };
+  async function purge(): Promise<{ erased: number; transferred: number }> {
+    const before = await live();
+    const readable = sinon.stub(getProjectRepository(), 'getLive').rejects(new Error('no answer'));
+    try {
+      expect(await run(), 'a read without an answer').to.equal(1);
+    } finally {
+      readable.restore();
+    }
+    expect([await live(), events.length], 'nothing handed over, asked for or erased').to.deep.equal([before, 0]);
+
+    expect(await run()).to.equal(0);
+    const taken = await inOrg(org, () => getConversationRepository().listTakenFrom(org, userId, 100));
+    const { passedOnChats } = events[0]!.payload as { passedOnChats: string[] };
+    expect(passedOnChats, 'the files made in these stay').to.include.members(taken);
+    expect(passedOnChats, 'and in the ones without a receiver').to.have.length(taken.length + left);
+    const kept = await live();
+    answers.set(purgeResultKey(org, userId), JSON.stringify({ state: 'done', counts: {} }));
+    expect(await run()).to.equal(0);
+    return { erased: kept - (await live()), transferred: taken.length };
+  }
 }
 
 export async function expectProjectChatsPassOn(w: HandOverWorld): Promise<void> {
@@ -231,6 +243,11 @@ export async function expectSharedChatOutlivesItsProject(w: Omit<HandOverWorld, 
   const kept = await live(shared);
   expect(kept?.userId).to.equal(admin);
   expect(kept?.projectId ?? null).to.equal(null);
+  // What the removed person's runs wrote stays out of the new owner's reach until the job empties it.
+  const root = await w.inOrg(org, () => createWorkspaceRepository().head(org, `ws:${shared}`));
+  expect(root).to.deep.include({ retired: true, principal: admin });
+  const job = (await w.inOrg(org, () => createPrincipalErasureJobs().due(Number.MAX_SAFE_INTEGER, 100))).find((j) => j.orgId === org);
+  expect(job).to.deep.include({ kind: 'user', userId: leaving, transfers: [{ sessionId: shared, to: admin }] });
   expect((kept?.sharedWith ?? []).map((m) => m.userId), 'no more readers than before').to.deep.equal([reader]);
   const opens = (readerId: string, orgId = org) =>
     w.inOrg(orgId, async () => {

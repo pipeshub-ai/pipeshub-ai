@@ -10,6 +10,7 @@ from typing import Any
 
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.neo4j import EDGE_COLLECTION_TO_RELATIONSHIP
+from app.services.graph_db.memory_collections import is_memory_collection
 
 _EDGE_COLLECTIONS = frozenset(EDGE_COLLECTION_TO_RELATIONSHIP) | {CollectionNames.RECORD_LINKS.value}
 _IN_ORG = "({v} == null OR {v}.orgId == null OR {v}.orgId == @org)"
@@ -21,6 +22,7 @@ class ArangoExplorerMixin:
     async def _explorer_collections(self) -> tuple[list[str], list[str]]:
         names = await self.http_client.execute_aql(
             "FOR c IN COLLECTIONS() FILTER NOT STARTS_WITH(c.name, '_') RETURN c.name") or []
+        names = [n for n in names if not is_memory_collection(n)]      # memory's own items are no explorer data (T-10)
         return sorted(n for n in names if n not in _EDGE_COLLECTIONS), sorted(n for n in names if n in _EDGE_COLLECTIONS)
 
     async def _explorer_check(self, collection: str, *, edge: bool) -> None:
