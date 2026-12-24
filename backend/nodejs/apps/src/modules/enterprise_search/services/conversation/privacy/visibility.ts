@@ -7043,18 +7043,23 @@ export async function readerView<M extends object>(
       viewed[i] = out[n];
     });
   }
-  // A reply quotes nothing of an answer the per-record view hides: the answer itself says so in its row. One shared with
-  // the reader is shown as its share's text whatever that view says, and quoted so.
+  /** A share with no text, or of a run that waits on its card, shows nobody anything. */
+  const sharesNothing = (row: ReaderRow & Plain, shared: Plain): boolean =>
+    shared.content === '' || waitsForApproval(row, now);
+  // A reply quotes nothing of an answer that is hidden in its own row.
   const quotable = new Map(verdicts);
-  through.forEach(({ m, i }) => {
-    const id = idOf((m as unknown as ReaderRow)._id);
-    const hidden = (viewed[i] as Plain | undefined)?.answerHidden;
-    if (
-      id !== undefined &&
-      isPlain(hidden) &&
-      verdicts.get(id)?.verdict !== 'consented'
-    )
-      quotable.set(id, perRecordVerdict(hidden));
+  viewed.forEach((view, i) => {
+    const row = asRows[i] ?? {};
+    const id = idOf(row._id);
+    if (id === undefined) return;
+    // An answer shown through a share is shown as the share's text, whatever the per-record view says of it.
+    if (verdicts.get(id)?.verdict === 'consented') {
+      if (sharesNothing(row, consentedView(row)))
+        quotable.set(id, perRecordVerdict(ANSWER_LOST));
+      return;
+    }
+    const hidden = (view as Plain | undefined)?.answerHidden;
+    if (isPlain(hidden)) quotable.set(id, perRecordVerdict(hidden));
   });
   const replies = await replyVerdicts(viewer, session, asRows, quotable, {
     ...opts,
@@ -7121,10 +7126,10 @@ export async function readerView<M extends object>(
     }
     if (verdict.verdict === 'consented') {
       const shared = consentedView(row);
-      // A share with no text, or of a run that waits on its card, shows nobody anything: as if it were not shared.
-      const nothing = shared.content === '' || waitsForApproval(row, now);
+      // One that shows nothing: as if it were not shared.
       return (
-        nothing && rowAuthorOf(row, ownerId) !== viewer.userId
+        sharesNothing(row, shared) &&
+        rowAuthorOf(row, ownerId) !== viewer.userId
           ? hiddenRowFor(
               row,
               { verdict: 'hidden', reason: 'sources' },
