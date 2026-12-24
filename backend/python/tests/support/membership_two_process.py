@@ -20,12 +20,14 @@ from typing import TYPE_CHECKING, Any
 
 from app.core import org_context
 from app.services.permissions.fakes import InMemoryStampGraph
+from app.services.permissions.mode import scope_fields_enabled
 from app.services.permissions.ports import StampApp, StampNode
 from app.services.vector_db import membership as membership_mod
 from app.services.vector_db import membership_seq as seq
 from app.services.vector_db.membership import (
     BoundMembership,
     resolve_virtual_record_state,
+    scope_fields_for_state,
     sync_vector_membership,
 )
 
@@ -267,8 +269,10 @@ class TwoProcessWorld:
         held = await seq.open_first_index_token(self.vrid)
         assert held is not None, "process 1 could not open its token"
         state = await resolve_virtual_record_state(self.graph, self.vrid, org_id=ORG)
+        # The permission stamp is part of what the run binds: the resync skips only when it is the same again.
+        scope = await scope_fields_for_state(self.graph, state, ORG, _Quiet()) if scope_fields_enabled() else None
         return BoundMembership(self.vrid, ORG, tuple(state.connector_ids), tuple(state.record_group_ids), tuple(state.root_record_group_ids),
-                               state.complete, state.roots_resolved, None, held[0], held[1])
+                               state.complete, state.roots_resolved, scope, held[0], held[1])
 
     def start_other(self, steps: list[Step]) -> None:
         """Spawn process 2. It waits for ``release`` before it touches anything."""
