@@ -976,6 +976,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/harness/assembly/test_slash3_command_assembly.py` unit
 - `backend/python/tests/unit/harness/assembly/test_smokefix_found_tool_calls.py` unit
 - `backend/python/tests/unit/harness/assembly/test_spendcont_parent.py` unit
+- `backend/python/tests/unit/harness/assembly/test_standing_note_assembly.py` unit
 - `backend/python/tests/unit/harness/assembly/test_steering_attachments.py` unit
 - `backend/python/tests/unit/harness/assembly/test_sync3_tool_rules.py` unit
 - `backend/python/tests/unit/harness/assembly/test_syncmain2_main_identity.py` unit
@@ -1775,6 +1776,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/harness_core/memories/test_compiler_band.py` unit
 - `backend/python/tests/unit/harness_core/memories/test_recall.py` unit
 - `backend/python/tests/unit/harness_core/memories/test_render.py` unit
+- `backend/python/tests/unit/harness_core/memories/test_standing_note.py` unit
 - `backend/python/tests/unit/modules/memory_index/test_memory_index_contract.py` contract
 - `backend/python/tests/unit/modules/memory_index/test_model_change.py` unit
 - `backend/python/tests/unit/modules/memory_index/test_org_erasure.py` unit
@@ -3335,6 +3337,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/agents/actions/knowledge_graph/test_entity_capped_output.py` unit
 - `backend/python/tests/unit/agents/actions/knowledge_graph/test_entity_discovery.py` unit
 - `backend/python/tests/unit/agents/actions/knowledge_graph/test_entity_filters.py` unit
+- `backend/python/tests/unit/agents/actions/knowledge_graph/test_entity_ids_location_trails.py` unit
 - `backend/python/tests/unit/agents/actions/knowledge_graph/test_entity_ids_record_groups.py` unit
 - `backend/python/tests/unit/agents/actions/knowledge_graph/test_entity_records.py` unit
 - `backend/python/tests/unit/agents/actions/knowledge_graph/test_entity_search.py` unit
@@ -4058,6 +4061,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/api/test_framework_behaviour.py` unit
 - `backend/python/tests/unit/api/test_grep_below_app_limit.py` unit
 - `backend/python/tests/unit/api/test_mcp_route_scopes.py` unit
+- `backend/python/tests/unit/api/test_record_docs_census.py` unit
 - `backend/python/tests/unit/api/test_record_internal_fields_in_responses.py` unit
 - `backend/python/tests/unit/api/test_record_parents.py` unit
 - `backend/python/tests/unit/api/test_request_body.py` unit
@@ -5150,8 +5154,10 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/app/(main)/workspace/connectors/utils/__tests__/auth-schema-for-instance.test.ts` unit
 - `frontend/app/(main)/workspace/connectors/utils/__tests__/config-merge.test.ts` unit
 - `frontend/app/(main)/workspace/connectors/utils/__tests__/connector-presets.test.ts` unit
+- `frontend/app/(main)/workspace/connectors/utils/__tests__/connector-progress.test.ts` unit
 - `frontend/app/(main)/workspace/connectors/utils/__tests__/connector-sync-actions.test.ts` unit
 - `frontend/app/(main)/workspace/connectors/utils/__tests__/fetch-all-active-connectors.test.ts` unit
+- `frontend/app/(main)/workspace/connectors/utils/__tests__/fetch-instance-stats.test.ts` unit
 - `frontend/app/(main)/workspace/connectors/utils/__tests__/folder-path-rules.test.ts` unit
 - `frontend/app/(main)/workspace/connectors/utils/__tests__/key-pair-auth-type.test.ts` unit
 - `frontend/app/(main)/workspace/connectors/utils/__tests__/load-instance-configs.test.ts` unit
@@ -5480,6 +5486,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `deployment/helm/tests/test_broker_defaults.py` deployment
 - `deployment/helm/tests/test_check_values_refs.py` deployment
 - `deployment/helm/tests/test_code_graph_scratch.py` deployment
+- `deployment/helm/tests/test_compose_env_parity.py` deployment
 - `deployment/helm/tests/test_connector_cache.py` deployment
 - `deployment/helm/tests/test_etcd_tls_renewal.py` deployment
 - `deployment/helm/tests/test_harness_env.py` deployment
