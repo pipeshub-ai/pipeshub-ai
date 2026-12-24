@@ -2,7 +2,7 @@
 
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Flex, Text, IconButton, Avatar, Switch, Tooltip } from '@radix-ui/themes';
+import { Box, Flex, Text, IconButton, Avatar, Switch, Tooltip } from '@radix-ui/themes';
 import { Spinner } from '@/app/components/ui/spinner';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ConnectorIcon } from '@/app/components/ui';
@@ -15,6 +15,7 @@ import {
   ConnectButton,
   SyncButton,
   FullSyncButton,
+  isSyncRunning,
 } from './primitives';
 import { InlineEditableName } from '../inline-editable-name';
 import { ConnectorLicenseBadge } from '@/app/components/license-notices/connector-license-badge';
@@ -26,6 +27,8 @@ import {
   InstanceSyncOperationIndicator,
   InstanceSetupStatusRow,
 } from './instance-status-badges';
+import { ConnectorProgressLine } from '../connector-progress-line';
+import { useConnectorProgress } from '../../utils/use-connector-progress';
 import { deriveSyncStatusState, getSyncStrategyLabel, getSyncIntervalLabel, lastSyncedAt } from './utils';
 import { CONNECTOR_INSTANCE_STATUS } from '../../constants';
 import { usePollInstanceWhileSyncing } from '../../utils/use-poll-instance-while-syncing';
@@ -83,7 +86,18 @@ export function InstanceCard({
   const enabledByName = shortUserName(updatedBy?.name);
   const enabledByAvatar = updatedBy?.profilePicture;
 
-  usePollInstanceWhileSyncing(instance._key, instance.status);
+  // Restarted when the status flips (a Sync click, a run ending), so the line never lags the buttons.
+  const progress = useConnectorProgress(
+    instance.supportsSync ? instance._key : undefined,
+    'summary',
+    instance.status,
+  );
+  // A sync this page did not start (a schedule, another tab) shows in the progress answer first; the stored
+  // status, which the buttons follow, is then read until it agrees.
+  usePollInstanceWhileSyncing(
+    instance._key,
+    isSyncRunning(instance.status) ? instance.status : (progress?.status ?? instance.status),
+  );
 
   // Being removed: every action on the card is off (the server refuses them now), and says why.
   const removing = instance.status === CONNECTOR_INSTANCE_STATUS.DELETING;
@@ -335,7 +349,22 @@ export function InstanceCard({
           <InfoRow label={t('workspace.connectors.settingsTab.enabledBy')} value="—" />
         )}
 
-        <InfoRow label={t('workspace.connectors.instanceCard.lastSynced')} value={lastSynced} />
+        {progress ? (
+          <Flex direction={isMobile ? 'column' : 'row'} align={isMobile ? 'start' : 'center'} gap={isMobile ? '1' : '4'}>
+            <Text
+              size="1"
+              weight="medium"
+              style={{ color: 'var(--gray-11)', width: isMobile ? 'auto' : 164, flexShrink: 0, lineHeight: '16px' }}
+            >
+              {t('workspace.connectors.progress.label')}
+            </Text>
+            <Box style={{ flex: 1, minWidth: 0, width: isMobile ? '100%' : undefined }}>
+              <ConnectorProgressLine view={progress} source={instance.name?.trim() || instance.type} />
+            </Box>
+          </Flex>
+        ) : (
+          <InfoRow label={t('workspace.connectors.instanceCard.lastSynced')} value={lastSynced} />
+        )}
 
         {instance.status === CONNECTOR_INSTANCE_STATUS.DELETING && <DeletionProgress instance={instance} />}
 
@@ -394,7 +423,11 @@ export function InstanceCard({
           title={t('workspace.connectors.disableSyncConfirm.title', {
             name: instance.name?.trim() || instance.type,
           })}
-          message={t('workspace.connectors.disabledSearchNotice', { source: instance.type })}
+          message={
+            instance.recordsWhenOff === 'hide'
+              ? t('workspace.connectors.disabledHiddenNotice')
+              : t('workspace.connectors.disabledSearchNotice', { source: instance.type })
+          }
           confirmLabel={t('workspace.connectors.disableSyncConfirm.confirm')}
           confirmLoadingLabel={t('workspace.connectors.disableSyncConfirm.confirming')}
           confirmVariant="primary"
@@ -423,7 +456,8 @@ export function InstanceCard({
               connectorType={instance.type}
               status={instance.status}
             />
-            <InstanceSyncOperationIndicator instance={instance} />
+            {/* Until the first progress answer arrives (or if it cannot), the stored status still says a sync runs. */}
+            {!progress && <InstanceSyncOperationIndicator instance={instance} />}
           </Flex>
         )}
       </Flex>

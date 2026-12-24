@@ -56,6 +56,10 @@ stack_env() {
   export COMPOSE_PROJECT_NAME="$proj" COMPOSE_ENV_FILES="$work/env$major"
 }
 dc() { $DOCKER compose "$@"; }
+# The stack's own pg-backup container, by name. Not `dc exec pg-backup`: the restored copies run as one-off containers of the same  # exec-target-ok: this comment names the form the drill avoids
+# service and stay up until the end of an iteration, and some Compose releases (2.38 among them) let `exec` pick one of those, so
+# a check meant for the stack ran against a copy (pg1-path /pgbackrest-restore) and failed with pgBackRest [058].
+bk() { $DOCKER exec -i "$proj-pg-backup-1" "$@"; }
 healthy() { for _ in $(seq 1 "${2:-150}"); do [ "$($DOCKER inspect -f '{{.State.Health.Status}}' "$proj-$1-1" 2>/dev/null)" = healthy ] && return 0; sleep 2; done; return 1; }
 # Until the stack's server accepts writes (recovery over, promoted), at most $1 seconds. It stops at once when the container is not
 # running or has restarted: a recovery that cannot reach its target shuts the server down and restart: always starts it again, so the
@@ -79,7 +83,7 @@ checksums="select string_agg(format('%s:%s:%s:%s', s, n, r, h), ' ' order by s) 
 now() { date +%s.%N; }
 secs() { awk -v a="$1" -v b="$2" 'BEGIN{printf "%.1f", b-a}'; }
 backup_secs() { # type -> duration pgBackRest recorded for the newest backup of that type
-  dc exec -T pg-backup pgbackrest --output=json info | perl -MJSON::PP -e '
+  bk pgbackrest --output=json info | perl -MJSON::PP -e '
     my ($t) = @ARGV; my $d;
     for my $s (@{ decode_json(join "", <STDIN>) }) { for my $b (@{ $s->{backup} }) {
       $d = $b->{timestamp}{stop} - $b->{timestamp}{start} if $b->{type} eq $t } }
@@ -150,7 +154,7 @@ for major in ${DRILL_MAJORS:-17 18}; do
   check "$major: the scheduler's first backup is a full one" "$([ "$full_s" != none ] && echo yes)" yes
   # the documented way to confirm protection
   check "$major: pgbackrest info shows status ok and a full backup" \
-    "$(dc exec -T pg-backup pgbackrest info | grep -E 'status:|full backup:' | sed 's/^ *//; s/: [0-9-]*F$/: <label>/' | sort -u | tr '\n' ' ')" \
+    "$(bk pgbackrest info | grep -E 'status:|full backup:' | sed 's/^ *//; s/: [0-9-]*F$/: <label>/' | sort -u | tr '\n' ' ')" \
     "full backup: <label> status: ok "
 
   change 1
@@ -158,7 +162,7 @@ for major in ${DRILL_MAJORS:-17 18}; do
   target="$(sql -c "select clock_timestamp()")"
   sleep 2
   change 2; sql -c "drop table kg.drill"
-  t0=$(now); dc exec -T pg-backup pgbackrest backup --type=incr > "$work/incr.log" 2>&1 || { echo "FAIL $major: incremental backup:"; tail "$work/incr.log"; fail=1; }
+  t0=$(now); bk pgbackrest backup --type=incr > "$work/incr.log" 2>&1 || { echo "FAIL $major: incremental backup:"; tail "$work/incr.log"; fail=1; }
   echo "info $major: incremental backup took $(secs "$t0" "$(now)")s (pgBackRest: $(backup_secs incr)s)"
   change 3
 
@@ -170,7 +174,7 @@ for major in ${DRILL_MAJORS:-17 18}; do
     sleep 1
   done
   echo "info $major: a commit reached the archive after $(secs "$t0" "$(now)")s (archive_timeout ${DRILL_ARCHIVE_TIMEOUT:-60}s)"
-  echo "info $major: repository: $(dc exec -T pg-backup sh -c 'du -sh /var/lib/pgbackrest/backup /var/lib/pgbackrest/archive; find /var/lib/pgbackrest/archive -name "0000*" | wc -l' | tr '\n' ' ')(backups, archive, archived segments)"
+  echo "info $major: repository: $(bk sh -c 'du -sh /var/lib/pgbackrest/backup /var/lib/pgbackrest/archive; find /var/lib/pgbackrest/archive -name "0000*" | wc -l' | tr '\n' ' ')(backups, archive, archived segments)"
   live="$(sql -c "$checksums")"
   differ "$major: the drill changed the data after T" "$live" "$at_t"
 
@@ -224,14 +228,14 @@ for major in ${DRILL_MAJORS:-17 18}; do
   fi
   dc up -d --no-build pg-backup > /dev/null 2>&1
   check "$major: archiving and backups go on after an in-place restore" \
-    "$(dc exec -T pg-backup pgbackrest check > "$work/check.log" 2>&1 && dc exec -T pg-backup pgbackrest backup --type=incr >> "$work/check.log" 2>&1 && echo ok || tail -5 "$work/check.log")" ok
+    "$(bk pgbackrest check > "$work/check.log" 2>&1 && bk pgbackrest backup --type=incr >> "$work/check.log" 2>&1 && echo ok || tail -5 "$work/check.log")" ok
 
   for _ in $(seq 1 75); do [ "$($DOCKER inspect -f '{{.State.Health.Status}}' "$proj-pg-backup-1")" = healthy ] && break; sleep 2; done
   check "$major: pg-backup is healthy after its restart, with no new backup" "$($DOCKER inspect -f '{{.State.Health.Status}}' "$proj-pg-backup-1")" healthy
   # The repository becomes unwritable: beyond the archive queue cap (128MiB here) the server drops WAL instead of filling its volume,
   # pg-backup turns unhealthy and says restores have a gap; once the repository is back, a full backup closes the gap.
   # before the outage: the newest backup, and every schema the outage does not write (it writes platform only)
-  label_pre="$(dc exec -T pg-backup pgbackrest --output=json info | perl -MJSON::PP -e 'print decode_json(join "", <STDIN>)->[0]{backup}[-1]{label}')"
+  label_pre="$(bk pgbackrest --output=json info | perl -MJSON::PP -e 'print decode_json(join "", <STDIN>)->[0]{backup}[-1]{label}')"
   untouched() { tr ' ' '\n' <<<"$1" | grep -v '^platform:' | tr '\n' ' '; }
   pre_outage="$(untouched "$(sql -c "$checksums")")"
   arch=/var/lib/pgbackrest/archive/pipeshub
@@ -246,19 +250,19 @@ for major in ${DRILL_MAJORS:-17 18}; do
   sql -c "create table platform.filler (g int, pad text)" \
       -c "do \$\$ begin for i in 1..250 loop insert into platform.filler select g, repeat(md5(g::text), 30) from generate_series(1, 1000) g; commit; end loop; end \$\$" \
       -c "vacuum (freeze) platform.filler" -c "select pg_switch_wal()" >/dev/null
-  for _ in $(seq 1 90); do dc exec -T pg-backup test -f /tmp/pg-backup.ok || break; sleep 2; done
-  check "$major: dropped WAL turns pg-backup unhealthy" "$(dc exec -T pg-backup test -f /tmp/pg-backup.ok && echo healthy || echo unhealthy)" unhealthy
+  for _ in $(seq 1 90); do bk test -f /tmp/pg-backup.ok || break; sleep 2; done
+  check "$major: dropped WAL turns pg-backup unhealthy" "$(bk test -f /tmp/pg-backup.ok && echo healthy || echo unhealthy)" unhealthy
   check "$major: the server stays up and writable" "$(sql -c 'insert into platform.filler values (0, $$x$$) returning g')" 0
   check "$major: pg-backup logs the dropped segments" "$(dc logs pg-backup 2>&1 | grep -c 'dropped WAL segments [0-9A-F]\{24\} to [0-9A-F]\{24\}' | awk '{print ($1 > 0)}')" 1
-  lost="$(dc logs pg-backup 2>&1 | sed -n 's/.*its first transaction, committed at \([0-9-]* [0-9:.]*+00\), is the first one lost.*/\1/p' | head -1)"
+  lost="$(dc logs pg-backup 2>&1 | sed -n 's/.*its first transaction, committed at \([0-9-]* [0-9:.]*+00\), is the first one lost.*/\1/p' | sed -n 1p)"
   check "$major: and the first lost commit, read from the earliest dropped segment" "$([ -n "$lost" ] && echo yes)" yes
   for _ in $(seq 1 75); do [ "$($DOCKER inspect -f '{{.State.Health.Status}}' "$proj-pg-backup-1")" = unhealthy ] && break; sleep 2; done
   check "$major: docker reports pg-backup unhealthy" "$($DOCKER inspect -f '{{.State.Health.Status}}' "$proj-pg-backup-1")" unhealthy
   $DOCKER exec "$proj-pg-backup-1" chmod "$mode" "$arch"
-  for _ in $(seq 1 150); do dc exec -T pg-backup test -f /tmp/pg-backup.ok && break; sleep 2; done
+  for _ in $(seq 1 150); do bk test -f /tmp/pg-backup.ok && break; sleep 2; done
   check "$major: a full backup closes the gap once the repository is back" \
-    "$(dc exec -T pg-backup sh -c 'test -f /tmp/pg-backup.ok && [ -z "$(ls -A /var/run/postgresql/pgbackrest-wal-gap.d)" ]' && echo closed || echo open)" closed
-  check "$major: the newest backup is a full one" "$(dc exec -T pg-backup pgbackrest --output=json info | perl -MJSON::PP -e '
+    "$(bk sh -c 'test -f /tmp/pg-backup.ok && [ -z "$(ls -A /var/run/postgresql/pgbackrest-wal-gap.d)" ]' && echo closed || echo open)" closed
+  check "$major: the newest backup is a full one" "$(bk pgbackrest --output=json info | perl -MJSON::PP -e '
     my @b = @{ decode_json(join "", <STDIN>)->[0]{backup} }; print $b[-1]{type}')" full
   # What the report promises. Recovery cannot reach the first lost commit (it ends at the gap, before the target, and the server stops:
   # "if a recovery target is configured but the archive recovery ends before the target is reached, the server will shut down with a
@@ -267,19 +271,19 @@ for major in ${DRILL_MAJORS:-17 18}; do
   [ -n "$lost" ] && { scripts/pg-restore.sh "$lost" --into "$copy" > "$work/gap-t.log" 2>&1 || rc=$?; }
   check "$major: a restore to the first lost commit is refused before anything is restored, naming the backup before the gap" \
     "$rc $(grep -c "cannot be reached" "$work/gap-t.log" 2>/dev/null) $(grep -c "pg-restore.sh latest --set $label_pre\$" "$work/gap-t.log" 2>/dev/null) $($DOCKER volume ls -q | grep -cx "$copy")" "4 1 1 0"
-  grep 'pg-restore: ' "$work/gap-t.log" | sed "s/^/info $major: /"
+  { grep 'pg-restore: ' "$work/gap-t.log" 2>/dev/null || true; } | sed "s/^/info $major: /"
   # In place, the same. The full backup has removed pg-backup's drop files (and a lost machine takes them with it, in pg_backup_socket):
   # the repository itself must refuse, before the data volume is touched, instead of a server that stops at the gap and is started
   # again and again by restart: always.
   before="$(sql -c "$checksums")"; dc stop > /dev/null 2>&1; rc=0
   [ -n "$lost" ] && { scripts/pg-restore.sh "$lost" --in-place > "$work/gap-i.log" 2>&1 || rc=$?; }
   check "$major: in place, a restore past the gap is refused, naming the backup before it" \
-    "$rc $(grep -c "pg-restore.sh latest --set $label_pre\$" "$work/gap-i.log")" "4 1"
+    "$rc $(grep -c "pg-restore.sh latest --set $label_pre\$" "$work/gap-i.log" 2>/dev/null)" "4 1"
   dc up -d --no-build postgres pg-backup > /dev/null 2>&1
   if writable 300; then check "$major: and the stack's database is untouched" "$(sql -c "$checksums")" "$before"; fi
   # the outage's first gap (a drop during the gap-closing backup can open a second one, held with a later backup)
   check "$major: the backup before the outage is held against expiry" \
-    "$(dc exec -T pg-backup sh -c 'cd /var/run/postgresql/pgbackrest-gap-hold.d && cat "$(ls | head -1)"')" "$label_pre"
+    "$(bk sh -c 'cd /var/run/postgresql/pgbackrest-gap-hold.d && cat "$(ls | head -1)"')" "$label_pre"
   copy="${proj}_pg_restore_upto_gap_$$"; copies+=("$copy")
   if scripts/pg-restore.sh latest --set "$label_pre" --into "$copy" > "$work/gap-l.log" 2>&1; then
     check "$major: the end of the archive from the backup before the gap: the schemas the outage did not write are as before it" \
@@ -293,7 +297,7 @@ for major in ${DRILL_MAJORS:-17 18}; do
     echo "FAIL $major: pg-restore.sh latest --set $label_pre:"; tail -20 "$work/gap-l.log"; fail=1
   fi
   check "$major: clear-gap-hold removes the hold and expires by retention" \
-    "$(dc exec -T pg-backup pg-backup.sh clear-gap-hold > "$work/clear.log" 2>&1 && dc exec -T pg-backup sh -c 'test -z "$(ls -A /var/run/postgresql/pgbackrest-gap-hold.d)"' && grep -q 'expire command end: completed successfully' "$work/clear.log" && echo ok || tail -3 "$work/clear.log")" ok
+    "$(bk pg-backup.sh clear-gap-hold > "$work/clear.log" 2>&1 && bk sh -c 'test -z "$(ls -A /var/run/postgresql/pgbackrest-gap-hold.d)"' && grep -q 'expire command end: completed successfully' "$work/clear.log" && echo ok || tail -3 "$work/clear.log")" ok
   # the healthcheck itself fails as soon as a drop is marked, even while the last backup's success is still recorded
   hc="$($DOCKER inspect -f '{{index .Config.Healthcheck.Test 1}}' "$proj-pg-backup-1")"
   check "$major: the healthcheck passes with no drop marked" "$($DOCKER exec "$proj-pg-backup-1" sh -c "$hc" && echo pass || echo fail)" pass
@@ -308,9 +312,9 @@ for major in ${DRILL_MAJORS:-17 18}; do
   change 4
   # the documented mark, through scripts/pipeshub-compose.sh, into the regular backup's directory; the restore below reads only that
   backup_dir="$work/regular-backup"; mkdir -p "$backup_dir"
-  scripts/pipeshub-compose.sh exec -T postgres psql -U postgres -d pipeshub -Atc "select pg_current_wal_lsn()" > "$backup_dir/pg-restore-point.txt"
-  scripts/pipeshub-compose.sh exec -T postgres psql -U postgres -d pipeshub -c "select pg_create_restore_point('regular-backup')" >/dev/null
-  scripts/pipeshub-compose.sh exec -T pg-backup pgbackrest check > "$work/check.log" 2>&1 \
+  scripts/pipeshub-compose.sh exec -T postgres psql -U postgres -d pipeshub -Atc "select pg_current_wal_lsn()" > "$backup_dir/pg-restore-point.txt"  # exec-target-ok: the postgres service has no one-off copies
+  scripts/pipeshub-compose.sh exec -T postgres psql -U postgres -d pipeshub -c "select pg_create_restore_point('regular-backup')" >/dev/null  # exec-target-ok: the postgres service has no one-off copies
+  bk pgbackrest check > "$work/check.log" 2>&1 \
     || { echo "FAIL $major: pgbackrest check at the restore point"; tail -5 "$work/check.log"; fail=1; }
   at_loss="$(sql -c "$checksums")"
   # Why not a time: recovery to a time stops only at a later commit. A time an hour ahead is beyond every archived commit for certain
@@ -337,7 +341,7 @@ for major in ${DRILL_MAJORS:-17 18}; do
         "$(sql -c "$checksums")" "$at_loss"
       dc up -d --no-build pg-backup > /dev/null 2>&1
       check "$major: and archiving and backups go on" \
-        "$(dc exec -T pg-backup pgbackrest check > "$work/check.log" 2>&1 && echo ok || tail -5 "$work/check.log")" ok
+        "$(bk pgbackrest check > "$work/check.log" 2>&1 && echo ok || tail -5 "$work/check.log")" ok
     fi
   else
     echo "FAIL $major: restore after losing the machine:"; tail -20 "$work/loss.log"; fail=1

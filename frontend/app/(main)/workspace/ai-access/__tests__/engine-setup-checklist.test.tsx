@@ -268,7 +268,7 @@ describe('ES-UI: the setup checklist (admins)', () => {
     expect(screen.getByTestId('engine-setup-count').textContent).toBe('2 of 6 ready');
   });
 
-  it('ES-UI-14: a server that runs code without the broker says so, not that code execution is off', async () => {
+  it('ES-UI-14: a server without the broker says it is not set up, not that code execution is off', async () => {
     view = {
       ...view,
       setup: setupOf({
@@ -282,7 +282,7 @@ describe('ES-UI: the setup checklist (admins)', () => {
     renderPage();
     await screen.findByTestId('engine-setup-checklist');
     const sandbox = row('engine_sandbox');
-    expect(sandbox.textContent).toContain('This server runs code without the sandbox broker, and coding engines need it.');
+    expect(sandbox.textContent).toContain("The sandbox broker isn't set up on this server, and coding engines need it.");
     expect(sandbox.textContent).not.toContain('Code execution is off');
     expect(within(sandbox).getByRole('link', { name: 'Read the guide' })).toBeTruthy();
   });

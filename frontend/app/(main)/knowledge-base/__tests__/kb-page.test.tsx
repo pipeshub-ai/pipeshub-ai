@@ -2510,6 +2510,23 @@ describe('Knowledge base page — All Records', () => {
     expect(screen.getByText('All records')).toBeTruthy();
   });
 
+  it("says the list is shorter than the connector's count only once the listing that link asked for has answered", async () => {
+    const fewer = /This list is shorter than the connector's count/;
+    withCollections();
+    // The listing the page showed last is still on the store when the link opens.
+    useKnowledgeBaseStore.getState().setAllRecordsTableData(hubResponse([CONNECTOR_FILE]));
+    const answers: ((value: unknown) => void)[] = [];
+    api.hub.getAllRootItems.mockImplementation(() => new Promise((resolve) => { answers.push(resolve); }));
+    openAt('/knowledge-base?view=all-records&connectorIds=conn-1&indexingStatus=FAILED&expected=3');
+    await waitFor(() => expect(answers.length).toBeGreaterThan(0));
+
+    expect(screen.queryByText(fewer)).toBeNull();
+
+    const failed = hubNode({ id: 'rec-failed', name: 'Failed.xlsx', origin: 'CONNECTOR', indexingStatus: 'FAILED' });
+    await act(async () => answers.forEach((answer) => answer(hubResponse([failed]))));
+    expect(await screen.findByText(fewer)).toBeTruthy();
+  });
+
   it('F5: a listing refused with 400 (Author filter) shows the normal error state, not the server text', async () => {
     withCollections();
     vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -2558,6 +2575,35 @@ describe('Knowledge base page — All Records', () => {
       expect.objectContaining({ cursor: 'p2' }),
       expect.anything(),
     );
+  });
+
+  it.each([
+    ['a filter', () => useKnowledgeBaseStore.getState().setAllRecordsFilter({ authorIds: ['u-priya'] })],
+    ['a search', () => useKnowledgeBaseStore.getState().setAllRecordsSearchQuery('budget')],
+  ])('does not go on from the old list when Next is pressed before the list for %s has come', async (_name, narrow) => {
+    withCollections();
+    let answer: () => void = () => {};
+    const page = { page: 1, limit: 50, totalItems: 60, totalPages: 2, startIndex: 1, endIndex: 50, hasNext: true, hasPrev: false, prevCursor: null };
+    api.hub.getAllRootItems.mockImplementation(async (params?: { cursor?: string; authorIds?: string; q?: string }) => {
+      if (params?.cursor) return hubResponse([CONNECTOR_FILE], { pagination: { ...page, page: 2, hasNext: false, nextCursor: null } });
+      if (!params?.authorIds && !params?.q) return hubResponse([CONNECTOR_FILE], { pagination: { ...page, nextCursor: 'unfiltered2' } });
+      await new Promise<void>((resolve) => (answer = resolve));
+      return hubResponse([CONNECTOR_FILE], { pagination: { ...page, nextCursor: 'filtered2' } });
+    });
+    openAt('/knowledge-base?view=all-records');
+    await screen.findByRole('row', { name: 'Budget.xlsx' });
+
+    act(narrow);
+    fireEvent.click(screen.getByRole('button', { name: /Next/ }));
+
+    await waitFor(() => expect(api.hub.getAllRootItems.mock.calls.length).toBe(2));
+    expect(api.hub.getAllRootItems.mock.calls[1][0]).not.toHaveProperty('cursor');
+    await act(async () => answer());
+    await waitFor(() => expect(useKnowledgeBaseStore.getState().isLoadingAllRecordsTable).toBe(false));
+
+    fireEvent.click(screen.getByRole('button', { name: /Next/ }));
+    await waitFor(() => expect(api.hub.getAllRootItems.mock.calls.at(-1)?.[0]).toMatchObject({ cursor: 'filtered2' }));
+    expect(api.hub.getAllRootItems).not.toHaveBeenCalledWith(expect.objectContaining({ cursor: 'unfiltered2' }), expect.anything());
   });
 
   it('goes on from an empty page that says more follows instead of showing no records', async () => {

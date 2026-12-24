@@ -87,3 +87,21 @@ def test_content_changed_compares_revision_and_checksum() -> None:
     assert drive_content_changed(same, {"headRevisionId": "rev-2", "md5Checksum": "aaa"}) is True
     assert drive_content_changed(same, {"headRevisionId": "rev-1", "md5Checksum": "bbb"}) is True
     assert drive_content_changed(same, {"version": "9"}) is True
+
+
+def test_an_indexed_google_doc_is_unchanged_until_its_version_moves() -> None:
+    class IndexedDoc:
+        external_revision_id = "7"
+        md5_hash = "worked-out-by-indexing"
+
+    assert drive_content_changed(IndexedDoc(), {"version": "7"}) is False
+    assert drive_content_changed(IndexedDoc(), {"version": "8"}) is True
+
+
+def test_an_empty_file_with_no_stored_checksum_is_unchanged_until_its_revision_moves() -> None:
+    class IndexedEmptyFile:
+        external_revision_id = "rev-1"
+        md5_hash = None
+
+    assert drive_content_changed(IndexedEmptyFile(), {"headRevisionId": "rev-1", "md5Checksum": "aaa"}) is False
+    assert drive_content_changed(IndexedEmptyFile(), {"headRevisionId": "rev-2", "md5Checksum": "aaa"}) is True
