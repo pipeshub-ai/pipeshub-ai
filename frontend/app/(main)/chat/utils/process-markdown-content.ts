@@ -56,8 +56,6 @@ export function processMarkdownContent(content: string): string {
 
   return (
     content
-      // Fix escaped newlines
-      .replace(/\\n/g, '\n')
       // Strip ALL numbered citation links [N](url) / [[N]](url) → [N] / [[N]]
       .replace(NUMBERED_CITATION_LINK, '$1$2$3')
       // Convert citation links using tiny-ref URLs [source](refN) or

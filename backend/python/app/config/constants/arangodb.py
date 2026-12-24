@@ -419,6 +419,8 @@ class ExtensionTypes(Enum):
     SH = "sh"
     BASH = "bash"
     PYI = "pyi"
+    PYX = "pyx"
+    PXD = "pxd"
     MTS = "mts"
     CTS = "cts"
     SCALA = "scala"

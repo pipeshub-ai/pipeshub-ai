@@ -6,6 +6,7 @@
 import { expect } from 'chai';
 import sinon from 'sinon';
 import jwt from 'jsonwebtoken';
+import { handleBackendError } from '../../../src/libs/errors/backend-error';
 import { AIServiceCommand } from '../../../src/libs/commands/ai_service/ai.service.command';
 import {
   ArtifactErasureFailedError,
@@ -21,7 +22,11 @@ const config = {
 describe('E7 HarnessArtifactEraser', () => {
   afterEach(() => sinon.restore());
 
-  const capture = (answer: { statusCode: number; data: unknown }) => {
+  const capture = (answer: {
+    statusCode: number;
+    data: unknown;
+    headers?: Record<string, string>;
+  }) => {
     const calls: Array<Record<string, unknown>> = [];
     sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(function (
       this: AIServiceCommand<unknown>,
@@ -78,6 +83,16 @@ describe('E7 HarnessArtifactEraser', () => {
       failed = error;
     }
     expect(failed).to.be.instanceOf(ArtifactErasureFailedError);
+  });
+
+  it('a busy answer keeps its Retry-After for the caller', async () => {
+    capture({ statusCode: 503, data: {}, headers: { 'retry-after': '7' } });
+    const refused: unknown = await new HarnessArtifactEraser(() => config)
+      .eraseConversation('org-1', 'ses-1')
+      .catch((error: unknown) => error);
+    const mapped = handleBackendError(refused, 'delete the files of this chat', { credential: 'service' });
+    expect(mapped).to.deep.include({ statusCode: 503 });
+    expect((mapped as { metadata?: unknown }).metadata).to.deep.include({ retryAfter: '7' });
   });
 
   it("a record delete's artifacts: more record ids than a call takes go in turns of 200, each over the whole org", async () => {

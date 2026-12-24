@@ -59,6 +59,8 @@ function lsGetAgentCapabilities(agentId?: string): AgentCapabilities {
     return {
       internalSearch: typeof parsed.internalSearch === 'boolean' ? parsed.internalSearch : true,
       webSearch: typeof parsed.webSearch === 'boolean' ? parsed.webSearch : true,
+      // Saved before the Actions switch existed: absent, so on.
+      ...(typeof parsed.actions === 'boolean' ? { actions: parsed.actions } : {}),
     };
   } catch {
     return { ...DEFAULT_AGENT_CAPABILITIES };
@@ -248,6 +250,8 @@ export interface ChatPreviewFile {
    * able to save the file locally.
    */
   showDownload?: boolean;
+  /** Downloads the stored file; without it the header button saves the previewed bytes, which may be a conversion. */
+  onDownload?: () => void;
   /**
    * Artifact registry version currently loaded into `url`/`blob`. Undefined
    * for previews that aren't version-tracked artifacts (citations, plain KB
@@ -1023,6 +1027,8 @@ interface ChatState {
    */
   scopedAgentCapabilities: Record<string, import('./types').AgentCapabilities>;
   setScopedAgentCapabilities: (agentId: string, caps: Partial<import('./types').AgentCapabilities>) => void;
+  /** Loads an agent's or project's saved "+" menu choices into the store, once per page load. */
+  restoreScopedAgentCapabilities: (agentId: string) => void;
 
   // ── Search actions ──
   setSearchResults: (
@@ -2474,6 +2480,12 @@ export const useChatStore = create<ChatState>((set, get) => ({
     lsSetAgentCapabilities(next);
     return { settings: { ...state.settings, agentCapabilities: next } };
   }),
+
+  restoreScopedAgentCapabilities: (agentId) => set((state) =>
+    state.scopedAgentCapabilities[agentId]
+      ? state
+      : { scopedAgentCapabilities: { ...state.scopedAgentCapabilities, [agentId]: lsGetAgentCapabilities(agentId) } },
+  ),
 
   setScopedAgentCapabilities: (agentId, caps) => set((state) => {
     const current: AgentCapabilities = state.scopedAgentCapabilities[agentId]

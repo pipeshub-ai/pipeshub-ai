@@ -26,6 +26,7 @@ import { StoredSettingsBanner } from '@/app/components/stored-settings-banner';
 import { claimStoredSettingsError, type StoredSettingsErrorKind } from '@/lib/api/stored-settings-error';
 import { SmtpConfigurePanel } from './components/smtp-configure-panel';
 import type { SmtpConfig } from './types';
+import { LoadFailed } from '@/app/(main)/workspace/components/load-failed';
 import { SettingsPageContainer } from '@/app/(main)/workspace/components/settings-page-container';
 import { ConfirmationDialog } from '@/app/(main)/workspace/components/confirmation-dialog';
 
@@ -44,6 +45,7 @@ export default function MailPage() {
   const [smtpConfig, setSmtpConfig] = useState<SmtpConfig | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [settingsError, setSettingsError] = useState<StoredSettingsErrorKind | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [panelOpen, setPanelOpen] = useState(false);
   const [turnOffOpen, setTurnOffOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -62,34 +64,36 @@ export default function MailPage() {
   }, [isProfileInitialized, isAdmin, router]);
 
   // ── Load SMTP status ──────────────────────────────────────
-  const loadSmtpConfig = useCallback(async () => {
-    setIsLoading(true);
+  // Also asked after a save, and after a failed request, which may still have changed what is stored.
+  const refreshSmtpConfig = useCallback(async (): Promise<SmtpConfig | null> => {
     try {
       const config = await SmtpApi.getSmtpConfig();
       setSettingsError(null);
+      setLoadFailed(false);
       setSmtpConfig(config);
       setIsConfigured(!!config?.inherited || (!!config?.host && !!config?.fromEmail));
+      return config;
     } catch (error) {
-      // An unreadable stored value is shown as such, never as "Not configured".
-      setSettingsError(claimStoredSettingsError(error));
+      // Settings that cannot be read are shown as such, never as "Not configured".
+      const kind = claimStoredSettingsError(error);
+      setSettingsError(kind);
+      setLoadFailed(!kind);
       setSmtpConfig(null);
       setIsConfigured(false);
-    } finally {
-      setIsLoading(false);
+      return null;
     }
   }, []);
+
+  const loadSmtpConfig = useCallback(async () => {
+    setIsLoading(true);
+    await refreshSmtpConfig();
+    setIsLoading(false);
+  }, [refreshSmtpConfig]);
 
   useEffect(() => {
     if (!isProfileInitialized || isAdmin !== true) return;
     loadSmtpConfig();
   }, [isProfileInitialized, isAdmin, loadSmtpConfig]);
-
-  // A failed request may still have changed what is stored, so show that rather than the old state.
-  const refreshSmtpConfig = useCallback(async () => {
-    const config = await SmtpApi.getSmtpConfig();
-    setSmtpConfig(config);
-    setIsConfigured(!!config?.inherited || (!!config?.host && !!config?.fromEmail));
-  }, []);
 
   const asked = useRef(false);
   // ── Save SMTP config ──────────────────────────────────────
@@ -104,11 +108,8 @@ export default function MailPage() {
   // ── After successful save ─────────────────────────────────
   const handleSaveSuccess = useCallback(async () => {
     // Refresh config status
-    const config = await SmtpApi.getSmtpConfig();
+    const config = await refreshSmtpConfig();
     setReplacing(false);
-    setSettingsError(null);
-    setSmtpConfig(config);
-    setIsConfigured(!!config?.inherited || (!!config?.host && !!config?.fromEmail));
     // A save never turns email back on, so a card that was asking for it stays.
     if (asked.current && config?.enabled === false) useSetupRequiredStore.getState().show(['smtp']);
     addToast({
@@ -116,7 +117,7 @@ export default function MailPage() {
       title: t('workspace.mail.toasts.saved'),
       description: t('workspace.mail.toasts.savedDescription'),
     });
-  }, [addToast]);
+  }, [addToast, refreshSmtpConfig]);
 
   const handleSetEnabled = useCallback(
     async (enabled: boolean) => {
@@ -166,6 +167,19 @@ export default function MailPage() {
   if (isLoading) {
     return (
       <MailSkeleton />
+    );
+  }
+
+  if (loadFailed) {
+    return (
+      <Box style={{ height: '100%', overflowY: 'auto' }}>
+        <SettingsPageContainer>
+          <Heading size="5" weight="medium" style={{ color: 'var(--slate-12)' }}>
+            {t('workspace.mail.title')}
+          </Heading>
+          <LoadFailed onRetry={() => void loadSmtpConfig()} />
+        </SettingsPageContainer>
+      </Box>
     );
   }
 

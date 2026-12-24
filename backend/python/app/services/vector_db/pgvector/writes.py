@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
+import orjson
 
 from app.services.permissions.scope_fields import (
     ACL_SCOPE_FIELD,
@@ -46,7 +47,7 @@ MEMBERSHIP_KEYS = (CONNECTOR_IDS_FIELD, RECORD_GROUP_IDS_FIELD, ROOT_RECORD_GROU
 # group-level too: the permission scope fields of a virtual record, written with the membership arrays behind the same fence
 GROUP_KEYS = (*MEMBERSHIP_KEYS, *SCOPE_KEYS)
 # metadata keys that live in columns: a payload merge must not change them (the columns would go stale)
-PROMOTED_METADATA = ("orgId", "virtualRecordId", "blockId", "entityType", "entityId", "kind", "level")
+PROMOTED_METADATA = ("orgId", "virtualRecordId", "blockId", "entityType", "entityId", "kind", "level", "partitionKey", "ownerId", "itemId", "status")
 # The change in a collection's point count is a row of ``lexical_df_delta`` under this term (term ids are never negative); the fold
 # job compacts them and the search adds the unfolded ones.
 COUNT_TERM = -1
@@ -65,6 +66,10 @@ class Prepared:
     ent_ids: list[str | None]
     ent_kinds: list[str | None]
     ent_levels: list[str | None]
+    owner_ids: list[str | None]
+    item_ids: list[str | None]
+    partition_keys: list[str | None]
+    statuses: list[str | None]
     embeddings: list[str]
     dims: list[int]
     models: list[str | None]
@@ -82,9 +87,9 @@ def _text(v: object) -> str | None:
 
 
 def halfvec_text(vec: "list[float] | np.ndarray") -> str:
-    if isinstance(vec, np.ndarray):
-        vec = vec.tolist()
-    return "[" + ",".join(f"{x:.6g}" for x in vec) + "]"
+    # Rounded to half precision here, as the column stores it, and written by orjson in C: a Python loop over 1,536 floats took ~0.3 ms
+    # of the event loop per vector. One rounding (float64 -> half) instead of two (6 digits -> the server's float -> half).
+    return orjson.dumps(np.asarray(vec, dtype=np.float16), option=orjson.OPT_SERIALIZE_NUMPY).decode()
 
 
 def _ids(value: object) -> list[str]:
@@ -104,7 +109,7 @@ def prepare(points: list[VectorPoint]) -> Prepared:
         except ValueError as e:
             raise PgVectorError(f"point id {p.id!r} is not a UUID") from e
     org: str | None = None
-    out = Prepared("", [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], {})
+    out = Prepared("", [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], {})
     for pid, p in by_id.items():
         payload = p.payload or {}
         meta = payload.get("metadata") or {}
@@ -123,6 +128,10 @@ def prepare(points: list[VectorPoint]) -> Prepared:
         out.ent_ids.append(_text(meta.get("entityId")))
         out.ent_kinds.append(_text(meta.get("kind")))
         out.ent_levels.append(_text(meta.get("level")))
+        out.owner_ids.append(_text(meta.get("ownerId")))
+        out.item_ids.append(_text(meta.get("itemId")))
+        out.partition_keys.append(_text(meta.get("partitionKey")))
+        out.statuses.append(_text(meta.get("status")))
         out.embeddings.append(halfvec_text(p.dense_vector))
         out.dims.append(len(p.dense_vector))
         out.models.append(_text(meta.get("embeddingModel")))
@@ -152,9 +161,11 @@ def wrap(col: str) -> str:
 
 _INCOMING = """incoming AS (
           SELECT * FROM unnest($4::uuid[], $5::text[], $6::text[], $7::text[], $8::text[], $9::text[], $10::text[], $11::text[],
-                               $12::text[], $13::int[], $14::int[], $17::text[], $18::text[])
-            AS t(point_id, group_key, vrid, block_id, ent_type, ent_id, ent_kind, ent_level, emb, ts, te, payload, content)
-          WHERE t.point_id = ANY($19::uuid[]))"""
+                               $12::text[], $13::int[], $14::int[], $17::text[], $18::text[], $19::text[], $20::text[],
+                               $21::text[], $22::text[])
+            AS t(point_id, group_key, vrid, block_id, ent_type, ent_id, ent_kind, ent_level, emb, ts, te, payload, content, owner_id, item_id,
+                 partition_key, item_status)
+          WHERE t.point_id = ANY($23::uuid[]))"""
 _NEW_TERMS = "($15::bigint[])[i.ts + 1 : i.te]"
 _TERMS_OF = f"unnest({_NEW_TERMS}, ($16::real[])[i.ts + 1 : i.te]) AS t(term, w)"
 _COUNT = ("INSERT INTO retrieval.lexical_df_delta (org_id, collection_id, space_id, term, d) "
@@ -166,8 +177,10 @@ _INSERT_NEW = f"""/* pipeshub:pgvector.upsert_new */
         WITH {_INCOMING},
         ins AS (
           INSERT INTO retrieval.points AS pts (org_id, collection_id, space_id, point_id, group_key, vrid, block_id, ent_type, ent_id,
-                                               ent_kind, ent_level, embedding, embedding_dim, lex_terms)
-          SELECT $1, $2, $3, i.point_id, i.group_key, i.vrid, i.block_id, i.ent_type, i.ent_id, i.ent_kind, i.ent_level,
+                                               ent_kind, ent_level, owner_id, item_id, partition_key, item_status, embedding,
+                                               embedding_dim, lex_terms)
+          SELECT $1, $2, $3, i.point_id, i.group_key, i.vrid, i.block_id, i.ent_type, i.ent_id, i.ent_kind, i.ent_level, i.owner_id, i.item_id,
+                 i.partition_key, i.item_status,
                  i.emb::ext.halfvec, ext.vector_dims(i.emb::ext.halfvec)::smallint, CASE WHEN i.te > i.ts THEN {_NEW_TERMS} END
           FROM incoming i ORDER BY i.point_id       -- one order for every writer, so two batches of the same new points cannot deadlock
           ON CONFLICT (org_id, collection_id, space_id, point_id) DO NOTHING
@@ -196,16 +209,19 @@ _UPDATE_OLD = f"""/* pipeshub:pgvector.upsert_existing */
         WITH {_INCOMING},
         old AS (
           SELECT p.point_sk, p.point_id, p.lex_terms FROM retrieval.points p JOIN incoming i ON i.point_id = p.point_id
-          WHERE p.org_id = $1 AND p.collection_id = $2 AND p.space_id = $3 AND p.point_id = ANY($19::uuid[])),
+          WHERE p.org_id = $1 AND p.collection_id = $2 AND p.space_id = $3 AND p.point_id = ANY($23::uuid[])),
         upd AS (          -- only a row that differs is rewritten: a re-index of unchanged content makes no new row version and no graph insert (the row is still locked, which is a small WAL record)
           UPDATE retrieval.points p
              SET group_key = i.group_key, vrid = i.vrid, block_id = i.block_id, ent_type = i.ent_type, ent_id = i.ent_id,
-                 ent_kind = i.ent_kind, ent_level = i.ent_level, embedding = i.emb::ext.halfvec,
+                 ent_kind = i.ent_kind, ent_level = i.ent_level, owner_id = i.owner_id, item_id = i.item_id,
+                 partition_key = i.partition_key, item_status = i.item_status, embedding = i.emb::ext.halfvec,
                  embedding_dim = ext.vector_dims(i.emb::ext.halfvec)::smallint, lex_terms = CASE WHEN i.te > i.ts THEN {_NEW_TERMS} END
             FROM incoming i
-           WHERE p.org_id = $1 AND p.collection_id = $2 AND p.space_id = $3 AND p.point_id = i.point_id AND p.point_id = ANY($19::uuid[])
-             AND ((p.group_key, p.vrid, p.block_id, p.ent_type, p.ent_id, p.ent_kind, p.ent_level, p.lex_terms)
-                  IS DISTINCT FROM (i.group_key, i.vrid, i.block_id, i.ent_type, i.ent_id, i.ent_kind, i.ent_level,
+           WHERE p.org_id = $1 AND p.collection_id = $2 AND p.space_id = $3 AND p.point_id = i.point_id AND p.point_id = ANY($23::uuid[])
+             AND ((p.group_key, p.vrid, p.block_id, p.ent_type, p.ent_id, p.ent_kind, p.ent_level, p.owner_id, p.item_id, p.partition_key,
+                   p.item_status, p.lex_terms)
+                  IS DISTINCT FROM (i.group_key, i.vrid, i.block_id, i.ent_type, i.ent_id, i.ent_kind, i.ent_level, i.owner_id, i.item_id,
+                                    i.partition_key, i.item_status,
                                     CASE WHEN i.te > i.ts THEN {_NEW_TERMS} END)
                   OR CASE WHEN p.embedding_dim = ext.vector_dims(i.emb::ext.halfvec)       -- halfvec has no equality: zero distance is equal
                           THEN (p.embedding OPERATOR(ext.<->) i.emb::ext.halfvec) <> 0 ELSE true END)
@@ -281,7 +297,8 @@ async def upsert(tx: Tx, collection_id: int, space_id: int, b: Prepared, compute
     their membership is written before the points: a point takes its group's membership keys when it is written (retrieval_0006), so a
     new point is written once, not written and then rewritten by the membership that follows it."""
     args = (b.org, collection_id, space_id, b.point_ids, b.group_keys, b.vrids, b.block_ids, b.ent_types, b.ent_ids, b.ent_kinds,
-            b.ent_levels, b.embeddings, b.term_start, b.term_end, b.terms, b.weights, b.payloads, b.contents)
+            b.ent_levels, b.embeddings, b.term_start, b.term_end, b.terms, b.weights, b.payloads, b.contents, b.owner_ids, b.item_ids,
+            b.partition_keys, b.statuses)
     keys = sorted(set(b.group_keys))
     await tx.execute(_LOCK_GROUP_KEYS, b.org, collection_id, keys)
     await tx.execute(_LOCK_GROUPS, b.org, collection_id, keys)
@@ -457,7 +474,7 @@ def _merge_args(payload: dict[str, Any]) -> tuple[str, str | None]:
     if dotted and meta is not None:
         raise PgVectorError("a payload update names metadata both whole and by key")
     if any(k in (meta if isinstance(meta, dict) else dotted) for k in PROMOTED_METADATA):
-        raise PgVectorError("a payload update may not change orgId, virtualRecordId, blockId or the entity keys")
+        raise PgVectorError("a payload update may not change orgId, virtualRecordId, blockId, the entity keys or the memory partition, owner, item and status")
     rest = {k: v for k, v in top.items() if k not in GROUP_KEYS and k != "page_content"}
     if dotted:
         rest["metadata"] = dotted

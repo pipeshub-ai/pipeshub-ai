@@ -18,6 +18,7 @@ from app.utils.image_utils import supported_mime_types
 from app.web.config import MAX_IMAGES_PER_PAGE
 from app.web.errors import NoText, UnsupportedContent
 from app.web.models import WebImage
+from app.web.titles import plain_title
 
 MAX_PDF_PAGES = 200
 
@@ -104,7 +105,7 @@ def _sniff(body: bytes) -> str:
 def _parse_html(body: bytes, url: str, charset: str | None) -> ParsedDocument:
     html = _decode(body, charset)
     title_tag = BeautifulSoup(html, "html.parser").title
-    title = " ".join(title_tag.get_text().split())[:_MAX_TITLE_CHARS] if title_tag else ""
+    title = plain_title(title_tag.get_text())[:_MAX_TITLE_CHARS] if title_tag else ""
     blocks = html_to_blocks(html, base_url=url, use_trafilatura=False)
     return ParsedDocument(title, [b for b in blocks if isinstance(b, TextBlock)], _page_images(blocks))
 
@@ -115,7 +116,7 @@ def _parse_pdf(body: bytes, url: str, charset: str | None) -> ParsedDocument:
     except pdfium.PdfiumError as e:
         raise NoText(f"{url} could not be opened as a PDF") from e
     try:
-        title = str(pdf.get_metadata_dict().get("Title") or "").strip()[:_MAX_TITLE_CHARS]
+        title = plain_title(str(pdf.get_metadata_dict().get("Title") or ""))[:_MAX_TITLE_CHARS]
         page_count = len(pdf)
         blocks: list[TextBlock] = []
         for index in range(min(page_count, MAX_PDF_PAGES)):

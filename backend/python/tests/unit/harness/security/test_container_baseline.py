@@ -35,6 +35,8 @@ SHIPPED = ("docker-compose.yml", "docker-compose.monitoring.yml", "docker-compos
            "docker-compose.egress-tunnels.yml", "docker-compose.secret-key-file.yml",
            # Main's opt-in PostgreSQL document store (#5274): install.sh runs it from PIPESHUB_COMPOSE_OVERRIDES.
            "docker-compose.postgres-docstore.yml",
+           # Its shadow reads during the online move (#5978): in PIPESHUB_COMPOSE_OVERRIDES until the switch.
+           "docker-compose.docstore-shadow.yml",
            # The graph on PostgreSQL, layered after the document store: install.sh runs it from PIPESHUB_COMPOSE_OVERRIDES.
            "docker-compose.postgres-graph.yml",
            # Main's parsing split (PIPESHUB_ROLE=parsing): an operator layers it on an install, as the indexing docs say.
@@ -59,7 +61,8 @@ CAP_ADD = {
     "parsing": {"CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID", "SETPCAP"},
     "mongodb": {"CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID"},
     # The stock PostgreSQL entrypoint owns its directories for the postgres user, then drops to it with gosu.
-    "postgres": {"CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID"},
+    # KILL: the init stays root as PID 1 while the server runs as postgres (init: true, see stop_signal_gaps).
+    "postgres": {"CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID", "KILL"},
     "neo4j": {"CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID", "KILL"},
     "redis": {"CHOWN", "DAC_READ_SEARCH", "SETUID", "SETGID"},
     # ADR-OPS-03: hands each etcd client its own certificate files; no network, read-only root.

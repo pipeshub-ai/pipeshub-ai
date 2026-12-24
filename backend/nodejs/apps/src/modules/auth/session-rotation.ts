@@ -1,11 +1,11 @@
 import { createHash, randomBytes } from 'crypto';
-import jwt from 'jsonwebtoken';
 import { UnauthorizedError } from '../../libs/errors/http.errors';
 import {
   getSessionFamilyRepository,
   SessionFamily,
   SessionFamilyRepository,
 } from '../../libs/repositories/session-family';
+import { unverifiedClaims } from '../../libs/services/authtoken.service';
 import { refreshTokenJwtGenerator } from '../../libs/utils/createJwt';
 import { hasSessionStart } from '../../libs/utils/userActivities.utils';
 
@@ -234,7 +234,7 @@ export class SessionRotation {
     const repo = this.repo();
     let ended = 0;
     for (const token of tokens) {
-      const sid = (jwt.decode(token) as { sid?: unknown } | null)?.sid;
+      const sid = unverifiedClaims(token)?.['sid'];
       if (typeof sid !== 'string' || !sid) continue;
       const family = await repo.get(orgId, sid);
       if (!family || family.userId !== userId || family.revokedAt !== null)

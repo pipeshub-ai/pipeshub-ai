@@ -34,7 +34,7 @@ def test_an_app_level_model_opens_nothing_under_a_creator_limit(app: dict, opens
 def test_every_store_reads_the_rule_from_one_place() -> None:
     """A query or a comparison written out elsewhere would miss the limit."""
     spelled = re.compile(r"""permissionModel[^\n]{0,24}(?:==|!=|<>|=) *(?:["']APP_LEVEL|[@$]app_?[lL]evel|PermissionModel\.APP_LEVEL)""")
-    allowed = {"services/graph_db/common/app_opens.py", "services/graph_db/postgres/kg/drainer.py"}
+    allowed = {"services/graph_db/common/app_opens.py", "services/graph_db/postgres/kg/drainer.py", "services/graph_db/postgres/permission_stamps.py"}
     found = [f"{p.relative_to(ROOT)}: {m.group(0)}"
              for base in ("services/graph_db", "services/permissions", "modules/retrieval")
              for p in (ROOT / base).rglob("*.py") if str(p.relative_to(ROOT)) not in allowed

@@ -5,6 +5,7 @@ import pytest
 
 from app.services.graph_db.postgres.kg import drainer
 from app.services.graph_db.postgres.kg.model import CODE_EPOCH
+from tests.support import plan_gate
 
 from .pg_support import new_org, statements
 from .test_kg_derivation import ctx, edge
@@ -81,6 +82,9 @@ STATES = {
                            f"UPDATE kg.projection_state SET cross_app = true WHERE org_id = $1 AND app_sk = {_sk('app1')}"],
     "app2_cross_pending_app1": ["INSERT INTO kg.graph_changes (org_id, app_id, ends) VALUES ($1, 'app1', ARRAY['3:x'])",
                                 f"UPDATE kg.projection_state SET cross_app = true WHERE org_id = $1 AND app_sk = {_sk('app2')}"],
+    "pending_both": ["INSERT INTO kg.graph_changes (org_id, app_id, ends) VALUES ($1, 'app2', ARRAY['3:x']), ($1, 'app1', ARRAY['3:x']), ($1, 'app1', ARRAY['3:y'])"],
+    "pending_known_then_unknown": ["INSERT INTO kg.graph_changes (org_id, app_id, ends) VALUES ($1, 'app1', ARRAY['3:x']), ($1, 'appX', ARRAY['3:x'])"],
+    "poison_of_app1": ["INSERT INTO kg.graph_changes (org_id, app_id, ends) VALUES ($1, 'app1', ARRAY['nope'])"],
     "pending_unknown": ["INSERT INTO kg.graph_changes (org_id, app_id, ends) VALUES ($1, 'appX', ARRAY['3:x'])"],
     "principals_not_done": ["UPDATE kg.projection_state SET backfill_cursor = 'u5' WHERE org_id = $1 AND app_sk = 0"],
     "app1_old_epoch": [f"UPDATE kg.projection_state SET code_epoch = code_epoch - 1 WHERE org_id = $1 AND app_sk = {_sk('app1')}"],
@@ -114,6 +118,25 @@ async def test_kg_does_not_serve_a_connector_limited_to_its_creator_with_an_app_
         with ctx(org):
             serving = await pg_db.run(lambda tx: drainer.serving_apps(tx, org, ["app1", "app2"]))
         assert serving == ({"app2"} if "APP_LEVEL" in fields else {"app1", "app2"}), fields
+
+
+@pytest.mark.parametrize("app", ["", "app1"])
+async def test_a_long_log_is_not_read_row_by_row(pg_db, app) -> None:
+    """Behind a large import the log holds millions of rows, and every page of the Knowledge Hub asks whether kg serves its connectors: the connectors the log waits on are
+    found by index, and while a change of the whole org waits, nothing reads the rows themselves."""
+    org = await _two_connectors(pg_db)
+    await _admin("INSERT INTO kg.graph_changes (org_id, app_id, ends) SELECT $1, v.app, ARRAY['3:x' || i] FROM generate_series(1, 20000) i, (VALUES ('app1'), ('app2')) v(app)", org)
+    if not app:
+        await _admin("INSERT INTO kg.graph_changes (org_id, ends) VALUES ($1, ARRAY['3:x'])", org)
+
+    async def explain(tx) -> str:
+        return await tx.fetchval("EXPLAIN (ANALYZE, FORMAT JSON) " + drainer.STATE, org, ["app1", "app2"])
+    with ctx(org):
+        plan = await pg_db.run(explain)
+        assert await pg_db.run(lambda tx: drainer.current_apps(tx, org, ["app1", "app2"])) == set()
+    reads = [(n["Actual Rows"] + n.get("Rows Removed by Filter", 0)) * n["Actual Loops"] for n in plan_gate.scans(plan, "graph_changes")]
+    whole = [r for r in reads if r > 10]
+    assert reads and len(whole) == (1 if app else 0), reads      # one read of every row, for the unreadable ones, only when no change of the whole org waits
 
 
 async def test_whether_kg_serves_the_connectors_is_one_statement(pg_db, monkeypatch) -> None:

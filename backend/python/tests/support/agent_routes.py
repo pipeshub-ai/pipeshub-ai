@@ -207,6 +207,15 @@ class InMemoryGraph:
             and (app_ids is None or doc["_key"] in app_ids)
         ]
 
+    async def get_user_apps(self, user_id: str, transaction: str | None = None) -> list[dict]:
+        """The apps the user (by graph key) holds a grant on."""
+        self._enter("get_user_apps", user_id)
+        granted = {e["_to"] for e in self.edges_from(PERMISSION, f"{USERS_COLL}/{user_id}")}
+        return [
+            {**copy.deepcopy(doc), "id": key} for key, doc in self.nodes.get("apps", {}).items()
+            if f"apps/{key}" in granted
+        ]
+
     async def check_agent_permission(self, agent_id: str, user_id: str, org_id: str, transaction: str | None = None, *, raise_on_error: bool = False) -> dict | None:
         self._enter("check_agent_permission", agent_id, user_id, org_id)
         agent = self.nodes.get(AGENTS, {}).get(agent_id)

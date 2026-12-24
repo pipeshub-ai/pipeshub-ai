@@ -57,6 +57,7 @@
       "emptyDescriptionCanCreate": "您创建或可以使用的智能体会显示在这里。要新建一个，请选择“新建智能体”。",
       "searchPlaceholder": "搜索智能体…",
       "searchLabel": "搜索智能体",
+      "awaitingConfirmation": "等待管理员确认其工具的服务账号智能体：",
       "closeSearch": "关闭搜索",
       "noSearchMatchesTitle": "没有符合搜索条件的智能体",
       "noSearchMatchesDescription": "请尝试其他搜索词。"
@@ -344,7 +345,7 @@
       "accessKeyPlaceholder": "输入 Access Key",
       "secretKeyLabel": "Secret Key（可选）",
       "secretKeyPlaceholder": "输入 Secret Key",
-      "credentialsHint": "两个密钥均留空即可使用 EC2/ECS 实例 IAM 角色进行认证。",
+      "credentialsHint": "两个密钥均留空，即使用 PipesHub 所在 Pod 或实例（EKS、ECS 或 EC2）的 IAM 角色。",
       "credentialsPartialError": "请同时填写 Access Key 和 Secret Key，或将两者均留空以使用实例 IAM 角色。",
       "bucketLabel": "存储桶*",
       "bucketPlaceholder": "输入存储桶名称",
@@ -361,7 +362,17 @@
       "baseUrlLabel": "基础 URL（可选）",
       "baseUrlPlaceholder": "例如：http://localhost:3000/files",
       "saveSuccessFallback": "存储配置已保存。",
-      "saveErrorFallback": "无法保存存储配置。"
+      "saveErrorFallback": "无法保存存储配置。",
+      "providerAzure": "Azure Blob 存储",
+      "storedSecretPlaceholder": "已保存。留空即保留",
+      "credentialsLabel": "凭据",
+      "credentialsKeepStored": "保留已保存的访问密钥对",
+      "credentialsEnterNew": "输入新的访问密钥对",
+      "credentialsUseIamRole": "使用 PipesHub 所在 Pod 或实例（EKS、ECS 或 EC2）的 IAM 角色",
+      "credentialsNewPairPartialError": "请同时输入访问密钥 ID 和私密访问密钥，或在上方选择 IAM 角色。",
+      "credentialsKeptOnlyForSameBucket": "已保存的密钥对仅对保存时的存储桶和区域有效。请重新输入密钥，或选择 IAM 角色。",
+      "regionPlaceholder": "例如 us-east-1",
+      "reloadFailed": "保存后无法读取已保存的设置。请先重新加载页面，再次保存。"
     },
     "stepSmtp": {
       "stepName": "SMTP",
@@ -469,7 +480,8 @@
       "shared": "共享"
     },
     "share": {
-      "title": "分享产物"
+      "title": "分享产物",
+      "sharedHint": "只有在我们能确认对方有权访问生成此文件所用的全部内容时，对方才能打开它。"
     },
     "emptyShared": "暂无与你共享的内容",
     "emptySharedHint": "队友与你共享的产物会显示在这里。",
@@ -568,7 +580,7 @@
     "authors": "作者",
     "authorYou": "{{name}}（你）",
     "authorUnlisted": "不在此列表中的人员",
-    "authorsMinChars": "至少输入 2 个字符来查找人员。",
+    "authorsMinChars": "至少输入 3 个字符来查找人员。",
     "authorsNone": "没有匹配的作者。请输入更多姓名。",
     "authorsError": "无法加载人员。请重试。",
     "authorsLimit": "最多可按 {{max}} 位作者筛选，仅使用前 {{max}} 位。",
@@ -658,10 +670,13 @@
     "bulkDeleteTitle_other": "删除 {{count}} 个项目？",
     "bulkDeleteBody": "此操作无法撤消。所有选中的项目都将被永久删除。",
     "bulkDeleteConfirm_other": "删除 {{count}} 个项目",
-    "replaceFileSupports": "支持：仅 {{fileType}}",
+    "replaceFileLimits": "仅支持 .{{extension}} 文件，最大 {{maxMb}} MB",
+    "currentFile": "当前文件",
+    "newFile": "新文件",
     "folderDetails": "文件夹详情"
   },
   "table": {
+    "clearSelection": "清除选择",
     "fileName": "文件名",
     "resizeColumn": "调整“{{column}}”列宽",
     "name": "名称",
@@ -750,7 +765,6 @@
     "language": "语言",
     "english": "英语",
     "german": "德语",
-    "rotateLandscape": "旋转您的设备以获得最佳体验",
     "errorOccurred": "发生错误。请重试。",
     "beta": {
       "label": "测试版",
@@ -799,7 +813,8 @@
     "discard": "放弃",
     "showDetails": "查看详情",
     "clearAll": "全部清除",
-    "discardChanges": "放弃更改"
+    "discardChanges": "放弃更改",
+    "loadFailed": "无法加载此内容"
   },
   "units": {
     "bytes": "字节",
@@ -1063,7 +1078,8 @@
     "askAboutPaste": "就粘贴的内容提问…",
     "hints": {
       "sources": "输入 @ 搜索集合或应用",
-      "commands": "输入 / 查看命令"
+      "commands": "输入 / 查看命令",
+      "sourcesAndCommands": "输入 @ 搜索集合或应用，输入 / 查看命令"
     },
     "sendMessage": "发送消息",
     "quick": "快速",
@@ -1112,7 +1128,8 @@
       "notConnected": "未连接",
       "connect": "连接",
       "actionConnected": "{{name}} 已连接",
-      "limitedToCount": "· 限定为 {{count}} 项"
+      "limitedToCount": "· 限定为 {{count}} 项",
+      "allTabsOff": "内部搜索和操作均已关闭。请在 + 菜单中开启其中一项，以选择此聊天使用的内容。"
     },
     "projectResources": {
       "noConnectors": "此项目未启用任何连接器。",
@@ -1233,6 +1250,7 @@
     "agentNameLoading": "正在加载…",
     "sharedAgentChat": "共享的智能体聊天",
     "sharedAgentChatNotice": "你分享此聊天的对象可以阅读聊天内容，但除非你也与他们共享该智能体，否则无法打开该智能体。",
+    "sharedChatNotice": "只有能打开回答所用全部来源的人，才能看到该回答。",
     "moreAgents": "更多智能体",
     "agentHeaderMenuAria": "智能体选项",
     "agentMenuNewChat": "新建聊天",
@@ -1245,7 +1263,7 @@
     "deleteAgent": "删除智能体",
     "deleteAgentConfirm": "删除此智能体？",
     "deleteAgentDescription": "名为",
-    "deleteAgentWarning": "的智能体将从 Pipeshub 中永久删除。使用它的聊天可能无法正常工作。",
+    "deleteAgentWarning": "的智能体将从 PipesHub 中永久删除。与它的所有聊天也会被删除，包括其他人的聊天。",
     "failedToDeleteAgent": "无法删除智能体",
     "rename": "重命名",
     "archive": "归档",
@@ -1538,6 +1556,7 @@
         "noDescription": "无描述",
         "filesTitle": "文件",
         "filesSubtitle": "此处的文件仅在此项目内被搜索。",
+        "filesTeamEditorOnly": "你的编辑者身份来自团队，因此只能查看文件。若要添加或移除文件，请让项目所有者直接将你添加为编辑者。",
         "uploadFiles": "上传文件",
         "uploading": "上传中…",
         "noFiles": "暂无文件",
@@ -1854,7 +1873,9 @@
       "newHarnessAgentNeeds": "此智能体需要新版智能体执行框架",
       "newHarnessNewChats": "适用于新聊天",
       "newHarnessPaused": "你的组织已暂停新的 agent harness 运行。恢复之前，聊天使用经典聊天。",
-      "newHarnessPausedHint": "暂时暂停：聊天使用经典聊天"
+      "newHarnessPausedHint": "暂时暂停：聊天使用经典聊天",
+      "actions": "操作",
+      "actionsTooltip": "操作：允许智能体使用其已连接的应用和 MCP 服务器"
     },
     "resizePanels": "调整聊天和预览面板大小",
     "steering": {
@@ -2328,7 +2349,7 @@
       "you": "{{name}}（你）",
       "people_other": "{{count}} 人",
       "setCount_other": "已设置 {{count}} 项",
-      "peopleMinChars": "至少输入 2 个字符来查找人员。",
+      "peopleMinChars": "至少输入 3 个字符来查找人员。",
       "peopleNone": "没有匹配的人员。请输入更多姓名。",
       "peopleTypeMore": "没有匹配的人员。输入至少 3 个字符可搜索姓名的一部分。",
       "peopleError": "无法加载人员。",
@@ -2378,7 +2399,8 @@
       "remove": "移除从 {{name}} 选择的工具",
       "unknown": "工具"
     },
-    "copyFailed": "无法复制。请选中文本后手动复制。"
+    "copyFailed": "无法复制。请选中文本后手动复制。",
+    "shareChat": "分享聊天"
   },
   "workspaceMenu": {
     "appearance": "外观",
@@ -2445,14 +2467,14 @@
         "reactivate": "重新启用",
         "deactivateTitle": "停用 {{name}}？",
         "deactivateStopsWork": "此用户将无法登录，智能体正在为其进行的工作会立即停止。",
-        "deactivatePausesSchedules": "其计划任务和触发器将暂停。",
+        "deactivatePausesSchedules": "其计划任务和触发器将暂停，个人连接器将关闭。",
         "deactivateRevokesTokens": "其访问令牌将被撤销。其聊天和文件会保留。",
         "deactivateButton": "停用",
         "deactivateSuccess": "已停用用户",
         "deactivateSuccessDescription": "{{name}} 已无法登录，其工作已停止",
         "deactivateError": "停用用户失败",
         "reactivateTitle": "重新启用 {{name}}？",
-        "reactivateNothingRestarts": "此用户可以再次登录。已停止的内容不会重新开始：其计划任务会保持暂停，直到其本人恢复。",
+        "reactivateNothingRestarts": "此用户可以再次登录。已停止的内容不会重新开始：其计划任务会保持暂停，个人连接器会保持关闭，直到其本人重新开启。",
         "reactivateNewTokens": "此用户需要创建新的访问令牌。",
         "reactivateButton": "重新启用",
         "reactivateSuccess": "已重新启用用户",
@@ -2493,13 +2515,12 @@
         "name": "姓名",
         "email": "电子邮件",
         "role": "角色",
-        "companyDesignation": "公司职位",
         "groupsCount": "所属群组数",
-        "teamsCount": "所属团队数",
         "status": "状态",
         "lastActive": "最近活跃",
         "dateJoined": "加入日期",
-        "invitedBy": "邀请人"
+        "notFound": "未找到此人",
+        "notFoundDescription": "此人可能已被移除。可在列表中搜索其他人。"
       },
       "roles": {
         "admin": "管理员",
@@ -2576,7 +2597,11 @@
         "resendPartialError_other": "向 {{count}} 位用户重新发送邀请失败",
         "cancelSuccess_other": "已取消 {{count}} 个邀请",
         "cancelPartialError_other": "取消 {{count}} 个邀请失败",
-        "andMore_other": "等另外 {{count}} 人"
+        "andMore_other": "等另外 {{count}} 人",
+        "removeConfirmTitle_other": "移除 {{count}} 位用户？",
+        "removeConfirmErases": "所选人员的私人聊天、上传的文件、工作区、代码沙盒和引擎登录将被清除，且无法撤销。",
+        "cancelConfirmTitle_other": "取消 {{count}} 个邀请？",
+        "cancelConfirmMessage": "所选人员将无法再通过收到的邀请加入。"
       },
       "inviteDisabledSmtp": "尚未配置 SMTP。邀请用户前请先设置邮件。",
       "bulkLabel": "用户"
@@ -3030,12 +3055,15 @@
         "deleteTypedConfirmBodyLine1": "确定要删除 {{name}} 吗？此操作无法撤销。",
         "deleteTypedConfirmBodyLine2": "与此应用关联的所有数据将被永久删除。",
         "deleteTypedConfirmBodyLine3": "这包括客户端凭据、令牌以及所有授权记录。",
+        "regenerateTypedConfirmBodyLine1": "确定要为 {{name}} 生成新的客户端密钥吗？此操作无法撤销。",
+        "regenerateTypedConfirmBodyLine2": "当前密钥以及为此应用签发的所有访问令牌和刷新令牌将立即失效。请在您的应用中更新为新密钥。用户可能需要重新授权。",
+        "regenerateConfirmAction": "生成新密钥",
         "revokeTypedConfirmTitle": "撤销所有令牌",
         "revokeTypedConfirmBodyLine1": "确定要撤销 {{name}} 的所有令牌吗？此操作无法撤销。",
         "revokeTypedConfirmBodyLine2": "为此应用签发的所有访问令牌和刷新令牌将立即失效。用户需要重新授权才能获取新令牌。",
         "suspendTypedConfirmTitle": "停用应用",
         "suspendTypedConfirmBodyLine1": "确定要停用 {{name}} 吗？在您重新启用此应用之前，新令牌的签发和使用可能会被阻止。",
-        "suspendTypedConfirmBodyLine2": "现有令牌在过期或被撤销之前可能仍然有效。",
+        "suspendTypedConfirmBodyLine2": "现有令牌会立即失效。重新激活后，用户需要重新登录。",
         "suspendTypedConfirmAction": "停用应用",
         "suspendTypedConfirmSuspending": "正在停用…",
         "suspendSuccessTitle": "应用已停用",
@@ -3764,7 +3792,8 @@
         "memories": "记忆",
         "aiSettings": "AI 设置",
         "agentActivity": "智能体活动",
-        "license": "许可证"
+        "license": "许可证",
+        "storage": "存储"
       }
     },
     "actions": {
@@ -4191,7 +4220,7 @@
         }
       },
       "appliesNote": "更改会在几秒内应用于新的 MCP 请求。",
-      "loadError": "无法加载 MCP 访问设置。请重新加载页面后重试。",
+      "loadError": "无法加载 MCP 访问设置",
       "toasts": {
         "saveSuccess": "MCP 访问设置已保存",
         "saveError": "无法保存 MCP 访问设置"
@@ -4252,13 +4281,10 @@
         "description": "聊天和全局智能体使用此语言回答。在 Agent Builder 中创建的智能体仍使用各自的指令。",
         "default": "与提问语言一致（默认）"
       },
-      "fileUploadLimitPlaceholder": "最大 1000",
+      "fileUploadLimitPlaceholder": "最大 1024",
       "callout": "更改将立即应用于所有文件上传，包括 Knowledge Hub 及其他由后端强制执行的上传",
       "toasts": {
-        "saveSuccess": "文件上传限制已保存",
-        "saveSuccessDescription": "您以后可以随时更改此限制",
-        "languageSaveSuccess": "回复语言已保存",
-        "languageSaveSuccessDescription": "从下一条消息起，新的回答将使用该语言",
+        "saveSuccess": "实验室设置已保存",
         "saveWarning": "已保存，但有一条警告",
         "saveError": "更新实验室设置失败",
         "discardSuccess": "已放弃编辑",
@@ -4266,8 +4292,9 @@
       },
       "errors": {
         "fileSizeRequired": "请输入文件大小限制",
-        "fileSizeMax": "文件大小不能超过 1000 MB",
-        "fileSizeMin": "文件大小限制必须大于 0"
+        "fileSizeMax": "文件大小不能超过 1024 MB",
+        "fileSizeMin": "文件大小限制必须大于 0",
+        "fileSizeWhole": "请输入整数（MB）"
       },
       "discardDialog": {
         "title": "放弃更改？",
@@ -4320,7 +4347,9 @@
       "methodsSubtitle": "启用一种或多种身份验证方式。用户可使用任意已启用的方式登录。",
       "policyHeading": "身份验证方式策略",
       "policyDescription": "可同时启用多种方式。用户登录时可选择任意已启用的方式。",
-      "smtpWarning": "⚠ 尚未配置 SMTP。一次性密码身份验证需要 SMTP。请前往「工作区 → 邮件」进行配置。",
+      "smtpWarning": "⚠ 邮件尚未设置或已关闭。一次性密码身份验证需要邮件。请前往「工作区 → 邮件」进行设置或将其开启。",
+      "loadError": "无法加载身份验证设置。请重试。",
+      "multiStepNotice": "此处的登录包含多个步骤。此页面只能更改单步登录，因此已关闭编辑。请使用 API 更改这些步骤。",
       "loadingConfig": "正在加载配置…",
       "toasts": {
         "configureSuccess": "{{label}} 身份验证配置成功！",
@@ -4330,7 +4359,7 @@
         "saveError": "保存身份验证设置失败"
       },
       "disabledReasons": {
-        "requiresSmtp": "需要配置 SMTP。请先在邮件设置中配置 SMTP。",
+        "requiresSmtp": "需要邮件。请先在邮件设置中设置或开启邮件。",
         "notConfigured": "请先配置此方式，然后再启用。"
       },
       "badges": {
@@ -4498,13 +4527,13 @@
         "title": "连接器目前已启用",
         "message": "{{name}} 目前已启用。若要{{action}}，系统会先自动将其禁用。是否继续？",
         "messageNoName": "此连接器目前已启用。若要{{action}}，系统会先自动将其禁用。是否继续？",
+        "removeMessage": "{{name}} 将被禁用，并连同其所有记录一起删除。此操作无法撤销。",
         "proceed": "禁用并继续",
         "proceeding": "正在禁用...",
         "cancel": "取消",
         "errorTitle": "禁用连接器失败",
         "errorFallback": "禁用连接器失败。请重试。",
         "actions": {
-          "removeInstance": "移除此连接器实例",
           "saveConfig": "保存配置更改",
           "saveAuth": "保存新的凭据"
         }
@@ -4693,7 +4722,8 @@
             "succeeded": "已完成",
             "failed": "失败",
             "stopped": "已停止",
-            "skipped": "已跳过"
+            "skipped": "已跳过",
+            "partial": "未完整"
           },
           "stopReason": {
             "max_pages": "已达到最大页数限制",
@@ -4711,6 +4741,8 @@
           "pruned": "已移除 {{count}} 个已不在网站上的页面",
           "sitemapUrls": "在站点地图中找到 {{count}} 个",
           "resumed": "已继续未完成的同步",
+          "versionTimesPending": "版本日期：{{count, number}} 个待读取",
+          "versionTimesEta": "版本日期：{{count, number}} 个待读取，预计还需约 {{days, number(style: unit; unit: day; unitDisplay: long)}}",
           "lastSyncedWithOutcome": "{{time}}（{{outcome}}）"
         }
       },
@@ -4762,6 +4794,8 @@
           "needsAuthTooltip": "配置已保存，但此实例仍需要认证。",
           "ready": "已完成",
           "readyTooltip": "配置已完成并通过认证。启用后即可运行同步。",
+          "notTried": "已保存，尚未使用",
+          "notTriedTooltip": "设置已保存，但还没有同步使用过。请开启同步以进行检查。",
           "desktopOffline": "桌面端离线",
           "desktopOfflineTooltip": "拥有此文件夹的桌面应用未连接。请在该电脑上打开它以进行同步。",
           "actionNeeded": "需要处理",
@@ -5178,7 +5212,7 @@
         "refresh": {
           "label": "权限",
           "succeeded": "上次刷新：{{when}}。",
-          "failed": "上次权限刷新失败，因此来源中的最新更改可能尚未生效。请选择“立即同步权限”重试。",
+          "failed": "上次权限刷新失败，因此来源中的最新更改可能尚未生效。请选择“Sync now”重试。",
           "never": "权限尚未刷新。在首次同步完成之前，此连接器的内容将保持隐藏。",
           "running": "正在刷新权限。",
           "incomplete": "上一次权限刷新没有运行到结束。"
@@ -5194,7 +5228,7 @@
           "label": "需要处理（{{count}}）",
           "none": "没有需要处理的事项。",
           "warning": "{{container}} 中有 {{items}} 个项目被隐藏。同步账户无法读取此容器的权限。",
-          "fix": "解决办法：在 {{vendor}} 中为同步账户授予 {{permission}} 权限，然后选择“立即同步权限”。",
+          "fix": "解决办法：在 {{vendor}} 中为同步账户授予 {{permission}} 权限，然后选择“Sync now”。",
           "showAll": "再显示 {{count}} 项",
           "warningNoContainer": "同步账户无法读取部分项目的权限，因此这些项目被隐藏。",
           "rebuild": "此连接器的权限索引需要完整重建。在此之前，搜索会逐条检查结果，因此不会因此隐藏任何内容。",
@@ -5451,6 +5485,7 @@
           "personal": "每人使用自己的凭据",
           "personalHint": "每个人用自己的凭据登录，只获得这些凭据拥有的权限。",
           "shared": "所有人共用一个凭据",
+          "sharedPeopleNotice": "通过任何智能体使用此服务器的每个人，都能看到此凭据所属账号可见的内容，包括其人员和群组列表。",
           "sharedHint": "你在下方添加一次。所有人都以它的权限操作。"
         },
         "advanced": "高级",
@@ -5834,6 +5869,7 @@
         "createTitle": "新建技能",
         "reviewTitle": "审核并编辑候选技能",
         "bodyHint": "编写智能体使用此技能时要遵循的指令。可使用 Markdown 标题、列表和代码块。",
+        "metadataHint": "此标签页中的所有字段均为可选。",
         "bodySourceMode": "以 Markdown 源码显示：此文本包含编辑器会更改的格式（如表格、图片、任务列表或 HTML）。将按原样保存。",
         "uploading": "正在上传 {{percent}}%",
         "creating": "正在创建…",
@@ -6275,7 +6311,6 @@
       "passwordSecurity": {
         "title": "密码与安全",
         "accountPassword": "账户密码",
-        "followEmailDescription": "请按照邮件中的说明完成密码设置",
         "changePassword": "更改密码",
         "setPassword": "设置密码",
         "setPasswordDescription": "您尚未设置密码。我们会通过邮件向您发送设置密码的链接；如果工作区允许，设置后也可以使用邮箱和密码登录。",
@@ -6600,26 +6635,18 @@
         "connectors": "连接器",
         "toolsets": "操作"
       },
-      "typeSelector": {
-        "connectorLabel": "连接器类型",
-        "toolsetLabel": "操作类型",
-        "loading": "正在加载…"
-      },
       "scope": {
         "team": "团队",
         "personal": "个人"
       },
       "loading": "正在加载…",
       "search": {
-        "placeholder": "搜索应用…"
+        "placeholder": "搜索应用或服务…"
       },
       "empty": {
-        "title": "{{typeLabel}} 暂无 OAuth 应用",
-        "connectorDescription": "添加一个 OAuth 应用，允许此类型的连接器使用您的凭据进行身份验证。",
-        "connectorDescriptionPersonal": "添加一个 OAuth 应用，允许此连接器类型代表您进行身份验证。",
-        "toolsetDescription": "添加一个 OAuth 应用，允许此类型的操作使用您的凭据进行身份验证。",
-        "noSearchResults": "没有符合您搜索条件的 OAuth 应用。",
-        "addButton": "添加 OAuth 应用"
+        "title": "暂无 OAuth 应用",
+        "description": "添加一个，让连接器和操作使用您自己的凭据登录。",
+        "noSearchResults": "没有符合您搜索条件的 OAuth 应用。"
       },
       "form": {
         "titleCreate": "为 {{typeName}} 添加 OAuth 应用",
@@ -6648,8 +6675,8 @@
       "card": {
         "default": "默认",
         "locked": "已锁定",
-        "edit": "编辑",
-        "delete": "删除"
+        "inheritedStatus": "只读",
+        "managedByParent": "由平台管理员设置，只有平台管理员可以更改。"
       },
       "delete": {
         "title": "删除“{{name}}”？",
@@ -6662,10 +6689,21 @@
         "successMessage": "OAuth 应用“{{name}}”已删除。"
       },
       "errors": {
+        "load": "无法加载 OAuth 应用。",
         "loadTypes": "加载可用的 OAuth 应用类型失败。",
-        "loadConnectors": "加载连接器 OAuth 应用失败。",
-        "loadToolsets": "加载操作 OAuth 应用失败。",
         "deleteGeneric": "删除 OAuth 应用失败。"
+      },
+      "usedFor": "用途",
+      "kind": {
+        "connector": "连接器",
+        "action": "操作"
+      },
+      "appCount_one": "{{count}} 个应用",
+      "appCount_other": "{{count}} 个应用",
+      "picker": {
+        "description": "选择此应用要登录的服务。",
+        "search": "搜索服务…",
+        "none": "没有符合您搜索条件的服务。"
       }
     },
     "serviceAccounts": {
@@ -6958,7 +6996,7 @@
     "license": {
       "title": "许可证",
       "subtitle": "为此安装安装 Business 许可证密钥，并查看其涵盖的内容。",
-      "loadFailed": "无法加载许可证状态。请刷新页面重试。",
+      "loadFailed": "无法加载许可证状态。",
       "upgradeGrace": "此安装实例会从数据源复制访问权限，这需要许可证密钥。权限同步将保持开启至 {{date}}。请安装包含权限同步、且在该日期仍然有效的密钥以保持开启。",
       "permissionSyncOff": "权限同步已关闭。从数据源复制访问权限的全公司连接器现在仅限其创建者使用。没有删除任何内容：安装包含权限同步的密钥后，当某次完整同步读完连接器的全部数据源时，其访问权限就会恢复。",
       "statusTitle": "状态",
@@ -7088,6 +7126,39 @@
           "generic": "出了点问题。请重试。"
         }
       }
+    },
+    "storage": {
+      "title": "存储",
+      "subtitle": "PipesHub 存放上传文件及其版本的位置。",
+      "loading": "正在加载存储设置",
+      "loadFailed": "无法加载存储设置。",
+      "retry": "重试",
+      "currentTitle": "当前存储",
+      "noneSaved": "尚未保存存储。保存之前，文件存放在本地存储中。",
+      "notSet": "未设置",
+      "editTitle": "更改存储",
+      "editDescription": "Amazon S3 设置在保存前会针对存储桶进行检查。私密密钥从不显示；留空即保留已保存的密钥。",
+      "save": "保存",
+      "saving": "正在保存…",
+      "saved": "存储设置已保存",
+      "summary": {
+        "provider": "提供方",
+        "bucket": "存储桶",
+        "region": "区域",
+        "credentials": "凭据",
+        "iamRole": "Pod 或实例的 IAM 角色",
+        "account": "账户",
+        "connectionString": "连接字符串（已保存）",
+        "container": "容器",
+        "mountName": "挂载名称",
+        "baseUrl": "基础 URL",
+        "accessKeyPair": "访问密钥对（已保存）"
+      },
+      "switchDialog": {
+        "title": "更改文件的存储位置？",
+        "message": "已上传的文件保留在原处，不会被移动或复制。新文件将存入新的存储；在切换回当前存储之前，当前存储中的文件无法在 PipesHub 中打开或下载。",
+        "confirm": "更改存储"
+      }
     }
   },
   "filePreview": {
@@ -7111,6 +7182,7 @@
     "resizePreview": "调整文件预览面板大小",
     "viewCitations": "查看引用",
     "preview": "预览",
+    "tooLarge": "此文件过大，无法预览。请下载后打开。",
     "fileDetails": "文件详情",
     "recordDetails": "记录详情",
     "openNamedInSource": "在来源中打开 {{name}}"
@@ -7167,7 +7239,7 @@
     "remove": "移除",
     "palette": "面板",
     "addToCanvas": "添加到画布",
-    "paletteDragHint": "将区块拖动到画布上",
+    "paletteDragHint": "将区块拖动到画布上，或将指针悬停在区块上并点击 +",
     "paletteTapHint": "点按 + 将区块添加到画布",
     "loadingAgent": "正在加载智能体…",
     "agentLoadFailedTitle": "无法加载此智能体",
@@ -7244,6 +7316,7 @@
     "dropOnlyOneToolGroup": "仅允许一个 {{type}} 工具组。请先移除现有节点。",
     "dropDuplicateConnector": "{{name}} 已添加到此智能体",
     "dropDuplicateKB": "{{name}} 已添加到此智能体",
+    "dropDuplicateModel": "{{name}} 已添加到此智能体",
     "dropDuplicateSkill": "{{name}} 已添加到此智能体",
     "coreNodeTitle": "智能体",
     "coreNodeBadge": "核心",
@@ -7380,6 +7453,13 @@
     "reconnectOAuth": "重新连接",
     "reauthenticateCta": "重新验证",
     "agentCredentialScopeCallout": "这些凭据是为该智能体存储的，而非针对个别用户。任何使用此智能体的人在此工具集运行时都会共享这些凭据。",
+    "agentCredentialPersonalSignInWarning": "如果使用某个人自己的账号登录，所有使用此智能体的人都能读取该账号可读取的内容，包括私有频道和私信。在服务提供时，请使用应用或机器人凭据。",
+    "agentPeopleListsNotice": "列出人员、成员、群组或访问请求的工具不会随操作一起添加。所有使用此智能体的人都会以所连接账号的身份看到这些列表，因此仅在确有需要时逐个添加。",
+    "agentToolsConfirmWaitingAdmin": "尚无管理员确认此智能体的工具，因此其列出人员的工具已被暂停。请检查其工具和凭据，然后确认。",
+    "agentToolsConfirmWaitingMember": "尚无管理员确认此智能体的工具，因此其列出人员的工具将暂停，直到管理员确认。",
+    "agentToolsConfirmButton": "确认工具",
+    "agentToolsConfirmed": "工具已确认",
+    "agentToolsConfirmFailed": "无法确认工具",
     "agentCredentialsFieldsHeading": "智能体凭据",
     "credentialUpdateHint": "该智能体已通过身份验证。输入新值并保存即可更新已存储的凭据。",
     "availableToolsHeading": "可用工具（{{count}}）",
@@ -7432,8 +7512,6 @@
     "toolsetStatusAuthenticated": "已通过身份验证，可以使用",
     "toolsetStatusNeedsAuth": "已配置——请登录以进行身份验证",
     "toolsetStatusRegistry": "注册表条目——尚未为您的工作区配置",
-    "sidebarCollapseTools": "收起工具",
-    "sidebarExpandTools": "展开工具",
     "configureShort": "配置",
     "authenticateShort": "验证",
     "coreNodeTemplateDescription": "协调工具、知识和模型",
@@ -7730,6 +7808,10 @@
       "version": "版本",
       "createdAt": "创建时间",
       "updatedAt": "更新时间",
+      "versionDate": "版本日期",
+      "documentDate": "文档日期",
+      "statedByUser": "由用户指定",
+      "statedByApp": "由应用指定",
       "collection": "集合",
       "permissions": "权限",
       "noPermissions": "未分配任何权限",
@@ -7778,7 +7860,8 @@
       }
     },
     "previewConversionFailed": "预览转换失败。您仍然可以下载该文件。",
-    "missingRecordId": "缺少记录 ID"
+    "missingRecordId": "缺少记录 ID",
+    "deleteFailed": "无法删除此记录"
   },
   "oauthConsent": {
     "workspace": "工作区：{{name}}",
@@ -7896,6 +7979,9 @@
       "emailVerifiedDescription": "您的电子邮件地址已更新。请使用新的电子邮件登录。",
       "emailVerifyFailedTitle": "电子邮件验证失败",
       "emailVerifyFailedDescription": "链接可能无效或已过期。",
+      "emailVerifyMissingToken": "此链接不完整。请打开邮件中的完整链接。",
+      "emailVerifyLinkExpired": "此链接已被使用或已过期。请登录，如果您的邮箱地址没有更改，请在个人资料中重新申请更改。",
+      "emailVerifyEmailInUse": "其他账户已在使用此邮箱地址。请使用当前地址登录，然后选择其他地址。",
       "samlErrorTitle": "使用 SAML 登录时出错",
       "samlSignInFailedTitle": "登录失败",
       "samlSignInFailedDescription": "SAML 单点登录无法完成。请重试。",
@@ -7909,7 +7995,9 @@
       "loadFailedDescription": "PipesHub 无法连接服务器以加载登录选项。请检查网络连接或服务器地址，然后重试。",
       "retry": "重试",
       "tabPassword": "密码",
-      "tabEmailOtp": "邮箱验证码"
+      "tabEmailOtp": "邮箱验证码",
+      "notCompletedTitle": "登录未完成",
+      "notCompletedDescription": "此页面仅在登录过程中有效。请返回登录页面并重试。"
     },
     "common": {
       "signIn": "登录",
@@ -8318,6 +8406,7 @@
       "uppercase": "密码必须包含一个大写字母。",
       "number": "密码必须包含一个数字。",
       "symbol": "密码必须包含一个符号。",
+      "tooLong": "密码过长。最多使用 72 个字符。中文、带重音的字母和表情符号按多个字符计算。",
       "mismatch": "两次输入的密码不一致。"
     }
   },
@@ -8561,7 +8650,7 @@
       "emptyPrompt": "在上方搜索函数、方法或类，查看谁调用了它以及它调用了谁。",
       "disclosure": "仅显示你有权访问的内容。",
       "legendInferred": "虚线：推断的链接",
-      "disabled": "代码图谱未启用。",
+      "disabled": "知识图谱已关闭。管理员可以在实验室中开启。",
       "search": {
         "repo": "仓库",
         "repoPlaceholder": "选择仓库",
@@ -9132,7 +9221,6 @@
         "noSyscallFilter": "编码引擎在 gVisor 上运行，但未启用其自身的系统调用过滤器——少了一层防护。",
         "syscallFilterGuide": "如何开启"
       },
-      "orgDescription": "成员未选择其他引擎时，代理模式聊天将代码和文件工作交给的引擎。",
       "setup": {
         "title": "引擎设置",
         "count": "{{total}} 项中 {{ok}} 项就绪",
@@ -9166,7 +9254,7 @@
         "unknown": "暂时无法检查。点击重新检查再试一次。",
         "reason": {
           "code_execution_off": "此服务器已关闭代码执行，因此编程引擎没有沙箱。请按下方的解决方法开启，或联系服务器管理员。",
-          "no_sandbox_broker": "此服务器不通过沙箱 broker 运行代码，而编程引擎需要它。",
+          "no_sandbox_broker": "此服务器尚未设置沙箱 broker，而编程引擎需要它。",
           "needs_engine_sandbox": "需要先有引擎沙箱。",
           "broker_unreachable": "无法连接沙箱 broker。点击重新检查再试一次。如果此服务器从未设置过编程引擎，由服务器管理员通过 ./install.sh --enable-engines 开启。",
           "broker_unreachable_short": "无法连接沙箱 broker。点击重新检查再试一次。"
@@ -9285,6 +9373,7 @@
       "title": "记住关于我的事情",
       "description": "开启：智能体在你的对话中使用你的记忆并保存新的记忆。关闭：两者都不做。下面的记忆会一直保留，直到你删除它们。",
       "unavailable": "暂时无法读取你的记忆设置。请稍后再试。",
+      "unknownState": "暂时无法检查",
       "failed": "你的记忆设置未能保存。请稍后再试。"
     },
     "filterLabel": "显示",
@@ -9805,6 +9894,7 @@
       "credentialMissingMcp": "您的账户尚未连接 {{item}}，因此此回答无法使用它。请在 MCP 服务器中连接后再提问。",
       "connectItem": "连接 {{item}}",
       "signinUnavailable": "此服务器尚无法使用您的 Claude 账号，因此该任务使用了组织的账号。",
+      "memoryUnavailable": "此回答开始时无法检查您的记忆，因此可能遗漏了您之前告诉过它的内容。",
       "resumed": "此任务曾被中断（服务器重启），已从中断处继续。",
       "dryRun": "这是一次试运行：此回答中的任何内容都没有真正被更改、发送或删除。",
       "verified": "已检查：此回答通过了检查。",
@@ -10193,6 +10283,7 @@
         "reason": {
           "noEngine": "需要编码引擎。请先选择一个。",
           "orgOff": "你的组织尚未启用编码引擎。",
+          "actionsOff": "你的组织已关闭操作。",
           "hasRepository": "此聊天已在处理 {{repo}}。如需其他仓库，请新建聊天。"
         }
       }
@@ -10671,7 +10762,7 @@
       "title": "删除组织",
       "deleteLabel": "删除 {{org}}",
       "deleteButton": "删除组织…",
-      "descriptionNow": "立即为所有人删除 {{org}} 及其数据。此操作无法撤销。",
+      "descriptionNow": "立即终止所有人对 {{org}} 的访问。此操作无法撤销。其数据会在之后清除，且仅当此服务器已开启数据清除时才会清除。",
       "deleteNow": "所有人会立即退出登录，且任何人都无法取消。"
     },
     "dialog": {
@@ -10683,7 +10774,7 @@
       "failed": "无法删除组织",
       "nameMismatch": "你输入的名称不匹配。没有删除任何内容。",
       "typedMismatch": "与组织名称不匹配",
-      "deletedNow": "确认后，所有人都会立即退出登录且无法再登录，包括你，{{org}} 及其数据会被立即删除。此操作无法撤销。"
+      "deletedNow": "确认后，所有人都会立即退出登录且无法再登录，包括你。此操作无法撤销。{{org}} 已存储的数据会在之后清除：需经过等待期（默认 30 天），且仅当此服务器已开启数据清除时才会清除。"
     }
   },
   "agentTransfer": {
@@ -12088,7 +12179,8 @@
       "createCollectionFirst": "先用“+”创建一个集合，再向其中上传文件。",
       "createSchedule": "点击“新建计划任务”来创建。",
       "runSchedule": "点击“立即运行”来试一下这个计划任务。",
-      "createScheduleFirst": "先用“新建计划任务”创建一个计划任务。"
+      "createScheduleFirst": "先用“新建计划任务”创建一个计划任务。",
+      "connectorPanel": "填写所需内容，然后点击此按钮继续。"
     },
     "back": "返回",
     "goals": {
