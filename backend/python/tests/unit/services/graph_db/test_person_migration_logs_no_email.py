@@ -39,6 +39,7 @@ def _neo4j(execute_query: AsyncMock) -> Neo4jProvider:
     return provider
 
 
+@pytest.mark.usefixtures("arango_grant_locks_off")
 async def test_arango_migration_logs_person_and_user_keys(caplog: pytest.LogCaptureFixture) -> None:
     provider = _arango()
     provider.get_person_by_email = AsyncMock(return_value=Person(id="p1", email=EMAIL))
