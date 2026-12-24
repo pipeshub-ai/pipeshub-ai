@@ -471,7 +471,8 @@ class _Indexing(Repos):
     async def get_nodes_by_filters(self, collection, filters, return_fields=None, transaction=None,
                                    raise_on_error=False) -> list[dict]:
         if collection == "syncPoints":
-            return [{"lastEdgeBuildAt": 1700, "edgeBuildStatus": "ready", "graphCommit": "a" * 40}]
+            return [{"lastEdgeBuildAt": 1700, "edgeBuildStatus": "ready", "graphCommit": "a" * 40,
+                     "edgeBuildVersion": EDGE_RULES_VERSION}]
         return await super().get_nodes_by_filters(collection, filters, return_fields, transaction, raise_on_error)
 
     async def get_nodes_by_field_in(self, collection, field_name, field_values, return_fields=None,
