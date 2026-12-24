@@ -1,6 +1,6 @@
 {
  "generatedBy": "scripts/harness_test_inventory.py",
- "componentMap": "docs/test-plan/data/components.json",
+ "componentMap": "docs\\test-plan\\data\\components.json",
  "components": [
   {
    "id": "CAT",
