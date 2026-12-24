@@ -67,6 +67,15 @@
   "_cypher_read_by_app": [
    "v"
   ],
+  "_declared_members": [
+   "_cypher_by_ids(\"kh_g\", \"RecordGroup\", \"$groups\")",
+   "carried",
+   "matches"
+  ],
+  "_declared_scope": [
+   "_cypher_by_ids(\"kh_p\", \"RecordGroup\", \"$ids\")",
+   "self._kh_v3_reached(\"dg\", hop, \"d\", child=\"kh_cd\", parent=\"kh_pd\", rel=\"kh_hd\")"
+  ],
   "_delete_all_edges_for_nodes": [
    "rel_pattern",
    "self._kh_after_edge_delete(rel_pattern, \"r\", \"n\", \"o\", count_as=\"deleted_count\")"
@@ -728,7 +737,7 @@
   ],
   "get_knowledge_hub_node_access": [
    "_cypher_by_id(\"n\", \"Record|RecordGroup|App\", \"$node_id\")",
-   "_cypher_by_id(\"n\", \"Record|RecordGroup|App\", \"$node_id\") + \"\"\" WITH n WHERE n.orgId = $org_id OPTIONAL MATCH (kb:App {type: 'KB'}) WHERE kb.id = CASE WHEN n:App THEN n.id ELSE n.connectorId END RETURN CASE WHEN n:Record THEN { id: n.id, name: n.recordName, nodeType: CASE WHEN n.mimeType IN $folder_mime_types THEN 'folder' ELSE 'record' END, subType: n.recordType, connector: n.connectorName, webUrl: \"\"\" + _cypher_shown_weburl(\"n\") + \"\"\", recordType: n.recordType, indexingStatus: n.indexingStatus} WHEN n:RecordGroup THEN { id: n.id, name: n.groupName, nodeType: 'recordGroup', subType: CASE WHEN n.connectorName = 'KB' THEN 'COLLECTION' ELSE coalesce(n.groupType, n.connectorName) END, connector: n.connectorName, webUrl: \"\"\" + _cypher_shown_weburl(\"n\")"
+   "_cypher_by_id(\"n\", \"Record|RecordGroup|App\", \"$node_id\") + \"\"\" WITH n WHERE n.orgId = $org_id OPTIONAL MATCH (kb:App {type: 'KB'}) WHERE kb.id = CASE WHEN n:App THEN n.id ELSE n.connectorId END RETURN CASE WHEN n:Record THEN { id: n.id, name: n.recordName, nodeType: CASE WHEN n.mimeType IN $folder_mime_types THEN 'folder' ELSE 'record' END, subType: n.recordType, connector: n.connectorName, connectorId: n.connectorId, webUrl: \"\"\" + _cypher_shown_weburl(\"n\") + \"\"\", hideWeburl: n.hideWeburl, recordType: n.recordType, indexingStatus: n.indexingStatus} WHEN n:RecordGroup THEN { id: n.id, name: n.groupName, nodeType: 'recordGroup', subType: CASE WHEN n.connectorName = 'KB' THEN 'COLLECTION' ELSE coalesce(n.groupType, n.connectorName) END, connector: n.connectorName, connectorId: n.connectorId, webUrl: \"\"\" + _cypher_shown_weburl(\"n\")"
   ],
   "get_knowledge_hub_root_nodes_v2": [
    "\"\\n AND \".join(conditions)",
@@ -885,6 +894,9 @@
    "hint",
    "kept"
   ],
+  "pinned_rows": [
+   "matches"
+  ],
   "placeholder_test": [
    "by_probe(self._kh_held_stub(v, state=state))",
    "has_child(v)",
@@ -909,9 +921,6 @@
    "dates",
    "hint",
    "metadata_clause"
-  ],
-  "reached": [
-   "matches"
   ],
   "reached_stubs": [
    "_cypher_read_by_app('kh_sy')",
@@ -1041,7 +1050,8 @@
  "neo4j/permission_stamps.py": {
   "": [
    "by_ids(\"a\", \"Record|RecordGroup\", \"$ids\")",
-   "by_ids(\"n\", \"Record|RecordGroup|App\", \"$ids\")"
+   "by_ids(\"n\", \"Record|RecordGroup|App\", \"$ids\")",
+   "by_ids(\"s\", \"Record|RecordGroup|App\", \"$ids\")"
   ]
  }
 }

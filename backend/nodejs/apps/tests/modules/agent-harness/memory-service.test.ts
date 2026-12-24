@@ -18,7 +18,13 @@ import {
   HarnessNotFoundError,
   HarnessUnavailableError,
 } from '../../../src/modules/agent-harness/domain/errors';
+import { readFileSync } from 'fs';
+import { join } from 'path';
+import { RunSpec } from '../../../src/modules/agent-harness/contracts/generated/core/run-spec';
+import { childGrants, childRunSpec } from '../../../src/modules/agent-harness/domain/child-runs';
 import { HarnessRun } from '../../../src/modules/agent-harness/domain/execution';
+import { PinnedRunSpec } from '../../../src/modules/agent-harness/domain/run-spec';
+import type { ActorRefusal } from '../../../src/modules/agent-harness/ports/schedules';
 import {
   tombstoneFor,
   tombstoneIdOf,
@@ -38,6 +44,9 @@ import { memoryFixture } from './support/memory-store-contract';
 import { fixedRollout, HARNESS_ENABLED } from './support/rollout';
 
 const ORG = 'org-sv';
+const childGrantsVector = JSON.parse(
+  readFileSync(join(__dirname, '../../../../../../contracts/harness/vectors/child-grants.json'), 'utf8'),
+) as { parentSpec: RunSpec };
 const indexed = (recordId: string) => ({ kind: 'indexed' as const, recordId });
 const labelOf = (...ids: string[]): TurnLabel => ({
   complete: true,
@@ -902,6 +911,106 @@ describe('P7.3 memory service (SV)', () => {
         .searchForRun(ORG, RUN.runId, 'CTO')
         .catch((error: unknown) => error);
       expect(failed).to.be.instanceOf(HarnessUnavailableError);
+    });
+  });
+
+  describe('the worker\'s fetch checks each memory\'s sources again, as the person is now', () => {
+    const RUN = { orgId: ORG, runId: 'run-j', actorId: 'alice', sessionId: 'ses-j' } as HarnessRun;
+    let authorize: (orgId: string, actorId: string) => Promise<{ authorization: string } | { refused: ActorRefusal }>;
+    const fetching = (withActors = true): MemoryService =>
+      new MemoryService({
+        store,
+        settings,
+        access: new SharedCitationService(records, logger),
+        runs: { readClaimSubject: async () => subject, readEnding: async () => null },
+        ...(withActors ? { actors: { authorize: (orgId: string, actorId: string) => authorize(orgId, actorId) } } : {}),
+        logger,
+        now: () => 5_000,
+      });
+    let fromRecord: MemoryEntry;
+    let fromNoRecord: MemoryEntry;
+    const pinnedTo = (run: HarnessRun, pinned: unknown): typeof subject =>
+      ({ run, agentDefinition: null, via: 'session', pinned }) as unknown as typeof subject;
+
+    beforeEach(async () => {
+      policy = { mode: 'user', review: 'auto' };
+      authorize = async (_orgId, actorId) => ({ authorization: `Bearer ${actorId}` });
+      records.grant('Bearer alice', 'r1');
+      fromRecord = await seed({ ownerId: 'alice', label: labelOf('r1') });
+      fromNoRecord = await seed({ ownerId: 'alice', label: { complete: true, sources: [] } });
+      subject = pinnedTo(RUN, {
+        spec: {
+          extensions: {
+            'x.pipeshub': { memory: { recalled: [fromRecord.memoryId, fromNoRecord.memoryId], writeScopes: ['user'] } },
+          },
+        },
+      });
+    });
+    const fetched = async (service = fetching(), runId = RUN.runId) =>
+      (await service.recallForRun(ORG, runId)).map((m) => m.memoryId).sort();
+    const served = () => logged.filter((l) => l.event === 'memory.recall_served').map((l) => l.meta);
+
+    it('a source revoked after admission is not served; one the person still reads is', async () => {
+      expect(await fetched()).to.deep.equal([fromRecord.memoryId, fromNoRecord.memoryId].sort());
+      expect(records.queries.at(-1)?.authorization).to.equal('Bearer alice');
+      records.revoke('Bearer alice', 'r1');
+      expect(await fetched()).to.deep.equal([fromNoRecord.memoryId]);
+      expect(served().at(-1)).to.include({ served: 1, withheld: 1, check: 'checked' });
+    });
+
+    it('a check that cannot run is an error, never "no memories", and says so once', async () => {
+      records.failWith = 'unavailable';
+      const error = await fetched().catch((e: unknown) => e);
+      expect(error).to.be.instanceOf(HarnessUnavailableError);
+      expect(logged.filter((l) => l.event === 'turn_labels.access_check_failed').map((l) => l.meta['choice'])).to.deep.equal([
+        'recall_unavailable',
+      ]);
+      expect(served()).to.deep.equal([]);
+    });
+
+    it('a credential service that cannot answer is an error, never the source-free set', async () => {
+      authorize = async () => {
+        throw new HarnessUnavailableError('users unreachable');
+      };
+      expect(await fetched().catch((e: unknown) => e)).to.be.instanceOf(HarnessUnavailableError);
+      expect(records.queries).to.deep.equal([]);
+    });
+
+    for (const reason of ['actor_deleted', 'actor_disabled', 'actor_not_person', 'org_inactive'] as const) {
+      it(`a refused person (${reason}) is given no memory at all, as the model's search gives none`, async () => {
+        authorize = async () => ({ refused: reason });
+        expect(await fetched()).to.deep.equal([]);
+        expect(records.queries).to.deep.equal([]);
+        expect(served().at(-1)).to.include({ served: 0, withheld: 2, check: 'refused' });
+      });
+    }
+
+    it('where no credential can be made here, only memories drawn from no record are served', async () => {
+      expect(await fetched(fetching(false))).to.deep.equal([fromNoRecord.memoryId]);
+      expect(served().at(-1)).to.include({ served: 1, withheld: 1, check: 'no_authority' });
+    });
+
+    it("a child run carries its parent's pin and its own fetch is checked again, as the person is now", async () => {
+      const parent = {
+        spec: {
+          ...childGrantsVector.parentSpec,
+          extensions: {
+            'x.pipeshub': {
+              ...(childGrantsVector.parentSpec.extensions?.['x.pipeshub'] as object),
+              memory: { recalled: [fromRecord.memoryId, fromNoRecord.memoryId], writeScopes: ['user'] },
+            },
+          },
+        },
+        specDigest: `sha256:${'0'.repeat(64)}`,
+        capabilities: {} as PinnedRunSpec['capabilities'],
+        capabilitiesDigest: `sha256:${'0'.repeat(64)}`,
+      } as PinnedRunSpec;
+      const child = childRunSpec(parent, childGrants(parent.spec, {}, 1).grants!);
+      const CHILD = { ...RUN, runId: 'run-j-child' } as HarnessRun;
+      subject = pinnedTo(CHILD, child);
+      expect(await fetched(fetching(), CHILD.runId)).to.deep.equal([fromRecord.memoryId, fromNoRecord.memoryId].sort());
+      records.revoke('Bearer alice', 'r1');
+      expect(await fetched(fetching(), CHILD.runId)).to.deep.equal([fromNoRecord.memoryId]);
     });
   });
 

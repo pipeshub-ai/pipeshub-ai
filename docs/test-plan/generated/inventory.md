@@ -3636,6 +3636,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/agents/agent_loop/protocol/test_search_degraded_flag.py` unit
 - `backend/python/tests/unit/agents/agent_loop/protocol/test_stream_collector.py` unit
 - `backend/python/tests/unit/agents/agent_loop/protocol/test_stream_collector_label.py` unit
+- `backend/python/tests/unit/agents/agent_loop/skills/test_assigned_skill_creation.py` unit
 - `backend/python/tests/unit/agents/agent_loop/skills/test_builtin_reconcile.py` unit
 - `backend/python/tests/unit/agents/agent_loop/skills/test_builtin_skill_files_without_storage.py` unit
 - `backend/python/tests/unit/agents/agent_loop/skills/test_content_digest_of_unreadable_docs.py` unit
@@ -5478,6 +5479,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `deployment/helm/tests/test_broker_defaults.py` deployment
 - `deployment/helm/tests/test_check_values_refs.py` deployment
 - `deployment/helm/tests/test_code_graph_scratch.py` deployment
+- `deployment/helm/tests/test_compose_env_parity.py` deployment
 - `deployment/helm/tests/test_connector_cache.py` deployment
 - `deployment/helm/tests/test_etcd_tls_renewal.py` deployment
 - `deployment/helm/tests/test_harness_env.py` deployment
