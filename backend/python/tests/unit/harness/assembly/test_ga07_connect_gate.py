@@ -8,6 +8,7 @@ the owner connects finds nothing to wait on.
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -61,7 +62,7 @@ async def test_ga07_an_unconnected_toolset_and_mcp_server_make_their_calls_wait_
     ids=["saved-list", "no-list"],
 )
 async def test_ga07_an_unconnected_server_granted_whole_leads_to_its_connect_too(
-    saved: list[dict[str, str]], stand_in: str,
+    saved: list[dict[str, str]], stand_in: str, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     server = {"instanceId": w.MCP, "name": "GitHubMCP", "displayName": "GitHub", "typeId": "github", "allTools": True, "tools": saved}
 
@@ -88,6 +89,13 @@ async def test_ga07_an_unconnected_server_granted_whole_leads_to_its_connect_too
     again = await connected.tools.execute(_call(stand_in), ToolContext("run-1", w.ORG, "t2.0", "att-2", "k2"))
     assert again.status == "error"
     assert ("Couldn't reach the MCP server" if saved else "Unknown tool") in str(again.content)
+
+    # A server the agent may not use is not named, connected or not.
+    monkeypatch.setattr("app.edition_config.unusable_agent_mcp_server_ids", AsyncMock(return_value=frozenset({w.MCP})))
+    monkeypatch.setattr("app.agents.mcp.service.is_effective_auth_authenticated", lambda auth: False)
+    left_out = await build()
+    assert not [name for name in left_out.tools.names if name.startswith("mcp_")]  # type: ignore[attr-defined]
+    assert left_out.connect is not None and left_out.connect.need(_call(stand_in)) is None
 
 
 async def test_ga07_once_connected_the_next_attempt_has_nothing_to_wait_on() -> None:
