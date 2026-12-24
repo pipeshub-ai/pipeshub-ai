@@ -360,17 +360,25 @@ class RecordIndexProjector:
                     await self._step("watermark", connector_id=connector_id)
 
         exhausted = True
-        async for rows, cursor in pages:
-            report.pages += 1
-            report.read += len(rows)
-            # Each page runs in a copy of the run's context, so it keeps the org the run is bound to.
-            pending.append((cursor, spawn_in_request(
-                self._page(org_id, connector_id, epoch, catalog, rows, report, repair=repair, cid=cid))))
-            await drain(wait_all=False)
-            if failure is not None:
-                exhausted = False
-                break
-        await drain(wait_all=True)
+        try:
+            async for rows, cursor in pages:
+                report.pages += 1
+                report.read += len(rows)
+                # Each page runs in a copy of the run's context, so it keeps the org the run is bound to.
+                pending.append((cursor, spawn_in_request(
+                    self._page(org_id, connector_id, epoch, catalog, rows, report, repair=repair, cid=cid))))
+                await drain(wait_all=False)
+                if failure is not None:
+                    exhausted = False
+                    break
+            await drain(wait_all=True)
+        finally:
+            # A page read, a cursor save or a cancellation that ends the run early must not leave a page writing after
+            # the run's lock is released: a purge that takes the lock next would race it.
+            if left := [task for _, task in pending]:
+                for task in left:
+                    task.cancel()
+                await asyncio.wait(left)
         if failure is not None:
             raise failure
         return exhausted and not blocked

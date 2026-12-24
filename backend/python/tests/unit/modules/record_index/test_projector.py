@@ -32,6 +32,7 @@ from app.services.vector_db.record_index import (
     WriterCapabilities,
     fence_of,
 )
+from tests.support.eventually import until
 from tests.support.projection_graph import ProjectionGraph
 
 if TYPE_CHECKING:
@@ -131,6 +132,19 @@ def _rig(*definitions: AttributeDefinition, coverage: Coverage | None = None, st
     projector = RecordIndexProjector(graph, writer, state, catalog, store=STORE, coverage=coverage, steps=steps,
                                      page_size=page_size, clock_ms=lambda: graph.now_ms)
     return graph, writer, state, catalog, projector
+
+
+class _ContendedLock(asyncio.Lock):
+    """A connector's lock that says when something waits on it: the purge reached its barrier, not just ran late."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.contended = asyncio.Event()
+
+    async def acquire(self) -> bool:
+        if self.locked():
+            self.contended.set()
+        return await super().acquire()
 
 
 def _claims(team: str) -> dict[str, Any]:
@@ -347,12 +361,13 @@ async def test_a_purge_waits_for_the_connector_page_in_flight() -> None:
             await release.wait()
 
     graph, writer, _, _, projector = _rig(steps=steps)
+    projector._locks[(ORG, CONN)] = lock = _ContendedLock()
     graph.put("r1", CONN, **_claims("a"))
     run = asyncio.create_task(projector.run_connector(ORG, CONN))
     await entered.wait()
     graph.purge_connector(CONN)
     purge = asyncio.create_task(projector.run_deletions(ORG))
-    await asyncio.sleep(0.05)
+    await lock.contended.wait()
     assert not purge.done(), "the purge waits for the page writer"
     release.set()
     await asyncio.gather(run, purge)
@@ -455,10 +470,7 @@ async def test_with_both_switches_on_the_loop_starts_and_creates_the_collection(
     task = await start_projector_loop(graph, writer, state, catalog, store=STORE, org_ids=orgs,
                                       connector_ids=connectors, interval_s=0.01)
     assert task is not None
-    for _ in range(100):
-        if await writer.read(ORG, ["r1"]):
-            break
-        await asyncio.sleep(0.01)
+    assert await until(lambda: writer.read(ORG, ["r1"]))
     task.cancel()
     assert writer.ensured == 1 and "r1" in await writer.read(ORG, ["r1"])
 
@@ -737,6 +749,7 @@ async def test_an_org_purge_waits_for_every_page_of_the_org_in_flight() -> None:
             await release.wait()
 
     graph, writer, _, _, projector = _rig(steps=steps)
+    projector._locks[(ORG, CONN)] = lock = _ContendedLock()
     graph.put("r1", CONN, **_claims("a"))
     run = asyncio.create_task(projector.run_connector(ORG, CONN))
     await entered.wait()
@@ -744,7 +757,7 @@ async def test_an_org_purge_waits_for_every_page_of_the_org_in_flight() -> None:
     graph.log.append({"orgId": ORG, "scope": "org", "coll": None, "connectorId": None, "nodeId": None,
                       "deletedAt": graph._tick(), "rowId": str(len(graph.log) + 1)})
     purge = asyncio.create_task(projector.run_deletions(ORG))
-    await asyncio.sleep(0.05)
+    await lock.contended.wait()
     assert not purge.done(), "the org purge waits for the page writer"
     release.set()
     await asyncio.gather(run, purge)
@@ -820,3 +833,44 @@ async def test_an_app_deleted_on_its_own_purges_its_documents() -> None:
     await projector.run_deletions(ORG)
     assert writer.purges == [CONN] and await writer.read(ORG, ["r1"]) == {}
     assert await state.load(ORG, CONN, STORE) is None
+
+
+
+@pytest.mark.parametrize("fails", ["page_read", "cursor_save"])
+async def test_a_run_that_ends_early_leaves_no_page_writing(fails: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    _, _, _, _, projector = _rig()
+    started = asyncio.Event()
+    spawned: list[asyncio.Task[None]] = []
+    real_spawn = projector_module.spawn_in_request
+
+    def spawn(coro: Any) -> asyncio.Task[None]:  # noqa: ANN401
+        spawned.append(task := real_spawn(coro))
+        return task
+
+    fast_done = asyncio.Event()
+
+    async def page(org_id: str, connector_id: str, epoch: int, catalog: Any, rows: Any, *_: Any, **__: Any) -> None:  # noqa: ANN401
+        if rows[0]["_key"] == "slow":
+            started.set()
+            await asyncio.Event().wait()
+        fast_done.set()
+
+    async def pages() -> Any:  # noqa: ANN401
+        if fails == "page_read":
+            yield [{"_key": "slow"}], {"after": "slow"}
+            await started.wait()
+            raise RuntimeError("graph read failed")
+        yield [{"_key": "fast"}], {"after": "fast"}
+        await fast_done.wait()
+        await asyncio.sleep(0)          # the page task itself completes after its body
+        yield [{"_key": "slow"}], {"after": "slow"}
+
+    async def save(_: Any) -> None:  # noqa: ANN401
+        raise RuntimeError("cursor save failed")
+
+    monkeypatch.setattr(projector_module, "spawn_in_request", spawn)
+    projector._page = page  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError):
+        await projector._run_pages(ORG, CONN, 0, None, pages(), save, projector_module.ProjectReport(CONN),  # type: ignore[arg-type]
+                                   repair=False, cid="c")
+    assert spawned and all(t.done() for t in spawned), "every page was settled before the run returned"
