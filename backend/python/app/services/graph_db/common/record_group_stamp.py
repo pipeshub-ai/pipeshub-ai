@@ -11,6 +11,8 @@ import functools
 import inspect
 from typing import Any
 
+from app.utils.wrap_coroutines import wrap_coroutines
+
 GENERIC_RECORD_WRITERS = (
     "ensure_nodes", "create_node_if_absent", "update_node_if_match", "update_node_if_unchanged", "update_node_fields_if",
     "update_node_fields_if_match", "update_nodes_fields_if_match", "compare_and_set_record_fields",
@@ -37,23 +39,18 @@ def _written(arguments: dict[str, Any], result: object) -> tuple[list[str], list
 
 
 def stamp_generic_record_group_writes(cls: type) -> None:
-    for name in GENERIC_RECORD_WRITERS:
-        fn = cls.__dict__.get(name)
-        if fn is None or not inspect.iscoroutinefunction(fn) or getattr(fn, "_stamps_record_groups", False):
-            continue
+    def make(fn: Any, _name: str) -> Any:  # noqa: ANN401
+        signature = inspect.signature(fn)
 
-        def make(fn: Any = fn) -> Any:  # noqa: ANN401
-            signature = inspect.signature(fn)
+        @functools.wraps(fn)
+        async def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            result = await fn(self, *args, **kwargs)
+            bound = signature.bind(self, *args, **kwargs)
+            bound.apply_defaults()
+            keys, groups = _written(dict(bound.arguments), result)
+            if groups:
+                await self._stamp_record_group_keys(keys, groups, bound.arguments.get("transaction"))
+            return result
+        return wrapper
 
-            @functools.wraps(fn)
-            async def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
-                result = await fn(self, *args, **kwargs)
-                bound = signature.bind(self, *args, **kwargs)
-                bound.apply_defaults()
-                keys, groups = _written(dict(bound.arguments), result)
-                if groups:
-                    await self._stamp_record_group_keys(keys, groups, bound.arguments.get("transaction"))
-                return result
-            wrapper._stamps_record_groups = True
-            return wrapper
-        setattr(cls, name, make())
+    wrap_coroutines(cls, make, mark="_stamps_record_groups", names=[n for n in GENERIC_RECORD_WRITERS if n in vars(cls)])

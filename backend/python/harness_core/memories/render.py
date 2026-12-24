@@ -1,8 +1,10 @@
 """The one renderer of recalled memory (P7.3): bounded, labelled, quoted as data.
 
 The loop and every engine get the same text. Entries are whole or absent: a
-memory is never cut mid-sentence, so the bound drops the oldest entries
-(the pin is newest first) and says so.
+memory is never cut mid-sentence, so the bound keeps the front of the pin's
+order (ranked for the request: standing preferences, then what it matches,
+then the newest) and drops the rest. ``truncated`` records the cut for the
+journaled slot; the rendered text does not say so.
 """
 
 from __future__ import annotations
@@ -70,7 +72,9 @@ def _learned(memory: RecalledMemory, zone: tzinfo | None) -> str:
     return f' learned="{day}"'
 
 
-def _entry(memory: RecalledMemory, zone: tzinfo | None) -> str:
+def render_entry(memory: RecalledMemory, zone: tzinfo | None = None) -> str:
+    """One memory as the model reads it: its id, scope, kind and the day it was learned, and its content quoted as
+    data."""
     return (
         f'<memory id="{_escape(memory.memory_id)}" scope="{memory.scope}" kind="{memory.kind}"{_learned(memory, zone)}>'
         f"{_escape(memory.content)}</memory>"
@@ -89,7 +93,7 @@ def render_memories(
     for memory in memories:
         if len(shown) >= bound.max_entries:
             break
-        line = _entry(memory, zone)
+        line = render_entry(memory, zone)
         if used + len(line) + 1 > bound.max_chars:
             break
         shown.append(memory)
@@ -108,5 +112,6 @@ __all__ = [
     "MemoryRenderLimits",
     "RenderedMemories",
     "epoch_ms",
+    "render_entry",
     "render_memories",
 ]

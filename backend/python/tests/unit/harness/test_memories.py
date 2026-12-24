@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, cast
 import httpx
 import pytest
 
-from app.harness.assembly.assembler import _context_host, run_memory
+from app.harness.assembly.assembler import _context_host, memory_notes, run_memory
 from app.harness.assembly.context import MemoryPinRef
 from app.harness.assembly.context_compiler import build_context_compiler
 from app.harness.contracts.generated.pipeshub.events.x_pipeshub_memory_recalled import (
@@ -39,6 +39,7 @@ from harness_core.memories import (
     RecalledMemory,
     render_memories,
 )
+from harness_core.memories.recall import memory_ref
 from harness_core.memories.recall_tool import RecallMemoriesTool
 from harness_core.testing.contracts.memories import MemorySourceContract, MemoryWorld
 from harness_core.testing.run_spec import minimal_run_spec
@@ -340,8 +341,10 @@ async def test_every_reader_renders_the_learned_day_in_the_run_s_zone_and_utc_wi
         for timezone, day in (("America/Los_Angeles", "2026-12-20"), (None, "2026-12-21"), ("Not/AZone", "2026-12-21")):
             wired = run_memory(_run(pin, timezone), claim, LOG)
             assert wired is not None
-            slot = cast("dict[str, Any]", await MemoryRecallStep(wired.source, zone=wired.zone, log=LOG).run("hi"))
-            assert f'learned="{day}"' in slot["text"], timezone
+            notes = memory_notes(wired, LOG)
+            assert notes is not None
+            note = await notes.resolve([memory_ref("mem_la")])
+            assert f'learned="{day}"' in note[memory_ref("mem_la")], timezone
             labels: list[dict[str, Any]] = []
             found = await RecallMemoriesTool(wired.source, labels, zone=wired.zone).execute(query="Lisbon")
             assert f'learned="{day}"' in str(found.data), timezone

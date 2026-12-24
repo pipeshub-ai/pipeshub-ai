@@ -1037,7 +1037,7 @@ All steps exist as product settings or test fixtures today; none needs a test-on
 | | toolset | the Jira-shaped toolset against fake SaaS, with a canary credential |
 | | run_code | `SANDBOX_MODE` as the row says; the script runs code that writes a file |
 | | skills | a pinned skill owned by the actor |
-| | memory | memory policy `{"mode":"user","review":"auto"}` through `PUT /api/v1/agent-harness/admin/memory-policy` |
+| | memory | the default memory policy (`PERSONAL_MEMORY`: user, auto); the user turns memory on with `{"remember":true}` through `PUT /api/v1/agent-harness/memories/preference` |
 | sandbox | docker / broker_* | `SANDBOX_MODE=docker` or `broker`; allowlist via the agent's egress hosts; `SANDBOX_ALLOW_NETWORK=true` for broker_open |
 | trigger | schedule_cron | Labs scheduled runs on; `POST /api/v1/agent-harness/schedules` with a cron one minute ahead (or libfaketime on Node once QA-17 lands) |
 | | schedule_webhook | a webhook schedule; the runner posts the event (twice, with one delivery id) |
