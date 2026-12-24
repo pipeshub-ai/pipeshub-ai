@@ -16,6 +16,7 @@ def upgrade():
 
 
 def downgrade():
+    op.execute("DROP TRIGGER restore_window_needs_rollback_off ON kernel.restore_window")
     op.execute("DROP TRIGGER rollback_log_insert ON graph.nodes")
     op.execute("DROP TRIGGER rollback_log_update ON graph.nodes")
     op.execute("DROP TRIGGER rollback_log_delete ON graph.nodes")
@@ -29,4 +30,4 @@ def downgrade():
     op.execute("DELETE FROM kernel.rls_registry WHERE rel IN ('migration.graph_rollback_log'::regclass, 'migration.rollback_control'::regclass)")
     op.execute("DROP TABLE migration.graph_rollback_log, migration.rollback_control")
     op.execute("DROP FUNCTION migration.log_graph_rollback(), migration.refuse_graph_truncate(), "
-               "migration.rollback_control_change(), migration.rollback_log_guard()")
+               "migration.rollback_control_change(), migration.rollback_log_guard(), migration.restore_window_needs_rollback_off()")

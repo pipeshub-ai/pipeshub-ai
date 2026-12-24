@@ -50,10 +50,18 @@ ALTER TABLE migration.graph_rollback_log ENABLE ALWAYS TRIGGER rollback_log_guar
 -- Every change of the control is a barrier. It takes SHARE ROW EXCLUSIVE on both graph tables (and so on every leaf), which conflicts with the
 -- ROW EXCLUSIVE every writer holds until it ends: the change waits for every transaction that has written the graph, and a writer that comes
 -- after it waits for its commit and then reads the new state (READ COMMITTED: each statement of the log trigger takes a new snapshot). The lock is
--- taken here, not by the caller, so no caller can skip it. The switch (off -> logging) and the hand-over (held -> closed) also change the
--- profile, so they must already hold the profile barrier (advisory 7341, taken first by the profile switch): a write unit takes it shared and
--- then the graph's ROW EXCLUSIVE, and taking the two in the other order would wait on each other.
+-- taken here, not by the caller, so no caller can skip it. Writers take the two tables in either order (records removal writes edges, then
+-- nodes; an upsert writes nodes, then edges), so no fixed order of the two locks avoids a deadlock with one of them: the change waits for
+-- one table holding nothing else, tries the other without waiting, and on a miss lets both go and starts again from the other table. It never
+-- holds a graph lock while it waits for another, so it cannot be part of a deadlock with a writer; the caller's lock_timeout bounds each wait.
+-- The switch (off -> logging) and the hand-over (held -> closed) also change the profile, so they must already hold the profile barrier
+-- (advisory 7341, taken first by the profile switch): a write unit takes it shared and then the graph's ROW EXCLUSIVE, and taking the two in
+-- the other order would wait on each other.
+-- No control change while a restore window is open, and no window opens unless the control is off (restore_window_needs_rollback_off):
+-- the restore role writes unlogged and is not held, so its rows must never land while a switch can be undone. Both sides meet on the control
+-- row's lock, and the change must run at READ COMMITTED so that its read of the window sees a window that committed while it waited.
 CREATE FUNCTION migration.rollback_control_change() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
+DECLARE nodes_first boolean := true; waited boolean;
 BEGIN
   IF (OLD.state, NEW.state) NOT IN (('off', 'logging'), ('logging', 'held'), ('held', 'logging'), ('held', 'closed'), ('logging', 'off'), ('closed', 'off')) THEN
     RAISE EXCEPTION 'graph rollback control: % -> % is not a transition', OLD.state, NEW.state USING ERRCODE = '55000';
@@ -67,13 +75,52 @@ BEGIN
     RAISE EXCEPTION 'graph rollback control: % -> % takes the profile barrier first (in the transaction that switches the profile)', OLD.state, NEW.state
       USING ERRCODE = '55000';
   END IF;
-  LOCK TABLE graph.nodes, graph.edges IN SHARE ROW EXCLUSIVE MODE;
+  IF current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'graph rollback control: change it at READ COMMITTED' USING ERRCODE = '25000';
+  END IF;
+  IF EXISTS (SELECT 1 FROM kernel.restore_window) THEN
+    RAISE EXCEPTION 'graph rollback control: a restore window is open; close it first' USING ERRCODE = '55000';
+  END IF;
+  LOOP
+    waited := false;
+    BEGIN
+      IF nodes_first THEN
+        LOCK TABLE graph.nodes IN SHARE ROW EXCLUSIVE MODE;
+        waited := true;
+        LOCK TABLE graph.edges IN SHARE ROW EXCLUSIVE MODE NOWAIT;
+      ELSE
+        LOCK TABLE graph.edges IN SHARE ROW EXCLUSIVE MODE;
+        waited := true;
+        LOCK TABLE graph.nodes IN SHARE ROW EXCLUSIVE MODE NOWAIT;
+      END IF;
+      EXIT;
+    EXCEPTION WHEN lock_not_available THEN
+      IF NOT waited THEN
+        RAISE;          -- the caller's lock_timeout ran out on the wait
+      END IF;
+    END;
+    nodes_first := NOT nodes_first;
+    PERFORM pg_sleep(0.01);
+  END LOOP;
   NEW.changed_at := clock_timestamp();
   RETURN NEW;
 END $fn$;
 REVOKE ALL ON FUNCTION migration.rollback_control_change() FROM PUBLIC;
 CREATE TRIGGER rollback_control_change BEFORE UPDATE ON migration.rollback_control FOR EACH ROW EXECUTE FUNCTION migration.rollback_control_change();
 ALTER TABLE migration.rollback_control ENABLE ALWAYS TRIGGER rollback_control_change;
+
+-- A restore window opens only while the control is off. FOR SHARE waits for a control change that is open and then reads what it committed.
+CREATE FUNCTION migration.restore_window_needs_rollback_off() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $fn$
+BEGIN
+  IF (SELECT state FROM migration.rollback_control FOR SHARE) <> 'off' THEN
+    RAISE EXCEPTION 'a restore window opens only while the graph rollback control is off' USING ERRCODE = '55000';
+  END IF;
+  RETURN NEW;
+END $fn$;
+REVOKE ALL ON FUNCTION migration.restore_window_needs_rollback_off() FROM PUBLIC;
+CREATE TRIGGER restore_window_needs_rollback_off BEFORE INSERT ON kernel.restore_window FOR EACH ROW
+  EXECUTE FUNCTION migration.restore_window_needs_rollback_off();
+ALTER TABLE kernel.restore_window ENABLE ALWAYS TRIGGER restore_window_needs_rollback_off;
 
 -- After every statement that writes the graph, as the writer, in its transaction (one trigger per table and event: PostgreSQL refuses
 -- transition tables on a trigger of several events). An error here undoes the statement, so the trigger is also the gate:
@@ -83,7 +130,8 @@ ALTER TABLE migration.rollback_control ENABLE ALWAYS TRIGGER rollback_control_ch
 -- - logging logs the keys of the old and the new rows (an UPDATE of a key column moves a row from one key to another, and both must be
 --   replayed), one row per org and collection.
 -- The control is read once, before any transition table. The restore role holds INSERT only (catalog check 28) and cannot read the control;
--- it loads an org that has no rows yet (db.restore_window), so there is nothing to roll back. enable_nestloop and jit are off for kg_0004's
+-- it loads an org that has no rows yet (db.restore_window), and only while the control is off (restore_window_needs_rollback_off), so there
+-- is nothing to roll back. enable_nestloop and jit are off for kg_0004's
 -- reason (the transition tables have no statistics).
 -- shortcut: one statement writes one key array per org and collection, however many rows it changes, as kg.log_graph_change does; chunk it
 -- when a bulk writer needs to.

@@ -43,11 +43,17 @@ def start_logging(cluster, name, epoch=1):
         move(m, "logging", epoch, profile=True)
 
 
-def logged(cluster, name):
-    """Every logged key as (org, kind, coll, key, epoch); a pair's key is its four ends."""
+def logged(cluster, name, after_seq=0):
+    """Every logged key as (org, kind, coll, key, epoch); a pair's key is its four ends. after_seq: only rows logged after that seq."""
     with connect(cluster, name) as c:
-        rows = c.execute("SELECT org_id, kind, coll, keys, epoch FROM migration.graph_rollback_log ORDER BY seq").fetchall()
+        rows = c.execute("SELECT org_id, kind, coll, keys, epoch FROM migration.graph_rollback_log WHERE seq > %s ORDER BY seq",
+                         (after_seq,)).fetchall()
     return {(o, k, coll, tuple(x) if isinstance(x, list) else x, e) for o, k, coll, keys, e in rows for x in keys}
+
+
+def last_seq(cluster, name):
+    with connect(cluster, name) as c:
+        return c.execute("SELECT coalesce(max(seq), 0) FROM migration.graph_rollback_log").fetchone()[0]
 
 
 def wait_for_lock_wait(cluster, name, pid):
@@ -91,12 +97,17 @@ def test_every_graph_write_is_logged_with_its_keys_while_logging(rdb):
             txid = c.execute("SELECT pg_current_xact_id()::text::bigint").fetchone()[0]
         c.execute("INSERT INTO graph.nodes (org_id, coll, id, doc) VALUES (%s, 'records', 'r1', '{\"a\": 1}') "
                   "ON CONFLICT (org_id, coll, id) DO UPDATE SET doc = excluded.doc", (ORG,))
+        before = last_seq(cluster, name)
         c.execute("UPDATE graph.nodes SET id = 'r3' WHERE org_id = %s AND coll = 'records' AND id = 'r2'", (ORG,))     # a key change: both keys
+        assert logged(cluster, name, before) == {(ORG, "N", "records", "r2", 3), (ORG, "N", "records", "r3", 3)}
         c.execute("DELETE FROM graph.nodes WHERE org_id = %s AND coll = 'records' AND id = 'r1'", (ORG,))
         c.execute("MERGE INTO graph.nodes t USING (SELECT %s::text AS org_id, 'r4'::text AS id) s ON t.org_id = s.org_id AND t.coll = 'records' AND t.id = s.id "
                   "WHEN NOT MATCHED THEN INSERT (org_id, coll, id, doc) VALUES (s.org_id, 'records', s.id, '{}')", (ORG,))
         c.execute(EDGE, (ORG, "u1", "r3"))
+        before = last_seq(cluster, name)
         c.execute("UPDATE graph.edges SET to_id = 'r4' WHERE org_id = %s AND to_id = 'r3'", (ORG,))
+        assert logged(cluster, name, before) == {(ORG, "P", "permission", ("users", "u1", "records", "r3"), 3),
+                                                 (ORG, "P", "permission", ("users", "u1", "records", "r4"), 3)}
         c.execute("DELETE FROM graph.edges WHERE org_id = %s", (ORG,))
         c.execute("UPDATE graph.nodes SET doc = '{}' WHERE false")          # a statement that changes no row logs nothing
     with connect(cluster, name) as c:        # COPY into a table under row-level security is refused to every role but the superuser
@@ -250,6 +261,86 @@ def test_a_switch_waits_for_a_fenced_unit_without_a_deadlock(rdb):
         t.join(30)
         assert "error" not in out, out
     assert logged(cluster, name) == set()          # the unit committed before logging was on
+
+
+def test_a_control_change_does_not_deadlock_with_a_writer_that_takes_edges_before_nodes(rdb):
+    """Records removal deletes edges, then nodes. A change that held the nodes lock while it waited for edges would wait on that writer
+    while the writer waited on it, and one of the two would be aborted (40P01)."""
+    cluster, name = rdb
+    start_logging(cluster, name)
+    with connect(cluster, name) as c:
+        as_service(c)
+        c.execute(NODE, (ORG, "r1"))
+        c.execute(EDGE, (ORG, "u1", "r1"))
+    with connect(cluster, name) as w, connect(cluster, name, "pipeshub_migrate") as m:
+        as_service(w)
+        w.execute("BEGIN")
+        w.execute("DELETE FROM graph.edges WHERE org_id = %s", (ORG,))
+        pid = m.execute("SELECT pg_backend_pid()").fetchone()[0]
+        m.execute("SET lock_timeout = '20s'")
+        t, out = in_thread(lambda: move(m, "held"))
+        wait_for_lock_wait(cluster, name, pid)
+        w.execute("DELETE FROM graph.nodes WHERE org_id = %s", (ORG,))
+        w.execute("COMMIT")
+        t.join(30)
+        assert "error" not in out, out
+        assert m.execute("SELECT state FROM migration.rollback_control").fetchone()[0] == "held"
+    assert logged(cluster, name) == {(ORG, "N", "records", "r1", 1), (ORG, "P", "permission", ("users", "u1", "records", "r1"), 1)}
+
+
+WINDOW = "INSERT INTO kernel.restore_window (org, until) VALUES (%s, now() + interval '1 hour')"
+
+
+def test_no_control_change_while_a_restore_window_is_open(rdb):
+    """The restore role writes unlogged and is not held, so a window and a switch that can be undone never overlap."""
+    cluster, name = rdb
+    with connect(cluster, name, "pipeshub_migrate") as m:
+        m.execute(WINDOW, (OTHER,))
+        with pytest.raises(psycopg.errors.ObjectNotInPrerequisiteState, match="restore window is open"):
+            move(m, "logging", 1, profile=True)
+        m.execute("DELETE FROM kernel.restore_window")
+        move(m, "logging", 1, profile=True)
+        for state in ("logging", "held"):
+            if state == "held":
+                move(m, "held")
+            with pytest.raises(psycopg.errors.ObjectNotInPrerequisiteState, match="opens only while the graph rollback control is off"):
+                m.execute(WINDOW, (OTHER,))
+        move(m, "logging")
+        move(m, "off")
+        m.execute(WINDOW, (OTHER,))
+
+
+@pytest.mark.parametrize("first", ["control", "window"])
+def test_a_window_and_a_control_change_that_overlap_refuse_the_second(rdb, first):
+    """Both sides meet on the control row's lock: the second waits for the first to commit and then sees it."""
+    cluster, name = rdb
+    with connect(cluster, name, "pipeshub_migrate") as a, connect(cluster, name, "pipeshub_migrate") as b:
+        pid = b.execute("SELECT pg_backend_pid()").fetchone()[0]
+        a.execute("BEGIN")
+        if first == "control":
+            a.execute(PROFILE)
+            a.execute("UPDATE migration.rollback_control SET state = 'logging', epoch = 1")
+            t, out = in_thread(lambda: b.execute(WINDOW, (OTHER,)))
+        else:
+            a.execute(WINDOW, (OTHER,))
+            t, out = in_thread(lambda: move(b, "logging", 1, profile=True))
+        wait_for_lock_wait(cluster, name, pid)
+        a.execute("COMMIT")
+        t.join(30)
+        assert isinstance(out.get("error"), psycopg.errors.ObjectNotInPrerequisiteState), out
+        state, windows = a.execute("SELECT state, (SELECT count(*) FROM kernel.restore_window) FROM migration.rollback_control").fetchone()
+    assert (state, windows) == (("logging", 0) if first == "control" else ("off", 1))
+
+
+def test_a_control_change_that_is_not_read_committed_is_refused(rdb):
+    """Its read of the restore window must see a window that committed while it waited for the control row."""
+    cluster, name = rdb
+    with connect(cluster, name, "pipeshub_migrate") as m:
+        with pytest.raises(psycopg.errors.InvalidTransactionState, match="READ COMMITTED"):
+            with m.transaction():
+                m.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+                m.execute(PROFILE)
+                m.execute("UPDATE migration.rollback_control SET state = 'logging', epoch = 1")
 
 
 def test_only_the_listed_control_transitions_are_allowed(rdb):
