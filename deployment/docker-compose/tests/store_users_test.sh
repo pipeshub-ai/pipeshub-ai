@@ -13,7 +13,8 @@
 #            ArangoDB: the fencer puts the server in read-only mode; the app's writes (in a stream transaction opened before,
 #            and new ones) are refused while root reads
 #
-# Env: STORE_USERS_ONLY=mongo|arango|neo4j, STORE_USERS_OLD_COMPOSE=<docker-compose.yml of the release upgraded from>.
+# Env: STORE_USERS_ONLY=mongo|arango|neo4j, STORE_USERS_OLD_COMPOSE=<docker-compose.yml of the release upgraded from>,
+# STORE_USERS_PROJECT=<prefix of the project names> (default pxh-storeusers-<pid>).
 # Run: ${PXH_LANE:-} bash deployment/docker-compose/tests/store_users_test.sh
 # ==============================================================================
 set -uo pipefail
@@ -22,7 +23,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 COMPOSE_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 OLD_COMPOSE="${STORE_USERS_OLD_COMPOSE:-$COMPOSE_DIR/docker-compose.yml}"
 ONLY="${STORE_USERS_ONLY:-}"
-BASE="pxh-storeusers-$$"
+BASE="${STORE_USERS_PROJECT:-pxh-storeusers-$$}"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/storeusers.XXXXXX")"
 PASS=0; FAIL=0; PROJECTS=()
 pass() { printf "  ok   - %s\n" "$1"; PASS=$((PASS + 1)); }
@@ -30,7 +31,7 @@ fail() { printf "  FAIL - %s\n" "$1"; FAIL=$((FAIL + 1)); }
 expect() { # on a failure, the last lines of $out (probe output: no passwords) help to see why
   if eval "$2"; then pass "$1"; else fail "$1"; printf '%s\n' "${out:-}" | tail -4 | sed 's/^/        /'; fi
 }
-rand() { LC_ALL=C tr -dc 'a-f0-9' </dev/urandom | head -c "$1"; }
+rand() { ( set +o pipefail; LC_ALL=C tr -dc 'a-f0-9' </dev/urandom | head -c "$1" ); }  # tr never ends: head must stop it
 want() { [[ -z "$ONLY" || "$ONLY" == "$1" ]]; }
 
 # The passwords reach the probes through the environment (docker exec -e NAME), never a command line.
