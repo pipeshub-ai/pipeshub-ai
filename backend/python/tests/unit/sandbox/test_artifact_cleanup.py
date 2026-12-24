@@ -430,7 +430,7 @@ class TestReconcilePendingArtifacts:
     async def test_no_pending_records(self):
         gp = _make_graph_provider()
         bs = _make_blob_store()
-        result = await reconcile_pending_artifacts(gp, bs)
+        result = await reconcile_pending_artifacts(gp, bs, "org-1")
         assert result == 0
         gp.get_documents_paginated.assert_awaited_once()
 
@@ -440,7 +440,7 @@ class TestReconcilePendingArtifacts:
             get_documents_paginated=AsyncMock(side_effect=RuntimeError("db down")),
         )
         bs = _make_blob_store()
-        result = await reconcile_pending_artifacts(gp, bs)
+        result = await reconcile_pending_artifacts(gp, bs, "org-1")
         assert result == 0
 
     @pytest.mark.asyncio
@@ -451,7 +451,7 @@ class TestReconcilePendingArtifacts:
             ]),
         )
         bs = _make_blob_store()
-        result = await reconcile_pending_artifacts(gp, bs)
+        result = await reconcile_pending_artifacts(gp, bs, "org-1")
         assert result == 0
         gp.get_document.assert_not_awaited()
 
@@ -463,19 +463,17 @@ class TestReconcilePendingArtifacts:
             ]),
         )
         bs = _make_blob_store()
-        result = await reconcile_pending_artifacts(gp, bs)
+        result = await reconcile_pending_artifacts(gp, bs, "org-1")
         assert result == 0
 
     @pytest.mark.asyncio
-    async def test_malformed_record_missing_org_id(self):
-        gp = _make_graph_provider(
-            get_documents_paginated=AsyncMock(return_value=[
-                {"_key": "art-1", "externalRecordId": "doc-1"},
-            ]),
-        )
-        bs = _make_blob_store()
-        result = await reconcile_pending_artifacts(gp, bs)
-        assert result == 0
+    async def test_the_read_is_filtered_to_the_org_it_runs_for(self):
+        """ArangoDB and Neo4j add only the filters they are given: without the org, each org's pass reads every org's markers."""
+        from app.services.artifact_registry.versioning import PENDING_RECONCILE_REASON
+
+        gp = _make_graph_provider()
+        await reconcile_pending_artifacts(gp, _make_blob_store(), "org-1")
+        assert gp.get_documents_paginated.call_args.kwargs["filters"] == {"reason": PENDING_RECONCILE_REASON, "orgId": "org-1"}
 
     @pytest.mark.asyncio
     async def test_no_artifact_doc_clears_stale_marker(self):
@@ -484,7 +482,7 @@ class TestReconcilePendingArtifacts:
             get_document=AsyncMock(return_value=None),
         )
         bs = _make_blob_store()
-        result = await reconcile_pending_artifacts(gp, bs)
+        result = await reconcile_pending_artifacts(gp, bs, "org-1")
         assert result == 0
         gp.update_node.assert_awaited_once()
         call_args = gp.update_node.call_args
@@ -500,7 +498,7 @@ class TestReconcilePendingArtifacts:
         bs = _make_blob_store(
             get_document_version_history=AsyncMock(return_value=None),
         )
-        result = await reconcile_pending_artifacts(gp, bs)
+        result = await reconcile_pending_artifacts(gp, bs, "org-1")
         assert result == 0
         gp.update_node.assert_not_awaited()
 
@@ -521,7 +519,7 @@ class TestReconcilePendingArtifacts:
             ]),
         )
 
-        result = await reconcile_pending_artifacts(gp, bs)
+        result = await reconcile_pending_artifacts(gp, bs, "org-1")
 
         assert result == 1
         assert gp.update_node.await_count == 2
@@ -533,7 +531,7 @@ class TestReconcilePendingArtifacts:
 
         records_call = gp.update_node.call_args_list[1]
         assert records_call[0][0] == "art-1"
-        assert records_call[0][2]["version"] == 3
+        assert records_call[0][2]["version"] == 2       # the marker carries the version the failed bump was making
         assert records_call[0][2]["reason"] is None
         assert records_call[0][2]["isLatestVersion"] is True
 
@@ -559,7 +557,7 @@ class TestReconcilePendingArtifacts:
             get_document_version_history=AsyncMock(return_value=[{"version": 1}]),
         )
 
-        result = await reconcile_pending_artifacts(gp, bs)
+        result = await reconcile_pending_artifacts(gp, bs, "org-1")
         assert result == 1
 
     @pytest.mark.asyncio
@@ -579,7 +577,7 @@ class TestReconcilePendingArtifacts:
             get_document_version_history=AsyncMock(return_value=[{"version": 1}]),
         )
 
-        result = await reconcile_pending_artifacts(gp, bs)
+        result = await reconcile_pending_artifacts(gp, bs, "org-1")
         assert result == 1
 
     @pytest.mark.asyncio
@@ -603,7 +601,7 @@ class TestReconcilePendingArtifacts:
             get_document_version_history=AsyncMock(return_value=[{"version": 1}]),
         )
 
-        result = await reconcile_pending_artifacts(gp, bs)
+        result = await reconcile_pending_artifacts(gp, bs, "org-1")
         assert result == 1
         records_call = gp.update_node.call_args_list[1]
         assert records_call[0][2]["version"] == 2
@@ -672,7 +670,7 @@ class TestTheLoopRepairsPendingArtifacts:
 
         assert [r.getMessage() for r in errors()] == []
         assert graph.records["art-1"]["reason"] is None
-        assert graph.records["art-1"]["version"] == _PENDING_RECORD["version"] + 1
+        assert graph.records["art-1"]["version"] == _PENDING_RECORD["version"]
         assert graph.artifacts["art-1"]["sizeInBytes"] == len(content)
         assert graph.org_lists == 1
 
@@ -707,3 +705,122 @@ class TestTheLoopRepairsPendingArtifacts:
             with contextlib.suppress(asyncio.CancelledError):
                 await task
         assert seen == ["none"]
+
+
+class TestTheRepairCompletesTheBumpThatFailed:
+    """Every state ``VersionManager.add_version`` can leave after its blob write is repaired to the version that bump was
+    making, never one more; and a repair cut short and run again changes nothing further."""
+
+    ORG = "org-1"
+
+    async def _bumps(self, monkeypatch, *, complete: int, fail_on: str | None = None):
+        """An artifact bumped ``complete`` times, then once more with the first ``fail_on`` graph write failing."""
+        from app.models.entities import ArtifactType
+        from app.services.artifact_registry.access import AccessPolicy
+        from app.services.artifact_registry.models import Actor
+        from app.services.artifact_registry.versioning import VersionManager, VersionSyncError
+        from tests.unit.services.artifact_registry.fakes import FakeBlobStore, FakeGraphProvider
+
+        graph, blob = FakeGraphProvider(), FakeBlobStore()
+        graph.add_user("user-1")
+        manager = VersionManager(graph, blob, AccessPolicy(graph))
+        actor = Actor(org_id=self.ORG, user_id="user-1")
+        created = await manager.create(actor=actor, name="r.txt", artifact_type=ArtifactType.OTHER, mime_type="text/plain",
+                                       content=b"v1", conversation_id="conv-1")
+        for n in range(complete):
+            await manager.add_version(actor=actor, artifact_id=created.artifact_id, content=f"v{n + 2}".encode())
+        if fail_on is not None:
+            with self._failing(graph, fail_on):
+                with pytest.raises(VersionSyncError):
+                    await manager.add_version(actor=actor, artifact_id=created.artifact_id, content=b"bumped")
+
+        async def fetch(*, org_id: str, config_service: object, storage_document_id: str) -> bytes:
+            return blob.documents[storage_document_id]["content"]
+        monkeypatch.setattr("app.agents.actions.util.blob_staging.fetch_blob_bytes", fetch)
+        return graph, blob, created.artifact_id
+
+    @staticmethod
+    @contextlib.contextmanager
+    def _failing(graph, collection: str):
+        """The first write to ``collection`` raises; every other write goes through."""
+        real = graph.update_node
+        failed: list[str] = []
+
+        async def update_node(doc_id: str, coll: str, updates: dict) -> bool:
+            if coll == collection and not failed:
+                failed.append(coll)
+                raise RuntimeError("graph write failed")
+            return await real(doc_id, coll, updates)
+        graph.update_node = update_node
+        try:
+            yield
+        finally:
+            graph.update_node = real
+
+    @staticmethod
+    def _versions(graph, artifact_id: str) -> list[dict]:
+        from app.models.entities import deserialize_artifact_versions
+
+        return deserialize_artifact_versions(graph.nodes["artifacts"][artifact_id].get("versions"))
+
+    async def _assert_repaired_to(self, graph, blob, artifact_id: str, version: int) -> None:
+        from app.services.artifact_registry.versioning import compute_content_hash
+
+        record = graph.nodes["records"][artifact_id]
+        assert record.get("reason") is None
+        assert record["version"] == version
+        stored = {e["registryVersion"]: e["storageVersion"] for e in self._versions(graph, artifact_id)}
+        assert [e["registryVersion"] for e in self._versions(graph, artifact_id)].count(version) == 1
+        history = blob.documents[record["externalRecordId"]]["version_history"]
+        assert history[stored[version]] == b"bumped"
+        assert graph.nodes["artifacts"][artifact_id]["contentHash"] == compute_content_hash(b"bumped")
+        if version > 2:     # the version before keeps its own bytes
+            assert history[stored[version - 1]] == f"v{version - 1}".encode()
+
+    @pytest.mark.parametrize("complete", [0, 1])
+    @pytest.mark.parametrize("fail_on", ["records", "artifacts"])
+    async def test_a_bump_whose_graph_write_failed_is_completed_at_its_own_version(self, monkeypatch, complete, fail_on):
+        graph, blob, artifact_id = await self._bumps(monkeypatch, complete=complete, fail_on=fail_on)
+        assert graph.nodes["records"][artifact_id]["version"] == complete + 2       # the marker carries the bump
+
+        assert await reconcile_pending_artifacts(graph, blob, self.ORG) == 1
+        await self._assert_repaired_to(graph, blob, artifact_id, complete + 2)
+
+    async def test_a_repair_cut_short_after_the_artifact_write_is_completed_by_the_next_pass(self, monkeypatch):
+        graph, blob, artifact_id = await self._bumps(monkeypatch, complete=1, fail_on="artifacts")
+        with self._failing(graph, "records"):
+            assert await reconcile_pending_artifacts(graph, blob, self.ORG) == 0
+        assert graph.nodes["records"][artifact_id]["reason"] is not None
+
+        assert await reconcile_pending_artifacts(graph, blob, self.ORG) == 1
+        await self._assert_repaired_to(graph, blob, artifact_id, 3)
+        assert await reconcile_pending_artifacts(graph, blob, self.ORG) == 0       # nothing left, nothing changed
+        await self._assert_repaired_to(graph, blob, artifact_id, 3)
+
+    @pytest.mark.parametrize("complete", [0, 1])
+    async def test_a_marker_that_does_not_carry_the_bump_still_gets_one_version(self, monkeypatch, complete):
+        """A marker written before it carried the bump: the record still shows the last version that was completed."""
+        from app.services.artifact_registry.versioning import PENDING_RECONCILE_REASON
+
+        graph, blob, artifact_id = await self._bumps(monkeypatch, complete=complete)
+        record = graph.nodes["records"][artifact_id]
+        await blob.upload_artifact_version(org_id=self.ORG, document_id=record["externalRecordId"], file_name="r.txt",
+                                           file_bytes=b"bumped", content_type="text/plain")
+        record["reason"] = PENDING_RECONCILE_REASON
+
+        assert await reconcile_pending_artifacts(graph, blob, self.ORG) == 1
+        await self._assert_repaired_to(graph, blob, artifact_id, complete + 2)
+
+    async def test_a_bump_whose_blob_write_failed_leaves_nothing_to_repair(self, monkeypatch):
+        from app.services.artifact_registry.access import AccessPolicy
+        from app.services.artifact_registry.models import Actor
+        from app.services.artifact_registry.versioning import VersionManager
+
+        graph, blob, artifact_id = await self._bumps(monkeypatch, complete=1)
+        blob.upload_artifact_version = AsyncMock(side_effect=RuntimeError("storage down"))
+        with pytest.raises(RuntimeError):
+            await VersionManager(graph, blob, AccessPolicy(graph)).add_version(
+                actor=Actor(org_id=self.ORG, user_id="user-1"), artifact_id=artifact_id, content=b"bumped")
+        assert graph.nodes["records"][artifact_id].get("reason") is None
+        assert await reconcile_pending_artifacts(graph, blob, self.ORG) == 0
+        assert graph.nodes["records"][artifact_id]["version"] == 2

@@ -14,8 +14,10 @@ from unittest.mock import AsyncMock
 import pytest
 
 import app.sandbox.artifact_cleanup as cleanup
+from app.models.entities import deserialize_artifact_versions, serialize_artifact_versions
 from app.services.artifact_registry.versioning import PENDING_RECONCILE_REASON
-from tests.support.settle import settle
+from tests.support.eventually import until
+from tests.support.settle import SETTLE_S
 
 from .test_access import World
 
@@ -23,19 +25,22 @@ pytestmark = pytest.mark.integration
 
 
 async def test_a_pending_artifact_is_repaired_by_a_pass_with_no_org_bound(pg_provider, pg_db, org_ctx, monkeypatch, caplog) -> None:
+    """The bump to version 3 stored its bytes and its record, then failed to write the artifact: the repair completes version 3."""
     org = uuid.uuid4().hex[:24]
     content = b"the bytes the failed bump stored"
+    stored = [{"registryVersion": 1, "storageVersion": 0}, {"registryVersion": 2, "storageVersion": 1}]
     with org_ctx(org):
         w = World(pg_provider, org)
         await w.nodes("organizations", {"_key": org, "isActive": True})
         await w.nodes("records", {"_key": "art", "recordName": "art", "recordType": "ARTIFACT", "externalRecordId": "doc-1",
-                                  "version": 2, "createdAtTimestamp": 10, "updatedAtTimestamp": 20})
-        await w.nodes("artifacts", {"_key": "art", "name": "ART", "artifactType": "REPORT", "conversationId": "c1", "versions": "[]"})
-        # What VersionManager.add_version leaves when the blob write succeeded and the graph update failed.
-        await pg_provider.update_node("art", "records", {"reason": PENDING_RECONCILE_REASON})
+                                  "version": 3, "createdAtTimestamp": 10, "updatedAtTimestamp": 20})
+        await w.nodes("artifacts", {"_key": "art", "name": "ART", "artifactType": "REPORT", "conversationId": "c1",
+                                    "versions": serialize_artifact_versions(stored)})
+        # What VersionManager.add_version leaves when its artifact write fails: the marker carries the version it was making.
+        await pg_provider.update_node("art", "records", {"version": 3, "reason": PENDING_RECONCILE_REASON})
     monkeypatch.setattr("app.agents.actions.util.blob_staging.fetch_blob_bytes", AsyncMock(return_value=content))
     blob_store = AsyncMock()
-    blob_store.get_document_version_history = AsyncMock(return_value=[{"version": 0}, {"version": 1}])
+    blob_store.get_document_version_history = AsyncMock(return_value=[{"version": 0}, {"version": 1}, {"version": 2}])
     monkeypatch.setattr(cleanup, "_sweep_roots", lambda ttl: 0)
     monkeypatch.setattr(cleanup, "_get_interval_seconds", lambda: 3600)
     caplog.set_level(logging.INFO, logger=cleanup.logger.name)
@@ -43,20 +48,15 @@ async def test_a_pending_artifact_is_repaired_by_a_pass_with_no_org_bound(pg_pro
     def errors() -> list[str]:
         return [r.getMessage() for r in caplog.records if r.name == cleanup.logger.name and r.levelno >= logging.ERROR]
 
-    passed = asyncio.Event()
-    real = cleanup.reconcile_pending_artifacts
-
-    async def one_pass(*args: object) -> int:
-        try:
-            return await real(*args)
-        finally:
-            passed.set()
-    monkeypatch.setattr(cleanup, "reconcile_pending_artifacts", one_pass)
+    async def repaired() -> bool:
+        with org_ctx(org):
+            return (await pg_provider.get_document("art", "records")).get("reason") is None
 
     try:
         task = cleanup.start_cleanup_task(pg_provider, blob_store)       # the loop's first pass runs at once
         try:
-            await settle(passed.wait())
+            # Polled under this org: a pass over another org's records says nothing about this one.
+            assert await until(lambda: bool(errors()) or task.done() or repaired(), timeout=SETTLE_S)
         finally:
             cleanup.stop_cleanup_task()
             with contextlib.suppress(asyncio.CancelledError):
@@ -69,6 +69,7 @@ async def test_a_pending_artifact_is_repaired_by_a_pass_with_no_org_bound(pg_pro
         assert record.get("reason") is None
         assert record["version"] == 3
         assert artifact["sizeInBytes"] == len(content)
+        assert [(e["registryVersion"], e["storageVersion"]) for e in deserialize_artifact_versions(artifact["versions"])] == [(1, 0), (2, 1), (3, 2)]
     finally:
         with org_ctx(org):
             await pg_db.run(lambda tx: tx.execute("DELETE FROM graph.edges WHERE org_id = $1", org), write=True)
