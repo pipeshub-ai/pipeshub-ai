@@ -67,6 +67,7 @@ export const INTERNAL_RECORD_FIELDS: ReadonlySet<string> = new Set([
   'embedSeconds',
   'embedUncounted',
   'embedDone',
+  'pendingVersionRunId',
 ]);
 
 /** A projected property value on a Neo4j record node (`p_<name>`). */

@@ -893,6 +893,7 @@ INTERNAL_RECORD_FIELDS = frozenset({
     "embedSeconds",
     "embedUncounted",
     "embedDone",
+    "pendingVersionRunId",
 })
 
 #: A projected property value on a Neo4j record node (``p_<name>``); never part of a record the API returns.

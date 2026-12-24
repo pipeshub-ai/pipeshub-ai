@@ -50,7 +50,9 @@ async def reconcile_pending_artifacts(graph_provider: Any, blob_store: Any, org_
        leaves the last completed one there instead (version 1, or one recorded
        at an older storage index), which is then bumped by one. Stamps that
        version's `versions` entry at the latest storage index, replacing any
-       entry a cut-short repair left, so a re-run changes nothing.
+       entry a cut-short repair left, so a re-run changes nothing. The entry names the
+       run the marker carries (`PENDING_VERSION_RUN_KEY`) and the record's type, as
+       `add_version` would have: erasing that run then finds this version.
     4. Clears `reason` only after both graph writes succeed, so a second
        failure leaves the marker in place for the next sweep instead of
        silently giving up.
@@ -62,13 +64,17 @@ async def reconcile_pending_artifacts(graph_provider: Any, blob_store: Any, org_
     """
     from app.config.constants.arangodb import CollectionNames
     from app.models.entities import (
+        ARTIFACT_VERSION_RUN_KEY,
         deserialize_artifact_versions,
         serialize_artifact_versions,
     )
     from app.services.artifact_registry.versioning import (
         PENDING_RECONCILE_REASON,
+        PENDING_VERSION_RUN_KEY,
         compute_content_hash,
     )
+
+    cleared = {"reason": None, PENDING_VERSION_RUN_KEY: None}
 
     try:
         pending = await graph_provider.get_documents_paginated(
@@ -95,9 +101,7 @@ async def reconcile_pending_artifacts(graph_provider: Any, blob_store: Any, org_
                 logger.warning(
                     "reconcile_pending_artifacts: no artifacts doc for %s, clearing stale marker", artifact_id,
                 )
-                await graph_provider.update_node(
-                    artifact_id, CollectionNames.RECORDS.value, {"reason": None},
-                )
+                await graph_provider.update_node(artifact_id, CollectionNames.RECORDS.value, cleared)
                 continue
 
             version_history = await blob_store.get_document_version_history(org_id, document_id)
@@ -115,8 +119,19 @@ async def reconcile_pending_artifacts(graph_provider: Any, blob_store: Any, org_
 
             new_version = int(record.get("version", 1))
             recorded = {e.get("registryVersion"): e.get("storageVersion") for e in versions}
-            if new_version == 1 or recorded.get(new_version, storage_version) != storage_version:
-                new_version += 1        # no bump makes version 1; a version recorded at an older index was completed
+            # No bump makes version 1, and a version recorded at an older index was completed: the marker did not carry the bump.
+            carried = new_version != 1 and recorded.get(new_version, storage_version) == storage_version
+            if not carried:
+                new_version += 1
+            # The writer as add_version records it (present, None for no run, when known): an entry a cut-short repair left
+            # keeps its own, else the marker's.
+            left = next((e for e in versions if e.get("registryVersion") == new_version), {})
+            marked = record.get(PENDING_VERSION_RUN_KEY)
+            if ARTIFACT_VERSION_RUN_KEY in left:
+                run = {ARTIFACT_VERSION_RUN_KEY: left[ARTIFACT_VERSION_RUN_KEY]}
+            else:
+                run = {ARTIFACT_VERSION_RUN_KEY: marked or None} if marked is not None else {}
+            mime_type = record.get("mimeType") if carried else None
             versions = [e for e in versions if e.get("registryVersion") != new_version]
             versions.append({
                 "registryVersion": new_version,
@@ -124,16 +139,19 @@ async def reconcile_pending_artifacts(graph_provider: Any, blob_store: Any, org_
                 "contentHash": content_hash,
                 "sizeBytes": len(content),
                 "createdAt": record.get("updatedAtTimestamp"),
+                **({"mimeType": mime_type} if mime_type else {}),
+                **run,
             })
 
             await graph_provider.update_node(
                 artifact_id, CollectionNames.ARTIFACTS.value,
                 {"contentHash": content_hash, "sizeInBytes": len(content),
-                 "versions": serialize_artifact_versions(versions) if versions else None},
+                 "versions": serialize_artifact_versions(versions) if versions else None,
+                 **({"mimeType": mime_type} if mime_type else {})},
             )
             await graph_provider.update_node(
                 artifact_id, CollectionNames.RECORDS.value,
-                {"version": new_version, "sizeInBytes": len(content), "isLatestVersion": True, "reason": None},
+                {"version": new_version, "sizeInBytes": len(content), "isLatestVersion": True, **cleared},
             )
             reconciled += 1
             logger.info(

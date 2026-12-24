@@ -20,16 +20,18 @@ async def until(predicate: Callable[[], bool | Awaitable[bool]], timeout: float 
     that sees the condition.
     """
     deadline = time.monotonic() + timeout
-    while not await _holds(predicate):
+    while True:
+        held = predicate()
+        if inspect.isawaitable(held):
+            try:        # a check still pending at the deadline ends the wait, as a false one would
+                held = await asyncio.wait_for(held, max(deadline - time.monotonic(), 0))
+            except TimeoutError:
+                return False
+        if held:
+            return True
         if time.monotonic() > deadline:
             return False
         await asyncio.sleep(0.01)
-    return True
-
-
-async def _holds(predicate: Callable[[], bool | Awaitable[bool]]) -> bool:
-    held = predicate()
-    return await held if inspect.isawaitable(held) else held
 
 
 def done_without_waiting(coro: Coroutine[object, None, T]) -> T:
