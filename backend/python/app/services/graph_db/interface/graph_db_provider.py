@@ -37,6 +37,7 @@ from app.exceptions.graph_db_exceptions import (
     listing_busy,
 )
 from app.models.entities import Person
+from app.services.graph_db.capture.runtime import install_capture
 from app.services.graph_db.common.record_group_stamp import (
     stamp_generic_record_group_writes,
 )
@@ -776,10 +777,16 @@ class IGraphDBProvider(ABC):
         """Give the record groups a generic write named the ``repoKey`` their name derives (see ``common/record_group_stamp``). A provider overrides it."""
         raise NotImplementedError(f"{type(self).__name__} does not stamp the repoKey of a group a generic write names")
 
+    #: Whether the graph write capture wraps this provider's methods (a store a running install can be copied from).
+    captures_writes: bool = True
+
     def __init_subclass__(cls, **kwargs: object) -> None:
         super().__init_subclass__(**kwargs)
-        instrument_org_methods(cls)  # shadow/enforce check of every org_id argument
+        # Applied inside out, so the org check runs first and capture records the call it let through.
         stamp_generic_record_group_writes(cls)  # a generic write that sets a record's recordGroupId stamps the group's repoKey
+        if cls.captures_writes:
+            install_capture(cls)
+        instrument_org_methods(cls)  # shadow/enforce check of every org_id argument the class defines itself
 
 
     # ==================== Methods callers use that were once only on the concrete providers ====================
@@ -6135,6 +6142,50 @@ class IGraphDBProvider(ABC):
         raise NotImplementedError
 
     @abstractmethod
+    async def count_connector_records_by_status(
+        self,
+        connector_id: str,
+        statuses: list[str],
+        *,
+        transaction: str | None = None,
+    ) -> dict[str, int]:
+        """Live records of this connector per indexing status, for ``statuses`` only.
+
+        The cheap counterpart of :meth:`get_connector_stats`, polled by
+        connector cards: a seek on the (connectorId, indexingStatus) index
+        prefix, no walk from the App. Placeholders, internal records and
+        folders are left out as the stats leave them out. Raises on failure.
+        """
+        raise NotImplementedError
+
+    @abstractmethod
+    async def count_records_indexed_since(
+        self,
+        connector_id: str,
+        since_ms: int,
+        *,
+        transaction: str | None = None,
+    ) -> tuple[int, int | None]:
+        """How many of this connector's records the indexing pipeline finished with after ``since_ms``, and the
+        finish time of the first of them (``None`` when none did).
+
+        The indexing speed behind the progress estimate. The first finish time
+        lets the caller measure that speed over the time records were actually
+        finishing: over the whole window it reads many times too slow right
+        after indexing starts. It counts a record in
+        any status of ``INDEXING_SETTLED_STATUSES`` whose ``lastIndexTimestamp``
+        is after ``since_ms``: the pipeline stamps that field when it ends a
+        record, indexed or empty alike. A record set aside before the pipeline
+        (an unsupported type, a password-protected file, one over the size
+        limit) is given no stamp and is not counted, so on a source with many
+        of those the backlog drains faster than this count says and the
+        estimate reads long. FAILED is left out: a failure may be taken up
+        again, and counting it would promise an earlier finish. Raises on
+        failure.
+        """
+        raise NotImplementedError
+
+    @abstractmethod
     async def has_records_indexed_since(
         self,
         connector_id: str,
@@ -7406,6 +7457,11 @@ class IGraphDBProvider(ABC):
         All edges touching the deleted nodes are swept regardless of
         *cascade_children*, type docs removed, and a deleteRecord event emitted per
         record that carries a virtualRecordId (Qdrant cleanup).
+
+        ``deleted_records`` lists every record removed as ``{record_id, name, counted}``.
+        ``counted`` says whether the connector's record counts held it
+        (``counted_in_stats``): a removal also takes folders, internal records and
+        records already in the trash, which those counts never showed.
         """
         raise NotImplementedError
 
@@ -7462,7 +7518,8 @@ class IGraphDBProvider(ABC):
         through PARENT_CHILD / ATTACHMENT edges, as ``delete_records_recursive``
         checks it.
 
-        Returns ``success``, ``soft_deleted_records`` ({record_id, name, virtual_record_id}),
+        Returns ``success``, ``soft_deleted_records`` ({record_id, name, virtual_record_id, counted};
+        ``counted`` as in ``delete_records_recursive``),
         ``failed_records`` (roots that were missing, trashed or out of scope),
         ``total_requested``, ``successfully_deleted`` (roots),
         ``failed_count``, ``virtual_record_ids`` (distinct, for vector cleanup),
@@ -7776,7 +7833,7 @@ class IGraphDBProvider(ABC):
         Same post-inventory cleanup as ``delete_records_recursive`` (all edges,
         isOfType type doc, records vertex, optional deleteRecord payload) but
         inventory is only the given record. Children stay. Missing/empty id is a
-        no-op success.
+        no-op success. ``deleted_records`` has the same entries.
         """
         raise NotImplementedError
 

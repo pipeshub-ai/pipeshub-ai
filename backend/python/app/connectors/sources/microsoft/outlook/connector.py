@@ -1872,6 +1872,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
 
     async def _process_users(self, org_id: str, users: list[AppUser]) -> AsyncGenerator[str, None]:
         """Process users sequentially."""
+        self.progress.set_units("mailbox", 0, len(users))
         for i, user in enumerate(users):
             self.logger.debug(f"Processing user {i+1}/{len(users)}: {user.email}")
             try:
@@ -1886,6 +1887,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                 self._full_sync_incomplete = True
                 self._skipped["mailboxes"] += 1
                 yield f"User {i+1}/{len(users)}: Failed - {str(e)}"
+            self.progress.advance_units("mailbox")
 
     def _keeps_stored_access(self) -> bool:
         """Whether mailboxes keep their stored grants this run: Exchange can be read, but the user listing may be

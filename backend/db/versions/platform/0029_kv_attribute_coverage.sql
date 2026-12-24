@@ -3,7 +3,7 @@
 --   written by connectors: a sync records each values pass it finished (the Jira connector), and the org purge deletes the keys with the
 --       org's other keys (app/services/principal_lifecycle/org_purge.py::org_keyed_directories).
 -- Without it, in enforce, no coverage was recorded and every key stayed "building". Connectors and query already read the keys.
--- This replaces platform.kv_may with platform_0027's definition (the attribute catalog) plus the connectors write to that prefix; nothing else changes.
+-- This replaces platform.kv_may with platform_0027's definition (the attribute catalog; platform_0028 leaves it as it was) plus the connectors write to that prefix; nothing else changes.
 
 CREATE OR REPLACE FUNCTION platform.kv_may(p_key text, p_write boolean) RETURNS boolean
 LANGUAGE sql STABLE PARALLEL SAFE AS $$

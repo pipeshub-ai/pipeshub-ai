@@ -32,6 +32,7 @@ from app.config.configuration_service import ConfigurationService  # noqa: TC001
 from app.config.constants.arangodb import (
     FOLDER_MIME_TYPES,
     HIERARCHY_RELATION_TYPES,
+    INDEXING_SETTLED_STATUSES,
     PERSON_CRM_EDGES,
     PERSON_CRM_EDGES_INBOUND,
     PERSON_CRM_EDGES_OUTBOUND,
@@ -307,6 +308,7 @@ from app.services.graph_db.common.utils import (
     RECORD_UPDATE_DROPPED_FIELDS,
     ROLE_CARRIERS_CLAIM_TTL_MS,
     SOFT_DELETE_CHUNK,
+    STATS_REASONED_STATUSES,
     TRASH_LIST_OTHER_ROOT_NAMES,
     TRASH_STATE_FIELDS,
     TRASHED_EXTERNAL_ID_PREFIX,
@@ -319,6 +321,7 @@ from app.services.graph_db.common.utils import (
     check_records_matching_ids,
     check_window_mode,
     collapse_repeated_records,
+    counted_in_stats,
     decode_agent_json_fields,
     dedupe_agents_by_id,
     deleted_record_taxonomy_refs,
@@ -20663,7 +20666,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 } if event_payloads else None
 
                 deleted_records = [
-                    {"record_id": rt["record"]["_key"], "name": rt["record"].get("recordName", "Unknown")}
+                    {"record_id": rt["record"]["_key"], "name": rt["record"].get("recordName", "Unknown"),
+                     "counted": counted_in_stats(rt["record"])}
                     for rt in records_with_type
                 ]
                 return {
@@ -20847,7 +20851,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                             deleteBatchId: @batch_id,
                             deletedByUserId: @user_id
                         }} IN @@records
-                        RETURN {{ id: NEW._key, name: NEW.recordName, vrid: NEW.virtualRecordId, orgId: NEW.orgId }}
+                        RETURN {{ id: NEW._key, name: NEW.recordName, vrid: NEW.virtualRecordId, orgId: NEW.orgId,
+                                  isInternal: NEW.isInternal, isPlaceholder: NEW.isPlaceholder, mimeType: NEW.mimeType }}
                     """,
                     bind_vars={
                         "keys": found["keys"][start:start + SOFT_DELETE_CHUNK],
@@ -21630,7 +21635,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 } if event_payloads else None
 
                 deleted_records = [
-                    {"record_id": rt["record"]["_key"], "name": rt["record"].get("recordName", "Unknown")}
+                    {"record_id": rt["record"]["_key"], "name": rt["record"].get("recordName", "Unknown"),
+                     "counted": counted_in_stats(rt["record"])}
                     for rt in records_with_type
                 ]
                 return {
@@ -29506,12 +29512,15 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 FILTER doc.isDeleted != true
                 FILTER doc.mimeType NOT IN @folder_mime_types
                 COLLECT key = doc._key, recordType = doc.recordType, indexingStatus = doc.indexingStatus,
-                    extractionStatus = doc.extractionStatus, vrid = doc.virtualRecordId, rev = doc.contentRev
+                    extractionStatus = doc.extractionStatus, vrid = doc.virtualRecordId, rev = doc.contentRev,
+                    reason = (doc.indexingStatus IN @reasoned_statuses ? doc.reason : null)
                 LET entitiesStatus = {entities_status}
                 COLLECT recordType2 = recordType, indexingStatus2 = indexingStatus,
-                    extractionStatus2 = extractionStatus, entitiesStatus2 = entitiesStatus WITH COUNT INTO cnt
+                    extractionStatus2 = extractionStatus, entitiesStatus2 = entitiesStatus,
+                    reason2 = reason WITH COUNT INTO cnt
                 RETURN {{ recordType: recordType2, indexingStatus: indexingStatus2,
-                    extractionStatus: extractionStatus2, entitiesStatus: entitiesStatus2, cnt }}
+                    extractionStatus: extractionStatus2, entitiesStatus: entitiesStatus2,
+                    reason: reason2, cnt }}
             """
 
             rows = await self.http_client.execute_aql(
@@ -29519,6 +29528,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 bind_vars={
                     "app_handle": f"{CollectionNames.APPS.value}/{connector_id}",
                     "folder_mime_types": FOLDER_MIME_TYPES,
+                    "reasoned_statuses": list(STATS_REASONED_STATUSES),
                     "@belongs_to": CollectionNames.BELONGS_TO.value,
                     **entities_binds,
                 },
@@ -32475,6 +32485,60 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             query, {"virtual_record_ids": wanted}, transaction
         )
         return {vrid for vrid in results or [] if vrid}
+
+    async def count_connector_records_by_status(
+        self,
+        connector_id: str,
+        statuses: list[str],
+        *,
+        transaction: str | None = None,
+    ) -> dict[str, int]:
+        """See :meth:`IGraphDBProvider.count_connector_records_by_status`."""
+        query = f"""
+        FOR record IN {CollectionNames.RECORDS.value} OPTIONS {{ indexHint: "{_INDEXED_SINCE_INDEX}" }}
+            FILTER record.connectorId == @connector_id
+            AND record.indexingStatus IN @statuses
+            FILTER record.isInternal != true
+            FILTER record.isPlaceholder != true
+            FILTER record.isDeleted != true
+            FILTER record.mimeType NOT IN @folder_mime_types
+            COLLECT status = record.indexingStatus WITH COUNT INTO cnt
+            RETURN {{ status, cnt }}
+        """
+        rows = await self.http_client.execute_aql(
+            query,
+            {"connector_id": connector_id, "statuses": statuses, "folder_mime_types": FOLDER_MIME_TYPES},
+            transaction,
+        )
+        return {row["status"]: int(row["cnt"]) for row in rows or [] if row.get("status")}
+
+    async def count_records_indexed_since(
+        self,
+        connector_id: str,
+        since_ms: int,
+        *,
+        transaction: str | None = None,
+    ) -> tuple[int, int | None]:
+        """See :meth:`IGraphDBProvider.count_records_indexed_since`."""
+        query = f"""
+        FOR record IN {CollectionNames.RECORDS.value} OPTIONS {{ indexHint: "{_INDEXED_SINCE_INDEX}" }}
+            FILTER record.connectorId == @connector_id
+            AND record.indexingStatus IN @settled
+            AND record.lastIndexTimestamp > @since_ms
+            COLLECT AGGREGATE cnt = SUM(1), first = MIN(record.lastIndexTimestamp)
+            RETURN [cnt, first]
+        """
+        results = await self.http_client.execute_aql(
+            query,
+            {
+                "connector_id": connector_id,
+                "settled": INDEXING_SETTLED_STATUSES,
+                "since_ms": since_ms,
+            },
+            transaction,
+        )
+        cnt, first = (results or [[0, None]])[0]
+        return int(cnt or 0), int(first) if first is not None else None
 
     async def has_records_indexed_since(
         self,

@@ -5150,8 +5150,10 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/app/(main)/workspace/connectors/utils/__tests__/auth-schema-for-instance.test.ts` unit
 - `frontend/app/(main)/workspace/connectors/utils/__tests__/config-merge.test.ts` unit
 - `frontend/app/(main)/workspace/connectors/utils/__tests__/connector-presets.test.ts` unit
+- `frontend/app/(main)/workspace/connectors/utils/__tests__/connector-progress.test.ts` unit
 - `frontend/app/(main)/workspace/connectors/utils/__tests__/connector-sync-actions.test.ts` unit
 - `frontend/app/(main)/workspace/connectors/utils/__tests__/fetch-all-active-connectors.test.ts` unit
+- `frontend/app/(main)/workspace/connectors/utils/__tests__/fetch-instance-stats.test.ts` unit
 - `frontend/app/(main)/workspace/connectors/utils/__tests__/folder-path-rules.test.ts` unit
 - `frontend/app/(main)/workspace/connectors/utils/__tests__/key-pair-auth-type.test.ts` unit
 - `frontend/app/(main)/workspace/connectors/utils/__tests__/load-instance-configs.test.ts` unit

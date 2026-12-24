@@ -38,7 +38,7 @@ from app.core.db import (
 )
 from app.core.db import capabilities as caps
 from app.core.db.pool import PooledConnection
-from app.core.db.uow import OrgLimits, Tx
+from app.core.db.uow import OrgLimits, Tx, database_key, pin_profile_epoch
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -1744,3 +1744,55 @@ def test_the_reserved_lane_reaches_the_named_database_as_the_same_login(monkeypa
     monkeypatch.setenv("PG_CORE_URL", dsn)
     monkeypatch.setenv("PG_RESERVED_DATABASE", database)
     assert DbConfig.from_env("query").reserved_dsn == want
+
+
+def test_a_process_pins_each_databases_profile_epoch_and_refuses_another() -> None:
+    """A database opened after a profile switch, on any loop or thread, must not write at the new epoch: the process restarts."""
+    assert pin_profile_epoch(("core", 1), 7) == 7
+    assert pin_profile_epoch(("core", 1), 7) == 7
+    with pytest.raises(ProfileEpochMismatch, match="moved from epoch 7 to 8 after this process started: restart it"):
+        pin_profile_epoch(("core", 1), 8)
+    assert pin_profile_epoch(("vectors", 1), 3) == 3          # another database has an epoch of its own
+    with pytest.raises(ProfileEpochMismatch):
+        pin_profile_epoch(("vectors", 1), 4)
+
+
+@pytest.mark.parametrize(("may", "key", "statements"), [(True, ("pipeshub", 7722), 2), (False, ("pipeshub", None), 1)])
+async def test_the_database_key_is_the_name_and_cluster_and_the_name_alone_where_the_cluster_is_not_readable(may, key, statements) -> None:
+    # pg_control_system() taken away from the login must not fail the start: the statement that runs it is not sent
+    from unittest.mock import AsyncMock
+    tx = SimpleNamespace(fetchrow=AsyncMock(return_value={"name": "pipeshub", "may": may}), fetchval=AsyncMock(return_value=7722))
+    assert await database_key(tx) == key
+    assert tx.fetchrow.await_count + tx.fetchval.await_count == statements
+
+
+def _login_on(name: str, cluster: int, *, may: bool) -> SimpleNamespace:
+    """A transaction on database ``name`` of cluster ``cluster`` whose role may (or may not) read the cluster's identifier."""
+    from unittest.mock import AsyncMock
+    return SimpleNamespace(fetchrow=AsyncMock(return_value={"name": name, "may": may}), fetchval=AsyncMock(return_value=cluster))
+
+
+@pytest.mark.parametrize("first_may", [True, False])
+async def test_a_grant_or_revoke_between_two_starts_does_not_give_one_database_a_second_pin(first_may) -> None:
+    # EXECUTE on pg_control_system() changes between two starts: the second start must still be held to the first one's epoch
+    assert pin_profile_epoch(await database_key(_login_on("pipeshub", 7722, may=first_may)), 1) == 1
+    with pytest.raises(ProfileEpochMismatch, match="moved from epoch 1 to 2"):
+        pin_profile_epoch(await database_key(_login_on("pipeshub", 7722, may=not first_may)), 2)
+    assert pin_profile_epoch(await database_key(_login_on("pipeshub", 7722, may=not first_may)), 1) == 1   # nothing moved: it starts
+
+
+async def test_databases_of_one_name_on_two_known_clusters_keep_their_own_epochs() -> None:
+    assert pin_profile_epoch(await database_key(_login_on("pipeshub", 1, may=True)), 2) == 2
+    assert pin_profile_epoch(await database_key(_login_on("pipeshub", 2, may=True)), 5) == 5
+    with pytest.raises(ProfileEpochMismatch):
+        pin_profile_epoch(await database_key(_login_on("pipeshub", 2, may=True)), 6)
+
+
+async def test_a_database_whose_cluster_is_unknown_is_held_to_every_pin_of_its_name() -> None:
+    # it may be either database of that name: refused unless it matches both, never admitted on a guess
+    assert pin_profile_epoch(await database_key(_login_on("pipeshub", 1, may=True)), 2) == 2
+    assert pin_profile_epoch(await database_key(_login_on("pipeshub", 2, may=True)), 5) == 5
+    for epoch in (2, 5):
+        with pytest.raises(ProfileEpochMismatch):
+            pin_profile_epoch(await database_key(_login_on("pipeshub", 3, may=False)), epoch)
+    assert pin_profile_epoch(await database_key(_login_on("other", 3, may=False)), 9) == 9         # another name is another database

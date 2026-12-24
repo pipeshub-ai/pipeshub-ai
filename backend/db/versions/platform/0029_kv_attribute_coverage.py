@@ -5,8 +5,8 @@ from pathlib import Path
 from alembic import op
 from db.lib.run_sql import run_sql
 
-revision = "platform_0028"
-down_revision = "platform_0027"
+revision = "platform_0029"
+down_revision = "platform_0028"
 branch_labels = None
 depends_on = None
 older_code_compatible = (

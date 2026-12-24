@@ -25608,12 +25608,22 @@
      "markers": []
     },
     {
+     "path": "frontend/app/(main)/workspace/connectors/utils/__tests__/connector-progress.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/app/(main)/workspace/connectors/utils/__tests__/connector-sync-actions.test.ts",
      "level": "unit",
      "markers": []
     },
     {
      "path": "frontend/app/(main)/workspace/connectors/utils/__tests__/fetch-all-active-connectors.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/workspace/connectors/utils/__tests__/fetch-instance-stats.test.ts",
      "level": "unit",
      "markers": []
     },
