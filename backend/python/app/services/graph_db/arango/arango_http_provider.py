@@ -32970,7 +32970,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         Check if a connector is currently in use by any active agents.
 
         Finds agentKnowledge nodes referencing the given connectorId and returns
-        the names of non-deleted agents linked to them via agentHasKnowledge edges.
+        the names of non-deleted agents of the bound organization linked to them via agentHasKnowledge edges.
         With each name comes whom the agent searches as.
 
         Args:
@@ -32981,6 +32981,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             One entry per agent: ``id``, ``name``, and what says whom it searches as
             (``createdBy``, ``isServiceAccount``, ``serviceAccountUserId``). Empty list if not in use.
         """
+        org_id = current_org_id()
         try:
             knowledge_query = f"""
             FOR k IN {CollectionNames.AGENT_KNOWLEDGE.value}
@@ -33000,13 +33001,15 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 LET agent = DOCUMENT(edge._from)
                 FILTER agent != null
                     AND agent.isDeleted != true
+                LET kh_cdoc = NOT_NULL(agent.createdBy, "") != "" ? DOCUMENT(CONCAT('{CollectionNames.USERS.value}/', agent.createdBy)) : null
+                FILTER {aql_user_in_org("kh_cdoc", "@org_id")}
                 RETURN DISTINCT {{
                     agentId: agent._key, agentName: agent.name, createdBy: agent.createdBy,
                     isServiceAccount: agent.isServiceAccount, serviceAccountUserId: agent.serviceAccountUserId
                 }}
             """
             agents = await self.http_client.execute_aql(agent_query, bind_vars={
-                "knowledge_ids": knowledge_ids,
+                "knowledge_ids": knowledge_ids, "org_id": org_id,
             }, txn_id=transaction)
 
             return agents_using_by_id(agents)

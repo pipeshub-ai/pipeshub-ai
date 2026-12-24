@@ -44,7 +44,7 @@ _CONNECTORS = {
 
 async def check(graph: IGraphDBProvider) -> None:
     run = uuid.uuid4().hex[:10]
-    org = secrets.token_hex(12)  # the only shape PostgreSQL takes
+    org, other = secrets.token_hex(12), secrets.token_hex(12)  # the only shape PostgreSQL takes
     now = get_epoch_timestamp_in_ms()
     stamps = {"createdAtTimestamp": now, "updatedAtTimestamp": now}
     seeded: dict[str, list[str]] = {ORGS: [org], USERS: [], APPS: [], AGENTS: [], KNOWLEDGE: []}
@@ -57,8 +57,8 @@ async def check(graph: IGraphDBProvider) -> None:
     agents = {name: key(f"agent-{name}", AGENTS) for name in (*_AGENTS, "deleted")}
     apps = {name: key(f"app-{name}", APPS) for name in _CONNECTORS}
     links = [(agent, app, key(f"source-{agent}-{app}", KNOWLEDGE)) for agent in agents for app in apps]
-    with for_org(org, job="it"):
-        try:
+    try:
+        with for_org(org, job="it"):
             assert await graph.batch_upsert_nodes([{"_key": org, "accountType": "individual", "isActive": True, "name": org}], ORGS)
             assert await graph.batch_upsert_nodes([
                 {"_key": k, "userId": f"uid-{k}", "orgId": org, "email": f"{k}@example.com", "isActive": who != "removed"}
@@ -97,7 +97,42 @@ async def check(graph: IGraphDBProvider) -> None:
                 assert {a["id"]: a["name"] for a in naming} == {agents[a]: a for a in _AGENTS}, name
                 using = await agents_that_can_use(graph, apps[name], naming, org)
                 assert {a["name"] for a in using} == expected, name
-        finally:
-            for collection, keys in seeded.items():
-                with contextlib.suppress(Exception):
-                    await graph.delete_nodes_and_edges(keys, collection)
+
+        # An agent of another organization that names the same connectors holds up nothing here, and is not told of.
+        foreign = await _agent_of_another_organization(graph, other, apps, run)
+        with for_org(org, job="it"):
+            for name in _CONNECTORS:
+                assert {a["id"] for a in await graph.check_connector_in_use(apps[name])} == {agents[a] for a in _AGENTS}, name
+        with for_org(other, job="it"):
+            for name in _CONNECTORS:
+                assert [a["id"] for a in await graph.check_connector_in_use(apps[name])] == [foreign], name
+    finally:
+        for of, docs_of in ((org, seeded), (other, _foreign_keys(other, apps, run))):
+            with for_org(of, job="it"):
+                for collection, keys in docs_of.items():
+                    with contextlib.suppress(Exception):
+                        await graph.delete_nodes_and_edges(keys, collection)
+
+
+def _foreign_keys(org: str, apps: dict[str, str], run: str) -> dict[str, list[str]]:
+    return {ORGS: [org], USERS: [f"foreigner-{run}"], AGENTS: [f"agent-foreign-{run}"], KNOWLEDGE: [f"source-foreign-{app}" for app in apps.values()]}
+
+
+async def _agent_of_another_organization(graph: IGraphDBProvider, org: str, apps: dict[str, str], run: str) -> str:
+    keys, now = _foreign_keys(org, apps, run), get_epoch_timestamp_in_ms()
+    stamps = {"createdAtTimestamp": now, "updatedAtTimestamp": now}
+    (person,), (agent,) = keys[USERS], keys[AGENTS]
+    with for_org(org, job="it"):
+        assert await graph.batch_upsert_nodes([{"_key": org, "accountType": "individual", "isActive": True, "name": org}], ORGS)
+        assert await graph.batch_upsert_nodes([
+            {"_key": person, "userId": f"uid-{person}", "orgId": org, "email": f"{person}@example.com", "isActive": True}], USERS)
+        assert await graph.batch_upsert_nodes([
+            {"_key": agent, "name": "foreign", "createdBy": person, "description": "d", "startMessage": "s", "systemPrompt": "p",
+             "models": [], "isDeleted": False, **stamps}], AGENTS)
+        assert await graph.batch_upsert_nodes([
+            {"_key": k, "connectorId": app, "filters": "{}", "createdBy": person, **stamps}
+            for k, app in zip(keys[KNOWLEDGE], apps.values(), strict=True)], KNOWLEDGE)
+        assert await graph.batch_create_edges([
+            {"from_id": agent, "from_collection": AGENTS, "to_id": k, "to_collection": KNOWLEDGE, **stamps} for k in keys[KNOWLEDGE]
+        ], CollectionNames.AGENT_HAS_KNOWLEDGE.value)
+    return agent

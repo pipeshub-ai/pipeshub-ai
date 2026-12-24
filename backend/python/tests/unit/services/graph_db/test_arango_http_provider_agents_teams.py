@@ -1896,6 +1896,10 @@ class TestCheckToolsetInstanceInUse:
 
 
 class TestCheckConnectorInUse:
+    @pytest.fixture(autouse=True)
+    def _in_one_organization(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("app.services.graph_db.arango.arango_http_provider.current_org_id", lambda: "org-1")
+
     @pytest.mark.asyncio
     async def test_in_use(self, connected_provider):
         connected_provider.http_client.execute_aql = AsyncMock(side_effect=[

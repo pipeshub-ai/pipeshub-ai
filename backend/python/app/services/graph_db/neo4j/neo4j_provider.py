@@ -32872,7 +32872,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         Check if a connector is currently in use by any active agents.
 
         Finds AgentKnowledge nodes referencing the given connectorId and returns
-        the names of non-deleted agents linked to them via AGENT_HAS_KNOWLEDGE.
+        the names of non-deleted agents of the bound organization linked to them via AGENT_HAS_KNOWLEDGE.
         With each name comes whom the agent searches as.
 
         Args:
@@ -32883,6 +32883,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             One entry per agent: ``id``, ``name``, and what says whom it searches as
             (``createdBy``, ``isServiceAccount``, ``serviceAccountUserId``). Empty list if not in use.
         """
+        org_id = current_org_id()
         try:
             knowledge_label = collection_to_label(CollectionNames.AGENT_KNOWLEDGE.value)
             agent_label = collection_to_label(CollectionNames.AGENT_INSTANCES.value)
@@ -32892,13 +32893,14 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             MATCH (k:{knowledge_label} {{connectorId: $connector_id}})
             MATCH (agent:{agent_label})-[r:{agent_has_knowledge_rel}]->(k)
             WHERE (agent.isDeleted IS NULL OR agent.isDeleted = false)
+            AND {cypher_agent_in_org('agent', '$org_id')}
             RETURN DISTINCT agent.id AS agentId, agent.name AS agentName, agent.createdBy AS createdBy,
                    agent.isServiceAccount AS isServiceAccount, agent.serviceAccountUserId AS serviceAccountUserId
             """
 
             results = await self.client.execute_query(
                 query,
-                parameters={"connector_id": connector_id},
+                parameters={"connector_id": connector_id, "org_id": org_id},
                 txn_id=transaction
             )
 

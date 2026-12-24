@@ -34,6 +34,7 @@ from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailable
 from app.services.graph_db.arango.arango_http_provider import (
     ArangoHTTPProvider,
 )
+from app.services.graph_db.common.org_scope import aql_user_in_org
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.graph_db.common.team_grant_role import aql_team_grant_role
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
@@ -8351,6 +8352,10 @@ class TestCheckToolsetInstanceInUseCounting:
 
 
 class TestCheckConnectorInUse:
+    @pytest.fixture(autouse=True)
+    def _in_one_organization(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("app.services.graph_db.arango.arango_http_provider.current_org_id", lambda: "org-1")
+
     @pytest.mark.asyncio
     async def test_not_in_use_no_knowledge_nodes(self, connected_provider):
         connected_provider.http_client.execute_aql = AsyncMock(return_value=[])
@@ -8386,6 +8391,9 @@ class TestCheckConnectorInUse:
             {"id": "a1", "name": "Agent1", "createdBy": "k1", "isServiceAccount": False, "serviceAccountUserId": None},
             {"id": "a2", "name": "Agent2", "createdBy": "k2", "isServiceAccount": True, "serviceAccountUserId": "u9"},
         ]
+        agents = connected_provider.http_client.execute_aql.await_args
+        assert aql_user_in_org("kh_cdoc", "@org_id") in agents.args[0]
+        assert agents.kwargs["bind_vars"]["org_id"] == "org-1"
 
     @pytest.mark.asyncio
     async def test_two_agents_same_name_both_counted(self, connected_provider):
