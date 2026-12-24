@@ -14,28 +14,44 @@ const LOCAL_HOSTS = ['localhost', '127.0.0.1', '[::1]', '::1'];
 // Pools are created many times per process; each note is logged once per label|host|state.
 const plaintextNoted = new Set<string>();
 
-export type TlsState = 'local' | 'tls' | 'disabled' | 'plaintext';
+export type TlsState = 'local' | 'tls' | 'disabled' | 'plaintext' | 'unknown';
+
+const TLS_MODES = ['require', 'verify-ca', 'verify-full'];
+
+/** The last sslmode the URL names, read loosely when WHATWG URL rejects it, else PGSSLMODE. */
+function statedMode(url: string): string | undefined {
+  let said: string | undefined;
+  try {
+    said = new URL(url).searchParams.getAll('sslmode').pop();
+  } catch {
+    said = [...url.matchAll(/[?&]sslmode=([^&#]*)/g)].pop()?.[1];
+  }
+  return said ?? process.env.PGSSLMODE;
+}
 
 /**
- * How node-pg reaches the URL's server, and which host, or undefined for what is not a URL. The answer comes from node-pg's own
- * Client: it reads sslmode its own way (`prefer` and `allow` require TLS, no sslmode falls back to PGSSLMODE and then to plaintext),
- * takes `?host=` over the authority and PGHOST when neither is given, and keeps the last of a repeated parameter.
+ * How node-pg reaches the URL's server, and which host, or undefined for what is not a PostgreSQL URL. The answer comes from
+ * node-pg's own Client: it reads sslmode its own way (`prefer` and `allow` require TLS, no sslmode falls back to PGSSLMODE and
+ * then to plaintext), takes `?host=` over the authority and PGHOST when neither is given, and keeps the last of a repeated
+ * parameter. A URL node-pg cannot read is `unknown` (a warning) unless its sslmode says TLS or disable.
  */
 function resolve(url: string): { state: TlsState; host: string } | undefined {
-  let mode: string | undefined;
+  if (!/^postgres(ql)?:\/\//.test(url)) return undefined;
+  const mode = statedMode(url);
   let client: Client;
   try {
-    mode = new URL(url).searchParams.getAll('sslmode').pop();
     client = new Client({ connectionString: url });
   } catch {
-    return undefined;
+    if (mode === 'disable') return { state: 'disabled', host: '' };
+    if (mode !== undefined && TLS_MODES.includes(mode))
+      return { state: 'tls', host: '' };
+    return { state: 'unknown', host: '' };
   }
   const host = client.host.toLowerCase();
   if (host === '' || host.startsWith('/') || LOCAL_HOSTS.includes(host))
     return { state: 'local', host };
   if (client.ssl) return { state: 'tls', host };
-  const disabled = (mode ?? process.env.PGSSLMODE) === 'disable';
-  return { state: disabled ? 'disabled' : 'plaintext', host };
+  return { state: mode === 'disable' ? 'disabled' : 'plaintext', host };
 }
 
 export function tlsState(url: string): TlsState | undefined {
@@ -54,8 +70,7 @@ export function plaintextRemoteWarning(
 /** Logs once per process when `url` may connect without TLS: a warning, or an info line for an explicit opt-out. */
 export function notePlaintext(label: string, url: string): void {
   const r = resolve(url);
-  if (r === undefined || (r.state !== 'disabled' && r.state !== 'plaintext'))
-    return;
+  if (r === undefined || r.state === 'local' || r.state === 'tls') return;
   const { state, host } = r;
   const allowed = ['1', 'true', 'yes'].includes(
     (process.env.PG_ALLOW_PLAINTEXT ?? '').trim().toLowerCase(),
@@ -71,6 +86,10 @@ export function notePlaintext(label: string, url: string): void {
   else if (state === 'disabled')
     log.info(
       `PostgreSQL URL of ${label} connects without TLS (sslmode=disable)`,
+    );
+  else if (state === 'unknown')
+    log.warn(
+      `PostgreSQL URL of ${label}: cannot tell whether this connection uses TLS; set sslmode=require (or sslmode=disable for an in-network server) to say so`,
     );
   else log.warn(plaintextRemoteWarning(label, url) as string);
 }
