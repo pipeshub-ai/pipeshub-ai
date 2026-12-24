@@ -978,6 +978,10 @@ def test_the_doctor_reports_each_layer_and_changes_nothing(db):
     assert run_migrate(url).returncode == 0
     r = run_doctor(url)
     assert r.returncode == 0 and "doctor: healthy" in r.stdout, r.stdout
+    # what the services' start-up check sees of the server, reported (a local cluster: no TLS; io_method from PostgreSQL 18)
+    with connect(cluster, name) as c:                                                  # the server's own: worker, io_uring or sync
+        io_method = c.execute("SELECT current_setting('io_method', true)").fetchone()[0]
+    assert f"doctor: server TLS off, io_method {io_method or 'n/a'}" in r.stdout, r.stdout
     with connect(cluster, name) as c:                                                  # migrations pending for this build
         c.execute("UPDATE kernel.schema_epoch SET epoch = epoch - 1 WHERE branch = 'platform'")
     r = run_doctor(url)
@@ -1237,6 +1241,12 @@ KV_MATRIX = [
     ("query", "/services/janitor/conversationRecordRedaction/pending/o1/c1/k1", True, False),
     ("kv", "/services/janitor/conversationRecordRedaction/pending/o1/c1/k1", False, False),
     ("indexing", "/services/janitor/conversationRecordRedaction/state", False, False),
+    # the memory index's projection watermarks (platform_0024): the projector (hosted by indexing) reads and writes them, the org purge
+    # (connectors) deletes an erased org's; query may read them as it reads every non-admin key; kv never; only that directory
+    *[(r, "/services/memory_index/watermark/o1/memory/person/u1", True, True) for r in ("indexing", "connectors")],
+    ("query", "/services/memory_index/watermark/o1/memory/person/u1", True, False),
+    ("kv", "/services/memory_index/watermark/o1/memory/person/u1", False, False),
+    ("indexing", "/services/memory_index/watermarkx", False, False), ("indexing", "/services/memory_index/other", False, False),
     *[("kv", k, False, False) for k in ("/services/connectors/c1/config", "/services/oauth/jira", "/services/toolset-instances",
                                         "/services/mcp/credentials/i1/u1", "/services/webSearch", "/services/smtp", "crawl:reconcile:c1",
                                         "state:lock:x:leader", "/services/connectors/c1/metadataSchemas/latest",
@@ -1654,6 +1664,37 @@ def test_platform_0024_downgrades_to_the_matrix_of_platform_0023_and_upgrades_ag
             c.execute(UPSERT, (fence,))
 
 
+def test_platform_0026_downgrades_to_the_matrix_of_platform_0024_and_upgrades_again(kv_db):
+    cluster, name = kv_db
+    url = cluster.url(name, MIGRATE)
+    mark = "/services/memory_index/watermark/o1/memory/person/u2"
+    assert run_migrate(url, "downgrade", "platform_0025", PG_MIGRATE_ALLOW_DOWNGRADE="1").returncode == 0
+    _set_mode(cluster, name, True)
+    for role in ("indexing", "connectors"):
+        with _as(cluster, name, role) as c:
+            with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                c.execute(UPSERT, (mark,))
+    with _as(cluster, name, "connectors") as c:                                 # platform_0024's key fence is kept
+        c.execute(UPSERT, ("/services/keyFence",))
+        c.rollback()
+    with _as(cluster, name, "indexing") as c:                                   # and platform_0023's redaction intents
+        c.execute(UPSERT, ("/services/janitor/conversationRecordRedaction/pending/o1/c1/k3",))
+        c.rollback()
+    _set_mode(cluster, name, False)
+    assert run_migrate(url).returncode == 0
+    _set_mode(cluster, name, True)
+    for role in ("indexing", "connectors"):
+        with _as(cluster, name, role) as c:
+            c.execute(UPSERT, (mark,))
+            c.rollback()
+    with _as(cluster, name, "query") as c:
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            c.execute(UPSERT, (mark,))
+    with _as(cluster, name, "connectors") as c:                                 # and the key fence still
+        c.execute(UPSERT, ("/services/keyFence",))
+        c.rollback()
+
+
 def test_a_service_role_cannot_create_anything_a_policy_function_could_resolve_to(kv_db):
     """kv_may has no search_path of its own (so it is inlined): its names must not be shadowable by a caller."""
     cluster, name = kv_db
@@ -1668,7 +1709,8 @@ def test_platform_0006_downgrades_and_upgrades_again(kv_db):
     assert run_migrate(url, "downgrade", "platform_0005", PG_MIGRATE_ALLOW_DOWNGRADE="1").returncode == 0
     with connect(cluster, name) as c:
         assert c.execute("SELECT relrowsecurity FROM pg_class WHERE oid = 'platform.kv_entries'::regclass").fetchone()[0] is False
-        assert c.execute("SELECT count(*) FROM kernel.internal_policies").fetchone()[0] == 0
+        # the platform tables' policies are gone; another branch's own (migration.capture_heartbeat) stay with their tables
+        assert c.execute("SELECT count(*) FROM kernel.internal_policies WHERE rel::text LIKE 'platform.%'").fetchone()[0] == 0
         assert [tuple(x) for x in c.execute("SELECT rule, object FROM kernel.rls_violations")] == []
     assert run_migrate(url).returncode == 0
 

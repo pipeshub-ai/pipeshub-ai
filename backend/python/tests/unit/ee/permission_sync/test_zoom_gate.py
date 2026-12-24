@@ -54,8 +54,8 @@ async def test_licensed_meeting_grants_are_unchanged() -> None:
 
     assert [(g.email, g.type) for g in grants] == [
         ("host@example.com", PermissionType.OWNER),
+        ("pat@example.com", PermissionType.READ),     # participants first: theirs may carry a Zoom user id
         ("alt@example.com", PermissionType.READ),
-        ("pat@example.com", PermissionType.READ),
         ("inv@example.com", PermissionType.READ),
     ]
     connector._list_meeting_participants.assert_awaited_once()

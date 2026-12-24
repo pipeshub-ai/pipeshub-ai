@@ -5,8 +5,8 @@ the deck asks for, and the service's event loop must keep turning for everyone e
 lxml, Pillow) happen inside :func:`presentation_to_blocks`, so unpickling the function in a worker costs little.
 
 This is python-pptx, not Docling. Docling's PowerPoint backend is a python-pptx walk too, but importing it loads torch
-(10 to 20 s on a cold worker, about 1 GB resident), and on the same deck it drops chart data and SmartArt text that
-this reader keeps. The drift test (``test_chat_presentation_fidelity.py``) pins that this reader keeps every piece of
+(10 to 20 s on a cold worker, about 1 GB resident). Indexing adds chart data and SmartArt text to Docling's reading
+with ``chart_smartart``, which loads Docling too; this reader keeps its own. The drift test (``test_chat_presentation_fidelity.py``) pins that this reader keeps every piece of
 text the indexing path keeps.
 
 Every refusal is a :class:`PresentationRefused` with a reason the route turns into a message. Nothing here names the
