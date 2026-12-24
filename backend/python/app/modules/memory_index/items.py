@@ -7,11 +7,12 @@ it), so readers group points by ``partId``. Nothing here decides who may read an
 
 from __future__ import annotations
 
-import hashlib
 import json
 import uuid
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
+
+from harness_core.contracts.canonical_json import canonical_sha256
 
 if TYPE_CHECKING:
     from app.modules.memory_index.exact_field import ExactField
@@ -115,7 +116,7 @@ class MemoryItem:
 
     def layout(self) -> str:
         """The item's set of points at this version: a point of the item under another layout is stale."""
-        return hashlib.sha256(json.dumps([self.item_id, self.version, self.point_spans()]).encode()).hexdigest()[:32]
+        return canonical_sha256([self.item_id, self.version, [list(span) for span in self.point_spans()]])[:32]
 
 
 def base_point_id(org_id: str, partition: PartitionKey, item_id: str, span: tuple[int, int]) -> str:

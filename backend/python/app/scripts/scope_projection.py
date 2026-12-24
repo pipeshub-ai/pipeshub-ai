@@ -6,8 +6,8 @@
     python -m app.scripts.scope_projection sweep  --org ORG [--connector APP ...] [--interval SECONDS]
     python -m app.scripts.scope_projection view   --org ORG [--connector APP ...]
 
-`run` refuses to start unless the scope fields are on (`ACL_SCOPE_FIELDS=on` in every service, so points written meanwhile carry
-them too). One run handles `--max-pages` pages and prints `running` when there are more: run it again. It resumes at its saved
+`run` writes the scope fields, which every service writes too (`mode.SCOPE_FIELDS_ON`), so points written meanwhile carry
+them as well. One run handles `--max-pages` pages and prints `running` when there are more: run it again. It resumes at its saved
 position, so it can be stopped and repeated. Exit code 1 when a run failed or any point was left stale.
 
 `rewrite` rewrites the pending roots of each named connector once (the sweep's rewrite step, by hand) and prints what it did. Exit code 1 when a
@@ -167,9 +167,9 @@ async def _main(argv: list[str]) -> int:
         from app.services.permissions.mode import scope_fields_enabled
 
         if not scope_fields_enabled():
-            # before registering: a process with the flag off records the deployment as switched off, and the next start with it on
+            # before registering: a process with the fields off records the deployment as switched off, and the next start with them on
             # moves the generation, so every stamp already written goes stale
-            sys.stderr.write(json.dumps({"error": f"turn the scope fields on (ACL_SCOPE_FIELDS) before the {args.command}"}) + "\n")
+            sys.stderr.write(json.dumps({"error": f"the scope fields are off in this build; the {args.command} needs them on"}) + "\n")
             return EXIT_FAILED
         # The stamps this run writes carry the deployment's generation, which a service resolves at start; so does this process.
         await register_scope_generation(container.config_service(), logger)

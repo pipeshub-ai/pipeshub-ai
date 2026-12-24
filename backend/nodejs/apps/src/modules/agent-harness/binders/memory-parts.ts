@@ -15,7 +15,9 @@ import type { UserRepository } from '../../../libs/repositories/user/types';
 import { silentHarnessLogger } from '../application/harness-log';
 import { PartChangeConsumer } from '../application/memory-parts/part-change-consumer';
 import { PartReconciler } from '../application/memory-parts/part-reconciler';
-import { HarnessBinder } from './context';
+import { ChatNodeReconciler } from '../application/memory-parts/chat-node-reconciler';
+import { chatMemoryAllowance } from '../application/chat-records';
+import { HarnessBinder, memorySettingsOf } from './context';
 import { AGENT_HARNESS_MEMORY_PARTS } from './tokens';
 
 /**
@@ -72,6 +74,18 @@ export const bindMemoryParts: HarnessBinder = ({
         new MemoryIndexMarks(feed, getOutboxRepository()),
       );
       const log = logger ?? silentHarnessLogger;
+      const chatNodes =
+        parts.chatNodes === undefined
+          ? undefined
+          : new ChatNodeReconciler({
+              conversations,
+              // The org's policy as the edition binds it (unbound: personal memory for every org), and the owner's switch.
+              allowance: chatMemoryAllowance(
+                memorySettingsOf(container),
+                dependencies.memory?.choices,
+              ),
+              nodes: parts.chatNodes,
+            });
       return {
         consumer: new PartChangeConsumer(
           ingestion,
@@ -81,6 +95,7 @@ export const bindMemoryParts: HarnessBinder = ({
           undefined,
           undefined,
           () => registry.ping(),
+          chatNodes,
         ),
         reconciler: new PartReconciler({
           ingestion,
@@ -92,6 +107,7 @@ export const bindMemoryParts: HarnessBinder = ({
           lease: createLeaderLease(),
           holderId: `${hostname()}:${String(process.pid)}:${randomUUID()}`,
           logger: log,
+          ...(chatNodes !== undefined ? { chatNodes } : {}),
         }),
         index: new MemoryIndexAuthority({
           registry,

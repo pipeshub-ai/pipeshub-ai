@@ -10,7 +10,7 @@ import { HTTP_STATUS } from '../../../libs/enums/http-status.enum';
 import { SessionForkService } from '../../agent-harness/application/session-fork-service';
 import { WorkspaceError } from '../../agent-harness/domain/workspace';
 import { transportError } from '../../agent-harness/transport/errors';
-import { workspaceRefusal } from '../../agent-harness/transport/workspace-controller';
+import { workspaceRefusal } from '../../agent-harness/transport/errors';
 import { getCurrentOrgId } from '../../../libs/context/orgContext';
 import {
   conversationGrantOf,

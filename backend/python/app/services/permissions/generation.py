@@ -67,7 +67,7 @@ async def _create(config: ConfigurationService, n: int) -> None:
 async def init_scope_generation(config: ConfigurationService, logger: logging.Logger, env: Mapping[str, str] | None = None) -> int | None:
     """Bring the shared state in line with this process's flag and make the generation current for it. Never raises."""
     try:
-        enabled = scope_fields_enabled(env)
+        enabled = scope_fields_enabled()
         was_on = await config.get_config(ENABLED_KEY, use_cache=False, raise_on_error=True) is True
         if not enabled:
             if was_on:

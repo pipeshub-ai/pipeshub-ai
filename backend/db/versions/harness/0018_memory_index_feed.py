@@ -2,8 +2,8 @@
 from alembic import op
 from db.lib.run_sql import run_sql
 
-revision = "harness_0017"
-down_revision = "harness_0016"
+revision = "harness_0018"
+down_revision = "harness_0017"
 branch_labels = None
 depends_on = None
 older_code_compatible = "adds a table that older code neither reads nor writes"

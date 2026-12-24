@@ -434,6 +434,24 @@ PY
   fi
 fi
 
+# A release rename is refused on upgrade: the chart reads the installed Deployment and StatefulSets with lookup, which
+# only the API server answers (a client dry run cannot), so the server dry run must fail and name the way out. The real
+# upgrade is never run, and allowRename=true must let the same rename through the dry run. Runs in the ci:e2e job.
+rename_refused() {
+  local out rc=0
+  out="$(helm upgrade "$RELEASE" "$CHART" --namespace "$NAMESPACE" --reuse-values --dry-run=server \
+    --set fullnameOverride=renamed-smoke 2>&1)" || rc=$?
+  [[ "$rc" != 0 ]] || die "rename_refused: a dry-run upgrade that sets fullnameOverride was not refused"
+  for want in 'allowRename=true' 'renamed-smoke'; do
+    [[ "$out" == *"$want"* ]] || die "rename_refused: the refusal does not mention '${want}': ${out}"
+  done
+  helm upgrade "$RELEASE" "$CHART" --namespace "$NAMESPACE" --reuse-values --dry-run=server \
+    --set fullnameOverride=renamed-smoke --set allowRename=true >/dev/null 2>&1 \
+    || die "rename_refused: allowRename=true did not let the renamed dry-run upgrade through"
+  echo "${LOG_PREFIX}: rename_refused ok"
+}
+rename_refused
+
 # The parsing service passes its liveness probe on the shallow /health/live route (the parsing_liveness step). Only an
 # image that lists live-probes in its label has the route; any other logs why the step did not run.
 parsing_liveness() {
