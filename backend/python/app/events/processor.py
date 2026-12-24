@@ -25,6 +25,10 @@ from app.config.constants.arangodb import (
     ProgressStatus,
 )
 from app.config.constants.service import config_node_constants
+from app.connectors.core.registry.code_indexing_flags import (
+    GENERATED_SWITCH_CONNECTORS,
+    generated_code_on,
+)
 from app.connectors.sources.localKB.push.contract import parse_revision_id
 from app.events.emptied_record import drop_previous_vectors_of_emptied_record
 from app.exceptions.indexing_exceptions import (
@@ -81,9 +85,12 @@ from app.modules.ocr.images import CAP_REASONS, UnreadableImageError, read_image
 from app.modules.ocr.result import MEMORY_LIMIT
 from app.modules.parsers import parse_pool
 from app.modules.parsers.code_parser import engine as code_parser_engine
+from app.modules.parsers.code_parser.file_role import FileRole
 from app.modules.parsers.code_parser.lang_config import detect_language
 from app.modules.parsers.code_parser.routing import (
+    CodeFilePlan,
     CodeFileRoute,
+    SkipCause,
     plan_code_file,
     repository_text_skip,
 )
@@ -132,8 +139,9 @@ from app.modules.record_metadata.projection import (
     PUSHED_REVISION_ID,
 )
 from app.modules.record_metadata.push_properties import push_properties
+from app.modules.transformers.document_extraction import mark_generated
 from app.modules.transformers.pipeline import IndexingPipeline
-from app.modules.transformers.transformer import TransformContext
+from app.modules.transformers.transformer import SYMBOLS_ONLY, TransformContext
 from app.services.docling.client import DoclingClient
 from app.services.graph_db.common.record_visibility import indexed_copy_fields
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
@@ -235,6 +243,40 @@ async def _html_pass(html_parser: object, method: str, html: str) -> str:
     """See ``loop_offload.html_pass``; the threshold is read here so it can be tuned per module."""
     return await html_pass(html_parser, method, html, threshold_bytes=HTML_CLEAN_THRESHOLD_BYTES)
 
+
+
+async def plan_repository_code(
+    graph_provider: IGraphDBProvider, config_service: object, record_id: str, record_doc: Mapping[str, Any],
+    record_name: str, file_path: str | None, extension: str | None, content: bytes, *, repository_connector: bool,
+    connector_name: str | None = None,
+) -> CodeFilePlan:
+    """The one plan of a file on the code path, whoever sent the event (a sync, a reindex, the requeue, a twin follow-up).
+
+    ``plan_code_file`` as is, except for a code file of a connector with "Index Generated Code": a file its generator marked,
+    or one the connector gave the generated role (by path or ``linguist-generated``), is planned symbols-only when the switch is
+    on. The role (``codeFiles.fileRole``) and the switch are read only for such a candidate, and a read that fails raises: read
+    as "off" or "no role", a generated file would be embedded and classified, or a kept one skipped."""
+    connector = connector_name or record_doc.get("connectorName")
+    repository_file = is_judged_by_name({"recordType": record_doc.get("recordType"), "connectorName": connector})
+    record_name, file_path = labels_that_type(connector, record_name, file_path)
+    plan = plan_code_file(
+        record_name, file_path, extension, content, repository_file=repository_file, repository_connector=repository_connector,
+    )
+    if not repository_file or connector not in GENERATED_SWITCH_CONNECTORS:
+        return plan
+    generated_role = False
+    if plan.route is CodeFileRoute.CODE:
+        code_file = await graph_provider.get_document(record_id, CollectionNames.CODE_FILES.value, raise_on_error=True)
+        generated_role = (code_file or {}).get("fileRole") == FileRole.GENERATED.value
+        if not generated_role:
+            return plan
+    elif not plan.generated_candidate:
+        return plan  # refused for another reason, or read as data or text: the switch never changes those
+    on = await generated_code_on(config_service, connector, record_doc.get("connectorId"))
+    return plan_code_file(
+        record_name, file_path, extension, content, repository_file=True, repository_connector=repository_connector,
+        generated_ok=on, generated_role=generated_role,
+    )
 
 class Processor:
     def __init__(
@@ -2449,6 +2491,16 @@ class Processor:
             self.logger.warning(f"Could not read filePath for {record_id}: {error_text(e)}")
             return None
 
+    async def plan_repository_code(
+        self, record_id: str, record_doc: Mapping[str, Any], record_name: str, file_path: str | None,
+        extension: str | None, content: bytes, *, repository_connector: bool,
+    ) -> CodeFilePlan:
+        """``plan_repository_code`` with this processor's graph and config."""
+        return await plan_repository_code(
+            self.graph_provider, self.config_service, record_id, record_doc, record_name, file_path, extension, content,
+            repository_connector=repository_connector,
+        )
+
     async def _skip_code_file(
         self, record_name: str, record_id: str, size_bytes: int, cause: str, reason: str | None,
         *, org_id: str, virtual_record_id: str | None,
@@ -2602,8 +2654,8 @@ class Processor:
             )
             if record is None:
                 raise RecordDeletedError(recordId)
+            record_doc = record
             repository_file = is_judged_by_name(record)
-            connector_name = record.get("connectorName")
             # A repository's text and data files keep their lines: the Markdown and structured readers rewrite them.
             repository_connector = is_repository_connector(record.get("connectorName"))
             as_lines = repository_connector and not is_document_name(recordName)
@@ -2615,9 +2667,8 @@ class Processor:
                 file_path = await self._lookup_code_file_path(recordId)
             file_path = file_path or recordName
 
-            plan = plan_code_file(
-                *labels_that_type(connector_name, recordName, file_path), extension, code_binary,
-                repository_file=repository_file,
+            plan = await self.plan_repository_code(
+                recordId, record_doc, recordName, file_path, extension, code_binary,
                 repository_connector=repository_connector,
             )
 
@@ -2706,6 +2757,16 @@ class Processor:
                     yield event
                 return
 
+            if block_containers is None and plan.symbols_only:
+                # A generated file is never embedded: one the code graph cannot hold is not indexed at all.
+                async for event in self._skip_code_file(
+                    recordName, recordId, len(code_binary), SkipCause.TOO_LARGE.value,
+                    text_file_too_large(len(code_binary), code_parser_engine.MAX_FILE_SIZE_BYTES, repository_file=True),
+                    org_id=record.org_id, virtual_record_id=virtual_record_id,
+                ):
+                    yield event
+                return
+
             if block_containers is None:
                 # Too many definitions for the code graph, syntax its grammar cannot get through in time, or no
                 # grammar build: still searchable, just not as graph nodes.
@@ -2753,6 +2814,9 @@ class Processor:
             record.virtual_record_id = virtual_record_id
 
             ctx = self._create_transform_context(record, event_type, prev_virtual_record_id)
+            if plan.symbols_only:
+                mark_generated(block_containers)
+                ctx.settings = {**ctx.settings, SYMBOLS_ONLY: True}
             pipeline = self._pipeline()
             await pipeline.apply(ctx)
 

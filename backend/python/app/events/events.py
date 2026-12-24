@@ -46,7 +46,7 @@ from app.events.dedup import (
     will_promote_queued_copies,
 )
 from app.events.emptied_record import drop_previous_vectors_of_emptied_record
-from app.events.processor import Processor
+from app.events.processor import Processor, plan_repository_code
 from app.exceptions.indexing_exceptions import (
     DocumentProcessingError,
     IndexingError,
@@ -179,9 +179,14 @@ from app.modules.pipeline.record_indexed import (
     RECORD_INDEXED_BUDGET_SECONDS,
     run_record_indexed_hook,
 )
+from app.modules.transformers.document_extraction import mark_generated
 from app.modules.transformers.pipeline import IndexingPipeline
 from app.modules.transformers.sink_orchestrator import SinkOrchestrator
-from app.modules.transformers.transformer import ENRICHMENT_DEFERRED, ENRICHMENT_FOLLOWS
+from app.modules.transformers.transformer import (
+    ENRICHMENT_DEFERRED,
+    ENRICHMENT_FOLLOWS,
+    SYMBOLS_ONLY,
+)
 from app.services.base_client import (
     ServiceUnavailableError,
     drained_error,
@@ -267,6 +272,7 @@ from app.utils.table_row_memory import (
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.time_ordered_id import new_time_ordered_id
 from app.utils.user_errors import (
+    GENERATED_SYMBOLS_ONLY,
     INDEXING_NOTE_FIELD,
     MAX_INDEXED_PDF_PAGES,
     PDF_PAGE_LIMIT_NOTE,
@@ -521,6 +527,8 @@ class PreDedupJudgement:
     credentials removed; ``result`` is the redaction's, so the redaction that follows reuses it and never scans twice."""
 
     skip: tuple[CodeFilePlan, int] | None = None
+    # The code route plans these bytes symbols-only (a generated file): it neither follows a twin nor is one.
+    symbols_only: bool = False
     raw: bytes | None = None
     redacted: bytes | None = None
     result: RedactionResult | None = None
@@ -771,6 +779,7 @@ class EventProcessor:
         cls, connector: str | None, route: Route | None, record_name: str, code_ext: str | None, extension: str | None,
         event_data: Mapping[str, Any], content: object, record_type: str | None = None, *,
         scans_for_secrets: bool = False, reads_as_code_file: bool = False, service: bool = False, bounds_text: bool = False,
+        plan_code: Callable[[bytes], Awaitable[CodeFilePlan]] | None = None,
     ) -> PreDedupJudgement:
         """The refusal a repository file gets on its bytes, decided once, before the same-bytes skip and the dedup.
 
@@ -782,7 +791,9 @@ class EventProcessor:
         file only where it will run: in process that is a file whose dispatch route is the code route (a mime that routes it
         elsewhere, ``text/html`` for a ``.py``, keeps its reader and its own limits), and through the parsing service every
         file read as a code file (the service path plans it whatever its mime). ``bounds_text`` says the event caps the text of a
-        ``.log``/``.cfg`` before any reader sees it (``bound_text``): a file the lines route does not read is judged as capped."""
+        ``.log``/``.cfg`` before any reader sees it (``bound_text``): a file the lines route does not read is judged as capped.
+        ``plan_code`` is the code route's own planner (``Processor.plan_repository_code`` for these bytes); without it the plain
+        ``plan_code_file``, which never plans symbols-only."""
         if not isinstance(content, (str, bytes, bytearray)):
             return PreDedupJudgement()
         if scans_for_secrets and connector == Connectors.CUSTOM_SOURCE.value and route not in _DOCUMENT_ROUTES:
@@ -810,12 +821,13 @@ class EventProcessor:
                 planned = (await bound_text(redacted))[0]
                 planned = planned.encode("utf-8") if isinstance(planned, str) else bytes(planned)
             size = len(planned)
-            plan = plan_code_file(
+            plan = await plan_code(planned) if plan_code is not None else plan_code_file(
                 *labels_that_type(connector, record_name, file_path), code_ext, planned,
                 repository_file=is_judged_by_name({"recordType": record_type, "connectorName": connector}),
                 repository_connector=is_repository_connector(connector),
             )
             skip = plan if plan.route is CodeFileRoute.SKIP else None
+            judgement.symbols_only = plan.symbols_only
         else:
             skip, size = None, 0
         judgement.skip = None if skip is None else (skip, size)
@@ -1621,8 +1633,12 @@ class EventProcessor:
         late_page_limit: Callable[[InspectedPdf], Awaitable[bool]] | None = None,
         leave_old_copy: Callable[[], Awaitable[None]] | None = None,
         allow_remote_fetch: bool = True,
+        symbols_only: bool = False,
     ) -> AsyncGenerator[dict[str, Any], None]:
         """New orchestration path: parse → index → enrich via standalone services.
+
+        ``symbols_only``: a generated file indexed for code navigation (``plan_repository_code``): projected and stored,
+        never embedded, reconciled or handed to the stages.
 
         1. POST /api/v1/parse → BlocksContainer (Parsing Service, port 8092)
         2. VectorStore + BlobStorage via SinkOrchestrator.index()
@@ -1812,9 +1828,12 @@ class EventProcessor:
             prev_virtual_record_id=prev_virtual_record_id,
             settings=run_settings(),
         )
+        if symbols_only:
+            mark_generated(block_container)
+            ctx.settings = {**ctx.settings, SYMBOLS_ONLY: True}
 
         # A store-only run keeps no reconciliation metadata, so a later index embeds every block.
-        if not store_only:
+        if not (store_only or symbols_only):
             with stage("reconcile"):
                 ctx.reconciliation_context = await IndexingPipeline.build_reconciliation_context(
                     ctx, self.logger, self.sink_orchestrator
@@ -1847,8 +1866,9 @@ class EventProcessor:
         await self.sink_orchestrator.index(ctx)
         if self.config_service is not None:
             await complete_run(paid_run, self.config_service, self.logger, sweep=not store_only)
-        if store_only:
-            self.logger.info("Record %s: content stored; not embedded (automatic indexing is off)", record_id)
+        if store_only or symbols_only:
+            if store_only:
+                self.logger.info("Record %s: content stored; not embedded (automatic indexing is off)", record_id)
             yield PipelineEvent(
                 event=IndexingEvent.INDEXING_COMPLETE,
                 data=PipelineEventData(record_id=record_id),
@@ -2656,7 +2676,8 @@ class EventProcessor:
             size_in_bytes=size_in_bytes,
         )
 
-        duplicate_records = [r for r in duplicate_records if r is not None]
+        # A symbols-only record (generated code) has no vectors: no record takes its copy.
+        duplicate_records = [r for r in duplicate_records if r is not None and r.get("reason") != GENERATED_SYMBOLS_ONLY]
         if skip_over_limit_twins:
             # The page count of this file is not known, so only a twin with a recorded count within the limit is a copy to
             # reuse: one with no recorded count (indexed before counts were kept, or noted by the start-up audit) is not
@@ -3521,6 +3542,12 @@ class EventProcessor:
             # statuses stay as they are.
             # What the lines route would refuse of these bytes (judged as it will judge them), decided once for the two
             # places that must not keep a copy of such a file: the same-bytes skip and the dedup's twin.
+            async def plan_code(planned: bytes) -> CodeFilePlan:
+                return await plan_repository_code(
+                    self.graph_provider, self.config_service, record_id, doc, record_name, event_data.get("filePath"), code_ext, planned,
+                    repository_connector=is_repository_connector(connector or doc.get("connectorName")),
+                )
+
             judged = await self._judge_before_dedup(
                 connector or doc.get("connectorName"), dispatch.route if dispatch is not None else None, record_name,
                 code_ext, extension, event_data, file_content, doc.get("recordType"),
@@ -3528,6 +3555,7 @@ class EventProcessor:
                 service=self._use_service_pipeline(),
                 bounds_text=dispatch is not None and dispatch.route in _TEXT_ROUTES and file_types.is_bounded_text(code_ext)
                 and not needs_preparing(dispatch.file_type),
+                plan_code=plan_code,
             )
             lines_skip = judged.skip
             if self._is_same_bytes_update(
@@ -3638,7 +3666,8 @@ class EventProcessor:
             # A store-only run stands on its own: attaching to a finished twin would copy that
             # record's statuses onto one whose statuses must stay as they are.
             with stage("graph.dedup"):
-                dedup_decision = DedupDecision() if store_only else await within_dedup_budget(self._check_duplicate_by_md5(
+                # A symbols-only file (generated code, no vectors) never takes a twin's copy, nor gives its own (below).
+                dedup_decision = DedupDecision() if store_only or judged.symbols_only else await within_dedup_budget(self._check_duplicate_by_md5(
                     file_content, doc, before_reusing_status=before_reusing_status,
                     content_rev=content_rev, scans_for_secrets=scans_for_secrets, md5=early_md5 or envelope_md5,
                     skip_over_limit_twins=skip_over_limit_twins, spool=spool,
@@ -4161,15 +4190,9 @@ class EventProcessor:
                     # The parsing service picks a parser from mime and extension
                     # alone, so the decision the in-process code path makes is
                     # made here before the bytes are sent.
-                    plan = plan_code_file(
-                        *labels_that_type(
-                            connector or doc.get("connectorName"), record_name, event_data.get("filePath")
-                        ),
-                        code_ext,
-                        content_bytes,
-                        repository_file=is_judged_by_name(
-                            {"recordType": record_type, "connectorName": connector or doc.get("connectorName")}
-                        ),
+                    plan = await plan_repository_code(
+                        self.graph_provider, self.config_service, record_id, doc, record_name,
+                        event_data.get("filePath"), code_ext, content_bytes, connector_name=connector or doc.get("connectorName"),
                         repository_connector=is_repository_connector(connector or doc.get("connectorName")),
                     )
                     if plan.route is CodeFileRoute.SKIP or (
@@ -4230,6 +4253,7 @@ class EventProcessor:
                     late_page_limit=late_page_limit,
                     leave_old_copy=leave_old_copy,
                     allow_remote_fetch=not record_is_push_origin(doc),
+                    symbols_only=reads_as_code_file and plan.symbols_only,
                 ):
                     if event.event == IndexingEvent.PARSING_COMPLETE:
                         file_content = content_bytes = None

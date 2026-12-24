@@ -1,0 +1,131 @@
+"""CG12 on GitLab: the walk stamp (``walkedRules``) forces one full walk after a rules change and is written only after a
+complete walk; nested `.gitattributes` come from the git listing; generated files under tests follow the test switch."""
+from __future__ import annotations
+
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from app.config.constants.arangodb import ProgressStatus
+from app.connectors.sources.gitlab.code_scheme import (
+    FIELD_WALKED_RULES,
+    code_scheme_key,
+)
+from app.connectors.sources.gitlab.repos import ReposSync
+from app.modules.parsers.code_parser.gitattributes import MAX_NESTED_GITATTRIBUTES
+from app.modules.parsers.code_parser.path_policy import (
+    BUILTIN_RULES_VERSION,
+    PathPolicy,
+)
+from tests.unit.connectors.sources.test_gitlab.conftest import make_mock_connector
+
+pytestmark = pytest.mark.asyncio
+_PROJECT_ID = 10
+
+
+def _sync(scheme: object) -> tuple[MagicMock, ReposSync]:
+    c = make_mock_connector()
+    if isinstance(scheme, Exception):
+        c.record_sync_point.read_sync_point = AsyncMock(side_effect=scheme)
+    else:
+        c.record_sync_point.read_sync_point = AsyncMock(side_effect=lambda key: scheme if key == code_scheme_key(_PROJECT_ID) else None)
+    return c, ReposSync(c)
+
+
+@pytest.mark.parametrize(("scheme", "generated_ok", "current"), [
+    (None, False, False),                                                    # an upgrade: never stamped
+    ({FIELD_WALKED_RULES: f"{BUILTIN_RULES_VERSION}:g0"}, False, True),
+    ({FIELD_WALKED_RULES: f"{BUILTIN_RULES_VERSION}:g0"}, True, False),      # the switch was turned on
+    ({FIELD_WALKED_RULES: f"{BUILTIN_RULES_VERSION - 1}:g0"}, False, False),
+    (RuntimeError("store down"), False, False),                              # unknown is walked, never trusted
+])
+async def test_the_stamp_is_current_only_when_it_names_this_run_s_rules(scheme: object, generated_ok: bool, current: bool) -> None:
+    _c, sync = _sync(scheme)
+    sync._policy = PathPolicy(generated_ok=generated_ok)
+    assert await sync._walked_rules_current(_PROJECT_ID) is current
+
+
+def _scheme_writes(c: MagicMock) -> list[dict]:
+    return [k.args[1] for k in c.record_sync_point.update_sync_point.call_args_list if k.args[0] == code_scheme_key(_PROJECT_ID)]
+
+
+async def test_the_checkpoint_after_a_stale_run_stamps_the_key_once() -> None:
+    c, sync = _sync(None)
+    sync._policy = PathPolicy(generated_ok=True)
+    sync._rules_stale.add(_PROJECT_ID)
+    await sync._update_code_repo_checkpoint(_PROJECT_ID, "a" * 40, "ns/project", "main")
+    assert any(w.get(FIELD_WALKED_RULES) == f"{BUILTIN_RULES_VERSION}:g1" for w in _scheme_writes(c))
+    c.record_sync_point.update_sync_point.reset_mock()
+    await sync._update_code_repo_checkpoint(_PROJECT_ID, "b" * 40, "ns/project", "main")
+    assert not any(FIELD_WALKED_RULES in w for w in _scheme_writes(c))
+
+
+async def test_a_current_run_writes_no_stamp() -> None:
+    c, sync = _sync(None)
+    await sync._update_code_repo_checkpoint(_PROJECT_ID, "a" * 40, "ns/project", "main")
+    assert not any(FIELD_WALKED_RULES in w for w in _scheme_writes(c))
+
+
+# --- nested .gitattributes from the git listing ---------------------------------------------------------------------------
+
+def _entry(path: str, sha: str) -> SimpleNamespace:
+    return SimpleNamespace(path=path.encode(), sha=sha.encode(), kind=b"blob")
+
+
+def _session(paths: dict[str, bytes | None]) -> tuple[ReposSync, MagicMock]:
+    _c, sync = _sync(None)
+    session = MagicMock()
+    session.entries = AsyncMock(return_value=[_entry(p, f"sha-{p}") for p in paths])
+    sync.git = MagicMock()
+    sync.git.read_gitattributes = AsyncMock(side_effect=lambda _s, sha, _p: paths[sha.removeprefix("sha-")])
+    return sync, session
+
+
+async def test_the_nested_rules_of_the_listing_are_merged_after_the_root() -> None:
+    sync, session = _session({
+        ".gitattributes": b"*.ts linguist-generated\n",
+        "web/.gitattributes": b"*.ts -linguist-generated\n",
+        "web/app.ts": b"",
+    })
+    read = await sync._gitattributes_from_git(session, "ns/project")
+    assert read.state == "rules"
+    assert read.rules.generated("lib/x.ts") and read.rules.unset_generated("web/x.ts")
+
+
+async def test_nested_rules_alone_are_rules() -> None:
+    sync, session = _session({"proto/.gitattributes": b"*.pb.go linguist-generated\n"})
+    read = await sync._gitattributes_from_git(session, "ns/project")
+    assert read.state == "rules" and read.rules.generated("proto/x/user.pb.go")
+
+
+async def test_past_the_cap_the_rules_are_still_known() -> None:
+    paths = {f"d{i:03d}/.gitattributes": b"*.ts linguist-generated\n" for i in range(MAX_NESTED_GITATTRIBUTES + 1)}
+    sync, session = _session(paths)
+    read = await sync._gitattributes_from_git(session, "ns/project")
+    assert read is not None and read.state == "rules"
+    assert sync.git.read_gitattributes.await_count == MAX_NESTED_GITATTRIBUTES
+
+
+async def test_a_nested_file_whose_bytes_cannot_be_had_defers() -> None:
+    sync, session = _session({"web/.gitattributes": None})
+    assert await sync._gitattributes_from_git(session, "ns/project") is None
+
+
+# --- the record's role (M21) --------------------------------------------------------------------------------------------------
+
+def _blob(path: str) -> dict:
+    wp = f"/ns/project/-/blob/HEAD/{path}"
+    return {"path": path, "name": path.rsplit("/", 1)[-1], "sha": "s1", "webPath": wp, "webUrl": f"https://gitlab.com{wp}"}
+
+
+@pytest.mark.parametrize(("tests_on", "off"), [(False, True), (True, False)])
+async def test_a_generated_file_under_tests_follows_the_test_switch(tests_on: bool, off: bool) -> None:
+    _c, sync = _sync(None)
+    sync._policy = PathPolicy(generated_ok=True)
+    sync._process_records = AsyncMock()
+    sync._test_files_indexing_enabled = MagicMock(return_value=tests_on)
+    await sync.build_code_file_records([_blob("tests/fixtures/generated/x_pb2.py")], _PROJECT_ID, "ns/project")
+    [update] = sync._process_records.call_args.args[0]
+    assert update.record.file_role == "generated"
+    assert (update.record.indexing_status == ProgressStatus.AUTO_INDEX_OFF.value) is off

@@ -54,6 +54,11 @@ POINTS_ONLY = "points_only"
 #: finished only while it still has them, else the rebuild message is handled again: a save meanwhile can be of newer content.
 UNCHANGED_SINCE = "unchanged_since"
 
+#: ``TransformContext.settings`` key: a generated file indexed for code navigation only. Its content and artifacts are
+#: stored and the record ends COMPLETED, but nothing is embedded, no reconciliation metadata is kept (a later full index
+#: embeds every block), and no pipeline stage (classification) runs.
+SYMBOLS_ONLY = "symbols_only"
+
 
 class TransformContext(BaseModel):
     record: Record

@@ -60,6 +60,7 @@ from app.connectors.core.registry.code_indexing_flags import (
     code_branch,
     code_exclude_globs,
     code_indexing_flags,
+    generated_files_enabled,
 )
 from app.connectors.core.registry.code_repo_entries import (
     code_include_for,
@@ -78,18 +79,21 @@ from app.models.entities import (
 from app.modules.code_graph.synced_commit import record_synced_commit
 from app.modules.parsers.code_parser.file_role import (
     FileRole,
-    classify_file_role,
     is_sensitive_path,
+    is_test_location,
 )
 from app.modules.parsers.code_parser.gitattributes import (
     LinguistExclusions,
+    nested_gitattributes_paths,
     parse_linguist_exclusions,
+    with_nested,
 )
 from app.modules.parsers.code_parser.lang_config import detect_language
 from app.modules.parsers.code_parser.path_policy import (
     EXCLUDE_MEANING_VERSION,
     PathPolicy,
     exclude_meaning_stale,
+    rules_key,
 )
 from app.services.graph_db.common.record_visibility import (
     in_connector_trash,
@@ -99,6 +103,7 @@ from app.utils.error_class import log_skipped_part
 from app.utils.user_errors import unsupported_file_type
 
 from .code_scheme import (
+    FIELD_WALKED_RULES,
     current_folder_policy,
     folder_policy_current,
     read_code_scheme,
@@ -262,6 +267,9 @@ class ReposSync:
         self._sizes: dict[int, tuple[float, int | None]] = {}
         # Per project, loaded at the start of each run.
         self._policy = _BUILT_IN_POLICY
+        # Projects whose last complete walk was under other built-in rules (``walkedRules``): their next checkpoint write,
+        # which follows a complete walk, stamps the current key.
+        self._rules_stale: set[int] = set()
         # False while a project's .gitattributes could not be read: its folders are then kept as stored.
         self._rules_known = True
         # What each project syncs this run (its pin's commit or its branch's head), and the include specs and the ref its links name.
@@ -422,7 +430,8 @@ class ReposSync:
         falling back to a full sync when the compare fails."""
         c = self.c
         # An unreadable Exclude entry stops the project before anything is read, not just before anything is written.
-        self._policy = PathPolicy(exclude_globs=code_exclude_globs(c.sync_filters))
+        generated_ok = generated_files_enabled(c.indexing_filters)
+        self._policy = PathPolicy(exclude_globs=code_exclude_globs(c.sync_filters), generated_ok=generated_ok)
         for pattern, why in self._policy.legacy_patterns:
             self.logger.warning(
                 "Exclude path %r for project %s is not matched exactly as git would (%s); it keeps its old meaning.",
@@ -536,6 +545,12 @@ class ReposSync:
             # Saved Exclude entries are read differently than when this project was last synced: only a walk removes what they now exclude.
             self.logger.info("Exclude Paths of project %s are read differently now; walking the whole tree", project_id)
             last_sha = None
+        if not await self._walked_rules_current(project_id):
+            self._rules_stale.add(project_id)
+            if last_sha is not None:
+                # Files the rules now keep (or drop) are found only by a walk: an incremental sync looks at the files a commit touches.
+                self.logger.info("Built-in path rules of project %s changed; walking the whole tree", project_id)
+                last_sha = None
 
         # Git lists and diffs the repository when it may and can; the API path below is the fallback. A run with nothing to do
         # (the head is the checkpoint) reads nothing from git.
@@ -572,6 +587,7 @@ class ReposSync:
             linguist=getattr(linguist_read, "rules", None) or LinguistExclusions(),
             exclude_globs=code_exclude_globs(c.sync_filters),
             include_specs=include,
+            generated_ok=generated_ok,
         )
         # An unknown read (a mock, or a failure) never lets a folder go: only a known answer judges them.
         rules_known = getattr(linguist_read, "state", "failed") != "failed"
@@ -789,17 +805,32 @@ class ReposSync:
             self.c.note_sync_problem(f"code of project {project_path}: the repository could not be read through git ({cause}); changes are pending")
 
     async def _gitattributes_from_git(self, session: GitSession, project_path: str) -> LinguistRead | None:
-        """The root ``.gitattributes`` rules from the listing (its blob id) and one capped fetch of its bytes. A file absent from the
-        listing means no rules; one listed whose bytes cannot be had is ``None``."""
-        sha = next((e.sha.decode() for e in await session.entries() if e.path == GITATTRIBUTES.encode() and e.kind == b"blob"), None)
-        if sha is None:
+        """The root and nested ``.gitattributes`` rules from the listing (their blob ids) and one capped fetch of each one's bytes. No
+        file in the listing means no rules; one listed whose bytes cannot be had is ``None``. Past the nested caps the shallowest
+        files that fit are read, with a warning: the rules are still known, and the project syncs."""
+        blobs = {e.path.decode("utf-8", "surrogateescape"): e.sha.decode() for e in await session.entries() if e.kind == b"blob"}
+        root = LinguistExclusions()
+        found = False
+        if (sha := blobs.get(GITATTRIBUTES)) is not None:
+            data = await self.git.read_gitattributes(session, sha, project_path)
+            if data is None:
+                return None
+            if data:
+                found = True
+                root = parse_linguist_exclusions(data.decode("utf-8", errors="replace"))
+        nested_paths, _complete = nested_gitattributes_paths(blobs)
+        files: dict[str, str] = {}
+        for path in nested_paths:
+            data = await self.git.read_gitattributes(session, blobs[path], project_path)
+            if data is None:
+                return None
+            files[path] = data.decode("utf-8", errors="replace")
+        if not found and not any(files.values()):
             return LinguistRead("absent")
-        data = await self.git.read_gitattributes(session, sha, project_path)
-        if data is None:
-            return None
-        if not data:
-            return LinguistRead("absent")
-        return LinguistRead("rules", parse_linguist_exclusions(data.decode("utf-8", errors="replace")))
+        rules, complete = with_nested(root, files)
+        if not complete or not _complete:
+            self.logger.warning("Project %s: nested .gitattributes beyond the first ones that fit the cap are not read", project_path)
+        return LinguistRead("rules", rules)
 
     async def _gitlab_folder_listing(self, project_path: str, ref: str, parent: str, recursive: bool = False) -> list[GlEntry] | None:  # noqa: FBT001, FBT002
         """GitLab's own listing of one folder: how it spells the names under it (``recursive``: everything below it, each entry's ``name`` its
@@ -1124,6 +1155,7 @@ class ReposSync:
         code_files, test_files = code_indexing_flags(c.indexing_filters)
         return filter_digest(
             excludes=code_exclude_globs(c.sync_filters), branch=code_branch(c.sync_filters), code_files=code_files, test_files=test_files,
+            generated_files=generated_files_enabled(c.indexing_filters),
         )
 
     async def _content_step(
@@ -1397,6 +1429,10 @@ class ReposSync:
                 self.c.record_sync_point, project_id, stampV=STAMP_VERSION, stampNonce=nonce, stampSha=commit_sha,
                 stampPath=project_path,
             )
+        if project_id in self._rules_stale:
+            # A run that found the stamp stale walked in full before any checkpoint write (a walk that does not complete writes none).
+            await write_code_scheme(self.c.record_sync_point, project_id, **{FIELD_WALKED_RULES: rules_key(self._policy)})
+            self._rules_stale.discard(project_id)
         await self._record_synced_commit(project_id, commit_sha)
         if self._dates is not None:
             # A sync can store new records at the head already walked (a walk at the same commit): the next date pass reads them.
@@ -1586,6 +1622,16 @@ class ReposSync:
     # ------------------------------------------------------------------
     # Skipped-tree clean-up (folders stored before the rules skipped them)
     # ------------------------------------------------------------------
+
+    async def _walked_rules_current(self, project_id: int) -> bool:
+        """Whether the project's last complete walk was under this run's built-in rules (``walkedRules``). A failed read is not
+        current: the project is walked (a walk under the right rules costs time, a missed one leaves files out)."""
+        try:
+            stored = await read_code_scheme(self.c.record_sync_point, project_id)
+        except Exception as e:
+            self.logger.warning("Could not read the walk rules of project %s; walking it: %s", project_id, e)
+            return False
+        return stored.get(FIELD_WALKED_RULES) == rules_key(self._policy)
 
     async def _note_folder_policy(self, project_id: int) -> None:
         """Record that the project's stored folders were built under this build's rules (keep-point, see code_scheme)."""
@@ -2826,7 +2872,7 @@ class ReposSync:
 
         c = self.c
         extension = _blob_extension(file_name)
-        file_role = classify_file_role(file_path, file_name)
+        file_role = self._policy.role(file_path, file_name)
         if commit_sha and weburl:
             # A citation keeps pointing at the lines it quoted (P-8, A-12).
             weburl = weburl.replace("/-/blob/HEAD/", f"/-/blob/{commit_sha}/", 1)
@@ -2861,7 +2907,9 @@ class ReposSync:
 
         if not code_files_enabled:
             record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
-        elif file_role is FileRole.TEST and not test_files_enabled:
+        elif (
+            file_role is FileRole.TEST or (file_role is FileRole.GENERATED and is_test_location(file_path, file_name))
+        ) and not test_files_enabled:
             record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
         else:
             refused = sync_time_refusal(file_name, file_path)

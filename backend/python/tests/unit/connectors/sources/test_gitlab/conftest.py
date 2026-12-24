@@ -314,3 +314,14 @@ def _gitlab_resolves_to_a_public_address(monkeypatch: pytest.MonkeyPatch) -> Non
 def _api_listing(monkeypatch: pytest.MonkeyPatch) -> None:
     """These suites test the API path; the git path has its own (``test_git_sync_gitlab.py`` and the git glsim tests)."""
     monkeypatch.setenv("GITLAB_GIT_MODE", "api")
+
+
+@pytest.fixture(autouse=True)
+def _walk_rules_current(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The routing tests here describe projects last walked under this build's built-in rules: a missing ``walkedRules``
+    stamp walks the project once (an upgrade), which ``test_repos_walk_stamp`` covers with the real read."""
+    if request.module.__name__.endswith("test_repos_walk_stamp"):
+        return
+    from app.connectors.sources.gitlab.repos import ReposSync
+
+    monkeypatch.setattr(ReposSync, "_walked_rules_current", AsyncMock(return_value=True))

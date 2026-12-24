@@ -1113,9 +1113,13 @@ class GitSync:
             # The same guard the REST walk applies before a prune (an Include entry that selects nothing, filters that leave no file).
             tally = FilterTally(r._policy)
 
+            seen_nested: dict[str, str | None] = {}
+
             def keep_path(raw: bytes) -> bool:
                 # The policy sees the path as git has it (decoded bytes), not the stored, percent-encoded form.
                 path = raw.decode("utf-8", "surrogateescape")
+                if path.endswith("/.gitattributes"):
+                    seen_nested[path] = None  # judged on the stored nested rules; learned after the listing
                 if tally.active:
                     tally.add((path,))
                 return r._keeps_file(path)
@@ -1130,6 +1134,7 @@ class GitSync:
                     if not await self._persist_folders(repo, kept, code_on=code_on):
                         return False
             self.rates.observe("listing_s", time.monotonic() - started)
+            await r._learn_nested(repo, head_sha, seen_nested)
             stored_folders = await self._page_stored(repo, index)
             index.mark_complete()
             self._last_paths[key] = counts.kept + counts.folders

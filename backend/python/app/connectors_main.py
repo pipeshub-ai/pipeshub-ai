@@ -705,6 +705,42 @@ def _start_recheck(app_container: ConnectorAppContainer, graph_provider: IGraphD
     _hold_takeover_task(app_container, task)
 
 
+async def _requeue_generated_code_forever(
+    app_container: ConnectorAppContainer, graph_provider: IGraphDBProvider, logger: logging.Logger,
+    *, sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
+) -> None:
+    """Run the generated-code re-queue now and every ``INTERVAL_SECONDS`` (``migrations.file_type_requeue.generated``)."""
+    from uuid import uuid4
+
+    from app.migrations.file_type_requeue.generated import (
+        INTERVAL_SECONDS,
+        LEASE_KEY,
+        LEASE_TTL_SECONDS,
+        run_generated_requeue,
+    )
+    from app.modules.indexing.vector_membership_backfill import (
+        VectorMembershipBackfillLeaderLock,
+    )
+
+    while True:
+        try:
+            lock = VectorMembershipBackfillLeaderLock(
+                logger, await MessagingUtils._get_redis_config(app_container), f"generated_code_requeue:{uuid4().hex}",
+                ttl_seconds=LEASE_TTL_SECONDS, key=LEASE_KEY,
+            )
+            try:
+                await run_generated_requeue(
+                    app_container.config_service(), graph_provider, app_container.kafka_service(), logger, lock=lock,
+                )
+            finally:
+                await lock.close()
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            error_class.log_failure(logger, "generated_code_requeue.failed", e, level=logging.WARNING, include_error_text=False)
+        await sleep(INTERVAL_SECONDS)
+
+
 async def _open_claim_store(app_container: ConnectorAppContainer, logger: logging.Logger) -> ResumeClaimStore | None:
     """The claim store, opened by phase B. None: this mode needs none (one process). A store that is configured and cannot be
     reached is waited for, asked again every few seconds: nothing resumes unclaimed meanwhile, on any pod
@@ -2313,6 +2349,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 await requeue_lock.close()
         except Exception as e:
             logger.error(f"File-type re-queue failed: {error_text(e)}", exc_info=True)
+
+        # The second pass (generated code a connector now indexes symbols-only): once now, then every few minutes, so turning
+        # "Index Generated Code" on reaches the files stored as generated-skipped without a restart.
+        try:
+            app.state.generated_code_requeue_task = spawn_detached(
+                _requeue_generated_code_forever(app_container, graph_provider, logger), name="generated_code_requeue",
+            )
+        except Exception as e:
+            logger.error(f"Generated-code re-queue could not start: {error_text(e)}", exc_info=True)
 
         try:
             from app.migrations.gitlab_system_notes_requeue import (

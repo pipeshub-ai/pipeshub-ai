@@ -22,12 +22,15 @@ __all__ = ["code_classification_skip_reason"]
 # Fewer named definitions than this and the file is a script, a config module
 # or a re-export barrel.
 _MIN_DEFINITIONS = 2
-_SKIPPED_ROLES = frozenset({FileRole.TEST, FileRole.MIGRATION, FileRole.TYPE_DEFINITION})
+_SKIPPED_ROLES = frozenset({FileRole.TEST, FileRole.MIGRATION, FileRole.TYPE_DEFINITION, FileRole.GENERATED})
 
 
 def code_classification_skip_reason(file_path: str | None,
-                                    container: BlocksContainer) -> str | None:
-    """Why this code file gets no LLM classification, or None when it should."""
+                                    container: BlocksContainer, *, generated: bool = False) -> str | None:
+    """Why this code file gets no LLM classification, or None when it should. ``generated``: the file was indexed
+    symbols-only (its summary block says so), whatever its path."""
+    if generated:
+        return "generated file"
     if os.getenv("CODE_FILE_CLASSIFICATION", "true").strip().lower() in ("false", "0", "off"):
         return "CODE_FILE_CLASSIFICATION is off"
     if file_path:

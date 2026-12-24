@@ -180,6 +180,9 @@ GENERATED_FILE_SKIPPED = (
     "a file its generator marked DO NOT EDIT), "
     "so PipesHub skips it to keep search results useful. Nothing needs fixing."
 )
+# Stored on a generated file the connector indexes symbols-only (``Index Generated Code``); the code tools read it as the
+# file's generated mark, so the text is matched exactly.
+GENERATED_SYMBOLS_ONLY = "Generated code: indexed for code navigation only, not embedded or classified."
 LFS_POINTER_SKIPPED = (
     "This file is stored with Git LFS, so the repository holds only a pointer to it, not "
     "its content. PipesHub skips the pointer. Nothing needs fixing."

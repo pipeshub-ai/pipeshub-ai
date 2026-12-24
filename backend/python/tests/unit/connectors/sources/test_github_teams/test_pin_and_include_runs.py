@@ -17,6 +17,8 @@ from app.modules.parsers.code_parser.path_policy import (
     EXCLUDE_MEANING_VERSION,
     PathPolicy,
 )
+from app.modules.parsers.code_parser.path_policy import PathPolicy as _PathPolicy
+from app.modules.parsers.code_parser.path_policy import rules_key as _rules_key
 from tests.support.fake_github_git import FakeGitRepo
 from tests.support.log_capture import assert_not_logged, logged_line
 from tests.unit.connectors.sources.test_github_teams.conftest import (
@@ -25,6 +27,8 @@ from tests.unit.connectors.sources.test_github_teams.conftest import (
     make_repo,
     ok_response,
 )
+
+_RULES = _rules_key(_PathPolicy())  # a checkpoint written under this build's built-in rules (one walk owed otherwise)
 
 pytestmark = pytest.mark.anyio
 
@@ -158,7 +162,7 @@ class TestPinnedRuns:
 
     async def test_the_branch_moving_on_changes_nothing_for_a_pinned_repository(self) -> None:
         git = _git()
-        c = _connector(git, _filters(pins=["acme/widgets@v1"]), checkpoint={"last_commit_sha": A, "default_branch": "pin:v1"})
+        c = _connector(git, _filters(pins=["acme/widgets@v1"]), checkpoint={"builtin_rules": _RULES, "last_commit_sha": A, "default_branch": "pin:v1"})
         sync = _sync(c)
 
         assert await sync.run(make_repo()) is True
@@ -168,7 +172,7 @@ class TestPinnedRuns:
 
     async def test_moving_the_pin_syncs_the_difference_between_the_two_commits(self) -> None:
         git = _git()
-        c = _connector(git, _filters(pins=["acme/widgets@v2"]), checkpoint={"last_commit_sha": A, "default_branch": "pin:v1"})
+        c = _connector(git, _filters(pins=["acme/widgets@v2"]), checkpoint={"builtin_rules": _RULES, "last_commit_sha": A, "default_branch": "pin:v1"})
         sync = _sync(c)
 
         assert await sync.run(make_repo()) is True
@@ -186,7 +190,7 @@ class TestPinnedRuns:
         # The checkpoint is already under the current reading of Exclude entries, so only the move itself can ask for the full listing.
         c = _connector(
             git, _filters(pins=["acme/widgets@v2"], **filters),
-            checkpoint={"last_commit_sha": A, "default_branch": "pin:v1", "exclude_meaning": EXCLUDE_MEANING_VERSION},
+            checkpoint={"builtin_rules": _RULES, "last_commit_sha": A, "default_branch": "pin:v1", "exclude_meaning": EXCLUDE_MEANING_VERSION},
         )
         sync = _sync(c)
 
@@ -203,7 +207,7 @@ class TestPinnedRuns:
         git.refs["tags/v1"] = ("commit", B)  # v1 was A when the checkpoint was written
         c = _connector(
             git, _filters(pins=["acme/widgets@v1"], includes=["acme/widgets:chrome/"]),
-            checkpoint={"last_commit_sha": A, "default_branch": "pin:v1"},
+            checkpoint={"builtin_rules": _RULES, "last_commit_sha": A, "default_branch": "pin:v1"},
         )
         sync = _sync(c)
         assert await sync.run(make_repo()) is True
@@ -213,7 +217,7 @@ class TestPinnedRuns:
     async def test_a_pinned_tag_moved_upstream_without_path_filters_syncs_the_difference(self) -> None:
         git = _git()
         git.refs["tags/v1"] = ("commit", B)
-        c = _connector(git, _filters(pins=["acme/widgets@v1"]), checkpoint={"last_commit_sha": A, "default_branch": "pin:v1"})
+        c = _connector(git, _filters(pins=["acme/widgets@v1"]), checkpoint={"builtin_rules": _RULES, "last_commit_sha": A, "default_branch": "pin:v1"})
         sync = _sync(c)
         assert await sync.run(make_repo()) is True
         sync._incremental_sync.assert_awaited_once()
@@ -223,7 +227,7 @@ class TestPinnedRuns:
         git = _git()
         c = _connector(
             git, _filters(pins=["acme/widgets@v2"], includes=["acme/widgets:chrome/"]),
-            checkpoint={"last_commit_sha": A, "default_branch": "pin:v1"},
+            checkpoint={"builtin_rules": _RULES, "last_commit_sha": A, "default_branch": "pin:v1"},
         )
         sync = _sync(c)
         sync._full_sync = AsyncMock(return_value=False)  # the guard refused: chrome/ selects no file at v2
@@ -236,7 +240,7 @@ class TestPinnedRuns:
         git.refs["tags/v1b"] = ("commit", A)
         c = _connector(
             git, _filters(pins=["acme/widgets@v1b"], includes=["acme/widgets:chrome/"]),
-            checkpoint={"last_commit_sha": A, "default_branch": "pin:v1", "included": ["chrome/"]},
+            checkpoint={"builtin_rules": _RULES, "last_commit_sha": A, "default_branch": "pin:v1", "included": ["chrome/"]},
         )
         sync = _sync(c)
         assert await sync.run(make_repo()) is True
@@ -245,7 +249,7 @@ class TestPinnedRuns:
 
     async def test_a_pin_that_cannot_be_applied_keeps_the_records_and_reads_nothing_else(self) -> None:
         git = _git()
-        c = _connector(git, _filters(pins=["acme/widgets@v9"]), checkpoint={"last_commit_sha": A, "default_branch": "pin:v1"})
+        c = _connector(git, _filters(pins=["acme/widgets@v9"]), checkpoint={"builtin_rules": _RULES, "last_commit_sha": A, "default_branch": "pin:v1"})
         sync = _sync(c)
 
         assert await sync.run(make_repo()) is False
@@ -280,7 +284,7 @@ class TestPinnedRuns:
 class TestApplyingMarker:
     async def test_the_marker_is_written_before_the_difference_is_applied_and_cleared_after(self) -> None:
         git = _git()
-        c = _connector(git, _filters(pins=["acme/widgets@v2"]), checkpoint={"last_commit_sha": A, "default_branch": "pin:v1"})
+        c = _connector(git, _filters(pins=["acme/widgets@v2"]), checkpoint={"builtin_rules": _RULES, "last_commit_sha": A, "default_branch": "pin:v1"})
         sync = _sync(c)
         order: list[str] = []
         sync._incremental_sync = AsyncMock(side_effect=lambda *a: order.append("apply") or True)
@@ -300,7 +304,7 @@ class TestApplyingMarker:
     async def test_a_failed_difference_leaves_the_marker_and_the_next_run_syncs_in_full_even_at_the_old_pin(self) -> None:
         git = _git()
         # A checkpoint at A under pin v1; the admin moves the pin to v2 and the run fails after writing some records.
-        c2 = _connector(git, _filters(pins=["acme/widgets@v2"]), checkpoint={"last_commit_sha": A, "default_branch": "pin:v1"})
+        c2 = _connector(git, _filters(pins=["acme/widgets@v2"]), checkpoint={"builtin_rules": _RULES, "last_commit_sha": A, "default_branch": "pin:v1"})
         s2 = _sync(c2)
         s2._incremental_sync = AsyncMock(return_value=False)
         s2._full_sync = AsyncMock(return_value=False)
@@ -318,7 +322,7 @@ class TestApplyingMarker:
 
     async def test_a_null_marker_reads_as_clean(self) -> None:
         git = _git()
-        c = _connector(git, _filters(pins=["acme/widgets@v1"]), checkpoint={"last_commit_sha": A, "default_branch": "pin:v1", "applying": None})
+        c = _connector(git, _filters(pins=["acme/widgets@v1"]), checkpoint={"builtin_rules": _RULES, "last_commit_sha": A, "default_branch": "pin:v1", "applying": None})
         sync = _sync(c)
         assert await sync.run(make_repo()) is True
         sync._full_sync.assert_not_awaited()
@@ -339,7 +343,7 @@ class TestIncludeRuns:
         """The admin removed the entries: the repository returns to its whole file set. Saving does not delete the checkpoint, so this
         is what a removal looks like to the run, and the checkpoint stops naming entries once the listing ends clean."""
         git = _git()
-        c = _connector(git, _filters(), checkpoint={"last_commit_sha": A, "default_branch": "main", "included": ["src/"], "exclude_meaning": EXCLUDE_MEANING_VERSION})
+        c = _connector(git, _filters(), checkpoint={"builtin_rules": _RULES, "last_commit_sha": A, "default_branch": "main", "included": ["src/"], "exclude_meaning": EXCLUDE_MEANING_VERSION})
         sync = _sync(c)
 
         assert await sync.run(make_repo()) is True
@@ -934,7 +938,7 @@ class TestAMoveUnderFiltersMarksTheCheckpointBeforeTheListingWrites:
     @pytest.mark.parametrize("filters", [{"includes": ["acme/widgets:src/"]}, {"excludes": ["docs/"]}], ids=["include", "exclude"])
     async def test_a_listing_that_fails_part_way_leaves_the_marker_so_restoring_the_old_pin_lists_again(self, filters: dict) -> None:
         git = _git()
-        base = {"last_commit_sha": A, "default_branch": "pin:v1", "exclude_meaning": EXCLUDE_MEANING_VERSION}
+        base = {"builtin_rules": _RULES, "last_commit_sha": A, "default_branch": "pin:v1", "exclude_meaning": EXCLUDE_MEANING_VERSION}
         c = _connector(git, _filters(pins=["acme/widgets@v2"], **filters), checkpoint=base)
         s1 = _sync(c)
         s1._full_sync = AsyncMock(return_value=False)  # wrote some records, then a request failed
@@ -949,7 +953,7 @@ class TestAMoveUnderFiltersMarksTheCheckpointBeforeTheListingWrites:
 
     async def test_a_listing_that_succeeds_clears_the_marker(self) -> None:
         git = _git()
-        base = {"last_commit_sha": A, "default_branch": "pin:v1", "exclude_meaning": EXCLUDE_MEANING_VERSION, "included": ["src/"]}
+        base = {"builtin_rules": _RULES, "last_commit_sha": A, "default_branch": "pin:v1", "exclude_meaning": EXCLUDE_MEANING_VERSION, "included": ["src/"]}
         c = _connector(git, _filters(pins=["acme/widgets@v2"], includes=["acme/widgets:src/"]), checkpoint=base)
         sync = _sync(c)
         assert await sync.run(make_repo()) is True
@@ -1059,7 +1063,9 @@ class TestARefusalIsHeldOnlyToAFullListing:
         c = _connector(_git(), _filters(includes=["acme/widgets:src/"]))
         sync = _sync(c)
         before = sync._filters_hash()
-        monkeypatch.setattr("app.connectors.sources.github_teams.repos.BUILTIN_RULES_VERSION", 2)
+        from app.connectors.sources.github_teams import repos as repos_module
+
+        monkeypatch.setattr("app.connectors.sources.github_teams.repos.BUILTIN_RULES_VERSION", repos_module.BUILTIN_RULES_VERSION + 1)
         assert sync._filters_hash() != before  # the same commit under the same filters is listed again once the built-in rules changed
         monkeypatch.undo()
         monkeypatch.setattr("app.connectors.sources.github_teams.repos.EXCLUDE_MEANING_VERSION", 99)
@@ -1067,7 +1073,7 @@ class TestARefusalIsHeldOnlyToAFullListing:
 
     async def test_a_difference_sync_of_a_commit_refused_as_a_listing_still_runs(self) -> None:
         git = _git()
-        base = {"last_commit_sha": B, "default_branch": "main", "exclude_meaning": EXCLUDE_MEANING_VERSION, "included": ["src/"]}
+        base = {"builtin_rules": _RULES, "last_commit_sha": B, "default_branch": "main", "exclude_meaning": EXCLUDE_MEANING_VERSION, "included": ["src/"]}
         c = _connector(git, _filters(includes=["acme/widgets:src/"]), checkpoint=base)
         sync = _sync(c)
         await sync._refuse(make_repo(), C, "Include path 'src/' selects no file")  # an earlier guarded listing of C was refused (policy as in the run)
@@ -1078,7 +1084,7 @@ class TestARefusalIsHeldOnlyToAFullListing:
 
     async def test_a_guarded_listing_of_that_commit_is_still_refused_from_the_cache(self) -> None:
         git = _git()
-        base = {"last_commit_sha": A, "default_branch": "pin:v1", "exclude_meaning": EXCLUDE_MEANING_VERSION, "included": ["src/"]}
+        base = {"builtin_rules": _RULES, "last_commit_sha": A, "default_branch": "pin:v1", "exclude_meaning": EXCLUDE_MEANING_VERSION, "included": ["src/"]}
         c = _connector(git, _filters(pins=["acme/widgets@v2"], includes=["acme/widgets:src/"]), checkpoint=base)
         sync = _sync(c)
         sync._filters_hash = lambda: "same"  # type: ignore[method-assign]
@@ -1148,7 +1154,7 @@ class TestAnIncludeChangeIsActedOnByTheRepositoryItChanged:
 class TestAFailedDifferenceFallsBackToTheRefusalCache:
     async def test_a_commit_refused_as_a_listing_is_not_listed_again_after_a_failed_difference_sync(self) -> None:
         git = _git()
-        base = {"last_commit_sha": B, "default_branch": "main", "exclude_meaning": EXCLUDE_MEANING_VERSION, "included": ["src/"]}
+        base = {"builtin_rules": _RULES, "last_commit_sha": B, "default_branch": "main", "exclude_meaning": EXCLUDE_MEANING_VERSION, "included": ["src/"]}
         c = _connector(git, _filters(includes=["acme/widgets:src/"]), checkpoint=base)
         sync = _sync(c)
         sync._incremental_sync = AsyncMock(return_value=False)  # the difference B -> C cannot be applied: the run falls back to a listing

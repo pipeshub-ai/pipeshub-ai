@@ -3,6 +3,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from cachetools import TTLCache
+
+from app.config.constants.arangodb import Connectors
 from app.connectors.core.registry.filters import (
     FilterCategory,
     FilterCollection,
@@ -12,11 +15,14 @@ from app.connectors.core.registry.filters import (
     ListOperator,
     OptionSourceType,
     SyncFilterKey,
+    load_connector_filters,
 )
 from app.modules.parsers.code_parser.path_match import refusal
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
+
+    from app.config.configuration_service import ConfigurationService
 
 
 def code_indexing_flags(indexing_filters: FilterCollection | None) -> tuple[bool, bool]:
@@ -35,7 +41,57 @@ def code_indexing_flags(indexing_filters: FilterCollection | None) -> tuple[bool
     )
 
 
-_CODE_INDEXING_KEYS = (IndexingFilterKey.CODE_FILES.value, IndexingFilterKey.TEST_FILES.value)
+def generated_files_enabled(indexing_filters: FilterCollection | None) -> bool:
+    """Whether the connector indexes generated code (symbols-only). Off unless the row says on: a connector configured before
+    the switch existed keeps what it indexed (its form pre-checks the switch for a new connector)."""
+    if not indexing_filters:
+        return False
+    return indexing_filters.is_enabled(IndexingFilterKey.GENERATED_FILES, default=False)
+
+
+#: The connectors that register "Index Generated Code" (their records carry ``connectorName`` with these values). The indexer
+#: asks the switch only for their code files.
+GENERATED_SWITCH_CONNECTORS = frozenset({
+    Connectors.GITHUB.value, Connectors.GITHUB_TEAMS.value, Connectors.GITLAB.value, Connectors.GITLAB_PERSONAL.value,
+})
+# The indexer asks once per file it judges generated: a short memory keeps a burst of a repository's stubs to one config read,
+# and a toggle reaches the indexer within this many seconds (the full sync the toggle starts takes longer).
+_GENERATED_ON_TTL_S = 30
+_generated_on: TTLCache[str, bool] = TTLCache(maxsize=256, ttl=_GENERATED_ON_TTL_S)
+
+
+async def generated_code_on(config_service: ConfigurationService, connector_name: str | None, connector_id: str | None) -> bool:
+    """Whether the connector's "Index Generated Code" switch is on, as the indexer reads it. A connector outside
+    ``GENERATED_SWITCH_CONNECTORS`` is off with no read. Settings that cannot be read raise ``FilterSettingsUnavailableError``:
+    an outage is not "off" (the event is retried, never judged on a guess)."""
+    if connector_name not in GENERATED_SWITCH_CONNECTORS or not connector_id:
+        return False
+    cached = _generated_on.get(connector_id)
+    if cached is not None:
+        return cached
+    _sync, indexing = await load_connector_filters(config_service, connector_name, connector_id, strict=True)
+    on = generated_files_enabled(indexing)
+    _generated_on[connector_id] = on
+    return on
+
+
+def generated_files_filter_field() -> FilterField:
+    """The "Index Generated Code" indexing switch of the code-repository connectors, pre-checked for a new connector."""
+    return FilterField(
+        name=IndexingFilterKey.GENERATED_FILES.value,
+        display_name="Index Generated Code",
+        filter_type=FilterType.BOOLEAN, category=FilterCategory.INDEXING, default_value=True,
+        description=(
+            "Index machine-written code (gRPC and protobuf stubs, files a generator marks DO NOT EDIT, "
+            "`linguist-generated` paths) for code navigation only: their symbols and links are kept, "
+            "they are not embedded or classified. Off: they get no record. Changing it re-syncs the repositories."
+        ),
+    )
+
+
+_CODE_INDEXING_KEYS = (
+    IndexingFilterKey.CODE_FILES.value, IndexingFilterKey.TEST_FILES.value, IndexingFilterKey.GENERATED_FILES.value,
+)
 
 
 def _stored_values(stored: dict | None) -> dict:
@@ -45,8 +101,9 @@ def _stored_values(stored: dict | None) -> dict:
     return values if isinstance(values, dict) else stored
 
 
-def _stored_code_flags(values: dict) -> tuple[bool, bool]:
-    return code_indexing_flags(FilterCollection.from_dict(values) if values else None)
+def _stored_code_flags(values: dict) -> tuple[bool, bool, bool]:
+    filters = FilterCollection.from_dict(values) if values else None
+    return (*code_indexing_flags(filters), generated_files_enabled(filters))
 
 
 def code_indexing_filters_changed(old: dict | None, new: dict | None) -> bool:
@@ -190,8 +247,8 @@ def exclude_paths_filter_field() -> FilterField:
         category=FilterCategory.SYNC,
         description=(
             "Paths to leave out of the index, gitignore-style: `docs/`, `**/fixtures/**`, "
-            "`*.snap`. Dependency, build-output, generated and credential files are "
-            "always left out."
+            "`*.snap`. Dependency, build-output and credential files are always left out; "
+            "generated files are left out unless Index Generated Code is on."
         ),
         option_source_type=OptionSourceType.MANUAL,
         default_operator=ListOperator.IN.value,

@@ -20,6 +20,7 @@ from app.config.constants.arangodb import Connectors
 from app.modules.artifacts.reader import record_artifact_reader
 from app.modules.code_graph.version import EMBED_UNITS_VERSION
 from app.modules.indexing.class_units_backfill import FLAG_PREFIX
+from app.modules.parsers.code_parser.file_role import generated_source
 from app.modules.retrieval.lexical_search import LexicalSearchUnavailableError
 from app.utils.exact_text_index import (
     INDEX_CANDIDATE_CHUNKS,
@@ -30,6 +31,7 @@ from app.utils.exact_text_index import (
 from .ops import (
     _BLOCKS,
     _RECORDS,
+    GENERATED_ROLE,
     TEST_ROLE,
     RecordAccess,
     SymbolRef,
@@ -102,7 +104,19 @@ _UNINDEXED_FILLER = ("Short spans outside function bodies (imports, short assign
                      "it yet.")
 
 
-async def search_code_impl(
+_GENERATED_NOTE = ("Matches marked `generated` are machine-written (e.g. gRPC stubs) and listed last; "
+                   "edit their source (`generated_from`) instead.")
+
+
+async def search_code_impl(**kwargs: Any) -> dict[str, Any]:  # noqa: ANN401 - the arguments of ``_search_code``
+    """``_search_code``, with a note when a match is from generated code (told only when it applies)."""
+    out = await _search_code(**kwargs)
+    if isinstance(out, dict) and any(isinstance(m, dict) and m.get("generated") for m in out.get("matches") or ()):
+        out["note"] = " ".join(filter(None, (out.get("note"), _GENERATED_NOTE)))
+    return out
+
+
+async def _search_code(
     *,
     graph_provider: IGraphDBProvider,
     blob_store: BlobStorage,
@@ -199,8 +213,8 @@ async def _by_identifier(
     blocks, hidden = await _in_scope(graph_provider, org_id, blocks, path,
                                      include_tests=include_tests, access=access)
     # The name as typed before its other cases, so a page of ``limit`` keeps the exact one (``Disposable`` among
-    # hundreds of ``disposable`` fields); file order holds within each, the sort being stable.
-    blocks.sort(key=lambda b: b.get("name") != bare)
+    # hundreds of ``disposable`` fields), hand-written before generated code; file order holds within each, the sort being stable.
+    blocks.sort(key=lambda b: (b.get("name") != bare, bool(b.get("generated"))))
     out: dict[str, Any] = {
         "mode": "identifier",
         "connector_id": connector_id,
@@ -233,20 +247,32 @@ async def _in_scope(
     *, include_tests: bool, access: RecordAccess,
 ) -> tuple[list[dict[str, Any]], int]:
     """The blocks the caller may read, under *path*, tests left out unless asked, in file order,
-    with their paths: ``(blocks, test files left out)``."""
+    with their paths and generated code marked: ``(blocks, test files left out)``."""
     blocks = await _readable_only(access, blocks)
     hidden = 0
+    roles = await get_record_roles(graph_provider, org_id, {b.get("recordId") for b in blocks if b.get("recordId")})
     if not include_tests:
-        roles = await get_record_roles(graph_provider, org_id,
-                                       {b.get("recordId") for b in blocks if b.get("recordId")})
         kept = [b for b in blocks if roles.get(b.get("recordId")) != TEST_ROLE]
         hidden = len({b.get("recordId") for b in blocks} - {b.get("recordId") for b in kept})
         blocks = kept
     await attach_file_paths(graph_provider, org_id, blocks)
+    for b in blocks:
+        if roles.get(b.get("recordId")) == GENERATED_ROLE:
+            _mark_generated(b, b.get("filePath") or "")
     if path:
         blocks = [b for b in blocks if path_matches(b.get("filePath") or "", path)]
     blocks.sort(key=lambda b: (b.get("filePath") or "", b.get("startLine") or 0))
     return blocks, hidden
+
+
+def _mark_generated(target: dict[str, Any], file_path: str, head: bytes | None = None, *, snake: bool = False) -> None:
+    """Mark a result from a generated file, with the schema it was written from when that can be told."""
+    names = ("generated", "generated_from", "generated_from_inferred") if snake else ("generated", "generatedFrom", "generatedFromInferred")
+    target[names[0]] = True
+    if (found := generated_source(file_path, head)) is not None:
+        target[names[1]] = found[0]
+        if found[1]:
+            target[names[2]] = True
 
 
 def _external_ref_matches(ref: str, module: str, name: str | None) -> bool:
@@ -545,10 +571,11 @@ async def _grep(
 ) -> _Grep:
     """Lines matching ``matcher`` in the stored source of ``records``, read in path order."""
     hidden = 0
+    roles = await get_record_roles(graph_provider, org_id, set(records)) if records else {}
     if not include_tests and records:
-        roles = await get_record_roles(graph_provider, org_id, set(records))
         tests = {k for k in records if roles.get(k) == TEST_ROLE}
         hidden, records = len(tests), {k: r for k, r in records.items() if k not in tests}
+    generated = {k for k in records if roles.get(k) == GENERATED_ROLE}
 
     # Only records with stored source count toward the cap: a repo's images, locale
     # and data files would otherwise take the slots and leave its code unread.
@@ -581,13 +608,17 @@ async def _grep(
     found: list[tuple[str, dict[str, Any]]] = []  # (record id, match)
     sources: set[str | None] = set()
     unreadable = 0
-    for key, lines in sorted(loaded, key=lambda kv: paths[kv[0]]):
+    # Generated files after the hand-written ones (path order within each), so a page of matches shows the code people edit.
+    for key, lines in sorted(loaded, key=lambda kv: (kv[0] in generated, paths[kv[0]])):
         if lines is None:
             unreadable += 1
             continue
+        head = "\n".join(text for _no, text in list(lines)[:40]).encode() if key in generated else None
         for line_no, text in lines:
             if matcher.search(text[:_MAX_LINE]):
                 match = {"file_path": paths[key], "line": line_no, "text": text.strip()[:200]}
+                if key in generated:
+                    _mark_generated(match, paths[key], head, snake=True)
                 if getattr(lines, "source", None):
                     match["source"] = lines.source
                 found.append((key, match))
