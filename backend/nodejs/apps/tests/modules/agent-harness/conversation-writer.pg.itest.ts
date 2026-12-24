@@ -1243,9 +1243,11 @@ for (const bin of pgBins()) {
           (await transactAs(() => repo().findById(sessionId), org))! as unknown as {
             status?: string;
             failReason?: string;
-            failedRunBy?: unknown;
             conversationErrors?: Array<{ message?: string; requestedBy?: unknown }>;
           };
+        /** Only the detail read carries it. */
+        const failedRunBy = async (org: string, sessionId: string) =>
+          (await transactAs(() => repo().findDetail({ kind: 'chat' }, sessionId, org), org))?.failedRunBy;
 
         for (const [name, made] of [['a failure', failure], ['an answer classified as one', classified]] as const) {
           it(`${name}: a collaborator's names them and leaves its reason on its message`, async () => {
@@ -1254,7 +1256,7 @@ for (const bin of pgBins()) {
             await save(org, runOf(org, sessionId, collaborator, true), made('It kept failing.'));
             const chat = await chatOf(org, sessionId);
             expect(chat.status).to.equal('Failed');
-            expect(chat.failedRunBy).to.equal(collaborator);
+            expect(await failedRunBy(org, sessionId)).to.equal(collaborator);
             expect(chat.failReason ?? null).to.equal(null);
             expect(chat.conversationErrors ?? []).to.deep.equal([]);
             const [row] = await conversations.listMessages(sessionId, { orgId: org, withSenders: true });
@@ -1266,7 +1268,8 @@ for (const bin of pgBins()) {
             const sessionId = await newSession(org, owner);
             await save(org, runOf(org, sessionId, owner), made('It kept failing.'));
             const chat = await chatOf(org, sessionId);
-            expect(chat).to.include({ status: 'Failed', failedRunBy: owner, failReason: 'It kept failing.' });
+            expect(chat).to.include({ status: 'Failed', failReason: 'It kept failing.' });
+            expect(await failedRunBy(org, sessionId)).to.equal(owner);
             expect(chat.conversationErrors).to.have.length(1);
             expect(chat.conversationErrors![0]).to.include({ message: 'It kept failing.', requestedBy: owner });
             const [row] = await conversations.listMessages(sessionId, { orgId: org });
