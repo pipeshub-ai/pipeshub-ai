@@ -16,6 +16,8 @@ from tests.integration.graph_db.authenticator_link_support import failing
 from .test_identity import w  # noqa: F401  (the fixture)
 
 if TYPE_CHECKING:
+    import contextlib
+
     from .test_access import World
 
 pytestmark = pytest.mark.integration
@@ -26,6 +28,13 @@ async def world(w: World, monkeypatch: pytest.MonkeyPatch) -> cases.SourceWorld:
     source_world = cases.SourceWorld(w.p, w.org, uuid.uuid4().hex[:10], monkeypatch)      # `w` deletes the whole org afterwards
     await source_world.seed(with_foreign=False)
     return source_world
+
+
+def _owner_read_fails(source_world: cases.SourceWorld) -> contextlib.AbstractContextManager[None]:
+    """Only the single-edge read fails, below the provider: the file and the person are found first."""
+    return failing(source_world.graph, "_q", when=lambda fn, *_a, **_k: any(
+        isinstance(c, str) and "pipeshub:graph.get_edge */" in c for c in fn.__code__.co_consts
+    ))
 
 
 async def test_the_maker_loses_the_file_with_its_source_and_gets_it_back(world: cases.SourceWorld) -> None:
@@ -57,4 +66,4 @@ async def test_a_source_lost_while_the_run_works_is_named_and_a_deleted_one_is_n
 
 
 async def test_a_failed_owner_read_is_no_answer_and_no_copy_is_made_on_it(world: cases.SourceWorld) -> None:
-    await cases.a_failed_owner_read_is_no_answer_and_no_copy_is_made_on_it(world, lambda: failing(world.graph, "_q"))
+    await cases.a_failed_owner_read_is_no_answer_and_no_copy_is_made_on_it(world, lambda: _owner_read_fails(world))

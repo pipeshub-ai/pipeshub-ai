@@ -130,6 +130,7 @@ import { HarnessArtifactEraser } from '../adapters/harness-artifact-eraser';
 import { createAttachmentCarriers } from '../../../libs/repositories/agent-harness/attachment-carriers';
 import { HarnessArtifactCopier } from '../adapters/harness-artifact-copier';
 import { answersShownTo, countedAnswers } from '../adapters/shown-answers';
+import { broughtWithQuestion } from '../utils/stored-scope';
 import { createSessionForkStore } from '../../../libs/repositories/agent-harness/session-forks';
 import {
   StorageObjectPurger,
@@ -369,6 +370,7 @@ export class EnterpriseSearchAgentContainer {
         roles: createSessionRoles(),
         collaboratorTurns: createCollaboratorTurns(keyValueStoreService),
         countedAnswers,
+        questionSources: broughtWithQuestion,
         liveBus: liveBus,
         activity: {
           setting: new PlatformActivityPanel(),

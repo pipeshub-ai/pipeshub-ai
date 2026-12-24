@@ -82,6 +82,7 @@ const required = (): AgentHarnessDependencies =>
     conversations: fake('conversations'),
     history: fake('history'),
     agentAccess: fake('agentAccess'),
+    questionSources: fake('questionSources'),
     rollout: fake('rollout'),
     authority: {
       workerCredential: fake('authority.workerCredential'),

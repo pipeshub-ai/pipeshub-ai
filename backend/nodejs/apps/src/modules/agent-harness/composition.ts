@@ -122,6 +122,7 @@ import {
   CollaboratorTurnsSetting,
   CountedAnswers,
 } from './ports/collaborator-turns';
+import type { QuestionSources } from './ports/question-sources';
 import { NextRunService } from './application/next-run-service';
 import { AiModelsFamilyResolver } from './adapters/configuration/ai-models-family-resolver';
 import type { OrgSettings } from './ports/org-settings';
@@ -478,6 +479,11 @@ export interface AgentHarnessDependencies {
   conversations: ConversationWriter<StoreSession>;
   history: HistorySource<StoreSession>;
   agentAccess: AgentAccessPolicy;
+  /**
+   * What an agent's asker brings with a question. A file the agent makes opens only for a reader who can open these
+   * too, so there is no default.
+   */
+  questionSources: QuestionSources;
   rollout: HarnessRolloutPolicy;
   /**
    * Store for sealed bytes: claim-checked journal payloads over 256 KB and
