@@ -2738,7 +2738,7 @@ export class MongoConversationRepository implements ConversationRepository {
     writer?: QuestionWriter,
   ): Promise<MessageDto | null> {
     return inChangeUnit(tx, async (unit) => {
-      const text = { changed: false };
+      const told = { changed: false };
       const updated = await rows.rewriteQuestion(
         messageId,
         orgId,
@@ -2746,10 +2746,10 @@ export class MongoConversationRepository implements ConversationRepository {
         content,
         files,
         unit,
-        (changed) => (text.changed = changed),
+        (changed) => (told.changed = changed),
         writer,
       );
-      if (updated && text.changed) await this.rewritten(orgId, updated, unit);
+      if (updated && told.changed) await this.rewritten(orgId, updated, unit);
       return updated && named(updated, orgId, unit);
     });
   }
