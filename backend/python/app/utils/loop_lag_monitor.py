@@ -18,8 +18,8 @@ used since its last tick. Close to the elapsed time: the thread was busy (code o
 the loop, or a garbage collection it ran). Close to zero: it was waiting, in a
 blocking call, for the GIL or for a CPU.
 
-Overhead: one wake-up per interval on the loop (with one CPU clock read) and one
-on the thread.
+Overhead: one wake-up per interval on the loop and one on the thread, each with
+one CPU clock read.
 
 A started monitor is also the answer to "how long was this loop held while my
 call was waiting?" (``loop_held_seconds``), which the vector store's slow-call
@@ -129,12 +129,11 @@ class LoopLagMonitor:
         self._stop = threading.Event()
 
         # Written by the loop task, read by the watchdog and /health. Plain
-        # float/int attribute writes are atomic under the GIL.
-        self._last_tick: float | None = None
-        # The loop thread's CPU clock, and its reading at the last tick. Written after _last_tick and read
-        # before it, so a tick during a check reads as a loop that runs, never as a stall without CPU time.
+        # attribute writes are atomic under the GIL.
         self._cpu_clock: int | None = None
-        self._cpu_at_tick: float | None = None
+        # The last tick: its time and the loop thread's CPU time then. One value, so the watchdog never
+        # pairs the time of one tick with the CPU time of another.
+        self._tick: tuple[float, float | None] | None = None
         self.samples = 0
         self.last_lag = 0.0
         self.max_lag = 0.0
@@ -161,9 +160,8 @@ class LoopLagMonitor:
         self._loop = asyncio.get_running_loop()
         self._loop_thread_id = threading.get_ident()
         self._stop.clear()
-        self._last_tick = self._clock()
         self._cpu_clock = _current_thread_cpu_clock()
-        self._cpu_at_tick = _cpu_seconds(self._cpu_clock)
+        self._tick = (self._clock(), _cpu_seconds(self._cpu_clock))
         self._due = None
         self._holds.clear()
         self._generation += 1
@@ -210,8 +208,7 @@ class LoopLagMonitor:
                 while self._holds and self._holds[0][1] < now - _HOLDS_HORIZON_SECONDS:
                     self._holds.popleft()
                 self._due = None
-                self._last_tick = now
-                self._cpu_at_tick = _cpu_seconds(self._cpu_clock)
+                self._tick = (now, _cpu_seconds(self._cpu_clock))
                 # The loop ran again, so the next stall gets its own stack.
                 self._stall_reported = False
                 self.observe(lag, now)
@@ -303,17 +300,19 @@ class LoopLagMonitor:
 
         Returns True when a stack was logged. Called by the watchdog thread.
         """
-        cpu_at_tick = self._cpu_at_tick
-        last_tick = self._last_tick
-        if self.stack_after is None or last_tick is None:
-            return False
+        # This thread can be paused between any two reads. CPU time before the wall clock: none used after
+        # *now* is counted. The tick last: one made during the check reads as a loop that runs.
+        cpu_now = _cpu_seconds(self._cpu_clock)
         now = self._clock() if now is None else now
+        tick = self._tick
+        if self.stack_after is None or tick is None:
+            return False
+        last_tick, cpu_at_tick = tick
         silent_for = now - last_tick - self.interval
         if silent_for < self.stack_after or self._stall_reported:
             return False
         self._stall_reported = True
         self.stalls += 1
-        cpu_now = _cpu_seconds(self._cpu_clock)
         cpu_used = (
             f"its thread used {cpu_now - cpu_at_tick:.1f}s of CPU in the {now - last_tick:.1f}s since its last tick"
             if cpu_now is not None and cpu_at_tick is not None

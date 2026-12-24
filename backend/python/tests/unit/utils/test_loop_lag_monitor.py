@@ -99,7 +99,7 @@ def test_a_stalled_loop_logs_what_its_thread_is_executing_once(logger, caplog) -
     try:
         assert blocked.wait(5)
         monitor._loop_thread_id = thread.ident
-        monitor._last_tick = clock.now
+        monitor._tick = (clock.now, None)
         with caplog.at_level(logging.WARNING, logger=logger.name):
             clock.now += 1.0
             assert monitor.check_stalled() is False
@@ -146,6 +146,63 @@ async def test_a_stall_line_gives_the_cpu_time_used_since_the_last_tick(
 
     [line] = _warnings(caplog)
     assert f"(its thread used {cpu_used:.1f}s of CPU in the 6.0s since its last tick); it is executing:\n" in line
+
+
+@pytest.mark.asyncio
+async def test_a_loop_paused_inside_its_tick_is_measured_from_one_tick(logger, caplog, monkeypatch) -> None:
+    clock = _Clock()
+    cpu = _Clock(20.0)
+    pause_next_read = False
+    checks: list[bool] = []
+
+    def read_cpu(_cpu_clock: int | None) -> float:
+        nonlocal pause_next_read
+        if pause_next_read:
+            # The loop thread is paused in its tick for 6 s, and the watchdog checks meanwhile.
+            pause_next_read = False
+            clock.now += 6.0
+            checks.append(monitor.check_stalled())
+        return cpu.now
+
+    monkeypatch.setattr(loop_lag_monitor, "_cpu_seconds", read_cpu)
+    monkeypatch.setattr(LoopLagMonitor, "_watch", lambda _self: None)
+    monitor = LoopLagMonitor(logger, "worker", interval=0.01, warn_after=100, stack_after=5.0, clock=clock)
+    with caplog.at_level(logging.WARNING, logger=logger.name):
+        monitor.start()
+        try:
+            # Busy for 4 s before that tick.
+            clock.now += 4.0
+            cpu.now += 4.0
+            pause_next_read = True
+            await until(lambda: bool(checks))
+        finally:
+            monitor.stop()
+
+    assert checks == [True]
+    [line] = _warnings(caplog)
+    # Both figures count from the tick before, not the 4 s of CPU against the 6 s of the pause.
+    assert "used 4.0s of CPU in the 10.0s since its last tick" in line
+
+
+def test_cpu_used_after_the_wall_clock_was_read_is_not_counted(logger, caplog, monkeypatch) -> None:
+    wall = _Clock()
+    cpu = _Clock()
+
+    def read_wall_then_pause() -> float:
+        # The watchdog is paused right after its read while the loop thread uses 4 s of CPU.
+        cpu.now += 4.0
+        return wall.now
+
+    monkeypatch.setattr(loop_lag_monitor, "_cpu_seconds", lambda _cpu_clock: cpu.now)
+    monitor = LoopLagMonitor(logger, "worker", interval=0.5, stack_after=5.0, clock=read_wall_then_pause)
+    monitor._tick = (wall.now, cpu.now)
+    wall.now += 6.0
+    cpu.now += 1.0
+    with caplog.at_level(logging.WARNING, logger=logger.name):
+        assert monitor.check_stalled() is True
+
+    [line] = _warnings(caplog)
+    assert "used 1.0s of CPU in the 6.0s since its last tick" in line
 
 
 @pytest.mark.skipif(not hasattr(time, "pthread_getcpuclockid"), reason="no per-thread CPU clock on this platform")
