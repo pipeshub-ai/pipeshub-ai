@@ -38,6 +38,7 @@ STORE_BUMPED = frozenset("""
     update_queued_duplicates_status upsert_record_under_parent write_attempt_start execute_query
     unlink_nodes_missed_by_full_sync copy_document_relationships page_records_for_vector_membership_backfill
     stage_state_followers_cas
+    attach_link_keys finish_key_probe replace_record_refs
 """.split())
 
 NOT_A_NODE_PROPERTY_WRITE = frozenset("""
@@ -53,6 +54,7 @@ NOT_A_NODE_PROPERTY_WRITE = frozenset("""
 """.split())
 
 NO_RECORD_WRITE = frozenset("""
+    materialise_links set_link_eligibility
     add_named_entity_aliases add_user_to_all_team apply_verified_user_email backfill_app_org_ids backfill_block_name_folded
     backfill_role_carriers batch_create_entity_relations batch_create_user_app_edges batch_update_team_member_roles
     batch_upsert_app_roles batch_upsert_app_users batch_upsert_node_relations batch_upsert_orgs batch_upsert_people
