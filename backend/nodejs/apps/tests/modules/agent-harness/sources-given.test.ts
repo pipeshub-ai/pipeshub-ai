@@ -7,6 +7,7 @@ import {
   parseSourcesGiven,
   sourcesGivenToOthers,
   withPicksClosed,
+  withSourcesLeft,
 } from '../../../src/modules/agent-harness/domain/sources-given';
 
 /** What an answer keeps of the sources of the earlier answers its run was given: all of them, or none and unknown. */
@@ -87,6 +88,14 @@ describe('the sources of the earlier answers an answer was given', () => {
     expect(withPicksClosed(given, ['kb'], [])).to.deep.equal({ recordIds: ['a'], complete: true });
     expect(joinSourcesGiven([{ recordIds: [], unopened: ids(MAX_SOURCES_GIVEN + 1), complete: true }]).tooMany).to.equal(true);
     expect(parseSourcesGiven({ recordIds: [], unopened: [1], complete: true })?.complete).to.equal(false);
+  });
+
+  it('says one of them was reached by a memory, also joined, left by a regenerate, kept for others or read back', () => {
+    const told = { recordIds: ['a'], memories: true as const, complete: true };
+    const none = { recordIds: ['b'], complete: true };
+    for (const given of [joinSourcesGiven([none, told]), withSourcesLeft(none, told), sourcesGivenToOthers(told), parseSourcesGiven(told)])
+      expect(given?.memories).to.equal(true);
+    expect(joinSourcesGiven([none])).to.not.have.property('memories');
   });
 
   it('none stored is not known, an empty list is; a malformed one is incomplete', () => {

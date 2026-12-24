@@ -97,6 +97,7 @@ import { runTranscript } from '../projection/transcript';
 import {
   joinLabels,
   MAX_LABEL_CHILD_DEPTH,
+  memoryHolders,
   runLabel,
   spawnedChildren,
   TurnLabel,
@@ -1668,8 +1669,14 @@ export class ExecutionService {
     if (transcript === null) return undefined;
     const label = await this.turnLabel(run, events);
     // What the run's tools read, cited or not, goes on its answer as a classic turn's does, and on its failure.
-    const read =
+    const own =
       (await this.sourcesRead(run, events)) ?? readNothingOf(events, run.runId);
+    const read =
+      own !== undefined &&
+      ((label.memories?.length ?? 0) > 0 ||
+        (await this.hasMemory(run.orgId, events, run.runId)))
+        ? { ...own, memories: true as const }
+        : own;
     if (transcript.kind !== 'answer') {
       return {
         ...transcript,
@@ -1730,6 +1737,28 @@ export class ExecutionService {
       );
     }
     return sourcesReadOfRun(events, runId, children);
+  }
+
+  /** Whether a memory reached `runId` or a sub-agent of it; yes where that can't be read. */
+  private async hasMemory(
+    orgId: string,
+    events: readonly JournalEvent[],
+    runId: string,
+    depth = 0,
+  ): Promise<boolean> {
+    if (memoryHolders(events, runId).length > 0) return true;
+    const children = spawnedChildren(events, runId);
+    if (children.length > 0 && depth >= MAX_LABEL_CHILD_DEPTH) return true;
+    try {
+      for (const child of children) {
+        const own = await this.runEvents(orgId, child);
+        if (await this.hasMemory(orgId, own, child, depth + 1)) return true;
+      }
+    } catch {
+      // The same read failed for the run's sources, which logged it (`sourcesRead`).
+      return true;
+    }
+    return false;
   }
 
   /** The tool calls a v2 run left open, from its journal (EV-06). */

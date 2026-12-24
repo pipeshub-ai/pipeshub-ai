@@ -277,7 +277,7 @@ describe('a follow-up built on answers hidden from a reader, in a build whose an
     const NONE = { recordIds: [], complete: true }
     const step = (toolName: string, args = '{}') => ({ type: 'tool_call', toolCallId: `c-${toolName}`, toolName, args, status: 'completed', resultPreview: 'found' })
     /** What the first turn read beside the open handbook: its row's fields, and its question's. */
-    interface First { read?: string[]; complete?: boolean; steps?: object[]; picked?: string; old?: boolean; copied?: boolean }
+    interface First { read?: string[]; complete?: boolean; steps?: object[]; picked?: string; old?: boolean; copied?: boolean; label?: object; memories?: true }
     /** The owner's chat of three turns, the last two given the first one's results, each row as its store gives it back. */
     const listedChat = async (absent: Record<string, unknown>, first: First): Promise<any[]> => {
       const rows: any[] = []
@@ -289,7 +289,8 @@ describe('a follow-up built on answers hidden from a reader, in a build whose an
       add({
         ...answer('Launches go out on Tuesdays [1].', [citation(REC_OPEN, 'Tuesdays')]),
         parts: first.steps ?? [step('search_tools'), step('knowledgegraph__search')],
-        sourcesRead: { recordIds: [REC_OPEN, ...(first.read ?? [])], complete: first.complete ?? true },
+        sourcesRead: { recordIds: [REC_OPEN, ...(first.read ?? [])], complete: first.complete ?? true, ...(first.memories && { memories: true }) },
+        ...(first.label && { label: first.label }),
         ...(!first.old && { sourcesGiven: NONE }),
       })
       for (const [asked, said] of [['What else did that search find?', `It also found ${FIRST_SECRET}.`], ['Anything else?', 'That is all.']] as const) {
@@ -341,6 +342,21 @@ describe('a follow-up built on answers hidden from a reader, in a build whose an
           storeReads(await chat(first))
           const why = JSON.stringify(first)
           expect((await contents(READER_C)).slice(1), why).to.deep.equal(['hidden', 'hidden'])
+          expect(await contents(OWNER), why).to.deep.equal(ALL)
+        }
+      })
+
+      it(`is hidden from everyone but its asker when a memory reached the first answer's run (${store})`, async () => {
+        stubAccess()
+        stubChat([])
+        for (const first of [
+          { memories: true },
+          { label: { complete: true, sources: [], memories: ['m-1'] } },
+        ] as First[]) {
+          storeReads(await chat(first))
+          const why = JSON.stringify(first)
+          expect(await contents(READER_C), why).to.deep.equal([ALL[0], 'hidden', 'hidden'])
+          expect(answersOf(await readAs(READER_C))[1].answerHidden, why).to.deep.equal({ redacted: true, reason: 'no_access' })
           expect(await contents(OWNER), why).to.deep.equal(ALL)
         }
       })
