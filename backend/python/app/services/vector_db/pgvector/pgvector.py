@@ -178,6 +178,7 @@ class PgVectorService(IVectorDBService):
         # (org, space): until when (monotonic) this process does not claim a check, because it could not write the claim or the verdict,
         # and the verdict it found but could not store (None: the stored one serves)
         self._held: dict[tuple[str, int], tuple[float, float | None]] = {}
+        self._verdict_gen: dict[tuple[str, int], int] = {}   # bumped by validate_space: a verdict read begun before it is dropped
         self._checks: set[asyncio.Task] = set()
         self._own_placement = False                        # connect() made the policy (it holds this connection's database), so disconnect() drops it
         self._lifecycle = asyncio.Lock()                   # one connect or disconnect at a time: two connects must not both acquire the runtime
@@ -725,7 +726,8 @@ class PgVectorService(IVectorDBService):
         """Work after a dense leg: offer the recall sample and, the first time this process serves an org's space from the vector
         index, make sure the space has a current quantisation verdict (stored; a scan only when none is due)."""
         key = (q.org, space_id)
-        if (found.plan.tier in (dense.Tier.H, dense.Tier.H_DEEP) and self._cfg.search.validate_quantization
+        # a space served bounded by its verdict keeps reading it too: else a pass, a recheck or the end of a hold never reaches this process
+        if ((found.plan.tier in (dense.Tier.H, dense.Tier.H_DEEP) or not self._bq.get(key, True)) and self._cfg.search.validate_quantization
                 and time.monotonic() - self._bq_at.get(key, float("-inf")) > self._cfg.search.verdict_ttl_s):
             # The first time, and then every verdict_ttl_s: read the stored verdict (another process may have stored one, or the last one
             # may be due again) and check when none is current. The index serves until a verdict says otherwise.
@@ -743,12 +745,17 @@ class PgVectorService(IVectorDBService):
         key = (q.org, space_id)
         until, own = self._held.get(key, (float("-inf"), None))
         held = time.monotonic() < until
+        gen = self._verdict_gen.get(key, 0)
         try:
             with org_scope(q.org):
                 stored = await validate.load(self._db, t, q.org, space_id)
+                if self._verdict_gen.get(key, 0) != gen:
+                    return                                                 # a check on demand set a newer verdict meanwhile
                 recall = own if held and own is not None else stored.recall
                 if recall is not None:
                     self._bq[key] = recall >= t.validate_floor
+                else:
+                    self._bq.pop(key, None)                                # none stored, and no own verdict held: the default serves
                 if held or not stored.due:
                     return
                 try:
@@ -804,8 +811,10 @@ class PgVectorService(IVectorDBService):
             mean = await validate.bit_recall(db, t, org, coll.collection_id, space.space_id, space.dim, space.metric, samples=samples)
             if mean is not None:
                 await validate.save(db, org, space.space_id, mean, samples)
-                self._bq[(org, space.space_id)] = mean >= t.validate_floor
-                self._held.pop((org, space.space_id), None)                # a verdict this process held must not replace the stored one
+                key = (org, space.space_id)
+                self._verdict_gen[key] = self._verdict_gen.get(key, 0) + 1
+                self._bq[key] = mean >= t.validate_floor
+                self._held.pop(key, None)                                  # a verdict this process held must not replace the stored one
         return mean
 
 

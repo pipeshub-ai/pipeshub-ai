@@ -323,13 +323,18 @@ async def _index_query(store) -> tuple[dense.Query, int]:
 async def test_four_search_processes_finding_the_check_due_run_it_once(store, monkeypatch) -> None:
     q, space_id = await _index_query(store)
     real, started = validate.bit_recall, []
+    claim, barrier = validate.claim, asyncio.Barrier(4)
 
     async def counted(*args, **kw) -> float | None:
         started.append(1)
-        await asyncio.sleep(0.5)                       # the others look while this one is still checking
         return await real(*args, **kw)
 
+    async def together(*args, **kw) -> bool:
+        await asyncio.wait_for(barrier.wait(), 30)    # all four have read "due" before any claims
+        return await claim(*args, **kw)
+
     monkeypatch.setattr(validate, "bit_recall", counted)
+    monkeypatch.setattr(validate, "claim", together)
     dsn = store.env.dsn("query", store.env.start_bouncer())
     procs = [await PgVectorService.create(PgVectorConfig(dsn=dsn, pool_max=4, placement="none")) for _ in range(4)]
     try:
@@ -356,6 +361,15 @@ async def test_a_claim_after_a_peer_stored_a_verdict_is_refused(store) -> None:
         assert (await validate.load(store._db, t, A, space_id)).due     # this process read "due" ...
         await validate.save(store._db, A, space_id, 0.99, 5)             # ... a peer finished its check meanwhile ...
         assert await validate.claim(store._db, t, A, space_id) is False  # ... so this one does not scan again
+
+
+async def test_a_claim_holds_for_as_long_as_its_check_can_run_whatever_the_back_off(store) -> None:
+    q, space_id = await _index_query(store)
+    t = dataclasses.replace(store._cfg.search, check_backoff_s=1.0)                  # the smallest back-off the setting allows
+    with org_scope(A):
+        assert await validate.claim(store._db, t, A, space_id) is True
+        await asyncio.sleep(1.2)                                         # past the back-off, while that check may still be scanning
+        assert await validate.claim(store._db, t, A, space_id) is False
 
 
 async def test_a_read_only_search_process_never_runs_the_check_and_keeps_the_stored_verdict(store, monkeypatch) -> None:

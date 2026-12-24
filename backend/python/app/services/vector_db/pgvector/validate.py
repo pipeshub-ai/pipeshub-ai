@@ -4,8 +4,8 @@ Binary quantisation keeps the sign of each dimension; how much ranking survives 
 left out of both answers, so the query does not find itself), and the vector-index tier (the real statement, at the real rerank depth and
 settings) is compared with an exact scan of the same org. The verdict is stored per org and space (``space_checks``), so a restart
 or another process does not repeat the scan; it is repeated after ``check_recheck_s``. A process claims a due check in that row
-before it scans (``claim``): of the processes that find it due at once, one runs it, and the claim holds ``check_backoff_s`` times
-the attempts since the last finished check, so a check that could not finish (no slot in the background pool, a timeout, a process
+before it scans (``claim``): of the processes that find it due at once, one runs it, and the claim holds ``check_backoff_s`` (at least
+``CHECK_LEASE_S``, the longest a check runs) times the attempts since the last finished check, so a check that could not finish (no slot in the background pool, a timeout, a process
 that stopped) is not retried before then. Below the floor (0.95) the space is served by a bounded path and flagged ``quantization``
 (see ``dense.choose``).
 """
@@ -26,6 +26,10 @@ if TYPE_CHECKING:
     from app.services.vector_db.pgvector.tuning import Tuning
 
 CHECK_DEADLINE_S = 90     # wall-clock budget of one check: no further sample is started after it (each statement has its own, shorter, timeout)
+CHECK_STATEMENT_MS = 60_000     # per statement of the check, and never above the org's own limit
+# The longest a check can run: its bounds, then the deadline, then the last sample's three statements. A claim holds at least this long,
+# whatever check_backoff_s says, so a second process never claims a check that is still scanning.
+CHECK_LEASE_S = CHECK_DEADLINE_S + 4 * CHECK_STATEMENT_MS / 1000
 LEG = 20          # the check asks for ten results the way a search does: a leg of twice the limit
 SCAN_BUDGET_ROWS = 30_000_000     # rows the check may scan in total (about half a minute of exact scans)
 _BOUNDS = "/* pipeshub:pgvector.check_bounds */ SELECT min(p.point_sk), max(p.point_sk) FROM retrieval.points p WHERE p.org_id = $1 AND p.collection_id = $2 AND p.space_id = $3"
@@ -37,7 +41,7 @@ _SAVE = ("/* pipeshub:pgvector.space_check_save */ INSERT INTO retrieval.space_c
          "VALUES ($1, $2, $3, $4, now(), 0, NULL) ON CONFLICT (org_id, space_id) DO UPDATE SET recall = EXCLUDED.recall, "
          "samples = EXCLUDED.samples, checked_at = EXCLUDED.checked_at, attempts = 0, next_try_at = NULL")
 # The row lock of ON CONFLICT DO UPDATE serialises processes that claim at once; its WHERE is the ``due`` of ``load`` re-read on the
-# latest row, so the loser gets no row back. now() is the transaction start, so this needs check_backoff_s (at least 1 s) to outlast
+# latest row, so the loser gets no row back. now() is the transaction start, so this needs the lease (CHECK_LEASE_S at least) to outlast
 # the winner's one-statement claim.
 _CLAIM = ("/* pipeshub:pgvector.space_check_claim */ INSERT INTO retrieval.space_checks AS c (org_id, space_id, attempts, next_try_at) "
           "VALUES ($1, $2, 1, now() + make_interval(secs => $3)) ON CONFLICT (org_id, space_id) DO UPDATE SET "
@@ -81,7 +85,7 @@ async def claim(db: KernelDB, t: Tuning, org: str, space_id: int) -> bool:
     """Claim the space's due check for this process: True when it is this process's to run, False when it is not due (another
     process claimed it or stored a verdict). Raises when the claim cannot be written (a read-only connection): then do not check."""
     async def write(tx: Tx) -> bool:
-        return bool(await tx.fetchval(_CLAIM, org, space_id, t.check_backoff_s, t.check_recheck_s))
+        return bool(await tx.fetchval(_CLAIM, org, space_id, max(t.check_backoff_s, CHECK_LEASE_S), t.check_recheck_s))
 
     return await db.run(write, write=True, custom_plan=True)
 
@@ -116,7 +120,7 @@ async def bit_recall(db: KernelDB, t: Tuning, org: str, collection_id: int, spac
                 seen.append(len(set(want) & got) / len(want))
         return sum(seen) / len(seen) if seen else None
 
-    mean = await db.run(run, timeout_ms=60_000, custom_plan=True)       # per statement, and never above the org's own limit
+    mean = await db.run(run, timeout_ms=CHECK_STATEMENT_MS, custom_plan=True)
     if mean is not None:
         platform_events.emit("vector_search.quantization.validated", verdict="ok" if mean >= t.validate_floor else "below_floor", recall=mean)
     return mean
