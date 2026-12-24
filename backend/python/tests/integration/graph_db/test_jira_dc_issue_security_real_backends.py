@@ -29,10 +29,6 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
     DataSourceEntitiesProcessor,
 )
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
-from app.ee.permission_sync.jira_issue_security import (
-    IssueSecurityContext,
-    SchemeKnowledge,
-)
 from app.connectors.sources.atlassian.jira_data_center.connector import (
     PEOPLE_REREAD_KEY,
     JiraDataCenterConnector,
@@ -40,6 +36,10 @@ from app.connectors.sources.atlassian.jira_data_center.connector import (
 )
 from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
     KnowledgeHubService,
+)
+from app.ee.permission_sync.jira_issue_security import (
+    IssueSecurityContext,
+    SchemeKnowledge,
 )
 from app.models.entities import AppUser, RecordGroup, RecordGroupType
 from app.models.permission import EntityType, Permission, PermissionType
