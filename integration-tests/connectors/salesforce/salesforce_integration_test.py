@@ -37,6 +37,7 @@ from connectors.salesforce.constants import SIM_USERS
 from connectors.salesforce.scenario import email
 from helper.graph_provider import GraphProviderProtocol
 from helper.graph_provider_utils import async_poll_until, wait_for_sync_completion
+from helper.source_removal import group_removed
 from pipeshub_client import PipeshubClient
 
 logger = logging.getLogger("salesforce-it")
@@ -398,7 +399,7 @@ class TestSalesforceConnector:
                           "the deleted case, task, product and account removed")
         await self._settle(salesforce_source, pipeshub_client, graph_provider, salesforce_connector,
                            salesforce_users, org_id, "access after the deletions")
-        assert await graph_provider.get_record_group_by_external_id(salesforce_connector, ids["globex"]) is None, \
+        assert await group_removed(graph_provider, salesforce_connector, ids["globex"]), \
             "the deleted account's group stayed"
 
     # ---------------------------------------------------------------- full syncs and filters

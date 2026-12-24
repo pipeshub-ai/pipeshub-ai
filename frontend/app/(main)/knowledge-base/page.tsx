@@ -28,6 +28,7 @@ import {
 } from './components';
 import type { MentionNode } from '@/chat/utils/node-mentions';
 import { CollectionStatsPanel } from './components/collection-stats-panel';
+import { ConnectorSyncStatus } from './components/connector-sync-status';
 import type { UploadFileItem } from './components';
 import { SelectionActionBar, useKbUploadExtras, useListingExtraKeys, normalizeListingExtras, interpretExtraListing } from '@/config';
 import { extrasKey, pickExtras, usableExtraKeys } from './listing-extras';
@@ -43,6 +44,7 @@ import { uploadStreamErrorMessage } from './utils/upload-stream-error';
 import { collectionStatsTargetOf } from './utils/collection-stats-target';
 import { useKnowledgeBaseStore, DEFAULT_PAGE_SIZE } from './store';
 import { hasIndexingInFlight, preparingKey, usePreparingRetry } from './hooks/use-preparing-retry';
+import { useOpenCollectionInList } from './hooks/use-open-collection-in-list';
 import type {
   KnowledgeBaseItem,
   FolderTreeNode,
@@ -54,6 +56,7 @@ import type {
   KnowledgeHubNode,
   RecordDetailsResponse,
   Breadcrumb,
+  AllRecordsFilter,
 } from './types';
 import {
   effectiveHasChildrenAfterSidebarExpand,
@@ -85,6 +88,8 @@ import {
   parseAllRecordsParams,
   buildFilterUrl,
   buildNavUrl as buildNavUrlFn,
+  parseOverviewCount,
+  listsFewerThanOverview,
 } from './url-params';
 import { getIsAllRecordsMode, buildNavUrl as buildCleanNavUrl, pushKbUrl, replaceKbUrl } from './utils/nav';
 import { FOLDER_REINDEX_DEPTH, REINDEX_SELF_DEPTH, SIDEBAR_PAGINATION_PAGE_SIZE } from './constants';
@@ -162,6 +167,10 @@ function KnowledgeBasePageContent() {
   const { t } = useTranslation();
   const router = useRouter();
   const searchParams = useSearchParams();
+  // Read once: the URL sync rewrites the address from the filters and drops it.
+  const [overviewCount] = useState(() => parseOverviewCount(searchParams));
+  // What the All Records listing on the store answered; a listing left there before this page opened answered nothing here.
+  const [allRecordsAnswered, setAllRecordsAnswered] = useState<{ filter: AllRecordsFilter; searchQuery: string } | null>(null);
   const canCreateCollection = useUserPermission('createCollection');
   const canEditCollection = useUserPermission('editCollection');
   const canDeleteCollection = useUserPermission('deleteCollection');
@@ -364,6 +373,8 @@ function KnowledgeBasePageContent() {
     const isKbAppLoading = kbApp ? loadingAppIds.has(kbApp.id) : false;
     return !(categorizedNodes === null && (isLoadingFlatCollections || isKbAppLoading));
   }, [isAllRecordsMode, kbApp, categorizedNodes, isLoadingFlatCollections, loadingAppIds]);
+
+  useOpenCollectionInList(tableData?.breadcrumbs, !isAllRecordsMode && !!nodeId);
 
   // Search bar state
   const [isSearchOpen, setIsSearchOpen] = useState(false);
@@ -815,6 +826,7 @@ function KnowledgeBasePageContent() {
       const answered = interpretExtraListing({ data, bag: pickExtras(currentAllRecordsFilter.extra, extraKeysRef.current) });
       if (answered?.action === 'restart') toast.info(answered.message);
       setAllRecordsTableData(data);
+      setAllRecordsAnswered({ filter: currentAllRecordsFilter, searchQuery: currentAllRecordsSearchQuery });
       settlePreparing(preparingKey(true, nodeType, nodeId), data.preparing, () => void fetchAllRecordsTableDataRef.current?.(nodeType, nodeId, page, true, fetchGeneration));
       // An app's tree lives in the app children cache, which this does not fill.
       if (nodeType && nodeId && nodeType !== 'app') {
@@ -3504,6 +3516,13 @@ function KnowledgeBasePageContent() {
     return [rootCrumb, ...apiBreadcrumbs];
   }, [allRecordsTableData?.breadcrumbs, t]);
 
+  // The connector being browsed in All Records, at any depth; collections have no sync to show.
+  const browsedConnector = useMemo(() => {
+    if (!isAllRecordsMode) return null;
+    const crumb = allRecordsTableData?.breadcrumbs?.find((b) => b.nodeType === 'app');
+    return crumb && !isKbCollectionsHubApp(crumb) ? crumb : null;
+  }, [isAllRecordsMode, allRecordsTableData?.breadcrumbs]);
+
   // Dialogs drawn from a value stay a moment after it clears, so they close with their animation.
   const deleteShown = useLingeringValue(itemToDelete);
   const reindexShown = useLingeringValue(reindexScopePending);
@@ -3572,6 +3591,10 @@ function KnowledgeBasePageContent() {
               />
             )}
 
+            {browsedConnector && (
+              <ConnectorSyncStatus connectorId={browsedConnector.id} source={browsedConnector.name} />
+            )}
+
             {/* KB Filter Bar - mode-aware */}
             <FilterBar pageViewMode={pageViewMode} />
           </>
@@ -3581,6 +3604,14 @@ function KnowledgeBasePageContent() {
         {isAllRecordsMode && (allRecordsTableData?.notReady?.length ?? 0) > 0 && (
           <Flex role="status" px="4" py="2">
             <Text size="2" color="gray">{t('kb.sourcesNotReady', { count: allRecordsTableData?.notReady?.length ?? 0 })}</Text>
+          </Flex>
+        )}
+
+        {/* Judged on the listing on screen and the filters it was asked for, never on one still loading. */}
+        {isAllRecordsMode && !isLoadingAllRecordsTable && allRecordsAnswered &&
+          listsFewerThanOverview(overviewCount, allRecordsAnswered.filter, allRecordsAnswered.searchQuery, allRecordsTableData?.pagination) && (
+          <Flex role="status" px="4" py="2">
+            <Text size="2" color="gray">{t('kb.fewerThanOverview')}</Text>
           </Flex>
         )}
 
@@ -3618,6 +3649,13 @@ function KnowledgeBasePageContent() {
           hasCollections={hasCollections}
           onRefresh={() => { void (showCollectionsListError ? fetchAppNodesCollections() : handleRefresh()); }}
           onCursorChange={(cursor, direction) => {
+            // A cursor carries the filters of the list it came from. While a list for other filters or another search is on its way, the
+            // arrows still hold the old list's cursors: following one would show unfiltered rows under the new filter.
+            const now = useKnowledgeBaseStore.getState();
+            const typed = isAllRecordsMode ? now.allRecordsSearchQuery : now.searchQuery;
+            const searched = isAllRecordsMode ? debouncedAllRecordsSearchQuery : debouncedSearchQuery;
+            const loading = isAllRecordsMode ? now.isLoadingAllRecordsTable : now.isLoadingTableData;
+            if (loading || (typed.length < 2 ? '' : typed) !== searched) return;
             if (!isAllRecordsMode) {
               setCollectionsCursor(cursor);
               return;

@@ -67,6 +67,11 @@ describe('sourcesRead: what a durable run read', () => {
       expect(read?.complete).to.equal(false);
     });
 
+    it('the entry a worker leaves for what it could not name makes the list incomplete, whatever else is named', () => {
+      const events = [recorded('r', { knownRecordIds: ['rec-a'], toolRecords: [{ trimmed: true }] }), recorded('r', { knownRecordIds: ['rec-b'] })];
+      expect(sourcesReadOfRun(events, 'r')).to.deep.equal({ recordIds: ['rec-a', 'rec-b'], complete: false });
+    });
+
     it('says the run read as the agent only when every record was: one read as the person counts for them', () => {
       const asAgent = recorded('r', { records: { v1: { id: 'a' } }, asAgent: true });
       expect(sourcesReadOfRun([asAgent], 'r')).to.deep.equal({ recordIds: ['a'], complete: true, asAgent: true });

@@ -147,7 +147,7 @@ def cluster(request, tmp_path_factory):
     # jit=off as CI's server (db-migrations.yml) and migrate.py's catalog check run it: the catalog views' estimates cross the
     # JIT thresholds, and compiling one such plan costs about 20 s of CPU per read of kernel.rls_violations
     subprocess.run([f"{b}/pg_ctl", "-D", str(root / "data"), "-w", "-l", str(root / "log"), "-o",
-                    f"-p {port} -k {root} -c listen_addresses=127.0.0.1 -c jit=off", "start"], check=True, capture_output=True)
+                    f"-p {port} -k {root} -c listen_addresses=127.0.0.1 -c jit=off -c max_prepared_transactions=8", "start"], check=True, capture_output=True)
     try:
         c = Cluster(b, root, port)
         if MANAGED_ADMIN:
@@ -194,7 +194,11 @@ def bare_db(cluster, request):
         _drop_roles(admin)
 
 
-def run_migrate(url: str, *args: str, timeout: int = 120, **env) -> subprocess.CompletedProcess:
+# A full migration from an empty database runs every revision; on a loaded host that took over 120 s, and 563 s once at a load average near 45
+MIGRATE_TIMEOUT_S = 900
+
+
+def run_migrate(url: str, *args: str, timeout: int = MIGRATE_TIMEOUT_S, **env) -> subprocess.CompletedProcess:
     e = {**os.environ, "PYTHONPATH": str(BACKEND), "PG_MIGRATE_URL": url, "PG_MIGRATE_RETRY_BASE_S": "0.1", **env}
     return subprocess.run([sys.executable, "-m", "db.migrate", *args], env=e, capture_output=True, text=True, timeout=timeout)
 

@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   MAX_AUTHOR_IDS,
   authorIdsOverCap,
+  listsFewerThanOverview,
   modifierIdsOverCap,
+  parseOverviewCount,
   parseAllRecordsParams,
   parseCollectionsParams,
   serializeAllRecordsParams,
@@ -87,6 +89,30 @@ describe('authorIds from a pasted link (fix round 1)', () => {
     expect(authorIdsOverCap(ids(MAX_AUTHOR_IDS))).toBe(false);
     expect(authorIdsOverCap(`${ids(MAX_AUTHOR_IDS)},u-0,a%20b,<x>`)).toBe(false);
     expect(authorIdsOverCap(null)).toBe(false);
+  });
+});
+
+describe("the Overview's count", () => {
+  const opened = new URLSearchParams('view=all-records&connectorIds=c1&indexingStatus=EMPTY,FILE_TYPE_NOT_SUPPORTED&expected=2');
+  const filter = { connectorIds: ['c1'], indexingStatus: ['EMPTY', 'FILE_TYPE_NOT_SUPPORTED'] } as Parameters<typeof listsFewerThanOverview>[1];
+
+  it('notices when the list holds fewer records than the Overview counted', () => {
+    const expected = parseOverviewCount(opened);
+    expect(listsFewerThanOverview(expected, filter, '', { totalItems: 1 })).toBe(true);
+    expect(listsFewerThanOverview(expected, filter, '', { totalItems: 2 })).toBe(false);
+  });
+
+  it('says nothing once the reader changes the filter or searches, or the total is not exact', () => {
+    const expected = parseOverviewCount(opened);
+    expect(listsFewerThanOverview(expected, { ...filter, indexingStatus: ['EMPTY'] }, '', { totalItems: 1 })).toBe(false);
+    expect(listsFewerThanOverview(expected, { ...filter, recordTypes: ['FILE'] }, '', { totalItems: 1 })).toBe(false);
+    expect(listsFewerThanOverview(expected, filter, 'calc', { totalItems: 1 })).toBe(false);
+    expect(listsFewerThanOverview(expected, filter, '', { totalItems: 1, totalCapped: true })).toBe(false);
+  });
+
+  it('reads no count from a link the Overview did not make', () => {
+    expect(parseOverviewCount(new URLSearchParams('view=all-records&expected=abc'))).toBeNull();
+    expect(parseOverviewCount(new URLSearchParams('view=all-records'))).toBeNull();
   });
 });
 

@@ -41,6 +41,7 @@ from app.models.entities import (
     User,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from tests.unit.connectors.sources.microsoft.source_accounts_stub import stub_source_accounts
 
 
 # ---------------------------------------------------------------------------
@@ -248,6 +249,7 @@ def connector():
             scope="personal",
             created_by="test-user-id",
         )
+        stub_source_accounts(conn)
         conn.sync_filters = FilterCollection()
         conn.indexing_filters = FilterCollection()
         conn.admin_client = MagicMock()
@@ -886,118 +888,6 @@ class TestGetGmailServiceWithFallback:
 
 
 # ===========================================================================
-# _delete_message_and_attachments
-# ===========================================================================
-
-# ===========================================================================
-# _find_previous_message_in_thread
-# ===========================================================================
-
-class TestFindPreviousMessageInThread:
-    @pytest.mark.asyncio
-    async def test_finds_previous_message_in_db(self, connector):
-        user_gmail_client = AsyncMock()
-        user_gmail_client.users_threads_get = AsyncMock(return_value={
-            "messages": [
-                {"id": "msg-prev", "internalDate": "1000"},
-                {"id": "msg-current", "internalDate": "2000"},
-            ]
-        })
-
-        existing = MagicMock()
-        existing.id = "db-rec-prev"
-        with patch.object(connector, "_get_existing_record", new_callable=AsyncMock, return_value=existing):
-            result = await connector._find_previous_message_in_thread(
-                "user@example.com", user_gmail_client, "thread-1", "msg-current", "2000"
-            )
-        assert result == "db-rec-prev"
-
-    @pytest.mark.asyncio
-    async def test_finds_previous_message_in_batch_records(self, connector):
-        user_gmail_client = AsyncMock()
-        user_gmail_client.users_threads_get = AsyncMock(return_value={
-            "messages": [
-                {"id": "msg-prev", "internalDate": "1000"},
-                {"id": "msg-current", "internalDate": "2000"},
-            ]
-        })
-
-        batch_record = MagicMock()
-        batch_record.external_record_id = "msg-prev"
-        batch_record.id = "batch-rec-prev"
-
-        with patch.object(connector, "_get_existing_record", new_callable=AsyncMock, return_value=None):
-            result = await connector._find_previous_message_in_thread(
-                "user@example.com", user_gmail_client, "thread-1", "msg-current", "2000",
-                batch_records=[(batch_record, [])]
-            )
-        assert result == "batch-rec-prev"
-
-    @pytest.mark.asyncio
-    async def test_returns_none_for_single_message_thread(self, connector):
-        user_gmail_client = AsyncMock()
-        user_gmail_client.users_threads_get = AsyncMock(return_value={
-            "messages": [{"id": "msg-only", "internalDate": "1000"}]
-        })
-
-        result = await connector._find_previous_message_in_thread(
-            "user@example.com", user_gmail_client, "thread-1", "msg-only", "1000"
-        )
-        assert result is None
-
-    @pytest.mark.asyncio
-    async def test_returns_none_when_no_earlier_messages(self, connector):
-        user_gmail_client = AsyncMock()
-        user_gmail_client.users_threads_get = AsyncMock(return_value={
-            "messages": [
-                {"id": "msg-first", "internalDate": "1000"},
-                {"id": "msg-later", "internalDate": "3000"},
-            ]
-        })
-
-        result = await connector._find_previous_message_in_thread(
-            "user@example.com", user_gmail_client, "thread-1", "msg-first", "1000"
-        )
-        assert result is None
-
-    @pytest.mark.asyncio
-    async def test_returns_none_on_error(self, connector):
-        user_gmail_client = AsyncMock()
-        user_gmail_client.users_threads_get = AsyncMock(side_effect=Exception("thread error"))
-
-        result = await connector._find_previous_message_in_thread(
-            "user@example.com", user_gmail_client, "thread-1", "msg-1", "1000"
-        )
-        assert result is None
-
-    @pytest.mark.asyncio
-    async def test_returns_none_with_empty_messages(self, connector):
-        user_gmail_client = AsyncMock()
-        user_gmail_client.users_threads_get = AsyncMock(return_value={"messages": []})
-
-        result = await connector._find_previous_message_in_thread(
-            "user@example.com", user_gmail_client, "thread-1", "msg-1", "1000"
-        )
-        assert result is None
-
-    @pytest.mark.asyncio
-    async def test_none_internal_date(self, connector):
-        user_gmail_client = AsyncMock()
-        user_gmail_client.users_threads_get = AsyncMock(return_value={
-            "messages": [
-                {"id": "msg-prev", "internalDate": "0"},
-                {"id": "msg-current", "internalDate": "2000"},
-            ]
-        })
-        with patch.object(connector, "_get_existing_record", new_callable=AsyncMock, return_value=None):
-            result = await connector._find_previous_message_in_thread(
-                "user@example.com", user_gmail_client, "thread-1", "msg-current", None
-            )
-        # With None internal_date, current_date = 0, so no messages before it
-        assert result is None
-
-
-# ===========================================================================
 # _process_users_in_batches
 # ===========================================================================
 
@@ -1013,7 +903,7 @@ class TestProcessUsersInBatches:
 
         with patch.object(connector, "_run_sync_with_yield", new_callable=AsyncMock):
             await connector._process_users_in_batches([user1, user2])
-            connector._run_sync_with_yield.assert_called_once_with("active@example.com")
+            connector._run_sync_with_yield.assert_called_once_with("active@example.com", "guser-1")
 
     @pytest.mark.asyncio
     async def test_no_active_users(self, connector):
@@ -2572,11 +2462,9 @@ class TestCheckAndFetchUpdatedMailRecord:
         record = _make_mock_record()
         user_gmail = AsyncMock()
         user_gmail.users_messages_get = AsyncMock(return_value=_make_gmail_message())
-
-        with patch.object(connector, "_find_previous_message_in_thread", new_callable=AsyncMock, return_value=None):
-            result = await connector._check_and_fetch_updated_mail_record(
-                "org-1", record, "u@e.com", user_gmail
-            )
+        result = await connector._check_and_fetch_updated_mail_record(
+            "org-1", record, "u@e.com", user_gmail
+        )
         assert result is None
 
     @pytest.mark.asyncio
@@ -2593,11 +2481,9 @@ class TestCheckAndFetchUpdatedMailRecord:
         user_gmail = AsyncMock()
         msg = _make_gmail_message(label_ids=["INBOX"])
         user_gmail.users_messages_get = AsyncMock(return_value=msg)
-
-        with patch.object(connector, "_find_previous_message_in_thread", new_callable=AsyncMock, return_value=None):
-            result = await connector._check_and_fetch_updated_mail_record(
-                "org-1", record, "u@e.com", user_gmail
-            )
+        result = await connector._check_and_fetch_updated_mail_record(
+            "org-1", record, "u@e.com", user_gmail
+        )
         assert result is not None
 
     @pytest.mark.asyncio
@@ -2612,8 +2498,7 @@ class TestCheckAndFetchUpdatedMailRecord:
             record=MagicMock(), is_new=False, is_updated=False, is_deleted=True,
             metadata_changed=False, content_changed=False, permissions_changed=False,
         )
-        with patch.object(connector, "_find_previous_message_in_thread", new_callable=AsyncMock, return_value=None), \
-             patch.object(connector, "_process_gmail_message", new_callable=AsyncMock, return_value=deleted_update):
+        with patch.object(connector, "_process_gmail_message", new_callable=AsyncMock, return_value=deleted_update):
             result = await connector._check_and_fetch_updated_mail_record(
                 "org-1", record, "u@e.com", user_gmail
             )
@@ -2652,8 +2537,7 @@ class TestCheckAndFetchUpdatedMailRecord:
         user_gmail = AsyncMock()
         user_gmail.users_messages_get = AsyncMock(return_value=_make_gmail_message())
 
-        with patch.object(connector, "_find_previous_message_in_thread", new_callable=AsyncMock, return_value=None), \
-             patch.object(connector, "_process_gmail_message", new_callable=AsyncMock, return_value=None):
+        with patch.object(connector, "_process_gmail_message", new_callable=AsyncMock, return_value=None):
             result = await connector._check_and_fetch_updated_mail_record(
                 "org-1", record, "u@e.com", user_gmail
             )
@@ -2845,11 +2729,9 @@ class TestCheckAndFetchUpdatedFileRecord:
         user_gmail = AsyncMock()
         msg = _make_gmail_message(has_attachments=True)
         user_gmail.users_messages_get = AsyncMock(return_value=msg)
-
-        with patch.object(connector, "_find_previous_message_in_thread", new_callable=AsyncMock, return_value=None):
-            result = await connector._check_and_fetch_updated_file_record(
-                "org-1", record, "u@e.com", user_gmail
-            )
+        result = await connector._check_and_fetch_updated_file_record(
+            "org-1", record, "u@e.com", user_gmail
+        )
         assert result is None
 
     @pytest.mark.asyncio
@@ -2862,11 +2744,9 @@ class TestCheckAndFetchUpdatedFileRecord:
         user_gmail = AsyncMock()
         msg = _make_gmail_message(has_attachments=True)
         user_gmail.users_messages_get = AsyncMock(return_value=msg)
-
-        with patch.object(connector, "_find_previous_message_in_thread", new_callable=AsyncMock, return_value=None):
-            result = await connector._check_and_fetch_updated_file_record(
-                "org-1", record, "u@e.com", user_gmail
-            )
+        result = await connector._check_and_fetch_updated_file_record(
+            "org-1", record, "u@e.com", user_gmail
+        )
         assert result is None
 
     @pytest.mark.asyncio
@@ -2901,8 +2781,7 @@ class TestCheckAndFetchUpdatedFileRecord:
             metadata_changed=False, content_changed=False, permissions_changed=False,
         )
 
-        with patch.object(connector, "_find_previous_message_in_thread", new_callable=AsyncMock, return_value=None), \
-             patch.object(connector, "_process_gmail_attachment", new_callable=AsyncMock, return_value=deleted_update):
+        with patch.object(connector, "_process_gmail_attachment", new_callable=AsyncMock, return_value=deleted_update):
             result = await connector._check_and_fetch_updated_file_record(
                 "org-1", record, "u@e.com", user_gmail
             )
@@ -2925,8 +2804,7 @@ class TestCheckAndFetchUpdatedFileRecord:
             metadata_changed=False, content_changed=False, permissions_changed=False,
         )
 
-        with patch.object(connector, "_find_previous_message_in_thread", new_callable=AsyncMock, return_value=None), \
-             patch.object(connector, "_process_gmail_attachment", new_callable=AsyncMock, return_value=deleted_update):
+        with patch.object(connector, "_process_gmail_attachment", new_callable=AsyncMock, return_value=deleted_update):
             result = await connector._check_and_fetch_updated_file_record(
                 "org-1", record, "u@e.com", user_gmail
             )
@@ -2946,8 +2824,7 @@ class TestProcessGmailMessageEdgeCases:
             message = _make_gmail_message()
             # The exception should be caught internally
             result = await connector._process_gmail_message(
-                "user@example.com", message, "thread-1", None
-            )
+                "user@example.com", message, "thread-1")
             assert result is None
 
     @pytest.mark.asyncio
@@ -2955,16 +2832,14 @@ class TestProcessGmailMessageEdgeCases:
         long_subject = "A" * 300
         message = _make_gmail_message(subject=long_subject)
         result = await connector._process_gmail_message(
-            "user@example.com", message, "thread-1", None
-        )
+            "user@example.com", message, "thread-1")
         assert len(result.record.record_name) == 255
 
     @pytest.mark.asyncio
     async def test_empty_user_email(self, connector):
         message = _make_gmail_message()
         result = await connector._process_gmail_message(
-            "", message, "thread-1", None
-        )
+            "", message, "thread-1")
         assert result is not None
         assert len(result.new_permissions) == 0
 
@@ -2972,16 +2847,14 @@ class TestProcessGmailMessageEdgeCases:
     async def test_none_user_email(self, connector):
         message = _make_gmail_message()
         result = await connector._process_gmail_message(
-            None, message, "thread-1", None
-        )
+            None, message, "thread-1")
         assert result is not None
 
     @pytest.mark.asyncio
     async def test_from_header_with_name_format(self, connector):
         message = _make_gmail_message(from_email="Sender Name <sender@example.com>")
         result = await connector._process_gmail_message(
-            "sender@example.com", message, "thread-1", None
-        )
+            "sender@example.com", message, "thread-1")
         assert result.new_permissions == []
 
 
@@ -3185,3 +3058,44 @@ class TestPassDateFilterEdgeCases:
 # _fetch_history_changes - error in non-HttpError
 # ===========================================================================
 
+
+
+class TestReindexReadsOnlyTheMessage:
+    """Re-reading a stored mail costs one messages.get: the mailbox sync writes the
+    thread's SIBLING edges, so the reindex path has no reason to read the thread."""
+
+    @pytest.mark.asyncio
+    async def test_reindex_reads_no_thread(self, connector) -> None:
+        existing = MagicMock()
+        existing.id = "existing-id"
+        existing.version = 0
+        existing.external_record_group_id = "u@e.com:SENT"
+        connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=existing)
+        user_gmail = AsyncMock()
+        user_gmail.users_messages_get = AsyncMock(return_value=_make_gmail_message(label_ids=["INBOX"]))
+
+        result = await connector._check_and_fetch_updated_mail_record(
+            "org-1", _make_mock_record(), "u@e.com", user_gmail
+        )
+
+        assert result is not None
+        assert user_gmail.users_messages_get.await_count == 1
+        assert user_gmail.users_threads_get.await_count == 0
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("external_id, message", [
+        ("msg-1~1", {"has_attachments": True}),
+        ("drive-file-1", {"has_drive_attachment": True}),
+    ], ids=["attachment", "drive-file"])
+    async def test_attachment_reindex_reads_no_thread(self, connector, external_id, message) -> None:
+        record = _make_mock_record(external_record_id=external_id, record_type=RecordType.FILE,
+                                   parent_external_record_id="msg-1")
+        user_gmail = AsyncMock()
+        user_gmail.users_messages_get = AsyncMock(return_value=_make_gmail_message(**message))
+
+        with patch.object(connector, "_process_gmail_attachment", new_callable=AsyncMock, return_value=None) as built:
+            await connector._check_and_fetch_updated_file_record("org-1", record, "u@e.com", user_gmail)
+
+        built.assert_awaited_once()
+        assert user_gmail.users_messages_get.await_count == 1
+        assert user_gmail.users_threads_get.await_count == 0

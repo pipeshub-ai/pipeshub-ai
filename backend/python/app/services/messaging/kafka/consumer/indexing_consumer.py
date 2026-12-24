@@ -23,9 +23,11 @@ from pydantic import ValidationError
 
 from app import platform_events
 from app.core.envelope import (
+    WAIT_TOLERANT_EVENT_TYPES,
     EnvelopeRejected,
     ctx_of,
     decode_message,
+    late_fields,
     open_stream_message,
 )
 from app.core.org_context import bind_optional, spawn_detached
@@ -101,7 +103,7 @@ from app.services.resource_governor import ParseTier, Pool
 from app.utils import indexing_timing as timing
 from app.utils.cpu_offload import offload_if_large
 from app.utils.error_class import error_text, log_failure, logged_level, quotes_content
-from app.utils.logging_fields import log_fields
+from app.utils.logging_fields import log_fields, log_once
 from app.utils.loop_lag_monitor import LoopLagMonitor, loop_lag_monitor_from_env
 from app.utils.request_context import (
     context_from_envelope,
@@ -166,6 +168,19 @@ _compute_retry_backoff_seconds = compute_retry_backoff_seconds
 # of the same offset. Re-reading it at once spins the loop at ~2,000 polls (and ERROR lines) a second.
 _STUCK_RETRY_BASE_S = 1.0
 _STUCK_RETRY_MAX_S = 30.0
+
+
+# ``ConsumerRecord.timestamp_type`` of a topic whose timestamps are the broker's own, set at append (LogAppendTime).
+_LOG_APPEND_TIME = 1
+
+
+def _broker_time(message: ConsumerRecord) -> float | None:
+    """When the broker took the message, by the broker's own clock (epoch seconds). None on a topic that keeps the producer's
+    timestamps (``CreateTime``, Kafka's default): the writer chooses those, so they prove nothing about a wait in the topic."""
+    stamp = getattr(message, "timestamp", None)
+    if getattr(message, "timestamp_type", None) != _LOG_APPEND_TIME or not isinstance(stamp, int) or stamp <= 0:
+        return None
+    return stamp / 1000.0
 
 
 def _stuck_retry_delay_s(failures: int) -> float:
@@ -3104,9 +3119,19 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                         # parsing it inline blocks every other in-flight record on
                         # this one worker loop.
                         parsed = await offload_if_large(decode_message, message_value)
-                        return await open_stream_message(message.topic, parsed, StreamMessage)
+                        return await open_stream_message(
+                            message.topic, parsed, StreamMessage, accepted_at=_broker_time(message),
+                        )
                     except EnvelopeRejected as e:
                         self.logger.error(f"Envelope rejected for {message_id}: {e.describe()}")
+                        if (
+                            e.reason == "stale" and e.event_type in WAIT_TOLERANT_EVENT_TYPES and _broker_time(message) is None
+                            and log_once(f"kafka:producer-time:{message.topic}", 3600)
+                        ):
+                            self.logger.warning(
+                                "Topic %s keeps the producer's timestamps, so a message that only waited in it cannot be told from a "
+                                "stale one: set message.timestamp.type=LogAppendTime on the topic", message.topic,
+                            )
                         return None
                     except (ValidationError, TypeError) as e:
                         # Valid JSON that is not a StreamMessage never becomes one: poison, as in the Redis twin.
@@ -3740,6 +3765,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
             # A record always has the broker's timestamp; a stand-in for one may not.
             published_at_ms=getattr(message, "timestamp", None),
         )
+        timeline.note(**late_fields(parsed_message))
 
         async def release_own_record_lease() -> None:
             # Before telling the sink: our own record lease reads as a live holder, which keeps it from failing a record
