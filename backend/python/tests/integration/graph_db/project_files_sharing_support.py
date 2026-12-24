@@ -298,7 +298,7 @@ async def check_who_is_not_let_in_reaches_no_file(graph: IGraphDBProvider, servi
     """Whatever a project gives its teams, a person it lets in neither by name nor through a team lists, opens, downloads,
     finds, adds, shares and deletes nothing, and is told the files are not there. Those it lets in are the controls."""
     run = uuid.uuid4().hex[:10]
-    other_org = f"other-{run}"
+    other_org = uuid.uuid4().hex[:24]  # PostgreSQL takes only an id of this form
     records, permission = CollectionNames.RECORDS.value, CollectionNames.PERMISSION.value
     names = ("owner", "member", "late", "stranger", "removed", "elsewhere")
     who = {n: f"{n}-shut-{run}" for n in names}
