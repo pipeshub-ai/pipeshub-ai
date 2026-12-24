@@ -10,7 +10,9 @@ it does not depend on a folder they cannot read, not even on whether one exists:
   answered when the reader may read them; every parent field is set (None when not answered), whatever the store
   keeps of a null;
 - the source path is rebuilt from the reader's trail (its readable folders, the library ``root`` left out), for every
-  reader, unless the source's access is never finer than its containers (``SOURCE_PATH_AS_STORED``);
+  reader, unless the source's access is never finer than its containers (``SOURCE_PATH_AS_STORED``) and the reader
+  may open the record's containers (its record group and root group): an item can be shared without its folders on
+  any source, and the stored path (which some readers open locally) is answered only to a reader of its container;
 - the source link is kept only for a record whose app is of a source that keeps its link and whose stored source
   name is that app's (``keeps_source_link``), and that does not hide it (``hideWeburl``); every other record gives
   every reader its own page.
@@ -33,6 +35,8 @@ from app.api.connection_limit import (
 )
 from app.models.entities import (
     SOURCE_PATH_AS_STORED,
+    app_source,
+    app_type_of,
     hides_web_url,
     learn_app_types,
     record_page,
@@ -152,8 +156,7 @@ async def hide_record_parents_from_reader(
         log_failure(logger, "record.parents_check_failed", exc, include_error_text=False)
         for doc in records:
             _answer(doc, {})
-            if _connector(doc) not in SOURCE_PATH_AS_STORED:
-                _set_paths(doc, None)
+            _set_paths(doc, None)
         for key in boxed:
             holder[key] = None
         return
@@ -169,11 +172,28 @@ async def hide_record_parents_from_reader(
             answered |= {"recordGroupId": doc["recordGroupId"], "externalGroupId": doc.get("externalGroupId")}
         if doc.get("rootRecordGroupId") in readable:
             answered["rootRecordGroupId"] = doc["rootRecordGroupId"]
+        # Before _answer: it clears a denied group, which would then drop out of the container check.
+        keeps_stored_path = _container_reader(doc, readable, failed=rid in failed)
         _answer(doc, answered)
-        if _connector(doc) not in SOURCE_PATH_AS_STORED and _has_path(doc):
+        if _has_path(doc) and not keeps_stored_path:
             # shortcut: a trail that ran out of readable steps (``max_depth``) before the app answers no path, so a
             # partial trail never reads as a whole one; raise the bound if records nest more than 20 readable folders.
             _set_paths(doc, None if rid in failed or rid in cut else _trail_path(trails.get(rid) or ()))
+
+
+def _container_reader(doc: dict[str, Any], readable: set[str], *, failed: bool) -> bool:
+    """The reader may open every container the record sits in, on a source whose access is never finer than its
+    containers: the stored path names nothing they cannot open. Decided by the record's stored groups alone, so a
+    hidden folder changes nothing; a record naming no group, or whose app is not of its stored source, keeps nothing.
+
+    shortcut: a folder-level grant inside a readable group is not checked, since these sources have none; a source that
+    gains one leaves ``SOURCE_PATH_AS_STORED``."""
+    name = _connector(doc)
+    # The record's app decides, as for its link: a write can change the source name a record holds, never its app.
+    if failed or name not in SOURCE_PATH_AS_STORED or name != app_source(app_type_of(doc.get("connectorId"))):
+        return False
+    groups = [doc[k] for k in ("recordGroupId", "rootRecordGroupId") if isinstance(doc.get(k), str) and doc[k]]
+    return bool(groups) and all(g in readable for g in groups)
 
 
 def _has_path(value: object) -> bool:
