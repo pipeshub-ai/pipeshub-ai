@@ -6693,28 +6693,31 @@ compose_up() {
   docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" up -d ${_UP_ARGS[@]+"${_UP_ARGS[@]}"} "$@"
 }
 _UP_ARGS=()
-# "IMAGE PLATFORM CONTEXT DOCKERFILE" for each service Compose would start, "-" for a blank field: PLATFORM is the
-# service's own, and CONTEXT and DOCKERFILE its build's. A service with no image is the one Compose builds and names
-# PROJECT-SERVICE. The canonical `config` output is read: service names at two spaces under `services:`, their keys
-# at four, the build's at six.
+# "IMAGE PLATFORM CONTEXT DOCKERFILE" for each service Compose would start, tab-separated (a checkout's path may hold
+# spaces), "-" for a blank field: PLATFORM is the service's own, and CONTEXT and DOCKERFILE its build's. A service with
+# no image is the one Compose builds and names PROJECT-SERVICE. The canonical `config` output is read: service names
+# at two spaces under `services:`, their keys at four, the build's at six, and a long path folded at a space onto
+# lines indented deeper, which YAML joins with one space.
 compose_images_and_platforms() {
   local config
   config="$(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" config 2>/dev/null)" || return 1
-  awk -v project="$PROJECT_NAME" '
+  awk -v project="$PROJECT_NAME" -v OFS='\t' '
     function value(line) { sub(/^ +[a-z_]+: */, "", line); gsub(/^["\047]|["\047]$/, "", line); return line }
     function or_dash(v) { return v != "" ? v : "-" }
     function flush() {
       if (svc != "") print (img != "" ? img : project "-" svc), or_dash(plat), or_dash(ctx), or_dash(df)
-      svc = ""; img = ""; plat = ""; ctx = ""; df = ""; in_build = 0
+      svc = ""; img = ""; plat = ""; ctx = ""; df = ""; in_build = 0; fold = ""
     }
     /^[^ ]/ { flush(); in_services = ($0 == "services:"); next }
     !in_services { next }
     /^  [^ ]/ { flush(); svc = $1; sub(/:$/, "", svc); next }
-    /^    [^ ]/ { in_build = ($0 == "    build:") }
+    /^    [^ ]/ { in_build = ($0 == "    build:"); fold = "" }
     /^    image:/ { img = value($0) }
     /^    platform:/ { plat = value($0) }
-    in_build && /^      context:/ { ctx = value($0) }
-    in_build && /^      dockerfile:/ { df = value($0) }
+    in_build && /^      [^ ]/ { fold = "" }
+    in_build && /^      context:/ { ctx = value($0); fold = "ctx" }
+    in_build && /^      dockerfile:/ { df = value($0); fold = "df" }
+    in_build && fold != "" && /^        +[^ ]/ { line = $0; sub(/^ +/, "", line); if (fold == "ctx") ctx = ctx " " line; else df = df " " line }
     END { flush() }' <<<"$config"
 }
 
@@ -6747,15 +6750,18 @@ image_on_host() {
 
 # Whether the migration image IMAGE was built from this checkout: the digest its build stamped (backend/db/Dockerfile)
 # is the one db/source-digest.sh gives the files the Dockerfile's source stage takes from CONTEXT. The tag alone is
-# shared by every project on the Docker host and by older checkouts. args: image platform context dockerfile
+# shared by every project on the Docker host and by older checkouts. Returns 2 when this checkout's digest cannot be
+# taken (exporting the source stage needs BuildKit and a readable checkout), which reloading the image cannot fix.
+# args: image platform context dockerfile
 migrate_image_is_this_checkouts() {
   local out want have
-  out="$(mktemp -d)" || return 1
+  out="$(mktemp -d)" || return 2
   want="$(docker build --quiet --file "$3/$4" --target source --output "type=local,dest=$out" "$3" </dev/null >/dev/null 2>&1 \
     && sh "$3/backend/db/source-digest.sh" "$out/app" 2>/dev/null)"
   rm -rf "$out"
+  [[ -n "$want" ]] || return 2
   have="$(docker run --rm --network none ${2:+--platform "$2"} --entrypoint cat "$1" /app/source-sha256 </dev/null 2>/dev/null)"
-  [[ -n "$want" && "$have" == "$want" ]]
+  [[ "$have" == "$want" ]]
 }
 
 # args: pulled(true|false). A run that pulled nothing starts the images on this host: with every one of them here, for
@@ -6766,22 +6772,24 @@ migrate_image_is_this_checkouts() {
 no_build_when_images_cached() {
   _UP_ARGS=()
   [[ "$1" != true ]] || return 0
-  local images img platform ctx df missing="" other="" same=""
+  local images img platform ctx df rc missing="" other="" unread="" same=""
   images="$(compose_images_and_platforms)" || return 0
-  while read -r img platform ctx df; do
+  while IFS=$'\t' read -r img platform ctx df; do
     [[ "$platform" != - ]] || platform=""
     platform="${platform:-${DOCKER_DEFAULT_PLATFORM:-}}"
     [[ -n "$img" ]] || continue
     if ! image_on_host "$img" "$platform"; then
       missing+=" $img${platform:+ ($platform)}"
-    elif [[ "$df" == backend/db/Dockerfile && " $same " != *" $img "* && " $other " != *" $img "* ]]; then
+    elif [[ "$df" == backend/db/Dockerfile && " $same $other $unread " != *" $img "* ]]; then
       # the migration job and its workers run one image: checked once
-      if migrate_image_is_this_checkouts "$img" "$platform" "$ctx" "$df"; then same+=" $img"; else other+=" $img"; fi
+      rc=0; migrate_image_is_this_checkouts "$img" "$platform" "$ctx" "$df" || rc=$?
+      case "$rc" in 0) same+=" $img" ;; 2) unread+=" $img" ;; *) other+=" $img" ;; esac
     fi
   done <<<"$images"
   [[ -z "$missing" ]] || warn "Not on this host:${missing}. Compose pulls or builds them, which needs the internet; on an air-gapped host, docker load them first (air-gapped-install.md)."
   [[ -z "$other" ]] || warn "Built from another checkout:${other}. Compose builds it from this one, which needs the internet; on an air-gapped host, build it from this checkout and docker load it first (air-gapped-install.md)."
-  [[ -n "$missing$other" ]] || _UP_ARGS=(--no-build)
+  [[ -z "$unread" ]] || warn "Could not check that${unread} was built from this checkout: exporting its source needs BuildKit (the docker buildx plugin) and a readable checkout, not the internet. Compose builds it, which needs the internet; on an air-gapped host, install the buildx plugin (and do not set DOCKER_BUILDKIT=0) and run again (air-gapped-install.md)."
+  [[ -n "$missing$other$unread" ]] || _UP_ARGS=(--no-build)
 }
 compose_logs_tail() { docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" logs --tail 30 2>&1 || true; }
 

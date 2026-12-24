@@ -99,7 +99,12 @@ host and `docker load` them under these names. With every image on the host, `in
 as Compose otherwise rebuilds the migration job's image on every `up`. The installer uses the migration image it finds
 only when it was built from this checkout (the image records a digest of its source, `backend/db/source-digest.sh`).
 Otherwise it names the image, and Compose rebuilds it, which needs the internet. On an air-gapped host, build it from
-this checkout on a connected host and `docker load` it again. With PostgreSQL, the installer also turns on the `postgres-metrics` profile unless you run it with
+this checkout on a connected host and `docker load` it again. To take this checkout's digest, the installer exports the
+Dockerfile's `source` stage with `docker build --target source --output type=local,...`, which needs no internet but
+does need BuildKit (the `docker buildx` plugin; `docker buildx version` checks it, and `DOCKER_BUILDKIT=0` turns it
+off) and a checkout it can read. When that export fails, the installer says it could not check the image, not that the
+image differs, and Compose rebuilds it, which needs the internet: reloading the image does not help, so install the
+buildx plugin and run again. With PostgreSQL, the installer also turns on the `postgres-metrics` profile unless you run it with
 `PIPESHUB_PG_METRICS=off`, so mirror the two exporter images above as well, or turn the profile off. The monitoring
 overlay takes `PROMETHEUS_IMAGE` and `GRAFANA_IMAGE`.
 

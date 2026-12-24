@@ -670,7 +670,9 @@ check "and stamps it with the installer's script before anything else writes to 
   # `image inspect --platform`; OLD_ENGINE is a newer CLI on an engine before API 1.49, which refuses it. Both fail with
   # the CLI's own words. The `config` output is Compose's canonical form; the image under networks is no service.
   docker() {
-    local entry arg
+    local entry arg ctx_lines=("      context: $CTX")
+    # Compose folds a long value at a space onto a deeper-indented line, as YAML allows
+    [[ -z "${FOLD_CTX:-}" ]] || ctx_lines=("      context: ${CTX% *}" "        ${CTX##* }")
     case "$*" in
       "build --quiet --file "*" --target source --output type=local,dest="*)
         [[ -z "${EXPORT_FAILS:-}" ]] || return 1
@@ -681,7 +683,7 @@ check "and stamps it with the installer's script before anything else writes to 
         [[ -z "${CONFIG_FAILS:-}" ]] || return 1
         printf '%s\n' "name: p" "services:" "  app:" "    image: app:1" "  builtonly:" "    build:" "      context: ." \
           "  migrate:" "    image: migrate:1" ${MIGRATE_PLATFORM:+"    platform: $MIGRATE_PLATFORM"} "    pull_policy: build" \
-          "    build:" "      context: $CTX" "      dockerfile: backend/db/Dockerfile" \
+          "    build:" "${ctx_lines[@]}" "      dockerfile: backend/db/Dockerfile" \
           "  postgres:" "    image: pipeshubai/postgres:18-6" "networks:" "  pipeshub:" "    image: not-a-service:1" ;;
       "image inspect --platform "*)
         [[ -z "${OLD_CLI:-}" ]] || { echo "unknown flag: --platform" >&2; return 125; }
@@ -739,8 +741,26 @@ check "and stamps it with the installer's script before anything else writes to 
   check "and the warning names it" "$(cat "$warned" 2>/dev/null)" "Built from another checkout: migrate:1."
   PRESENT="$all"; STAMP="" no_build_when_images_cached false
   check_exact "one with no stamp (built before it had one) is rebuilt too" "${_UP_ARGS[*]-}" ""
+  : >"$warned"
   PRESENT="$all"; EXPORT_FAILS=1 no_build_when_images_cached false
   check_exact "a checkout whose source cannot be read (no BuildKit) rebuilds it" "${_UP_ARGS[*]-}" ""
+  check "and the warning names that cause and its fix" "$(cat "$warned" 2>/dev/null)" \
+    "Could not check that migrate:1 was built from this checkout: exporting its source needs BuildKit"
+  check_exact "not a checkout mismatch, which reloading the image would fix" "$(grep -c 'another checkout' "$warned")" "0"
+  # The records keep a context path with a space whole: split at the space, the image went unchecked and was used.
+  : >"$warned"
+  _ctx="$CTX"; CTX="$TMP_ROOT/nobuild repo"; mkdir -p "$CTX/backend/db"; cp "$_digest_sh" "$CTX/backend/db/"
+  PRESENT="$all"; STAMP=0000 no_build_when_images_cached false
+  check_exact "a checkout path with a space: an image from another checkout is still rebuilt" "${_UP_ARGS[*]-}" ""
+  check "and named" "$(cat "$warned" 2>/dev/null)" "Built from another checkout: migrate:1."
+  PRESENT="$all"; no_build_when_images_cached false
+  check_exact "and this checkout's image is used" "${_UP_ARGS[*]-}" "--no-build"
+  PRESENT="$all"; FOLD_CTX=1 STAMP=0000 no_build_when_images_cached false
+  check_exact "a long path Compose folds onto two lines is read whole: an image from another checkout is rebuilt" "${_UP_ARGS[*]-}" ""
+  check "and named as one, not as a checkout that cannot be read" "$(tail -1 "$warned" 2>/dev/null)" "Built from another checkout: migrate:1."
+  PRESENT="$all"; FOLD_CTX=1 no_build_when_images_cached false
+  check_exact "and this checkout's image is used" "${_UP_ARGS[*]-}" "--no-build"
+  CTX="$_ctx"
   PRESENT="$all"; no_build_when_images_cached false
   check_exact "the image of this checkout is used as it is" "${_UP_ARGS[*]-}" "--no-build"
   PRESENT="$all"; CONFIG_FAILS=1 no_build_when_images_cached false
