@@ -176,7 +176,7 @@ for (const bin of pgBins()) {
                 const citations = message.citations?.length
                   ? await repo().createCitations(message.citations.map((data) => ({ ...data })) as never)
                   : [];
-                await repo().appendMessages(session._id, orgId, [
+                const [row] = await repo().appendMessages(session._id, orgId, [
                   {
                     messageType: message.messageType,
                     content: message.content,
@@ -186,6 +186,11 @@ for (const bin of pgBins()) {
                     ...(message.label !== undefined ? { label: message.label } : {}),
                   } as unknown as NewMessage,
                 ]);
+                if (message.failedTryActed)
+                  await repo().patchTurnSession(session._id, orgId, {
+                    lastActivityAt: 1,
+                    appendError: { message: 'It failed.', errorType: 'interrupted', messageId: String(row?._id), metadata: new Map([['ranAction', true]]) },
+                  });
               }
               return session._id;
             }),
@@ -228,6 +233,7 @@ for (const bin of pgBins()) {
             return rows.map(({ dto }): StoredMessage => ({
               ...(dto.createdAt !== undefined ? { saidAt: new Date(dto.createdAt).getTime() } : {}),
               ...partAuthorOf(dto.metadata),
+              ranAction: (dto.metadata as Record<string, unknown> | undefined)?.['ranAction'],
               messageType: dto.messageType,
               content: dto.content,
               senderId: dto.senderId ?? null,

@@ -4241,6 +4241,7 @@ interface ForkTarget {
   copyArtifacts: ArtifactCopier;
   /** Removes the artifacts copied under a fork that could not be created. */
   discardArtifacts: (forkId: string) => Promise<void>;
+  runJournal: ConversationTurnDeps['runJournal'];
 }
 
 const FORK_ARTIFACT_COPY_BATCH = 50;
@@ -4374,6 +4375,7 @@ const runFork = async (
         artifacts,
         rowFilter,
         callerIdentityOf(req),
+        target.runJournal?.(),
       ),
     );
     // After the commit: a redaction that cleared the source after the copy read it. A fork whose repair failed is
@@ -4445,7 +4447,7 @@ const runFork = async (
  * a fork of the room never copies them.
  */
 export const forkConversation =
-  (appConfig: AppConfig) =>
+  (appConfig: AppConfig, runJournal?: ConversationTurnDeps['runJournal']) =>
   (
     req: AuthenticatedUserRequest,
     res: Response,
@@ -4454,6 +4456,7 @@ export const forkConversation =
     runFork(req, res, next, {
       label: 'conversation',
       fields: { sessionType: 'chat' },
+      runJournal,
       copyArtifacts: forkArtifactCopier(appConfig, req),
       discardArtifacts: (forkId) =>
         deleteConversationArtifacts(appConfig, forkId, req),
@@ -4463,7 +4466,7 @@ export const forkConversation =
 
 /** Guarded as `forkConversation` is. */
 export const forkAgentConversation =
-  (appConfig: AppConfig) =>
+  (appConfig: AppConfig, runJournal?: ConversationTurnDeps['runJournal']) =>
   async (
     req: AuthenticatedUserRequest,
     res: Response,
@@ -4477,6 +4480,7 @@ export const forkAgentConversation =
     await runFork(req, res, next, {
       label: 'agent conversation',
       fields: { sessionType: 'agent', agentKey },
+      runJournal,
       copyArtifacts: forkArtifactCopier(appConfig, req),
       discardArtifacts: (forkId) =>
         deleteConversationArtifacts(appConfig, forkId, req),

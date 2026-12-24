@@ -3,6 +3,7 @@ import {
   getConversationRepository,
   type NewCitation,
   type NewMessage,
+  type ChatSessionDto,
 } from '../../conversation';
 import type { Tx } from '../../uow';
 import { parseTurnLabel } from '../../../../modules/agent-harness/domain/turn-labels';
@@ -27,6 +28,10 @@ import {
   ForkResult,
   ForkSourceMessage,
 } from '../../../../modules/agent-harness/domain/session-forks';
+import {
+  withFailedTries,
+  type StoredAnswer,
+} from '../../../../modules/agent-harness/domain/started-actions';
 import { EMPTY_LEDGER } from '../../../../modules/agent-harness/domain/session-import';
 import { SessionExecutionScope } from '../../../../modules/agent-harness/ports/chat-session-repository';
 import {
@@ -97,7 +102,11 @@ export const copiedAt = (fields: {
     ? { createdAt: new Date(fields.createdAt) }
     : {};
 
-export function sourceMessage(message: Json): ForkSourceMessage {
+/** `failures`: the chat's stored ones, which tell of tries to generate an answer again. */
+export function sourceMessage(
+  message: Json,
+  failures: ChatSessionDto['conversationErrors'],
+): ForkSourceMessage {
   const fields: Json = {};
   for (const field of COPIED_FIELDS) {
     if (message[field] !== undefined && message[field] !== null) {
@@ -139,6 +148,12 @@ export function sourceMessage(message: Json): ForkSourceMessage {
     citations,
     fields: fields,
     label: parseTurnLabel(message['label']),
+    ...(message['messageType'] === 'bot_response' && {
+      stored: withFailedTries(
+        message as unknown as StoredAnswer & { _id: unknown },
+        failures,
+      ),
+    }),
   };
 }
 
@@ -215,7 +230,7 @@ export class HarnessSessionForkStore implements SessionForkStore<Tx> {
         : EXCLUDE_AGENT),
     })
       .select(
-        'userId isShared sharedWith title modelInfo agentKey +harnessVersion',
+        'userId isShared sharedWith title modelInfo agentKey conversationErrors +harnessVersion',
       )
       .read('primary')
       .lean<
@@ -224,6 +239,7 @@ export class HarnessSessionForkStore implements SessionForkStore<Tx> {
           modelInfo?: Json;
           agentKey?: string;
           harnessVersion?: string;
+          conversationErrors?: ChatSessionDto['conversationErrors'];
         }
       >();
     if (session === null) return null;
@@ -247,7 +263,9 @@ export class HarnessSessionForkStore implements SessionForkStore<Tx> {
       title: session.title ?? '',
       modelInfo: isObject(session.modelInfo) ? session.modelInfo : null,
       durable: session.harnessVersion === 'durable-v1',
-      messages: messages.map(sourceMessage),
+      messages: messages.map((message) =>
+        sourceMessage(message, session.conversationErrors),
+      ),
     };
   }
 

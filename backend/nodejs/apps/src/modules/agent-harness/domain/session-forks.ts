@@ -11,6 +11,7 @@ import { appliedFiltersFor } from '../../../libs/utils/applied-filters';
 import { splitQuotedSelection } from '../../../libs/utils/quoted-selection';
 import { FOREIGN_TURN_STUB, projectTurns } from './session-audience';
 import type { SessionRole } from './session-roles';
+import type { StoredAnswer } from './started-actions';
 import type { LabelledTurn, TurnLabel } from './turn-labels';
 import { PART_AUTHOR_FIELD } from './memory-parts';
 
@@ -62,6 +63,8 @@ export interface ForkSourceMessage {
   fields: ForkedMessageFields;
   /** A durable run's answer: its turn's label (P2.5a); absent: unlabelled. */
   label?: TurnLabel | null;
+  /** An answer as it is asked whether it ran an action, which its copy has to tell. Never copied. */
+  stored?: StoredAnswer;
 }
 
 export interface ForkedMessage {

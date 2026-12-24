@@ -12,6 +12,7 @@ import mongoose, { ClientSession, Model, Types } from 'mongoose';
 import { ChatSession } from '../../../src/modules/enterprise_search/schema/chat.session.schema';
 import { ChatSessionMessage } from '../../../src/modules/enterprise_search/schema/chat.session.message.schema';
 import Citation from '../../../src/modules/enterprise_search/schema/citation.schema';
+import { getConversationRepository } from '../../../src/libs/repositories/conversation';
 import { HarnessSessionForkStore } from '../../../src/libs/repositories/agent-harness/session-forks/mongo';
 import { HarnessHistorySource } from '../../../src/libs/repositories/agent-harness/history-source/mongo';
 import { HarnessConversationEraser } from '../../../src/libs/repositories/agent-harness/conversation-eraser/mongo';
@@ -161,7 +162,7 @@ function mongoForkBackend(): MongoForkBackend {
       for (const message of conversation.messages) {
         const citations = message.citations?.length ? await Citation.create(message.citations.map((data) => ({ ...data }))) : [];
         seq += 1;
-        await ChatSessionMessage.create({
+        const row = await ChatSessionMessage.create({
           sessionId,
           orgId: oid(conversation.orgId),
           seq,
@@ -172,6 +173,11 @@ function mongoForkBackend(): MongoForkBackend {
           ...(message.extra ?? {}),
           ...(message.label !== undefined ? { label: message.label } : {}),
         });
+        if (message.failedTryActed)
+          await getConversationRepository().patchTurnSession(sessionId.toString(), conversation.orgId, {
+            lastActivityAt: 1,
+            appendError: { message: 'It failed.', errorType: 'interrupted', messageId: String(row._id), metadata: new Map([['ranAction', true]]) },
+          });
       }
       await ChatSession.updateOne({ _id: sessionId }, { $set: { nextSeq: seq } });
       return sessionId.toString();
@@ -205,6 +211,7 @@ function mongoForkBackend(): MongoForkBackend {
         (message): StoredMessage => ({
           ...(message['createdAt'] instanceof Date ? { saidAt: message['createdAt'].getTime() } : {}),
           ...partAuthorOf(message['metadata']),
+          ranAction: (message['metadata'] as Record<string, unknown> | undefined)?.['ranAction'],
           messageType: String(message['messageType']),
           content: String(message['content']),
           senderId: message['senderId'] ? String(message['senderId'] as Types.ObjectId | string) : null,

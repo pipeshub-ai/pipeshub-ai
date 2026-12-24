@@ -972,7 +972,7 @@ export function createConversationalRouter(container: Container): Router {
     requireScopes(OAuthScopeNames.CONVERSATION_CHAT),
     ValidationMiddleware.validate(forkConversationParamsSchema),
     guards.authorize('fork', 'chat'),
-    forkConversation(appConfig),
+    forkConversation(appConfig, turnDeps.runJournal),
   );
 
   /**
@@ -1590,7 +1590,7 @@ export function createAgentConversationalRouter(container: Container): Router {
     requireScopes(OAuthScopeNames.AGENT_EXECUTE),
     ValidationMiddleware.validate(forkAgentConversationParamsSchema),
     guards.authorize('fork', 'agent'),
-    forkAgentConversation(appConfig),
+    forkAgentConversation(appConfig, turnDeps.runJournal),
   );
 
   /**

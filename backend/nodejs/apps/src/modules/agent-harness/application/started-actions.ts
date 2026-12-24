@@ -13,6 +13,7 @@ import {
   STARTED_ACTION_EVENTS,
   type StoredAnswer,
   type StoredStep,
+  type ToldAction,
 } from '../domain/started-actions';
 import { spawnedChildren } from '../domain/turn-labels';
 import type { JournalStore } from '../ports/journal-store';
@@ -100,8 +101,8 @@ async function runStartedAction<Tx>(
 /**
  * Refuses to generate an answer again that already carried out an action: the new run could carry it out a second time,
  * and the answer that tells of the first would be gone. Both ways in ask here before they touch the stored answer. By
- * the answer's own steps, by failed tries since that left it in place, and for an answer the harness wrote by its run's journal, which also speaks for answers
- * stored before their steps said it. A journal of such a run that is erased, gone or cannot be read refuses too.
+ * the answer's own steps, by failed tries since that left it in place, by what a copy was told, and for an answer
+ * the harness wrote by its run's journal, which also speaks for answers stored before their steps said it. A journal of such a run that is erased, gone or cannot be read refuses too.
  */
 export async function refuseRepeatedAction<Tx>(
   journal: ActionJournal<Tx> | undefined,
@@ -109,10 +110,15 @@ export async function refuseRepeatedAction<Tx>(
   answer: StoredAnswer,
   tx?: Tx,
 ): Promise<void> {
-  let repeats = answer.actedSince === true || ranApprovedCall(answer.parts);
+  const told = answer.metadata?.ranAction;
+  let repeats =
+    answer.actedSince === true ||
+    told === 'yes' ||
+    ranApprovedCall(answer.parts);
   const runId = answer.runId ?? '';
-  if (!repeats && runId !== '') {
+  if (!repeats && (runId !== '' || told === 'unknown')) {
     try {
+      if (told === 'unknown') throw new Error('Nobody could say at its copy');
       if (journal === undefined) throw new Error('No run can be asked for');
       if (await journal.hasRun(orgId, runId, tx)) {
         if (journal.readRun === undefined)
@@ -134,5 +140,25 @@ export async function refuseRepeatedAction<Tx>(
     throw new BadRequestError(
       'This reply ran an action. Regenerating it could run that action again, so ask again instead.',
     );
+  }
+}
+
+/**
+ * What the copy of `answer` in another chat has to tell (`withToldAction`), asked in the chat it leaves: undefined when
+ * it ran no action.
+ */
+export async function actionToldToCopy<Tx>(
+  journal: ActionJournal<Tx> | undefined,
+  orgId: string,
+  answer: StoredAnswer,
+  tx?: Tx,
+): Promise<ToldAction | undefined> {
+  try {
+    await refuseRepeatedAction(journal, orgId, answer, tx);
+    return undefined;
+  } catch (error) {
+    if (error instanceof BadRequestError) return 'yes';
+    if (error instanceof ConflictError) return 'unknown';
+    throw error;
   }
 }

@@ -76,6 +76,8 @@ export const shapeMessageMetadata = (v: unknown): Obj | null =>
       'aiTransactionId',
       // A turn of another member copied into a fork: who said it, for the memory parts registry only.
       'partAuthorId',
+      // An answer copied from another chat: whether it ran an action there.
+      'ranAction',
     ]),
   ) ?? null;
 

@@ -130,6 +130,8 @@ export interface SeedMessage {
   extra?: Record<string, unknown>;
   /** A durable run's answer: its turn's label (P2.5a). */
   label?: TurnLabel;
+  /** A try to generate this answer again carried out an action and failed; the chat's stored failure says so. */
+  failedTryActed?: true;
 }
 
 export interface SeedConversation {
@@ -171,6 +173,8 @@ export interface StoredMessage {
   saidAt?: number;
   /** The author the parts registry reads for a copied turn of another member (`metadata.partAuthorId`), if stored. */
   partAuthorId?: string;
+  /** What a copied answer tells of an action it ran (`metadata.ranAction`). */
+  ranAction?: unknown;
 }
 
 export interface ForkBackend<Tx> {
@@ -499,6 +503,56 @@ export function describeSessionForkContract<Tx>(
       // The source is as it was.
       expect((await world.backend.conversation(s.sessionId))?.shares).to.equal(2);
       expect(await world.backend.messages(s.sessionId)).to.have.length(7);
+    });
+
+    it('a copied answer tells whether it ran an action: the copy names no run and holds no failed try', async () => {
+      const orgId = world.backend.newId();
+      const [ownerId, other] = [world.backend.newId(), world.backend.newId()];
+      const answers: Array<[said: string, extra: Record<string, unknown>, failedTryActed?: true]> = [
+        ['by its steps', { parts: [{ type: 'tool_call', approved: true, toolName: 'SECRET-TOOL' }] }],
+        ['by its run', { runId: 'run-acted' }],
+        ['by a failed try', {}, true],
+        ['its run cannot be read', { runId: 'run-unreadable' }],
+        ['its run only read', { runId: 'run-read' }],
+        ['of the chat loop', { runId: 'not-a-harness-run' }],
+        ['somebody else ran it', { runId: 'run-acted', requestedBy: other }],
+      ];
+      const sessionId = await world.backend.seed({
+        orgId,
+        ownerId,
+        shares: [[other, 'write']],
+        title: 'Actions',
+        messages: answers.flatMap(([content, extra, failedTryActed]) => [
+          { messageType: 'user_query', senderId: extra['requestedBy'] ? other : null, content: `q: ${content}` },
+          { messageType: 'bot_response', senderId: extra['requestedBy'] ? other : null, content, extra, ...(failedTryActed && { failedTryActed }) },
+        ]),
+      });
+      const event = (type: string, data: Record<string, unknown>) => ({ type, data, seq: 1 }) as unknown as JournalEvent;
+      const outcome = await world
+        .service({
+          actions: {
+            hasRun: (_org, runId) => Promise.resolve(runId !== 'not-a-harness-run'),
+            readRun: (_org, runId) =>
+              runId === 'run-unreadable'
+                ? Promise.reject(new Error('the journal is down'))
+                : Promise.resolve([
+                    event('run.admitted', {}),
+                    event('tool.intent', { invocationId: 't', toolId: 'jira@default/create_issue', effect: runId === 'run-acted' ? 'write' : 'read' }),
+                  ]),
+          },
+        })
+        .fork({ orgId, sessionId, actorId: ownerId, authorization: 'Bearer o', requestKey: 'k-actions' });
+      const copies = (await world.backend.messages(outcome.sessionId)).filter((m) => m.messageType === 'bot_response');
+      expect(copies.map((m) => [m.content, m.ranAction])).to.deep.equal([
+        ['by its steps', 'yes'],
+        ['by its run', 'yes'],
+        ['by a failed try', 'yes'],
+        ['its run cannot be read', 'unknown'],
+        ['its run only read', undefined],
+        ['of the chat loop', undefined],
+        [FOREIGN_TURN_STUB, undefined],
+      ]);
+      expect(JSON.stringify(copies)).to.not.match(/SECRET-TOOL|create_issue|run-/);
     });
 
     it('FK-4: a non-owner\'s citations are checked with their credential; readable ones copied as new documents', async () => {

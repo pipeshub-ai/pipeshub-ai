@@ -278,6 +278,8 @@ const chatSessionMessageSchema = new Schema<IChatSessionMessageDocument>(
       aiTransactionId: { type: String },
       // A turn of another member copied into a fork: who said it, for the memory parts registry only.
       partAuthorId: { type: String },
+      // An answer copied from another chat: whether it ran an action there (`ToldAction`).
+      ranAction: { type: String, enum: ['yes', 'unknown'] },
     },
     modelInfo: {
       modelKey: { type: String },

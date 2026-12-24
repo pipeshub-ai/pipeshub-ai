@@ -252,6 +252,7 @@ function memoryBackend(): ForkBackend<InMemoryForkTx> {
           fields: typeof m.extra?.['confidence'] === 'string' ? { confidence: m.extra['confidence'] } : {},
           ...(m.extra !== undefined ? { extra: m.extra } : {}),
           ...(m.label !== undefined ? { label: m.label } : {}),
+          ...(m.messageType === 'bot_response' ? { stored: { ...m.extra, ...(m.failedTryActed && { actedSince: true }) } } : {}),
         })),
       });
       return Promise.resolve(sessionId);
@@ -290,6 +291,7 @@ function memoryBackend(): ForkBackend<InMemoryForkTx> {
             content: m.content,
             senderId: m.senderId,
             foreignTurn: m.foreignTurn === true,
+            ranAction: m.fields.metadata?.['ranAction'],
             copied: m.copied === true,
             citations: m.citations.map((c) => ({ citationId: c.citationId, data: store.citations.get(c.citationId) ?? null })),
             fields: [

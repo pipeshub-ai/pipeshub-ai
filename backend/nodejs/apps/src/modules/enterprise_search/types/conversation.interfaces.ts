@@ -86,6 +86,8 @@ interface IMessageMetadata {
   reason?: string;
   /** A turn of another member copied into a fork: who said it, for the memory parts registry only. */
   partAuthorId?: string;
+  /** An answer copied from another chat: whether it ran an action there. */
+  ranAction?: 'yes' | 'unknown';
 }
 
 // Reference data item for follow-up queries (stores IDs that were in the response)

@@ -20,10 +20,30 @@ export interface StoredAnswer {
   askedBy?: string;
   /** A failed try to generate it again, which left it as it was, carried out an action (`withFailedTries`). */
   actedSince?: boolean;
+  /** Of an answer copied from another chat: what that chat knew of its actions (`withToldAction`). */
+  metadata?: { ranAction?: ToldAction } | null;
 }
 
-/** In the metadata of a chat's stored failure: the try to generate its message again carried out an action first. */
+/** What a copied answer tells: that it ran an action, or that nobody could say when it was copied. */
+export type ToldAction = 'yes' | 'unknown';
+
+/**
+ * In the metadata of a chat's stored failure: the try to generate its message again carried out an action first. In
+ * that of a copied answer: a `ToldAction`.
+ */
 export const RAN_ACTION = 'ranAction';
+
+/**
+ * The copy of an answer with what its own chat knew of its actions. A copy names no run, and the failed tries stay
+ * behind. It says only that there was an action, never which.
+ */
+export const withToldAction = <T extends { metadata?: object | null }>(
+  copy: T,
+  told: ToldAction | undefined,
+): T =>
+  told === undefined
+    ? copy
+    : { ...copy, metadata: { ...copy.metadata, [RAN_ACTION]: told } };
 
 /** A chat's stored failure, as far as it tells of an action. */
 interface StoredFailure {

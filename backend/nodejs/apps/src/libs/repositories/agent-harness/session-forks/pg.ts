@@ -103,7 +103,10 @@ export class PgHarnessSessionForkStore implements SessionForkStore<Tx> {
           : null,
         durable: sessionIs.durable(row),
         messages: messages.map((message) =>
-          sourceMessage(message.dto as unknown as Record<string, unknown>),
+          sourceMessage(
+            message.dto as unknown as Record<string, unknown>,
+            row.session.conversationErrors,
+          ),
         ),
       };
     });
