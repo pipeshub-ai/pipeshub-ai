@@ -13,7 +13,11 @@ import pytest
 
 from app.config.constants.arangodb import Connectors, MimeTypes, OriginTypes
 from app.connectors.core.registry.connector_builder import ConnectorScope
-from app.connectors.core.registry.folder_scope import listed_record_ids
+from app.connectors.core.registry.folder_scope import (
+    AwaitsItsMarker,
+    listed_record_ids,
+    marker_may_follow,
+)
 from app.connectors.sources.s3.base_connector import (
     get_folder_path_segments_from_key,
     get_parent_path_from_key,
@@ -559,12 +563,25 @@ class TestS3EmptyPathSegments:
         assert ("bucket/d/" in saved) is not resumed
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        "case", ["key-sorts-first", "slashed-marker", "resumed", "resumed-slashed-marker", "folder-stored",
-                 "in-order-key", "marker-listed", "marker-gone", "slashed-marker-listed-first"])
-    async def test_a_parent_waits_for_its_markers_record_to_move_there(self, s3_connector, case) -> None:
-        # "/d//" lists before "d/": "bucket/d" written for it would stand where "d/"'s record at "bucket/d/" moves.
-        stored = {"bucket/d/": _stored_record("legacy-d", "bucket/d/", "bucket/e")}
+    @pytest.mark.parametrize(("case", "folder", "key", "outcome"), [
+        # "/d//" lists before "d/": "bucket/d" written for it would stand where "d/"'s record moves.
+        ("key-sorts-first", "d", "/d//", "waits-for-the-listing"),
+        # "/d/" (the record's ID drops the slash) lists after "//d//".
+        ("slashed-marker-follows", "d", "//d//", "waits-for-the-listing"),
+        # "/!d/" lists after "!d/x.txt": "!" sorts before "/".
+        ("name-sorting-before-a-slash", "!d", "!d/x.txt", "waits-for-the-listing"),
+        ("resumed", "d", "d/x.txt", "fails"),
+        ("marker-failed", "d", None, "fails"),
+        ("folder-stored", "d", "/d//", "written"),
+        # "d/" and any "/d/" list before "d/x.txt": passed and not saved, the marker is gone.
+        ("in-order-key", "d", "d/x.txt", "written"),
+        ("marker-listed", "d", "/d//", "written"),
+        # The listing has listed every key: a marker it did not reach is gone.
+        ("listing-complete", "d", None, "written"),
+    ])
+    async def test_a_parent_waits_for_its_markers_record_to_move_there(
+            self, s3_connector, case, folder, key, outcome) -> None:
+        stored = {f"bucket/{folder}/": _stored_record("legacy-d", f"bucket/{folder}/", "bucket/e")}
         if case == "folder-stored":
             stored["bucket/d"] = _stored_record("d", "bucket/d", None)
         processor = s3_connector.data_entities_processor
@@ -575,31 +592,43 @@ class TestS3EmptyPathSegments:
             s3_connector._resumed_buckets.add("bucket")
         if case == "marker-listed":
             s3_connector._listed_marker_ids.add("bucket/d")
-        # The marker whose record is at "bucket/d/": "d/", or "/d/" (its ID drops leading slashes),
-        # unless deleted, which no later listing can undo.
-        in_bucket = {"slashed-marker": "/d/", "resumed-slashed-marker": "/d/", "slashed-marker-listed-first": "/d/",
-                     "marker-gone": None}.get(case, "d/")
-        s3_connector._key_in_bucket = AsyncMock(side_effect=lambda _, k: k == in_bucket)
-        if case == "resumed-slashed-marker":
-            s3_connector._resumed_buckets.add("bucket")
-        key = {"in-order-key": "d/x.txt", "resumed": "d/x.txt", "resumed-slashed-marker": "d/x.txt",
-               "slashed-marker": "//d//", "slashed-marker-listed-first": "/d//"}.get(case, "/d//")
+        if case == "marker-failed":
+            s3_connector._seen_marker_folders.add("bucket/d")
 
-        if case in ("key-sorts-first", "slashed-marker", "resumed", "resumed-slashed-marker"):
-            with pytest.raises(RuntimeError):
-                await s3_connector._ensure_parent_folders_exist("bucket", ["d"], key)
-            processor.on_new_records.assert_not_awaited()
-        else:
-            await s3_connector._ensure_parent_folders_exist("bucket", ["d"], key)
+        if outcome == "written":
+            await s3_connector._ensure_parent_folders_exist("bucket", [folder], key)
             processor.on_new_records.assert_awaited_once()
+            return
+        with pytest.raises(AwaitsItsMarker if outcome == "waits-for-the-listing" else RuntimeError) as raised:
+            await s3_connector._ensure_parent_folders_exist("bucket", [folder], key)
+        assert isinstance(raised.value, AwaitsItsMarker) is (outcome == "waits-for-the-listing")
+        processor.on_new_records.assert_not_awaited()
+
+    @pytest.mark.parametrize(("prefix", "folder", "key", "follows"), [
+        ("", "d", "/d//", True),
+        ("", "d", "//d//", True),
+        ("", "d", "d/x", False),
+        ("", "d", "/d/x", True),  # "d/" lists after it
+        ("", "!d", "!d/x", True),
+        ("", "!d", "/!d/x", True),
+        ("a/", "a/b", "a/a.txt", True),
+        ("a/", "a/b", "a/c.txt", False),
+        ("a/b/", "a", "a/b/x", False),
+        ("/", "d", "/a", True),
+    ])
+    def test_marker_may_follow(self, prefix, folder, key, follows) -> None:
+        assert marker_may_follow(prefix, folder, key) is follows
 
     @pytest.mark.asyncio
-    async def test_a_file_record_at_a_markers_folder_id_stays(self, s3_connector) -> None:
+    @pytest.mark.parametrize("mime_type", ["application/pdf", MimeTypes.FOLDER.value])
+    async def test_a_file_record_at_a_markers_folder_id_stays(self, s3_connector, mime_type) -> None:
         # "report.pdf" and its marker "report.pdf/" share the ID "bucket/report.pdf".
-        stored_file = _stored_record("file", "bucket/report.pdf", "bucket/E", mime_type="application/pdf")
+        # A file can carry the folder MIME type as its content type; its revision is still its content's.
+        stored_file = _stored_record("file", "bucket/report.pdf", "bucket/E", mime_type=mime_type)
+        legacy = _stored_record("legacy", "bucket/report.pdf/", "bucket/x")
+        stored = {"bucket/report.pdf": stored_file, "bucket/report.pdf/": legacy}
         processor = s3_connector.data_entities_processor
-        processor.get_record_by_external_id = AsyncMock(
-            side_effect=lambda _, eid: stored_file if eid == "bucket/report.pdf" else None)
+        processor.get_record_by_external_id = AsyncMock(side_effect=lambda _, eid: stored.get(eid))
         processor.on_record_deleted = AsyncMock()
 
         record, _ = await s3_connector._process_s3_object({"Key": "report.pdf/", "ETag": '"e"', "Size": 0}, "bucket")

@@ -95,6 +95,28 @@ class TestAMarkerWhoseKeyListsBeforeAnotherMarkersFolder:
         assert db.deleted == []
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(("needs_it", "marker", "folder"), [
+        # "/d/" keeps "d/"'s ID ("bucket/d/": leading slashes drop) and lists after "//d//".
+        pytest.param("//d//", "/d/", "d", id="marker-with-a-leading-slash"),
+        # "/!d/" lists after "!d/x.txt": "!" sorts before "/".
+        pytest.param("!d/x.txt", "/!d/", "!d", id="name-sorting-before-a-slash"),
+    ])
+    async def test_a_marker_listed_after_a_key_that_needs_its_folder_moves_there_first(
+            self, connector, store, db, needs_it, marker, folder) -> None:
+        store.put(needs_it, "" if needs_it.endswith("/") else "x")
+        store.put(marker, "")
+        await connector.run_sync()
+        template = db.by_path()[path(folder)].id
+        legacy_copy(db, template, path(f"{folder}/"), "legacy", "legacy-content")
+        for record_id in [r.id for r in db.records.values() if r.id != "legacy"]:
+            del db.records[record_id]
+
+        await connector.run_sync()
+
+        assert db.by_path()[path(folder)].id == "legacy", "the marker's record moved to its folder, not left behind"
+        assert db.deleted == []
+
+    @pytest.mark.asyncio
     async def test_a_marker_gone_from_the_bucket_holds_nothing_back(self, connector, store, db) -> None:
         # "d/" was deleted before the upgrade: no listing reaches it, so "/d//" must not wait for it.
         store.put("/d//", "")

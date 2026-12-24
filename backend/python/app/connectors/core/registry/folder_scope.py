@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, NamedTuple
 
+from app.config.constants.arangodb import MimeTypes
 from app.connectors.core.registry.filters import (
     Filter,
     FilterCollection,
@@ -878,19 +879,42 @@ async def occupant_awaits_its_marker(
     return own is None or own.external_revision_id != folder_marker_revision(bucket_name, key)
 
 
-# The most leading slashes a resumed listing checks a folder's marker key for: it cannot tell
-# which it has passed. Keys with more are left to the next listing from the start.
-RESUMED_MARKER_SLASHES = 3
+def is_folder_record(record: Record) -> bool:
+    """Whether a stored object-store record is a folder's.
 
-
-def marker_spellings(folder_path: str, slashes: int) -> list[str]:
-    """The keys of the folder ``folder_path``'s marker with up to ``slashes`` leading slashes.
-
-    A legacy marker's ID drops its key's leading slashes (the key "/d/" had the ID "bucket/d/"), so
-    any of these may be the one that record stands for. In a listing, those with more slashes than
-    a key sort before it (for a path that starts with a character after "/").
+    The lookups return a base Record, without ``is_file``, and a file can carry the folder MIME
+    type as its content type. A folder's ID ends in "/" when its key's last segment is empty, and
+    its revision is otherwise its marker's ("bucket/d/|") or none; a file's is its content's.
     """
-    return [f"{'/' * n}{folder_path}/" for n in range(slashes + 1)]
+    if record.mime_type != MimeTypes.FOLDER.value:
+        return False
+    revision = record.external_revision_id or ""
+    return (record.external_record_id or "").endswith("/") or not revision or revision.endswith("|")
+
+
+class AwaitsItsMarker(RuntimeError):
+    """A folder an object needs waits for its marker, which the listing has yet to reach."""
+
+
+def marker_may_follow(prefix: str, folder_path: str, key: str) -> bool:
+    """Whether a listing of ``prefix`` that has reached ``key`` may still list a marker of the
+    folder ``folder_path``. Keys list in byte order.
+
+    The marker's key is any number of slashes and then ``folder_path/`` (its record's ID drops
+    the slashes). A prefix with more than slashes allows only the spelling it starts with. Under
+    any other, spellings with more slashes than ``key`` sort after it when the byte that follows
+    its slashes sorts before "/" ("!d/x" lists before "/!d/").
+    """
+    marker = f"{folder_path}/".encode()
+    at = key.encode()
+    lead = len(prefix) - len(prefix.lstrip("/"))
+    if prefix[lead:]:
+        spelling = b"/" * lead + marker
+        return spelling.startswith(prefix.encode()) and spelling > at
+    key_lead = len(at) - len(at.lstrip(b"/"))
+    if any(b"/" * n + marker > at for n in range(lead, key_lead + 1)):
+        return True
+    return len(at) == key_lead or at[key_lead] < ord("/")
 
 
 async def marker_record_yet_to_move_to(
