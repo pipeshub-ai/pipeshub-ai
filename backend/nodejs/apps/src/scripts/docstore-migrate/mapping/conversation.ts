@@ -480,8 +480,6 @@ export const citationVerifications: CollectionMapping = {
     },
     { col: 'version', path: 'version', type: 'bigint' },
   ],
-  // the object that holds the two policy columns' fields
-  censusKnown: ['policy'],
   derived: [],
 };
 

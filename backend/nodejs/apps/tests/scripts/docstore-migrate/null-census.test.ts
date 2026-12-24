@@ -16,7 +16,7 @@ import { foldTimeline } from '../../../src/modules/agent-harness/projection/time
 import { buildCompletion } from '../../../src/modules/agent-harness/projection/transcript';
 import { buildAIResponseMessage } from '../../../src/modules/enterprise_search/utils/utils';
 import type { IAIResponse } from '../../../src/modules/enterprise_search/types/conversation.interfaces';
-import { Census, isKnown, judgeCensus, knownPaths } from '../../../src/scripts/docstore-migrate/census';
+import { Census, judgeCensus } from '../../../src/scripts/docstore-migrate/census';
 import { MAPPINGS } from '../../../src/scripts/docstore-migrate/mapping';
 import { SourceReport, prepareSource } from '../../../src/scripts/docstore-migrate/source';
 
@@ -90,14 +90,25 @@ describe('R48MIGFIX-1: stored nulls and the migration census', () => {
 
 describe('the path census knows the object around a nested field', () => {
   // the census meets `policy` as a path of its own before it meets `policy.mode`: an unknown one refuses the whole migration
+  const unmapped = (m: (typeof MAPPINGS)[number], doc: Record<string, unknown>): string[] => {
+    const c = new Census();
+    c.add(doc as never);
+    return judgeCensus(m, c).filter((f) => f.kind === 'unmapped_path').map((f) => `${m.collection}.${f.path}`);
+  };
+  const nested = MAPPINGS.flatMap((m) => m.fields.filter((f) => f.path.includes('.')).map((f) => ({ m, path: f.path.split('.') })));
+
   it('every object that holds a mapped field is known', () => {
-    const unknown = MAPPINGS.flatMap((m) =>
-      m.fields
-        .filter((f) => f.path.includes('.'))
-        .map((f) => f.path.slice(0, f.path.lastIndexOf('.')))
-        .filter((parent) => !isKnown(knownPaths(m), parent))
-        .map((parent) => `${m.collection}.${parent}`),
-    );
-    expect([...new Set(unknown)]).to.deep.equal([]);
+    expect(nested).to.not.have.length(0);
+    for (const { m, path } of nested) {
+      const doc = path.reduceRight<unknown>((value, key) => ({ [key]: value }), 'x') as Record<string, unknown>;
+      expect(unmapped(m, doc)).to.deep.equal([]);
+    }
+  });
+
+  it('a value that is no object is not, for no column holds it', () => {
+    const m = { collection: 'c', fields: [{ col: 'mode', path: 'policy.mode', type: 'text' }] } as unknown as (typeof MAPPINGS)[number];
+    for (const policy of ['strict', 1, null, [{ mode: 'x' }]]) expect(unmapped(m, { policy }), JSON.stringify(policy)).to.include('c.policy');
+    expect(unmapped(m, { policy: { mode: 'x' } })).to.deep.equal([]);
+    expect(unmapped(m, { policy: { mode: 'x', other: 1 } })).to.deep.equal(['c.policy.other']);
   });
 });
