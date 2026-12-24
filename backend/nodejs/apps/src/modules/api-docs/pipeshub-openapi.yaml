@@ -41967,12 +41967,23 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: |
+            The connectors service refused the server's own token when the user's access to project files was to
+            end. The user was not deleted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '503':
           description: |
             The deletion could not be recorded, so the user was not deleted. Safe to retry:
             "We couldn't delete this user just now. They are still a member; please try
             again in a moment." If the write timed out it may still have been saved, in
             which case the user's existing sessions have ended and they sign in again.
+
+            Also when the user's access to project files could not be ended: "We couldn't update this person's
+            access to project files just now. Please try again in a moment." The user was not deleted.
           content:
             application/json:
               schema:
@@ -42717,7 +42728,8 @@ paths:
         '502':
           description: |
             The email settings could not be read (`smtpConfigCheck`): the configuration service failed or
-            refused the server's own token.
+            refused the server's own token. Also when the connectors service refused that token as a removed
+            account was to be restored; no account was restored then.
           content:
             application/json:
               schema:
@@ -42725,6 +42737,9 @@ paths:
         '503':
           description: |
             The configuration service is unavailable while the email settings are read (`smtpConfigCheck`, with `Retry-After`).
+
+            The access of a removed account to project files could not be checked: "We couldn't update this person's
+            access to project files just now. Please try again in a moment." No account was restored.
 
             On a MongoDB without a replica set, where admin-role changes take turns: "Another administrator change
             for this organisation is in progress. Try again in a moment." No account was restored, created or

@@ -15,7 +15,9 @@ from app.services.principal_lifecycle.project_access import end_project_file_acc
 from app.services.principal_lifecycle.user_handover import (
     give_back_handover,
     handover_key,
+    record_handover,
 )
+from app.services.principal_lifecycle.user_transfer import transfer_user_ownership
 from tests.unit.services.principal_lifecycle.support import FakeGraph, FakeKv
 
 ORG = "org-1"
@@ -152,6 +154,58 @@ async def test_a_restore_does_not_give_back_a_project_collection_they_only_creat
     assert g.edge("userAppRelation", "users", "uk", "apps", "opened-first") is None
     for kb in ("owned", "shared"):
         assert g.edge("permission", "users", "uk", "apps", kb)["role"] == "OWNER"
+
+
+async def _hand_over(g: Graph, kv: FakeKv) -> None:
+    async def record(items: list[dict]) -> None:
+        await record_handover(g, kv, ORG, "u1", heir_user_id="heir", heir_key="hk", items=items)
+
+    await transfer_user_ownership(g, ORG, user_key="uk", user_id="u1", heir_user_id="heir", record=record)
+
+
+def _with_heir() -> Graph:
+    g = _world()
+    g.put("users", "hk", userId="heir", orgId=ORG, isActive=True)
+    g.docs["apps"]["shared"]["createdBy"] = "u1"
+    for kb in ("opened-first", "owned", "shared"):
+        g.docs["apps"][kb].update(name=kb, updatedAtTimestamp=5)
+    return g
+
+
+async def test_a_removal_recorded_after_the_restore_was_asked_for_gives_back_no_more() -> None:
+    """The removal's event is handled later than the restore's request: nothing is recorded yet when it is asked."""
+    g, kv = _with_heir(), FakeKv({})
+    await end_project_file_access(g, kv, ORG, "u1", keep=["owned"], restore=False)
+    await end_project_file_access(g, kv, ORG, "u1", keep=["owned"], restore=True)
+    await _hand_over(g, kv)
+
+    assert await give_back_handover(g, kv, ORG, "u1", "uk") == 2
+
+    assert g.docs["apps"]["opened-first"]["createdBy"] == "heir"
+    assert g.edge("permission", "users", "uk", "apps", "opened-first") is None
+    assert g.edge("userAppRelation", "users", "uk", "apps", "opened-first") is None
+    for kb in ("owned", "shared"):
+        assert g.edge("permission", "users", "uk", "apps", kb)["role"] == "OWNER"
+
+
+async def test_the_last_restore_decides_also_for_a_removal_recorded_after_an_earlier_one_was_given_back() -> None:
+    """Removed and restored twice, with the events of both handled after the second request."""
+    g, kv = _with_heir(), FakeKv({})
+    await end_project_file_access(g, kv, ORG, "u1", keep=["owned", "opened-first"], restore=True)
+    await end_project_file_access(g, kv, ORG, "u1", keep=["owned"], restore=True)
+    for given in (2, 2):
+        await _hand_over(g, kv)
+        assert await give_back_handover(g, kv, ORG, "u1", "uk") == given
+        assert g.edge("permission", "users", "uk", "apps", "opened-first") is None
+        assert g.edge("permission", "users", "uk", "apps", "owned")["role"] == "OWNER"
+
+
+async def test_a_restore_that_names_no_collections_gives_back_what_was_recorded() -> None:
+    """Asked by a Node API from before the route."""
+    g, kv = _with_heir(), FakeKv({})
+    await _hand_over(g, kv)
+    assert await give_back_handover(g, kv, ORG, "u1", "uk") == 3
+    assert handover_key(ORG, "u1") not in kv.keys
 
 
 class TestTheRoute:

@@ -46,7 +46,7 @@ async def _admitted(world: tuple, who: str) -> bool:  # noqa: F811
 async def check_project_access_ends(world: tuple) -> None:  # noqa: F811
     graph, org_id, users, kb = world[:4]
     key, user_id = users["reader"]
-    kv = MagicMock(get_config=AsyncMock(return_value=None))
+    kv = MagicMock(update_config=AsyncMock(return_value=True))
 
     async def switch(who: str, *, active: bool) -> None:
         assert await graph.update_node(users[who][0], USERS, {"isActive": active})

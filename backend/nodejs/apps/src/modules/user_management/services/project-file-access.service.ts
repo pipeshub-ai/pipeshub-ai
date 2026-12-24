@@ -1,8 +1,12 @@
 import { AIServiceCommand } from '../../../libs/commands/ai_service/ai.service.command';
 import { HttpMethod } from '../../../libs/enums/http-methods.enum';
 import { TokenScopes } from '../../../libs/enums/token-scopes.enum';
+import { handleBackendError } from '../../../libs/errors/backend-error';
 import { withCause } from '../../../libs/errors/base.error';
-import { ServiceUnavailableError } from '../../../libs/errors/http.errors';
+import {
+  BadGatewayError,
+  ServiceUnavailableError,
+} from '../../../libs/errors/http.errors';
 import { markClientSafe } from '../../../libs/errors/reader-friendly';
 import {
   getProjectRepository,
@@ -103,12 +107,21 @@ export class ProjectFileAccessService {
         body: { userId, keep: [...new Set(keep)], restore },
         timeoutMs: TIMEOUT_MS,
       }).execute();
+      if (response.statusCode === 401 || response.statusCode === 403) {
+        throw handleBackendError(
+          response,
+          "update this person's access to project files",
+          { credential: 'service' },
+        );
+      }
       if (response.statusCode !== 200) {
         throw new Error(
           `Ending project file access answered ${String(response.statusCode)}`,
         );
       }
     } catch (error) {
+      // Our token was refused: trying again doesn't help.
+      if (error instanceof BadGatewayError) throw error;
       throw markClientSafe(
         withCause(
           new ServiceUnavailableError(PROJECT_FILE_ACCESS_NOT_ENDED),

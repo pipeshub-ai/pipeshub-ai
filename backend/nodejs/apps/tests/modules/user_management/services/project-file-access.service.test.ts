@@ -97,7 +97,7 @@ describe('ProjectFileAccessService', () => {
   });
 
   // 404: a connectors service from before the route.
-  for (const statusCode of [404, 403, 503]) {
+  for (const statusCode of [404, 500, 503]) {
     it(`a ${String(statusCode)} answer is a failure, never "nothing left"`, async () => {
       answer = { statusCode, data: { detail: 'Not Found' } };
       const failure = await failureOf(ProjectFileAccessService.endForRemoval(config, ORG, U));
@@ -106,6 +106,20 @@ describe('ProjectFileAccessService', () => {
       answer = { statusCode: 200, data: { closed: 0 } };
       await ProjectFileAccessService.endForRemoval(config, ORG, U);
       expect(calls).to.have.length(2);
+    });
+  }
+
+  for (const statusCode of [401, 403]) {
+    it(`a ${String(statusCode)} answer refuses our own token: 502, not the administrator's refusal`, async () => {
+      answer = { statusCode, data: { detail: 'Token lacks the scope' } };
+      for (const work of [
+        ProjectFileAccessService.endForRemoval(config, ORG, U),
+        ProjectFileAccessService.endForRestore(config, ORG, U, undefined),
+      ]) {
+        const failure = await failureOf(work);
+        expect(failure?.statusCode).to.equal(502);
+        expect(failure?.message).to.not.contain('scope');
+      }
     });
   }
 });
