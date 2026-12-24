@@ -7,6 +7,18 @@ import { ForcedStop, Stop, forcedEscape, readWord, takeDocsHold, trapSignals, wa
 import type { MigrationRuntime } from '../../../src/scripts/docstore-migrate/runtime'
 
 describe('docstore-migrate: the words of a held cut-over', () => {
+  // The signals below are emitted in this process. Another file of the same worker may have loaded the app, whose own handler
+  // shuts the process down: its handlers are off while these tests run.
+  const SIGNALS = ['SIGTERM', 'SIGINT'] as const
+  let others: Array<{ signal: (typeof SIGNALS)[number]; handlers: NodeJS.SignalsListener[] }> = []
+  before(() => {
+    others = SIGNALS.map((signal) => ({ signal, handlers: process.rawListeners(signal) as NodeJS.SignalsListener[] }))
+    for (const signal of SIGNALS) process.removeAllListeners(signal)
+  })
+  after(() => {
+    for (const { signal, handlers } of others) for (const handler of handlers) process.on(signal, handler)
+  })
+
   it('only an exact `flip <run job> <generation>` is a flip', () => {
     expect(readWord('flip 12 3')).to.deep.equal({ kind: 'flip', runJob: '12', gen: '3' })
     expect(readWord('flip 12 3\r')).to.deep.equal({ kind: 'flip', runJob: '12', gen: '3' })
