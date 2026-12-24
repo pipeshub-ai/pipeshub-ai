@@ -8,9 +8,11 @@ because node-pg reads ``sslmode`` differently.
   That decides the host (authority, ``?host=``, ``PGHOST``; every host of a list must be local) and the sslmode.
 * No ``sslmode`` in the URL means ``PGSSLMODE``, and without that ``prefer``, which falls back to plaintext. ``allow`` and
   ``prefer`` may connect without TLS, so they warn.
-* A URL whose target this module cannot work out with certainty (a service file, ``hostaddr``, an encoded separator, a parse
-  it cannot follow) is ``unknown`` and warns, because this is a warning and must fail toward warning. An explicit
-  ``sslmode=require``/``verify-ca``/``verify-full`` (TLS) or ``disable`` in the URL or ``PGSSLMODE`` always decides first.
+* One reading of the URL's parts (``_tokens``) serves every check. What drivers, or SQLAlchemy in front of them, read
+  differently is ``unknown`` and warns, whatever sslmode says: a service (the URL's or ``PGSERVICE``), a ``%`` in the host part
+  or in a query key, a stray ``@``, a repeated query key, a fragment. Only then does an explicit
+  ``sslmode=require``/``verify-ca``/``verify-full`` (TLS) or ``disable`` in the URL or ``PGSSLMODE`` decide. A target this
+  module does not model (``hostaddr``, a parse it cannot follow) is ``unknown`` too, unless that sslmode decided.
 * An explicit ``sslmode=disable`` is the URL's own choice: it is logged once at info, never as a warning.
 * ``PG_ALLOW_PLAINTEXT=1`` allows plaintext for every URL of the process, which is logged once.
 
@@ -23,8 +25,8 @@ import logging
 import os
 import re
 import threading
-from typing import TYPE_CHECKING, Literal
-from urllib.parse import parse_qs, unquote, urlsplit
+from typing import TYPE_CHECKING, Literal, NamedTuple
+from urllib.parse import parse_qs, parse_qsl, urlsplit
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -37,7 +39,11 @@ _TLS_MODES = ("require", "verify-ca", "verify-full")
 WARNING = ("%s may connect to a non-local PostgreSQL server without TLS; a later release will refuse it. Add ?sslmode=verify-full "
            "(with sslrootcert=<CA file> when the server's CA is private), add ?sslmode=disable to keep this connection in plaintext "
            "on a private network, or set PG_ALLOW_PLAINTEXT=1 for every connection")
-UNKNOWN = "%s: cannot tell whether this connection uses TLS; set sslmode=require (or sslmode=disable for an in-network server) to say so"
+UNKNOWN = ("%s: cannot tell whether this connection uses TLS; give the URL a plain host, no service and one sslmode=require "
+           "(or sslmode=disable for an in-network server)")
+# Every environment variable this module reads; the tests clear exactly these.
+ENV_VARS = ("PGHOST", "PGHOSTADDR", "PGSSLMODE", "PGSERVICE", "PG_ALLOW_PLAINTEXT")
+_SCHEME = re.compile(r"postgres(?:ql)?(?:\+\w+)?://", re.IGNORECASE)
 # Callers rebuild configs on every use; without this the same line repeats many times per process.
 _SEEN: set[tuple[str, str, str]] = set()
 _SEEN_LOCK = threading.Lock()
@@ -47,40 +53,54 @@ class _NotModelled(Exception):
     """The URL uses a form whose target this module does not work out (a service file, hostaddr, an encoded separator ...)."""
 
 
-def _stated_mode(url: str, env: Mapping[str, str]) -> str:
-    """The sslmode the URL (its last one, read loosely, so even a URL a driver rejects counts) or else PGSSLMODE names."""
-    query = url.partition("?")[2].partition("#")[0]
-    said = [unquote(v) for k, _, v in (p.partition("=") for p in query.split("&")) if k == "sslmode"]
-    return (said[-1] if said else env.get("PGSSLMODE", "")).lower()
+class _Url(NamedTuple):
+    hostspec: str            # the authority after its userinfo, split at the first "@" as asyncpg and libpq do
+    keys: list[str]          # the query keys as written, in order
+    query: dict[str, str]    # the query, decoded
+    odd: bool                # an "@" past the userinfo separator, or a fragment (libpq keeps "#" in the value)
 
 
-def _asyncpg_target(url: str, env: Mapping[str, str]) -> tuple[list[str], str]:
+def _tokens(url: str) -> _Url | None:
+    """The one reading of a URL's parts that every check shares, or None for what is not a PostgreSQL URL."""
+    m = _SCHEME.match(url)
+    if not m:
+        return None
+    rest, fragment, _ = url[m.end():].partition("#")
+    rest, _, query = rest.partition("?")
+    netloc = rest.partition("/")[0]
+    keys = [p.partition("=")[0] for p in query.split("&")] if query else []
+    return _Url(netloc.partition("@")[2] if "@" in netloc else netloc, keys, dict(parse_qsl(query, keep_blank_values=True)),
+                bool(fragment) or url.count("@") > ("@" in netloc))
+
+
+def _hidden(t: _Url, env: Mapping[str, str]) -> bool:
+    """True when drivers (or SQLAlchemy, which joins a repeated key) may resolve the target or sslmode differently, or a service
+    entry may name anything: then no sslmode settles it."""
+    return (t.odd or "%" in t.hostspec or any("%" in k for k in t.keys) or len(set(t.keys)) < len(t.keys)
+            or "service" in t.keys or bool(env.get("PGSERVICE")))
+
+
+def _asyncpg_target(url: str, t: _Url, env: Mapping[str, str]) -> tuple[list[str], str]:
     """The hosts and sslmode asyncpg (0.32) connects with: the authority host list, else ``?host=``, else ``PGHOST``, else its socket
-    directories and localhost; a repeated query parameter keeps its last value."""
-    parts = urlsplit(url)
-    query = {k: v[-1] for k, v in parse_qs(parts.query, strict_parsing=True).items()} if parts.query else {}
-    hostspec = parts.netloc.partition("@")[2] if "@" in parts.netloc else parts.netloc
-    if "%" in hostspec or "service" in query or env.get("PGSERVICE") or "hostaddr" in query:
+    directories and localhost."""
+    if t.keys:
+        parse_qs(urlsplit(url).query, strict_parsing=True)  # raises where asyncpg refuses the query
+    if "hostaddr" in t.query:
         raise _NotModelled
-    spec = hostspec or query.get("host") or env.get("PGHOST") or ""
+    spec = t.hostspec or t.query.get("host") or env.get("PGHOST") or ""
     hosts = [h[1:h.find("]")] if h.startswith("[") else h if h.startswith("/") else h.partition(":")[0]
              for h in (spec.split(",") if spec else ["/run/postgresql", "localhost"])]
-    return hosts, query.get("sslmode") or env.get("PGSSLMODE") or "prefer"
+    return hosts, t.query.get("sslmode") or env.get("PGSSLMODE") or "prefer"
 
 
-def _libpq_target(url: str, env: Mapping[str, str]) -> tuple[list[str], str]:
+def _libpq_target(url: str, _t: _Url, env: Mapping[str, str]) -> tuple[list[str], str]:
     """The hosts and sslmode libpq (the db tools, through psycopg) connects with, as libpq itself parses the URL."""
     from psycopg.conninfo import (
         conninfo_to_dict,  # the db tools only: the services connect with asyncpg
     )
 
-    netloc = urlsplit(url).netloc
-    query = url.partition("?")[2].partition("#")[0].split("&")
-    # SQLAlchemy joins a repeated host (libpq keeps the last); hostaddr pairs with host by position; a service entry can name anything
-    if "%" in netloc.partition("@")[2] or sum(p.startswith("host=") for p in query) > 1:
-        raise _NotModelled
     d = {k: str(v) for k, v in conninfo_to_dict(re.sub(r"^(postgres(?:ql)?)\+\w+://", r"\1://", url)).items()}
-    if d.get("service") or env.get("PGSERVICE") or d.get("hostaddr") or env.get("PGHOSTADDR"):
+    if d.get("hostaddr") or env.get("PGHOSTADDR"):  # hostaddr pairs with host by position
         raise _NotModelled
     spec = d.get("host") or env.get("PGHOST") or ""
     mode = d.get("sslmode") or ("require" if d.get("requiressl") == "1" else "") or env.get("PGSSLMODE") or "prefer"
@@ -92,14 +112,17 @@ Driver = Literal["asyncpg", "libpq"]
 
 def _resolve(url: str, env: Mapping[str, str] | None, driver: Driver) -> tuple[State, str] | None:
     env = os.environ if env is None else env
-    if not url.startswith(("postgresql://", "postgres://", "postgresql+", "postgres+")):
+    t = _tokens(url)
+    if t is None:
         return None
-    # an explicit sslmode always decides, so a user can settle a URL this module cannot read
-    stated = _stated_mode(url, env)
+    if _hidden(t, env):
+        return "unknown", ""
+    # then an explicit sslmode decides, so a user can settle a target this module does not model
+    stated = (t.query.get("sslmode") or env.get("PGSSLMODE", "")).lower()
     if stated in _TLS_MODES:
         return "tls", ""
     try:
-        hosts, mode = (_libpq_target if driver == "libpq" else _asyncpg_target)(url, env)
+        hosts, mode = (_libpq_target if driver == "libpq" else _asyncpg_target)(url, t, env)
     except Exception:  # not modelled, or a parse this module cannot follow: a warning, never silence
         return ("disabled" if stated == "disable" else "unknown"), ""
     hosts = [h.lower() for h in hosts]

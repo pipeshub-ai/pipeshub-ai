@@ -18,26 +18,73 @@ export type TlsState = 'local' | 'tls' | 'disabled' | 'plaintext' | 'unknown';
 
 const TLS_MODES = ['require', 'verify-ca', 'verify-full'];
 
-/** The last sslmode the URL names, read loosely when WHATWG URL rejects it, else PGSSLMODE. */
-function statedMode(url: string): string | undefined {
-  let said: string | undefined;
-  try {
-    said = new URL(url).searchParams.getAll('sslmode').pop();
-  } catch {
-    said = [...url.matchAll(/[?&]sslmode=([^&#]*)/g)].pop()?.[1];
-  }
-  return said ?? process.env.PGSSLMODE;
+/** Every environment variable this module reads; the tests clear exactly these. */
+export const TLS_ENV_VARS = [
+  'PGHOST',
+  'PGSSLMODE',
+  'PGSERVICE',
+  'PG_ALLOW_PLAINTEXT',
+] as const;
+
+interface UrlParts {
+  /** The authority after its userinfo, split at the first "@". */
+  hostspec: string;
+  /** The query keys as written, in order. */
+  keys: string[];
+  /** The query, decoded. */
+  query: URLSearchParams;
+  /** An "@" past the userinfo separator, or a fragment (libpq keeps "#" in the value). */
+  odd: boolean;
+}
+
+/** The one reading of a URL's parts that every check shares, or undefined for what is not a PostgreSQL URL. */
+function tokens(url: string): UrlParts | undefined {
+  const m = /^postgres(ql)?:\/\//i.exec(url);
+  if (!m) return undefined;
+  const rest = url.slice(m[0].length);
+  const hash = rest.indexOf('#');
+  const beforeHash = hash < 0 ? rest : rest.slice(0, hash);
+  const q = beforeHash.indexOf('?');
+  const query = q < 0 ? '' : beforeHash.slice(q + 1);
+  const netloc =
+    (q < 0 ? beforeHash : beforeHash.slice(0, q)).split('/')[0] ?? '';
+  const at = netloc.indexOf('@');
+  return {
+    hostspec: at < 0 ? netloc : netloc.slice(at + 1),
+    keys:
+      query !== '' ? query.split('&').map((p) => p.split('=')[0] ?? '') : [],
+    query: new URLSearchParams(query),
+    odd: hash >= 0 || url.split('@').length - 1 > (at < 0 ? 0 : 1),
+  };
 }
 
 /**
- * How node-pg reaches the URL's server, and which host, or undefined for what is not a PostgreSQL URL. The answer comes from
- * node-pg's own Client: it reads sslmode its own way (`prefer` and `allow` require TLS, no sslmode falls back to PGSSLMODE and
- * then to plaintext), takes `?host=` over the authority and PGHOST when neither is given, and keeps the last of a repeated
- * parameter. A URL node-pg cannot read is `unknown` (a warning) unless its sslmode says TLS or disable.
+ * True when drivers (node-pg here, asyncpg, libpq or SQLAlchemy for the same URL in a Python service) may resolve the target
+ * or sslmode differently, or a service entry may name anything: then no sslmode settles it.
+ */
+function hidden(t: UrlParts): boolean {
+  return (
+    t.odd ||
+    t.hostspec.includes('%') ||
+    t.keys.some((k) => k.includes('%')) ||
+    new Set(t.keys).size < t.keys.length ||
+    t.keys.includes('service') ||
+    Boolean(process.env.PGSERVICE)
+  );
+}
+
+/**
+ * How node-pg reaches the URL's server, and which host, or undefined for what is not a PostgreSQL URL. What drivers read
+ * differently (see `hidden`) is `unknown`. Otherwise the answer comes from node-pg's own Client: it reads sslmode its own way
+ * (`prefer` and `allow` require TLS, no sslmode falls back to PGSSLMODE and then to plaintext) and takes `?host=` over the
+ * authority and PGHOST when neither is given. A URL node-pg cannot read is `unknown` (a warning) unless its sslmode says TLS or
+ * disable.
  */
 function resolve(url: string): { state: TlsState; host: string } | undefined {
-  if (!/^postgres(ql)?:\/\//.test(url)) return undefined;
-  const mode = statedMode(url);
+  const t = tokens(url);
+  if (t === undefined) return undefined;
+  if (hidden(t)) return { state: 'unknown', host: '' };
+  const mode = t.query.get('sslmode') ?? process.env.PGSSLMODE;
   let client: Client;
   try {
     client = new Client({ connectionString: url });
