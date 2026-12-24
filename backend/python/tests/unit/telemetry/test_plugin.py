@@ -156,7 +156,7 @@ async def test_the_agent_loops_model_calls_reach_the_prompt_cache_metrics_throug
     loop asks it for nothing."""
     from app.agent_loop_lib.core.messages import UserMessage
     from app.agent_loop_lib.core.responses import TokenUsage
-    from app.agents.agent_loop.model_call_events import ModelCallRequest
+    from app.agents.agent_loop.agent_call_events import ModelCallRequest
     from app.agents.agent_loop.usage_transport import UsageReportingTransport
     from app.plugins.telemetry import flag
     from app.plugins.telemetry.modules import prompt_cache_metrics as module

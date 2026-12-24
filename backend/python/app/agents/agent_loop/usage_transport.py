@@ -21,7 +21,7 @@ from app.agent_loop_lib.core.exceptions import TransportError
 from app.agent_loop_lib.core.streaming import StreamCompleteEvent
 from app.agent_loop_lib.core.usage_source import current_llm_usage_source
 from app.agent_loop_lib.transport.base import LLMTransport, llm_error_class
-from app.agents.agent_loop.model_call_events import ModelCallRequest
+from app.agents.agent_loop.agent_call_events import ModelCallRequest
 from app.utils.logging_fields import log_event
 from harness_core.kernel.core.usage_source import MAIN_SOURCE
 from harness_core.models.output_bound import output_limit

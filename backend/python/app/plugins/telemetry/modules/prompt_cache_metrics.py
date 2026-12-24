@@ -1,5 +1,5 @@
 """Prompt-cache metrics per route, for the operators of this install, from the agent loop's model-call events
-(``agent.model_call.started`` and ``agent.model_call.finished``, ``app.agents.agent_loop.model_call_events``).
+(``agent.model_call.started`` and ``agent.model_call.finished``, ``app.agents.agent_loop.agent_call_events``).
 
 - Token counters per (route, model): cache reads, writes, the part of the writes kept for an hour, uncached prompt
   tokens, and the prompt's cost in input-price tokens. Counters add across workers, so a dashboard divides them:
@@ -536,7 +536,7 @@ def call_started(_name: str, payload: Mapping[str, Any]) -> None:
     if route != MAIN_SOURCE or list_id is None or not principal or not explicit_cache_model(model):
         return
     # Imported here: every service loads this plug-in, and one that makes no agent call must not load the agents.
-    from app.agents.agent_loop.model_call_events import sent_tools
+    from app.agents.agent_loop.agent_call_events import sent_tools
 
     tools = sent_tools(list_id)
     if tools:

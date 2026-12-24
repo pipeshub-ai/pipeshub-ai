@@ -159,7 +159,7 @@ FIELDS: dict[str, str] = {
     "tokens_out": "model tokens received; None when the provider reported none",
     "tool": "tool name",
     "tool_calls": "tool calls the run made",
-    "tool_list_id": "number this process gave a tool list within its request, read with app.agents.agent_loop.model_call_events.sent_tools while the request lives; None without tools",
+    "tool_list_id": "number this process gave a tool list within its request, read with app.agents.agent_loop.agent_call_events.sent_tools while the request lives; None without tools",
     "topic": "broker topic name",
     "trigger": "what triggered it",
     "turns": "model turns the run took",

@@ -6,8 +6,8 @@ from __future__ import annotations
 
 import pytest
 
+from app.agents.agent_loop.agent_call_events import principal_key
 from app.agents.agent_loop.factory import PipesHubAgentFactory
-from app.agents.agent_loop.model_call_events import principal_key
 from tests.unit.agents.adapter.conftest import FakeChatModel, make_context
 
 

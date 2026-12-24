@@ -72,8 +72,8 @@ async def test_dur1_p2_with_skills_the_read_only_skill_tools_are_shared(monkeypa
 async def test_dur1_p3_the_runs_transport_is_capped_and_traced_as_the_factory_builds_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from app.agents.agent_loop.agent_call_events import principal_key
     from app.agents.agent_loop.langchain_transport import LangChainTransport
-    from app.agents.agent_loop.model_call_events import principal_key
     from app.agents.agent_loop.output_cap_transport import OutputCappedTransport
     from app.agents.agent_loop.usage_transport import UsageReportingTransport
     from app.harness import unpinned

@@ -14,7 +14,7 @@ from app import platform_events
 from app.agent_loop_lib.core.messages import UserMessage
 from app.agent_loop_lib.core.responses import TokenUsage
 from app.agent_loop_lib.core.tool_schema import ToolSchema
-from app.agents.agent_loop.model_call_events import (
+from app.agents.agent_loop.agent_call_events import (
     ModelCallRequest,
     principal_key,
     sent_tools,
@@ -128,7 +128,10 @@ async def test_with_no_listener_nothing_is_announced_or_kept(monkeypatch: pytest
     assert request.opening is False
 
 
-async def test_a_listener_that_raises_never_costs_the_call() -> None:
+async def test_a_listener_that_raises_never_costs_the_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The process-wide count of listener errors is left as it was: other suites assert it stays empty.
+    monkeypatch.setattr(platform_events, "_errors", {})
+
     def broken(_name: str, _payload: Mapping[str, Any]) -> None:
         raise RuntimeError("listener bug")
 
@@ -139,6 +142,7 @@ async def test_a_listener_that_raises_never_costs_the_call() -> None:
         for off in offs:
             off()
     assert response.message is not None
+    assert platform_events.listener_errors() == dict.fromkeys(EVENTS, 1)
 
 
 def test_the_principal_key_is_opaque_and_one_per_principal() -> None:

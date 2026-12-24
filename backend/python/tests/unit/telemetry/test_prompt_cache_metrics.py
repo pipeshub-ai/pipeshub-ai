@@ -26,7 +26,7 @@ from app import platform_events
 from app.agent_loop_lib.core.messages import UserMessage
 from app.agent_loop_lib.core.responses import TokenUsage
 from app.agent_loop_lib.core.tool_schema import ToolSchema
-from app.agents.agent_loop.model_call_events import ModelCallRequest, ToolListIds
+from app.agents.agent_loop.agent_call_events import ModelCallRequest, ToolListIds
 from app.agents.agent_loop.usage_transport import (
     UsageReportingTransport,
     with_usage_reporting,
@@ -938,7 +938,7 @@ async def test_nothing_is_kept_without_the_admins_consent(
     inner._model = MODEL  # pyright: ignore[reportPrivateUsage]
     transport = UsageReportingTransport(inner, lambda *_: None, model_calls=_request(conversation_id="conv-c", principal="org:alice"))
     read: list[object] = []
-    monkeypatch.setattr("app.agents.agent_loop.model_call_events.sent_tools", lambda list_id: read.append(list_id))
+    monkeypatch.setattr("app.agents.agent_loop.agent_call_events.sent_tools", lambda list_id: read.append(list_id))
     await transport.complete([UserMessage(content="hi")], _TOOLS)
     assert pcm.SENDERS.drains() == 0
     assert instruments["CALLS"].calls == []

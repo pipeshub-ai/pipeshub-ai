@@ -7,6 +7,10 @@ A tool list travels as ``tool_list_id``, a number this process gives each distin
 needs the list reads it with ``sent_tools`` during the emit, while the request still holds it, and digests it off the
 call's path: hashing the schemas inline would cost a large tool list milliseconds on every call. With no listener no
 id is given and nothing is emitted.
+
+These are not ``llm.call.completed`` (``app.utils.model_call_events``), which a LangChain callback fires for each
+model the factory builds: an agent's calls through the provider's own SDK fire no callback, and that event knows no
+route, conversation or tool list.
 """
 
 from __future__ import annotations

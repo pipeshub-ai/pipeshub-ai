@@ -84,6 +84,7 @@ from app.agent_loop_lib.transport.registry import TransportRegistry
 from app.agents.actions.knowledge_graph.ops.fetch import FETCH_RECORD_TOOL_NAME
 from app.agents.actions.knowledge_graph.ops.timeline import TIMELINE_TOOL_NAME
 from app.agents.agent_loop import parked_turn
+from app.agents.agent_loop.agent_call_events import ModelCallRequest, principal_key
 from app.agents.agent_loop.artifact_store import build_artifact_store
 from app.agents.agent_loop.cancellation_transport import with_cancellation
 from app.agents.agent_loop.compact_prompt import (
@@ -176,7 +177,6 @@ from app.agents.agent_loop.loops.plan_execute import (
     register_planning_tools,
 )
 from app.agents.agent_loop.mcp_tool_loader import MCPToolProvider
-from app.agents.agent_loop.model_call_events import ModelCallRequest, principal_key
 from app.agents.agent_loop.model_call_interceptor import (
     model_fingerprint,
     with_model_call_interceptor,

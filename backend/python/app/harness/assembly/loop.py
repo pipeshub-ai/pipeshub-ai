@@ -104,8 +104,8 @@ def run_transports(
     to Opik as legacy's factory traces them, when the deployment does. Each transport
     is wrapped in ``UsageReportingTransport`` (its ``llm_call.end`` line); with ``usage_sink``
     (an opted-in ``run_usage``), each call's usage is also reported as legacy's factory reports it."""
+    from app.agents.agent_loop.agent_call_events import ModelCallRequest, principal_key
     from app.agents.agent_loop.factory import DIRECT_TRANSPORT, LANGCHAIN_TRANSPORT
-    from app.agents.agent_loop.model_call_events import ModelCallRequest, principal_key
     from app.agents.agent_loop.usage_transport import with_usage_reporting
     from app.harness.assembly.model import build_transport, run_cache_principal
     from harness_core.models.transports.opik_tracing import traced_transport_factory
