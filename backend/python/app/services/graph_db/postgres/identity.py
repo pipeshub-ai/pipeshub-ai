@@ -38,7 +38,6 @@ from app.services.graph_db.common.utils import (
 )
 from app.services.graph_db.postgres import access as access_sql
 from app.services.graph_db.postgres.base import (
-    _VALIDATOR,
     NotImplementedInPostgres,
     PgBase,
     _arango,
@@ -640,10 +639,10 @@ class IdentityMixin(PgBase):
         # The whole batch is checked before the first statement, whether or not the caller's transaction is open: a user that already exists is not
         # written, but one that is not is checked as a create (the org is the ambient one, which is the org node).
         for u in users:
-            _VALIDATOR.validate_node(CollectionNames.USERS.value, {**u.to_arango_base_user(), "id": u.id, "orgId": org, "isActive": False})
+            self._validator.validate_node(CollectionNames.USERS.value, {**u.to_arango_base_user(), "id": u.id, "orgId": org, "isActive": False})
             if not u.is_guest:
-                _VALIDATOR.validate_edge(CollectionNames.BELONGS_TO.value, {"createdAtTimestamp": u.created_at, "updatedAtTimestamp": u.updated_at, "entityType": "ORGANIZATION"})
-            _VALIDATOR.validate_edge(CollectionNames.USER_APP_RELATION.value, {"sourceUserId": u.source_user_id, "isExternalUser": False, "syncState": "NOT_STARTED",
+                self._validator.validate_edge(CollectionNames.BELONGS_TO.value, {"createdAtTimestamp": u.created_at, "updatedAtTimestamp": u.updated_at, "entityType": "ORGANIZATION"})
+            self._validator.validate_edge(CollectionNames.USER_APP_RELATION.value, {"sourceUserId": u.source_user_id, "isExternalUser": False, "syncState": "NOT_STARTED",
                                                                                 "lastSyncUpdate": now, "createdAtTimestamp": now, "updatedAtTimestamp": now})
         orgs = await self.get_all_orgs(transaction=transaction)
         if not orgs:
@@ -786,7 +785,7 @@ class IdentityMixin(PgBase):
         if source_user_id is not None:
             props["sourceUserId"] = source_user_id
         org = current_org_id()
-        _VALIDATOR.validate_edge(CollectionNames.USER_APP_RELATION.value, props)
+        self._validator.validate_edge(CollectionNames.USER_APP_RELATION.value, props)
         await self._q(lambda tx: tx.execute("""/* pipeshub:graph.ensure_app_membership */ INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
             SELECT $1, 'userAppRelation', $2, p.id, 'apps', a.id, '', $5::jsonb FROM graph.nodes p, graph.nodes a
             WHERE p.org_id = $1 AND p.coll = $2 AND p.id = $3 AND a.org_id = $1 AND a.coll = 'apps' AND a.id = $4
@@ -892,8 +891,8 @@ class IdentityMixin(PgBase):
         org, team, ts = current_org_id(), f"all_{org_id}", get_epoch_timestamp_in_ms()
         props = {"sourceUserId": team, "syncState": "NOT_STARTED", "lastSyncUpdate": ts, "createdAtTimestamp": ts, "updatedAtTimestamp": ts}
         stub = _stub_app(connector_id)
-        _VALIDATOR.validate_edge(CollectionNames.USER_APP_RELATION.value, props)
-        _VALIDATOR.validate_node(CollectionNames.APPS.value, stub)
+        self._validator.validate_edge(CollectionNames.USER_APP_RELATION.value, props)
+        self._validator.validate_node(CollectionNames.APPS.value, stub)
 
         async def go(tx: Any) -> None:  # noqa: ANN401
             if not await tx.fetchval("/* pipeshub:graph.team_exists */ SELECT 1 FROM graph.nodes WHERE org_id = $1 AND coll = 'teams' AND id = $2", org, team):
@@ -912,7 +911,7 @@ class IdentityMixin(PgBase):
         org, ts = current_org_id(), get_epoch_timestamp_in_ms()
         to_account = target_collection == CollectionNames.SOURCE_ACCOUNTS.value
         link = {"connectorId": connector_id, "orgId": org, "createdAtTimestamp": ts, "updatedAtTimestamp": ts, **({"via": "authenticator"} if to_account else {})}
-        _VALIDATOR.validate_edge(CollectionNames.AUTHENTICATED_AS.value, link)
+        self._validator.validate_edge(CollectionNames.AUTHENTICATED_AS.value, link)
         ekey = _ekey(CollectionNames.AUTHENTICATED_AS.value, link)
 
         async def go(tx: Any) -> None:  # noqa: ANN401
@@ -942,7 +941,7 @@ class IdentityMixin(PgBase):
         self._require_org(org_id)
         org, ts = current_org_id(), get_epoch_timestamp_in_ms()
         link = {"connectorId": connector_id, "orgId": org, "via": "directory", "createdAtTimestamp": ts, "updatedAtTimestamp": ts}
-        _VALIDATOR.validate_edge(CollectionNames.AUTHENTICATED_AS.value, link)
+        self._validator.validate_edge(CollectionNames.AUTHENTICATED_AS.value, link)
         ekey = _ekey(CollectionNames.AUTHENTICATED_AS.value, link)
 
         async def go(tx: Any) -> None:  # noqa: ANN401
@@ -973,17 +972,16 @@ class IdentityMixin(PgBase):
 
     async def remove_listed_authenticator_links(self, app_types: list[str]) -> tuple[list[dict], list[str]]:
         """Org by org, because every statement is bound to one org (RLS): one statement per org removes the links of the connector
-        instances of those app types. Every org is covered, inactive and external ones too: an external org can hold apps, and
-        a link left in it would keep granting the admin's records. A failing org is reported and the others still run; the
+        instances of those app types. Inactive orgs are covered too. An extracted (external) organization is not walked: it is a
+        node in its org's partition, whose statement already covers it. A failing org is reported and the others still run; the
         links already removed are answered either way, so the caller drops their caches."""
         require_system("remove_listed_authenticator_links")
         from app.core.org_context import for_org
 
         orgs: dict[str, None] = {}
-        for external in (False, True):
-            for org in await self.get_all_orgs(active=False, is_external=external, raise_on_error=True):
-                if org_id := org.get("_key") or org.get("id"):
-                    orgs[str(org_id)] = None
+        for org in await self.get_all_orgs(active=False, is_external=False, raise_on_error=True):
+            if org_id := org.get("_key") or org.get("id"):
+                orgs[str(org_id)] = None
         removed: list[dict] = []
         failed: list[str] = []
         for org_id in orgs:
@@ -1100,7 +1098,7 @@ class IdentityMixin(PgBase):
         org = current_org_id()
         if not connector_keys:
             return 0
-        _VALIDATOR.validate_node_update(collection, {"isActive": is_active, "isAgentActive": is_agent_active})
+        self._validator.validate_node_update(collection, {"isActive": is_active, "isAgentActive": is_agent_active})
         return await self._q(lambda tx: tx.fetchval("""/* pipeshub:graph.batch_update_connector_status */ WITH u AS (UPDATE graph.nodes SET doc = doc || jsonb_build_object('isActive', $4::boolean, 'isAgentActive', $5::boolean)
             WHERE org_id = $1 AND coll = $2 AND id = ANY($3::text[]) RETURNING 1) SELECT count(*) FROM u""", org, collection, list(connector_keys), is_active, is_agent_active),
                              transaction, write=True)
@@ -1254,7 +1252,7 @@ class IdentityMixin(PgBase):
     async def update_knowledge_base(self, kb_id: str, updates: dict, transaction: str | None = None) -> dict | None:
         org = current_org_id()
         clean = {k: v for k, v in updates.items() if k not in ("id", "_key")}
-        _VALIDATOR.validate_node_update(CollectionNames.APPS.value, clean)
+        self._validator.validate_node_update(CollectionNames.APPS.value, clean)
         rows = await self._id_rows("""/* pipeshub:graph.update_knowledge_base */ UPDATE graph.nodes SET doc = (SELECT coalesce(jsonb_object_agg(_nv.key, _nv.value), '{}'::jsonb) FROM jsonb_each(doc || $3::jsonb) AS _nv
                 WHERE _nv.value <> 'null'::jsonb)
             WHERE org_id = $1 AND coll = 'apps' AND id = $2 AND doc->>'type' = $4 RETURNING doc""", [org, kb_id, _j(clean), _KB], transaction, write=True)

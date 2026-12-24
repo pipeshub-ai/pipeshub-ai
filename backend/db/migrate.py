@@ -237,6 +237,7 @@ class _Blockers:
         self._lock = threading.Lock()                  # guards ``seen`` only, never held over a statement
         self._stop, self._final_wanted, self._final_ready = threading.Event(), threading.Event(), threading.Event()
         self._still: set | None = None               # the final view; None when the worker could not give one
+        self._waited: tuple | None = None            # (attempt, target) of the last wait sampled
         self._thread = threading.Thread(target=self._work, daemon=True)
 
     def start(self) -> "_Blockers":
@@ -252,22 +253,32 @@ class _Blockers:
 
     __enter__, __exit__ = start, stop
 
-    def _work(self) -> None:
+    def _connect(self) -> psycopg.Connection:
         dsn = make_url(self.cfg.attributes["url"]).set(drivername="postgresql").render_as_string(hide_password=False)
+        return psycopg.connect(dsn, autocommit=True, connect_timeout=10, options=f"-c statement_timeout={self.STATEMENT_TIMEOUT}",
+                               application_name=self.APPLICATION, **KEEPALIVES)
+
+    def _work(self) -> None:
+        # The worker holds a session only while an attempt holds its own: between attempts the next one may need the connection slot.
+        c: psycopg.Connection | None = None
         try:
-            with psycopg.connect(dsn, autocommit=True, connect_timeout=10, options=f"-c statement_timeout={self.STATEMENT_TIMEOUT}",
-                                 application_name=self.APPLICATION, **KEEPALIVES) as c:
-                own = {c.info.backend_pid, *self.cfg.attributes.get("runner_pids", ())}
-                while not self._stop.wait(self.POLL_S):
-                    # the backend of the attempt running now: env.py sets it on connect, the attempt clears it when it ends
-                    attempt = self.attempt              # before the pid: an observation can only go to an earlier attempt, never a later
-                    if pid := self.cfg.attributes.get("sampling_pid"):
-                        self._sample(c, pid, own, attempt)
-                if self._final_wanted.is_set():
-                    self._still = self._still_in_the_way(c)
+            while not self._stop.wait(self.POLL_S):
+                # the backend of the attempt running now: env.py sets it on connect, the attempt clears it when it ends
+                attempt = self.attempt                  # before the pid: an observation can only go to an earlier attempt, never a later
+                if pid := self.cfg.attributes.get("sampling_pid"):
+                    c = c or self._connect()
+                    self._sample(c, pid, {c.info.backend_pid, *self.cfg.attributes.get("runner_pids", ())}, attempt)
+                elif c is not None:
+                    c.close()
+                    c = None
+            if self._final_wanted.is_set():
+                c = c or self._connect()
+                self._still = self._still_in_the_way(c)
         except Exception as exc:                        # naming is a report: the deadline bounds the run without it
             log(f"the sessions holding a lock cannot be named ({type(exc).__name__})")
         finally:
+            if c is not None:
+                c.close()
             self._final_ready.set()                     # with no final view (None), the caller does not wait out FINAL_WAIT_S
 
     def _sample(self, c: psycopg.Connection, pid: int, own: set, attempt: int = 0) -> None:
@@ -279,6 +290,8 @@ class _Blockers:
             # not identified: never named as holding the lock
             found |= prepared or {(0, None): ("a prepared transaction", tuple(zero[4:14]), zero[14])}
         with self._lock:
+            if rows:                                    # the lock this attempt waits for now: its last wait is the one that ended it
+                self._waited = (attempt, tuple(rows[0][4:14]))
             for key, (who, target, mode) in found.items():
                 w = self.seen.setdefault(key, [who, 0.0, 0, None, None])
                 w[1] += self.POLL_S
@@ -313,8 +326,9 @@ class _Blockers:
             seen = sorted(self.seen.items(), key=lambda kv: -kv[1][1])
         still = (self._still or set()) if ready else set()
         now, before = [], []
-        for key, (who, secs, last, *_) in seen:
-            (now if last == self.attempt and key in still else before).append(f"{who}, seen blocking for {secs:.0f}s")
+        for key, (who, secs, last, target, _) in seen:
+            # in the way of the last wait itself: a blocker of an earlier wait of the same attempt did not end the run
+            (now if last == self.attempt and (last, target) == self._waited and key in still else before).append(f"{who}, seen blocking for {secs:.0f}s")
         text = "; ".join(now) if now else ("sessions that could not be named" if ready else
                                            "sessions that could not be read again at the deadline")
         return text + (f"; also seen blocking earlier, since ended or no longer in the way: {'; '.join(before)}" if before else "")
@@ -380,6 +394,19 @@ def _upgrade_with_retries(cfg: Config, target: str) -> None:
         rev = next((r.revision for r in plan if r.revision not in cfg.attributes["applied"]), "?")
         return (f"revision {rev}", f"On an empty database each revision commits on its own: those before {rev} stay applied and {rev} "
                 f"was not; the next run continues from {rev} once they end")
+    return _until_deadline(cfg, attempt, held)
+
+
+def _downgrade_with_retries(cfg: Config, target: str) -> None:
+    """A development downgrade, its lock timeouts retried to ``PG_MIGRATE_DDL_WAIT_S`` like an upgrade's (``_until_deadline``)."""
+    def attempt() -> None:
+        try:
+            return command.downgrade(cfg, target)
+        finally:                                    # its session is gone: its pid may be another backend's next
+            cfg.attributes["sampling_pid"] = None
+
+    def held(last: Exception) -> tuple[str, str]:
+        return "the downgrade", "Each revision of a downgrade commits on its own: those already undone stay undone; run it again once they end"
     return _until_deadline(cfg, attempt, held)
 
 
@@ -671,7 +698,7 @@ def _report(conn: psycopg.Connection, retiring: frozenset[str] = frozenset()) ->
                 "to print the built-ins added (+) and removed (-), and if none is SECURITY DEFINER, LEAKPROOF or has settings, add the live "
                 "sysfuncs line to backend/db/surface.snapshot.txt next to the existing ones (see backend/db/README.md)")
         if any("role pipeshub_import " in str(r) for r in rows):
-            log("HINT the import login (pipeshub_import) can log in and no document-store move is running (a rollback leaves it open): "
+            log("HINT the import login (pipeshub_import) can log in and no migration job is running (a rollback leaves it open): "
                 "shut it with  ALTER ROLE pipeshub_import NOLOGIN  as the administrative login, then run the migration again")
         raise RunnerError(EXIT_CHECK, f"{len(rows)} catalog violation(s) in kernel.rls_violations and the security surface")
 
@@ -707,7 +734,7 @@ def run(argv: list[str]) -> None:
     url = migrate_url()
     kv_mode = kv_access_mode()
     memory = build_memory()
-    wait_s = ddl_wait_s()
+    wait_s = ddl_wait_s() if cmd in ("upgrade", "downgrade") else None      # only they wait for a DDL lock
     with locked(url) as conn:
         _ensure_kernel_schema(conn)
         cfg = alembic_config(url)
@@ -767,7 +794,7 @@ def run(argv: list[str]) -> None:
         elif cmd == "downgrade" and len(argv) == 2:
             if os.environ.get("PG_MIGRATE_ALLOW_DOWNGRADE") != "1":
                 raise RunnerError(EXIT_CONFIG, "downgrade is for development only: set PG_MIGRATE_ALLOW_DOWNGRADE=1")
-            command.downgrade(cfg, argv[1])
+            _downgrade_with_retries(cfg, argv[1])
         else:
             raise RunnerError(EXIT_CONFIG, "usage: python -m db.migrate [upgrade|current|downgrade <revision>]")
 

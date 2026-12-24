@@ -10,7 +10,7 @@ from typing import Any
 
 from app.config.constants.arangodb import CollectionNames, EntityOrigin
 from app.core.org_context import current_org_id
-from app.services.graph_db.postgres.base import _VALIDATOR, _doc
+from app.services.graph_db.postgres.base import _doc
 from app.services.graph_db.postgres.identity import IdentityMixin
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -52,7 +52,7 @@ class OrganizationsMixin(IdentityMixin):
         if not org_id:
             return 0
         self._require_org(org_id)
-        _VALIDATOR.validate_node_update(_ORGS, {"parentOrgId": org_id})
+        self._validator.validate_node_update(_ORGS, {"parentOrgId": org_id})
         return int(await self._q(lambda tx: tx.fetchval("""/* pipeshub:graph.stamp_external_org_parents */ WITH t AS (SELECT n.id FROM graph.nodes n
                 WHERE n.org_id = $1 AND n.coll = 'organizations' AND n.doc->'isExternal' = 'true'::jsonb AND coalesce(n.doc->'parentOrgId', 'null'::jsonb) = 'null'::jsonb
                   AND EXISTS (SELECT 1 FROM graph.nodes s WHERE s.org_id = $1 AND s.coll = 'organizations' AND s.id = $2)
