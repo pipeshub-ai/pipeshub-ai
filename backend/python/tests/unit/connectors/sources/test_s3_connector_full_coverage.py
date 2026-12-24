@@ -402,14 +402,28 @@ class TestS3EmptyPathSegments:
         assert record.is_file is False
 
     @pytest.mark.asyncio
-    async def test_a_folder_record_is_not_checked_at_the_source_for_reindex(self, s3_connector) -> None:
+    async def test_the_empty_segment_folder_is_not_rebuilt_from_its_id_for_reindex(self, s3_connector) -> None:
+        # Read as a key, "bucket/double/" is the marker of "double", which is another folder.
         processor = s3_connector.data_entities_processor
         processor.reindex_existing_records = AsyncMock()
         processor.on_new_records = AsyncMock()
         s3_connector.data_source = MagicMock()
         s3_connector._check_and_fetch_updated_record = AsyncMock(return_value=None)
+        folder = MagicMock(external_record_id="bucket/double/", mime_type=MimeTypes.FOLDER.value)
+        file = MagicMock(external_record_id="bucket/notes", mime_type=MimeTypes.FOLDER.value)
 
-        await s3_connector.reindex_records([MagicMock(mime_type=MimeTypes.FOLDER.value)])
+        await s3_connector.reindex_records([folder, file])
 
-        s3_connector._check_and_fetch_updated_record.assert_not_awaited()
-        processor.reindex_existing_records.assert_not_awaited()
+        assert [c.args[1] for c in s3_connector._check_and_fetch_updated_record.await_args_list] == [file]
+        processor.reindex_existing_records.assert_awaited_once_with([file])
+
+    @pytest.mark.asyncio
+    async def test_a_folder_marker_is_never_taken_for_a_moved_record(self, s3_connector) -> None:
+        processor = s3_connector.data_entities_processor
+        processor.get_record_by_external_id = AsyncMock(return_value=None)
+        processor.get_record_by_external_revision_id = AsyncMock(return_value=MagicMock(id="other"))
+
+        record, _ = await s3_connector._process_s3_object({"Key": "b/", "ETag": '"e"', "Size": 0}, "bucket")
+
+        processor.get_record_by_external_revision_id.assert_not_awaited()
+        assert record.id != "other"

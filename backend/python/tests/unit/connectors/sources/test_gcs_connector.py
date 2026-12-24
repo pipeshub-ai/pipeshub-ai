@@ -2197,13 +2197,31 @@ class TestGCSEmptyPathSegments:
         assert record.is_file is False
 
     @pytest.mark.asyncio
-    async def test_a_folder_record_is_not_checked_at_the_source_for_reindex(self, connector) -> None:
+    async def test_the_empty_segment_folder_is_not_rebuilt_from_its_id_for_reindex(self, connector) -> None:
+        # Read as a key, "bucket/double/" is the marker of "double", which is another folder.
         connector.data_entities_processor.reindex_existing_records = AsyncMock()
         connector.data_entities_processor.on_new_records = AsyncMock()
         connector.data_source = MagicMock()
         connector._check_and_fetch_updated_record = AsyncMock(return_value=None)
+        folder = MagicMock(external_record_id="bucket/double/", mime_type=MimeTypes.FOLDER.value)
+        # A file uploaded with a folder content type is still checked.
+        file = MagicMock(external_record_id="bucket/notes", mime_type=MimeTypes.FOLDER.value)
 
-        await connector.reindex_records([MagicMock(mime_type=MimeTypes.FOLDER.value)])
+        await connector.reindex_records([folder, file])
 
-        connector._check_and_fetch_updated_record.assert_not_awaited()
-        connector.data_entities_processor.reindex_existing_records.assert_not_awaited()
+        assert [c.args[1] for c in connector._check_and_fetch_updated_record.await_args_list] == [file]
+        connector.data_entities_processor.reindex_existing_records.assert_awaited_once_with([file])
+
+    @pytest.mark.asyncio
+    async def test_a_folder_marker_is_never_taken_for_a_moved_record(self, connector) -> None:
+        # Every empty marker has the same MD5, so a content match says nothing about a folder.
+        connector.scope = ConnectorScope.TEAM.value
+        connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
+        connector.data_entities_processor.get_record_by_external_revision_id = AsyncMock(
+            return_value=MagicMock(id="other"))
+
+        record, _ = await connector._process_gcs_object(
+            {"Key": "b/", "Size": 0, "Md5Hash": "m", "LastModified": "2025-06-01T00:00:00Z"}, "bucket")
+
+        connector.data_entities_processor.get_record_by_external_revision_id.assert_not_awaited()
+        assert record.id != "other"

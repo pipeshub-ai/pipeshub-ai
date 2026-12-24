@@ -1547,7 +1547,9 @@ class S3CompatibleBaseConnector(BaseConnector):
                         self.logger.debug(
                             f"Stored revision missing for {normalized_key}, processing record"
                         )
-            else:
+            elif is_file:
+                # A folder is its key alone: no content to follow, and a marker's record id is
+                # not its key, so a presence check of that id would not find the marker.
                 existing_record = await self.data_entities_processor.get_record_by_external_revision_id(
                     self.connector_id, composite_revision
                 )
@@ -2055,9 +2057,9 @@ class S3CompatibleBaseConnector(BaseConnector):
             non_updated_records = []
 
             for record in record_results:
-                if record.mime_type == MimeTypes.FOLDER.value:
-                    # Nothing to index, and the listing keeps the record: a marker and the
-                    # keys below it are one folder, which the marker's key alone would not give.
+                if isinstance(record.external_record_id, str) and record.external_record_id.endswith("/"):
+                    # The folder an empty key segment implies ("a/" for "a//b"); its id read
+                    # as a key is the marker of the folder above, which would rebuild it there.
                     continue
                 try:
                     updated_record_data = await self._check_and_fetch_updated_record(
