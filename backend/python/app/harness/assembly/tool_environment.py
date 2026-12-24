@@ -286,7 +286,11 @@ async def pinned_agent_version(
     them) is never a reason to refuse a run that ran before versions: the run takes the latest published version
     instead, and an agent with none gets version 1 from its live definition, as its first read would give it.
     What the run may use is still the pin's grant, which narrows whichever definition it reads."""
-    from app.agents.versions import AgentVersionStore, pinned_agent
+    from app.agents.versions import (
+        AgentVersionStore,
+        pinned_agent,
+        without_replaced_skills,
+    )
 
     if ref.definition_version >= EDIT_STAMP_FLOOR:
         return live
@@ -298,7 +302,7 @@ async def pinned_agent_version(
             "run.agent_version_unavailable",
             agentKey=ref.agent_key, pinned=ref.definition_version, used=version.version,
         )
-    return pinned_agent(live, version)
+    return await without_replaced_skills(graph, run.org_id, pinned_agent(live, version), version)
 
 
 def _log(run: RunContext) -> HarnessLog:
@@ -711,6 +715,7 @@ async def _agent_environment(
         "response_language": await response_language(config_service) if agent is None or system_assistant else None,
         "timezone": run.timezone,
         "currentTime": run.prompt_time,
+        "admittedOn": run.admitted_on,
         "locale": run.locale,
         "includeRetrievalContext": run.include_retrieval_context,
         "keywordSearchBudget": run.keyword_search_budget,
@@ -789,6 +794,9 @@ async def _agent_environment(
         is_reasoning_model=model.is_reasoning,
         run_id=run.run_id,
     )
+    context.agent_assigned_skills = [
+        skill["name"] for skill in (agent or {}).get("skills") or [] if isinstance(skill, dict) and skill.get("name")
+    ]
     _log(run).info(
         "run.tool_environment",
         toolsets=len(toolsets),

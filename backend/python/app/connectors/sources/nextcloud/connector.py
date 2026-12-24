@@ -993,7 +993,7 @@ class NextcloudConnector(BaseConnector):
             if not is_new and old_parent_id != parent_external_record_id:
                 metadata_changed = True
                 is_updated = True
-                self.logger.info(
+                self.logger.debug(
                     f"📦 Parent changed for {display_name}: "
                     f"{old_parent_id or 'root'} -> {parent_external_record_id or 'root'}"
                 )
@@ -1171,7 +1171,7 @@ class NextcloudConnector(BaseConnector):
         Returns True only when the drive was listed, apart from ``unread``, and every change saved.
         """
         try:
-            self.logger.info(f"Syncing files for user: {user_email}")
+            self.logger.debug("Syncing files for the connected user")
 
             try:
                 entries, unreadable = await self._list_tree(user_id, "")
@@ -1187,7 +1187,7 @@ class NextcloudConnector(BaseConnector):
             if returned is not None:
                 returned.update(str(e['file_id']) for e in entries if e.get('file_id'))
 
-            self.logger.info(f"Found {len(entries)} entries for {user_email}")
+            self.logger.debug(f"Found {len(entries)} entries for {user_email}")
 
             stored_records = await self._stored_records() if entries or unreadable else {}
             if unreadable:
@@ -1203,7 +1203,7 @@ class NextcloudConnector(BaseConnector):
                     unread.update(unreadable)
 
             if not entries:
-                self.logger.info(f"No files to sync for {user_email}")
+                self.logger.debug(f"No files to sync for {user_email}")
                 return True
 
             # Sort entries by hierarchy (folders first, by depth)
@@ -1226,7 +1226,7 @@ class NextcloudConnector(BaseConnector):
                 nonlocal batch_records
                 if batch_records:
                     # New or unchanged records only: neither has a parent link to clear.
-                    self.logger.info(f"Processing batch of {len(batch_records)} records")
+                    self.logger.debug(f"Processing batch of {len(batch_records)} records")
                     await self.data_entities_processor.on_new_records(batch_records)
                     batch_records = []
 
@@ -1295,7 +1295,7 @@ class NextcloudConnector(BaseConnector):
             await flush()
 
             self.logger.info(
-                f"Sync complete for {user_email}: {new_count} new, {updated_count} updated"
+                f"Sync complete: {new_count} new, {updated_count} updated"
             )
             if failed_entries:
                 self.logger.warning(
@@ -1496,7 +1496,7 @@ class NextcloudConnector(BaseConnector):
                 stale = [r for r in stale if r.id not in kept_ids]
 
         if stale:
-            self.logger.info(
+            self.logger.debug(
                 f"[Full Sync] Removing {len(stale)} record(s) no longer in Nextcloud or in the sync filters"
             )
         removed_all = True
@@ -1739,7 +1739,7 @@ class NextcloudConnector(BaseConnector):
         anchor = await self._newest_activity_id()
 
         # Sync files for the current user only
-        self.logger.info(f"Syncing files for user: {self.current_user_email}")
+        self.logger.debug("Syncing files for the connected user")
         unread: dict[str, str] = {}
         returned: set[str] = set()
         complete = await self._sync_user_files(
@@ -1776,7 +1776,7 @@ class NextcloudConnector(BaseConnector):
         done: dict[str, object] = {"last_full_sync_ms": started_ms, "held_attempts": 0}
         if anchor is not None:
             done["cursor"] = anchor
-            self.logger.info(f"⚓ [Full Sync] Anchored activity cursor to: {anchor}")
+            self.logger.debug(f"⚓ [Full Sync] Anchored activity cursor to: {anchor}")
         else:
             self.logger.warning("⚠️ [Full Sync] No activity cursor; the next sync lists the drive again")
         await self.activity_sync_point.update_sync_point(sync_point_key, done)
@@ -1828,8 +1828,9 @@ class NextcloudConnector(BaseConnector):
         await self._retry_pending_changes(sync_point_key, sync_point_data, existing_group.external_group_id)
 
         deadline = time.monotonic() + INCREMENTAL_TIME_BUDGET_SECONDS
+        pages = 0
         while True:
-            self.logger.info(f"📋 [Incremental Sync] Fetching activities since ID: {last_activity_id}")
+            self.logger.debug(f"📋 [Incremental Sync] Fetching activities since ID: {last_activity_id}")
             response = await self.data_source.get_activities(
                 activity_filter=ACTIVITY_STREAM,
                 since=int(last_activity_id),
@@ -1876,7 +1877,9 @@ class NextcloudConnector(BaseConnector):
             pending_deletes, pending_paths = read_pending_deletes(
                 await self.activity_sync_point.read_sync_point(sync_point_key) or {}
             )
+            pages += 1
             if 'rel="next"' not in headers.get("link", ""):
+                self.logger.info(f"[Incremental Sync] Completed: {pages} page(s) of activity applied")
                 return
             if time.monotonic() > deadline:
                 self.logger.info("[Incremental Sync] Time budget spent; the next sync reads on from here")
@@ -1903,7 +1906,7 @@ class NextcloudConnector(BaseConnector):
         """
         user_id = self.current_user_id
         user_email = self.current_user_email or user_id
-        self.logger.info(f"📋 [Incremental Sync] Found {len(activities)} new activities to process")
+        self.logger.debug(f"📋 [Incremental Sync] Found {len(activities)} new activities to process")
 
         # Extract unique file paths that were modified
         modified_paths = set()
@@ -1946,14 +1949,14 @@ class NextcloudConnector(BaseConnector):
                     if file_id:
                         deleted_file_ids.add(str(file_id))
                         deleted_paths[str(file_id)] = file_path or ""
-                        self.logger.info(f"🗑️  Deletion detected: {file_path} (ID: {file_id})")
+                        self.logger.debug(f"🗑️  Deletion detected: {file_path} (ID: {file_id})")
             elif activity_type in ['file_created', 'file_changed', 'file_renamed', 'file_restored']:
                 for _, file_path in targets:
                     if file_path:
                         modified_paths.add(file_path)
                         if activity_type in ('file_restored', 'file_created'):
                             with_contents.add(file_path)
-                        self.logger.info(f"📝 Modification detected: {file_path} ({activity_type})")
+                        self.logger.debug(f"📝 Modification detected: {file_path} ({activity_type})")
             elif activity_type == 'shared':
                 # Shared with the user, or the share removed: the activity reads the same either
                 # way, so where the file is now (or that it is gone) is asked by its id.
@@ -1979,15 +1982,15 @@ class NextcloudConnector(BaseConnector):
                 # A page read again may have saved the folder last time and then failed on what it holds.
                 if stored is None or in_connector_trash(stored) or sync_point_data.get("held_attempts"):
                     with_contents.add(path)
-                self.logger.info(f"🤝 Share change: {path} (ID: {file_id}) is in the drive")
+                self.logger.debug(f"🤝 Share change: {path} (ID: {file_id}) is in the drive")
             else:
                 deleted_file_ids.add(file_id)
                 deleted_paths[file_id] = file_path
-                self.logger.info(f"🤝 Share change: {file_path} (ID: {file_id}) is no longer in the drive")
+                self.logger.debug(f"🤝 Share change: {file_path} (ID: {file_id}) is no longer in the drive")
 
         # Process deletions
         if deleted_file_ids:
-            self.logger.info(f"🗑️  [Incremental Sync] Processing {len(deleted_file_ids)} deletions")
+            self.logger.debug(f"🗑️  [Incremental Sync] Processing {len(deleted_file_ids)} deletions")
             failed_deletes = await self._process_deletions(deleted_file_ids)
             for file_id, reason in failed_deletes.items():
                 failures[f"deletion of {deleted_paths.get(file_id) or 'file'} (ID {file_id})"] = reason
@@ -1995,7 +1998,7 @@ class NextcloudConnector(BaseConnector):
         # Process modifications and new files
         failed_paths: dict[str, str] = {}
         if modified_paths:
-            self.logger.info(f"📝 [Incremental Sync] Processing {len(modified_paths)} modified/new files")
+            self.logger.debug(f"📝 [Incremental Sync] Processing {len(modified_paths)} modified/new files")
             failed_paths = await self._process_modified_files(
                 list(modified_paths),
                 user_id,
@@ -2051,7 +2054,7 @@ class NextcloudConnector(BaseConnector):
             fields["pending_changes"] = parked
         await self.activity_sync_point.update_sync_point(sync_point_key, fields)
 
-        self.logger.info(
+        self.logger.debug(
             f"✅ [Incremental Sync] Completed. Processed {len(modified_paths)} modified files, "
             f"{len(deleted_file_ids)} deletions. Cursor updated to {max_activity_id}"
         )
@@ -2098,7 +2101,7 @@ class NextcloudConnector(BaseConnector):
             elif gone:
                 confirmed.add(file_id)
             else:
-                self.logger.info(f"File {file_id} exists in Nextcloud again; its earlier deletion is dropped")
+                self.logger.debug(f"File {file_id} exists in Nextcloud again; its earlier deletion is dropped")
         if confirmed:
             still_owed.update(await self._process_deletions(confirmed))
         remaining = sorted(still_owed)
@@ -2214,7 +2217,7 @@ class NextcloudConnector(BaseConnector):
         )
         if failures:
             return f"could not save it at {path}: {describe_failures(failures)}"
-        self.logger.info(f"Folder {file_id} is at {path} now; it and its contents were saved there")
+        self.logger.debug(f"Folder {file_id} is at {path} now; it and its contents were saved there")
         return ""
 
     async def run_incremental_sync(self) -> None:
@@ -2288,7 +2291,7 @@ class NextcloudConnector(BaseConnector):
                     )
 
                     if record and record.mime_type != MimeTypes.FOLDER.value:
-                        self.logger.info(f"Deleting record: {record.record_name} (ID: {file_id})")
+                        self.logger.debug(f"Deleting record: {record.record_name} (ID: {file_id})")
                         await self.data_entities_processor.on_record_deleted(
                             record_id=record.id
                         )
@@ -2317,7 +2320,7 @@ class NextcloudConnector(BaseConnector):
                         )
                         failed[str(file_id)] = f"folder delete failed: {reason}"
                         continue
-                    self.logger.info(f"🗑️ Removed folder {file_id} and everything in it")
+                    self.logger.debug(f"🗑️ Removed folder {file_id} and everything in it")
 
                 except Exception as e:
                     log_skipped_part(self.logger, e, f"Error deleting record {file_id}: {e}")
@@ -2470,7 +2473,7 @@ class NextcloudConnector(BaseConnector):
         """A stored file that no longer passes the sync filters (renamed to an excluded type, say) leaves the index."""
         stored = await self.data_entities_processor.get_record_by_external_id(self.connector_id, str(entry['file_id']))
         if stored is not None:
-            self.logger.info(f"Removing {stored.record_name}: it no longer passes the sync filters or its download was disabled")
+            self.logger.debug(f"Removing {stored.record_name}: it no longer passes the sync filters or its download was disabled")
             await self.data_entities_processor.on_record_deleted(record_id=stored.id)
 
     async def _save_folder_contents(
@@ -2604,7 +2607,7 @@ class NextcloudConnector(BaseConnector):
                         await self.data_entities_processor.on_new_records(
                             [(update.record, update.new_permissions or [])],
                         )
-                        self.logger.info(f"📁 [Incremental Sync] Created folder: {folder_path}")
+                        self.logger.debug(f"📁 [Incremental Sync] Created folder: {folder_path}")
 
                 path_to_external_id[entry.get('path', '').rstrip('/')] = entry['file_id']
                 processed_parents.add(folder_path)
@@ -2753,10 +2756,10 @@ class NextcloudConnector(BaseConnector):
             after_iso, before_iso = modified_date_filter.get_datetime_iso()
             if after_iso:
                 modified_after = datetime.fromisoformat(after_iso).replace(tzinfo=timezone.utc)
-                self.logger.info(f"Applying modified date filter: after {modified_after}")
+                self.logger.debug(f"Applying modified date filter: after {modified_after}")
             if before_iso:
                 modified_before = datetime.fromisoformat(before_iso).replace(tzinfo=timezone.utc)
-                self.logger.info(f"Applying modified date filter: before {modified_before}")
+                self.logger.debug(f"Applying modified date filter: before {modified_before}")
 
         return modified_after, modified_before
 
@@ -2883,10 +2886,10 @@ class NextcloudConnector(BaseConnector):
     async def reindex_records(self, record_results: List[Record]) -> None:
         """Reindex records by fetching fresh metadata."""
         if not record_results:
-            self.logger.info("No records to reindex")
+            self.logger.debug("No records to reindex")
             return
 
-        self.logger.info(f"Starting reindex of {len(record_results)} records")
+        self.logger.debug(f"Starting reindex of {len(record_results)} records")
 
         reindexed_count = 0
         failed_count = 0
@@ -2906,7 +2909,7 @@ class NextcloudConnector(BaseConnector):
                     continue
                 path = await self._current_path(file_record)
                 if path is None:
-                    self.logger.info(f"{record.record_name} is no longer in Nextcloud; not reindexed")
+                    self.logger.debug(f"{record.record_name} is no longer in Nextcloud; not reindexed")
                     failed_count += 1
                     continue
 
@@ -2957,7 +2960,7 @@ class NextcloudConnector(BaseConnector):
                 )
                 failed_count += 1
 
-        self.logger.info(
+        self.logger.debug(
             f"Reindex complete: {reindexed_count} successful, {failed_count} failed "
             f"out of {len(record_results)} total"
         )

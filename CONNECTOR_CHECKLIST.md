@@ -32,6 +32,7 @@ Copy this list into the PR description and tick each item, or say why it does no
 - [ ] Every record has external id, name, type, mime type, `weburl` that opens the item in the source, source timestamps in epoch milliseconds, and `version=0`.
 - [ ] `external_record_id` is immutable: renaming or moving an item does not create a second record. Ids that collide across object types are namespaced. A message segment id does not change when a message is added. (Behaviour test.) Do not copy Slack's burst id, which is an MD5 of message timestamps.
 - [ ] `external_revision_id` changes exactly when content changes: a title-only edit is not re-indexed; a content edit is. A wall-clock timestamp on every read is not that. (Behaviour test.) Do not copy Slack's burst revision, which is `get_epoch_timestamp_in_ms()`.
+- [ ] A source with per-version history or content-write times sets the version time (`source_version_at`) together with the revision it was read for (`source_version_revision`, the record's `external_revision_id`), through `read_version_time` so a failed read never fails the item; a record written without a read is marked owed (`mark_version_time_pending`). A source that keeps no such time leaves it unset. Never a sync time or a time a client can set (`app/connectors/core/base/version_time.py`).
 - [ ] Containers are record groups with the right type and their real nesting.
 - [ ] Sync points: one per kind, keyed per container by the container's immutable id.
 - [ ] Composed content (tickets, threads, CRM objects) streams as `MimeTypes.BLOCKS`; each comment carries its own link.
@@ -75,7 +76,7 @@ Copy this list into the PR description and tick each item, or say why it does no
 - [ ] Date filters and checkpoints use UTC epoch milliseconds and are correct for a source in another time zone.
 - [ ] Every listing is paginated to the end: users, groups, members, containers, items, comments, attachments and permissions. (Behaviour test with more than one page of each.)
 - [ ] One bad item or container is logged, counted in `FailedItems` or reported as `FullSyncCoverage(complete=False)`, and skipped; the sync continues. A date-window filter is reported as `window_start_ms`, and a source that only ever lists part of itself (a feed) as `lists_everything=False`, not `complete=False`. A failure that makes the whole run meaningless (auth, missing scope) fails the sync.
-- [ ] `SyncStrategy.WEBHOOK` is not declared: the platform does not call `handle_webhook_notification`.
+- [ ] `SyncStrategy.WEBHOOK` is not declared: the platform does not call `handle_webhook_notification`. Where a platform module receives change notifications from the source, it only asks for a normal sync through `request_sync()` (`docs/connectors/03-decisions.md`, section 12); the connector itself registers nothing at the source and handles no notification.
 - [ ] A scheduled run is not described as a full sync. Deletions that depend on full-sync cleanup name the event that sets `fullSync` or `pendingFullSync`.
 - [ ] Adding the connector to `ROOT_SCOPED_CONNECTOR_TYPES`, or a new `RecordType` / `RecordGroupType` / `SyncFilterKey`, was asked for as a framework change. Slack's `RECORD_GROUP_LEVEL` on a channel was not copied onto a container that has a private child.
 

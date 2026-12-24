@@ -160,7 +160,12 @@ function reachable(packages) {
       // a package's own devDependencies are installed only for the root
       section === 'devDependencies' && path !== ''
         ? []
-        : Object.keys(entry[section] ?? {}),
+        : Object.keys(entry[section] ?? {}).filter(
+            // npm installs no optional peer on its own: it stays only while something else needs it
+            (name) =>
+              section !== 'peerDependencies' ||
+              !entry.peerDependenciesMeta?.[name]?.optional,
+          ),
     );
     for (const name of names) {
       let base = target;

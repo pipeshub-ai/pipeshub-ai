@@ -405,7 +405,7 @@ class ReposSync:
             elif branch_res.status_code == HttpStatusCode.NOT_FOUND.value and await self._is_empty(repo):
                 # GitHub names "main" as the default of a repository with no commit, yet
                 # answers 404 for it. There is nothing to sync, and nothing to prune.
-                self.logger.info("Repo %s has no commits; skipping code sync", repo.full_name)
+                self.logger.debug("Repo %s has no commits; skipping code sync", repo.full_name)
                 raise _EmptyRepository
             else:
                 self.logger.warning(
@@ -510,7 +510,7 @@ class ReposSync:
             if dirty:
                 self.logger.warning("Code sync of %s was interrupted before; syncing it in full at %s", repo.full_name, current_sha[:8])
             else:
-                self.logger.info("No code checkpoint for %s; running full sync", repo.full_name)
+                self.logger.debug("No code checkpoint for %s; running full sync", repo.full_name)
             if checkpoint:
                 # A full listing writes records against a checkpoint that names another commit: a failure part-way must leave the marker, or restoring
                 # that commit would read the partial writes as a clean index.
@@ -617,7 +617,7 @@ class ReposSync:
             return LinguistExclusions()
         rules = parse_linguist_exclusions(text)
         if rules:
-            self.logger.info(
+            self.logger.debug(
                 "%s: %s linguist-generated/vendored rule(s) from .gitattributes", repo.full_name, len(rules.rules)
             )
         return rules
@@ -863,7 +863,7 @@ class ReposSync:
                 folders_walked += n_folders
                 blobs_walked += n_blobs
                 walked_paths.update(path for path, *_ in kept)
-                self.logger.info(
+                self.logger.debug(
                     "Subtree walk %s: %s folder(s), %s file(s) [total %s folder(s), %s file(s)]",
                     repo.full_name, n_folders, n_blobs, folders_walked, blobs_walked,
                 )
@@ -970,7 +970,7 @@ class ReposSync:
                 len(missing), repo.full_name,
             )
             return True
-        self.logger.info(
+        self.logger.debug(
             "Pruning %s deleted code record(s) from %s", len(stale) + len(stale_trashed), repo.full_name
         )
         # Deepest-first so a stale folder is deleted only after its stale
@@ -1058,7 +1058,7 @@ class ReposSync:
         renames: list[tuple[str, str, str]] = []
         if git_delta is not None:
             deletes, adds, modifies = git_delta
-            self.logger.info("Using the git tree diff for %s", repo.full_name)
+            self.logger.debug("Using the git tree diff for %s", repo.full_name)
         else:
             cmp_res = await c.runtime.ds_call(c.data_source.compare_commits, owner, name, from_sha, to_sha)
             if not cmp_res.success or cmp_res.data is None:
@@ -1097,7 +1097,7 @@ class ReposSync:
                 adds.pop(new_path, None)
             renames = renames + edited
         if extra_renames:
-            self.logger.info(
+            self.logger.debug(
                 "SHA reconcile promoted %s delete+add pair(s) to rename for %s", len(extra_renames), repo.full_name
             )
         deletes, adds, modifies, renames = self._drop_excluded_changes(deletes, adds, modifies, renames)
@@ -1396,7 +1396,7 @@ class ReposSync:
             await c.data_entities_processor.on_record_deleted(folder.id)
             deleted_count += 1
         if deleted_count:
-            self.logger.info("Folder cleanup removed %s emptied folder record(s) for %s", deleted_count, repo.full_name)
+            self.logger.debug("Folder cleanup removed %s emptied folder record(s) for %s", deleted_count, repo.full_name)
 
     # ------------------------------------------------------------------
     # 5. Record builders + persistence

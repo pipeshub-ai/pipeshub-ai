@@ -55,6 +55,8 @@ export interface SubscriptionView {
   seats: number;
   currentPeriodEnd: string | null;
   cancelAtPeriodEnd: boolean;
+  /** The lower seat count that starts at `currentPeriodEnd`; null while no decrease is waiting. */
+  renewalSeats: number | null;
   licenseExpiresAt: string;
 }
 
