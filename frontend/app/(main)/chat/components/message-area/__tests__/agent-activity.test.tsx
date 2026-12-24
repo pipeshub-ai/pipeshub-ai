@@ -13,6 +13,7 @@ import {
   hasMultiStepActivity,
   holdsLiveText,
   earlierReplies,
+  SteeringMessage,
   getVisibleRootParts,
   buildActivitySummary,
   CollapsibleActivitySection,
@@ -21,6 +22,7 @@ import {
 } from '../agent-activity';
 import { TRAIL_FOLD_EVENT } from '../keep-on-screen';
 import { TOOL_PROGRESS_STATUS, type MessagePart, type SSEPlanEvent, type StatusMessage } from '../../../types';
+import { useUserStore } from '@/lib/store/user-store';
 import { withEngineSteps, withHeldAsks } from '../../../engine-steps';
 import testI18n from '@/lib/__tests__/test-i18n';
 
@@ -1607,6 +1609,19 @@ describe('AgentActivityTimeline — a message the user added while it worked (T2
       },
     ]);
     expect(screen.getByTestId('steering-attachments').textContent).toContain('q4.pdf');
+  });
+
+  it('a message someone else added says so; one of the reader does not, with or without a name on it', () => {
+    useUserStore.setState({ profile: { userId: 'me' } as never });
+    const label = (askedBy?: string) => {
+      cleanup();
+      render(h(Theme, null, h(SteeringMessage, { part: { type: 'user_input', content: 'Shorter.', askedBy } })));
+      return screen.getByTestId('steering-message').textContent;
+    };
+    expect(label('someone')).toBe('Added by the person who askedShorter.');
+    expect(label('me')).toBe('You addedShorter.');
+    expect(label()).toBe('You addedShorter.');
+    useUserStore.setState({ profile: null });
   });
 
   it('keeps an answer the run gave before it took the message, and the message, out of the steps', () => {

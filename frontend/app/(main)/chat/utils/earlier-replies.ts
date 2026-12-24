@@ -1,4 +1,5 @@
 import type { MessagePart } from '../types';
+import { stripAnswerMarkers } from './parse-download-markers';
 
 /** Parts that paint no row among the steps: the answer shows them above its steps. */
 export const isRowless = (part: MessagePart) =>
@@ -25,4 +26,17 @@ export function earlierReplies(parts: MessagePart[]): MessagePart[] {
     answer = part.type === 'text' && !part.isFinal && part.content?.trim() ? part : null;
   }
   return found;
+}
+
+export const CONFIDENCE_TRAILER_RE = /(?:\n*-{3,}\s*\n)?\s*Confidence:\s*(?:Very High|High|Medium|Low)\s*$/i;
+
+/** An earlier answer's own words, without what the server adds for itself. */
+export function earlierReplyText(part: MessagePart): string {
+  return stripAnswerMarkers(part.content ?? '').replace(CONFIDENCE_TRAILER_RE, '');
+}
+
+/** Everything the run answered, in order, `last` at the end, as a copy or an export takes it: no message added between. */
+export function allReplies(parts: MessagePart[] | undefined, last: string): string {
+  const earlier = earlierReplies(parts ?? []).filter((part) => part.type === 'text').map((part) => earlierReplyText(part).trim());
+  return [...earlier, last].filter((text) => text.trim() !== '').join('\n\n');
 }

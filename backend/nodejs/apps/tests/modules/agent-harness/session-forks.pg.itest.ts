@@ -225,6 +225,7 @@ for (const bin of pgBins()) {
               senderId: dto.senderId ?? null,
               foreignTurn: dto.foreignTurn === true,
               copied: dto.copied === true,
+              ...((dto.parts ?? []).length > 0 && { parts: dto.parts }),
               // Read with citations, a link's `citationId` is the citation row (null when it is gone), as Mongo populates it.
               citations: ((dto.citations ?? []) as unknown as Array<{ citationId: Record<string, unknown> | null }>).map(
                 (link) => ({

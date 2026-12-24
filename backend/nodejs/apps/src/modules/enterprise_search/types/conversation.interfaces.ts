@@ -206,6 +206,8 @@ export interface IMessagePart {
   /** `user_input`: the message's number in its run; `consumed: false` if the run never took it. */
   messageSeq?: number;
   consumed?: boolean;
+  /** `user_input` of an answer someone else reads, or keeps a copy of: who added the message. */
+  askedBy?: string;
   /**
    * `text` of a failed or stopped run's row: an answer the run gave before a message it then took. The row has no citations, so
    * its asker reads the text only while they can read what the run read (`sourcesRead`).

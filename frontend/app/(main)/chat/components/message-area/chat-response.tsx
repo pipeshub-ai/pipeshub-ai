@@ -92,6 +92,7 @@ import { cannotRun, toolsBlockedDetails, type ChatStreamErrorInfo } from '../../
 import type { UnavailableTool } from '../../unavailable-tools';
 import { TurnJobs } from './job-card/turn-jobs';
 import { useIsJobPart } from './job-card/job-parts';
+import { allReplies } from '../../utils/earlier-replies';
 import { AgentActivityTimeline, AskedPerson, CollapsibleActivitySection, citedEarlierReplies, earlierReplies, getVisibleRootParts, hasMultiStepActivity, holdsLiveText, planFromParts, RunNotices, SteeringMessage } from './agent-activity';
 import { TRAIL_FOLD_EVENT } from './keep-on-screen';
 import { ExpandableUserQuery } from './expandable-user-query';
@@ -1778,6 +1779,7 @@ export const ChatResponse = React.memo(function ChatResponse({
       leadingActions={leadingActions}
       room={ext.roomToolbar}
       content={speakContent}
+      copyContent={speakContent === visibleAnswer ? allReplies(effectiveParts, visibleAnswer) : speakContent}
       citationMaps={effectiveCitationMaps}
       // A /run answer is the command's exit status: no model ran, so none is named.
       modelInfo={sentRunLine(question) === null ? modelInfo : undefined}

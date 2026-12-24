@@ -1,6 +1,7 @@
 import type { TurnLabel } from '../domain/turn-labels';
 import { randomUUID } from 'node:crypto';
 import {
+  copiedParts,
   ForkCitationData,
   ForkedMessageFields,
   ForkKey,
@@ -37,6 +38,10 @@ export interface InMemoryMessage {
   messageType: string;
   senderId: string | null;
   content: string;
+  /** What the answer's run replied before `content` (`ForkSourceMessage.earlier`). */
+  earlier?: ForkSourceMessage['earlier'];
+  /** A copied answer's transcript. */
+  parts?: object[];
   /** Ids into `citations`. */
   citations: Array<{
     citationId: string;
@@ -131,6 +136,7 @@ export class InMemorySessionForkStore implements SessionForkStore<InMemoryForkTx
             return [{ ...use, data }];
           }),
           fields: message.fields,
+          ...(message.earlier !== undefined && { earlier: message.earlier }),
           label: message.label ?? null,
         })),
       }),
@@ -149,6 +155,7 @@ export class InMemorySessionForkStore implements SessionForkStore<InMemoryForkTx
         messageType: message.messageType,
         senderId: null,
         content: message.content,
+        ...copiedParts(message),
         citations: message.citations.map(({ data, ...use }) => ({
           ...use,
           citationId: this.addCitation(data),

@@ -7,17 +7,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup } from '@testing-library/react';
 import '@/lib/__tests__/test-i18n';
 import { installBrowserShims, renderInTheme } from '@/app/(main)/agents/agent-builder/__tests__/agent-builder-harness';
-import type { AskUserQuestionPayload } from '../../../types';
+import type { AskUserQuestionPayload, MessagePart } from '../../../types';
 
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
 vi.mock('@/lib/hooks/use-is-mobile', () => ({ useIsMobile: () => false }));
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock('@/app/(main)/workspace/mcp-servers/api', () => ({ McpServersApi: {} }));
 vi.mock('../../../streaming', () => ({ streamMessageForSlot: vi.fn() }));
-const actionsContent = vi.hoisted(() => ({ value: undefined as string | undefined }));
+const actionsContent = vi.hoisted(() => ({ value: undefined as string | undefined, copied: undefined as string | undefined }));
 vi.mock('../message-actions', () => ({
-  MessageActions: ({ content }: { content: string }) => {
+  MessageActions: ({ content, copyContent }: { content: string; copyContent?: string }) => {
     actionsContent.value = content;
+    actionsContent.copied = copyContent;
     return null;
   },
 }));
@@ -73,6 +74,20 @@ describe('ChatResponse, content handed to the copy actions', () => {
     renderInTheme(<ChatResponse question="write an essay" answer={ESSAY} messageId="reply-1" isLastMessage />);
 
     expect(actionsContent.value).toBe(ESSAY);
+  });
+
+  it('Copy takes every reply of the run in order, without the message added between; read aloud takes the last', () => {
+    const parts: MessagePart[] = [
+      { type: 'text', content: 'Let me search.' },
+      { type: 'tool_call', toolCallId: 't1', toolName: 'search', status: 'completed' },
+      { type: 'text', content: 'The story [1].' },
+      { type: 'user_input', content: 'Now say quince', messageSeq: 1 },
+      { type: 'text', content: 'quince', isFinal: true },
+    ];
+    renderInTheme(<ChatResponse question="a story" answer="quince" messageId="reply-1" isLastMessage persistedParts={parts} />);
+
+    expect(actionsContent.copied).toBe('The story [1].\n\nquince');
+    expect(actionsContent.value).toBe('quince');
   });
 
   it('is the question card while it still waits for an answer', () => {

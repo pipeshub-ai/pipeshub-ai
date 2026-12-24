@@ -1906,6 +1906,7 @@
       "failed": "Impossibile aggiungerlo all'attività in corso. Invialo di nuovo quando l'attività termina.",
       "send": "Aggiungi all'attività in corso",
       "you": "Hai aggiunto",
+      "asker": "Aggiunto da chi ha fatto la domanda",
       "notTaken": "L'attività è terminata prima di poter usare questo messaggio."
     },
     "continuePrivately": {

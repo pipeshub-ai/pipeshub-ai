@@ -1,0 +1,242 @@
+import { expect } from 'chai'
+import { labelContentHash } from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/label'
+import { VerdictStore } from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/verdict-store'
+import {
+  configureVisibility,
+  readerView,
+  resetVisibility,
+  type Reader,
+  type ReaderRow,
+  type ReaderSession,
+  type VisibilityDeps,
+} from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
+
+/** The replies a run gave before a message was added to it, as each reader of its answer is given them. */
+
+const ORG = 'aaaaaaaaaaaaaaaaaaaaaaaa'
+const ROOM = 'bbbbbbbbbbbbbbbbbbbbbbbb'
+const DANA = 'd00000000000000000000001'
+const CAROL = 'c00000000000000000000002'
+const BOB = 'b00000000000000000000003'
+const T0 = new Date('2026-10-01T10:00:00Z')
+const T1 = new Date('2026-10-02T10:00:00Z')
+const WHOLE = { recordIds: ['rec-R'], complete: true, callsCounted: true }
+const QUOTE = 'Quoted excerpt:\n"""\nQUOTED WORDS\n"""\n\n'
+
+type Row = ReaderRow & Record<string, unknown>
+
+const sessionOf = (owner: string, ...others: string[]): ReaderSession => ({
+  _id: ROOM,
+  orgId: ORG,
+  userId: owner,
+  sharedWith: others.map((userId) => ({ userId, accessLevel: 'write', addedAt: T0 })),
+})
+
+const LAST = { type: 'text', content: 'quince', isFinal: true }
+const input = (over: object = {}) => ({ type: 'user_input', content: `${QUOTE}Now say quince`, messageSeq: 1, ...over })
+
+/** Dana's answer: a story, her added message, the last reply. Its label allows everyone in the chat. */
+const answer = (over: Record<string, unknown> = {}, added: object = {}): Row => {
+  const parts = (over.parts as unknown[] | undefined) ?? [
+    { type: 'text', content: 'NARRATION' },
+    { type: 'tool_call', toolName: 'search', status: 'completed', result: 'TOOL RESULT' },
+    { type: 'text', content: 'THE STORY' },
+    input(added),
+    LAST,
+  ]
+  return {
+    _id: '000000000000000000000001',
+    sessionId: ROOM,
+    orgId: ORG,
+    messageType: 'bot_response',
+    requestedBy: DANA,
+    content: 'quince',
+    labelVer: 'v1',
+    createdAt: T1,
+    provenance: {
+      v: 5,
+      ver: 'v1',
+      contentHash: labelContentHash('quince', parts as never),
+      direct: { records: [], vrids: [], nodes: [], saVrids: [], personal: [], agents: [], chat: [], projects: [], marks: [] },
+      parents: [],
+      complete: true,
+      tagset: 1,
+      pub: false,
+    },
+    ...over,
+    parts,
+  }
+}
+
+interface Asked {
+  opens?: string[]
+  session?: ReaderSession
+  viewer?: Partial<Reader>
+  failed?: boolean
+  /** Every id the reader's access was asked for. */
+  ids?: string[]
+}
+
+const read = async (who: string, row: Row, asked: Asked = {}): Promise<Record<string, unknown>> => {
+  const session = asked.session ?? sessionOf(DANA, CAROL, BOB)
+  const deps: Partial<VisibilityDeps> = {
+    readable: async (_reader, ids) => {
+      asked.ids?.push(...ids)
+      if (asked.failed) throw new Error('the access service is away')
+      const opens = new Set(asked.opens ?? ['rec-R'])
+      return { readable: new Set(ids.filter((id) => opens.has(id))), asked: new Set(ids), deleted: new Set(), failed: false, validUntil: Date.now() + 30_000 }
+    },
+    labels: async () => new Map([[String(row._id), row]]),
+    runs: async () => [],
+    canUseAgent: async () => false,
+    canReadConversation: async () => undefined,
+    canReadProject: async () => undefined,
+    isServiceAgent: async () => false,
+    switchAt: async () => T0.getTime(),
+    labelRule: async () => true,
+    store: new VerdictStore(),
+  }
+  const { rows } = await readerView({ userId: who, orgId: ORG, ...asked.viewer }, session, [row], {
+    deps,
+    member: true,
+    ownerId: String(session.userId),
+    perRecordView: async <M extends object>(list: M[]): Promise<M[]> => list,
+  })
+  return rows[0] as Record<string, unknown>
+}
+const textOf = (view: Record<string, unknown>): string => JSON.stringify(view)
+
+describe('replies an answer gave before its last one, by reader', () => {
+  afterEach(() => resetVisibility())
+
+  it('the asker is given them all, whatever is known of what the run read', async () => {
+    for (const sourcesRead of [undefined, WHOLE, { ...WHOLE, recordIds: ['rec-closed'] }]) {
+      const mine = textOf(await read(DANA, answer({ sourcesRead })))
+      expect(mine).to.include('THE STORY')
+      expect(mine).to.include('QUOTED WORDS')
+      expect(mine).to.include('quince')
+    }
+  })
+
+  it('another person is given them when the list is all the run read and each of it is open to them', async () => {
+    const view = await read(BOB, answer({ sourcesRead: WHOLE }))
+    expect(view.content).to.equal('quince')
+    expect(view.parts).to.deep.equal([
+      { type: 'text', content: 'THE STORY' },
+      { type: 'user_input', content: 'Now say quince', messageSeq: 1, askedBy: DANA },
+      LAST,
+    ])
+    expect(view.activityWithheld, 'the search is still left out').to.equal(true)
+    expect(textOf(view)).to.not.match(/NARRATION|TOOL RESULT|QUOTED/)
+  })
+
+  it('a run that read nothing, and says so, gives them to everyone in the chat', async () => {
+    const view = await read(BOB, answer({ sourcesRead: { recordIds: [], complete: true, callsCounted: true } }), { opens: [] })
+    expect(textOf(view)).to.include('THE STORY')
+  })
+
+  it('one source closed to them leaves the last reply', async () => {
+    const view = await read(BOB, answer({ sourcesRead: { ...WHOLE, recordIds: ['rec-R', 'rec-closed'] } }))
+    expect(view.content).to.equal('quince')
+    expect(view.parts).to.deep.equal([LAST])
+    expect(view.activityWithheld).to.equal(true)
+  })
+
+  it('a list that does not say it counts every call leaves the last reply', async () => {
+    const { callsCounted: _counted, ...before } = WHOLE
+    const view = await read(BOB, answer({ sourcesRead: before }))
+    expect(view.parts).to.deep.equal([LAST])
+  })
+
+  it('no list, an incomplete one, or one that names something nobody can check leaves the last reply', async () => {
+    const lists: unknown[] = [
+      undefined,
+      null,
+      'rec-R',
+      { ...WHOLE, complete: false },
+      { ...WHOLE, callsCounted: 'yes' },
+      { ...WHOLE, recordIds: undefined },
+      { ...WHOLE, recordIds: ['rec-R', 7] },
+      { ...WHOLE, recordIds: ['rec-R', ''] },
+      { ...WHOLE, recordIds: ['rec-R', 'live:1'] },
+    ]
+    for (const sourcesRead of lists) {
+      const view = await read(BOB, answer({ sourcesRead }), { opens: ['rec-R', 'live:1', ''] })
+      expect(view.parts, JSON.stringify(sourcesRead)).to.deep.equal([LAST])
+    }
+  })
+
+  it('an access service that does not answer leaves the last reply', async () => {
+    expect((await read(BOB, answer({ sourcesRead: WHOLE }), { failed: true })).parts).to.deep.equal([LAST])
+  })
+
+  it('a file of the added message is there only for who can open it', async () => {
+    const files = { attachments: [{ recordId: 'rec-F', recordName: 'PLAN.pdf' }, { recordName: 'NO ID.pdf' }] }
+    const row = answer({ sourcesRead: WHOLE }, files)
+    const without = await read(BOB, row)
+    expect(textOf(without)).to.include('THE STORY')
+    expect(textOf(without)).to.not.match(/PLAN|NO ID/)
+    const withIt = await read(BOB, row, { opens: ['rec-R', 'rec-F'] })
+    expect(textOf(withIt)).to.include('PLAN.pdf')
+    expect(textOf(withIt)).to.not.include('NO ID')
+  })
+
+  it('a message the run never took is no part of what others are given', async () => {
+    const row = answer({ sourcesRead: WHOLE, parts: [{ type: 'text', content: 'THE STORY' }, input(), LAST, { type: 'user_input', content: 'NEVER TAKEN', consumed: false }] })
+    expect(textOf(await read(BOB, row))).to.not.include('NEVER TAKEN')
+  })
+
+  it('a hidden answer stays hidden as a whole, though everything on its list is open', async () => {
+    const row = answer({ sourcesRead: WHOLE })
+    ;(row.provenance as { direct: { records: string[] } }).direct.records = ['rec-closed']
+    const view = await read(BOB, row)
+    expect(view.answerHidden).to.not.equal(undefined)
+    expect(textOf(view)).to.not.match(/STORY|quince/)
+  })
+
+  it('an answer shared with them is given as its share: the last reply', async () => {
+    configureVisibility({ sharedText: (text) => text })
+    const row = answer({ sourcesRead: WHOLE, consent: { by: DANA, at: T1, ver: 'v1', scope: 'everyone' } })
+    ;(row.provenance as { direct: { records: string[] } }).direct.records = ['rec-closed']
+    const view = await read(BOB, row)
+    expect([view.sharedWithYou, view.content]).to.deep.equal([true, 'quince'])
+    expect(textOf(view)).to.not.include('STORY')
+  })
+
+  it('the reader that stands for every member asks nothing and is given the last reply', async () => {
+    const ids: string[] = []
+    const view = await read(BOB, answer({ sourcesRead: WHOLE }), { ids, viewer: { everyMember: true } })
+    expect(textOf(view)).to.not.include('STORY')
+    expect(ids).to.deep.equal([])
+  })
+
+  describe("a copy of Dana's answer in Bob's own chat", () => {
+    /** The copy: a row that names nobody, so it is Bob's; its added message names Dana. */
+    const copy = (sourcesRead: unknown) =>
+      answer({ requestedBy: undefined, sourcesRead, parts: [{ type: 'text', content: 'THE STORY' }, input({ content: 'Now say quince', askedBy: DANA }), LAST] })
+    const mine = { session: sessionOf(BOB, CAROL) }
+
+    it('Bob is given her replies by the rule for another person, not as his own', async () => {
+      const open = await read(BOB, copy(WHOLE), mine)
+      expect(open.parts).to.deep.include({ type: 'user_input', content: 'Now say quince', messageSeq: 1, askedBy: DANA })
+      expect(textOf(open)).to.include('THE STORY')
+      // He could open the source when he made the copy, and cannot now.
+      const closed = await read(BOB, copy(WHOLE), { ...mine, opens: [] })
+      expect(closed.content).to.equal('quince')
+      expect(textOf(closed)).to.not.include('STORY')
+    })
+
+    it('Carol, with whom he shares it on, is given them only when she can open what the run read', async () => {
+      const open = await read(CAROL, copy(WHOLE), mine)
+      expect(open.parts).to.deep.include({ type: 'user_input', content: 'Now say quince', messageSeq: 1, askedBy: DANA })
+      expect(textOf(await read(CAROL, copy(WHOLE), { ...mine, opens: [] }))).to.not.include('STORY')
+      expect(textOf(await read(CAROL, copy(undefined), mine))).to.not.include('STORY')
+    })
+
+    it('Dana herself, with whom he shares it, is given them by the same rule', async () => {
+      const back = { session: sessionOf(BOB, DANA) }
+      expect(textOf(await read(DANA, copy(WHOLE), back))).to.include('THE STORY')
+      expect(textOf(await read(DANA, copy(undefined), back))).to.not.include('STORY')
+    })
+  })
+})

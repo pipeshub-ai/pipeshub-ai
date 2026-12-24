@@ -3,7 +3,8 @@ import { AgentsApi } from '@/app/(main)/agents/api';
 import { ChatApi } from '../api';
 import { getThreadMessagePlainText, loadHistoricalMessages, prependOlderRows } from '../runtime';
 import type { CitationMaps } from '../components/message-area/response-tabs/citations';
-import type { ConversationMessage } from '../types';
+import type { ConversationMessage, MessagePart } from '../types';
+import { allReplies } from './earlier-replies';
 import { stripAnswerMarkers } from './parse-download-markers';
 import { saveTextFile } from './save-text-file';
 import { safeFileStem } from './file-name';
@@ -43,9 +44,11 @@ export async function fetchAllConversationRows(
   return rows;
 }
 
-/** What the chat shows for an answer: the text without the markers that become download cards. */
+/** What the chat shows for an answer: every reply its run gave, without the markers that become download cards. */
 function answerText(message: ThreadMessageLike): string {
-  return stripAnswerMarkers(getThreadMessagePlainText(message)).trim();
+  const last = stripAnswerMarkers(getThreadMessagePlainText(message)).trim();
+  const parts = message.metadata?.custom?.persistedParts as MessagePart[] | undefined;
+  return chatExtension.answer.toPlainText(allReplies(parts, last));
 }
 
 function escapeLinkText(text: string): string {

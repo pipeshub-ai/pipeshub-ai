@@ -1858,6 +1858,7 @@
       "failed": "Couldn't add this to the running task. Send it again when the task finishes.",
       "send": "Add to the running task",
       "you": "You added",
+      "asker": "Added by the person who asked",
       "notTaken": "The task ended before it could use this message."
     },
     "continuePrivately": {

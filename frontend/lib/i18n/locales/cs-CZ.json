@@ -1932,6 +1932,7 @@
       "failed": "Do běžící úlohy to nelze přidat. Až úloha skončí, odešlete to znovu.",
       "send": "Přidat do běžící úlohy",
       "you": "Přidali jste",
+      "asker": "Přidala osoba, která se ptala",
       "notTaken": "Úloha skončila dřív, než mohla tuto zprávu použít."
     },
     "continuePrivately": {

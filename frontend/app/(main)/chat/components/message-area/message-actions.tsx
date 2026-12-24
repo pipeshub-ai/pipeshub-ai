@@ -81,6 +81,8 @@ interface MessageActionsProps {
   compact?: boolean;
   /** The raw markdown content of the message */
   content: string;
+  /** What Copy takes, when that is more than `content`: every reply of the answer. */
+  copyContent?: string;
   /** Citation maps for resolving [N] markers in copied markdown */
   citationMaps?: CitationMaps;
   /** Model info for displaying mode + model labels */
@@ -201,6 +203,7 @@ function listForkedChat(result: { id: string; title: string; projectId?: string 
 
 export function MessageActions({
   content,
+  copyContent = content,
   citationMaps,
   modelInfo,
   isStreaming = false,
@@ -490,16 +493,16 @@ export function MessageActions({
   );
 
   const handleCopyMarkdown = useCallback(() => {
-    const resolved = resolveMarkdownCitations(chatExtension.answer.toPlainText(content), citationMaps);
+    const resolved = resolveMarkdownCitations(chatExtension.answer.toPlainText(copyContent), citationMaps);
     copyToClipboard(resolved, t('chat.copiedAsMarkdown'));
-  }, [content, citationMaps, copyToClipboard, t]);
+  }, [copyContent, citationMaps, copyToClipboard, t]);
 
   const availableModels = useChatStore((s) => s.settings.availableModels);
 
   const handleCopyText = useCallback(() => {
-    const plainText = stripMarkdownAndCitations(chatExtension.answer.toPlainText(content));
+    const plainText = stripMarkdownAndCitations(chatExtension.answer.toPlainText(copyContent));
     copyToClipboard(plainText, t('chat.copiedAsText'));
-  }, [content, copyToClipboard, t]);
+  }, [copyContent, copyToClipboard, t]);
 
   // `/copy` and `/feedback` (SLASH2) act on the last answer with these same handlers; none while it streams.
   const actionsRef = useRef<HTMLDivElement>(null);

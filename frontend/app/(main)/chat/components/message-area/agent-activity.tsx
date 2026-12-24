@@ -34,7 +34,8 @@ import { createMarkdownComponents } from './answer-content';
 import { McpUnavailableNotices, mcpHeldTools, mcpUnusedGroups } from './mcp-unavailable-notices';
 import { jobClock } from '@/lib/harness-jobs/jobs';
 import { citedAnswer, type CitedAnswer } from '../../utils/cited-answer';
-import { earlierReplies, isRowless } from '../../utils/earlier-replies';
+import { useUserStore } from '@/lib/store/user-store';
+import { CONFIDENCE_TRAILER_RE, earlierReplies, earlierReplyText, isRowless } from '../../utils/earlier-replies';
 import { processMarkdownContent } from '../../utils/process-markdown-content';
 import {
   extractToolsetLabel,
@@ -173,11 +174,6 @@ export function holdsLiveText(parts: MessagePart[] | undefined, isStreaming: boo
 }
 
 export { earlierReplies };
-
-/** An earlier answer's own words, without what the server adds for itself. */
-function earlierReplyText(part: MessagePart): string {
-  return stripAnswerMarkers(part.content ?? '').replace(CONFIDENCE_TRAILER_RE, '');
-}
 
 /**
  * The answers among `earlierReplies`, by their place in it, with the chips the last answer gets. A saved answer's
@@ -987,6 +983,8 @@ export function RunNotices({ parts }: { parts: MessagePart[] | undefined }) {
 
 export function SteeringMessage({ part, queuedNote }: { part: MessagePart; queuedNote?: string }) {
   const { t } = useTranslation();
+  const me = useUserStore((s) => s.profile?.userId);
+  const byAnother = part.askedBy !== undefined && part.askedBy !== me;
   return (
     <Box
       data-testid={queuedNote ? 'steering-queued' : 'steering-message'}
@@ -999,7 +997,7 @@ export function SteeringMessage({ part, queuedNote }: { part: MessagePart; queue
       }}
     >
       <Text as="div" size="1" style={{ color: 'var(--slate-11)', marginBottom: 2 }}>
-        {t('chat.steering.you')}
+        {byAnother ? t('chat.steering.asker') : t('chat.steering.you')}
       </Text>
       <Text as="div" size="2" style={{ color: 'var(--slate-12)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
         {part.content ?? ''}
@@ -1038,7 +1036,6 @@ export function SteeringMessage({ part, queuedNote }: { part: MessagePart; queue
 // Backend appends "---\nConfidence: High" to raw LLM output then strips it
 // via normalizedAnswer, but narration parts (flushed before a tool call) keep
 // the raw text. Strip the trailer here so it doesn't render as prose.
-const CONFIDENCE_TRAILER_RE = /(?:\n*-{3,}\s*\n)?\s*Confidence:\s*(?:Very High|High|Medium|Low)\s*$/i;
 
 // Hoisted so react-markdown sees a stable `remarkPlugins` reference across
 // renders instead of a fresh array literal each time (see the equivalent

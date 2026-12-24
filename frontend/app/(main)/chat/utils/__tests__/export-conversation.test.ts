@@ -156,6 +156,25 @@ describe('fetchAllConversationRows', () => {
 });
 
 describe('buildConversationMarkdown', () => {
+  it('an answer that replied more than once is exported with every reply in order, without the message added between', () => {
+    const twice = row({
+      _id: 'a1',
+      messageType: 'bot_response',
+      content: 'quince',
+      parts: [
+        { type: 'text', content: 'Let me search.' },
+        { type: 'tool_call', toolCallId: 't1', toolName: 'search', status: 'completed' },
+        { type: 'text', content: 'The story [2].' },
+        { type: 'user_input', content: 'Now say quince', messageSeq: 1 },
+        { type: 'text', content: 'quince', isFinal: true },
+      ],
+      citations: [citation(2, 'Tales.pdf')],
+    });
+    expect(markdownOf([question('q1', 'A story'), twice])).toBe(
+      '# Quarterly revenue\n\n## You\n\nA story\n\n## Assistant\n\nThe story [2].\n\nquince\n\n**Sources**\n\n- [2] Tales.pdf\n',
+    );
+  });
+
   it('writes the title, then each turn under its label, in order', () => {
     const md = markdownOf([question('q1', 'How did revenue change?'), answer('a1', 'It grew **12%**.')]);
 
