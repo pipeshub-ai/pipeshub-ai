@@ -742,6 +742,9 @@ def test_sole_org_refuses_when_the_backup_read_rule_is_replaced_while_it_lists_o
             def __init__(self, body: str) -> None:
                 self.body = body
 
+            def __getattr__(self, attr: str) -> object:
+                return getattr(migrate, attr)
+
             def execute(self, query, *args):
                 if self.body and "rls_registry" in str(query):
                     backup_body(self.body)

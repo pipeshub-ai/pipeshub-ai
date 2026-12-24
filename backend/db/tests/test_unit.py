@@ -1065,3 +1065,23 @@ def test_a_window_step_error_is_not_masked_by_a_failed_unlock():
     with pytest.raises(psycopg.OperationalError):          # a step that succeeded still reports the lost connection
         with restore_window._window_step(_LostAtUnlock()):
             pass
+
+
+@pytest.mark.parametrize("autocommit, status", [(False, "INTRANS"), (True, "INTRANS"), (False, "IDLE")])
+def test_the_read_rule_check_refuses_a_migrate_connection_in_a_transaction(autocommit, status):
+    """Its pg_proc reads see a fresh snapshot only outside a transaction; inside one they would see a stale row and miss a
+    replacement, so the check refuses before it reads."""
+    reads = []
+
+    class InTransaction:
+        info = type("Info", (), {"transaction_status": getattr(psycopg.pq.TransactionStatus, status)})()
+
+        def execute(self, query, *args):
+            reads.append(query)
+            return type("Cursor", (), {"fetchone": lambda _: (1, "1", "SELECT true")})()
+    conn = InTransaction()
+    conn.autocommit = autocommit
+    with pytest.raises(restore_window.Refused, match="outside a transaction"):
+        with restore_window._rule_unchanged(conn):
+            pass
+    assert reads == []

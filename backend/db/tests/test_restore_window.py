@@ -538,7 +538,7 @@ def test_the_org_defaults_to_the_only_one_with_rows(conns, tmp_path):
     with admin.transaction() as tx:                                                           # one org left: it is the default
         for t in ("kt.docs", "kt.events", "kt.cfg", "kt.apps"):
             admin.execute(f"DELETE FROM {t} WHERE org_id <> %s", (ORG_B,))
-        assert restore_window.sole_org(admin, admin) == ORG_B
+        assert restore_window.sole_org(migrate, admin) == ORG_B           # the rule is read outside this transaction
         raise psycopg.Rollback(tx)
 
 

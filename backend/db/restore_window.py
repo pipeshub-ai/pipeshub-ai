@@ -77,20 +77,28 @@ _RULE_ROW = "SELECT oid::int, xmin::text, prosrc FROM pg_proc WHERE oid = 'kerne
 _RULE_REPLACED = "the backup read rule (kernel.backup_allows) was replaced while the backup login read; run it again"
 
 
+def _rule_row(migrate: psycopg.Connection) -> tuple:
+    """The rule's pg_proc row on a fresh snapshot: only an autocommit connection outside a transaction gets one per statement."""
+    if not migrate.autocommit or migrate.info.transaction_status != psycopg.pq.TransactionStatus.IDLE:
+        raise Refused("the backup read rule is checked on the migrate connection outside a transaction (autocommit and idle); "
+                      "this one is in a transaction, where it would read a stale row")
+    return migrate.execute(_RULE_ROW).fetchone()
+
+
 @contextmanager
 def _rule_unchanged(migrate: psycopg.Connection) -> Iterator[tuple]:
     """The backup read rule's pg_proc row, read before and after the reads made inside; a replacement in between is refused, also
     when those reads refused for a reason of their own (it may be the replacement's). Every query finds the function through the
     catalog as last committed, whatever its transaction's snapshot, while a SELECT on pg_proc inside a REPEATABLE READ transaction
     sees that snapshot's row: so the row is read on the migrate connection, autocommit, a fresh snapshot each time."""
-    rule = migrate.execute(_RULE_ROW).fetchone()
+    rule = _rule_row(migrate)
     try:
         yield rule
     except Refused as exc:
-        if migrate.execute(_RULE_ROW).fetchone() != rule:
+        if _rule_row(migrate) != rule:
             raise Refused(_RULE_REPLACED) from exc
         raise
-    if migrate.execute(_RULE_ROW).fetchone() != rule:
+    if _rule_row(migrate) != rule:
         raise Refused(_RULE_REPLACED)
 
 
