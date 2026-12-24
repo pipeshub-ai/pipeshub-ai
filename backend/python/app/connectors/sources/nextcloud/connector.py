@@ -2295,23 +2295,24 @@ class NextcloudConnector(BaseConnector):
         Looked up by ID, so a file or folder that moved is still found. When the lookup
         can't be made, a stored record falls back to its stored path; a folder whose
         record is gone stays unknown, since a 404 at its old path can't tell a move from
-        a deletion and its contents would be deleted on that alone.
+        a deletion and its contents would be deleted on that alone. A search that misses a
+        stored folder with records below it is checked against its stored path too: the
+        search leaves out storage that is not available, and the deletion takes its contents.
         """
         try:
             found, current_path = await self._find_in_nextcloud_by_id(file_id)
-            if found is False:
-                return True, ""
             if found:
                 reason = await self._restore_moved_folder(file_id, current_path, owe_subtree)
                 return (None, reason) if reason else (False, "")
             record = await self.data_entities_processor.get_record_by_external_id(self.connector_id, file_id)
-            if record is None:
+            if found is False or record is None:
                 children = await self.data_entities_processor.get_records_by_parent(
                     connector_id=self.connector_id, parent_external_record_id=file_id
                 )
-                if not children:
+                if not children or (found is False and record is None):
                     return True, ""
-                return None, "could not look it up in Nextcloud by ID"
+                if record is None:
+                    return None, "could not look it up in Nextcloud by ID"
             # A 404 proves the file gone only at its full stored path. The graph returns None
             # when the path read fails, and a bare name for a file with a parent isn't that path.
             path = await self.data_entities_processor.get_record_path(record.id)
@@ -2336,6 +2337,9 @@ class NextcloudConnector(BaseConnector):
                 present = entries[0].get("file_id") == file_id
             if present:
                 return False, ""
+            if found is False:
+                # Neither the search by ID nor its stored path finds it.
+                return True, ""
             # Not at its stored path. For a folder with records still stored below it that
             # can't tell a move from a deletion, and the deletion would take its contents.
             children = await self.data_entities_processor.get_records_by_parent(

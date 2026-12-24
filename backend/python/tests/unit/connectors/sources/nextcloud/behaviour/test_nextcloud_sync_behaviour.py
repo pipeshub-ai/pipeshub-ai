@@ -2264,6 +2264,31 @@ class TestIncrementalSync:
             assert db.path_of("notes.txt") == "Docs/notes.txt"
             assert db.path_of("q1.pdf") == "Docs/Reports/q1.pdf"
 
+    async def test_a_queued_folder_back_on_storage_that_is_unavailable_keeps_its_contents(
+            self, server, db, store) -> None:
+        # Unavailable storage drops out of the ID search: a miss for a folder with records below it
+        # is checked at its stored path, which answers that it can't be opened, not that it's gone.
+        connector = await synced(server, db, store)
+        docs = server.nodes["Docs"]
+        inside = {db.by_name(n).id for n in ("Reports", "q1.pdf", "notes.txt")}
+        db.fail_delete_for = {docs.file_id}
+        server.delete("Docs")
+        for _ in range(MAX_HELD_ATTEMPTS):
+            await sync(connector)
+        db.fail_delete_for.clear()
+        server.restore(docs)
+        server.unavailable.add("Docs")
+
+        await sync(connector)
+
+        assert {r.id for r in db.records.values()} >= inside, "a miss alone does not delete its contents"
+        assert store.checkpoint()["pending_deletes"] == [docs.file_id]
+
+        server.unavailable.clear()
+        await sync(connector)
+        assert {r.id for r in db.records.values()} >= inside
+        assert store.checkpoint()["pending_deletes"] == []
+
     @pytest.mark.parametrize("answer", [
         pytest.param(b"<not xml", id="garbled"),
         pytest.param(b'<?xml version="1.0"?><d:error xmlns:d="DAV:"/>', id="not-a-multistatus"),
