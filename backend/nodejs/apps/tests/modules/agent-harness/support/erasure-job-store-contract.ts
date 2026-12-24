@@ -10,7 +10,7 @@ import {
   ErasureRequest,
 } from '../../../../src/modules/agent-harness/domain/session-erasure';
 import { StoreClock } from '../../../../src/modules/agent-harness/domain/execution';
-import { ErasureJobStore } from '../../../../src/modules/agent-harness/ports/session-erasure';
+import { ErasureJobStore, ErasuresKeepingRunText } from '../../../../src/modules/agent-harness/ports/session-erasure';
 import { HarnessConflictError } from '../../../../src/modules/agent-harness/domain/errors';
 
 /** Org ids in the shape every backend takes (PostgreSQL's org tables check it). */
@@ -29,11 +29,11 @@ const request = (overrides: Partial<ErasureRequest> = {}): ErasureRequest => ({
 
 export function describeErasureJobStoreContract(
   name: string,
-  create: (clock: StoreClock) => Promise<ErasureJobStore<unknown>>,
+  create: (clock: StoreClock) => Promise<ErasureJobStore<unknown> & ErasuresKeepingRunText>,
 ): void {
   describe(`ErasureJobStore contract: ${name}`, () => {
     let now = T0;
-    let jobs: ErasureJobStore<unknown>;
+    let jobs: ErasureJobStore<unknown> & ErasuresKeepingRunText;
 
     beforeEach(async () => {
       now = T0;
@@ -256,6 +256,27 @@ export function describeErasureJobStoreContract(
       expect(await jobs.withdraw(held)).to.equal(true);
       expect(await jobs.enqueue(request())).to.equal(true);
       expect(await jobs.find(ORG_1, 'ses-1')).to.include({ status: 'pending', attempt: 0 });
+    });
+
+    it('EJ-17: a job whose journal step this build ran is not asked for again; a pending one is not either', async () => {
+      await jobs.enqueue(request());
+      const job = (await jobs.claimDue('a', LEASE))!;
+      expect((await jobs.keepingRunText(null, 10)).sessions).to.deep.equal([]);
+      for (const [at, step] of ERASURE_STEPS.entries()) {
+        expect(await jobs.advance({ ...job, step }, {}, ERASURE_STEPS[at + 1] ?? null, LEASE)).to.equal(true);
+      }
+      expect(await jobs.find(ORG_1, 'ses-1')).to.include({ status: 'completed' });
+      expect(await jobs.keepingRunText(null, 10)).to.deep.equal({ sessions: [], next: null });
+    });
+
+    it('EJ-18: records are read in pages across organisations; the end, or no record, has no next', async () => {
+      expect(await jobs.keepingRunText(null, 2)).to.deep.equal({ sessions: [], next: null });
+      for (const [orgId, sessionId] of [[ORG_2, 'ses-1'], [ORG_1, 'ses-2'], [ORG_1, 'ses-1']] as const) {
+        await jobs.enqueue(request({ orgId, sessionId }));
+      }
+      const first = await jobs.keepingRunText(null, 2);
+      expect(first).to.deep.equal({ sessions: [], next: { orgId: ORG_1, sessionId: 'ses-2' } });
+      expect(await jobs.keepingRunText(first.next, 2)).to.deep.equal({ sessions: [], next: null });
     });
 
     it("EJ-13: now() reads the store's clock", async () => {

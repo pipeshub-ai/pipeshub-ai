@@ -56,6 +56,7 @@ import asyncio
 import hashlib
 import html
 import json
+import logging
 import mimetypes
 from collections.abc import AsyncGenerator, Awaitable
 from dataclasses import dataclass, field
@@ -160,6 +161,7 @@ from app.sources.external.drupal_wiki.graphql import (
     DrupalWikiGraphQLRefusedError,
 )
 from app.utils.api_call import ApiCallError
+from app.utils.error_class import log_failure, log_skipped_part
 from app.utils.streaming import create_stream_record_response
 
 T = TypeVar("T")
@@ -715,7 +717,6 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
                     "and update it in the connector settings. What already synced is unchanged."
                 ),
             )
-            self.logger.error("Drupal Wiki sync stopped: %s", e)
             raise
         except Exception as e:
             await self.notify(
@@ -724,7 +725,6 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
                 title=self._notification_title("sync did not finish"),
                 message=f"{describe_exception(e)[:300]}\n\nWhat already synced is unchanged.",
             )
-            self.logger.error("Drupal Wiki sync failed: %s", describe_exception(e), exc_info=True)
             raise
 
     async def on_background_init_failed(self, error: Exception | None) -> None:
@@ -746,8 +746,8 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
             # Logged here with the traceback; recorded without logging a second time.
             # A DrupalWikiSyncError already names what it was reading, so it stands on
             # its own; any other exception needs the phase spelled out.
-            self.logger.error(
-                "Drupal Wiki: could not sync %s: %s", name, describe_exception(e), exc_info=True
+            log_skipped_part(
+                self.logger, e, "Drupal Wiki: could not sync %s: %s", name, describe_exception(e)
             )
             self._failures.append(
                 str(e) if isinstance(e, DrupalWikiSyncError)
@@ -1075,9 +1075,9 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
                     if isinstance(e, DrupalWikiSyncError):
                         self._fail(str(e))
                         continue
-                    self.logger.error(
-                        "Drupal Wiki: could not sync the pages of space %s: %s",
-                        space_id, describe_exception(e), exc_info=True,
+                    log_skipped_part(
+                        self.logger, e, "Drupal Wiki: could not sync the pages of space %s: %s",
+                        space_id, describe_exception(e),
                     )
                     self._failures.append(
                         f"Could not sync the pages of the Drupal Wiki space "
@@ -1157,9 +1157,9 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
                     # The rest of the space still syncs, but its checkpoint stays put so
                     # the next run retries this page. Nothing else would: there is no
                     # second pass to backfill it.
-                    self.logger.error(
-                        "Drupal Wiki: could not read page %s in space %s: %s",
-                        page.get("id"), space_id, describe_exception(e), exc_info=True,
+                    log_skipped_part(
+                        self.logger, e, "Drupal Wiki: could not read page %s in space %s: %s",
+                        page.get("id"), space_id, describe_exception(e),
                     )
                     self._failures.append(
                         f"Could not read the Drupal Wiki page "
@@ -2061,10 +2061,9 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
                 outcome = await self._refresh_record(record)
             except Exception as e:
                 # One record must not abort the rest of the batch.
-                self.logger.error(
-                    "Could not refresh %s from Drupal Wiki, so it keeps the content it "
+                log_skipped_part(
+                    self.logger, e, "Could not refresh %s from Drupal Wiki, so it keeps the content it "
                     "already has: %s", record.external_record_id, describe_exception(e),
-                    exc_info=True,
                 )
                 continue
             if outcome == "updated":
@@ -2207,7 +2206,7 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
     def _fail(self, message: str) -> None:
         """Record a partial failure. The phase moves on; the run reports it at the end."""
         self._failures.append(message)
-        self.logger.error("Drupal Wiki: %s", message)
+        self.logger.warning("Drupal Wiki: %s", message)
 
     def _report_space_problem(self, problem: SpaceProblem, label: str) -> None:
         """``label`` names the space as the notification shows it, quoted."""
@@ -2322,7 +2321,8 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
         try:
             probe = await self.data_source.list_spaces(page=0, size=1)
         except Exception as e:
-            self.logger.warning("Drupal Wiki: could not check the token after a refusal: %s", describe_exception(e))
+            # The client's error text can carry the request's headers or URL, so it goes through the redacting line.
+            log_failure(self.logger, "drupal_wiki.access_check.failed", e, level=logging.WARNING)
             return None
         if probe.status in (HttpStatusCode.UNAUTHORIZED.value, HttpStatusCode.FORBIDDEN.value) or (
             probe.status == HttpStatusCode.BAD_REQUEST.value and not self._is_json(probe)

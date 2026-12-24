@@ -8,11 +8,14 @@ would have done instead, so the two cannot drift apart unnoticed.
 from __future__ import annotations
 
 import logging
+from collections import Counter
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from app.config.constants.arangodb import EventTypes, OriginTypes, ProgressStatus
+from app.core import org_context
 from app.modules.indexing.connector_off_events import (
     ConnectorState,
     GraphConnectorOffFilter,
@@ -26,7 +29,10 @@ from app.modules.indexing.connector_off_events import (
     read_time_outcome,
 )
 from app.services.messaging.config import IndexingEvent, StreamMessage
-from app.services.messaging.connector_off import settle_connector_off
+from app.services.messaging.connector_off import (
+    ConnectorOffResult,
+    settle_connector_off,
+)
 from app.services.messaging.kafka.handlers import record as record_module
 from app.services.messaging.kafka.handlers.record import RecordEventHandler
 from app.utils.user_errors import CONNECTOR_OFF
@@ -794,6 +800,82 @@ async def test_a_same_bytes_hand_back_on_the_connector_stream_path_writes_no_sta
     event_processor.on_event.assert_called_once()
     assert _writes(graph) == {}
     assert graph.records["r1"]["indexingStatus"] == ProgressStatus.COMPLETED.value
+
+
+class _OrgBoundGraph(FakeConnectorGraph):
+    """Refuses a call with no org bound, as the PostgreSQL provider does, and records the org of each call."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.orgs: list[str] = []
+
+    async def get_nodes_by_field_in(self, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+        self.orgs.append(org_context.current_org_id())
+        return await super().get_nodes_by_field_in(*args, **kwargs)
+
+    async def update_nodes_fields_if_match(self, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        self.orgs.append(org_context.current_org_id())
+        return await super().update_nodes_fields_if_match(*args, **kwargs)
+
+
+def _in_org(org_ctx: org_context.OrgContext | None, event_type: str = NEW, **payload: object) -> StreamMessage:
+    body = _payload(**payload)
+    body.pop("orgId")
+    return StreamMessage(eventType=event_type, payload=body, org_ctx=org_ctx)
+
+
+_ORG = org_context.OrgContext("org-1", None, "service", "envelope", "-")
+
+
+async def _settle_in_read_loop(graph: FakeConnectorGraph, messages: list[StreamMessage | None]) -> ConnectorOffResult:
+    """Run the helper as the consumers' read loops do: in a detached task, with no org bound."""
+
+    async def read_pass() -> ConnectorOffResult:
+        assert org_context.peek() is None
+        result = await settle_connector_off(_filter(graph), messages, logging.getLogger("t"))
+        assert org_context.peek() is None
+        return result
+
+    return await org_context.spawn_detached(read_pass())
+
+
+class TestTheReadLoopSettlesUnderEachMessagesOrg:
+    async def test_a_turned_off_connectors_events_are_settled_under_their_own_org(self) -> None:
+        graph = _OrgBoundGraph()
+        graph.add_connector("conn-off", active=False)
+        graph.add_record("r1", "conn-off")
+        graph.add_record("r2", "conn-off")
+
+        result = await _settle_in_read_loop(graph, [
+            _in_org(_ORG),
+            None,
+            _message(record_id="r2"),  # an older producer's message: its payload names the org
+        ])
+
+        assert result.settled == frozenset({0, 2})
+        assert result.by_connector == Counter({("conn-off", "off"): 2})
+        assert graph.orgs and set(graph.orgs) == {"org-1"}
+        assert graph.records["r1"]["indexingStatus"] == ProgressStatus.AUTO_INDEX_OFF.value
+        assert graph.records["r2"]["indexingStatus"] == ProgressStatus.AUTO_INDEX_OFF.value
+
+    @pytest.mark.parametrize(
+        "org_ctx",
+        [None, org_context.OrgContext(None, None, "system", "system:test", "-")],
+        ids=["no-org", "system"],
+    )
+    async def test_a_message_with_no_org_of_its_own_is_left_to_the_handler(
+        self, org_ctx: org_context.OrgContext | None
+    ) -> None:
+        graph = _OrgBoundGraph()
+        graph.add_connector("conn-off", active=False)
+        graph.add_record("r1", "conn-off")
+
+        result = await _settle_in_read_loop(graph, [_in_org(org_ctx)])
+
+        assert result.settled == frozenset()
+        assert graph.orgs == []
+        assert sum(graph.calls.values()) == 0
+        assert graph.records["r1"]["indexingStatus"] == ProgressStatus.QUEUED.value
 
 
 _OFF = ProgressStatus.AUTO_INDEX_OFF.value

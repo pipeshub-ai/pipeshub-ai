@@ -155,6 +155,9 @@ class DrupalWikiPermissionsMixin:
         for user in users:
             email = ((user or {}).get("email") or "").strip().lower()
             if email in self._enabled_emails:
+                # shortcut: the member's GraphQL id is not documented to be the REST user id users are listed with, so
+                # after an address passes to a new account this grant fails closed for the new holder; upgrade once the
+                # vendor documents the two ids as one.
                 grants.setdefault(("user", email), Permission(
                     external_id=None, email=email, type=PermissionType.READ, entity_type=EntityType.USER,
                 ))

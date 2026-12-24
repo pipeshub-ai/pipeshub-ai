@@ -71,7 +71,8 @@ async def test_nothing_found_clears_the_card() -> None:
 async def test_a_test_that_found_nothing_either_way_leaves_the_card_as_it_is() -> None:
     update = await _turn_on(None)
 
-    assert update.await_args.kwargs["updates"] == {"isAuthenticated": True}
+    # A passing test also ends any revoked-credentials day (app_visibility).
+    assert update.await_args.kwargs["updates"] == {"isAuthenticated": True, "credentialsRevokedAt": None}
 
 
 def test_an_item_without_params_is_stored_with_exactly_the_keys_it_had() -> None:

@@ -81,6 +81,20 @@ describe('InstanceCard: who enabled it', () => {
   });
 });
 
+describe('InstanceCard: how the last sync ended', () => {
+  const synced = (lastSyncOutcome: 'succeeded' | 'partial') =>
+    makeInstance({ lastSyncFinishedAtTimestamp: Date.now() - 60_000, lastSyncOutcome });
+
+  it('says when a sync read only part of the source, and nothing after a good one', () => {
+    renderInTheme(<InstanceCard instance={synced('partial')} />);
+    expect(screen.getByText(/\(Incomplete\)/)).toBeTruthy();
+    cleanup();
+
+    renderInTheme(<InstanceCard instance={synced('succeeded')} />);
+    expect(screen.queryByText(/Incomplete/)).toBeNull();
+  });
+});
+
 describe('InstanceCard: group permission locks', () => {
   it('lets the name be renamed and the sync switch be used when both permissions are on', () => {
     renderInTheme(<InstanceCard instance={makeInstance({ supportsSync: true })} onToggleSyncActive={vi.fn()} />);

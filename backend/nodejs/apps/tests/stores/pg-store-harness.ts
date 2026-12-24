@@ -184,7 +184,8 @@ export const CONVERSATION_ORG_ARGS: OrgArgs = {
   requestRedaction: 0, finishRedaction: 0, listUnfinishedRedactions: 0, redactionsSince: 0,
   listOwnedForHandover: 0, transferOwners: 0, markDeletedForErasure: 0, listSessionIdsAfter: 0, deleteOrgCitations: 0, bumpAclVersion: 0,
   softDeleteByAgent: 0, softDeleteByProject: 0, softDeleteByOwner: 0, citationIdsInUse: 0, markAccessRevoked: 0, markEphemeral: 0,
-  listSessionAttachmentRefs: 0, listCarriedAttachments: 0, liveSessionIdsOfProject: 0, currentPartVersions: 0,
+  listSessionAttachmentRefs: 0, listCarriedAttachments: 0, liveSessionIdsOfProject: 0, currentPartVersions: 0, currentSessionStates: 0,
+  softDeleteProjectSessions: 0,
 };
 
 export function scoped<T extends object>(repo: T, ledger: OrgLedger, orgArgs: OrgArgs = {}): T {
