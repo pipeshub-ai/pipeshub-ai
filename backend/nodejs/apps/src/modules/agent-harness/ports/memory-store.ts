@@ -35,6 +35,7 @@ export interface MemoryChange {
   unnamedReads?: boolean;
   reviewedBy?: string | null;
   reviewedAt?: number | null;
+  replaces?: string | null;
   supersededBy?: string | null;
   updatedAt: number;
 }

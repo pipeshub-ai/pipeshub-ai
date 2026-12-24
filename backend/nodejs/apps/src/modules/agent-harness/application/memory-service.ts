@@ -32,6 +32,7 @@ import {
   recallableFor,
   recallCandidates,
   currentRecallable,
+  learnedFromNothing,
   RecallSubject,
   settlement,
   writeScopes,
@@ -243,6 +244,7 @@ export interface MemoryServiceOptions {
       orgId: string,
       sessionId: string,
       runId: string,
+      namesNothing?: boolean,
     ): Promise<boolean | undefined>;
   };
   logger?: HarnessLogger;
@@ -582,6 +584,8 @@ export class MemoryService {
       if (
         entry?.status !== 'accepted' ||
         entry.label?.complete !== true ||
+        // One with sources is only looked up; a run admitted before that rule may still have it pinned.
+        !learnedFromNothing(entry) ||
         // Replaced by a correction accepted since this run was admitted (FIX-R2 C2).
         !isCurrent(entry) ||
         // A run in a shared context (SS2) is never served personal memory, whatever its pin names.
@@ -733,8 +737,8 @@ export class MemoryService {
 
   /**
    * What a correction replaces (FIX-R2 C2): a memory the run was given (its
-   * pin names it, and it is still the actor's or the agent's), in the same
-   * scope. A run correcting its own proposal, not yet settled, withdraws that
+   * pin names it) or could only look up (it has sources), still the actor's
+   * or the agent's, in the same scope. A run correcting its own proposal, not yet settled, withdraws that
    * proposal instead: it never became a memory, so there is nothing to keep.
    */
   /**
@@ -822,7 +826,7 @@ export class MemoryService {
       this.refused(
         run,
         'MEMORY_REPLACE_UNKNOWN',
-        'A correction replaces a memory this run was given, in the same scope',
+        'A correction replaces a memory this run was given or can look up, in the same scope',
       );
     if (entry === null || entry.scope !== scope || !ownedLike(entry, run)) {
       throw unknown();
@@ -833,9 +837,14 @@ export class MemoryService {
       // old memory would stay recallable beside the latest correction.
       return entry.replaces ?? null;
     }
+    // One with sources is never in the pin: the run learns its id by looking it up.
+    const lookedUp =
+      isCurrent(entry) &&
+      entry.label?.complete === true &&
+      !learnedFromNothing(entry);
     if (
       entry.status !== 'accepted' ||
-      !(pin?.recalled.includes(replaces) ?? false)
+      !(lookedUp || (pin?.recalled.includes(replaces) ?? false))
     ) {
       throw unknown();
     }
@@ -888,7 +897,7 @@ export class MemoryService {
     // Only of a complete label: an incomplete one already says that something is not known.
     const unnamedReads =
       !off && label?.complete === true
-        ? await this.unnamedReads(run)
+        ? await this.unnamedReads(run, label.sources.length === 0)
         : undefined;
     const now = this.now();
     const accepted: MemoryEntry[] = [];
@@ -899,6 +908,9 @@ export class MemoryService {
       run.orgId,
       [...tombstoneIds.values()].filter((id): id is string => id !== null),
     );
+    const repeated = off
+      ? new Map<string, string>()
+      : await this.sourcedByKey(run, tombstoneIds);
     for (const entry of pending) {
       let decided = off ? 'discarded' : settlement(entry.scope, label, policy);
       // ADR-MEM-03 D4: what the person deleted is never kept again on its own; they see it and decide.
@@ -924,6 +936,12 @@ export class MemoryService {
           status: decided,
           label,
           ...(unnamedReads !== undefined ? { unnamedReads } : {}),
+          // The same fact said again takes the older one's place, so it is not kept twice.
+          ...((entry.replaces ?? null) === null &&
+          tombstoneId !== null &&
+          repeated.has(tombstoneId)
+            ? { replaces: repeated.get(tombstoneId) }
+            : {}),
           updatedAt: now,
         },
         'pending',
@@ -956,12 +974,16 @@ export class MemoryService {
   }
 
   /** What the run's memories say of reads their label does not name; undefined, not known, when it cannot be read. */
-  private async unnamedReads(run: HarnessRun): Promise<boolean | undefined> {
+  private async unnamedReads(
+    run: HarnessRun,
+    namesNothing: boolean,
+  ): Promise<boolean | undefined> {
     try {
       return await this.journal?.unnamedReads?.(
         run.orgId,
         run.sessionId,
         run.runId,
+        namesNothing,
       );
     } catch (error) {
       this.logger.warn(
@@ -1015,6 +1037,37 @@ export class MemoryService {
       counts.buried += 1;
     }
     return kept;
+  }
+
+  /**
+   * The person's kept memories with sources, by the key an exact repeat shares (`tombstoneIdOf`: owner, scope,
+   * conversation, words). A run is not given these, so neither it nor the pass after its turn (ADR-MEM-02) can know
+   * that a fact it proposes is one of them.
+   */
+  private async sourcedByKey(
+    run: HarnessRun,
+    proposed: ReadonlyMap<string, string | null>,
+  ): Promise<Map<string, string>> {
+    const found = new Map<string, string>();
+    if ([...proposed.values()].every((key) => key === null)) return found;
+    const kept = await this.store.list(run.orgId, {
+      ownerId: run.actorId,
+      scopes: OWN_SCOPES,
+      statuses: ['accepted'],
+      limit: MAX_MEMORY_LIST,
+    });
+    for (const entry of kept) {
+      const key = tombstoneIdOf(entry);
+      if (
+        key !== null &&
+        isCurrent(entry) &&
+        !learnedFromNothing(entry) &&
+        !found.has(key)
+      ) {
+        found.set(key, entry.memoryId);
+      }
+    }
+    return found;
   }
 
   /**

@@ -1,6 +1,7 @@
 /** P7.3 DM-1..DM-6: the pure rules of governed memory. */
 import { expect } from 'chai';
 import {
+  currentRecallable,
   MAX_RECALL_CANDIDATES,
   memoryContent,
   memoryPin,
@@ -104,6 +105,27 @@ describe('P7.3 governed memory: rules (DM)', () => {
       expect(recallCandidates(all, { ...subject, sessionId: null }, USER_AUTO).map((m) => m.memoryId)).to.deep.equal([
         mine.memoryId,
       ]);
+    });
+
+    it('one learned from a source is never given, whoever\'s it is, and takes no place of one that may be', () => {
+      const given = Array.from({ length: MAX_RECALL_CANDIDATES }, (_, i) => memoryFixture({ createdAt: i }));
+      const sourced = [
+        ...Array.from({ length: 30 }, (_, i) => memoryFixture({ createdAt: 1_000 + i, label: COMPLETE })),
+        memoryFixture({ scope: 'session', sessionId: 'ses-1', createdAt: 2_000, label: COMPLETE }),
+        memoryFixture({ scope: 'agent', agentKey: 'agent-1', createdAt: 2_001, label: COMPLETE }),
+      ];
+      const picked = recallCandidates([...sourced, ...given], subject, AGENT_AUTO).map((m) => m.memoryId);
+      expect(picked).to.have.members(given.map((m) => m.memoryId));
+      expect(currentRecallable([...sourced, ...given], subject, AGENT_AUTO)).to.have.length(given.length + sourced.length);
+    });
+
+    it('one whose label may leave a read out, or that does not say, is never given; it is still found', () => {
+      const said = memoryFixture({ unnamedReads: true });
+      const { unnamedReads: _said, ...silent } = memoryFixture();
+      const sure = memoryFixture();
+      const all = [said, silent, sure];
+      expect(recallCandidates(all, subject, USER_AUTO).map((m) => m.memoryId)).to.deep.equal([sure.memoryId]);
+      expect(currentRecallable(all, subject, USER_AUTO).map((m) => m.memoryId)).to.have.members(all.map((m) => m.memoryId));
     });
 
     it('newest first, at most the candidate bound', () => {

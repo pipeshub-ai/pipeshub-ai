@@ -12,6 +12,7 @@ import { HarnessRun, RunTransition } from '../../../src/modules/agent-harness/do
 import { JournalEvent, JournalEventInput } from '../../../src/modules/agent-harness/domain/journal';
 import {
   MAX_SOURCES_READ,
+  namesARead,
   parseSourcesRead,
   readAsAgent,
   sourcesReadOfRun,
@@ -84,7 +85,7 @@ describe('sourcesRead: what a durable run read', () => {
     });
 
     describe('what earlier turns told it', () => {
-      const label = (...ids: string[]) => ({ complete: true, sources: ids.map((recordId) => ({ kind: 'indexed', recordId })) });
+      const label = (...ids: string[]) => ({ complete: true, sources: ids.map((recordId) => ({ kind: 'indexed', recordId })), unnamedReads: false });
       const given = (...labels: unknown[]) =>
         ({
           type: 'x.pipeshub.memory.recalled',
@@ -104,10 +105,22 @@ describe('sourcesRead: what a durable run read', () => {
           expect(sourcesReadOfRun([told(label())], 'r')).to.equal(undefined);
         });
 
+        it(`one learned from nothing that it was ${how} leaves what the run read as it was`, () => {
+          const own = recorded('r', { callId: 'c0', knownRecordIds: ['rec-own'] });
+          expect(sourcesReadOfRun([own, told(label())], 'r')).to.deep.equal({ recordIds: ['rec-own'], complete: true });
+        });
+
         it(`a memory it was ${how} whose sources are not known leaves it incomplete`, () => {
           const live = { complete: true, sources: [{ kind: 'live', connector: 'DRIVE', externalRecordId: 'f' }] };
           for (const unknown of [{ complete: false, sources: [] }, null, undefined, { sources: 'x' }, live])
             expect(sourcesReadOfRun([told(label(PRIVATE), unknown)], 'r')).to.deep.equal({ recordIds: [PRIVATE], complete: false, told: [PRIVATE] });
+        });
+
+        it(`a memory it was ${how} that may rest on reads it does not name leaves it incomplete`, () => {
+          for (const unnamedReads of [true, undefined]) {
+            expect(sourcesReadOfRun([told({ ...label(), unnamedReads })], 'r')).to.deep.equal({ recordIds: [], complete: false });
+            expect(sourcesReadOfRun([told({ ...label(PRIVATE), unnamedReads })], 'r')).to.deep.equal({ recordIds: [PRIVATE], complete: false, told: [PRIVATE] });
+          }
         });
       }
 
@@ -401,7 +414,7 @@ describe('sourcesRead: what a durable run read', () => {
         workerEvent(
           'x.pipeshub.memory.recalled',
           {
-            entries: [{ memoryId: 'm1', scope: 'user', kind: 'fact', label: { complete, sources: complete ? [{ kind: 'indexed', recordId: PRIVATE }] : [] } }],
+            entries: [{ memoryId: 'm1', scope: 'user', kind: 'fact', label: { complete, sources: complete ? [{ kind: 'indexed', recordId: PRIVATE }] : [], unnamedReads: false } }],
             chars: 10,
             truncated: false,
           },
@@ -419,7 +432,7 @@ describe('sourcesRead: what a durable run read', () => {
         workerEvent(
           'x.pipeshub.memory.recalled',
           {
-            entries: [{ memoryId: 'm1', scope: 'user', kind: 'fact', label: { complete: true, sources: ids.map((recordId) => ({ kind: 'indexed', recordId })) } }],
+            entries: [{ memoryId: 'm1', scope: 'user', kind: 'fact', label: { complete: true, sources: ids.map((recordId) => ({ kind: 'indexed', recordId })), unnamedReads: false } }],
             chars: 10,
             truncated: false,
           },
@@ -470,6 +483,13 @@ describe('sourcesRead: what a durable run read', () => {
         if (transcript.kind !== 'answer') throw new Error('expected an answer');
         expect(transcript.completion.sourcesRead).to.deep.equal({ recordIds: [], complete, callsCounted: true });
       }
+    });
+
+    it('names a read: also a file or a record a message sent meanwhile brought, not its words alone', () => {
+      const queued = (data: Record<string, unknown>) => namesARead([{ type: 'input.queued', data }]);
+      expect(queued({ attachments: [{ recordId: 'a' }] })).to.equal(true);
+      expect(queued({ recordIds: ['a'] })).to.equal(true);
+      expect(queued({ messageSeq: 2 })).to.equal(false);
     });
 
     it('a run whose call recorded nothing, and whose label is not whole, carries none', async () => {

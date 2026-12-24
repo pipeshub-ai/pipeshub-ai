@@ -67,6 +67,8 @@ const CITATIONS_EVENT = 'x.pipeshub.citations.recorded';
 const ANSWER_FINALIZED = 'x.pipeshub.answer.finalized';
 /** Among `skillLabels`: the worker's list of all that reached the answer it is written with. It told the run nothing. */
 const ANSWER_SOURCES = 'harness/answer_sources';
+/** Among `skillLabels`: a memory the run looked up (`memory:<id>`). */
+const LOOKED_UP_MEMORY = 'memory:';
 
 type Json = Record<string, unknown>;
 
@@ -88,6 +90,12 @@ const saysUnnamed = (entry: unknown): boolean =>
   entry.skill.startsWith('harness/') &&
   isObject(entry.label) &&
   entry.label.unnamedReads === true;
+
+const isMemory = (entry: unknown): boolean =>
+  isObject(entry) &&
+  (typeof entry.memoryId === 'string' ||
+    (typeof entry.skill === 'string' &&
+      entry.skill.startsWith(LOOKED_UP_MEMORY)));
 
 /** Collects record ids; `add` says false once the item named nothing a record check can decide. */
 class Collector {
@@ -136,7 +144,10 @@ class Collector {
     else this.complete = false;
   }
 
-  /** Text an earlier turn wrote, with that turn's label; `entries` are one journaled list of them. */
+  /**
+   * Text an earlier turn wrote, with that turn's label; `entries` are one journaled list of them. A memory that does
+   * not say its label leaves no read out may rest on one nobody can name.
+   */
   earlier(entries: unknown): void {
     if (!Array.isArray(entries)) {
       this.complete = false;
@@ -145,6 +156,8 @@ class Collector {
     for (const entry of entries as unknown[]) {
       const label = isObject(entry) ? parseTurnLabel(entry.label) : null;
       if (label?.complete !== true || saysUnnamed(entry)) this.complete = false;
+      if (isMemory(entry) && label?.unnamedReads !== false)
+        this.complete = false;
       for (const source of label?.sources ?? []) {
         if (source.kind === 'live') this.complete = false;
         else this.told.add(source.recordId);
@@ -258,6 +271,33 @@ export const labelWithRead = (
   read === undefined || read.complete || !label.complete
     ? label
     : { ...label, complete: false, sources: [] };
+
+/**
+ * Whether these events, of any run, name something that reached a model: a record, a live item, something no id names,
+ * a source of an earlier text or memory, or a file or record a message brought. Public web pages are none.
+ */
+export function namesARead(
+  events: ReadonlyArray<Pick<JournalEvent, 'type' | 'data'>>,
+): boolean {
+  const asOne = events.map(({ type, data }) => ({ type, data, runId: '' }));
+  if (sourcesReadOfRun(asOne, '') !== undefined) return true;
+  return events.some(({ type, data }) => {
+    if (type === 'input.queued')
+      return [data?.['attachments'], data?.['recordIds']].some(
+        (list) => Array.isArray(list) && list.length > 0,
+      );
+    if (type !== CITATIONS_EVENT) return false;
+    const entries: unknown = data?.['skillLabels'];
+    return (
+      Array.isArray(entries) &&
+      entries.some(
+        (entry) =>
+          listsAnswer(entry) &&
+          parseTurnLabel(entry.label)?.sources.length !== 0,
+      )
+    );
+  });
+}
 
 /**
  * What `runId`'s own tool calls read, from its journal; `children` are its child runs' (`sourcesReadOfRun` each, or

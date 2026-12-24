@@ -100344,7 +100344,8 @@ paths:
       summary: Accept or reject one of the caller's proposed memories
       operationId: reviewOwnMemory
       description: |
-        `accepted` keeps the memory and lets later runs recall it; accepting one of unknown
+        `accepted` keeps the memory for later runs: one learned from no source is given to them, one with
+        sources is found when a run looks it up. Accepting one of unknown
         provenance declassifies it (the caller vouches for it). `rejected` deletes it.
         Refused for OAuth-app tokens.
       security:
@@ -100381,7 +100382,7 @@ paths:
       description: |
         Requires the attempt token of the attempt that owns the run (ADR-MEM-03 D3). Answers, best
         first, the memories the run could be given that `q` matches (BM25 over each memory's words),
-        under the same gates as recall read now: the org's policy and the person's own switch, no
+        those learned from sources too, which are only found here, under the same gates as recall read now: the org's policy and the person's own switch, no
         personal memory in a shared conversation, and each memory's label passing for the run's person
         with a short-lived credential of theirs. A run with no memory pin finds nothing. 503 when this
         deployment cannot act as a run's person.
@@ -100528,7 +100529,7 @@ paths:
         Requires the attempt token of the attempt that owns the run. Answers the memories the
         run's spec pins (`x.pipeshub.memory.recalled`) that are still accepted and still the
         run's actor's (or the run's agent's), in pin order, with their content and label. A
-        memory deleted since admission is left out; a run in a shared conversation is never
+        memory deleted since admission is left out, as is one learned from a source; a run in a shared conversation is never
         served personal memory. `proposed` lists what the run's turn has proposed so far, from
         any of its runs, which a later pass is shown as known (ADR-MEM-02).
       security:
@@ -100624,7 +100625,7 @@ paths:
                   memoryId: { type: string }
                   status: { type: string, enum: [pending, proposed, accepted] }
                   created: { type: boolean }
-        '400': { description: "`HTTP_AGENT_HARNESS_MEMORY_INVALID`; `HTTP_AGENT_HARNESS_MEMORY_REPLACE_UNKNOWN`: `replaces` names a memory the run was not given in that scope; or an invalid request" }
+        '400': { description: "`HTTP_AGENT_HARNESS_MEMORY_INVALID`; `HTTP_AGENT_HARNESS_MEMORY_REPLACE_UNKNOWN`: `replaces` names no memory the run was given or can look up in that scope; or an invalid request" }
         '401': { description: "Missing, invalid, expired or superseded attempt token, or one for another run or attempt" }
         '403': { description: "`HTTP_AGENT_HARNESS_MEMORY_WRITE_NOT_GRANTED`: the run's spec grants no write to that scope" }
         '404': { description: Run not found in the token tenant }

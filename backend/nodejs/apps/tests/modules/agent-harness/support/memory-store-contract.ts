@@ -34,6 +34,8 @@ export const memoryFixture = (
     content: 'Prefers answers as short bullet lists.',
     status: 'accepted',
     label: { complete: true, sources: [] },
+    // A settled memory says it beside its label; one still pending says nothing.
+    ...(overrides.label === null ? {} : { unnamedReads: false }),
     createdAt: 1_000 + counter,
     updatedAt: 1_000 + counter,
     reviewedBy: null,
