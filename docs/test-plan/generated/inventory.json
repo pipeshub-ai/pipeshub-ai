@@ -7990,6 +7990,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/agents/agent_loop/skills/test_run_skill_trust.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/agents/agent_loop/skills/test_skill_visibility.py",
      "level": "unit",
      "markers": []
@@ -17965,6 +17970,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/agents/agent_loop/skills/test_run_skill_trust.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/agents/agent_loop/skills/test_run_skills_by_user_key.py",
      "level": "unit",
      "markers": []
@@ -26959,6 +26969,11 @@
     },
     {
      "path": "deployment/docker-compose/tests/store_auth_test.sh",
+     "level": "deployment",
+     "markers": []
+    },
+    {
+     "path": "deployment/docker-compose/tests/store_users_test.sh",
      "level": "deployment",
      "markers": []
     },

@@ -534,8 +534,9 @@ jobs:
           if-no-files-found: warn
 
   # Infrastructure faults while every component is under load (tests/integration/pg_fault): the server restarted (fast and
-  # immediate), the pooler restarted, every service role's sessions terminated, the server away for 60 s. It restarts its own
-  # throwaway cluster, so it runs in a job of its own. The `chaos` cases of tests/integration/pg_runtime (a consumer killed
+  # immediate), the pooler restarted, every service role's sessions terminated, the server away for 60 s; and the path to the server or
+  # the pooler reset, down, silent, slow or dropped while a pooled connection sat idle (test_connection_loss.py, a Toxiproxy
+  # container). It restarts its own throwaway cluster, so it runs in a job of its own. The `chaos` cases of tests/integration/pg_runtime (a consumer killed
   # mid-message, a LISTEN connection gone silent or terminated) run here too.
   faults:
     if: >-
