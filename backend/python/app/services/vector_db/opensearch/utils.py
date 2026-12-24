@@ -284,7 +284,10 @@ class OpenSearchUtils:
                 continue
             knn = leg["knn"]["dense_embedding"]
             if exact_space is not None:
-                admitted = {"bool": {"filter": [knn["filter"]]}} if knn.get("filter") else {"match_all": {}}
+                # A document written with no vector is one the k-NN leg never returns; admitting it would leave its
+                # score to how the plug-in treats a missing field.
+                vector_held = {"exists": {"field": "dense_embedding"}}
+                admitted = {"bool": {"filter": [knn["filter"], vector_held] if knn.get("filter") else [vector_held]}}
                 script = {"source": "knn_score", "lang": "knn",
                           "params": {"field": "dense_embedding", "query_value": knn["vector"], "space_type": exact_space}}
                 out.append({**body, "size": size, "query": {"script_score": {"query": admitted, "script": script}}})

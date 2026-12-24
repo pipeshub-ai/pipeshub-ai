@@ -89,6 +89,20 @@ async def test_opensearch_without_the_flag_keeps_the_knn_leg() -> None:
     assert not [c for c in client.search.await_args_list if "script_score" in c.kwargs["body"]["query"]]
 
 
+@pytest.mark.parametrize("request_filter", [{"terms": {"metadata.virtualRecordId": ["r1"]}}, None])
+def test_the_opensearch_exact_dense_leg_reads_only_documents_that_hold_a_vector(request_filter: dict | None) -> None:
+    from app.services.vector_db.opensearch.utils import OpenSearchUtils
+
+    knn: dict[str, Any] = {"vector": [0.1, 0.2], "k": 5, **({"filter": request_filter} if request_filter else {})}
+    body = {"query": {"hybrid": {"queries": [{"match": {"page_content": "x"}}, {"knn": {"dense_embedding": knn}}]}}}
+    _, dense = OpenSearchUtils.leg_bodies(body, 5, exact_space="cosinesimil")
+    admitted = dense["query"]["script_score"]["query"]
+    # The k-NN leg never returns a document without the field; the exact leg admits the same set, whatever the plug-in
+    # would score a missing vector as.
+    assert admitted == {"bool": {"filter": [*([request_filter] if request_filter else []),
+                                            {"exists": {"field": "dense_embedding"}}]}}
+
+
 async def test_opensearch_refuses_as_busy_an_exact_reply_that_timed_out() -> None:
     svc, client = sr._opensearch()
     client.indices.get_mapping = AsyncMock(return_value=_mapping())

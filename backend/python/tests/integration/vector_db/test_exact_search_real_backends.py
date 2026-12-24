@@ -271,6 +271,34 @@ async def pg_store(env: Any) -> AsyncIterator[Any]:  # noqa: ANN401, F811
     await svc.disconnect()
 
 
+async def no_vector_point_is_not_ranked(svc: IVectorDBService, prefix: str) -> None:
+    """A point written with no dense vector, inside the admitted set: a dense-only exact search does not rank it, and does
+    not fail over it."""
+    col = make_collection(prefix)
+    await svc.create_collection(col, CollectionConfig(embedding_size=DIM, enable_sparse=False))
+    try:
+        rng = np.random.default_rng(3)
+
+        def point(name: str, vector: list[float] | None) -> VectorPoint:
+            meta = {"orgId": ORG, "virtualRecordId": "nv-1", "blockIndex": len(name)}
+            return VectorPoint(id=point_id(f"novec/{name}"), dense_vector=vector,
+                               payload={"page_content": name, "metadata": meta, "connectorIds": ["c1"],
+                                        "recordGroupIds": []})
+
+        held = [point(f"v{i}", _unit(rng.normal(size=DIM)).tolist()) for i in range(3)]
+        await svc.upsert_points(col, [*held, point("none", None)])
+        if svc.get_service_name() == "opensearch":
+            await svc.get_service_client().indices.refresh(index=col)
+        flt = await svc.filter_collection(must={"orgId": ORG, "virtualRecordId": ["nv-1"]})
+        assert await svc.count_points(col, flt) == 4
+        [hits] = await svc.query_nearest_points(col, [HybridSearchRequest(
+            dense_query=_unit(rng.normal(size=DIM)).tolist(), filter=flt, limit=10, exact=True, with_payload=False)])
+        assert sorted(h.id for h in hits) == sorted(p.id for p in held)
+        assert not any(h.degraded for h in hits)
+    finally:
+        await svc.delete_collection(col)
+
+
 # ---- the gate on a small corpus: every store, every run of the store jobs ----
 
 class TestQdrant:
@@ -289,6 +317,12 @@ class TestQdrant:
         await check("qdrant", qdrant_service, *filled, taken)
 
 
+    async def test_a_point_with_no_vector_is_not_ranked_by_the_exact_dense_leg(
+        self, qdrant_service: IVectorDBService,
+    ) -> None:
+        await no_vector_point_is_not_ranked(qdrant_service, "novec_q")
+
+
 class TestOpenSearch:
     @pytest_asyncio.fixture(scope="class", loop_scope="module")
     async def filled(self, opensearch_service: IVectorDBService) -> AsyncIterator[tuple[str, Corpus]]:
@@ -303,6 +337,12 @@ class TestOpenSearch:
         taken: list[bool] = []
         spy_opensearch(opensearch_service, monkeypatch, taken)
         await check("opensearch", opensearch_service, *filled, taken)
+
+
+    async def test_a_point_with_no_vector_is_not_ranked_by_the_exact_dense_leg(
+        self, opensearch_service: IVectorDBService,
+    ) -> None:
+        await no_vector_point_is_not_ranked(opensearch_service, "novec_os")
 
 
 class TestRedis:
@@ -322,6 +362,12 @@ class TestRedis:
         assert profiled and "ADHOC_BF" in profiled[0], "the engine ran the KNN leg as brute force"
 
 
+    async def test_a_point_with_no_vector_is_not_ranked_by_the_exact_dense_leg(
+        self, redis_service: IVectorDBService,
+    ) -> None:
+        await no_vector_point_is_not_ranked(redis_service, "novec_r")
+
+
 class TestPgVector:
     async def test_exact_search_equals_brute_force_and_takes_the_exact_path(
         self, pg_store: Any, monkeypatch: pytest.MonkeyPatch,  # noqa: ANN401
@@ -331,6 +377,15 @@ class TestPgVector:
         taken: list[bool] = []
         spy_pgvector(monkeypatch, taken, [])
         await check("pgvector", pg_store, "records", c, taken)
+
+    async def test_a_point_with_no_vector_is_not_ranked_by_the_exact_dense_leg(self, pg_store: Any) -> None:  # noqa: ANN401
+        from app.services.vector_db.pgvector.errors import PgVectorError
+
+        # The store keeps no point without a vector (``retrieval.points.embedding`` is NOT NULL): the write is refused.
+        meta = {"orgId": ORG, "virtualRecordId": "nv-1", "blockIndex": 0, "embeddingModel": f"p:m:{DIM}"}
+        with pytest.raises(PgVectorError, match="no dense vector"):
+            await pg_store.upsert_points("records", [VectorPoint(id=point_id("novec/pg"), dense_vector=None,
+                                                                 payload={"page_content": "x", "metadata": meta})])
 
 
 # ---- the gate at each store's cap: a corpus of 1.3 x the cap, the admitted set filled to the cap ----
