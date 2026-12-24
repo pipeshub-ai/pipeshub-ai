@@ -4656,6 +4656,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/harness/test_worker_loop_lag.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/harness/test_worker_process.py",
      "level": "unit",
      "markers": []

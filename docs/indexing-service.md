@@ -1524,8 +1524,8 @@ If a deployment still stalls with `blocked` true and both gates full, the node i
 | `VECTOR_STORAGE_RECONCILE_ENABLED` | false | moves an existing collection one setting per pass toward the layout above, changing quantization and tiers only where those variables chose them (structures without a tier still get the legacy on-disk flags); every quantization or tier change rewrites every segment |
 | `INDEXING_TIMING_LOGS` | true | slow-step warnings (section 4.10); `false` turns them off. The timing fields on `index.end` stay |
 | `INDEXING_SLOW_STEP_SECONDS` | 30 | a single step at least this long logs a WARNING (section 4.10) |
-| `INDEXING_LOOP_LAG_WARN_SECONDS` | 1.0 | worker- and main-loop lateness that logs a warning; `0` turns both lag monitors off, and with it the loop-hold correction of the vector slow-call signal (sections 4.10, 4.18) |
-| `INDEXING_LOOP_STALL_STACK_SECONDS` | 5 | how long the worker or main loop may not run before its stack is logged; `0` turns the watchdog off (section 4.10) |
+| `INDEXING_LOOP_LAG_WARN_SECONDS` | 1.0 | worker- and main-loop lateness that logs a warning; `0` turns both lag monitors off, and with it the loop-hold correction of the vector slow-call signal (sections 4.10, 4.18). The query service, the connector service and the harness worker read it for their own loop too |
+| `INDEXING_LOOP_STALL_STACK_SECONDS` | 5 | how long the worker or main loop may not run before its stack is logged; `0` turns the watchdog off (section 4.10). Read by the same other services |
 | `INDEXING_KEEP_OLD_COPY` | on | A re-index writes its replacement copy under a fresh virtual record and keeps serving the old one until it commits (section 2.1); refused unless the fleet is confirmed. `off` goes back to deleting the old copy first |
 | `INDEXING_STRAY_SWEEP` | on | `off` stops the stray-point sweep that follows each record's indexing (section 4.16) |
 | `INDEXING_STRAY_SWEEP_MAX_POINTS` | 100000 | most points the sweep lists for one record in one run (section 4.16) |
