@@ -951,6 +951,11 @@ class TokenRefreshService:
         exactly one caller does, across scans and processes, and only that one tells the owner. A refused write (a sign-in
         landed, or another caller turned it off first) publishes nothing; a failed one leaves the switch-off for the next scan."""
         try:
+            # The toggle number is read before the write: a sign-in and an enable that land after it would give a later read
+            # the enable's number, and the consumer turns off a connector whose number equals the event's. An enable needs a
+            # sign-in first, which makes the write below refuse, so no enable lands between this read and the write.
+            before = await self.graph_provider.get_document(connector_id, CollectionNames.APPS.value) or {}
+            toggle_seq = before.get(ConnectorStateKeys.TOGGLE_SEQ)
             stopped = await self.graph_provider.update_node_fields_if(
                 connector_id, CollectionNames.APPS.value, {ConnectorStateKeys.IS_ACTIVE: False},
                 [
@@ -969,7 +974,7 @@ class TokenRefreshService:
                 reason="mark_removed" if signed_in_again else "already_off",
             )
             return False
-        event_sent = await self._send_app_disabled_event(connector_id)
+        event_sent = await self._send_app_disabled_event(connector_id, toggle_seq=0 if toggle_seq is None else toggle_seq)
         log_deauthenticated(self.logger, reason=reason, strikes=strikes, app_disabled_event="sent" if event_sent else "not_sent")
         return True
 
@@ -1095,8 +1100,9 @@ class TokenRefreshService:
             )
             return False
 
-    async def _send_app_disabled_event(self, connector_id: str) -> bool:
-        """Publish the platform appDisabled event for this connector instance."""
+    async def _send_app_disabled_event(self, connector_id: str, *, toggle_seq: int | None = None) -> bool:
+        """Publish the platform appDisabled event for this connector instance, numbered with ``toggle_seq`` when given, else
+        with the toggle stored now. 0 is a connector never toggled: a toggle since then numbered 1 or more supersedes it."""
         producer = self._messaging_producer
         if producer is None:
             return False
@@ -1129,9 +1135,10 @@ class TokenRefreshService:
                 },
                 "timestamp": get_epoch_timestamp_in_ms(),
             }
-            if app_doc.get(ConnectorStateKeys.TOGGLE_SEQ) is not None:
+            seq = app_doc.get(ConnectorStateKeys.TOGGLE_SEQ) if toggle_seq is None else toggle_seq
+            if seq is not None:
                 # Numbered with the toggle it stops: a consumer that reads a newer toggle turning the connector back on skips it.
-                message["payload"][ConnectorStateKeys.TOGGLE_SEQ] = app_doc[ConnectorStateKeys.TOGGLE_SEQ]
+                message["payload"][ConnectorStateKeys.TOGGLE_SEQ] = seq
             await producer.send_message(topic="entity-events", message=message)
             self.logger.debug("Sent the appDisabled event")
             return True

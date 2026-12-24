@@ -1072,7 +1072,7 @@ async def test_a_switch_off_publishes_app_disabled_only_after_its_statement_land
     service = _with_stored_credentials(_refresh_service(graph), refresh_token="old")
     seen: list[object] = []
     service._send_app_disabled_event = AsyncMock(
-        side_effect=lambda _c: seen.append((graph.doc["isAuthenticated"], graph.doc["isActive"])) or True,
+        side_effect=lambda _c, **_k: seen.append((graph.doc["isAuthenticated"], graph.doc["isActive"])) or True,
     )
     service._notify_switched_off = AsyncMock(return_value=True)
     with patch(f"{_REFRESH}.notify_connector_permissions_changed", new_callable=AsyncMock):
@@ -1249,6 +1249,36 @@ async def test_the_app_disabled_event_is_numbered_with_the_connector_toggle() ->
     assert await service._send_app_disabled_event("c1") is True
     payload = producer.send_message.await_args.kwargs["message"]["payload"]
     assert (payload["connectorId"], payload["toggleSeq"]) == ("c1", 9)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored_seq, sent_seq", [(9, 9), (None, 0)])
+async def test_the_switch_off_event_carries_the_toggle_read_before_its_write(stored_seq: int | None, sent_seq: int) -> None:
+    """A sign-in and an enable that land between the switch-off write and the publish number the connector past the event, so
+    the consumer skips it instead of turning the re-enabled connector off."""
+    graph = _StoredApp()
+    graph.doc.update({"isAuthenticated": False, "isActive": True, CREDENTIALS_REVOKED_AT: 7, "toggleSeq": stored_seq,
+                      "type": "Jira", "appGroup": "Atlassian", "scope": "team"})
+    service = _refresh_service(graph)
+    del service._send_app_disabled_event
+    producer = MagicMock()
+    producer.send_message = AsyncMock()
+    service._messaging_producer = producer
+    write = graph.update_node_fields_if
+
+    async def sign_in_and_enable_after_the_write(*a: object, **k: object) -> bool:
+        written = await write(*a, **k)
+        graph.doc.update({"isAuthenticated": True, CREDENTIALS_REVOKED_AT: None, "isActive": True,
+                          "toggleSeq": (stored_seq or 0) + 1})
+        return written
+
+    graph.update_node_fields_if = sign_in_and_enable_after_the_write
+    assert await service._finish_switch_off("c1", reason="test") is True
+    payload = producer.send_message.await_args.kwargs["message"]["payload"]
+    assert payload["toggleSeq"] == sent_seq
+    from app.services.messaging.kafka.handlers.entity import _superseded_by_a_newer_toggle
+
+    assert _superseded_by_a_newer_toggle(payload, graph.doc) is True
 
 
 @pytest.mark.asyncio

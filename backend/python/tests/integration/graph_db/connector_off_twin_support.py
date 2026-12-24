@@ -336,7 +336,7 @@ async def check_a_failed_mark_sends_no_app_disabled_event(world: World) -> None:
     await world.set_off({POLICY: "hide", "authType": "OAUTH"})
     service = _refresh_service(_FailsOnce(world.graph, "update_node_fields_if_match"))
 
-    async def consumer(connector_id: str) -> bool:
+    async def consumer(connector_id: str, **_numbered: object) -> bool:
         await world.graph.update_node(connector_id, CollectionNames.APPS.value, {"isActive": False})
         return True
     service._send_app_disabled_event = AsyncMock(side_effect=consumer)
@@ -523,7 +523,7 @@ def _striking_service(graph: Any) -> Any:  # noqa: ANN401
 
 
 def _consumer(graph: Any, sent: list) -> Any:  # noqa: ANN401
-    async def publish(connector_id: str) -> bool:
+    async def publish(connector_id: str, **_numbered: object) -> bool:
         sent.append(connector_id)
         await graph.update_node(connector_id, CollectionNames.APPS.value, {"isActive": False})   # the appDisabled consumer's write
         return True
