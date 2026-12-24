@@ -831,6 +831,26 @@ class TestRecordDownloadLinksAreRemembered:
 
         assert isinstance(out, ToolOutput) and json.loads(out.error)["source_url"] == "https://drive.example/x"
 
+    @pytest.mark.parametrize("page_fails", [True, False], ids=["page_link_failed", "answered"])
+    async def test_an_active_app_being_deleted_gives_no_source_link_after_the_check(self, page_fails: bool) -> None:
+        """An app is marked DELETING before it is turned off, so a file of it passes the download check; the page-link
+        refusal and the answer both use the link that check decided, not the one read before it."""
+        remember_app_types({"conn-1": Connectors.GOOGLE_DRIVE.value})
+        blob = _connector_blob()
+        if page_fails:
+            blob.get_record_page_url = AsyncMock(side_effect=TimeoutError("config down"))
+        graph = _record_graph(record=_upload_record(origin=OriginTypes.CONNECTOR), acl_access=True)
+        graph.get_document = AsyncMock(return_value={
+            "_key": "conn-1", "type": Connectors.GOOGLE_DRIVE.value, "isActive": True, "status": "DELETING",
+        })
+        manager, _ = _make_manager(graph_provider=graph, blob_store=blob)
+
+        out = await manager.get_record_download_url(record_id="rec-1")
+
+        text = out.error if page_fails else out.data
+        assert out.success is not page_fails and (out.end_fields.get("reason") == "page_url_failed") is page_fails
+        assert "drive.example" not in text and "source_url" not in json.loads(text)
+
     async def test_a_missing_record_is_refused_as_not_found(self) -> None:
         manager, _ = _make_manager(graph_provider=_record_graph(record=None))
 

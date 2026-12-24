@@ -81,12 +81,13 @@ def _refused_with_source(error: str, code: str, reason: str, error_class: str, s
     )
 
 
-async def _not_downloadable(record: Any, graph_provider: Any, source_url: str | None) -> ToolOutput | None:  # noqa: ANN401
-    """Why the signed-in link would not download a connector record's file, as the stream route would refuse it; None
-    when it would. Only a file of a present, enabled connector streams. A refusal gives the record's source link
-    (``source_url``) when the record shows one and its connector is still present, readable and served."""
-    # Read the app before any refusal: this fresh read overrides the app type the link rule cached, so an app that is
-    # missing, unreadable or no longer served (its records hidden) gives no source link, whatever the refusal's reason.
+async def _checked_download(
+    record: Any, graph_provider: Any, source_url: str | None,  # noqa: ANN401
+) -> tuple[ToolOutput | None, str | None]:
+    """The one decision on a connector record's links: the refusal of its download (None when the signed-in link
+    would download it) and the source link every later answer gives, a refusal, a failed page link or the link itself.
+    The app is read fresh before either is decided: this read overrides the app type the link rule cached, so an app
+    that is missing, unreadable or no longer served (its records hidden) gives no source link, whatever the answer."""
     failure: Exception | None = None
     try:
         app = await graph_provider.get_document(record.connector_id, CollectionNames.APPS.value, raise_on_error=True)
@@ -95,6 +96,14 @@ async def _not_downloadable(record: Any, graph_provider: Any, source_url: str | 
         app, failure = None, exc
     if not app or not app.get("type") or not is_app_served(app):
         source_url = None
+    return _not_downloadable(record, app, failure, source_url), source_url
+
+
+def _not_downloadable(
+    record: Any, app: dict[str, Any] | None, failure: Exception | None, source_url: str | None,  # noqa: ANN401
+) -> ToolOutput | None:
+    """Why the signed-in link would not download a connector record's file, as the stream route would refuse it; None
+    when it would. Only a file of a present, enabled connector streams. The record's own refusals come first."""
     if getattr(record, "is_placeholder", False):
         return _refused_with_source(
             "This item is a placeholder and has no content to download.", "not_found", "placeholder", "not_found", source_url,
@@ -761,9 +770,11 @@ class ArtifactManager:
                 })
         # Someone else's chat file, or a connector record: the record's page in the app, which reads it with the
         # viewer's own sign-in when opened. A connector record also carries its source link, unless the record hides it.
-        source_url = None if record.origin == OriginTypes.UPLOAD else await _source_link(record, graph_provider, blob_store)
-        if record.origin != OriginTypes.UPLOAD and (refusal := await _not_downloadable(record, graph_provider, source_url)):
-            return refusal
+        source_url = None
+        if record.origin != OriginTypes.UPLOAD:
+            refusal, source_url = await _checked_download(record, graph_provider, await _source_link(record, graph_provider, blob_store))
+            if refusal:
+                return refusal
         try:
             page_url = await blob_store.get_record_page_url(record_id)
         except Exception as exc:
