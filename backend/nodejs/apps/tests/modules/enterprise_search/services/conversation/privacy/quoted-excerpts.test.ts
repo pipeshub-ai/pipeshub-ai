@@ -160,6 +160,26 @@ describe('quoted words a reader is given', () => {
     expect((carol?.replyTo as { excerpt: string }).excerpt).to.include('held-image')
   })
 
+  // The per-record view decides by records alone and knows of no share, so it hides the shared answer from Bob.
+  it('a shared answer is quoted as its share shows it on its own page too', async () => {
+    configureVisibility({ sharedText: (text) => text })
+    const quoteOn = async (rows: (a: ReaderRow, reply: ReaderRow) => ReaderRow[], consent: boolean) => {
+      const a = answer('R says revenue grew')
+      if (consent) a.consent = { by: DANA, at: T1, ver: a.labelVer, scope: 'everyone' }
+      const reply = question('And this?', CAROL, { replyTo: { messageId: a._id, kind: 'answer', excerpt: 'R says revenue grew', authorUserId: DANA } })
+      const { rows: shown } = await readerView(reader(BOB), session, rows(a, reply), {
+        deps: depsOver([a, reply]),
+        member: true,
+        perRecordView: async <M extends object>(list: M[]): Promise<M[]> =>
+          list.map((row) => ((row as { messageType?: string }).messageType === 'bot_response' ? { ...row, content: '', answerHidden: { reason: 'lost_access' } } : row)),
+      })
+      return (shown.at(-1) as unknown as { replyTo: { excerpt: string } }).replyTo.excerpt
+    }
+    expect(await quoteOn((a, reply) => [a, reply], true), 'on the page').to.equal('R says revenue grew')
+    expect(await quoteOn((_a, reply) => [reply], true), 'alone').to.equal('R says revenue grew')
+    expect(await quoteOn((a, reply) => [a, reply], false), 'not shared').to.equal('')
+  })
+
   describe('a reply excerpt is a copy of one version of the answer it quotes', () => {
     /** Dana's answer as it is after a regenerate: a new version Bob may see, the old one kept in its history. */
     const regenerated = (): ReaderRow & Record<string, unknown> => {

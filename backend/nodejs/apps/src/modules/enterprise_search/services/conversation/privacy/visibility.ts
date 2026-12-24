@@ -7043,12 +7043,17 @@ export async function readerView<M extends object>(
       viewed[i] = out[n];
     });
   }
-  // A reply quotes nothing of an answer the per-record view hides: the answer itself says so in its row.
+  // A reply quotes nothing of an answer the per-record view hides: the answer itself says so in its row. One shared with
+  // the reader is shown as its share's text whatever that view says, and quoted so.
   const quotable = new Map(verdicts);
   through.forEach(({ m, i }) => {
     const id = idOf((m as unknown as ReaderRow)._id);
     const hidden = (viewed[i] as Plain | undefined)?.answerHidden;
-    if (id !== undefined && isPlain(hidden))
+    if (
+      id !== undefined &&
+      isPlain(hidden) &&
+      verdicts.get(id)?.verdict !== 'consented'
+    )
       quotable.set(id, perRecordVerdict(hidden));
   });
   const replies = await replyVerdicts(viewer, session, asRows, quotable, {
