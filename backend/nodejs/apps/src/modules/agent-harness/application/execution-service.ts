@@ -99,7 +99,7 @@ import {
   joinLabels,
   mayLackReads,
   MAX_LABEL_CHILD_DEPTH,
-  ownWorkLabel,
+  runLabel,
   spawnedChildren,
   TurnLabel,
 } from '../domain/turn-labels';
@@ -1791,7 +1791,7 @@ export class ExecutionService {
   ): Promise<TurnLabel> {
     try {
       return joinLabels([
-        ownWorkLabel(events, run.runId),
+        runLabel(events, run.runId),
         ...(await this.childLabels(run.orgId, events, run.runId, 0)),
       ]);
     } catch (error) {
@@ -1826,7 +1826,7 @@ export class ExecutionService {
       const own = await this.runEvents(orgId, child);
       labels.push(
         joinLabels([
-          ownWorkLabel(own, child),
+          runLabel(own, child),
           ...(await this.childLabels(orgId, own, child, depth + 1)),
         ]),
       );

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "description": "Component map of the agent harness and its control plane for the master test plan. Source and test globs are repo-relative; ** matches any depth. Edit here, then run scripts/harness_test_inventory.py.",
+  "description": "Component map of the agent harness and its control plane for the master test plan. Source and test globs are repo-relative; ** matches any depth. Edit here, then run scripts/harness_test_inventory.py --check.",
   "owners": {
     "HL": "harness lead (execution track)",
     "PF": "platform / infrastructure",
