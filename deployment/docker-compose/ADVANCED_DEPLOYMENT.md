@@ -713,7 +713,8 @@ The app's MongoDB name and password go into its connection string as written, so
 digits and `. _ ~ -` in them (the installer generates hex) and refuses any other before it writes the user.
 
 An existing MongoDB user keeps its roles when `mongodb-users` runs again, so taking `readWrite` away (as a move to
-PostgreSQL does) lasts across restarts. An existing user of that name with a role on any other database (`admin`
+PostgreSQL does) lasts across restarts. It gets the `collMod` role back only while MongoDB is the store: while the
+`docstore_fence` collection's fence reads `retired`, it is left off, and going back to MongoDB gives it back. An existing user of that name with a role on any other database (`admin`
 included) is not the app's: `mongodb-users` refuses it and leaves it unchanged. `arango-users` likewise refuses an existing
 account with access to any database but `es` (`_system` included).
 

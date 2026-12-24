@@ -9,7 +9,8 @@
 #   fresh    a new install's app login writes its own database and cannot touch admin, another database or ArangoDB's _system;
 #            the Neo4j migrator is a login of its own that can end the app's connections and still sign in
 #   fence    MongoDB: revoking readWrite plus killAllSessions refuses the app's writes (a transaction opened before, an open
-#            connection, a new one) while the administrator reads; running mongodb-users again does not give readWrite back.
+#            connection, a new one) while the administrator reads; running mongodb-users again does not give readWrite back,
+#            nor the collMod role while the fence reads retired.
 #            ArangoDB: the fencer puts the server in read-only mode; the app's writes (in a stream transaction opened before,
 #            and new ones) are refused while root reads
 #
@@ -306,7 +307,8 @@ const r = (f) => { try { f(); return "ok"; } catch (x) { return "refused:" + x.c
 const s = conn.startSession(); s.startTransaction(); s.getDatabase("es").f.insertOne({before: 1});
 const admin = root.getDB("admin");
 admin.runCommand({grantRolesToUser: "pipeshub_app", roles: [{role: "read", db: "es"}]});
-admin.runCommand({revokeRolesFromUser: "pipeshub_app", roles: [{role: "readWrite", db: "es"}]});
+admin.runCommand({revokeRolesFromUser: "pipeshub_app", roles: [{role: "readWrite", db: "es"}, {role: "pipeshub_app_ttl", db: "es"}]});
+root.getDB("es").docstore_fence.replaceOne({_id: "fence"}, {_id: "fence", mode: "retired", epoch: 2, at: new Date()}, {upsert: true});
 admin.runCommand({killAllSessions: []});
 print("txcommit=" + r(() => s.commitTransaction()));
 print("open=" + r(() => es.f.insertOne({after: 1})));
@@ -324,6 +326,17 @@ print("landed=" + root.getDB("es").f.countDocuments({}));
   expect "mongodb-users runs again (a restart)" '[[ "$out" == 0* && "$out" == *"password of pipeshub_app"* ]]'
   expect "and does not give readWrite back" \
     '[[ "$(mongo_js pipeshub_app APP_PW "try { conn.getDB(\"es\").f.insertOne({a: 3}); print(\"wrote\") } catch (x) { print(\"refused:\" + x.code) }")" == *refused:13* ]]'
+  # collMod changes a TTL index's expiry, and so what MongoDB deletes: the switch takes that role too, and a restart while the
+  # fence reads retired must not give it back. Once the fence is active again (a rollback), a restart grants it as before.
+  collmod_js='try { print("collmod=" + conn.getDB("es").runCommand({collMod: "w", index: {keyPattern: {at: 1}, expireAfterSeconds: 180}}).ok) } catch (x) { print("collmod=refused:" + x.code) }
+print("roles=" + conn.getDB("admin").runCommand({connectionStatus: 1}).authInfo.authenticatedUserRoles.map((r) => r.role + "@" + r.db).sort().join(","));'
+  out="$(mongo_js pipeshub_app APP_PW "$collmod_js")"
+  expect "nor the collMod role while MongoDB is retired" '[[ "$out" == *collmod=refused:13* && "$out" == *"roles=read@es"* ]]'
+  out="$(mongo_js admin ROOT_PW 'print("fence=" + conn.getDB("es").docstore_fence.updateOne({_id: "fence"}, {$set: {mode: "active"}}).modifiedCount)')"
+  out+="$(run_users mongodb-users)"
+  out+="$(mongo_js pipeshub_app APP_PW "$collmod_js")"
+  expect "after a rollback a restart gives the collMod role back" \
+    '[[ "$out" == *fence=1* && "$out" == *"password of pipeshub_app"* && "$out" == *collmod=1* && "$out" == *"roles=pipeshub_app_ttl@es,read@es"* ]]'
 fi
 if want arango && [[ "$PROJECT" == "$BASE-fresh" ]]; then
   # A stream transaction outlives the arangosh that opened it, so each login runs in its own process.
