@@ -61,6 +61,13 @@ KIT_Q3 = (
 _DOC_REF = re.compile(r'<doc id="(ref\d+)"')
 
 
+def _unscoped(system: str) -> str:
+    """The system prompt after the line every request opens it with, keyed to the person it is for (#8185)."""
+    line, found, rest = system.partition("\n")
+    assert found and re.fullmatch(r"<cache-scope id=[0-9a-f]+/>", line), line
+    return rest
+
+
 class _CpuConfig(_ConfigWithoutMode):
     async def _get(self, key: str, *args: object, **kwargs: object) -> dict[str, Any]:
         if key == "/services/aiModels":
@@ -148,7 +155,7 @@ class TestFirstTurn:
         model = _Model()
         await _turn({"query": KIT_Q1, "chatMode": "internal_search"}, model)
         call = model.calls[0]
-        assert isinstance(call[0], SystemMessage) and call[0].content == COMPACT_SYSTEM_PROMPT
+        assert isinstance(call[0], SystemMessage) and _unscoped(call[0].content) == COMPACT_SYSTEM_PROMPT
         assert {t["name"] for t in model.tool_dicts[0]} <= {SEARCH_TOOL, FETCH_TOOL}
         [human] = _humans(call)
         assert human.startswith(f"{KIT_Q1}\n\n<doc id=\"ref")
@@ -649,7 +656,7 @@ class TestWorkspaceInstructions:
         model = _Model()
         await _turn({"query": KIT_Q1, "chatMode": "internal_search"}, model, config=_CpuConfigWithInstructions())
         system, first = model.calls[0][0], model.calls[0][1]
-        assert system.content == f"{COMPACT_SYSTEM_PROMPT}\n\n## Workspace instructions\nAnswer in British English."
+        assert _unscoped(system.content) == f"{COMPACT_SYSTEM_PROMPT}\n\n## Workspace instructions\nAnswer in British English."
         assert isinstance(first, HumanMessage) and _text(first).startswith(KIT_Q1)
 
 
@@ -685,7 +692,7 @@ class TestAgentRoute:
         model = _Model()
         events = await _agent_turn("agentIdPlaceholder", {"query": KIT_Q1, "chatMode": "agent"}, model)
         assert "RUN_ERROR" not in events, events.get("RUN_ERROR")
-        assert model.calls[0][0].content == COMPACT_SYSTEM_PROMPT
+        assert _unscoped(model.calls[0][0].content) == COMPACT_SYSTEM_PROMPT
         assert {t["name"] for t in model.tool_dicts[0]} <= {SEARCH_TOOL, FETCH_TOOL}
         assert "<doc id=" in _humans(model.calls[0])[-1]
 
