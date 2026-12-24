@@ -93,8 +93,10 @@ def parser_version_for(language: str | None) -> str:
 # class-body code (field values, decorators) reads the class's own earlier definitions first.
 # A qualified base through a module's aliased re-export (`pkg.B` for `from .x import A as B`).
 # A Python property read or assignment calls its getter or setter.
-# 2026.12.24: a repository connector's tsconfig/jsconfig is read from its stored lines (its `paths` and `baseUrl`
-# apply).
+# 2026.12.24: a Ruby base qualified by a namespace the repo does not define (`< ActiveRecord::Base`) is outside
+# the repo, never a same-named repo class.
+# 2026.12.24 (shared with the tsconfig paths change): a repository connector's tsconfig/jsconfig is read from
+# its stored lines (its `paths` and `baseUrl` apply).
 EDGE_RULES_VERSION = "2026.12.24"
 
 # What a code record embeds besides its blocks (class header units, the residue unit). It is folded into code

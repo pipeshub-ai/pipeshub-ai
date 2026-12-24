@@ -1,12 +1,14 @@
 """Per-language parser versions (CG11): a changed language gets a new version, and only its blocks go stale.
 
-Each language's fingerprint (its config, engine.py and the whole modules its handlers live in) is pinned in
-``parser_versions.json`` with its version. After changing how a language parses, bump it in
+Each language's fingerprint (its config, engine.py and the whole modules its handlers live in, as parsed code, so
+comments and formatting do not count) is pinned in ``parser_versions.json`` with its version, and PARSER_VERSION as
+``_global``. After changing how a language parses, bump it in
 ``version.LANGUAGE_PARSER_VERSIONS`` (or PARSER_VERSION for an engine-wide change), then re-pin with
 ``PARSER_VERSIONS_UPDATE=1 pytest tests/unit/modules/code_graph/test_parser_versions.py`` and review the diff.
 The update re-pins only languages whose version moved: a changed fingerprint at an unchanged version still
 fails, and a change that really parses nothing differently is re-pinned by hand in the JSON.
 """
+import ast
 import dataclasses
 import hashlib
 import inspect
@@ -55,22 +57,28 @@ def _handler_modules(name: str) -> set:
 def fingerprint(name: str) -> str:
     cfg = LANGUAGES[name]
     parts = [repr(sorted((f.name, _canon(getattr(cfg, f.name))) for f in dataclasses.fields(cfg)))]
-    parts += [inspect.getsource(m) for m in sorted(_handler_modules(name), key=lambda m: m.__name__)]
+    parts += [ast.dump(ast.parse(inspect.getsource(m))) for m in sorted(_handler_modules(name), key=lambda m: m.__name__)]
     return hashlib.sha256("\n".join(parts).encode()).hexdigest()[:16]
 
 
-def _current() -> dict[str, list[str]]:
-    return {name: [parser_version_for(name), fingerprint(name)] for name in sorted(LANGUAGES)}
+def _current() -> dict[str, list[str] | str]:
+    return {"_global": PARSER_VERSION} | {name: [parser_version_for(name), fingerprint(name)] for name in sorted(LANGUAGES)}
 
 
 def test_a_changed_language_has_a_new_version() -> None:
     current = _current()
     pinned = json.loads(PINS.read_text())
+    if pinned.get("_global") != PARSER_VERSION:
+        # A global bump dated on or before a live language bump would leave that language's old blocks current.
+        unmoved = sorted(n for n in LANGUAGES if n in pinned and pinned[n][0] == current[n][0])
+        assert not unmoved, (f"PARSER_VERSION moved but {unmoved} did not: date the global bump after every live "
+                             "LANGUAGE_PARSER_VERSIONS entry")
     if os.environ.get("PARSER_VERSIONS_UPDATE"):
-        pinned = {name: (now if name not in pinned or pinned[name][0] != now[0] else pinned[name])
-                  for name, now in current.items()}
+        pinned = {"_global": PARSER_VERSION} | {
+            name: (now if name not in pinned or pinned[name][0] != now[0] else pinned[name])
+            for name, now in current.items() if name != "_global"}
         PINS.write_text(json.dumps(pinned, indent=1, sort_keys=True) + "\n")
-    unbumped = sorted(n for n, (v, fp) in current.items() if n in pinned and pinned[n][0] == v and pinned[n][1] != fp)
+    unbumped = sorted(n for n in LANGUAGES if n in pinned and pinned[n][0] == current[n][0] and pinned[n][1] != current[n][1])
     assert not unbumped, (f"{unbumped} parse differently at the same version: bump them in "
                           "LANGUAGE_PARSER_VERSIONS (or PARSER_VERSION), then re-pin (see this file's docstring)")
     assert current == pinned, "re-pin parser_versions.json (see this file's docstring)"
@@ -84,6 +92,14 @@ def test_every_language_version_is_a_date_of_three_integers() -> None:
         assert symbol_index._version(own) == parse_version(own)
     for name in LANGUAGES:
         assert parse_version(parser_version_for(name)) >= parse_version(PARSER_VERSION)
+    outgrown = sorted(n for n, own in LANGUAGE_PARSER_VERSIONS.items() if parse_version(own) <= parse_version(PARSER_VERSION))
+    assert not outgrown, f"{outgrown} no longer differ from PARSER_VERSION: delete them from LANGUAGE_PARSER_VERSIONS"
+
+
+@pytest.mark.parametrize("value", ["2026.12", "2026.12.24.1", "2026.12.x"])
+def test_a_version_is_exactly_three_integers(value: str) -> None:
+    with pytest.raises(ValueError):
+        parse_version(value)
 
 
 def test_a_language_bump_changes_that_language_only(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -109,7 +125,6 @@ def test_blocks_and_blobs_carry_their_languages_version() -> None:
     for name, source in (("ruby", b"class A < B\nend\n"), ("python", b"def f():\n    pass\n")):
         container = parse_code_to_blocks(source, f"x.{'rb' if name == 'ruby' else 'py'}", "x", name)
         assert container.code_facts_version == parser_version_for(name)
-    assert parser_version_for("ruby") != PARSER_VERSION, "ruby carries this slice's bump"
 
 
 @pytest.mark.asyncio
@@ -118,3 +133,20 @@ async def test_each_block_node_is_stamped_with_its_languages_version(graph, inde
     await index_file("py", "app/b.py", b"class C:\n    def run(self):\n        pass\n", "python")
     stamps = {(doc["language"], doc["parserVersion"]) for doc in graph.blocks.values() if doc.get("language")}
     assert stamps == {("ruby", parser_version_for("ruby")), ("python", PARSER_VERSION)}
+
+
+def test_a_block_is_stamped_by_its_stored_language(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.models.blocks import Block, BlockType, CodeMetadata, DataFormat
+    from app.modules.code_graph.block_projection import (
+        BlockProjectionContext,
+        serialize_block_for_graph,
+    )
+
+    monkeypatch.setitem(version.LANGUAGE_PARSER_VERSIONS, "lua", "2099.01.01")
+    ctx = BlockProjectionContext(org_id="o", record_id="r", record_group_id="g", connector_id="c",
+                                 file_path="a.lua", language="lua")
+    for meta, stamp in ((None, PARSER_VERSION), (CodeMetadata(language="python"), PARSER_VERSION),
+                        (CodeMetadata(language="lua"), "2099.01.01")):
+        block = Block(index=0, type=BlockType.TEXT, format=DataFormat.TXT, data="x", code_metadata=meta)
+        doc = serialize_block_for_graph(block, ctx, block_id="b", is_block_group=False, parent_block_id=None)
+        assert doc["parserVersion"] == parser_version_for(doc["language"]) == stamp, meta

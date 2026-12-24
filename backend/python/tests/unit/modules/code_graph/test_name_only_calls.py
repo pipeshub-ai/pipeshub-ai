@@ -98,8 +98,12 @@ def test_coverage_keeps_both_gaps_when_languages_mix() -> None:
 
 def test_coverage_says_which_name_matched_languages_have_heritage() -> None:
     note = coverage_for([{"language": "ruby"}, {"language": "kotlin"}])["note"]
-    assert "ruby has INHERITS edges from class declarations only, and kotlin no heritage edges." in note
+    assert "ruby has INHERITS edges from a class's superclass only" in note
+    assert "matched by name (confidence INFERRED)" in note and "mixins are calls" in note
+    assert note.count("kotlin has no heritage edges.") == 1
     assert "no IMPORTS or heritage edges" in coverage_for([{"language": "kotlin"}])["note"]
+    two = coverage_for([{"language": "kotlin"}, {"language": "lua"}, {"language": "ruby"}])["note"]
+    assert "kotlin, lua have no heritage edges." in two
 
 
 def test_a_language_without_methods_has_no_heritage_to_miss() -> None:

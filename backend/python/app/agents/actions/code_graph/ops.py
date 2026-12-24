@@ -153,12 +153,17 @@ def coverage_for(blocks: "Iterable[dict[str, Any]]") -> dict[str, Any] | None:
     if name_only:
         with_heritage = [n for n in name_only if LANGUAGES[n].heritage_handler_name]
         without = [n for n in name_only if n not in with_heritage]
+
+        def has(names: list[str]) -> str:
+            return f"{', '.join(names)} {'has' if len(names) == 1 else 'have'}"
+
         parts.append(
-            f"For {', '.join(name_only)}, CALLS edges are matched by name only "
-            + ("(confidence INFERRED) and there are no IMPORTS or heritage edges." if not with_heritage else
-               f"(confidence INFERRED) and there are no IMPORTS edges; {', '.join(with_heritage)} "
-               "has INHERITS edges from class declarations only"
-               + (f", and {', '.join(without)} no heritage edges." if without else "."))
+            f"For {', '.join(name_only)}, CALLS edges are matched by name only (confidence INFERRED) and there "
+            + ("are no IMPORTS or heritage edges." if not with_heritage else
+               f"are no IMPORTS edges. {has(with_heritage)} INHERITS edges from a class's superclass only: a bare "
+               "superclass is matched by name (confidence INFERRED), a qualified one only to a class in that "
+               "namespace in the repo; mixins are calls."
+               + (f" {has(without)} no heritage edges." if without else ""))
         )
     if missing:
         parts.append(

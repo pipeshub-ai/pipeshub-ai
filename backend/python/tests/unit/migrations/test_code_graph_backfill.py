@@ -68,8 +68,10 @@ async def test_each_stale_repo_is_asked_to_reindex_once_per_version() -> None:
     assert event["eventType"] == "githubteams.reindex"
     assert event["payload"] == {"orgId": "org", "connectorId": "c-never", "connector": "githubteams",
                                 "recordGroupId": "never", "depth": -1}
-    config.set_config.assert_awaited_once_with(f"{MIGRATION_FLAG_PREFIX}{backfill_version()}",
-                                               {"done": True, "repos": 1})
+    # With a language bump live, the run also covers PARSER_VERSION's own, so both flags are set.
+    keys = {f"{MIGRATION_FLAG_PREFIX}{backfill_version()}", f"{MIGRATION_FLAG_PREFIX}{PARSER_VERSION}"}
+    assert {c.args[0]: c.args[1] for c in config.set_config.await_args_list} == {
+        key: {"done": True, "repos": 1} for key in keys}
 
     config.get_config = AsyncMock(return_value={"done": True})
     bridge_cas(config)
@@ -134,6 +136,34 @@ async def test_a_language_bump_gets_its_own_completion_flag(monkeypatch) -> None
     assert backfill_version() == before, "an outgrown bump changes nothing"
 
 
+async def test_a_bump_equal_to_the_global_version_is_not_live(monkeypatch) -> None:
+    before = backfill_version()
+    monkeypatch.setitem(version.LANGUAGE_PARSER_VERSIONS, "lua", PARSER_VERSION)
+    assert backfill_version() == before
+    graph = _repo_blocks([("python", PARSER_VERSION)])
+    await find_stale_repos(graph, "org")
+    assert not [c for c in graph.count_nodes_by_filters.await_args_list if c.args[1].get("language") == "lua"]
+
+
+async def test_a_language_only_key_skips_repos_without_blocks_once_the_global_run_is_done(monkeypatch) -> None:
+    """A repo with no blocks (text-only code, or indexed with the code graph off) gains nothing from a language bump."""
+    monkeypatch.setitem(version.LANGUAGE_PARSER_VERSIONS, "lua", "2099.01.01")
+    graph = _graph([_record("r1", "never"), _record("r2", "old")], {"old": (10, 0)})
+    kafka = MagicMock()
+    kafka.publish_event = AsyncMock()
+    config = MagicMock()
+    config.get_config = AsyncMock(side_effect=lambda key, **_: (
+        {"done": True} if key == f"{MIGRATION_FLAG_PREFIX}{PARSER_VERSION}" else None))
+    config.set_config = AsyncMock(return_value=True)
+    bridge_cas(config)
+
+    assert await run_code_graph_backfill(config, graph, kafka, MagicMock(), pause_seconds=0) == 1
+    assert kafka.publish_event.await_args.args[1]["payload"]["recordGroupId"] == "old"
+    config.set_config.assert_awaited_once_with(f"{MIGRATION_FLAG_PREFIX}{backfill_version()}",
+                                               {"done": True, "repos": 1})
+    assert [s.record_group_id for s in await find_stale_repos(graph, "org")] == ["never", "old"]
+
+
 async def test_without_the_flag_nothing_is_reindexed(monkeypatch) -> None:
     """Off by default: re-indexing every repo on deploy is an admin's call."""
     monkeypatch.delenv("CODE_GRAPH_BACKFILL")
@@ -181,7 +211,8 @@ async def test_each_org_is_read_and_asked_under_that_org() -> None:
 
     assert await run_code_graph_backfill(config, graph, kafka, MagicMock(), pause_seconds=0) == 2
     assert seen == [("g-o1", "o1"), ("g-o2", "o2")]
-    config.set_config.assert_awaited_once()
+    flags = [c.args[0] for c in config.set_config.await_args_list]
+    assert flags.count(f"{MIGRATION_FLAG_PREFIX}{backfill_version()}") == 1
 
 
 async def test_a_failed_org_leaves_the_flag_unset() -> None:

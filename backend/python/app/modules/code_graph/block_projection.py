@@ -158,7 +158,8 @@ def serialize_block_for_graph(
         # which the backfill uses.
         "nameFolded": item.name.lower() if item.name else None,
         # The parser and projection this block was made by (O-10).
-        "parserVersion": parser_version_for((meta.language or ctx.language) if meta else ctx.language),
+        # The stored `language` below decides it, so the stamp and the backfill's per-language count agree.
+        "parserVersion": parser_version_for((meta.language or ctx.language) if meta else None),
         "index": item.index,
         "isBlockGroup": is_block_group,
         "isExternal": False,

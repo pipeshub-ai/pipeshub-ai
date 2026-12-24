@@ -21,7 +21,7 @@ def heritage(node: Node, src: bytes, out: list[PendingEdgeFact], idx: int) -> No
     superclass = node.child_by_field_name("superclass")
     for item in superclass.named_children if superclass is not None else ():
         if item.type in _NAMES:
-            # `::Top` is the top-level Top; `A::B::C` is C qualified by A::B.
+            # `::Top` is the top-level Top; `A::B::C` is C qualified by `A.B`, dotted as the builder reads qualifiers.
             prefix, _, name = src[item.start_byte:item.end_byte].decode("utf-8", "replace").lstrip(":").rpartition("::")
             out.append(PendingEdgeFact(relation=Relation.INHERITS, to_name=name, line=node.start_point[0] + 1,
-                                       from_symbol=idx, qualified_prefix=prefix or None))
+                                       from_symbol=idx, qualified_prefix=prefix.replace("::", ".") or None))

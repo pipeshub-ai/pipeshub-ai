@@ -130,6 +130,10 @@ class FamilyRules:
     # A type reference's type-argument count picks among same-named types (C# `IHandler<T>` and `IHandler`
     # are two types; the parser strips arity from both names).
     disambiguate_repeats_by_arity: bool = False
+    # Whether a qualified base (`class A < ActiveRecord::Base`) whose qualifier pins no repo type is outside the
+    # repo, never a bare-name guess: Ruby has no import facts to mark `ActiveRecord` external, so a repo-unique
+    # `Admin::Base` would win. An unqualified `< Base` is still name-guessed.
+    qualified_types_pin_or_external: bool = False
 
 
 _DEFAULT = FamilyRules()
@@ -172,6 +176,7 @@ _RULES: dict[str, FamilyRules] = {
                      resident_imports=True, macro_scope=c_family.include_scope, includers=c_family.includers,
                      same_unit=c_family.same_unit, implicit_member_receivers=True,
                      qualified_callees=c_family.qualified_callees, evaluated_receivers=True),
+    "ruby": FamilyRules(qualified_types_pin_or_external=True),
 }
 
 

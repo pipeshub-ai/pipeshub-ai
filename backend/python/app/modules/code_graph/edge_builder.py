@@ -1684,6 +1684,9 @@ class _Builder:
             )
             if pinned:
                 return pinned[0], CONFIDENCE_EXTRACTED, RESOLUTION_QUALIFIER
+            if relation in _TYPE_RELATIONS and rules.qualified_types_pin_or_external:
+                self.result.external_refs += 1
+                return None, CONFIDENCE_INFERRED, None
 
         if qualified_prefix and rules.qualified_path_separator and relation in _TYPE_RELATIONS:
             # `impl sqlx::FromRow for X`: the whole path names the definition, and a path the
@@ -3282,6 +3285,8 @@ class _Builder:
         pinned = self._prefix_candidates(candidates, qualified_prefix, from_file, family, caller)
         if pinned:
             return pinned[0]
+        if qualified_prefix and rules_for(family).qualified_types_pin_or_external:
+            return None  # as in `_resolve_direct`, so the base chain and INHERITS agree
         if len(candidates) > 1:
             same_file = [cid for cid in candidates
                          if self.index.file_by_block[cid] == from_file]

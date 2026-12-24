@@ -44,6 +44,11 @@ KNOWN_ABSENT = frozenset({
     ("kotlin", "node", "import_header"),               # kotlin 1.1 has `import` only
     ("kotlin", "node", "simple_identifier"),           # kotlin 1.1 names with `identifier`
     ("kotlin", "node", "type_identifier"),
+    # Default fields these grammars lack, legitimately: `body` is found by body_fallback_child_types; `function`
+    # is the generic callee's first try, and call_name_field (java, groovy, lua, ruby) or the first-child
+    # fallback (dart, kotlin, swift) names the callee instead.
+    ("kotlin", "field", "body"),
+    *((lang, "field", "function") for lang in ("dart", "groovy", "java", "kotlin", "lua", "ruby", "swift")),
 })
 
 
@@ -65,7 +70,8 @@ def _node_types(cfg: LanguageConfig) -> set[str]:
 
 
 def _field_names(cfg: LanguageConfig) -> set[str]:
-    out = {getattr(cfg, n) for n in _FIELD_NAMES if getattr(cfg, n) and getattr(cfg, n) != _DEFAULTS[n]}
+    # Defaults too: a single-string default names one field, so a grammar that renamed `name` must fail here.
+    out = {getattr(cfg, n) for n in _FIELD_NAMES if getattr(cfg, n)}
     return out | set(cfg.call_receiver_fields) | set(cfg.name_field_overrides.values())
 
 

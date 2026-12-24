@@ -71,8 +71,10 @@ def backfill_version() -> str:
     return PARSER_VERSION + "".join(f"+{language}.{own}" for language, own in _bumped_languages())
 
 
-async def find_stale_repos(graph_provider: IGraphDBProvider, org_id: str) -> list[StaleRepo]:
-    """The org's repos with an indexed code file and no blocks, or blocks of another version."""
+async def find_stale_repos(graph_provider: IGraphDBProvider, org_id: str, *,
+                           include_unbuilt: bool = True) -> list[StaleRepo]:
+    """The org's repos with an indexed code file and no blocks (unless *include_unbuilt* is False), or blocks of
+    another version."""
     groups: dict[str, tuple[str, str, str]] = {}
     after: str | None = None
     while True:
@@ -105,7 +107,7 @@ async def find_stale_repos(graph_provider: IGraphDBProvider, org_id: str) -> lis
                 CollectionNames.BLOCKS.value, {**lang_scope, "parserVersion": own})
             current -= await graph_provider.count_nodes_by_filters(
                 CollectionNames.BLOCKS.value, {**lang_scope, "parserVersion": PARSER_VERSION})
-        if blocks == 0 or current < blocks:
+        if (blocks == 0 and include_unbuilt) or current < blocks:
             stale.append(StaleRepo(group_org, connector_id, connector_name, group, blocks, current))
     return stale
 
@@ -132,20 +134,24 @@ async def run_code_graph_backfill(
         return 0
     target = backfill_version()
     flag_key = f"{MIGRATION_FLAG_PREFIX}{target}"
+    global_key = f"{MIGRATION_FLAG_PREFIX}{PARSER_VERSION}"
     try:
         flag = await config_service.get_config(flag_key, use_cache=False)
+        # A repo without blocks has nothing a language bump changes: it is asked again only for a new PARSER_VERSION.
+        global_flag = flag if global_key == flag_key else await config_service.get_config(global_key, use_cache=False)
     except Exception as e:
         # An unreadable flag is not "not done": skipping is safe, re-asking every repo to reindex is not.
         logger.error("Code graph backfill skipped: its completion flag could not be read (%s)", type(e).__name__)
         return 0
     if isinstance(flag, dict) and flag.get("done") is True:
         return 0
+    include_unbuilt = not (isinstance(global_flag, dict) and global_flag.get("done") is True)
 
     asked = 0
 
     async def backfill_org(org_id: str) -> None:
         nonlocal asked
-        for repo in await find_stale_repos(graph_provider, org_id):
+        for repo in await find_stale_repos(graph_provider, org_id, include_unbuilt=include_unbuilt):
             if asked:
                 await asyncio.sleep(pause_seconds)
             connector = repo.connector_name.replace(" ", "").lower()
@@ -167,6 +173,9 @@ async def run_code_graph_backfill(
         return asked
     try:
         await config_service.update_config(flag_key, lambda _current: {"done": True, "repos": asked})
+        if include_unbuilt and global_key != flag_key:
+            # This run covered everything PARSER_VERSION's own run would, so later language bumps skip unbuilt repos.
+            await config_service.update_config(global_key, lambda _current: {"done": True, "repos": asked})
     except Exception:
         logger.warning("Code graph backfill finished but its flag was not saved; "
                        "it will look again on the next start", exc_info=True)
