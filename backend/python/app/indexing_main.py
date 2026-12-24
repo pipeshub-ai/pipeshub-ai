@@ -1333,8 +1333,14 @@ async def _sweep_stored_records(
         return 0
     reader = reader_for(app_container.config_service())
 
+    # The last answer the sweep got: when it paused, the one that paused it.
+    verdict = MembershipVerdict(False, (), "stale")
+
     async def membership() -> MembershipVerdict:
-        return await reader.verdict() if reader is not None else MembershipVerdict(False, (), "stale")
+        nonlocal verdict
+        if reader is not None:
+            verdict = await reader.verdict()
+        return verdict
 
     sweep = StoredRecordRetention(graph_provider, blob_storage, logger, membership=membership)
     total = StoredRetentionReport()
@@ -1367,6 +1373,7 @@ async def _sweep_stored_records(
         logger.warning(
             "Stored-record retention paused: an indexing member does not follow the stored-write protocol, "
             "or the membership check is not available",
+            extra={"reason": verdict.reason, "untagged": ", ".join(verdict.untagged) or None},
         )
     if total.purged or total.strays_purged or total.metadata_strays_purged or total.failed:
         logger.info(
