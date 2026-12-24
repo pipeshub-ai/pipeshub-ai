@@ -46154,10 +46154,10 @@ paths:
                     nullable: true
                     description: |
                       Set when the key in force will stop allowing permission sync soon and no key takes over: from 14
-                      days before for a trial or development key, from 7 days before for any other key (a bought key is
+                      days before for a trial or development key, from 12 days before for any other key (a bought key is
                       renewed each period, so it is briefly 14 days from the stop after each renewal). Null during the
-                      upgrade grace, which has its own notice. Admins are also mailed 14 (trial and development keys
-                      only), 7, 3 and 1 days before.
+                      upgrade grace, which has its own notice. Admins are also mailed when it
+                      starts, and 7, 3 and 1 days before.
                     properties:
                       endsAt:
                         type: string
