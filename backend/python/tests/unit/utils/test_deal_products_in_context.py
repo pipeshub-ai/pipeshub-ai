@@ -108,7 +108,7 @@ async def test_a_closed_product_loses_its_whole_line_and_leaves_no_trace() -> No
     assert "10.5" not in header
     assert "* [1] " in header.split("Products in this deal:")[1]
     assert "* [2] " not in header
-    read = {c.kwargs["document_key"] for c in provider.get_document.await_args_list}
+    read = {c.kwargs.get("document_key") or c.args[0] for c in provider.get_document.await_args_list}
     assert not read & {"p-one", "p-foreign", "p-stub"}, "a closed product's document is not read"
 
 
