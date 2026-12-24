@@ -25,6 +25,7 @@ import type {
   ProjectDto,
   ProjectListQuery,
   ProjectMemberInput,
+  ProjectMemberRole,
   ProjectPatch,
   ProjectRepository,
 } from './types';
@@ -555,11 +556,13 @@ export class PgProjectRepository implements ProjectRepository, Importable {
     toUserId: string,
     onlyIds?: string[],
     signal?: AbortSignal,
+    onMemberDropped?: (projectId: string, role: ProjectMemberRole) => void,
   ): Promise<string[]> {
     const from = oidOf(fromUserId);
     const to = oidOf(toUserId);
     if (!from || !to) return [];
-    return inUnit(undefined, { write: true }, async (k) => {
+    let dropped: { project_id: string; role: ProjectMemberRole }[] = [];
+    const moved = await inUnit(undefined, { write: true }, async (k) => {
       assertOrg(k, orgId);
       signal?.throwIfAborted();
       const { rows } = await k.query<{ id: string }>(
@@ -571,12 +574,15 @@ export class PgProjectRepository implements ProjectRepository, Importable {
       signal?.throwIfAborted();
       if (ids.length > 0)
         // The owner is implicit, never a member row.
-        await k.query(
-          "/* pipeshub:content.project_drop_new_owner_member */ DELETE FROM content.project_members WHERE org_id = $1 AND project_id = ANY($2::text[]) AND principal_type = 'user' AND principal_id = $3",
+        ({ rows: dropped } = await k.query<(typeof dropped)[number]>(
+          "/* pipeshub:content.project_drop_new_owner_member */ DELETE FROM content.project_members WHERE org_id = $1 AND project_id = ANY($2::text[]) AND principal_type = 'user' AND principal_id = $3 RETURNING project_id, role",
           [k.orgId, ids, to],
-        );
+        ));
       return ids;
     });
+    for (const { project_id, role } of dropped)
+      onMemberDropped?.(project_id, role);
+    return moved;
   }
 
   async listAccessibleIds(
