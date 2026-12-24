@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from app.config.constants.arangodb import MimeTypes
+from app.config.constants.arangodb import Connectors, MimeTypes, OriginTypes
 from app.connectors.core.registry.connector_builder import ConnectorScope
 from app.connectors.core.registry.folder_scope import listed_record_ids
 from app.connectors.sources.s3.base_connector import (
@@ -19,6 +19,7 @@ from app.connectors.sources.s3.base_connector import (
     get_parent_path_from_key,
 )
 from app.connectors.sources.s3.connector import S3Connector
+from app.models.entities import Record, RecordType
 
 
 # ---------------------------------------------------------------------------
@@ -338,6 +339,17 @@ class TestS3CreateConnector:
 # ===========================================================================
 # Empty path segments
 # ===========================================================================
+def _stored_record(record_id: str, external_id: str, revision: str | None, *, mime_type: str = MimeTypes.FOLDER.value,
+                   is_deleted: bool = False, connector: Connectors = Connectors.S3) -> Record:
+    """A record as ``get_record_by_external_id`` returns it: a base Record, which has no ``is_file``."""
+    return Record(
+        id=record_id, external_record_id=external_id, external_revision_id=revision, version=0,
+        record_name=external_id.rsplit("/", 1)[-1] or "/", record_type=RecordType.FILE,
+        origin=OriginTypes.CONNECTOR, connector_name=connector, connector_id="conn", mime_type=mime_type,
+        is_deleted=is_deleted,
+    )
+
+
 class TestS3EmptyPathSegments:
     """A key with an empty segment ("double//slash.txt") keeps it as a folder named "/"."""
 
@@ -479,10 +491,9 @@ class TestS3EmptyPathSegments:
     @pytest.mark.parametrize("own_legacy", [True, False], ids=["its-own-legacy-moves-in", "none-of-its-own"])
     async def test_a_nested_marker_at_another_markers_legacy_record(self, s3_connector, own_legacy) -> None:
         # "bucket/d" is already the folder of "d/", whose legacy record still sits at "bucket/d/".
-        occupant = MagicMock(id="legacy-d", external_record_id="bucket/d/", external_revision_id="bucket/e",
-                             version=0, is_file=False, is_deleted=False)
-        own = MagicMock(id="legacy-dd", external_record_id="bucket/d//", external_revision_id="bucket/f", version=0)
-        converted = MagicMock(id="d", external_record_id="bucket/d", external_revision_id="bucket/d/|", version=0)
+        occupant = _stored_record("legacy-d", "bucket/d/", "bucket/e")
+        own = _stored_record("legacy-dd", "bucket/d//", "bucket/f")
+        converted = _stored_record("d", "bucket/d", "bucket/d/|")
         stored = {"bucket/d/": occupant, "bucket/d": converted, **({"bucket/d//": own} if own_legacy else {})}
         processor = s3_connector.data_entities_processor
         processor.get_record_by_external_id = AsyncMock(side_effect=lambda _, eid: stored.get(eid))
@@ -501,12 +512,11 @@ class TestS3EmptyPathSegments:
     async def test_a_nested_marker_waits_while_the_record_at_its_id_awaits_its_marker(
             self, s3_connector, folder) -> None:
         # A listing resumed past "d/" before "d/" moved from "bucket/d/" to "bucket/d".
-        occupant = MagicMock(id="legacy-d", external_record_id="bucket/d/", external_revision_id="bucket/e",
-                             version=0, is_file=False, is_deleted=folder == "occupant-trashed")
-        own = MagicMock(id="legacy-dd", external_record_id="bucket/d//", external_revision_id="bucket/f", version=0)
+        occupant = _stored_record("legacy-d", "bucket/d/", "bucket/e", is_deleted=folder == "occupant-trashed")
+        own = _stored_record("legacy-dd", "bucket/d//", "bucket/f")
         stored = {"bucket/d/": occupant, "bucket/d//": own}
         if folder != "missing":
-            stored["bucket/d"] = MagicMock(id="d", external_record_id="bucket/d", external_revision_id=None, version=0)
+            stored["bucket/d"] = _stored_record("d", "bucket/d", None)
         if folder == "listed-this-run":
             s3_connector._listed_marker_ids.add("bucket/d")
         processor = s3_connector.data_entities_processor
@@ -523,8 +533,7 @@ class TestS3EmptyPathSegments:
     @pytest.mark.asyncio
     async def test_a_file_record_at_a_markers_folder_id_stays(self, s3_connector) -> None:
         # "report.pdf" and its marker "report.pdf/" share the ID "bucket/report.pdf".
-        stored_file = MagicMock(id="file", external_record_id="bucket/report.pdf", external_revision_id="bucket/E",
-                                version=0, is_file=True, is_deleted=False)
+        stored_file = _stored_record("file", "bucket/report.pdf", "bucket/E", mime_type="application/pdf")
         processor = s3_connector.data_entities_processor
         processor.get_record_by_external_id = AsyncMock(
             side_effect=lambda _, eid: stored_file if eid == "bucket/report.pdf" else None)

@@ -1597,10 +1597,11 @@ class S3CompatibleBaseConnector(BaseConnector):
                 self.logger.warning(f"Not syncing {normalized_key} yet: its folder ID still holds an unconverted marker")
                 return None, []
             occupant = None
-            if (is_folder and existing_record and existing_record.is_file is False
+            if (is_folder and existing_record and existing_record.mime_type == MimeTypes.FOLDER.value
                     and existing_record.external_revision_id not in (None, "", composite_revision)):
                 # Another marker's record from before markers were their folders ("d/" still under
                 # "bucket/d/" when this is "d//"). A file's record shares the ID by design and stays.
+                # The lookup returns a base Record, so a folder is told by its MIME type, not is_file.
                 if await occupant_awaits_its_marker(
                     self.data_entities_processor, self.connector_id, bucket_name, existing_record,
                     self._listed_marker_ids,

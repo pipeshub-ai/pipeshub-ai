@@ -9,7 +9,8 @@ from urllib.parse import urlparse
 import pytest
 from fastapi import HTTPException
 
-from app.config.constants.arangodb import MimeTypes
+from app.models.entities import Record
+from app.config.constants.arangodb import Connectors, MimeTypes, OriginTypes
 from app.connectors.sources.google_cloud_storage.connector import (
     GCSConnector,
     GCSDataSourceEntitiesProcessor,
@@ -2216,6 +2217,17 @@ class TestGetGcsRevisionId95:
         assert connector._get_gcs_revision_id({}) == ""
 
 
+def _stored_record(record_id: str, external_id: str, revision: str | None, *, mime_type: str = MimeTypes.FOLDER.value,
+                   is_deleted: bool = False, connector: Connectors = Connectors.GCS) -> Record:
+    """A record as ``get_record_by_external_id`` returns it: a base Record, which has no ``is_file``."""
+    return Record(
+        id=record_id, external_record_id=external_id, external_revision_id=revision, version=0,
+        record_name=external_id.rsplit("/", 1)[-1] or "/", record_type=RecordType.FILE,
+        origin=OriginTypes.CONNECTOR, connector_name=connector, connector_id="conn", mime_type=mime_type,
+        is_deleted=is_deleted,
+    )
+
+
 class TestGCSEmptyPathSegments:
     """A key with an empty segment ("double//slash.txt") keeps it as a folder named "/"."""
 
@@ -2326,10 +2338,9 @@ class TestGCSEmptyPathSegments:
     async def test_a_nested_marker_at_another_markers_legacy_record(self, connector, own_legacy) -> None:
         # "bucket/d" is already the folder of "d/", whose legacy record still sits at "bucket/d/".
         connector.scope = ConnectorScope.TEAM.value
-        occupant = MagicMock(id="legacy-d", external_record_id="bucket/d/", external_revision_id="m",
-                             version=0, is_file=False, is_deleted=False)
-        own = MagicMock(id="legacy-dd", external_record_id="bucket/d//", external_revision_id="n", version=0)
-        converted = MagicMock(id="d", external_record_id="bucket/d", external_revision_id="bucket/d/|", version=0)
+        occupant = _stored_record("legacy-d", "bucket/d/", "m", connector=Connectors.GCS)
+        own = _stored_record("legacy-dd", "bucket/d//", "n", connector=Connectors.GCS)
+        converted = _stored_record("d", "bucket/d", "bucket/d/|", connector=Connectors.GCS)
         stored = {"bucket/d/": occupant, "bucket/d": converted, **({"bucket/d//": own} if own_legacy else {})}
         processor = connector.data_entities_processor
         processor.get_record_by_external_id = AsyncMock(side_effect=lambda _, eid: stored.get(eid))
@@ -2347,10 +2358,9 @@ class TestGCSEmptyPathSegments:
     async def test_a_nested_marker_waits_while_the_record_at_its_id_awaits_its_marker(self, connector, folder) -> None:
         # A listing resumed past "d/" (its page token saved before its move) before "d/" moved.
         connector.scope = ConnectorScope.TEAM.value
-        occupant = MagicMock(id="legacy-d", external_record_id="bucket/d/", external_revision_id="m",
-                             version=0, is_file=False, is_deleted=False)
-        own = MagicMock(id="legacy-dd", external_record_id="bucket/d//", external_revision_id="n", version=0)
-        placeholder = MagicMock(id="d", external_record_id="bucket/d", external_revision_id=None, version=0)
+        occupant = _stored_record("legacy-d", "bucket/d/", "m", connector=Connectors.GCS)
+        own = _stored_record("legacy-dd", "bucket/d//", "n", connector=Connectors.GCS)
+        placeholder = _stored_record("d", "bucket/d", None, connector=Connectors.GCS)
         stored = {"bucket/d/": occupant, "bucket/d//": own, "bucket/d": placeholder}
         if folder == "listed-this-run":
             connector._listed_marker_ids.add("bucket/d")
@@ -2368,8 +2378,7 @@ class TestGCSEmptyPathSegments:
     @pytest.mark.asyncio
     async def test_a_file_record_at_a_markers_folder_id_stays(self, connector) -> None:
         connector.scope = ConnectorScope.TEAM.value
-        stored_file = MagicMock(id="file", external_record_id="bucket/report.pdf", external_revision_id="m",
-                                version=0, is_file=True, is_deleted=False)
+        stored_file = _stored_record("file", "bucket/report.pdf", "m", mime_type="application/pdf", connector=Connectors.GCS)
         processor = connector.data_entities_processor
         processor.get_record_by_external_id = AsyncMock(
             side_effect=lambda _, eid: stored_file if eid == "bucket/report.pdf" else None)
