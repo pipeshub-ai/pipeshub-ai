@@ -93,6 +93,7 @@ FAIL_SAFE = (
     "backend/python/tests/unit/harness_core/__init__.py",
     "backend/python/tests/unit/harness_core/conftest.py",
 )
+PY_FOLDER_SCOPED = ("__init__.py", "conftest.py")
 # A shared vector selects the tests that read it (found by name in test and test-support code), so the selection is
 # its consumer set; codegen outputs generated from a vector stay fail-safe above.
 VECTORS = ("contracts/**/vectors/**",)
@@ -254,7 +255,9 @@ def select(changed: Sequence[str], components: list[dict], test_files: Sequence[
         owners = [cid for cid, (src, tst) in owned.items() if src(path) or tst(path)]
         if owners:
             hit.update(owners)
-            if bucket(path) in ("python", "node", "frontend", "scripts"):
+            if folder := _folder_scoped(path):
+                direct_tests.update(t for t in test_files if t.startswith(folder) and _looks_like_test(t))
+            elif bucket(path) in ("python", "node", "frontend", "scripts"):
                 direct_tests.add(path)
         elif path.startswith("scripts/") and path.count("/") == 1 and path.endswith(".py"):
             direct_tests.update(t for t in test_files if bucket(t) == "scripts")
@@ -323,6 +326,16 @@ def _looks_like_test(path: str) -> bool:
     name = path.rsplit("/", 1)[-1]
     return name.startswith(("test_", "integration_test_")) or name.endswith(
         (".test.ts", ".test.tsx", ".itest.ts", ".spec.ts"))
+
+
+def _folder_scoped(path: str) -> str | None:
+    """The folder whose tests a Python test package marker or conftest changes, else None.
+
+    A package marker sets the import name of every module beneath it and a conftest the fixtures they get, so the
+    component that claims the file does not own everything it changes: every test beneath it runs.
+    """
+    folder, _, name = path.rpartition("/")
+    return folder + "/" if path.startswith(PY_ROOT + "tests/") and name in PY_FOLDER_SCOPED else None
 
 
 def _suite_support(path: str) -> tuple[str, str] | None:

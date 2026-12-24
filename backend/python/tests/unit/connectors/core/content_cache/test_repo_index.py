@@ -1,6 +1,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import sqlite3
 import stat
@@ -119,6 +120,16 @@ def test_prune_set_pages_over_batch_boundary(index: RepoIndex) -> None:
     index.mark_complete()
     gone = [r.path for r in index.prune_set()]
     assert gone == [b"%06d" % i for i in range(1, 12000, 2)], "an omitted path or a kept one returned as a prune candidate"
+
+
+def test_unchanged_records_are_the_live_ones_the_listing_has_with_the_same_content(index: RepoIndex) -> None:
+    index.add_kept([KeptEntry(p, A, 0o100644) for p in (b"same", b"same2", b"edited", b"new", b"trashed", b"stub")])
+    index.add_stored([
+        row(b"same", A), row(b"same2", A), row(b"edited", B), row(b"gone", A),
+        dataclasses.replace(row(b"trashed", A), trashed=True), dataclasses.replace(row(b"stub", A), placeholder=True),
+    ])
+    index.mark_complete()
+    assert list(index.unchanged_record_ids(batch=1)) == [["same"], ["same2"]]
 
 
 def test_close_then_use_raises_and_remove_deletes(tmp_path: Path) -> None:

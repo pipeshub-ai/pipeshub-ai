@@ -31,6 +31,7 @@ from harness_core.logs import HarnessLog
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from app.utils.citation_fields import QuoteMemo
     from harness_core.journal.ports import LiveSinkPort
     from harness_core.journal.types import LiveFrame
 
@@ -63,6 +64,7 @@ class CitedLiveSink:
         self._at = 0.0
         # What this attempt last sent; the first numbering always sends its own.
         self._citations: list[dict[str, Any]] | None = None
+        self._quote_memo: QuoteMemo = {}
 
     async def publish(self, frame: LiveFrame) -> None:
         text = frame.data.get("text")
@@ -78,6 +80,7 @@ class CitedLiveSink:
         attempt = (frame.fence, frame.model_attempt)
         if attempt != self._attempt:
             self._attempt, self._text, self._resolved, self._at, self._citations = attempt, "", 0, 0.0, None
+            self._quote_memo: QuoteMemo = {}
         self._text += text
         now = self._clock()
         if now - self._at < self._interval and not self._closes_ref():
@@ -88,6 +91,7 @@ class CitedLiveSink:
             self._collector,
             ref_to_url=ref_mapper.ref_to_url if ref_mapper is not None else None,
             web_records=self._collector.web_records,
+            quote_memo=self._quote_memo,
         )
         self._resolved, self._at = len(self._text), now
         data: dict[str, Any] = {**frame.data, "answer": answer}

@@ -488,7 +488,7 @@ def build(root: Path = ROOT) -> dict:
     totals = Counter(tf.level for tf in files.values() if tf.path in claimed)
     return {
         "generatedBy": "scripts/harness_test_inventory.py",
-        "componentMap": str(COMPONENTS.relative_to(ROOT)),
+        "componentMap": COMPONENTS.relative_to(ROOT).as_posix(),
         "harnessTestFiles": len([r for r in files if r.startswith(HARNESS_AREAS)]),
         "claimedTestFiles": len(claimed),
         "claimedTests": sum(files[r].tests or 0 for r in claimed),
