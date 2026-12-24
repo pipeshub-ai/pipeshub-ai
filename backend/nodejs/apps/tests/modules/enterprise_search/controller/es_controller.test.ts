@@ -1595,6 +1595,19 @@ describe('Enterprise Search Controller', () => {
           ],
         },
       ])
+      // Who attached a cited file is read from all of the chat's messages.
+      sinon.stub(getConversationRepository(), 'listAttachmentsAndCitedRecords').resolves([
+        { messageType: 'user_query', senderId: VALID_OID, attachments: [{ recordId: 'att-chip' }], citations: [] },
+        {
+          messageType: 'bot_response',
+          requestedBy: VALID_OID,
+          attachments: [],
+          citations: [
+            { citationId: { metadata: { recordId: 'att-cite', connector: 'ATTACHMENTS' } } },
+            { citationId: { metadata: { recordId: 'kb-doc', connector: 'KNOWLEDGE_BASE' } } },
+          ],
+        },
+      ])
       stubUsersFindForSharedBy()
 
       useConversationExtensions({ acl: testAcl })

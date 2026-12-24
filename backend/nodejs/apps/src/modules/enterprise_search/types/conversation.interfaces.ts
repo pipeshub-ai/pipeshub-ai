@@ -87,6 +87,8 @@ interface IMessageMetadata {
   modelVersion?: string;
   aiTransactionId?: string;
   reason?: string;
+  /** A turn of another member copied into a fork: who said it, for the memory parts registry only. */
+  partAuthorId?: string;
 }
 
 // Reference data item for follow-up queries (stores IDs that were in the response)
@@ -155,6 +157,8 @@ export interface IChatAttachmentRef {
 export interface FilePutBy {
   recordId: string;
   userId: string;
+  /** Nobody noted it when the file was put there: `userId` is the question's writer. */
+  assumed?: true;
 }
 export interface IToolCallItem {
   toolName: string;

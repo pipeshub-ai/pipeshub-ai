@@ -66,8 +66,15 @@ export const shapeFollowUp = (q: unknown): Obj =>
   pick(q, ['question', 'confidence', 'reasoning']);
 
 export const shapeMessageMetadata = (v: unknown): Obj | null =>
-  nonEmpty(pick(v, ['processingTimeMs', 'modelVersion', 'aiTransactionId'])) ??
-  null;
+  nonEmpty(
+    pick(v, [
+      'processingTimeMs',
+      'modelVersion',
+      'aiTransactionId',
+      // A turn of another member copied into a fork: who said it, for the memory parts registry only.
+      'partAuthorId',
+    ]),
+  ) ?? null;
 
 export const shapeAttachment = (a: unknown): Obj =>
   pick(a, [
@@ -100,7 +107,9 @@ export function shapeHarnessFields(m: unknown): Obj | null {
   ]);
   const v = isObj(m) ? m : {};
   if (Array.isArray(v.filesPutBy))
-    out.filesPutBy = v.filesPutBy.map((f) => pick(f, ['recordId', 'userId']));
+    out.filesPutBy = v.filesPutBy.map((f) =>
+      pick(f, ['recordId', 'userId', 'assumed']),
+    );
   if (isObj(v.errorStop))
     out.errorStop = pick(v.errorStop, ['scope', 'reason']);
   if (isObj(v.command)) {

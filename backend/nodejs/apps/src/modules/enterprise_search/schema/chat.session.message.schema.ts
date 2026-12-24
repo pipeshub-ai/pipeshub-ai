@@ -206,6 +206,7 @@ const chatSessionMessageSchema = new Schema<IChatSessionMessageDocument>(
           {
             recordId: { type: String, required: true },
             userId: { type: String, required: true },
+            assumed: { type: Boolean },
           },
           { _id: false },
         ),
@@ -291,6 +292,8 @@ const chatSessionMessageSchema = new Schema<IChatSessionMessageDocument>(
       processingTimeMs: { type: Number },
       modelVersion: { type: String },
       aiTransactionId: { type: String },
+      // A turn of another member copied into a fork: who said it, for the memory parts registry only.
+      partAuthorId: { type: String },
     },
     modelInfo: {
       modelKey: { type: String },
