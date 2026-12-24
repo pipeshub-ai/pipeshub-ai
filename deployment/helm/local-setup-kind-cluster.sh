@@ -180,11 +180,66 @@ release_status() {
   printf '%s %s\n' "${status}" "${revision}"
 }
 
+release_manifest() {
+  local manifest
+  if ! manifest="$(helm get manifest "${RELEASE_NAME}" -n "${NAMESPACE}")" || [[ -z "${manifest}" ]]; then
+    echo "Error: could not read the manifest of release ${RELEASE_NAME}; nothing was changed." >&2
+    return 1
+  fi
+  printf '%s\n' "${manifest}"
+}
+
+# The Secret the app reads its key from, as the release names it: the chart derives the name from the release name, and
+# secretManagement.existingSecrets replaces it with one of your own.
+app_secret_name() { # manifest
+  local name
+  name="$(awk '/^ *(- )?(name|secretName): / { n = $NF; gsub(/"/, "", n) } /^ *(- )?key: "?secret-key"?$/ && !found { print n; found = 1 }' <<<"$1")"
+  if [[ -z "${name}" ]]; then
+    echo "Error: could not tell which Secret release ${RELEASE_NAME} reads its key from; nothing was changed." >&2
+    return 1
+  fi
+  printf '%s\n' "${name}"
+}
+
+# One entry (base64) of the app Secret as the release records it; empty when the release does not manage that Secret.
+recorded_entry() { # manifest, entry
+  awk -v secret="${APP_SECRET_NAME}" -v entry="$2:" '
+    /^---/ { kind = 0; named = 0 }
+    /^kind: Secret$/ { kind = 1 }
+    kind && /^  name: / { n = $2; gsub(/"/, "", n); named = (n == secret) }
+    named && $1 == entry { v = $2; gsub(/"/, "", v); print v }' <<<"$1"
+}
+
+# Would applying the recorded revision again replace a credential that the stored data depends on?
+recorded_credentials_differ() { # manifest
+  local entry recorded live
+  for entry in secret-key mongodb-password redis-password neo4j-password; do
+    recorded="$(recorded_entry "$1" "${entry}")"
+    live="$(query_cluster get secret "${APP_SECRET_NAME}" --ignore-not-found -o "jsonpath={.data.${entry}}")" || exit 1
+    [[ -z "${recorded}" || -z "${live}" || "${recorded}" == "${live}" ]] || return 0
+  done
+  return 1
+}
+
 # The commands below are copied and run later, so they name the cluster, namespace and release themselves.
 print_restore_command() { # revision
   # Rolling back to the revision that was interrupted applies its own manifest again. Helm then deletes nothing, because
   # it only removes what the target lacks, and it creates what is missing, the app Secret with its original key included.
-  printf '  helm rollback %q %q -n %q --kube-context %q\n' "${RELEASE_NAME}" "$1" "${NAMESPACE}" "${KUBECTL_CONTEXT}"
+  # That holds only while it is still the latest revision, so the command checks that first.
+  printf "  helm status %q -n %q --kube-context %q | grep -qx 'REVISION: %s' && helm rollback %q %s -n %q --kube-context %q\n" \
+    "${RELEASE_NAME}" "${NAMESPACE}" "${KUBECTL_CONTEXT}" "$1" \
+    "${RELEASE_NAME}" "$1" "${NAMESPACE}" "${KUBECTL_CONTEXT}"
+}
+
+# Removes Helm's record of the interrupted revision only, whichever kind of object Helm keeps it in.
+print_forget_command() { # status, revision
+  printf '  kubectl --context %q -n %q delete secret,configmap -l owner=helm,name=%q,version=%s,status=%s\n' \
+    "${KUBECTL_CONTEXT}" "${NAMESPACE}" "${RELEASE_NAME}" "$2" "$1"
+}
+
+print_recreate_secret() {
+  echo "Secret ${APP_SECRET_NAME} is not part of this release, so Helm cannot put it back. Create it again from where you"
+  echo "keep it, with the original secret-key: a new key cannot read the stored data."
 }
 
 print_fresh_command() {
@@ -192,10 +247,20 @@ print_fresh_command() {
     "${CLUSTER_NAME}" "${NAMESPACE}" "${RELEASE_NAME}"
 }
 
-stop_for_stuck_release() { # status, revision
+stop_for_stuck_release() { # status, revision, manifest, app Secret (empty when it is gone)
   echo "Error: Helm release ${RELEASE_NAME} is in status '$1' and the namespace holds data; nothing was deleted."
-  echo "Make sure no other helm command is still working on this release, then run:"
-  print_restore_command "$2"
+  if [[ -z "$4" && -z "$(recorded_entry "$3" secret-key)" ]]; then
+    print_recreate_secret
+  fi
+  if [[ -n "$4" ]] && recorded_credentials_differ "$3"; then
+    echo "The interrupted revision was given other credentials than Secret ${APP_SECRET_NAME} holds. The Secret has the ones"
+    echo "the stored data was written with, so do not roll back to that revision: keep a copy of the Secret, make sure no"
+    echo "other helm command is still working on this release, and remove only Helm's record of the interrupted revision:"
+    print_forget_command "$1" "$2"
+  else
+    echo "Make sure no other helm command is still working on this release, then run:"
+    print_restore_command "$2"
+  fi
   echo "and run this script again."
   echo "To delete the data and start over instead:"
   print_fresh_command
@@ -251,9 +316,17 @@ if [[ "${FORCE_FRESH}" == "1" ]]; then
   reset_namespace_for_fresh_install
 fi
 
-APP_SECRET_NAME="${RELEASE_NAME}-secrets"
 RELEASE_STATE="$(release_status)"
 read -r EXISTING_STATUS EXISTING_REVISION <<<"${RELEASE_STATE}"
+MANIFEST=""
+if [[ -n "${EXISTING_STATUS}" ]]; then
+  MANIFEST="$(release_manifest)"
+  APP_SECRET_NAME="$(app_secret_name "${MANIFEST}")"
+elif [[ "${RELEASE_NAME}" == *pipeshub-ai* ]]; then
+  APP_SECRET_NAME="${RELEASE_NAME}-secrets" # the chart's own naming, see pipeshub-ai.fullname
+else
+  APP_SECRET_NAME="${RELEASE_NAME}-pipeshub-ai-secrets"
+fi
 if [[ "${EXISTING_STATUS}" == pending-* || "${EXISTING_STATUS}" == uninstalling ]]; then
   APP_SECRET="$(query_cluster get secret "${APP_SECRET_NAME}" --ignore-not-found -o name)"
   CLAIM_PHASES="$(query_cluster get pvc -o jsonpath='{range .items[*]}{.status.phase}{"\n"}{end}')"
@@ -263,7 +336,7 @@ if [[ "${EXISTING_STATUS}" == pending-* || "${EXISTING_STATUS}" == uninstalling 
     echo "Found an interrupted first install with no data, cleaning it up..."
     reset_namespace_for_fresh_install
   else
-    stop_for_stuck_release "${EXISTING_STATUS}" "${EXISTING_REVISION}"
+    stop_for_stuck_release "${EXISTING_STATUS}" "${EXISTING_REVISION}" "${MANIFEST}" "${APP_SECRET}"
   fi
 fi
 
@@ -301,7 +374,9 @@ if [[ -n "${APP_SECRET}" ]]; then
 elif grep -qE 'mongodb|neo4j|redis' <<<"${CLAIMS}"; then
   echo "Error: MongoDB/Neo4j/Redis PVCs exist but ${APP_SECRET_NAME} is missing."
   echo "Reinstalling with new passwords will cause authentication failures."
-  if [[ -n "${EXISTING_STATUS}" ]]; then
+  if [[ -n "${EXISTING_STATUS}" && -z "$(recorded_entry "${MANIFEST}" secret-key)" ]]; then
+    print_recreate_secret
+  elif [[ -n "${EXISTING_STATUS}" ]]; then
     echo "Helm still holds the Secret in its record of the release. To put it back, run this and then this script again:"
     print_restore_command "${EXISTING_REVISION}"
   fi
@@ -328,7 +403,8 @@ esac
 
 for _required in SECRET_KEY MONGO_ROOT_PASSWORD MONGO_APP_PASSWORD REDIS_PASSWORD NEO4J_PASSWORD QDRANT_API_KEY; do
   if [[ -z "${!_required}" ]]; then
-    echo "Error: failed to resolve ${_required}; run with FORCE_FRESH=1 for a clean install."
+    echo "Error: failed to resolve ${_required}; nothing was changed. If Secret ${APP_SECRET_NAME} is your own, it has no such"
+    echo "entry and this script cannot upgrade the release: run 'helm upgrade' with your own values instead."
     exit 1
   fi
 done
