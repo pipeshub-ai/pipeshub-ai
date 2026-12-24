@@ -1487,6 +1487,15 @@ _AQL_DATED_FIELDS = (
 )
 # Every distinct pair; the smallest record id per virtual id is taken in Python (`_smallest_record_per_virtual_id`), by the same code-point
 # comparison `check_access` uses. AQL's `MIN` compares strings by the server's collation, which differs for mixed-case keys.
+# A node the walk below a seed (or the App) goes through or returns: one check_access can also take a hop up from, i.e. live, with a rule
+# that lets inheritance through (``_aql_read_by_app``'s rule without its grant, which makes a node a seed of its own), and under a hierarchy
+# parent. Tested on the node alone, so a node one parent's edge fails is failed for every parent and the walk's global uniqueness loses no
+# route. The walk does not go below a node whose own rule or state stops it (PRUNE takes no subquery, so the hierarchy test is the
+# filter's alone): a node the check refuses is never returned, so it never costs a copies read or a check.
+_AQL_WALK_STOP = "record.isDeleted == true OR (record.accessRule != null AND record.accessRule NOT IN ['STRICT', 'OPEN'])"
+_AQL_WALK_HOP = (f"NOT ({_AQL_WALK_STOP})"
+                 f" AND LENGTH(FOR kh_wh IN {CollectionNames.NODE_RELATIONS.value} FILTER kh_wh._to == record._id"
+                 f" AND kh_wh.relationshipType IN ['PARENT_CHILD', 'ATTACHMENT'] LIMIT 1 RETURN 1) > 0")
 _AQL_DEDUPED_RETURN = "RETURN DISTINCT {virtualRecordId: pair.virtualRecordId, recordId: pair.recordId}"
 _AQL_DATED_RETURN = "RETURN pair"
 # The row a connector read adds when its records may hold members of a declared group the walk does not reach (``_declared_members``).
@@ -30714,8 +30723,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             ), (
                 FILTER NOT appWide
                 FOR seed IN {seeds}
-                    FOR record IN 0..{ACCESS_WALK_MAX_DEPTH} INBOUND seed {CollectionNames.INHERIT_PERMISSIONS.value}
+                    FOR record, kh_we IN 0..{ACCESS_WALK_MAX_DEPTH} INBOUND seed {CollectionNames.INHERIT_PERMISSIONS.value}
+                        PRUNE kh_we != null AND ({_AQL_WALK_STOP})
                         OPTIONS {{uniqueVertices: "global", order: "bfs"}}
+                        FILTER kh_we == null OR ({_AQL_WALK_HOP})
                         FILTER IS_SAME_COLLECTION("{CollectionNames.RECORDS.value}", record)
                         {kept}
             ))"""

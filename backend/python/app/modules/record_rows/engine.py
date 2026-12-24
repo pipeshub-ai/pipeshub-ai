@@ -34,6 +34,7 @@ from app.config.constants.arangodb import Connectors
 from app.models.entities import resolve_weburl
 from app.modules.record_rows.ext import RecordRowsExt, RowsExtras
 from app.services.graph_db.common.record_visibility import is_searchable_record
+from app.utils.store_deadline import store_deadline
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
@@ -41,7 +42,7 @@ if TYPE_CHECKING:
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 CHECK_BATCH = 5_000
-PROJECT_BATCH = 1_000
+PROJECT_BATCH = CHECK_BATCH  # one projection read per checked page: the reads' round trips, not their rows, were the cost
 _REACH_CEILING = 1 << 30  # no cut: the walk reads every row it reaches (an int every store's LIMIT takes)
 MAX_GROUPS = 1_000
 MAX_LIMIT = 200
@@ -323,9 +324,26 @@ async def compute_rows(
     excluded_app_ids: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
     """The answer for ``user_id`` of ``org_id`` (both from the verified token). ``deadline`` is a ``time.monotonic()``
-    instant: the access read, the checks and the projection get what is left as their store timeout; the user, app and
-    reach and copies reads take none (their interfaces have no timeout) and are bounded by the route's wait only.
-    ``bound``: the whole connectors and collections a connected app is limited to (None: no limit). ``excluded_app_ids``: demo connectors the caller switched off."""
+    instant, and every store statement this answer runs ends there on the store (``store_deadline``), so no work goes on
+    after the route has answered. ``bound``: the whole connectors and collections a connected app is limited to (None: no
+    limit). ``excluded_app_ids``: demo connectors the caller switched off."""
+    with store_deadline(deadline):
+        return await _compute_rows(graph, ext, req, org_id=org_id, user_id=user_id, config_service=config_service,
+                                   deadline=deadline, bound=bound, excluded_app_ids=excluded_app_ids)
+
+
+async def _compute_rows(
+    graph: IGraphDBProvider,
+    ext: RecordRowsExt,
+    req: RowsRequest,
+    *,
+    org_id: str,
+    user_id: str,
+    config_service: Any,  # noqa: ANN401
+    deadline: float,
+    bound: Sequence[str] | None,
+    excluded_app_ids: frozenset[str],
+) -> dict[str, Any]:
 
     def left() -> float:
         remaining = deadline - time.monotonic()
@@ -384,9 +402,11 @@ async def compute_rows(
         batch = vrids[i:i + CHECK_BATCH]
         after: tuple[str, str] | None = None
         while True:
-            # Copies in pages of CHECK_BATCH: one node check never carries more ids, and no more copies are held at once.
-            copies = await graph.get_vrid_copies(org_id, batch, metadata_filters=None, time_range=None, after=after,
-                                                 limit=CHECK_BATCH)
+            # Copies in pages of CHECK_BATCH: one node check never carries more ids, and no more copies are held at once. A row past
+            # the page says whether another page follows, so a batch whose copies fill one page exactly needs no second read.
+            read = await graph.get_vrid_copies(org_id, batch, metadata_filters=None, time_range=None, after=after,
+                                               limit=CHECK_BATCH + 1)
+            copies = read[:CHECK_BATCH]
             if not copies:
                 break
             after = (copies[-1][1], copies[-1][0])
@@ -400,7 +420,7 @@ async def compute_rows(
                     vrid = by_record.get(_rid(doc))
                     if vrid is not None and usable(doc, vrid):
                         cite(vrid, doc)
-            if len(copies) < CHECK_BATCH:
+            if len(read) <= CHECK_BATCH:
                 break
         rest = {v for v in batch if v not in cited}
         if rest:

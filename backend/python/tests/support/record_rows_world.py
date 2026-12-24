@@ -28,6 +28,7 @@ from app.services.graph_db.interface.graph_db_provider import (
     IGraphDBProvider,
     record_projection,
 )
+from app.utils.store_deadline import store_timeout
 from tests.permissions.graph import Graph, Namespace, compile_world
 from tests.permissions.model import Node, Parent, World
 from tests.permissions.oracle import (
@@ -102,7 +103,7 @@ class RowsGraph:
         self.apps = {n["id"]: dict(n["props"]) for n in self.graph["nodes"] if n["kind"] == "App"}
 
     async def _enter(self, name: str, **kw: Any) -> None:  # noqa: ANN401
-        self.calls.append((name, kw))
+        self.calls.append((name, {**kw, "store_limit": store_timeout(None)}))  # the server-side limit this read would carry
         if self.delay:
             await asyncio.sleep(self.delay)
         if name in self.faults:

@@ -67,6 +67,15 @@
   "_cypher_read_by_app": [
    "v"
   ],
+  "_declared_members": [
+   "_cypher_by_ids(\"kh_g\", \"RecordGroup\", \"$groups\")",
+   "carried",
+   "matches"
+  ],
+  "_declared_scope": [
+   "_cypher_by_ids(\"kh_p\", \"RecordGroup\", \"$ids\")",
+   "self._kh_v3_reached(\"dg\", hop, \"d\", child=\"kh_cd\", parent=\"kh_pd\", rel=\"kh_hd\")"
+  ],
   "_delete_all_edges_for_nodes": [
    "rel_pattern",
    "self._kh_after_edge_delete(rel_pattern, \"r\", \"n\", \"o\", count_as=\"deleted_count\")"

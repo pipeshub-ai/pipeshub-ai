@@ -64,6 +64,7 @@ from app.core.db.errors import (
 )
 from app.core.db.pool import connect_failure, create_pool, lost_state
 from app.utils import db_query_log, error_class, graph_call_metrics
+from app.utils.store_deadline import store_timeout
 
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
@@ -690,6 +691,8 @@ class KernelDB:
                       idempotent: bool, jobs: bool, generic_plan: bool = False, pool_wait_ms: int | None = None,
                       settings: Mapping[str, str] | None = None) -> AsyncIterator[Tx]:
         _refuse_a_write(write=write)
+        own = store_timeout(timeout_ms / 1000 if timeout_ms else None)  # only ever lowers the class's limit (``_open``)
+        timeout_ms = max(1, int(own * 1000)) if own is not None else None
         try:
             if jobs:
                 ctx = org_context.current_or_system()
