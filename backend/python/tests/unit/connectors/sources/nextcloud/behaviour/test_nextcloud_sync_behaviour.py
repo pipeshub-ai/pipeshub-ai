@@ -1528,6 +1528,80 @@ class TestIncrementalSync:
 
         assert db.path_of("new.pdf") == "Elsewhere/Reports/new.pdf"
 
+    @staticmethod
+    async def _deletion_check_hands_on_reports(server: Any, db: Any, store: Any, failed_writes: int) -> tuple[Any, list[Any]]:  # noqa: ANN401
+        """A queued deletion of Docs is checked by walking Docs, and Reports moves out while it is read.
+
+        The move's activity is left out, so only the walk's hand-off can find Reports again. The first
+        ``failed_writes`` checkpoint writes that owe Reports its contents raise."""
+        connector = await synced(server, db, store)
+        docs = ids_of(server)["Docs"]
+        server.add_file("Docs/Reports/new.pdf", log=False)
+        reports = server.nodes["Docs/Reports"]
+        store.checkpoint().update(pending_deletes=[docs], pending_delete_paths=["/Docs"])
+        list_subfolder = connector._list_subfolder
+        write = connector.activity_sync_point.update_sync_point
+        failed: list[Any] = []
+
+        async def moved_out_before_it_is_listed(user_id: str, folder: dict) -> Any:  # noqa: ANN401
+            if folder.get("file_id") == reports.file_id and "Docs/Reports" in server.nodes:
+                server.move("Docs/Reports", "Elsewhere/Reports")
+                server.activities.pop()
+            return await list_subfolder(user_id, folder)
+
+        async def hand_off_write_fails(key: str, data: dict, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            if len(failed) < failed_writes and "/Elsewhere/Reports" in (data.get("pending_subtrees") or []):
+                failed.append(data)
+                raise RuntimeError("database unavailable")
+            return await write(key, data, *args, **kwargs)
+
+        connector._list_subfolder = moved_out_before_it_is_listed
+        connector.activity_sync_point.update_sync_point = hand_off_write_fails
+        return connector, failed
+
+    async def test_a_folder_whose_checkpoint_write_fails_is_written_when_it_is_owed_again(
+            self, server, db, store) -> None:
+        connector = await synced(server, db, store)
+        write = connector.activity_sync_point.update_sync_point
+        writes: list[dict] = []
+
+        async def first_write_fails(key: str, data: dict, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            writes.append(data)
+            if len(writes) == 1:
+                raise RuntimeError("database unavailable")
+            return await write(key, data, *args, **kwargs)
+
+        connector.activity_sync_point.update_sync_point = first_write_fails
+        stored: set[tuple[str, str]] = set()
+        owe = connector._subtree_owing("activity_cursor", stored)
+
+        with pytest.raises(RuntimeError):
+            await owe(("/A", "1"))
+        assert stored == set(), "only what a write stored counts as stored"
+        await owe(("/B", "2"))  # the next write carries the one that failed
+        await owe(("/A", "1"))
+
+        assert stored == {("/A", "1"), ("/B", "2")} and len(writes) == 2
+        assert store.checkpoint()["pending_subtrees"] == ["/A", "/B"]
+
+    async def test_a_folder_a_deletion_check_could_not_write_is_written_with_the_retried_changes(
+            self, server, db, store) -> None:
+        # Every write the deletion check makes for Reports fails; its follow-up fails too.
+        connector, failed = await self._deletion_check_hands_on_reports(server, db, store, failed_writes=2)
+        outage = server.outage(
+            "PROPFIND", lambda p: p.rstrip("/").endswith("/files/alice/Elsewhere"), lambda: httpx.Response(503))
+
+        await sync(connector)
+        assert len(failed) == 2 and "new.pdf" not in db.names()
+        assert "/Elsewhere/Reports" in store.checkpoint().get("pending_subtrees", [])
+        outage.end()
+
+        restarted = await make_connector(server, db, store)
+        await sync(restarted)
+        await sync(restarted)
+
+        assert db.path_of("new.pdf") == "Elsewhere/Reports/new.pdf"
+
     async def test_a_change_to_a_stored_folder_does_not_list_its_contents(self, server, db, store) -> None:
         connector = await synced(server, db, store)
         before = len(server.calls("PROPFIND"))

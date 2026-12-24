@@ -7,7 +7,7 @@ import re
 import time
 import uuid
 from collections import defaultdict
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Set
 from datetime import datetime, timezone
 from logging import Logger
 from typing import AsyncGenerator, Dict, List, NoReturn, Optional, Tuple
@@ -1870,9 +1870,14 @@ class NextcloudConnector(BaseConnector):
         queued, pending_paths = read_pending_deletes(sync_point_data)
         # Folders a deletion check saves where they moved may leave folders owed; retried just after.
         owed_subtrees = pending_subtrees_of(sync_point_data)
-        pending_deletes = await self._retry_pending_deletes(sync_point_key, queued, pending_paths, owed_subtrees)
-        sync_point_data = {**sync_point_data, **pending_subtree_fields(owed_subtrees)}
-        await self._retry_pending_changes(sync_point_key, sync_point_data, existing_group.external_group_id)
+        unwritten: set[Subtree] = set()
+        pending_deletes = await self._retry_pending_deletes(
+            sync_point_key, queued, pending_paths, owed_subtrees, unwritten
+        )
+        sync_point_data = {**sync_point_data, **pending_subtree_fields(owed_subtrees | unwritten)}
+        await self._retry_pending_changes(
+            sync_point_key, sync_point_data, existing_group.external_group_id, unwritten
+        )
 
         deadline = time.monotonic() + INCREMENTAL_TIME_BUDGET_SECONDS
         pages = 0
@@ -2116,23 +2121,40 @@ class NextcloudConnector(BaseConnector):
         )
         return str(max_activity_id)
 
-    def _subtree_owing(self, sync_point_key: str, stored: set[Subtree]) -> Callable[[Subtree], Awaitable[None]]:
+    def _subtree_owing(
+        self, sync_point_key: str, stored: set[Subtree], unwritten: set[Subtree] | None = None,
+    ) -> Callable[[Subtree], Awaitable[None]]:
         """Writes a new folder into the checkpoint as owed its contents before its record is saved.
 
         A sync stopped after that save finds the record stored on restart, and only the checkpoint
         says its contents are still to be listed. ``stored`` is what the checkpoint holds, and grows
-        with each write; the write that ends the page or retry clears a folder whose contents saved.
+        only with a write that succeeded; the write that ends the page or retry clears a folder whose
+        contents saved. A folder whose write raised is in ``unwritten`` and goes into the next write,
+        so owing it again tries again.
         """
+        failed_writes = unwritten if unwritten is not None else set()
+
         async def owe(subtree: Subtree) -> None:
-            if subtree not in stored:
-                stored.add(subtree)
-                await self.activity_sync_point.update_sync_point(sync_point_key, pending_subtree_fields(stored))
+            if subtree in stored:
+                return
+            owed = stored | failed_writes | {subtree}
+            try:
+                await self.activity_sync_point.update_sync_point(sync_point_key, pending_subtree_fields(owed))
+            except Exception:
+                failed_writes.add(subtree)
+                raise
+            stored.update(owed)
+            failed_writes.clear()
         return owe
 
-    async def _retry_pending_changes(self, sync_point_key: str, checkpoint: dict, record_group_id: str) -> None:
+    async def _retry_pending_changes(
+        self, sync_point_key: str, checkpoint: dict, record_group_id: str, unwritten: Set[Subtree] = frozenset(),
+    ) -> None:
         """Apply again the changed paths an earlier run gave up on; the ones still failing stay queued.
 
         A path Nextcloud answers 404 for is gone (its deletion or move is in the feed) and leaves the queue.
+        ``unwritten`` are folders in ``checkpoint`` owed their contents whose write into the stored
+        checkpoint failed: still owed, they are written with the rest.
         """
         queued = sorted(str(p) for p in checkpoint.get("pending_changes") or [] if p)
         subtrees = pending_subtrees_of(checkpoint)
@@ -2143,7 +2165,7 @@ class NextcloudConnector(BaseConnector):
             return
         unfinished: set[Subtree] = set()
         # What the checkpoint holds once new folders are written into it ahead of their records.
-        stored_subtrees = set(subtrees)
+        stored_subtrees = set(subtrees) - unwritten
         failures = await self._process_modified_files(
             pending, self.current_user_id, self.current_user_email or self.current_user_id, record_group_id,
             restored_paths=owed_by_path(s for s in subtrees if s[0] in pending), unfinished_subtrees=unfinished,
@@ -2163,18 +2185,19 @@ class NextcloudConnector(BaseConnector):
 
     async def _retry_pending_deletes(
         self, sync_point_key: str, pending: list[str], pending_paths: dict[str, str],
-        owed_subtrees: set[Subtree] | None = None,
+        owed_subtrees: set[Subtree] | None = None, unwritten: set[Subtree] | None = None,
     ) -> list[str]:
         """Apply the deletions an earlier run gave up on; returns the ones still owed.
 
         Each is applied only once Nextcloud confirms the file is gone, since it may
         have been restored after the deletion was queued. One whose record is
         already gone leaves the list. A folder found elsewhere is saved there; any folder
-        that leaves owed its contents is written into the checkpoint and ``owed_subtrees``.
+        that leaves owed its contents is written into the checkpoint and ``owed_subtrees``, or, when
+        that write fails, into ``unwritten``.
         """
         if not pending:
             return []
-        owe = self._subtree_owing(sync_point_key, owed_subtrees) if owed_subtrees is not None else None
+        owe = self._subtree_owing(sync_point_key, owed_subtrees, unwritten) if owed_subtrees is not None else None
         confirmed: set[str] = set()
         still_owed: dict[str, str] = {}
         for file_id in sorted(set(pending)):
