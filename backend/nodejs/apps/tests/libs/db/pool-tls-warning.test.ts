@@ -2,6 +2,7 @@ import { expect } from 'chai';
 import sinon from 'sinon';
 import {
   createPgPool,
+  notePlaintext,
   plaintextRemoteWarning,
   tlsState,
 } from '../../../src/libs/db/pool';
@@ -30,6 +31,25 @@ describe('tlsState (as node-pg connects)', () => {
   it('uses ?host= over the authority host', () => {
     expect(tlsState('postgresql://localhost/x?host=remote-a.example')).to.equal('plaintext');
     expect(tlsState('postgresql://db.example/x?host=/var/run/postgresql')).to.equal('local');
+  });
+
+  it('reads a URL that WHATWG URL rejects through node-pg itself', () => {
+    expect(tlsState('postgresql://app:pw@/x?host=db.remote.example')).to.equal('plaintext');
+    expect(tlsState('postgresql://app:pw@/x?host=db.remote.example&sslmode=disable')).to.equal('disabled');
+  });
+
+  it('is unknown when node-pg cannot read the URL either, unless sslmode says', () => {
+    expect(tlsState('postgresql://[bad/x')).to.equal('unknown');
+    process.env.PGSSLMODE = 'require';
+    expect(tlsState('postgresql://[bad/x')).to.equal('tls');
+    process.env.PGSSLMODE = 'disable';
+    expect(tlsState('postgresql://[bad/x')).to.equal('disabled');
+  });
+
+  it('keeps a bundled Compose URL quiet', () => {
+    expect(
+      tlsState('postgresql://pipeshub_node_login:pw@pgbouncer:6432/pipeshub?sslmode=disable'),
+    ).to.equal('disabled');
   });
 
   it('takes the last of a repeated sslmode', () => {
@@ -147,6 +167,12 @@ describe('createPgPool TLS note', () => {
     for (const h of ['remote-a.example', 'remote-b.example', 'remote-a.example'])
       await open('per-host', `localhost/x?host=${h}`);
     expect(tlsWarnings()).to.have.length(2);
+  });
+
+  it('warns when it cannot tell whether a URL uses TLS', async () => {
+    notePlaintext('service "unknown-url"', 'postgresql://[bad/x');
+    const w = warn.getCalls().map((c) => String(c.args[0])).filter((m) => m.includes('cannot tell whether this connection uses TLS'));
+    expect(w).to.have.length(1);
   });
 
   it('logs sslmode=disable once at info, never as a warning', async () => {

@@ -1118,6 +1118,15 @@ def test_the_db_tools_read_their_urls_as_libpq_does(monkeypatch, caplog):
     ("postgresql://m@db.example.com/x?sslmode=disable", {}, "disabled"),
     ("postgresql://m@db.example.com/x", {"PGSSLMODE": "require"}, "tls"),
     ("postgresql://m@localhost,db.example.com/x", {}, "plaintext"),
+    # not modelled, so unknown (a warning) unless sslmode says: SQLAlchemy joins a repeated host, hostaddr pairs by position,
+    # and a service entry or PGHOSTADDR may point anywhere
+    ("postgresql+psycopg://m@/x?host=db.example.com&host=localhost", {}, "unknown"),
+    ("postgresql://a@localhost,db.example.com/x?hostaddr=127.0.0.1,", {}, "unknown"),
+    ("postgresql://a@localhost,db.example.com/x?hostaddr=127.0.0.1,&sslmode=verify-full", {}, "tls"),
+    ("postgresql:///x?service=remote", {}, "unknown"),
+    ("postgresql://m@localhost/x", {"PGHOSTADDR": "10.0.0.5"}, "unknown"),
+    ("postgresql://m@localhost/x", {"PGHOSTADDR": "10.0.0.5", "PGSSLMODE": "disable"}, "disabled"),
+    ("postgresql://pipeshub_migrate:pw@postgres:5432/pipeshub?sslmode=disable", {}, "disabled"),
 ])
 def test_the_libpq_reading_of_a_url(url, env, want):
     from db import tls

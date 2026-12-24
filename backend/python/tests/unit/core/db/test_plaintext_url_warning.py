@@ -160,3 +160,28 @@ def test_each_effective_host_warns_once(caplog: pytest.LogCaptureFixture, monkey
         for host in ("remote-a", "remote-b", "remote-a"):
             PgVectorConfig.from_dict({"dsn": f"postgresql:///x?host={host}"})
     assert [r.getMessage().split()[0] for r in caplog.records] == ["PGVECTOR_DSN", "PGVECTOR_DSN"]
+
+
+@pytest.mark.parametrize(("url", "env", "want"), [
+    # what the classifier does not model is "unknown", which warns, unless the URL or PGSSLMODE says what it means
+    ("postgresql://%2Ftmp%2Cx/db", {}, "unknown"),                      # a percent-encoded separator in the authority
+    ("postgresql://%2Ftmp%2Cx/db?sslmode=disable", {}, "disabled"),
+    ("postgresql:///x?service=remote", {}, "unknown"),                  # a service file entry
+    ("postgresql:///x", {"PGSERVICE": "remote"}, "unknown"),
+    ("postgresql:///x?service=remote&sslmode=require", {}, "tls"),
+    ("postgresql://a@db.example.com/x?hostaddr=10.0.0.5", {}, "unknown"),
+    ("postgresql://a@db.example.com/x?foo", {}, "unknown"),           # a query asyncpg refuses to parse
+    ("postgresql://a@db.example.com/x?foo", {"PGSSLMODE": "verify-full"}, "tls"),
+    # the bundled Compose URLs stay quiet: an explicit opt-out, logged once at info
+    ("postgresql://pipeshub_kv_login:pw@pgbouncer:6432/pipeshub?sslmode=disable", {}, "disabled"),
+    ("postgresql://pipeshub_kv_login:pw@postgres:5432/pipeshub?sslmode=disable", {}, "disabled"),
+])
+def test_what_is_not_modelled_is_unknown(url: str, env: dict[str, str], want: str) -> None:
+    assert tls.state(url, env=env) == want
+
+
+def test_unknown_warns_and_says_how_to_settle_it(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.INFO):
+        tls.note_plaintext("PG_LISTEN_URL", "postgresql:///x?service=remote")
+    assert [r.levelno for r in caplog.records] == [logging.WARNING]
+    assert "PG_LISTEN_URL: cannot tell whether this connection uses TLS; set sslmode=require" in caplog.text
