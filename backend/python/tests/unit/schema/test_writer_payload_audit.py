@@ -403,6 +403,10 @@ def _converter_literals() -> list[tuple[str, str, str, frozenset[str]]]:
         for fn in cls.body:
             if isinstance(fn, ast.FunctionDef) and (cls.name, fn.name) in collection_of:
                 returns = [n.value for n in ast.walk(fn) if isinstance(n, ast.Return) and isinstance(n.value, ast.Dict)]
+                # Or the one dict a name is bound to and returned (a writer that then leaves a key out).
+                named = {n.value.id for n in ast.walk(fn) if isinstance(n, ast.Return) and isinstance(n.value, ast.Name)}
+                returns += [n.value for n in ast.walk(fn) if isinstance(n, ast.Assign) and isinstance(n.value, ast.Dict)
+                            and [getattr(t, "id", None) for t in n.targets] in ([x] for x in named)]
                 if len(returns) == 1 and all(isinstance(k, ast.Constant) for k in returns[0].keys):
                     keys = frozenset(k.value for k in returns[0].keys if isinstance(k, ast.Constant))
                     out.append((cls.name, fn.name, collection_of[(cls.name, fn.name)], keys))
@@ -696,6 +700,9 @@ _AUDITED_CYPHER_WRITERS = frozenset({
     # hard_delete_agent: only the matchLock flag, set and removed within one statement to lock the toolsets, MCP servers and tools it
     # may delete; no caller payload, nothing kept (the statement otherwise deletes)
     'hard_delete_agent',
+    # set_connector_declaration: sets one string on the connector's app node (connectorDeclaration, a string in the app schema), validated by
+    # the connector before the call; no record field
+    'set_connector_declaration',
     # reap_stale_external_app_relations: sets each flagged user-app edge's isExternalUser to the value it already holds (true), only to take
     # the edge's write lock before the grants are read, then deletes the stale edges and the people they stranded; no caller payload
     'reap_stale_external_app_relations',
