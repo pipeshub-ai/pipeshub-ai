@@ -153,6 +153,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('modules/indexing/page_limit.py', 'subscript', "snapshot['reason']"): 1,
     ('modules/indexing/record_diagnostics.py', 'text', 'A ``SET`` clause for a Cypher statement that writes the stat'): 1,
     ('modules/indexing/rate_limit_deferral.py', 'dict', 'reason'): 1,
+    ('modules/indexing/scope_sweep_loop.py', 'dict', "'graph_store_has_no_stamp_graph'"): 1,  # a log field: why the scope sweep did not start
     ('modules/named_entities/strategies/agent/tools.py', 'dict', "'finish_ok'"): 1,
     ('modules/named_entities/strategies/agent/tools.py', 'dict', "reason or 'done'"): 1,
     ('modules/named_entities/strategies/agentic.py', 'dict', 'None'): 1,
@@ -214,8 +215,12 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/artifact_registry/erasure.py', 'dict', 'DRAFT_DISCARDED_REASON'): 1,
     ('services/artifact_registry/registry.py', 'dict', 'DRAFT_DISCARDED_REASON'): 1,
     ('services/artifact_registry/registry.py', 'dict', 'reason'): 1,
-    ('services/artifact_registry/versioning.py', 'dict', 'None'): 1,
-    ('services/artifact_registry/versioning.py', 'dict', 'PENDING_RECONCILE_REASON'): 1,
+    # a bump clears the reconcile marker, and so does its repair (complete_pending_version), whose own writes expect it
+    # (the repair's, and the clear of a marker the artifact has moved past); the bump's guarded marker write expects the
+    # reason the bump left (None) or read
+    ('services/artifact_registry/versioning.py', 'dict', 'None'): 3,
+    ('services/artifact_registry/versioning.py', 'dict', 'PENDING_RECONCILE_REASON'): 3,
+    ('services/artifact_registry/versioning.py', 'dict', "record.get('reason')"): 1,
     ('services/docling/client.py', 'attribute', 'reason'): 1,
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "'Agent not found or no permission'"): 1,
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "'Cannot reindex deleted record'"): 1,

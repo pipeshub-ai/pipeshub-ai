@@ -37,7 +37,7 @@ import {
 import { ObjectRead, ObjectWrite } from './workspace-object-resealer';
 import {
   RestoredWorkspaceVersion,
-  SessionWorkspaceScope,
+  SessionWorkspaceViewer,
   UploadedWorkspaceFiles,
   WorkspaceService,
   WorkspaceVersions,
@@ -647,12 +647,13 @@ export class SessionWorkspaceService {
   /** The workspace the chat's owner sees in it; anyone else gets 404. */
   private async owner(
     scope: SessionExecutionScope,
-  ): Promise<SessionWorkspaceScope> {
+  ): Promise<SessionWorkspaceViewer> {
     const access = await this.sessions.findStreamAccess(scope);
     if (access?.audience !== 'owner') throw new HarnessNotFoundError();
     return {
       orgId: scope.orgId,
       sessionId: scope.sessionId,
+      actorId: scope.actorId,
       ...(access.takenOver === true ? { own: scope.actorId } : {}),
     };
   }

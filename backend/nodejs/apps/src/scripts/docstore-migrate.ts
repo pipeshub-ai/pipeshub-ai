@@ -14,6 +14,7 @@
  *     migrate --offline [--dry-run] [--allow-writers]   the compose cut, one command
  *     migrate --online [--dry-run] [--sample f]   copy while the application keeps writing
  *     cutover [--dry-run] [--fence-armed] [--shadow-clean] [--drain-wait s] [--max-freeze s]   the online switch to PostgreSQL
+ *       [--hold-before-flip --run-job ID]   wait after the final verify for `flip ID GEN` on stdin (exit 75: start again)
  *     unfreeze               open MongoDB for writes again after an aborted cut
  *     reverse [--until-idle s]   write the change log of PostgreSQL back to MongoDB
  *     rollback [--reverse | --online [--sample f] [--max-freeze s]]   back to MongoDB (see docs)

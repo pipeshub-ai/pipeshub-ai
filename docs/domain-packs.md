@@ -4,7 +4,7 @@ A domain pack adds a domain layer on top of the PipesHub record foundation witho
 what counts as its kinds of thing in each source, the relations it computes, and optionally other names for core fields and
 record types.
 
-The contract is `DOMAIN_PACK_CONTRACT_VERSION` (now **1.0**). Write a pack against
+The contract is `DOMAIN_PACK_CONTRACT_VERSION` (now **1.1**). Write a pack against
 **`app.modules.record_index.pack_api`** only: everything else under `app.modules.record_index` is internal and may change in
 any release.
 
@@ -17,9 +17,9 @@ any release.
 | `KindRule` | one way a source holds a kind: record types, item types or container (group) types |
 | `RelationshipResolver` | the protocol of a named relation: `async resolve(record_ids, graph) -> set[str]` |
 | `GraphView` | the read-only graph a resolver is given: `linked(record_ids, relations=())`, `children(record_ids)` |
-| `AttributeDefinition`, `AttributeType`, `Visibility` | an attribute, its type (`keyword`, `number`, `date`) and who may see it |
+| `AttributeDefinition`, `AttributeType`, `Visibility` | an attribute, its type (`keyword`, `number`, `date`; from 1.1 also `bool`, `enum`, `person`, `reference`, `text`) and who may see it. 1.1 adds keyword-only fields with defaults (`app/modules/attributes/definition.py`) |
 | `ANY_SOURCE` | the scope (`*`) of an attribute that applies across sources |
-| `pack_attribute(pack, field_id, label, type, ...)` | builds a pack attribute: key `*/<field_id>`, origin `pack:<pack>` |
+| `pack_attribute(pack, field_id, label, type, ..., namespaced=False)` | builds a pack attribute, origin `pack:<pack>`: key `*/<pack>.<field_id>` with `namespaced=True` (1.1, preferred), else the 1.0 key `*/<field_id>` |
 | `check_pack(pack)` | every way a pack breaks the contract; `[]` when it meets it |
 | `IncompatiblePack` | raised when a pack that `check_pack` faults is registered |
 
@@ -44,7 +44,11 @@ asked per connector instance; return an empty list for a source the pack has not
 
 Rules `check_pack` enforces:
 
-- attributes are scoped `*` (build them with `pack_attribute`) with origin `pack:<name>`, each key once;
+- attributes are scoped `*` (build them with `pack_attribute`) with origin `pack:<name>`, each key once and of one part;
+- the name `core` is reserved for a pack that targets 1.1 or later: the ontology registry's own `*/` keys use it. A pack
+  that targets 1.0 keeps loading under that name, so a pack whose `contract_version` is `DOMAIN_PACK_CONTRACT_VERSION`
+  cannot be called `core`. Origin `pack:core` is only a label: whether a definition is canonical is decided by its key
+  (`is_core_key`);
 - `kinds(org_id, connector_name, connector_id)` returns `KindRule`s;
 - every relation is named `<name>.<relation>`, so two packs cannot collide, and is a `RelationshipResolver`;
 - a field alias is lower_snake_case and names a core field; a record type alias is UPPER_SNAKE_CASE and names a core record
@@ -52,6 +56,23 @@ Rules `check_pack` enforces:
 - `contract_version` is `major.minor` with a supported major.
 
 A pack that breaks a rule is refused at registration and logged; the other packs still load.
+
+A 1.0 key without a namespace (`*/<field_id>`) still loads on every 1.x, but if it names a core key
+(`app/modules/attributes/core_keys.py`) the core's definition is kept and returned in place of the pack's, with one
+warning. A dotted 1.0 key that falls in a registered pack's namespace (`*/billing.tier` while a pack named `billing` is
+registered) is ignored the same way: that pack owns its namespace whichever registered first. A reserved name owns its
+namespace whether or not a pack has it: a `*/core.<x>` key is ignored unless its origin is `pack:core`. Such a key is not refused
+at registration, from a 1.1 pack either: a pack that sets `contract_version = DOMAIN_PACK_CONTRACT_VERSION` moved to 1.1
+without a change. A pack keeps the 1.0 key rules when its
+`contract_version` parses as 1.0 (`"1.00"` too). Refusing bare keys outright would break 1.0 packs, so it waits for
+contract 2.0.
+
+### Relations
+
+The core runs a relation through `app/modules/record_index/relations.py`: `resolve_relation(registry, relation, record_ids,
+view)` with an `AccessCheckedGraphView`, which never walks from and never returns a record the asker cannot read, and the
+resolver's answer is cut to what the asker reads once more. A graph store supplies the view's two ports (raw links and
+children, and the asker's access check).
 
 ### Aliases: the core always wins
 
@@ -102,6 +123,7 @@ The contract follows semantic versioning on `DOMAIN_PACK_CONTRACT_VERSION`:
 | Version | Status | Support ends | Changes |
 | --- | --- | --- | --- |
 | 1.0 | current | 12 months after 2.0 ships | First published version. |
+| 1.1 | current | 12 months after 2.0 ships | Additive: definition fields and types, `pack_attribute(namespaced=True)`, the reserved name `core`, the core's relation consumer. Version checks shared with other contracts (`app/modules/attributes/contracts.py`, `check_contract`). |
 
 ## Loading
 

@@ -40,6 +40,7 @@
       "emptyDescriptionCanCreate": "Aquí aparecen los agentes que creas o que puedes usar. Para crear uno, selecciona Nuevo agente.",
       "searchPlaceholder": "Buscar agentes…",
       "searchLabel": "Buscar agentes",
+      "awaitingConfirmation": "Agentes de cuenta de servicio cuyas herramientas debe confirmar un administrador:",
       "closeSearch": "Cerrar búsqueda",
       "noSearchMatchesTitle": "Ningún agente coincide con tu búsqueda",
       "noSearchMatchesDescription": "Prueba con otra búsqueda."
@@ -4491,6 +4492,8 @@
         "confirming": "Deshabilitando..."
       },
       "disabledSearchNotice": "Los registros de este conector siguen apareciendo en las búsquedas, con el acceso que tenían cuando lo deshabilitó. Los cambios de uso compartido en {{source}} no llegarán a PipesHub hasta que lo vuelva a habilitar. Para eliminar los registros, elimine el conector.",
+      "disabledHiddenNotice": "Los registros de este conector se ocultarán de la búsqueda, el chat, el Knowledge Hub y la API hasta que lo vuelvas a activar. No se elimina nada.",
+      "disabledForSaveHiddenNotice": "Los registros de este conector siguen siendo buscables durante 30 minutos mientras guardas. Si después sigue desactivado, se ocultan de la búsqueda, el chat, el Knowledge Hub y la API hasta que lo vuelvas a activar. No se elimina nada.",
       "fullSync": {
         "disabledTooltip": "Detenga la sincronización en curso antes de iniciar una sincronización completa"
       },
@@ -4721,6 +4724,8 @@
           "pruned": "{{count}} eliminadas, ya no están en el sitio",
           "sitemapUrls": "{{count}} encontradas en sitemaps",
           "resumed": "Continuó una sincronización sin terminar",
+          "versionTimesPending": "Fechas de versión: {{count, number}} pendientes",
+          "versionTimesEta": "Fechas de versión: {{count, number}} pendientes, quedan aprox. {{days, number(style: unit; unit: day; unitDisplay: long)}}",
           "lastSyncedWithOutcome": "{{time}} ({{outcome}})"
         }
       },
@@ -4742,7 +4747,22 @@
         "syncInterval": "Intervalo de sincronización",
         "syncIntervalHelper": "Define con qué frecuencia se actualizan los datos de {{name}}",
         "removeInstance": "Quitar la instancia del conector",
-        "removeInstanceDescription": "Quite permanentemente esta instancia del conector y detenga la sincronización de sus datos. Esto no se puede deshacer."
+        "removeInstanceDescription": "Quite permanentemente esta instancia del conector y detenga la sincronización de sus datos. Esto no se puede deshacer.",
+        "recordsWhenOff": {
+          "title": "Cuando este conector está desactivado",
+          "label": "Qué ocurre con los registros de este conector mientras está desactivado",
+          "intro": "Elige qué se puede seguir encontrando de este conector mientras está desactivado.",
+          "keep": {
+            "label": "Mantener los registros en la búsqueda",
+            "description": "Los registros siguen en la búsqueda, el chat y el Knowledge Hub con el acceso que tenían al desactivar el conector. Los cambios de uso compartido en {{source}} no llegan a PipesHub hasta que lo vuelvas a activar."
+          },
+          "hide": {
+            "label": "Ocultar los registros",
+            "description": "Al desactivar el conector, sus registros se ocultan al instante. Si {{source}} deja de aceptar el inicio de sesión del conector, sus registros siguen en la búsqueda durante 24 horas y luego se ocultan hasta que alguien vuelva a iniciar sesión. Desactivarlo solo para guardar cambios de configuración los oculta solo después de 30 minutos. No se elimina nada y, al activarlo, vuelven a mostrarse."
+          },
+          "adminOnly": "Solo un administrador puede cambiar esto en un conector de equipo.",
+          "saveError": "No se pudo guardar este ajuste. Inténtalo de nuevo."
+        }
       },
       "instanceCard": {
         "recordsSelected": "Registros Seleccionados",
@@ -5469,6 +5489,7 @@
           "personal": "Cada persona usa las suyas",
           "personalHint": "Cada persona inicia sesión con sus propias credenciales y solo obtiene el acceso que estas tienen.",
           "shared": "Una credencial compartida para todos",
+          "sharedPeopleNotice": "Todos los que usen este servidor, a través de cualquier agente, ven lo que puede ver la cuenta de esta credencial, incluidas sus listas de personas y grupos.",
           "sharedHint": "La añades una vez, abajo. Todos actúan con su acceso."
         },
         "advanced": "Avanzado",
@@ -7207,7 +7228,9 @@
         "pastDue": "El último pago falló. Actualiza tu tarjeta en Gestionar suscripción para conservar tu licencia.",
         "revoked": "Esta suscripción se revocó. La clave de aquí sigue funcionando hasta que termine y después durante su periodo de gracia.",
         "changeSeats": "Cambiar plazas",
-        "seatsChanged": "Plazas cambiadas. La nueva clave está instalada.",
+        "seatsChanged": "Plazas cambiadas.",
+        "seatsGoDown": "El número de usuarios bajará a {{seats}} el {{date}}. Hasta entonces conservas las plazas que pagaste.",
+        "seatsHint": "Más usuarios: la diferencia por el resto del período se cobra ahora. Menos usuarios: se aplica en la próxima renovación, sin abono.",
         "manageSubscription": "Gestionar suscripción",
         "subscriptionLoadFailed": "No se pudo leer la suscripción. La clave de aquí sigue funcionando; inténtalo más tarde.",
         "errors": {
@@ -7516,6 +7539,13 @@
     "reconnectOAuth": "Volver a conectar",
     "reauthenticateCta": "Volver a autenticar",
     "agentCredentialScopeCallout": "Estas credenciales se guardan para el agente, no para usuarios individuales. Quien use este agente las comparte al ejecutar este conjunto de herramientas.",
+    "agentCredentialPersonalSignInWarning": "Si inicias sesión con la cuenta propia de una persona, todos los que usen este agente podrán leer lo que esa cuenta puede leer, incluidos canales privados y mensajes directos. Usa una credencial de aplicación o de bot cuando el servicio la ofrezca.",
+    "agentPeopleListsNotice": "Las herramientas que enumeran personas, miembros, grupos o solicitudes de acceso no se añaden con una acción. Todos los que usen este agente ven esas listas como la cuenta conectada; añádelas una a una solo si es lo que quieres.",
+    "agentToolsConfirmWaitingAdmin": "Ningún administrador ha confirmado aún las herramientas de este agente, así que sus herramientas que enumeran personas están retenidas. Revisa sus herramientas y credenciales y luego confirma.",
+    "agentToolsConfirmWaitingMember": "Ningún administrador ha confirmado aún las herramientas de este agente, así que sus herramientas que enumeran personas están retenidas hasta que uno lo haga.",
+    "agentToolsConfirmButton": "Confirmar herramientas",
+    "agentToolsConfirmed": "Herramientas confirmadas",
+    "agentToolsConfirmFailed": "No se pudieron confirmar las herramientas",
     "agentCredentialsFieldsHeading": "Credenciales del agente",
     "credentialUpdateHint": "El agente está autenticado. Introduzca nuevos valores y guarde para actualizar las credenciales almacenadas.",
     "availableToolsHeading": "Herramientas disponibles ({{count}})",
@@ -7917,6 +7947,10 @@
       "version": "Versión",
       "createdAt": "Creado el",
       "updatedAt": "Actualizado el",
+      "versionDate": "Fecha de versión",
+      "documentDate": "Fecha del documento",
+      "statedByUser": "indicada por un usuario",
+      "statedByApp": "indicada por una aplicación",
       "collection": "Colección",
       "permissions": "Permisos",
       "noPermissions": "Sin permisos asignados",
@@ -9406,7 +9440,7 @@
         "unknown": "No se ha podido comprobar ahora. Vuelve a comprobar para intentarlo de nuevo.",
         "reason": {
           "code_execution_off": "La ejecución de código está desactivada en este servidor, así que los motores de código no tienen sandbox. Sigue la solución de abajo para activarla o pídeselo a quien gestiona tu servidor.",
-          "no_sandbox_broker": "Este servidor ejecuta código sin el broker de sandbox, y los motores de código lo necesitan.",
+          "no_sandbox_broker": "El broker de sandbox no está configurado en este servidor, y los motores de código lo necesitan.",
           "needs_engine_sandbox": "Primero necesita el sandbox de motores.",
           "broker_unreachable": "No se ha podido contactar con el broker de sandbox. Vuelve a comprobar para intentarlo de nuevo. Si los motores de código nunca se configuraron en este servidor, quien lo gestiona los activa con ./install.sh --enable-engines.",
           "broker_unreachable_short": "No se ha podido contactar con el broker de sandbox. Vuelve a comprobar para intentarlo de nuevo."
@@ -10624,7 +10658,8 @@
         "notAttachment": "Estos archivos están en la carpeta del sandbox para que el código los use. No se adjuntan a tu próximo mensaje.",
         "tooLarge": "Demasiado grande: hasta 100 MiB por archivo, 512 MiB por subida y 2 GiB en el espacio de trabajo.",
         "refusedPath": "Estos archivos no pueden ir ahí: un nombre que algunos equipos no admiten (como CON o uno que termina en punto), la carpeta de ajustes de un motor o una ruta fuera del espacio de trabajo.",
-        "failed": "No se pudieron añadir los archivos al espacio de trabajo. Inténtalo de nuevo."
+        "failed": "No se pudieron añadir los archivos al espacio de trabajo. Inténtalo de nuevo.",
+        "ownerChanging": "Se está preparando el espacio de trabajo de este chat para ti como su nuevo propietario; los archivos del propietario anterior no estarán en él. Espera unos minutos y vuelve a intentarlo. Si sigue fallando después de una hora, pide a quien gestiona PipesHub en tu organización que lo revise."
       },
       "engine": {
         "heading": "Motor de código de este chat",

@@ -31,6 +31,10 @@ const view = (over: Partial<ConversationView> = {}): ConversationView => ({
 type Sent = { uri: string; headers: Record<string, string>; body: string }
 const bodyOf = (command: Sent) => JSON.parse(command.body) as { userIds?: string[]; recordIds?: string[] }
 
+/** The chat's stored messages are those of the page. */
+const pageStored = () =>
+  sinon.stub(getConversationRepository(), 'listAttachmentsAndCitedRecords').resolves(view().messages as never)
+
 const timedOut = (): Error => Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' })
 
 describe('a viewer’s file permission syncs', () => {
@@ -41,6 +45,7 @@ describe('a viewer’s file permission syncs', () => {
   })
 
   it('run side by side: the read waits for the slower one, not for both in turn', async () => {
+    pageStored()
     const started: string[] = []
     const release: Array<() => void> = []
     sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(function (this: { uri: string }) {
@@ -59,6 +64,7 @@ describe('a viewer’s file permission syncs', () => {
   })
 
   it('are not sent while they keep failing, and a view then waits for none', async () => {
+    pageStored()
     const execute = sinon.stub(AIServiceCommand.prototype, 'execute').rejects(timedOut())
     const access = new RecordPermissionChatContentAccess()
 
@@ -71,6 +77,7 @@ describe('a viewer’s file permission syncs', () => {
   })
 
   it('an answer from the service, even a refusal, keeps them going', async () => {
+    pageStored()
     const execute = sinon.stub(AIServiceCommand.prototype, 'execute').resolves({ statusCode: 403, data: {}, msg: '' } as never)
     const access = new RecordPermissionChatContentAccess()
     for (let i = 0; i < 4; i += 1) await access.viewed(view())
@@ -135,6 +142,31 @@ describe('a viewer’s file permission syncs', () => {
     stored.rejects(new Error('store down'))
     await access.viewed(view(taken))
     expect(sent).to.deep.equal([['attachments', ['att-1']], ['artifacts', undefined]])
+  })
+
+  it("no owner's artifacts are asked for before every owner's attachments are given", async () => {
+    const [bob, carol] = ['eeeeeeeeeeeeeeeeeeeeeeee', 'cccccccccccccccccccccccc']
+    const started: string[] = []
+    const release: Array<() => void> = []
+    sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(function (this: { uri: string }) {
+      started.push(this.uri.split('/').at(-2)!)
+      return new Promise((resolve) => release.push(() => resolve({ statusCode: 200, data: {}, msg: '' } as never)))
+    })
+    pageStored()
+    sinon.stub(getConversationRepository(), 'listOwnedChatsHolding').resolves([{ sessionId: view().conversationId, recordIds: ['att-1'] }])
+    const settled = () => new Promise((resolve) => setImmediate(resolve))
+
+    const viewed = new RecordPermissionChatContentAccess().viewed(view({ earlierOwnerIds: [bob], viewerId: carol }))
+    await settled()
+    expect(started, 'one for each owner, side by side').to.deep.equal(['attachments', 'attachments'])
+    release[0]!()
+    await settled()
+    expect(started, 'the other owner’s are still out').to.have.length(2)
+    release[1]!()
+    await settled()
+    expect(started.slice(2)).to.deep.equal(['artifacts', 'artifacts'])
+    for (const done of release) done()
+    await viewed
   })
 
   it('each owner of a chat taken over is asked for the files the chat holds for them, not for others it names', async () => {
@@ -216,6 +248,17 @@ describe('the chat attachments asked for in the owner’s name', () => {
     })
   }
 
+  it('each file counts for the person who added it to the question, whoever wrote the question', async () => {
+    const by = (recordId: string, userId: string) => ({ filesPutBy: [{ recordId, userId }] })
+    const mine = { messageType: 'user_query', attachments: [{ recordId: 'first' }, { recordId: 'second' }] }
+    const others = attaching('third', { senderId: WRITER })
+    // The page a viewer is given does not say who added a file; the stored messages do.
+    stored([{ ...mine, ...by('second', WRITER) }, { ...others, ...by('third', OWNER) }])
+    await opened([mine, others])
+    await shared()
+    expect(asked).to.deep.equal([['first', 'third'], ['first', 'third']])
+  })
+
   it('nothing is asked for in a chat whose files other people attached', async () => {
     const rows = [attaching('named', { senderId: WRITER }), citing('named')]
     stored(rows)
@@ -246,10 +289,10 @@ describe('the chat attachments asked for in the owner’s name', () => {
     await opened(page, 2)
     expect(asked).to.deep.equal([['owners']])
 
-    // Not known who attached it: only what the owner attaches on the page itself.
+    // Not known who added them, not even the page's own: a question can hold a file somebody else added to it.
     asked.length = 0
     read.rejects(new Error('store down'))
     await opened([...page, attaching('here')], 2)
-    expect(asked).to.deep.equal([['here']])
+    expect(asked).to.deep.equal([])
   })
 })

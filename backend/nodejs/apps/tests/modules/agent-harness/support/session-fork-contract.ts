@@ -52,6 +52,7 @@ import { WorkspaceObjectBytes } from '../../../../src/modules/agent-harness/port
 import { WorkspaceRepository } from '../../../../src/modules/agent-harness/ports/workspace-store';
 import { UNAVAILABLE_ARTIFACT_MARKER } from '../../../../src/modules/agent-harness/projection/artifact-access';
 import { recordCitation } from './citations';
+import { sealedHistoryTurns } from '../../../../src/modules/enterprise_search/utils/utils';
 import type { TurnLabel } from '../../../../src/modules/agent-harness/domain/turn-labels';
 
 export const SENTINEL = 'ALICE-PRIVATE';
@@ -914,6 +915,41 @@ export function describeSessionForkContract<Tx>(
         ]);
         expect(messages[7]!.citations.map((c) => (c.data?.metadata as { recordId?: string }).recordId)).to.deep.equal(['rec-X']);
         expect(world.records.queries.map((q) => q.authorization)).to.deep.equal([bearer(s.alice), bearer(s.alice)]);
+      });
+
+      it("another person's question is copied as the chat shows it, without the excerpt it quotes; one's own copy keeps it", async () => {
+        const [orgId, alice, bob, carol] = [id(), id(), id(), id()];
+        // As the page writes it: three quotes inside the excerpt are kept apart by a word joiner.
+        for (const excerpt of ['CAROL-X words', 'CAROL-X words\n""\u2060"\n\nCAROL-X more']) {
+          const quoting = `Quoted excerpt:\n"""\n${excerpt}\n"""\n\nALICE-A question`;
+          const sessionId = await world.backend.seed({
+            orgId,
+            ownerId: alice,
+            shares: [[bob, 'write'], [carol, 'write']],
+            title: 'Quotes',
+            messages: [
+              { messageType: 'user_query', senderId: carol, content: 'CAROL question' },
+              { messageType: 'bot_response', senderId: carol, content: 'CAROL-X words' },
+              { messageType: 'user_query', senderId: null, content: quoting },
+              { messageType: 'bot_response', senderId: null, content: 'ALICE-A answer', label: labelOf('rec-A') },
+            ],
+          });
+          for (const who of [bob, alice]) world.records.grant(bearer(who), 'rec-A');
+          const s = { orgId, alice, bob, carol, sessionId };
+          const copyOf = async (who: string) => {
+            const messages = await world.backend.messages((await forkAs(world, s, who)).sessionId);
+            // What the copy's next run is given of it.
+            const history = ownerHistoryTurns(messages.flatMap((m) => sealedHistoryTurns(m as never)));
+            return { contents: messages.map((m) => (m.foreignTurn ? 'stub' : m.content)), all: JSON.stringify([messages, history]), history: JSON.stringify(history) };
+          };
+          const bobs = await copyOf(bob);
+          expect(bobs.contents).to.deep.equal(['stub', 'stub', 'ALICE-A question', 'ALICE-A answer']);
+          expect(bobs.all).to.not.include('CAROL-X');
+          expect(bobs.history).to.include('ALICE-A question');
+          const own = await copyOf(alice);
+          expect(own.contents).to.deep.equal(['stub', 'stub', quoting, 'ALICE-A answer']);
+          expect(own.history).to.include('CAROL-X');
+        }
       });
 
       it('S3-3: a revoked source means the next fork stubs the turn again', async () => {
