@@ -19038,6 +19038,12 @@ components:
           description: |
             Present (`true`) only when the search store answered from a partial search.
             The results are valid but may be incomplete.
+        storageIncomplete:
+          type: boolean
+          description: |
+            Present (`true`) only when storage could not read some of the matching documents, so
+            they are left out and `message` says the results are incomplete. With none left to show,
+            the search answers `503` (`storage_unavailable`) instead of an empty result.
         unindexedMatches:
           type: array
           description: |
@@ -100798,9 +100804,12 @@ paths:
         Requires the attempt token of the attempt that owns the run. Answers the memories the
         run's spec pins (`x.pipeshub.memory.recalled`) that are still accepted and still the
         run's actor's (or the run's agent's), in pin order, with their content and label. A
-        memory deleted since admission is left out, as is one learned from a source; a run in a shared conversation is never
-        served personal memory. `proposed` lists what the run's turn has proposed so far, from
-        any of its runs, which a later pass is shown as known (ADR-MEM-02).
+        memory deleted since admission is left out, as is one learned from a source; a run in a
+        shared conversation is never served personal memory. Each memory's label is checked again
+        for the run's person as they are now, with a short-lived credential of theirs: a person who
+        cannot be acted as (deleted, disabled, org inactive) is served none. `proposed` lists what
+        the run's turn has proposed so far, from any of its runs, which a later pass is shown as
+        known (ADR-MEM-02).
       security:
         - harnessAttemptToken: []
       parameters:
@@ -100843,6 +100852,7 @@ paths:
         '400': { description: Invalid request }
         '401': { description: "Missing, invalid, expired or superseded attempt token, or one for another run or attempt" }
         '404': { description: Run not found in the token tenant }
+        '503': { description: "The memories' sources cannot be checked for the run's person now, or the memory store is unavailable" }
     post:
       tags: [Agent Harness Internal]
       summary: Propose a memory from the run's model
