@@ -326,6 +326,31 @@ describe('ai gateway identity', () => {
         expect(await store.get(MODELS_PATH)).to.equal(before);
       });
 
+      it('is tried on an OpenRouter connection, whose models have no endpoint, and a refusal points at the key\'s guardrail', async () => {
+        const models = seed();
+        for (const entry of models.llm) {
+          entry.provider = 'openRouter';
+          Reflect.deleteProperty(entry.configuration, 'endpoint');
+        }
+        const store = keyedStore({ [MODELS_PATH]: models });
+        const before = await store.get(MODELS_PATH);
+        const providers: string[] = [];
+        execute.callsFake(async function (this: { body: string }) {
+          const { configuration, provider } = JSON.parse(this.body);
+          providers.push(provider);
+          return configuration.model === 'b'
+            ? { statusCode: 403, data: { message: 'Forbidden by guardrail.' } }
+            : { statusCode: 200, data: { status: 'healthy' } };
+        });
+        const res = await put(store, 'conn-1', { ...forwarding, serviceApiKey: 'sk-or-limited' });
+        expect(res.statusCode).to.equal(400);
+        expect(providers).to.deep.equal(['openRouter', 'openRouter']);
+        expect(res.body.message).to.include(
+          "Allow this model for the key in OpenRouter (the allowed models of the key's guardrail)",
+        );
+        expect(await store.get(MODELS_PATH)).to.equal(before);
+      });
+
       it('is not tried on a provider whose background work uses the model\'s own key', async () => {
         const models = seed();
         for (const entry of models.llm) entry.provider = 'openAI';
