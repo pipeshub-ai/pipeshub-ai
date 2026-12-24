@@ -618,7 +618,9 @@ export function createLicenseRouter(
   router.post(
     '/checkout',
     ...admin,
-    respond((body) => startCheckout(licenseStore, updateStored, body)),
+    respond((body) =>
+      startCheckout(licenseStore, updateStored, body, countInstallPeople),
+    ),
   );
   router.post(
     '/checkout/poll',

@@ -1,7 +1,7 @@
 """`ScopeBackfill`: write the scope fields of the points that already exist, one connector instance at a time.
 
-Run by an operator (`python -m app.scripts.scope_projection`), never by itself, and only while the scope fields are on
-(`scope_fields_enabled`). It computes nothing of its own: the fields of a point are `scope_fields_for_state`, the function
+Run by the scope sweep in the background (`scope_sweep`, on every connector until it is stamped) or by an operator
+(`python -m app.scripts.scope_projection`), only while the scope fields are on (`scope_fields_enabled`). It computes nothing of its own: the fields of a point are `scope_fields_for_state`, the function
 the live writers use, so a back-filled point carries what a newly indexed one would.
 
 - **Resumable.** The records of the connector are read in key order, a page at a time. After a page is written its last key is
@@ -25,6 +25,9 @@ the live writers use, so a back-filled point carries what a newly indexed one wo
   lease and generation right before the request, and fenced by a time taken before the graph was read, so a request that outlives the lease or is
   held up cannot land over a newer writer's points (a store's by-filter write has no such condition, so none is used). A pass that lost the lease
   ends with `ConnectorBusy` and writes nothing more: its checkpoint is saved by compare-and-set on the lease (`RewriteLease.update_app`).
+- **Record index.** The page's records' record index documents get their scope part too (`ScopeRewriteJob.stamp_index`), per record, under the
+  same guard and a fence of their own: a record refused by the stamp rules is `legacy` on its document and counted in `legacy`, a document left on
+  the stale marker in `stale`, so a connector is exact only when its documents are as well.
 - **Membership.** A `container` stamp is read through the point's `recordGroupIds`, and a change that only a full pass covers (a change of the
   whole connector, more roots than the list holds) can leave them old, so the pass also brings `connectorIds`, `recordGroupIds` and
   `rootRecordGroupIds` to what the graph says, page by page (`ScopeRewriteJob.refresh_membership`). Those writes are by id, checked against the
@@ -75,6 +78,7 @@ from app.services.vector_db.membership import (
     scope_fields_for_state,
     vrid_write_locks,
 )
+from app.services.vector_db.scope_steps import NO_STEPS, ScopeSteps
 
 if TYPE_CHECKING:
     import logging
@@ -83,6 +87,7 @@ if TYPE_CHECKING:
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
     from app.services.vector_db.interface.vector_db import IVectorDBService
     from app.services.vector_db.membership import CollectionLocator
+    from app.utils.loop_share import LoopShare
 
 PAGE_SIZE = 100
 MAX_PAGES = 20  # records per run: 2,000 at the default page size
@@ -209,8 +214,9 @@ class AppDocCheckpoints:
 
 class ScopeBackfill:
     def __init__(self, graph_provider: IGraphDBProvider, vector_db: IVectorDBService, locator: CollectionLocator,
-                 logger: logging.Logger, *, page_size: int = PAGE_SIZE, clock: Callable[[], float] = time.time) -> None:
-        self._clock = clock
+                 logger: logging.Logger, *, page_size: int = PAGE_SIZE, clock: Callable[[], float] = time.time,
+                 steps: ScopeSteps = NO_STEPS, pacer: LoopShare | None = None) -> None:
+        self._clock, self._steps, self._pacer = clock, steps, pacer
         self._graph, self._vdb, self._locator, self._log = graph_provider, vector_db, locator, logger
         self._page_size = page_size
         self._checkpoints = AppDocCheckpoints(graph_provider)
@@ -220,14 +226,14 @@ class ScopeBackfill:
         )
 
         self._moved = GenerationMoved
-        self._membership = ScopeRewriteJob(graph_provider, vector_db, locator, logger=logger)
+        self._membership = ScopeRewriteJob(graph_provider, vector_db, locator, logger=logger, steps=steps)
 
     async def run_connector(self, org_id: str, app_id: str, *, restart: bool = False, max_pages: int = MAX_PAGES,
                             close_open_mark: bool = False) -> Progress:
         """One pass at a time per connector: the pass holds the connector's rewrite lease (`permissions.rewrite_lease`), renewed before each page, so
         it never runs beside another back-fill or a rewrite. `ConnectorBusy` while another holds it. A killed pass leaves the lease to run out."""
         if not scope_fields_enabled():
-            raise ScopeFieldsOff("turn the scope fields on (ACL_SCOPE_FIELDS) before back-filling")
+            raise ScopeFieldsOff("the scope fields are off in this build; a back-fill needs them on")
         if current_scope_generation() < 0:  # UNAVAILABLE_GENERATION: before any read, write or checkpoint
             raise ScopeGenerationUnavailable("the scope generation could not be read; fix the configuration store and run again")
         if not org_id:
@@ -299,7 +305,10 @@ class ScopeBackfill:
             return p
         p.state, p.error = RUNNING, None
         try:
-            for _ in range(max_pages):
+            for page in range(max_pages):
+                if page and self._pacer is not None:      # run in the indexing service: hold to a share of the loop records need
+                    await self._pacer.pause()
+                await self._steps.reached("backfill.page", app_id)
                 await lease.renew()      # outside the virtual-record locks (the app document is written only there)
                 ids = await stamps.record_page(org_id, app_id, p.after, self._page_size)
                 if not ids:
@@ -307,6 +316,9 @@ class ScopeBackfill:
                     break
                 nodes = await stamps.nodes(org_id, frozenset(ids))
                 vrids = sorted({n.vrid for n in nodes.values() if n.vrid and not n.deleted})
+                # a deleted record's point is not stamped, but must not keep the stamp it had: the rewrite's rule, not counted as stale
+                if gone := {n.vrid for n in nodes.values() if n.vrid and n.deleted}.difference(vrids):
+                    await self._membership.write_gone(org_id, app_id, sorted(gone))
                 # one scan for the page, taken before the records are locked: a point indexed after it was stamped by its indexer from the graph then
                 scanned = await self._membership.scan_page(org_id, vrids) if vrids else {}
                 outcomes = {vrid: await self._stamp(org_id, app_id, vrid, scanned) for vrid in vrids}
@@ -314,6 +326,10 @@ class ScopeBackfill:
                 page_legacy = sum(1 for outcome in outcomes.values() if outcome == "legacy")
                 # a virtual record is counted once, whichever step left it on the stale marker; this raises only for a write the store did not apply
                 page_stale = len(stale_vrids | await self._membership.refresh_membership(org_id, app_id, vrids))
+                # the record index documents of the page's records, by record: a refused record is `legacy` on its own document
+                indexed = await self._membership.stamp_index(org_id, app_id, ids)
+                page_stale += indexed.stale
+                page_legacy += indexed.legacy
                 # counted with the page, so a page written again after a failure is not counted twice
                 moved = replace(p, after=ids[-1], records=p.records + len(ids), stale=p.stale + page_stale, legacy=p.legacy + page_legacy)
                 await self._checkpoints.save(app_id, moved, lease)  # only after the page is written
