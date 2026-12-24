@@ -10228,7 +10228,7 @@ class TestUpdateKbPermission:
         assert result["code"] == 500
 
 
-async def test_a_role_change_reads_the_collection_in_another_statement_than_its_lock(connected_provider):
+async def test_a_role_change_reads_the_collection_in_another_statement_than_its_lock(connected_provider) -> None:
     """AQL refuses a read of ``apps`` after a write to it in one statement, and the lock writes the collection's document."""
     aql = connected_provider.http_client.execute_aql
     aql.side_effect = lambda query, *_a, **_k: (
