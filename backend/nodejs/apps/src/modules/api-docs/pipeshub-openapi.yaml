@@ -12853,12 +12853,13 @@ components:
             new: { type: integer }
             changed: { type: integer }
             unchanged: { type: integer }
-            removed:
+            removedCounted:
               type: integer
               description: >-
-                Every record this run removed or moved to the trash, with what went with it: folders, a
-                table's columns and other records `found` does not count. One dropped table with three
-                columns is 4 here, so it is not comparable with `found` and the product does not show it
+                Records this run removed or moved to the trash that the connector's record counts held.
+                What went with them and those counts never showed is left out: folders, internal records
+                (a table's columns) and records already in the trash. Absent on a run recorded before this
+                was counted; such a run may carry `removed`, an over-count that includes them
             filtered: { type: integer }
             containers: { type: integer }
         filteredByReason:

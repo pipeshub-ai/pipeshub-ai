@@ -7372,6 +7372,11 @@ class IGraphDBProvider(ABC):
         All edges touching the deleted nodes are swept regardless of
         *cascade_children*, type docs removed, and a deleteRecord event emitted per
         record that carries a virtualRecordId (Qdrant cleanup).
+
+        ``deleted_records`` lists every record removed as ``{record_id, name, counted}``.
+        ``counted`` says whether the connector's record counts held it
+        (``counted_in_stats``): a removal also takes folders, internal records and
+        records already in the trash, which those counts never showed.
         """
         raise NotImplementedError
 
@@ -7428,7 +7433,8 @@ class IGraphDBProvider(ABC):
         through PARENT_CHILD / ATTACHMENT edges, as ``delete_records_recursive``
         checks it.
 
-        Returns ``success``, ``soft_deleted_records`` ({record_id, name, virtual_record_id}),
+        Returns ``success``, ``soft_deleted_records`` ({record_id, name, virtual_record_id, counted};
+        ``counted`` as in ``delete_records_recursive``),
         ``failed_records`` (roots that were missing, trashed or out of scope),
         ``total_requested``, ``successfully_deleted`` (roots),
         ``failed_count``, ``virtual_record_ids`` (distinct, for vector cleanup),
@@ -7742,7 +7748,7 @@ class IGraphDBProvider(ABC):
         Same post-inventory cleanup as ``delete_records_recursive`` (all edges,
         isOfType type doc, records vertex, optional deleteRecord payload) but
         inventory is only the given record. Children stay. Missing/empty id is a
-        no-op success.
+        no-op success. ``deleted_records`` has the same entries.
         """
         raise NotImplementedError
 

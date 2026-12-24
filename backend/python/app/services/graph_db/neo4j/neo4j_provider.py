@@ -80,6 +80,7 @@ from app.services.graph_db.common.uncalled_scan import (
 )
 from app.services.graph_db.common.utils import (
     KH_DATES_RECORDS_ONLY,
+    counted_in_stats,
     file_extension_key,
     kh_author_edges,
     kh_modifier_edges,
@@ -18468,7 +18469,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 } if event_payloads else None
 
                 deleted_records = [
-                    {"record_id": rt["record"]["id"], "name": rt["record"].get("recordName", "Unknown")}
+                    {"record_id": rt["record"]["id"], "name": rt["record"].get("recordName", "Unknown"),
+                     "counted": counted_in_stats(rt["record"])}
                     for rt in records_with_type if rt.get("record")
                 ]
                 return {
@@ -18580,7 +18582,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                             r.deletedByUserId = $user_id
                         {_cypher_kh_node_state("r")})
                     RETURN [r IN roots | r.id] AS root_keys,
-                           [r IN vertices | {{id: r.id, name: r.recordName, vrid: r.virtualRecordId, orgId: r.orgId}}]
+                           [r IN vertices | {{id: r.id, name: r.recordName, vrid: r.virtualRecordId, orgId: r.orgId,
+                                             isInternal: r.isInternal, isPlaceholder: r.isPlaceholder, mimeType: r.mimeType}}]
                                AS marked
                     """,
                     parameters={
@@ -19241,7 +19244,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 } if event_payloads else None
 
                 deleted_records = [
-                    {"record_id": rt["record"]["id"], "name": rt["record"].get("recordName", "Unknown")}
+                    {"record_id": rt["record"]["id"], "name": rt["record"].get("recordName", "Unknown"),
+                     "counted": counted_in_stats(rt["record"])}
                     for rt in records_with_type if rt.get("record")
                 ]
                 return {

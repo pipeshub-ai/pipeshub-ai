@@ -321,6 +321,7 @@ from app.services.graph_db.common.utils import (
     check_records_matching_ids,
     check_window_mode,
     collapse_repeated_records,
+    counted_in_stats,
     decode_agent_json_fields,
     dedupe_agents_by_id,
     deleted_record_taxonomy_refs,
@@ -20337,7 +20338,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 } if event_payloads else None
 
                 deleted_records = [
-                    {"record_id": rt["record"]["_key"], "name": rt["record"].get("recordName", "Unknown")}
+                    {"record_id": rt["record"]["_key"], "name": rt["record"].get("recordName", "Unknown"),
+                     "counted": counted_in_stats(rt["record"])}
                     for rt in records_with_type
                 ]
                 return {
@@ -20521,7 +20523,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                             deleteBatchId: @batch_id,
                             deletedByUserId: @user_id
                         }} IN @@records
-                        RETURN {{ id: NEW._key, name: NEW.recordName, vrid: NEW.virtualRecordId, orgId: NEW.orgId }}
+                        RETURN {{ id: NEW._key, name: NEW.recordName, vrid: NEW.virtualRecordId, orgId: NEW.orgId,
+                                  isInternal: NEW.isInternal, isPlaceholder: NEW.isPlaceholder, mimeType: NEW.mimeType }}
                     """,
                     bind_vars={
                         "keys": found["keys"][start:start + SOFT_DELETE_CHUNK],
@@ -21301,7 +21304,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 } if event_payloads else None
 
                 deleted_records = [
-                    {"record_id": rt["record"]["_key"], "name": rt["record"].get("recordName", "Unknown")}
+                    {"record_id": rt["record"]["_key"], "name": rt["record"].get("recordName", "Unknown"),
+                     "counted": counted_in_stats(rt["record"])}
                     for rt in records_with_type
                 ]
                 return {

@@ -5218,6 +5218,7 @@
           "found": "Found",
           "changed": "New or changed",
           "unchanged": "Unchanged",
+          "removed": "Removed",
           "filtered": "Left out by filters",
           "failed": "Couldn't be indexed"
         },
@@ -5280,7 +5281,8 @@
           "full": "Full sync",
           "quick": "Sync",
           "line": "{{kind}} · {{trigger}} · {{time}}",
-          "counts": "{{found, number}} found · {{changed, number}} new or changed"
+          "counts": "{{found, number}} found · {{changed, number}} new or changed",
+          "removed": "{{removed, number}} removed"
         },
         "trigger": {
           "manual": "started by hand",

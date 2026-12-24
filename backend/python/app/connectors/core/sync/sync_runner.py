@@ -96,6 +96,7 @@ from app.connectors.core.sync.sync_progress import (
     SyncPhase,
     SyncProgress,
     SyncTrigger,
+    current_sync_progress,
     merged_run_history,
     parse_run_history,
     reset_current_sync_progress,
@@ -1025,6 +1026,16 @@ def _reads_whole_source(coverage: FullSyncCoverage) -> bool:
     return coverage.lists_everything
 
 
+async def _records_in_counts(connector: "BaseConnector", connector_id: str, graph_provider: IGraphDBProvider) -> int | None:
+    """How many records the connector's own counts show now; None when that cannot be read."""
+    org_id = getattr(getattr(connector, "data_entities_processor", None), "org_id", None)
+    try:
+        result = await graph_provider.get_connector_stats(org_id, connector_id, include_entities=False)
+        return int(result["data"]["stats"]["total"]) if result.get("success") else None
+    except Exception:
+        return None
+
+
 async def _unlink_what_full_sync_missed(
     connector: "BaseConnector",
     connector_id: str,
@@ -1073,6 +1084,10 @@ async def _unlink_what_full_sync_missed(
         if isinstance(processor, DataSourceEntitiesProcessor):
             # Groups and roles it skipped writing while unlicensed keep their members and grants.
             await processor.keep_skipped_groups(connector_id)
+        # An unlinked record leaves the connector's counts though it is still stored, and unlinking a group takes its
+        # records along: only the counts themselves say how many left. A record unlinked by an earlier sync is not in them.
+        progress = current_sync_progress(connector_id)
+        before = None if progress is None else await _records_in_counts(connector, connector_id, graph_provider)
         deleted, ok = await graph_provider.unlink_nodes_missed_by_full_sync(
             connector_id,
             seen.by_collection,
@@ -1088,6 +1103,10 @@ async def _unlink_what_full_sync_missed(
         await note_structure_change(graph_provider, connector_id, logger)
     if ok:
         logger.info("Full sync removed the edges of nodes it did not see", extra={"removed_edges": deleted})
+        if deleted and progress is not None and before is not None:
+            after = await _records_in_counts(connector, connector_id, graph_provider)
+            if after is not None:
+                progress.note_removed(before - after)
         await _note_full_sync_unlinked(connector, logger)
     return bool(ok)
 
