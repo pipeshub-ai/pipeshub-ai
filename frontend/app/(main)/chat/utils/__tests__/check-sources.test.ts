@@ -115,7 +115,7 @@ describe('askedAgainHere', () => {
     hub.getNodeChildren.mockImplementationOnce(async () => useChatStore.getState().updateSlot(slotId, { isStreaming: true }));
     expect(await askedAgainHere({ apps: ['back'] }, slotId)).toBe(false);
     useChatStore.getState().updateSlot(slotId, { isStreaming: false });
-    hub.getNodeChildren.mockImplementationOnce(async () => useChatStore.getState().setActiveSlot(null));
+    hub.getNodeChildren.mockImplementationOnce(async () => useChatStore.getState().clearActiveSlot());
     expect(await askedAgainHere({ apps: ['back'] }, slotId)).toBe(false);
     expect(useToastStore.getState().toasts).toHaveLength(2);
   });

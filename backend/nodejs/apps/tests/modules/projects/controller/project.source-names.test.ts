@@ -594,7 +594,7 @@ describe('a save by someone who cannot open every source', () => {
     } as never)
     const create = sinon.stub(ProjectService, 'create').resolves(makeProject())
     const body = { name: 'P', tools: ['slack.send', 'mcp_mine_list', 'mcp_other_list'] }
-    await createProject(appConfig)(req(CHEN, { body }), res(), sinon.stub())
+    await createProject(appConfig)(req(CHEN, { body }), res(), sinon.stub() as any)
     expect(create.firstCall.args[2]).to.deep.equal({ name: 'P', tools: ['slack.send', 'srv-mine:mcp_mine_list'] })
   })
 
@@ -637,7 +637,7 @@ describe('a save by someone who cannot open every source', () => {
   it('a new project asks about every source, also one answered a moment ago', async () => {
     fakeServices({ validForMs: 30_000 })
     sinon.stub(ProjectService, 'assertAccess').resolves({ role: 'viewer', project: makeProject() })
-    await getProjectById(appConfig)(req(CHEN), res(), sinon.stub())
+    await getProjectById(appConfig)(req(CHEN), res(), sinon.stub() as any)
     sinon.restore()
     const calls = fakeServices({ validForMs: 30_000 })
     const next = sinon.stub()
@@ -660,7 +660,7 @@ describe('a save by someone who cannot open every source', () => {
     expect(refused[1]).to.deep.equal(refused[0])
     expect(create.called).to.equal(false)
     const r = res()
-    await createProject(appConfig)(req(CHEN, { body: { name: 'P', knowledgeScope: { kb: ['kb-notes'] } } }), r, sinon.stub())
+    await createProject(appConfig)(req(CHEN, { body: { name: 'P', knowledgeScope: { kb: ['kb-notes'] } } }), r, sinon.stub() as any)
     expect(r.status.calledWith(201)).to.equal(true)
   })
 })

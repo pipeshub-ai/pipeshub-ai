@@ -1353,6 +1353,7 @@ export function MessageList({
   useEffect(() => {
     if (!hasPerformedInitialScrollRef.current) return undefined;
     const frame = requestAnimationFrame(() => {
+      if (useChatStore.getState().activeSlotId !== activeSlotId) return;
       const container = scrollContainerRef.current;
       if (container && container.scrollTop < LOAD_OLDER_THRESHOLD_PX && !isStreamingRef.current) {
         triggerLoadOlderMessages();

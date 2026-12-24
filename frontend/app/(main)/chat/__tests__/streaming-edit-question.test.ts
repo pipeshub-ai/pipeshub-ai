@@ -908,9 +908,8 @@ describe('editWasNotTaken', () => {
 });
 
 describe("regenerating in a plain chat whose source the person can't open any more", () => {
-  const lookup = vi.spyOn(KnowledgeHubApi, 'getNodeChildren');
   beforeEach(() => {
-    lookup.mockRejectedValue(new Error('no answer'));
+    vi.spyOn(KnowledgeHubApi, 'getNodeChildren').mockRejectedValue(new Error('no answer'));
     useChatStore.setState({ collectionMetaCache: { lost: { name: '', nodeType: 'app', connector: 'KB', unavailable: true } } });
   });
 
@@ -929,7 +928,7 @@ describe("regenerating in a plain chat whose source the person can't open any mo
   });
 
   it('asks about it once more first, and goes on when it opens again', async () => {
-    lookup.mockResolvedValue({} as never);
+    vi.mocked(KnowledgeHubApi.getNodeChildren).mockResolvedValue({} as never);
     fetchMock.mockResolvedValueOnce(sseResponse([frame('RUN_FINISHED', { result: {} })]));
     await streamRegenerateForSlot(newSlot(), 'a1', MODEL, { apps: ['lost'], kb: [] });
     expect(sentBody().filters).toEqual({ apps: ['lost'], kb: [] });
