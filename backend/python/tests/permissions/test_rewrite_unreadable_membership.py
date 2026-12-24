@@ -23,7 +23,7 @@ from .stamp_world import ORG
 
 @pytest.fixture(autouse=True)
 def _writers_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("ACL_SCOPE_FIELDS", "on")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", True)
 
 
 @pytest.mark.parametrize("fails", [1, 100])

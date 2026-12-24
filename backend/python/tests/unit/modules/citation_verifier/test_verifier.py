@@ -594,13 +594,13 @@ def test_every_declaration_is_pinned() -> None:
     assert {k: d for k, d in REVISION.items() if d is not Revision.NONE} == claims
 
 
-
 def test_box_personal_writes_the_box_token() -> None:
     """Box Personal's superset claim rests on its records carrying Box's own token."""
     from app.connectors.sources.box import connector as box
     from app.connectors.sources.box_personal import entries
 
     assert entries.content_revision is box.content_revision
+
 
 class TestOneCitationAtATime:
     """QA-CIT3-r2-2: a malformed citation, or a fault in one check, costs no other citation its result."""
