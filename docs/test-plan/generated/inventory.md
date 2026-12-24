@@ -463,6 +463,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/nodejs/apps/tests/modules/agent-harness/lc2fix-error-answer.mongo.itest.ts` integration
 - `backend/nodejs/apps/tests/modules/agent-harness/lc2fix-review-message.mongo.itest.ts` integration
 - `backend/nodejs/apps/tests/modules/agent-harness/legacy-header.bench.ts` perf
+- `backend/nodejs/apps/tests/modules/agent-harness/measurement-frames-access.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/pinned-history.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/qa26-cross-tenant.mongo.itest.ts` integration
 - `backend/nodejs/apps/tests/modules/agent-harness/qa26-route-inventory.test.ts` unit
@@ -1104,6 +1105,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/harness_core/durable/test_wp79_tool_withdrawn.py` unit
 - `backend/python/tests/unit/harness_core/durable/test_wp84_withdrawn_servers.py` unit
 - `backend/python/tests/unit/harness_core/durable/test_wp93_harness_channel.py` unit
+- `backend/python/tests/unit/harness_core/kernel/test_cache_write_pricing.py` unit
 - `backend/python/tests/unit/harness_core/kernel/test_fold.py` unit
 - `backend/python/tests/unit/harness_core/kernel/test_fold_determinism.py` unit
 - `backend/python/tests/unit/harness_core/kernel/test_fold_erased.py` unit
@@ -1275,6 +1277,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/harness_core/models/test_bedrock_converse.py` unit
 - `backend/python/tests/unit/harness_core/models/test_c13_03_model_capabilities.py` unit
 - `backend/python/tests/unit/harness_core/models/test_c13_04_open_models.py` unit
+- `backend/python/tests/unit/harness_core/models/test_cache_usage_parsers.py` unit
 - `backend/python/tests/unit/harness_core/models/test_call_cache_salt.py` unit
 - `backend/python/tests/unit/harness_core/models/test_families.py` unit
 - `backend/python/tests/unit/harness_core/models/test_flag_off_requests.py` unit
@@ -3494,6 +3497,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/agents/adapter/test_builtin_packs_conformance.py` unit
 - `backend/python/tests/unit/agents/adapter/test_builtin_seed_no_overwrite.py` unit
 - `backend/python/tests/unit/agents/adapter/test_builtin_skill_seeder.py` unit
+- `backend/python/tests/unit/agents/adapter/test_cache_telemetry_logs.py` unit
 - `backend/python/tests/unit/agents/adapter/test_citation_collector.py` unit
 - `backend/python/tests/unit/agents/adapter/test_citation_refs_across_requests.py` unit
 - `backend/python/tests/unit/agents/adapter/test_citation_tracking.py` unit
@@ -3544,6 +3548,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/agents/adapter/test_mcp_session.py` unit
 - `backend/python/tests/unit/agents/adapter/test_mcp_tool_adapter.py` unit
 - `backend/python/tests/unit/agents/adapter/test_mcp_tool_loader.py` unit
+- `backend/python/tests/unit/agents/adapter/test_model_call_events.py` unit
 - `backend/python/tests/unit/agents/adapter/test_model_timeout_answers.py` unit
 - `backend/python/tests/unit/agents/adapter/test_model_timeout_real_socket.py` unit
 - `backend/python/tests/unit/agents/adapter/test_modes.py` unit
@@ -3958,6 +3963,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/api/routes/test_mcp_servers_tool_rules.py` unit
 - `backend/python/tests/unit/api/routes/test_mcp_servers_url_guard.py` unit
 - `backend/python/tests/unit/api/routes/test_mcp_sign_in_target_recheck.py` unit
+- `backend/python/tests/unit/api/routes/test_measurement_frames_access.py` unit
 - `backend/python/tests/unit/api/routes/test_my_toolsets_credential_masking.py` unit
 - `backend/python/tests/unit/api/routes/test_openai_models_scope.py` unit
 - `backend/python/tests/unit/api/routes/test_org_and_trace_erase_routes.py` unit
@@ -5478,6 +5484,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `deployment/helm/tests/test_broker_defaults.py` deployment
 - `deployment/helm/tests/test_check_values_refs.py` deployment
 - `deployment/helm/tests/test_code_graph_scratch.py` deployment
+- `deployment/helm/tests/test_compose_env_parity.py` deployment
 - `deployment/helm/tests/test_connector_cache.py` deployment
 - `deployment/helm/tests/test_etcd_tls_renewal.py` deployment
 - `deployment/helm/tests/test_harness_env.py` deployment
