@@ -6838,7 +6838,9 @@
         "title": "L'indice di ricerca non entra nella memoria del database vettoriale",
         "message": "L'indice di ricerca richiede circa {{needed}} GB di memoria per restare veloce; il database vettoriale ne ha circa {{available}} GB, quindi le ricerche leggono dal disco e rallentano ulteriormente quando ne vengono eseguite diverse insieme.",
         "messageHost": "L'indice di ricerca richiede circa {{needed}} GB di memoria per restare veloce; il server che esegue il database vettoriale ha in totale solo circa {{available}} GB, quindi le ricerche leggono dal disco e rallentano ulteriormente quando ne vengono eseguite diverse insieme.",
-        "guide": "Guida al dimensionamento del database vettoriale"
+        "guide": "Guida al dimensionamento del database vettoriale",
+        "layoutColdTitle": "Una parte dell'indice di ricerca viene letta dal disco",
+        "layoutColdMessage": "Una parte di ciò che ogni ricerca legge è tenuta su disco, quindi le ricerche sono più lente del necessario. La guida al dimensionamento spiega come mantenerla in memoria."
       }
     },
     "tenants": {
