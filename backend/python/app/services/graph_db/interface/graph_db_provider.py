@@ -482,8 +482,8 @@ def gate_opens_every_record(gated_apps: "Iterable[Mapping[str, Any]]", connector
                             exclude_app_ids: "Iterable[str]" = ()) -> list[str]:
     """Of the apps a user passes the gate of (``get_gated_apps``' docs), the ones among ``connector_ids`` that open
     every record of theirs to whoever passes it: a Collection, an app-level connector, or one whose ``accessLimit`` is
-    set (written app-level). ``check_access`` admits any record of those, whichever grant passed the gate, so
-    ``record_filter_readable`` reads them whole."""
+    set (written app-level). ``check_access`` may admit any record of those, whichever grant passed the gate, so
+    ``record_filter_readable`` reads them whole unless its enumeration already lists them exactly (``read_exactly_by_connector``)."""
     wanted = {str(c) for c in connector_ids if c} - {str(a) for a in exclude_app_ids}
     out: set[str] = set()
     for app in gated_apps or ():
@@ -493,6 +493,16 @@ def gate_opens_every_record(gated_apps: "Iterable[Mapping[str, Any]]", connector
                                  or app.get("accessLimit") is not None):
             out.add(app_id)
     return sorted(out)
+
+
+def read_exactly_by_connector(gated_apps: "Iterable[Mapping[str, Any]]") -> set[str]:
+    """Of the apps a user passes the gate of (``get_gated_apps``' docs), the app-level connectors: for those the connector read of
+    ``get_accessible_virtual_record_copies`` already lists exactly what ``check_access`` admits (members, and what the hierarchy, a
+    declared group or a grant reaches), so ``record_filter_readable`` need not read their own records again. Not a Collection: it is
+    read by its own walk, which lists only what is filed under it, so its records are read whole."""
+    return {str(app.get("_key") or app.get("id") or "") for app in gated_apps or ()
+            if app.get("permissionModel") == PermissionModel.APP_LEVEL.value
+            and app.get("type") != Connectors.KNOWLEDGE_BASE.value} - {""}
 
 
 def requested_scope_ids(filters: "Mapping[str, Any] | None") -> tuple[str, ...] | None:

@@ -432,6 +432,7 @@ from app.services.graph_db.interface.graph_db_provider import (
     gate_opens_every_record,
     next_reconcile_token,
     other_owed_marker,
+    read_exactly_by_connector,
     record_filter_scope,
     record_projection,
     refuse_key_field,
@@ -32047,9 +32048,11 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
     ) -> tuple[list[str], bool]:
         """See :meth:`IGraphDBProvider.record_filter_readable`: the walks of ``get_accessible_virtual_record_copies``,
         one at a time, each cut at ``READ_BUDGET_FACTOR * ceiling + 1`` rows inside its loop, and, for every Collection
-        or app-level connector of the search the user passes the gate of (``get_gated_apps``), its members
-        (``_app_member_rows``): ``check_access`` admits each of those, whichever grant passed the gate, and the
-        enumeration follows only some of the grants. Past ``ceiling`` vrids it is incomplete."""
+        or app-level connector of the search the user passes the gate of (``get_gated_apps``), every record of it
+        (``_app_member_rows``): ``check_access`` may admit any of those, whichever grant passed the gate, and the
+        enumeration follows only some of the grants. An app-level connector's own records are left out of that read: its
+        connector read above lists exactly what the check admits (``read_exactly_by_connector``). Past ``ceiling`` vrids it
+        is incomplete."""
         if not connector_ids:
             return [], True
         user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
@@ -32066,13 +32069,14 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             return [], False
         if found is None:
             return [], False
-        wide = gate_opens_every_record(
-            await self.get_gated_apps(str(user.get("_key") or user.get("id") or ""), org_id), connector_ids, exclude_app_ids)
+        gated = await self.get_gated_apps(str(user.get("_key") or user.get("id") or ""), org_id)
+        wide = gate_opens_every_record(gated, connector_ids, exclude_app_ids)
         # an app whose members must each be checked is read by the connector read above alone, which asks check_access of all of them
         wide = [a for a in wide if await self._app_members_need_no_check(org_id, a)]
+        exact = read_exactly_by_connector(gated)
         members = await bounded_vrids(
             [functools.partial(self._app_member_rows, org_id, app_id, tr, row_limit, filed=filed)
-             for app_id in wide for filed in (False, True)], tr, row_limit)
+             for app_id in wide for filed in (False, True) if filed or app_id not in exact], tr, row_limit)
         if members is None:
             return [], False
         found = set(found) | members
@@ -32082,12 +32086,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
     async def _app_member_rows(self, org_id: str, app_id: str, time_range: dict[str, Any] | None, limit: int,
                                *, filed: bool = False) -> list[DatedRow]:
-        """The searchable members of ``app_id``, at most ``limit`` rows, with their dates: what ``check_access``'s
-        open-app-member arm (``_AQL_APP_MEMBER``) admits of an app that opens every record to whoever passes its gate.
-        Its own records (its connector id), or with ``filed`` the records of other connectors filed under it (belongsTo).
-        A record it reaches another way is the connector read's to find."""
-        bind_vars: dict[str, Any] = {"org_id": org_id, "connectorId": app_id, "rowLimit": int(limit),
-                                     "completedStatus": ProgressStatus.COMPLETED.value}
+        """Every searchable record of ``app_id``, at most ``limit`` rows, with its dates: what ``check_access`` admits of an
+        app that opens every record to whoever passes its gate. Its own records (its connector id), or with ``filed`` the
+        records of other connectors filed under it (belongsTo)."""
+        bind_vars: dict[str, Any] = {"org_id": org_id, "rowLimit": int(limit), "completedStatus": ProgressStatus.COMPLETED.value}
         dates = self._append_source_created_time_filters("", time_range, bind_vars, var="r")
         if filed:
             bind_vars.update({"app_handle": f"{CollectionNames.APPS.value}/{app_id}", "app_id": app_id})
@@ -32102,8 +32104,6 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             f"""
             {source}
                 FILTER {self._rf_record_aql("r")}
-                LET record = r
-                FILTER {_AQL_APP_MEMBER}
                 {dates}
                 LIMIT @rowLimit
                 RETURN {{virtualRecordId: r.virtualRecordId, recordId: r._key, created: r.sourceCreatedAtTimestamp,

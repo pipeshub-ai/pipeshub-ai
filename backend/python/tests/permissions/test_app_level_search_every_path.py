@@ -4,9 +4,9 @@ The list must be exactly what ``check_access`` admits, by the reference model (`
 passes the app's gate when it belongs to the app, sits under it by the hierarchy with no deleted hop, or under a group that declares its
 scope (RULE-K01, RULE-K02, R8, R12), and never when its orgId is not the request's, when it is a placeholder or when nothing places it under
 the app. Every read is checked against that: through the cache, live (cache off), with a metadata filter, with a time range, inside a shared
-timeline walk, as copies, pinned to some virtual record ids (cache on and off), scoped to the app, and in the record filter's walk.
-A read that walks the inheritance edges alone leaves out what is only filed under the app; a read of every record of the app names what
-the check denies.
+timeline walk, as copies, pinned to some virtual record ids (cache on and off), scoped to the app, and in the record filter's walk
+(which must also hold every record check_access admits of a Collection, ``collection_worlds``). A read that walks the inheritance edges
+alone leaves out what is only filed under the app; a read of every record of the app names what the check denies.
 (PostgreSQL: ``graph_db/postgres/test_app_level_search_every_path_pg.py``.)
 Needs the throwaway stores of `tests/integration/graph_permissions/docker-compose.yml`."""
 
@@ -27,7 +27,7 @@ from tests.unit.services.cache.test_accessible_records_cache import FakeRedis
 from . import oracle
 from .graph import Namespace, compile_world
 from .layers import arango_layer, neo4j_layer
-from .model import Gate, Node, Parent, Principal, World
+from .model import Gate, Grant, Node, Parent, Principal, World
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(900)]
 
@@ -150,16 +150,63 @@ def findings(name: str, w: World, prefix: str, got: dict[str, Any]) -> list[str]
             for read in got if got[read] != (want := expected(w, prefix, read.removeprefix("cache on, ")))]
 
 
-async def walk_findings(provider: Any, name: str, w: World, prefix: str, org: str | None = None) -> list[str]:  # noqa: ANN401
-    """The record filter's walk over A (``record_filter_readable``) names exactly the virtual record ids check_access admits of A: a walk
-    may name more and stay safe (each hit is still checked), but every extra one is work and brings the walk nearer its ceiling."""
+def collection_worlds() -> dict[str, World]:
+    """A Collection K whose records check_access admits by every arm but membership: under a filed folder by the hierarchy alone, as an
+    attachment, in a group under K, and by a grant on the record. The Collection's own walk lists only what is filed under it, so the record
+    filter's walk must read its records whole to hold these."""
+    k = Node("K", "app", app_type="KB")
+
+    def records(origin: str) -> tuple[Node, ...]:
+        return (
+            Node("member", "record", connector="K", belongs=("K",), origin=origin),
+            Node("F", "record", connector="K", parents=(Parent("K"),), belongs=("K",), origin=origin),
+            Node("hier", "record", connector="K", parents=(Parent("F"),), origin=origin),
+            Node("att", "record", connector="K", parents=(Parent("F", rel="ATTACHMENT"),), origin=origin),
+            Node("S", "group", connector="K", parents=(Parent("K"),), belongs=("K",)),
+            Node("inS", "record", connector="K", parents=(Parent("S"),), belongs=("S",), origin=origin),
+            Node("granted", "record", connector="K", origin=origin))
+    viewer = (Principal(VIEWER),)
+    on_granted = Grant(VIEWER, "granted")
+    return {
+        "collection_gate": World(principals=viewer, nodes=(k, *records("UPLOAD")), gates=(Gate(VIEWER, "K"),), grants=(on_granted,)),
+        "collection_direct_grant": World(principals=viewer, nodes=(k, *records("UPLOAD")), grants=(Grant(VIEWER, "K"), on_granted)),
+        "collection_connector_origin": World(principals=viewer, nodes=(k, *records("CONNECTOR")), gates=(Gate(VIEWER, "K"),),
+                                             grants=(on_granted,)),
+    }
+
+
+async def walk_findings(provider: Any, name: str, w: World, prefix: str, org: str | None = None, *, app: str = "A",  # noqa: ANN401
+                        exact: bool = True) -> list[str]:
+    """The record filter's walk over ``app`` (``record_filter_readable``) holds every virtual record id check_access admits of it, and
+    with ``exact`` names no other: a walk may name more and stay safe (each hit is still checked), but every extra one is work and brings
+    the walk nearer its ceiling."""
     ns = Namespace(prefix)
     org = org or ns.org
     with for_org(org, job="permission-conformance"):
         walk, complete = await provider.record_filter_readable(
-            ns.id(VIEWER), org, connector_ids=[ns.id("A")], filters=None, time_range=None, ceiling=1000)
-    got, want = sorted(ns.local(v) for v in walk), sorted(expected(w, prefix, "scoped"))
-    return [] if complete and got == want else [f"{name} / record filter walk: got {got} (complete={complete}), check_access admits {want}"]
+            ns.id(VIEWER), org, connector_ids=[ns.id(app)], filters=None, time_range=None, ceiling=1000)
+    got = sorted(ns.local(v) for v in walk)
+    want = sorted(v for v, r in expected(w, prefix, "cache off").items() if w.node(r).connector == app)
+    if not complete or not set(want) <= set(got):
+        return [f"{name} / record filter walk: got {got} (complete={complete}), misses {sorted(set(want) - set(got))} check_access admits"]
+    return [f"{name} / record filter walk: got {got}, check_access admits only {want}"] if exact and got != want else []
+
+
+async def collection_walk_findings(provider: Any, layer: Any, org_of: Any = None, skip: tuple[str, ...] = ()) -> list[str]:  # noqa: ANN401
+    """``walk_findings`` over each Collection world but ``skip``, which must admit something beyond the Collection's members."""
+    ws = {name: w for name, w in collection_worlds().items() if name not in skip}
+    found: list[str] = []
+    try:
+        await layer.preload(list(ws.values()))
+        for name, w in ws.items():
+            prefix = layer._prefix[w]
+            admitted = set(expected(w, prefix, "cache off").values())
+            assert {"hier", "att", "inS", "granted"} <= admitted, f"{name}: the reference model admits only {sorted(admitted)}"
+            org = org_of(Namespace(prefix)) if org_of else None
+            found += await walk_findings(provider, name, w, prefix, org, app="K", exact=False)
+    finally:
+        await layer.release(list(ws.values()))
+    return found
 
 
 async def _date_and_file_neo4j(settings: dict, prefix: str) -> None:
@@ -247,6 +294,16 @@ async def test_arango_lists_what_the_access_check_admits_of_an_app_level_connect
             if w in layer._prefix:
                 await _drop_category_arango(arango_provider, layer._prefix[w])
         await layer.release(list(ws.values()))
+
+
+async def test_neo4j_the_record_filter_walk_holds_what_the_access_check_admits_of_a_collection(neo4j_provider, neo4j_settings) -> None:
+    found = await collection_walk_findings(neo4j_provider, neo4j_layer(neo4j_provider, neo4j_settings))
+    assert not found, "\n".join(found)
+
+
+async def test_arango_the_record_filter_walk_holds_what_the_access_check_admits_of_a_collection(arango_provider, arango_settings) -> None:
+    found = await collection_walk_findings(arango_provider, arango_layer(arango_provider, arango_settings))
+    assert not found, "\n".join(found)
 
 
 def stale_world() -> World:
