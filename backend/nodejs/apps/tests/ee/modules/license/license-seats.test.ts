@@ -19,15 +19,18 @@ import { licenseSigningInput } from '../../../../src/ee/modules/license/license-
 import { useLicenseKeysForTesting } from '../../../../src/ee/modules/license/license-keys';
 import {
   checkSeats,
-  SEAT_LIMIT_KEY,
   SEAT_REFUSAL_AT_SIGN_IN,
-  SEAT_WARNING_DAYS,
   seatRoom,
   SERVICE_ACCOUNTS_HOLD_SEATS,
 } from '../../../../src/ee/modules/license/license-seats';
+import { SEAT_WARNING_DAYS } from '../../../../src/ee/modules/license/license-policy';
 import {
   LICENSE_FILES_KEY,
+  PERMISSION_SYNC_LICENCE_KEY,
   publishPermissionSync,
+  SEAT_LIMIT_KEY,
+  UPGRADE_KEY,
+  useRunningClockForTesting,
   type LicenseStore,
 } from '../../../../src/ee/modules/license/license.service';
 import {
@@ -78,6 +81,7 @@ describe('licence seat limit', () => {
   let restoreKeys: () => void;
   let previousAddress: string | undefined;
   let store: MemoryStore;
+  let restoreRunningClock: () => void;
 
   const install = async (
     seats: LicensePayload['seats'],
@@ -131,7 +135,11 @@ describe('licence seat limit', () => {
 
   beforeEach(() => {
     store = new MemoryStore();
+    // Time passes as each check's clock says.
+    restoreRunningClock = useRunningClockForTesting((wall) => wall.getTime());
   });
+
+  afterEach(() => restoreRunningClock());
 
   describe('the seat state, with a clock passed in', () => {
     it('under the limit: no warning, adding allowed', async () => {
@@ -188,6 +196,18 @@ describe('licence seat limit', () => {
       expect(seatRoom(limit)).to.equal(Infinity);
     });
 
+    it('a first time over dated by a wrong clock starts again from now', async () => {
+      await install(10);
+      await store.write(SEAT_LIMIT_KEY, {
+        overSince: at(40 * DAY_MS).toISOString(),
+      });
+      expect(await checkSeats(store, people(11), NOW)).to.deep.include({
+        overSince: NOW.toISOString(),
+        daysLeft: SEAT_WARNING_DAYS,
+      });
+      expect(store.overSince()).to.equal(NOW.toISOString());
+    });
+
     it('day 14: new users are refused', async () => {
       await install(10);
       await checkSeats(store, people(11), NOW);
@@ -216,6 +236,24 @@ describe('licence seat limit', () => {
         refusing: false,
       });
       expect(store.overSince()).to.equal(null);
+    });
+
+    it('back within after the paid features stopped: the connectors are told at once', async () => {
+      await store.write(UPGRADE_KEY, {
+        upgradedAt: at(-DAY_MS).toISOString(),
+        affected: false,
+      });
+      await install(10);
+      await checkSeats(store, people(11), NOW);
+      const later = at(15 * DAY_MS);
+      await publishPermissionSync(store, () => later);
+      expect(await store.read(PERMISSION_SYNC_LICENCE_KEY)).to.deep.include({
+        allowed: false,
+      });
+      await checkSeats(store, people(10), later);
+      expect(await store.read(PERMISSION_SYNC_LICENCE_KEY)).to.deep.include({
+        allowed: true,
+      });
     });
 
     it('over again: a new 14 days from the new time', async () => {
@@ -525,7 +563,9 @@ describe('licence seat limit', () => {
         const users = getUserRepository();
         Object.assign(users, {
           listRemovedIdsByEmail: async (_org: string, email: string) =>
-            rows.filter((u) => u.email === email && u.isDeleted).map((u) => u._id),
+            rows
+              .filter((u) => u.email === email && u.isDeleted)
+              .map((u) => u._id),
           releaseRemovedAddress: async (
             _org: string,
             id: string,
