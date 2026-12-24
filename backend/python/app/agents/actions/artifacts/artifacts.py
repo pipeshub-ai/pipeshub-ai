@@ -82,8 +82,8 @@ def _refused_with_source(error: str, code: str, reason: str, error_class: str, s
 
 async def _not_downloadable(record: Any, graph_provider: Any, source_url: str | None) -> ToolOutput | None:  # noqa: ANN401
     """Why the signed-in link would not download a connector record's file, as the stream route would refuse it; None
-    when it would. Only a file of a present, enabled connector streams; every refusal still gives the record's source
-    link (``source_url``) when the record shows one."""
+    when it would. Only a file of a present, enabled connector streams; every refusal but a missing or unreadable
+    connector still gives the record's source link (``source_url``) when the record shows one."""
     if getattr(record, "is_placeholder", False):
         return _refused_with_source(
             "This item is a placeholder and has no content to download.", "not_found", "placeholder", "not_found", source_url,
@@ -101,17 +101,18 @@ async def _not_downloadable(record: Any, graph_provider: Any, source_url: str | 
         return _refused_with_source(
             "This item has no file PipesHub can open or download.", "invalid_call", "not_a_file", "bad_request", source_url,
         )
+    # A missing or unreadable app gives no source link: this fresh read overrides the app type the link rule cached.
     try:
         app = await graph_provider.get_document(record.connector_id, CollectionNames.APPS.value, raise_on_error=True)
     except Exception as exc:
         log_failure(logger, "artifact.download_url.failed", exc, record_id=getattr(record, "id", None), step="connector", include_error_text=False)
         return _refused_with_source(
-            "Failed to check this record's connector.", "unavailable", "connector_check_failed", classify_error(exc), source_url,
+            "Failed to check this record's connector.", "unavailable", "connector_check_failed", classify_error(exc), None,
         )
     if not app or not app.get("type"):
         return _refused_with_source(
             "This record's connector was removed, so its file can no longer be downloaded.",
-            "not_found", "connector_missing", "not_found", source_url,
+            "not_found", "connector_missing", "not_found", None,
         )
     if not app.get("isActive", False):
         return _refused_with_source(

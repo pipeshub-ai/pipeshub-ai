@@ -17,7 +17,7 @@ from app.modules.agents.context.told_files import TOLD_FILES_KEY, ToldFiles
 from app.agent_loop_lib.tools.base import ToolOutput
 from app.agents.actions.artifacts.artifacts import ArtifactManager
 from app.config.constants.arangodb import Connectors, OriginTypes
-from app.models.entities import ArtifactType, LifecycleStatus, RecordType
+from app.models.entities import ArtifactType, LifecycleStatus, RecordType, remember_app_types
 from app.services.artifact_registry import ArtifactMetadata, ArtifactVersion, VersionConflictError
 from app.services.artifact_registry.access import AccessDeniedError, ArtifactNotFoundError
 from app.exceptions.graph_db_exceptions import Neo4jUnavailableError
@@ -764,8 +764,14 @@ class TestRecordDownloadLinksAreRemembered:
         AsyncMock(return_value=None),
         AsyncMock(side_effect=TimeoutError("graph down")),
     ], ids=["removed", "read_failed"])
-    async def test_a_connector_refusal_for_an_app_not_known_gives_no_source_link(self, app_doc: AsyncMock) -> None:
-        """The link rule keeps a link only for a known app of the record's source, so an app it cannot read keeps none."""
+    @pytest.mark.parametrize("type_cached", [False, True], ids=["type_not_cached", "type_cached"])
+    async def test_a_connector_refusal_for_an_app_not_known_gives_no_source_link(
+        self, app_doc: AsyncMock, type_cached: bool,
+    ) -> None:
+        """The link rule keeps a link only for a known app of the record's source, so an app it cannot read keeps none,
+        even while the type read before the app was removed is still cached."""
+        if type_cached:
+            remember_app_types({"conn-1": Connectors.GOOGLE_DRIVE.value})
         out = await self._connector_refusal(_upload_record(origin=OriginTypes.CONNECTOR), app_doc)
         assert "drive.example" not in out.error and "source_url" not in json.loads(out.error)
 
