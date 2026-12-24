@@ -1464,6 +1464,9 @@ etcd:
   # which `helm template` and GitOps tools render anew each time. The server certificate needs the names
   # <release fullname>-etcd and localhost, and the address 127.0.0.1. Its extended key usage must include clientAuth
   # as well as serverAuth (or be absent): the health probes present it to etcd as a client certificate.
+  # etcd names a client by its certificate's common name. The chart issues CN=pipeshub-ai and CN=sandbox-broker, and the
+  # app grants its own user root only while etcd authentication is still off. On a release that already runs etcd with
+  # authentication on, keep those common names in your certificates, or grant the new names their roles first.
   tls:
     existingSecrets:
       server: ""
