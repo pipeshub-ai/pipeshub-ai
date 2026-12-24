@@ -356,6 +356,7 @@ from app.services.graph_db.errors import (
 from app.services.graph_db.interface.graph_db_provider import (
     ACCESS_WALK_MAX_DEPTH,
     CLASSIFY_OWED_FIELD,
+    CONNECTOR_DECLARATION_FIELD,
     CONTAINER_SCOPE_FILTER_KEYS,
     DUPLICATE_RECONCILE_ATTEMPTS_FIELD,
     DUPLICATE_RECONCILE_DUE_AT_FIELD,
@@ -29818,6 +29819,33 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         )
         version = role_carriers_version()
         return {r["id"]: frozenset(r["carriers"]) if r["version"] == version else None for r in rows or []}
+
+    async def get_connector_declarations(self, org_id: str, app_ids: list[str]) -> dict[str, str | None]:
+        """See :meth:`IGraphDBProvider.get_connector_declarations`."""
+        if not app_ids:
+            return {}
+        try:
+            rows = await self.client.execute_query(
+                f"MATCH (a:App) WHERE a.id IN $app_ids AND {self._APP_OF_ORG} "
+                f"RETURN a.id AS id, a.{CONNECTOR_DECLARATION_FIELD} AS text",
+                parameters={"app_ids": list(app_ids), "org_id": org_id},
+            )
+        except Exception as e:
+            raise GraphQueryError("Could not read connector declarations") from e
+        return {r["id"]: r["text"] for r in rows or []}
+
+    async def set_connector_declaration(self, org_id: str, app_id: str, declaration: str) -> bool | None:
+        """See :meth:`IGraphDBProvider.set_connector_declaration`."""
+        rows = await self.client.execute_query(
+            f"""
+            MATCH (a:App {{id: $app_id}}) WHERE {self._APP_OF_ORG}
+            WITH a, coalesce(a.{CONNECTOR_DECLARATION_FIELD} <> $text, true) AS changed
+            FOREACH (_ IN CASE WHEN changed THEN [1] ELSE [] END | SET a.{CONNECTOR_DECLARATION_FIELD} = $text)
+            RETURN changed
+            """,
+            parameters={"app_id": app_id, "org_id": org_id, "text": declaration},
+        )
+        return bool(rows[0]["changed"]) if rows else None
 
     @staticmethod
     def _role_carrier_page(hint: str) -> str:

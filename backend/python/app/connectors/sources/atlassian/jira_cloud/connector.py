@@ -72,6 +72,7 @@ from app.connectors.core.constants import (
     CONNECTOR_EMAIL_IDENTITY_INFO,
     IconPaths,
 )
+from app.connectors.core.interfaces.connector.declaration import ConnectorDeclaration
 from app.connectors.core.registry.auth_builder import (
     AuthBuilder,
     AuthType,
@@ -153,6 +154,7 @@ from app.connectors.sources.atlassian.jira.custom_attributes import (
     fetched_definitions,
     issue_attributes,
 )
+from app.connectors.sources.atlassian.jira.declaration import jira_declaration
 from app.connectors.sources.atlassian.jira.work_fields import (
     WORK_SYSTEM_FIELDS,
     WorkFieldIds,
@@ -1285,6 +1287,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
 
             # 7. Sync issues (incremental via checkpoint), then deletions
             await self._load_attribute_fields()
+            # The field list just read names the story point fields the declaration cites.
+            await self.publish_declaration()
             last_sync_time = await self._get_issues_sync_checkpoint()
             sync_stats = await self._sync_all_project_issues(projects, jira_users, last_sync_time)
             failed_issue_projects = set(sync_stats.get("failed_project_keys") or [])
@@ -4721,15 +4725,25 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             )
             return
         fields_list = self._safe_json_parse(response, "GET /field")
-        if isinstance(fields_list, list):
-            self._note_work_field_ids(fields_list)
+        if isinstance(fields_list, list) and self._note_work_field_ids(fields_list):
+            # A reindex reads the ids too and can rewrite points from them: the stored declaration must name the same fields.
+            await self.publish_declaration()
 
-    def _note_work_field_ids(self, fields_list: list[Any]) -> None:
-        self._work_field_ids = work_field_ids(fields_list)
+    def connector_declaration(self) -> ConnectorDeclaration | None:
+        return jira_declaration(self._work_field_ids)
+
+    def _note_work_field_ids(self, fields_list: list[Any]) -> bool:
+        """Keep the ids this field list names; False, keeping the last ids read, when it is malformed."""
+        ids = work_field_ids(fields_list)
+        if ids is None:
+            self.logger.warning("Jira field list malformed; sprints and story points use the last ids read")
+            return False
+        self._work_field_ids = ids
         self.logger.debug(
             "Jira work fields: sprint %s, story points %s",
             list(self._work_field_ids.sprint) or "none", list(self._work_field_ids.story_points) or "none",
         )
+        return True
 
     def _work_custom_fields(self) -> list[str]:
         return self._work_field_ids.custom_fields() if self._work_field_ids else []
