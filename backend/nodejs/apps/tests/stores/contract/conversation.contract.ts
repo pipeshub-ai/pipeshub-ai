@@ -3447,7 +3447,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
         /** What `rows` show to a reader who can open `opens`. */
         const seenBy = async (org: string, reader: string, owner: string, rows: MessageDto[], opens: string[], agentChat: boolean) => {
           const known = newReadable();
-          for (const id of ['rec-1', 'rec-2']) known.asked.add(`i:${id}`);
+          for (const id of ['rec-1', 'rec-2', 'rec-3']) known.asked.add(`i:${id}`);
           for (const id of opens) known.ids.add(id);
           const seen = await redactMessagesFor(undefined as never, viewerOf(reader, org), rows as unknown as ViewerMessage[], () => owner, { known, agentChat });
           return seen
@@ -3459,7 +3459,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
           const org = fx.newId(), user = fx.newId();
           const session = await open(org, user, over);
           const cites = await repo.createCitations(['rec-1', 'rec-2'].map((recordId) => ({
-            content: 'Tuesdays', chunkIndex: 1, citationType: 'vectordb', metadata: { orgId: org, recordId, recordName: recordId, mimeType: 'text/plain' },
+            content: 'Tuesdays', chunkIndex: 1, citationType: 'vectordb', metadata: { orgId: org, recordId, recordName: recordId, mimeType: 'text/plain', origin: 'o' },
           })) as never);
           const cited = (i: number) => [{ citationId: cites[i]!._id }] as NewMessage['citations'];
           const old = (i: number) => botMsg('On Tuesdays [1].', { citations: cited(i), parts: [search, text('On Tuesdays [1].')] } as unknown as Partial<NewMessage>);
@@ -3507,6 +3507,28 @@ export function describeConversationContract(fx: ConversationFixture): void {
               'stopped, from public pages': { content: 'Six', status: 'stopped', parts: [{ ...search, toolName: 'web_search' }, text('Six')] },
             }))
               await holds(`${kind}, ${what}`, over(), [row as Partial<NewMessage>], agentChat);
+          });
+
+          it(`${kind}: a failure or a stopped answer from after the update is judged by the lists it kept`, async () => {
+            const lists = (recordIds: string[], complete = true) => ({
+              runId: 'run-1', sourcesRead: { recordIds, complete, callsCounted: true }, sourcesGiven: { recordIds: ['rec-1'], readCut: true, olderText: true, complete: true },
+            });
+            const all = ['rec-1', 'rec-2', 'rec-3'];
+            for (const [what, cut] of Object.entries<object>({
+              'a failure': { messageType: 'error', content: 'Please try again' },
+              'a stopped answer': { content: 'It is', status: 'stopped', parts: [search, text('It is')] },
+            })) {
+              await holds(`${kind}, ${what} with whole lists`, over(), [{ ...cut, ...lists([]) } as Partial<NewMessage>], agentChat);
+              const last = async (row: object, opens: string[]) => {
+                const { org, user, rows } = await chat(over(), [row as Partial<NewMessage>], agentChat);
+                expect(await seenBy(org, user, user, rows, all, agentChat), `${what}, its asker`).to.not.include('hidden');
+                return (await seenBy(org, fx.newId(), user, rows, opens, agentChat)).slice(-2);
+              };
+              expect(await last({ ...cut, ...lists(['rec-3']) }, all), what).to.deep.equal(['shown', 'shown']);
+              expect(await last({ ...cut, ...lists(['rec-3']) }, all.slice(0, 2)), `${what}, a source closed`).to.deep.equal(['hidden', 'hidden']);
+              expect(await last({ ...cut, ...lists([], false) }, all), `${what}, a cut list`).to.deep.equal(['hidden', 'hidden']);
+              expect(await last({ ...cut, runId: 'run-1' }, all), `${what}, no list`).to.deep.equal(['hidden', 'hidden']);
+            }
           });
 
           it(`${kind}: stays with its asker after a stopped answer that names nothing of what it read`, async () => {
