@@ -327,7 +327,7 @@
       "accessKeyPlaceholder": "Enter access key",
       "secretKeyLabel": "Secret key (optional)",
       "secretKeyPlaceholder": "Enter secret key",
-      "credentialsHint": "Leave both keys blank to authenticate with the EC2/ECS instance IAM role.",
+      "credentialsHint": "Leave both keys blank to use the IAM role of the pod or instance PipesHub runs on (EKS, ECS or EC2).",
       "credentialsPartialError": "Enter both the access key and the secret key, or leave both blank to use the instance IAM role.",
       "bucketLabel": "Bucket*",
       "bucketPlaceholder": "Enter bucket",
@@ -344,7 +344,17 @@
       "baseUrlLabel": "Base URL (optional)",
       "baseUrlPlaceholder": "eg: http://localhost:3000/files",
       "saveSuccessFallback": "Storage configuration saved.",
-      "saveErrorFallback": "Could not save storage configuration."
+      "saveErrorFallback": "Could not save storage configuration.",
+      "providerAzure": "Azure Blob Storage",
+      "storedSecretPlaceholder": "Stored. Leave blank to keep it",
+      "credentialsLabel": "Credentials",
+      "credentialsKeepStored": "Keep the stored access key pair",
+      "credentialsEnterNew": "Enter a new access key pair",
+      "credentialsUseIamRole": "Use the IAM role of the pod or instance PipesHub runs on (EKS, ECS or EC2)",
+      "credentialsNewPairPartialError": "Enter both the access key ID and the secret access key, or choose the IAM role above.",
+      "credentialsKeptOnlyForSameBucket": "The stored key pair is kept only for the bucket and region it was saved with. Enter the keys again, or choose the IAM role.",
+      "regionPlaceholder": "e.g. us-east-1",
+      "reloadFailed": "The saved settings could not be read after the save. Reload the page before saving again."
     },
     "stepSmtp": {
       "stepName": "SMTP",
@@ -453,7 +463,8 @@
       "shared": "Shared"
     },
     "share": {
-      "title": "Share artifact"
+      "title": "Share artifact",
+      "sharedHint": "They can open it only if we can confirm they have access to everything it was made from."
     },
     "emptyShared": "Nothing shared with you yet",
     "emptySharedHint": "Artifacts your teammates share with you will show up here.",
@@ -3056,6 +3067,9 @@
         "deleteTypedConfirmBodyLine1": "Are you sure you want to delete {{name}}? This action cannot be undone.",
         "deleteTypedConfirmBodyLine2": "All data associated with this application will be permanently removed.",
         "deleteTypedConfirmBodyLine3": "This includes client credentials, tokens, and any authorization records.",
+        "regenerateTypedConfirmBodyLine1": "Are you sure you want to generate a new client secret for {{name}}? This action cannot be undone.",
+        "regenerateTypedConfirmBodyLine2": "The current secret and all access and refresh tokens issued for this application stop working immediately. Update your application with the new secret. Users may need to authorize it again.",
+        "regenerateConfirmAction": "Generate new secret",
         "revokeTypedConfirmTitle": "Revoke all tokens",
         "revokeTypedConfirmBodyLine1": "Are you sure you want to revoke all tokens for {{name}}? This action cannot be undone.",
         "revokeTypedConfirmBodyLine2": "All access and refresh tokens issued for this application will be invalidated immediately. Users will need to re-authorize to obtain new tokens.",
@@ -3691,7 +3705,8 @@
         "memories": "Memories",
         "aiSettings": "AI settings",
         "agentActivity": "Agent activity",
-        "license": "License"
+        "license": "License",
+        "storage": "Storage"
       }
     },
     "actions": {
@@ -7132,6 +7147,39 @@
           "no_subscription": "No purchased key is installed here.",
           "generic": "Something went wrong. Try again."
         }
+      }
+    },
+    "storage": {
+      "title": "Storage",
+      "subtitle": "Where PipesHub keeps uploaded files and their versions.",
+      "loading": "Loading storage settings",
+      "loadFailed": "The storage settings could not be loaded.",
+      "retry": "Try again",
+      "currentTitle": "Current storage",
+      "noneSaved": "No storage is saved yet. Files go to local storage until you save one.",
+      "notSet": "Not set",
+      "editTitle": "Change storage",
+      "editDescription": "Amazon S3 settings are checked against the bucket before they are saved. Secret keys are never shown; leave a secret blank to keep the stored one.",
+      "save": "Save",
+      "saving": "Saving…",
+      "saved": "Storage settings saved",
+      "summary": {
+        "provider": "Provider",
+        "bucket": "Bucket",
+        "region": "Region",
+        "credentials": "Credentials",
+        "iamRole": "IAM role of the pod or instance",
+        "account": "Account",
+        "connectionString": "Connection string (stored)",
+        "container": "Container",
+        "mountName": "Mount name",
+        "baseUrl": "Base URL",
+        "accessKeyPair": "Access key pair (stored)"
+      },
+      "switchDialog": {
+        "title": "Change where files are stored?",
+        "message": "Files already uploaded stay where they are now: they are not moved or copied. New files go to the new storage, and files in the current storage cannot be opened or downloaded from PipesHub until you switch back to it.",
+        "confirm": "Change storage"
       }
     }
   },

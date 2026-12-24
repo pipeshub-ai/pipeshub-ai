@@ -43,6 +43,7 @@ import { uploadStreamErrorMessage } from './utils/upload-stream-error';
 import { collectionStatsTargetOf } from './utils/collection-stats-target';
 import { useKnowledgeBaseStore, DEFAULT_PAGE_SIZE } from './store';
 import { hasIndexingInFlight, preparingKey, usePreparingRetry } from './hooks/use-preparing-retry';
+import { useOpenCollectionInList } from './hooks/use-open-collection-in-list';
 import type {
   KnowledgeBaseItem,
   FolderTreeNode,
@@ -364,6 +365,8 @@ function KnowledgeBasePageContent() {
     const isKbAppLoading = kbApp ? loadingAppIds.has(kbApp.id) : false;
     return !(categorizedNodes === null && (isLoadingFlatCollections || isKbAppLoading));
   }, [isAllRecordsMode, kbApp, categorizedNodes, isLoadingFlatCollections, loadingAppIds]);
+
+  useOpenCollectionInList(tableData?.breadcrumbs, !isAllRecordsMode && !!nodeId);
 
   // Search bar state
   const [isSearchOpen, setIsSearchOpen] = useState(false);
