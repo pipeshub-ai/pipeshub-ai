@@ -654,7 +654,7 @@ export class SessionWorkspaceService {
   }
 
   /** A revision's files without those a run wrote whose answer the chat hides from the owner. */
-  private async shownFiles(
+  async shownFiles(
     scope: SessionExecutionScope,
     revision?: number,
   ): Promise<WorkspaceManifestView> {
