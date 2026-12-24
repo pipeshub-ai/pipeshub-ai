@@ -976,6 +976,7 @@
       "collectionExists": "You already have a collection named \"{{name}}\". Choose a different name."
     },
     "sourcesNotReady": "Some sources are still being prepared and are not listed yet ({{count}}). Try again in a moment.",
+    "fewerThanOverview": "This list is shorter than the connector's count because some records are in places your account can't open.",
     "sourcePreparing": "Preparing this source… Its items will show here in a moment.",
     "selectionActionsNotice": "Index first",
     "selectionActionsNoticeEnterprise": "Choosing which selected items are indexed first is part of the Enterprise Edition.",
@@ -2021,6 +2022,7 @@
       "downloadFile": "Download {{name}}"
     },
     "deleteChatArtifactsNote": "Files the assistant created in this chat will be deleted too.",
+    "sourcesSettingUp": "Still being set up: {{sources}}. Answers may not include everything there yet.",
     "noResultsFor": "No results found for “{{query}}”",
     "matchedByName": "Matched by name",
     "contentNotIndexedYet": "Content not indexed yet",
@@ -5029,6 +5031,175 @@
             "message_exclude": "No folder this connector syncs matches {{values}}, so it excludes nothing. Check the spelling in the Folders filter.",
             "title_several_exclude": "{{count}} folder patterns matched nothing",
             "message_several_exclude": "No folder this connector syncs matches {{values}}, so they exclude nothing. Check the spelling in the Folders filter."
+          }
+        }
+      },
+      "progress": {
+        "label": "Status",
+        "removing": "Removing this connector…",
+        "off": "Off. Nothing syncs.",
+        "queued": "Waiting for a free sync slot",
+        "notSyncedYet": "Not synced yet",
+        "noSyncRecorded": "Searchable · history starts with the next sync",
+        "upToDate": "Up to date",
+        "upToDateAgo": "Up to date · synced {{time}}",
+        "withFailures": "{{base}} · {{n, number}} couldn't be indexed",
+        "lastFailed": "Last sync failed: {{reason}}",
+        "skipped": "Last sync was skipped: the desktop app wasn't connected",
+        "stopped": "Last sync was stopped before it finished",
+        "partial": "Last sync finished, but didn't cover everything",
+        "stoppedAfterFailure": "Last sync was stopped. The one before it failed: {{reason}}",
+        "approximate": "This sync is too large to count every item exactly, so its counts are not shown.",
+        "viewRecords": "View records",
+        "run": {
+          "starting": "Starting to read from {{source}}",
+          "people": "Reading people and groups from {{source}}",
+          "containers": "Finding what to read in {{source}} · places so far: {{containers, number}}",
+          "content": "Reading from {{source}} · {{found, number}} found · {{changed, number}} new or changed",
+          "finishing": "Finishing up: removing what {{source}} no longer has",
+          "units": "Reading from {{source}} · {{unitName}}: {{done, number}} of {{total, number}} · {{found, number}} found",
+          "ofTotal": "Reading from {{source}} · {{found, number}} of {{total, number}}",
+          "throttled": "Paused: {{source}} asked us to slow down · resumes about {{time}}",
+          "stalled": "No progress for {{n, number}} min. The source may be slow or unreachable."
+        },
+        "indexing": {
+          "left": "Making searchable · {{n, number}} left",
+          "leftWithEta": "Making searchable · {{n, number}} left · {{eta}}",
+          "inLine": "{{n, number}} waiting to be made searchable. None are being indexed right now.",
+          "inLineHelp": "Indexing is shared with other connectors, so these items may be waiting behind other work."
+        },
+        "eta": {
+          "underMinute": "less than a minute",
+          "minutes": "about {{n, number}} min",
+          "hours": "about {{n, number}} h",
+          "longer": "several hours",
+          "unknown": "No estimate yet"
+        },
+        "duration": {
+          "underMinute": "under a minute",
+          "minutes": "{{n, number}} min"
+        },
+        "stage": {
+          "reading": "Reading from {{source}}"
+        },
+        "count": {
+          "found": "Found",
+          "changed": "New or changed",
+          "unchanged": "Unchanged",
+          "filtered": "Left out by filters",
+          "failed": "Couldn't be indexed"
+        },
+        "units": {
+          "user": "People",
+          "mailbox": "Mailboxes",
+          "drive": "Drives",
+          "site": "Sites",
+          "bucket": "Buckets",
+          "share": "Shares",
+          "channel": "Channels",
+          "space": "Spaces",
+          "project": "Projects",
+          "repository": "Repositories",
+          "table": "Tables",
+          "feed": "Feeds",
+          "page": "Pages",
+          "container": "Containers",
+          "folder": "Folders",
+          "item": "Items"
+        },
+        "attention": {
+          "title": "Needs attention"
+        },
+        "records": {
+          "title": "Records",
+          "viewAll": "View all records",
+          "searchable": "Searchable",
+          "ofTotal": "of {{total, number}} records",
+          "indexing": "Being indexed",
+          "notIndexed": "Not indexed",
+          "byType": "By type",
+          "showDetails": "Show details",
+          "hideDetails": "Hide details"
+        },
+        "actions": {
+          "syncNow": "Sync now",
+          "reindexFailed": "Reindex failed ({{n, number}})",
+          "manualIndex": "Manual index ({{n, number}})"
+        },
+        "list": {
+          "showAll": "Show all {{n, number}}",
+          "showFewer": "Show fewer"
+        },
+        "notIndexed": {
+          "title": "Not indexed, by setting or by nature"
+        },
+        "status": {
+          "FAILED": "Couldn't be indexed",
+          "ENABLE_MULTIMODAL_MODELS": "Needs an AI model that reads images",
+          "AUTO_INDEX_OFF": "Manual indexing only",
+          "FILE_TYPE_NOT_SUPPORTED": "File type not supported",
+          "EMPTY": "Empty",
+          "SKIPPED": "Skipped",
+          "PAUSED": "Paused",
+          "PASSWORD_PROTECTED": "Password-protected"
+        },
+        "history": {
+          "title": "Recent syncs",
+          "full": "Full sync",
+          "quick": "Sync",
+          "line": "{{kind}} · {{trigger}} · {{time}}",
+          "counts": "{{found, number}} found · {{changed, number}} new or changed"
+        },
+        "trigger": {
+          "manual": "started by hand",
+          "schedule": "scheduled",
+          "enable": "connector turned on",
+          "startup": "after a restart",
+          "resume": "resumed after a restart",
+          "follow_up": "requested while another sync ran",
+          "unknown": "started"
+        },
+        "error": {
+          "detail": "Details: {{detail}}",
+          "auth": {
+            "title": "{{source}} rejected the sign-in",
+            "action": "Reconnect the account in this connector's settings. If it keeps failing, an admin may need to approve the app or its permissions."
+          },
+          "permission": {
+            "title": "PipesHub can't access part of {{source}}",
+            "action": "Give the connected account access to what this connector should read, then sync again."
+          },
+          "rate_limit": {
+            "title": "{{source}} limited how fast we can read",
+            "action": "Nothing to do now: the next sync carries on. If this keeps happening, sync less often."
+          },
+          "network": {
+            "title": "Couldn't reach {{source}}",
+            "action": "Check that {{source}} is reachable from where PipesHub runs, then sync again."
+          },
+          "source_unavailable": {
+            "title": "{{source}} had a problem on its side",
+            "action": "This is usually temporary. Sync again in a few minutes."
+          },
+          "not_found": {
+            "title": "Something this connector reads no longer exists in {{source}}",
+            "action": "Check the connector's settings: a selected folder, site or project may have been removed or renamed."
+          },
+          "config": {
+            "title": "The connector's settings need attention",
+            "action": "Open the connector's settings, check the address and options, then sync again."
+          },
+          "incomplete": {
+            "title": "Part of {{source}} couldn't be read",
+            "action": "Everything else was synced. The next sync tries the missing part again."
+          },
+          "interrupted": {
+            "title": "PipesHub restarted during the sync",
+            "action": "The sync runs again on its own: on the next schedule, or right away if it was a full sync."
+          },
+          "unknown": {
+            "title": "Something went wrong",
+            "action": "Sync again. If it keeps failing, check the connector's settings or ask your admin."
           }
         }
       },
