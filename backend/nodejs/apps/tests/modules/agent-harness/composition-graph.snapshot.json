@@ -605,6 +605,11 @@
     "class": "RunTimelineService",
     "citations": {
      "class": "SharedCitationService",
+     "holders": {
+      "class": "Object",
+      "memories": "Object",
+      "sessions": "fake:sessions"
+     },
      "logger": {
       "class": "Object",
       "debug": "function",
@@ -3777,6 +3782,7 @@
      "class": "RunTimelineService",
      "citations": {
       "class": "SharedCitationService",
+      "holders": "Object",
       "logger": "Object",
       "records": "null"
      },
@@ -4265,6 +4271,11 @@
     "class": "RunTimelineService",
     "citations": {
      "class": "SharedCitationService",
+     "holders": {
+      "class": "Object",
+      "memories": "Object",
+      "sessions": "fake:sessions"
+     },
      "logger": {
       "class": "Object",
       "debug": "function",
@@ -5921,6 +5932,14 @@
    "class": "RunTimelineService",
    "citations": {
     "class": "SharedCitationService",
+    "holders": {
+     "class": "Object",
+     "memories": {
+      "class": "Object",
+      "byIds": "function"
+     },
+     "sessions": "fake:sessions"
+    },
     "logger": {
      "class": "Object",
      "debug": "function",
@@ -9297,6 +9316,11 @@
     "class": "RunTimelineService",
     "citations": {
      "class": "SharedCitationService",
+     "holders": {
+      "class": "Object",
+      "memories": "Object",
+      "sessions": "fake:sessions"
+     },
      "logger": "fake:logger",
      "records": "fake:recordAccess"
     },
@@ -13914,6 +13938,7 @@
      "class": "RunTimelineService",
      "citations": {
       "class": "SharedCitationService",
+      "holders": "Object",
       "logger": "fake:logger",
       "records": "fake:recordAccess"
      },
@@ -14764,6 +14789,11 @@
     "class": "RunTimelineService",
     "citations": {
      "class": "SharedCitationService",
+     "holders": {
+      "class": "Object",
+      "memories": "Object",
+      "sessions": "fake:sessions"
+     },
      "logger": "fake:logger",
      "records": "fake:recordAccess"
     },
@@ -17656,6 +17686,14 @@
    "class": "RunTimelineService",
    "citations": {
     "class": "SharedCitationService",
+    "holders": {
+     "class": "Object",
+     "memories": {
+      "class": "Object",
+      "byIds": "function"
+     },
+     "sessions": "fake:sessions"
+    },
     "logger": "fake:logger",
     "records": "fake:recordAccess"
    },
