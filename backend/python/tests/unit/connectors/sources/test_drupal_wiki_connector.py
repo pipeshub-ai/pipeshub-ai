@@ -3766,6 +3766,30 @@ class TestAttachmentsOfUnwrittenPages:
         await connector._sync_pages({12: {"id": 12}})
 
         assert wiki.attachments() == {"attachment:88", "attachment:89"}
+        if status == 200:
+            processor.note_kept_records.assert_called_with("conn-1", ["internal-att-89"])
+
+    @pytest.mark.asyncio
+    async def test_a_recheck_cursor_that_cannot_be_saved_fails_nothing(
+        self, connector: DrupalWikiConnector, processor: MagicMock
+    ) -> None:
+        wiki = QuietWiki(connector, processor, {1: [88, 89]})
+        wiki.pages[1] = [88]
+        save = connector.record_sync_point.update_sync_point.side_effect
+
+        def refuse_recheck_cursor(key: str, payload: dict) -> None:
+            if key.startswith("attachment_recheck/"):
+                raise RuntimeError("store down")
+            save(key, payload)
+
+        connector.record_sync_point.update_sync_point = AsyncMock(side_effect=refuse_recheck_cursor)
+
+        await connector._sync_pages({12: {"id": 12}})
+
+        assert wiki.attachments() == {"attachment:88"}
+        assert not connector._failures
+        assert connector.full_sync_coverage().complete
+        assert "attachment_recheck/space/all" not in wiki.checkpoints
 
     @pytest.mark.asyncio
     async def test_a_rejected_token_on_the_lookup_stops_the_run(
@@ -3947,3 +3971,5 @@ class TestAttachmentsOfUnwrittenPages:
         await connector._sync_pages({12: {"id": 12}})
 
         processor.delete_record_by_external_id.assert_not_awaited()
+        # Kept, so the unlink after a full sync leaves it alone too.
+        processor.note_kept_records.assert_called_once_with("conn-1", ["internal-att-89"])

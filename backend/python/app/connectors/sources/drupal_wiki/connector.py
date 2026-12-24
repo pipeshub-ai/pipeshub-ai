@@ -274,8 +274,8 @@ class PageListing:
     stored: dict[int, dict[int, list[str]]] = field(default_factory=dict)
     # pages stored with grants of their own (written shared): the graph's record of shares
     stored_shared: set[int] = field(default_factory=set)
-    # page -> external ids of its stored attachments, from the same read as ``stored``
-    stored_attachments: dict[int, set[str]] = field(default_factory=dict)
+    # page -> {external id: record id} of its stored attachments, from the same read as ``stored``
+    stored_attachments: dict[int, dict[str, str]] = field(default_factory=dict)
     # every attachment listed this run
     attachments_listed: set[str] = field(default_factory=set)
     # pages saved this run, and the grants digest each page record was saved with
@@ -1251,7 +1251,7 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
                         listing.stored_shared.add(page_id)
                 elif (page_id := source_id_from_external(record.parent_external_record_id or "", PAGE_ID_PREFIX)) is not None:
                     attachments.setdefault(page_id, []).append(record.id)
-                    listing.stored_attachments.setdefault(page_id, set()).add(record.external_record_id)
+                    listing.stored_attachments.setdefault(page_id, {})[record.external_record_id] = record.id
             if len(records) < STORED_PAGE_READ_SIZE:
                 break
             after = records[-1].id
@@ -1583,7 +1583,7 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
             stored = await self.data_entities_processor.get_records_by_parent(
                 self.connector_id, page_external_id(page_id), RecordType.FILE.value
             )
-            await self._remove_unlisted_attachments({r.external_record_id for r in stored}, listing)
+            await self._remove_unlisted_attachments({r.external_record_id: r.id for r in stored}, listing)
         except DrupalWikiAuthError:
             raise
         except Exception as e:
@@ -1593,17 +1593,19 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
             )
             listing.incomplete.add(page_id)
 
-    async def _remove_unlisted_attachments(self, stored: set[str], listing: PageListing) -> None:
-        """Remove each of ``stored`` no attachment listing had this run, once the wiki answers 404
+    async def _remove_unlisted_attachments(self, stored: dict[str, str], listing: PageListing) -> None:
+        """Remove each of ``stored`` (``{external id: record id}``) no attachment listing had this
+        run, once the wiki answers 404
         for it (not found, or not readable by the token), or refuses it while the token still reads
         the wiki (``DrupalWikiRefusedItemError``: its user may not read it, so the stored copy goes).
 
         Only that lookup removes one: the attachment listing is a bare array whose walk ends on a
         short page, and the spec does not say that a short page is the last one. The spec gives
         ``GET /attachment/{id}`` a 200 and a 404 only; any other answer keeps the attachment, and a
-        rejected token stops the run.
+        rejected token stops the run. One kept is noted as kept, so the unlink after a full sync
+        leaves it too.
         """
-        for external_id in sorted(stored - listing.attachments_listed):
+        for external_id in sorted(stored.keys() - listing.attachments_listed):
             attachment_id = source_id_from_external(external_id, ATTACHMENT_ID_PREFIX)
             if attachment_id is None:
                 continue
@@ -1611,6 +1613,7 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
             if probe.status != HttpStatusCode.NOT_FOUND.value:
                 try:
                     await self._require_ok(probe, f"looking up attachment {attachment_id}")
+                    self.data_entities_processor.note_kept_records(self.connector_id, [stored[external_id]])
                     continue
                 except DrupalWikiRefusedItemError as e:
                     self.logger.info("Drupal Wiki: %s; the stored copy of attachment %s goes", e, attachment_id)
@@ -1624,7 +1627,9 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
         exists, so an unwritten page is the only place a deleted attachment shows. An attachment
         listed but not stored (one added without a page change, or one removed on a 404 that did
         not last) writes its page again. A recheck that fails is logged and keeps everything: the
-        page comes round again, and a full sync writes every page anyway.
+        page comes round again, and a full sync writes every page anyway. A page it writes is
+        written like any other: if that page's attachments cannot be listed, the run fails and the
+        page stays owed, so the next run writes it again.
         """
         candidates = sorted(
             (page_id, space_id)
@@ -1641,7 +1646,7 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
                 rows: list[dict[str, Any]] = []
                 await self._list_page_attachments(page_id, rows)
                 listing.attachments_listed |= {attachment_external_id(a["id"]) for a in rows}
-                stored = listing.stored_attachments.get(page_id, set())
+                stored = listing.stored_attachments.get(page_id, {})
                 if any(
                     attachment_external_id(a["id"]) not in stored
                     for a in rows
@@ -1664,9 +1669,16 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
                     "are until it comes round again: %s", page_id, describe_exception(e),
                 )
         if turn:
-            await self.record_sync_point.update_sync_point(
-                key, {"after": turn[-1][0] if len(turn) < len(candidates) else 0}
-            )
+            try:
+                await self.record_sync_point.update_sync_point(
+                    key, {"after": turn[-1][0] if len(turn) < len(candidates) else 0}
+                )
+            except Exception as e:
+                # Only where the next turn starts: the saved one stays, and that turn repeats.
+                self.logger.warning(
+                    "Drupal Wiki: could not save where the attachment recheck stopped, so the next "
+                    "sync starts from where this one did: %s", describe_exception(e),
+                )
 
     async def _delete_page_stored_under(self, page_id: int, space_id: int, listing: PageListing) -> None:
         """Delete a page the listing of ``space_id`` no longer has, if it is still stored there.
