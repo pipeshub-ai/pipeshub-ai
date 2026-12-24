@@ -27,6 +27,7 @@ from tests.integration.graph_db.project_files_sharing_support import (
     check_a_team_that_may_view_changes_no_file,
     check_only_the_project_shares_its_files,
     check_what_a_project_gives_its_teams,
+    check_who_is_not_let_in_reaches_no_file,
 )
 from tests.integration.kb_org import bound_to_org
 from tests.integration.real_graph import (
@@ -170,3 +171,7 @@ async def test_a_team_that_may_view_a_project_changes_none_of_its_files(world: _
 
 async def test_a_project_decides_what_its_teams_may_do_with_its_files(world: _World) -> None:
     await check_what_a_project_gives_its_teams(world.service.graph_provider, world.service, world.org_id)
+
+
+async def test_who_a_project_does_not_let_in_reaches_none_of_its_files(world: _World) -> None:
+    await check_who_is_not_let_in_reaches_no_file(world.service.graph_provider, world.service, world.org_id)

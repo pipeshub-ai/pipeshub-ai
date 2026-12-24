@@ -32,6 +32,7 @@ from tests.integration.graph_db.project_files_sharing_support import (
     check_a_team_that_may_view_changes_no_file,
     check_only_the_project_shares_its_files,
     check_what_a_project_gives_its_teams,
+    check_who_is_not_let_in_reaches_no_file,
 )
 from tests.integration.graph_db.test_kb_delete_real_backends import (
     Deleting,
@@ -201,3 +202,7 @@ async def test_a_team_that_may_view_a_project_changes_none_of_its_files(env: Sim
 
 async def test_a_project_decides_what_its_teams_may_do_with_its_files(env: SimpleNamespace) -> None:
     await check_what_a_project_gives_its_teams(env.graph, env.kb_service, env.org_id)
+
+
+async def test_who_a_project_does_not_let_in_reaches_none_of_its_files(env: SimpleNamespace) -> None:
+    await check_who_is_not_let_in_reaches_no_file(env.graph, env.kb_service, env.org_id)

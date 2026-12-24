@@ -1,6 +1,6 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 import { en } from '@/lib/__tests__/test-i18n';
 import { useChatStore } from '@/chat/store';
@@ -171,6 +171,23 @@ describe('Project chat sources panel: sources with no name, or that cannot be op
     expect(collections).toContain('Real OK name');
     for (const old of ['Old app name', 'Secret plan']) expect(connectors + collections, old).not.toContain(old);
     for (const id of IDS) expect(connectors + collections, id).not.toContain(id);
+  });
+
+  it('says that no source is searched for a selection of closed sources only, not for the project\'s own', () => {
+    const hidden = { apps: [], kb: [], records: ['hidden-1'] };
+    useChatStore.setState((s) => ({
+      projectScope: { ...s.projectScope!, connectors: [], knowledgeCollectionRows: [], knowledgeDefaults: hidden },
+      projectKnowledgeScope: null,
+    }));
+    renderProjectPanel();
+    // Nothing narrowed: the server searches what the project stores.
+    expect(screen.queryByText(en.chat.agentResources.knowledgeScopeClearedWarning)).toBeNull();
+
+    act(() => useChatStore.setState({ projectKnowledgeScope: hidden }));
+    expect(screen.getByText(en.chat.agentResources.knowledgeScopeClearedWarning)).toBeTruthy();
+
+    act(() => useChatStore.setState({ projectKnowledgeScope: { apps: [], kb: [] } }));
+    expect(screen.getByText(en.chat.agentResources.knowledgeScopeClearedWarning)).toBeTruthy();
   });
 
   it('does not find a source that cannot be opened by a name known before', () => {

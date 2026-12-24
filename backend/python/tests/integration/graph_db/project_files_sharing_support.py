@@ -4,12 +4,16 @@ the owner can't share it directly, and the project's calls change no ordinary co
 
 from __future__ import annotations
 
+import contextlib
 import uuid
 from typing import TYPE_CHECKING
 
-from app.config.constants.arangodb import CollectionNames
+from app.config.constants.arangodb import CollectionNames, Connectors
+from app.core import org_context
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from app.connectors.sources.localKB.handlers.kb_service import KnowledgeBaseService
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
@@ -143,7 +147,7 @@ async def check_what_a_project_gives_its_teams(graph: IGraphDBProvider, service:
         return {u.split("-")[0]: await graph.get_user_kb_permission(kb_id, f"key-{u}", org_id=org_id) for u in who or (lead, reader)}
 
     async def levels(kb_id: str) -> dict[str, str | None]:
-        return {p["id"]: p["teamRole"] for p in await graph.list_kb_permissions(kb_id) if p["type"] == "TEAM"}
+        return {p["id"]: p.get("teamRole") for p in await graph.list_kb_permissions(kb_id) if p["type"] == "TEAM"}
 
     async def share(kb_id: str, teams: list[str], role: str | None = None, users: list[str] | None = None) -> None:
         answer = await service.create_kb_permissions(kb_id, owner, users or [], teams, role, by_project=True)
@@ -247,6 +251,12 @@ async def check_what_a_project_gives_its_teams(graph: IGraphDBProvider, service:
         for role in ("READER", "WRITER"):
             assert await service.set_project_files_team_level(plain["id"], org_id, [team], role) == {"success": True, "changedTeams": []}
         assert await levels(plain["id"]) == {team: None}
+        # Also where a role was stored on its grant: the list names a level only for a project's files.
+        await graph.remove_kb_permission(plain["id"], [], [team])
+        assert await graph.batch_create_edges(
+            [{"from_id": team, "from_collection": TEAMS, "to_id": plain["id"], "to_collection": APPS, "type": "TEAM", "role": "READER",
+              "createdAtTimestamp": 1, "updatedAtTimestamp": 1}], permission)
+        assert await levels(plain["id"]) == {team: None}
 
         # What the stored project gives, set with the owner gone. Only grants that are there and name no level are raised:
         # a team that was deleted, or whose grant is missing, gets none and holds up nothing.
@@ -269,5 +279,136 @@ async def check_what_a_project_gives_its_teams(graph: IGraphDBProvider, service:
         for keys, collection in ((folders, CollectionNames.RECORDS.value), (made, APPS),
                                  ([team, second] if all_team_was_there else [team, second, everyone], TEAMS),
                                  ([f"key-{u}" for u in people], USERS)):
+            if keys:
+                await graph.delete_nodes_and_edges(keys, collection)
+
+
+@contextlib.contextmanager
+def _as_org(org_id: str) -> Iterator[None]:
+    """A request of ``org_id``. An org is not bound inside another, so the one bound now is set aside."""
+    token = org_context._ctx.set(None)
+    try:
+        with org_context.for_org(org_id, job="it"):
+            yield
+    finally:
+        org_context._ctx.reset(token)
+
+
+async def check_who_is_not_let_in_reaches_no_file(graph: IGraphDBProvider, service: KnowledgeBaseService, org_id: str) -> None:
+    """Whatever a project gives its teams, a person it lets in neither by name nor through a team lists, opens, downloads,
+    finds, adds, shares and deletes nothing, and is told the files are not there. Those it lets in are the controls."""
+    run = uuid.uuid4().hex[:10]
+    other_org = f"other-{run}"
+    records, permission = CollectionNames.RECORDS.value, CollectionNames.PERMISSION.value
+    names = ("owner", "member", "late", "stranger", "removed", "elsewhere")
+    who = {n: f"{n}-shut-{run}" for n in names}
+    owner = who["owner"]
+    foreigner = f"foreigner-shut-{run}"
+    team, unrelated, everyone = f"team-shut-{run}", f"unrelated-shut-{run}", f"all_{org_id}"
+    all_team_was_there = await graph.get_document(everyone, TEAMS) is not None
+    kbs: dict[str, str] = {}
+    files: dict[str, str] = {}
+
+    def person(user: str, org: str) -> dict:
+        return {"_key": f"key-{user}", "userId": user, "orgId": org, "email": f"{user}@example.com", "isActive": True}
+
+    def grant(src: str, src_coll: str, dst: str, dst_coll: str, **extra: str) -> dict:
+        return {"from_id": src, "from_collection": src_coll, "to_id": dst, "to_collection": dst_coll,
+                "createdAtTimestamp": 1, "updatedAtTimestamp": 1, **extra}
+
+    async def reach(project: str, user: str, org: str = org_id) -> dict[str, object]:
+        """What each way to the files answers: True, or the refusal's code. An upload is only refused or not."""
+        kb, file, vrid, key = kbs[project], files[project], f"v-{files[project]}", f"key-{user}"
+
+        def answer(result: dict) -> object:
+            return result.get("code") if result.get("success") is False else True
+
+        checked = await graph.check_access(key, org, node_ids=[file], virtual_record_ids=[vrid])
+        return {
+            "role": await graph.get_user_kb_permission(kb, key, org_id=org),
+            "open": answer(await service.get_knowledge_base(kb, user)),
+            "list": answer(await service.get_kb_children(kb, user)),
+            "open file": file in checked.node_ids,
+            "download": await graph.check_record_access_with_details(user, org, file) is not None,
+            "search": await graph.get_accessible_virtual_record_ids(user, org, {"kb": [kb]}, raise_on_error=True) == {vrid: file},
+            "search hit": vrid in checked.records_by_vrid,
+            # No files: the check of the caller's role comes before any of them.
+            "upload": code if (code := answer(await service.upload_records_to_kb(kb, user, org, [], {}))) in (403, 404) else None,
+            "share": answer(await service.create_kb_permissions(kb, user, [user], [], "WRITER", by_project=True)),
+        }
+
+    async def delete(project: str, user: str) -> object:
+        return (await service.delete_records_in_kb(kbs[project], [files[project]], user)).get("code")
+
+    shut = {"role": None, "open": 404, "list": 404, "open file": False, "download": False, "search": False, "search hit": False,
+            "upload": 404, "share": 404}
+    reads = {"role": "READER", "open": True, "list": True, "open file": True, "download": True, "search": True,
+             "search hit": True, "upload": 403, "share": 403}
+
+    try:
+        assert await graph.batch_upsert_nodes([person(u, org_id) for u in who.values()], USERS)
+        with _as_org(other_org):
+            assert await graph.batch_upsert_nodes([person(foreigner, other_org)], USERS)
+        assert await graph.batch_upsert_nodes(
+            [{"_key": t, "name": t, "orgId": org_id, "createdBy": f"key-{owner}", "createdAtTimestamp": 1, "updatedAtTimestamp": 1}
+             for t in (team, unrelated)], TEAMS)
+        assert await graph.batch_create_edges(
+            [grant(f"key-{who[n]}", USERS, t, TEAMS, type="USER", role="WRITER")
+             for n, t in (("member", team), ("removed", team), ("elsewhere", unrelated))], permission)
+        # Makes the organization's team. Nobody is in it here but those added to it.
+        await graph.add_user_to_all_team(org_id, f"key-{owner}")
+
+        for project, teams in (("can view", {"team_ids": [team]}), ("can edit", {"team_ids": [team], "writer_team_ids": [team]}),
+                               ("no team", {}), ("everyone", {"team_ids": [everyone]}), ("no level", {"team_ids": [team]})):
+            kb = await service.create_knowledge_base(
+                user_id=owner, org_id=org_id, name=f"project:{run}:{project}", is_hidden=True, owner_user_id=owner,
+                reader_user_ids=[who["removed"]], **teams)
+            assert kb.get("success"), kb
+            kbs[project], files[project] = kb["id"], f"file-{len(files)}-{run}"
+        # A grant made before levels were stored.
+        await graph.remove_kb_permission(kbs["no level"], [], [team])
+        assert await graph.batch_create_edges([grant(team, TEAMS, kbs["no level"], APPS, type="TEAM")], permission)
+        assert await graph.batch_upsert_nodes(
+            [{"_key": files[p], "orgId": org_id, "recordName": "plan.txt", "externalRecordId": f"x-{files[p]}", "recordType": "FILE",
+              "origin": "UPLOAD", "connectorId": kb, "connectorName": Connectors.KNOWLEDGE_BASE.value, "mimeType": "text/plain",
+              "virtualRecordId": f"v-{files[p]}", "indexingStatus": "COMPLETED", "isDeleted": False, "version": 1,
+              "createdAtTimestamp": 1, "updatedAtTimestamp": 1} for p, kb in kbs.items()], records)
+        assert await graph.batch_create_edges(
+            [grant(files[p], records, kb, APPS, entityType="KB") for p, kb in kbs.items()], CollectionNames.BELONGS_TO.value)
+
+        # Out of the project and out of the team; and added to the organization's team after it was let in.
+        for kb in kbs.values():
+            assert (await service.remove_kb_permission(kb, owner, [who["removed"]], [], by_project=True))["success"]
+        assert await graph.delete_edge(f"key-{who['removed']}", USERS, team, TEAMS, permission)
+        await graph.add_user_to_all_team(org_id, f"key-{who['late']}")
+
+        # Those it lets in, so that a refusal below is not one everybody gets.
+        for project in ("can view", "no level"):
+            assert await reach(project, who["member"]) == reads, project
+            assert await delete(project, who["member"]) == 403, project
+        assert await reach("can edit", who["member"]) == {**reads, "role": "WRITER", "upload": None}
+        assert await reach("everyone", who["late"]) == reads
+        assert await delete("everyone", who["late"]) == 403
+
+        for project in kbs:
+            outside = [who["stranger"], who["removed"], who["elsewhere"]]
+            outside += [who["late"]] if project != "everyone" else [who["member"]]
+            outside += [who["member"]] if project == "no team" else []
+            for user in outside:
+                assert await reach(project, user) == shut, (project, user)
+                assert await delete(project, user) == 404, (project, user)
+            # From their own organization, and with their id in a request of this one.
+            with _as_org(other_org):
+                assert await reach(project, foreigner, other_org) == shut, project
+                assert await delete(project, foreigner) == 404, project
+            assert await reach(project, foreigner) == shut, project
+            assert await delete(project, foreigner) == 404, project
+        assert await graph.get_existing_record_keys(list(files.values())) == set(files.values())
+    finally:
+        with _as_org(other_org):
+            await graph.delete_nodes_and_edges([f"key-{foreigner}"], USERS)
+        for keys, collection in ((list(files.values()), records), (list(kbs.values()), APPS),
+                                 ([team, unrelated] if all_team_was_there else [team, unrelated, everyone], TEAMS),
+                                 ([f"key-{u}" for u in who.values()], USERS)):
             if keys:
                 await graph.delete_nodes_and_edges(keys, collection)

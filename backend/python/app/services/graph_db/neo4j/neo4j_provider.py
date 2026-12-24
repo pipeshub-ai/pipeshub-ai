@@ -21191,7 +21191,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 properties(entity) as entity_props,
                 labels(entity) as entity_labels,
                 properties(r) as rel_props,
-                id(r) as rel_id
+                id(r) as rel_id,
+                coalesce(kb.isHidden, false) <> false as project_files
             """
 
             results = await self.client.execute_query(
@@ -21232,7 +21233,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     # Team permissions
                     permission["name"] = entity_props.get("name")
                     permission["role"] = None  # Teams don't have roles
-                    permission["teamRole"] = team_level(rel_props.get("role"))  # a project's level for the team
+                    # A project's level for the team; an ordinary collection has none.
+                    permission["teamRole"] = team_level(rel_props.get("role")) if r.get("project_files") else None
                     permission["userId"] = None
                     permission["email"] = None
 

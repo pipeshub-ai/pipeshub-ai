@@ -20,6 +20,7 @@ from app.services.graph_db.common.record_visibility import (
 from app.services.graph_db.common.team_grant_role import (
     TEAM_GRANT_ROLE_CAP,
     TEAM_GRANT_ROLES,
+    sql_is_project_files,
     team_level,
 )
 from app.services.graph_db.common.utils import (
@@ -188,7 +189,8 @@ class KbMixin(PgBase):
         """Everyone with a grant on the knowledge base. A deleted user keeps their edges as an inactive node and is not listed. A failed read answers []."""
         org = current_org_id()
         try:
-            rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.list_kb_permissions */ SELECT e.from_coll, n.doc AS entity, e.doc AS grant_doc FROM graph.edges e
+            rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.list_kb_permissions */ SELECT e.from_coll, n.doc AS entity, e.doc AS grant_doc, """ + sql_is_project_files("k.doc") + """ AS project_files
+                FROM graph.edges e
                 JOIN graph.nodes k ON k.org_id = e.org_id AND k.coll = 'apps' AND k.id = e.to_id AND k.doc->>'type' = $3
                 JOIN graph.nodes n ON n.org_id = e.org_id AND n.coll = e.from_coll AND n.id = e.from_id
                 WHERE e.org_id = $1 AND e.coll = 'permission' AND e.to_coll = 'apps' AND e.to_id = $2 AND (e.from_coll <> 'users' OR n.doc->>'isActive' = 'true')
@@ -203,7 +205,7 @@ class KbMixin(PgBase):
             out.append({"id": ent.get("id"), "type": g.get("type", "USER" if user else "TEAM"), "createdAtTimestamp": g.get("createdAtTimestamp", 0),
                         "updatedAtTimestamp": g.get("updatedAtTimestamp", 0), "userId": ent.get("userId") if user else None, "email": ent.get("email") if user else None,
                         "name": (ent.get("fullName") or ent.get("name") or ent.get("userName")) if user else ent.get("name"),
-                        "role": read_role(g.get("role")) if user else None, **({} if user else {"teamRole": team_level(g.get("role"))})})
+                        "role": read_role(g.get("role")) if user else None, **({"teamRole": team_level(g.get("role"))} if r["project_files"] and not user else {})})
         return out
 
     async def get_kb_permissions(self, kb_id: str, user_ids: list[str] | None = None, team_ids: list[str] | None = None,

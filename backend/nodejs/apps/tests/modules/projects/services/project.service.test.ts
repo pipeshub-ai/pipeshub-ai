@@ -30,15 +30,10 @@ async function expectRejection(
   ErrorType: new (...args: any[]) => Error,
   messagePattern?: RegExp,
 ): Promise<void> {
-  try {
-    await promise;
-    expect.fail('Expected promise to reject');
-  } catch (error: any) {
-    expect(error).to.be.instanceOf(ErrorType);
-    if (messagePattern) {
-      expect(error.message).to.match(messagePattern);
-    }
-  }
+  // Not `expect.fail` inside a try: its own error would then pass for the rejection.
+  const [error] = await promise.then(() => [], (reason: any) => [reason]);
+  expect(error, 'Expected promise to reject').to.be.instanceOf(ErrorType);
+  if (messagePattern) expect(error.message).to.match(messagePattern);
 }
 
 const ORG_ID = new mongoose.Types.ObjectId().toString();
@@ -1540,7 +1535,7 @@ describe('ProjectService', () => {
         stale.save.rejects(new Error('store down'));
         sinon.stub(Project, 'findOne').resolves(stale);
 
-        await expectRejection(remove(), Error);
+        await expectRejection(remove(), Error, /^store down$/);
         expect(stale.save.calledOnce).to.equal(true);
       });
     });

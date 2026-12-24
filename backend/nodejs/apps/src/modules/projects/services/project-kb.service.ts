@@ -426,8 +426,9 @@ export class ProjectKnowledgeBaseService {
   ): Promise<void> {
     let kbId: string | undefined;
     const taken = { users: 0, teams: 0, lowered: 0 };
-    // Not given twice: the list leaves out the grant of a deactivated user.
-    const given = new Set<string>();
+    // What each was given last. The same is not given twice, as the list leaves out the grant of a deactivated
+    // user; one lowered or closed since is due again when the project gives it again.
+    const given = new Map<string, KbRole>();
     // Given by this call, taken back when it can't finish. `raised` had access before.
     const added = {
       userIds: new Set<string>(),
@@ -488,14 +489,14 @@ export class ProjectKnowledgeBaseService {
           ([id, role]) =>
             gives !== 'nothing' &&
             above(id, role) < 0 &&
-            !given.has(`${id}:${role}`),
+            given.get(id) !== role,
         );
         const lowerTeams = [...teams.keys()].filter((id) => {
           const level = has.teams.get(id);
           return (
             teams.get(id) === 'READER' &&
             (level === 'WRITER' ||
-              (level === null && !given.has(`${id}:READER`)))
+              (level === null && given.get(id) !== 'READER'))
           );
         });
         const openTeams = [...teams].filter(
@@ -506,7 +507,7 @@ export class ProjectKnowledgeBaseService {
               (level === 'WRITER' &&
                 (has.teams.get(id) === 'READER' ||
                   has.teams.get(id) === null))) &&
-            !given.has(`${id}:${level}`),
+            given.get(id) !== level,
         );
         if (
           [
@@ -529,7 +530,7 @@ export class ProjectKnowledgeBaseService {
             }
           }
           await this.grantUsers(appConfig, headers, linked, ids, role);
-          ids.forEach((id) => given.add(`${id}:${role}`));
+          ids.forEach((id) => given.set(id, role));
         };
         // The owner first: a collection keeps one. Then less access before more.
         try {
@@ -539,7 +540,7 @@ export class ProjectKnowledgeBaseService {
           // The connector service doesn't know them yet, as while an account is restored. They get it
           // there, or at the next sync; the others' access is still taken away.
           ownerRefused = error;
-          given.add(`${stored.userId}:OWNER`);
+          given.set(stored.userId, 'OWNER');
           logger.warn(
             'A project owner got no access to the project files yet',
             {
@@ -555,9 +556,12 @@ export class ProjectKnowledgeBaseService {
             userIds,
             teamIds: [],
           });
+          userIds.forEach((id) => given.delete(id));
         };
-        const setReader = (ids: string[]): Promise<void> =>
-          this.grantUsers(appConfig, headers, linked, ids, 'READER');
+        const setRole = async (ids: string[], role: KbRole): Promise<void> => {
+          await this.grantUsers(appConfig, headers, linked, ids, role);
+          ids.forEach((id) => given.set(id, role));
+        };
         await each(
           close.userIds.filter((id) => !wasOwner(id)),
           take,
@@ -567,14 +571,15 @@ export class ProjectKnowledgeBaseService {
             userIds: [],
             teamIds: ids,
           });
+          ids.forEach((id) => given.delete(id));
         });
         for (const id of lowerTeams) {
           await this.grantTeam(appConfig, headers, linked, id, 'READER');
-          given.add(`${id}:READER`);
+          given.set(id, 'READER');
         }
         await each(
           lower.map(([id]) => id).filter((id) => !wasOwner(id)),
-          setReader,
+          (ids) => setRole(ids, 'READER'),
         );
         // Former owners last and alone, and only once another owner stands: the collection keeps one.
         for (const id of close.userIds.filter(wasOwner)) {
@@ -584,9 +589,7 @@ export class ProjectKnowledgeBaseService {
         for (const [id, role] of lower.filter(([who]) => wasOwner(who))) {
           if (ownerRefused) left.set(id, ownerRefused);
           else {
-            await each([id], (ids) =>
-              this.grantUsers(appConfig, headers, linked, ids, role),
-            );
+            await each([id], (ids) => setRole(ids, role));
           }
         }
         const done = (ids: string[]): number =>
@@ -601,7 +604,7 @@ export class ProjectKnowledgeBaseService {
         for (const [id, level] of openTeams) {
           (has.teams.has(id) ? added.raisedTeams : added.teamIds).add(id);
           await this.grantTeam(appConfig, headers, linked, id, level);
-          given.add(`${id}:${level}`);
+          given.set(id, level);
         }
       }
       const [refusal] = left.values();

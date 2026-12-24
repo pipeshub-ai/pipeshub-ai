@@ -548,7 +548,9 @@ CALLS = {
     "validate_folder_in_kb": ("k", "f"), "get_and_validate_folder_in_kb": ("k", "f"), "find_folder_by_name_in_parent": ("k", "n"), "get_folder_depth": ("f",),
     "get_folder_subtree_height": ("f", []), "is_record_folder": ("f",), "get_uploaded_document_ids": ("c",), "_validate_folder_creation": ("k", "u"),
     "_validate_upload_context": ("k", "u", "o"), "validate_folder_for_upload": ("k", "f", "u", "o"),
+    "set_project_files_team_level": ("k", ["t"], "READER", "o"),
 }
+NAMED = {"set_project_files_team_level": {"only_missing": True}}
 
 
 def test_every_method_of_the_module_is_in_the_no_org_cases() -> None:
@@ -558,9 +560,9 @@ def test_every_method_of_the_module_is_in_the_no_org_cases() -> None:
 @pytest.mark.parametrize("name", sorted(CALLS))
 async def test_no_org_is_an_error_even_where_a_failed_read_answers_a_default(pg_provider, name: str) -> None:
     with pytest.raises(MissingOrgContext):
-        await getattr(pg_provider, name)(*CALLS[name])
+        await getattr(pg_provider, name)(*CALLS[name], **NAMED.get(name, {}))
     with org_context.system("test.no-org"), pytest.raises(Exception, match="(?i)system|org"):
-        await getattr(pg_provider, name)(*CALLS[name])
+        await getattr(pg_provider, name)(*CALLS[name], **NAMED.get(name, {}))
 
 
 def test_the_connector_constant_is_the_collection_type() -> None:

@@ -919,6 +919,26 @@ describe('ProjectKnowledgeBaseService', () => {
       expect(writes()).to.have.length(5);
     });
 
+    for (const [what, between] of [
+      ['lowered', ['viewer']],
+      ['taken off', []],
+    ] as const) {
+      it(`gives a person ${what} while it runs their access again when the project does`, async () => {
+        const { id, member } = userMember('editor');
+        const saves = [between.map((role) => ({ ...member, role })), [member]];
+        const next = () => {
+          stored = project({ members: saves.shift() });
+          if (saves.length > 0) after = { method: what === 'lowered' ? HttpMethod.POST : HttpMethod.DELETE, run: next };
+        };
+        stored = project({ members: [member] });
+        after = { method: HttpMethod.POST, run: next };
+
+        await sync();
+
+        expect(state().users).to.deep.equal({ [OWNER_ID]: 'OWNER', [id]: 'WRITER' });
+      });
+    }
+
     it('does not repeat a grant that the list leaves out', async () => {
       const inactive = userMember('viewer');
       stored = project({ members: [inactive.member] });
@@ -1178,12 +1198,14 @@ describe('ProjectKnowledgeBaseService', () => {
               })),
             ],
           });
+        } else if (uri === levelUrl && !knowsLevels) {
+          answer = respond(404, { detail: 'Not Found' });
         } else if (uri === levelUrl) {
           const changedTeams = body.teamIds.filter((id: string) =>
             body.role === 'READER' ? grants.has(id) && grants.get(id) !== 'READER' : grants.get(id) === null,
           );
           changedTeams.forEach((id: string) => grants.set(id, body.role));
-          answer = knowsLevels ? respond(200, { changedTeams }) : respond(404, { detail: 'Not Found' });
+          answer = respond(200, { changedTeams });
         } else if (method === HttpMethod.POST) {
           body.teamIds.forEach((id: string) => grants.set(id, knowsLevels ? body.role : null));
         } else {
@@ -1210,6 +1232,20 @@ describe('ProjectKnowledgeBaseService', () => {
       expect(grants.get('t')).to.equal('WRITER');
     });
 
+    it('raises a team again that was lowered while it runs', async () => {
+      const saves = [project(team('t', 'viewer')), project(team('t', 'editor'))];
+      const next = () => {
+        // Reads and writes have one address: only a write is followed by a save.
+        if (exec.lastCall.args[1] !== HttpMethod.GET) stored = saves.shift();
+        if (saves.length > 0) after = { uri: permissionsUrl(KB), run: next };
+      };
+      stored = project(team('t', 'editor'));
+      after = { uri: permissionsUrl(KB), run: next };
+      await sync('members');
+      expect(sent().map((c) => c.args[3].role)).to.deep.equal(['WRITER', 'READER', 'WRITER']);
+      expect(grants.get('t')).to.equal('WRITER');
+    });
+
     it('lowers also when nothing is to be given, and never raises then', async () => {
       stored = { ...project(team('views', 'viewer'), team('old-view', 'viewer'), team('old-edit', 'editor')), visibility: 'org' };
       grants = new Map([['views', 'WRITER'], ['old-view', null], ['old-edit', null], [ALL, null]]);
@@ -1233,9 +1269,12 @@ describe('ProjectKnowledgeBaseService', () => {
       await sync('all');
       await open();
       expect(sent().filter((c) => c.args[0] !== levelUrl)).to.deep.equal([]);
+      expect(Object.fromEntries(grants)).to.deep.equal({ a: null, b: null });
+      expect(sent()).to.have.length(1);
       // It is asked again once that service was updated.
       knowsLevels = true;
       await open();
+      expect(sent()).to.have.length(2);
       expect(Object.fromEntries(grants)).to.deep.equal({ a: 'WRITER', b: null });
     });
 

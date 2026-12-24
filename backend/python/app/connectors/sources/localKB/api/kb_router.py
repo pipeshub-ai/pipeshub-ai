@@ -1186,6 +1186,8 @@ async def create_kb_permissions(
             user_ids=user_ids,
             team_ids=team_ids,
             role=role,
+            # Gives the caller nothing: they must own the collection either way. It only keeps a project's files
+            # and an ordinary collection from being shared by the wrong page.
             by_project=body.get("byProject") is True,
         )
         if not result or result.get("success") is False:

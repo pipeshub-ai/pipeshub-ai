@@ -47,6 +47,18 @@ async def test_the_member_list_reads_a_retired_role_as_reader() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("project_files", "level"), [(True, "WRITER"), (False, None)])
+async def test_a_team_has_a_level_only_on_a_projects_files(project_files, level) -> None:
+    provider = _provider([{
+        "entity_props": {"id": "t1", "name": "Team"}, "entity_labels": ["Teams"],
+        "rel_props": {"type": "TEAM", "role": "WRITER"}, "rel_id": 1, "project_files": project_files,
+    }])
+    [team] = await provider.list_kb_permissions("kb1")
+    assert team["teamRole"] == level
+    assert "coalesce(kb.isHidden, false) <> false as project_files" in provider.client.execute_query.await_args.args[0]
+
+
+@pytest.mark.asyncio
 async def test_a_retired_role_cannot_delete_a_collection_record() -> None:
     provider = _provider([])
     provider.get_document = AsyncMock(return_value={"id": "r1", "origin": "UPLOAD", "orgId": "o1"})

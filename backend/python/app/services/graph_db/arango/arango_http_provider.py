@@ -21735,7 +21735,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     email: entity.email,
                     role: perm.type == "TEAM" ? null
                         : (perm.role IN @retired_roles ? "READER" : perm.role),
-                    teamRole: perm.type == "TEAM" ? perm.role : null,
+                    teamRole: perm.type == "TEAM" AND kb_doc.isHidden != null AND kb_doc.isHidden != false ? perm.role : null,
                     type: perm.type,
                     createdAtTimestamp: perm.createdAtTimestamp,
                     updatedAtTimestamp: perm.updatedAtTimestamp
