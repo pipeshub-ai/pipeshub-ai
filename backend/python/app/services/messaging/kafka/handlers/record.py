@@ -2179,7 +2179,7 @@ class RecordEventHandler(BaseEventService):
         it. Raising would spend the few, short delivery attempts, after which the
         event is discarded, and with it the ids, the only handle on the files.
         Waiting here would hold an index permit and let another consumer claim
-        the idle entry. A fresh event carries ``_retry_not_before``, which both
+        the idle entry. A fresh event carries ``_retry_not_before``, which the
         consumers honour before taking a permit, until a day after the delete
         was scheduled.
         """
@@ -2209,7 +2209,9 @@ class RecordEventHandler(BaseEventService):
                 "reschedules": reschedules + 1,
                 "_retry_not_before": time.time() + stored_documents_retry_delay_seconds(reschedules),
             },
-            key=str(payload.get("connectorId")),
+            # One key per scheduled removal, not per connector: where messages of a key are delivered in order, a waiting
+            # one holds back those behind it. Removals scheduled together share the time, but no file.
+            key=f"{payload.get('connectorId')}:{scheduled_at}:{min(still_listed | not_removed)}",
         )
 
     async def _org_ids_to_sweep(self) -> list[str]:

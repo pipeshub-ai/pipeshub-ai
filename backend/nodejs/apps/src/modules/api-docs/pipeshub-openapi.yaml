@@ -60164,10 +60164,14 @@ paths:
       summary: Purge a temporary conversation
       description: |
         Hard-deletes a temporary chat the caller owns: the session, its
-        messages, its citations and its artifacts. A normal conversation
-        answers `400`. Used when the user leaves a temporary chat; a TTL
-        sweeper also attempts deletion after `expiresAt` (and may retry if
-        side-effect cleanup fails).
+        messages, its citations, its artifacts and the files its messages
+        carry. A file another conversation still carries stays, and so does
+        one that cannot be shown to be the caller's upload. A file uploaded
+        but never sent is removed by a separate clean-up. A normal
+        conversation answers `400`. Used when the user leaves a temporary
+        chat. If deleting a file fails, the request fails and the chat
+        stays, so it can be sent again; a sweeper also deletes the chat after
+        `expiresAt`, and tries again while a file fails.
       operationId: purgeTemporaryConversation
       x-pipeshub-sdk: true
       security:
@@ -98435,6 +98439,61 @@ paths:
         '404': { description: Run not found in the token tenant }
         '409': { description: "Stale attempt, or a claim-checked payload is missing (the run was failed)" }
 
+  /agent-harness/internal/runs/{runId}/live:
+    post:
+      tags: [Agent Harness Internal]
+      summary: Post a run's live frames (internal)
+      operationId: internalAgentHarnessPublishLiveFrames
+      x-internal: true
+      description: >-
+        The worker's coalesced answer text (`live`) or command output (`activity`), on an install without a Redis
+        server; this process keeps them in memory for the streams it serves. Served only where the claim names the
+        `live_frames` feature. The run and the organization are the attempt token's. A malformed post is refused
+        whole. Once the run ended, only its `followups` frames are kept; the journal supplies anything that was not taken.
+      security:
+        - harnessAttemptToken: []
+      parameters:
+        - { name: runId, in: path, required: true, schema: { type: string, maxLength: 128 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [attemptId, fence, channel, frames]
+              properties:
+                attemptId: { type: string, minLength: 1, maxLength: 256 }
+                fence: { type: integer, minimum: 0 }
+                channel: { type: string, enum: [live, activity] }
+                frames:
+                  type: array
+                  minItems: 1
+                  maxItems: 200
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [v, f, a, n, k, d]
+                    properties:
+                      v: { type: string, maxLength: 8, description: Wire version }
+                      f: { type: string, pattern: '^\d{1,15}$', description: "Fence; the attempt token's" }
+                      a: { type: string, pattern: '^\d{1,15}$', description: Model attempt }
+                      n: { type: string, pattern: '^\d{1,15}$', description: Position within the model attempt }
+                      k: { type: string, maxLength: 64, description: Frame kind }
+                      d: { type: string, maxLength: 524288, description: The frame's data as JSON }
+      responses:
+        '200':
+          description: How many frames were kept; once the run ended only its `followups` frames, none once its chat was erased
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [accepted]
+                properties:
+                  accepted: { type: integer, minimum: 0 }
+        '400': { description: "A malformed, unknown or oversized frame, or too many" }
+        '401': { description: "Missing, invalid or expired attempt token, or one for another run, attempt or fence" }
+        '413': { description: Body over 1 MB }
   /agent-harness/internal/runs/{runId}/followups:
     post:
       tags: [Agent Harness Internal]
