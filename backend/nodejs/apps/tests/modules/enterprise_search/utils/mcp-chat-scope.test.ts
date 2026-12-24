@@ -16,9 +16,9 @@ describe('a chat continued by the MCP chat tool', () => {
     const asked: unknown[] = [];
     setConversationRepository({
       findHarnessSession: async (id: string, org: string) => (id === CHAT && org === ORG ? { session: { userId: owner } } : null),
-      listMessages: async (id: string, q: unknown) => {
+      listMessages: async (id: string, q: { skip: number; limit: number }) => {
         asked.push([id, q]);
-        return rows.map((dto) => ({ dto: { messageType: 'user_query', content: 'q', ...dto } }));
+        return rows.slice(q.skip, q.skip + q.limit).map((dto) => ({ dto: { messageType: 'user_query', content: 'q', ...dto } }));
       },
     } as never);
     const req = { body, params: { conversationId: CHAT }, user: { userId: ME, orgId: ORG }, header: () => surface };
@@ -32,7 +32,7 @@ describe('a chat continued by the MCP chat tool', () => {
   it("asks with the sources and dates of the caller's last question", async () => {
     const { body, asked } = await turn([scoped, { appliedFilters: { kb: [node('older')] } }]);
     expect(body).to.deep.equal({ query: 'next', ...SCOPE });
-    expect(asked).to.deep.equal([[CHAT, { orgId: ORG, order: 'desc', limit: 50, messageTypes: ['user_query'] }]]);
+    expect(asked).to.deep.equal([[CHAT, { orgId: ORG, order: 'desc', skip: 0, limit: 50, messageTypes: ['user_query'] }]]);
   });
 
   it('looks past the answers to a card, which decide no sources', async () => {
@@ -44,6 +44,19 @@ describe('a chat continued by the MCP chat tool', () => {
     expect((await turn([{ ...scoped, authorUserId: OTHER }])).body).to.deep.equal({ query: 'next' });
     expect((await turn([scoped], undefined, 'mcp', OTHER)).body, "the owner's own row names nobody").to.deep.equal({ query: 'next' });
     expect((await turn([{ ...scoped, authorUserId: ME }], undefined, 'mcp', OTHER)).body).to.deep.equal({ query: 'next', ...SCOPE });
+  });
+
+  it("reads on past any number of other people's questions, to the start of the chat", async () => {
+    const others = Array.from({ length: 120 }, () => ({ authorUserId: OTHER }));
+    const found = await turn([...others, scoped]);
+    expect(found.body).to.deep.equal({ query: 'next', ...SCOPE });
+    expect(found.asked).to.have.length(3);
+    expect((await turn(others.slice(0, 100))).body, 'no question of the caller').to.deep.equal({ query: 'next' });
+  });
+
+  it('dates sent with the follow-up win over the stored ones', async () => {
+    const { body } = await turn([scoped], { query: 'next', createdAfter: '2026-06-01' });
+    expect(body).to.deep.equal({ query: 'next', filters: SCOPE.filters, createdAfter: '2026-06-01' });
   });
 
   it('leaves a question asked without sources, one that sends its own, and every other caller alone', async () => {

@@ -11,8 +11,7 @@ import { startsTurn } from './viewer-redaction';
 const APP_LISTS = ['apps', 'kb'] as const;
 const BELOW_APP_LISTS = ['recordGroups', 'records', 'recordsExact'] as const;
 const LISTS = [...APP_LISTS, ...BELOW_APP_LISTS];
-/** How far back the caller's own question is looked for. */
-const QUESTIONS_READ = 50;
+const QUESTIONS_PER_READ = 50;
 
 /** The request fields that ask with a stored question's sources, people and dates again, as the page does on reopening. */
 export const requestScopeOf = (
@@ -69,23 +68,31 @@ export async function keepChatScopeForMcp(
   try {
     const repo = getConversationRepository();
     const session = await repo.findHarnessSession(sessionId, orgId);
-    const rows = session
-      ? await repo.listMessages(sessionId, {
-          orgId,
-          order: 'desc',
-          limit: QUESTIONS_READ,
-          messageTypes: ['user_query'],
-        })
-      : [];
-    const last = rows
-      .map(({ dto }) => dto)
-      .find(
-        (row) =>
-          startsTurn(row as Parameters<typeof startsTurn>[0]) &&
-          rowAuthorOf(row, idOf(session?.session.userId)) === userId,
-      );
-    if (last?.appliedFilters) {
-      Object.assign(body, requestScopeOf(last.appliedFilters));
+    // To the start of the chat if need be: others may have asked since, and stopping early would search everything.
+    for (let skip = 0; session; skip += QUESTIONS_PER_READ) {
+      const rows = await repo.listMessages(sessionId, {
+        orgId,
+        order: 'desc',
+        skip,
+        limit: QUESTIONS_PER_READ,
+        messageTypes: ['user_query'],
+      });
+      const last = rows
+        .map(({ dto }) => dto)
+        .find(
+          (row) =>
+            startsTurn(row as Parameters<typeof startsTurn>[0]) &&
+            rowAuthorOf(row, idOf(session.session.userId)) === userId,
+        );
+      if (last?.appliedFilters) {
+        // Dates sent with this question win over the stored ones.
+        req.body = {
+          ...body,
+          ...requestScopeOf(last.appliedFilters),
+          ...turnDatesOf(body),
+        };
+      }
+      if (last || rows.length < QUESTIONS_PER_READ) break;
     }
     next();
   } catch (error: unknown) {
