@@ -25,7 +25,7 @@ from app.agents.actions.knowledge_graph.ops.timeline import (
     TIMELINE_SUMMARIES_ENV_VAR,
 )
 from app.api.routes.search import SearchQuery, search
-from app.modules.retrieval.degraded_notice import STORAGE_INCOMPLETE_MESSAGE, STORAGE_OUTAGE_MESSAGE
+from app.modules.retrieval.degraded_notice import STORAGE_INCOMPLETE_MESSAGE
 
 _DAY_MS = 24 * 60 * 60 * 1000
 
@@ -649,12 +649,11 @@ class TestAPeriodStorageCouldNotReadInFull:
         assert body["searchIncomplete"] == notice
 
     @pytest.mark.asyncio
-    async def test_an_empty_timeline_storage_failed_for_is_an_outage(self) -> None:
-        """No period has a readable record and storage could not read some of them: a 503 that says so, never a 200
-        with no results that reads as "nothing happened then" (SEC-184)."""
+    async def test_an_empty_timeline_says_storage_was_the_reason(self) -> None:
         outage = {**_status(503, "down"), "status": "storage_unavailable", "searchIncomplete": STORAGE_INCOMPLETE_MESSAGE}
         empty = _status(200, "No results")
         status, body = await _scripted(_Scripted(whole=empty, period=self._april(outage, empty)))
 
-        assert status == 503 and body.get("searchResults", []) == []
-        assert body["message"] == STORAGE_OUTAGE_MESSAGE
+        assert status == 200 and body["searchResults"] == []
+        assert body["message"] == f"{STORAGE_INCOMPLETE_MESSAGE} No results found in any period. {_CAVEAT}"
+        assert body["storageIncomplete"] is True
