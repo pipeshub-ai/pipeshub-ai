@@ -22,7 +22,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 LINK = "https://console.example.com/bucket"
 
 
-async def test_a_bucket_group_written_before_gets_its_link_hidden_once(pg_db, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_bucket_group_written_before_gets_its_link_hidden(pg_db, monkeypatch: pytest.MonkeyPatch) -> None:
     p, org = PostgresGraphProvider(logging.getLogger("bucket-link"), pg_db), new_org()
     with ctx(org):
         await p.batch_upsert_nodes([{"_key": "app1", "name": "Bucket", "type": "S3", "orgId": org}], "apps")
