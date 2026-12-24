@@ -170,6 +170,7 @@ describe('CLEANUP-G2 PrincipalDeletionService', () => {
         sinon.stub(ChatSession, 'find').returns(query([chat]));
         sinon.stub(Users, 'findOne').returns(query(admin ? { _id: new Types.ObjectId(ADMIN) } : null));
         const writes = sinon.stub(ChatSession, 'updateMany').resolves({} as never);
+        sinon.stub(ChatSessionMessage.collection, 'updateMany').resolves({} as never);
         setProjectRepository({
           getLive: async (id: string) => (project && id === PROJECT ? { _id: PROJECT, orgId: ORG, visibility: 'private', members: [reader], ...project } : null),
         } as never);
