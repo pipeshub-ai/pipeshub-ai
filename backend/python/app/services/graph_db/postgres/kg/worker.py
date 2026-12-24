@@ -58,7 +58,7 @@ class KgWorker:
         self._orgs_changed = orgs_changed
         self.id = f"kg-{os.getpid()}-{uuid.uuid4().hex[:8]}"
         self._wake = asyncio.Event()
-        self._boot_wake, self._depth_wake = asyncio.Event(), asyncio.Event()
+        self._boot_wake, self._depth_wake, self._verify_wake = asyncio.Event(), asyncio.Event(), asyncio.Event()
         self._heard = False                                # this worker's own probe came back since the listeners (re)connected: they deliver its writers' notifications
         self._probed = False                               # this worker's own notification was sent since then
         self._listeners: list[PgListener] = []
@@ -97,7 +97,7 @@ class KgWorker:
         self._wake_all()
 
     def _wake_all(self) -> None:
-        for wake in (self._wake, self._boot_wake, self._depth_wake):
+        for wake in (self._wake, self._boot_wake, self._depth_wake, self._verify_wake):
             wake.set()
 
     def _listening(self) -> bool:
@@ -230,7 +230,8 @@ class KgWorker:
         if not self._heard and not self._probed and self._listening():
             await self._probe()                        # heard at once when the listeners deliver: the wait below ends and the next one is long
         with contextlib.suppress(asyncio.TimeoutError):
-            await asyncio.wait_for(self._wake.wait(), self._idle_s(self._poll))
+            # a sweep the org lock held back is tried again at the poll: nothing announces that the other unit ended
+            await asyncio.wait_for(self._wake.wait(), self._poll if gone.held() else self._idle_s(self._poll))
         return 0
 
     async def _loop(self) -> None:
@@ -247,6 +248,7 @@ class KgWorker:
     async def _verify_loop(self) -> None:
         """The periodic verify of the enforced connectors (``net.verify_due``), in a task of its own."""
         while not self._stop.is_set():
+            self._verify_wake.clear()
             t0 = time.monotonic()
             try:
                 for org in await self._orgs():
@@ -254,7 +256,8 @@ class KgWorker:
             except Exception:
                 platform_events.emit("knowledge_graph.worker.iteration_failed", stage="verify")
                 logger.exception("kg verify iteration failed; continuing")
-            await self._rest(None, net.verify_rest(time.monotonic() - t0), self._verify_due_in)
+            # a notification (a connector newly enforced) or a lost listener ends the long rest, after the verify's own floor
+            await self._rest(self._verify_wake, net.verify_rest(time.monotonic() - t0), self._verify_due_in)
 
     async def _depth_loop(self) -> None:
         """The connectors' stored depths (``depth.run_due``), in a task of their own: a walk of a large connector takes minutes and must not hold up the drain."""

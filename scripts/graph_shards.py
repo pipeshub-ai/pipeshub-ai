@@ -32,7 +32,9 @@ SHARD_COUNT = 4
 # holds that every suite reading a graph endpoint is found by it, and tests/integration/store_lane.py runs the same set locally.
 GRAPH_NEEDS = r"NEO4J_IT_URI|ARANGO_IT_URL|NEO4J_TEST_URI|ARANGO_TEST_URL|tests\.integration\.real_graph"
 GRAPH_NOT = "ARTIFACTS_IT_STORAGE_URL|NEO4J_IT_PRESET"
-GRAPH_EXCLUDED_DIRS = ("tests/integration/gitlab_simulated", "tests/integration/graph_db/postgres", "tests/integration/kh_browse_cost")
+# graph_to_pg: the copy into PostgreSQL needs both stores and switches ArangoDB to read-only mode; graph-migrate.yml runs it.
+GRAPH_EXCLUDED_DIRS = ("tests/integration/gitlab_simulated", "tests/integration/graph_db/postgres", "tests/integration/kh_browse_cost",
+                       "tests/integration/graph_to_pg")
 
 # Test time per shard in run 48955238205 (Neo4j / ArangoDB, minutes): 19 / 18, 31 / 12, 24 / 13, 15 / 21. The 31 was test_unplaced[3] at 886 s: the statement behind it planned a walk
 # down from the App and expanded 154 million edges (`_kh_v3_row_from_app`, fixed by #7904); with that fix shard 2 is about 17 min, and the oracle file can then move there.

@@ -26,7 +26,6 @@ from app.services.graph_db.interface.graph_db_provider import (
 )
 from app.services.graph_db.postgres import access as access_sql
 from app.services.graph_db.postgres.base import (
-    _VALIDATOR,
     PgBase,
     _arango,
     _doc,
@@ -544,7 +543,7 @@ class PermissionsMixin(PgBase):
             return []
         org = current_org_id()
         for role in set(last.values()):
-            _VALIDATOR.validate_edge_update("permission", {"role": role, "updatedAtTimestamp": timestamp})
+            self._validator.validate_edge_update("permission", {"role": role, "updatedAtTimestamp": timestamp})
         rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.batch_update_team_member_roles */ UPDATE graph.edges e
             SET doc = jsonb_strip_nulls(e.doc || jsonb_build_object('role', x.role, 'updatedAtTimestamp', $4::bigint))
             FROM jsonb_to_recordset($3::jsonb) AS x("userId" text, role text)
@@ -704,14 +703,16 @@ class PermissionsMixin(PgBase):
             d, coll = _doc(row["doc"]), row["coll"]
             if coll == "records":
                 out = {"id": node_id, "name": d.get("recordName"), "nodeType": "folder" if d.get("mimeType") in folder_mime_types else "record", "subType": d.get("recordType"),
-                       "connector": d.get("connectorName"), "webUrl": shown_weburl(d), "recordType": d.get("recordType"), "indexingStatus": d.get("indexingStatus")}
+                       "connector": d.get("connectorName"), "connectorId": d.get("connectorId"), "webUrl": shown_weburl(d), "hideWeburl": d.get("hideWeburl"),
+                       "recordType": d.get("recordType"), "indexingStatus": d.get("indexingStatus")}
             elif coll == "recordGroups":
                 out = {"id": node_id, "name": d.get("groupName"), "nodeType": "recordGroup",
                        "subType": "COLLECTION" if d.get("connectorName") == "KB" else d.get("groupType") or d.get("connectorName"),
-                       "connector": d.get("connectorName"), "webUrl": shown_weburl(d), "recordType": None, "indexingStatus": None}
-            else:
-                out = {"id": node_id, "name": d.get("name"), "nodeType": "app", "subType": d.get("type"), "connector": d.get("type"), "webUrl": d.get("webUrl"),
+                       "connector": d.get("connectorName"), "connectorId": d.get("connectorId"), "webUrl": shown_weburl(d), "hideWeburl": d.get("hideWeburl"),
                        "recordType": None, "indexingStatus": None}
+            else:
+                out = {"id": node_id, "name": d.get("name"), "nodeType": "app", "subType": d.get("type"), "connector": d.get("type"), "connectorId": node_id, "webUrl": d.get("webUrl"),
+                       "hideWeburl": None, "recordType": None, "indexingStatus": None}
             out["isPlaceholder"] = node_id in checked.placeholder_ids
             out["userRole"] = await self.get_user_kb_permission(row["kb_id"], user_key, transaction=transaction) if row["kb_id"] else None
             return out
