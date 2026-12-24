@@ -302,6 +302,7 @@ class TestMergedConnectorsAreReportedForCacheInvalidation:
         asyncio.run(_run())
 
 
+@pytest.mark.usefixtures("arango_grant_locks_off")
 class TestStubEdgesMoveOntoTheLogin:
     def test_neo4j_moves_allowed_edges_skips_others_and_deletes_the_stub(self):
         async def _run() -> None:
