@@ -1376,6 +1376,163 @@ def test_lint_reads_backslash_escapes_in_an_e_string(tmp_path, sql, flagged):
 
 
 
+def test_the_migration_and_admin_urls_get_the_services_tls_note(monkeypatch, caplog):
+    import logging
+
+    from db import bootstrap_roles, tls
+
+    monkeypatch.delenv("PGSSLMODE", raising=False)
+    monkeypatch.delenv("PG_ALLOW_PLAINTEXT", raising=False)
+    # the copy in the migration image: the same file the services load, by path, without the app package
+    assert tls._module().__file__ == str(locations.BACKEND_DIR / "python" / "app" / "core" / "db" / "tls.py")
+    monkeypatch.setattr(tls._module(), "_SEEN", set())
+    monkeypatch.setenv("PG_MIGRATE_URL", "postgresql://pipeshub_migrate:pw@db.example.com/x")
+    monkeypatch.setenv("PG_ADMIN_URL", "postgresql://admin:pw@db.example.com/x?sslmode=require")
+    monkeypatch.setattr(bootstrap_roles.psycopg, "connect", lambda *a, **k: (_ for _ in ()).throw(SystemExit(9)))
+    with caplog.at_level(logging.WARNING):
+        migrate.migrate_url()
+        with pytest.raises(SystemExit):
+            bootstrap_roles.main([])
+    assert [r.getMessage().split()[0] for r in caplog.records] == ["PG_MIGRATE_URL"]
+    assert "pw" not in caplog.text and "db.example.com" not in caplog.text
+
+
+def test_the_maintenance_worker_s_jobs_url_gets_the_tls_note(monkeypatch, caplog):
+    import logging
+
+    from db import maintain, tls
+
+    monkeypatch.delenv("PGSSLMODE", raising=False)
+    monkeypatch.delenv("PG_ALLOW_PLAINTEXT", raising=False)
+    monkeypatch.setattr(tls._module(), "_SEEN", set())
+    monkeypatch.setenv("PG_JOBS_URL", "postgresql://pipeshub_jobs:pw@db.example.com/x")
+    with caplog.at_level(logging.WARNING):
+        maintain._jobs_url()
+    assert [r.getMessage().split()[0] for r in caplog.records] == ["PG_JOBS_URL"]
+
+
+def test_a_db_tool_prints_the_tls_info_lines_that_python_would_drop():
+    import subprocess
+    import sys
+
+    from db import tls
+
+    code = ("from db import tls; tls.note_plaintext('PG_ADMIN_URL', 'postgresql://a@db.example.com/x?sslmode=disable'); "
+            "import os; os.environ['PG_ALLOW_PLAINTEXT'] = '1'; tls.note_plaintext('PG_MIGRATE_URL', 'postgresql://m@db.example.com/x')")
+    env = {k: v for k, v in __import__("os").environ.items() if k not in tls._module().ENV_VARS}
+    r = subprocess.run([sys.executable, "-c", code], cwd=locations.BACKEND_DIR, env=env, capture_output=True, text=True, check=True)
+    assert "PG_ADMIN_URL connects to PostgreSQL without TLS (sslmode=disable)" in r.stderr, r.stderr
+    assert "PG_ALLOW_PLAINTEXT=1: PostgreSQL connections without TLS are allowed" in r.stderr, r.stderr
+
+
+def test_the_db_tools_read_their_urls_as_libpq_does(monkeypatch, caplog):
+    import logging
+
+    from db import tls
+
+    for var in tls._module().ENV_VARS:
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(tls._module(), "_SEEN", set())
+    # libpq reads ssl=true as sslmode=require (asyncpg would not): no warning for the migration login
+    monkeypatch.setenv("PG_MIGRATE_URL", "postgresql+psycopg://pipeshub_migrate:pw@db.example.com/x?ssl=true")
+    with caplog.at_level(logging.WARNING):
+        migrate.migrate_url()
+    assert not caplog.records, caplog.text
+
+
+@pytest.mark.parametrize(("url", "env", "want"), [
+    # libpq reads ssl=true as sslmode=require, takes PGHOST and PGSSLMODE when the URL has none, and parses the URL itself
+    ("postgresql://m@db.example.com/x?ssl=true", {}, "tls"),
+    ("postgresql+psycopg://m@db.example.com/x?sslmode=require", {}, "tls"),
+    ("postgresql://m@db.example.com/x", {}, "plaintext"),
+    ("postgresql:///x", {"PGHOST": "db.example.com"}, "plaintext"),
+    ("postgresql:///x", {}, "local"),
+    ("postgresql://m@db.example.com/x?sslmode=disable", {}, "disabled"),
+    ("postgresql://m@db.example.com/x", {"PGSSLMODE": "require"}, "tls"),
+    ("postgresql://m@localhost,db.example.com/x", {}, "plaintext"),
+    ("POSTGRESQL://m@db.example.com/x", {}, "unknown"),     # libpq refuses an upper-case scheme: say so rather than nothing
+    # unknown whatever sslmode says: SQLAlchemy joins a repeated key, libpq keeps a "#" in the value, a "%" in the host part or a
+    # query key and a service entry may point anywhere
+    ("postgresql+psycopg://m@/x?host=db.example.com&host=localhost", {}, "unknown"),
+    ("postgresql://m@db.example.com/x?sslmode=require&sslmode=disable", {}, "unknown"),
+    ("postgresql://%2Ftmp%2Cdb.example.com/x?sslmode=disable", {}, "unknown"),
+    ("postgresql://m@db.example.com/x?%73slmode=disable", {}, "unknown"),
+    ("postgresql://m@db.example.com/x?sslmode=require#f", {}, "unknown"),
+    ("\tpostgresql://m@db.example.com/x?sslmode=require", {}, "unknown"),     # a control character or edge whitespace
+    ("postgresql:///x?ho\nst=db.example.com", {}, "unknown"),
+    ("postgresql://m@db.example.com/x?sslmode=disable ", {}, "unknown"),
+    ("\ufeffpostgresql://m@db.example.com/x?sslmode=require", {}, "unknown"),
+    ("postgresql://m@db.example.com/x?sslmode=disable\ufeff", {}, "unknown"),
+    ("postgresql://m@db.example.com/x", {"PGSERVICE": "remote", "PGSSLMODE": "require"}, "unknown"),
+    # not modelled, so unknown (a warning) unless sslmode says: hostaddr pairs by position, PGHOSTADDR may point anywhere
+    ("postgresql://a@localhost,db.example.com/x?hostaddr=127.0.0.1,", {}, "unknown"),
+    ("postgresql://a@localhost,db.example.com/x?hostaddr=127.0.0.1,&sslmode=verify-full", {}, "tls"),
+    ("postgresql:///x?service=remote", {}, "unknown"),
+    ("postgresql://m@localhost/x", {"PGHOSTADDR": "10.0.0.5"}, "unknown"),
+    ("postgresql://m@localhost/x", {"PGHOSTADDR": "10.0.0.5", "PGSSLMODE": "disable"}, "disabled"),
+    ("postgresql://pipeshub_migrate:pw@postgres:5432/pipeshub?sslmode=disable", {}, "disabled"),
+    # libpq reads sslrootcert=system as its own CA store, unlike the services' drivers: the tools keep it
+    ("postgresql://m@db.example.com/x?sslmode=verify-full&sslrootcert=system", {}, "tls"),
+    ("postgresql://m@db.example.com/x?sslmode=verify-full", {"PGSSLROOTCERT": "system"}, "tls"),
+])
+def test_the_libpq_reading_of_a_url(url, env, want):
+    from db import tls
+
+    assert tls._module().state(url, env=env, driver="libpq") == want
+
+
+def test_a_quiet_answer_is_what_libpq_itself_parses():
+    """``local``, ``tls`` and ``disabled`` (the answers that do not warn) only when libpq's own parse (``conninfo_to_dict``, then
+    PGHOST and PGSSLMODE for what the URL leaves out) agrees; a service entry could say anything, so it never gets one, and a
+    control character or edge whitespace is always unknown. A URL libpq refuses never connects, so any answer is safe. A seeded loop of 1000: hypothesis is not among the db tools' test requirements."""
+    import random
+
+    from psycopg.conninfo import conninfo_to_dict
+
+    from db import tls
+
+    rnd = random.Random(0)
+    hosts = ["", "localhost", "127.0.0.1", "[::1]", "db.example.com", "db.example.com:5432", "localhost,db.example.com",
+             "db%2Eexample.com", "%2Ftmp", "x@db.example.com"]
+    params = [f"sslmode={m}" for m in ("disable", "allow", "prefer", "require")] + [
+        "host=db.example.com", "host=localhost", "host=/tmp", "service=remote", "%73slmode=disable", "sslmode=%64isable",
+        "user=app"]
+    checked = 0
+    for _ in range(1000):
+        q = rnd.sample(params, rnd.randint(0, 3)) + ([rnd.choice(params)] if rnd.random() < 0.2 else [])
+        url = (f"{rnd.choice(['postgresql', 'postgres', 'POSTGRESQL', 'postgresql+psycopg'])}://"
+               f"{rnd.choice(['', 'm@', 'm:pw@', 'm:p%40w@'])}{rnd.choice(hosts)}/x" + ("?" + "&".join(q) if q else "")
+               + rnd.choice(["", "", "", "", "#f", "#f?sslmode=require", "?sslmode=disable#"]))
+        env = {k: v for k, v in (("PGSSLMODE", rnd.choice([None, "disable", "prefer", "require"])),
+                                 ("PGHOST", rnd.choice([None, "db.example.com", "localhost"])),
+                                 ("PGSERVICE", rnd.choice([None, None, "remote"]))) if v}
+        control = edge = ""
+        if rnd.random() < 0.5:  # a control character at any place, or whitespace at both ends, in half the URLs
+            control = rnd.choice(["", "\t", "\n", "\r", "\x00", "\x7f", "\x85"])
+            edge = rnd.choice([" ", "\ufeff", "\u3000", "\xa0", "\u2028"]) if not control or rnd.random() < 0.3 else ""
+            at = rnd.randint(0, len(url))
+            url = edge + url[:at] + control + url[at:] + edge
+        got = tls._module().state(url, env=env, driver="libpq")
+        if control or edge:
+            assert got == "unknown", (url, got)
+            continue
+        try:
+            d = {k: str(v) for k, v in conninfo_to_dict(url.replace("postgresql+psycopg://", "postgresql://", 1)).items()}
+        except Exception:  # libpq refuses it, so it never connects
+            continue
+        assert got is not None, url
+        if got not in ("local", "tls", "disabled"):
+            continue
+        checked += 1
+        assert "service" not in d and "PGSERVICE" not in env, (url, env, got)
+        spec = d.get("host") or env.get("PGHOST") or ""
+        local = all(not h or h.startswith("/") or h in ("localhost", "127.0.0.1", "::1") for h in spec.split(","))
+        mode = d.get("sslmode") or env.get("PGSSLMODE") or "prefer"
+        assert {"local": local, "tls": mode in ("require", "verify-ca", "verify-full"), "disabled": mode == "disable"}[got], (
+            url, env, got, d)
+    assert checked > 40  # the grammar still reaches the quiet answers
+
+
 class _LostAtUnlock:
     """A migrate connection that is direct and takes the window lock, then is lost before the unlock."""
     class info:
