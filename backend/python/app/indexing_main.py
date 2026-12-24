@@ -4117,7 +4117,8 @@ def _start_vector_memory_guardrail(app: FastAPI, app_container: IndexingAppConta
             store=os.getenv("VECTOR_DB_TYPE", "qdrant").lower().strip() or "qdrant",
             interval_s=interval_s,
             should_run=lambda: _is_reporting_worker(app),
-            # A short report moves the layout one step toward fitting (docs/deployment/vector-storage-autotune.md).
+            # Each report moves the layout one step toward the tier QDRANT_MEMORY_LIMIT holds
+            # (docs/deployment/vector-storage-autotune.md).
             # The rebuild claim is shared, since every indexing pod runs this.
             observers=(LayoutAutotuner(logger, rebuild_gate=SharedRebuildGate(config_service)),),
         ),

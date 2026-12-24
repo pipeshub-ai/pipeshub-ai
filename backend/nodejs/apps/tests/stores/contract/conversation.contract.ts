@@ -117,6 +117,18 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(stored).to.not.have.property('people');
     });
 
+    it('appliedFilters keep whether a project chat was narrowed, either way, and say nothing when the question did not', async () => {
+      const org = fx.newId(), user = fx.newId();
+      for (const narrowed of [true, false]) {
+        const s = await open(org, user, {}, { ...userMsg('asked'), appliedFilters: { apps: [], kb: [], narrowed } });
+        const [row] = await repo.listMessages(s._id, { orgId: org });
+        expect(row!.dto.appliedFilters).to.deep.equal({ apps: [], kb: [], narrowed });
+      }
+      const s = await open(org, user, {}, { ...userMsg('asked'), appliedFilters: { apps: [], kb: [] } });
+      const [row] = await repo.listMessages(s._id, { orgId: org });
+      expect(row!.dto.appliedFilters).to.deep.equal({ apps: [], kb: [] });
+    });
+
     it('appliedFilters stored before people existed read back with exactly the stored keys', async () => {
       const org = fx.newId(), user = fx.newId();
       const s = await open(org, user, {}, userMsg('old'));
@@ -1281,7 +1293,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
       const row = (await repo.listMessageLabels(org, [a._id])).get(a._id)!;
       expect(row).to.include({ requestedBy: dana, runId: 'run-1' });
       expect(await shareOf(org, a._id)).to.deep.equal({ by: dana, scope: 'people', people: [bob] });
-      expect((await repo.findMessage(s._id, org, a._id))!.consent, 'the share is on the row as read').to.include({ ver, scope: 'people' });
+      expect(((await repo.findMessage(s._id, org, a._id)) as { consent?: object } | null)!.consent, 'the share is on the row as read').to.include({ ver, scope: 'people' });
       const marks = await repo.listShareMarks(org, [s._id]);
       expect(marks.map((m) => [m._id, m.sessionId, m.labelVer, (m.consent as { ver?: string }).ver])).to.deep.equal([[a._id, s._id, ver, ver]]);
       expect(await repo.listShareMarks(fx.newId(), [s._id]), 'another org').to.deep.equal([]);
