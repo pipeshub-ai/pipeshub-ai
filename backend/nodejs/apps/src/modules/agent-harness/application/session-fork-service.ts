@@ -14,11 +14,13 @@ import {
   ForkResult,
   foreignAnswers,
   forkTranscript,
-  shownAnswers,
+  indexesOf,
   SESSION_FORK_ARTIFACT_PAGE,
   SESSION_FORK_MAX_MESSAGES,
 } from '../domain/session-forks';
 import { SessionRole, sessionRoleOf } from '../domain/session-roles';
+import { parseSourcesGiven } from '../domain/sources-given';
+import type { LabelledTurn } from '../domain/turn-labels';
 import { WorkspaceError } from '../domain/workspace';
 import { JournalStore } from '../ports/journal-store';
 import { SessionRunLookup } from '../ports/session-erasure';
@@ -143,14 +145,38 @@ export class SessionForkService<Tx> {
         ),
       );
     }
-    const record = await store.begin(
-      key,
-      this.options.newSessionId(),
-      this.now(),
-    );
-    if (record.result) return this.replayed(request, record.result, started);
-    const forkSessionId = record.forkSessionId;
-
+    // The page's own decision, never a second one: it knows what a turn was given by the turns before it.
+    const page = await this.options.shown?.({
+      orgId: request.orgId,
+      sessionId: request.sessionId,
+      actorId: request.actorId,
+    });
+    const shown = page && indexesOf(source.messages, page.shown);
+    const unconfirmed = page && indexesOf(source.messages, page.unconfirmed);
+    const foreign =
+      request.stubOthers === true
+        ? []
+        : foreignAnswers(
+            source.messages,
+            request.actorId,
+            source.participants.ownerId,
+          );
+    // A copy is for good: neither a stub nor the answer is written for one that could not be checked. One that trying
+    // again would not settle is a stub: its label is not whole, or it was given more than it can list.
+    const notNow = (): HarnessUnavailableError =>
+      this.refused(
+        request,
+        'unavailable',
+        new HarnessUnavailableError(
+          'This conversation cannot be copied right now. Please try again in a moment.',
+        ),
+      );
+    const mayStillShow = ({ id, label }: LabelledTurn): boolean =>
+      unconfirmed?.has(id) === true &&
+      label?.complete === true &&
+      parseSourcesGiven(source.messages[Number(id)]?.fields.sourcesGiven)
+        ?.tooMany !== true;
+    if (foreign.some(mayStillShow)) throw notNow();
     const forker: CitationViewer = {
       authorization: request.authorization,
       orgId: request.orgId,
@@ -160,31 +186,12 @@ export class SessionForkService<Tx> {
         : {}),
       surface: 'conversation',
     };
-    // The page's own decision, never a second one: it knows what a turn was given by the turns before it.
-    const shownIds = await this.options.shown?.({
-      orgId: request.orgId,
-      sessionId: request.sessionId,
-      actorId: request.actorId,
-    });
-    const shown =
-      shownIds === undefined
-        ? undefined
-        : shownAnswers(source.messages, shownIds);
-    // Another participant's turn is copied only when its label passes for the
+    // Another participant's turn is copied only when the page shows it and its label passes for the
     // forker, decided now with the forker's own credential (P2.5a).
-    const labelled =
-      request.stubOthers === true
-        ? new Set<string>()
-        : await this.options.citations.passingTurns(
-            forker,
-            foreignAnswers(
-              source.messages,
-              request.actorId,
-              source.participants.ownerId,
-            ),
-          );
-    const passing = new Set(
-      [...labelled].filter((index) => shown?.has(index) ?? true),
+    const passing = await this.options.citations.passingTurns(
+      forker,
+      foreign.filter(({ id }) => shown?.has(id) ?? true),
+      notNow,
     );
     const transcript = forkTranscript(
       source.messages,
@@ -199,22 +206,25 @@ export class SessionForkService<Tx> {
       (message) => !message.foreignTurn && message.passed !== true,
     );
     const passed = transcript.filter((message) => message.passed === true);
-    const shownOwn = await this.citationCheck(viewer, own);
-    const shownPassed = await this.citationCheck(forker, passed);
-    const copies = new Map([
-      ...(await this.copyArtifacts(
-        request,
-        forkSessionId,
-        viewer,
-        refsOf(own),
-      )),
-      ...(await this.copyArtifacts(
-        request,
-        forkSessionId,
-        forker,
-        refsOf(passed),
-      )),
-    ]);
+    const shownOwn = await this.citationCheck(viewer, own, notNow);
+    const shownPassed = await this.citationCheck(forker, passed, notNow);
+    const wanted = [
+      ...(await this.shownArtifacts(viewer, refsOf(own), notNow)),
+      ...(await this.shownArtifacts(forker, refsOf(passed), notNow)),
+    ];
+    // Every check is made: only now is anything written.
+    const record = await store.begin(
+      key,
+      this.options.newSessionId(),
+      this.now(),
+    );
+    if (record.result) return this.replayed(request, record.result, started);
+    const forkSessionId = record.forkSessionId;
+    const copies = await this.copyArtifacts(
+      request,
+      forkSessionId,
+      dedupe(wanted),
+    );
     const refs = dedupe([...refsOf(own), ...refsOf(passed)]);
     const files = await this.forkWorkspace(request, role, forkSessionId);
 
@@ -336,6 +346,7 @@ export class SessionForkService<Tx> {
   private async citationCheck(
     viewer: CitationViewer | null,
     own: readonly ForkedMessage[],
+    unavailable: () => Error,
   ): Promise<(citation: ForkCitationLink) => boolean> {
     if (viewer === null) return () => true;
     const data = own.flatMap((message) =>
@@ -345,26 +356,32 @@ export class SessionForkService<Tx> {
     const access = await this.options.citations.decide(
       viewer,
       checkedSources(data),
+      unavailable,
     );
     return (citation) => access.shows(citation.data);
+  }
+
+  /** The artifacts the fork copies: all of an owner's, those the viewer can open otherwise. */
+  private async shownArtifacts(
+    viewer: CitationViewer | null,
+    refs: readonly MarkerArtifactRef[],
+    unavailable: () => Error,
+  ): Promise<readonly MarkerArtifactRef[]> {
+    if (viewer === null || refs.length === 0) return refs;
+    const access = await this.options.artifacts.decide(
+      viewer,
+      refs.map((ref) => ref.artifactId),
+      unavailable,
+    );
+    return refs.filter((ref) => access.shows(ref.artifactId));
   }
 
   private async copyArtifacts(
     request: ForkRequest,
     forkSessionId: string,
-    viewer: CitationViewer | null,
-    refs: readonly MarkerArtifactRef[],
+    wanted: readonly MarkerArtifactRef[],
   ): Promise<Map<string, ArtifactCopyRef>> {
     const copies = new Map<string, ArtifactCopyRef>();
-    if (refs.length === 0) return copies;
-    let wanted = refs;
-    if (viewer !== null) {
-      const access = await this.options.artifacts.decide(
-        viewer,
-        refs.map((ref) => ref.artifactId),
-      );
-      wanted = refs.filter((ref) => access.shows(ref.artifactId));
-    }
     if (wanted.length === 0) return copies;
     const copier = this.options.copier;
     if (copier === null) {

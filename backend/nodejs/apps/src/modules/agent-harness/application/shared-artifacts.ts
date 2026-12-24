@@ -14,7 +14,7 @@ import {
   HarnessLogger,
   silentHarnessLogger,
 } from './harness-log';
-import { CitationViewer } from './shared-citations';
+import { CitationViewer, NEVER_ASKED } from './shared-citations';
 
 type Tally = Record<'allowed' | 'denied' | 'unverifiable', number>;
 
@@ -41,6 +41,8 @@ export class SharedArtifactService {
   async decide(
     viewer: CitationViewer,
     artifactIds: Iterable<string>,
+    /** As `SharedCitationService.decide` takes it. */
+    unavailable?: () => Error,
   ): Promise<ArtifactAccess> {
     const distinct = [...new Set(artifactIds)];
     if (distinct.length === 0) return ArtifactAccess.hideAll();
@@ -63,6 +65,7 @@ export class SharedArtifactService {
           choice: 'hide_artifacts',
         }),
       );
+      if (unavailable && !NEVER_ASKED.has(reason)) throw unavailable();
       return ArtifactAccess.hideAll();
     };
     if (this.artifacts === null) return fail('not_configured');

@@ -383,6 +383,9 @@ export class FakeQuery<T> implements PromiseLike<T> {
     this.state.populate = true
     return this
   }
+  read(): this {
+    return this
+  }
   session(session: unknown): this {
     assertSessionUsable({ session })
     this.state.session = session

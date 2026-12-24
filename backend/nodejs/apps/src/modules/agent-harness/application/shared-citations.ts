@@ -56,6 +56,12 @@ const DECISION_OF: Record<SourceStatus, CitationDecision> = {
   unresolved: 'unverifiable',
 };
 
+/** Why a check asked nobody: trying again changes nothing. */
+export const NEVER_ASKED: ReadonlySet<string> = new Set([
+  'not_configured',
+  'no_credential',
+]);
+
 /** The suffix of a per-kind count field: `liveUnverifiable`, `indexedAllowed`. */
 const KIND_FIELD: Record<keyof Tally, string> = {
   allowed: 'Allowed',
@@ -92,6 +98,8 @@ export class SharedCitationService {
   async decide(
     viewer: CitationViewer,
     sources: Iterable<CheckedSource>,
+    /** Thrown instead of hiding all, where trying again may succeed: for a caller whose answer is for good. */
+    unavailable?: () => Error,
   ): Promise<CitationAccess> {
     const distinct = new Map<string, CheckedSource>();
     for (const source of sources) {
@@ -112,6 +120,7 @@ export class SharedCitationService {
           choice: 'hide_record_citations',
         }),
       );
+      if (unavailable && !NEVER_ASKED.has(statuses)) throw unavailable();
       return CitationAccess.denyRecords(true);
     }
     const decisions = new Map<string, CitationDecision>();
@@ -145,11 +154,13 @@ export class SharedCitationService {
    * source readable with the viewer's own credential, in one batch over every
    * label. Nothing is remembered between calls, so a revoked permission is
    * seen by the next one. Fails closed: when the check cannot be made no turn
-   * passes, and the failure is logged once.
+   * passes, and the failure is logged once; a caller whose answer is for good
+   * passes `unavailable`, thrown instead where trying again may succeed.
    */
   async passingTurns(
     viewer: CitationViewer,
     turns: readonly LabelledTurn[],
+    unavailable?: () => Error,
   ): Promise<Set<string>> {
     const passed = new Set<string>();
     if (turns.length === 0) return passed;
@@ -180,6 +191,7 @@ export class SharedCitationService {
             choice: 'stub_turns',
           }),
         );
+        if (unavailable && !NEVER_ASKED.has(looked)) throw unavailable();
         return passed;
       }
       statuses = looked;

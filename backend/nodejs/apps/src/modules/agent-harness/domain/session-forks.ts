@@ -63,6 +63,8 @@ export interface ForkSourceMessage {
   messageType: string;
   /** Who sent it (SS2); null: the session's owner. */
   senderId: string | null;
+  /** The agent that wrote the answer, where it is not the one whose conversation it is. */
+  respondingAgentKey?: string;
   content: string;
   /** Citations whose stored document still exists. */
   citations: ForkCitationLink[];
@@ -103,7 +105,7 @@ const stubPair = (): ForkedMessage[] =>
 /**
  * A copied message's fields. The people filter the asker chose (ids and names) stay only with the asker's own
  * copy; a turn of another participant that passes the label check is copied without them, and with its sources as
- * `sourcesOfCopy` keeps them: `agentKey` is the agent whose conversation it is.
+ * `sourcesOfCopy` keeps them, for the agent that wrote it: `agentKey` is the one whose conversation it is.
  */
 function copiedFields(
   message: ForkSourceMessage,
@@ -112,13 +114,14 @@ function copiedFields(
   agentKey: string | null,
 ): ForkedMessageFields {
   const senderId = message.senderId ?? ownerId;
+  const writer = message.respondingAgentKey ?? agentKey;
   const { appliedFilters, sourcesGiven, sourcesRead } = message.fields;
   const sources =
     senderId === forkerId
       ? undefined
       : sourcesOfCopy(
           { sourcesRead, sourcesGiven },
-          agentKey === null ? [] : [agentKey],
+          writer === null ? [] : [writer],
         );
   return {
     ...message.fields,
@@ -237,14 +240,14 @@ export function foreignAnswers(
   );
 }
 
-/** The answers the chat's page shows the forker (`shown`, by row id), by message index as `foreignAnswers` names them. */
-export function shownAnswers(
+/** Answers the chat's page names by row id (`ShownAnswers`), by message index as `foreignAnswers` names them. */
+export function indexesOf(
   messages: readonly ForkSourceMessage[],
-  shown: ReadonlySet<string>,
+  ids: ReadonlySet<string>,
 ): ReadonlySet<string> {
   return new Set(
     messages.flatMap((message, index) =>
-      message.id !== undefined && shown.has(message.id) ? [String(index)] : [],
+      message.id !== undefined && ids.has(message.id) ? [String(index)] : [],
     ),
   );
 }

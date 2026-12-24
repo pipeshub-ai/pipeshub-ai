@@ -61937,6 +61937,10 @@ paths:
             Internal server error, for example when an artifact of the conversation could not
             be copied into the fork (`Could not copy <n> artifact(s) into the fork`); no fork is
             created then.
+        '503':
+          description: |
+            The caller's access to an answer the copy would take could not be checked;
+            nothing was copied, and trying again in a moment may succeed
 
             A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
           content:
@@ -62252,7 +62256,10 @@ paths:
         '413':
           description: "`HTTP_AGENT_HARNESS_WORKSPACE_TOO_LARGE`: the workspace is too large to copy"
         '503':
-          description: The agent harness, the artifact copies or the workspace copy are not available
+          description: |
+            The agent harness, the artifact copies or the workspace copy are not available, or
+            the caller's access to another participant's answer could not be checked; nothing
+            was copied, and trying again in a moment may succeed
 
   /conversations/{conversationId}/unshare:
     post:
@@ -68190,6 +68197,10 @@ paths:
             Internal server error, for example when an artifact of the conversation could not
             be copied into the fork (`Could not copy <n> artifact(s) into the fork`); no fork is
             created then.
+        '503':
+          description: |
+            The caller's access to an answer the copy would take could not be checked;
+            nothing was copied, and trying again in a moment may succeed
 
             A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
           content:
@@ -69454,7 +69465,10 @@ paths:
         '413':
           description: "`HTTP_AGENT_HARNESS_WORKSPACE_TOO_LARGE`: the workspace is too large to copy"
         '503':
-          description: The agent harness, the artifact copies or the workspace copy are not available
+          description: |
+            The agent harness, the artifact copies or the workspace copy are not available, or
+            the caller's access to another participant's answer could not be checked; nothing
+            was copied, and trying again in a moment may succeed
 
   /agents/{agentKey}/conversations/{conversationId}:
     delete:

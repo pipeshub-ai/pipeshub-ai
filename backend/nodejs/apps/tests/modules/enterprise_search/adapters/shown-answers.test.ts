@@ -50,6 +50,8 @@ describe('the answers a copy of a chat may take', () => {
   let accessStatus: number;
   /** The places of the answers shown to `actorId`. */
   let shownTo: (actorId: string, orgId?: string) => Promise<number[]>;
+  /** Of the last such read, the answers hidden only because their access could not be checked. */
+  let unconfirmedOf: number[];
 
   beforeEach(() => {
     accessStatus = 200;
@@ -81,7 +83,8 @@ describe('the answers a copy of a chat may take', () => {
     }));
     shownTo = async (actorId, orgId = ORG) => {
       reader = actorId;
-      const shown = await answersShownTo(() => appConfig)({ orgId, sessionId: CHAT, actorId });
+      const { shown, unconfirmed } = await answersShownTo(() => appConfig)({ orgId, sessionId: CHAT, actorId });
+      unconfirmedOf = rows.filter((r) => unconfirmed.has(r._id)).map((r) => r.seq);
       return rows.filter((r) => shown.has(r._id)).map((r) => r.seq);
     };
   });
@@ -197,7 +200,14 @@ describe('the answers a copy of a chat may take', () => {
       row(2, 'bot_response', { ...NO_TOOL, citations: [cite('rec-open')], sourcesRead: read('rec-open'), sourcesGiven: read() }),
     ];
     expect(await shownTo(CAROL, OTHER_ORG)).to.deep.equal([]);
+    expect(unconfirmedOf).to.deep.equal([]);
     accessStatus = 503;
     expect(await shownTo(CAROL)).to.deep.equal([]);
+    expect(unconfirmedOf, 'trying again may show it').to.deep.equal([2]);
+    accessStatus = 200;
+    accessCheckBreakers.reset();
+    readable[CAROL] = [];
+    expect(await shownTo(CAROL)).to.deep.equal([]);
+    expect(unconfirmedOf, 'one she may not read is settled').to.deep.equal([]);
   });
 });

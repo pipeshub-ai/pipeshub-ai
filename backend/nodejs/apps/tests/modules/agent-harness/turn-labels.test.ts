@@ -133,6 +133,12 @@ describe('agent-harness: turn labels (P2.5a)', () => {
         expect(warned).to.have.length(1);
         expect(warned[0]![1]).to.equal('turn_labels.access_check_failed');
         expect(warned[0]![2]).to.include({ reason, choice: 'stub_turns' });
+        // A caller whose answer is for good is told, but only where trying again may succeed.
+        const told = await new SharedCitationService(authority).passingTurns(viewer, turns, () => new Error('not now')).then(
+          () => 'stubs',
+          (error: Error) => error.message,
+        );
+        expect(told, reason).to.equal(reason === 'unavailable' ? 'not now' : 'stubs');
       }
     });
 
