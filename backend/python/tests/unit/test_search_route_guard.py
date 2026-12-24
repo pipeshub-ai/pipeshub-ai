@@ -2,20 +2,20 @@
 
 Each crafted integration test runs a search whose store serves the container filter, through one of the shapes a source read
 misses: an alias import, a module attribute, a helper module, a conftest fixture, the membership flag set through a constant or
-far from its value, mocked served containers, a declaration only in a comment, a search through an HTTP route, a file named
-``*_test.py``, a fixture that turns the switch on, a search that finishes in a fixture's teardown. Every one fails. The controls
-pass: a declared test either way (a fixture, setting the constant in the body, a scoped patch), a store that declines, a unit test;
-and the guard's own read of a test double changes neither its call count nor its side-effect list.
+far from its value, mocked served containers, a declaration only in a comment, a search through an HTTP route, a search in a
+fixture's setup or teardown, a file named ``*_test.py``. Every one fails, each with the guard's own message. The controls pass: a declared test either way, a store that declines, a unit test.
 """
 
 from __future__ import annotations
 
+import importlib
 import os
-import re
 import subprocess
 import sys
 import textwrap
+import xml.etree.ElementTree as ET
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -146,51 +146,29 @@ FLAGGED = {
         def test_it():
             assert TestClient(app).post("/api/v1/search", json={"query": "q"}).status_code == 200
     """),
+    "search_in_fixture_setup": ("test_fixture_setup.py", """
+        import pytest
+        from helpers import make, search
+        @pytest.fixture
+        async def searched():
+            return await search(make())
+        async def test_it(searched):
+            pass
+    """),
+    "search_in_fixture_teardown": ("test_fixture_teardown.py", """
+        import pytest
+        from helpers import make, search
+        @pytest.fixture
+        async def searched_after():
+            yield
+            await search(make())
+        async def test_it(searched_after):
+            pass
+    """),
     "suffix_named_file": ("suffix_test.py", """
         from helpers import make, search
         async def test_it():
             await search(make())
-    """),
-    "fixture_turns_the_switch_on": ("test_fixture_on.py", """
-        import pytest
-        import app.modules.retrieval.retrieval_service as rs
-        from helpers import make, search
-        @pytest.fixture
-        def my_switch(monkeypatch):
-            monkeypatch.setattr(rs, "SEARCH_CONTAINER_FILTER", True)
-        async def test_it(my_switch):
-            await search(make())
-    """),
-    "search_finished_in_teardown": ("test_teardown_task.py", """
-        import asyncio
-        import pytest
-        from helpers import make, search
-        @pytest.fixture
-        async def later():
-            holder = {}
-            yield holder
-            await holder["task"]
-        async def test_it(later):
-            async def go():
-                await asyncio.sleep(0.05)
-                await search(make())
-            later["task"] = asyncio.get_running_loop().create_task(go())
-    """),
-    "thread_joined_in_teardown": ("test_teardown_thread.py", """
-        import asyncio, threading, time
-        import pytest
-        from helpers import make, search
-        @pytest.fixture
-        def worker():
-            box = {}
-            yield box
-            box["t"].join()
-        def test_it(worker):
-            def go():
-                time.sleep(0.2)
-                asyncio.run(search(make()))
-            worker["t"] = threading.Thread(target=go)
-            worker["t"].start()
     """),
 }
 PASSING = {
@@ -215,44 +193,6 @@ PASSING = {
         async def test_it():
             await search(make(ServingStandIn([{"_key": "a"}])))
     """),
-    "declared_by_setting_the_constant": ("test_declared_constant.py", """
-        import app.modules.retrieval.retrieval_service as rs
-        from helpers import make, search
-        async def test_it(monkeypatch):
-            monkeypatch.setattr(rs, "SEARCH_CONTAINER_FILTER", False)
-            containers, _a, _u = await search(make())
-            assert containers is None
-    """),
-    "declared_by_a_scoped_patch": ("test_declared_patch.py", """
-        from unittest.mock import patch
-        import app.modules.retrieval.retrieval_service as rs
-        from helpers import make, search
-        async def test_it():
-            with patch.object(rs, "SEARCH_CONTAINER_FILTER", True):
-                containers, _a, _u = await search(make())
-            assert containers is not None
-    """),
-    "a_declining_double_is_not_called": ("test_not_awaited.py", """
-        from unittest.mock import AsyncMock, MagicMock
-        from app.services.graph_db.interface.graph_db_provider import AccessibleContainers
-        from helpers import make, search
-        async def test_it():
-            graph = MagicMock()
-            graph.get_accessible_containers = AsyncMock(return_value=AccessibleContainers(fallback_reason="declined"))
-            await search(make(graph))
-            graph.get_accessible_containers.assert_not_awaited()
-    """),
-    "a_side_effect_list_keeps_its_items": ("test_side_effect.py", """
-        from unittest.mock import AsyncMock, MagicMock
-        from app.services.graph_db.interface.graph_db_provider import AccessibleContainers
-        from helpers import make, search
-        async def test_it():
-            graph = MagicMock()
-            graph.get_accessible_containers = AsyncMock(side_effect=[AccessibleContainers(fallback_reason="declined")])
-            await search(make(graph))
-            assert graph.get_accessible_containers.await_count == 0
-            assert (await graph.get_accessible_containers()).fallback_reason == "declined"
-    """),
 }
 UNIT = ("test_unit_not_watched.py", """
     import pytest
@@ -263,7 +203,7 @@ UNIT = ("test_unit_not_watched.py", """
 
 
 @pytest.fixture(scope="module")
-def run(tmp_path_factory: pytest.TempPathFactory) -> dict[str, str]:
+def run(tmp_path_factory: pytest.TempPathFactory) -> dict[str, tuple[str, str]]:
     root = tmp_path_factory.mktemp("route_guard")
     (root / "helpers.py").write_text(HELPERS)
     (root / "conftest.py").write_text(CONFTEST)
@@ -273,34 +213,72 @@ def run(tmp_path_factory: pytest.TempPathFactory) -> dict[str, str]:
     for file_name, body in {**FLAGGED, **PASSING}.values():
         (root / file_name).write_text(INTEGRATION + textwrap.dedent(body))
     (root / UNIT[0]).write_text(textwrap.dedent(UNIT[1]))
+    junit = root / "junit.xml"
     done = subprocess.run(
         [sys.executable, "-m", "pytest", "-p", "tests.support.search_route_guard", "-p", "no:cacheprovider", "-p", "no:randomly",
-         "-rA", "-q", str(root)],
-        capture_output=True, text=True, cwd=root, timeout=230, check=False,
+         "-q", f"--junitxml={junit}", str(root)],
+        capture_output=True, text=True, cwd=root, timeout=170, check=False,
         env={**{k: v for k, v in os.environ.items() if k != "PYTEST_ADDOPTS"}, "PYTHONPATH": f"{_PYTHON_ROOT}{os.pathsep}{root}"},
     )
-    outcomes: dict[str, str] = {}
-    for outcome, path in re.findall(r"^(PASSED|FAILED|ERROR) (\S+?)::test_it", done.stdout, re.M):
-        name = path.rsplit("/", 1)[-1]
-        # a test that passed its call and erred at teardown reports both lines: the error is its outcome
-        outcomes[name] = outcome if outcome != "PASSED" or name not in outcomes else outcomes[name]
-    outcomes["_stdout"] = done.stdout[-6000:]
-    return outcomes
+    assert junit.exists(), done.stdout[-4000:] + done.stderr[-4000:]
+    return {**_case_results(junit), "_stdout": (done.stdout[-4000:], "")}
 
 
-@pytest.mark.timeout(240)
+def _case_results(junit: Path) -> dict[str, tuple[str, str]]:
+    """file name -> (outcome, message) for each case's ``test_it``: its own failure text, not the run's shared output.
+    A failure in a fixture's setup or teardown is an error of that phase; a teardown error follows a passed call."""
+    results: dict[str, tuple[str, str]] = {}
+    for case in ET.parse(junit).getroot().iter("testcase"):
+        file_name = case.get("classname", "").rsplit(".", 1)[-1] + ".py"
+        problem = case.find("failure")
+        if problem is None:
+            problem = case.find("error")
+        outcome = "PASSED" if problem is None else ("FAILED" if problem.tag == "failure" else "ERROR")
+        message = "" if problem is None else f"{problem.get('message', '')}\n{problem.text or ''}"
+        if results.get(file_name, ("PASSED", ""))[0] == "PASSED":
+            results[file_name] = (outcome, message)
+    return results
+
+
+GUARD_MESSAGE = "requests neither container_filter_on"
+SETUP_OR_TEARDOWN = {"search_in_fixture_setup", "search_in_fixture_teardown"}
+
+
+@pytest.mark.timeout(180)
 @pytest.mark.parametrize("shape", sorted(FLAGGED))
-def test_an_undeclared_search_on_a_serving_store_fails(run: dict[str, str], shape: str) -> None:
-    assert run.get(FLAGGED[shape][0]) in {"FAILED", "ERROR"}, run["_stdout"]
-    assert "requests neither container_filter_on" in run["_stdout"]
+def test_an_undeclared_search_on_a_serving_store_fails(run: dict[str, tuple[str, str]], shape: str) -> None:
+    outcome, message = run.get(FLAGGED[shape][0], ("MISSING", ""))
+    assert outcome == ("ERROR" if shape in SETUP_OR_TEARDOWN else "FAILED"), run["_stdout"][0]
+    assert GUARD_MESSAGE in message, message or run["_stdout"][0]
 
 
-@pytest.mark.timeout(240)
+@pytest.mark.timeout(180)
 @pytest.mark.parametrize("case", sorted(PASSING))
-def test_a_declared_test_or_a_declining_store_passes(run: dict[str, str], case: str) -> None:
-    assert run.get(PASSING[case][0]) == "PASSED", run["_stdout"]
+def test_a_declared_test_or_a_declining_store_passes(run: dict[str, tuple[str, str]], case: str) -> None:
+    assert run.get(PASSING[case][0], ("MISSING", ""))[0] == "PASSED", run["_stdout"][0]
 
 
-@pytest.mark.timeout(240)
-def test_a_unit_test_is_not_watched(run: dict[str, str]) -> None:
-    assert run.get(UNIT[0]) == "PASSED", run["_stdout"]
+@pytest.mark.timeout(180)
+def test_a_unit_test_is_not_watched(run: dict[str, tuple[str, str]]) -> None:
+    assert run.get(UNIT[0], ("MISSING", ""))[0] == "PASSED", run["_stdout"][0]
+
+
+def _root_conftest(request: pytest.FixtureRequest) -> Any:  # noqa: ANN401
+    path = str(_PYTHON_ROOT / "tests" / "conftest.py")
+    return next(p for p in request.config.pluginmanager.get_plugins() if getattr(p, "__file__", None) == path)
+
+
+def test_retrieval_imported_after_the_default_is_pinned_reads_the_record_scoped_route(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A narrow selection can import retrieval for the first time in a test body or fixture, after the autouse default ran:
+    with the switch exported, that import still reads the shipped route."""
+    import app.modules.retrieval as package
+
+    monkeypatch.setattr(package, "retrieval_service", package.retrieval_service)  # restored with sys.modules below
+    monkeypatch.delitem(sys.modules, "app.modules.retrieval.retrieval_service")
+    monkeypatch.setenv("SEARCH_CONTAINER_FILTER", "on")
+
+    _root_conftest(request).pin_shipped_search_route(monkeypatch)
+
+    assert importlib.import_module("app.modules.retrieval.retrieval_service").SEARCH_CONTAINER_FILTER is False

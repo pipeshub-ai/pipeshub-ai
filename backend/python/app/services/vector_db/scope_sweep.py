@@ -5,12 +5,16 @@ For each connector that has something to do, in this order, each step on its own
 1. **Recover** the writes whose lease ran out (`structure_generation.recover_expired_writes`): their roots are registered, or the connector is marked
    for a full pass.
 2. **Rewrite** the pending roots (`ScopeRewriteJob`). A connector another rewriter holds is skipped for this pass.
-3. **Full pass** for a connector that is still not current after that (the change reached more than subtrees, or recovery marked it) and that an
-   operator has back-filled before: `FULL_PASS_PAGES` pages of the back-fill, resumed by the next pass. A connector nobody ever back-filled is
-   reported, not started.
+3. **Full pass** for a connector that is still not current after that: never back-filled (a new connector, or an install from before the fields
+   were on by default), or a change reached more than subtrees, or recovery marked it. Pages of the back-fill, `FULL_PASS_PAGES` at a time, for
+   at most `FULL_PASS_SECONDS` per connector per pass, resumed by the next pass. Its stamps are not read until it finishes, so a search or count
+   meanwhile takes the graph path: the back-fill only ever adds to what is already served.
+4. **Documents** of a current connector's record index that carry no stamp of this version and generation (inserted while the connector
+   changed or had a root pending, `record_index.backfill`): up to `DOCUMENTS_PER_PASS` of them stamped under the connector's lease. Until then
+   they are undecided, which the graph admits, never hidden.
 
-A connector that fails is recorded on its app document (`SWEEP_KEY`: failures, the error, when to try again) and retried after a wait that doubles
-up to an hour; the others go on. A failure never reaches the caller and never touches a sync: nothing here runs in a sync, and a connector that
+A connector that fails, in any step, is recorded on its app document (`SWEEP_KEY`: failures, the error, when to try again) and not tried again until
+a wait that doubles up to an hour has passed; the others go on. A failure never reaches the caller and never touches a sync: nothing here runs in a sync, and a connector that
 fails for ever costs one attempt an hour and shows in the operator view (`scope_view`). `sweep_forever` is the loop the indexing service runs (when the
 scope fields are on) and the command runs with `--interval`; several replicas may run it, since every step is a compare-and-set or under the connector's lease.
 """
@@ -29,6 +33,11 @@ from app.core.org_context import for_org
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from app.services.permissions.currency import app_is_current
 from app.services.permissions.pending import PendingUnreadable, parse
+from app.services.permissions.rewrite_lease import RewriteLease
+from app.services.permissions.scope_fields import (
+    SCOPE_FIELDS_VERSION,
+    current_scope_generation,
+)
 from app.services.permissions.structure_generation import (
     OPEN_WRITES_KEY,
     PENDING_KEY,
@@ -40,10 +49,12 @@ from app.services.permissions.structure_generation import (
 from app.services.vector_db.scope_backfill import (
     BACKFILL_KEYS,
     DONE,
+    RUNNING,
     ConnectorBusy,
     ScopeBackfill,
 )
 from app.services.vector_db.scope_rewrite import ScopeRewriteJob
+from app.services.vector_db.scope_steps import NO_STEPS, ScopeSteps
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Collection, Iterable
@@ -51,11 +62,15 @@ if TYPE_CHECKING:
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
     from app.services.vector_db.interface.vector_db import IVectorDBService
     from app.services.vector_db.membership import CollectionLocator
+    from app.utils.loop_share import LoopShare
 
 SWEEP_KEY = "scopeSweepState"
 BACKOFF_FIRST_SECONDS = 60
 BACKOFF_MAX_SECONDS = 3600
-FULL_PASS_PAGES = 5  # back-fill pages per connector per pass; the next pass resumes
+FULL_PASS_PAGES = 5  # back-fill pages per call; a pass calls again until its time is up
+FULL_PASS_SECONDS = 60.0  # back-fill time per connector per pass; the next pass resumes
+DOCUMENTS_PER_PASS = 2_000  # record index documents stamped per connector per pass
+DOCUMENTS_PER_BATCH = 200  # between two batches the sweep yields to indexing
 
 
 @dataclass(frozen=True)
@@ -78,8 +93,8 @@ def read_state(raw: object) -> SweepState:
 class SweepRow:
     connector_id: str
     #: "idle", "done" (rewritten), "recovered", "busy", "changed", "full_pass" (a pass ran and finished), "full_pass_running" (it resumes next time),
-    #: "deleting" (left to the delete), "open_write" (a write that opened the connector is still inside its lease), "open_write_unleased", "writes_unreadable" and "needs_full_pass"
-    #: (never back-filled: the operator has to act), "waiting" (backing off after a failure), "failed"
+    #: "deleting" (left to the delete), "open_write" (a write that opened the connector is still inside its lease), "open_write_unleased", "writes_unreadable" (the operator
+    #: has to act), "documents" (record index documents were stamped), "waiting" (backing off after a failure), "failed"
     action: str
     detail: str = ""
 
@@ -87,11 +102,17 @@ class SweepRow:
 class ScopeSweep:
     def __init__(self, graph_provider: IGraphDBProvider, vector_db: IVectorDBService, locator: CollectionLocator, *,
                  logger: logging.Logger | None = None, clock: Callable[[], float] | None = None,
-                 full_pass_pages: int = FULL_PASS_PAGES) -> None:
+                 full_pass_pages: int = FULL_PASS_PAGES, full_pass_seconds: float = FULL_PASS_SECONDS,
+                 monotonic: Callable[[], float] = time.monotonic, steps: ScopeSteps = NO_STEPS, pacer: LoopShare | None = None) -> None:
         self._graph, self._injected, self._clock, self._pages = graph_provider, clock, clock or time.time, full_pass_pages
+        self._seconds, self._monotonic = full_pass_seconds, monotonic
+        self._index = vector_db.record_index() if callable(getattr(vector_db, "record_index", None)) else None
         self._log = logger or logging.getLogger(__name__)
-        self._job = ScopeRewriteJob(graph_provider, vector_db, locator, logger=self._log, clock=self._clock)
-        self._backfill = ScopeBackfill(graph_provider, vector_db, locator, self._log, clock=self._clock)
+        self._job = ScopeRewriteJob(graph_provider, vector_db, locator, logger=self._log, clock=self._clock, steps=steps)
+        self._backfill = ScopeBackfill(graph_provider, vector_db, locator, self._log, clock=self._clock, steps=steps, pacer=pacer)
+        # In the indexing service the sweep shares the loop that runs every in-flight record: between pages, batches and connectors
+        # it yields, and holds back while that loop is busy.
+        self._pacer = pacer
 
     async def run_once(self, org_id: str, connectors: Collection[str] | None = None) -> list[SweepRow]:
         """Sweep the organisation's connectors (or only ``connectors``). Raises only when the connectors cannot be listed."""
@@ -102,6 +123,8 @@ class ScopeSweep:
                 connector_id = str(app.get("_key") or app.get("id"))
                 if connectors is None or connector_id in connectors:
                     rows.append(await self._one(org_id, connector_id))
+                    if self._pacer is not None:
+                        await self._pacer.pause()
             return rows
 
     async def _one(self, org_id: str, connector_id: str) -> SweepRow:
@@ -110,23 +133,26 @@ class ScopeSweep:
             if app.get("status") == APP_STATUS_DELETING:      # the delete owns its records and the app document: nothing here writes to either
                 return SweepRow(connector_id, "deleting")
             state = read_state(app.get(SWEEP_KEY))
-            if not self._has_work(app):
-                if state.failures or state.error:      # whatever failed is no longer there: stop showing it
-                    await self._record(connector_id, None)
-                return SweepRow(connector_id, "idle")
+            # Whichever step failed, the record index documents' included: a connector with nothing else left would otherwise be tried
+            # again every pass. Asking first whether documents are left would read the index the wait is keeping this pass away from.
             if state.retry_at > self._clock():
                 return SweepRow(connector_id, "waiting", f"{state.failures} failure(s), next try in {int(state.retry_at - self._clock())} s: {state.error}")
-            row = await self._work(org_id, connector_id)
-            if row.action in ("done", "recovered", "full_pass", "idle") and (state.failures or state.error):
-                await self._record(connector_id, None)
+            work = self._has_work(app)
+            row = await self._work(org_id, connector_id) if work else SweepRow(connector_id, "idle")
+            if row.action in ("done", "recovered", "full_pass", "idle"):
+                stamped = await self._documents(org_id, connector_id)
+                if stamped:
+                    row = SweepRow(connector_id, "documents" if row.action == "idle" else row.action, f"{stamped} record index document(s) stamped")
+                if state.failures or state.error:      # whatever failed is no longer there: stop showing it
+                    await self._record(connector_id, None)
             return row
         except Exception as exc:      # one connector's failure never stops the others
             return await self._failed(connector_id, exc)
 
     @staticmethod
     def _has_work(app: dict[str, Any]) -> bool:
-        """Roots to rewrite, writes that opened the connector, or a connector that was once current (an operator ran the back-fill) and is not."""
-        return bool(app.get(PENDING_KEY) or app.get(OPEN_WRITES_KEY) or (app.get(BACKFILL_KEYS["state"]) is not None and not app_is_current(app)))
+        """Roots to rewrite, writes that opened the connector, or a connector that is not current (never back-filled included)."""
+        return bool(app.get(PENDING_KEY) or app.get(OPEN_WRITES_KEY) or not app_is_current(app))
 
     async def _work(self, org_id: str, connector_id: str) -> SweepRow:
         try:
@@ -158,15 +184,40 @@ class ScopeSweep:
             if unleased > 0:
                 return SweepRow(connector_id, "open_write_unleased", f"{unleased} write(s) have no lease to run out: run the back-fill with --close-open-mark once none is running")
             return SweepRow(connector_id, "open_write", "waiting for a write that opened the connector, or for its lease to run out")
-        if app.get(BACKFILL_KEYS["state"]) is None:      # never back-filled: not started uninvited
-            return SweepRow(connector_id, "needs_full_pass", "the connector was never back-filled: run the back-fill on it once")
         return await self._full_pass(org_id, connector_id)
 
-    async def _full_pass(self, org_id: str, connector_id: str) -> SweepRow:
+    async def _documents(self, org_id: str, connector_id: str) -> int:
+        """Stamp the record index documents of a current connector that carry no stamp of this version and generation; how many were stamped."""
+        if self._index is None or not app_is_current(await self._app(connector_id)):
+            return 0
+        ids = await self._index.unstamped_ids(org_id, connector_id, version=SCOPE_FIELDS_VERSION, generation=current_scope_generation(),
+                                              limit=DOCUMENTS_PER_PASS)
+        if not ids:
+            return 0
+        lease = RewriteLease(self._graph, connector_id, clock=self._clock)
+        if not await lease.acquire():
+            return 0      # a rewrite or back-fill holds it; the next pass comes back
+        self._job.attach(lease)
+        written = 0
         try:
-            progress = await self._backfill.run_connector(org_id, connector_id, max_pages=self._pages)
-        except ConnectorBusy:
-            return SweepRow(connector_id, "busy")
+            for start in range(0, len(ids), DOCUMENTS_PER_BATCH):
+                if start and self._pacer is not None:
+                    await self._pacer.pause()
+                written += (await self._job.stamp_index(org_id, connector_id, ids[start:start + DOCUMENTS_PER_BATCH])).written
+        finally:
+            self._job.attach(None)
+            await lease.release()
+        return written
+
+    async def _full_pass(self, org_id: str, connector_id: str) -> SweepRow:
+        started = self._monotonic()
+        while True:
+            try:
+                progress = await self._backfill.run_connector(org_id, connector_id, max_pages=self._pages)
+            except ConnectorBusy:
+                return SweepRow(connector_id, "busy")
+            if progress.state != RUNNING or self._monotonic() - started >= self._seconds:
+                break
         if progress.state == DONE:
             return SweepRow(connector_id, "full_pass", f"{progress.records} record(s), {progress.stale} on the stale marker")
         if progress.state == "failed":

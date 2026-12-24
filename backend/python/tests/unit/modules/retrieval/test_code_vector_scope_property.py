@@ -18,7 +18,12 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 import app.modules.retrieval.retrieval_service as mod
-from tests.unit.modules.retrieval.test_code_vector_scope import _point, _service, _Store
+from tests.unit.modules.retrieval.test_code_vector_scope import (
+    _every_search_asked_for_containers,  # noqa: F401  (autouse: each arm must reach the route it names)
+    _point,
+    _service,
+    _Store,
+)
 from tests.unit.modules.retrieval.test_narrow_access_fallback import (
     APPS,
     ORG,
@@ -29,6 +34,8 @@ from tests.unit.modules.retrieval.test_narrow_access_fallback import (
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
+# The container arm needs the container filter on: the imported helpers do not bring the other module's marks with them.
+pytestmark = pytest.mark.usefixtures("container_filter_on")
 SEED = int(os.environ.get("CODE_VECTOR_SCOPE_SEED") or random.SystemRandom().randrange(1 << 30))
 print(f"CODE_VECTOR_SCOPE_SEED={SEED}")
 NON_CODE_TYPES = ["text", "table_row", "image", "table", "sql_table", "sql_view", "record_summary", None]      # None: written before block types
