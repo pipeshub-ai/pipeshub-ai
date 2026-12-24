@@ -1830,7 +1830,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
       blockId: 'blk-1',
       span: { start: 4, end: 19 },
       quote: { exact: 'ships in May', prefix: 'The plan ', suffix: '.' },
-      blockHash: 'sha256-9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08',
+      blockHash: 'sha256-n4bQgYhMfWWaL+qgxVrQFaO/TxsrC4Is0V1sFbDwCgg=',
       quoteHash: 'sha256-n4bQgYhMfWWaL+qgxVrQFaO/TxsrC4Is0V1sFbDwCgg=',
       recordHash: 'md5-1B2M2Y8AsgTpgAmY7PhCfg==',
       fetchedAt: '2026-12-15T10:00:00.000Z',
@@ -1863,7 +1863,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
       const { quote, ...refs } = { ...VERIFICATION_FIELDS, sourceKind: 'chat' };
       await repo.createCitations([
         // A writer that sends the chat's text anyway: none of it is kept; ' Chat ' is the chat kind.
-        { id: chat, content: 'SECRET A', chunkIndex: 0, citationType: 't', metadata: { ...meta, ...VERIFICATION_FIELDS, sourceKind: ' Chat ', blockText: 'SECRET A' } },
+        { id: chat, content: 'SECRET A', chunkIndex: 0, citationType: 't', metadata: { ...meta, ...VERIFICATION_FIELDS, sourceKind: ' Chat ', blockText: 'SECRET A', webUrl: 'https://x.test/c#:~:text=SECRET%20A' } },
         // What CIT-1b writes: references and hashes, no name and no text.
         { id: textFree, content: '', chunkIndex: 1, citationType: 't', metadata: { ...meta, recordName: '', sourceKind: 'chat', blockId: 'pv-1', span: { start: 0, end: 7 }, quoteHash: VERIFICATION_FIELDS.quoteHash } },
         { id: record, content: 'kept', chunkIndex: 2, citationType: 't', metadata: { ...meta, ...VERIFICATION_FIELDS, blockText: 'kept' } },
@@ -1872,7 +1872,8 @@ export function describeConversationContract(fx: ConversationFixture): void {
       const row = (id: string) => rows.find((r) => r._id === id)!;
       for (const id of [chat, textFree]) {
         expect(row(id).content, id).to.equal('');
-        expect(row(id).metadata).to.not.have.any.keys('quote', 'blockText', 'recordName');
+        // CIT-08: nor a link whose text fragment spells the words.
+        expect(row(id).metadata).to.not.have.any.keys('quote', 'blockText', 'recordName', 'webUrl');
         expect(row(id).metadata.sourceKind).to.equal('chat');
       }
       for (const [k, v] of Object.entries(refs)) expect(row(chat).metadata[k], k).to.deep.equal(v);
@@ -3437,8 +3438,10 @@ export function describeConversationContract(fx: ConversationFixture): void {
         [{ sessionId: own._id, shared: false }, { sessionId: shared._id, shared: true }].sort((a, b) => a.sessionId.localeCompare(b.sessionId)),
       );
       expect(await repo.listOwnedForHandover(fx.newId(), user)).to.deep.equal([]);
-      expect(await repo.transferOwners(org, [shared._id], reader, admin)).to.equal(0);
-      expect(await repo.transferOwners(org, [shared._id, 'bad'], user, admin)).to.equal(1);
+      expect(await repo.transferOwners(org, [shared._id], reader, admin)).to.deep.equal([]);
+      expect(await repo.transferOwners(org, [shared._id, 'bad'], user, admin)).to.deep.equal([shared._id]);
+      // Moved already: a second transfer names none, so its caller retires and journals nothing again.
+      expect(await repo.transferOwners(org, [shared._id], user, admin)).to.deep.equal([]);
       const moved = await repo.findById(shared._id);
       expect(moved).to.include({ userId: admin, initiator: admin });
       expect((moved!.sharedWith ?? []).map((m) => m.userId)).to.deep.equal([reader]);

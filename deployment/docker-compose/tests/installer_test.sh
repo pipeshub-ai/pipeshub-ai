@@ -653,8 +653,9 @@ _d3="$(sh "$_digest_sh" "$TMP_ROOT/digest-copy" 2>/dev/null)"
 _mdf="$REPO_ROOT/backend/db/Dockerfile"
 _final="$(awk '/^FROM /{n++} n==2' "$_mdf")"
 check "the migration Dockerfile's first stage is the source the installer exports" "$(awk '/^FROM /{print; exit}' "$_mdf")" "FROM scratch AS source"
-check_exact "the source stage copies backend/db and edition.py under /app" \
-  "$(awk '/^FROM /{n++} n==1 && /^COPY /' "$_mdf")" "$(printf '%s\n' 'COPY backend/db /app/db' 'COPY backend/python/app/edition.py /app/python/app/edition.py')"
+check_exact "the source stage copies backend/db, edition.py and the services' TLS note under /app" \
+  "$(awk '/^FROM /{n++} n==1 && /^COPY /' "$_mdf")" "$(printf '%s\n' 'COPY backend/db /app/db' 'COPY backend/python/app/edition.py /app/python/app/edition.py' \
+    'COPY backend/python/app/core/db/tls.py /app/python/app/core/db/tls.py')"
 check_exact "the image takes /app from that stage, and nothing else from the context but the lock file it installs" \
   "$(grep '^COPY ' <<<"$_final")" "$(printf '%s\n' 'COPY backend/db/requirements.lock /tmp/requirements.lock' 'COPY --from=source /app /app')"
 check "and stamps it with the installer's script before anything else writes to /app" \

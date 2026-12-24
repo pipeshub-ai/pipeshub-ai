@@ -9,6 +9,8 @@ FROM scratch AS source
 COPY backend/db /app/db
 # The extra-migration-locations list is read from here by file path (see db/locations.py).
 COPY backend/python/app/edition.py /app/python/app/edition.py
+# The TLS note for PG_MIGRATE_URL and PG_ADMIN_URL is read from here by file path (see db/tls.py).
+COPY backend/python/app/core/db/tls.py /app/python/app/core/db/tls.py
 
 FROM python:3.12-slim@sha256:f77ac9e44ae96ef2c90b8053ea08c31f8be030f824196b0ae4db6d462c84e51f
 

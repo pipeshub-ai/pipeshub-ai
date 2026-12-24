@@ -1038,7 +1038,7 @@ components:
           $ref: '#/components/schemas/LicenseStatus'
     LicenseSubscription:
       type: object
-      required: [status, plan, seats, currentPeriodEnd, cancelAtPeriodEnd, licenseExpiresAt]
+      required: [status, plan, seats, currentPeriodEnd, cancelAtPeriodEnd, renewalSeats, licenseExpiresAt]
       additionalProperties: false
       description: The purchased subscription as the billing service has it. The key itself is never answered.
       properties:
@@ -1057,6 +1057,10 @@ components:
           description: When Stripe next charges; with `cancelAtPeriodEnd`, when the subscription ends.
         cancelAtPeriodEnd:
           type: boolean
+        renewalSeats:
+          type: integer
+          nullable: true
+          description: The lower seat count that starts at `currentPeriodEnd`; null while no decrease is waiting.
         licenseExpiresAt:
           type: string
           format: date-time
@@ -1078,7 +1082,7 @@ components:
         permissionSync:
           type: object
           nullable: true
-          description: What the connectors are told. Null while no license has ever started here, which they read as allowed.
+          description: What the connectors are told. Null only until the first license check, moments after the first start.
           additionalProperties: false
           required: [allowed, until, status]
           properties:
@@ -1097,7 +1101,7 @@ components:
         upgradeGrace:
           type: object
           nullable: true
-          description: Set once license enforcement is on. When the upgrade grace ends (null when none is given), and whether the installation was using licensed features at the upgrade (null until the connectors report).
+          description: Null until the first license check. When the upgrade grace ends (null when none is given), and whether the installation was using licensed features at the upgrade (null until the connectors report).
           additionalProperties: false
           required: [endsAt, affected]
           properties:
@@ -1109,8 +1113,9 @@ components:
           description: |
             Null when nothing limits seats: no license in force, or unlimited seats. Seats are held by every
             account that is not removed, invited ones included; service accounts hold none. Once the count goes
-            above the seats, admins are warned for 14 days; after that new users are refused (those already here
-            keep working) until the count is back within the license, which clears `overSince`.
+            above the seats, admins are warned for 14 days; after that new users are refused and the paid
+            features stop (people already here keep working) until the count is back within the license, which
+            clears `overSince`. Permission sync goes on while the upgrade grace runs (`upgradeGrace`).
           additionalProperties: false
           required: [seats, used, over, overSince, refuseFrom, daysLeft, refusing]
           properties:
@@ -1118,9 +1123,9 @@ components:
             used: { type: integer, description: Accounts holding a seat now. }
             over: { type: integer, description: How many `used` is above `seats`; 0 when within. }
             overSince: { type: string, format: date-time, nullable: true, description: When the count first went above the seats; null when within. }
-            refuseFrom: { type: string, format: date-time, nullable: true, description: 'When new users start being refused, 14 days after `overSince`.' }
+            refuseFrom: { type: string, format: date-time, nullable: true, description: 'When new users start being refused and the paid features stop, 14 days after `overSince`.' }
             daysLeft: { type: integer, nullable: true, description: 'Whole days left before refusal, rounded up; 0 once refusing, null when within.' }
-            refusing: { type: boolean, description: New users are refused now. }
+            refusing: { type: boolean, description: New users are refused and the paid features are off now. }
     DataExplorerStatus:
       type: object
       required: [enabled, reasons, session, limits]
@@ -5508,8 +5513,9 @@ components:
             - `otp`: One-time password via email (6-digit, expires in 10 minutes)
             - `google`: Google OAuth 2.0
             - `microsoft`: Microsoft OAuth 2.0
-            - `samlSso`: SAML single sign-on, offered only while the install's license key covers
-              SSO. It signs in through `/saml/signIn`, never `/userAccount/authenticate`, and must
+            - `samlSso`: SAML single sign-on. It is held back while the install's license does not
+              cover SSO, and once the install has had more users than its license covers for over
+              14 days, until it is back within them. It signs in through `/saml/signIn`, never `/userAccount/authenticate`, and must
               be a one-step sign-in
             - `github`: no sign-in flow implements it, so `/orgAuthConfig/updateAuthMethod` refuses
               it. A policy saved before that may still name it: `/userAccount/initAuth` never lists
@@ -5518,8 +5524,7 @@ components:
             `oauth` (removed in 1.0) and `azureAd` (now `microsoft`) are refused when a policy is
             saved. A stored policy that still names one is read without it (`azureAd` reads as
             `microsoft`), with `password` added to the first step. A stored `samlSso` is kept
-            while the license does not cover SSO and read without it until a key covers it; a
-            step it leaves with no other method offers `password` in its place.
+            while SAML is held back and read without it until it no longer is; a step it leaves with no other method offers `password` in its place.
       required:
         - type
     AuthStep:
@@ -5568,7 +5573,8 @@ components:
             type: string
           description: |
             Sign-in methods held back now, left out of `authMethods`: `samlSso` while the
-            install's license key does not cover SSO. A saved policy keeps them.
+            install's license does not cover SSO, or the install has had more users than its
+            license covers for over 14 days. A saved policy keeps them.
       required:
         - authMethods
     UpdateAuthMethodResponse:
@@ -6916,8 +6922,8 @@ components:
       type: string
       description: |
         Why this deployment cannot search any connector with its stored permissions: `serving_off`
-        (`ACL_FILTER_MODE` is `legacy`, so scope-filter serving is disabled; `ACL_SCOPE_FIELDS` may still
-        write the stored permissions ahead of it) or `store_unsupported` (the vector store cannot filter by them).
+        (`ACL_FILTER_MODE` is `legacy`, so scope-filter serving is disabled; the stored permissions are
+        still written ahead of it) or `store_unsupported` (the vector store cannot filter by them).
       enum: [serving_off, store_unsupported]
     ConnectorPermissionFilter:
       type: object
@@ -10831,6 +10837,32 @@ components:
       description: |
         Response returned by GET /knowledgeBase/record/{recordId}.
 
+        Record fields respect folder visibility: a record names only the
+        folders the caller may read, and nothing in it depends on a folder the
+        caller cannot open. `parentNodeId` (with its source id
+        `externalParentId`) is the last folder of the caller's trail to the
+        record, as Location shows it, or `null` when the trail has none.
+        `recordGroupId` (with `externalGroupId`), `rootRecordGroupId`,
+        `knowledgeBase` and `folder` are `null` when the caller may not read
+        that node. Every one of these fields is present, `null` when not
+        answered. For a source whose access is set per item,
+        `fileRecord.path` lists the readable folders of the caller's trail,
+        as Location shows them (`/` when there are none, `null` when the
+        trail does not reach the top or the source stores no path, as Google
+        Drive does); a source whose access is set on a whole container (a
+        bucket, a repository, a collection) returns the path as stored.
+        `webUrl` is the source's link only for a source whose links name the
+        item alone (for example Box, Google Drive, Confluence, Jira, Slack) or
+        whose access is set on a whole container; for any other source
+        (OneDrive, SharePoint Online, Dropbox among them) it is the record's
+        own page (`/record/{recordId}`) and `hideWeburl` is `true`; a record
+        that stores no source link has `webUrl` `null` there, still with
+        `hideWeburl` `true`. When access cannot be checked, the parent
+        fields are `null`, and so is `fileRecord.path` for a source whose
+        access is set per item; a source whose access is set on a whole
+        container keeps its stored path, as its path never depends on the
+        caller's access.
+
         For a connected app with a limit, a collection or folder the limit
         leaves out is not named: `knowledgeBase` and `folder` are `null` for
         it, as are the record's own `recordGroupId` (with `externalGroupId`),
@@ -11205,12 +11237,6 @@ components:
             previewRenderable:
               type: boolean
               nullable: true
-            sourceAttributes:
-              type: string
-              nullable: true
-              description: |
-                The source's own fields (custom fields) as JSON text, keyed by
-                attribute catalog key (`<connector id>/<field id>`).
             isShared:
               type: boolean
               nullable: true
@@ -11301,9 +11327,13 @@ components:
                   type: string
                   nullable: true
                   description: |
-                    The file's path in its source, which names every folder
-                    above it. `null` for a connected app whose limit does not
-                    cover the file's whole app or collection.
+                    The file's path in its source. For a source whose access
+                    is set on a whole container it is the stored path, which
+                    names every folder above the file; for a source whose
+                    access is set per item it lists only the folders of the
+                    caller's trail (see the record's description). `null` for
+                    a connected app whose limit does not cover the file's
+                    whole app or collection.
                 localFsRelativePath:
                   type: string
                   nullable: true
@@ -11518,7 +11548,8 @@ components:
         none, or the blob store says the mapped document no longer exists).
         That is a `200`, not an error status. When the store fails while
         loading the content of such a read (a read error, not an empty
-        answer), the read answers `502` instead. A thread read
+        answer), the read answers `503`
+        with `Retry-After` instead. A thread read
         (`mode=thread`) answers neither way: every record of the thread
         whose content cannot be loaded, the requested record as well as a
         reply, is left out and its id is listed in `unreadableRecordIds` of
@@ -12784,6 +12815,133 @@ components:
           type: boolean
           description: When true, triggers a full sync instead of incremental.
           default: false
+    ConnectorSyncRun:
+      type: object
+      description: One sync run, live or finished. Counts are records written, each counted once per run.
+      properties:
+        runId: { type: string }
+        trigger:
+          type: string
+          enum: [manual, schedule, enable, startup, resume, follow_up, unknown]
+        full: { type: boolean }
+        startedAt: { type: integer, description: Epoch ms }
+        finishedAt: { type: integer, description: Epoch ms; finished runs only }
+        phase:
+          type: string
+          enum: [starting, people, containers, content, finishing]
+          description: Live runs only
+        lastActivityAt: { type: integer, description: Epoch ms; live runs only }
+        stalled: { type: boolean, description: No headway for 20 minutes and not rate-limited; live runs only }
+        throttledUntil:
+          type: integer
+          nullable: true
+          description: Epoch ms the source asked the sync to wait until; live runs only
+        outcome:
+          type: string
+          enum: [succeeded, partial, failed, stopped, skipped]
+          description: Finished runs only. `partial` ran to the end, but did not read all of the source or could not remove what is gone there
+        counts:
+          type: object
+          properties:
+            found: { type: integer }
+            new: { type: integer }
+            changed: { type: integer }
+            unchanged: { type: integer }
+            removedCounted:
+              type: integer
+              description: >-
+                Records this run removed or moved to the trash that the connector's record counts held.
+                What went with them and those counts never showed is left out: folders, internal records
+                (a table's columns) and records already in the trash. Absent on a run recorded before this
+                was counted; such a run may carry `removed`, an over-count that includes them
+            filtered: { type: integer }
+            containers: { type: integer }
+        filteredByReason:
+          type: object
+          additionalProperties: { type: integer }
+        unit:
+          type: object
+          nullable: true
+          properties:
+            kind: { type: string, description: "user, mailbox, drive, site, bucket, share, channel, space, project, repository, table, feed, page" }
+            done: { type: integer }
+            total: { type: integer, nullable: true }
+        expectedTotal: { type: integer, nullable: true }
+        approximate: { type: boolean, description: Counts may include repeats (very large runs) }
+        error: { $ref: '#/components/schemas/ConnectorSyncError' }
+        skipCode: { type: string }
+        startedBy: { type: string, description: "User id; set only for a run someone started by hand" }
+    ConnectorSyncError:
+      type: object
+      properties:
+        code:
+          type: string
+          enum: [auth, permission, rate_limit, network, source_unavailable, not_found, config, incomplete, interrupted, unknown]
+        detail: { type: string, nullable: true, description: Scrubbed technical detail for admins }
+        runId: { type: string }
+        at: { type: integer, description: Epoch ms }
+    ConnectorProgressResponse:
+      type: object
+      properties:
+        success: { type: boolean }
+        data:
+          type: object
+          properties:
+            connectorId: { type: string }
+            status: { type: string, enum: [IDLE, SYNCING, FULL_SYNCING, QUEUED, DELETING] }
+            isActive: { type: boolean }
+            run:
+              allOf: [{ $ref: '#/components/schemas/ConnectorSyncRun' }]
+              type: object
+              nullable: true
+            lastRun:
+              allOf: [{ $ref: '#/components/schemas/ConnectorSyncRun' }]
+              type: object
+              nullable: true
+            recentRuns:
+              type: array
+              description: Newest first, at most ten
+              items: { $ref: '#/components/schemas/ConnectorSyncRun' }
+            lastError:
+              allOf: [{ $ref: '#/components/schemas/ConnectorSyncError' }]
+              type: object
+              nullable: true
+            awaitingFirstSync: { type: boolean }
+            readyAt: { type: integer, nullable: true }
+            hasSearchableContent:
+              type: boolean
+              description: Some of its records are searchable; true whenever there is a run history
+            indexing:
+              type: object
+              properties:
+                waiting: { type: integer }
+                inProgress: { type: integer }
+                failed: { type: integer }
+                indexedRecently:
+                  type: integer
+                  description: >-
+                    Records the indexing pipeline finished with in the last 10 minutes, searchable or
+                    empty alike. Not counted: failures, which may be tried again, and records set aside
+                    before the pipeline (unsupported type, password protected, over the size limit),
+                    which carry no finish time
+                perMinute:
+                  type: number
+                  description: >-
+                    Records finished per minute, measured from the first one finished in the window (over
+                    at least one minute), so it is not understated right after indexing starts
+                etaSeconds:
+                  type: integer
+                  nullable: true
+                  description: >-
+                    An estimate, waiting and in-progress records over perMinute; null when fewer than 20
+                    records finished in the window or they span less than a minute. It reads long when
+                    much of the backlog is set aside before the pipeline
+                waitingInLine: { type: boolean, description: Work is queued but none of it is moving yet }
+            stats:
+              type: object
+              nullable: true
+              additionalProperties: true
+              description: detail=full only; the `data` of GET /connectors/{connectorId}/stats
     ConnectorStats:
       type: object
       description: Statistics for a connector's records
@@ -12862,6 +13020,23 @@ components:
                     description: Record counts by named-entity extraction (`entities` stage) status.
                     additionalProperties:
                       type: integer
+            byReason:
+              type: array
+              description: |
+                Why records are not searchable: counts per indexing status and the
+                stored plain-language reason, largest first, at most twenty groups.
+                Covers FAILED, AUTO_INDEX_OFF, FILE_TYPE_NOT_SUPPORTED, EMPTY,
+                ENABLE_MULTIMODAL_MODELS, SKIPPED, PAUSED and PASSWORD_PROTECTED.
+              items:
+                type: object
+                properties:
+                  indexingStatus:
+                    type: string
+                  reason:
+                    type: string
+                    nullable: true
+                  count:
+                    type: integer
     ConnectorIndexingStatusCounts:
       type: object
       description: Number of records in each indexing status.
@@ -18006,7 +18181,10 @@ components:
           description: True when part of the search could not run (for example a source timed out).
         message:
           type: string
-          description: Why `chunks` is empty, when it is; `null` when the search gave no reason. Absent when `chunks` is not empty.
+          description: |
+            Why `chunks` is empty, when it is; `null` when the search gave no reason. When `chunks` is not
+            empty, present only with `incomplete: true` and says why the chunks may be incomplete (for example
+            `Some sources couldn't be read just now, so these results are incomplete.`).
           nullable: true
       additionalProperties: false
     SemanticSearchRequest:
@@ -18544,6 +18722,11 @@ components:
         recordGroupId:
           type: string
           nullable: true
+        rootRecordGroupId:
+          type: string
+          nullable: true
+          description: |
+            The top-most record group of the record's chain, or `null` when the caller may not read it.
         version:
           type: number
           nullable: true
@@ -18724,6 +18907,13 @@ components:
         usually include `_key`, `_id`, `_rev`, `orgId`, `recordName`, `externalRecordId`, `recordType`, `origin`,
         `createdAtTimestamp`, and `connectorId`. Extend this schema when new stable fields appear on Record vertices.
 
+        Record fields respect folder visibility: `parentNodeId` (with `externalParentId`) is the last folder of the
+        caller's trail to the record, `recordGroupId` (with `externalGroupId`) and `rootRecordGroupId` are `null` when
+        the caller may not read that node, every one of them is present, and all are `null` when access cannot be
+        checked. `webUrl` is the record's own page (`/record/{recordId}`), with `hideWeburl` `true`, unless the
+        source's links name the item alone or its access is set on a whole container; the same holds in each hit's
+        `metadata`.
+
         For a connected app with a limit, a parent the limit leaves out is not named: `recordGroupId`
         (with `externalGroupId`), `rootRecordGroupId` and `parentNodeId` (with `externalParentId`) are `null`
         for it, and `location` keeps only the part of the trail inside the limit, or is left out.
@@ -18854,10 +19044,16 @@ components:
         searchIncomplete:
           type: string
           description: |
-            Present only when part of the search index could not be searched, so the
-            results may miss documents: says how many parts failed, for example
-            `1 of 3 parts of the search index could not be searched, so this search may
-            have missed documents.`
+            Present only when part of the search could not run, so the results may miss
+            documents: says why, for example `1 of 3 parts of the search index could not
+            be searched, so this search may have missed documents.`, or `Some sources
+            couldn't be read just now, so these results are incomplete.` when storage could
+            not read some matching documents (they are left out of `searchResults` and
+            `records`, and `message` says the same). When storage could read none of them,
+            the search answers `503` instead, except for a search run in parts (a filter
+            naming more records than one query takes): there a part whose matches storage
+            could not read beside parts that found nothing gives an empty, incomplete answer
+            rather than a `503`, so read this field even when `searchResults` is empty.
     AccessNotices:
       type: array
       description: |
@@ -23581,7 +23777,7 @@ components:
           nullable: true
           enum: [succeeded, partial, failed, stopped, skipped]
           description: >-
-            How the last sync run ended. `partial`: a full sync ran to the end, but could not read all of the source or
+            How the last sync run ended. `partial`: the sync ran to the end, but could not read all of the source or
             could not remove what is gone there.
         lastSyncSummary:
           type: object
@@ -40153,15 +40349,16 @@ paths:
         Returns an array of authentication steps, each containing:
         - `order`: The step's position, 1, 2 or 3. Steps are returned in ascending order of the
           `order` they were saved with and renumbered from 1. A method removed in 1.0 is left out
-          (`azureAd` reads as `microsoft`), and so is `samlSso` while the license key does not
-          cover SSO; a step left with no method is dropped. When a method removed in 1.0 was left
+          (`azureAd` reads as `microsoft`), and so is `samlSso` while it is held
+          back; a step left with no method is dropped. When a method removed in 1.0 was left
           out, `password` is added to the first step. A step that `samlSso` leaves with no other
           method offers `password` in its place instead; one with another method left gets no
           `password`
         - `allowedMethods`: Array of methods allowed for that step
 
-        `unavailableMethods` names the methods held back (`samlSso` without a license key that
-        covers SSO), so a settings page can leave them out.
+        `unavailableMethods` names the methods held back, so a settings page can leave them out: `samlSso`
+        while the license does not cover SSO, or once the install has had more users than its license
+        covers for over 14 days.
 
         **Example Response:**
 
@@ -40266,8 +40463,8 @@ paths:
                       enum: [samlSso, oauth]
                     description: |
                       The sign-in methods the upgrade removed from the stored policy when it ran.
-                      Later releases no longer remove `samlSso`: SAML is offered again while the
-                      license key covers SSO, and an admin can turn it back on.
+                      Later releases no longer remove `samlSso`: SAML is offered again while it is
+                      not held back, and an admin can turn it back on.
                   peopleWithoutPassword:
                     type: array
                     items:
@@ -40375,8 +40572,8 @@ paths:
       description: |
         Starts SAML sign-in for the sign-in session `sessionToken` names (from
         `/userAccount/initAuth`), and redirects the browser to the identity provider with an
-        AuthnRequest. Available while the install's license key covers SSO; SAML must be allowed
-        at the step the session is on.
+        AuthnRequest. Available while the install's license covers SSO and SAML is not held back (see `AuthMethod`);
+        SAML must be allowed at the step the session is on.
 
         The client, PKCE challenge and session are kept on the server under the AuthnRequest's
         ID, so the response that answers it is held to them whatever RelayState comes back.
@@ -40418,8 +40615,8 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            SAML is not in the organization's policy, or the install's license key does not
-            cover SSO
+            SAML is not in the organization's policy, the install's license does not cover SSO, or
+            the install has had more users than its license covers for over 14 days
           content:
             application/json:
               schema:
@@ -40490,7 +40687,8 @@ paths:
             code in the address for a desktop sign-in), or to the login page with `saml_error`
         '403':
           description: |
-            SAML single sign-on is not available: the install's license key does not cover SSO
+            SAML single sign-on is not available: the install's license does not cover SSO, or the
+            install has had more users than its license covers for over 14 days
           content:
             application/json:
               schema:
@@ -40555,7 +40753,8 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            SAML single sign-on is not available: the install's license key does not cover SSO
+            SAML single sign-on is not available: the install's license does not cover SSO, or the
+            install has had more users than its license covers for over 14 days
           content:
             application/json:
               schema:
@@ -40607,7 +40806,8 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            SAML single sign-on is not available: the install's license key does not cover SSO
+            SAML single sign-on is not available: the install's license does not cover SSO, or the
+            install has had more users than its license covers for over 14 days
           content:
             application/json:
               schema:
@@ -40633,14 +40833,16 @@ paths:
         - Each step must have at least one method that is ready to use, or nobody could sign in:
           `password` always is; `otp` when email is set up and turned on; `google` and
           `microsoft` when their client ID is saved; `samlSso` when its entry point is saved
-        - `samlSso` is accepted only while the install's license key covers SSO (`403`
-          otherwise), and only in a policy of one step
-        - While the license does not cover SSO, a saved `samlSso` is kept where it was: a save
+        - `samlSso` is refused with `403` while SAML is held back (the license does not cover SSO, or the
+          install has had more users than its license covers for over 14 days), and accepted only
+          in a policy of one step
+        - While SAML is held back, a saved `samlSso` is kept where it was: a save
           that leaves it out (the settings page does not show it) puts it back in the same step.
           This works only when both the saved policy and the new one have one step. Otherwise
           the save is refused with `400 HTTP_BAD_REQUEST` and nothing changes, so a saved policy
-          of more than one step that names `samlSso` can be changed only after a license key
-          that covers SSO is entered
+          of more than one step that names `samlSso` can be changed only once SAML is no
+          longer held back: a license key that covers SSO is in force, and the number of
+          users is within its seats
 
         The two rules that compare steps with each other (unique `order`, a method in only one
         step) are not expressed in the request schema below; the API refuses a request that
@@ -40654,7 +40856,7 @@ paths:
         - `otp`: One-time password via email
         - `google`: Google OAuth 2.0
         - `microsoft`: Microsoft OAuth 2.0
-        - `samlSso`: SAML single sign-on, with a license key that covers SSO
+        - `samlSso`: SAML single sign-on, while it is not held back
 
         **Example - Single Factor (Password or Google):**
 
@@ -40746,9 +40948,9 @@ paths:
             access token, a personal access token or a service token rather than an interactive
             user session
 
-            Also returned when the policy names `samlSso` and the install's license key does not
-            cover SSO (`HTTP_FORBIDDEN`, `"samlSso" sign-in is not available: the license key here
-            does not cover it. ...`)
+            Also returned when the policy names `samlSso` while SAML is held back: the install's
+            license does not cover SSO, or the install has had more users than its license covers
+            for over 14 days (`HTTP_FORBIDDEN`, `"samlSso" sign-in is not available: ...`)
           content:
             application/json:
               schema:
@@ -46025,7 +46227,7 @@ paths:
                   status:
                     $ref: '#/components/schemas/LicenseStatus'
         '400':
-          description: "The file was refused. `code` is `HTTP_LICENSE_<REASON>`: MALFORMED, UNSUPPORTED_FORMAT, NO_TRUSTED_KEY, BAD_SIGNATURE, ISSUED_IN_FUTURE, INVALID_DATES, EXPIRED, NEVER_IN_FORCE, ADDRESS_REQUIRED, WRONG_ADDRESS or WRONG_INSTALL (a key the billing service bound to an installation, refused because this installation has no stored install ID yet or a different one)."
+          description: "The file was refused. `code` is `HTTP_LICENSE_<REASON>`: MALFORMED, UNSUPPORTED_FORMAT, NO_TRUSTED_KEY, BAD_SIGNATURE, ISSUED_IN_FUTURE, INVALID_DATES, EXPIRED, NEVER_IN_FORCE, ADDRESS_REQUIRED, WRONG_ADDRESS, WRONG_INSTALL (a key the billing service bound to an installation, refused because this installation has no stored install ID yet or a different one) or CLOCK_AHEAD (the key has not ended by the server clock, but the last license check ran at a later time, when the clock was probably wrong)."
           content:
             application/json:
               schema:
@@ -46245,7 +46447,7 @@ paths:
         '200':
           $ref: '#/components/responses/LicenseCodeSent'
         '400':
-          description: "A malformed body."
+          description: "A malformed body, or `code` `HTTP_LICENSE_NO_TRUSTED_KEY` (registering this install needs a build with a license public key, or `PIPESHUB_LICENSE_PUBLIC_KEY` set)."
           content:
             application/json:
               schema:
@@ -46346,7 +46548,7 @@ paths:
         '200':
           $ref: '#/components/responses/LicenseCodeSent'
         '400':
-          description: "A malformed body."
+          description: "A malformed body, or `code` `HTTP_LICENSE_NO_TRUSTED_KEY` (registering this install needs a build with a license public key, or `PIPESHUB_LICENSE_PUBLIC_KEY` set)."
           content:
             application/json:
               schema:
@@ -46543,7 +46745,7 @@ paths:
         browser gets only `url`, the billing service's redirect to Stripe's payment page. Stripe returns to
         `/workspace/license?checkout_id=…&result=success` (or `result=cancel`), where the page polls
         `POST /license/checkout/poll`. Sends this install's web address (`FRONTEND_PUBLIC_URL`) and the license page
-        on it as where to return.
+        on it as where to return. Refused below the number of people already here.
 
         **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
       operationId: startLicenseCheckout
@@ -46591,7 +46793,7 @@ paths:
                     type: boolean
                     description: The launch offer applies to this purchase; Stripe's page shows the discount.
         '400':
-          description: "A malformed body; `reasonCode` `no_address` (`FRONTEND_PUBLIC_URL` is not set) or `email_not_verified` (verify the address first)."
+          description: "A malformed body; `reasonCode` `no_address` (`FRONTEND_PUBLIC_URL` is not set), `email_not_verified` (verify the address first) or `seats_in_use` (fewer seats than people already here); or `code` `HTTP_LICENSE_NO_TRUSTED_KEY` (registering this install needs a build with a license public key, or `PIPESHUB_LICENSE_PUBLIC_KEY` set)."
           content:
             application/json:
               schema:
@@ -46776,9 +46978,10 @@ paths:
         - Organizations
       summary: Change the subscription's seats
       description: |
-        Refused below the number of people already holding a seat. Otherwise asks the billing service to change the
-        seats (Stripe charges or credits the pro-rata difference on the card on file) and installs the new key it
-        answers with. Sending the current count changes nothing.
+        A lower count is refused below the number of people already holding a seat. More seats: Stripe charges the pro-rata difference
+        on the card on file now, and the new key is installed. Fewer: they start at the next renewal, with no credit
+        (`renewalSeats`), and the seats already paid for keep working until then; sending the current count takes a
+        waiting decrease back.
 
         **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
       operationId: changeLicenseSeats
@@ -46799,7 +47002,7 @@ paths:
                   maximum: 1000
       responses:
         '200':
-          description: The seats changed and the new key is installed
+          description: "More seats: paid for, and the new key is installed. Fewer: `subscription.renewalSeats` holds the count that starts at the next renewal; the seats and the key stay as they are until then."
           content:
             application/json:
               schema:
@@ -46829,7 +47032,7 @@ paths:
         '404':
           $ref: '#/components/responses/LicenseNoSubscription'
         '409':
-          description: "`reasonCode` `subscription_not_active`: the subscription is past due or cancelled; settle it in the billing portal first."
+          description: "`reasonCode` `subscription_not_active` (the subscription is past due or cancelled; settle it in the billing portal first), `renewal_in_progress` (try again once the renewal is paid), `seat_decrease_waiting` (more seats while a decrease waits: take it back first), `seat_change_in_progress` (another one is being made; try again in a minute) or `license_wrong_instance` (the key belongs to another installation). With `code` `HTTP_CONFLICT` and no `reasonCode`: this installation's registration with the billing service is missing. Restore it from a backup or contact PipesHub; it is never made again here, as a new install ID would stop the keys installed."
           content:
             application/json:
               schema:
@@ -46884,6 +47087,12 @@ paths:
           $ref: '#/components/responses/LicenseNotAdmin'
         '404':
           $ref: '#/components/responses/LicenseNoSubscription'
+        '409':
+          description: "`reasonCode` `license_wrong_instance` (the key belongs to another installation). With `code` `HTTP_CONFLICT` and no `reasonCode`: this installation's registration with the billing service is missing, as for `POST /license/subscription/seats`."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '410':
           description: "`reasonCode` `license_revoked`."
           content:
@@ -60212,9 +60421,14 @@ paths:
         one that cannot be shown to be the caller's upload. A file uploaded
         but never sent is removed by a separate clean-up. A normal
         conversation answers `400`. Used when the user leaves a temporary
-        chat. If deleting a file fails, the request fails and the chat
-        stays, so it can be sent again; a sweeper also deletes the chat after
-        `expiresAt`, and tries again while a file fails.
+        chat. The request asks for an answer still being written to stop and
+        waits a few seconds for it to end; if it does not, the chat is
+        deleted all the same. It stops the answer to the last question, not
+        an answer being regenerated: cancel that run before this request.
+        If deleting a file fails, the
+        request fails and the chat stays, so it can be sent again; a sweeper
+        also deletes the chat after `expiresAt`, and tries again while a file
+        fails.
       operationId: purgeTemporaryConversation
       x-pipeshub-sdk: true
       security:
@@ -64612,7 +64826,14 @@ paths:
             no results are shown. ..."): try again, or narrow it with filters.
             Also returned when the embedding model's provider is limiting
             requests: try again later. Also returned when that provider refused
-            the request: the message says what to check.
+            the request: the message says what to check. Also returned when
+            storage could not read any of the matching documents ("The matching
+            documents couldn't be read from storage just now, so no results are
+            shown. ..."): an outage, not "nothing matched". A search run in parts
+            (a filter naming more records than one query takes) answers this only
+            when storage could read nothing in every part; when the other parts
+            found nothing, the answer is a `200` with no `chunks`,
+            `incomplete: true`, and a `message` that says it is incomplete.
           headers:
             Retry-After:
               description: Seconds to wait before trying again. 60 when the embedding model's provider is limiting requests; other 503s may also carry it.
@@ -64825,6 +65046,14 @@ paths:
 
             Also returned when the embedding model's provider is limiting requests: try again later.
             Also returned when that provider refused the request: the message says what to check.
+            Also returned when storage could not read any of the matching documents (an outage, not
+            "nothing matched"). When it could read some, the answer is a `200` whose `searchIncomplete`
+            and `message` say the results are incomplete. A search run in parts (a filter naming more
+            records than one query takes) answers this only when storage could read nothing in every
+            part; when the other parts found nothing, the answer is empty and its `searchIncomplete` and
+            `message` say it is incomplete.
+            When records matched by name, the answer is also a `200` that says it is incomplete, with
+            those records.
           headers:
             Retry-After:
               description: Seconds to wait before trying again. 60 when the embedding model's provider is limiting requests; other 503s may also carry it.
@@ -71722,6 +71951,89 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
           $ref: '#/components/responses/StoreUnavailable'
+  /connectors/{connectorId}/progress:
+    get:
+      tags:
+        - Connector Instances
+      summary: Get what a connector is doing now
+      description: |
+        The running sync (phase, what it has found so far, units done, whether
+        it is waiting on the source's rate limit or making no progress), the
+        last run and the last failure, and how much of the connector's content
+        is still being made searchable, with an estimate once the speed is
+        steady. Works for collections too, which have no sync runs.
+
+        `detail=summary` (the default) is cheap enough to poll. `detail=full`
+        adds the connector's statistics, including why records are not
+        searchable, grouped by reason.
+      operationId: getConnectorProgress
+      security:
+        - bearerAuth: []
+        - oauth2: [connector:read]
+      parameters:
+        - name: connectorId
+          in: path
+          required: true
+          description: Connector instance ID, or a collection ID
+          schema:
+            type: string
+        - name: detail
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [summary, full]
+            default: summary
+      responses:
+        '200':
+          description: Connector progress
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConnectorProgressResponse'
+        '401':
+          description: Missing or invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            Insufficient OAuth scope, or a collection the caller has a role on
+            other than OWNER, WRITER or READER
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: |
+            Connector not found, or one the caller cannot open (another user's
+            personal connector, admins included)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: |
+            `connectorId` is not a safe path segment (for example it contains an
+            encoded `/`). Answered before the token is checked.
+
+            Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: |
+            Internal server error.
+
+            A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
   /connectors/{connectorId}/permissions/explain:
     get:
       tags:
@@ -72875,8 +73187,8 @@ paths:
 
         With no query parameters the record is returned up to 140,000
         characters (a longer one is cut and marked `truncated`), which for a
-        pull request with its diffs or a long document is a large response. Pass any of `maxChars`, `startBlock`, `query`
-        or `mode` for a budgeted read instead: the response stays within
+        pull request with its diffs or a long document is a large response. Pass any of `maxChars`, `startBlock`, `startRecord`,
+        `query`, `mode` or `extract` for a budgeted read instead: the response stays within
         `maxChars` and says how to continue (`nextStartBlock`, or
         `nextStartRecord` for a thread). `query` makes a record too large for
         the budget show its most relevant blocks first, with the skipped
@@ -72998,7 +73310,7 @@ paths:
             indexed record with no stored content to return, `content` is the
             literal `No record found`. Neither is an error status. When the
             store fails while loading the content of such a read, the read
-            answers `502`. A thread read (`mode=thread`) instead leaves out
+            answers `503` with `Retry-After`. A thread read (`mode=thread`) instead leaves out
             each record whose content cannot be loaded, the requested record
             as well as a reply, and lists its id in `unreadableRecordIds`,
             still with a `200`. An id that does not exist, a record in the
@@ -73044,15 +73356,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
-        '502':
-          description: |
-            The store failed to load the record's content (a graph or blob read
-            failed), for a whole-record read and a budgeted one. It is not a
-            claim that the record is missing: retrying may work.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             Internal server error while fetching record content.
@@ -73063,7 +73366,17 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: Connector service unavailable or connection refused
+          description: |
+            Connector service unavailable or connection refused. Also sent, with `Retry-After` (5 seconds), when a
+            read, budgeted or not, could not check access, or when a whole-record or budgeted read in record mode
+            failed in a store while loading the content; the record may well exist, so retry rather than treat it as
+            missing. In thread mode a record whose content could not be loaded is listed in `unreadableRecordIds`
+            instead.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (5), when the database or a store could not answer.
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -73178,14 +73491,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
-        '502':
-          description: |
-            The store failed while reading the record's blocks. It is not a
-            claim that the block or the record is missing: retrying may work.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: Internal server error while reading the block.
           content:
@@ -73193,7 +73498,14 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: The access check could not be made, or the query service is unavailable.
+          description: |
+            The access check could not be made, a store failed while reading the record, or the query service is
+            unavailable. Retry after the `Retry-After` header's seconds when it is set.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (5), when the database or a store could not answer.
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -89025,8 +89337,8 @@ paths:
         - Authentication Configuration
       summary: Configure SAML single sign-on
       description: |
-        Saves the SAML identity provider settings, replacing any saved before. Available while
-        the install's license key covers SSO. Every API process reads the settings for each
+        Saves the SAML identity provider settings, replacing any saved before. Available while the install's license covers SSO and
+        SAML is not held back (see `AuthMethod`). Every API process reads the settings for each
         sign-in, so a save takes effect at once. Fields the schema does not list are dropped.
       operationId: setSamlAuthConfig
       security:
@@ -89082,8 +89394,8 @@ paths:
         '403':
           description: |
             The caller is not an admin of this organization, the bearer token is not an
-            interactive session or lacks `config:write`, or the install's license key does not
-            cover SSO
+            interactive session or lacks `config:write`, the install's license does not cover SSO,
+            or the install has had more users than its license covers for over 14 days
           content:
             application/json:
               schema:
@@ -89103,7 +89415,8 @@ paths:
       summary: Get SAML single sign-on configuration
       description: |
         The saved SAML settings with the SP entity ID and ACS URL, or only those two when nothing
-        is saved. Available while the install's license key covers SSO.
+        is saved. Available while the install's license covers SSO and SAML
+        is not held back (see `AuthMethod`).
       operationId: getSamlAuthConfig
       security:
         - bearerAuth: []
@@ -89136,7 +89449,8 @@ paths:
         '403':
           description: |
             The caller is not an admin of this organization, the bearer token lacks
-            `config:read`, or the install's license key does not cover SSO
+            `config:read`, the install's license does not cover SSO, or the install has had more
+            users than its license covers for over 14 days
           content:
             application/json:
               schema:
@@ -90076,6 +90390,7 @@ paths:
       description: |
         Writes the same forwarding settings to every entry of the connection in one compare-and-set, so its models never disagree. Credentials, endpoint and model id are left as stored. serviceApiKey is never returned; a read lists it under configuredFields.
         A save carrying a new secret (a non-empty `serviceApiKey`, or a typed value for a credential header such as `Ocp-Apim-Subscription-Key`) is refused with 400 `credential_reentry_required` when the connection's models do not all share one endpoint and baseUrl; nothing is stored. A save without a new secret applies to every entry whatever its endpoint.
+        On a LiteLLM connection, a save with forwarding turned on (`enabled: true`) and `serviceAuth: apiKey` with a key (new or stored) first runs a health check of every model of the connection with that key: a health-check request (workload `health_check`) sent with the service key. Only the connection's chat (`llm`) and embedding models are checked: background work calls no other kind through a gateway, and the health check has no check for the rest. If one is refused, the answer is 400 with a `message` naming the model and nothing is stored. If the AI service cannot run the check, or the check times out (504), the request fails with that status and nothing is stored.
       operationId: setConnectionIdentityForwarding
       security:
         - bearerAuth: []
@@ -90125,7 +90440,7 @@ paths:
                 serviceApiKey:
                   type: string
                   maxLength: 512
-                  description: Gateway key for background work. Omit to keep the stored key; send an empty string to clear it.
+                  description: Gateway key for background work. Omit to keep the stored key; send an empty string to clear it. A key of only spaces is refused.
       responses:
         '200':
           description: Settings written
@@ -90141,13 +90456,23 @@ paths:
                   updated:
                     type: integer
         '400':
-          description: Invalid settings, or a new secret for a connection whose models use more than one endpoint (`ConnectionEndpointsDifferError`; nothing is stored).
+          description: Invalid settings, a new secret for a connection whose models use more than one endpoint (`ConnectionEndpointsDifferError`), or a LiteLLM service key for background work that one of the connection's models refused (`status` and `message`). Nothing is stored.
           content:
             application/json:
               schema:
                 oneOf:
                   - $ref: '#/components/schemas/ErrorResponse'
                   - $ref: '#/components/schemas/ConnectionEndpointsDifferError'
+                  - type: object
+                    additionalProperties: false
+                    required: [status, message]
+                    properties:
+                      status:
+                        type: string
+                        enum: [error]
+                      message:
+                        type: string
+                        description: Names the model and repeats the gateway's reason. Never contains the key.
         '401':
           description: Authentication required
         '403':
@@ -90158,9 +90483,39 @@ paths:
         '404':
           description: Connection not found
         '409':
-          $ref: '#/components/responses/ConfigConflict'
+          description: The stored AI-model settings changed while this request was changing them (`CONFIG_CONFLICT`), or a model joined or changed in the connection while the service key for background work was being checked. Nothing is stored; send the request again.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/ErrorResponse'
+                  - type: object
+                    additionalProperties: false
+                    required: [status, message]
+                    properties:
+                      status:
+                        type: string
+                        enum: [error]
+                      message:
+                        type: string
         '503':
           $ref: '#/components/responses/ConfigUnavailable'
+        '504':
+          description: The check of a model with the service key for background work timed out (the check's own answer), or the request to the AI service did not answer in time (`ErrorResponse`), so the key was neither accepted nor refused. Nothing is stored; send the request again.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/ErrorResponse'
+                  - type: object
+                    additionalProperties: false
+                    required: [status, message]
+                    properties:
+                      status:
+                        type: string
+                        enum: [error]
+                      message:
+                        type: string
   /configurationManager/ai-models/identity-policy:
     get:
       tags:
@@ -95178,6 +95533,125 @@ paths:
           description: The body names anything but one user id
         '503':
           description: Some keys could not be erased yet; call again
+  /entity/internal/memory/chat-nodes:
+    get:
+      tags:
+        - Entity
+      summary: List the org's chat-record nodes in memory's graph collection (internal)
+      description: |
+        Internal service-to-service call from Node's memory reconciliation (memory v2 CHAT-3).
+        The ids of the token's org's chat-record nodes in memory's own graph collection, in key
+        order, a page after `after`. The service JWT must include `memory:graph`; the org is
+        taken from that token.
+      operationId: listMemoryChatNodes
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: after
+          in: query
+          required: false
+          schema:
+            type: string
+            pattern: '^chat:[A-Za-z0-9_-]{1,128}$'
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 1000
+      responses:
+        '200':
+          description: A page of node ids
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - ids
+                properties:
+                  ids:
+                    type: array
+                    items:
+                      type: string
+        '401':
+          description: The service token names no org
+        '403':
+          description: Service token missing memory:graph
+        '422':
+          description: A query value is not a chat record id or a page size
+        '503':
+          description: The graph could not be read; call again
+    post:
+      tags:
+        - Entity
+      summary: Write and remove the org's chat-record nodes in memory's graph collection (internal)
+      description: |
+        Internal service-to-service call from Node's memory reconciliation (memory v2 CHAT-3).
+        Writes a node of kind `chat` (record id and dates only, no content and no edge) for each
+        entry of `put`, and removes the token's org's nodes named in `remove`. The service JWT
+        must include `memory:graph`; the org is taken from that token, never the body.
+      operationId: syncMemoryChatNodes
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                put:
+                  type: array
+                  maxItems: 500
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required:
+                      - recordId
+                    properties:
+                      recordId:
+                        type: string
+                        pattern: '^chat:[A-Za-z0-9_-]{1,128}$'
+                      createdAt:
+                        type: integer
+                        nullable: true
+                      lastActivityAt:
+                        type: integer
+                        nullable: true
+                remove:
+                  type: array
+                  maxItems: 500
+                  items:
+                    type: string
+                    pattern: '^chat:[A-Za-z0-9_-]{1,128}$'
+      responses:
+        '200':
+          description: The nodes are written and removed
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - put
+                  - removed
+                properties:
+                  put:
+                    type: integer
+                    minimum: 0
+                  removed:
+                    type: integer
+                    minimum: 0
+        '401':
+          description: The service token names no org
+        '403':
+          description: Service token missing memory:graph
+        '422':
+          description: The body names anything but chat record ids and dates
+        '503':
+          description: The graph did not confirm the write; call again
   /connectors/internal/all-scheduled:
     get:
       tags:
@@ -96318,7 +96792,7 @@ paths:
                   paths: { type: array, items: { type: string } }
                   replaced: { type: array, items: { type: string } }
         '400': { description: "Invalid fields, or paths that do not name each file" }
-        '409': { description: "The head moved (AGENT_HARNESS_WORKSPACE_CONFLICT), a task is writing (AGENT_HARNESS_WORKSPACE_WRITER_BUSY), or files would be replaced (AGENT_HARNESS_WORKSPACE_PATH_EXISTS)" }
+        '409': { description: "The head moved (AGENT_HARNESS_WORKSPACE_CONFLICT), a task is writing (AGENT_HARNESS_WORKSPACE_WRITER_BUSY), files would be replaced (AGENT_HARNESS_WORKSPACE_PATH_EXISTS), or the conversation's files are held for its new owner (`HTTP_AGENT_HARNESS_WORKSPACE_OWNER_CHANGING`, retry later)" }
         '413': { description: "A file over 100 MiB, more than 1,000 files, a form field over 1 MiB, a request over 512 MiB (counted as it streams, declared or chunked), or a workspace over 2 GiB (HTTP_AGENT_HARNESS_WORKSPACE_TOO_LARGE)" }
         '424':
           $ref: '#/components/responses/SetupRequired'
@@ -97725,7 +98199,7 @@ paths:
                   paths: { type: array, items: { type: string } }
                   replaced: { type: array, items: { type: string } }
         '400': { description: "Invalid fields, or paths that do not name each file" }
-        '409': { description: "The head moved (AGENT_HARNESS_WORKSPACE_CONFLICT), a task is writing (AGENT_HARNESS_WORKSPACE_WRITER_BUSY), or files would be replaced (AGENT_HARNESS_WORKSPACE_PATH_EXISTS)" }
+        '409': { description: "The head moved (AGENT_HARNESS_WORKSPACE_CONFLICT), a task is writing (AGENT_HARNESS_WORKSPACE_WRITER_BUSY), files would be replaced (AGENT_HARNESS_WORKSPACE_PATH_EXISTS), or the conversation's files are held for its new owner (`HTTP_AGENT_HARNESS_WORKSPACE_OWNER_CHANGING`, retry later)" }
         '413': { description: "A file over 100 MiB, more than 1,000 files, a form field over 1 MiB, a request over 512 MiB (counted as it streams, declared or chunked), or a workspace over 2 GiB (HTTP_AGENT_HARNESS_WORKSPACE_TOO_LARGE)" }
         '424':
           $ref: '#/components/responses/SetupRequired'
@@ -98566,6 +99040,10 @@ paths:
             `AGENT_HARNESS_ORG_POLICY_REFUSED`, `AGENT_HARNESS_ACCOUNT_MISSING`,
             `AGENT_HARNESS_ROUTE_UNAVAILABLE` when a coder agent does not grant the model, ...). The
             worker reports it to the model as a refused call; the run goes on.
+            Also `HTTP_AGENT_HARNESS_WORKSPACE_FORBIDDEN` when the child's workspace
+            reaches the session's root tree (its workspace, forks or skill bundles), the conversation
+            changed owner and the run's actor is not its new owner; a child in a participant's own
+            workspace is not refused for this.
         '404': { description: Run not found in the token tenant }
         '409':
           description: |
@@ -98574,7 +99052,9 @@ paths:
             `AGENT_HARNESS_CHILD_LIMIT_REACHED`, `AGENT_HARNESS_CHILD_GRANT_TOO_LARGE`,
             `AGENT_HARNESS_CHILD_DEPTH_EXCEEDED`, `AGENT_HARNESS_CHILD_BUDGET_EXCEEDS_REMAINING`,
             `AGENT_HARNESS_CHILD_OPERATOR_STOPPED`, `AGENT_HARNESS_ENGINE_OFF`,
-            `AGENT_HARNESS_ENGINE_SIGNIN_UNAVAILABLE`, `AGENT_HARNESS_IDEMPOTENCY_CONFLICT`.
+            `AGENT_HARNESS_ENGINE_SIGNIN_UNAVAILABLE`, `AGENT_HARNESS_IDEMPOTENCY_CONFLICT`,
+            `HTTP_AGENT_HARNESS_WORKSPACE_OWNER_CHANGING` (the conversation's files are held
+            for its new owner; retry later).
         '503':
           description: |
             Nothing written. `AGENT_HARNESS_VENDOR_RULES_INVALID` (the vendor rules do not
@@ -98962,9 +99442,9 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessWorkspaceManifest' }
         '401': { description: "Missing, invalid, expired or superseded attempt token, or one for another run or attempt" }
-        '403': { description: "The workspace is not the run's session's (`AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
+        '403': { description: "The workspace is not the run's session's, or the call reaches the session's root tree (its workspace, forks or skill bundles) after the conversation changed owner and the run's actor is not its new owner; a participant's own workspace is not refused for this (`HTTP_AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
         '404': { description: Run not found in the token tenant }
-        '409': { description: Stale attempt }
+        '409': { description: "Stale attempt; or the conversation's files are held for its new owner (`HTTP_AGENT_HARNESS_WORKSPACE_OWNER_CHANGING`, retry later)" }
 
   /agent-harness/internal/runs/{runId}/workspaces/{workspaceId}/revisions/{revision}:
     get:
@@ -98987,9 +99467,9 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessWorkspaceManifest' }
         '401': { description: "Missing, invalid, expired or superseded attempt token, or one for another run or attempt" }
-        '403': { description: "The workspace is not the run's session's (`AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
+        '403': { description: "The workspace is not the run's session's, or the call reaches the session's root tree (its workspace, forks or skill bundles) after the conversation changed owner and the run's actor is not its new owner; a participant's own workspace is not refused for this (`HTTP_AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
         '404': { description: "Run not found in the token tenant, or `AGENT_HARNESS_WORKSPACE_REVISION_NOT_FOUND`" }
-        '409': { description: Stale attempt }
+        '409': { description: "Stale attempt; or the conversation's files are held for its new owner (`HTTP_AGENT_HARNESS_WORKSPACE_OWNER_CHANGING`, retry later)" }
 
   /agent-harness/internal/runs/{runId}/workspaces/{workspaceId}/commit:
     post:
@@ -99026,9 +99506,9 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessWorkspaceManifest' }
         '401': { description: "Missing, invalid, expired or superseded attempt token, or one for another run or attempt" }
-        '403': { description: "The workspace is not the run's session's (`AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
+        '403': { description: "The workspace is not the run's session's, or the call reaches the session's root tree (its workspace, forks or skill bundles) after the conversation changed owner and the run's actor is not its new owner; a participant's own workspace is not refused for this (`HTTP_AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
         '404': { description: Run not found in the token tenant }
-        '409': { description: "`AGENT_HARNESS_WORKSPACE_CONFLICT`: the head moved; or a stale attempt" }
+        '409': { description: "`AGENT_HARNESS_WORKSPACE_CONFLICT`: the head moved; or a stale attempt; or the conversation's files are held for its new owner (`HTTP_AGENT_HARNESS_WORKSPACE_OWNER_CHANGING`, retry later)" }
         '413': { description: The workspace would exceed 20000 files }
         '422': { description: "`AGENT_HARNESS_WORKSPACE_INVALID_CHANGE`: a non-canonical path, a path both written and deleted, or a delete of a path not in the workspace" }
 
@@ -99065,9 +99545,9 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessWorkspaceManifest' }
         '401': { description: "Missing, invalid, expired or superseded attempt token, or one for another run or attempt" }
-        '403': { description: "The workspace is not the run's session's (`AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
+        '403': { description: "The workspace is not the run's session's, or the call reaches the session's root tree (its workspace, forks or skill bundles) after the conversation changed owner and the run's actor is not its new owner; a participant's own workspace is not refused for this (`HTTP_AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
         '404': { description: "Run not found in the token tenant, or `AGENT_HARNESS_WORKSPACE_REVISION_NOT_FOUND`" }
-        '409': { description: "`AGENT_HARNESS_WORKSPACE_FORK_CONFLICT`: the id is taken by another origin or is not a fork" }
+        '409': { description: "`AGENT_HARNESS_WORKSPACE_FORK_CONFLICT`: the id is taken by another origin or is not a fork; or the conversation's files are held for its new owner (`HTTP_AGENT_HARNESS_WORKSPACE_OWNER_CHANGING`, retry later)" }
 
   /agent-harness/internal/runs/{runId}/workspaces/{workspaceId}/merge:
     post:
@@ -99126,9 +99606,9 @@ paths:
                     description: "How the merge changed each `merged` path in the target, keyed by that path; journaled as `workspace.committed` `kinds`"
                   forkRevision: { type: integer, minimum: 0, description: "The fork revision the merge took; it holds the fork's side of each conflict" }
         '401': { description: "Missing, invalid, expired or superseded attempt token, or one for another run or attempt" }
-        '403': { description: "The workspace is not the run's session's, or a child run's target is not its own fork (`AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
+        '403': { description: "The workspace is not the run's session's, or a child run's target is not its own fork, or the call reaches the session's root tree (its workspace, forks or skill bundles) after the conversation changed owner and the run's actor is not its new owner; a participant's own workspace is not refused for this (`HTTP_AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
         '404': { description: Run not found in the token tenant }
-        '409': { description: "`AGENT_HARNESS_WORKSPACE_NOT_A_FORK`, `AGENT_HARNESS_WORKSPACE_CONFLICT` (the target moved during the merge), or a stale attempt" }
+        '409': { description: "`AGENT_HARNESS_WORKSPACE_NOT_A_FORK`, `AGENT_HARNESS_WORKSPACE_CONFLICT` (the target moved during the merge), a stale attempt, or the conversation's files are held for its new owner (`HTTP_AGENT_HARNESS_WORKSPACE_OWNER_CHANGING`, retry later)" }
 
   /agent-harness/internal/runs/{runId}/workspaces/{workspaceId}/writer:
     post:
@@ -99171,9 +99651,9 @@ paths:
                   renewed: { type: boolean, description: "This run already held it; present when `acquired`" }
         '400': { description: Invalid body }
         '401': { description: "Missing, invalid, expired or superseded attempt token, or one for another run or attempt" }
-        '403': { description: "The workspace is not the run's session's, or a child run's target is not its own fork (`AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
+        '403': { description: "The workspace is not the run's session's, or a child run's target is not its own fork, or the call reaches the session's root tree (its workspace, forks or skill bundles) after the conversation changed owner and the run's actor is not its new owner; a participant's own workspace is not refused for this (`HTTP_AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
         '404': { description: Run not found in the token tenant }
-        '409': { description: Stale attempt }
+        '409': { description: "Stale attempt; or the conversation's files are held for its new owner (`HTTP_AGENT_HARNESS_WORKSPACE_OWNER_CHANGING`, retry later)" }
 
   /agent-harness/internal/runs/{runId}/workspaces/{workspaceId}/writer/release:
     post:
@@ -99211,9 +99691,9 @@ paths:
                   workspaceId: { type: string }
                   released: { type: boolean }
         '401': { description: "Missing, invalid, expired or superseded attempt token, or one for another run or attempt" }
-        '403': { description: "The workspace is not the run's session's (`AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
+        '403': { description: "The workspace is not the run's session's, or the call reaches the session's root tree (its workspace, forks or skill bundles) after the conversation changed owner and the run's actor is not its new owner; a participant's own workspace is not refused for this (`HTTP_AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
         '404': { description: Run not found in the token tenant }
-        '409': { description: Stale attempt }
+        '409': { description: "Stale attempt; or the conversation's files are held for its new owner (`HTTP_AGENT_HARNESS_WORKSPACE_OWNER_CHANGING`, retry later)" }
 
   /agent-harness/internal/runs/{runId}/workspaces/{workspaceId}/rollback:
     post:
@@ -99247,9 +99727,9 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessWorkspaceManifest' }
         '401': { description: "Missing, invalid, expired or superseded attempt token, or one for another run or attempt" }
-        '403': { description: "The workspace is not the run's session's (`AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
+        '403': { description: "The workspace is not the run's session's, or the call reaches the session's root tree (its workspace, forks or skill bundles) after the conversation changed owner and the run's actor is not its new owner; a participant's own workspace is not refused for this (`HTTP_AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
         '404': { description: "Run not found in the token tenant, or `AGENT_HARNESS_WORKSPACE_REVISION_NOT_FOUND`" }
-        '409': { description: "`AGENT_HARNESS_WORKSPACE_CONFLICT` or a stale attempt" }
+        '409': { description: "`AGENT_HARNESS_WORKSPACE_CONFLICT` or a stale attempt; or the conversation's files are held for its new owner (`HTTP_AGENT_HARNESS_WORKSPACE_OWNER_CHANGING`, retry later)" }
 
   /agent-harness/internal/runs/{runId}/workspace-key:
     post:
