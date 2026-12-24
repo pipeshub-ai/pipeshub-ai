@@ -355,3 +355,79 @@ def test_the_installer_no_longer_claims_local_only_without_checking() -> None:
     text = INSTALL.read_text(encoding="utf-8")
     assert "local access only" not in text
     assert "APP_BIND_ADDRESS=${APP_BIND_ADDRESS}" in text
+
+
+# --- A new install with no profile chosen gets no open store ----------------------------------------------------
+
+
+def _store_start(store: str, data: Path, keyfile: Path) -> str:
+    """The store's own start script from the main file, run against ``data`` instead of its volume, ending at the
+    image entrypoint (which only reports that it was reached)."""
+    services = _services()
+    if store == "mongodb":
+        script = str(services["mongodb"]["entrypoint"][2])
+        script = script.replace("/data/db", str(data)).replace("/mongodb-keyfile/keyfile", str(keyfile))
+        script = script.replace('chown 999:999 "$$key"', ":")
+        script = script.replace('exec docker-entrypoint.sh "$$@"', "echo STARTED; exit 0")
+    else:
+        command = str(services["redis"]["command"])
+        script = command[command.index("'") + 1 : command.rindex("'")]
+        script = script.replace("ls -A /data ", f"ls -A {data} ")
+        script = script.replace("exec docker-entrypoint.sh redis-server", "echo STARTED; exit 0; :")
+    return script.replace("$$", "$")
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash is not on PATH")
+@pytest.mark.parametrize("store", ["mongodb", "redis"])
+@pytest.mark.parametrize(
+    ("hardened", "check", "has_data", "starts"),
+    [
+        ("", "", False, False),  # a new install that chose no profile
+        ("", "", True, True),  # an existing store keeps running open, as before
+        ("", "warn", False, True),  # the operator asked to start anyway
+        (" False ", "", False, True),  # the compatibility profile, chosen
+        ("true", "", True, False),  # hardened refuses, data or not
+        ("true", "warn", False, True),
+    ],
+)
+def test_an_open_store_starts_only_over_existing_data_or_by_choice(
+    tmp_path: Path, store: str, hardened: str, check: str, has_data: bool, starts: bool
+) -> None:
+    data = tmp_path / "data"
+    data.mkdir()
+    if has_data:
+        (data / ("WiredTiger" if store == "mongodb" else "appendonlydir")).write_text("x")
+    keyfile = tmp_path / "keyfile"
+    keyfile.write_text("k" * 32)
+    result = _bash(
+        _store_start(store, data, keyfile),
+        PIPESHUB_HARDENED=hardened, STORE_AUTH_CHECK=check, MONGO_INITDB_ROOT_PASSWORD="", REDIS_PASSWORD="",
+    )
+    assert ("STARTED" in result.stdout) is starts, result.stderr
+    assert (result.returncode == 0) is starts, result.stderr
+    if not starts:
+        assert "will not start" in result.stderr
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash is not on PATH")
+@pytest.mark.parametrize("store", ["mongodb", "redis"])
+def test_a_fresh_disk_with_only_lost_and_found_is_a_new_install(tmp_path: Path, store: str) -> None:
+    """A volume bind-mounted on the root of a new ext4 disk holds only lost+found: still no store data."""
+    data = tmp_path / "data"
+    (data / "lost+found").mkdir(parents=True)
+    keyfile = tmp_path / "keyfile"
+    keyfile.write_text("k" * 32)
+    result = _bash(_store_start(store, data, keyfile), MONGO_INITDB_ROOT_PASSWORD="", REDIS_PASSWORD="")
+    assert "STARTED" not in result.stdout and result.returncode != 0, result.stdout
+    assert "will not start" in result.stderr
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash is not on PATH")
+@pytest.mark.parametrize("store", ["mongodb", "redis"])
+def test_a_store_with_its_credential_starts_on_a_new_install(tmp_path: Path, store: str) -> None:
+    data = tmp_path / "data"
+    data.mkdir()
+    keyfile = tmp_path / "keyfile"
+    keyfile.write_text("k" * 32)
+    result = _bash(_store_start(store, data, keyfile), MONGO_INITDB_ROOT_PASSWORD="pw", REDIS_PASSWORD="pw")
+    assert "STARTED" in result.stdout and result.returncode == 0, result.stderr

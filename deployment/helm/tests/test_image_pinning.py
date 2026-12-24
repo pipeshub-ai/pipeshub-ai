@@ -162,7 +162,8 @@ class EveryImageFromTheMirror(unittest.TestCase):
 
 class NoLatestInProductionValues(unittest.TestCase):
     def test_img3_no_latest_tag(self) -> None:
-        for name in ("values.yaml", "values-cloud.yaml", "values-eks.yaml", "values-eks-single-az.yaml"):
+        for name in ("values.yaml", "values-cloud.yaml", "values-eks.yaml", "values-eks-single-az.yaml", "values-gke.yaml",
+                     "values-aks.yaml"):
             path = CHART / name
             if not path.exists():
                 continue

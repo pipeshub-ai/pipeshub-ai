@@ -23,5 +23,15 @@
       "sources": [],
       "readers": "org"
     }
+  },
+  {
+    "description": "a memory is named by its id",
+    "instance": {
+      "complete": true,
+      "sources": [],
+      "memories": [
+        ""
+      ]
+    }
   }
 ]
