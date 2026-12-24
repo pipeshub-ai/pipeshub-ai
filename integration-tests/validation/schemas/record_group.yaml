@@ -29,6 +29,9 @@ fields:
   hide_children:
     required: false
     type: boolean
+  hide_weburl:
+    required: false
+    type: boolean
   # A group that carries access only (a Jira security level): never a Knowledge Hub row. Stored as accessOnly.
   access_only:
     required: false

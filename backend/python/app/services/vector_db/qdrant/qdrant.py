@@ -120,7 +120,7 @@ from app.services.vector_db.models import (
     WireCosts,
 )
 from app.services.vector_db.qdrant import layout_tuning
-from app.services.vector_db.qdrant.config import QdrantConfig
+from app.services.vector_db.qdrant.config import QdrantConfig, qdrant_tls_options
 from app.services.vector_db.qdrant.errors import classify_qdrant_search_error
 from app.services.vector_db.qdrant.memory_sizing import (
     assess_memory,
@@ -828,6 +828,9 @@ class QdrantService(IVectorDBService):
         # Explicitly assigned client (tests / legacy callers); served to every
         # loop as-is when set.
         self._client_override: Optional[AsyncQdrantClient] = None
+        # Built here so a TLS misconfiguration fails the start; one context for every client, so a reconnect with the
+        # same settings keeps its clients.
+        self._tls_options = qdrant_tls_options()
         self._record_index: "QdrantRecordIndex | None" = None
         self._version: Optional[tuple[int, int, int]] = None
         self._version_expires_at = 0.0
@@ -945,6 +948,10 @@ class QdrantService(IVectorDBService):
                     "grpc.http2.max_pings_without_data": 0,
                     "grpc.keepalive_permit_without_calls": 1,
                 }
+            if self._tls_options:
+                tls = dict(self._tls_options)
+                client_kwargs["grpc_options"] = {**client_kwargs.get("grpc_options", {}), **tls.pop("grpc_options")}
+                client_kwargs.update(tls)
 
             stale = self._swap_clients_for(client_kwargs)
             self._client_kwargs = client_kwargs
@@ -964,7 +971,7 @@ class QdrantService(IVectorDBService):
             await self._acorn_on()
             logger.info(
                 f"Connected to Qdrant at {cfg.host}:{cfg.port} "
-                f"(grpc={cfg.prefer_grpc}, https={cfg.https})"
+                f"(grpc={cfg.prefer_grpc}, https={client_kwargs['https']})"
             )
         except Exception as e:
             self._client_kwargs = None

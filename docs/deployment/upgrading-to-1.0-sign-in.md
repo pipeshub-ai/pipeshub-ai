@@ -2,7 +2,7 @@
 
 PipesHub 1.0 removed **generic OAuth/OIDC** sign-in (the "OAuth" provider with your own authorization, token and user-info URLs). **Azure AD** sign-in is now part of **Microsoft** sign-in: it was the same sign-in under another name. Password, email OTP, Google and Microsoft sign-in stay.
 
-**SAML single sign-on** was removed in 1.0 too, and is now offered again as a licensed feature: it works while the install's license key covers SSO (a key without a features list covers it too). Without such a key, SAML is not offered at sign-in or in **Workspace → Authentication**, a saved SAML setup is kept as it is and works again once a key that covers SSO is entered, and password and email OTP keep working.
+**SAML single sign-on** was removed in 1.0 too, and is now offered again as a licensed feature: it works while the install's license key covers SSO (a key without a features list covers it too). Without such a key, SAML is not offered at sign-in or in **Workspace → Authentication**, a saved SAML setup is kept as it is and works again once a key that covers SSO is entered, and password and email OTP keep working. The same happens when the install has had more users than its license covers for over 14 days, even when its key covers SSO. SAML works again once the number of users is within what the license covers: remove enough users, or buy enough seats. Everything below about a key that does not cover SSO applies to that case too.
 
 If your workspace never turned on SAML or OAuth, nothing changes for you.
 
@@ -39,8 +39,14 @@ Admins see a notice on **Workspace → Authentication** that names the methods t
   # Docker Compose
   docker compose exec pipeshub-ai sh -c 'cd /app/backend && node dist/scripts/set-password-link.js person@example.com'
 
-  # Kubernetes (Helm): use your release's deployment name
-  kubectl exec deploy/<release>-pipeshub-ai -- sh -c 'cd /app/backend && node dist/scripts/set-password-link.js person@example.com'
+  # Kubernetes (Helm): use the app Service, which selects only the app pods. Its name is the chart's fullname:
+  # fullnameOverride when set; otherwise the release name when it contains the chart name (nameOverride, default
+  # "pipeshub-ai"), else <release>-<that name>; cut to 63 characters, then a trailing "-" dropped. To read it from
+  # the cluster:
+  #   kubectl get deployment -l app.kubernetes.io/instance=<release>,app.kubernetes.io/component=main -o name
+  kubectl exec svc/<release fullname> -c pipeshub-ai -- sh -c 'cd /app/backend && node dist/scripts/set-password-link.js person@example.com'
+  # If your role may not read Services, use an app pod named by its labels instead of svc/…
+  kubectl get pods -l app.kubernetes.io/instance=<release>,app.kubernetes.io/component=main -o name
   ```
 
   The link works once and expires after the same time as a "Forgot password" email (`PASSWORD_RESET_LINK_EXPIRY`). This is also how an admin who only ever used SAML, and has no license key that covers SSO, gets back in.

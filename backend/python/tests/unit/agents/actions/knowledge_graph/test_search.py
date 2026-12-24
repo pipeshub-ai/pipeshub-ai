@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
@@ -985,6 +986,33 @@ class TestSearchThatDidNotCoverEverything:
 
         assert f"Note: {self._INCOMPLETE}" in result
         assert "search again before saying it does not" in result
+
+    @pytest.mark.asyncio
+    @patch("app.agents.actions.knowledge_graph.ops.time_range.parse_time_range", return_value=({}, None))
+    async def test_a_record_storage_could_not_read_while_the_context_was_built_reaches_the_model(self, mock_parse) -> None:
+        """The search page was complete, but storage failed while its records were read for the answer: the model's
+        tool result says the results are incomplete, so the answer cannot claim completeness."""
+        from app.modules.retrieval import degraded_notice
+        from app.modules.retrieval.retrieval_service import (
+            SEARCH_STORAGE_UNAVAILABLE_MESSAGE,
+        )
+
+        loaded = _flatten_into({"vr1": {"id": "r1"}}, [{"virtual_record_id": "vr1", "block_index": 0}])
+
+        async def flatten_with_a_failed_read(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+            degraded_notice.note("storage_unavailable")
+            return await loaded(*args, **kwargs)
+
+        retrieval = AsyncMock()
+        retrieval.search_with_filters.side_effect = [_found()]
+        patches = [*_RENDER_PATCHES[:8], patch("app.modules.retrieval.context.builder.get_flattened_results",
+                                               side_effect=flatten_with_a_failed_read), *_RENDER_PATCHES[9:]]
+        with contextlib.ExitStack() as stack:
+            for patcher in patches:
+                stack.enter_context(patcher)
+            result = await execute_search(_state(retrieval), "pricing")
+
+        assert f"Note: {SEARCH_STORAGE_UNAVAILABLE_MESSAGE}" in result
 
     @pytest.mark.asyncio
     @patch("app.agents.actions.knowledge_graph.ops.time_range.parse_time_range", return_value=({}, None))
