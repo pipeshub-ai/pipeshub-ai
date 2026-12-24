@@ -1,0 +1,182 @@
+"""The values pass: a connector's field values, written as claims one chunk of fields at a time.
+
+A connector with more custom fields than one request can carry reads their values in chunks of ``CHUNK_SIZE`` fields,
+up to ``MAX_VALUE_PASSES`` chunks. Chunk 1 comes with the basic sync's own request; the others are read by a pass of
+their own over the records the sync changed. A field's chunk is assigned once and never moved (``assign_chunks``), so
+a record's chunk stamps keep meaning the same fields.
+
+Each chunk's write is read-merge-CAS per record (``write_chunk``): the keys of the chunk are replaced (a key the source
+left empty is removed), every other key is kept, and ``valuesAsOf[chunk]`` records the source version the values were
+read at. The connector's upsert writes ``sourceVersion`` with the core fields, so a chunk read at an older version is
+stale (``chunk_is_current`` false) until it is read again: its keys are unknown, never answered from old values.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+from app.config.constants.arangodb import CollectionNames
+from app.modules.attributes.claims import (
+    SOURCE_ATTRIBUTES,
+    SOURCE_VERSION,
+    VALUES_AS_OF,
+    ClaimWriteOutcome,
+    decode_map,
+    encode_map,
+    write_claims,
+)
+from app.utils.logging_fields import log_event
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+
+    from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+
+logger = logging.getLogger(__name__)
+
+#: Fields per chunk: each is a field in every record of every page the source returns (the bound on fetched attributes per page).
+CHUNK_SIZE = 500
+#: Chunks per connector; a field past them is not fetched (``not_fetched`` in coverage).
+MAX_VALUE_PASSES = 4
+
+
+def assign_chunks(keys: Iterable[str], assigned: Mapping[str, int]) -> dict[str, int]:
+    """The chunk of every key: ``assigned`` (a key's chunk from an earlier save) is kept; a new key goes to the last
+    chunk with room, then to a new chunk, up to ``MAX_VALUE_PASSES``. A key that fits nowhere is left out."""
+    out: dict[str, int] = {}
+    sizes: dict[int, int] = {}
+    ordered = list(dict.fromkeys(keys))
+    for key in ordered:
+        chunk = assigned.get(key)
+        if isinstance(chunk, int) and 1 <= chunk <= MAX_VALUE_PASSES:
+            out[key] = chunk
+            sizes[chunk] = sizes.get(chunk, 0) + 1
+    for key in ordered:
+        if key in out:
+            continue
+        last = max(sizes, default=1)
+        chunk = last if sizes.get(last, 0) < CHUNK_SIZE else last + 1
+        if chunk > MAX_VALUE_PASSES:
+            continue
+        out[key] = chunk
+        sizes[chunk] = sizes.get(chunk, 0) + 1
+    return out
+
+
+def chunks_of(assignment: Mapping[str, int]) -> dict[int, list[str]]:
+    """``{chunk: [key, ...]}`` in chunk order."""
+    out: dict[int, list[str]] = {}
+    for key, chunk in assignment.items():
+        out.setdefault(chunk, []).append(key)
+    return dict(sorted(out.items()))
+
+
+def chunk_is_current(node: Mapping[str, Any], chunk: int) -> bool:
+    """Whether the node's values of ``chunk`` were read at its current source version (otherwise every key of the
+    chunk is unknown on the record)."""
+    as_of = decode_map(node, VALUES_AS_OF).get(str(chunk))
+    version = node.get(SOURCE_VERSION)
+    if not isinstance(as_of, (int, float)):
+        return False
+    return not isinstance(version, (int, float)) or as_of >= version
+
+
+def merge_chunk(
+    node: Mapping[str, Any], chunk: int, chunk_keys: Sequence[str], values: Mapping[str, Any], read_at: int,
+) -> dict[str, Any] | None:
+    """The claim fields after writing ``values`` (read at source version ``read_at``) as ``chunk``: the chunk's keys are
+    replaced, the other keys kept. ``None`` when the node already holds the chunk read at a later version, so an older
+    read never replaces a newer one."""
+    as_of = decode_map(node, VALUES_AS_OF)
+    held = as_of.get(str(chunk))
+    if isinstance(held, (int, float)) and held > read_at:
+        return None
+    keys = set(chunk_keys)
+    attrs = {k: v for k, v in decode_map(node, SOURCE_ATTRIBUTES).items() if k not in keys}
+    attrs.update({k: v for k, v in values.items() if k in keys})
+    as_of[str(chunk)] = read_at
+    return {SOURCE_ATTRIBUTES: encode_map(attrs), VALUES_AS_OF: encode_map(as_of)}
+
+
+@dataclass(frozen=True)
+class ChunkRead:
+    """One record's values of one chunk, as the source returned them, and the source version they were read at."""
+
+    record_id: str
+    values: Mapping[str, Any]
+    read_at: int
+
+
+async def write_chunk(
+    graph: IGraphDBProvider,
+    collection: str,
+    chunk: int,
+    chunk_keys: Sequence[str],
+    reads: Sequence[ChunkRead],
+    *,
+    connector_id: str,
+    api_calls: int = 0,
+) -> ClaimWriteOutcome:
+    """Write one chunk's values for ``reads`` (read-merge-CAS per record, one statement per round)."""
+    started = time.monotonic()
+    by_record = {r.record_id: r for r in reads}
+
+    def mutate(key: str, node: Mapping[str, Any]) -> dict[str, Any] | None:
+        read = by_record[key]
+        return merge_chunk(node, chunk, chunk_keys, read.values, read.read_at)
+
+    outcome = await write_claims(graph, collection, by_record, mutate, writer=f"values_pass.{chunk}")
+    log_event(logger, "values_pass.chunk.end", connector_id=connector_id, chunk=chunk, records=len(outcome.written),
+              missing=len(outcome.missing), api_calls=api_calls, cas_retries=outcome.cas_retries,
+              ms=int((time.monotonic() - started) * 1000))
+    return outcome
+
+
+@dataclass
+class PassStats:
+    """What one pass over a chunk did: the budget gate counts ``api_calls`` per record read."""
+
+    chunk: int
+    api_calls: int = 0
+    records: int = 0
+    written: int = 0
+    missing: int = 0
+    cas_retries: int = 0
+
+
+async def run_chunk_pass(
+    graph: IGraphDBProvider,
+    chunk: int,
+    chunk_keys: Sequence[str],
+    fetch_page: Callable[[str | None], Awaitable[tuple[Sequence[ChunkRead], str | None]]],
+    *,
+    connector_id: str,
+) -> PassStats:
+    """One pass of ``chunk`` (2 to ``MAX_VALUE_PASSES``; chunk 1 rides the basic sync): ``fetch_page(cursor)`` is one source
+    call answering the page's reads and the next cursor (``None`` after the last page); each page is written before the
+    next is fetched, so a pass holds one page in memory whatever the connector's size. A failed call or write raises: the
+    pass is run again from the start, and a record already written is skipped by the older-read rule of ``merge_chunk``."""
+    if not 1 < chunk <= MAX_VALUE_PASSES:
+        raise ValueError("a values pass runs chunks 2 to MAX_VALUE_PASSES")
+    stats = PassStats(chunk=chunk)
+    cursor: str | None = None
+    started = time.monotonic()
+    while True:
+        reads, cursor = await fetch_page(cursor)
+        stats.api_calls += 1
+        stats.records += len(reads)
+        if reads:
+            outcome = await write_chunk(graph, CollectionNames.RECORDS.value, chunk, chunk_keys, reads,
+                                        connector_id=connector_id, api_calls=1)
+            stats.written += len(outcome.written)
+            stats.missing += len(outcome.missing)
+            stats.cas_retries += outcome.cas_retries
+        if cursor is None:
+            break
+    log_event(logger, "values_pass.pass.end", connector_id=connector_id, chunk=chunk, api_calls=stats.api_calls,
+              records=stats.records, written=stats.written, missing=stats.missing, cas_retries=stats.cas_retries,
+              ms=int((time.monotonic() - started) * 1000))
+    return stats

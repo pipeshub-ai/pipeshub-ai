@@ -25,6 +25,7 @@ from app.agents.actions.knowledge_graph.ops.entity_filters import (
     RECORD_SCOPED_ENTITY_CACHE_KEY,
     load_entity_access_context,
     merge_filter_groups,
+    remember_trail_groups,
 )
 from app.agents.actions.knowledge_graph.ops.entity_records import (
     resolve_entity_virtual_ids,
@@ -72,6 +73,7 @@ from app.modules.agents.qna.chat_state import (
     remember_record_ids,
     remember_shown_results,
 )
+from app.modules.retrieval import degraded_notice
 from app.modules.retrieval.allowed_scope import ScopeFlights
 from app.modules.retrieval.context.builder import KnowledgeContextBuilder
 from app.modules.retrieval.context.ordering import relevance_ordered_context
@@ -1325,6 +1327,9 @@ async def _execute_search(
             max_units=None if per_source_fan_out else adjusted_limit,
             evidence=evidence_plan,
         )
+        if knowledge.storage_incomplete and not search_incomplete:
+            # A record of the page could not be read for the answer: the model is told, as for a partial page.
+            search_incomplete = degraded_notice.STORAGE_INCOMPLETE_MESSAGE
         ranked = code_first(knowledge.ranked, virtual_to_record_map)
         reaches_repository = ranked is not knowledge.ranked
         knowledge.ranked = ranked
@@ -1551,6 +1556,7 @@ async def _execute_search(
 
         _note_provenance(state, final_results, shown_records, raw_pattern_records)
         remember_shown_results(state, [*final_results, *pm_shown], shown_records)
+        remember_trail_groups(state, [*final_results, *pm_shown], shown_records)
         if targeted:
             remember_shown(state, final_results)
         text = (
