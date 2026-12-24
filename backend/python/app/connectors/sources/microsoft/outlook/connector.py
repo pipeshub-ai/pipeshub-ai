@@ -384,6 +384,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
         self._user_mailbox_ids: set[str] | None = set()
         self._member_ids: dict[str, set[str]] = {}  # group id -> member ids, read once per sync
         self._delegate_ids: set[str] | None = None  # see _delegates, worked out once per sync
+        self._unread_folders: set[str] = set()  # folders of the mailbox in turn whose readers could not be read
         self._user_cache_ttl: int = 3600  # 1 hour TTL in seconds
 
         # Group cache for web URL construction
@@ -2475,6 +2476,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
 
             # Get all folders for this user (respects filter settings)
             self._folder_listing_complete, self._folders_maybe_present, self._no_mailbox = True, set(), False
+            self._unread_folders = set()
             folder_names, folder_filter_mode = self._determine_folder_filter_strategy()
             folders, top_level_folder_ids = await self._get_all_folders_for_user(
                 user_id,
@@ -2517,6 +2519,8 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             for folder in folders:
                 is_top_level = folder.id in top_level_folder_ids
                 own = None if keep_folders else folder_readers.get(folder.id, {})
+                if own is None and folder.id:
+                    self._unread_folders.add(folder.id)
                 extra = [] if own is None else sorted(e for e in own if e.lower() not in audience)
                 if folder.id and (own is None or extra):
                     opened.add(folder.id)
@@ -2821,6 +2825,12 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             # The caller deletes it once every folder was read (_save_folder_link).
             if '@removed' in additional_data:
                 return [removed_mail_update(message_id)], True
+
+            if folder_id in self._unread_folders and in_connector_trash(await self._get_existing_record(org_id, message_id)):
+                # It inherits its folder, whose stored readers may be out by now: the folder's link is held, so a run
+                # that can read them restores it.
+                self.logger.debug("Mail %s stays in the trash until the readers of its folder can be read", message_id)
+                return [], False
 
             # Process email with attachments
             email_update = await self._process_single_email_with_folder(

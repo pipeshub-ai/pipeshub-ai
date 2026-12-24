@@ -80,8 +80,15 @@ class _Space:
 
 
 class _Cloud(_Space):
+    space = "77"
+    nobody = {"results": []}
+
     def __init__(self, stub: AtlassianApiStub) -> None:
         super().__init__(stub, cloud.CONNECTOR_ID)
+        stub.on("GET", f"{cloud.V2}/spaces", {
+            "results": [{"id": self.space, "key": "ENG", "name": "Engineering"}], "_links": {"base": cloud.WIKI},
+        })
+        self.space_access(self.nobody)
         stub.on("GET", f"{cloud.V1}/content/search", self.search)
         stub.on("GET", f"{cloud.V2}/spaces/77/pages", lambda _r: json_response(cloud.in_space(*self.shown)))
         stub.on("GET", f"{cloud.V2}/spaces/77/blogposts", cloud.in_space())
@@ -95,8 +102,10 @@ class _Cloud(_Space):
     async def run(self) -> None:
         if self.connector is None:
             self.connector, _ = await cloud.ready_connector(self.trash.processor, self.trash.provider)
-            await self.trash.processor.on_new_record_groups([(cloud.ENG, [])])
-        await self.connector._sync_spaces_content([cloud.ENG])
+        await self.connector._sync_spaces_content(await self.connector._sync_spaces())
+
+    def space_access(self, answer: object) -> None:
+        self.stub.on("GET", f"{cloud.V2}/spaces/{self.space}/permissions", answer)
 
     def filter_pages(self, values: dict[str, Any]) -> None:
         self.connector.sync_filters = type(self.connector.sync_filters).from_dict(values)
@@ -139,6 +148,11 @@ class _DataCenter(_Space):
 
 class _DataCenterTeam(_DataCenter):
     harness = dc_team
+    space = "10"
+    nobody = json_response([])
+
+    def space_access(self, answer: object) -> None:
+        self.stub.on("GET", f"{dc_team.API}/space/ENG/permissions", answer)
 
     def _spaces(self) -> dict[str, Any]:
         return {"results": [dc_team.space("ENG", 10)], "_links": {"base": dc_team.BASE}}
@@ -201,3 +215,25 @@ async def test_a_page_whose_restrictions_cannot_be_read_waits_until_they_can(
     source.restrict(readable)
     await source.sync()
     assert source.where(source.item) == [LIVE]
+
+
+@pytest.mark.parametrize("kind", [_Cloud, _DataCenterTeam], ids=["cloud", "dc-team"])      # one person's space is theirs alone
+async def test_a_page_waits_while_the_readers_of_its_space_cannot_be_read(
+    kind: type[_Space], request: pytest.FixtureRequest,
+) -> None:
+    """A page inherits its space, which keeps the readers it had while its permissions can't be read. One of them may be
+    out of the space by now."""
+    source = kind(request.getfixturevalue("api" if kind is _Cloud else "atlassian_api"))
+    await TestConfluence().deleted_at_the_source(source)
+    source.trash.grant_on_group(source.space, "out@example.com")
+
+    source.space_access(json_response({"message": "Service Unavailable"}, status=503))
+    source.restore()
+    await source.sync()
+    assert source.trash.group_readers(source.space) == {"out@example.com"}
+    assert source.where(source.item, source.file) == [TRASH, TRASH]
+
+    source.space_access(source.nobody)
+    await source.sync()
+    assert source.trash.group_readers(source.space) == set()
+    assert source.where(source.item, source.file) == [LIVE, LIVE]

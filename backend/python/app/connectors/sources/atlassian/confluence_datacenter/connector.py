@@ -109,6 +109,7 @@ from app.models.entities import (
     WebpageRecord,
 )
 from app.models.permission import Permission, PermissionType
+from app.services.graph_db.common.record_visibility import in_connector_trash
 from app.sources.client.confluence.confluence import (
     ConfluenceClient as ExternalConfluenceClient,
 )
@@ -381,6 +382,8 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
         self._sync_read_incomplete = False
         # Spaces this sync wrote to the graph; one whose permissions couldn't be read is listed but not saved.
         self._saved_space_ids: set[str] = set()
+        # Keys of the spaces whose permissions could not be read this sync.
+        self._unread_spaces: set[str] = set()
         # Items the by-id syncs of the current space listing failed to save; counted in failedPages.
         self._id_sync_failed_items: list[FailedItem] = []
         self.audit_log_sync_point = _create_sync_point(SyncDataPointType.RECORDS)
@@ -977,6 +980,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
             record_groups = []
             self._space_listing_complete = False
             self._saved_space_ids = set()
+            self._unread_spaces = set()
             self._spaces_listed = 0
             # A listed space that couldn't be processed would look like one that left.
             skipped_a_space = False
@@ -1074,6 +1078,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                             await self.data_entities_processor.note_kept_record_group(
                                 self.connector_id, record_group.external_group_id
                             )
+                            self._unread_spaces.add(str(record_group.short_name))
                             continue
 
                         total_permissions_synced += len(permissions)
@@ -1484,6 +1489,10 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                             connector_id=self.connector_id,
                             external_record_id=item_id
                         )
+                        if space_key in self._unread_spaces and in_connector_trash(existing_record):
+                            # It inherits the space, whose stored readers may be out by now. The next sync finds it
+                            # listed but not held, and asks for it again (_reconcile_space_content).
+                            continue
 
                         # Fetch page permissions. None means the ACL could not be
                         # read — skip rather than write the page as STRICT, which

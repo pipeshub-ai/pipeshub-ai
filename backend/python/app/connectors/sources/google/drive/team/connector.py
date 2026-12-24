@@ -588,6 +588,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         # Content manager or Contributor group could not be listed, so who can read sharing is unknown.
         self._drive_acls: dict[str, list[Permission]] = {}
         self._drive_sharers_unread: set[str] = set()
+        # Shared drives whose record group could not be written this run, so it holds the members of an earlier one.
+        self._stale_drives: set[str] = set()
         # Per shared drive, this run: its restrictions, and the people and groups that are members.
         self._drive_restrictions: dict[str, dict[str, bool]] = {}
         self._assumed_restrictions: set[str] = set()
@@ -912,6 +914,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._drive_members_unread = set()
         self._drive_acls = {}
         self._drive_sharers_unread = set()
+        self._stale_drives = set()
         self._drive_restrictions = {}
         self._assumed_restrictions = set()
         self._drive_principals = {}
@@ -2305,6 +2308,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                     await self._create_and_sync_shared_drive_record_group(drive)
                 except Exception as e:
                     self._sync_ledger.note_incomplete()
+                    self._stale_drives.add(str(drive.get("id")))
                     log_skipped_part(
                         self.logger, e, f"Failed to sync shared drive '{drive.get('name', 'unknown')}': {e}"
                     )
@@ -4240,6 +4244,10 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 connector_id=self.connector_id,
                 external_record_id=file_id
             )
+
+            if in_connector_trash(existing_record) and metadata.get("driveId") in self._stale_drives:
+                # It inherits the drive, whose stored members may be out by now. Failed, it is read again by id.
+                raise _ItemReadFailed(f"it waits in the trash until the members of shared drive {metadata['driveId']} can be read")
 
             # Detect changes
             is_new = existing_record is None or in_connector_trash(existing_record)

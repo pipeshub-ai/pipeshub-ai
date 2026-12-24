@@ -306,6 +306,32 @@ class TestWorkspaceDrive(_DriveStories):
         assert source.trash.where("f1") == LIVE
         assert source.trash.readers("f1") == {ALICE, BOB, CAROL}
 
+    async def test_a_file_waits_while_the_members_of_its_shared_drive_cannot_be_read(self, source: _Source) -> None:
+        """A file inherits its shared drive, which keeps the members it had while they can't be read. Bob may be out of
+        the drive by now."""
+        world, trash, http = source.harness.world, source.trash, source.harness.http
+        world.add_drive("team", "Team", {ALICE: "organizer", BOB: "reader"})
+        world.add_item("roadmap", "roadmap.txt", parent="team", drive_id="team")
+        await source.sync()
+        world.trash("roadmap")
+        await source.sync()
+        assert trash.where("roadmap") == TRASH
+        assert trash.group_readers("team") == {ALICE, BOB}
+
+        del world.drives["team"]["members"][BOB]
+        http.fail("GET", "/drive/v3/files/team/permissions", 503, "backendError")
+        world.untrash("roadmap")
+        await source.harness.sync()
+        assert source.harness.incomplete
+        assert trash.group_readers("team") == {ALICE, BOB}
+        assert trash.where("roadmap") == TRASH
+
+        http.clear_faults()
+        await source.sync()
+        assert trash.group_readers("team") == {ALICE}
+        assert trash.where("roadmap") == LIVE
+        assert trash.inherits_from("roadmap") == {"team"}
+
     async def test_a_my_drive_folder_brings_its_files(self, source: _Source) -> None:
         world, trash = source.harness.world, source.trash
         world.add_item("box", "box", parent=source.root, owner=source.owner, mime=FOLDER, content=b"")

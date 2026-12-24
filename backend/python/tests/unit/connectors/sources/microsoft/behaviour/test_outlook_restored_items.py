@@ -11,10 +11,26 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
-from ms_graph_fakes import TENANT, FakeConfigService, page, route_microsoft_http
+from ms_graph_fakes import (
+    TENANT,
+    FakeConfigService,
+    graph_error,
+    page,
+    route_microsoft_http,
+)
+from test_outlook_shared_mailboxes import (
+    INVOKE,
+    NO_ONE,
+    Exchange,
+    folder_permission,
+    grant_exchange_role,
+    translate,
+)
 from test_outlook_sync_behaviour import (
     ANA,
+    BO,
     CONNECTOR_ID,
     INBOX,
     OAUTH_CONFIG_ID,
@@ -30,6 +46,7 @@ from test_outlook_sync_behaviour import (
 )
 
 from app.connectors.core.base.connector.connector_service import BaseConnector
+from app.connectors.sources.microsoft.common import exchange_admin
 from app.connectors.sources.microsoft.outlook.connector import OutlookConnector
 from app.connectors.sources.microsoft.outlook_individual.connector import (
     OutlookIndividualConnector,
@@ -37,7 +54,6 @@ from app.connectors.sources.microsoft.outlook_individual.connector import (
 from tests.support.trash_store import LIVE, TRASH, RestoredItemContract, TrashWorld
 
 if TYPE_CHECKING:
-    import httpx
     from ms_graph_fakes import MicrosoftCloudStub
 
 ATTACHMENTS = "/v1.0/users/u-ana/messages/m1/attachments"
@@ -145,3 +161,42 @@ class TestOutlook(RestoredItemContract):
 
         assert source.trash.where("m1") == TRASH
         assert source.trash.events == []
+
+
+@pytest.mark.parametrize("unread", ["who opens the mailbox", "who reads the folder"])
+async def test_a_mail_waits_while_the_readers_of_its_folder_cannot_be_read(
+    unread: str, cloud: MicrosoftCloudStub, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A mail inherits its folder. Bo reads Ana's inbox by a permission on it, which goes while Exchange does not answer:
+    the folder keeps the readers it had, and the mail must not come back to them."""
+    route_microsoft_http(monkeypatch, cloud, "app.sources.client.microsoft.microsoft")
+    monkeypatch.setattr(
+        exchange_admin, "guarded_async_client", lambda **_: httpx.AsyncClient(transport=httpx.MockTransport(cloud))
+    )
+    source, exchange = _Mailbox(cloud, personal=False), Exchange()
+    source.trash.add_user(BO)
+    exchange.mailboxes = []      # none is shared
+    grant_exchange_role(cloud)
+    cloud.on("POST", INVOKE, exchange)
+    cloud.on("GET", "/v1.0/users", page([graph_user("u-ana", ANA), graph_user("u-bo", BO)], count=2))
+    cloud.on("GET", "/v1.0/users/u-bo/mailFolders", page([]))
+    cloud.on("POST", "/v1.0/users/u-ana/translateExchangeIds", translate)
+    inbox = ("u-ana", INBOX)
+    exchange.folder_permissions[inbox] = [*NO_ONE, folder_permission("Bo", "Reviewer")]
+    await TestOutlook().deleted_at_the_source(source)
+    assert source.trash.group_readers(INBOX) == {ANA, BO}
+
+    down = graph_error(503, "ServiceUnavailable")
+    exchange.permissions["u-ana"] = down if unread == "who opens the mailbox" else []
+    exchange.folder_permissions[inbox] = down if unread == "who reads the folder" else NO_ONE
+    source.restore()
+    source.pages.append([message("m2", "News")])
+    await source.sync()
+    assert source.trash.group_readers(INBOX) == {ANA, BO}
+    assert [source.trash.where(x) for x in ("m1", "a1")] == [TRASH, TRASH]
+    assert source.trash.where("m2") == LIVE      # the folder's other mail does not wait
+
+    exchange.permissions["u-ana"], exchange.folder_permissions[inbox] = [], NO_ONE
+    await source.sync()      # nothing new happened in the folder: its last change is read again
+    assert source.trash.group_readers(INBOX) == {ANA}
+    assert [source.trash.where(x) for x in ("m1", "a1")] == [LIVE, LIVE]
