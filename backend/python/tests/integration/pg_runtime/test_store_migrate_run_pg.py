@@ -1,11 +1,17 @@
 """The store move's run row and its leader, on a migrated database (``PG_TEST_MIGRATE_URL``, the migrate login, direct).
 
 One leader per install: the second process is refused while the first holds the lock, a save from a session that does not hold the
-lock is refused even when it names the right row, and a leader whose session ended can save nothing more."""
+lock is refused even when it names the right row, and a leader whose session ended can save nothing more. A migrate URL through a
+real PgBouncer in transaction mode (``PG_TEST_PGBOUNCER``, the binary) is refused before the lock is taken."""
 import asyncio
 import json
 import os
-from collections.abc import AsyncIterator, Callable
+import socket
+import subprocess
+import time
+from collections.abc import AsyncIterator, Callable, Iterator
+from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 import asyncpg
 import pytest
@@ -16,11 +22,13 @@ from app.migrations.store_migrate.run import (
     JobsRunStore,
     LeadershipLost,
     NoRun,
+    PooledConnection,
     RunEnded,
     RunMismatch,
     RunRunning,
     asyncpg_url,
 )
+from tests.support.free_port import free_port
 from tests.support.require_service import missing
 
 START = {"mode": "online", "state": "planned"}
@@ -138,11 +146,12 @@ async def test_two_processes_attaching_at_once_get_one_run(stores) -> None:
 
 
 async def test_an_older_leader_on_the_same_server_session_cannot_roll_the_generation_back(stores, url) -> None:
-    """A transaction pooler can hand one server session, and so its lock, to two clients: the generation in the row tells them apart."""
+    """Should two clients ever share one server session, and so its lock (a pooler that passes the server's key on), the generation
+    in the row tells them apart. A pooler that sends its own key is refused at connect (the test below)."""
     a = stores()
     old = await a.attach("install", start=START)
     b = stores()
-    b._con, b.backend_pid = a._con, a.backend_pid          # the pooler gives b the session that holds the lock
+    b._con, b.backend_pid = a._con, a.backend_pid          # b is handed the session that holds the lock
     try:
         new = await b.attach("install")
         assert new.gen == 2
@@ -155,6 +164,71 @@ async def test_an_older_leader_on_the_same_server_session_cannot_roll_the_genera
         await b.save(new)
     finally:
         b._con = None                                      # a closes the shared connection
+
+
+def _server_port(url: str) -> int:
+    """The server port ``url`` names, with libpq's default when it names none."""
+    return urlsplit(asyncpg_url(url)).port or 5432
+
+
+@pytest.fixture
+def pooled_url(url: str, tmp_path: Path) -> Iterator[str]:
+    """``url`` through our own PgBouncer in transaction mode, on a free port, in front of the same server."""
+    binary = os.environ.get("PG_TEST_PGBOUNCER")
+    if not binary:
+        missing("PG_TEST_PGBOUNCER is not set")
+    u = urlsplit(asyncpg_url(url))
+    port = free_port()
+    (tmp_path / "users.txt").write_text(f'"{u.username}" "{u.password or ""}"\n')   # trust: the user must be listed; its password logs in to the server
+    (tmp_path / "pgb.ini").write_text(f"""[databases]
+* = host={u.hostname} port={_server_port(url)}
+[pgbouncer]
+listen_addr = 127.0.0.1
+listen_port = {port}
+unix_socket_dir =
+pool_mode = transaction
+auth_type = trust
+auth_file = {tmp_path}/users.txt
+max_prepared_statements = 200
+default_pool_size = 2
+ignore_startup_parameters = extra_float_digits
+logfile = {tmp_path}/pgb.log
+""")
+    p = subprocess.Popen([binary, str(tmp_path / "pgb.ini")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        for _ in range(100):
+            with socket.socket() as sock:
+                if sock.connect_ex(("127.0.0.1", port)) == 0:
+                    break
+            assert p.poll() is None, (tmp_path / "pgb.log").read_text()
+            time.sleep(0.05)
+        yield urlunsplit(u._replace(netloc=f"{u.username}@127.0.0.1:{port}"))
+    finally:
+        p.kill()
+        p.wait(10)
+
+
+async def test_a_migrate_url_through_a_transaction_pooler_is_refused_before_the_lock(stores, url, pooled_url) -> None:
+    """Behind a transaction pooler the session lock would bind a server session, not this process: the run refuses at connect, so
+    it takes no lock and writes nothing, and a direct leader can still attach."""
+    probe = await asyncpg.connect(pooled_url)
+    try:
+        assert await probe.fetchval("SELECT pg_backend_pid()") != probe.get_server_pid()     # the bouncer answers with its own key
+        assert await probe.fetchval("SELECT current_setting('port')::int") == _server_port(url)   # our server, behind it
+    finally:
+        await probe.close()
+    jobs = "SELECT count(*) FROM platform.jobs WHERE kind = $1"
+    con = await asyncpg.connect(asyncpg_url(url))
+    try:
+        before = await con.fetchval(jobs, KIND)
+        with pytest.raises(PooledConnection, match="PG_MIGRATE_URL"):
+            await JobsRunStore(pooled_url).attach("install", start=START)
+        assert await con.fetchval("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objsubid = 1 "
+                                  "AND ((classid::bigint << 32) | objid::bigint) = $1", RUN_LOCK) == 0
+        assert await con.fetchval(jobs, KIND) == before
+    finally:
+        await con.close()
+    assert (await stores().attach("install", start=START)).gen == 1
 
 
 async def test_a_finished_run_takes_no_more_saves(stores) -> None:

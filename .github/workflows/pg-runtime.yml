@@ -300,6 +300,7 @@ jobs:
       PG_BIN: /usr/lib/postgresql/${{ matrix.pg }}/bin
       CI: 'true'
       KERNEL_TEST_PORT_BASE: '62500'
+      PG_TEST_PGBOUNCER: /usr/sbin/pgbouncer   # test_store_migrate_run_pg.py: a migrate URL through a pooler is refused
       QDRANT_IT_HOST: localhost
       QDRANT_IT_PORT: '6333'
     steps:

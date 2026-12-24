@@ -1,7 +1,8 @@
 """The store move's run: one ``platform.jobs`` row of kind ``store_migration`` and the one process that leads it.
 
-The leader holds a session advisory lock on its own connection to the migrate login (``PG_MIGRATE_URL``, a direct address) and writes
-the row only on that connection, through the vetted job functions. Every attach raises ``gen``. Each save is one statement that
+The leader holds a session advisory lock on its own connection to the migrate login (``PG_MIGRATE_URL``, a direct address: a
+connection whose backend PID is not the one in its startup key, as through a pooler or proxy, is refused) and writes the row only on
+that connection, through the vetted job functions. Every attach raises ``gen``. Each save is one statement that
 asserts both that the session running it holds the lock and that the row still carries this leader's ``gen``: a session without
 the lock (another process, a session that ended) refuses, and so does an older leader whose server session a pooler handed to a
 newer one. ``job_checkpoint`` replaces the whole progress, so neither may
@@ -54,7 +55,8 @@ class RunRunning(RuntimeError):
 
 
 class PooledConnection(RuntimeError):
-    """``PG_MIGRATE_URL`` reaches PostgreSQL through a transaction pooler, where the leader's session lock does not hold."""
+    """``PG_MIGRATE_URL`` reaches PostgreSQL through a connection pooler or proxy, where the leader's session lock would bind a
+    server session rather than this process."""
 
 
 class LeadershipLost(RuntimeError):
@@ -128,8 +130,17 @@ class JobsRunStore:
 
     async def _c(self) -> asyncpg.Connection:
         if self._con is None:
-            self._con = await asyncpg.connect(self._url)
-            self.backend_pid = await self._con.fetchval(_PID)
+            con = await asyncpg.connect(self._url)
+            try:
+                pid = await con.fetchval(_PID)
+                # a pooler or proxy answers the startup with its own key, so the PID there is not the backend's
+                if pid != con.get_server_pid():
+                    raise PooledConnection("PG_MIGRATE_URL must be the direct address of the PostgreSQL server: any connection pooler "
+                                           "or proxy is refused, because the run's lock is a session lock")
+            except BaseException:
+                con.terminate()
+                raise
+            self._con, self.backend_pid = con, pid
         return self._con
 
     async def close(self) -> None:
@@ -146,10 +157,7 @@ class JobsRunStore:
                 raise RuntimeError("this store already leads the run")
             con = await self._c()
             try:
-                got = await con.fetchval(_LOCK, RUN_LOCK)
-                if await con.fetchval(_PID) != self.backend_pid:
-                    raise PooledConnection("PG_MIGRATE_URL must be a direct address to PostgreSQL, not a transaction pooler: the run's lock is a session lock")
-                if not got:
+                if not await con.fetchval(_LOCK, RUN_LOCK):
                     raise RunRunning("another process leads the store move; wait for it to end, or stop it")
                 run = await self._lead(con, scope_id, start)
             except BaseException:
