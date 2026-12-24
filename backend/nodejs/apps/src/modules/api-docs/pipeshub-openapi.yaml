@@ -6623,6 +6623,7 @@ components:
             tool (Pre-approved for allow, Deny for deny).
     McpToolRules:
       type: object
+      required: [tools]
       properties:
         tools:
           type: object
@@ -80507,7 +80508,14 @@ paths:
                   - tools
         '400':
           description: |
-            Bad request — a path id contains characters that are not allowed in an id (for example `/`, `?`, `#`, `%`). This check runs before authentication
+            Bad request, one of:
+            - The MCP server could not be reached (including a host name that doesn't resolve) or answered
+              with an error other than a sign-in request, or a sign-in couldn't be renewed because its
+              provider is down, rate-limiting or busy. `error.reasonCode` says why: `unreachable`, `timeout`
+              or `refused` (the MCP runner or hub refused it). Only the service's own fixed sentences are
+              passed on; any other text is replaced by a fixed sentence.
+            - A path id contains characters that are not allowed in an id (for example `/`, `?`, `#`, `%`).
+              This check runs before authentication.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -80562,18 +80570,13 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '502':
           description: |
-            An MCP server that could not be reached (including a host name that doesn't resolve) or answered
-            with an error other than a sign-in request, or a sign-in that couldn't be renewed because its
-            provider is down, rate-limiting or busy (`HTTP_BAD_GATEWAY`). Only the service's own fixed
-            sentences are passed on; any other text is replaced by a fixed sentence. `error.reasonCode` says why: `unreachable`, `timeout`
-            or `refused` (the MCP runner or hub refused it). A 502 without a `reasonCode` is a failure inside
-            PipesHub or, during a token refresh, at the server's sign-in provider.
+            The connectors service itself failed (`HTTP_BAD_GATEWAY`, no `error.reasonCode`).
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '504':
-          description: The MCP server or its sign-in provider didn't answer in time; the message says what to do.
+          description: The connectors service didn't answer in time; the message says what to do.
           content:
             application/json:
               schema:
@@ -80644,6 +80647,7 @@ paths:
       tags:
         - MCP Server Instances
       summary: Set my tool rules for an MCP server (my assistant chats)
+      description: Replaces every rule the caller saved for this server. An empty `tools` object clears them.
       operationId: updateMyMcpToolRules
       security:
         - bearerAuth: []
@@ -80697,7 +80701,7 @@ paths:
         '409':
           $ref: '#/components/responses/ConfigConflict'
         '422':
-          description: A rule or a tool name isn't valid, or more than 500 tools have one
+          description: '`tools` is missing, a rule or a tool name isn''t valid, or more than 500 tools have one'
           content:
             application/json:
               schema:
@@ -81137,6 +81141,11 @@ paths:
           description: |
             The instance doesn't use OAuth, or its OAuth endpoints are unknown
 
+            Dynamic client registration with the OAuth provider failed, the server's sign-in address is not
+            a web address, or its provider doesn't support PKCE with S256. `error.reasonCode` says which:
+            `dcr_failed`, `sign_in_address_invalid` or `pkce_unsupported`. Only the service's own fixed
+            sentences are passed on; any other text is replaced by a fixed sentence.
+
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
             application/json:
@@ -81188,9 +81197,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '502':
           description: |
-            Dynamic client registration with the OAuth provider failed, or the server's sign-in address is
-            not a web address or its provider doesn't support PKCE with S256 (`HTTP_BAD_GATEWAY`). Only
-            the service's own fixed sentences are passed on; any other text is replaced by a fixed sentence.
+            The connectors service itself failed (`HTTP_BAD_GATEWAY`, no `error.reasonCode`).
           content:
             application/json:
               schema:
@@ -81226,6 +81233,7 @@ paths:
             - the caller has no stored OAuth credentials for this instance. This includes an instance id that does not exist: the instance is never looked up, so an unknown id is this `400` (its message names the internal credential store path), not a `404`
             - the stored credentials have no refresh token or token URL
             - no OAuth client can be resolved for the instance
+            - the token endpoint could not be reached (including a host name that doesn't resolve) or answered with an error other than a rejected refresh token. `error.reasonCode` is then `unreachable`, or `auth_expired` when the provider refused the renewal. Only the service's own fixed sentences are passed on; any other text is replaced by a fixed sentence
             - a path id contains characters that are not allowed in an id (for example `/`, `?`, `#`, `%`). This check runs before authentication
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
@@ -81273,9 +81281,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '502':
           description: |
-            A token endpoint that could not be reached (including a host name that doesn't resolve) or that
-            answered with an error other than a rejected refresh token (`HTTP_BAD_GATEWAY`). Only the
-            service's own fixed sentences are passed on; any other text is replaced by a fixed sentence.
+            The connectors service itself failed (`HTTP_BAD_GATEWAY`, no `error.reasonCode`).
           content:
             application/json:
               schema:
@@ -82079,6 +82085,11 @@ paths:
             The instance doesn't use OAuth, or its OAuth endpoints are unknown, or the agent is not a
             service account (`Per-agent MCP servers credentials only apply to service account agents. ...`)
 
+            Dynamic client registration with the OAuth provider failed, the server's sign-in address is not
+            a web address, or its provider doesn't support PKCE with S256. `error.reasonCode` says which:
+            `dcr_failed`, `sign_in_address_invalid` or `pkce_unsupported`. Only the service's own fixed
+            sentences are passed on; any other text is replaced by a fixed sentence.
+
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
             application/json:
@@ -82132,9 +82143,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '502':
           description: |
-            Dynamic client registration with the OAuth provider failed, or the server's sign-in address is
-            not a web address or its provider doesn't support PKCE with S256 (`HTTP_BAD_GATEWAY`). Only
-            the service's own fixed sentences are passed on; any other text is replaced by a fixed sentence.
+            The connectors service itself failed (`HTTP_BAD_GATEWAY`, no `error.reasonCode`).
           content:
             application/json:
               schema:
