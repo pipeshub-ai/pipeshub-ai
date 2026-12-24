@@ -1123,10 +1123,103 @@ check ".env writer lists all ten PG passwords" "$(grep -cE "^PG_[A-Z]*_PASSWORD=
   # A value the files require and .env does not have: Compose's own message, and nothing about pulling images.
   saved_env docker-compose.external-redis.yml
   printf 'REDIS_HOST=redis.example.com\n' >>"$work/.env"
-  status=0; out="$(cd "$work" && env -u PIPESHUB_COMPOSE_OVERRIDES PIPESHUB_UPDATE_HELPER=off PIPESHUB_GVISOR=skip bash ./install.sh --upgrade --yes 2>&1)" || status=$?
+  # A recording Docker: it passes the prerequisite checks and refuses the configuration as Compose does.
+  mkdir -p "$work/bin"
+  cat >"$work/bin/docker" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$DOCKER_LOG"
+case "$*" in
+  "compose version --short") echo 2.34.0 ;;
+  compose*"config -q"*) echo "required variable REDIS_TLS_ENABLED is missing a value: Set REDIS_TLS_ENABLED in .env to true, or to false for a Redis without TLS" >&2; exit 15 ;;
+  "volume inspect"*|"image inspect"*) exit 1 ;;
+esac
+exit 0
+STUB
+  chmod +x "$work/bin/docker"; : >"$work/docker.log"
+  status=0; out="$(cd "$work" && env -u PIPESHUB_COMPOSE_OVERRIDES PATH="$work/bin:$PATH" DOCKER_LOG="$work/docker.log" PIPESHUB_UPDATE_HELPER=off PIPESHUB_GVISOR=skip bash ./install.sh --upgrade --yes 2>&1)" || status=$?
   check "a missing required value stops the run" "$status:$out" "1:"
   check "with Compose's own message" "$out" "Set REDIS_TLS_ENABLED in .env"
   check_exact "and no word about pulling images" "$(printf '%s' "$out" | grep -c 'could not be pulled')" "0"
+  check_exact "Compose was asked" "$(grep -c 'config -q' "$work/docker.log")" "1"
+  check_exact "and nothing was pulled, built or started" "$(grep -cE '^compose .* (pull|build|up)( |$)' "$work/docker.log")" "0"
+)
+
+# A store on the operator's own server gets none of the bundled store's maintenance, even with its old volume still
+# there: the conversion would start the bundled MongoDB, the Qdrant walk the bundled Qdrant.
+(
+  log="$TMP_ROOT/external-maintenance.log"
+  PROJECT_NAME=testproj COMPOSE_FILES=(-f docker-compose.yml) ENV_FILE=/dev/null COMPOSE_FILE=docker-compose.yml
+  info() { :; }; warn() { :; }; success() { :; }; die() { exit 1; }
+  volume_exists() { return 0; }
+  mongo_container_ids() { echo abc; }
+  mongo_probe_name() { echo probe; }
+  start_mongo_probe() { return 1; }
+  stop_mongo_probe() { :; }
+  acquire_qdrant_lock() { echo lock >>"$log"; exit 1; }
+  qdrant_volume_release() { return 1; }
+  docker() {
+    echo "$*" >>"$log"
+    case "$*" in
+      *"config --images mongodb"*) echo mongo:8 ;;
+      *"config --images qdrant"*) echo qdrant/qdrant:v1.19.2 ;;
+    esac
+  }
+  for fn in external_store_override migrate_mongo_to_replset upgrade_qdrant_storage_locked qdrant_image_version qdrant_minor; do
+    eval "$(extract_fn "$fn" "$INNER_INSTALLER")"
+  done
+  PIPESHUB_COMPOSE_OVERRIDES=docker-compose.https.yml:docker-compose.external-mongodb.yml
+  : >"$log"; (migrate_mongo_to_replset) >/dev/null 2>&1
+  check_exact "an external MongoDB: the old bundled volume is left alone" "$(wc -l <"$log" | tr -d ' ')" "0"
+  PIPESHUB_COMPOSE_OVERRIDES= MONGO_URI=mongodb://admin:x@mongodb:27017/
+  : >"$log"; (migrate_mongo_to_replset) >/dev/null 2>&1
+  check "the bundled MongoDB is still converted when .env only names an address" "$(cat "$log")" "stop pipeshub-ai mongodb"
+  PIPESHUB_COMPOSE_OVERRIDES=docker-compose.external-qdrant.yml QDRANT_TARGET_VERSION=""
+  : >"$log"; (upgrade_qdrant_storage_locked; printf 'target=[%s]\n' "$QDRANT_TARGET_VERSION" >>"$log") >/dev/null 2>&1
+  check_exact "an external Qdrant: no walk and nothing to record afterwards" "$(cat "$log")" "target=[]"
+  PIPESHUB_COMPOSE_OVERRIDES=
+  : >"$log"; (upgrade_qdrant_storage_locked) >/dev/null 2>&1
+  check "the bundled Qdrant is still walked" "$(cat "$log")" "lock"
+)
+
+# A service this run's files no longer run still has the container an earlier run started (the HTTPS proxy on 80 and
+# 443, the sandbox broker after a move to an external Redis): `up` leaves it, so the installer removes it.
+(
+  log="$TMP_ROOT/withdrawn.log"
+  PROJECT_NAME=testproj COMPOSE_FILES=(-f docker-compose.yml) ENV_FILE=/dev/null
+  info() { echo "info $*" >>"$log"; }; warn() { echo "warn $*" >>"$log"; }
+  docker() {
+    case "$*" in
+      *"config --services"*) [[ "$listed" == fail ]] && return 1; printf '%s\n' $listed ;;
+      "ps -a "*) local svc="${*##*compose.service=}"; echo "id-${svc%% *} $made_by" ;;
+      "rm -f"*) echo "$*" >>"$log" ;;
+    esac
+  }
+  for fn in pg_only_override no_broker_override remove_withdrawn_containers; do
+    eval "$(extract_fn "$fn" "$INNER_INSTALLER")"
+  done
+  removed() { PIPESHUB_COMPOSE_OVERRIDES="$1" listed="$2"; : >"$log"; remove_withdrawn_containers; grep '^rm' "$log" | tr '\n' ' '; }
+  made_by=/srv/pipeshub/docker-compose.yml,/srv/pipeshub/docker-compose.https.yml
+  check_exact "the proxy goes when its file does" "$(removed '' 'pipeshub-ai redis')" "rm -f id-caddy "
+  check_exact "and stays with it" "$(removed docker-compose.https.yml 'pipeshub-ai caddy')" ""
+  check_exact "an external Redis also retires the broker and egress proxy" \
+    "$(removed docker-compose.external-redis.yml:docker-compose.https.yml 'pipeshub-ai caddy')" "rm -f id-sandbox-broker rm -f id-egress-proxy "
+  check_exact "a caddy of the operator's own stays" "$(made_by=/srv/proxy/compose.yml; removed '' 'pipeshub-ai redis')" ""
+  check_exact "nothing goes when Compose cannot list the services" "$(removed '' fail)" ""
+  check_exact "the installer does it after the start" \
+    "$(awk '/compose_up_with_mongo_heal "up/{up=NR} /^remove_withdrawn_containers$/{at=NR} END{print (up && at>up) ? "yes" : "no"}' "$INNER_INSTALLER")" "yes"
+)
+
+# Coding engines run only in the broker's sandboxes: an install moved to files without it stops saying they are on.
+(
+  work="$TMP_ROOT/engines-external-redis"; mkdir -p "$work"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/docker-compose.external-redis.yml" "$COMPOSE_DIR/env.template" "$work/"
+  for mode in "" --upgrade; do
+    printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j,sandbox\nSANDBOX_MODE=broker\nHARNESS_ENGINE_RUNS=true\nPIPESHUB_ENGINES=on\nPIPESHUB_COMPOSE_OVERRIDES=docker-compose.external-redis.yml\n' >"$work/.env"
+    out="$(cd "$work" && env -u PIPESHUB_COMPOSE_OVERRIDES PIPESHUB_IMAGE_CAPABILITIES=sandbox-broker,agent-harness bash ./install.sh $mode --yes --print-env-only 2>&1)"
+    check "external Redis ${mode:-on reuse} says engines are off" "$out" "Coding engines are off: they need the sandbox broker"
+    check_exact "and ${mode:-reuse} saves it" "$(grep -E '^(HARNESS_ENGINE_RUNS|PIPESHUB_ENGINES)=' "$work/.env" | sort | tr '\n' ' ')" "HARNESS_ENGINE_RUNS=false PIPESHUB_ENGINES=off "
+  done
 )
 
 # --reconfigure rewrites .env in full; keys the operator added by hand (SEARXNG_SECRET, CRAWL4AI_API_TOKEN, ...) must
@@ -3335,6 +3428,7 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
   eval "$(extract_fn _unquote "$INNER_INSTALLER")"
   eval "$(extract_fn env_unquoted "$INNER_INSTALLER")"
   eval "$(awk '/^# Qdrant converts its storage one minor/{g=1} g&&/^record_qdrant_storage_version\(\) \{/{exit} g{print}' "$INNER_INSTALLER")"
+  eval "$(extract_fn external_store_override "$INNER_INSTALLER")"
   info() { :; }; success() { echo "OK $*"; }; warn() { echo "WARN $*"; }; error() { echo "ERR $*"; }
   die() { echo "DIE $*"; exit 1; }
   volume_exists() { true; }

@@ -1276,6 +1276,10 @@ pg_only_override() { [[ "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.pos
 # broker's egress proxy has no route to and whose bundled service it starts after. Code then stays on SANDBOX_MODE=docker.
 no_broker_override() { pg_only_override || [[ "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.external-redis.yml* ]]; }
 
+# A store on the operator's own server (docker-compose.external-<store>.yml): the bundled one does not run, so none of
+# the installer's maintenance of it, even with its old volume still there.
+external_store_override() { [[ "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *"docker-compose.external-$1.yml"* ]]; } # args: store
+
 # The opt-in PostgreSQL profiles are not derived from a selector: keep the ones already set (in the shell or in the saved .env), and
 # postgres and postgres-migrate whenever the document-store override is in use, since it depends on services of both. The backup
 # service has the postgres profile, so its override turns it on too: the server would archive with nothing taking backups.
@@ -5485,6 +5489,13 @@ case "$SANDBOX_PLAN" in
   broker|disabled) sync_docker_proxy_app_token "${SANDBOX_MODE:-}" ;;
 esac
 
+# No broker, no engines (engines_unsupported_reason): an install moved onto such files stops saying they are on.
+if no_broker_override && engines_previously_on; then
+  engines_set_env HARNESS_ENGINE_RUNS false
+  engines_set_env PIPESHUB_ENGINES off
+  warn "Coding engines are off: they need the sandbox broker, which cannot run with these Compose files."
+fi
+
 # --upgrade --disable-engines; --enable-engines writes its keys once the engine images are ready (launch below), and an
 # upgrade without either writes nothing here.
 if $FLAG_UPGRADE && $FLAG_DISABLE_ENGINES && engines_on_at_restart; then
@@ -6039,6 +6050,7 @@ migrate_mongo_to_replset() {
   local volume="${PROJECT_NAME}_mongodb_data" id image probe before after missing
   local backup="" do_backup=true reply
   local -a compose_cmd=(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE")
+  ! external_store_override mongodb || return 0
   volume_exists "$volume" || return 0
 
   id="$(mongo_container_ids | sed -n 1p)"
@@ -6468,6 +6480,8 @@ upgrade_qdrant_storage_locked() {
   local unproven image_ran marker_read marker_now opened_now
   local before after backup="" reply do_backup=true need free differed="" opened baseline pending="" base_from=""
   local -a compose_cmd=(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE")
+  # An external Qdrant: Compose still names the image of the service it left out.
+  ! external_store_override qdrant || return 0
   # A project without a Qdrant service (docker-compose.postgres-only.yml) has no storage to upgrade; Compose fails there.
   image="$("${compose_cmd[@]}" config --images qdrant 2>/dev/null | sed -n 1p)" || return 0
   [[ -n "$image" ]] || return 0
@@ -7164,6 +7178,30 @@ record_previous_image() {
     || warn "Could not write ${history}; ./rollback.sh will need the version to go back to (${prev})."
 }
 
+# A service this run's files no longer run keeps the container an earlier run started, ports and all: `up` leaves it.
+# The HTTPS proxy goes when its file does, and the sandbox broker's services when the files rule the broker out. A caddy
+# that docker-compose.https.yml did not create is the operator's own and stays, and so do volumes.
+remove_withdrawn_containers() {
+  local services svc ids
+  local -a withdrawn=(caddy)
+  ! no_broker_override || withdrawn+=(sandbox-broker egress-proxy)
+  services="$(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" config --services 2>/dev/null)" \
+    || return 0
+  [[ -n "$services" ]] || return 0
+  for svc in "${withdrawn[@]}"; do
+    ! grep -qxF -- "$svc" <<<"$services" || continue
+    ids="$(docker ps -a --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
+      --filter "label=com.docker.compose.service=${svc}" \
+      --format '{{.ID}} {{.Label "com.docker.compose.project.config_files"}}' 2>/dev/null)" || ids=""
+    [[ "$svc" != caddy ]] || ids="$(sed -n '/docker-compose\.https\.yml/p' <<<"$ids")"
+    ids="$(cut -d' ' -f1 <<<"$ids")"
+    [[ -n "$ids" ]] || continue
+    # shellcheck disable=SC2086 # one id per line
+    if docker rm -f $ids >/dev/null 2>&1; then info "Removed the ${svc} container: this run's Compose files do not run it."
+    else warn "Could not remove the ${svc} container, which this run's Compose files do not run; remove it with docker rm -f."; fi
+  done
+}
+
 # PIPESHUB_PG_METRICS=off drops the exporters' profile, but Compose leaves the containers of a profile that is off
 # running: this project's own are removed here.
 remove_metrics_exporters_if_off() {
@@ -7299,6 +7337,7 @@ else
   fi
 fi
 remove_metrics_exporters_if_off
+remove_withdrawn_containers
 engines_check_broker_after_launch
 
 if $FLAG_UPGRADE && ! $ENGINES_REQUESTED && ! $FLAG_DISABLE_ENGINES && [[ "$(env_unquoted PIPESHUB_ENGINES)" == on ]]; then

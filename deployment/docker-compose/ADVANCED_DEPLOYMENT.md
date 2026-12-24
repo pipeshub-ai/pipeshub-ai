@@ -679,6 +679,10 @@ settings are in `caddy/Caddyfile`. Keep the `caddy_data` volume: it holds the ce
 from the internet cannot get a public certificate: with `PUBLIC_HOST=localhost` or an IP address Caddy signs with its
 own CA, which each browser has to trust. To use another certificate or proxy, keep one of the setups above.
 
+To take the proxy away, remove its file from `PIPESHUB_COMPOSE_OVERRIDES` and run `./install.sh`, which also removes
+its container. With plain `docker compose`, run `up -d` without the file and with `--remove-orphans`, or 80 and 443 stay
+taken.
+
 ## External databases
 
 Each of these files uses your own server instead of the bundled store, which then does not start:
@@ -715,8 +719,11 @@ every later run. To stop using one, remove it from `PIPESHUB_COMPOSE_OVERRIDES` 
 PIPESHUB_COMPOSE_OVERRIDES=docker-compose.https.yml ./install.sh --upgrade --replace-overrides
 ```
 
-Removing an external database file brings back the bundled store, which does not hold your server's data. Plain
-`docker compose` reads only the files after `-f`, so name every one you use each time.
+Removing an external database file brings back the bundled store, which does not hold your server's data: nothing is
+copied back. The app keeps using your server while `.env` names it, so also remove `MONGO_URI`, or `REDIS_HOST`,
+`REDIS_PORT`, `REDIS_USERNAME`, `REDIS_TLS_ENABLED` and `REDIS_TLS_CA_PATH`, and put the bundled store's own
+`REDIS_PASSWORD`, `QDRANT_API_KEY` or `NEO4J_PASSWORD` back. Plain `docker compose` reads only the files after `-f`, so
+name every one you use each time.
 
 On a machine with no `.env` yet, run `./install.sh --print-env-only` first, then put your addresses into the file it
 writes, and your server's `QDRANT_API_KEY` or `NEO4J_PASSWORD` in place of the generated one.
@@ -737,7 +744,9 @@ proxy is on internal networks only and cannot reach it. With `docker-compose.ext
 `PIPESHUB_COMPOSE_OVERRIDES`, `install.sh` therefore keeps `SANDBOX_MODE=docker`, hardened or not; with plain
 `docker compose`, set it yourself. This costs isolation: the app container holds the credential of the Docker API proxy
 and can create containers through it, sandboxes get no allowlisted way out or short-lived tokens (the egress proxy does
-not run), and coding engines are not available. Keep the bundled Redis if you need those.
+not run), and coding engines are not available. Keep the bundled Redis if you need those. On an install that ran the
+broker, `install.sh` turns the engines off and removes the broker and egress proxy containers; with plain
+`docker compose`, run `docker compose -p pipeshub-ai rm -sf sandbox-broker egress-proxy` once.
 
 The bundled stores log with Docker's `local` driver, capped by `LOG_MAX_SIZE` and `LOG_MAX_FILE`, so a tool that reads
 `*-json.log` files or a journal no longer sees them. `LOG_DRIVER` names another driver that takes those two limits

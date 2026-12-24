@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 COMPOSE_DIR = Path(__file__).resolve().parents[5] / "deployment" / "docker-compose"
 GUIDE = COMPOSE_DIR / "ADVANCED_DEPLOYMENT.md"
@@ -422,3 +423,30 @@ def test_a_repository_folder_an_overlay_mounts_is_readable_under_selinux(tmp_pat
                if v["type"] == "bind" and v["target"] in ("/etc/pipeshub/store-ca", "/etc/caddy/Caddyfile")]
     assert mounted
     assert [v["target"] for v in mounted if v.get("bind", {}).get("selinux") != "z"] == []
+
+
+@pytest.mark.parametrize("path", [COMPOSE_DIR.parents[1] / "docs" / "deployment" / "podman.md", COMPOSE_DIR / "env.template"],
+                         ids=["podman.md", "env.template"])
+def test_the_log_driver_docs_name_the_services_it_does_not_reach(path: Path) -> None:
+    class _Tags(yaml.SafeLoader):  # !reset and !override; what they carry does not matter here
+        pass
+
+    _Tags.add_multi_constructor("!", lambda loader, suffix, node: None)
+    services: dict[str, bool] = {}
+    for file in sorted(COMPOSE_DIR.glob("docker-compose*.yml")):
+        if file.name.startswith(("docker-compose.build", "docker-compose.dev")):
+            continue
+        for name, svc in (yaml.load(file.read_text(encoding="utf-8"), Loader=_Tags).get("services") or {}).items():
+            svc = svc or {}
+            services[name] = services.get(name, False) or "${LOG_DRIVER" in str((svc.get("logging") or {}).get("driver"))
+    text = path.read_text(encoding="utf-8")
+    paragraph = next(p for p in re.split(r"\n\s*\n|\n#\s*\n", text) if "LOG_DRIVER" in p and "log driver of" in p)
+    unnamed = [n for n, reached in services.items() if not reached and n not in paragraph]
+    assert not unnamed, f"{path.name}: {unnamed} keep the engine's own log driver"
+
+
+def test_the_guide_says_what_else_to_undo_when_leaving_an_external_store() -> None:
+    text = GUIDE.read_text(encoding="utf-8")
+    paragraph = next(p for p in text.split("\n\n") if p.startswith("Removing an external database file"))
+    for name in ("MONGO_URI", "REDIS_HOST", "REDIS_TLS_ENABLED", "NEO4J_PASSWORD"):
+        assert name in paragraph, name
