@@ -74,6 +74,7 @@ import {
 import type { AppConfig } from '../../tokens_manager/config/config';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
 import { isValidId } from '../../../libs/repositories/ids';
+import { isTakenInput } from './finished-replies';
 import { namedByAsker } from '../../../libs/utils/applied-filters';
 import { conversationExtensions } from '../services/conversation/conversation-extensions';
 import {
@@ -820,6 +821,8 @@ interface PartEntry {
   answerHidden?: HiddenMarker;
   notFound?: unknown;
   /** An added message (`user_input`): the files it named, and whether the run took it. */
+  attachments?: Array<{ recordId?: string } | null> | null;
+  consumed?: boolean;
   runId?: string;
   parentRunId?: string;
   parts?: unknown[];
@@ -3648,7 +3651,13 @@ const readUnshown = (
 };
 
 const attachedIds = (m: ViewerMessage): string[] =>
-  (m.attachments ?? []).flatMap((a) =>
+  [
+    ...(m.attachments ?? []),
+    // A message added to the run is one of its questions; one it never took reached no model.
+    ...(m.parts ?? []).flatMap((part) =>
+      isTakenInput(part) ? (part?.attachments ?? []) : [],
+    ),
+  ].flatMap((a) =>
     (a?.recordId ?? '') === '' ? [] : [a?.recordId as string],
   );
 

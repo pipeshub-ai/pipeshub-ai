@@ -777,6 +777,41 @@ describe('an answer is judged by the sources of the answers it was given', () =>
       const withFile = { ...ask(1), attachments: [{ recordId: 'rec-2' }] } as Row
       expect(await given(withFile)).to.deep.equal({ recordIds: [], read: ['rec-2'], complete: true })
     })
+
+    it('the file of a message added to the run is its question’s too: a reader who can’t open it does not see what repeats the reply about it', async () => {
+      const added = (over: Record<string, unknown> = {}) => answer(2, {
+        sourcesRead: { ...NONE, callsCounted: true }, sourcesGiven: NONE,
+        parts: [
+          { type: 'text', content: 'A story.' },
+          { type: 'user_input', content: 'And what is in this file?', messageSeq: 1, attachments: [{ recordId: 'rec-2' }], ...over },
+          { type: 'text', content: 'The file says 4711.' },
+          { type: 'user_input', content: 'Now say quince', messageSeq: 2 },
+          { type: 'text', content: 'quince', isFinal: true },
+        ],
+      })
+      const sourcesGiven = await given(ask(1), added())
+      expect(sourcesGiven.recordIds).to.deep.equal(['rec-2'])
+      const next = { sourcesRead: NONE, sourcesGiven }
+      expect(await verdict(CAROL, settled(), next)).to.deep.equal(LOST)
+      expect(await verdict(CAROL, settled('rec-2'), next)).to.equal(undefined)
+      // The run never took it, so no reply is about it.
+      expect((await given(ask(1), added({ consumed: false }))).recordIds).to.deep.equal([])
+    })
+
+    it('a run that failed after it replied: what it read counts for the next answer, which may repeat the reply', async () => {
+      const failed = (over: Record<string, unknown> = {}) => answer(2, {
+        messageType: 'error', content: 'This run took too long.', runId: 'run-1', sourcesRead: FROM_1, sourcesGiven: NONE,
+        parts: [
+          { type: 'text', content: 'The plan says 4711.', keptAnswer: true },
+          { type: 'user_input', content: 'And the other one?', messageSeq: 1 },
+          { type: 'text', content: 'This run took too long.', isFinal: true },
+        ],
+        ...over,
+      })
+      const next = async (row: Row) => ({ sourcesRead: NONE, sourcesGiven: await given(ask(1), row) })
+      expect(await verdict(CAROL, settled(), await next(failed()))).to.deep.equal(LOST)
+      expect(await verdict(CAROL, settled('rec-1'), await next(failed({ sourcesRead: undefined })))).to.deep.equal(UNNAMED)
+    })
   })
 
   describe('a follow-up in a chat from before runs kept what they read', () => {
