@@ -3654,6 +3654,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/agents/agent_loop/test_mcp_sign_in.py` unit
 - `backend/python/tests/unit/agents/agent_loop/test_model_call_interceptor.py` unit
 - `backend/python/tests/unit/agents/agent_loop/test_parked_turn.py` unit
+- `backend/python/tests/unit/agents/agent_loop/test_people_list_gate.py` unit
 - `backend/python/tests/unit/agents/agent_loop/test_period_summary.py` unit
 - `backend/python/tests/unit/agents/agent_loop/test_personal_toolset_approvals.py` unit
 - `backend/python/tests/unit/agents/agent_loop/test_plan_critique_execute_mode.py` unit
@@ -3750,6 +3751,8 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/agents/openapi/test_spec_compiler.py` unit
 - `backend/python/tests/unit/agents/openapi/test_store.py` unit
 - `backend/python/tests/unit/agents/qna/test_helpers.py` unit
+- `backend/python/tests/unit/agents/test_agent_tool_confirmation_forget.py` unit
+- `backend/python/tests/unit/agents/test_agent_tool_confirmation_store.py` unit
 - `backend/python/tests/unit/agents/test_assist1_assistant_definition.py` unit
 - `backend/python/tests/unit/agents/test_c4_08_portable_agent.py` unit
 - `backend/python/tests/unit/agents/test_credential_target.py` unit
@@ -3799,6 +3802,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/api/routes/test_agent_chat_non_streaming.py` unit
 - `backend/python/tests/unit/api/routes/test_agent_chat_route.py` unit
 - `backend/python/tests/unit/api/routes/test_agent_create_update_characterization.py` unit
+- `backend/python/tests/unit/api/routes/test_agent_credentials_admin_only.py` unit
 - `backend/python/tests/unit/api/routes/test_agent_crud_route_logging.py` unit
 - `backend/python/tests/unit/api/routes/test_agent_deletion_route.py` unit
 - `backend/python/tests/unit/api/routes/test_agent_engine_profile.py` unit
@@ -4006,6 +4010,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/api/routes/test_toolsets_configured_route.py` unit
 - `backend/python/tests/unit/api/routes/test_toolsets_full_coverage.py` unit
 - `backend/python/tests/unit/api/routes/test_toolsets_instance_flag.py` unit
+- `backend/python/tests/unit/api/routes/test_toolsets_list_tags.py` unit
 - `backend/python/tests/unit/api/routes/test_toolsets_personal.py` unit
 - `backend/python/tests/unit/api/routes/test_toolsets_replace_by_id.py` unit
 - `backend/python/tests/unit/api/routes/test_toolsets_replace_unreadable.py` unit
@@ -4915,6 +4920,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/app/(main)/agents/agent-builder/__tests__/model-display-name.test.ts` unit
 - `frontend/app/(main)/agents/agent-builder/__tests__/palette-resize.test.tsx` unit
 - `frontend/app/(main)/agents/agent-builder/__tests__/palette-search.test.tsx` unit
+- `frontend/app/(main)/agents/agent-builder/__tests__/people-list-tools.test.ts` unit
 - `frontend/app/(main)/agents/agent-builder/__tests__/personal-toolsets-palette.test.tsx` unit
 - `frontend/app/(main)/agents/agent-builder/__tests__/service-agent-identity.test.tsx` unit
 - `frontend/app/(main)/agents/agent-builder/__tests__/service-agent-knowledge-palette.test.tsx` unit
@@ -5710,6 +5716,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/cohesion/test_r41opsfu10_seckey_mints_as_the_proxy.py`
 - `backend/python/tests/cohesion/test_r46_lane_scripts.py`
 - `backend/python/tests/cohesion/test_r47_lane_seed.py`
+- `backend/python/tests/cohesion/test_search_scope_switch_declared.py`
 - `backend/python/tests/cohesion/test_v2_agents_md_harness_services.py`
 - `backend/python/tests/cohesion/test_v2_guides.py`
 - `backend/python/tests/cohesion/test_v2_spec_trackers.py`

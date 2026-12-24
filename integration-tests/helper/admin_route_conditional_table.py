@@ -398,6 +398,7 @@ AGENT_CREDENTIALS_ADMIN_ONLY = _agent_credentials_admin_only()
 _NOT_AN_EDITOR = "You do not have permission to manage toolsets for this agent"
 _ADMIN_SETS_THEM = "Only an organization admin can manage toolsets credentials for a service account agent"
 _AGENT_SIGN_IN_REFUSED = "agent_permission_denied"
+_ADMIN_CONFIRMS = "Only an organization admin can confirm a service account agent's tools"
 _AGENT_TOOLSET = f"{_TOOLSETS}/agents/{{target}}/instances/{{toolset}}"
 
 
@@ -632,6 +633,17 @@ CONDITIONAL_ROUTES: tuple[ConditionalRoute, ...] = (
     _agent_credentials("reauthenticate_agent_toolset", "POST", "/reauthenticate", 200, "Agent credentials cleared",
                        body={}),
     _agent_credentials("get_agent_toolset_oauth_url", "GET", "/oauth/authorize", 400, "authentication, not OAuth"),
+    # Whoever may set an agent's credentials, only an org admin confirms its tools: its creator does not.
+    # The admin's agent has no tools, so its confirmation covers nothing.
+    ConditionalRoute(
+        "api/routes/toolsets.py::confirm_agent_tools", "POST", f"{_TOOLSETS}/agents/{{target}}/tool-confirmation",
+        cases=(
+            Case("admin_service_agent", ADMIN, True, 200, '"confirmed":true'),
+            Case("admin_service_agent", MEMBER, False, 403, _ADMIN_CONFIRMS),
+            Case("member_service_agent", CREATOR, False, 403, _ADMIN_CONFIRMS),
+        ),
+        body={},
+    ),
     # The agent travels in `state`, and the handler answers 200 with an error name either way. Past the
     # check the keyed toolset has no sign-in app. It refuses a creator who is no admin with the same name
     # as a member who is no editor, so the rows above are where the edition's admin rule shows.

@@ -360,6 +360,8 @@ PYTHON_ADMIN_ROUTES: tuple[AdminRoute, ...] = (
         member_body={"clientId": "x"}),
     _py("DELETE", f"{_TOOLSETS}/oauth-configs/:toolsetType/:oauthConfigId",
         "api/routes/toolsets.py::delete_toolset_oauth_config"),
+    _py("GET", f"{_TOOLSETS}/agents-awaiting-confirmation",
+        "api/routes/toolsets.py::list_agents_awaiting_confirmation"),
     # A member gets the 404 of a missing connector, so the route does not confirm the connector exists.
     _py("GET", "/api/v1/connectors/:connectorId/permissions/status",
         "connectors/api/router.py::get_permission_status", refusal_status=404, refusal_words="removed"),
@@ -462,6 +464,8 @@ PYTHON_CONDITIONAL_ADMIN = {
     "api/routes/toolsets.py::reauthenticate_agent_toolset": _AGENT_CREDENTIALS,
     "api/routes/toolsets.py::remove_agent_toolset_credentials": _AGENT_CREDENTIALS,
     "api/routes/toolsets.py::update_agent_toolset_credentials": _AGENT_CREDENTIALS,
+    "api/routes/toolsets.py::confirm_agent_tools":
+        "an ordinary agent has nothing to confirm; a service account agent's tools need admin",
     # Record reads: the caller's own access to the record decides, admin or not.
     # The admin flag only reaches the connector loader, which refuses nobody on it.
     "connectors/api/router.py::stream_record": "record permission, admin or not",
