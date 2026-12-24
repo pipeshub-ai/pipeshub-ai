@@ -25,13 +25,13 @@ from app.models.permission import EntityType, Permission, PermissionType
 from app.utils.error_class import error_text
 
 
-def _epoch_ms(value: str) -> int:
-    """A report time (ISO 8601) in epoch ms. shortcut: a time that cannot be read counts as the earliest, so that
-    participant never takes an address from an account shown with it at a known time; upgrade if Zoom drops join_time."""
+def _epoch_ms(value: str) -> int | None:
+    """A report time (ISO 8601) in epoch ms; None when it cannot be read, which the account check treats as unknown:
+    an address shown with another account it cannot order against is granted to nobody."""
     try:
         moment = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
     except (AttributeError, ValueError):
-        return 0
+        return None
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=timezone.utc)
     return int(moment.timestamp() * 1000)

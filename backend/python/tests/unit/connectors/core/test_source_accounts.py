@@ -1867,3 +1867,57 @@ async def test_a_time_does_not_reach_another_address_or_another_connector(world)
     await other.ensure_loaded()
     assert accounts.holds("other@else.com", "ext-old") and other.holds("guest@else.com", "ext-old")
     assert directory.calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["unknown_holder_time", "unknown_challenger_time", "same_time"])
+async def test_times_that_cannot_order_two_accounts_grant_the_address_to_nobody(world, case) -> None:
+    directory, accounts, config = world
+    first, second = {
+        "unknown_holder_time": (("guest@else.com", "ext-new", None), ("guest@else.com", "ext-old", 1_000)),
+        "unknown_challenger_time": (("guest@else.com", "ext-new", 2_000), ("guest@else.com", "ext-old", None)),
+        "same_time": (("guest@else.com", "ext-new", 2_000), ("guest@else.com", "ext-old", 2_000)),
+    }[case]
+    assert await accounts.before_grants([first])
+    assert await accounts.before_grants([second])
+    assert directory.calls == [("remove", "guest@else.com")]
+    await accounts.ensure_loaded()
+    for account in ("ext-new", "ext-old", None):
+        assert not accounts.holds("guest@else.com", account)
+    directory.calls.clear()
+
+    # Later pages and runs, in any order, change nothing until a listing shows who holds the address.
+    restarted = SourceAccounts(directory.processor, CONNECTOR, config, logging.getLogger("t"))
+    for pair in (second, first, ("guest@else.com", "ext-third", 3_000)):
+        assert await restarted.before_grants([pair])
+    await restarted.ensure_loaded()
+    assert directory.calls == []
+    assert not any(restarted.holds("guest@else.com", a) for a in ("ext-new", "ext-old", "ext-third"))
+    await _admit(directory, restarted, [_user("guest@else.com", "ext-new")])
+    await restarted.ensure_loaded()
+    assert restarted.holds("guest@else.com", "ext-new") and not restarted.holds("guest@else.com", "ext-old")
+
+
+@pytest.mark.asyncio
+async def test_an_account_noted_before_times_were_kept_is_not_handed_over_by_a_dated_pair(world) -> None:
+    """State an earlier version saved has no times: a dated pair naming another account cannot be ordered against the
+    holder, so neither is granted the address, rather than the address moving to whichever was read last."""
+    directory, accounts, config = world
+    assert await accounts.before_grants([("guest@else.com", "ext-new")])     # an earlier version: no time
+    restarted = SourceAccounts(directory.processor, CONNECTOR, config, logging.getLogger("t"))
+    assert await restarted.before_grants([("guest@else.com", "ext-old", 1_000)])
+    await restarted.ensure_loaded()
+    assert not restarted.holds("guest@else.com", "ext-new") and not restarted.holds("guest@else.com", "ext-old")
+
+
+@pytest.mark.asyncio
+async def test_a_holder_with_no_time_gets_one_from_its_own_dated_pair(world) -> None:
+    """A holder the state knows without a time is not skipped when a dated pair names it: the time is noted, so a later
+    pair of an earlier account is ordered against it."""
+    directory, accounts, config = world
+    assert await accounts.before_grants([("guest@else.com", "ext-new")])
+    restarted = SourceAccounts(directory.processor, CONNECTOR, config, logging.getLogger("t"))
+    assert await restarted.before_grants([("guest@else.com", "ext-new", 2_000)])
+    assert await restarted.before_grants([("guest@else.com", "ext-old", 1_000)])
+    await restarted.ensure_loaded()
+    assert restarted.holds("guest@else.com", "ext-new") and not restarted.holds("guest@else.com", "ext-old")

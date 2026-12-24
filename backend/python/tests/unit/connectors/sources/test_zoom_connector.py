@@ -2389,17 +2389,18 @@ class TestOutsideParticipantsGoThroughTheAccountCheck:
         connector._user_listing = listing
         connector._user_emails = {"zu-host": "host@example.com"}
 
-        async def meeting(participant_id: str) -> list:
+        async def meeting(participant_id: str, joined: str) -> list:
             connector._list_meeting_participants = AsyncMock(  # type: ignore[method-assign]
-                return_value=[ZoomParticipant(user_email="guest@example.org", participant_user_id=participant_id),
+                return_value=[ZoomParticipant(user_email="guest@example.org", participant_user_id=participant_id,
+                                              join_time=joined),
                               ZoomParticipant(user_email="host@example.com", participant_user_id="zu-host")])
             perms, _ = await connector._build_meeting_permissions(
                 meeting_detail=None, encoded_uuid="u", host_email="host@example.com", host_user_id="zu-host")
             return perms
 
-        await meeting("zu-guest-1")
+        await meeting("zu-guest-1", "2026-03-01T10:00:00Z")
         dep.remove_user_access_to_connector.assert_not_awaited()
-        perms = await meeting("zu-guest-2")
+        perms = await meeting("zu-guest-2", "2026-06-01T10:00:00Z")
 
         dep.remove_user_access_to_connector.assert_awaited_once()
         assert dep.remove_user_access_to_connector.await_args.args[:2] == ("zoom-conn-1", "guest@example.org")
@@ -2448,6 +2449,46 @@ class TestOutsideParticipantsGoThroughTheAccountCheck:
         assert accounts.holds("guest@example.org", "zu-guest-new")
         assert not accounts.holds("guest@example.org", "zu-guest-old")
 
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("unreadable", ["present", "past"])
+    async def test_an_unreadable_join_time_hands_the_address_to_nobody(self, unreadable: str) -> None:
+        """Without a time the two accounts cannot be ordered: neither keeps the address, so no meeting of either is
+        granted to it, in either order of reading."""
+        import logging
+
+        from app.connectors.core.base.data_processor.source_accounts import (
+            SourceAccounts,
+        )
+        from tests.support.in_memory_config import InMemoryConfigService
+
+        connector = _make_connector()
+        dep = connector.data_entities_processor
+        dep.get_app_user_links = AsyncMock(return_value=[])
+        dep.remove_user_access_to_connector = AsyncMock(return_value=1)
+        accounts = SourceAccounts(dep, "zoom-conn-1", InMemoryConfigService(), logging.getLogger("t"))
+        dep.source_accounts = MagicMock(return_value=accounts)
+        listing = SourceUserListing(includes_inactive=False)
+        listing.add_row("host@example.com", "zu-host")
+        listing.finish()
+        connector._user_listing = listing
+        connector._user_emails = {"zu-host": "host@example.com"}
+        joined = {"present": "2026-06-01T10:00:00Z", "past": "2026-03-01T10:00:00Z"}
+        joined[unreadable] = ""
+        ids = {"present": "zu-guest-new", "past": "zu-guest-old"}
+
+        for which in ("present", "past"):
+            connector._list_meeting_participants = AsyncMock(  # type: ignore[method-assign]
+                return_value=[ZoomParticipant(user_email="guest@example.org", participant_user_id=ids[which],
+                                              join_time=joined[which])])
+            await connector._build_meeting_permissions(
+                meeting_detail=None, encoded_uuid="u", host_email="host@example.com", host_user_id="zu-host")
+
+        dep.remove_user_access_to_connector.assert_awaited_once()
+        await accounts.ensure_loaded()
+        assert not accounts.holds("guest@example.org", "zu-guest-new")
+        assert not accounts.holds("guest@example.org", "zu-guest-old")
+        assert not accounts.holds("guest@example.org", None)
 
 class TestMeetingHostIsOwner:
     """The host becomes the meeting's owner, so record_people writes OWNED_BY to them."""
