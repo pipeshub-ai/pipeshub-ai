@@ -27,7 +27,10 @@ from app.services.principal_lifecycle.user_connectors import (
     org_connector_ids,
     personal_connectors_of,
 )
-from app.services.principal_lifecycle.user_handover import forget_handover
+from app.services.principal_lifecycle.user_handover import (
+    follow_projects,
+    forget_handover,
+)
 from app.services.principal_lifecycle.user_transfer import (
     shared_keys,
     transfer_user_ownership,
@@ -211,6 +214,8 @@ async def _purge(
     # user id (knowledge bases, skills stamped at run time) and by a known stale key still moves.
     step[0] = "transfer"
     if heir_user_id:
+        if has_node:
+            await follow_projects(graph, deps.config_service, org_id, user_id, user_key, project_owners or {})
         moved = await transfer_user_ownership(
             graph, org_id, user_key=user_key, user_id=user_id, heir_user_id=heir_user_id, only_shared=delete_data,
             project_owners=project_owners,

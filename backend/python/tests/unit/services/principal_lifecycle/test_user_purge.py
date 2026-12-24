@@ -10,6 +10,7 @@ import pytest
 
 from app.services.principal_lifecycle import user_purge
 from app.services.principal_lifecycle.purge_results import user_result_key
+from app.services.principal_lifecycle.user_handover import handover_key
 from app.services.principal_lifecycle.user_purge import PurgeDeps, purge_user
 from tests.unit.services.principal_lifecycle.support import FakeGraph, FakeKv
 
@@ -103,6 +104,20 @@ async def test_removal_markers_and_connections_go(dirs: list) -> None:
     assert "/services/janitor/userPurge/handedOver/org-1/u1" not in kv.keys  # nothing is left to give back
     assert result["counts"]["perUserConnections"] == 1 and result["counts"]["removalMarkers"] == 2
     assert [k for k in kv.keys if "/jira/" in k] == ["/services/connectors/jira/removed/u2/100"]
+
+
+async def test_the_files_of_a_project_go_to_its_owner_when_the_hand_over_did_not_move_them(dirs: list) -> None:
+    g = _world()
+    g.put("users", "jk", userId="admin2", isActive=True)
+    g.put("apps", "kb-p", orgId=ORG, type="KB", isHidden=True, createdBy="admin1", name="project:p")
+    g.link("permission", "users", "hk", "apps", "kb-p", role="OWNER")
+    item = {"c": "apps", "id": "kb-p", "at": 1, "set": {"createdBy": "u1"}, "heirRole": None}
+    kv = FakeKv({handover_key(ORG, "u1"): {"heirUserId": "admin1", "heirKey": "hk", "items": [item]}})
+    result = await purge_user(_deps(g, kv), ORG, "u1", "uk", "admin2", dry_run=False, project_owners={"kb-p": "admin2"})
+    assert result["state"] == "done"
+    assert g.docs["apps"]["kb-p"]["createdBy"] == "admin2"
+    assert g.edge("permission", "users", "jk", "apps", "kb-p")["role"] == "OWNER"
+    assert g.edge("permission", "users", "hk", "apps", "kb-p") is None
 
 
 async def test_busy_while_personal_connector_present(dirs: list) -> None:

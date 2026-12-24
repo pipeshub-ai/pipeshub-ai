@@ -3869,7 +3869,7 @@ describe('UserController', () => {
       it('the next delete names the project owner for its files, and an active admin for everything else', async () => {
         await deleting(null).deleteUser(req, res, next);
         expect(next.firstCall.args[0]).to.be.instanceOf(ServiceUnavailableError);
-        expect(event(), 'one heir: nothing to tell apart').to.include({ heirUserId: first }).and.not.have.property('projectCollections');
+        expect(event()).to.deep.include({ heirUserId: first, projectCollections: [{ id: 'kb-p1', ownerUserId: first }] });
 
         admins.resolves([second]);
         await deleting(null).deleteUser(req, res, next);
@@ -3878,6 +3878,15 @@ describe('UserController', () => {
         expect(owner.p1).to.equal(first);
         expect(mockUser.purge, 'a restore looks for the project there').to.include({ heirUserId: first });
         expect(event()).to.deep.include({ heirUserId: second, projectCollections: [{ id: 'kb-p1', ownerUserId: first }] });
+      });
+
+      it('a project the first admin had goes on with one that came back since, and the event names the new owner of both', async () => {
+        await deleting(null).deleteUser(req, res, next);
+        admins.resolves([second]);
+        owner.p2 = userId;
+        await deleting(null).deleteUser(req, res, next);
+        expect(owner).to.deep.equal({ p1: second, p2: second });
+        expect(event().projectCollections).to.have.deep.members(['kb-p1', 'kb-p2'].map((id) => ({ id, ownerUserId: second })));
       });
 
       it('files follow a project that was passed on since', async () => {

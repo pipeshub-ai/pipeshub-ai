@@ -2194,11 +2194,7 @@ export class UserController {
           const heirUserId = await activeHeir();
           // The files of the projects go where the projects went, or a restore would not find them.
           const now = await getUserRepository().getAny(orgId, userId);
-          const projects = await projectCollections(
-            orgId,
-            now?.purge,
-            heirUserId,
-          );
+          const projects = await projectCollections(orgId, now?.purge);
           await this.eventService.start();
           await this.eventService.publishEvent(
             userDeletedEvent({ orgId, _id: userId, email }, 'delete', {

@@ -484,24 +484,24 @@ export async function withProjectsLeft(user: UserDto): Promise<UserDto> {
 }
 
 /**
- * The collections of handed-over projects that do not go to `heirUserId`, each with the project's owner: its files belong
- * where the project is. That is an earlier heir, who may be no admin any more, or the person while the project did not move.
+ * The collections of the handed-over projects, each with the project's owner: its files belong where the project is. That
+ * is the heir, an earlier one, who may be no admin any more, or the person while the project did not move. The heir's are
+ * named too: their files may still be with an earlier heir.
  */
 export async function projectCollections(
   orgId: string,
   purge: UserPurgeState | undefined,
-  heirUserId: string | null,
 ): Promise<{ projectCollections?: ProjectCollection[] }> {
   const ids = purge?.handedOverProjects ?? [];
   if (ids.length === 0) return {};
-  const others = (
+  const collections = (
     await getProjectRepository().listWithLinkedKb(orgId, ids)
   ).flatMap((p) =>
-    p.linkedKnowledgeBaseId && p.userId !== heirUserId
+    p.linkedKnowledgeBaseId
       ? [{ id: p.linkedKnowledgeBaseId, ownerUserId: p.userId }]
       : [],
   );
-  return others.length > 0 ? { projectCollections: others } : {};
+  return collections.length > 0 ? { projectCollections: collections } : {};
 }
 
 export const REMOVAL_NOT_FINISHED =

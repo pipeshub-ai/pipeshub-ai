@@ -93,6 +93,7 @@ from app.services.principal_lifecycle.user_connectors import (
     org_connector_ids,
 )
 from app.services.principal_lifecycle.user_handover import (
+    follow_projects,
     give_back_handover,
     record_handover,
     returned_collections,
@@ -1149,9 +1150,11 @@ class EntityEventService(BaseEventService):
             # The admin chose to delete their data: only what someone else reaches moves now; the purge deletes the
             # rest (skills included), so a restore inside the grace window still finds it all.
             delete_data = payload.get("deleteData") is True
+            owners = project_owners(payload)
+            await follow_projects(self.graph_provider, config_service, org_id, user_id, user_key, owners)
             moved = await transfer_user_ownership(
                 self.graph_provider, org_id, user_key=user_key, user_id=user_id, heir_user_id=heir,
-                record=record if heir_key else None, only_shared=delete_data, project_owners=project_owners(payload),
+                record=record if heir_key else None, only_shared=delete_data, project_owners=owners,
             )
             skills, reassigned = (0, 0) if delete_data else await transfer_skill_author(
                 self.graph_provider, org_id, [user_key, user_id], moved.heir_key, record=record,

@@ -106,6 +106,28 @@ async def record_handover(
         raise RuntimeError(f"the hand-over record of user {user_id} was not stored")
 
 
+async def follow_projects(
+    graph: Any, config_service: ConfigurationService, org_id: str, user_id: str, user_key: str,  # noqa: ANN401
+    project_owners: dict[str, str],
+) -> None:
+    """Before a hand-over: the recorded files of a project that is not with the heir who got them any more are the user's
+    again, for the hand-over to pass them to the project's owner (``project_owners``). That heir keeps the access they had
+    before. One changed meanwhile raises, so the event is delivered again."""
+    record = await config_service.get_config(handover_key(org_id, user_id), use_cache=False, raise_on_error=True) if project_owners else None
+    for item in (record or {}).get("items") or []:
+        key = str(item.get("id"))
+        heir_user_id, heir_key = item.get("heirUserId") or record.get("heirUserId"), item.get("heirKey") or record.get("heirKey")
+        if item.get("c") != _APPS or project_owners.get(key, heir_user_id) == heir_user_id:
+            continue
+        kb = await graph.get_document(key, _APPS, raise_on_error=True) or {}
+        if kb.get("orgId") != org_id or kb.get("createdBy") != heir_user_id or kb.get("isDeleted"):
+            continue
+        before = item.get("heirRole")
+        await give_back_item(graph, user_key, heir_key, kb, {**item, "heirRole": None if before == "OWNER" else before})
+        await notify_kb_records_changed(key, org_id)
+        await notify_principals_changed(org_id, user_ids=[heir_user_id])
+
+
 async def forget_handover(config_service: ConfigurationService, org_id: str, user_id: str) -> None:
     await config_service.delete_config(handover_key(org_id, user_id))
 

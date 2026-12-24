@@ -128,7 +128,7 @@ export interface UserDeletedEvent {
   reason?: 'delete' | 'suspend' | 'orgDeleted';
   /** The admin who took over what the person owned (`delete` only). */
   heirUserId?: string | null;
-  /** `delete` only: these go to the project's owner, not to the heir; while that is the person, they stay. */
+  /** `delete` only: these go to the project's owner, whoever the heir is; while that is the person, they stay. */
   projectCollections?: ProjectCollection[];
   /** Epoch ms of the removal (`delete` only). */
   deletedAt?: number;
@@ -142,7 +142,7 @@ export interface UserPurgedEvent {
   userId: string;
   email: string;
   heirUserId: string | null;
-  /** These go to the project's owner, not to the heir. */
+  /** These go to the project's owner, whoever the heir is. */
   projectCollections?: ProjectCollection[];
   deletedAt: number;
   /** Count only, change nothing. */

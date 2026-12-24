@@ -109,10 +109,9 @@ export interface UserPurgeDeps {
     userId: string,
     stored: string | null,
   ) => Promise<string | null>;
-  /** Collections whose project went to someone else than the heir (`projectCollections`), for the event. */
+  /** Collections of the projects that were handed over (`projectCollections`), for the event. */
   projectCollections: (
     user: UserDto,
-    heirUserId: string,
   ) => Promise<{ projectCollections?: ProjectCollection[] }>;
   users: () => Pick<
     UserRepository,
@@ -187,9 +186,9 @@ const defaultDeps = (
   unitOfWork: () => createUnitOfWork(isReplicaSet()),
   atomicUnits: () => unitsAreAtomic(isReplicaSet()),
   heirOf: (orgId, userId, stored) => pickHeir(orgId, userId, stored),
-  projectCollections: async (user, heirUserId) => {
+  projectCollections: async (user) => {
     const { orgId, _id, purge } = user;
-    const all = await projectCollections(orgId, purge, heirUserId);
+    const all = await projectCollections(orgId, purge);
     // Nothing waits for the person any more: what is still theirs goes to the heir.
     const others = all.projectCollections?.filter((c) => c.ownerUserId !== _id);
     return others?.length ? { projectCollections: others } : {};
@@ -263,7 +262,7 @@ export function createUserPurgeTask(
       userId: user._id,
       email: user.email,
       heirUserId,
-      ...(await deps.projectCollections(user, heirUserId)),
+      ...(await deps.projectCollections(user)),
       deletedAt: deletedAt.getTime(),
       dryRun,
       requestedAt,

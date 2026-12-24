@@ -166,7 +166,7 @@ function world(user: Partial<UserDto> = {}, { atomic = true }: { atomic?: boolea
 const key = purgeResultKey(ORG, U1);
 
 describe('userPurge janitor task', () => {
-  it('names the owner of a handed-over project for its files, unless that is the heir or still the person', async () => {
+  it('names the owner of a handed-over project for its files, unless that is still the person', async () => {
     const owned = (id: string, userId: string) => ({ _id: id, userId, linkedKnowledgeBaseId: `kb-${id}` });
     const asked: unknown[] = [];
     setProjectRepository({
@@ -180,7 +180,7 @@ describe('userPurge janitor task', () => {
       const w = world({ purge: { heirUserId: HEIR, handedOverProjects } });
       await w.task.runBatch(ctx());
       expect(asked).to.deep.equal([[ORG, handedOverProjects]]);
-      expect(w.published[0]!.payload).to.deep.include({ heirUserId: HEIR, projectCollections: [{ id: 'kb-p2', ownerUserId: 'earlier-heir' }] });
+      expect(w.published[0]!.payload).to.deep.include({ heirUserId: HEIR, projectCollections: [{ id: 'kb-p1', ownerUserId: HEIR }, { id: 'kb-p2', ownerUserId: 'earlier-heir' }] });
     } finally {
       setProjectRepository();
     }
