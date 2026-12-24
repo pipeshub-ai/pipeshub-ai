@@ -1,3 +1,4 @@
+import { isProcessedError } from '@/lib/api/api-error';
 import { useFeatureFlagsStore, selectChatCompareEnabled } from '@/lib/store/feature-flags-store';
 import {
   ASSISTANT_CTX,
@@ -303,18 +304,37 @@ export function discardCompare(slotId: string): void {
   void dropCompare(slotId, { cancelPrimary: false });
 }
 
-/** Sending the next message without choosing keeps the primary and drops the branch first. */
-export function settleBeforeSend(slotId: string): Promise<void> | null {
-  // dropCompare forgets the turn before the server has the choice, so a second send must wait on the same promise.
+/**
+ * Sending the next message without choosing keeps the primary and drops the branch first. Resolves false when the
+ * server refuses that (only the other answer ran an action): both answers stay with its reason, and the message waits.
+ */
+export function settleBeforeSend(slotId: string): Promise<boolean> | null {
+  // A second send meanwhile waits on the same promise.
   const pending = settlingBySlot.get(slotId);
   if (pending) return pending;
   if (!turnOf(slotId)) return null;
-  const settling = dropCompare(slotId, { cancelPrimary: false }).finally(() => settlingBySlot.delete(slotId));
+  const settling = settle(slotId).finally(() => settlingBySlot.delete(slotId));
   settlingBySlot.set(slotId, settling);
   return settling;
 }
 
-const settlingBySlot = new Map<string, Promise<void>>();
+const settlingBySlot = new Map<string, Promise<boolean>>();
+
+async function settle(slotId: string): Promise<boolean> {
+  const turn = turnOf(slotId);
+  if (!turn) return true;
+  if (turn.branchConvId) {
+    // A choice the user is making goes first, and the message waits unless it goes through.
+    const theirs = choosingBySlot.get(slotId);
+    if (theirs) return (await theirs) === 'chosen';
+    const outcome = await choose(slotId, 'primary');
+    if (outcome !== 'failed') return outcome === 'chosen';
+  }
+  // No branch yet, or the server could not be asked: neither holds a message back.
+  if (turnOf(slotId)?.turnId === turn.turnId) removeTurn(slotId);
+  evictBranchSlot(turn.branchSlotId, true);
+  return true;
+}
 
 async function reloadPrimary(slotId: string, convId: string): Promise<void> {
   try {
@@ -348,10 +368,26 @@ async function reloadPrimary(slotId: string, convId: string): Promise<void> {
 
 /** Keeps one answer: `primary` (left) or `branch` (right). Resolves true when the compare ended. */
 export async function chooseAnswer(slotId: string, which: 'primary' | 'branch'): Promise<boolean> {
+  return (await choose(slotId, which)) === 'chosen';
+}
+
+/** `refused`: the server said no and why. `failed`: it could not be asked, or there was nothing to choose. */
+type ChoiceOutcome = 'chosen' | 'refused' | 'failed';
+
+const choosingBySlot = new Map<string, Promise<ChoiceOutcome>>();
+
+function choose(slotId: string, which: 'primary' | 'branch'): Promise<ChoiceOutcome> {
   const turn = turnOf(slotId);
-  if (!turn || turn.choosing || !turn.parentConvId) return false;
-  if (which === 'branch' && !turn.branchConvId) return false;
-  const { turnId, parentConvId, branchSlotId } = turn;
+  if (!turn || turn.choosing || !turn.parentConvId) return Promise.resolve('failed');
+  if (which === 'branch' && !turn.branchConvId) return Promise.resolve('failed');
+  const choosing = sendChoice(slotId, turn, which).finally(() => choosingBySlot.delete(slotId));
+  choosingBySlot.set(slotId, choosing);
+  return choosing;
+}
+
+async function sendChoice(slotId: string, turn: CompareTurn, which: 'primary' | 'branch'): Promise<ChoiceOutcome> {
+  const { turnId, branchSlotId } = turn;
+  const parentConvId = turn.parentConvId!;
   patchTurn(slotId, turnId, { choosing: true, chooseError: null, chooseReason: undefined });
   try {
     await CompareApi.choose(parentConvId, which === 'primary' ? 'primary' : turn.branchConvId!);
@@ -361,19 +397,20 @@ export async function chooseAnswer(slotId: string, which: 'primary' | 'branch'):
       patchTurn(slotId, turnId, {
         choosing: false,
         chooseError: statusOf(error) === 409 ? 'conflict' : 'failed',
-        chooseReason: failureReason(error),
+        // A conflict the server says nothing of keeps the column's own "not ready yet".
+        chooseReason: statusOf(error) === 409 && !(isProcessedError(error) && error.code) ? undefined : failureReason(error),
       });
-      return false;
+      return statusOf(error) === 400 || statusOf(error) === 409 ? 'refused' : 'failed';
     }
     await reloadPrimary(slotId, parentConvId);
     if (turnOf(slotId)?.turnId === turnId) removeTurn(slotId);
     evictBranchSlot(branchSlotId, true);
-    return true;
+    return 'chosen';
   }
   if (which === 'branch') await reloadPrimary(slotId, parentConvId);
   if (turnOf(slotId)?.turnId === turnId) removeTurn(slotId);
   evictBranchSlot(branchSlotId, true);
-  return true;
+  return 'chosen';
 }
 
 const toOverride = (info: ModelInfo | undefined): ModelOverride | null =>

@@ -1,5 +1,7 @@
+import i18n from 'i18next';
 import { chatExtension } from '@/config';
 import { settleBeforeSend } from '@/app/(main)/chat/compare/compare-controller';
+import { useCompareStore } from '@/app/(main)/chat/compare/compare-store';
 import { useChatStore } from '@/app/(main)/chat/store';
 import type { ChatSlot } from '@/app/(main)/chat/types';
 import { ATTACHMENT_ONLY_STREAM_QUERY, buildStreamChatRequestForSlot } from '@/app/(main)/chat/runtime';
@@ -50,7 +52,12 @@ export function sendNextQueued(slotId: string): boolean {
   // As with a typed send, an unchosen compare turn is settled first; the question stays queued until it is.
   const settling = settleBeforeSend(slotId);
   if (settling) {
-    void settling.then(() => sendNextQueued(slotId));
+    void settling.then((settled) => {
+      if (settled) return sendNextQueued(slotId);
+      // Refused: it waits with the reason until the person has chosen an answer and tries again.
+      const first = queueOf(useChatStore.getState().slots[slotId])[0];
+      if (first) requeueFirst(slotId, first, useCompareStore.getState().turns[slotId]?.chooseReason ?? i18n.t('chat.compare.chooseFailed'));
+    });
     return false;
   }
   const queued = takeFirst(slotId);

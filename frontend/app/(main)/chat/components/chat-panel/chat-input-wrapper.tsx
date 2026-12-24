@@ -164,6 +164,12 @@ export function ChatInputWrapper() {
         ? undefined
         : false;
     }
+    // An unchosen compare is settled before the box lets go of the message: refused, the box keeps it, files and all.
+    if (store.activeSlotId && active && !(active.isStreaming && !active.stopping) && !active.remoteRunInProgress) {
+      const settling = settleBeforeSend(store.activeSlotId);
+      // Another chat opened meanwhile is not the one it was asked in: the box keeps it for that chat.
+      if (settling && (!(await settling) || useChatStore.getState().activeSlotId !== store.activeSlotId)) return false;
+    }
     // Nothing sent (a run still going, or one from before a refresh still writing): `false` keeps the
     // refused text in the composer.
     const sent = sendChatMessage(aui, message, attachments, mentions, {
@@ -185,8 +191,8 @@ export function ChatInputWrapper() {
     const settling = settleBeforeSend(slotId);
     if (settling) {
       // The card has let go of it by now: a retry that can't go out hands it back.
-      void settling.then(() => {
-        if (!askHeldAgain(held) && !useSetupRequiredStore.getState().held) useSetupRequiredStore.setState({ held, fromChat: true });
+      void settling.then((settled) => {
+        if (!(settled && askHeldAgain(held)) && !useSetupRequiredStore.getState().held) useSetupRequiredStore.setState({ held, fromChat: true });
       });
       return true;
     }

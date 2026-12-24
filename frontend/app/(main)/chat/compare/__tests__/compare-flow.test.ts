@@ -511,6 +511,66 @@ describe('leaving the comparison', () => {
     expect(events).not.toContain('choose primary');
   });
 
+  const ACTED = "The other answer ran an action, so it can't be removed. Keep that answer instead.";
+  const chooseAnswers = (status: number, message: string) =>
+    fakeApi({ 'POST /api/v1/conversations/conv-1/compare/choose': { status, data: { error: { code: 'HTTP', message } } } });
+
+  it.each([
+    [400, ACTED],
+    [409, "We couldn't check whether this reply ran an action."],
+  ])('keeps the compare view with the reason, and sends nothing, when the choice is refused (%i)', async (status, message) => {
+    enableCompare();
+    await runToCompletion();
+    const branchSlotId = turn()!.branchSlotId!;
+    chooseAnswers(status, message);
+    events.length = 0;
+    await send('And Q4?');
+
+    expect(events).toEqual([]);
+    expect(turn()).toMatchObject({ choosing: false, chooseReason: message });
+    expect(slotOf(branchSlotId)).toBeDefined();
+    expect(slotOf(primarySlotId).composerRestore).toBe('And Q4?');
+  });
+
+  it('still sends when the server could not be asked about the choice', async () => {
+    enableCompare();
+    await runToCompletion();
+    chooseAnswers(500, 'down');
+    streams[PRIMARY] = planOf(finish('conv-1', 'Second answer', MODEL_A));
+    events.length = 0;
+    await send('And Q4?');
+    expect(events).toContain(`stream ${PRIMARY}`);
+  });
+
+  it('holds a queued question with the reason, once, when the choice is refused', async () => {
+    enableCompare();
+    await runToCompletion();
+    const refusing = chooseAnswers(400, ACTED);
+    events.length = 0;
+    queueSend(primarySlotId, { query: 'And Q4?' });
+    expect(sendNextQueued(primarySlotId)).toBe(false);
+
+    await vi.waitFor(() => expect(slotOf(primarySlotId).queue?.[0]).toMatchObject({ query: 'And Q4?', failed: ACTED }));
+    expect(sendNextQueued(primarySlotId)).toBe(false);
+    expect(refusing.count('POST /api/v1/conversations/conv-1/compare/choose')).toBe(1);
+    expect(events).toEqual([]);
+    expect(turn()).toBeDefined();
+  });
+
+  it('a message sent while the person is choosing waits for that choice, and stays when it is refused', async () => {
+    enableCompare();
+    await runToCompletion();
+    const refusing = chooseAnswers(400, ACTED);
+    events.length = 0;
+    const choice = controller.chooseAnswer(primarySlotId, 'branch');
+    await send('And Q4?');
+    await expect(choice).resolves.toBe(false);
+
+    expect(refusing.count('POST /api/v1/conversations/conv-1/compare/choose')).toBe(1);
+    expect(events).toEqual([]);
+    expect(turn()).toBeDefined();
+  });
+
   it('settles the unchosen turn before a queued question goes out', async () => {
     enableCompare();
     await runToCompletion();
