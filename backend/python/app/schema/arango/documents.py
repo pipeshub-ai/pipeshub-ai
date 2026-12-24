@@ -1347,6 +1347,8 @@ record_group_schema = {
             "connectorId": {"type": ["string", "null"]},
             "parentExternalGroupId": {"type": ["string", "null"]},
             "webUrl": {"type": ["string", "null"]},
+            # The group's webUrl is not to be shown (an object-store console link).
+            "hideWeburl": {"type": ["boolean", "null"], "default": False},
             "createdBy":{"type": ["string", "null"]},
             "deletedByUserId":{"type": ["string", "null"]},
             "createdAtTimestamp": {"type": "number"},
@@ -1378,7 +1380,7 @@ record_group_schema = {
 
 # Raised by one with every change to ``record_group_schema``'s rule; applied as ``APP_SCHEMA_GENERATION`` is, so an older start cannot put a
 # narrower schema back for good (the newer process's poll widens it again). tests/unit/schema/test_record_schema_generation.py pins its hash.
-RECORD_GROUP_SCHEMA_GENERATION = 3
+RECORD_GROUP_SCHEMA_GENERATION = 4
 record_group_schema["rule"]["$comment"] = f"pipeshub-record-group-schema gen={RECORD_GROUP_SCHEMA_GENERATION}"
 
 named_entity_schema = {

@@ -76,7 +76,11 @@ PINNED = {
 RECORD_GROUPS_PINNED = {
     1: "dc77da539f5b1945ade1c17b978919b1eea54a4ad46b0a210670978ef85114d6",  # + repoKey
     2: "dca9132d25e5109d8e5297f64fc30ce5080db23ce356888bd04205be58e6b77d",  # + BOX PERSONAL connectorName
-    3: "0884c4e6172d90617aec4bcd12a0d84c27ff88bbce74bbc8b63d583b9fef23eb",  # + sourceAttributes, attrRev, changedAt (group subjects)
+    3: "b8b8121def2dddc0fc7c66e1a0311299e9c96cedd46e7e90ae7283f0df6b87a9",  # + hideWeburl
+    # Builds of the claim-write change stamped 3 for their own rule (2 + sourceAttributes, attrRev, changedAt:
+    # 0884c4e6172d90617aec4bcd12a0d84c27ff88bbce74bbc8b63d583b9fef23eb), which collides with main's 3 above and is recorded
+    # here only; 4 is above both.
+    4: "7748e9c7d68b5c7e8db83c7d18ef1208ed57f7458307d139ef1929ea778ccf65",  # 3 + sourceAttributes, attrRev, changedAt (group subjects)
 }
 # Change app_schema's rule -> bump APP_SCHEMA_GENERATION, then pin the new hash here.
 APPS_PINNED = {

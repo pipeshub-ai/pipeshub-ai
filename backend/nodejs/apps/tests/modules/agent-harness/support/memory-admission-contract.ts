@@ -977,7 +977,7 @@ export function describeMemoryAdmissionContract(
         }
       };
 
-      it('A1-11 KNOWN-LIST-CEILING-ceiling: the 201st memory, and a memory behind 200 superseded rows, are unreachable today (MEM-05b must flip this)', async () => {
+      it('A1-11 KNOWN-LIST-CEILING-ceiling: the 201st memory is unreachable today (MEM-05b must flip this), and 200 superseded rows no longer hide a current one', async () => {
         memories = serviceOver(store);
         await setPolicy({ mode: 'user', review: 'auto' });
         const row = (over: Partial<MemoryEntry>): MemoryEntry => memoryFixture({ orgId, ownerId: alice, kind: 'fact', ...over });
@@ -1008,8 +1008,7 @@ export function describeMemoryAdmissionContract(
           'the store no longer lists newest first: a regression, not a fix of the listing ceiling',
         ).to.equal(2_199);
         const second = await surfaces(memories, await send(alice, asked('axolotl')), 'axolotl');
-        expect(second.searched, 'KNOWN-LIST-CEILING fixed: superseded rows no longer crowd out a current memory').to.deep.equal([]);
-        expect(second.pinned).to.not.include(behind.memoryId);
+        expect(second.searched, 'a current memory behind 200 superseded rows is found').to.deep.equal([behind.memoryId]);
       });
 
       it('A1-12 negative control, pooled store: rows of every person presented as the asker\'s leak on admission, search and fetch', async () => {
