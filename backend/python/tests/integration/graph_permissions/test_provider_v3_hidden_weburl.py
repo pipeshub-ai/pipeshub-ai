@@ -149,18 +149,6 @@ async def test_a_bucket_group_leaves_out_its_hidden_link_when_listed_and_opened(
     assert opened is not None and opened["webUrl"] is None
 
 
-class _Config:
-    def __init__(self) -> None:
-        self.values: dict = {}
-
-    async def get_config(self, key: str, *args: object, **kwargs: object) -> object:
-        return self.values.get(key)
-
-    async def set_config(self, key: str, value: object) -> bool:
-        self.values[key] = value
-        return True
-
-
 async def test_the_start_up_migration_hides_the_link_of_a_bucket_group_written_before(
     links_graph, provider: object, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -168,7 +156,7 @@ async def test_the_start_up_migration_hides_the_link_of_a_bucket_group_written_b
     assert before is not None and before["webUrl"] == BUCKET_LINK + "-old"
     monkeypatch.setattr(provider, "get_all_orgs", AsyncMock(return_value=[{"_key": ORG}]))
 
-    result = await run_bucket_group_link_migration(_Config(), provider, logging.getLogger("bucket-link"))
+    result = await run_bucket_group_link_migration(provider, logging.getLogger("bucket-link"))
 
     after = await provider.get_knowledge_hub_node_access("hw-old-bucket", USER_U, ORG, [])
     assert result["success"] is True and result["updated"] >= 1
