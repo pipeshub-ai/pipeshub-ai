@@ -156,7 +156,9 @@
           "value": "",
           "renders": "docker",
           "presets": {
-            "values-local.yaml": "local"
+            "values-local.yaml": "local",
+            "values-k3s.yaml": "off",
+            "values-openshift.yaml": "off"
           }
         },
         "composeVariants": {
@@ -1455,7 +1457,11 @@
               "values-local.yaml": "majority",
               "values-cloud.yaml": "majority",
               "values-eks.yaml": "majority",
-              "values-eks.yaml + values-eks-single-az.yaml": "majority"
+              "values-eks.yaml + values-eks-single-az.yaml": "majority",
+              "values-gke.yaml": "majority",
+              "values-aks.yaml": "majority",
+              "values-k3s.yaml": "majority",
+              "values-openshift.yaml": "arbiter"
             }
           }
         },
@@ -2623,6 +2629,11 @@
       "name": "DOCKER_PROXY_LOG_LEVEL",
       "kind": "env",
       "reason": "tuning from main (#3782): the Docker policy proxy's log level"
+    },
+    {
+      "name": "DOCKER_PROXY_LOG_DRIVER",
+      "kind": "env",
+      "reason": "address from main (#8809): the log driver the Docker policy proxy gives a sandbox container that asks for none (local; json-file in the Podman Compose file)"
     },
     {
       "name": "DOCKER_PROXY_TOKEN",
