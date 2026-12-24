@@ -84,6 +84,22 @@ describe('MCP code-graph tools', () => {
     expect(JSON.parse(fetchStub.firstCall.args[1].body).edge_types).to.deep.equal(['CALLS'])
   })
 
+  it('takes offset for impact and search, refuses a negative one, and forwards it', async () => {
+    for (const [name, args] of [
+      ['pipeshub_code_impact', { repo: 'x/y', file_path: 'a.py', qualified_name: 'function:a' }],
+      ['pipeshub_code_search', { repo: 'x/y', pattern: 'a' }],
+    ] as const) {
+      const tool = register().get(name)!
+      const schema = z.object(tool.config.inputSchema)
+      expect(schema.safeParse({ ...args, offset: 500 }).success, name).to.equal(true)
+      expect(schema.safeParse({ ...args, offset: -1 }).success, name).to.equal(false)
+      expect(schema.safeParse({ ...args, offset: 1.5 }).success, name).to.equal(false)
+      fetchStub.resolves(jsonResponse(200, {}))
+      await tool.handler({ ...args, offset: 500 })
+      expect(JSON.parse(fetchStub.lastCall.args[1].body).offset, name).to.equal(500)
+    }
+  })
+
   it("forwards the caller's own token to the query service", async () => {
     fetchStub.resolves(jsonResponse(200, { neighbors: [], repo: 'acme/shop' }))
     const result = await register().get('pipeshub_code_neighbours')!.handler({

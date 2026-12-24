@@ -98,6 +98,9 @@ async def impact_of_diff_impl(
         "untested_callers": untested,
         "note": _NOTE,
     }
+    # The walks' coverage comes from the same language check, so the first one says it for all.
+    if gap := next((w["coverage"] for w in walks if w.get("coverage")), None):
+        out["coverage"] = gap
     # A walk can fail (the symbol was re-indexed away since its blocks were read): name it, never drop it.
     failed = list({(f["file_path"], f["qualified_name"]): f
                    for f in [*_failures(walked, walks), *failed_direct]}.values())
@@ -107,8 +110,14 @@ async def impact_of_diff_impl(
         out.update(untested_unchecked=unchecked, truncated=True)
     if omitted > 0:
         out.update(changed_omitted=omitted, truncated=True)
+    cut = [r for r, w in zip(walked, walks) if w.get("next")]
     if any(w.get("truncated") for w in walks):
         out["truncated"] = True
+    if cut:
+        # A walk past impact's row cap: name the symbols whose impact lists the rest, page by page.
+        out["next"] = "impact lists the rest of what reaches " + ", ".join(
+            f"{r.get('qualified_name') or 'the whole file'} in {r['file_path']}" for r in cut
+        ) + " (follow its `next`)."
     return touched(out, blocks_seen)
 
 

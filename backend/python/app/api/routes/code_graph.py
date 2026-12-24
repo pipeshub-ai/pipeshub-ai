@@ -11,6 +11,7 @@ import json
 import logging
 import re
 from collections.abc import Awaitable, Callable
+from functools import partial
 from typing import TYPE_CHECKING, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -110,6 +111,7 @@ class SearchBody(RepoRef):
     mode: Literal["identifier", "text", "regex", "external"] = "identifier"
     path: str | None = None
     limit: int = Field(default=50, ge=1, le=200)
+    offset: int = Field(default=0, ge=0)
     # mode "external": one name of the library module `pattern` names.
     name: str | None = Field(default=None, max_length=200)
 
@@ -130,6 +132,7 @@ class ImpactBody(RepoRef):
     qualified_name: str | None = None
     depth: int = Field(default=DEFAULT_IMPACT_DEPTH, ge=1, le=MAX_IMPACT_DEPTH)
     edge_types: list[str] | None = None
+    offset: int = Field(default=0, ge=0)
 
 
 class ImpactOfDiffBody(RepoRef):
@@ -225,20 +228,21 @@ def _fit_blocks(out: dict[str, Any], rows: list[Any], max_chars: int) -> dict[st
                         end, max_chars)
 
 
-def _fit_neighbours(out: dict[str, Any], rows: list[Any], max_chars: int) -> dict[str, Any] | None:
-    """A neighbour page cut to whole rows, its `next` continuing at the first row left out."""
+def _fit_page(out: dict[str, Any], rows: list[Any], max_chars: int, *, key: str = "neighbors",
+              what: str = "neighbours", one: str = "Neighbour") -> dict[str, Any] | None:
+    """A page of *key* rows (one per offset) cut to whole rows, its `next` continuing at the first row left out."""
     offset, total = out.get("offset") or 0, out.get("total")
     if not isinstance(total, int):
         return None
     # The cap notes the tool appends after its page note stay.
-    rest = (out.get("next") or "").removeprefix(page_note(offset, offset + len(rows), total)).strip()
+    rest = (out.get("next") or "").removeprefix(page_note(offset, offset + len(rows), total, what)).strip()
 
     def entry(row: object) -> tuple[Any, ...]:
         return tuple(row.get(k) for k in ("file_path", "qualified_name", "relation")) if isinstance(row, dict) else ()
 
     def take(n: int) -> dict[str, Any]:
-        page = {**out, "neighbors": rows[:n], "truncated": True, "omitted_for_size": {"neighbors": len(rows) - n},
-                "next": f"{page_note(offset, offset + n, total)} {rest}".strip()}
+        page = {**out, key: rows[:n], "truncated": True, "omitted_for_size": {key: len(rows) - n},
+                "next": f"{page_note(offset, offset + n, total, what)} {rest}".strip()}
         if isinstance(out.get("chain"), list):
             # `chain` lists this page's rows to walk next: the rows cut here bring theirs on the next page.
             shown = {entry(r) for r in rows[:n]}
@@ -248,7 +252,7 @@ def _fit_neighbours(out: dict[str, Any], rows: list[Any], max_chars: int) -> dic
     if n := _largest(take, 1, len(rows), max_chars):
         return take(n)
     # Not even one row fits: skip it, said so, rather than a `next` that returns this same page.
-    skip = f"Neighbour {offset + 1} of {total} is too large to return."
+    skip = f"{one} {offset + 1} of {total} is too large to return."
     empty = {k: v for k, v in take(0).items() if k != "next"}
     if offset + 1 < total:
         return {**empty, "next": f"{skip} Continue with offset={offset + 1} (same arguments) for the rest. {rest}".strip()}
@@ -256,7 +260,22 @@ def _fit_neighbours(out: dict[str, Any], rows: list[Any], max_chars: int) -> dic
     return {**empty, "note": f"{empty.get('note') or ''} {skip}".strip(), **({"next": rest} if rest else {})}
 
 
-_PAGED = {"blocks": _fit_blocks, "neighbors": _fit_neighbours}
+_FILES_CUT = ("Affected files were cut to fit the result size, and no offset resumes them (impact pages by symbol, "
+              "not by file). Ask again with a smaller `depth`, narrower `edge_types`, or impact on one symbol.")
+
+
+def _fit_files(out: dict[str, Any], rows: list[Any], max_chars: int) -> dict[str, Any] | None:
+    """impact's files cut to whole files; its `next` offset counts symbols, so it is replaced, not rewritten."""
+    def take(n: int) -> dict[str, Any]:
+        return {**out, "impacted_files": rows[:n], "truncated": True,
+                "omitted_for_size": {"impacted_files": len(rows) - n}, "next": _FILES_CUT}
+
+    n = _largest(take, 0, len(rows), max_chars)
+    return take(n) if n >= 0 else None
+
+
+_PAGED = {"blocks": _fit_blocks, "neighbors": _fit_page, "impacted_files": _fit_files,
+          "matches": partial(_fit_page, key="matches", what="matches", one="Match")}
 
 
 def fit_to_budget(result: dict[str, Any], max_chars: int = MAX_RESULT_CHARS) -> dict[str, Any]:
@@ -264,12 +283,20 @@ def fit_to_budget(result: dict[str, Any], max_chars: int = MAX_RESULT_CHARS) -> 
 
     The tools already page and cap; this is the last guard that keeps one
     answer inside an MCP client's tool-result limit. What was cut is stated,
-    and a read or a neighbour page says where to continue: a `next` written
-    before the cut would skip the rows it dropped.
+    and a read or a page says where to continue: a `next` written before the
+    cut would skip the rows it dropped. A tool result (one that says
+    `complete`) cut here is no longer complete.
     """
     if _size(result) <= max_chars:
         return result
-    out = dict(result)
+    out = _fit(dict(result), max_chars)
+    if "complete" in out and "error" not in out:
+        because = [*(out.get("incomplete_because") or []), *(k for k in ("omitted_for_size", "truncated") if out.get(k))]
+        out.update(complete=False, incomplete_because=list(dict.fromkeys(because)))
+    return out
+
+
+def _fit(out: dict[str, Any], max_chars: int) -> dict[str, Any]:
     if isinstance(out.get("code"), str) and isinstance(out.get("start_line"), int):
         # A symbol read: read_code answers a qualified_name before it looks at `lines`.
         end = out["end_line"] if isinstance(out.get("end_line"), int) else out["start_line"]
@@ -512,7 +539,7 @@ async def code_path(request: Request, body: PathBody) -> JSONResponse:
 async def code_search(request: Request, body: SearchBody) -> JSONResponse:
     return await _run(request, body, None, lambda t, repo: t.search_code(
         connector_id=repo.connector_id, pattern=body.pattern, mode=body.mode, path=body.path,
-        limit=body.limit, include_tests=body.include_tests, repo=repo.group_id, name=body.name,
+        limit=body.limit, include_tests=body.include_tests, repo=repo.group_id, name=body.name, offset=body.offset,
     ), semantic=body.mode in ("text", "regex") and not body.path)  # path-free text search uses the keyword index
 
 
@@ -537,7 +564,7 @@ async def code_impact(request: Request, body: ImpactBody) -> JSONResponse:
     return await _run(request, body, body.record_id, lambda t, repo: t.impact(
         connector_id=repo.connector_id, file_path=body.file_path, record_id=body.record_id,
         qualified_name=body.qualified_name, depth=body.depth,
-        include_tests=body.include_tests, repo=repo.group_id, edge_types=body.edge_types,
+        include_tests=body.include_tests, repo=repo.group_id, edge_types=body.edge_types, offset=body.offset,
     ))
 
 

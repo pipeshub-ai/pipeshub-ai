@@ -28,6 +28,7 @@ from app.utils.exact_text_index import (
     anchor_words,
 )
 
+from .neighbours import page_note
 from .ops import (
     _BLOCKS,
     _RECORDS,
@@ -746,3 +747,21 @@ def _loaded_lines(record: dict[str, Any]) -> _Lines:
         lines.extend(found.numbered())
         lines.source = _TEXT_EXACT if found.exact else _TEXT_APPROXIMATE
     return lines
+
+
+def page_of(out: dict[str, Any], offset: int, limit: int) -> dict[str, Any]:
+    """Matches ``offset`` to ``offset + limit`` of a search run with ``limit=offset + limit``, and how to go on.
+
+    shortcut: every page re-runs the whole search (each text page re-reads its files), so a re-index between
+    pages can shift offsets, and `indexed_commit` may name the commits of matches before *offset* too; page in
+    the impls if paging deep ever shows up in the tool-call counts."""
+    if "error" in out:
+        return out
+    shown = (out.get("matches") or [])[offset:offset + limit]
+    out["matches"] = shown
+    if offset:
+        out["offset"] = offset
+    total = out.get("total") or 0
+    if total > offset + len(shown):
+        out["next"] = page_note(offset, offset + len(shown), total, "matches")
+    return out
