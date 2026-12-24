@@ -26948,6 +26948,11 @@
      "markers": []
     },
     {
+     "path": "deployment/docker-compose/tests/store_users_test.sh",
+     "level": "deployment",
+     "markers": []
+    },
+    {
      "path": "deployment/docker-compose/tests/updater_test.sh",
      "level": "deployment",
      "markers": []
