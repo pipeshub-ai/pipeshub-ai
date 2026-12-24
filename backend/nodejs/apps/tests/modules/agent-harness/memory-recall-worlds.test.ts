@@ -116,6 +116,8 @@ const SUBJECTS: Subject[] = [
 function servable(row: MemoryEntry, s: Subject, readable: ReadonlySet<string>): boolean {
   if (row.status !== 'accepted' || row.label?.complete !== true) return false;
   if (row.supersededBy !== null) return false;
+  // A label that leaves a read out, or doesn't say, can be checked for nobody but the memory's owner.
+  if (row.ownerId !== ME && row.unnamedReads !== false) return false;
   if (!row.label.sources.every((src) => src.kind === 'indexed' && readable.has(src.recordId))) return false;
   switch (row.scope) {
     case 'user':
