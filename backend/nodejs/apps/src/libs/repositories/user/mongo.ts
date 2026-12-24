@@ -1118,7 +1118,7 @@ export class MongoUserRepository implements UserRepository {
     deletedAt: Date,
     purge: UserPurgeState | null,
     tx?: Tx,
-    opts?: { whileRequestedAt?: number },
+    opts?: { whileRequestedAt?: number | null },
   ): Promise<boolean> {
     const session = sessionOf(tx);
     const res = await Users.updateOne(
@@ -1127,6 +1127,7 @@ export class MongoUserRepository implements UserRepository {
         orgId,
         isDeleted: true,
         deletedAt,
+        // null matches an account without a request.
         ...(opts?.whileRequestedAt === undefined
           ? {}
           : { 'purge.requestedAt': opts.whileRequestedAt }),
@@ -1197,6 +1198,7 @@ export class MongoUserRepository implements UserRepository {
         role: 'admin',
         kind: { $ne: 'service' },
         isDeleted: { $ne: true },
+        isDisabled: { $ne: true },
       },
       { $inc: { approvalDecisionFence: 1 } },
       { session: sessionOf(tx), strict: false },

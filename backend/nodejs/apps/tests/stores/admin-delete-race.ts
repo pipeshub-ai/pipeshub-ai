@@ -95,10 +95,11 @@ export function deleteRace(rsAvailable: boolean): DeleteRace {
   };
 }
 
-/** Installs `real` as the user store with `method` parked the first time it returns, until `release()`. */
+/** Installs `real` as the user store with `method` parked the first time it returns (or is called), until `release()`. */
 export function parkAfter(
   real: UserRepository,
-  method: 'listByEmails' | 'restoreByEmails',
+  method: 'listByEmails' | 'restoreByEmails' | 'markDeleted' | 'holdLiveAdmin',
+  when: 'before' | 'after' = 'after',
 ): { reached: Promise<void>; release(): void } {
   const reached = gate();
   const released = gate();
@@ -106,13 +107,13 @@ export function parkAfter(
   setUserRepository(new Proxy(real, {
     get: (t, k: keyof UserRepository) => (k === method
       ? async (...args: unknown[]) => {
-        const out = await (t[k] as (...a: unknown[]) => Promise<unknown>).apply(t, args);
-        if (!parked) {
-          parked = true;
-          reached.open();
-          await released.opened;
-        }
-        return out;
+        const run = () => (t[k] as (...a: unknown[]) => Promise<unknown>).apply(t, args);
+        if (parked) return run();
+        parked = true;
+        const out = when === 'after' ? await run() : undefined;
+        reached.open();
+        await released.opened;
+        return when === 'after' ? out : run();
       }
       : (t[k] as (...x: unknown[]) => unknown).bind(t)),
   }) as UserRepository);

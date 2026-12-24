@@ -1286,10 +1286,12 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect(
         await users.setPurgeState(org, u._id, at, { attempts: 1 }, undefined, { whileRequestedAt: sent + 1 }),
       ).to.equal(false);
+      expect(await users.setPurgeState(org, u._id, at, { heirUserId: 'h' }, undefined, { whileRequestedAt: null })).to.equal(false);
       expect((await users.getAny(org, u._id))!.purge).to.deep.include({ requestedAt: sent, attempts: 2 });
       expect(
         await users.setPurgeState(org, u._id, at, { attempts: 1, heirUserId: 'h' }, undefined, { whileRequestedAt: sent }),
       ).to.equal(true);
+      expect(await users.setPurgeState(org, u._id, at, { attempts: 1, heirUserId: 'h' }, undefined, { whileRequestedAt: null })).to.equal(true);
       const back = (await users.getAny(org, u._id))!.purge;
       expect(back).to.deep.include({ attempts: 1, heirUserId: 'h' });
       expect(back?.requestedAt).to.equal(undefined);
@@ -1390,8 +1392,9 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect(seen).to.equal(1);
     });
 
-    it('holdLiveAdmin holds a live human admin inside a unit of work; false for anyone else', async () => {
+    it('holdLiveAdmin holds an active human admin inside a unit of work; false for anyone else', async () => {
       const org = await fx.newOrg();
+      const disabled = await person(org, { role: 'admin', isDisabled: true });
       const admin = await person(org, { role: 'admin' });
       const member = await person(org);
       const removed = await person(org, { role: 'admin' });
@@ -1401,13 +1404,14 @@ export function describeIdentityContract(fx: IdentityFixture): void {
         async (tx) => [
           await users.holdLiveAdmin(org, admin._id, tx),
           await users.holdLiveAdmin(org, member._id, tx),
+          await users.holdLiveAdmin(org, disabled._id, tx),
           await users.holdLiveAdmin(org, removed._id, tx),
           await users.holdLiveAdmin(org, fx.newId(), tx),
           await users.holdLiveAdmin(org, 'not-an-id', tx),
         ],
         { org },
       );
-      expect(held).to.deep.equal([true, false, false, false, false]);
+      expect(held).to.deep.equal([true, false, false, false, false, false]);
       expect(await fx.uow.run((tx) => users.holdLiveAdmin(other, admin._id, tx), { org: other })).to.equal(false);
       // Holding writes nothing a reader sees: the account is unchanged.
       expect((await users.getLive(org, admin._id))!.role).to.equal('admin');

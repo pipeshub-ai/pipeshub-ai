@@ -555,11 +555,12 @@ export class PgProjectRepository implements ProjectRepository, Importable {
     toUserId: string,
     onlyIds?: string[],
     signal?: AbortSignal,
+    tx?: Tx,
   ): Promise<string[]> {
     const from = oidOf(fromUserId);
     const to = oidOf(toUserId);
     if (!from || !to) return [];
-    return inUnit(undefined, { write: true }, async (k) => {
+    return inUnit(tx, { write: true }, async (k) => {
       assertOrg(k, orgId);
       signal?.throwIfAborted();
       const { rows } = await k.query<{ id: string }>(

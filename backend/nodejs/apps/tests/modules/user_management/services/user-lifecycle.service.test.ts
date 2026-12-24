@@ -5,7 +5,7 @@ import { setOAuthAppRepository } from '../../../../src/libs/repositories/oauth-a
 import { setOAuthTokenRepository } from '../../../../src/libs/repositories/oauth-token';
 import { setProjectRepository } from '../../../../src/libs/repositories/project';
 import { setSessionFamilyRepository } from '../../../../src/libs/repositories/session-family';
-import { setUserRepository, type UserDto, type UserPurgeState } from '../../../../src/libs/repositories/user';
+import { getUserRepository, setUserRepository, type UserDto, type UserPurgeState } from '../../../../src/libs/repositories/user';
 import { ProjectKnowledgeBaseService } from '../../../../src/modules/projects/services/project-kb.service';
 import * as connectorUtils from '../../../../src/modules/tokens_manager/utils/connector.utils';
 import { ProjectService } from '../../../../src/modules/projects/services/project.service';
@@ -15,6 +15,7 @@ import {
   giveBackProjects,
   pickHeir,
   settleProjectsForDataDelete,
+  transferProjects,
   userDeletedEvent,
   withActiveHeir,
 } from '../../../../src/modules/user_management/services/user-lifecycle.service';
@@ -136,7 +137,7 @@ describe('user lifecycle service', () => {
         const store = admins(ids, live);
         const purge = { ...stored, heirUserId: A2 };
         expect((await withActiveHeir(removed)).purge).to.deep.equal(purge);
-        expect(store.args).to.deep.equal([[ORG, U, removed.deletedAt, purge]]);
+        expect(store.args).to.deep.equal([[ORG, U, removed.deletedAt, purge, undefined, { whileRequestedAt: null }]]);
       });
     }
 
@@ -152,6 +153,36 @@ describe('user lifecycle service', () => {
       expect((await withActiveHeir(removed)).purge?.heirUserId).to.equal(undefined);
       expect(store.called).to.equal(false);
     });
+  });
+
+  it('withActiveHeir: after a move that stopped half way every project goes on to the next heir, for a restore to find', async () => {
+    const ids = ['p1', 'p2', 'p3'];
+    const purge: UserPurgeState = { heirUserId: A1, handedOverProjects: ids, heirProjectRoles: [] };
+    // The first heir got p1 only.
+    const owner: Record<string, string> = { p1: A1, p2: U, p3: U };
+    install([{ _id: A2 }]);
+    setProjectRepository({
+      transferOwner: async (_o: string, from: string, to: string, only: string[]) => {
+        const moved = only.filter((id) => owner[id] === from);
+        for (const id of moved) owner[id] = to;
+        return moved;
+      },
+      list: async (_o: string, user: string) => ({
+        rows: ids.filter((id) => owner[id] === user).map((_id) => ({ _id, visibility: 'private', members: [] })),
+        total: 0,
+      }),
+      listWithLinkedKb: async () => [],
+    } as never);
+    const setPurgeState = sinon.stub().resolves(true);
+    setUserRepository({ ...getUserRepository(), setPurgeState } as never);
+
+    const next = await withActiveHeir({ _id: U, orgId: ORG, email: 'u@x', isDeleted: true, deletedAt: new Date(5), purge } as UserDto);
+    await transferProjects(ORG, U, A2, ids);
+    expect(owner).to.deep.equal({ p1: A2, p2: A2, p3: A2 });
+    expect(setPurgeState.firstCall.args[3]).to.deep.equal(next.purge);
+
+    await giveBackProjects(ORG, U, next.purge);
+    expect(owner).to.deep.equal({ p1: U, p2: U, p3: U });
   });
 
   it('deactivateUser delete revokes, then hands apps and projects to the heir', async () => {

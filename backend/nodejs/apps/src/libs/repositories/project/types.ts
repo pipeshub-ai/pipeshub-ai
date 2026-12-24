@@ -152,6 +152,7 @@ export interface ProjectRepository {
   /**
    * Makes `toUserId` the owner of every live project `fromUserId` owns (dropping their own member row), or of those of
    * them in `onlyIds`; returns the ids. No write starts once `signal` has aborted (it rejects with its reason then).
+   * In `tx` when given.
    */
   transferOwner(
     orgId: string,
@@ -159,6 +160,7 @@ export interface ProjectRepository {
     toUserId: string,
     onlyIds?: string[],
     signal?: AbortSignal,
+    tx?: Tx,
   ): Promise<string[]>;
   /**
    * Ids of live projects the person owns, belongs to (directly or through one of

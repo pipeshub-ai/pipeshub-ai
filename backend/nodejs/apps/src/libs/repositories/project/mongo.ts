@@ -396,7 +396,9 @@ export class MongoProjectRepository implements ProjectRepository {
     toUserId: string,
     onlyIds?: string[],
     signal?: AbortSignal,
+    tx?: Tx,
   ): Promise<string[]> {
+    const session = sessionOf(tx);
     const filter = {
       orgId: new Types.ObjectId(orgId),
       userId: new Types.ObjectId(fromUserId),
@@ -411,7 +413,9 @@ export class MongoProjectRepository implements ProjectRepository {
           }
         : {}),
     };
-    const owned = await Project.find(filter).select('_id').lean();
+    const owned = await Project.find(filter, null, { session })
+      .select('_id')
+      .lean();
     if (owned.length === 0) return [];
     const to = new Types.ObjectId(toUserId);
     const moved: string[] = [];
@@ -425,6 +429,7 @@ export class MongoProjectRepository implements ProjectRepository {
           // The owner is implicit, never a member row.
           $pull: { members: { principalType: 'user', principalId: to } },
         },
+        { session },
       );
       if (r.modifiedCount === 1) moved.push(String(_id));
     }

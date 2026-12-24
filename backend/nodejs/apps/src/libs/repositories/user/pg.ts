@@ -1163,20 +1163,21 @@ export class PgUserRepository implements UserRepository, Importable {
     deletedAt: Date,
     purge: UserPurgeState | null,
     tx?: Tx,
-    opts?: { whileRequestedAt?: number },
+    opts?: { whileRequestedAt?: number | null },
   ): Promise<boolean> {
     const oid = oidOf(id);
     if (oid === undefined) return false;
     return inUnit(tx, { write: true }, async (k) => {
       assertOrg(k, orgId);
       const { rowCount } = await k.query(
-        "/* pipeshub:identity.user_set_purge */ UPDATE identity.users u SET purge = $4::jsonb WHERE u.org_id = $1 AND u.id = $2::text AND u.is_deleted AND u.deleted_at = $3 AND ($5::numeric IS NULL OR (u.purge->>'requestedAt')::numeric = $5::numeric)",
+        "/* pipeshub:identity.user_set_purge */ UPDATE identity.users u SET purge = $4::jsonb WHERE u.org_id = $1 AND u.id = $2::text AND u.is_deleted AND u.deleted_at = $3 AND ($5::numeric IS NULL OR (u.purge->>'requestedAt')::numeric = $5::numeric) AND (NOT $6::boolean OR u.purge->'requestedAt' IS NULL)",
         [
           k.orgId,
           oid,
           deletedAt,
           purge ? JSON.stringify(stripNul(purge, 'user', 'purge')) : null,
           opts?.whileRequestedAt ?? null,
+          opts?.whileRequestedAt === null,
         ],
       );
       return (rowCount ?? 0) > 0;
@@ -1245,7 +1246,7 @@ export class PgUserRepository implements UserRepository, Importable {
       // FOR SHARE: a demotion or removal updates the row, so it waits for the caller's commit, or the caller, coming
       // second, re-reads the row as it committed and finds no admin.
       const { rows } = await k.query(
-        "/* pipeshub:identity.user_hold_live_admin */ SELECT 1 FROM identity.users u WHERE u.org_id = $1 AND u.id = $2::text AND u.role = 'admin' AND u.kind <> 'service' AND NOT u.is_deleted FOR SHARE",
+        "/* pipeshub:identity.user_hold_live_admin */ SELECT 1 FROM identity.users u WHERE u.org_id = $1 AND u.id = $2::text AND u.role = 'admin' AND u.kind <> 'service' AND NOT u.is_deleted AND NOT u.is_disabled FOR SHARE",
         [k.orgId, oid],
       );
       return rows.length > 0;

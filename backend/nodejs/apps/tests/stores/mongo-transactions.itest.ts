@@ -29,6 +29,8 @@ import {
 import sinon from 'sinon';
 import { Logger } from '../../src/libs/services/logger.service';
 import { BadRequestError, ServiceUnavailableError } from '../../src/libs/errors/http.errors';
+import { getProjectRepository } from '../../src/libs/repositories/project';
+import { asRequestUser } from '../helpers/request-org-context';
 import { setUserRepository, type UserRepository } from '../../src/libs/repositories/user';
 import { MongoUserRepository, adminLeaseTiming } from '../../src/libs/repositories/user/mongo';
 import { MongoOrgRepository } from '../../src/libs/repositories/org/mongo';
@@ -754,6 +756,112 @@ describe('MongoDB code paths against a real MongoDB', function () {
       expect(demote).to.be.instanceOf(BadRequestError);
       expect(await adminCount(orgId)).to.equal(1);
     });
+
+    it('an heir demoted and removed right after the removal takes nothing over: the projects go to the admin who stays', async () => {
+      const orgId = await newOrg();
+      const a = String((await newUser(orgId, 'admin'))._id);
+      const b = String((await newUser(orgId, 'admin'))._id);
+      const u = String((await newUser(orgId, 'member'))._id);
+      const project = await getProjectRepository().create(orgId, u, { name: 'Handed over', tools: [] });
+      const users = new MongoUserRepository();
+      const park = parkAfter(users, 'markDeleted');
+      const del = race.start(orgId, a, u);
+      await del.parked;
+      del.release();
+      await park.reached;
+      await saveUserEnsuringOrgRetainsAdmin(orgId, a, { role: 'member' }, rsAvailable);
+      await users.markDeleted(orgId, a);
+      park.release();
+      expect((await del.done).status).to.equal('deleted');
+      expect((await asRequestUser({ orgId }, () => getProjectRepository().getLive(project._id)))?.userId).to.equal(b);
+      expect((await users.getAny(orgId, u))?.purge).to.include({ heirUserId: b });
+    });
+
+    it('an heir who is an admin no longer when the projects move gets none; the next delete hands them to the admin who stays', async () => {
+      const orgId = await newOrg();
+      const a = String((await newUser(orgId, 'admin'))._id);
+      const b = String((await newUser(orgId, 'admin'))._id);
+      const u = String((await newUser(orgId, 'member'))._id);
+      const project = await getProjectRepository().create(orgId, u, { name: 'Handed over', tools: [] });
+      const ownerNow = async () => (await asRequestUser({ orgId }, () => getProjectRepository().getLive(project._id)))?.userId;
+      const users = new MongoUserRepository();
+      const park = parkAfter(users, 'holdLiveAdmin', 'before');
+      const del = race.start(orgId, a, u);
+      await del.parked;
+      del.release();
+      await park.reached;
+      await saveUserEnsuringOrgRetainsAdmin(orgId, a, { role: 'member' }, rsAvailable);
+      await users.markDeleted(orgId, a);
+      park.release();
+      const outcome = await del.done;
+      expect(outcome.status).to.equal('refused');
+      expect((outcome as { error: unknown }).error).to.be.instanceOf(ServiceUnavailableError);
+      expect(await ownerNow()).to.equal(u);
+
+      const again = race.start(orgId, b, u);
+      again.release();
+      expect((await again.done).status).to.equal('deleted');
+      expect(await ownerNow()).to.equal(b);
+      expect((await users.getAny(orgId, u))?.purge).to.include({ heirUserId: b });
+    });
+
+    it('a person restored between the look at them and the move of their projects keeps the projects', async () => {
+      const orgId = await newOrg();
+      const a = String((await newUser(orgId, 'admin'))._id);
+      const u = await newUser(orgId, 'member');
+      const project = await getProjectRepository().create(orgId, String(u._id), { name: 'Kept', tools: [] });
+      const users = new MongoUserRepository();
+      const park = parkAfter(users, 'holdLiveAdmin');
+      const del = race.start(orgId, a, String(u._id));
+      await del.parked;
+      del.release();
+      await park.reached;
+      expect(await users.restoreByEmails(orgId, [u.email])).to.have.length(1);
+      park.release();
+      expect((await del.done).status).to.equal('deleted');
+      expect((await asRequestUser({ orgId }, () => getProjectRepository().getLive(project._id)))?.userId).to.equal(String(u._id));
+      expect(await users.getAny(orgId, String(u._id))).to.include({ isDeleted: false });
+    });
+
+    if (rsAvailable) {
+      it('a demotion of the heir waits while the projects move to them', async () => {
+        const orgId = await newOrg();
+        const a = String((await newUser(orgId, 'admin'))._id);
+        await newUser(orgId, 'admin');
+        const u = String((await newUser(orgId, 'member'))._id);
+        const project = await getProjectRepository().create(orgId, u, { name: 'Handed over', tools: [] });
+        const park = parkAfter(new MongoUserRepository(), 'holdLiveAdmin');
+        const del = race.start(orgId, a, u);
+        await del.parked;
+        del.release();
+        await park.reached;
+        let demoted = false;
+        const demoting = saveUserEnsuringOrgRetainsAdmin(orgId, a, { role: 'member' }, rsAvailable).then(() => {
+          demoted = true;
+        });
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        const demotedMeanwhile = demoted;
+        park.release();
+        expect((await del.done).status).to.equal('deleted');
+        await demoting;
+        expect(demotedMeanwhile).to.equal(false);
+        expect((await asRequestUser({ orgId }, () => getProjectRepository().getLive(project._id)))?.userId).to.equal(a);
+      });
+
+      it('a move of projects that fails half way moves none', async () => {
+        const orgId = await newOrg();
+        const [u, heir] = [String(new mongoose.Types.ObjectId()), String(new mongoose.Types.ObjectId())];
+        const project = await getProjectRepository().create(orgId, u, { name: 'Kept', tools: [] });
+        const failed = await new MongoUnitOfWork(rsAvailable)
+          .run(async (tx) => {
+            expect(await getProjectRepository().transferOwner(orgId, u, heir, undefined, undefined, tx)).to.deep.equal([project._id]);
+            throw new Error('stopped');
+          })
+          .catch((error: Error) => error.message);
+        expect(failed).to.equal('stopped');
+        expect((await asRequestUser({ orgId }, () => getProjectRepository().getLive(project._id)))?.userId).to.equal(u);
+      });
+    }
 
     /** Removes `target` to the end while an admin invite of `email` is parked after `method`; returns what the invite answered. */
     const removeDuringAdminInvite = async (

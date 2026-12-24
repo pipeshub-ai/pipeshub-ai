@@ -171,6 +171,7 @@ import { ProjectService } from '../../projects/services/project.service';
 import { conversationExtensions } from '../../enterprise_search/services/conversation/conversation-extensions';
 import {
   giveBackProjects,
+  handOverProjects,
   handOverUserApps,
   planHandOver,
   removedByDelete,
@@ -178,7 +179,6 @@ import {
   revokeUserAccess,
   revokeUserSessions,
   runRemovalSteps,
-  transferProjects,
   withActiveHeir,
   userDeletedEvent,
 } from '../services/user-lifecycle.service';
@@ -2099,8 +2099,15 @@ export class UserController {
     more: RemovalStep[] = [],
   ): Promise<Record<string, unknown>> {
     const { orgId, _id: userId, email, purge } = user;
-    const heirUserId = purge?.heirUserId ?? null;
     const projects = purge?.handedOverProjects ?? [];
+    // Looked at again by each step that hands something over: an admin demoted or removed since takes nothing more, and
+    // when it can't be read that step fails.
+    let account = user;
+    const activeHeir = async (): Promise<string | null> => {
+      account = await withActiveHeir(account);
+      return account.purge?.heirUserId ?? null;
+    };
+    let projectsMoved = false;
     let fields: Record<string, unknown> = {};
     await runRemovalSteps(user, [
       ['access', () => revokeUserAccess(orgId, userId)],
@@ -2118,11 +2125,17 @@ export class UserController {
       ],
       ['engineSignIns', () => this.engineSignIns?.eraseUser(orgId, userId)],
       ...more,
-      ['apps', () => handOverUserApps(orgId, userId, heirUserId)],
+      ['apps', async () => handOverUserApps(orgId, userId, await activeHeir())],
       [
         'projects',
-        () =>
-          heirUserId && transferProjects(orgId, userId, heirUserId, projects),
+        async () => {
+          await activeHeir();
+          const moved = await handOverProjects(
+            account,
+            this.config.rsAvailable === 'true',
+          );
+          projectsMoved = moved.length > 0;
+        },
       ],
       ['groups', () => getGroupRepository().removeFromAll(orgId, userId)],
       ['instances', () => this.personalInstances?.eraseUser(orgId, userId)],
@@ -2168,6 +2181,10 @@ export class UserController {
       [
         'event',
         async () => {
+          // The files of the projects go where the projects went, or a restore would not find them.
+          const heirUserId = projectsMoved
+            ? (account.purge?.heirUserId ?? null)
+            : await activeHeir();
           await this.eventService.start();
           await this.eventService.publishEvent(
             userDeletedEvent({ orgId, _id: userId, email }, 'delete', {
@@ -2211,10 +2228,7 @@ export class UserController {
 
       if (user.isDeleted) {
         if (!removedByDelete(user)) throw new NotFoundError('User not found');
-        const fields = await this.finishRemoval(
-          req,
-          await withActiveHeir(user),
-        );
+        const fields = await this.finishRemoval(req, user);
         res.json({ message: 'User deleted successfully', ...fields });
         return;
       }

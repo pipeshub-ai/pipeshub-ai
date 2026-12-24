@@ -4,6 +4,7 @@ import { ServiceUnavailableError } from '../../../libs/errors/http.errors';
 import { markClientSafe } from '../../../libs/errors/reader-friendly';
 import { getDelegationRepository } from '../../../libs/repositories/delegation';
 import { getOAuthAppRepository } from '../../../libs/repositories/oauth-app';
+import { createUnitOfWork } from '../../../libs/repositories/doc-store';
 import {
   getOAuthTokenRepository,
   OWNER_REMOVED,
@@ -13,6 +14,7 @@ import {
   type ProjectDto,
 } from '../../../libs/repositories/project';
 import { getSessionFamilyRepository } from '../../../libs/repositories/session-family';
+import type { Tx } from '../../../libs/repositories/uow';
 import {
   getUserRepository,
   type HeirProjectRole,
@@ -136,6 +138,7 @@ export async function transferProjects(
   heirUserId: string,
   onlyIds?: string[],
   signal?: AbortSignal,
+  tx?: Tx,
 ): Promise<string[]> {
   if (onlyIds?.length === 0) return [];
   return getProjectRepository().transferOwner(
@@ -144,8 +147,53 @@ export async function transferProjects(
     heirUserId,
     onlyIds,
     signal,
+    tx,
   );
 }
+
+/** The account was restored, or its erasure began, while a removal step ran: nothing more is taken from it. */
+class RemovedNoLongerError extends Error {}
+
+/**
+ * Hands the planned projects of a removed account to its heir while they are an active admin and the account is still
+ * removed. In one transaction, so a demotion of the heir and a restore of the account wait for the move, or come first.
+ * Then nothing moves: without the heir this fails and the next delete picks another one. On a standalone MongoDB, which
+ * has no transactions, a change between the checks and the move is not seen.
+ */
+export async function handOverProjects(
+  removed: UserDto,
+  rsAvailable: boolean,
+): Promise<string[]> {
+  const { orgId, _id: userId, purge } = removed;
+  const ids = purge?.handedOverProjects ?? [];
+  const heirUserId = purge?.heirUserId;
+  if (!heirUserId || ids.length === 0) return [];
+  const users = getUserRepository();
+  const moved = await createUnitOfWork(rsAvailable).run(async (tx) => {
+    if (!(await users.holdLiveAdmin(orgId, heirUserId, tx))) return 'no heir';
+    if (!(await keepPurgeState(removed, purge, tx))) return 'not removed';
+    return transferProjects(orgId, userId, heirUserId, ids, undefined, tx);
+  });
+  if (moved === 'not removed') throw new RemovedNoLongerError();
+  if (moved === 'no heir')
+    throw new Error('The admin who takes the projects over is one no longer');
+  return moved;
+}
+
+/** Stores what a restore reads while the account is still removed and its erasure has not begun; false otherwise. */
+const keepPurgeState = (
+  { orgId, _id: userId, deletedAt }: UserDto,
+  purge: UserPurgeState,
+  tx?: Tx,
+): Promise<boolean> =>
+  getUserRepository().setPurgeState(
+    orgId,
+    userId,
+    new Date(deletedAt ?? 0),
+    purge,
+    tx,
+    { whileRequestedAt: null },
+  );
 
 const PROJECT_PAGE = 200;
 
@@ -287,7 +335,7 @@ const rolesOf = (
   });
 
 /**
- * A removed account for a repeated delete: with its heir while they are still an active admin, else with the one the
+ * A removed account with its heir while they are still an active admin, else with the one the
  * purge would take. That one is stored only when projects are left for them: a restore looks for those with the heir.
  */
 export async function withActiveHeir(user: UserDto): Promise<UserDto> {
@@ -295,17 +343,19 @@ export async function withActiveHeir(user: UserDto): Promise<UserDto> {
   const heirUserId = await pickHeir(orgId, userId, purge?.heirUserId ?? null);
   if (heirUserId === (purge?.heirUserId ?? null)) return user;
   const next = { ...purge, heirUserId: heirUserId ?? undefined };
-  const left = (await ownedProjects(orgId, userId)).filter((p) =>
-    purge?.handedOverProjects?.includes(p._id),
-  );
+  const ids = purge?.handedOverProjects ?? [];
+  const planned = async (): Promise<ProjectDto[]> =>
+    (await ownedProjects(orgId, userId)).filter((p) => ids.includes(p._id));
+  let left = await planned();
   if (heirUserId && left.length > 0 && user.deletedAt) {
+    if (left.length < ids.length) {
+      // The move stopped half way (a standalone MongoDB). What the earlier heir got goes on with the rest: a restore
+      // looks for all of them with one heir.
+      await giveBackProjects(orgId, userId, purge);
+      left = await planned();
+    }
     next.heirProjectRoles = rolesOf(left, heirUserId);
-    await getUserRepository().setPurgeState(
-      orgId,
-      userId,
-      new Date(user.deletedAt),
-      next,
-    );
+    if (!(await keepPurgeState(user, next))) throw new RemovedNoLongerError();
   }
   return { ...user, purge: next };
 }
@@ -350,6 +400,10 @@ export async function runRemovalSteps(
       }
       await run();
     } catch (error) {
+      if (error instanceof RemovedNoLongerError) {
+        message = REMOVAL_RESTORED;
+        break;
+      }
       failed ??= error;
       Logger.getInstance().error('Clean-up of a deleted account failed', {
         orgId,

@@ -3467,6 +3467,8 @@ describe('UserController', () => {
     let mockUser: Record<string, unknown>;
     let groups: sinon.SinonStub;
     let removal: sinon.SinonStub;
+    let held: sinon.SinonStub;
+    let stored: sinon.SinonStub;
 
     beforeEach(() => {
       stubHeir();
@@ -3485,6 +3487,8 @@ describe('UserController', () => {
       sinon.stub(UserCredentials, 'updateOne').resolves({} as any);
       removal = stubRemovalOf(mockUser as { isDeleted: boolean });
       (ProjectService.findProjectsWithLinkedKbForUser as sinon.SinonStub).resolves([project]);
+      held = sinon.stub(MongoUserRepository.prototype, 'holdLiveAdmin').resolves(true);
+      stored = sinon.stub(MongoUserRepository.prototype, 'setPurgeState').resolves(true);
     });
 
     const deleting = (personalInstances: unknown): UserController =>
@@ -3694,6 +3698,93 @@ describe('UserController', () => {
       expect(leave.calledOnceWith(req.user.orgId, userId)).to.be.true;
       expect(mockUser.isDeleted).to.be.true;
     });
+
+    it('hands the projects to another admin when the one who took over is demoted right after the removal', async () => {
+      const heir = '507f1f77bcf86cd7994390aa';
+      const other = '507f1f77bcf86cd7994390bb';
+      req.user._id = req.user.userId = heir;
+      sinon.stub(ProjectKnowledgeBaseService, 'revokePrincipalPermission').resolves();
+      const admins = MongoUserRepository.prototype.listAdminIds as sinon.SinonStub;
+      admins.resolves([heir, other]);
+      const transferOwner = sinon.stub().resolves(['p1']);
+      setProjectRepository({
+        transferOwner,
+        list: sinon.stub().resolves({ rows: [{ _id: 'p1', visibility: 'private', members: [] }], total: 1 }),
+      } as never);
+      const { markDeleted } = MongoUserRepository.prototype;
+      sinon.stub(MongoUserRepository.prototype, 'markDeleted').callsFake(async function (this: MongoUserRepository, ...args) {
+        const removed = await markDeleted.apply(this, args);
+        admins.resolves([other]);
+        return removed;
+      });
+
+      await deleting(null).deleteUser(req, res, next);
+
+      expect(next.called).to.be.false;
+      expect(transferOwner.args.map((a) => a.slice(1, 4))).to.deep.equal([[userId, other, ['p1']]]);
+      expect(stored.firstCall.args[3]).to.include({ heirUserId: other });
+    });
+
+    it('a person restored while the projects move keeps them: nothing more is taken, and no failure is reported', async () => {
+      const heir = '507f1f77bcf86cd7994390aa';
+      req.user._id = req.user.userId = heir;
+      sinon.stub(ProjectKnowledgeBaseService, 'revokePrincipalPermission').resolves();
+      const transferOwner = sinon.stub().resolves(['p1']);
+      setProjectRepository({
+        transferOwner,
+        list: sinon.stub().resolves({ rows: [{ _id: 'p1', visibility: 'private', members: [] }], total: 1 }),
+      } as never);
+      stored.resolves(false);
+
+      await deleting(null).deleteUser(req, res, next);
+
+      expect(stored.firstCall.args[3]).to.deep.include({ heirUserId: heir, handedOverProjects: ['p1'] });
+      expect(transferOwner.called).to.be.false;
+      expect(groups.called, 'the later steps').to.be.false;
+      expect(mockEventService.publishEvent.called).to.be.false;
+      expect(next.called).to.be.false;
+    });
+
+    for (const [what, fails] of [
+      ['cannot be looked at', (admins: sinon.SinonStub) => admins.rejects(new Error('store down'))],
+      ['is one no longer when the projects move', () => held.resolves(false)],
+    ] as Array<[string, (admins: sinon.SinonStub) => unknown]>) {
+      it(`hands nothing to an admin who ${what}: the access has ended, and another delete finishes it`, async () => {
+        const heir = '507f1f77bcf86cd7994390aa';
+        const other = '507f1f77bcf86cd7994390bb';
+        req.user._id = req.user.userId = heir;
+        sinon.stub(ProjectKnowledgeBaseService, 'revokePrincipalPermission').resolves();
+        const admins = MongoUserRepository.prototype.listAdminIds as sinon.SinonStub;
+        admins.resolves([heir, other]);
+        const transferOwner = sinon.stub().resolves(['p1']);
+        setProjectRepository({
+          transferOwner,
+          list: sinon.stub().resolves({ rows: [{ _id: 'p1', visibility: 'private', members: [] }], total: 1 }),
+        } as never);
+        const { markDeleted } = MongoUserRepository.prototype;
+        sinon.stub(MongoUserRepository.prototype, 'markDeleted').callsFake(async function (this: MongoUserRepository, ...args) {
+          const removed = await markDeleted.apply(this, args);
+          fails(admins);
+          return removed;
+        });
+
+        await deleting(null).deleteUser(req, res, next);
+
+        expect(next.firstCall.args[0]).to.be.instanceOf(ServiceUnavailableError);
+        expect((next.firstCall.args[0] as Error).message).to.include('Delete it again');
+        expect(mockUser.isDeleted).to.be.true;
+        expect(transferOwner.called).to.be.false;
+        expect(groups.called, 'the other steps ran').to.be.true;
+
+        admins.resolves([other]);
+        held.resolves(true);
+        await deleting(null).deleteUser(req, res, next);
+
+        expect(next.calledOnce).to.be.true;
+        expect(transferOwner.args.map((a) => a.slice(1, 4))).to.deep.equal([[userId, other, ['p1']]]);
+        expect(mockEventService.publishEvent.lastCall.args[0].payload.heirUserId).to.equal(other);
+      });
+    }
   });
 
   describe('deleteUser (additional)', () => {

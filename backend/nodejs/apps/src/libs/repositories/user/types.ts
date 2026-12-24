@@ -398,7 +398,7 @@ export interface UserRepository {
   ): Promise<UserDto[]>;
   /**
    * Writes `purge` (null clears it) while the account is still removed at `deletedAt`; false when it is not. With
-   * `whileRequestedAt`, only while the stored request is still the one sent at that time.
+   * `whileRequestedAt`, only while the stored request is still the one sent at that time (null: while there is none).
    */
   setPurgeState(
     orgId: string,
@@ -406,7 +406,7 @@ export interface UserRepository {
     deletedAt: Date,
     purge: UserPurgeState | null,
     tx?: Tx,
-    opts?: { whileRequestedAt?: number },
+    opts?: { whileRequestedAt?: number | null },
   ): Promise<boolean>;
   /** Hard delete while the account is still removed at `deletedAt` (not restored, not removed again); false otherwise. */
   hardDeleteIfStillDeleted(
@@ -420,7 +420,7 @@ export interface UserRepository {
   /** Serialises concurrent admin changes in this organisation (inside a transaction). */
   lockOrgAdminChanges(orgId: string, tx: Tx): Promise<void>;
   /**
-   * Inside `tx`, holds a live human admin's account until `tx` ends, so a demotion or removal of the account and the
+   * Inside `tx`, holds an active (live, not disabled) human admin's account until `tx` ends, so a demotion or removal of the account and the
    * caller's write (an approval decision) cannot both commit; false when the account is not one.
    */
   holdLiveAdmin(orgId: string, id: string, tx?: Tx): Promise<boolean>;
