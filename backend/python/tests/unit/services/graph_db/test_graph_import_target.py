@@ -21,6 +21,7 @@ from app.services.graph_db.interface.graph_import import (
 )
 from app.services.graph_db.postgres.kg.registry import PROJECTED, WRITERS
 from app.services.graph_db.postgres.provider import PostgresGraphProvider
+from tests.support.app_tree import may_contain_name, sources
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -33,11 +34,12 @@ ALLOWED = ("migrations/graph_to_pg/",)
 def _callers(root: Path) -> list[str]:
     """Every ``.import_nodes(`` call under ``root`` outside ``ALLOWED``, as ``path:line``."""
     found = []
-    for path in sorted(root.rglob("*.py")):
+    for path, text in sources(root):
         rel = path.relative_to(root).as_posix()
-        if rel.startswith(ALLOWED):
+        # The rule looks at an attribute name only, so a file that cannot spell it is not parsed.
+        if rel.startswith(ALLOWED) or not may_contain_name(text, "import_nodes"):
             continue
-        found += [f"{rel}:{n.lineno}" for n in ast.walk(ast.parse(path.read_text(encoding="utf-8-sig")))
+        found += [f"{rel}:{n.lineno}" for n in ast.walk(ast.parse(text))
                   if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "import_nodes"]
     return found
 

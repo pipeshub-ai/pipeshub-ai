@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import json
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,7 @@ from app.services.graph_db.common.utils import (
     api_record,
     api_records,
 )
+from tests.support.app_tree import sources as app_sources
 
 APP = Path(__file__).resolve().parents[4] / "app"
 
@@ -150,19 +152,30 @@ _CLAIM_READERS = {
 }
 
 
-@pytest.mark.parametrize("name", ["sourceAttributes", "extractedAttributes"])
-def test_no_other_module_reads_a_claim_map(name: str) -> None:
-    """A route or tool that reads a claim map by name would send it past ``strip_claims``: a new reader is added
-    here only with the reason it is safe."""
-    offenders = []
-    for path in APP.rglob("*.py"):
+_CLAIM_FIELDS = ("sourceAttributes", "extractedAttributes")
+
+
+@cache
+def _claim_field_namers() -> dict[str, list[str]]:
+    """Every module outside ``_CLAIM_READERS`` that holds a string naming a claim field, per field, from one parse of
+    ``app/``. The rule reads string values, which can be split or escaped, so no file is skipped on its text."""
+    found: dict[str, list[str]] = {name: [] for name in _CLAIM_FIELDS}
+    for path, text in app_sources(APP):
         rel = path.relative_to(APP).as_posix()
         if rel in _CLAIM_READERS:
             continue
-        tree = ast.parse(path.read_text(encoding="utf-8-sig"))
-        if any(isinstance(n, ast.Constant) and n.value == name for n in ast.walk(tree)):
-            offenders.append(rel)
-    assert offenders == []
+        named = {n.value for n in ast.walk(ast.parse(text)) if isinstance(n, ast.Constant) and n.value in _CLAIM_FIELDS}
+        for name in named:
+            found[name].append(rel)
+    return found
+
+
+@pytest.mark.timeout(180)  # parses every module under app/
+@pytest.mark.parametrize("name", _CLAIM_FIELDS)
+def test_no_other_module_reads_a_claim_map(name: str) -> None:
+    """A route or tool that reads a claim map by name would send it past ``strip_claims``: a new reader is added
+    here only with the reason it is safe."""
+    assert _claim_field_namers()[name] == []
 
 
 def test_a_pass_pages_through_the_source_one_call_a_page_and_writes_each_page() -> None:
