@@ -59,6 +59,7 @@ import { notifyAnswerFinishedInBackground } from './utils/background-finish';
 import { hasAnyFilter } from './utils/tree-selection';
 import { hasComposerApplied } from './stores/composer-filters-store';
 import { noteDateRefusal } from './utils/date-refusal';
+import { purgeJustClosedChat } from './utils/purge-temporary-chat';
 import { noteQuestionsSentHere } from './utils/restore-applied-filters';
 import type { ThreadMessageLike } from '@assistant-ui/react';
 import { chatHarnessField, turnHarnessChoice } from './assistant-harness';
@@ -248,7 +249,7 @@ const pendingStops = new Map<string, PendingStop>();
 /** The person closed this temporary chat before the server named it: deleted now that it has. */
 function deleteIfClosed(slotId: string, convId: string): void {
   if (!useChatStore.getState().slots[slotId]?.temporaryChatDeleted) return;
-  void ChatApi.purgeTemporaryConversation(convId).catch(() => undefined);
+  void purgeJustClosedChat(convId);
 }
 
 /** The server gave the run its own id: the cancel must name that id, and later lookups use it. */

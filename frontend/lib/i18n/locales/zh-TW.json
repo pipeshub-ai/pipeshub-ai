@@ -1229,6 +1229,8 @@
     "temporaryChatTooltip": "開始臨時聊天。不會儲存到歷史紀錄或搜尋中。",
     "temporaryChatClose": "關閉臨時聊天",
     "temporaryChatDeleted": "臨時聊天已刪除",
+    "temporaryChatDeleteFailed": "無法刪除臨時聊天",
+    "temporaryChatDeleteFailedDescription": "下次開啟應用程式時會刪除，最遲 24 小時後刪除。",
     "temporaryChatNoticeSaved": "它不會出現在聊天歷史或搜尋中，也無法分享、置頂或分叉。",
     "temporaryChatNoticeDeleted": "關閉後即刪除，最遲 24 小時後刪除。重新整理頁面會保留它。",
     "temporaryChatPlaceholder": "隨便問點什麼。此聊天不會被儲存",

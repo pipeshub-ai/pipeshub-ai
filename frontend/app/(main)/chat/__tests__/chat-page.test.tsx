@@ -87,6 +87,7 @@ vi.mock('@/config', async (importOriginal) => ({
   chatModelOptions: (await import('@/app/(main)/chat/utils/chat-model-options')).chatModelOptions,
   chatExtension: (await importOriginal<typeof import('@/config')>()).chatExtension,
   chatSlots: (await importOriginal<typeof import('@/config')>()).chatSlots,
+  useAuthStore: (await importOriginal<typeof import('@/config')>()).useAuthStore,
   AgentChatHeader: ({ displayName, readOnly }: { displayName: string | null; readOnly?: boolean }) => (
     <header aria-label="Agent header" data-read-only={String(Boolean(readOnly))}>{displayName ?? 'Agent'}</header>
   ),
@@ -217,7 +218,7 @@ vi.mock('@/lib/store/toast-store', () => ({
 }));
 
 import ChatPage from '../page';
-import { chatExtension } from '@/config';
+import { chatExtension, useAuthStore } from '@/config';
 import { AxiosError, AxiosHeaders } from 'axios';
 import { processError } from '@/lib/api/api-error';
 import { showErrorToast } from '@/lib/api/error-toast';
@@ -227,7 +228,13 @@ import { usePendingChatStore } from '@/lib/store/pending-chat-store';
 import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 import { useServicesHealthStore } from '@/lib/store/services-health-store';
 import { useSetupRequiredStore } from '@/lib/store/setup-required-store';
-import { readTemporaryChatSession, writeTemporaryChatSession } from '@/chat/utils/temporary-chat-session';
+import {
+  clearTemporaryChatPurgePending,
+  closedTemporaryChats,
+  markTemporaryChatPurgePending,
+  readTemporaryChatSession,
+  writeTemporaryChatSession,
+} from '@/chat/utils/temporary-chat-session';
 import { useCommandStore } from '@/lib/store/command-store';
 import { clearSessionCache } from '@/lib/api/session-cache';
 import { refreshSwrKey, writeSwrKey } from '@/lib/api/swr-cache';
@@ -1453,6 +1460,33 @@ describe('Chat page — keyboard shortcuts and the address bar', () => {
       act(newChat);
       expect(purgeTemporaryConversation).toHaveBeenCalledTimes(1);
       expect(cancelStream).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('temporary chats whose tab was closed', () => {
+    const load = async (accessToken: string | null) => {
+      useAuthStore.setState({ accessToken });
+      markTemporaryChatPurgePending('conv-a');
+      markTemporaryChatPurgePending('conv-b');
+      purgeTemporaryConversation.mockReset().mockImplementation((id) => (id === 'conv-a' ? Promise.reject(new Error('offline')) : Promise.resolve()));
+      renderPage();
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    };
+    afterEach(() => {
+      useAuthStore.setState({ accessToken: null });
+      ['conv-a', 'conv-b'].forEach(clearTemporaryChatPurgePending);
+    });
+
+    it('are deleted at the next load, and one whose delete fails keeps its mark', async () => {
+      await load('token-1');
+      expect(purgeTemporaryConversation.mock.calls).toEqual([['conv-a'], ['conv-b']]);
+      expect(closedTemporaryChats()).toEqual(['conv-a']);
+    });
+
+    it('keep their marks while nobody is signed in', async () => {
+      await load(null);
+      expect(purgeTemporaryConversation).not.toHaveBeenCalled();
+      expect(closedTemporaryChats()).toEqual(['conv-a', 'conv-b']);
     });
   });
 

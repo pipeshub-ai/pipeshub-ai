@@ -65,6 +65,7 @@ const {
   trailingStoppedReplyId,
 } = await import('../streaming');
 const { deleteTemporaryChat } = await import('../utils/delete-temporary-chat');
+const { toast } = await import('@/lib/store/toast-store');
 const { streamSSERequest } = await import('@/lib/api');
 const { chatExtension } = await import('@/config');
 const { useFeatureFlagsStore } = await import('@/lib/store/feature-flags-store');
@@ -295,6 +296,16 @@ describe('a temporary chat closed before the server has named it', () => {
     run.callbacks.onConnected?.({ conversationId: 'conv-new' });
     await vi.advanceTimersByTimeAsync(0);
     expect(run.purge.mock.calls).toEqual([['conv-new']]);
+  });
+
+  it('is told to the person when that delete fails', async () => {
+    const failed = vi.spyOn(toast, 'error');
+    const run = start();
+    run.purge.mockRejectedValue(new Error('offline'));
+    close();
+    run.callbacks.onConnected?.({ conversationId: 'conv-new' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(failed).toHaveBeenCalledTimes(1);
   });
 
   it('is deleted too when it was stopped first and the id comes after the stop has settled', async () => {

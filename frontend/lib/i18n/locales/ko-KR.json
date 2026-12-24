@@ -1229,6 +1229,8 @@
     "temporaryChatTooltip": "임시 채팅을 시작합니다. 기록이나 검색에 저장되지 않습니다.",
     "temporaryChatClose": "임시 채팅 닫기",
     "temporaryChatDeleted": "임시 채팅이 삭제되었습니다",
+    "temporaryChatDeleteFailed": "임시 채팅을 삭제하지 못했습니다",
+    "temporaryChatDeleteFailedDescription": "다음에 앱을 열 때 삭제되며, 늦어도 24시간 후에는 삭제됩니다.",
     "temporaryChatNoticeSaved": "채팅 기록이나 검색에 나타나지 않으며, 공유·고정·포크할 수 없습니다.",
     "temporaryChatNoticeDeleted": "닫으면 삭제되며, 늦어도 24시간 후에는 삭제됩니다. 새로고침해도 유지됩니다.",
     "temporaryChatPlaceholder": "무엇이든 물어보세요. 이 채팅은 저장되지 않습니다",

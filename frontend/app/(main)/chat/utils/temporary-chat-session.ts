@@ -126,23 +126,18 @@ export function markTemporaryChatPurgePending(conversationId: string): void {
   writePending([...rest, { conversationId, ts: Date.now() }]);
 }
 
-/** Drops one chat's marker, or every marker when no id is given. */
-export function clearTemporaryChatPurgePending(conversationId?: string): void {
-  writePending(
-    conversationId
-      ? readPending().filter((p) => p.conversationId !== conversationId)
-      : [],
-  );
+/** Drops one chat's marker. */
+export function clearTemporaryChatPurgePending(conversationId: string): void {
+  writePending(readPending().filter((p) => p.conversationId !== conversationId));
 }
 
 /**
- * Takes every pending marker. A chat whose id this tab's sessionStorage still
- * holds was refreshed — cancel it. The rest belong to closed tabs: return their
- * ids to hard-delete.
+ * The marked chats to hard-delete: those of closed tabs, and those whose delete
+ * failed. A chat whose id this tab's sessionStorage still holds was refreshed:
+ * its marker is dropped. The others stay until the server has deleted the chat.
  */
-export function consumeTemporaryChatPurgePending(): string[] {
-  const pending = readPending();
-  clearTemporaryChatPurgePending();
+export function closedTemporaryChats(): string[] {
   const own = readTemporaryChatSession()?.conversationId;
-  return pending.map((p) => p.conversationId).filter((id) => id !== own);
+  if (own) clearTemporaryChatPurgePending(own);
+  return readPending().map((p) => p.conversationId);
 }

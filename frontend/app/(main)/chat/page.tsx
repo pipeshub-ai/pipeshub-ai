@@ -29,13 +29,14 @@ import { resumeActiveDurableRunForSlot } from '@/chat/streaming';
 import { buildChatHref, chatHrefWithProject } from '@/chat/build-chat-url';
 import {
   clearTemporaryChatSession,
-  consumeTemporaryChatPurgePending,
+  closedTemporaryChats,
   markTemporaryChatPurgePending,
   readTemporaryChatSession,
   leavesTemporaryChat,
   writeTemporaryChatSession,
 } from '@/chat/utils/temporary-chat-session';
 import { deleteTemporaryChat, temporaryChatStarted } from '@/chat/utils/delete-temporary-chat';
+import { purgeTemporaryChat } from '@/chat/utils/purge-temporary-chat';
 import { useAuthStore } from '@/config';
 import { restoreSession } from '@/lib/store/auth-store';
 import {
@@ -1457,19 +1458,12 @@ function ChatContent() {
   // hide; on the next load, sessionStorage still present means F5 (cancel),
   // empty means the tab closed (hard-delete).
   useEffect(() => {
-    const pendingIds = consumeTemporaryChatPurgePending();
-    if (pendingIds.length > 0) {
+    const closedIds = closedTemporaryChats();
+    if (closedIds.length > 0) {
       // The access token lives in memory only, so on a fresh load it exists once the session is restored.
       void restoreSession().then(() => {
-        const token = useAuthStore.getState().accessToken;
-        for (const pendingId of pendingIds) {
-          if (token) {
-            ChatApi.purgeTemporaryConversationOnExit(pendingId, token);
-          } else {
-            // Signed out — keep the marker for a later visit rather than drop it.
-            markTemporaryChatPurgePending(pendingId);
-          }
-        }
+        // Signed out: the marks stay for a later visit.
+        if (useAuthStore.getState().accessToken) closedIds.forEach((id) => void purgeTemporaryChat(id));
       });
     }
 

@@ -6,7 +6,7 @@ import type { StreamChatRequest } from '../types';
 import {
   clearTemporaryChatPurgePending,
   clearTemporaryChatSession,
-  consumeTemporaryChatPurgePending,
+  closedTemporaryChats,
   markTemporaryChatPurgePending,
   readTemporaryChatSession,
   writeTemporaryChatSession,
@@ -95,21 +95,6 @@ describe('temporary chat store and API', () => {
     expect(useChatStore.getState().slots[slotId].isTemp).toBe(true);
   });
 
-  it('purgeTemporaryConversationOnExit uses a keepalive DELETE', () => {
-    const fetchMock = vi.fn().mockResolvedValue({ ok: true });
-    vi.stubGlobal('fetch', fetchMock);
-    ChatApi.purgeTemporaryConversationOnExit('abc123', 'token-1');
-    expect(fetchMock).toHaveBeenCalledWith(
-      '/api/v1/conversations/abc123/temporary',
-      {
-        method: 'DELETE',
-        headers: { Authorization: 'Bearer token-1' },
-        keepalive: true,
-      },
-    );
-    vi.unstubAllGlobals();
-  });
-
   it('keeps a temporary chat id in sessionStorage across refresh', () => {
     sessionStorage.clear();
     writeTemporaryChatSession(null);
@@ -173,7 +158,7 @@ describe('temporary chat store and API', () => {
     localStorage.clear();
     writeTemporaryChatSession('temp-1');
     markTemporaryChatPurgePending('temp-1');
-    expect(consumeTemporaryChatPurgePending()).toEqual([]);
+    expect(closedTemporaryChats()).toEqual([]);
     expect(readTemporaryChatSession()).toEqual({ conversationId: 'temp-1' });
   });
 
@@ -182,8 +167,8 @@ describe('temporary chat store and API', () => {
     localStorage.clear();
     markTemporaryChatPurgePending('temp-1');
     clearTemporaryChatSession();
-    expect(consumeTemporaryChatPurgePending()).toEqual(['temp-1']);
-    expect(consumeTemporaryChatPurgePending()).toEqual([]);
+    expect(closedTemporaryChats()).toEqual(['temp-1']);
+    expect(closedTemporaryChats(), 'until the server has deleted it').toEqual(['temp-1']);
   });
 
   it('keeps a marker per chat so a second tab does not overwrite the first', () => {
@@ -192,7 +177,7 @@ describe('temporary chat store and API', () => {
     markTemporaryChatPurgePending('temp-a');
     markTemporaryChatPurgePending('temp-b');
     markTemporaryChatPurgePending('temp-b');
-    expect(consumeTemporaryChatPurgePending()).toEqual(['temp-a', 'temp-b']);
+    expect(closedTemporaryChats()).toEqual(['temp-a', 'temp-b']);
   });
 
   it('cancels only the chat of this tab and returns the others', () => {
@@ -201,18 +186,15 @@ describe('temporary chat store and API', () => {
     writeTemporaryChatSession('temp-a');
     markTemporaryChatPurgePending('temp-a');
     markTemporaryChatPurgePending('temp-b');
-    expect(consumeTemporaryChatPurgePending()).toEqual(['temp-b']);
+    expect(closedTemporaryChats()).toEqual(['temp-b']);
   });
 
-  it('clears one marker and leaves the rest, or all when no id is given', () => {
+  it('clears one marker and leaves the rest', () => {
     localStorage.clear();
     markTemporaryChatPurgePending('temp-a');
     markTemporaryChatPurgePending('temp-b');
     clearTemporaryChatPurgePending('temp-a');
-    expect(consumeTemporaryChatPurgePending()).toEqual(['temp-b']);
-    markTemporaryChatPurgePending('temp-c');
-    clearTemporaryChatPurgePending();
-    expect(consumeTemporaryChatPurgePending()).toEqual([]);
+    expect(closedTemporaryChats()).toEqual(['temp-b']);
   });
 
   it('reads the single-object marker older builds wrote and ignores garbage', () => {
@@ -221,8 +203,8 @@ describe('temporary chat store and API', () => {
       'pipeshub-temporary-chat-pending-purge',
       JSON.stringify({ conversationId: 'temp-old', ts: 1 }),
     );
-    expect(consumeTemporaryChatPurgePending()).toEqual(['temp-old']);
+    expect(closedTemporaryChats()).toEqual(['temp-old']);
     localStorage.setItem('pipeshub-temporary-chat-pending-purge', '{not json');
-    expect(consumeTemporaryChatPurgePending()).toEqual([]);
+    expect(closedTemporaryChats()).toEqual([]);
   });
 });

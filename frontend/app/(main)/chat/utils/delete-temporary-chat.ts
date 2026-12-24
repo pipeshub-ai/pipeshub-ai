@@ -1,12 +1,12 @@
 import { i18n } from '@/lib/i18n';
 import { useSetupRequiredStore } from '@/lib/store/setup-required-store';
 import { toast } from '@/lib/store/toast-store';
-import { ChatApi } from '../api';
 import { useChatStore } from '../store';
 import { cancelStreamForSlot } from '../streaming';
 import type { ChatSlot } from '../types';
+import { purgeJustClosedChat } from './purge-temporary-chat';
 import { keepHeldSends } from './queued-send';
-import { clearTemporaryChatPurgePending, clearTemporaryChatSession } from './temporary-chat-session';
+import { clearTemporaryChatSession } from './temporary-chat-session';
 
 /** The setup card holds a refused question of this chat, to be asked again. */
 const heldBySetup = (slot: ChatSlot): boolean => {
@@ -32,10 +32,11 @@ export function deleteTemporaryChat(slotId: string): void {
   // The delete stops the answer to the last question; a regenerate's run is stored nowhere, so only this tab can.
   if (slot.regenerateMessageId) cancelStreamForSlot(slotId);
   // Without an id yet, the stream deletes the chat as soon as the server names it (`deleteIfClosed`).
-  if (slot.convId) {
-    clearTemporaryChatPurgePending(slot.convId);
-    keepHeldSends(slot.convId, []);
-    void ChatApi.purgeTemporaryConversation(slot.convId).catch(() => undefined);
+  const sayDeleted = () => toast.info(i18n.t('chat.temporaryChatDeleted'));
+  if (!slot.convId) {
+    sayDeleted();
+    return;
   }
-  toast.info(i18n.t('chat.temporaryChatDeleted'));
+  keepHeldSends(slot.convId, []);
+  void purgeJustClosedChat(slot.convId).then((deleted) => deleted && sayDeleted());
 }
