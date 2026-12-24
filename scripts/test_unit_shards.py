@@ -46,6 +46,36 @@ class UnitShardsTest(unittest.TestCase):
             expected = owners[unit_shards.nearest_owner(test_file, owners)]
             self.assertEqual(runners, [expected], test_file)
 
+    def test_a_shards_parts_hold_each_of_its_files_once(self):
+        durations = unit_shards.load_durations()
+        owners = unit_shards.owned_paths()
+        shards: dict[str, list[str]] = {shard: [] for shard in unit_shards.SHARDS}
+        for test_file in unit_shards.test_files():
+            shards[owners[unit_shards.nearest_owner(test_file, owners)]].append(test_file)
+        for shard, mine in shards.items():
+            parts = unit_shards.split_files(mine, durations)
+            self.assertEqual(len(parts), unit_shards.PARTS)
+            self.assertTrue(all(parts), f"{shard}: an empty part would run pytest's whole testpaths")
+            self.assertEqual(sorted(f for part in parts for f in part), mine, shard)
+            minutes = [sum(durations.get(f, 0.0) for f in part) for part in parts]
+            longest = max(durations.get(f, 0.0) for f in mine)
+            self.assertLessEqual(max(minutes) - min(minutes), longest + 1, f"{shard}: {minutes}")
+
+    def test_a_part_is_its_files_and_its_shards_marker(self):
+        """One shard through the command, with its marker; the parts are checked for every shard above."""
+        args = unit_shards.part_args("harness-contracts", 2)
+        self.assertEqual(args[-2:], ["-m", unit_shards.SHARD_MARKERS["harness-contracts"]])
+        self.assertEqual(args[:-2], unit_shards.part_files("harness-contracts", 2))
+        with self.assertRaises(ValueError):
+            unit_shards.part_files("core", unit_shards.PARTS + 1)
+
+    def test_the_workflow_runs_every_part(self):
+        text = WORKFLOW.read_text(encoding="utf-8")
+        match = re.search(r"^        part: \[([^\]]+)\]$", text, re.MULTILINE)
+        self.assertIsNotNone(match, "no `part: [...]` matrix in unit-test.yml")
+        self.assertEqual([int(n) for n in match[1].split(",")], list(range(1, unit_shards.PARTS + 1)))
+        self.assertIn('args "$SHARD" --part "$PART"', text)
+
     def test_shard_owns_matches_the_files_a_shard_collects(self):
         golden = "tests/unit/services/vector_db/test_bm25_golden.py"
         self.assertTrue((unit_shards.PYTHON_ROOT / golden).exists())

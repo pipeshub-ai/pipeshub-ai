@@ -75,7 +75,7 @@ pytest -n auto
 
 ## How CI runs these
 
-`.github/workflows/unit-test.yml` splits `tests/unit` into shards, one job each,
+`.github/workflows/unit-test.yml` splits `tests/unit` into shards, each run as two jobs (`PARTS` in `scripts/unit_shards.py`),
 and every shard runs its tests across 4 pytest-xdist workers
 (`-n logical --dist loadfile`). A later job combines the shards' coverage and
 applies the `--fail-under` gate; `python-unit-tests` is the one check that
