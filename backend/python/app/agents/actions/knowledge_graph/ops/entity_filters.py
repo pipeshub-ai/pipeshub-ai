@@ -19,6 +19,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
+from app.agents.actions.knowledge_graph.location import LOCATION_GROUP_IDS_KEY
 from app.agents.actions.knowledge_graph.ops.scope import derive_scope
 from app.agents.actions.knowledge_graph.ops.turn_people import turn_people_scope
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
@@ -46,7 +47,7 @@ from app.services.graph_db.interface.graph_db_provider import STRICT_SCOPE_FILTE
 from app.utils.record_access import knowledge_user_id_of
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterable, Mapping, Sequence
 
     from app.modules.agents.qna.chat_state import ChatState
 
@@ -140,6 +141,10 @@ async def load_entity_access_context(
         raise EntityAccessError("The conversation's limit is too large to check") from exc
     try:
         # The turn's people hold here as one more row scope, so no entity tool lists, counts or names a record outside them.
+        # The scope holds the records indexed by the time it was read, so an entity read can leave out a record by the
+        # turn's people that is not indexed yet (person edges are written at sync), as a read without the filter might
+        # show it. That only narrows. The tools that reach a record by id ask about such a record directly
+        # (``ids_by_turn_people``).
         people = await turn_people_scope(state)
     except PermissionVerificationUnavailableError as exc:
         raise EntityAccessError("The conversation's people filter could not be checked") from exc
@@ -201,6 +206,20 @@ def remember_record_groups(state: dict[str, Any], group_ids: Sequence[str]) -> N
         if group_id:
             record_scoped.setdefault(group_id, RECORD_GROUP_ENTITY_TYPE)
     state[RECORD_SCOPED_ENTITY_CACHE_KEY] = record_scoped
+
+
+def remember_trail_groups(
+    state: dict[str, Any], results: Iterable[Mapping[str, Any]], records: Mapping[str, Any],
+) -> None:
+    """``remember_record_groups`` for the record groups the Location trails of
+    the rendered ``results`` showed. Read from the trail's own segments
+    (``LOCATION_GROUP_IDS_KEY``), never its text: a group's name is not an id."""
+    groups: list[str] = []
+    for entry in results:
+        record = records.get(entry.get("virtual_record_id") or "")
+        if isinstance(record, dict):
+            groups.extend(record.get(LOCATION_GROUP_IDS_KEY) or ())
+    remember_record_groups(state, groups)
 
 
 def merge_filter_groups(

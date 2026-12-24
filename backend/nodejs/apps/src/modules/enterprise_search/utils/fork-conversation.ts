@@ -7,6 +7,7 @@ import {
 import { Logger } from '../../../libs/services/logger.service';
 import { ProjectService } from '../../projects/services/project.service';
 import { CONVERSATION_STATUS } from '../constants/constants';
+import { withoutReadAsAgent } from '../../agent-harness/domain/sources-read';
 import { FOREIGN_TURN_STUB } from '../../agent-harness/domain/session-audience';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
 import type {
@@ -66,7 +67,7 @@ const MESSAGE_COPY_OMIT = new Set([
   'sessionId',
   'orgId',
   'seq',
-  'createdAt',
+  // `createdAt` is kept: a copy is the same words said at the same time, so the parts layer gives it the same key.
   'updatedAt',
   'feedback',
   'authorUserId',
@@ -242,12 +243,24 @@ const WRITTEN_ROWS = new Set(['user_query', 'note']);
  * The copy of a row that is `authorId`'s own keeps them as its author. The server reads a row with no author as the
  * chat owner's, which the copier is; a client matching a card's answer to the person it was put to reads only the
  * stored author, so an answer copied without one answers no card and the card opens again.
+ *
+ * Another person's row keeps what its run read, never that it was read as a service agent (`withoutReadAsAgent`): the
+ * copy is judged as its new owner's answer, who has to be able to open those records.
  */
 function withOwnAuthor(
   message: IMessage,
   authorId: string | undefined,
 ): IMessage {
-  return authorId !== undefined && WRITTEN_ROWS.has(message.messageType)
+  if (authorId === undefined)
+    return message.sourcesRead == null
+      ? message
+      : {
+          ...message,
+          sourcesRead: withoutReadAsAgent(
+            message.sourcesRead,
+          ) as IMessage['sourcesRead'],
+        };
+  return WRITTEN_ROWS.has(message.messageType)
     ? { ...message, authorUserId: authorId }
     : message;
 }
@@ -883,8 +896,8 @@ async function forkerMaySee<R extends object>(
         view: withoutOthersSteps(
           {
             ...((judged.cardWithheld === true || answersACard(r)
-              ? withheldCardAnswer(withoutQuote(row))
-              : withoutQuote(row)) as Record<string, unknown>),
+              ? withheldCardAnswer(withoutExcerpts(row))
+              : withoutExcerpts(row)) as Record<string, unknown>),
           },
           r.messageType as string | undefined,
           r,
@@ -893,6 +906,15 @@ async function forkerMaySee<R extends object>(
     ];
   });
 }
+
+/** Another person's row as a copy holds it: their own words alone, with nothing they quoted or replied to. */
+const withoutExcerpts = <R extends object>(row: R): R => {
+  const { replyTo: _reply, ...own } = withoutQuote(row) as Record<
+    string,
+    unknown
+  >;
+  return own as R;
+};
 
 /** A row a fork copies: as stored, and as it goes into the fork. */
 interface ForkRow<R extends object = object> {
@@ -982,7 +1004,7 @@ const copyOf = (row: MessageRow, authorId?: string): NewMessage =>
 /**
  * A row of the caller's chat as its Compare branch copies it. The chat is theirs and shared with nobody now, but
  * others may have written in it while it was: another person's answer to a card goes as they read it, that it was
- * answered, never with what.
+ * answered, never with what. Their question goes without what it quotes or replies to.
  */
 const compareCopyOf =
   (ownerId: string | undefined, userId: string) =>
@@ -997,7 +1019,9 @@ const compareCopyOf =
           ...row,
           dto: withoutOthersSteps(
             {
-              ...(answersACard(dto) ? withheldCardAnswer(row.dto) : row.dto),
+              ...(answersACard(dto)
+                ? withheldCardAnswer(row.dto)
+                : withoutExcerpts(row.dto)),
             },
             dto.messageType as string | undefined,
             dto,

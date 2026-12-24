@@ -8,6 +8,7 @@ import { CHAT_TOP_FADE_HEIGHT_PX, CHAT_TOP_FADE_INSET, ChatFrameTopContext } fro
 import { AgentNotFound } from './components/agent-not-found';
 import { useDemoDataActive, useDemoDataStatus } from '@/app/(main)/workspace/connectors/demo-data/use-demo-data';
 import { DemoDataRemovalNotice } from '@/app/(main)/workspace/connectors/demo-data/components';
+import { SourcesSettingUpNotice } from './components/sources-setting-up-notice';
 import { AgentChatHeader, chatSlots, chatExtension } from '@/config';
 import { ChatTitleBar } from './components/chat-title-bar';
 import { useLingeringValue } from '@/lib/hooks/use-lingering-value';
@@ -28,7 +29,6 @@ import { ChatApi } from '@/chat/api';
 import { resumeActiveDurableRunForSlot } from '@/chat/streaming';
 import { buildChatHref, chatHrefWithProject } from '@/chat/build-chat-url';
 import {
-  clearTemporaryChatPurgePending,
   clearTemporaryChatSession,
   consumeTemporaryChatPurgePending,
   markTemporaryChatPurgePending,
@@ -36,6 +36,7 @@ import {
   temporaryChatIdToPurgeOnNavigate,
   writeTemporaryChatSession,
 } from '@/chat/utils/temporary-chat-session';
+import { deleteTemporaryChat } from '@/chat/utils/delete-temporary-chat';
 import { useAuthStore } from '@/config';
 import { restoreSession } from '@/lib/store/auth-store';
 import {
@@ -57,6 +58,8 @@ import { useNotificationStore } from '@/app/(main)/notifications/store';
 import { usePendingChatStore } from '@/lib/store/pending-chat-store';
 import { useSidebarWidthStore } from '@/lib/store/sidebar-width-store';
 import { SidebarExpandButton } from '@/app/components/sidebar/sidebar-expand-button';
+import { pressable } from '@/app/components/ui/pressable';
+import { useEscapeToClose } from '@/lib/hooks/use-escape-to-close';
 import { useIsMobile, useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
 import { Flex, Box, Text, Tooltip, IconButton, Button } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
@@ -72,6 +75,7 @@ import { BackgroundAgentsButton, BackgroundAgentsHost, useBackgroundAgentsOpen }
 import { ChatGrantsButton } from './components/chat-grants';
 import { isCommandKey } from '@/lib/utils/platform';
 import { LottieLoader } from '@/app/components/ui/lottie-loader';
+import { ComposerSkeleton, ConversationSkeletonColumn } from './components/message-area/conversation-skeleton';
 import { EmptyState } from '@/app/components/ui/empty-state';
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import { useGitHubStars } from '@/app/components/workspace-menu/hooks/use-github-stars';
@@ -94,7 +98,6 @@ import {
   useFeatureFlagsStore,
   selectProjectsEnabled,
   selectApiToolsetsEnabled,
-  selectAgentHarnessResumeEnabled,
   selectContinuePrivatelyEnabled,
 } from '@/lib/store/feature-flags-store';
 import { ApiToolsetsApi } from '@/app/(main)/workspace/api-toolsets/api';
@@ -299,6 +302,8 @@ function ChatContent() {
   const panelPreview = useLingeringValue(previewMode === 'panel' ? previewFile : null);
   const setPreviewMode = useChatStore((s) => s.setPreviewMode);
   const clearPreview = useChatStore((s) => s.clearPreview);
+  // The slide-over ('panel') is a dialog, which closes on Escape by itself.
+  useEscapeToClose(previewFile !== null && previewMode !== 'panel', clearPreview);
 
   // Nav sidebar collapse state — used to show the expand button when collapsed
   const isNavCollapsed = useSidebarWidthStore((s) => s.isNavCollapsed);
@@ -421,11 +426,8 @@ function ChatContent() {
       const projectIdInUrl = !agentIdInUrl && rawProjectInUrl?.trim() ? rawProjectInUrl : null;
 
       const leaving = store.activeSlotId ? store.slots[store.activeSlotId] : null;
-      if (leaving?.isTemporaryChat && leaving.convId) {
-        clearTemporaryChatSession();
-        clearTemporaryChatPurgePending(leaving.convId);
-        void ChatApi.purgeTemporaryConversation(leaving.convId).catch(() => undefined);
-        toast.info(i18n.t('chat.temporaryChatDeleted'));
+      if (store.activeSlotId && leaving?.isTemporaryChat && leaving.convId) {
+        deleteTemporaryChat(store.activeSlotId, leaving.convId);
       } else if (leaving?.isTemporaryChat) {
         clearTemporaryChatSession();
       }
@@ -460,6 +462,8 @@ function ChatContent() {
     // Global keyboard shortcuts
     const handleKeyDown = (e: KeyboardEvent) => {
       if (!isCommandKey(e)) return;
+      // Another dialog is open: nothing may open over it or change behind it.
+      if (document.querySelector('.rt-BaseDialogContent[data-state="open"]:not(.cmdk-dialog)')) return;
 
       // ⌘+Shift+K → New Chat
       if (e.shiftKey && e.key.toLowerCase() === 'k') {
@@ -684,12 +688,7 @@ function ChatContent() {
       conversationId,
       scopedNewChat: Boolean(agentId || projectId),
     });
-    if (leavingTempId) {
-      clearTemporaryChatSession();
-      clearTemporaryChatPurgePending(leavingTempId);
-      void ChatApi.purgeTemporaryConversation(leavingTempId).catch(() => undefined);
-      toast.info(i18n.t('chat.temporaryChatDeleted'));
-    }
+    if (store.activeSlotId && leavingTempId) deleteTemporaryChat(store.activeSlotId, leavingTempId);
 
     if (!conversationId) {
       const activeSlot = store.activeSlotId ? store.slots[store.activeSlotId] : null;
@@ -969,6 +968,13 @@ function ChatContent() {
           );
 
         if (latest) restoreAppliedFilters(latest.appliedFilters, forAgentChat, restoreProjectId);
+        // The effort the last question was sent with, unless one was chosen since the page opened. From the question,
+        // not the chat: the chat keeps an old effort when a later question is sent without one.
+        const effortCtx = ctxKeyFromAgent(historyAndShareAgentId);
+        const sentEffort = isOwner ? latest?.modelInfo?.reasoningEffort : undefined;
+        if (sentEffort && useChatStore.getState().settings.reasoningEffort[effortCtx] === undefined) {
+          useChatStore.getState().setReasoningEffortForCtx(effortCtx, sentEffort);
+        }
         replayComposerFilters(activeSlotId, messages, (msg) => chatExtension.history.restoresFiltersOf(msg, { isOwner }));
 
         const { messages: formattedMessages, unansweredAskUserQuestion } = loadHistoricalMessages(messages, {
@@ -1015,14 +1021,13 @@ function ChatContent() {
             : { conversationProjectId: projectIdOf(detail.conversation), conversationProjectOpen: askedInOpen }),
           pendingAskUserQuestion: unansweredAskUserQuestion,
         });
-        if (selectAgentHarnessResumeEnabled(useFeatureFlagsStore.getState())) {
-          void resumeActiveDurableRunForSlot(
-            activeSlotId,
-            historyAndShareAgentId ?? undefined,
-            convId,
-            detail.conversation.activeRunId,
-          );
-        }
+        // Not asked here whether runs are followed: the flags may not have answered yet, and this load runs only once.
+        void resumeActiveDurableRunForSlot(
+          activeSlotId,
+          historyAndShareAgentId ?? undefined,
+          convId,
+          detail.conversation.activeRunId,
+        );
       } catch (error) {
         if (!cancelled && generationOf() !== generation) {
           return retryStale(attempt);
@@ -1510,6 +1515,8 @@ function ChatContent() {
   const showChatInput =
     conversationAccess.showComposer &&
     !(conversationAccess.isOwner === null && (showInitialLoading || showLoading));
+  // Its empty box holds the place meanwhile, so nothing moves when the composer arrives.
+  const showComposerSkeleton = conversationAccess.showComposer && !showChatInput;
 
   // ── Split-pane layout: chat left | drag handle | preview right ────────────
   // Desktop only: on phones and tablets the two columns leave the document too narrow.
@@ -1691,7 +1698,7 @@ function ChatContent() {
         ...chatContentColumnStyle(),
         paddingLeft: undefined,
         paddingRight: undefined,
-        paddingTop: showChatInput ? 'var(--space-3)' : undefined,
+        paddingTop: showChatInput || showComposerSkeleton ? 'var(--space-3)' : undefined,
         paddingBottom: 'var(--space-4)',
         // Its padding passes touches and clicks to the list under it, as the dock's gutters do; only what is in it
         // takes them (globals.css), so on a phone the strip above the box scrolls the chat.
@@ -1711,6 +1718,11 @@ function ChatContent() {
         />
       )}
       {showChatInput && <ChatInputWrapper />}
+      {showComposerSkeleton && <ComposerSkeleton />}
+      {/* A new chat shows it under the greeting; a phone keeps the room for the conversation. */}
+      {!showNewChatView && showChatInput && !isMobile && (
+        <SourcesSettingUpNotice style={{ marginTop: 'var(--space-2)' }} />
+      )}
       {conversationAccess.readOnlyNote && (
         <SharedReadOnlyNote ownerName={sharedByName} onNewChat={() => useCommandStore.getState().dispatch('newChat')} />
       )}
@@ -1780,18 +1792,29 @@ function ChatContent() {
         temporaryToggle={
           !agentId && !projectId && (showNewChatView || activeSlotIsTemporaryChat) ? (
             activeSlotIsTemporaryChat ? (
-              <Button variant="outline" color="gray" size="2" onClick={closeTemporaryChat}>
-                <MaterialIcon name="visibility_off" size={16} />
-                {t('chat.temporaryChatClose')}
+              // On: a state chip in the temporary chat's orange, saying what this is; its × closes it.
+              <Button
+                variant="soft"
+                color="orange"
+                size="1"
+                radius="full"
+                aria-label={t('chat.temporaryChatClose')}
+                onClick={closeTemporaryChat}
+                style={{ margin: 0, paddingInline: '8px 6px', gap: 4 }}
+              >
+                <MaterialIcon name="history_toggle_off" size={14} color="currentColor" />
+                {t('chat.temporaryChat')}
+                <MaterialIcon name="close" size={14} color="currentColor" />
               </Button>
             ) : (
               <Tooltip content={t('chat.temporaryChatTooltip')}>
                 <IconButton
                   variant="ghost"
                   color="gray"
-                  size="2"
+                  size="1"
                   aria-label={t('chat.temporaryChatToggleAria')}
                   aria-pressed={false}
+                  style={{ margin: 0 }}
                   onClick={() => {
                     const store = useChatStore.getState();
                     let slotId = store.activeSlotId;
@@ -1803,7 +1826,7 @@ function ChatContent() {
                     writeTemporaryChatSession(store.slots[slotId]?.convId ?? null);
                   }}
                 >
-                  <MaterialIcon name="visibility_off" size={20} />
+                  <MaterialIcon name="history_toggle_off" size={16} color="var(--text-secondary)" />
                 </IconButton>
               </Tooltip>
             )
@@ -1838,14 +1861,7 @@ function ChatContent() {
         }}
       >
         {(showInitialLoading || showLoading) && !keepOwnList ? (
-          <Flex
-            direction="column"
-            align="center"
-            justify="center"
-            style={{ flex: 1, width: '100%' }}
-          >
-            <LottieLoader variant="loader" size={48} showLabel />
-          </Flex>
+          <ConversationSkeletonColumn />
         ) : showLoadFailed ? (
           <Flex role="alert" style={{ flex: 1, minHeight: 0, width: '100%' }}>
             <EmptyState
@@ -1908,7 +1924,7 @@ function ChatContent() {
                       align="center"
                       gap="2"
                       style={{ marginBottom: 'var(--space-4)', cursor: 'pointer' }}
-                      onClick={() => router.push(`/projects/?projectId=${encodeURIComponent(projectId)}`)}
+                      {...pressable(() => router.push(`/projects/?projectId=${encodeURIComponent(projectId)}`))}
                     >
                       <MaterialIcon
                         name="folder"
@@ -1923,7 +1939,7 @@ function ChatContent() {
                   </>
                 ) : activeSlotIsTemporaryChat ? (
                   <Flex direction="column" align="center" gap="2" style={{ textAlign: 'center', marginBottom: 'var(--space-5)' }}>
-                    <MaterialIcon name="visibility_off" size={isMobile ? 40 : 48} color="var(--orange-11)" />
+                    <MaterialIcon name="history_toggle_off" size={isMobile ? 40 : 48} color="var(--orange-11)" />
                     <Text size="4" weight="medium" style={{ color: 'var(--text-primary)' }}>
                       {t('chat.temporaryChat')}
                     </Text>
@@ -1958,10 +1974,23 @@ function ChatContent() {
                       >
                         {t('chat.heyUser', { name: greetingName || t('chat.heyUserDefaultName') })}
                       </Text>
-                      <Text size="4" weight="medium" style={{ color: 'var(--text-primary)' }}>
-                        {t('chat.greeting')}
+                      <Text
+                        as="p"
+                        size="4"
+                        weight="medium"
+                        style={{
+                          color: 'var(--text-primary)',
+                          margin: 0,
+                          whiteSpace: 'pre-wrap',
+                          overflowWrap: 'anywhere',
+                          maxHeight: '40vh',
+                          overflowY: 'auto',
+                        }}
+                      >
+                        {agentDetail?.agent?.startMessage?.trim() || t('chat.greeting')}
                       </Text>
-                      <MemberWelcome />
+                      {/* Not true of a service agent, which does not search as the reader. */}
+                      {(!agentId || (agentDetail?.agent && agentDetail.agent.isServiceAccount !== true)) && <MemberWelcome />}
                     </Box>
                   </>
                 )}
@@ -1971,6 +2000,7 @@ function ChatContent() {
                   // switch: others may still show it, and its sample accounts can sign in.
                   <DemoDataRemovalNotice isAdmin={isAdmin} style={{ marginTop: 'var(--space-5)' }} />
                 )}
+                {showChatInput && <SourcesSettingUpNotice style={{ marginTop: 'var(--space-3)' }} />}
                 {demoDataActive && showChatInput && !demoHidden && (
                   <DemoSuggestions isAdmin={isAdmin} isMobile={isMobile} onPick={handleSuggestionClick} />
                 )}
@@ -2131,34 +2161,7 @@ function ChatContent() {
                   large PDF would cost its own pdf.js worker and fetch the same pages again. */}
               {lingeringPreview.value && dockedShown && (
                 <FilePreviewInlinePanel
-                  source="chat"
-                  file={{
-                    id: lingeringPreview.value.id,
-                    name: lingeringPreview.value.name,
-                    url: lingeringPreview.value.url,
-                    blob: lingeringPreview.value.blob,
-                    rangeSource: lingeringPreview.value.rangeSource,
-                    type: lingeringPreview.value.type,
-                    sourceType: lingeringPreview.value.sourceType,
-                    size: lingeringPreview.value.size,
-                    webUrl: lingeringPreview.value.webUrl,
-                    previewRenderable: lingeringPreview.value.previewRenderable,
-                    version: lingeringPreview.value.version,
-                  }}
-                  isLoading={lingeringPreview.value.isLoading}
-                  error={lingeringPreview.value.error}
-                  recordDetails={lingeringPreview.value.recordDetails}
-                  initialPage={lingeringPreview.value.initialPage}
-                  highlightBox={lingeringPreview.value.highlightBox}
-                  citations={lingeringPreview.value.citations}
-                  initialCitationId={lingeringPreview.value.initialCitationId}
-                  jumpSeq={lingeringPreview.value.jumpSeq}
-                  hideFileDetails={lingeringPreview.value.hideFileDetails}
-                  showDownload={lingeringPreview.value.showDownload}
-                  latestVersion={lingeringPreview.value.latestVersion}
-                  onVersionChange={lingeringPreview.value.onVersionChange}
-                  isSwitchingVersion={lingeringPreview.value.isSwitchingVersion}
-                  defaultTab="preview"
+                  {...chatPreviewProps(lingeringPreview.value)}
                   onToggleFullscreen={() => {
                     exitFullscreenModeRef.current = 'sidebar';
                     setPreviewMode('fullscreen');

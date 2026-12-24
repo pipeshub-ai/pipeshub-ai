@@ -30,11 +30,17 @@ def test_each_database_fits_its_cap() -> None:
 def test_the_read_alias_is_the_same_database() -> None:
     dbs = _ini()["databases"]
     assert dbs["pipeshub_kh"] == dbs["pipeshub"] == "host=postgres port=5432 dbname=pipeshub"
+    assert dbs["pipeshub_signin"] == dbs["pipeshub"] + " max_db_connections=12"      # the sign-in reads' alias: the same database, bounded
 
 
 def test_the_read_service_reaches_the_alias_as_the_connectors_login() -> None:
     for name in ("docker-compose.postgres-only.yml", "docker-compose.postgres-docstore.yml"):
         text = (ROOT / name).read_text()
-        kh = re.search(r"- PG_CORE_KH_READ_URL=postgresql://([a-z_]+):\$\{PG_CONNECTORS_PASSWORD:\?[^}]*\}@pgbouncer:6432/(\w+)$", text, re.M)
+        kh = re.search(r"- PG_CORE_KH_READ_URL=postgresql://([a-z_]+):\$\{PG_CONNECTORS_PASSWORD:\?[^}]*\}@pgbouncer:6432/(\w+)\?sslmode=disable$", text, re.M)
         assert kh, name
         assert kh.groups() == ("pipeshub_connectors_login", "pipeshub_kh"), name
+
+
+def test_every_service_reads_its_sign_in_through_the_alias() -> None:
+    for name in ("docker-compose.postgres-only.yml", "docker-compose.postgres-docstore.yml"):
+        assert re.search(r"^ +- PG_RESERVED_DATABASE=pipeshub_signin$", (ROOT / name).read_text(), re.M), name

@@ -7,6 +7,7 @@ from pydantic import BaseModel, ValidationError
 
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.service import DefaultEndpoints, config_node_constants
+from app.utils.error_class import error_text
 
 # Signed-URL tokens share scopedJwtSecret with service tokens; the purpose claim
 # keeps one from being redeemed as the other.
@@ -118,7 +119,7 @@ class SignedUrlHandler:
                 algorithm=self.signed_url_config.algorithm,
             )
 
-            self.logger.info(
+            self.logger.debug(
                 "Created signed URL for record %s with connector %s",
                 record_id,
                 connector,
@@ -127,10 +128,10 @@ class SignedUrlHandler:
             return f"{connector_endpoint}{self.signed_url_config.url_prefix}/{org_id}/{connector}/record/{record_id}?token={token}"
 
         except ValidationError as e:
-            self.logger.error("Payload validation error: %s", str(e))
+            self.logger.error("Payload validation error: %s", error_text(e))
             raise HTTPException(status_code=400, detail="Invalid payload data")
         except Exception as e:
-            self.logger.error("Error creating signed URL: %s", str(e))
+            self.logger.error("Error creating signed URL: %s", error_text(e))
             raise HTTPException(status_code=500, detail="Error creating signed URL")
 
     def validate_token(
@@ -165,7 +166,7 @@ class SignedUrlHandler:
         except HTTPException:
             raise
         except jwt.PyJWTError as e:
-            self.logger.warning("JWT validation error: %s", str(e))
+            self.logger.warning("JWT validation error: %s", error_text(e))
             raise HTTPException(status_code=401, detail="Invalid or expired token") from e
         except ValidationError as e:
             self.logger.warning(
@@ -173,5 +174,5 @@ class SignedUrlHandler:
             )
             raise HTTPException(status_code=400, detail="Invalid token payload")
         except Exception as e:
-            self.logger.error("Unexpected error during token validation: %s", str(e))
+            self.logger.error("Unexpected error during token validation: %s", error_text(e))
             raise HTTPException(status_code=500, detail="Error validating token")

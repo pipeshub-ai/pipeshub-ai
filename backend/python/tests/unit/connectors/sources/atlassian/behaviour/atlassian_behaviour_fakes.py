@@ -21,10 +21,12 @@ from urllib.parse import parse_qs, urlparse
 
 import httpx
 
+from app.connectors.core.base.data_processor.source_accounts import SourceAccounts
 from app.services.graph_db.common.record_visibility import (
     RecordVisibility,
     matches_visibility,
 )
+from tests.support.in_memory_config import InMemoryConfigService
 from tests.support.config_double import bridge_cas_class
 
 if TYPE_CHECKING:
@@ -202,6 +204,14 @@ class FakeRecordsDb:
         self.fail_group_listing = False
         self.fail_note_kept_group = False
         self.data_store_provider = FakeGrantEdges(self)
+        self._accounts: dict[str, SourceAccounts] = {}
+
+    def source_accounts(self, connector_id: str) -> SourceAccounts:
+        """The real per-address account state, kept in memory: no address has changed hands."""
+        if connector_id not in self._accounts:
+            self._accounts[connector_id] = SourceAccounts(
+                self, connector_id, InMemoryConfigService(), logging.getLogger("fake"))
+        return self._accounts[connector_id]
 
     async def get_user_by_user_id(self, user_id: str, *, org_id: str | None = None) -> Optional[SimpleNamespace]:
         if not self.creator_email:
@@ -243,6 +253,12 @@ class FakeRecordsDb:
 
     async def on_new_app_users(self, users: list[Any]) -> None:
         self.app_users.extend(users)
+
+    async def get_app_user_links(self, connector_id: str) -> list[Any]:
+        """The stored links as the store answers them: the linked users' ``get_all_app_users`` rows."""
+        users = await self.get_all_app_users(connector_id) if hasattr(self, "get_all_app_users") else []
+        return [SimpleNamespace(id=getattr(u, "id", None) or u.source_user_id, source_user_id=u.source_user_id,
+                                email=u.email) for u in users]
 
     async def withdraw_app_user_access(self, connector_id: str, users: list[Any], *, drop_grants: bool = False) -> None:
         self.withdrawn_users.extend(users)
@@ -365,7 +381,9 @@ class FakeRecordsDb:
         # Source metadata only (timestamps, name): the record is upserted, its grants are left as they are.
         self.records[record.external_record_id] = record
 
-    async def on_updated_record_permissions(self, record: Record, permissions: list[Any]) -> None:
+    async def on_updated_record_permissions(
+        self, record: Record, permissions: list[Any], *, read_at_source: bool = True
+    ) -> None:
         self.permission_updates.append((record, permissions))
         # The stored grants are replaced, and the record inherits from its parent if it says so.
         self.record_permissions[record.external_record_id] = list(permissions)

@@ -48,7 +48,30 @@ export function requestsOrg(
   return orgId;
 }
 
-export type ErasureStatus = 'pending' | 'completed';
+/**
+ * `completed_with_failures`: every step is over but one gave up (its count in `ERASURE_FAILURE_COUNTS`), so data may
+ * remain. It is never plain `completed`: a privacy erasure must not report success for a step that did not run.
+ */
+export type ErasureStatus = 'pending' | 'completed' | 'completed_with_failures';
+
+/** The count a step records when it gave up, by the step it names. */
+export const ERASURE_FAILURE_COUNTS: Readonly<Record<string, ErasureStep>> = {
+  sandboxFoldersFailed: 'sandbox_folders',
+};
+
+/** The steps that gave up, in order, from a finished job's counts. */
+export function failedErasureSteps(counts: ErasureCounts): ErasureStep[] {
+  const failed = Object.entries(ERASURE_FAILURE_COUNTS)
+    .filter(([name]) => (counts[name] ?? 0) > 0)
+    .map(([, step]) => step);
+  return ERASURE_STEPS.filter((step) => failed.includes(step));
+}
+
+/** The status of a job whose last step is over: `completed` only when no step gave up. */
+export const finishedErasureStatus = (counts: ErasureCounts): ErasureStatus =>
+  failedErasureSteps(counts).length === 0
+    ? 'completed'
+    : 'completed_with_failures';
 
 export interface ErasureJob extends ErasureRequest {
   status: ErasureStatus;
@@ -192,6 +215,14 @@ export const SESSION_DATA_STORES: readonly SessionDataStore[] = [
     coverage: { step: 'conversation' },
   },
   { store: 'citations', kind: 'mongo', coverage: { step: 'conversation' } },
+  // A citation's verification (CIT-2): a status, the source's revision token and which checks passed, by citation id.
+  {
+    store: 'citationVerifications',
+    kind: 'mongo',
+    coverage: {
+      kept: 'per-citation verification status, source revision and check names: no text of the session or its sources; goes with the org',
+    },
+  },
   // Frozen pre-chatSessions copies, migrated under the same _id.
   { store: 'conversations', kind: 'mongo', coverage: { step: 'conversation' } },
   {
@@ -204,7 +235,7 @@ export const SESSION_DATA_STORES: readonly SessionDataStore[] = [
     kind: 'mongo',
     coverage: { step: 'journal' },
     residue:
-      'the run as a terminal tombstone: ids, status and counters; input, definition, label and follow-up suggestions removed',
+      'the run as a terminal tombstone: ids, status, counters, limits, tool grants and the model route; input, definition, label, follow-up suggestions, and the names and paths in its pin and trigger removed',
   },
   // Dropped before the runs are cancelled, so none is admitted during erasure (SS2).
   { store: 'agentNextRuns', kind: 'mongo', coverage: { step: 'cancel_runs' } },
@@ -447,6 +478,19 @@ export const SESSION_DATA_STORES: readonly SessionDataStore[] = [
   },
   // Every memory derived from the session, whatever its scope (P7.3).
   { store: 'agentMemories', kind: 'mongo', coverage: { step: 'memories' } },
+  // MEM-V2 V1.1: the conversation's holders in the parts registry; a content another conversation still holds stays.
+  {
+    store: 'agentMemoryPartHolders',
+    kind: 'mongo',
+    coverage: { step: 'memories' },
+  },
+  {
+    store: 'agentMemoryParts',
+    kind: 'mongo',
+    coverage: { step: 'memories' },
+    residue:
+      'a content row stays while another conversation (a fork) holds the same words; it has no conversation id',
+  },
   // ADR-MEM-03 D4: the memories step's eraseSession takes a conversation's tombstones with its memories.
   {
     store: 'agentMemoryTombstones',

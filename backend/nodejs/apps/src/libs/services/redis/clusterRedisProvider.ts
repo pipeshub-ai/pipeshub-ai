@@ -16,7 +16,9 @@ import {
 } from './connectionConfig';
 import { IRedisConnectionProvider } from './connectionProvider.interface';
 import { Logger } from '../logger.service';
+import { oncePerOutage } from '../../utils/outage-level';
 import { readTlsCaCertificate } from './tlsCa';
+import { storeTlsMinVersion } from '../../config/store-tls';
 
 const logger = Logger.getInstance({ service: 'redis-cluster-provider' });
 
@@ -105,6 +107,7 @@ export class ClusterRedisProvider implements IRedisConnectionProvider {
       redisOptions.tls = {
         rejectUnauthorized: this.config.tlsRejectUnauthorized,
         ca: this.caCertificate,
+        minVersion: storeTlsMinVersion(),
       };
     }
     return {
@@ -123,7 +126,13 @@ export class ClusterRedisProvider implements IRedisConnectionProvider {
     };
   }
 
+  /** On every client: ioredis prints each failed reconnect of a client that has no `error` listener. */
+  private readonly onClientError = oncePerOutage((level, error) => {
+    logger[level]('Redis cluster connection error', { error });
+  });
+
   private track(client: Cluster): Cluster {
+    client.on('error', this.onClientError);
     this.createdClients.add(client);
     return client;
   }

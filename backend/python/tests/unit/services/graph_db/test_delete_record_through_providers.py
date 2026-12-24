@@ -324,6 +324,12 @@ class _ArangoDriver(_Driver):
     async def has_collection(self, name: str, **_: object) -> bool:
         return True
 
+    async def collection_exists(self, name: str, **_: object) -> bool:
+        return True
+
+    async def ensure_persistent_index(self, collection: str, fields: list[str], **_: object) -> bool:
+        return True
+
     async def get_graph(self, graph_name: str) -> dict | None:
         # GET /_api/gharial/{graph} as ArangoDB answers it (and None for 404, as the client maps it).
         if graph_name != GraphNames.KNOWLEDGE_GRAPH.value:
@@ -808,9 +814,9 @@ async def test_connector_mail_delete_that_fails_part_way_rolls_back_and_publishe
     with pytest.raises(Exception, match="Deletion failed"):
         await processor.delete_record_by_external_id("conn-1", "ext-1", "user-a")
 
-    # The lookup's transaction commits; the delete's is the one that aborts.
+    # The lookup's transaction and the look for what is in the trash commit; the delete's is the one that aborts.
     assert driver.transactions == [
-        ("begin", "txn-1"), ("commit", "txn-1"), ("begin", "txn-1"), ("abort", "txn-1"),
+        ("begin", "txn-1"), ("commit", "txn-1"), ("begin", "txn-1"), ("commit", "txn-1"), ("begin", "txn-1"), ("abort", "txn-1"),
     ]
     assert driver.deleted == set()
     processor.messaging_producer.send_message.assert_not_awaited()

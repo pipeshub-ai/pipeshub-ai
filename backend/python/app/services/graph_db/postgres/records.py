@@ -10,6 +10,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import (
+    FOLDER_MIME_TYPES,
+    INDEXING_SETTLED_STATUSES,
     RECORD_TYPE_COLLECTION_MAPPING,
     CollectionNames,
     ProgressStatus,
@@ -32,9 +34,9 @@ from app.services.graph_db.interface.graph_db_provider import (
     WAITING_RECORD_STATUSES,
     WAITING_SPLIT_KINDS,
     WaitingRecordPage,
+    record_projection,
 )
 from app.services.graph_db.postgres.base import (
-    _VALIDATOR,
     CODE_FILE,
     SCOPE_FIELDS,
     PgBase,
@@ -44,6 +46,7 @@ from app.services.graph_db.postgres.base import (
     _node,
     _pgbool,
     _sync_code_file_scope,
+    _timeout_ms,
 )
 from app.utils import error_class
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -121,6 +124,8 @@ async def _upsert_record_docs(tx: Tx, org: str, docs: list[dict]) -> None:
 
 _RECORD_BY_EXTERNAL_PAGE = 100       # the function's LIMIT
 _RECORD_BY_EXTERNAL = "/* pipeshub:graph.record_by_external */ SELECT node_id, doc FROM graph.record_by_external($1, $2)"       # the vetted read of graph_0004
+_RECORD_BY_REVISION_PAGE = 100       # the function's LIMIT
+_RECORD_BY_REVISION = "/* pipeshub:graph.record_by_external_revision */ SELECT node_id, doc FROM graph.record_by_external_revision($1, $2)"   # graph_0043
 
 
 # The most rows one call of graph.records_waiting_page returns (the range of its p_limit).
@@ -196,6 +201,37 @@ class RecordsMixin(PgBase):
                 raise
             raise GraphQueryError("Could not look up a record by its external id") from e
 
+    async def get_records_by_connector_external_ids(self, connector_id: str, external_ids: list[str], transaction: str | None = None,
+                                                    visibility: RecordVisibility = RecordVisibility.LIVE) -> dict[str, Record]:
+        """``get_record_by_external_id`` for many external ids in one statement: ``{external id: Record}`` for those that exist.
+        A failed read raises ``GraphQueryError``; a missing key means there is no such record."""
+        wanted = _uniq(external_ids)
+        if not wanted:
+            return {}
+        org = current_org_id()
+        try:
+            vis = _vis(visibility)
+            rows = []
+            if 0 < len(connector_id) <= 200 and all(0 < len(x) <= 2000 for x in wanted):      # the vetted read of graph_0044: one index probe per id
+                for i in range(0, len(wanted), 1000):
+                    rows += await self._q(lambda tx, page=wanted[i:i + 1000]: tx.fetch("""/* pipeshub:graph.records_by_external_ids */ SELECT external_id,
+                            (array_agg(doc) FILTER (WHERE $3::int = 0 OR coalesce((doc->>'isDeleted')::boolean, false) = ($3::int = 2)))[1] AS doc, count(*) AS held
+                            FROM graph.records_by_external_ids($1, $2) GROUP BY external_id""", connector_id, page, vis), transaction)
+            else:      # a key the function refuses: the plain statement (row-level security keeps the key's index out of it: it reads the org's records)
+                rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.get_records_by_connector_external_ids */ SELECT DISTINCT ON (x)
+                        x AS external_id, n.doc FROM unnest($3::text[]) AS x JOIN graph.nodes n ON n.org_id = $1 AND n.coll = 'records'
+                        AND n.doc->>'connectorId' = $2 AND n.doc->>'externalRecordId' = x
+                        WHERE ($4::int = 0 OR coalesce((n.doc->>'isDeleted')::boolean, false) = ($4::int = 2)) ORDER BY x""",
+                                                         org, connector_id, wanted, vis), transaction)
+            found = {r["external_id"]: Record.from_arango_base_record(_arango(_doc(r["doc"]), _RECORDS)) for r in rows if r["doc"] is not None}
+            for r in rows:      # a full probe with no visible record may have left one out: read that id alone
+                if r["doc"] is None and r["held"] >= _RECORD_BY_EXTERNAL_PAGE \
+                        and (one := await self.get_record_by_external_id(connector_id, r["external_id"], transaction, visibility)) is not None:
+                    found[r["external_id"]] = one
+            return found
+        except Exception as e:
+            raise GraphQueryError(f"Could not look up {len(wanted)} records of connector {connector_id}") from e
+
     async def get_record_by_id(self, record_id: str, transaction: str | None = None, *, raise_on_error: bool = False) -> Any:  # noqa: ANN401
         """The typed record (with its type document); None when absent or when it will not build, as the Neo4j provider answers.
         ``raise_on_error`` propagates a failed read instead of answering None."""
@@ -266,10 +302,18 @@ class RecordsMixin(PgBase):
                                                  visibility: RecordVisibility = RecordVisibility.LIVE) -> Record | None:
         org = current_org_id()
         try:
-            d = await self._one("""/* pipeshub:graph.get_record_by_external_revision_id */ SELECT doc FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'records'
-                AND n.doc->>'connectorId' = $2 AND n.doc->>'externalRevisionId' = $3
-                AND ($4::int = 0 OR coalesce((n.doc->>'isDeleted')::boolean, false) = ($4::int = 2)) LIMIT 1""",
-                                org, connector_id, external_revision_id, _vis(visibility), transaction=transaction)
+            vis = _vis(visibility)
+            rows = None
+            if isinstance(connector_id, str) and isinstance(external_revision_id, str) and 0 < len(connector_id) <= 200 and 0 < len(external_revision_id) <= 2000:
+                # as get_record_by_external_id: the vetted read returns every record of the pair, the visibility is read off the documents
+                rows = await self._q(lambda tx: tx.fetch(_RECORD_BY_REVISION, connector_id, external_revision_id), transaction)
+            if rows is not None and len(rows) < _RECORD_BY_REVISION_PAGE:
+                d = next((x for x in (_doc(r["doc"]) for r in rows) if vis == 0 or _pgbool(x.get("isDeleted")) == (vis == 2)), None)
+            else:
+                d = await self._one("""/* pipeshub:graph.get_record_by_external_revision_id */ SELECT doc FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'records'
+                    AND n.doc->>'connectorId' = $2 AND n.doc->>'externalRevisionId' = $3
+                    AND ($4::int = 0 OR coalesce((n.doc->>'isDeleted')::boolean, false) = ($4::int = 2)) LIMIT 1""",
+                                    org, connector_id, external_revision_id, vis, transaction=transaction)
             return Record.from_arango_base_record(_arango(d, _RECORDS)) if d else None
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
@@ -292,15 +336,22 @@ class RecordsMixin(PgBase):
             return set()
 
     async def get_records_by_record_ids(self, record_ids: list[str], org_id: str, visibility: RecordVisibility = RecordVisibility.LIVE, *,
-                                        raise_on_error: bool = False) -> list[dict[str, Any]]:
+                                        raise_on_error: bool = False, fields: Sequence[str] | None = None,
+                                        timeout: float | None = None) -> list[dict[str, Any]]:
         org = current_org_id()
+        wanted = record_projection(fields)
         if not record_ids:
             return []
+        # The fields as bound values, never query text: NULL reads the whole document.
+        keys = None if wanted is None else ["id", *wanted]
         try:
-            rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.get_records_by_record_ids */ SELECT n.doc FROM graph.nodes n
+            rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.get_records_by_record_ids */ SELECT CASE WHEN $5::text[] IS NULL THEN n.doc
+                ELSE (SELECT coalesce(jsonb_object_agg(k, n.doc->k), '{}'::jsonb) FROM unnest($5::text[]) AS k WHERE n.doc ? k) END AS doc
+                FROM graph.nodes n
                 WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = ANY($2::text[]) AND n.doc->>'orgId' = $3
                 AND ($4::int = 0 OR coalesce((n.doc->>'isDeleted')::boolean, false) = ($4::int = 2))""",
-                                                      org, list(record_ids), org_id, _vis(visibility)), None)
+                                                      org, list(record_ids), org_id, _vis(visibility), keys), None,
+                                 timeout_ms=_timeout_ms(timeout))
             return [_rec(r["doc"]) for r in rows]
         except Exception as e:
             if raise_on_error:
@@ -441,7 +492,7 @@ class RecordsMixin(PgBase):
         """See ``IGraphDBProvider.write_attempt_start``: one UPDATE, the run rule read from the stored document."""
         org = current_org_id()
         upd = {k: v for k, v in fields.items() if k not in ("_key", "_id", "id")}
-        _VALIDATOR.validate_node_update(_RECORDS, upd)
+        self._validator.validate_node_update(_RECORDS, upd)
         rev = upd.get("contentRev")
         run = sql_patch("doc", WriteKind.ATTEMPT_START, now="$4::bigint", rev="$5::text" if rev is not None else None)
         args: list[Any] = [org, record_id, _j(upd), now if now is not None else get_epoch_timestamp_in_ms()]
@@ -461,7 +512,7 @@ class RecordsMixin(PgBase):
         if not ids:
             return []
         extra = {"queuedAtTimestamp": get_epoch_timestamp_in_ms()} if new_status == ProgressStatus.QUEUED.value else {}
-        _VALIDATOR.validate_node_update(_RECORDS, {"indexingStatus": new_status, **extra})
+        self._validator.validate_node_update(_RECORDS, {"indexingStatus": new_status, **extra})
         run = sql_patch("doc", WriteKind.STATUS_VAR, now="$6::bigint", status="$4::text")
         # A database error raises (Neo4j logs it and returns []): the Kafka handler reads [] as "the record moved on" and discards the message, which
         # would drop the final FAILED marking and leave the record in its old status; raising lets the consumer retry.
@@ -532,7 +583,7 @@ class RecordsMixin(PgBase):
         if not rows:
             return 0
         org = current_org_id()
-        _VALIDATOR.validate_node_update(_RECORDS, {"queuedAtTimestamp": rows[0][1]})
+        self._validator.validate_node_update(_RECORDS, {"queuedAtTimestamp": rows[0][1]})
         try:
             out = await self._q(lambda tx: tx.fetch(
                 """/* pipeshub:graph.mark_waiting_records */ UPDATE graph.nodes n
@@ -606,7 +657,7 @@ class RecordsMixin(PgBase):
         extra: dict[str, Any] = {"reason": None}
         if to_status == ProgressStatus.QUEUED.value:
             extra["queuedAtTimestamp"] = get_epoch_timestamp_in_ms()
-        _VALIDATOR.validate_node_update(_RECORDS, {"indexingStatus": to_status, **{k: v for k, v in extra.items() if v is not None}})
+        self._validator.validate_node_update(_RECORDS, {"indexingStatus": to_status, **{k: v for k, v in extra.items() if v is not None}})
         run = sql_patch("doc", WriteKind.STATUS_VAR, now="$6::bigint", status="$4::text")
         rows = await self._q(lambda tx: tx.fetch(with_run_patch("""/* pipeshub:graph.transition_unsupported */ UPDATE graph.nodes
             SET doc = doc || jsonb_build_object('indexingStatus', $4::text) || $5::jsonb || {RUN_PATCH}
@@ -625,7 +676,7 @@ class RecordsMixin(PgBase):
         ids = _uniq(record_ids)
         if not ids:
             return
-        _VALIDATOR.validate_node_update(_RECORDS, {"indexingStatus": status, **(fields or {})})
+        self._validator.validate_node_update(_RECORDS, {"indexingStatus": status, **(fields or {})})
         try:
             run = sql_patch("doc", WriteKind.STATUS_VAR, now="$4::bigint", status="$3::text")
             await self._q(lambda tx: tx.execute(with_run_patch("""/* pipeshub:graph.update_indexing_status_for_record_ids */ UPDATE graph.nodes
@@ -638,6 +689,30 @@ class RecordsMixin(PgBase):
                 raise        # with ``fields`` (a Force reindex's request) a lost write must not be read as a request that was made
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="update_indexing_status_for_record_ids")
 
+    async def count_connector_records_by_status(self, connector_id: str, statuses: list[str], *, transaction: str | None = None) -> dict[str, int]:
+        """Live records of the connector per indexing status, for ``statuses`` only; internal, placeholder, deleted and folder records stay out, as in the stats."""
+        org = current_org_id()
+        rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.count_connector_records_by_status */ SELECT r.doc->>'indexingStatus' AS status, count(*) AS cnt
+            FROM graph.nodes r WHERE r.org_id = $1 AND r.coll = 'records' AND r.doc->>'connectorId' = $2 AND r.doc->>'indexingStatus' = ANY($3::text[])
+              AND coalesce((r.doc->>'isInternal')::boolean, false) = false AND coalesce((r.doc->>'isPlaceholder')::boolean, false) = false
+              AND coalesce((r.doc->>'isDeleted')::boolean, false) = false AND NOT coalesce(r.doc->>'mimeType', '') = ANY($4::text[])
+            GROUP BY 1""", org, connector_id, list(statuses), list(FOLDER_MIME_TYPES)), transaction)
+        return {row["status"]: int(row["cnt"]) for row in rows or [] if row["status"]}
+
+    async def count_records_indexed_since(
+        self, connector_id: str, since_ms: int, *, transaction: str | None = None,
+    ) -> tuple[int, int | None]:
+        """How many of the connector's records indexing finished with after ``since_ms``, by ``lastIndexTimestamp``,
+        and the earliest of those finish times."""
+        org = current_org_id()
+        row = await self._q(lambda tx: tx.fetchrow("""/* pipeshub:graph.count_records_indexed_since */
+            SELECT count(*) AS cnt, min((r.doc->>'lastIndexTimestamp')::numeric) AS first FROM graph.nodes r
+            WHERE r.org_id = $1 AND r.coll = 'records' AND r.doc->>'connectorId' = $2 AND r.doc->>'indexingStatus' = ANY($3::text[])
+              AND jsonb_typeof(r.doc->'lastIndexTimestamp') = 'number' AND (r.doc->>'lastIndexTimestamp')::numeric > $4""",
+                                                   org, connector_id, INDEXING_SETTLED_STATUSES, since_ms), transaction)
+        first = row["first"] if row else None
+        return int(row["cnt"] if row else 0), int(first) if first is not None else None
+
     async def update_record_fields_for_ids(self, record_ids: list[str], fields: dict[str, Any]) -> int:
         """Set ``fields`` on each existing record that is neither internal nor a placeholder, whatever its status; the
         statement writes nothing else. Returns how many were written; a failure raises."""
@@ -645,7 +720,7 @@ class RecordsMixin(PgBase):
         ids = _uniq(record_ids)
         if not ids or not fields:
             return 0
-        _VALIDATOR.validate_node_update(_RECORDS, dict(fields))
+        self._validator.validate_node_update(_RECORDS, dict(fields))
         rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.update_record_fields_for_ids */ UPDATE graph.nodes
             SET doc = doc || $3::jsonb
             WHERE org_id = $1 AND coll = 'records' AND id = ANY($2::text[])
