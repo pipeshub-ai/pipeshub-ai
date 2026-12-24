@@ -35,7 +35,7 @@ from app.connectors.core.registry.tool_builder import (
 )
 from app.config.constants.arangodb import FOLDER_MIME_TYPES, CollectionNames
 from app.config.constants.service import config_node_constants
-from app.models.entities import RecordType, resolve_weburl
+from app.models.entities import RecordType, answered_link, keeps_source_link, learn_app_types, link_source_of, resolve_weburl
 from app.modules.agents.context.told_files import told_files_in
 from app.modules.agents.qna.chat_state import ChatState
 from app.sandbox.artifact_upload import infer_artifact_type
@@ -121,13 +121,19 @@ async def _not_downloadable(record: Any, graph_provider: Any, source_url: str | 
     return None
 
 
-async def _source_link(record: Any, blob_store: Any) -> str | None:  # noqa: ANN401
+async def _source_link(record: Any, graph_provider: Any, blob_store: Any) -> str | None:  # noqa: ANN401
     """The record's link in its source system, made absolute as the model's record context makes it; None when the
-    record hides it, or when a relative link cannot be made absolute."""
-    weburl = getattr(record, "weburl", None)
-    if not weburl or getattr(record, "hide_weburl", False):
-        return None
-    if weburl.startswith("http"):
+    record hides it, when its source's links may spell folders above the file (its reader may not know them), or when a
+    relative link cannot be made absolute."""
+    connector_id, source = getattr(record, "connector_id", None), link_source_of(record)
+    await learn_app_types(graph_provider, [connector_id])
+    if not keeps_source_link(source, connector_id):
+        return None  # not the record's page in its place: ``download_url`` is that page
+    weburl = answered_link(
+        getattr(record, "weburl", None), getattr(record, "hide_weburl", False), source, getattr(record, "id", None),
+        connector_id=connector_id,
+    )
+    if not weburl or weburl.startswith("http"):
         return weburl
     try:
         endpoints = await blob_store.config_service.get_config(config_node_constants.ENDPOINTS.value, default={})
@@ -747,7 +753,7 @@ class ArtifactManager:
                 })
         # Someone else's chat file, or a connector record: the record's page in the app, which reads it with the
         # viewer's own sign-in when opened. A connector record also carries its source link, unless the record hides it.
-        source_url = None if record.origin == OriginTypes.UPLOAD else await _source_link(record, blob_store)
+        source_url = None if record.origin == OriginTypes.UPLOAD else await _source_link(record, graph_provider, blob_store)
         if record.origin != OriginTypes.UPLOAD and (refusal := await _not_downloadable(record, graph_provider, source_url)):
             return refusal
         try:

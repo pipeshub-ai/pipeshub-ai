@@ -6916,8 +6916,8 @@ components:
       type: string
       description: |
         Why this deployment cannot search any connector with its stored permissions: `serving_off`
-        (`ACL_FILTER_MODE` is `legacy`, so scope-filter serving is disabled; `ACL_SCOPE_FIELDS` may still
-        write the stored permissions ahead of it) or `store_unsupported` (the vector store cannot filter by them).
+        (`ACL_FILTER_MODE` is `legacy`, so scope-filter serving is disabled; the stored permissions are
+        still written ahead of it) or `store_unsupported` (the vector store cannot filter by them).
       enum: [serving_off, store_unsupported]
     ConnectorPermissionFilter:
       type: object
@@ -10831,6 +10831,32 @@ components:
       description: |
         Response returned by GET /knowledgeBase/record/{recordId}.
 
+        Record fields respect folder visibility: a record names only the
+        folders the caller may read, and nothing in it depends on a folder the
+        caller cannot open. `parentNodeId` (with its source id
+        `externalParentId`) is the last folder of the caller's trail to the
+        record, as Location shows it, or `null` when the trail has none.
+        `recordGroupId` (with `externalGroupId`), `rootRecordGroupId`,
+        `knowledgeBase` and `folder` are `null` when the caller may not read
+        that node. Every one of these fields is present, `null` when not
+        answered. For a source whose access is set per item,
+        `fileRecord.path` lists the readable folders of the caller's trail,
+        as Location shows them (`/` when there are none, `null` when the
+        trail does not reach the top or the source stores no path, as Google
+        Drive does); a source whose access is set on a whole container (a
+        bucket, a repository, a collection) returns the path as stored.
+        `webUrl` is the source's link only for a source whose links name the
+        item alone (for example Box, Google Drive, Confluence, Jira, Slack) or
+        whose access is set on a whole container; for any other source
+        (OneDrive, SharePoint Online, Dropbox among them) it is the record's
+        own page (`/record/{recordId}`) and `hideWeburl` is `true`; a record
+        that stores no source link has `webUrl` `null` there, still with
+        `hideWeburl` `true`. When access cannot be checked, the parent
+        fields are `null`, and so is `fileRecord.path` for a source whose
+        access is set per item; a source whose access is set on a whole
+        container keeps its stored path, as its path never depends on the
+        caller's access.
+
         For a connected app with a limit, a collection or folder the limit
         leaves out is not named: `knowledgeBase` and `folder` are `null` for
         it, as are the record's own `recordGroupId` (with `externalGroupId`),
@@ -11301,9 +11327,13 @@ components:
                   type: string
                   nullable: true
                   description: |
-                    The file's path in its source, which names every folder
-                    above it. `null` for a connected app whose limit does not
-                    cover the file's whole app or collection.
+                    The file's path in its source. For a source whose access
+                    is set on a whole container it is the stored path, which
+                    names every folder above the file; for a source whose
+                    access is set per item it lists only the folders of the
+                    caller's trail (see the record's description). `null` for
+                    a connected app whose limit does not cover the file's
+                    whole app or collection.
                 localFsRelativePath:
                   type: string
                   nullable: true
@@ -18048,9 +18078,9 @@ components:
           description: |
             Natural language search query. The system understands
             semantic meaning, not just keywords. Surrounding whitespace is
-            trimmed; a blank query is refused with `400`. A query containing HTML
-            markup or a printf-style format specifier (`%s`, `%x`, `%n`) is
-            refused with `400` `HTTP_BAD_REQUEST`.
+            trimmed; a blank query is refused with `400`. Markup such as `<id>`
+            and printf-style text such as `%s` are free text here and are not
+            refused.
           example: "employee onboarding procedures"
         filters:
           $ref: '#/components/schemas/Filters'
@@ -18544,6 +18574,11 @@ components:
         recordGroupId:
           type: string
           nullable: true
+        rootRecordGroupId:
+          type: string
+          nullable: true
+          description: |
+            The top-most record group of the record's chain, or `null` when the caller may not read it.
         version:
           type: number
           nullable: true
@@ -18723,6 +18758,13 @@ components:
         All listed fields are optional in the schema so partial or evolving documents validate; typical Arango documents
         usually include `_key`, `_id`, `_rev`, `orgId`, `recordName`, `externalRecordId`, `recordType`, `origin`,
         `createdAtTimestamp`, and `connectorId`. Extend this schema when new stable fields appear on Record vertices.
+
+        Record fields respect folder visibility: `parentNodeId` (with `externalParentId`) is the last folder of the
+        caller's trail to the record, `recordGroupId` (with `externalGroupId`) and `rootRecordGroupId` are `null` when
+        the caller may not read that node, every one of them is present, and all are `null` when access cannot be
+        checked. `webUrl` is the record's own page (`/record/{recordId}`), with `hideWeburl` `true`, unless the
+        source's links name the item alone or its access is set on a whole container; the same holds in each hit's
+        `metadata`.
 
         For a connected app with a limit, a parent the limit leaves out is not named: `recordGroupId`
         (with `externalGroupId`), `rootRecordGroupId` and `parentNodeId` (with `externalParentId`) are `null`
@@ -64552,10 +64594,9 @@ paths:
             empty`, `A date filter must be at most 64 characters`), or the body has a field the request
             does not take (`These fields aren't accepted here: foo.`).
             `HTTP_BAD_REQUEST` when the query is longer than 100,000 characters (the app-wide filter
-            below refuses it first), contains a format specifier (`retrieve query contains
-            potentially dangerous format specifiers. ...`), or from the search service when a date bound
-            is not a date it accepts. Markup in `query` is not refused: the app-wide markup filter skips
-            this one field.
+            below refuses it first), or from the search service when a date bound is not a date it
+            accepts. Markup and format specifiers such as `%s` in `query` are not refused: the app-wide
+            markup filter skips this one field, and the query is never used as a format string.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -64731,9 +64772,9 @@ paths:
             `createdBefore`, `modifiedAfter`, `modifiedBefore`) is empty or longer than 64
             characters. The gateway validates before the search service, so clients see 400
             for these, never 422.
-            `HTTP_BAD_REQUEST` when the query contains a format specifier, or from the search
-            service when a date bound is not a date it accepts, an after bound is later than
-            its before bound, or an after bound is in the future. Markup in `query` is
+            `HTTP_BAD_REQUEST` from the search service when a date bound is not a date it
+            accepts, an after bound is later than its before bound, or an after bound is in
+            the future. Markup and format specifiers such as `%s` in `query` are
             not refused: the app-wide markup filter skips this one field (see "Behaviour common
             to every route" in the API description). Unknown body fields are dropped, not refused.
 
@@ -95179,6 +95220,125 @@ paths:
           description: The body names anything but one user id
         '503':
           description: Some keys could not be erased yet; call again
+  /entity/internal/memory/chat-nodes:
+    get:
+      tags:
+        - Entity
+      summary: List the org's chat-record nodes in memory's graph collection (internal)
+      description: |
+        Internal service-to-service call from Node's memory reconciliation (memory v2 CHAT-3).
+        The ids of the token's org's chat-record nodes in memory's own graph collection, in key
+        order, a page after `after`. The service JWT must include `memory:graph`; the org is
+        taken from that token.
+      operationId: listMemoryChatNodes
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: after
+          in: query
+          required: false
+          schema:
+            type: string
+            pattern: '^chat:[A-Za-z0-9_-]{1,128}$'
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 1000
+      responses:
+        '200':
+          description: A page of node ids
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - ids
+                properties:
+                  ids:
+                    type: array
+                    items:
+                      type: string
+        '401':
+          description: The service token names no org
+        '403':
+          description: Service token missing memory:graph
+        '422':
+          description: A query value is not a chat record id or a page size
+        '503':
+          description: The graph could not be read; call again
+    post:
+      tags:
+        - Entity
+      summary: Write and remove the org's chat-record nodes in memory's graph collection (internal)
+      description: |
+        Internal service-to-service call from Node's memory reconciliation (memory v2 CHAT-3).
+        Writes a node of kind `chat` (record id and dates only, no content and no edge) for each
+        entry of `put`, and removes the token's org's nodes named in `remove`. The service JWT
+        must include `memory:graph`; the org is taken from that token, never the body.
+      operationId: syncMemoryChatNodes
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                put:
+                  type: array
+                  maxItems: 500
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required:
+                      - recordId
+                    properties:
+                      recordId:
+                        type: string
+                        pattern: '^chat:[A-Za-z0-9_-]{1,128}$'
+                      createdAt:
+                        type: integer
+                        nullable: true
+                      lastActivityAt:
+                        type: integer
+                        nullable: true
+                remove:
+                  type: array
+                  maxItems: 500
+                  items:
+                    type: string
+                    pattern: '^chat:[A-Za-z0-9_-]{1,128}$'
+      responses:
+        '200':
+          description: The nodes are written and removed
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - put
+                  - removed
+                properties:
+                  put:
+                    type: integer
+                    minimum: 0
+                  removed:
+                    type: integer
+                    minimum: 0
+        '401':
+          description: The service token names no org
+        '403':
+          description: Service token missing memory:graph
+        '422':
+          description: The body names anything but chat record ids and dates
+        '503':
+          description: The graph did not confirm the write; call again
   /connectors/internal/all-scheduled:
     get:
       tags:
@@ -96319,7 +96479,7 @@ paths:
                   paths: { type: array, items: { type: string } }
                   replaced: { type: array, items: { type: string } }
         '400': { description: "Invalid fields, or paths that do not name each file" }
-        '409': { description: "The head moved (AGENT_HARNESS_WORKSPACE_CONFLICT), a task is writing (AGENT_HARNESS_WORKSPACE_WRITER_BUSY), or files would be replaced (AGENT_HARNESS_WORKSPACE_PATH_EXISTS)" }
+        '409': { description: "The head moved (AGENT_HARNESS_WORKSPACE_CONFLICT), a task is writing (AGENT_HARNESS_WORKSPACE_WRITER_BUSY), files would be replaced (AGENT_HARNESS_WORKSPACE_PATH_EXISTS), or the conversation's files are held for its new owner (`HTTP_AGENT_HARNESS_WORKSPACE_OWNER_CHANGING`, retry later)" }
         '413': { description: "A file over 100 MiB, more than 1,000 files, a form field over 1 MiB, a request over 512 MiB (counted as it streams, declared or chunked), or a workspace over 2 GiB (HTTP_AGENT_HARNESS_WORKSPACE_TOO_LARGE)" }
         '424':
           $ref: '#/components/responses/SetupRequired'
@@ -97726,7 +97886,7 @@ paths:
                   paths: { type: array, items: { type: string } }
                   replaced: { type: array, items: { type: string } }
         '400': { description: "Invalid fields, or paths that do not name each file" }
-        '409': { description: "The head moved (AGENT_HARNESS_WORKSPACE_CONFLICT), a task is writing (AGENT_HARNESS_WORKSPACE_WRITER_BUSY), or files would be replaced (AGENT_HARNESS_WORKSPACE_PATH_EXISTS)" }
+        '409': { description: "The head moved (AGENT_HARNESS_WORKSPACE_CONFLICT), a task is writing (AGENT_HARNESS_WORKSPACE_WRITER_BUSY), files would be replaced (AGENT_HARNESS_WORKSPACE_PATH_EXISTS), or the conversation's files are held for its new owner (`HTTP_AGENT_HARNESS_WORKSPACE_OWNER_CHANGING`, retry later)" }
         '413': { description: "A file over 100 MiB, more than 1,000 files, a form field over 1 MiB, a request over 512 MiB (counted as it streams, declared or chunked), or a workspace over 2 GiB (HTTP_AGENT_HARNESS_WORKSPACE_TOO_LARGE)" }
         '424':
           $ref: '#/components/responses/SetupRequired'
@@ -98567,6 +98727,10 @@ paths:
             `AGENT_HARNESS_ORG_POLICY_REFUSED`, `AGENT_HARNESS_ACCOUNT_MISSING`,
             `AGENT_HARNESS_ROUTE_UNAVAILABLE` when a coder agent does not grant the model, ...). The
             worker reports it to the model as a refused call; the run goes on.
+            Also `HTTP_AGENT_HARNESS_WORKSPACE_FORBIDDEN` when the child's workspace
+            reaches the session's root tree (its workspace, forks or skill bundles), the conversation
+            changed owner and the run's actor is not its new owner; a child in a participant's own
+            workspace is not refused for this.
         '404': { description: Run not found in the token tenant }
         '409':
           description: |
@@ -98575,7 +98739,9 @@ paths:
             `AGENT_HARNESS_CHILD_LIMIT_REACHED`, `AGENT_HARNESS_CHILD_GRANT_TOO_LARGE`,
             `AGENT_HARNESS_CHILD_DEPTH_EXCEEDED`, `AGENT_HARNESS_CHILD_BUDGET_EXCEEDS_REMAINING`,
             `AGENT_HARNESS_CHILD_OPERATOR_STOPPED`, `AGENT_HARNESS_ENGINE_OFF`,
-            `AGENT_HARNESS_ENGINE_SIGNIN_UNAVAILABLE`, `AGENT_HARNESS_IDEMPOTENCY_CONFLICT`.
+            `AGENT_HARNESS_ENGINE_SIGNIN_UNAVAILABLE`, `AGENT_HARNESS_IDEMPOTENCY_CONFLICT`,
+            `HTTP_AGENT_HARNESS_WORKSPACE_OWNER_CHANGING` (the conversation's files are held
+            for its new owner; retry later).
         '503':
           description: |
             Nothing written. `AGENT_HARNESS_VENDOR_RULES_INVALID` (the vendor rules do not
@@ -98963,9 +99129,9 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessWorkspaceManifest' }
         '401': { description: "Missing, invalid, expired or superseded attempt token, or one for another run or attempt" }
-        '403': { description: "The workspace is not the run's session's (`AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
+        '403': { description: "The workspace is not the run's session's, or the call reaches the session's root tree (its workspace, forks or skill bundles) after the conversation changed owner and the run's actor is not its new owner; a participant's own workspace is not refused for this (`HTTP_AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
         '404': { description: Run not found in the token tenant }
-        '409': { description: Stale attempt }
+        '409': { description: "Stale attempt; or the conversation's files are held for its new owner (`HTTP_AGENT_HARNESS_WORKSPACE_OWNER_CHANGING`, retry later)" }
 
   /agent-harness/internal/runs/{runId}/workspaces/{workspaceId}/revisions/{revision}:
     get:
@@ -98988,9 +99154,9 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessWorkspaceManifest' }
         '401': { description: "Missing, invalid, expired or superseded attempt token, or one for another run or attempt" }
-        '403': { description: "The workspace is not the run's session's (`AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
+        '403': { description: "The workspace is not the run's session's, or the call reaches the session's root tree (its workspace, forks or skill bundles) after the conversation changed owner and the run's actor is not its new owner; a participant's own workspace is not refused for this (`HTTP_AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
         '404': { description: "Run not found in the token tenant, or `AGENT_HARNESS_WORKSPACE_REVISION_NOT_FOUND`" }
-        '409': { description: Stale attempt }
+        '409': { description: "Stale attempt; or the conversation's files are held for its new owner (`HTTP_AGENT_HARNESS_WORKSPACE_OWNER_CHANGING`, retry later)" }
 
   /agent-harness/internal/runs/{runId}/workspaces/{workspaceId}/commit:
     post:
@@ -99027,9 +99193,9 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessWorkspaceManifest' }
         '401': { description: "Missing, invalid, expired or superseded attempt token, or one for another run or attempt" }
-        '403': { description: "The workspace is not the run's session's (`AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
+        '403': { description: "The workspace is not the run's session's, or the call reaches the session's root tree (its workspace, forks or skill bundles) after the conversation changed owner and the run's actor is not its new owner; a participant's own workspace is not refused for this (`HTTP_AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
         '404': { description: Run not found in the token tenant }
-        '409': { description: "`AGENT_HARNESS_WORKSPACE_CONFLICT`: the head moved; or a stale attempt" }
+        '409': { description: "`AGENT_HARNESS_WORKSPACE_CONFLICT`: the head moved; or a stale attempt; or the conversation's files are held for its new owner (`HTTP_AGENT_HARNESS_WORKSPACE_OWNER_CHANGING`, retry later)" }
         '413': { description: The workspace would exceed 20000 files }
         '422': { description: "`AGENT_HARNESS_WORKSPACE_INVALID_CHANGE`: a non-canonical path, a path both written and deleted, or a delete of a path not in the workspace" }
 
@@ -99066,9 +99232,9 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessWorkspaceManifest' }
         '401': { description: "Missing, invalid, expired or superseded attempt token, or one for another run or attempt" }
-        '403': { description: "The workspace is not the run's session's (`AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
+        '403': { description: "The workspace is not the run's session's, or the call reaches the session's root tree (its workspace, forks or skill bundles) after the conversation changed owner and the run's actor is not its new owner; a participant's own workspace is not refused for this (`HTTP_AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
         '404': { description: "Run not found in the token tenant, or `AGENT_HARNESS_WORKSPACE_REVISION_NOT_FOUND`" }
-        '409': { description: "`AGENT_HARNESS_WORKSPACE_FORK_CONFLICT`: the id is taken by another origin or is not a fork" }
+        '409': { description: "`AGENT_HARNESS_WORKSPACE_FORK_CONFLICT`: the id is taken by another origin or is not a fork; or the conversation's files are held for its new owner (`HTTP_AGENT_HARNESS_WORKSPACE_OWNER_CHANGING`, retry later)" }
 
   /agent-harness/internal/runs/{runId}/workspaces/{workspaceId}/merge:
     post:
@@ -99127,9 +99293,9 @@ paths:
                     description: "How the merge changed each `merged` path in the target, keyed by that path; journaled as `workspace.committed` `kinds`"
                   forkRevision: { type: integer, minimum: 0, description: "The fork revision the merge took; it holds the fork's side of each conflict" }
         '401': { description: "Missing, invalid, expired or superseded attempt token, or one for another run or attempt" }
-        '403': { description: "The workspace is not the run's session's, or a child run's target is not its own fork (`AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
+        '403': { description: "The workspace is not the run's session's, or a child run's target is not its own fork, or the call reaches the session's root tree (its workspace, forks or skill bundles) after the conversation changed owner and the run's actor is not its new owner; a participant's own workspace is not refused for this (`HTTP_AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
         '404': { description: Run not found in the token tenant }
-        '409': { description: "`AGENT_HARNESS_WORKSPACE_NOT_A_FORK`, `AGENT_HARNESS_WORKSPACE_CONFLICT` (the target moved during the merge), or a stale attempt" }
+        '409': { description: "`AGENT_HARNESS_WORKSPACE_NOT_A_FORK`, `AGENT_HARNESS_WORKSPACE_CONFLICT` (the target moved during the merge), a stale attempt, or the conversation's files are held for its new owner (`HTTP_AGENT_HARNESS_WORKSPACE_OWNER_CHANGING`, retry later)" }
 
   /agent-harness/internal/runs/{runId}/workspaces/{workspaceId}/writer:
     post:
@@ -99172,9 +99338,9 @@ paths:
                   renewed: { type: boolean, description: "This run already held it; present when `acquired`" }
         '400': { description: Invalid body }
         '401': { description: "Missing, invalid, expired or superseded attempt token, or one for another run or attempt" }
-        '403': { description: "The workspace is not the run's session's, or a child run's target is not its own fork (`AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
+        '403': { description: "The workspace is not the run's session's, or a child run's target is not its own fork, or the call reaches the session's root tree (its workspace, forks or skill bundles) after the conversation changed owner and the run's actor is not its new owner; a participant's own workspace is not refused for this (`HTTP_AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
         '404': { description: Run not found in the token tenant }
-        '409': { description: Stale attempt }
+        '409': { description: "Stale attempt; or the conversation's files are held for its new owner (`HTTP_AGENT_HARNESS_WORKSPACE_OWNER_CHANGING`, retry later)" }
 
   /agent-harness/internal/runs/{runId}/workspaces/{workspaceId}/writer/release:
     post:
@@ -99212,9 +99378,9 @@ paths:
                   workspaceId: { type: string }
                   released: { type: boolean }
         '401': { description: "Missing, invalid, expired or superseded attempt token, or one for another run or attempt" }
-        '403': { description: "The workspace is not the run's session's (`AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
+        '403': { description: "The workspace is not the run's session's, or the call reaches the session's root tree (its workspace, forks or skill bundles) after the conversation changed owner and the run's actor is not its new owner; a participant's own workspace is not refused for this (`HTTP_AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
         '404': { description: Run not found in the token tenant }
-        '409': { description: Stale attempt }
+        '409': { description: "Stale attempt; or the conversation's files are held for its new owner (`HTTP_AGENT_HARNESS_WORKSPACE_OWNER_CHANGING`, retry later)" }
 
   /agent-harness/internal/runs/{runId}/workspaces/{workspaceId}/rollback:
     post:
@@ -99248,9 +99414,9 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessWorkspaceManifest' }
         '401': { description: "Missing, invalid, expired or superseded attempt token, or one for another run or attempt" }
-        '403': { description: "The workspace is not the run's session's (`AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
+        '403': { description: "The workspace is not the run's session's, or the call reaches the session's root tree (its workspace, forks or skill bundles) after the conversation changed owner and the run's actor is not its new owner; a participant's own workspace is not refused for this (`HTTP_AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
         '404': { description: "Run not found in the token tenant, or `AGENT_HARNESS_WORKSPACE_REVISION_NOT_FOUND`" }
-        '409': { description: "`AGENT_HARNESS_WORKSPACE_CONFLICT` or a stale attempt" }
+        '409': { description: "`AGENT_HARNESS_WORKSPACE_CONFLICT` or a stale attempt; or the conversation's files are held for its new owner (`HTTP_AGENT_HARNESS_WORKSPACE_OWNER_CHANGING`, retry later)" }
 
   /agent-harness/internal/runs/{runId}/workspace-key:
     post:
