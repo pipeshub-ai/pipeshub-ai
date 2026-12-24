@@ -109,13 +109,11 @@ check_startup_limits() {
 }
 check_startup_limits
 
-# CPU ticks (user + system, including reaped children) used by a process and all its live descendants; empty
-# when it is gone. Descendants count because a service may sit in a wrapper while a child does the work.
-# process_tree <pid>: "<pid> <cpu ticks>" for the process and each of its descendants; nothing once it is gone.
+# process_tree <pid>: "<pid> <cpu ticks> <start time>" for the process and each of its descendants; nothing once it is gone.
 process_tree() {
     # The command name may contain spaces and parentheses, so cut up to the last ") " before splitting fields.
     cat /proc/[0-9]*/stat 2>/dev/null | sed 's/^\([0-9]*\) (.*) \(.*\)/\1 \2/' | awk -v root="$1" '
-        { ppid[$1] = $3; t[$1] = $13 + $14 + $15 + $16 }
+        { ppid[$1] = $3; t[$1] = $13 + $14 + $15 + $16; st[$1] = $21 }
         END {
             if (!(root in t)) exit
             mark[root] = 1
@@ -123,10 +121,17 @@ process_tree() {
                 grew = 0
                 for (p in ppid) if (!(p in mark) && (ppid[p] in mark)) { mark[p] = 1; grew = 1 }
             } while (grew)
-            for (p in mark) print p, t[p]
+            for (p in mark) print p, t[p], st[p]
         }'
 }
 
+# start_time <pid>: when the process started (/proc/<pid>/stat field 22); a new process given a reused PID has another.
+start_time() {
+    awk '{ sub(/.*\) /, ""); print $20 }' "/proc/$1/stat" 2>/dev/null || true
+}
+
+# CPU ticks (user + system, including reaped children) used by a process and all its live descendants; empty
+# when it is gone. Descendants count because a service may sit in a wrapper while a child does the work.
 cpu_ticks() {
     process_tree "$1" | awk '{ sum += $2 } END { if (NR) print sum }'
 }
@@ -413,21 +418,23 @@ declare -A RESTART_TRIES=() RESTART_NOT_BEFORE=() RESTART_STARTED=()
 # stop_child <pid>: SIGTERM to the process, then SIGKILL to whatever of its tree is left once DRAIN_WAIT_S has passed. The tree is
 # read before the SIGTERM: a worker that outlives its parent is no longer its descendant, and could keep the port.
 stop_child() {
-    local pid=$1 until=$((SECONDS + DRAIN_WAIT_S)) tree p live
+    local pid=$1 until=$((SECONDS + DRAIN_WAIT_S)) tree p start live
     if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then return 0; fi
-    tree=$(process_tree "$pid" | cut -d' ' -f1)
+    tree=$(process_tree "$pid" | cut -d' ' -f1,3)
     kill "$pid" 2>/dev/null || true
     while [ "$SECONDS" -lt "$until" ]; do
         live=0
-        for p in $tree; do
-            if kill -0 "$p" 2>/dev/null; then live=1; fi
-        done
+        while read -r p start; do
+            if [ -n "$start" ] && [ "$(start_time "$p")" = "$start" ]; then live=1; fi
+        done <<<"$tree"
         [ "$live" -eq 1 ] || return 0
         sleep 0.5
     done
-    for p in $tree $(process_tree "$pid" | cut -d' ' -f1); do
-        kill -KILL "$p" 2>/dev/null || true
-    done
+    # Only a PID that still has its recorded start time is ours: once a process exits, its PID can go to another one.
+    while read -r p start; do
+        if [ -n "$start" ] && [ "$(start_time "$p")" = "$start" ]; then kill -KILL "$p" 2>/dev/null || true; fi
+    done <<<"$tree
+$(process_tree "$pid" | cut -d' ' -f1,3)"
 }
 
 # keep_running <name> <pid variable> <start function>: restart the service if it is not running and its backoff is over.
