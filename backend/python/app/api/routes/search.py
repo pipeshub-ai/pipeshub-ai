@@ -43,7 +43,12 @@ from app.api.middlewares.auth import (
 from app.api.routes.chatbot import load_entity_vector_store
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.service import OAuthScopes
-from app.core.org_context import current_org_id, peek, spawn_in_request
+from app.core.org_context import (
+    bound_org_id,
+    current_org_id,
+    peek,
+    spawn_in_request,
+)
 from app.edition_config import resolve_llm_for_search
 from app.exceptions.fastapi_responses import Status
 from app.models.blocks import BlockSubType, BlockType
@@ -396,10 +401,12 @@ def _apply_result_limit(results: dict[str, Any], limit: int, typed: str = "") ->
 
 
 async def _rerank_plan(
-    config_service: ConfigurationService, org_id: str, query: str, limit: int, logger: "Logger",
+    config_service: ConfigurationService, org_id: str | None, query: str, limit: int, logger: "Logger",
 ) -> "EvidencePlan | None":
     """How the deployment's hosted reranker reorders this search; None, the search as it always was, unless the
     deployment names a rerank service, ``ENABLE_SEARCH_RERANK`` is on and the org is outside a Private mode."""
+    if not org_id:
+        return None  # no org is bound to the request: the search answers that itself, as it always did
     try:
         return await hosted_rerank_plan(config_service, org_id, query, limit)
     except Exception as exc:
@@ -832,7 +839,6 @@ async def _model_rewrite_allowed(config_service: ConfigurationService) -> bool:
     """Whether the org's AI mode lets a model rewrite and expand the query. A Private mode that keeps those side
     calls off, or a mode that cannot be decided now, searches the query as typed: retrieval needs no chat model."""
     from app.agents.chat_modes.private_mode import chat_profile
-    from app.core.org_context import bound_org_id
 
     try:
         profile = await chat_profile(config_service, bound_org_id())
@@ -1346,7 +1352,7 @@ async def retrieve(
                     queries = _queries_for_search(body.query, None, None)
                 timer.mark("query_transform")
                 rerank = await _rerank_plan(
-                    container.config_service(), current_org_id(), body.query, body.limit, logger,
+                    container.config_service(), bound_org_id(), body.query, body.limit, logger,
                 )
                 if rerank is not None:
                     fetch_limit = max(fetch_limit, rerank.search_limit)

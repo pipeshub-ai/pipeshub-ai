@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 import httpx
 import pytest
 
@@ -38,6 +40,19 @@ def _reranker(handler, allowed=None) -> HttpReranker:
         url=_URL, model=CPU_RERANKER_MODEL, wire_format=CohereWireFormat(), timeout_seconds=5,
         allowed=allowed or ok, client_factory=_client(handler),
     )
+
+
+@pytest.mark.asyncio
+async def test_a_reply_larger_than_the_cap_is_a_failed_rerank_and_is_not_parsed(monkeypatch) -> None:
+    from app.modules.reranker import http_reranker
+
+    monkeypatch.setattr(http_reranker, "MAX_RESPONSE_BYTES", 64)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"results": [{"index": 0, "relevance_score": 0.9}], "padding": "x" * 200})
+
+    with pytest.raises(RerankerError, match="too large"):
+        await _reranker(handler).rerank("q", ["a passage"])
 
 
 @pytest.mark.asyncio
@@ -342,14 +357,14 @@ def test_cleartext_to_any_other_host_names_no_service_and_says_so_once_with_the_
     monkeypatch, caplog, host, key,
 ) -> None:
     from app.modules.reranker.factory import standard_reranker
-    from tests.support.log_capture import assert_not_logged
+    from tests.support.log_capture import assert_not_logged, logged_line
 
     _name(monkeypatch, f"http://user:pw-never-logged@{host}:8080{_SECRET_PATH}", key)
     with caplog.at_level("WARNING"):
         assert standard_reranker(object()) is None
         assert standard_reranker(object()) is None
-    [line] = caplog.records
-    assert host in line.getMessage() and "https://" in line.getMessage()
+    assert len(caplog.records) == 1
+    logged_line(caplog.records, logging.WARNING, host, "https://")
     assert_not_logged(caplog.records, _KEY, "tok-never-logged", "pw-never-logged", "/v2/rerank")
 
 
