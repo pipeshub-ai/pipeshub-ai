@@ -73,17 +73,40 @@ def _backup_may_read(backup: psycopg.Connection, org: str) -> None:
         raise Refused(f"the backup login may not read {org} (kernel.backup_allows): its rows cannot be checked or exported")
 
 
+_RULE_ROW = "SELECT oid::int, xmin::text, prosrc FROM pg_proc WHERE oid = 'kernel.backup_allows(text)'::regprocedure"
+_RULE_REPLACED = "the backup read rule (kernel.backup_allows) was replaced while the backup login read; run it again"
+
+
 @contextmanager
-def _backup_snapshot(backup: psycopg.Connection, org: str) -> Iterator[None]:
+def _rule_unchanged(migrate: psycopg.Connection) -> Iterator[tuple]:
+    """The backup read rule's pg_proc row, read before and after the reads made inside; a replacement in between is refused, also
+    when those reads refused for a reason of their own (it may be the replacement's). Every query finds the function through the
+    catalog as last committed, whatever its transaction's snapshot, while a SELECT on pg_proc inside a REPEATABLE READ transaction
+    sees that snapshot's row: so the row is read on the migrate connection, autocommit, a fresh snapshot each time."""
+    rule = migrate.execute(_RULE_ROW).fetchone()
+    try:
+        yield rule
+    except Refused as exc:
+        if migrate.execute(_RULE_ROW).fetchone() != rule:
+            raise Refused(_RULE_REPLACED) from exc
+        raise
+    if migrate.execute(_RULE_ROW).fetchone() != rule:
+        raise Refused(_RULE_REPLACED)
+
+
+@contextmanager
+def _backup_snapshot(migrate: psycopg.Connection, backup: psycopg.Connection, org: str) -> Iterator[None]:
     """One REPEATABLE READ, READ ONLY snapshot of the backup login in which it may read ``org``: the check and the reads made inside
-    see the same rows, so a body that reads a table cannot deny the org between them and make its rows look absent."""
-    with backup.transaction():
+    see the same rows, so a body that reads a table cannot deny the org between them and make its rows look absent, and the rule
+    they ran under is the one checked (a replacement during them is refused)."""
+    with _rule_unchanged(migrate), backup.transaction():
         backup.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         _backup_may_read(backup, org)
         yield
 
 
 WINDOW_LOCK = "pipeshub:restore_window"
+_WINDOW_BUSY = "another load, sequences or close is running on this window; run it again when it has finished"
 
 
 @contextmanager
@@ -94,7 +117,7 @@ def _window_step(migrate: psycopg.Connection) -> Iterator[None]:
     if migrate.execute("SELECT pg_backend_pid()").fetchone()[0] != migrate.info.backend_pid:
         raise Refused("PG_MIGRATE_URL points at a connection pooler; use the direct address")
     if not migrate.execute("SELECT pg_try_advisory_lock(hashtext(%s))", (WINDOW_LOCK,)).fetchone()[0]:
-        raise Refused("another load, sequences or close is running on this window; run it again when it has finished")
+        raise Refused(_WINDOW_BUSY)
     unlock = ("SELECT pg_advisory_unlock(hashtext(%s))", (WINDOW_LOCK,))
     try:
         yield
@@ -132,7 +155,7 @@ def open_window(admin: psycopg.Connection, migrate: psycopg.Connection, backup: 
         rels = migrate.execute(
             "SELECT g.rel::text, n.nspname, c.relname FROM kernel.rls_registry g JOIN pg_class c ON c.oid = g.rel "
             "JOIN pg_namespace n ON n.oid = c.relnamespace WHERE g.class NOT IN ('global', 'internal') ORDER BY 1").fetchall()
-        with _backup_snapshot(backup, org):                 # the check again, with every emptiness probe
+        with _backup_snapshot(migrate, backup, org):        # the check again, with every emptiness probe
             for rel, schema, name in rels:
                 # identifiers composed with psycopg.sql.Identifier; values are parameters
                 # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
@@ -164,7 +187,7 @@ def restore_sequences(migrate: psycopg.Connection, backup: psycopg.Connection) -
         if window is None:
             raise Refused("no restore window is open")
         done = []
-        with _backup_snapshot(backup, window[0]):     # the restored org's rows are all read, or nothing is set
+        with _backup_snapshot(migrate, backup, window[0]):     # the restored org's rows are all read, or nothing is set
             for seq, seq_schema, seq_name, rel_schema, rel_name, col, is_global in owned:
                 # a global table has no row security, so the migrator reads all of it; the backup login may be denied it
                 # identifiers composed with psycopg.sql.Identifier; values are parameters
@@ -216,7 +239,7 @@ def export_org(migrate: psycopg.Connection, backup: psycopg.Connection, org: str
         for t in ready:
             del deps[t]
     # one snapshot for every table: derived rows (counters, term frequencies) must agree with the rows they are derived from
-    with _backup_snapshot(backup, org):
+    with _backup_snapshot(migrate, backup, org):
         if not any(backup.execute(sql.SQL("SELECT 1 FROM {} WHERE org_id = %s LIMIT 1").format(sql.SQL(t)), (org,)).fetchone() for t in ordered):
             raise Refused(f"{org} has no rows in any table; nothing to export")
         directory.mkdir(parents=True, exist_ok=True)
@@ -233,24 +256,18 @@ def export_org(migrate: psycopg.Connection, backup: psycopg.Connection, org: str
     return ordered
 
 
-_RULE_ROW = "SELECT xmin::text, prosrc FROM pg_proc WHERE oid = 'kernel.backup_allows(text)'::regprocedure"
-
-
 def sole_org(migrate: psycopg.Connection, backup: psycopg.Connection) -> str:
     """The one org that has rows in any registered org-scoped table. Refuses when there is none or more than one, and while the
     backup read rule is not its default (kernel_0026's body, which admits every org): an org a narrowed rule hides would look
     absent, so what the backup login sees is not every org that has rows."""
-    rule = backup.execute(_RULE_ROW).fetchone()
-    if rule[1].strip() != "SELECT true":
-        raise Refused("the backup read rule (kernel.backup_allows) is not the default, so an org it hides would look absent; pass --org")
     found: set[str] = set()
-    for (rel,) in migrate.execute("SELECT rel::text FROM kernel.rls_registry WHERE class NOT IN ('global', 'internal') ORDER BY 1").fetchall():
-        found |= {r[0] for r in backup.execute(sql.SQL("SELECT DISTINCT org_id FROM {} LIMIT 2").format(sql.SQL(rel))).fetchall()}
-        if len(found) > 1:
-            raise Refused(f"more than one org has rows ({', '.join(sorted(found))}); pass --org")
-    # each read saw the function as committed then (catalog lookups ignore the transaction snapshot): a new row means it changed
-    if backup.execute(_RULE_ROW).fetchone() != rule:
-        raise Refused("the backup read rule (kernel.backup_allows) was replaced while the orgs were listed; run it again")
+    with _rule_unchanged(migrate) as rule:
+        if rule[2].strip() != "SELECT true":
+            raise Refused("the backup read rule (kernel.backup_allows) is not the default, so an org it hides would look absent; pass --org")
+        for (rel,) in migrate.execute("SELECT rel::text FROM kernel.rls_registry WHERE class NOT IN ('global', 'internal') ORDER BY 1").fetchall():
+            found |= {r[0] for r in backup.execute(sql.SQL("SELECT DISTINCT org_id FROM {} LIMIT 2").format(sql.SQL(rel))).fetchall()}
+            if len(found) > 1:
+                raise Refused(f"more than one org has rows ({', '.join(sorted(found))}); pass --org")
     if not found:
         raise Refused("no org has rows; pass --org")
     return next(iter(found))
@@ -275,10 +292,14 @@ def org_in_files(directory: Path) -> str:
 
 
 @contextmanager
-def _loading(migrate: psycopg.Connection) -> Iterator[None]:
-    """A load step, under the window's lock until its rows have committed. Rows loaded after `sequences` may hold ids above what
-    it set: its marker is cleared before any row is written, so `close` refuses until it runs again."""
-    with _window_step(migrate):
+def _loading(restore: psycopg.Connection, migrate: psycopg.Connection) -> Iterator[None]:
+    """A load step: one restore transaction holding the window's lock as a transaction lock, so the lock lasts until the rows
+    commit or roll back, whatever happens to the migrate session (it conflicts with the session lock of `sequences` and `close`).
+    Rows loaded after `sequences` may hold ids above what it set: its mark is cleared once the lock is held and before any row is
+    written, so `close` refuses until it runs again."""
+    with restore.transaction():
+        if not restore.execute("SELECT pg_try_advisory_xact_lock(hashtext(%s))", (WINDOW_LOCK,)).fetchone()[0]:
+            raise Refused(_WINDOW_BUSY)
         if migrate.execute("UPDATE kernel.restore_window SET sequences_restored = false RETURNING org").fetchone() is None:
             raise Refused("no restore window is open")
         yield
@@ -298,7 +319,7 @@ def restore_rows(restore: psycopg.Connection, migrate: psycopg.Connection, org: 
     cols = sql.SQL(", ").join(map(sql.Identifier, columns))
     stmt = sql.SQL("INSERT INTO {} ({}) OVERRIDING SYSTEM VALUE VALUES ({})").format(
         sql.SQL(table), cols, sql.SQL(", ").join(sql.Placeholder() * len(columns)))
-    with _loading(migrate), restore.transaction(), restore.cursor() as cur:
+    with _loading(restore, migrate), restore.cursor() as cur:
         if rows:
             cur.executemany(stmt, rows)
     return len(rows)
@@ -319,7 +340,7 @@ def load_org(restore: psycopg.Connection, migrate: psycopg.Connection, org: str,
         at = columns.index("org_id")
         if foreign := sorted({r[at] or "" for r in files[table][1] if r[at] != org}):
             raise Refused(f"{table}: rows belong to other orgs ({foreign}); nothing was inserted")
-    with _loading(migrate), restore.transaction():
+    with _loading(restore, migrate):
         return {table: restore_rows(restore, migrate, org, table, columns, rows) for table, (columns, rows) in files.items()}
 
 

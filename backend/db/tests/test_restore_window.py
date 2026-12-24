@@ -349,6 +349,45 @@ def test_sequences_that_overlap_a_load_are_refused_so_close_waits_for_a_later_ru
     restore_window.close_window(admin, migrate)
 
 
+def test_a_load_keeps_the_window_lock_when_its_migrate_session_is_lost(conns, tmp_path, monkeypatch):
+    """The load's lock lives in its restore transaction, so a migrate session that ends mid-load does not let a `sequences` run
+    read the data before the load's rows commit. The migrate backend is terminated inside the load, after its insert."""
+    org_db, admin, migrate, backup = conns
+    (tmp_path / "order.txt").write_text("kt.docs\n")
+    (tmp_path / "kt.docs.csv").write_text(f"org_id,id,title\n{NEW_ORG},k1,t\n")
+    restore_window.open_window(admin, migrate, backup, NEW_ORG, PASSWORD, hours=1)
+    real, overlapped, failed = restore_window.restore_rows, [], []
+    lost = psycopg.connect(host="127.0.0.1", port=org_db.cluster.port, user="pipeshub_migrate", dbname=org_db.name, autocommit=True)
+
+    def mid_load(*args):
+        n = real(*args)                                          # inserted, not committed
+        pid = lost.info.backend_pid
+        admin.execute("SELECT pg_terminate_backend(%s)", (pid,))
+        for _ in range(100):                                     # gone, with every session lock it held
+            if not admin.execute("SELECT 1 FROM pg_stat_activity WHERE pid = %s", (pid,)).fetchone():
+                break
+            time.sleep(0.05)
+        try:
+            overlapped.append(restore_window.restore_sequences(migrate, backup))
+        except restore_window.Refused as exc:
+            overlapped.append(str(exc))
+        return n
+    monkeypatch.setattr(restore_window, "restore_rows", mid_load)
+    try:
+        with as_restore(org_db) as r:
+            restore_window.load_org(r, lost, NEW_ORG, tmp_path, {"kt.docs"})
+    except psycopg.OperationalError as exc:                      # the lost session's own statements
+        failed.append(exc)
+    finally:
+        lost.close()
+    assert "another load, sequences or close" in str(overlapped[0])
+    assert admin.execute("SELECT count(*) FROM kt.docs WHERE org_id = %s", (NEW_ORG,)).fetchone()[0] == 1 and not failed
+    with pytest.raises(restore_window.Refused, match="sequences have not been restored"):
+        restore_window.close_window(admin, migrate)
+    restore_window.restore_sequences(migrate, backup)
+    restore_window.close_window(admin, migrate)
+
+
 def test_the_window_steps_refuse_a_pooled_migrate_connection(conns):
     """The steps' lock is a session lock, which a transaction pooler would not keep: through PgBouncer the server session is not
     the one the client was told about, so the step is refused."""

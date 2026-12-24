@@ -759,6 +759,56 @@ def test_sole_org_refuses_when_the_backup_read_rule_is_replaced_while_it_lists_o
             backup_body("SELECT true")
 
 
+@pytest.mark.parametrize("body", ["SELECT false", "SELECT true"])        # hides the org, and the same body again
+@pytest.mark.parametrize("step", ["open", "export", "sequences"])
+def test_a_backup_snapshot_refuses_when_the_read_rule_is_replaced_during_it(db, tmp_path, step, body):
+    """open, export and sequences read as the backup login in one REPEATABLE READ snapshot. A replacement of the rule committed
+    inside it is used by its later reads (policies reach the function through the catalog, not the snapshot), and a pg_proc
+    SELECT inside it would still see the old row; so the rule's row is read outside the snapshot, before and after, and a change
+    is refused before anything is recorded. The replacement is injected right after the snapshot's own access check."""
+    cluster, name = db
+    assert run_migrate(cluster.url(name, MIGRATE)).returncode == 0
+    mine = "a" * 24
+    with connect(cluster, name) as su, connect(cluster, name, MIGRATE) as migrate, connect(cluster, name, "pipeshub_backup") as backup:
+        def backup_body(body: str) -> None:
+            su.execute("SET ROLE pipeshub_owner")
+            su.execute(f"CREATE OR REPLACE FUNCTION kernel.backup_allows(p_org text) RETURNS boolean LANGUAGE sql STABLE AS $fn$ {body} $fn$")
+            su.execute("RESET ROLE")
+
+        class ReplacedInSnapshot:
+            def __init__(self, at: int) -> None:
+                self.at = at
+
+            def __getattr__(self, attr: str) -> object:
+                return getattr(backup, attr)
+
+            def execute(self, query, *args):
+                cur = backup.execute(query, *args)
+                if isinstance(query, str) and query.startswith("SELECT kernel.backup_allows("):
+                    self.at -= 1
+                    if self.at == 0:
+                        backup_body(body)
+                return cur
+
+        try:
+            if step == "sequences":
+                restore_window.open_window(su, migrate, backup, mine, "pw-" + "x" * 20, hours=1)
+                with pytest.raises(restore_window.Refused, match="was replaced while"):
+                    restore_window.restore_sequences(migrate, ReplacedInSnapshot(1))
+                assert migrate.execute("SELECT sequences_restored FROM kernel.restore_window").fetchone() == (False,)
+            else:
+                su.execute("INSERT INTO graph.nodes (org_id, coll, id, doc) VALUES (%s, 'records', 'r1', '{}')", (mine,))
+                with pytest.raises(restore_window.Refused, match="was replaced while"):
+                    if step == "open":           # its first access check runs before the snapshot, its second inside
+                        restore_window.open_window(su, migrate, ReplacedInSnapshot(2), mine, "pw-" + "x" * 20, hours=1)
+                    else:
+                        restore_window.export_org(migrate, ReplacedInSnapshot(1), mine, tmp_path)
+                assert not (tmp_path / "order.txt").exists()
+        finally:
+            backup_body("SELECT true")
+            restore_window.close_window(su, migrate, abandon=True)
+
+
 def test_the_backup_read_rule_downgrades_to_the_open_policy_and_back(db):
     """The downgrade gives the backup login back what it read before the rule, even where a narrowed rule had taken the global
     tables' SELECT and nothing re-granted it: every global table is secured again from its registry row."""
