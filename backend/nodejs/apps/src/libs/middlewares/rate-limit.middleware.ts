@@ -140,7 +140,7 @@ const SERVED_OUTSIDE_PAGES =
   /^\/(?:api|v1|mcp|\.well-known|auth\.md)(?:\/|$)|^\/mcp-servers\/oauth\/client-metadata\.json$/i;
 
 /** A page of the web app or one of its files: refused by the limiter, a reload would show the refusal's JSON as the page. */
-const isWebAppFile = (req: Request): boolean =>
+export const isWebAppFile = (req: Request): boolean =>
   (req.method === 'GET' || req.method === 'HEAD') &&
   !SERVED_OUTSIDE_PAGES.test(req.path);
 

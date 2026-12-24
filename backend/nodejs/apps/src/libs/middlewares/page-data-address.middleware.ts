@@ -1,4 +1,5 @@
 import type { RequestHandler } from 'express';
+import { isWebAppFile } from './rate-limit.middleware';
 
 const PAGE_DATA = /\/index\.txt$/;
 
@@ -13,9 +14,11 @@ const PAGE_DATA = /\/index\.txt$/;
  */
 export function pageForItsDataAddress(): RequestHandler {
   return (req, res, next) => {
-    if (!PAGE_DATA.test(req.path)) return next();
+    if (!isWebAppFile(req) || !PAGE_DATA.test(req.path)) return next();
     res.vary('Accept');
     if (!req.headers.accept?.includes('text/html')) return next();
+    // A cache that ignores Vary would answer the router's request with this.
+    res.set('Cache-Control', 'no-store');
     // Relative, so whatever the path says (`//elsewhere/index.txt`), it stays on this origin.
     const query = req.url.indexOf('?');
     res.redirect(`./${query < 0 ? '' : req.url.slice(query)}`);

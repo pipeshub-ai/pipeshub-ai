@@ -18,16 +18,17 @@ describe('pageForItsDataAddress', () => {
   let dir: string
   let server: http.Server
 
-  const get = (url: string, accept?: string): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: string }> =>
+  const get = (url: string, accept?: string, method = 'GET'): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: string }> =>
     new Promise((resolve, reject) => {
       const { port } = server.address() as AddressInfo
       http
-        .get({ host: '127.0.0.1', port, path: url, headers: accept === undefined ? {} : { Accept: accept } }, (res) => {
+        .request({ host: '127.0.0.1', port, path: url, method, headers: accept === undefined ? {} : { Accept: accept } }, (res) => {
           let body = ''
           res.on('data', (part: Buffer) => (body += part.toString()))
           res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body }))
         })
         .on('error', reject)
+        .end()
     })
 
   before(async () => {
@@ -71,6 +72,24 @@ describe('pageForItsDataAddress', () => {
       expect(answer.body).to.equal('1:"$Sreact.fragment"')
       expect(answer.headers.vary).to.equal('Accept')
     }
+  })
+
+  it('is kept by no cache', async () => {
+    expect((await get('/login/index.txt', OPENS)).headers['cache-control']).to.equal('no-store')
+    expect((await get('/login/index.txt', FETCHES)).headers['cache-control']).to.equal('public, max-age=0')
+  })
+
+  it('leaves an API address to the API', async () => {
+    for (const address of ['/api/v1/document/index.txt', '/mcp/index.txt', '/.well-known/index.txt']) {
+      const answer = await get(address, OPENS)
+      expect(answer.status, address).to.equal(404)
+      expect(answer.headers.vary, address).to.equal(undefined)
+    }
+  })
+
+  it('answers GET and HEAD only', async () => {
+    expect((await get('/login/index.txt', OPENS, 'HEAD')).status).to.equal(302)
+    for (const method of ['POST', 'PUT', 'DELETE']) expect((await get('/login/index.txt', OPENS, method)).status, method).to.equal(404)
   })
 
   it('never leads to another site', async () => {
