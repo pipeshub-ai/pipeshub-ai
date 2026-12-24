@@ -441,12 +441,14 @@ logfile = {tmp_path}/pgb.log
 """)
     p = subprocess.Popen([pgb, str(tmp_path / "pgb.ini")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
-        for _ in range(200):
+        for _ in range(600):
             try:
                 psycopg.connect(host="127.0.0.1", port=port, user=users[0], dbname=name).close()
                 break
             except psycopg.Error:
                 time.sleep(0.1)
+        else:
+            raise AssertionError(f"pgbouncer did not start: {(tmp_path / 'pgb.log').read_text() if (tmp_path / 'pgb.log').exists() else ''}")
         yield port
     finally:
         p.terminate()
