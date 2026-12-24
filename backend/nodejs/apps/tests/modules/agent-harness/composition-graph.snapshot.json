@@ -15139,11 +15139,13 @@
      "deps": {
       "class": "Object",
       "controlPlane": "ControlPlaneUserEraser",
+      "conversationOwners": "Object",
       "costs": "Object",
       "engineChoices": "fake:codingEnginePreferences",
       "jobs": "MongoPrincipalErasureJobs",
       "logger": "fake:logger",
       "orgSteps": "ImmediateOrgErasureSteps",
+      "ownerWorkspaces": "WorkspaceService",
       "recorder": "SessionParticipantJournal",
       "transaction": "function",
       "unsent": "null"

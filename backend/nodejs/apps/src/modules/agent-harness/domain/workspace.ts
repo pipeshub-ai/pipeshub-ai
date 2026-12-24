@@ -1,4 +1,7 @@
-import type { ErrorCodeOf } from '../contracts/generated/ext/pipeshub/errors';
+import {
+  ERROR_CODES,
+  type ErrorCodeOf,
+} from '../contracts/generated/ext/pipeshub/errors';
 import { createHash } from 'node:crypto';
 import { SealContext } from './data-protection';
 import type { TurnRole } from './session-roles';
@@ -79,6 +82,13 @@ export class WorkspaceError extends Error {
     this.name = 'WorkspaceError';
   }
 }
+
+/**
+ * Shown as is: a 4xx's words reach the person (the new owner, until the root tree's manifests, fork and skill heads and
+ * write leases are deleted; the sealed objects and the session key stay).
+ */
+export const WORKSPACE_OWNER_CHANGING_MESSAGE =
+  ERROR_CODES.WORKSPACE_OWNER_CHANGING.nextAction.text;
 
 const invalid = (message: string): WorkspaceError =>
   new WorkspaceError('WORKSPACE_INVALID_CHANGE', message);
@@ -400,8 +410,22 @@ export const workspaceInSession = (
   return workspaceId === root || workspaceId.startsWith(`${root}:`);
 };
 
+/** Who wrote a session root's head when a change of owner retired or reopened it, never a run. */
+export const RETIRED_ROOT_HOLDER = 'owner-change';
+
 const FORK = ':fork:';
 const PRINCIPAL = ':p:';
+
+/**
+ * Whether the workspace is the session's root or one under it that is no participant's own (`ws:{sessionId}:p:*`):
+ * the tree a change of the session's owner retires.
+ */
+export const workspaceInRootTree = (
+  workspaceId: string,
+  sessionId: string,
+): boolean =>
+  workspaceInSession(workspaceId, sessionId) &&
+  !workspaceId.startsWith(`${sessionWorkspaceId(sessionId)}${PRINCIPAL}`);
 
 /** Whose runs a workspace serves: a run's actor, and whether they are a collaborator in its session. */
 export interface WorkspacePrincipal {
@@ -433,9 +457,9 @@ const ownWorkspaceId = (principal: WorkspacePrincipal): string =>
 
 /**
  * Whether the principal's root runs work in a workspace of their own: a collaborator's, and a run whose host pinned
- * its history (a group chat turn), the owner's too. The session's is its first owner's: after the chat's owner
- * changed it holds files fetched under the previous owner's access, which today's loop (no session workspace) shows
- * nobody (F3).
+ * its history (a group chat turn), the owner's too. When the chat's owner changes, the session's is retired until
+ * the manifests, heads and write leases of its tree are deleted, and then reached only by the new owner
+ * (`WorkspaceHeadRecord.retired`, `principal`). The sealed file objects and the session's key are not deleted.
  */
 const worksInOwn = (principal: WorkspacePrincipal): boolean =>
   principal.sessionRole === 'collaborator' ||
