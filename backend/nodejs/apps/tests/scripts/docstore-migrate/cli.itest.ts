@@ -642,6 +642,134 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         expect((await storeEpoch()).backend).to.equal('mongo');
       });
 
+      describe('held before the flip, as its own process', () => {
+        const runRow = async (gen = 2): Promise<string> =>
+          String((await stack.admin((c) => c.query("INSERT INTO platform.jobs (kind, status, progress) VALUES ('store_migration', 'running', jsonb_build_object('gen', $1::int)) RETURNING id", [gen]))).rows[0].id);
+        /** `cutover --hold-before-flip` as a process with its standard input a pipe: its stderr events as they come, its code and report at the end. */
+        const held = (runJob: string, extra: string[] = []) => {
+          const child = spawn(
+            process.execPath,
+            // FLAGS ends with its --grace, which `extra` may set instead
+            ['-r', 'ts-node/register/transpile-only', '-r', 'reflect-metadata', 'src/scripts/docstore-migrate.ts', 'cutover', ...(extra.includes('--grace') ? FLAGS.slice(0, -2) : FLAGS), '--hold-before-flip', '--run-job', runJob, ...extra],
+            { env: { ...env, ...ONLINE, TS_NODE_PROJECT: 'tsconfig.test.json', TS_NODE_TRANSPILE_ONLY: '1' }, stdio: ['pipe', 'pipe', 'pipe'] },
+          );
+          let out = '';
+          let err = '';
+          child.stdout!.on('data', (d) => void (out += String(d)));
+          child.stderr!.on('data', (d) => void (err += String(d)));
+          const ended = new Promise<{ code: number | null; out: any; err: string }>((r) => child.once('close', (code) => r({ code, out: out ? JSON.parse(out) : null, err })));
+          const until = async (ok: () => Promise<boolean> | boolean, what: string): Promise<void> => {
+            for (let i = 0; i < 1200; i++) {
+              if (await ok()) return;
+              if (child.exitCode !== null) throw new Error(`the cut ended before ${what}: ${err.slice(-800)}`);
+              await new Promise((r) => setTimeout(r, 50));
+            }
+            throw new Error(`no ${what}`);
+          };
+          return { child, ended, held: () => until(() => err.includes('"event":"held"'), 'the held event') , until };
+        };
+        const ready = async (): Promise<string> => {
+          expect((await run(['migrate', '--online'], ONLINE)).code).to.equal(0);
+          return runRow();
+        };
+
+        it('`flip ID GEN` flips and exits 0, with the report on stdout', async () => {
+          const id = await ready();
+          const c = held(id);
+          await c.held();
+          expect(await fence(), 'frozen while held').to.equal('readonly');
+          c.child.stdin!.write(`flip ${id} 2\n`);
+          const r = await c.ended;
+          expect(r.code, r.err.slice(-800)).to.equal(0);
+          expect(r.out).to.include({ ok: true, stage: 'done' });
+          expect(await fence()).to.equal('retired');
+          expect((await storeEpoch()).backend).to.equal('postgres');
+        });
+
+        it('while held, unfreeze from another process refuses (exit 1); the end of the input then gives MongoDB back and exits 75', async () => {
+          const id = await ready();
+          const c = held(id);
+          await c.held();
+          const u = await run(['unfreeze'], ONLINE);
+          expect(u.code).to.equal(1);
+          expect(u.out.message).to.match(/a cut-over is held on this store/);
+          expect(await fence()).to.equal('readonly');
+          c.child.stdin!.end();
+          const r = await c.ended;
+          expect(r.code, r.err.slice(-800)).to.equal(75);
+          expect(r.out).to.include({ ok: false, stage: 'hold', aborted: true, resumable: true });
+          expect(await fence()).to.equal('active');
+          expect((await storeEpoch()).backend).to.equal('mongo');
+        });
+
+        it('an `abort` line gives MongoDB back and exits 1', async () => {
+          const id = await ready();
+          const c = held(id);
+          await c.held();
+          c.child.stdin!.write('abort\n');
+          const r = await c.ended;
+          expect(r.code, r.err.slice(-800)).to.equal(1);
+          expect(r.out).to.include({ ok: false, stage: 'hold', aborted: true });
+          expect(await fence()).to.equal('active');
+        });
+
+        it('SIGTERM after the freeze and before the final verify gives MongoDB back and exits 75', async () => {
+          const id = await ready();
+          // a long grace after F4, so that the signal comes before F5
+          const c = held(id, ['--grace', '3']);
+          await c.until(async () => (await fence()) === 'readonly', 'the freeze');
+          c.child.kill('SIGTERM');
+          const r = await c.ended;
+          expect(r.code, r.err.slice(-800)).to.equal(75);
+          expect(r.out).to.include({ ok: false, aborted: true, resumable: true });
+          expect(['F5', 'F6', 'F7'], r.out.message).to.include(r.out.stage);
+          expect(r.out.message).to.match(/got SIGTERM/);
+          expect(await fence()).to.equal('active');
+          expect((await storeEpoch()).backend).to.equal('mongo');
+        });
+
+        it('SIGTERM between the flip line and the flip commit gives MongoDB back and exits 75', async () => {
+          const id = await ready();
+          const c = held(id, ['--fail-at', 'pause-before-flip']);
+          await c.held();
+          c.child.stdin!.write(`flip ${id} 2\n`);
+          // the flip line is read at once; the hook then waits 3 s just before the flip transaction
+          await new Promise((r) => setTimeout(r, 1000));
+          c.child.kill('SIGTERM');
+          const r = await c.ended;
+          expect(r.code, r.err.slice(-800)).to.equal(75);
+          expect(r.out).to.include({ ok: false, stage: 'F8', aborted: true, resumable: true });
+          expect(await fence()).to.equal('active');
+          expect((await storeEpoch()).backend).to.equal('mongo');
+        });
+
+        it('SIGTERM after the flip committed is not an abort: the cut finishes and exits 0', async () => {
+          const id = await ready();
+          const c = held(id, ['--fail-at', 'pause-after-flip']);
+          await c.held();
+          c.child.stdin!.write(`flip ${id} 2\n`);
+          await c.until(async () => (await storeEpoch()).backend === 'postgres', 'the flip');
+          c.child.kill('SIGTERM');
+          const r = await c.ended;
+          expect(r.code, r.err.slice(-800)).to.equal(0);
+          expect(r.out).to.include({ ok: true, stage: 'done' });
+          expect(await fence()).to.equal('retired');
+        });
+
+        it('unfreeze needs no PostgreSQL when no PostgreSQL address is set', async () => {
+          await mongo.client.db(DB).collection<any>('docstore_fence').updateOne({ _id: 'fence' }, { $set: { mode: 'readonly', epoch: 1, at: new Date() } }, { upsert: true });
+          const u = await run(['unfreeze'], { PG_MIGRATE_URL: '', PG_IMPORT_URL: '', PG_NODE_URL: '' });
+          expect(u.code).to.equal(0);
+          expect(u.out).to.include({ ok: true, changed: true, fence: 'active' });
+        });
+
+        it('the hold refuses a pooled connection: through a transaction pooler the session lock would mean nothing', async () => {
+          const pooled = stack.cluster.url('migrate_cli', 'pipeshub_migrate', stack.bouncer.port);
+          const e = await run(['unfreeze'], { PG_MIGRATE_URL: pooled }).then(() => null, (x: unknown) => x);
+          expect(String(e)).to.match(/PG_MIGRATE_URL must be a direct address to PostgreSQL, not a transaction pooler/);
+        });
+      });
+
       it('the follower raises the lag alarm; and when its resume token has fallen out of the oplog it starts again and compares everything', async () => {
         expect((await run(['follow', 'start'])).code).to.equal(0);
         expect((await run(['bulk'])).code).to.equal(0);

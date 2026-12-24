@@ -181,6 +181,10 @@ describe('flags the command line does not have, and words that do not go togethe
         ['cutover', '--hold-before-flip', '--run-job', '0'],
         ['cutover', '--hold-before-flip', '--run-job', '1.5'],
         ['cutover', '--hold-before-flip', '--run-job', 'abc'],
+        // past 2^31-1 ms a Node timer fires at once: a budget that large would be no budget
+        ['cutover', '--max-freeze', '2147484'],
+        ['rollback', '--online', '--max-freeze', '2147484'],
+        ['cutover', '--grace', '2147484'],
       ])
         expect(await runCli(argv, {}), argv.join(' ')).to.equal(2)
     } finally {

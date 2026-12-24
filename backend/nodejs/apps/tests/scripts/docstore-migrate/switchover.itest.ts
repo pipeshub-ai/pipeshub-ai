@@ -11,7 +11,8 @@ import { readMongoFence } from '../../../src/scripts/docstore-migrate/fence';
 import { migrateOffline } from '../../../src/scripts/docstore-migrate/offline';
 import { CutoverOptions, cutover, onlineStart, onlineVerify, precheck, verifyConverge } from '../../../src/scripts/docstore-migrate/online';
 import { JobState } from '../../../src/scripts/docstore-migrate/state';
-import { RUN_KIND, unlessHeld } from '../../../src/scripts/docstore-migrate/hold';
+import { Client } from 'pg';
+import { K_DOCS_HOLD, RUN_KIND, takeDocsHold, unlessHeld } from '../../../src/scripts/docstore-migrate/hold';
 import { contentDocs } from './fixtures/content';
 import { conversationDocs } from './fixtures/conversation';
 import { ADMIN_A, ORG_A, identityDocs } from './fixtures/identity';
@@ -478,11 +479,70 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
           let ran = false;
           expect(await unlessHeld(w.rt, async () => (ran = true))).to.deep.equal({ held: true });
           expect(ran).to.equal(false);
+          const second = await cut({ hold: { runJob: id, input: new PassThrough() } });
+          expect(second, 'a second held cut-over').to.include({ ok: false, stage: 'fence' });
           expect(await mode()).to.equal('readonly');
           input.write('abort\n');
         });
         expect(r).to.include({ aborted: true });
         expect(await mode()).to.equal('active');
+      });
+
+      it('a held cut refuses before the freeze while another process holds the store, and changes nothing', async () => {
+        const id = await runRow();
+        const other = await takeDocsHold(w.rt);
+        expect(other, 'the test holds the store').to.not.equal(null);
+        try {
+          const { r, acted } = await heldCut(id, async () => undefined);
+          expect(acted, 'never held').to.equal(false);
+          expect(r, r.message).to.include({ ok: false, stage: 'hold' });
+          expect(r.message).to.match(/another cut-over is held on this store; nothing was changed/);
+          expect(r.aborted, 'refused, not aborted: an abort would unfreeze under the other cut').to.equal(undefined);
+          expect(r.steps.map((s) => s.step), 'it neither drained nor froze').to.deep.equal(['F0 precheck']);
+          expect(await mode()).to.equal('active');
+        } finally {
+          await other?.end();
+        }
+      });
+
+      it('losing the hold connection while held gives MongoDB back, reports, and can be started again', async () => {
+        const id = await runRow();
+        const epoch = (await store()).epoch;
+        const { r, acted } = await heldCut(id, async () => {
+          const killed = await sql("SELECT pg_terminate_backend(pid) AS t FROM pg_stat_activity WHERE application_name = 'docstore-migrate hold'");
+          expect(killed, 'one hold session').to.deep.equal([{ t: true }]);
+        });
+        expect(acted, 'the cut was held').to.equal(true);
+        expect(r, r.message).to.include({ ok: false, stage: 'hold', aborted: true, resumable: true });
+        expect(r.message).to.match(/the hold lock was lost/).and.to.contain('MongoDB is the store and writable again');
+        expect(await mode()).to.equal('active');
+        expect(await store()).to.include({ backend: 'mongo', readonly: true, epoch });
+        expect(await lockFree()).to.equal(true);
+      });
+
+      it('the hold is let go only after MongoDB is unfrozen: a process waiting for it never finds MongoDB frozen', async () => {
+        const id = await runRow();
+        const admin = w.mongo.client.db('admin');
+        let seen: string | undefined;
+        try {
+          const { r } = await heldCut(id, async (input) => {
+            // the abort's unfreeze (the cut's next update) answers only after 1.5 s: a hold let go before it is seen in that time
+            await admin.command({ configureFailPoint: 'failCommand', mode: { times: 1 }, data: { failCommands: ['update'], blockConnection: true, blockTimeMS: 1500, appName: 'docstore-migrate' } });
+            const waiter = new Client({ connectionString: w.rt.cfg.pgMigrateUrl, options: '-c statement_timeout=60000' });
+            await waiter.connect();
+            try {
+              const got = waiter.query('SELECT pg_advisory_lock($1)', [K_DOCS_HOLD]).then(async () => void (seen = await mode()));
+              input.write('abort\n');
+              await got;
+            } finally {
+              await waiter.end();
+            }
+          });
+          expect(r, r.message).to.include({ ok: false, stage: 'hold', aborted: true });
+        } finally {
+          await admin.command({ configureFailPoint: 'failCommand', mode: 'off' });
+        }
+        expect(seen, 'the fence when the hold became free').to.equal('active');
       });
 
       it('a write that reaches MongoDB while the cut is held fails the freeze check of the flip (regression guard)', async () => {

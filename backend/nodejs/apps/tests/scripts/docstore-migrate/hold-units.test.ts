@@ -1,7 +1,9 @@
 import 'reflect-metadata'
 import { expect } from 'chai'
+import { createServer, Socket } from 'node:net'
 import { PassThrough } from 'node:stream'
-import { readWord, waitForWord } from '../../../src/scripts/docstore-migrate/hold'
+import { Stop, readWord, takeDocsHold, trapSignals, waitForWord } from '../../../src/scripts/docstore-migrate/hold'
+import type { MigrationRuntime } from '../../../src/scripts/docstore-migrate/runtime'
 
 describe('docstore-migrate: the words of a held cut-over', () => {
   it('only an exact `flip <run job> <generation>` is a flip', () => {
@@ -12,29 +14,72 @@ describe('docstore-migrate: the words of a held cut-over', () => {
     expect(readWord('abort')).to.deep.equal({ kind: 'abort', why: 'the caller asked to abort', resumable: false })
   })
 
-  it('the first line is read; the end of the input and a signal are aborts to start again; the budget is not', async () => {
+  it('the first line is read; the end of the input and a stop are aborts to start again; the budget is not', async () => {
     const line = new PassThrough()
     const first = waitForWord(line, 5000)
     line.write('flip 4 2\nabort\n')
     expect(await first).to.deep.equal({ kind: 'flip', runJob: '4', gen: '2' })
+
+    const split = new PassThrough()
+    const joined = waitForWord(split, 5000)
+    split.write('fli')
+    split.write('p 4 2\r')
+    split.write('\n')
+    expect(await joined, 'a line split across writes, ended by CRLF').to.deep.equal({ kind: 'flip', runJob: '4', gen: '2' })
 
     const ended = new PassThrough()
     const eof = waitForWord(ended, 5000)
     ended.end()
     expect(await eof).to.include({ kind: 'abort', resumable: true })
 
-    const before = process.listenerCount('SIGTERM')
-    const beforeInt = process.listenerCount('SIGINT')
-    const signalled = waitForWord(new PassThrough(), 5000)
-    expect(process.listenerCount('SIGTERM')).to.equal(before + 1)
-    process.emit('SIGTERM', 'SIGTERM')
-    expect(await signalled).to.deep.include({ kind: 'abort', resumable: true, why: 'the cut was held and got SIGTERM' })
-    expect(process.listenerCount('SIGTERM'), 'the handler is gone after the wait').to.equal(before)
-    expect(process.listenerCount('SIGINT')).to.equal(beforeInt)
+    const stop = new Stop()
+    const stopped = waitForWord(new PassThrough(), 5000, stop)
+    stop.trip('the cut was held and got SIGTERM')
+    stop.trip('a later reason is not kept')
+    expect(await stopped).to.deep.equal({ kind: 'abort', resumable: true, why: 'the cut was held and got SIGTERM' })
+    expect(await waitForWord(new PassThrough(), 5000, stop), 'a stop that already fired ends the wait at once').to.deep.include({ resumable: true })
 
     const t0 = Date.now()
     expect(await waitForWord(new PassThrough(), 50)).to.deep.include({ kind: 'abort', resumable: false, why: 'the freeze budget was used up while the cut was held' })
     expect(Date.now() - t0).to.be.lessThan(2000)
     expect(await waitForWord(new PassThrough(), -5)).to.deep.include({ kind: 'abort', resumable: false })
+  })
+
+  it('a last line without its newline is not a flip: a writer that died mid-line is the end of the input', async () => {
+    const cut = new PassThrough()
+    const w = waitForWord(cut, 5000)
+    cut.end('flip 4 2')
+    expect(await w).to.deep.include({ kind: 'abort', resumable: true, why: 'the input ended while the cut was held' })
+  })
+
+  it('SIGINT and SIGTERM trip the stop until the trap is taken off, and a second signal does not end the process', () => {
+    const before = [process.listenerCount('SIGTERM'), process.listenerCount('SIGINT')]
+    const stop = new Stop()
+    const off = trapSignals(stop)
+    expect([process.listenerCount('SIGTERM'), process.listenerCount('SIGINT')]).to.deep.equal([before[0] + 1, before[1] + 1])
+    process.emit('SIGTERM', 'SIGTERM')
+    process.emit('SIGINT', 'SIGINT')
+    expect(stop.word).to.deep.equal({ kind: 'abort', resumable: true, why: 'the cut was held and got SIGTERM' })
+    expect(process.listenerCount('SIGTERM'), 'still trapped after the first signal').to.equal(before[0] + 1)
+    off()
+    expect([process.listenerCount('SIGTERM'), process.listenerCount('SIGINT')]).to.deep.equal(before)
+  })
+
+  it('the hold connection gives up on a server that never answers instead of waiting for the OS', async function () {
+    this.timeout(30_000)
+    const sockets: Socket[] = []
+    const silent = createServer((s) => void sockets.push(s))
+    await new Promise<void>((r) => silent.listen(0, '127.0.0.1', r))
+    const port = (silent.address() as { port: number }).port
+    try {
+      const rt = { cfg: { pgMigrateUrl: `postgres://nobody@127.0.0.1:${port}/none` } } as unknown as MigrationRuntime
+      const t0 = Date.now()
+      const e = await takeDocsHold(rt).then(() => null, (x: unknown) => x)
+      expect(e, 'the connect was refused').to.be.instanceOf(Error)
+      expect(Date.now() - t0).to.be.lessThan(20_000)
+    } finally {
+      for (const s of sockets) s.destroy()
+      await new Promise((r) => silent.close(r))
+    }
   })
 })
