@@ -2,8 +2,10 @@
 
 import asyncio
 import logging
+import sys
 import threading
 import time
+from types import CodeType
 
 import pytest
 
@@ -13,7 +15,9 @@ from app.utils.loop_lag_monitor import (
     loop_held_seconds,
     loop_lag_monitor_from_env,
 )
+from tests.support.blocked_on_lock import POLL_S, STILL_POLLS
 from tests.support.loop_clock import holdable_loop_time
+from tests.support.settle import SETTLE_S
 
 
 class _Clock:
@@ -115,6 +119,81 @@ def test_a_stalled_loop_logs_what_its_thread_is_executing_once(logger, caplog) -
     assert "has not run for 2.5s" in warnings[0]
     assert "stuck_in_a_blocking_call" in warnings[0]
     assert monitor.stats()["stalls_with_stack"] == 1
+
+
+def _wait_until_blocked_in(thread: threading.Thread, code: CodeType) -> None:
+    deadline = time.monotonic() + SETTLE_S
+    last, still = None, 0
+    while time.monotonic() < deadline:
+        frame = sys._current_frames().get(thread.ident or 0)
+        here = frame.f_lineno if frame is not None and frame.f_code is code else None
+        # The same line on many polls: blocked there, not passing through.
+        still = still + 1 if here is not None and here == last else 0
+        last = here
+        if still >= STILL_POLLS:
+            return
+        time.sleep(POLL_S)
+    pytest.fail(f"the thread never blocked in {code.co_qualname}")
+
+
+def test_a_stall_line_says_where_the_other_threads_are(logger, caplog, monkeypatch) -> None:
+    # Threads other tests left running must not push this one's off the list.
+    monkeypatch.setattr(loop_lag_monitor, "_OTHER_THREADS", 1000)
+    clock = _Clock()
+    monitor = LoopLagMonitor(logger, "worker", interval=0.5, stack_after=2.0, clock=clock)
+    release = threading.Event()
+    held = threading.Lock()
+    held.acquire()
+
+    def the_loop() -> None:
+        release.wait(SETTLE_S)
+
+    def busy_elsewhere() -> None:
+        held.acquire()
+
+    def waiting_for_work() -> None:
+        release.wait(SETTLE_S)
+
+    loop_thread = threading.Thread(target=the_loop, daemon=True)
+    busy = threading.Thread(target=busy_elsewhere, name="source-connector-id", daemon=True)
+    idle = threading.Thread(target=waiting_for_work, daemon=True)
+    threads = (loop_thread, busy, idle)
+    for thread in threads:
+        thread.start()
+    try:
+        _wait_until_blocked_in(loop_thread, threading.Condition.wait.__code__)
+        _wait_until_blocked_in(busy, busy_elsewhere.__code__)
+        _wait_until_blocked_in(idle, threading.Condition.wait.__code__)
+        monitor._loop_thread_id = loop_thread.ident
+        monitor._last_tick = clock.now
+        clock.now += 3.0
+        with caplog.at_level(logging.WARNING, logger=logger.name):
+            assert monitor.check_stalled() is True
+    finally:
+        release.set()
+        held.release()
+        for thread in threads:
+            thread.join(SETTLE_S)
+
+    (line,) = _warnings(caplog)
+    loop_stack, others = line.split("\nOther threads: ")
+    assert "the_loop" in loop_stack
+    assert "busy_elsewhere" not in loop_stack
+    assert f"{__file__}:" in others
+    assert "busy_elsewhere <- " in others
+    assert "the_loop" not in others
+    assert "waiting_for_work" not in others
+    # The thread that writes the line is not one of the others.
+    assert "check_stalled" not in others
+    assert "source-connector-id" not in line
+
+
+def test_the_other_threads_listed_are_capped(monkeypatch) -> None:
+    monkeypatch.setattr(loop_lag_monitor, "_OTHER_THREADS", 2)
+    text = loop_lag_monitor._describe_threads([sys._getframe()] * 3)
+    heading, *lines = text.split("\n")
+    assert heading == "Other threads: 3 not idle, 0 idle; first 2 shown"
+    assert len(lines) == 2
 
 
 @pytest.mark.asyncio
