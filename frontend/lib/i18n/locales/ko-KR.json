@@ -4740,6 +4740,8 @@
           "pruned": "사이트에서 사라져 {{count}}개 삭제됨",
           "sitemapUrls": "사이트맵에서 {{count}}개 발견",
           "resumed": "완료되지 않은 동기화를 이어서 진행함",
+          "versionTimesPending": "버전 날짜: {{count, number}}개 대기 중",
+          "versionTimesEta": "버전 날짜: {{count, number}}개 대기 중, 약 {{days, number(style: unit; unit: day; unitDisplay: long)}} 남음",
           "lastSyncedWithOutcome": "{{time}} ({{outcome}})"
         }
       },
@@ -7793,6 +7795,10 @@
       "version": "버전",
       "createdAt": "생성 일시",
       "updatedAt": "업데이트 일시",
+      "versionDate": "버전 날짜",
+      "documentDate": "문서 날짜",
+      "statedByUser": "사용자가 지정",
+      "statedByApp": "앱에서 지정",
       "collection": "컬렉션",
       "permissions": "권한",
       "noPermissions": "할당된 권한 없음",

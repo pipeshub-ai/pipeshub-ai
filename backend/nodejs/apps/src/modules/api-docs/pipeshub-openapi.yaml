@@ -1018,7 +1018,7 @@ components:
         features:
           type: array
           items: { type: string }
-          description: What the license turns on. A key with no `features` list at all gets its plan's (`permissionSync` and `sso` for every plan today); a key that has the list, a special deal, gets exactly what it names, so an empty list turns nothing on.
+          description: What the license turns on. A key with no `features` list at all gets its plan's (`permissionSync`, `sso` and `liveUpdates` for every plan today); a key that has the list, a special deal, gets exactly what it names, so an empty list turns nothing on.
         url: { type: string, nullable: true }
         notForProduction:
           type: boolean
@@ -10630,6 +10630,33 @@ components:
           type: integer
           format: int64
           description: Source last modified timestamp (from connector)
+        sourceVersionTimestamp:
+          type: integer
+          format: int64
+          nullable: true
+          description: |
+            When the source system saved the content version this record holds: a
+            file version, a revision, a commit, or an object's content write, in
+            epoch milliseconds. Present only while it is known for the content the
+            record holds now; absent when the source keeps no such time or it has not
+            been read yet for this content.
+        statedDocumentDate:
+          type: string
+          format: date
+          nullable: true
+          description: |
+            Knowledge-base uploads only: a calendar day the uploader stated for the
+            document, as YYYY-MM-DD. Stored as the epoch milliseconds of 00:00 UTC of
+            that day and formatted here in UTC, so it is the same day in every time
+            zone. A statement, not a time the source recorded. Absent when no date was
+            stated.
+        statedDocumentDateVia:
+          type: string
+          nullable: true
+          enum: [user, app, null]
+          description: |
+            How statedDocumentDate was stated: `user` through a person's session or
+            personal access token, `app` through an app or service token.
         processingStartedAt:
           type: integer
           format: int64
@@ -10930,6 +10957,33 @@ components:
               description: |
                 With sourceTimestampOrigin `content`: what had set the upload's
                 values (`upload` or `file`).
+            sourceVersionTimestamp:
+              type: integer
+              format: int64
+              nullable: true
+              description: |
+                When the source system saved the content version this record holds: a
+                file version, a revision, a commit, or an object's content write, in
+                epoch milliseconds. Present only while it is known for the content the
+                record holds now; absent when the source keeps no such time or it has not
+                been read yet for this content.
+            statedDocumentDate:
+              type: string
+              format: date
+              nullable: true
+              description: |
+                Knowledge-base uploads only: a calendar day the uploader stated for the
+                document, as YYYY-MM-DD. Stored as the epoch milliseconds of 00:00 UTC of
+                that day and formatted here in UTC, so it is the same day in every time
+                zone. A statement, not a time the source recorded. Absent when no date was
+                stated.
+            statedDocumentDateVia:
+              type: string
+              nullable: true
+              enum: [user, app, null]
+              description: |
+                How statedDocumentDate was stated: `user` through a person's session or
+                personal access token, `app` through an app or service token.
             connectorId:
               type: string
             connectorName:
@@ -67609,9 +67663,12 @@ paths:
       summary: Create agent conversation with streaming response
       description: |
         Start a new conversation with the specified agent and stream the AI
-        response as Server-Sent Events (SSE). The first user message is saved
-        and forwarded to the upstream agent backend; subsequent tokens, tool
-        calls, and lifecycle events are emitted on the open SSE connection.
+        response as Server-Sent Events (SSE). The caller's access to the agent
+        is checked first; a refusal is a JSON error before the stream opens
+        and saves no conversation or message.
+        Then the first user message is saved and forwarded to the upstream
+        agent backend; subsequent tokens, tool calls, and lifecycle events are
+        emitted on the open SSE connection.
 
         AG-UI is the sole wire protocol. The request must include
         `chatMode`; see `AgentStreamSSEEvent` for the event vocabulary. The
@@ -67642,10 +67699,16 @@ paths:
       responses:
         '200':
           description: |
-            SSE stream (text/event-stream). The conversation is saved and
-            announced (`CUSTOM` `conversation_created`) before the agent is
-            looked up, so an unknown `agentKey` or any later failure still
-            answers 200 and ends the stream with a `RUN_ERROR` frame.
+            SSE stream (text/event-stream). Checks run before the stream opens
+            and save no conversation or message: an `agentKey` the caller may
+            not use is a 404, and an agent check that cannot be answered is a
+            503. Once the stream
+            opens, the conversation is saved and announced (`CUSTOM`
+            `conversation_created`), so any later failure still answers 200 and
+            ends the stream with a `RUN_ERROR` frame. Saving the conversation
+            can itself fail after the stream opens: that stream ends with
+            `RUN_ERROR` and has no `conversation_created` frame, so only that
+            frame says a conversation was saved.
           content:
             text/event-stream:
               schema:
@@ -67681,7 +67744,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Where the agent harness serves the chat, no agent with this key is one the caller may use ("Agent not found") (`HTTP_NOT_FOUND`). Returned before the SSE stream opens.
+          description: No agent with this key is one the caller may use ("Agent not found"; a missing agent and one the caller cannot see answer alike, and no conversation is created) (`HTTP_NOT_FOUND`). Returned before the SSE stream opens.
           content:
             application/json:
               schema:
@@ -67698,6 +67761,9 @@ paths:
           description: |
             The server is shutting down and starts no new answers. Retry after the
             `Retry-After` seconds; another server takes the request.
+            Also returned, without `Retry-After`, when the agent's access check
+            cannot be answered: no conversation or message is saved, so the
+            request can be sent again.
           headers:
             Retry-After:
               schema:
@@ -69881,6 +69947,10 @@ paths:
 
         **How a turn runs**
 
+        0. The caller's access to the agent is checked. A refusal (404, or
+           503 when the agent check cannot be
+           answered) saves no conversation or message and sends no
+           `X-Conversation-Id`.
         1. The user's message is saved (in its own short transaction on a
            replica set).
         2. The AI backend runs the same agent-loop pipeline as the `/stream`
@@ -69978,11 +70048,12 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: |
-            The AI backend has no agent with this key
-            or the caller has no access to it (an agent not shared with a
-            member is not a 403):
-            that turn fails after the user message is saved, the conversation is
-            kept with status `Failed`, and `X-Conversation-Id` names it.
+            No agent with this key is one the caller may use (an agent not shared
+            with a member is not a 403, and a missing agent answers alike). It is
+            refused before a conversation is saved, so none is created. An agent
+            removed while the turn runs fails it after the user message is saved:
+            the conversation is kept with status `Failed`, and
+            `X-Conversation-Id` names it.
           headers:
             X-Conversation-Id:
               $ref: '#/components/headers/X-Conversation-Id'
@@ -70077,6 +70148,9 @@ paths:
             starting). The conversation is marked `Failed`; that save is best
             effort, so if it fails the conversation keeps its previous status.
             Sending the message again may repeat work the AI service had started.
+            When the agent's access check cannot be answered, the request is
+            refused before a conversation is saved: none is created, no
+            `X-Conversation-Id` is sent, and it can be sent again.
             The same status, with `Retry-After`, while the server is shutting
             down: it starts no new answers, and another server takes the request
             after that many seconds.
