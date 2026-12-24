@@ -49,6 +49,8 @@ export interface SourcesGiven {
    * does.
    */
   tooMany?: true;
+  /** A memory reached the run of one of those answers, or it can't say (`SourcesRead.memories`). */
+  memories?: true;
   /** False when the run was given a source these do not name: the answer is then unconfirmed for every reader. */
   complete: boolean;
 }
@@ -188,6 +190,9 @@ export function joinSourcesGiven(
     ...(cut && { readCut: true as const }),
     ...(allNamed && (cut || !complete) && { allNamed: true as const }),
     ...(tooMany && { tooMany }),
+    ...(all.some((part) => part.memories === true) && {
+      memories: true as const,
+    }),
     complete,
   };
 }
@@ -266,6 +271,7 @@ export function parseSourcesGiven(value: unknown): SourcesGiven | undefined {
     ...(given.allNamed === true && { allNamed: true as const }),
     ...(given.tooMany === true &&
       given.complete !== true && { tooMany: true as const }),
+    ...(given.memories === true && { memories: true as const }),
     complete: given.complete === true,
   };
 }
@@ -307,6 +313,7 @@ export function withSourcesLeft(
         !left.complete ||
         (left.urls ?? []).length > 0) && { readCut: true as const }),
       ...(left.allNamed === true && { allNamed: true as const }),
+      ...(left.memories === true && { memories: true as const }),
       complete: true,
     },
   ]);

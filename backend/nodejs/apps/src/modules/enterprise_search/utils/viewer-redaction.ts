@@ -3384,10 +3384,18 @@ export const sourcesGivenBy = async (
     const part: Required<
       Omit<
         SourcesGiven,
-        'readCut' | 'allNamed' | 'tooMany' | 'asAgents' | 'unopened'
+        | 'readCut'
+        | 'allNamed'
+        | 'tooMany'
+        | 'asAgents'
+        | 'unopened'
+        | 'memories'
       >
     > &
-      Pick<SourcesGiven, 'readCut' | 'allNamed' | 'tooMany' | 'asAgents'> = {
+      Pick<
+        SourcesGiven,
+        'readCut' | 'allNamed' | 'tooMany' | 'asAgents' | 'memories'
+      > = {
       recordIds: [],
       urls: [],
       picked: [],
@@ -3454,6 +3462,7 @@ export const sourcesGivenBy = async (
     );
     if (asAgents.length > 0) part.asAgents = asAgents;
     if (!namesAllItRead(m) || hasUnnamedResults(m)) part.readCut = true;
+    if (reachedByMemory(m)) part.memories = true;
     const read = parseSourcesRead((m as { sourcesRead?: unknown }).sourcesRead);
     if (read !== undefined) {
       const ids = read.recordIds.filter(
@@ -3598,9 +3607,34 @@ const WORDS: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * Whether a memory reached an answer's run, or that of an earlier answer it was given. No list of sources names a
+ * memory, so such an answer is not judged by its lists alone.
+ */
+export const reachedByMemory = (row: object): boolean => {
+  const m = row as {
+    label?: unknown;
+    sourcesRead?: unknown;
+    sourcesGiven?: unknown;
+  };
+  if (
+    parseSourcesRead(m.sourcesRead)?.memories === true ||
+    parseSourcesGiven(m.sourcesGiven)?.memories === true
+  )
+    return true;
+  // An answer from before its lists said so tells by its label, where it was read with it; an incomplete one names none.
+  if ((m.label ?? null) === null) return false;
+  const label = parseTurnLabel(m.label);
+  return (
+    label === null ||
+    (label.memories?.length ?? 0) > 0 ||
+    (!label.complete && (m.sourcesGiven ?? null) === null)
+  );
+};
+
+/**
  * Whether an answer's run was given what earlier turns' tools returned (`earlierResults`) and no whole list says what
  * those results came from (`sourcesGiven`): nothing then tells who may read it but its asker. With a whole list it is
- * judged by that list, as any answer is.
+ * judged by that list, as any answer is, unless a memory reached it (`reachedByMemory`).
  */
 export const hasUnnamedResults = (row: object): boolean => {
   const m = row as { earlierResults?: unknown; sourcesGiven?: unknown };
@@ -3609,7 +3643,8 @@ export const hasUnnamedResults = (row: object): boolean => {
   return (
     given?.complete !== true ||
     (given.readCut === true && given.allNamed !== true) ||
-    given.tooMany === true
+    given.tooMany === true ||
+    reachedByMemory(m)
   );
 };
 
