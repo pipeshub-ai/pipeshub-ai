@@ -43,6 +43,9 @@ _MAX_DEPTH = 20
 #: product limit. A record whose chain is longer gets no trail (the same answer whatever the chain holds).
 _MAX_HOPS = CONTAINMENT_MAX_DEPTH
 
+# The record-group ids a record's rendered trail shows, on its record entry next to ``location``.
+LOCATION_GROUP_IDS_KEY = "locationGroupIds"
+
 _TYPE_LABELS: dict[str, str] = {
     "app": "App ID",
     "recordGroup": "Record Group ID",
@@ -216,17 +219,24 @@ async def resolve_ancestor_locations(
     connection_limit: SelectionScope | None = None,
     trails_out: dict[str, list[Mapping[str, Any]]] | None = None,
     failed_out: set[str] | None = None,
+    shown_groups: dict[str, list[str]] | None = None,
 ) -> dict[str, str]:
     """Location strings for retrieved records: ``resolve_ancestor_trails`` rendered. ``trails_out``, when given,
     receives the shown segments too, so a caller that also displays the trail reads the graph once; ``failed_out``
-    receives the records whose trail could not be read (their string is the App-only soft-fail)."""
+    receives the records whose trail could not be read (their string is the App-only soft-fail); ``shown_groups``
+    receives the record groups each rendered trail shows, from its segments (never its text)."""
     trails = await resolve_ancestor_trails(
         record_ids, graph_provider=graph_provider, org_id=org_id, user_key=user_key,
         record_docs=record_docs, max_depth=max_depth, connection_limit=connection_limit, failed_out=failed_out,
     )
     if trails_out is not None:
         trails_out.update(trails)
-    return {rid: rendered for rid, trail in trails.items() if (rendered := render_trail(trail))}
+    result = {rid: rendered for rid, trail in trails.items() if (rendered := render_trail(trail))}
+    if shown_groups is not None:
+        shown_groups.update(
+            {rid: [s["id"] for s in trails[rid] if s.get("type") == "recordGroup" and s.get("id")] for rid in result}
+        )
+    return result
 
 
 def _named(trail: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
