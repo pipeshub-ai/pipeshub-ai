@@ -141,6 +141,14 @@ async def test_a_window_step_that_keeps_failing_thaws_before_it_blocks() -> None
     assert r.verbs("graph").count("drain") == MAX_TRIES and r.verbs()[-2:] == ["docs.thaw", "graph.thaw"]
 
 
+async def test_a_thaw_that_keeps_failing_blocks_after_its_tries() -> None:
+    r = Rig()
+    r.w.fault("graph", "drain", RuntimeError("the follower cannot catch up"))
+    r.w.fault("graph", "thaw", *[RuntimeError("the source will not take writes")] * 10)
+    assert await r.orch().drive(**ALL) is Outcome.NEEDS_OPERATOR
+    assert r.verbs("graph").count("thaw") == MAX_TRIES and r.row().blocked_at is S.FENCED
+
+
 async def test_a_flip_the_cut_over_keeps_refusing_counts_against_the_tries_and_blocks_thawed() -> None:
     r = Rig()
     r.w.fault("docs", "flip", *[r.w.refuse_flip] * 10)
