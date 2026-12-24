@@ -759,6 +759,9 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     const SEARCH = { ...step('knowledgegraph__search'), args: '{"query":"plans"}', resultPreview: 'found' }
     const OLD = { citations: [cite('rec-1')], parts: [SEARCH, TEXT] }
     const PLAIN = { sourcesRead: NONE, parts: [TEXT] }
+    /** As a failure, and an answer stopped while the model was still thinking, were stored. */
+    const FAILED = { messageType: 'error', content: 'Please try again', citations: [], parts: [] }
+    const STOPPED_EARLY = { status: 'stopped', content: '', citations: [], parts: [{ type: 'reasoning', content: 'Hm' }, { type: 'text', content: '' }] }
     const KEPT = { recordIds: ['rec-1'], readCut: true, olderText: true, complete: true }
     const opts = { ownerId: DANA }
     const given = (rows: Row[], told: Row[] = rows, who = DANA) => sourcesGivenBy(viewerOf(who, ORG), rows, told, opts)
@@ -810,6 +813,49 @@ describe('an answer is judged by the sources of the answers it was given', () =>
         expect(await hidden(CAROL, known, rows)).to.deep.equal([undefined, undefined])
       })
 
+      it(`a failure or a stopped answer in the chat does not close what follows (${store})`, async () => {
+        for (const [why, over] of Object.entries({
+          'a failure': FAILED,
+          'stopped while it was thinking': STOPPED_EARLY,
+          'stopped, with a source it cites': { status: 'stopped' },
+          'stopped, and read public pages only': { status: 'stopped', citations: [], parts: [step('web_search'), TEXT] },
+        })) {
+          for (const chat of [[...old(1), ...old(3, over)], [...old(1, over), ...old(3)]]) {
+            const rows = await followed(chat, 2)
+            expect(rows[5]!.sourcesGiven, why).to.deep.equal(KEPT)
+            expect(await hidden(CAROL, settled('rec-1'), rows), why).to.deep.equal([undefined, undefined, undefined, undefined])
+            // The source closed since: every answer that used it, and what was built on it, is hidden.
+            const closed = await hidden(CAROL, settled(), rows)
+            expect([closed[2], closed[3]], why).to.deep.equal([LOST, LOST])
+          }
+        }
+      })
+
+      it(`a failure hidden by its question's file does not close a follow-up that was not given the file's answer (${store})`, async () => {
+        const rows = [...old(1), ...old(3, FAILED)]
+        rows[2] = { ...rows[2]!, appliedFilters: { kb: [{ id: 'kb-1', name: 'Plans', nodeType: 'kb', mentioned: true }] } } as Row
+        const sourcesGiven = { ...KEPT }
+        const all = [...rows, ask(5), answer(6, { ...PLAIN, sourcesGiven })]
+        expect(await hidden(CAROL, settled('rec-1'), all)).to.deep.equal([undefined, LOST, undefined])
+        // An answer hidden the same way does.
+        const answered = [...rows.slice(0, 3), { ...rows[3]!, messageType: 'bot_response' } as Row, ...all.slice(4)]
+        expect(await hidden(CAROL, settled('rec-1'), answered)).to.deep.equal([undefined, LOST, UNCONFIRMED])
+        // The follow-up alone, and a page that starts after the first answer: the chat before it is read from the store.
+        const seen = async (chat: Row[], from: number) => {
+          const rowsBefore = async (_id: string, before: number, limit: number) => chat.filter((m) => (m.seq as number) < before).reverse().slice(0, limit)
+          const shown = await redactMessagesFor(appConfig, viewerOf(CAROL, ORG), chat.slice(from), ownerOf, { known: settled('rec-1'), rowsBefore, sessionId: ROOM })
+          return (shown.at(-1) as { answerHidden?: unknown }).answerHidden
+        }
+        for (const from of [0, 2, 5]) {
+          expect(await seen(all, from), `from ${from}`).to.equal(undefined)
+          expect(await seen(answered, from), `from ${from}`).to.deep.equal(UNCONFIRMED)
+        }
+        // A failure withheld from the asker's own model leaves nothing missing.
+        const failed = [...rows.slice(2), ...old(5)]
+        const told = await given(failed, [failed[0]!, { ...failed[1]!, content: '', answerHidden: LOST } as Row, ...failed.slice(2)])
+        expect(told).to.deep.equal(KEPT)
+      })
+
       it(`stays with its asker where the older answer does not name all it brought (${store})`, async () => {
         const nested = { type: 'sub_agent', runId: 'r', roleName: 'explorer', parts: [] }
         for (const [why, over] of Object.entries({
@@ -821,8 +867,12 @@ describe('an answer is judged by the sources of the answers it was given', () =>
           'a report on records it does not list': { parts: [step('knowledgegraph__find_records'), TEXT] },
           'a sub-agent without its steps': { parts: [nested, TEXT] },
           'no steps kept': { parts: [] },
-          stopped: { status: 'stopped' },
-          failed: { messageType: 'error' },
+          'stopped after a search it cites nothing of': { status: 'stopped', citations: [] },
+          'stopped, saved without its text': { status: 'stopped', parts: [SEARCH] },
+          'stopped before it wrote, after a search': { status: 'stopped', content: '', citations: [], parts: [SEARCH, { type: 'text', content: '' }] },
+          'stopped before it wrote, with a run of its own': { ...STOPPED_EARLY, runId: 'run-1' },
+          'failed after a search': { ...FAILED, parts: [SEARCH] },
+          'failed, with a run of its own': { ...FAILED, runId: 'run-1' },
           copied: { copied: true },
           'steps left out': { activityWithheld: true },
           'results it was given': { earlierResults: true },

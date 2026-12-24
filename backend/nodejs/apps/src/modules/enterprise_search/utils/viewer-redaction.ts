@@ -1692,7 +1692,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       else unread.push(i);
     }
     if (answerVerdict[i] !== null) {
-      anyHidden = true;
+      anyHidden ||= !gaveNothing(m);
       if (!ofAnother(m)) ownHidden = true;
     }
   });
@@ -1720,7 +1720,9 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       if (before === undefined) return true;
       isBuilt ||=
         answerVerdict[before] !== null &&
-        (repeatsOlder(m) || !ofAnother(messages[before] as M));
+        (repeatsOlder(m)
+          ? !gaveNothing(messages[before] as M)
+          : !ofAnother(messages[before] as M));
     }
     if (isBuilt) answerVerdict[i] = ANSWER_UNCONFIRMED;
     return false;
@@ -1943,7 +1945,13 @@ async function builtOnHidden(
       // Read back from the newest: the read ends once each of the list has a hidden answer before it.
       const hiddenAt: number[] = [];
       const ownHiddenAt: number[] = [];
-      const isBuilt = ({ m, seq }: { m: ViewerMessage; seq: number }) =>
+      const isBuilt = ({
+        m,
+        seq,
+      }: {
+        m: ViewerMessage;
+        seq: number;
+      }): boolean =>
         (byAny.has(m) ? hiddenAt : ownHiddenAt).some((at) => at < seq);
       let before = Math.max(...list.map(({ seq }) => seq));
       let carried: ViewerMessage[] = [];
@@ -1982,7 +1990,7 @@ async function builtOnHidden(
             isAnswer(row) &&
             (seen[i] as { answerHidden?: unknown }).answerHidden !== undefined
           ) {
-            hiddenAt.push(seqOf(row) ?? 0);
+            if (!gaveNothing(row)) hiddenAt.push(seqOf(row) ?? 0);
             if (ownerOf(row) === viewer.userId)
               ownHiddenAt.push(seqOf(row) ?? 0);
           }
@@ -2839,7 +2847,7 @@ export const sourcesGivenBy = async (
     if (m.messageType === 'user_query') questions.push(m);
     if (
       isAnswer(m)
-        ? !isTold.has(m)
+        ? !isTold.has(m) && !gaveNothing(m)
         : attachedIds(m).length > 0 && !told.has(idOfValue(m._id) ?? '')
     )
       givenAll = false;
@@ -2905,7 +2913,8 @@ export const sourcesGivenBy = async (
     }
     if (mine)
       part.recordIds.push(...readUnshown(m, brought, opts.agentChat === true));
-    if (!namesAllItRead(m) || hasUnnamedResults(m)) part.readCut = true;
+    if (!gaveNothing(m) && (!namesAllItRead(m) || hasUnnamedResults(m)))
+      part.readCut = true;
     const read = parseSourcesRead((m as { sourcesRead?: unknown }).sourcesRead);
     if (read !== undefined) {
       const ids = read.recordIds.filter(
@@ -3344,6 +3353,34 @@ export const broughtByAsker = (
   );
 
 /**
+ * Whether a later run was given nothing of an answer: a failure, or one stopped before it wrote anything, with no result
+ * of a step and no source. One that names its run may have more of it kept with that run.
+ */
+const gaveNothing = (m: ViewerMessage): boolean => {
+  return (
+    (m.messageType === 'error' ||
+      (m.messageType === 'bot_response' &&
+        (m as { status?: unknown }).status === 'stopped' &&
+        (m.content ?? '').trim() === '')) &&
+    (m.runId ?? null) === null &&
+    (m.citations ?? []).length === 0 &&
+    (m.referenceData ?? []).length === 0 &&
+    (m.parts ?? []).every(
+      (part) =>
+        part === null || part.type === 'text' || part.type === 'reasoning',
+    )
+  );
+};
+
+/**
+ * Whether a stopped answer from before runs kept what they read says as much as a finished one: its steps are here (one
+ * saved without its text kept only some of them), and it cites a source or none of them read a record.
+ */
+const stoppedAsWhole = (m: ViewerMessage): boolean =>
+  (m.parts ?? []).some((part) => part?.type === 'text') &&
+  ((m.citations ?? []).some((c) => c !== null) || !resultsUnlisted(m));
+
+/**
  * Whether an answer is from before runs kept what they read, and shows by what it names: it has no list, no label and no run,
  * its steps are here and none used what nothing names, and every citation and reference of its turn names what the
  * access check can be asked about. A later answer was then given its text and nothing else of it (`resultsUnlisted`).
@@ -3360,7 +3397,7 @@ const isOlderText = (
       (kept) => (kept ?? null) === null,
     ) &&
     m.messageType !== 'error' &&
-    row.status !== 'stopped' &&
+    (row.status !== 'stopped' || stoppedAsWhole(m)) &&
     row.copied !== true &&
     row.activityWithheld !== true &&
     row.earlierResults !== true &&

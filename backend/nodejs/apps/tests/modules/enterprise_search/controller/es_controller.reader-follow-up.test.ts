@@ -411,6 +411,22 @@ describe('a follow-up built on answers hidden from a reader, in a build whose an
         }
       })
 
+      it(`a failure or an answer that was stopped does not close what follows (${store})`, async () => {
+        const failed = [question('And now?'), { messageType: 'error', content: 'Please try again', contentFormat: 'MARKDOWN' }]
+        const thinking = { content: '', citations: [], status: 'stopped', parts: [{ type: 'reasoning', content: 'Look.' }, { type: 'text', content: '' }] }
+        for (const [what, turn] of Object.entries({ failed, stopped: stored(REC_OPEN, '', thinking) })) {
+          sinon.restore()
+          stubAccess()
+          stubChat([])
+          storeReads(await updated(absent, [...stored(REC_OPEN, 'On Tuesdays [1].'), ...turn, ...stored(REC_FIRST, 'At noon [1].')], 2))
+          for (const reader of [READER_A, READER_C]) {
+            expect((await contents(reader)).slice(-3), what).to.deep.equal(['At noon [1].', 'On Tuesdays.', 'On Tuesdays.'])
+            expect(await contents(reader, { page: '1', limit: '2' }), what).to.deep.equal(['On Tuesdays.'])
+          }
+          expect((await contents(READER_B)).slice(-3), what).to.deep.equal(['hidden', 'hidden', 'hidden'])
+        }
+      })
+
       it(`shows to a reader who sees that answer, turn after turn (${store})`, async () => {
         stubAccess()
         stubChat([])
