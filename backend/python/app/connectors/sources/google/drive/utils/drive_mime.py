@@ -166,7 +166,8 @@ def drive_content_changed(existing: object, metadata: dict) -> bool:
     ``headRevisionId`` wins over Drive's ``version`` field, matching what is
     stored as ``external_revision_id``. ``version`` is the comparison when
     ``headRevisionId`` is absent. A checksum change counts even if the revision
-    id did not move.
+    id did not move. Drive gives Docs, Sheets and Slides no checksum, while the
+    stored record has the one indexing worked out, so a missing one says nothing.
     """
     def _text(value: object) -> str | None:
         return value if isinstance(value, str) and value else None
@@ -176,5 +177,4 @@ def drive_content_changed(existing: object, metadata: dict) -> bool:
     if old_revision != new_revision:
         return True
     new_md5 = _text(metadata.get("md5Checksum"))
-    old_md5 = _text(getattr(existing, "md5_hash", None))
-    return bool(new_md5 or old_md5) and new_md5 != old_md5
+    return new_md5 is not None and new_md5 != _text(getattr(existing, "md5_hash", None))
