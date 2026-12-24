@@ -42,6 +42,13 @@ _KB = Connectors.KNOWLEDGE_BASE.value
 _ROLES = list(TEAM_GRANT_ROLES)
 _SORTS = {"name": 1, "createdAtTimestamp": 2, "updatedAtTimestamp": 3, "userRole": 4}
 
+_LIST_PERMISSIONS = f"""/* pipeshub:graph.list_kb_permissions */ SELECT e.from_coll, n.doc AS entity, e.doc AS grant_doc, {sql_is_project_files('k.doc')} AS project_files
+    FROM graph.edges e
+    JOIN graph.nodes k ON k.org_id = e.org_id AND k.coll = 'apps' AND k.id = e.to_id AND k.doc->>'type' = $3
+    JOIN graph.nodes n ON n.org_id = e.org_id AND n.coll = e.from_coll AND n.id = e.from_id
+    WHERE e.org_id = $1 AND e.coll = 'permission' AND e.to_coll = 'apps' AND e.to_id = $2 AND (e.from_coll <> 'users' OR n.doc->>'isActive' = 'true')
+    ORDER BY e.from_coll, e.from_id, e.ekey"""
+
 
 class KbMixin(PgBase):
     async def kb_exists(self, kb_id: str) -> bool:
@@ -162,7 +169,7 @@ class KbMixin(PgBase):
         org = current_org_id()
         if org_id != org:
             return []
-        _VALIDATOR.validate_edge_update("permission", {"role": role})
+        self._validator.validate_edge_update("permission", {"role": role})
         rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.set_project_files_team_level */ UPDATE graph.edges e SET doc = e.doc || $5::jsonb
             FROM graph.nodes k, graph.nodes t
             WHERE e.org_id = $1 AND e.coll = 'permission' AND e.from_coll = 'teams' AND e.from_id = ANY($2::text[]) AND e.to_coll = 'apps' AND e.to_id = $3 AND e.doc->>'type' = 'TEAM'
@@ -189,12 +196,7 @@ class KbMixin(PgBase):
         """Everyone with a grant on the knowledge base. A deleted user keeps their edges as an inactive node and is not listed. A failed read answers []."""
         org = current_org_id()
         try:
-            rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.list_kb_permissions */ SELECT e.from_coll, n.doc AS entity, e.doc AS grant_doc, """ + sql_is_project_files("k.doc") + """ AS project_files
-                FROM graph.edges e
-                JOIN graph.nodes k ON k.org_id = e.org_id AND k.coll = 'apps' AND k.id = e.to_id AND k.doc->>'type' = $3
-                JOIN graph.nodes n ON n.org_id = e.org_id AND n.coll = e.from_coll AND n.id = e.from_id
-                WHERE e.org_id = $1 AND e.coll = 'permission' AND e.to_coll = 'apps' AND e.to_id = $2 AND (e.from_coll <> 'users' OR n.doc->>'isActive' = 'true')
-                ORDER BY e.from_coll, e.from_id, e.ekey""", org, kb_id, _KB), transaction)
+            rows = await self._q(lambda tx: tx.fetch(_LIST_PERMISSIONS, org, kb_id, _KB), transaction)
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="list_kb_permissions")
             return []
