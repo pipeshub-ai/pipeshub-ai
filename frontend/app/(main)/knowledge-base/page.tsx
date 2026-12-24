@@ -3621,6 +3621,13 @@ function KnowledgeBasePageContent() {
           hasCollections={hasCollections}
           onRefresh={() => { void (showCollectionsListError ? fetchAppNodesCollections() : handleRefresh()); }}
           onCursorChange={(cursor, direction) => {
+            // A cursor carries the filters of the list it came from. While a list for other filters or another search is on its way, the
+            // arrows still hold the old list's cursors: following one would show unfiltered rows under the new filter.
+            const now = useKnowledgeBaseStore.getState();
+            const typed = isAllRecordsMode ? now.allRecordsSearchQuery : now.searchQuery;
+            const searched = isAllRecordsMode ? debouncedAllRecordsSearchQuery : debouncedSearchQuery;
+            const loading = isAllRecordsMode ? now.isLoadingAllRecordsTable : now.isLoadingTableData;
+            if (loading || (typed.length < 2 ? '' : typed) !== searched) return;
             if (!isAllRecordsMode) {
               setCollectionsCursor(cursor);
               return;

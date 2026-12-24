@@ -1038,6 +1038,24 @@ class ConfigurationService:
                 self.cache.pop(key, None)
         await self._publish_cache_invalidation(key)
 
+    async def delete_config_if_unchanged(self, key: str, snapshot: ConfigSnapshot) -> None:
+        """Delete ``key`` only if it still holds the bytes ``snapshot`` read (:meth:`read_config_for_update`); otherwise
+        raise ``ConfigConflict``, having deleted nothing. A snapshot of an absent key deletes nothing: a value stored
+        since was never read. A store that can't be reached raises ``ConfigStoreUnavailable`` (503)."""
+        check_key_name(key)
+        if not snapshot.raw:
+            return
+        try:
+            deleted = await self.store.compare_and_delete(key, bytes(snapshot.raw))
+        except ConfigStoreUnavailable:
+            raise
+        except ConnectionError as e:
+            raise ConfigStoreUnavailable.caused_by(key, e) from e
+        self._evict(key)
+        if not deleted:
+            raise ConfigConflict(key)
+        await self._publish_cache_invalidation(key)
+
     async def update_config(
         self,
         key: str,
