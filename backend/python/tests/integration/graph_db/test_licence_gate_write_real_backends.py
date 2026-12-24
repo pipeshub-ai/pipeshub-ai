@@ -278,7 +278,9 @@ async def test_the_limit_gives_the_creator_nothing_they_could_not_read_before(
 ) -> None:
     """m2 is bob's alone. Limited, alice reads what she read before and not m2. A connector limited while the limit still
     made it app-level is put right the same way (``set_model_under_limit``, from the startup sweep)."""
-    monkeypatch.setenv("ACL_SCOPE_FIELDS", "on")
+    from app.services.permissions.mode import graph_serves_scope_fields
+
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", True)
     await _source({"m1": (sync.alice, sync.bob), "m2": (sync.bob,), "m3": (sync.alice,)})(sync)
     before = await _readable(sync, sync.alice)
     assert before == {"m1", "m3"}
@@ -290,9 +292,20 @@ async def test_the_limit_gives_the_creator_nothing_they_could_not_read_before(
 
     await sync.graph.update_node(sync.connector_id, CollectionNames.APPS.value, {"permissionModel": "APP_LEVEL"})
     generation = structure_generation_of(await _app_doc(sync))
-    assert await sync.processor.set_model_under_limit(sync.connector_id, "CREATOR", PermissionModel.RECORD_LEVEL) is True
+    marked = AsyncMock(wraps=sync.graph.kh_scope_mark_changed)
+    drops = AsyncMock()
+    with patch.object(sync.graph, "kh_scope_mark_changed", marked), patch(
+        "app.connectors.core.base.data_processor.data_source_entities_processor.notify_connector_permissions_changed",
+        drops,
+    ):
+        assert await sync.processor.set_model_under_limit(sync.connector_id, "CREATOR", PermissionModel.RECORD_LEVEL) is True
     assert (await _app_doc(sync)).get("permissionModel") == "RECORD_LEVEL"
-    assert structure_generation_of(await _app_doc(sync)) > (generation or 0), "stamps computed before it are stale"
+    if graph_serves_scope_fields(sync.graph):
+        assert structure_generation_of(await _app_doc(sync)) == (generation or 0) + 1, "stamps computed before it are stale"
+    else:
+        assert structure_generation_of(await _app_doc(sync)) == generation, "no stamp graph (PostgreSQL): no generation"
+    marked.assert_awaited_once_with(sync.connector_id)
+    assert drops.await_count == 1
     assert await _readable(sync, sync.alice) == before
     assert await sync.processor.set_model_under_limit(sync.connector_id, "ORG", PermissionModel.APP_LEVEL) is False, "another limit"
     assert (await _app_doc(sync)).get("permissionModel") == "RECORD_LEVEL"
