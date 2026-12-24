@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.config.constants.arangodb import CollectionNames
+from app.services.graph_db.arango.arango_http_client import ArangoQueryError
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.common.org_scope import aql_user_in_org, cypher_user_in_org
 from app.services.graph_db.neo4j import neo4j_provider as neo4j_module
@@ -542,6 +543,24 @@ class TestARemovedAccountIsNoStub:
                 provider.commit_transaction.assert_not_called()
             assert provider._list_graph_users_by_email.await_count == 2
             assert provider.rollback_transaction.await_count == (2 if then == "changes again" else 1)
+
+        asyncio.run(_run())
+
+    @pytest.mark.parametrize("conflicts", [1, 2])
+    def test_a_write_conflict_with_another_writer_is_read_once_more_too(self, conflicts: int) -> None:
+        async def _run() -> None:
+            provider = ArangoHTTPProvider(logger=MagicMock(), config_service=MagicMock())
+            keep = {"id": "keep-key", "_key": "keep-key", "userId": "a" * 24}
+            stub = {"id": "stub-key", "userId": "google-99"}
+            conflict = ArangoQueryError("update", 409, '{"errorNum": 1200, "errorMessage": "write-write conflict"}')
+            absorb = [conflict] * conflicts + [None]
+            if conflicts == 1:
+                assert (await _run_apply(provider, keep=keep, peers=[stub], absorb_error=absorb))["mergedStubKeys"] == ["stub-key"]
+            else:
+                with pytest.raises(GraphUserEmailConflictError):
+                    await _run_apply(provider, keep=keep, peers=[stub], absorb_error=absorb)
+            assert provider._list_graph_users_by_email.await_count == 2
+            assert provider.rollback_transaction.await_count == conflicts
 
         asyncio.run(_run())
 

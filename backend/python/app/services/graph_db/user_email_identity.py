@@ -81,17 +81,25 @@ def reads_changed_peers_again(
     apply: Callable[[Any, str, str, str], Awaitable[dict | None]],
 ) -> Callable[[Any, str, str, str], Awaitable[dict | None]]:
     """For a store's ``apply_verified_user_email``: users of the address that changed meanwhile are read and judged once
-    more. When they change again it is a conflict: the address is not written while its holder is not known."""
+    more. When they change again it is a conflict: the address is not written while its holder is not known. A store that
+    reports the other writer as a write conflict means the same."""
+
+    def changed_meanwhile(self: Any, error: Exception) -> bool:  # noqa: ANN401
+        return isinstance(error, EmailPeerChangedError) or self.is_write_conflict(error)
 
     @functools.wraps(apply)
     async def wrapped(self: Any, user_id: str, org_id: str, email: str) -> dict | None:  # noqa: ANN401
         try:
             return await apply(self, user_id, org_id, email)
-        except EmailPeerChangedError:
+        except Exception as e:
+            if not changed_meanwhile(self, e):
+                raise
             self.logger.info("Another graph user of the address of user %s changed meanwhile; reading them again", user_id)
         try:
             return await apply(self, user_id, org_id, email)
-        except EmailPeerChangedError as e:
+        except Exception as e:
+            if not changed_meanwhile(self, e):
+                raise
             raise GraphUserEmailConflictError("Another graph user of the address keeps changing") from e
 
     return wrapped
