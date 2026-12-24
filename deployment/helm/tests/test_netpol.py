@@ -102,7 +102,8 @@ def write(docs: list[dict[str, Any]], directory: str) -> str:
 class ValuesDefault(unittest.TestCase):
     def test_no_shipped_values_file_turns_network_isolation_off_for_hardened(self) -> None:
         """Unset (null) follows `hardened`; only an operator's explicit false opts a hardened release out."""
-        for name in ("values.yaml", "values-eks.yaml", "values-cloud.yaml", "values-local.yaml"):
+        for name in ("values.yaml", "values-eks.yaml", "values-cloud.yaml", "values-local.yaml", "values-gke.yaml",
+                     "values-aks.yaml"):
             values = yaml.safe_load((CHART / name).read_text(encoding="utf-8")) or {}
             enabled = (values.get("networkPolicy") or {}).get("enabled")
             self.assertIn(enabled, (None, True), f"{name} turns network isolation off")
