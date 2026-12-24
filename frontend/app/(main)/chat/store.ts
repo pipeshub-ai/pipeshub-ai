@@ -1897,9 +1897,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
         } else {
           const apps = new Set(defaults.apps);
           const kb = new Set(defaults.kb);
+          // Beside a stand-in, a selected source that was not listed before either is closed for now, not dropped.
+          const closed = (id: string, listedBefore: string[]) => standIns.size > 0 && !listedBefore.includes(id);
           projectKnowledgeScope = {
-            apps: pick.apps.filter((id) => apps.has(id)),
-            kb: pick.kb.filter((id) => kb.has(id)),
+            apps: pick.apps.filter((id) => apps.has(id) || closed(id, before.apps)),
+            kb: pick.kb.filter((id) => kb.has(id) || closed(id, before.kb)),
             ...(keptStandIns.length ? { records: keptStandIns } : {}),
           };
         }

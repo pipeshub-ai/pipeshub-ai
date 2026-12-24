@@ -563,6 +563,21 @@ describe("a project with a source the person can't open", () => {
     expect(useChatStore.getState().projectKnowledgeScope?.records).toEqual([HIDDEN]);
   });
 
+  it('what was left on stays on when the project is read again while its access cannot be checked', () => {
+    open([]);
+    takeOff('kb-1');
+    for (let read = 0; read < 3; read += 1) open(['hidden-aaaa', 'hidden-bbbb'], { apps: [], kb: [] });
+    open([]);
+    expect(ask().filters).toEqual({ apps: ['app-1'], kb: [] });
+  });
+
+  it('a source the project dropped leaves the selection, also beside one that cannot be opened', () => {
+    open([HIDDEN], { apps: ['app-1', 'app-2'], kb: ['kb-1'] });
+    takeOff('kb-1');
+    open([HIDDEN]);
+    expect(ask().filters).toEqual({ apps: ['app-1'], kb: [] });
+  });
+
   it('a folder taken off stays off when a source opens, instead of the whole project coming back', () => {
     useChatStore.getState().setProjectScope(makeScope({ knowledgeDefaults: { ...BOTH, records: ['folder-1', 'folder-2', HIDDEN] } }));
     takeOff('folder-2');
