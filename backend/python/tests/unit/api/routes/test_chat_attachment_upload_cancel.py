@@ -541,7 +541,7 @@ class _Stores:
 
 
 def _carried(records: set[str]) -> Any:  # noqa: ANN401
-    async def lookup(_org_id: str, record_ids: list[str]) -> set[str]:
+    async def lookup(_org_id: str, record_ids: list[str], _uploaders: object) -> set[str]:
         return records & set(record_ids)
 
     return lookup
