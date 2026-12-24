@@ -25,18 +25,20 @@ export const requestScopeOf = (
     kept.length > 0 ||
     (nodes.length === 0 && !BELOW_APP_LISTS.some((key) => stored[key] != null));
   const filters: Record<string, unknown> = {};
+  // Stored with this question, so the next follow-up finds the people too: from `filters` alone they are not stored.
+  const appliedFilters: IAppliedFilters = {};
   for (const key of LISTS) {
-    const list = stored[key];
-    if (!chosen || list == null) continue;
-    filters[key] = list
-      .filter((node) => node.mentioned !== true)
-      .map((node) => node.id);
+    const list = stored[key]?.filter((node) => node.mentioned !== true);
+    if (!chosen || list === undefined) continue;
+    filters[key] = list.map((node) => node.id);
+    appliedFilters[key] = list;
   }
   if (stored.people?.length) {
     filters.people = stored.people.map(({ roles, ids }) => ({ roles, ids }));
+    appliedFilters.people = stored.people;
   }
   return {
-    ...(Object.keys(filters).length > 0 && { filters }),
+    ...(Object.keys(filters).length > 0 && { filters, appliedFilters }),
     ...turnDatesOf(stored),
   };
 };

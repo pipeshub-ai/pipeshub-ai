@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 import { expect } from 'chai';
 import { requestScopeOf, keepChatScopeForMcp } from '../../../../src/modules/enterprise_search/utils/mcp-chat-scope';
+import { storedScopeOf } from '../../../../src/modules/enterprise_search/utils/stored-scope';
 import { setConversationRepository } from '../../../../src/libs/repositories/conversation';
 import { runWithOrgContext } from '../../../../src/libs/context/orgContext';
 
@@ -27,7 +28,11 @@ describe('a chat continued by the MCP chat tool', () => {
     return { body: req.body, asked, error };
   };
   const scoped = { appliedFilters: { apps: [], kb: [node('kb-1')], records: [node('r-1')], createdAfter: '2026-01-01' } };
-  const SCOPE = { filters: { apps: [], kb: ['kb-1'], records: ['r-1'] }, createdAfter: '2026-01-01' };
+  const SCOPE = {
+    filters: { apps: [], kb: ['kb-1'], records: ['r-1'] },
+    appliedFilters: { apps: [], kb: [node('kb-1')], records: [node('r-1')] },
+    createdAfter: '2026-01-01',
+  };
 
   it("asks with the sources and dates of the caller's last question", async () => {
     const { body, asked } = await turn([scoped, { appliedFilters: { kb: [node('older')] } }]);
@@ -56,7 +61,7 @@ describe('a chat continued by the MCP chat tool', () => {
 
   it('dates sent with the follow-up win over the stored ones', async () => {
     const { body } = await turn([scoped], { query: 'next', createdAfter: '2026-06-01' });
-    expect(body).to.deep.equal({ query: 'next', filters: SCOPE.filters, createdAfter: '2026-06-01' });
+    expect(body).to.deep.equal({ query: 'next', ...SCOPE, createdAfter: '2026-06-01' });
   });
 
   it('leaves a question asked without sources, one that sends its own, and every other caller alone', async () => {
@@ -75,11 +80,19 @@ describe('a chat continued by the MCP chat tool', () => {
   });
 
   it('reads a stored scope as the page does when it opens the chat', () => {
-    expect(requestScopeOf({ kb: [node('a', false), node('named', true)] })).to.deep.equal({ filters: { kb: ['a'] } });
+    const filtersOf = (stored: Parameters<typeof requestScopeOf>[0]) => requestScopeOf(stored).filters;
+    expect(filtersOf({ kb: [node('a', false), node('named', true)] })).to.deep.equal({ kb: ['a'] });
     expect(requestScopeOf({ apps: [], kb: [node('named', true)] }), 'only named with @').to.deep.equal({});
-    expect(requestScopeOf({ apps: [], kb: [] }), 'every source switched off').to.deep.equal({ filters: { apps: [], kb: [] } });
+    expect(filtersOf({ apps: [], kb: [] }), 'every source switched off').to.deep.equal({ apps: [], kb: [] });
     expect(requestScopeOf({ apps: [], kb: [], records: [] }), 'a row from before missing lists were kept absent').to.deep.equal({});
-    expect(requestScopeOf({ people: [{ roles: ['author'], ids: ['p-1'], labels: ['A name'] }] }))
-      .to.deep.equal({ filters: { people: [{ roles: ['author'], ids: ['p-1'] }] } });
+    expect(filtersOf({ people: [{ roles: ['author'], ids: ['p-1'], labels: ['A name'] }] }))
+      .to.deep.equal({ people: [{ roles: ['author'], ids: ['p-1'] }] });
+  });
+
+  it('a second follow-up keeps what the first one kept, people and dates included', () => {
+    const stored = { kb: [node('kb-1'), node('named', true)], people: [{ roles: ['author'], ids: ['p-1'], labels: ['A name'] }], createdAfter: '2026-01-01' };
+    const first = requestScopeOf(stored);
+    expect(requestScopeOf(storedScopeOf(first)!)).to.deep.equal(first);
+    expect(first.filters).to.deep.equal({ kb: ['kb-1'], people: [{ roles: ['author'], ids: ['p-1'] }] });
   });
 });
