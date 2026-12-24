@@ -889,7 +889,7 @@ export function describeMemoryAdmissionContract(
 
       it('control, writer off: with the person\'s memory off in A, the proposal is refused and B is given nothing', async () => {
         const a = await send(alice);
-        await h.claim(a.run, 'worker-a');
+        const claimed = await h.claim(a.run, 'worker-a');
         memoryOff.add(alice);
         const refused = await memories
           .propose(orgId, a.run.runId, { content: CASES[0]!.fact, kind: 'fact', scope: 'user' })
@@ -899,6 +899,8 @@ export function describeMemoryAdmissionContract(
           );
         expect(refused).to.equal('MEMORY_WRITE_NOT_GRANTED');
         memoryOff.delete(alice);
+        // A ends with memory on again, so a pending row the refusal left behind would be settled and served.
+        await finish(claimed, cleanOf());
         expect(await askInB(CASES[0]!.ask)).to.deep.equal([]);
       });
 
@@ -909,6 +911,8 @@ export function describeMemoryAdmissionContract(
 
       it('control, A erased: once conversation A is deleted, B is given nothing it said', async () => {
         const a = await sayInA(CASES[0]!.fact);
+        const kept = await store.list(orgId, { runId: a.run.runId, limit: 10 });
+        expect(kept.map((m) => m.status), 'the fact was kept before the erase').to.deep.equal(['accepted']);
         const steps = createErasureSteps({
           runs: { runsOf: async () => [] },
           executions: {} as never,
