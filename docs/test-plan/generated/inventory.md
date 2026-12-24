@@ -5507,6 +5507,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `deployment/helm/tests/test_parsing_node_endpoint.py` deployment
 - `deployment/helm/tests/test_parsing_probes.py` deployment
 - `deployment/helm/tests/test_pdb.py` deployment
+- `deployment/helm/tests/test_platform_presets.py` deployment
 - `deployment/helm/tests/test_qdrant_seccomp_oci.py` deployment
 - `deployment/helm/tests/test_qdrant_vector_storage.py` deployment
 - `deployment/helm/tests/test_refuse_rename.py` deployment
