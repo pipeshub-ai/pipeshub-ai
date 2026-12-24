@@ -742,8 +742,8 @@ async function heldToken(store: LicenseStore): Promise<string> {
 }
 
 /**
- * Changes the seats; refused below the people already holding one. More seats are charged now; fewer start at the
- * next renewal (`renewalSeats`). Answers with the newest key to install.
+ * Changes the seats; a lower count is refused below the people already holding one. More seats are charged now; fewer
+ * start at the next renewal (`renewalSeats`). Answers with the newest key to install.
  */
 export async function changeSeats(
   store: LicenseStore,
@@ -752,7 +752,10 @@ export async function changeSeats(
 ): Promise<SubscriptionAnswer> {
   const { seats: count } = parse(z.object({ seats }), body);
   const key = await requireSubscriptionKey(store);
-  await refuseBelowPeople(count, peopleHoldingSeats);
+  // Keeping or adding seats is always let through: over their seats, that is how an admin takes a decrease back.
+  if (count < Number(key.license.seats)) {
+    await refuseBelowPeople(count, peopleHoldingSeats);
+  }
   return subscriptionOf(
     await call('POST', '/v1/subscription/seats', {
       bearer: bearerOf(key),

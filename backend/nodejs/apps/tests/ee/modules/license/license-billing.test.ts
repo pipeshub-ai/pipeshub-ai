@@ -937,6 +937,15 @@ describe('licence: trial, development key, purchase and renewal through the bill
       expect(calls).to.deep.equal([]);
     });
 
+    it('keeps the seats paid for, to take a decrease back, with more people here than seats', async () => {
+      await installed(signed());
+      replies['POST /v1/subscription/seats'] = subscriptionAnswer(signed());
+      await changeSeats(store, { seats: 25 }, async () => 30);
+      expect(calls.map((c) => c.body)).to.deep.equal([
+        { registrationToken: REGISTRATION_TOKEN, seats: 25 },
+      ]);
+    });
+
     it('passes on a declined pro-rata charge', async () => {
       await installed(signed());
       replies['POST /v1/subscription/seats'] = refusal(402, 'PAYMENT_FAILED');

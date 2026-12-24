@@ -46762,7 +46762,7 @@ paths:
         - Organizations
       summary: Change the subscription's seats
       description: |
-        Refused below the number of people already holding a seat. More seats: Stripe charges the pro-rata difference
+        A lower count is refused below the number of people already holding a seat. More seats: Stripe charges the pro-rata difference
         on the card on file now, and the new key is installed. Fewer: they start at the next renewal, with no credit
         (`renewalSeats`), and the seats already paid for keep working until then; sending the current count takes a
         waiting decrease back.
