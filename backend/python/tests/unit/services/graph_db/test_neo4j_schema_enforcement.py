@@ -220,6 +220,11 @@ CLASSIFICATION: dict[str, str] = {
     # ---- node updates (partial)
     "update_node": _U, "batch_update_nodes": _U, "update_node_fields_if_match": _U, "write_attempt_start": _U, "update_node_if_unchanged": _U,
     "update_node_fields_if": _U, "update_nodes_fields_if_match": _U, "set_record_properties": _U, "update_nodes_if": _U,
+    "compare_and_set_nodes": _U,
+    # a deletion log row of the provider's own fields: the scope and connector it is given, the store's time
+    "log_scope_deletion": _I,
+    # deletion log rows removed, not written
+    "trim_deletion_log": _I, "purge_deletion_log": _I,
     "update_agent": _U, "update_agent_template": _U, "update_knowledge_base": _U,
     "update_sync_point_if": _U, "stage_state_compare_and_set": _U, "settle_owed_copy": _U, "add_taxonomy_aliases": _U,
     "add_named_entity_aliases": _U, "replace_named_entity_values": _U, "apply_verified_user_email": _U,
@@ -249,6 +254,8 @@ CLASSIFICATION: dict[str, str] = {
     # a property set and removed on existing edges: a lock, nothing kept
     "lock_external_app_memberships": _I,
     "lock_grant_apps": _I,
+    # a property set and removed on the nodes it reads: a lock, nothing kept
+    "get_nodes_to_compare_and_set": _I,
     # a note on existing permission edges (a list of principal ids), set and cleared: no document field the validator owns
     "stash_external_memberships": _I,
     "restore_external_memberships": _I,
@@ -326,6 +333,8 @@ NODE_DRIVERS: dict[str, NodeDriver] = {
         _R, lambda p, c, ns: p.update_node_if_match(_key(ns[0]), c, ns[0], "updatedAtTimestamp", 1), False),
     "update_nodes_if": NodeDriver(
         _U, lambda p, c, ns: p.update_nodes_if(c, {_key(n): n for n in ns}, [Cond("version", EQ, 0)]), True),
+    "compare_and_set_nodes": NodeDriver(
+        _U, lambda p, c, ns: p.compare_and_set_nodes(c, "attrRev", [(_key(n), n, 1) for n in ns]), True),
 }
 # The four sites that validated after JSON-encoding nested values.
 POST_CONVERSION_SITES = (

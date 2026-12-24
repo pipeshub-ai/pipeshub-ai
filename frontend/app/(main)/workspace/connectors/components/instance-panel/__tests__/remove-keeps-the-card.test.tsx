@@ -18,7 +18,10 @@ vi.mock('next/navigation', () => ({ usePathname: () => '/workspace/connectors/te
 vi.mock('../../../api', () => ({
   ConnectorsApi: { deleteConnectorInstance: (...a: unknown[]) => deleteConnectorInstance(...a) },
 }));
-vi.mock('../../../utils/fetch-instance-stats', () => ({ fetchInstanceStats: vi.fn().mockResolvedValue(undefined) }));
+vi.mock('../../../utils/fetch-instance-stats', async (original) => ({
+  ...(await original<typeof import('../../../utils/fetch-instance-stats')>()),
+  fetchInstanceStats: vi.fn().mockResolvedValue(undefined),
+}));
 vi.mock('../../../utils/electron-local-sync', () => ({ removeElectronLocalSync: vi.fn().mockResolvedValue(undefined) }));
 vi.mock('../overview-tab', () => ({ OverviewTab: () => null }));
 vi.mock('../settings-tab', () => ({
@@ -69,6 +72,13 @@ describe('InstanceManagementPanel: counts', () => {
       act(() => useConnectorsStore.setState({ instanceStats: withQueued(0) } as never));
       await act(() => vi.advanceTimersByTimeAsync(60_000));
       expect(read).toHaveBeenCalledTimes(1);
+
+      // Not started yet is still "Being indexed" on the Overview, so it keeps the counts fresh too.
+      act(() =>
+        useConnectorsStore.setState({ instanceStats: { c1: { stats: { total: 5, indexingStatus: { NOT_STARTED: 100 } } } } } as never),
+      );
+      await act(() => vi.advanceTimersByTimeAsync(3_000));
+      expect(read).toHaveBeenCalledTimes(2);
     } finally {
       vi.useRealTimers();
     }
