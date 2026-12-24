@@ -329,9 +329,9 @@ describe('user and group audit lines (HTTP)', function () {
     container.bind('UserGroupController').toConstantValue(new UserGroupController());
     container.bind('SetupTokenService').toConstantValue(
       new SetupTokenService(
-        { get: async () => null, compareAndSet: async () => true, delete: async () => undefined } as never,
+        { get: async () => null, compareAndSet: async () => true } as never,
         logger as never,
-        async () => orgCount > 0,
+        async () => orgCount,
         { PIPESHUB_SETUP_TOKEN: SETUP_TOKEN },
       ),
     );

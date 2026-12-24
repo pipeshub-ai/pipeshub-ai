@@ -165,6 +165,25 @@ class OtherCallers(unittest.TestCase):
                               capture_output=True, text=True, timeout=30, check=True)
         self.assertEqual(done.stdout.strip(), "abcdefghijklmnop=")
 
+    def test_the_session_stack_refuses_a_token_its_sourced_file_cannot_hold(self) -> None:
+        for token in ("aaaaaaaaaaaaaaaa suffix", "aaaaaaaaaaaaaaaa$HOME", "aaaaaaaaaaaaaaaa'b", "aaaaaaaaaaaaaaaa;id"):
+            done, saved = self.up_block(token, "SECRET_KEY=k\n")
+            self.assertNotEqual(done.returncode, 0, token)
+            self.assertIn("PIPESHUB_SETUP_TOKEN", done.stderr)
+            self.assertEqual(saved, "SECRET_KEY=k\n", token)
+
+    def up_block(self, token: str, before: str) -> tuple[subprocess.CompletedProcess[str], str]:
+        lines = self.read("integration-tests/session_revocation/stack/up.sh").splitlines()
+        start = next(i for i, l in enumerate(lines) if l.startswith("# The token the first account needs"))
+        end = next(i for i, l in enumerate(lines) if l.startswith("set -a;"))
+        with tempfile.TemporaryDirectory() as folder:
+            saved = pathlib.Path(folder) / "secrets-t.env"
+            saved.write_text(before)
+            done = subprocess.run(["bash", "-c", "set -e\nS=t\n" + "\n".join(lines[start:end])], cwd=folder,
+                                  capture_output=True, text=True, timeout=30, check=False,
+                                  env={"PATH": os.environ["PATH"], "PIPESHUB_SETUP_TOKEN": token})
+            return done, saved.read_text()
+
     def test_the_session_stack_writes_the_exported_token(self) -> None:
         lines = self.read("integration-tests/session_revocation/stack/up.sh").splitlines()
         start = next(i for i, l in enumerate(lines) if l.startswith("# The token the first account needs"))

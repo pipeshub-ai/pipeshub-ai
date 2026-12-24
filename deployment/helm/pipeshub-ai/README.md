@@ -80,8 +80,8 @@ kubectl logs --namespace <namespace> -l app.kubernetes.io/instance=<release>,app
   -c pipeshub-ai --prefix --tail=-1 | grep "Setup token"
 ```
 
-A token you set, unlike a generated one, works again if the organisation is later deleted, which only its
-administrator can do. Change it then if that matters. Sign-up attempts are limited to 10 a minute per caller address:
+A token the app is given (yours, or the one the chart derives) works again if the organisation is later deleted, which
+only its administrator can do; change it then if that matters. A token the app makes itself does not. Sign-up attempts are limited to 10 a minute per caller address:
 behind a proxy, set the chart value `trustProxy` (already `1` when `ingress.enabled`), or others' attempts count against
 yours.
 

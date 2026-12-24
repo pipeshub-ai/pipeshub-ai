@@ -2,7 +2,6 @@ import 'reflect-metadata';
 import http, { Server } from 'node:http';
 import { AddressInfo } from 'node:net';
 import { expect } from 'chai';
-import sinon from 'sinon';
 import express from 'express';
 import { Container } from 'inversify';
 import { OrgController } from '../../../src/modules/user_management/controller/org.controller';
@@ -30,9 +29,10 @@ describe('POST /api/v1/org with the setup token', () => {
   let server: Server;
   let base: string;
   let orgs: Array<Record<string, unknown>>;
+  /** Every organisation made, removed ones too: a removal keeps the record. */
+  let made: number;
   let logged: string[];
   let responses: string[];
-  let setupTokens: SetupTokenService;
 
   const token = () => logged.join('\n').match(/\b[0-9a-f]{32}\b/)?.[0] ?? '';
 
@@ -60,16 +60,19 @@ describe('POST /api/v1/org with the setup token', () => {
   beforeEach(async () => {
     useRateLimitCache(undefined);
     orgs = [];
+    made = 0;
     logged = [];
     responses = [];
     setOrgRepository({
       countLive: async () => orgs.length,
+      count: async () => made,
       allocateIds: () => ({ orgId: 'o1', adminUserId: 'u1' }),
       // `onlyOrg` is what the stores enforce atomically.
       createWithAdmin: async (input: any) => {
         if (input.onlyOrg && orgs.length > 0)
           throw new BadRequestError('There is already an organization');
         orgs.push(input.org);
+        made += 1;
         return {
           org: { ...input.org, _id: 'o1' },
           adminUserId: 'u1',
@@ -80,14 +83,13 @@ describe('POST /api/v1/org with the setup token', () => {
 
     const kv = new InMemoryKeyValueStore<string>();
     const logger = Logger.getInstance({ service: 'setup-token-test' });
-    setupTokens = new SetupTokenService(
+    const setupTokens = new SetupTokenService(
       {
         get: (key: string) => kv.getKey(key) as never,
         compareAndSet: (key: string, a: any, b: any) => kv.compareAndSet(key, a, b),
-        delete: (key: string) => kv.deleteKey(key),
       },
       { warn: (m: string) => logged.push(m), error: (m: string) => logged.push(m) } as never,
-      async () => orgs.length > 0,
+      async () => made,
       { SECRET_KEY: 'http-test-secret-key-0123456789abcdef' },
       (line: string) => void logged.push(line),
     );
@@ -173,17 +175,6 @@ describe('POST /api/v1/org with the setup token', () => {
 
     expect(results.filter((r) => r.status === 200)).to.have.length(1);
     expect(orgs).to.have.length(1);
-  });
-
-  it('answers, with the audit written, while the used token is still being removed', async () => {
-    setupTokens.retire = () => new Promise<void>(() => undefined);
-    const audited = sinon.spy(Logger.prototype, 'info');
-
-    const res = await create({ setupToken: token() });
-
-    expect(res.status).to.equal(200);
-    expect(JSON.stringify(audited.args)).to.include('org.create');
-    audited.restore();
   });
 
   it('rate limits guesses', async () => {

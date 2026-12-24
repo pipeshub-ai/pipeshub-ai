@@ -149,7 +149,7 @@ export class UserManagerContainer {
           new SetupTokenService(
             keyValueStoreService,
             container.get('Logger'),
-            async () => (await getOrgRepository().countLive()) > 0,
+            async () => getOrgRepository().count(),
           ),
         );
 

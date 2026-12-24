@@ -324,12 +324,6 @@ export class OrgController {
         org: org._id,
         outcome: 'success',
       });
-      // Not awaited: the organisation exists, and a slow store must not hold its creator's answer. A seed left behind is
-      // removed at the next start.
-      void setupTokens.retire().catch((error: unknown) => {
-        // Harmless while the organisation exists: a second one is refused before the token is read.
-        this.logger.warn('Could not remove the used setup token', { error });
-      });
       emitPlatformEvent('org.created', {
         orgId: org._id,
         adminUserId,

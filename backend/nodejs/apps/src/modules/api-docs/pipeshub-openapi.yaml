@@ -47183,9 +47183,11 @@ paths:
         - This endpoint only works if no organization exists
         - It needs the setup token in `setupToken`, which only the person running the server can read: it is
           the value of the `PIPESHUB_SETUP_TOKEN` environment variable (the installer shows it), or else the
-          application log prints it at every start until the organization exists. A generated token is
-          discarded once the organization exists; a configured one keeps its value and works again if the
-          organization is deleted
+          application generates one and prints it to its log: at start-up while no organization exists, and
+          on an attempt to create one if start-up could not
+        - A generated token is valid only until an organization is made with it: deleting that organization
+          later brings a new token, not the old one. A configured token keeps its value, and works again
+          after a deletion until the operator changes it
         - Attempts are limited to 10 a minute per address, in fixed windows (up to twice that across a window
           boundary), and counted per replica while the shared cache is unavailable
         - Password must meet complexity requirements (min 8 characters, uppercase, lowercase, number, and special character)
@@ -47280,6 +47282,7 @@ paths:
                     postCode:
                       type: string
               required:
+                - setupToken
                 - accountType
                 - contactEmail
                 - adminFullName

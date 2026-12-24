@@ -13,6 +13,10 @@ umask 077
 # The token the first account needs; the harness reads it from this file, after its own environment: an exported one
 # replaces the saved one, so both send the app's.
 if [ -n "$PIPESHUB_SETUP_TOKEN" ]; then
+  # The file is sourced below and read by Compose and the harness: only characters all three take as written.
+  case "$PIPESHUB_SETUP_TOKEN" in
+    *[!][A-Za-z0-9._:/?=%+,@-]*) echo "PIPESHUB_SETUP_TOKEN: use letters, digits and . _ : / ? = % + , @ [ ] - only" >&2; exit 1 ;;
+  esac
   grep -v '^PIPESHUB_SETUP_TOKEN=' secrets-$S.env > secrets-$S.env.new || true
   printf 'PIPESHUB_SETUP_TOKEN=%s\n' "$PIPESHUB_SETUP_TOKEN" >> secrets-$S.env.new
   mv secrets-$S.env.new secrets-$S.env

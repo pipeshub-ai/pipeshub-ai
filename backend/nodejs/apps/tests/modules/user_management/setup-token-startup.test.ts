@@ -13,7 +13,7 @@ describe('Application start-up and the setup token', () => {
 
   const start = (
     env: NodeJS.ProcessEnv = {},
-    hasOrganisation: () => Promise<boolean> = async () => organisations > 0,
+    organisationsEver: () => Promise<number> = async () => organisations,
   ) => {
     const service = new SetupTokenService(
       {
@@ -22,12 +22,9 @@ describe('Application start-up and the setup token', () => {
           stored = next as string;
           return (writes += 1) > 0;
         },
-        delete: async () => {
-          stored = null;
-        },
       },
       { warn, error: sinon.stub() } as never,
-      hasOrganisation,
+      organisationsEver,
       { SECRET_KEY: 'startup-test-secret-key-0123456789abcdef', ...env },
       (line: string) => void warn(line),
     );
@@ -62,13 +59,6 @@ describe('Application start-up and the setup token', () => {
     expect(writes).to.equal(0);
   });
 
-  it('removes a seed left behind once an organisation exists', async () => {
-    organisations = 1;
-    stored = 'a'.repeat(32);
-    await start();
-    expect(stored).to.equal(null);
-  });
-
   it('stops a new install whose preset token is too short', async () => {
     const error = await start({ PIPESHUB_SETUP_TOKEN: 'short' }).then(
       () => expect.fail('started'),
@@ -99,9 +89,9 @@ describe('Application start-up and the setup token', () => {
     expect(writes).to.equal(0);
   });
 
-  it('shows a stored token even when the count after storing it fails', async () => {
+  it('shows nothing when the organisations ever made cannot be counted', async () => {
     await start({}, async () => Promise.reject(new Error('down')));
-    expect(writes).to.equal(1);
-    expect(warn.args.join('\n')).to.match(/Setup token [^:]*: [0-9a-f]{32}/);
+    expect(warn.args.join('\n')).to.not.match(/[0-9a-f]{32}/);
   });
+
 });

@@ -26,7 +26,7 @@ import { installOrgLifecycle, resetOrgLifecycle } from '../../../../src/libs/org
 import * as userAdminService from '../../../../src/modules/user_management/services/user-admin.service';
 
 /** The setup token has its own tests (org-setup-token.http.test.ts); these sign-ups hold the right one. */
-const acceptingSetupToken = { verify: async () => undefined, retire: async () => undefined };
+const acceptingSetupToken = { verify: async () => undefined };
 
 describe('OrgController', () => {
   useTelemetryPlugin();
