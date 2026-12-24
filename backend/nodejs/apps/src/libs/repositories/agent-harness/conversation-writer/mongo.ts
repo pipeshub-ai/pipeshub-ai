@@ -177,7 +177,7 @@ export class HarnessConversationWriter implements ConversationWriter<Tx> {
         Record<string, unknown>
       >,
       ...(question.command ? { command: question.command } : {}),
-      added: addedMessages(tail[answerAt].parts),
+      added: addedMessages(tail[answerAt]?.parts),
     };
   }
 

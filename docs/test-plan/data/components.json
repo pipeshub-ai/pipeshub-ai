@@ -727,6 +727,8 @@
         "backend/nodejs/apps/tests/modules/agent-harness/ux3-regenerate.mongo.itest.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/regenerate-after-action.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/support/regenerate-action-contract.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/regenerate-added-messages.test.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/support/regenerate-added-messages-contract.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/ux3-admission-placement.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/harness-rollout.test.ts",
         "backend/nodejs/apps/tests/modules/enterprise_search/controller/es_controller.*streaming*.ts",

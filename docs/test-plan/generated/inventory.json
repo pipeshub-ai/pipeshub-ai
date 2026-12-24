@@ -1874,6 +1874,11 @@
      "markers": []
     },
     {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/regenerate-added-messages.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/regenerate-after-action.test.ts",
      "level": "unit",
      "markers": []
@@ -1950,6 +1955,11 @@
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/support/regenerate-action-contract.ts",
+     "level": "contract",
+     "markers": []
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/support/regenerate-added-messages-contract.ts",
      "level": "contract",
      "markers": []
     },
@@ -27163,6 +27173,11 @@
      "markers": []
     },
     {
+     "path": "deployment/helm/tests/test_image_pinning.py",
+     "level": "deployment",
+     "markers": []
+    },
+    {
      "path": "deployment/helm/tests/test_indexing_spool_env.py",
      "level": "deployment",
      "markers": []
@@ -27264,6 +27279,11 @@
     },
     {
      "path": "deployment/helm/tests/test_replica_range.py",
+     "level": "deployment",
+     "markers": []
+    },
+    {
+     "path": "deployment/helm/tests/test_restricted_profile.py",
      "level": "deployment",
      "markers": []
     },

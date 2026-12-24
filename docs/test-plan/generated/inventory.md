@@ -470,6 +470,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/nodejs/apps/tests/modules/agent-harness/qa8-routing-vectors.http.test.ts` component
 - `backend/nodejs/apps/tests/modules/agent-harness/qa8-routing-vectors.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/r34-keyword-search-budget.test.ts` unit
+- `backend/nodejs/apps/tests/modules/agent-harness/regenerate-added-messages.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/regenerate-after-action.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/resolved-turn.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/secaz07-idor-sweep.mongo.itest.ts` integration
@@ -486,6 +487,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/nodejs/apps/tests/modules/agent-harness/steering-sender.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/steering.http.test.ts` component
 - `backend/nodejs/apps/tests/modules/agent-harness/support/regenerate-action-contract.ts` contract
+- `backend/nodejs/apps/tests/modules/agent-harness/support/regenerate-added-messages-contract.ts` contract
 - `backend/nodejs/apps/tests/modules/agent-harness/support/routing-decider-contract.ts` contract
 - `backend/nodejs/apps/tests/modules/agent-harness/syncmain3-run-filters.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/ux3-admission-placement.test.ts` unit
@@ -5461,6 +5463,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `deployment/helm/tests/test_harness_env.py` deployment
 - `deployment/helm/tests/test_harness_metrics.py` deployment
 - `deployment/helm/tests/test_helm_workflow.py` deployment
+- `deployment/helm/tests/test_image_pinning.py` deployment
 - `deployment/helm/tests/test_indexing_spool_env.py` deployment
 - `deployment/helm/tests/test_jvm_heap_within_limit.py` deployment
 - `deployment/helm/tests/test_kafka_waits_for_zookeeper.py` deployment
@@ -5482,6 +5485,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `deployment/helm/tests/test_qdrant_seccomp_oci.py` deployment
 - `deployment/helm/tests/test_qdrant_vector_storage.py` deployment
 - `deployment/helm/tests/test_replica_range.py` deployment
+- `deployment/helm/tests/test_restricted_profile.py` deployment
 - `deployment/helm/tests/test_rollout_availability.py` deployment
 - `deployment/helm/tests/test_rollout_gap.py` deployment
 - `deployment/helm/tests/test_secret_key_ring.py` deployment
