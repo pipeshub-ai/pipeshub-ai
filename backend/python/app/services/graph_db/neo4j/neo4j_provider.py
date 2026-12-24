@@ -12172,9 +12172,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
     ) -> tuple[list[str], bool]:
         """See :meth:`IGraphDBProvider.record_filter_readable`: the walks of ``get_accessible_virtual_record_copies``,
         one at a time, each with ``LIMIT READ_BUDGET_FACTOR * ceiling + 1``, and, for every Collection or app-level
-        connector of the search the user passes the gate of (``_kh_gate_cypher``), every record of it
-        (``_app_member_rows``): ``check_access`` admits each of those, whichever grant passed the gate, and the
-        enumeration follows only some of the grants. Past ``ceiling`` vrids it is incomplete."""
+        connector of the search the user passes the gate of (``_kh_gate_cypher``), its members (``_app_member_rows``):
+        ``check_access`` admits each of those, whichever grant passed the gate, and the enumeration follows only some
+        of the grants. Past ``ceiling`` vrids it is incomplete."""
         if not connector_ids:
             return [], True
         user = await self._asking_user(user_id, org_id, raise_on_error=True)
@@ -12207,10 +12207,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
     async def _app_member_rows(self, org_id: str, app_id: str, time_range: dict[str, Any] | None, limit: int,
                                *, filed: bool = False) -> list[DatedRow]:
-        """Every searchable record of ``app_id``, at most ``limit`` rows, with its dates: what ``check_access`` admits of an
-        app that opens every record to whoever passes its gate. Its own records (its connector id), or with ``filed`` the
-        records of other connectors filed under it (BELONGS_TO)."""
-        parameters: dict[str, Any] = {"org_id": org_id, "appId": app_id, "rowLimit": int(limit),
+        """The searchable members of ``app_id``, at most ``limit`` rows, with their dates: what ``check_access``'s
+        open-app-member arm (``_CYPHER_APP_MEMBER``) admits of an app that opens every record to whoever passes its gate.
+        Its own records (its connector id), or with ``filed`` the records of other connectors filed under it (BELONGS_TO).
+        A record it reaches another way is the connector read's to find."""
+        parameters: dict[str, Any] = {"org_id": org_id, "appId": app_id, "connectorId": app_id, "rowLimit": int(limit),
                                       "completedStatus": ProgressStatus.COMPLETED.value}
         # Closed text (query vocabulary): `_build_time_range_conditions` writes fixed text per accepted key; the bounds are parameters.
         dates = self._build_time_range_conditions(time_range, parameters)
@@ -12218,7 +12219,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                   else "MATCH (r:Record {connectorId: $appId})")
         query = f"""
             {source}
-            WHERE {self._RF_RECORD}
+            WHERE {self._RF_RECORD} AND {_CYPHER_APP_MEMBER}
               {dates}
             RETURN r.virtualRecordId AS virtualId, r.id AS recordId{_DATED_COLUMNS}
             LIMIT $rowLimit

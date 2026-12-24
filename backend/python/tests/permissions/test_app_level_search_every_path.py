@@ -4,8 +4,9 @@ The list must be exactly what ``check_access`` admits, by the reference model (`
 passes the app's gate when it belongs to the app, sits under it by the hierarchy with no deleted hop, or under a group that declares its
 scope (RULE-K01, RULE-K02, R8, R12), and never when its orgId is not the request's, when it is a placeholder or when nothing places it under
 the app. Every read is checked against that: through the cache, live (cache off), with a metadata filter, with a time range, inside a shared
-timeline walk, as copies, pinned to some virtual record ids (cache on and off) and scoped to the app. A read that walks the inheritance edges
-alone leaves out what is only filed under the app; a read of every record of the app names what the check denies.
+timeline walk, as copies, pinned to some virtual record ids (cache on and off), scoped to the app, and in the record filter's walk.
+A read that walks the inheritance edges alone leaves out what is only filed under the app; a read of every record of the app names what
+the check denies.
 (PostgreSQL: ``graph_db/postgres/test_app_level_search_every_path_pg.py``.)
 Needs the throwaway stores of `tests/integration/graph_permissions/docker-compose.yml`."""
 
@@ -149,6 +150,18 @@ def findings(name: str, w: World, prefix: str, got: dict[str, Any]) -> list[str]
             for read in got if got[read] != (want := expected(w, prefix, read.removeprefix("cache on, ")))]
 
 
+async def walk_findings(provider: Any, name: str, w: World, prefix: str, org: str | None = None) -> list[str]:  # noqa: ANN401
+    """The record filter's walk over A (``record_filter_readable``) names exactly the virtual record ids check_access admits of A: a walk
+    may name more and stay safe (each hit is still checked), but every extra one is work and brings the walk nearer its ceiling."""
+    ns = Namespace(prefix)
+    org = org or ns.org
+    with for_org(org, job="permission-conformance"):
+        walk, complete = await provider.record_filter_readable(
+            ns.id(VIEWER), org, connector_ids=[ns.id("A")], filters=None, time_range=None, ceiling=1000)
+    got, want = sorted(ns.local(v) for v in walk), sorted(expected(w, prefix, "scoped"))
+    return [] if complete and got == want else [f"{name} / record filter walk: got {got} (complete={complete}), check_access admits {want}"]
+
+
 async def _date_and_file_neo4j(settings: dict, prefix: str) -> None:
     """Every record of the world dated and filed under one category, so a filtered read keeps all of them."""
     driver = AsyncGraphDatabase.driver(settings["uri"], auth=(settings["username"], settings["password"]))
@@ -201,6 +214,7 @@ async def test_neo4j_lists_what_the_access_check_admits_of_an_app_level_connecto
             neo4j_provider.accessible_records_cache = AccessibleRecordsCache(MagicMock(), FakeRedis(), 300, True)
             got |= {f"cache on, {read}": await listed(neo4j_provider, ns, w, read) for read in CACHED_READS}
             found += findings(name, w, prefix, got)
+            found += await walk_findings(neo4j_provider, name, w, prefix)
             # the member arm the read decides itself (_CYPHER_APP_MEMBER) equals check_access's
             rows = await neo4j_provider.client.execute_query(
                 f"MATCH (r:Record {{connectorId: $connectorId}}) WHERE r.orgId = $orgId AND {neo4j_module._CYPHER_APP_MEMBER} RETURN r.id AS id",
@@ -226,6 +240,7 @@ async def test_arango_lists_what_the_access_check_admits_of_an_app_level_connect
             await _date_and_file_arango(arango_provider, prefix)
             got = {read: await listed(arango_provider, Namespace(prefix), w, read) for read in READS}    # ArangoDB reads no cache
             found += findings(name, w, prefix, got)
+            found += await walk_findings(arango_provider, name, w, prefix)
         assert not found, "\n".join(found)
     finally:
         for w in ws.values():

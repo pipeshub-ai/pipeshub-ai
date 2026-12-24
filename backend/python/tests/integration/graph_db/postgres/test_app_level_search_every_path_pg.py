@@ -13,6 +13,7 @@ from tests.permissions.test_app_level_search_every_path import (
     READS,
     findings,
     listed,
+    walk_findings,
     worlds,
 )
 
@@ -48,6 +49,7 @@ async def test_postgres_lists_what_the_access_check_admits_of_an_app_level_conne
                                                      "belongsToCategory")
             got = {read: await listed(pg_provider, ns, w, read, org=org) for read in READS}
             found += findings(name, w, prefix, got)
+            found += await walk_findings(pg_provider, name, w, prefix, org=org)
         assert not found, "\n".join(found)
     finally:
         await layer.release(list(ws.values()))
