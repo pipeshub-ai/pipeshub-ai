@@ -23,7 +23,7 @@ import re
 import sys
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 import psycopg
@@ -95,10 +95,14 @@ def _window_step(migrate: psycopg.Connection) -> Iterator[None]:
         raise Refused("PG_MIGRATE_URL points at a connection pooler; use the direct address")
     if not migrate.execute("SELECT pg_try_advisory_lock(hashtext(%s))", (WINDOW_LOCK,)).fetchone()[0]:
         raise Refused("another load, sequences or close is running on this window; run it again when it has finished")
+    unlock = ("SELECT pg_advisory_unlock(hashtext(%s))", (WINDOW_LOCK,))
     try:
         yield
-    finally:
-        migrate.execute("SELECT pg_advisory_unlock(hashtext(%s))", (WINDOW_LOCK,))
+    except BaseException:
+        with suppress(psycopg.Error):                   # a lost session releases the lock as it ends; the step's error is the one to see
+            migrate.execute(*unlock)
+        raise
+    migrate.execute(*unlock)
 
 
 def open_window(admin: psycopg.Connection, migrate: psycopg.Connection, backup: psycopg.Connection,
