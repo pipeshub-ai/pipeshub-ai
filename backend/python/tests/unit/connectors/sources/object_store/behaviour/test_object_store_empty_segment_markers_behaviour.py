@@ -94,11 +94,30 @@ class TestAMarkerWhoseKeyListsBeforeAnotherMarkersFolder:
         assert records[path("d/")].id == "legacy-dd"
         assert db.deleted == []
 
+    @pytest.mark.asyncio
+    async def test_a_marker_gone_from_the_bucket_holds_nothing_back(self, connector, store, db) -> None:
+        # "d/" was deleted before the upgrade: no listing reaches it, so "/d//" must not wait for it.
+        store.put("/d//", "")
+        store.put("d/", "")
+        await connector.run_sync()
+        template = db.by_path()[path("d")].id
+        legacy_copy(db, template, path("d/"), "legacy-d", "legacy-d-content")
+        legacy_copy(db, template, path("d//"), "legacy-dd", "legacy-dd-content")
+        for record_id in [r.id for r in db.records.values() if r.id not in ("legacy-d", "legacy-dd")]:
+            del db.records[record_id]
+        store.delete("d/")
+
+        await connector.run_sync()
+
+        assert db.records["legacy-dd"].external_record_id == path("d/"), "/d//'s record moved to its folder"
+        assert path("d") in db.paths()
+
 
 class TestASavedListingPosition:
     @pytest.mark.asyncio
     async def test_marks_the_pages_before_it_written(self, kind, connector, store, db, checkpoints) -> None:
-        for key in ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"]:
+        keys = ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"]
+        for key in keys:
             store.put(key, key)
         connector.batch_size = 100  # nothing flushes for size: only the saved position can
         if kind == "gcs":
@@ -123,4 +142,42 @@ class TestASavedListingPosition:
         await connector.run_sync()
 
         assert positions, "a listing over pages saves its position"
-        assert {path("a.txt"), path("b.txt")} <= positions[0][1], "the first page's records are written first"
+        for token, written in positions:
+            # The fake's token counts the keys listed before it.
+            assert {path(k) for k in keys[:int(token)]} <= written, "a saved position's pages are written before it"
+
+    @pytest.mark.asyncio
+    async def test_is_not_saved_past_a_failed_object(self, kind, connector, store, db, checkpoints) -> None:
+        # An interrupted run resumes from the saved position: one past a failed object would skip it.
+        for key in ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"]:
+            store.put(key, key)
+        if kind == "gcs":
+            list_blobs = connector.data_source.list_blobs
+
+            async def pages_of_two(*args: object, **kwargs: object) -> object:
+                return await list_blobs(*args, **{**kwargs, "max_results": 2})
+
+            connector.data_source.list_blobs = pages_of_two
+        name = "_process_gcs_object" if kind == "gcs" else "_process_s3_object"
+        process = getattr(connector, name)
+
+        async def failing_b(obj: dict, *args: object, **kwargs: object) -> object:
+            if obj.get("Key") == "b.txt":
+                raise RuntimeError("b.txt could not be processed")
+            return await process(obj, *args, **kwargs)
+
+        setattr(connector, name, failing_b)
+        saved: list[str] = []
+        update = checkpoints.update_sync_point
+
+        async def noting(key: str, data: dict) -> None:
+            token = data.get("page_token") or data.get("continuation_token")
+            if token:
+                saved.append(token)
+            await update(key, data)
+
+        checkpoints.update_sync_point = noting
+
+        await connector.run_sync()
+
+        assert all(int(token) <= 1 for token in saved), f"saved past b.txt (index 1): {saved}"

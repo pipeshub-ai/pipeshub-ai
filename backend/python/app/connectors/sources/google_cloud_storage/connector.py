@@ -58,10 +58,10 @@ from app.connectors.core.registry.folder_scope import (
     folder_marker_revision,
     legacy_marker_id,
     legacy_marker_record,
-    marker_record_left_behind_by,
     moves_not_yet_saved,
     occupant_awaits_its_marker,
     marker_folder_path,
+    marker_record_yet_to_move_to,
     path_in_container,
     recorded_record_ids,
     remove_deselected_containers,
@@ -1298,9 +1298,10 @@ class GCSConnector(BaseConnector):
                     has_more = objects_data.get("IsTruncated", False)
                     page_token = objects_data.get("NextContinuationToken")
 
-                    if page_token:
+                    if page_token and not failed.count:
                         # A saved token marks the pages before it done: their records, and a marker's
                         # move among them, are written first, so a resumed run does not skip them.
+                        # After a failed object it stays before it, so an interrupted run retries it.
                         if batch_records:
                             await self._process_records_with_retry(batch_records)
                             batch_records = []
@@ -1397,10 +1398,12 @@ class GCSConnector(BaseConnector):
                     and (bucket_name in self._resumed_buckets or (key and f"{segment}/".encode() > key.encode()))):
                 # This listing has not reached the folder's marker "segment/" (it resumed past it, or
                 # "key" sorts first, as "/d//" does before "d/"): written now, the folder would stand
-                # where that marker's record moves. The object is retried once the marker has moved.
-                if await marker_record_left_behind_by(
+                # where that marker's record moves. The object is retried once the marker has moved;
+                # a marker gone from the bucket never will, and its record holds nothing back.
+                unmoved = await marker_record_yet_to_move_to(
                     self.data_entities_processor, self.connector_id, bucket_name, segment,
-                ):
+                )
+                if unmoved is not None and await self._still_in_bucket(unmoved):
                     raise RuntimeError(f"{external_id} waits for its marker's record to move there")
                 self._parents_checked.add(external_id)
 

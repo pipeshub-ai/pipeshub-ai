@@ -559,7 +559,8 @@ class TestS3EmptyPathSegments:
         assert ("bucket/d/" in saved) is not resumed
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("case", ["key-sorts-first", "resumed", "folder-stored", "in-order-key", "marker-listed"])
+    @pytest.mark.parametrize(
+        "case", ["key-sorts-first", "resumed", "folder-stored", "in-order-key", "marker-listed", "marker-gone"])
     async def test_a_parent_waits_for_its_markers_record_to_move_there(self, s3_connector, case) -> None:
         # "/d//" lists before "d/": "bucket/d" written for it would stand where "d/"'s record at "bucket/d/" moves.
         stored = {"bucket/d/": _stored_record("legacy-d", "bucket/d/", "bucket/e")}
@@ -573,6 +574,8 @@ class TestS3EmptyPathSegments:
             s3_connector._resumed_buckets.add("bucket")
         if case == "marker-listed":
             s3_connector._listed_marker_ids.add("bucket/d")
+        # "d/" itself: still in the bucket unless deleted, which no later listing can undo.
+        s3_connector._still_in_bucket = AsyncMock(return_value=case != "marker-gone")
         key = {"in-order-key": "d/x.txt", "resumed": "d/x.txt"}.get(case, "/d//")
 
         if case in ("key-sorts-first", "resumed"):

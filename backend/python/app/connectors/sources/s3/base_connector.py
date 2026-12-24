@@ -78,7 +78,7 @@ from app.connectors.core.registry.folder_scope import (
     legacy_marker_record,
     listed_record_ids,
     marker_folder_path,
-    marker_record_left_behind_by,
+    marker_record_yet_to_move_to,
     moves_not_yet_saved,
     occupant_awaits_its_marker,
     path_in_container,
@@ -1518,10 +1518,12 @@ class S3CompatibleBaseConnector(BaseConnector):
                     and (bucket_name in self._resumed_buckets or (key and f"{segment}/".encode() > key.encode()))):
                 # This listing has not reached the folder's marker "segment/" (it resumed past it, or
                 # "key" sorts first, as "/d//" does before "d/"): written now, the folder would stand
-                # where that marker's record moves. The object is retried once the marker has moved.
-                if await marker_record_left_behind_by(
+                # where that marker's record moves. The object is retried once the marker has moved;
+                # a marker gone from the bucket never will, and its record holds nothing back.
+                unmoved = await marker_record_yet_to_move_to(
                     self.data_entities_processor, self.connector_id, bucket_name, segment,
-                ):
+                )
+                if unmoved is not None and await self._still_in_bucket(unmoved):
                     raise RuntimeError(f"{external_id} waits for its marker's record to move there")
                 self._parents_checked.add(external_id)
             # Root folder: first segment has no parent. Others: parent is previous segment.
