@@ -121,6 +121,8 @@ READS = {
         # a deleteRecord the consumer gave up on records its conversation redaction intent there (platform_0023): the write is an
         # upsert, which row security checks against the read policy too; the reads are the intent module's own
         "/services/janitor/conversationRecordRedaction/pending/*": ("app/connectors/services/conversation_redaction_intents.py::due_entries", "DIRECTORY"),
+        # the memory projector's watermarks (platform_0026): indexing hosts the projector, which reads and writes them
+        "/services/memory_index/watermark/*": ("app/modules/memory_index/watermarks.py::ProjectionWatermarks._read", "get_config(key, use_cache=False"),
     },
 }
 
@@ -189,6 +191,8 @@ NOT_READ = {
            "/services/vectordb/*": "vector collection settings: indexing and query",
            "/services/platform/*": "feature flags and rollout membership: read by the indexing pipeline, query and the connectors service",
            "/services/entityCleanup/*": "cleanup intents: the connectors service and indexing",
+           "/services/memory_index/*": "the memory projector's watermarks (platform_0026): indexing reads and writes them, the connectors "
+                                       "service's org purge erases them; reachable here through the org purge (org_purge.py)",
            "/services/indexing/pointsRepair/*": "points repair state: indexing (indexing_main.py runs the repair) and the org purge in the connectors service",
            "/services/endpoints": "service URLs: read by query, indexing and the connectors service (caller_role.py is not mounted here)",
            "/services/storage": "storage settings: the Node API and indexing's blob reads",

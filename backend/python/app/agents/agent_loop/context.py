@@ -235,6 +235,8 @@ class AgentContext(BaseModel):
     project_tools_selected: bool = False
     timezone: str | None = None
     current_time: str | None = None
+    # The UTC day a durable run was admitted, the same for every attempt of it; None outside one.
+    admitted_on: str | None = None
     # G-52: the person's locale (BCP 47), which sets the answer's language unless they write in another.
     locale: str | None = None
 
@@ -637,6 +639,7 @@ class AgentContext(BaseModel):
             project_tools_selected=bool(state.get("project_tools_selected", False)),
             timezone=state.get("timezone"),
             current_time=state.get("current_time"),
+            admitted_on=state.get("admitted_on"),
             locale=state.get("locale"),
             conversation_id=state.get("conversation_id"),
             durable_run_id=state.get("harness_run_id"),
@@ -873,6 +876,7 @@ class AgentContext(BaseModel):
             "project_tools_selected": self.project_tools_selected,
             "timezone": self.timezone,
             "current_time": self.current_time,
+            "admitted_on": self.admitted_on,
             "locale": self.locale,
             "previous_conversations": self.previous_conversations,
             **get_chat_extension().tool_state_fields(self.extensions),

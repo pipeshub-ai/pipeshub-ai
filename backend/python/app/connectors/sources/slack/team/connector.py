@@ -646,12 +646,12 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
         # `time.time() - 0` would send "now" as Slack's `oldest` and silently
         # return zero messages.
         if secs and secs > 0:
-            self.logger.info(f"Computing sync window oldest from seconds: {secs}")
+            self.logger.debug(f"Computing sync window oldest from seconds: {secs}")
             return f"{time.time() - secs:.6f}"
 
         if op == FilterOperator.IS_AFTER:
             start_epoch = sw.get_datetime_start()
-            self.logger.info(f"[SyncWindow] IS_AFTER branch: start_epoch_ms={start_epoch!r}")
+            self.logger.debug(f"[SyncWindow] IS_AFTER branch: start_epoch_ms={start_epoch!r}")
             if start_epoch:
                 return f"{start_epoch / 1000.0:.6f}"
 
@@ -1362,7 +1362,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                     ext_id = rg_item.external_group_id
                     if ext_id and rg_item.id:
                         self.channel_groups_cache[ext_id] = rg_item.id
-                self.logger.info(f"Synced batch of {len(batch)} channels")
+                self.logger.debug(f"Synced batch of {len(batch)} channels")
 
             cursor = data.get("response_metadata", {}).get("next_cursor", "")
             if not cursor:
@@ -1432,6 +1432,9 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
             return None
         if not await self.authenticator_gets_token_view(getattr(self, "_user_listing", None)):
             return None
+        # shortcut: this grant is for the PipesHub user holding the token, not a Slack account (a bot token has none),
+        # so it names no Slack id; after the authenticator's address passes to another Slack account, the address check
+        # refuses it. Upgrade by exempting the authenticator's own grant from that check.
         return Permission(email=email, entity_type=EntityType.USER, type=PermissionType.READ)
 
     def _with_authenticator(self, perms: list[Permission]) -> list[Permission]:
@@ -1545,7 +1548,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
         The checkpoint is written ONLY after ALL pages succeed, guaranteeing
         at-least-once delivery even if the process crashes mid-channel.
         """
-        self.logger.info(f"📨 Syncing messages — channel: {channel_id}")
+        self.logger.debug(f"📨 Syncing messages — channel: {channel_id}")
         if channel_id in self._members_unread_channel_ids:
             # Written now, its new messages would open to the stored grants, which
             # may still hold someone removed from the channel. Read them once the
@@ -1563,7 +1566,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
         )
         last_data     = await self.messages_sync_point.read_sync_point(sync_key)
         last_ts: Optional[str] = last_data.get("last_sync_time") if last_data else None
-        self.logger.info(
+        self.logger.debug(
             f"[MsgSync] sync_point read: key={sync_key!r}, "
             f"last_data={last_data!r}, last_ts_from_checkpoint={last_ts!r}"
         )
@@ -1571,9 +1574,9 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
         # On first sync (no checkpoint), apply the sync_window filter
         if not last_ts:
             last_ts = self._compute_sync_window_oldest()
-            self.logger.info(f"[MsgSync] no checkpoint, sync-window oldest = {last_ts!r}")
+            self.logger.debug(f"[MsgSync] no checkpoint, sync-window oldest = {last_ts!r}")
 
-        self.logger.info(
+        self.logger.debug(
             f"  {'Incremental from ts=' + last_ts if last_ts else 'Full sync (no window limit)'}"
         )
 
@@ -1625,13 +1628,13 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                     break
                 if error == "not_in_channel" and not join_attempted:
                     # Bot is not a member — try joining (works for public channels)
-                    self.logger.info(
+                    self.logger.debug(
                         f"Bot not in channel {channel_id}, attempting to join…"
                     )
                     join_ds = await self._fresh_datasource()
                     join_resp = await join_ds.conversations_join(channel=channel_id)
                     if join_resp and join_resp.success:
-                        self.logger.info(
+                        self.logger.debug(
                             f"✅ Joined channel {channel_id}, retrying sync…"
                         )
                         join_attempted = True
@@ -2012,7 +2015,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 parent_external_group_id=ctx.channel_id,
                 inherit_permissions=True,
             )
-            self.logger.info(
+            self.logger.debug(
                 f"[ThreadRG] Built SLACK_THREAD RecordGroup: "
                 f"ext_id={ext_group_id}, parent_ext_id={ctx.channel_id}, "
                 f"name={name[:60]}, auto_id={rg.id}"
@@ -2143,7 +2146,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
         """
         ts = parent_msg.get("ts", "")
         reply_count = parent_msg.get("reply_count", 0)
-        self.logger.info(
+        self.logger.debug(
             f"[ThreadProcess] Starting full thread processing: "
             f"ts={ts}, channel={ctx.channel_id}, reply_count={reply_count}, "
             f"channel_rg_id={rg_id}"
@@ -2168,7 +2171,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
             raise
 
         thread_rg_id = thread_rg.id or ""
-        self.logger.info(
+        self.logger.debug(
             f"[ThreadProcess] Thread RecordGroup persisted: "
             f"id={thread_rg_id}, ext_id={thread_rg.external_group_id}, "
             f"group_type={thread_rg.group_type}"
@@ -2184,7 +2187,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
             return None
         # A deleted parent (a tombstone) keeps its replies, not its text.
         all_msgs = [*live_messages([parent_msg]), *replies]
-        self.logger.info(
+        self.logger.debug(
             f"[ThreadProcess] Fetched {len(replies)} replies for thread ts={ts}"
         )
 
@@ -2278,7 +2281,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
             burst_file_count = sum(
                 1 for r, _ in burst_recs_batch if getattr(r, 'record_type', None) == RecordType.FILE
             )
-            self.logger.info(
+            self.logger.debug(
                 f"[ThreadProcess] Creating {burst_msg_count} burst records and "
                 f"{burst_file_count} file records for thread ts={ts}"
             )
@@ -2310,7 +2313,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 # The thread's sync point stays as it is, so the next scan reads it again.
                 replies_complete = False
 
-        self.logger.info(
+        self.logger.debug(
             f"[ThreadProcess] Completed thread processing for ts={ts}, "
             f"channel={ctx.channel_id}: thread_rg_id={thread_rg_id}, "
             f"{len(burst_recs_batch)} burst/file records"
@@ -2344,7 +2347,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
         if not new_replies:
             return replies_complete
 
-        self.logger.info(
+        self.logger.debug(
             f"  Thread {thread_ts}: {len(new_replies)} new replies "
             f"(after ts={last_reply_ts})"
         )
@@ -2603,7 +2606,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 deferred_threads.append(DeferredThread(msg=msg, ctx=ctx, rg_id=rg_id))
 
         if deferred_threads:
-            self.logger.info(
+            self.logger.debug(
                 f"[BurstThread] Found {len(deferred_threads)} thread parent(s) "
                 f"in burst, channel={ctx.channel_id} (deferred)"
             )
@@ -3217,7 +3220,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
             IndexingFilterKey.BOT_MESSAGES
         ) or not self._is_bot_message(parent):
             return False
-        self.logger.info(
+        self.logger.debug(
             f"Thread ts={ts} in {channel_id} has a bot parent and bot messages "
             f"are not indexed; no longer retried"
         )
@@ -3597,7 +3600,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
             ):
                 continue
             await processor.on_record_deleted(child.id)
-            self.logger.info(
+            self.logger.debug(
                 f"Deleted {child.record_type.value} record {child.external_record_id}: "
                 f"its message is gone from Slack"
             )
@@ -4229,7 +4232,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
         # No checkpoint, or checkpoint exists but RG node missing/lookup
         # failed (orphan sync_point) ⇒ full path that rebuilds the RG.
         if not last_reply_ts or not thread_rg_id or lost_messages:
-            self.logger.info(
+            self.logger.debug(
                 f"[ThreadGrowth] Fresh sync for thread ts={ts}, channel={channel_id}, "
                 f"reply_count={md.get('reply_count')}, channel_rg_id={rg_id}"
             )
@@ -4997,7 +5000,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
         if not record_results:
             return
 
-        self.logger.info(f"Re-indexing {len(record_results)} records…")
+        self.logger.debug(f"Re-indexing {len(record_results)} records…")
         updated:     list[tuple[Record, list[Permission]]] = []
         not_updated: list[Record]                          = []
 
@@ -5024,7 +5027,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
         if not_updated:
             await self.data_entities_processor.reindex_existing_records(not_updated)
 
-        self.logger.info(
+        self.logger.debug(
             f"Reindex done — updated: {len(updated)}, unchanged: {len(not_updated)}"
         )
 
