@@ -7228,7 +7228,9 @@
         "pastDue": "El último pago falló. Actualiza tu tarjeta en Gestionar suscripción para conservar tu licencia.",
         "revoked": "Esta suscripción se revocó. La clave de aquí sigue funcionando hasta que termine y después durante su periodo de gracia.",
         "changeSeats": "Cambiar plazas",
-        "seatsChanged": "Plazas cambiadas. La nueva clave está instalada.",
+        "seatsChanged": "Plazas cambiadas.",
+        "seatsGoDown": "El número de usuarios bajará a {{seats}} el {{date}}. Hasta entonces conservas las plazas que pagaste.",
+        "seatsHint": "Más usuarios: la diferencia por el resto del período se cobra ahora. Menos usuarios: se aplica en la próxima renovación, sin abono.",
         "manageSubscription": "Gestionar suscripción",
         "subscriptionLoadFailed": "No se pudo leer la suscripción. La clave de aquí sigue funcionando; inténtalo más tarde.",
         "errors": {
@@ -10656,7 +10658,8 @@
         "notAttachment": "Estos archivos están en la carpeta del sandbox para que el código los use. No se adjuntan a tu próximo mensaje.",
         "tooLarge": "Demasiado grande: hasta 100 MiB por archivo, 512 MiB por subida y 2 GiB en el espacio de trabajo.",
         "refusedPath": "Estos archivos no pueden ir ahí: un nombre que algunos equipos no admiten (como CON o uno que termina en punto), la carpeta de ajustes de un motor o una ruta fuera del espacio de trabajo.",
-        "failed": "No se pudieron añadir los archivos al espacio de trabajo. Inténtalo de nuevo."
+        "failed": "No se pudieron añadir los archivos al espacio de trabajo. Inténtalo de nuevo.",
+        "ownerChanging": "Se está preparando el espacio de trabajo de este chat para ti como su nuevo propietario; los archivos del propietario anterior no estarán en él. Espera unos minutos y vuelve a intentarlo. Si sigue fallando después de una hora, pide a quien gestiona PipesHub en tu organización que lo revise."
       },
       "engine": {
         "heading": "Motor de código de este chat",
