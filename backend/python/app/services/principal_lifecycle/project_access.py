@@ -71,10 +71,13 @@ async def end_project_file_access(
     closed = sorted(await _project_collections(graph, org_id, held - set(keep)))
     if closed:
         own = [{"from_id": user_key, "from_collection": _USERS, "to_id": kb, "to_collection": _APPS} for kb in closed]
-        for edges in _OWN_ACCESS:
-            await graph.batch_delete_edges(own, edges)
-        for kb in closed:
-            await notify_kb_records_changed(kb, org_id)
+        try:
+            for edges in _OWN_ACCESS:
+                await graph.batch_delete_edges(own, edges)
+        finally:
+            # Also when a delete fails: what went before it is gone, and the next run no longer finds it.
+            for kb in closed:
+                await notify_kb_records_changed(kb, org_id)
     # Also when nothing was left: an earlier run may have stopped between the delete and this.
     await notify_principals_changed(org_id, user_ids=[user_id])
     return len(closed)

@@ -124,6 +124,8 @@ async def test_a_run_that_stopped_half_way_is_finished_by_the_next(told: dict[st
     with patch.object(g, "batch_delete_edges", fails_on_memberships), pytest.raises(ConnectionError):
         await end_project_file_access(g, FakeKv({}), ORG, "u1", keep=["owned"], restore=False)
     assert g.edge("userAppRelation", "users", "uk", "apps", "opened-first") is not None
+    # The grants went: the caches hear it now, as the next run finds only what is left.
+    assert {c.args for c in told["notify_kb_records_changed"].await_args_list} == {(kb, ORG) for kb in ("open", "private", "opened-first")}
 
     assert await end_project_file_access(g, FakeKv({}), ORG, "u1", keep=["owned"], restore=False) == 1
     assert g.edge("userAppRelation", "users", "uk", "apps", "opened-first") is None

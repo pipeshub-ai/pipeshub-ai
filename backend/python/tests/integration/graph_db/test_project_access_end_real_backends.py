@@ -32,15 +32,17 @@ def _opened(answers: dict[str, Any]) -> dict[str, bool]:
     return {k: bool(answers[k]) for k in ("check", "check_vrid", "gated", "v3", "v2", "search", "detail", "kb_role")}
 
 
-async def _admitted(world: tuple, who: str) -> bool:  # noqa: F811
-    """What an administrator is told who asks whether the person can read the file."""
+async def _explained(world: tuple, who: str, *, admitted: bool) -> bool:  # noqa: F811
+    """An administrator who asks whether the person can read the file is told ``admitted``. True where the store does not explain."""
     graph, org_id, users, kb, doc = world[:5]
+    if not graph._p.serves("permission_stamp_graph"):
+        return True
     with bind(OrgContext(org_id, None, "job", "job:test", "t")):
         try:
             found = await ExplainService(graph._p).explain(org_id, users[who][0], doc, asker_key=users["member"][0], connector_id=kb)
         except ExplainNotFound:
-            return False
-    return found.admitted
+            return not admitted
+    return found.admitted is admitted
 
 
 async def check_project_access_ends(world: tuple) -> None:  # noqa: F811
@@ -60,7 +62,7 @@ async def check_project_access_ends(world: tuple) -> None:  # noqa: F811
     assert await graph.update_node(kb, APPS, {"isHidden": True})
     before = await seen(world)
     assert before["reader"]["kb_role"] == "READER"
-    assert await _admitted(world, "reader")
+    assert await _explained(world, "reader", admitted=True)
     assert user_id in await listed()
 
     # Removed by an earlier release: the grant stays, and the owner's check no longer sees the person.
@@ -78,7 +80,7 @@ async def check_project_access_ends(world: tuple) -> None:  # noqa: F811
         await switch("reader", active=active)
         now = await seen(world)
         assert not any(_opened(now["reader"]).values()), now["reader"]
-        assert not await _admitted(world, "reader")
+        assert await _explained(world, "reader", admitted=False)
     assert now["reader"]["org_wide"] is True
     assert user_id not in await listed()
     assert {k: v for k, v in now.items() if k != "reader"} == {k: v for k, v in before.items() if k != "reader"}
@@ -87,7 +89,7 @@ async def check_project_access_ends(world: tuple) -> None:  # noqa: F811
     # A grant next to a team's: only the person's own goes, and the team's still opens the files.
     assert await end_project_file_access(graph, kv, org_id, users["both"][1], keep=[], restore=True) == 1
     assert (await seen(world))["both"]["kb_role"] == before["member"]["kb_role"]
-    assert await _admitted(world, "both")
+    assert await _explained(world, "both", admitted=True)
     assert await end_project_file_access(graph, kv, org_id, user_id, keep=[], restore=True) == 0
 
 
