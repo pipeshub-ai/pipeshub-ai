@@ -26,6 +26,7 @@ from app.services.graph_db.postgres.kg.verify import (
 )
 from app.services.graph_db.postgres.kg.writers import RECORD_COLS, KgWriter
 
+from .kg_fresh import difference_lines, verify_as_read
 from .pg_support import new_org
 from .test_kg_derivation import ctx, edge, prov
 from .test_kg_projection import add_edge, delete_edge
@@ -584,6 +585,20 @@ async def test_kg_answers_for_a_connector_only_in_enforce_at_this_code_verified_
     with ctx(org):
         await p.batch_upsert_nodes([{"_key": "f1", "orgId": org, "recordName": "Renamed", "connectorId": "app1", "recordType": "FILE", "origin": "CONNECTOR"}], "records")
     assert not await serves(pg_db, org, "app1")                                 # a change waits
+
+
+async def test_what_the_fault_tests_print_of_a_row_that_differs_says_whether_readers_answered_from_it(pg_db) -> None:
+    p, org = await shadowed(pg_db)
+    await bf.promote(pg_db, org, "app1")
+    assert await verify_as_read(pg_db, org, "app1") == [] and await difference_lines(p, org) == []
+    sk = await sk_of(pg_db, org, ("records", "f2"))
+    await corrupt(pg_db, org, lambda tx, w: w.records_delete([sk]))
+    found = await verify_as_read(pg_db, org, "app1")
+    assert found[0].startswith("app1: a row can be read with a wrong value while its connector is ON the readers (mode enforce")
+    assert any("records/f2" in line for line in found[1:]), found
+    assert any("'f2'" in line or "records f2:" in line for line in await difference_lines(p, org))
+    await bf.demote(pg_db, org, "app1")
+    assert (await verify_as_read(pg_db, org, "app1"))[0].startswith("app1: kg differs from the graph while its connector is off the readers (mode legacy")
 
 
 # ---- F3: what the verify also names ----------------------------------------------------------------------------------------------------------------------------------------------
