@@ -1128,6 +1128,9 @@ def test_the_db_tools_read_their_urls_as_libpq_does(monkeypatch, caplog):
     ("postgresql://%2Ftmp%2Cdb.example.com/x?sslmode=disable", {}, "unknown"),
     ("postgresql://m@db.example.com/x?%73slmode=disable", {}, "unknown"),
     ("postgresql://m@db.example.com/x?sslmode=require#f", {}, "unknown"),
+    ("\tpostgresql://m@db.example.com/x?sslmode=require", {}, "unknown"),     # a control character or edge whitespace
+    ("postgresql:///x?ho\nst=db.example.com", {}, "unknown"),
+    ("postgresql://m@db.example.com/x?sslmode=disable ", {}, "unknown"),
     ("postgresql://m@db.example.com/x", {"PGSERVICE": "remote", "PGSSLMODE": "require"}, "unknown"),
     # not modelled, so unknown (a warning) unless sslmode says: hostaddr pairs by position, PGHOSTADDR may point anywhere
     ("postgresql://a@localhost,db.example.com/x?hostaddr=127.0.0.1,", {}, "unknown"),
@@ -1145,8 +1148,8 @@ def test_the_libpq_reading_of_a_url(url, env, want):
 
 def test_a_quiet_answer_is_what_libpq_itself_parses():
     """``local``, ``tls`` and ``disabled`` (the answers that do not warn) only when libpq's own parse (``conninfo_to_dict``, then
-    PGHOST and PGSSLMODE for what the URL leaves out) agrees; a service entry could say anything, so it never gets one. A URL libpq
-    refuses never connects, so any answer is safe. A seeded loop: hypothesis is not among the db tools' test requirements."""
+    PGHOST and PGSSLMODE for what the URL leaves out) agrees; a service entry could say anything, so it never gets one, and a
+    control character or edge whitespace is always unknown. A URL libpq refuses never connects, so any answer is safe. A seeded loop of 1000: hypothesis is not among the db tools' test requirements."""
     import random
 
     from psycopg.conninfo import conninfo_to_dict
@@ -1160,7 +1163,7 @@ def test_a_quiet_answer_is_what_libpq_itself_parses():
         "host=db.example.com", "host=localhost", "host=/tmp", "service=remote", "%73slmode=disable", "sslmode=%64isable",
         "user=app"]
     checked = 0
-    for _ in range(500):
+    for _ in range(1000):
         q = rnd.sample(params, rnd.randint(0, 3)) + ([rnd.choice(params)] if rnd.random() < 0.2 else [])
         url = (f"{rnd.choice(['postgresql', 'postgres', 'POSTGRESQL', 'postgresql+psycopg'])}://"
                f"{rnd.choice(['', 'm@', 'm:pw@', 'm:p%40w@'])}{rnd.choice(hosts)}/x" + ("?" + "&".join(q) if q else "")
@@ -1168,7 +1171,16 @@ def test_a_quiet_answer_is_what_libpq_itself_parses():
         env = {k: v for k, v in (("PGSSLMODE", rnd.choice([None, "disable", "prefer", "require"])),
                                  ("PGHOST", rnd.choice([None, "db.example.com", "localhost"])),
                                  ("PGSERVICE", rnd.choice([None, None, "remote"]))) if v}
+        control = edge = ""
+        if rnd.random() < 0.5:  # a control character at any place, or whitespace at both ends, in half the URLs
+            control = rnd.choice(["", "\t", "\n", "\r", "\x00", "\x7f", "\x85"])
+            edge = " " if not control or rnd.random() < 0.3 else ""
+            at = rnd.randint(0, len(url))
+            url = edge + url[:at] + control + url[at:] + edge
         got = tls._module().state(url, env=env, driver="libpq")
+        if control or edge:
+            assert got == "unknown", (url, got)
+            continue
         try:
             d = {k: str(v) for k, v in conninfo_to_dict(url.replace("postgresql+psycopg://", "postgresql://", 1)).items()}
         except Exception:  # libpq refuses it, so it never connects

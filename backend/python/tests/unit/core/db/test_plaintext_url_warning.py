@@ -1,5 +1,6 @@
 import logging
 import os
+import re
 from unittest import mock
 
 import pytest
@@ -190,6 +191,14 @@ def test_each_effective_host_warns_once(caplog: pytest.LogCaptureFixture, monkey
     ("postgresql:///x?host=localhost&host=db.example.com", {}, "unknown"),
     ("postgresql://app@db.example.com/x#f?sslmode=require", {}, "unknown"),
     ("postgresql://app@db.example.com/x?sslmode=require#f", {}, "unknown"),
+    # a control character anywhere, or whitespace at either end: drivers strip or keep it as they each see fit
+    ("\tpostgresql://app@db.example.com/x", {}, "unknown"),
+    (" postgresql://app@db.example.com/x?sslmode=require", {}, "unknown"),
+    ("postgresql://app@db.example.com/x?sslmode=disable\n", {}, "unknown"),
+    ("postgresql:///x?ho\nst=db.example.com", {}, "unknown"),
+    ("post\tgresql://app@db.example.com/x?sslmode=require", {}, "unknown"),
+    ("postgresql://app@db.example.com/x?sslmode=require\x00", {}, "unknown"),
+    ("postgresql://app@db.example\x7f.com/x?sslmode=require", {}, "unknown"),
     # what the classifier does not model is "unknown" too, unless the URL or PGSSLMODE says what it means
     ("postgresql://a@db.example.com/x?hostaddr=10.0.0.5", {}, "unknown"),
     ("postgresql://a@db.example.com/x?foo", {}, "unknown"),           # a query asyncpg refuses to parse
@@ -206,7 +215,9 @@ def test_unknown_warns_and_says_how_to_settle_it(caplog: pytest.LogCaptureFixtur
     with caplog.at_level(logging.INFO):
         tls.note_plaintext("PG_LISTEN_URL", "postgresql:///x?service=remote")
     assert [r.levelno for r in caplog.records] == [logging.WARNING]
-    assert "PG_LISTEN_URL: cannot tell whether this connection uses TLS; give the URL a plain host" in caplog.text
+    assert caplog.records[0].getMessage() == (
+        "PG_LISTEN_URL: cannot tell whether this connection uses TLS; give the URL a plain host with no service and a single "
+        "sslmode=require (or sslmode=disable for an in-network server), or set PG_ALLOW_PLAINTEXT=1 to accept the connection as it is")
 
 
 _HOSTS = ["", "localhost", "127.0.0.1", "[::1]", "db.example.com", "db.example.com:5432", "localhost,db.example.com",
@@ -221,6 +232,17 @@ _URLS = st.builds(
     st.lists(st.sampled_from(_PARAMS), max_size=3),
     st.sampled_from(["", "#f", "#f?sslmode=require", "#?sslmode=disable"]),
 )
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
+def _noisy(url: str, control: str, at: int, edge: str) -> str:
+    at %= len(url) + 1
+    return edge + url[:at] + control + url[at:] + edge
+
+
+# a control character at any place, or whitespace at both ends, in about half the URLs
+_NOISY_URLS = st.builds(_noisy, _URLS, st.sampled_from(["", "", "", "\t", "\n", "\r", "\x00", "\x7f", "\x85"]),
+                        st.integers(0, 120), st.sampled_from(["", "", "", " "]))
 _ENVS = st.fixed_dictionaries({}, optional={
     "PGSSLMODE": st.sampled_from(["disable", "prefer", "require"]),
     "PGHOST": st.sampled_from(["db.example.com", "localhost"]),
@@ -229,11 +251,15 @@ _ENVS = st.fixed_dictionaries({}, optional={
 
 
 @settings(max_examples=500, suppress_health_check=[HealthCheck.function_scoped_fixture])  # the fixture only resets state
-@given(url=_URLS, env=_ENVS)
+@given(url=_NOISY_URLS, env=_ENVS)
 def test_a_quiet_answer_is_what_asyncpg_itself_does(url: str, env: dict[str, str]) -> None:
     """``local``, ``tls`` and ``disabled`` (the answers that do not warn) only when asyncpg's own parse agrees; a service entry
-    could say anything, so it never gets one. A URL asyncpg refuses never connects, so any answer is safe."""
+    could say anything, so it never gets one, and a control character or edge whitespace is always ``unknown``. A URL asyncpg
+    refuses never connects, so any answer is safe."""
     got = tls.state(url, env=env)
+    if _CONTROL.search(url) or url != url.strip():
+        assert got == "unknown", (url, got)
+        return
     said = _asyncpg_reads(url, env)
     if said is None:
         return

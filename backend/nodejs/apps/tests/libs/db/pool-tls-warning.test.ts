@@ -37,13 +37,21 @@ describe('tlsState (as node-pg connects)', () => {
   });
 
   it('uses ?host= over the authority host', () => {
-    expect(tlsState('postgresql://localhost/x?host=remote-a.example')).to.equal('plaintext');
-    expect(tlsState('postgresql://db.example/x?host=/var/run/postgresql')).to.equal('local');
+    expect(tlsState('postgresql://localhost/x?host=remote-a.example')).to.equal(
+      'plaintext',
+    );
+    expect(
+      tlsState('postgresql://db.example/x?host=/var/run/postgresql'),
+    ).to.equal('local');
   });
 
   it('reads a URL that WHATWG URL rejects through node-pg itself', () => {
-    expect(tlsState('postgresql://app:pw@/x?host=db.remote.example')).to.equal('plaintext');
-    expect(tlsState('postgresql://app:pw@/x?host=db.remote.example&sslmode=disable')).to.equal('disabled');
+    expect(tlsState('postgresql://app:pw@/x?host=db.remote.example')).to.equal(
+      'plaintext',
+    );
+    expect(
+      tlsState('postgresql://app:pw@/x?host=db.remote.example&sslmode=disable'),
+    ).to.equal('disabled');
   });
 
   it('is unknown when node-pg cannot read the URL either, unless sslmode says', () => {
@@ -56,7 +64,9 @@ describe('tlsState (as node-pg connects)', () => {
 
   it('keeps a bundled Compose URL quiet', () => {
     expect(
-      tlsState('postgresql://pipeshub_node_login:pw@pgbouncer:6432/pipeshub?sslmode=disable'),
+      tlsState(
+        'postgresql://pipeshub_node_login:pw@pgbouncer:6432/pipeshub?sslmode=disable',
+      ),
     ).to.equal('disabled');
   });
 
@@ -78,6 +88,14 @@ describe('tlsState (as node-pg connects)', () => {
       'postgresql://app@x@db.example/x?sslmode=require',
       'postgresql://db.example/x?%73slmode=disable',
       'postgresql://db.example/x?service=remote&sslmode=require',
+      // a control character anywhere, or whitespace at either end: drivers strip or keep it as they each see fit
+      '\tpostgresql://db.example/x',
+      ' postgresql://db.example/x?sslmode=require',
+      'postgresql://db.example/x?sslmode=disable\n',
+      'postgresql:///x?ho\nst=db.example',
+      'post\tgresql://db.example/x?sslmode=require',
+      'postgresql://db.example/x?sslmode=require\x00',
+      'postgresql://db.ex\x7fample/x?sslmode=require',
     ])
       expect(tlsState(u), u).to.equal('unknown');
     process.env.PGSERVICE = 'remote';
@@ -86,7 +104,9 @@ describe('tlsState (as node-pg connects)', () => {
   });
 
   it('keeps an encoded password apart from the host', () => {
-    expect(tlsState('postgresql://app:p%40ss@db.example/x?sslmode=require')).to.equal('tls');
+    expect(
+      tlsState('postgresql://app:p%40ss@db.example/x?sslmode=require'),
+    ).to.equal('tls');
   });
 
   // node-pg's own Client is the oracle: a quiet answer must be what it does; a URL it refuses never connects
@@ -96,22 +116,63 @@ describe('tlsState (as node-pg connects)', () => {
       fc.property(
         fc.constantFrom('postgresql', 'postgres', 'POSTGRESQL', 'PostgreSQL'),
         fc.constantFrom('', 'app@', 'app:pw@', 'app:p%40w@'),
-        fc.constantFrom('', 'localhost', '127.0.0.1', '[::1]', 'db.example', 'db.example:5432', 'db%2Eexample',
-          '%2Ftmp', 'x@db.example'),
+        fc.constantFrom(
+          '',
+          'localhost',
+          '127.0.0.1',
+          '[::1]',
+          'db.example',
+          'db.example:5432',
+          'db%2Eexample',
+          '%2Ftmp',
+          'x@db.example',
+        ),
         fc.array(
-          fc.constantFrom('sslmode=disable', 'sslmode=prefer', 'sslmode=require', 'host=db.example', 'host=localhost',
-            'host=/tmp', 'service=remote', '%73slmode=disable', 'sslmode=%64isable', 'ssl=true', 'user=app'),
+          fc.constantFrom(
+            'sslmode=disable',
+            'sslmode=prefer',
+            'sslmode=require',
+            'host=db.example',
+            'host=localhost',
+            'host=/tmp',
+            'service=remote',
+            '%73slmode=disable',
+            'sslmode=%64isable',
+            'ssl=true',
+            'user=app',
+          ),
           { maxLength: 3 },
         ),
         fc.constantFrom('', '#f', '#f?sslmode=require', '#?sslmode=disable'),
         fc.option(fc.constantFrom('disable', 'prefer', 'require')),
         fc.option(fc.constantFrom('db.example', 'localhost')),
-        (scheme, user, host, params, fragment, sslmode, pghost) => {
-          const u = `${scheme}://${user}${host}/x${params.length ? `?${params.join('&')}` : ''}${fragment}`;
+        // a control character at any place, or whitespace at both ends, in about half the URLs
+        fc.constantFrom('', '', '', '\t', '\n', '\r', '\x00', '\x7f', '\x85'),
+        fc.nat(120),
+        fc.constantFrom('', '', '', ' '),
+        (
+          scheme,
+          user,
+          host,
+          params,
+          fragment,
+          sslmode,
+          pghost,
+          control,
+          at,
+          edge,
+        ) => {
+          const clean = `${scheme}://${user}${host}/x${params.length ? `?${params.join('&')}` : ''}${fragment}`;
+          const cut = at % (clean.length + 1);
+          const u = `${edge}${clean.slice(0, cut)}${control}${clean.slice(cut)}${edge}`;
           clearTlsEnv();
           if (sslmode !== null) process.env.PGSSLMODE = sslmode;
           if (pghost !== null) process.env.PGHOST = pghost;
           const got = tlsState(u);
+          if (control !== '' || edge !== '') {
+            expect(got, JSON.stringify(u)).to.equal('unknown');
+            return;
+          }
           let client: Client;
           try {
             client = new Client({ connectionString: u });
@@ -119,7 +180,9 @@ describe('tlsState (as node-pg connects)', () => {
             return;
           }
           expect(got, u).to.not.equal(undefined);
-          const isLocal = client.host.startsWith('/') || local.includes(client.host.toLowerCase());
+          const isLocal =
+            client.host.startsWith('/') ||
+            local.includes(client.host.toLowerCase());
           if (got === 'local') expect(isLocal, u).to.equal(true);
           if (got === 'tls') expect(client.ssl, u).to.be.ok;
           if (got === 'disabled') expect(client.ssl, u).to.not.be.ok;
@@ -171,7 +234,9 @@ describe('plaintextRemoteWarning', () => {
 
   it('keeps PGSSLMODE from reaching the next case', () => {
     process.env.PGSSLMODE = 'disable';
-    expect(plaintextRemoteWarning('x', url('db.example.com/x'))).to.equal(undefined);
+    expect(plaintextRemoteWarning('x', url('db.example.com/x'))).to.equal(
+      undefined,
+    );
   });
 
   it('names the label, never the URL', () => {
@@ -233,15 +298,26 @@ describe('createPgPool TLS note', () => {
   });
 
   it('warns once per effective host', async () => {
-    for (const h of ['remote-a.example', 'remote-b.example', 'remote-a.example'])
+    for (const h of [
+      'remote-a.example',
+      'remote-b.example',
+      'remote-a.example',
+    ])
       await open('per-host', `localhost/x?host=${h}`);
     expect(tlsWarnings()).to.have.length(2);
   });
 
   it('warns when it cannot tell whether a URL uses TLS', async () => {
     notePlaintext('service "unknown-url"', 'postgresql://[bad/x');
-    const w = warn.getCalls().map((c) => String(c.args[0])).filter((m) => m.includes('cannot tell whether this connection uses TLS'));
-    expect(w).to.have.length(1);
+    const w = warn
+      .getCalls()
+      .map((c) => String(c.args[0]))
+      .filter((m) =>
+        m.includes('cannot tell whether this connection uses TLS'),
+      );
+    expect(w).to.deep.equal([
+      'PostgreSQL URL of service "unknown-url": cannot tell whether this connection uses TLS; give the URL a plain host with no service and a single sslmode=require (or sslmode=disable for an in-network server), or set PG_ALLOW_PLAINTEXT=1 to accept the connection as it is',
+    ]);
   });
 
   it('logs sslmode=disable once at info, never as a warning', async () => {
@@ -272,7 +348,9 @@ describe('createPgPool TLS note', () => {
     await open('allowed-b', 'db.example.com/x');
     expect(tlsWarnings()).to.have.length(0);
     expect(
-      info.getCalls().filter((c) => String(c.args[0]).includes('PG_ALLOW_PLAINTEXT')),
+      info
+        .getCalls()
+        .filter((c) => String(c.args[0]).includes('PG_ALLOW_PLAINTEXT')),
     ).to.have.length(1);
   });
 });
