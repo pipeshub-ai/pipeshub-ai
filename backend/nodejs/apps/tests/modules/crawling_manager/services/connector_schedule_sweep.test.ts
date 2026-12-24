@@ -6,6 +6,7 @@ import * as scheduledConnectorsClient from '../../../../src/modules/crawling_man
 import { ScheduledConnectorRecord } from '../../../../src/modules/crawling_manager/utils/scheduled_connectors_client'
 import { buildCrawlingScheduleFromSync } from '../../../../src/modules/crawling_manager/utils/schedule_config_mapper'
 import { FakeQueueStore, REDIS_CONFIG, schedulerOver } from '../fake-crawling-queue'
+import { captureLogRecords, inRequestContext, newRequestId, recordsOf } from '../../../helpers/log-capture'
 
 const DAY = 1440
 
@@ -133,6 +134,37 @@ describe('ConnectorScheduleSweepService', () => {
 
     expect(summary.aborted).to.be.true
     expect(schedulesFor('c1')).to.have.length(1)
+  })
+
+  describe('the level of the aborted line', () => {
+    const abortedLines = async (error: Error) => {
+      fetchAll.rejects(error)
+      const records = captureLogRecords()
+      const requestId = newRequestId('sweep')
+
+      const summary = await inRequestContext(requestId, () => sweeper.sweep())
+
+      expect(summary.aborted).to.be.true
+      return recordsOf(records, requestId).filter(
+        (r) => r.message === 'Connector schedule sweep aborted; nothing changed',
+      )
+    }
+
+    it('is a warning when the connector service refuses the connection', async () => {
+      const refused = Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:8088'), { code: 'ECONNREFUSED' })
+
+      const lines = await abortedLines(Object.assign(new TypeError('fetch failed'), { cause: refused }))
+
+      expect(lines).to.have.length(1)
+      expect(lines[0]).to.include({ level: 'warning', error_class: 'unavailable' })
+    })
+
+    it('stays an error when our own code failed', async () => {
+      const lines = await abortedLines(new TypeError('x is not a function'))
+
+      expect(lines).to.have.length(1)
+      expect(lines[0]).to.include({ level: 'error', error_class: 'internal' })
+    })
   })
 
   it('the startup sweep waits for the connector service instead of aborting', async () => {
