@@ -35,6 +35,7 @@ from app.core.db import (
     UnsupportedIsolation,
     catalog,
     sql_lint,
+    uow,
 )
 from app.core.db import config as db_config
 from app.core.db.uow import connection_closed
@@ -249,7 +250,7 @@ async def test_prologue_failure_runs_no_statement_and_the_fence_stops_old_writer
         await db.run(fn)
     await admin.execute("GRANT pipeshub_query TO pipeshub_query_login WITH INHERIT FALSE, SET TRUE")
     assert body == []
-    # the profile moves on; this process's writes fail, its reads continue, a new process starts fine
+    # the profile moves on; this process's writes fail, its reads continue, a database it opens now is refused, a new process starts fine
     await admin.execute("UPDATE platform.deployment_profile SET epoch = 2")
     with as_org("aaaaaaaaaaaaaaaaaaaaaaaa"):
         with pytest.raises(ProfileEpochMismatch):
@@ -257,6 +258,9 @@ async def test_prologue_failure_runs_no_statement_and_the_fence_stops_old_writer
         assert body == []
         await db.run(fn)
         assert body == [1]
+    with pytest.raises(ProfileEpochMismatch, match="restart it"):
+        await make()
+    uow._boot_epoch.clear()                       # a new process pins the epoch it starts at
     fresh = await make()
     assert fresh.profile_epoch == 2
     with as_org("aaaaaaaaaaaaaaaaaaaaaaaa"):
