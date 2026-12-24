@@ -89,7 +89,7 @@ const askedAgain = async (options: Parameters<typeof flow>[0]): Promise<void> =>
   await settle()
 }
 
-const ACTION = /ran an action you approved/
+const ACTION = /reply ran an action\./
 const UNKNOWN = /couldn't check whether this reply ran an action/
 
 describe('es_controller: an answer a run wrote, generated again', () => {

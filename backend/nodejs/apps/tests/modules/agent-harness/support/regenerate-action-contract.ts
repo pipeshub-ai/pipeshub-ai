@@ -90,7 +90,7 @@ export function describeRegenerateActionContract(
     it('is refused, and the answer and its question stay', async () => {
       const { result, before, after } = await again([intent('write', 'external')]);
       expect(result).to.be.instanceOf(BadRequestError);
-      expect((result as Error).message).to.match(/ran an action you approved/);
+      expect((result as Error).message).to.match(/reply ran an action\./);
       expect(before).to.have.length(2);
       expect(after).to.deep.equal(before);
     });

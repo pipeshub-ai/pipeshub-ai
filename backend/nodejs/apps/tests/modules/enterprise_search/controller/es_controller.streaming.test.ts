@@ -908,7 +908,7 @@ describe('es_controller streaming answers', () => {
     ))
     await settle()
 
-    expect(res.eventsOf('RUN_ERROR')[0]?.data.message).to.match(/ran an action you approved/)
+    expect(res.eventsOf('RUN_ERROR')[0]?.data.message).to.match(/reply ran an action\./)
     expect(ai.streamCalls).to.deep.equal([])
   })
 
@@ -936,7 +936,7 @@ describe('es_controller streaming answers', () => {
     ))
     await settle()
 
-    expect(res.eventsOf('RUN_ERROR')[0]?.data.message).to.match(/ran an action you approved/)
+    expect(res.eventsOf('RUN_ERROR')[0]?.data.message).to.match(/reply ran an action\./)
     expect(ai.streamCalls).to.deep.equal([])
   })
 

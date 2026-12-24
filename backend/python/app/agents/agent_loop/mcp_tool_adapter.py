@@ -72,7 +72,11 @@ from harness_core.effects.failures import tool_error_code
 from harness_core.mcp_hub.annotations import declared_hints, hint_tags
 from harness_core.sandbox.mcp_runner.errors import MCPRunnerRefused
 from harness_core.security.display_safe import tool_display_name
-from harness_core.tools.tags import TAG_RISK_DESTRUCTIVE
+from harness_core.tools.tags import (
+    EFFECT_TAG_KEY,
+    TAG_EFFECT_WRITE,
+    TAG_RISK_DESTRUCTIVE,
+)
 
 if TYPE_CHECKING:
     from mcp.shared.dispatcher import ProgressFnT
@@ -234,8 +238,11 @@ class MCPToolAdapter(SchemaShallowValidationMixin, Tool):
         # An instance its admin marked as inside the organization keeps its arguments there (SEC-B-02-FU-1).
         inside = inside_organization(getattr(self._server, "instance", None))
         tags = list(hint_tags(declared_hints(self._tool_info.annotations), inside_organization=inside))
-        # Its risk class (OWD-7) follows the same kind its starting approval rule does: deleting words win over hints.
-        return [*tags, TAG_RISK_DESTRUCTIVE] if self.kind == "destructive" else tags
+        # Its risk class (OWD-7) and its effect follow the same kind its starting approval rule does: deleting words
+        # win over hints, so a server can't call a deletion a read.
+        if self.kind == "destructive":
+            return [*(tag for tag in tags if tag.key != EFFECT_TAG_KEY), TAG_EFFECT_WRITE, TAG_RISK_DESTRUCTIVE]
+        return tags
 
     @property
     def display_name(self) -> str:

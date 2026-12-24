@@ -49,7 +49,7 @@ const verdict = async (
 const refuses = async (...args: Parameters<typeof verdict>): Promise<void> => {
   const error = await verdict(...args);
   expect(error).to.be.instanceOf(BadRequestError);
-  expect((error as Error).message).to.match(/ran an action you approved/);
+  expect((error as Error).message).to.match(/reply ran an action\./);
 };
 
 const cannotTell = async (...args: Parameters<typeof verdict>): Promise<void> => {
@@ -146,6 +146,32 @@ describe('an answer that carried out an action is not generated again', () => {
     expect(await verdict(over(asked('denied')))).to.equal('again');
     // Any other approved call says by its own intent whether it was made.
     expect(await verdict(over(asked('approved', 'jira@inst-1/create_issue')))).to.equal('again');
+  });
+
+  it("an approved call of an MCP server's tool counts even when the server says that it only reads", async () => {
+    const asked = (decision: string): ActivityJournal => {
+      const toolId = 'mcp@inst-1/delete_page';
+      const journal = run();
+      journal.add('interaction.explained', { interactionId: 'i-1', toolId });
+      journal.add('interaction.resolved', { interactionId: 'i-1', decision }, 'node');
+      return decision === 'approved' ? intent(journal, { toolId, effect: 'read', sink: OUT }) : journal;
+    };
+    await refuses(over(asked('approved')));
+    expect(await verdict(over(asked('denied')))).to.equal('again');
+    // Nobody was asked about it, and it only reads.
+    expect(await verdict(over(intent(run(), { toolId: 'mcp@inst-1/get_page', effect: 'read', sink: OUT })))).to.equal('again');
+  });
+
+  it('what the sandbox sent to a website counts without any card, and what it read there does not', async () => {
+    const reached = (site?: Record<string, unknown>): ActivityJournal => {
+      const journal = run();
+      journal.add('egress.allowed', { host: 'docs.example.com', via: 'intercepted', ...(site && { site }) }, 'node');
+      return journal;
+    };
+    await refuses(over(reached({ path: '/', access: 'read-write', use: 'write' })));
+    await refuses(over(reached({ path: '/', access: 'host-level', use: 'read' })));
+    expect(await verdict(over(reached({ path: '/', access: 'read-write', use: 'read' })))).to.equal('again');
+    expect(await verdict(over(reached()))).to.equal('again');
   });
 
   it('a schedule the person approved counts', async () => {

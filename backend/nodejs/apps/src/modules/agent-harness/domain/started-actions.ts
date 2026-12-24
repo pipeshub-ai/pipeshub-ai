@@ -18,21 +18,28 @@ export const STARTED_ACTION_EVENTS: readonly string[] = [
   'child.spawned',
   'interaction.explained',
   'interaction.resolved',
+  'egress.allowed',
   SCHEDULE_CREATED_EVENT,
 ];
 
 /** Sending to a website from a run's sandbox: the approval opens the site and the code sends, so no call says it. */
 const SITE_UPLOAD_TOOL = 'pipeshub@egress/site_upload';
 
-/** Whether a person allowed the run to send to a website. */
-export function openedSite(events: readonly JournalEvent[]): boolean {
+/**
+ * Whether a person's answer to a card let the run act where its intent cannot say so: a website it may send to, or a
+ * tool of an MCP server, which itself says whether its tool only reads.
+ */
+export function allowedOnCard(events: readonly JournalEvent[]): boolean {
   const cards = new Set(
     events
-      .filter(
-        (event) =>
-          event.type === 'interaction.explained' &&
-          event.data?.['toolId'] === SITE_UPLOAD_TOOL,
-      )
+      .filter(({ type, data }) => {
+        const toolId = data?.['toolId'];
+        return (
+          type === 'interaction.explained' &&
+          (toolId === SITE_UPLOAD_TOOL ||
+            (typeof toolId === 'string' && toolId.startsWith('mcp@')))
+        );
+      })
       .map((event) => event.data?.['interactionId']),
   );
   return events.some(
@@ -42,6 +49,20 @@ export function openedSite(events: readonly JournalEvent[]): boolean {
       cards.has(event.data['interactionId']),
   );
 }
+
+/**
+ * Whether the run's sandbox sent something to a website, whoever allowed the site and whenever: the proxy reports the
+ * use of each one. A host-level connection cannot be looked into, so it counts as sending.
+ */
+export const sentToSite = (events: readonly JournalEvent[]): boolean =>
+  events.some(({ type, data }) => {
+    const site = data?.['site'] as
+      { access?: unknown; use?: unknown } | null | undefined;
+    return (
+      type === 'egress.allowed' &&
+      (site?.use === 'write' || site?.access === 'host-level')
+    );
+  });
 
 /**
  * PipesHub's own tools whose write or code stays with the answer, so making it again repeats nothing outside the chat:

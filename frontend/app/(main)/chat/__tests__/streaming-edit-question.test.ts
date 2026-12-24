@@ -388,6 +388,8 @@ describe('regenerating with an edited question', () => {
       await streamRegenerateForSlot(slotId, 'a1', MODEL);
 
       expect(shown).toHaveBeenCalledTimes(1);
+      expect(getThreadMessagePlainText(slot(slotId).messages[1])).toBe('old answer');
+      expect(slot(slotId).isStreaming).toBe(false);
     });
 
     it('a dropped connection says nothing: the run goes on at the server, and its answer takes the old one\'s place', async () => {

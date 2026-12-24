@@ -6,9 +6,10 @@ import type { IMessagePart } from '../../enterprise_search/types/conversation.in
 import type { JournalEvent } from '../domain/journal';
 import {
   actionsIn,
+  allowedOnCard,
   callsNeverMade,
-  openedSite,
   SCHEDULE_CREATED_EVENT,
+  sentToSite,
   STARTED_ACTION_EVENTS,
   type StoredAnswer,
 } from '../domain/started-actions';
@@ -64,7 +65,8 @@ async function runStartedAction<Tx>(
       throw new Error('The journal of the run is not there');
     if (
       events.some((event) => event.type === SCHEDULE_CREATED_EVENT) ||
-      openedSite(events)
+      allowedOnCard(events) ||
+      sentToSite(events)
     )
       return true;
     const actions = actionsIn(events);
@@ -107,7 +109,7 @@ export async function refuseRepeatedAction<Tx>(
   }
   if (repeats) {
     throw new BadRequestError(
-      'This reply ran an action you approved. Regenerating it could run that action again, so ask again instead.',
+      'This reply ran an action. Regenerating it could run that action again, so ask again instead.',
     );
   }
 }
