@@ -11,6 +11,7 @@ import { HarnessRun, RunTransition } from '../../../src/modules/agent-harness/do
 import { JournalEvent, JournalEventInput } from '../../../src/modules/agent-harness/domain/journal';
 import {
   MAX_SOURCES_READ,
+  namesARead,
   parseSourcesRead,
   sourcesReadOfRun,
   withAllNamed,
@@ -343,6 +344,13 @@ describe('sourcesRead: what a durable run read', () => {
         if (transcript.kind !== 'answer') throw new Error('expected an answer');
         expect(transcript.completion.sourcesRead).to.deep.equal({ recordIds: [], complete });
       }
+    });
+
+    it('names a read: also a file or a record a message sent meanwhile brought, not its words alone', () => {
+      const queued = (data: Record<string, unknown>) => namesARead([{ type: 'input.queued', data }]);
+      expect(queued({ attachments: [{ recordId: 'a' }] })).to.equal(true);
+      expect(queued({ recordIds: ['a'] })).to.equal(true);
+      expect(queued({ messageSeq: 2 })).to.equal(false);
     });
 
     it('a run that recorded no record carries none', async () => {

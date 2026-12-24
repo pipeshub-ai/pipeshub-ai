@@ -4,6 +4,8 @@
  * judged by these as well as by its own. Decided when the turn's history is built, from the turns its model gets, and
  * kept apart from what the run read (`SourcesRead`) and from its citations: no list of sources shows them. Pure.
  */
+import type { HarnessRun } from './execution';
+
 export interface SourcesGiven {
   /** Record ids those answers used, sorted, each once. */
   recordIds: string[];
@@ -44,6 +46,31 @@ export interface SourcesGiven {
   tooMany?: true;
   /** False when the run was given a source these do not name: the answer is then unconfirmed for every reader. */
   complete: boolean;
+}
+
+/**
+ * Whether a run was handed sources before it read anything itself: a file or a record its question names, or what the
+ * earlier answers it was given used. A source picked as a filter only narrows a search, so it is none.
+ * A run without its question can't say.
+ */
+export function broughtSources(
+  run: Pick<HarnessRun, 'input' | 'sourcesGiven'>,
+): boolean {
+  const { input, sourcesGiven: given } = run;
+  if (!input) return true;
+  const lists: ReadonlyArray<readonly unknown[] | undefined> = [
+    input.attachments,
+    input.recordIds,
+    input.inputArtifacts,
+    given?.recordIds,
+    given?.urls,
+    given?.read,
+  ];
+  return (
+    lists.some((list) => list !== undefined && list.length > 0) ||
+    given?.complete === false ||
+    given?.readCut === true
+  );
 }
 
 /** Ids and addresses an answer keeps at most; past it only the first ids are (`tooMany`), and it is unconfirmed for others. */

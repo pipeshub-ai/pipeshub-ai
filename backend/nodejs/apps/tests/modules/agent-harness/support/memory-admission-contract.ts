@@ -28,7 +28,19 @@ import {
 } from '../../../../src/modules/agent-harness/domain/memory';
 import { MemoryCheckUnavailableError } from '../../../../src/modules/agent-harness/domain/errors';
 import { ErasureJob } from '../../../../src/modules/agent-harness/domain/session-erasure';
+import {
+  readNothingOf,
+  SourcesRead,
+  sourcesReadOfRun,
+} from '../../../../src/modules/agent-harness/domain/sources-read';
+import { SourcesGiven } from '../../../../src/modules/agent-harness/domain/sources-given';
 import { TurnLabel } from '../../../../src/modules/agent-harness/domain/turn-labels';
+import {
+  newReadable,
+  redactMessagesFor,
+  ViewerMessage,
+  viewerOf,
+} from '../../../../src/modules/enterprise_search/utils/viewer-redaction';
 import { ExecutionStore } from '../../../../src/modules/agent-harness/ports/execution-store';
 import {
   MemoryEraser,
@@ -574,25 +586,27 @@ export function describeMemoryAdmissionContract(
     });
 
     describe('a memory says whether its turn was told of reads its label does not name', () => {
-      const skill = (said: object) =>
-        workerEvent(
-          'x.pipeshub.citations.recorded',
-          { callId: 'call-skill', skillLabels: [{ skill: 'q3-summary', label: { ...labelOf('r1'), ...said } }] },
-          { critical: false },
-        );
+      const recorded = (data: Record<string, unknown>) =>
+        workerEvent('x.pipeshub.citations.recorded', { callId: 'call-1', ...data }, { critical: false });
+      const skill = (said: object, ...ids: string[]) =>
+        recorded({ skillLabels: [{ skill: 'q3-summary', label: { ...labelOf(...ids), ...said } }] });
       const TEXT = 'Works in the Berlin office';
       /** Whether another chat is given `memoryId` unasked, and what a search there finds of it. */
       const inAnotherChat = async (memoryId: string) => {
         const next = await send(alice);
-        await h.claim(next.run);
+        const claimed = await h.claim(next.run, 'worker-a');
         const given = (await memories.recallForRun(orgId, next.run.runId)).some((m) => m.memoryId === memoryId);
         const found = (await memories.searchForRun(orgId, next.run.runId, 'Berlin office')).filter((m) => m.memoryId === memoryId);
-        await cancel(next.run);
+        await finish(claimed, cleanOf());
         return { given, found };
       };
       /** A turn that did `before` and kept a memory: what the memory says, and whether another chat is given it. */
-      const keptAfter = async (before: ReturnType<typeof workerEvent>[], sessionId?: string) => {
-        const admitted = await send(alice, sessionId === undefined ? {} : { sessionId });
+      const keptAfter = async (
+        before: ReturnType<typeof workerEvent>[],
+        sessionId?: string,
+        sent: Partial<SubmitDurableRun> = {},
+      ) => {
+        const admitted = await send(alice, { ...sent, ...(sessionId === undefined ? {} : { sessionId }) });
         const run = await h.claim(admitted.run, 'worker-a');
         const content = `${TEXT} (${admitted.run.runId}).`;
         const { memoryId } = await memories.propose(orgId, admitted.run.runId, { content, kind: 'fact', scope: 'user' });
@@ -636,6 +650,159 @@ export function describeMemoryAdmissionContract(
         const { sessionId, result } = await keptAfter([began]);
         expect(result).to.deep.equal(HELD);
         expect((await keptAfter([began, marks], sessionId)).result).to.deep.equal(HELD);
+      });
+
+      it('yes: the label names no source, yet the journal names something the turn was given, and so for a later turn', async () => {
+        const live = { recordId: 'live:1', connector: 'Drive', externalRecordId: 'x1' };
+        for (const [what, event] of [
+          ['a search', recorded({ records: { v1: { recordId: 'r1' } } })],
+          ['a tool\'s record', recorded({ toolRecords: [{ id: 'r1' }] })],
+          ['a record named by its id', recorded({ knownRecordIds: ['r1'] })],
+          ['something no id names', recorded({ knownRecordIds: [''] })],
+          ['a live item', recorded({ finalResults: [{ metadata: live }] })],
+          ['a chat message', recorded({ finalResults: [{ metadata: { sourceKind: 'chat', recordId: 'm1' } }] })],
+          ['a read as a service agent', recorded({ asAgent: true, records: { v1: { recordId: 'r1' } } })],
+          ['a skill written from a file', skill({ unnamedReads: false }, 'r1')],
+          ['what the worker says reached the answer', recorded({
+            skillLabels: [{ skill: 'harness/answer_sources', label: { ...labelOf('r1'), unnamedReads: false } }],
+          })],
+          ['a memory with a source', workerEvent(
+            'x.pipeshub.memory.recalled',
+            { entries: [{ memoryId: 'm', scope: 'user', kind: 'fact', label: { ...labelOf('r1'), unnamedReads: false } }], chars: 1, truncated: false },
+            { critical: false },
+          )],
+        ] as const) {
+          expect((await keptAfter([event])).result, what).to.deep.equal(HELD);
+        }
+        const { sessionId } = await keptAfter([recorded({ knownRecordIds: ['r1'] })]);
+        expect((await keptAfter([], sessionId)).result, 'a turn later').to.deep.equal(HELD);
+        const web = recorded({ finalResults: [{ metadata: { sourceKind: 'web', recordId: 'https://example.com' } }] });
+        expect((await keptAfter([web])).result, 'a public page').to.deep.equal(GIVEN);
+      });
+
+      it('yes: a run it handed work to read something, though neither label names it', async () => {
+        const inner = (h.service as unknown as { journal: { readStream: (...args: unknown[]) => Promise<unknown[]> } }).journal;
+        const [readStream, runEvents] = [inner.readStream.bind(inner), h.service.runEvents.bind(h.service)];
+        const read = { type: 'x.pipeshub.citations.recorded', writer: 'worker', runId: 'child-1', data: { knownRecordIds: ['r1'] } };
+        inner.readStream = async (...args) => {
+          const page = (await readStream(...args)) as Array<{ runId: string; seq: number }>;
+          return page.flatMap((event, at) =>
+            at === 0 ? [event, { ...event, type: 'child.spawned', writer: 'node', data: { childRunId: 'child-1' } }] : [event],
+          );
+        };
+        try {
+          for (const [childEvents, expected] of [[[], GIVEN], [[read], HELD]] as const) {
+            h.service.runEvents = async (org, runId) =>
+              runId === 'child-1' ? (childEvents as unknown as Awaited<ReturnType<typeof runEvents>>) : runEvents(org, runId);
+            expect((await keptAfter([])).result).to.deep.equal(expected);
+          }
+        } finally {
+          inner.readStream = readStream;
+          h.service.runEvents = runEvents;
+        }
+      });
+
+      it('the same person in another org: neither its memories nor what they rest on reach a run here, asked for or not', async () => {
+        const elsewhere = newId();
+        const theirs = await Promise.all(
+          [labelOf(), labelOf('r1')].map((label) => seed({ orgId: elsewhere, ownerId: alice, content: `${TEXT}.`, label })),
+        );
+        const turn = await send(alice);
+        const run = await h.claim(turn.run, 'worker-a');
+        expect((await pinOf(turn))?.recalled).to.deep.equal([]);
+        expect(await memories.recallForRun(orgId, turn.run.runId)).to.deep.equal([]);
+        expect(await memories.searchForRun(orgId, turn.run.runId, 'Berlin office')).to.deep.equal([]);
+        for (const { memoryId: replaces } of theirs) {
+          const refused = await memories
+            .propose(orgId, turn.run.runId, { content: 'Moved to Paris.', kind: 'fact', scope: 'user', replaces })
+            .catch((e: unknown) => e);
+          expect((refused as { code?: string }).code).to.equal('MEMORY_REPLACE_UNKNOWN');
+        }
+        // The same words said here take no place there.
+        const same = await memories.propose(orgId, turn.run.runId, { content: `${TEXT}.`, kind: 'fact', scope: 'user' });
+        await finish(run, cleanOf());
+        expect((await store.get(orgId, same.memoryId))?.replaces ?? null).to.equal(null);
+        for (const entry of theirs) expect(await store.get(elsewhere, entry.memoryId)).to.deep.equal(entry);
+      });
+
+      it('yes: the question brought a record, or an earlier answer the turn was given used one; a filter alone does not', async () => {
+        const input = { query: 'q', recordIds: [], filters: {}, attachments: [], model: { chatMode: 'auto' } };
+        const given = (over: Partial<SourcesGiven>) => ({ sourcesGiven: { recordIds: [], complete: true, ...over } });
+        const cases: Array<[string, Partial<HarnessRun>, object]> = [
+          ['a record of the question', { input: { ...input, recordIds: ['r1'] } }, HELD],
+          ['a file of the question', { input: { ...input, attachments: [{ recordId: 'r1' }] } }, HELD],
+          ['a file the chat made', { input: { ...input, inputArtifacts: [{ artifactId: 'a1' }] } } as never, HELD],
+          ['no question kept', { input: null }, HELD],
+          ['an earlier answer', given({ recordIds: ['r1'] }), HELD],
+          ['an address', given({ urls: ['https://intranet.example/a'] }), HELD],
+          ['read, not used', given({ read: ['r1'] }), HELD],
+          ['read, not all named', given({ readCut: true }), HELD],
+          ['not all known', given({ complete: false }), HELD],
+          ['a filter', given({ picked: ['kb1'] }), GIVEN],
+          ['nothing', given({}), GIVEN],
+        ];
+        const read = h.service.get.bind(h.service);
+        for (const [what, over, expected] of cases) {
+          h.service.get = async (org, id) => {
+            const run = await read(org, id);
+            return run === null ? null : { ...run, ...over };
+          };
+          try {
+            expect((await keptAfter([])).result, what).to.deep.equal(expected);
+          } finally {
+            h.service.get = read;
+          }
+        }
+      });
+
+      it('a preference learned beside a private file hides no later answer: it is not given, and counts only for the answer that looked it up', async () => {
+        const PREFERENCE = 'Prefers short answers.';
+        const learning = await send(alice);
+        const learned = await h.claim(learning.run, 'worker-a');
+        const { memoryId } = await memories.propose(orgId, learning.run.runId, { content: PREFERENCE, kind: 'preference', scope: 'user' });
+        await answerWith(h, learned, cleanOf('r1'), [recorded({ records: { v1: { recordId: 'r1' } } })]);
+        await Promise.all(settling);
+        expect((await store.get(orgId, memoryId))?.status).to.equal('accepted');
+
+        /** The next chat's answer, its worker journaling the memories it was handed: what it read, and what bob sees. */
+        const nextAnswer = async (lookUp: boolean) => {
+          const next = await send(alice);
+          const run = await h.claim(next.run, 'worker-a');
+          const given = await memories.recallForRun(orgId, next.run.runId);
+          const found = lookUp ? await memories.searchForRun(orgId, next.run.runId, PREFERENCE) : [];
+          const handed = [...given, ...found];
+          const label = cleanOf(...handed.flatMap((m) => m.label.sources.map((s) => ('recordId' in s ? s.recordId : ''))));
+          await answerWith(h, run, label, handed.length === 0 ? [] : [
+            workerEvent(
+              'x.pipeshub.memory.recalled',
+              { entries: handed.map(({ memoryId: id, scope, kind, label: from }) => ({ memoryId: id, scope, kind, label: from })), chars: 1, truncated: false },
+              { critical: false },
+            ),
+          ]);
+          await Promise.all(settling);
+          const events = await h.service.runEvents(orgId, next.run.runId);
+          const read: SourcesRead | undefined = sourcesReadOfRun(events, next.run.runId) ?? readNothingOf(events, next.run.runId);
+          const known = newReadable();
+          known.asked.add('i:r1');
+          const row = {
+            _id: 'a1', messageType: 'bot_response', content: '17 plus 4 is 21.', citations: [],
+            sourcesRead: read, sourcesGiven: { recordIds: [], complete: true },
+          } as ViewerMessage;
+          const [seen] = await redactMessagesFor(undefined as never, viewerOf(bob, orgId), [row], () => alice, { known });
+          return {
+            given: given.map((m) => m.memoryId),
+            found: found.map((m) => m.memoryId),
+            read,
+            shown: (seen as { answerHidden?: unknown }).answerHidden === undefined,
+          };
+        };
+        expect(await nextAnswer(false)).to.deep.equal({
+          given: [], found: [], read: { recordIds: [], complete: true }, shown: true,
+        });
+        expect(await nextAnswer(true)).to.deep.equal({
+          given: [], found: [memoryId], read: { recordIds: ['r1'], complete: true }, shown: false,
+        });
+        expect((await nextAnswer(false)).shown, 'the answer after that one').to.equal(true);
       });
 
       it('one that does not say it is found, never given; one kept in a turn that was not given it is given', async () => {

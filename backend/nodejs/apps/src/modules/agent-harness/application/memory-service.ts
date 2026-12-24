@@ -244,6 +244,7 @@ export interface MemoryServiceOptions {
       orgId: string,
       sessionId: string,
       runId: string,
+      namesNothing?: boolean,
     ): Promise<boolean | undefined>;
   };
   logger?: HarnessLogger;
@@ -896,7 +897,7 @@ export class MemoryService {
     // Only of a complete label: an incomplete one already says that something is not known.
     const unnamedReads =
       !off && label?.complete === true
-        ? await this.unnamedReads(run)
+        ? await this.unnamedReads(run, label.sources.length === 0)
         : undefined;
     const now = this.now();
     const accepted: MemoryEntry[] = [];
@@ -973,12 +974,16 @@ export class MemoryService {
   }
 
   /** What the run's memories say of reads their label does not name; undefined, not known, when it cannot be read. */
-  private async unnamedReads(run: HarnessRun): Promise<boolean | undefined> {
+  private async unnamedReads(
+    run: HarnessRun,
+    namesNothing: boolean,
+  ): Promise<boolean | undefined> {
     try {
       return await this.journal?.unnamedReads?.(
         run.orgId,
         run.sessionId,
         run.runId,
+        namesNothing,
       );
     } catch (error) {
       this.logger.warn(

@@ -199,6 +199,33 @@ export function withAllNamed(
 }
 
 /**
+ * Whether these events, of any run, name something that reached a model: a record, a live item, something no id names,
+ * a source of an earlier text or memory, or a file or record a message brought. Public web pages are none.
+ */
+export function namesARead(
+  events: ReadonlyArray<Pick<JournalEvent, 'type' | 'data'>>,
+): boolean {
+  const asOne = events.map(({ type, data }) => ({ type, data, runId: '' }));
+  if (sourcesReadOfRun(asOne, '') !== undefined) return true;
+  return events.some(({ type, data }) => {
+    if (type === 'input.queued')
+      return [data?.['attachments'], data?.['recordIds']].some(
+        (list) => Array.isArray(list) && list.length > 0,
+      );
+    if (type !== CITATIONS_EVENT) return false;
+    const entries: unknown = data?.['skillLabels'];
+    return (
+      Array.isArray(entries) &&
+      entries.some(
+        (entry) =>
+          listsAnswer(entry) &&
+          parseTurnLabel(entry.label)?.sources.length !== 0,
+      )
+    );
+  });
+}
+
+/**
  * What `runId`'s own tool calls read, from its journal; `children` are its child runs' (`sourcesReadOfRun` each, or
  * null for a child that can't say what it read). Undefined when the run read no record.
  */

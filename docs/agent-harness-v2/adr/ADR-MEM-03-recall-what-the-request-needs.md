@@ -73,6 +73,10 @@ only by who can open that file. Looked up, it counts for the answer that used it
 a conversation's and an agent's memories, before the bounds above are filled, and again when the worker fetches the
 pin. A correction may name a memory with sources, though no pin holds it. As ADR-MEM-02's pass is not shown those
 either, an exact repeat of one takes its place at settlement (`replaces`); a reworded repeat is kept beside it.
+A label without sources is not taken at its word: when the journal of the conversation or of a child names anything
+read, the question brought a file or a record, or an earlier answer the turn was given used one, the memory says
+`unnamedReads` and is only looked up. A journal that cannot be read counts the same. A source picked as a filter only
+narrows a search, so it is none.
 
 ADR-MEM-02's pass benefits at no cost: its "known" list is the run's recalled set, so a candidate is checked against
 the memories most like the message, not the newest 20.
