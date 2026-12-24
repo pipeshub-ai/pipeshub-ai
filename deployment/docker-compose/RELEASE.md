@@ -168,6 +168,12 @@ provenance from a release tag; it does not sign or attest it again. If the check
 fails, find out who pushed the tag, then bump `PG_IMAGE_REV`. Changing
 `RELEASE_SIGNING` between `keyless` and `key` needs a new revision too.
 
+The GHCR copies, the chart, the digest list and the offline bundle are published
+only when every release tag holds the digest the run signed. A repeated
+pre-release run without **promote** leaves existing tags as they are, so it
+publishes none of them and says so in a warning. To repair one of these after a
+failure, **Re-run failed jobs**.
+
 A rehearsal from a branch signs nothing and uses the unprotected environment
 `release-rehearsal`. To rehearse signing, release a candidate from its own tag
 (`gh release create v0.7.1-rc.1 --prerelease ...`); the reviewers approve it and
@@ -187,16 +193,13 @@ cosign verify ghcr.io/pipeshub-ai/charts/pipeshub-ai:<version> \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
-Before unpacking an offline bundle's deploy archive on a host (the installer is inside it), check the manifest
-it is listed in:
+Before unpacking an offline bundle's deploy archive on a host (the installer is inside it), follow
+[the air-gapped install guide](../../docs/agent-harness-v2/guides/air-gapped-install.md#docker-compose): it checks the
+trusted root against a value published outside the bundle, then the manifest's signature, then the archive. Read it on
+github.com, not from a copy that came with the bundle.
 
-```bash
-m=pipeshub-offline-<version>-<arch>.manifest
-cosign verify-blob --offline --new-bundle-format --bundle "$m.sigstore.json" --trusted-root sigstore-trusted-root.json \
-  --certificate-identity-regexp '^https://github\.com/pipeshub-ai/pipeshub-ai/\.github/workflows/release-publish\.yml@refs/tags/v[0-9]' \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com "$m"
-grep '^file ' "$m" | awk '{print $3 "  " $2}' | sha256sum -c -
-```
+The bundle's third-party images are pulled by the digests in `deployment/release-bundle/docker-compose.yml`, which
+Dependabot moves. A tag changed in `docker-compose.yml` is changed there too.
 
 ## What the gates actually check
 

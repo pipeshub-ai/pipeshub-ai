@@ -946,6 +946,10 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    outputs:
+      # 'true' only when every release tag holds the digest this run signed. What publishes anything about those
+      # digests needs it: a promote that succeeded may have left an earlier run's tags as they were.
+      published: ${{ steps.published.outputs.published }}
     # Every publisher of the shared tags queues here, across versions and
     # triggers, so two runs cannot interleave their copies of :latest/:slim
     # or undo each other's moves.
@@ -1103,7 +1107,7 @@ jobs:
             done
             if [ "$present" -eq 6 ]; then
               echo "${VERSION}: all six tags already exist, left as they are (promote is off)"
-              exit 0
+              retained=true
             elif [ "$absent" -ne 6 ]; then
               echo "::error::${VERSION}: ${present} of the 6 version tags exist. A previous run stopped partway; delete the partial set on Docker Hub or re-run with promote=true."
               exit 1
@@ -1147,13 +1151,15 @@ jobs:
               echo "published ${dst}"
             done
           }
-          publish_set \
-            "${app} ${IMAGE}:${VERSION}" \
-            "${app_slim} ${IMAGE}:${VERSION}-slim" \
-            "${sandbox} ${SANDBOX_IMAGE}:${VERSION}" \
-            "${sandbox} ${SANDBOX_IMAGE}:${VERSION}-slim" \
-            "${migrate} ${MIGRATE_IMAGE}:${VERSION}" \
-            "${migrate} ${MIGRATE_IMAGE}:${VERSION}-slim"
+          if [ "${retained:-}" != true ]; then
+            publish_set \
+              "${app} ${IMAGE}:${VERSION}" \
+              "${app_slim} ${IMAGE}:${VERSION}-slim" \
+              "${sandbox} ${SANDBOX_IMAGE}:${VERSION}" \
+              "${sandbox} ${SANDBOX_IMAGE}:${VERSION}-slim" \
+              "${migrate} ${MIGRATE_IMAGE}:${VERSION}" \
+              "${migrate} ${MIGRATE_IMAGE}:${VERSION}-slim"
+          fi
           if [ "$prerelease" = "true" ]; then
             echo "prerelease ${VERSION}: leaving :latest and :slim untouched"
           elif [ "$PROMOTE" != "true" ]; then
@@ -1169,6 +1175,46 @@ jobs:
               "${migrate} ${MIGRATE_IMAGE}:slim"
             echo "moved :latest and :slim to ${VERSION}"
           fi
+
+      # The one answer the later jobs act on, read back from the registry after the copies.
+      - name: Are the release tags the images this run signed
+        id: published
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
+          PROMOTE: ${{ needs.resolve.outputs.promote }}
+          PG_REV: ${{ needs.preflight.outputs.pg_rev }}
+        run: |
+          set -euo pipefail
+          if [ "$PROMOTE" != true ] && [[ "$VERSION" != *-* ]]; then
+            exit 0
+          fi
+          find "$RUNNER_TEMP/digests" -name digest.txt -exec cat {} + > "$RUNNER_TEMP/signed.txt" 2>/dev/null || true
+          published=true
+          holds() { # args: candidate signed-ref published-ref
+            local ref digest found
+            ref="$(cat "$RUNNER_TEMP/candidates/$1.ref")"
+            digest="${ref#*@}"
+            if ! grep -qxF "$2@${digest}" "$RUNNER_TEMP/signed.txt"; then
+              echo "$3: this run signed nothing for it"
+              published=false
+              return
+            fi
+            found="$(crane digest "$3")" \
+              || { echo "::error::could not read $3. Re-run this job once Docker Hub answers."; exit 1; }
+            [ "$found" = "$digest" ] || { echo "$3 holds ${found}, not the ${digest} this run signed"; published=false; }
+          }
+          for suffix in "" "-slim"; do
+            holds "app${suffix}" "$IMAGE:${VERSION}${suffix}" "$IMAGE:${VERSION}${suffix}"
+            holds sandbox "$SANDBOX_IMAGE:${VERSION}${suffix}" "$SANDBOX_IMAGE:${VERSION}${suffix}"
+            holds migrate "$MIGRATE_IMAGE:${VERSION}" "$MIGRATE_IMAGE:${VERSION}${suffix}"
+          done
+          for major in 17 18; do
+            holds "postgres-${major}" "$POSTGRES_IMAGE:${major}-${PG_REV}" "$POSTGRES_IMAGE:${major}-${PG_REV}"
+          done
+          if [ "$published" != true ]; then
+            echo "::warning::The release tags of ${VERSION} do not all hold images this run signed, so no GHCR copy, chart, digest list or offline bundle is published from it. To publish a build over existing tags, run with promote, from the tag v${VERSION}."
+          fi
+          echo "published=${published}" >> "$GITHUB_OUTPUT"
 
       # Docker Hub deletes a manifest only by digest, so `crane delete` of a tag
       # fails there and the candidate tags used to linger. Its own API removes
@@ -1198,8 +1244,14 @@ jobs:
   mirror-ghcr:
     name: Mirror to GHCR
     needs: [resolve, preflight, sign, promote]
+    # Shares promote's lock, so no release can move a Docker Hub tag between the check below and the GHCR copy.
+    concurrency:
+      group: release-publish-tags
+      queue: max
+      cancel-in-progress: false
     if: >-
       github.repository == 'pipeshub-ai/pipeshub-ai' && github.ref_type == 'tag' &&
+      needs.promote.outputs.published == 'true' &&
       (needs.resolve.outputs.promote == 'true' || contains(needs.resolve.outputs.version, '-')) &&
       (vars.RELEASE_SIGNING == 'keyless' || vars.RELEASE_SIGNING == 'key')
     runs-on: ubuntu-latest
@@ -1261,13 +1313,25 @@ jobs:
             mirror "$SANDBOX_IMAGE" pipeshub-sandbox "${VERSION}${suffix}" "${VERSION}${suffix}"
             mirror "$MIGRATE_IMAGE" pipeshub-migrate "$VERSION" "${VERSION}${suffix}"
           done
+          # A newer release may have taken latest and slim since this run promoted (this job waited its turn, or is
+          # being re-run). Its own mirror copies them; failing here would leave this release's other copies undone.
+          rolling() { # args: hub-repo ghcr-name signed-tag rolling-tag
+            local now version_digest
+            now="$(crane digest "$1:$4")" || { echo "::error::could not read $1:$4."; exit 1; }
+            version_digest="$(crane digest "$1:$3")" || { echo "::error::could not read $1:$3."; exit 1; }
+            if [ "$now" != "$version_digest" ]; then
+              echo "::warning::$1:$4 has moved on from $3; ghcr.io/pipeshub-ai/$2:$4 is left to the release that moved it."
+              return
+            fi
+            mirror "$@"
+          }
           if [[ "$VERSION" != *-* ]]; then
-            mirror "$IMAGE" pipeshub-ai "$VERSION" latest
-            mirror "$IMAGE" pipeshub-ai "${VERSION}-slim" slim
-            mirror "$SANDBOX_IMAGE" pipeshub-sandbox "$VERSION" latest
-            mirror "$SANDBOX_IMAGE" pipeshub-sandbox "${VERSION}-slim" slim
-            mirror "$MIGRATE_IMAGE" pipeshub-migrate "$VERSION" latest
-            mirror "$MIGRATE_IMAGE" pipeshub-migrate "$VERSION" slim
+            rolling "$IMAGE" pipeshub-ai "$VERSION" latest
+            rolling "$IMAGE" pipeshub-ai "${VERSION}-slim" slim
+            rolling "$SANDBOX_IMAGE" pipeshub-sandbox "$VERSION" latest
+            rolling "$SANDBOX_IMAGE" pipeshub-sandbox "${VERSION}-slim" slim
+            rolling "$MIGRATE_IMAGE" pipeshub-migrate "$VERSION" latest
+            rolling "$MIGRATE_IMAGE" pipeshub-migrate "$VERSION" slim
           fi
           for major in 17 18; do mirror "$POSTGRES_IMAGE" postgres "${major}-${PG_REV}" "${major}-${PG_REV}"; done
 
@@ -1279,6 +1343,7 @@ jobs:
     needs: [resolve, sign, promote]
     if: >-
       github.repository == 'pipeshub-ai/pipeshub-ai' && github.ref_type == 'tag' &&
+      needs.promote.outputs.published == 'true' &&
       (needs.resolve.outputs.promote == 'true' || contains(needs.resolve.outputs.version, '-')) &&
       (vars.RELEASE_SIGNING == 'keyless' || vars.RELEASE_SIGNING == 'key')
     runs-on: ubuntu-latest
@@ -1375,7 +1440,7 @@ jobs:
     needs: [resolve, sign, promote]
     # A run that publishes nothing never replaces the assets of the tag's release.
     if: >-
-      github.ref_type == 'tag' &&
+      github.ref_type == 'tag' && needs.promote.outputs.published == 'true' &&
       (needs.resolve.outputs.promote == 'true' || contains(needs.resolve.outputs.version, '-')) &&
       (vars.RELEASE_SIGNING == 'keyless' || vars.RELEASE_SIGNING == 'key')
     runs-on: ubuntu-latest
@@ -1415,7 +1480,7 @@ jobs:
     needs: [resolve, sign, promote]
     # A run that publishes nothing never replaces the assets of the tag's release.
     if: >-
-      github.ref_type == 'tag' &&
+      github.ref_type == 'tag' && needs.promote.outputs.published == 'true' &&
       (needs.resolve.outputs.promote == 'true' || contains(needs.resolve.outputs.version, '-')) &&
       (vars.RELEASE_SIGNING == 'keyless' || vars.RELEASE_SIGNING == 'key')
     runs-on: runs-on=${{ github.run_id }}/runner=4cpu-linux-x64/family=m7i+m8i+m6i+m6a+m7a/volume=100gb

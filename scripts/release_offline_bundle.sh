@@ -12,15 +12,14 @@ mkdir -p "$out"
 
 list="$(python3 -I "$root/scripts/release_artifacts.py" bundle-images --version "$version")"
 refs=()
-while IFS= read -r ref; do
-  # The first-party images are the digests the release signed, not whatever their tags name now.
+while read -r ref from; do
+  # Every image is pulled by digest: the first-party ones as this release signed them, the others as reviewed.
   case "$ref" in
     "${app%%@*}:${version}") from="$app" ;;
     "${sandbox%%@*}:${version}") from="$sandbox" ;;
-    *) from="$ref" ;;
   esac
   docker pull --platform "linux/${arch}" "$from"
-  [[ "$from" == "$ref" ]] || docker tag "$from" "$ref"
+  docker tag "$from" "$ref"
   refs+=("$ref")
 done <<< "$list"
 for first_party in "${app%%@*}:${version}" "${sandbox%%@*}:${version}"; do

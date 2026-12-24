@@ -30,6 +30,8 @@ CHART_FILES = Path("contracts/supply-chain/chart-files.txt")
 # A copy of this repository may list chart files of its own here (as scripts/supply_chain.py does for its contracts).
 EXTRA_CHART_FILES = Path("contracts/supply-chain/extra/chart-files.txt")
 COMPOSE = Path("deployment/docker-compose")
+# The reviewed digest of each third-party image the offline bundle holds. A Compose file, so Dependabot moves it.
+BUNDLE_LOCK = Path("deployment/release-bundle/docker-compose.yml")
 # The images a release itself publishes; before promotion they are not there under the release's tags.
 RELEASED = ("pipeshubai/pipeshub-ai", "pipeshubai/pipeshub-sandbox", "pipeshubai/pipeshub-migrate")
 
@@ -380,6 +382,25 @@ def bundle_images(version: str, repo: Path = REPO) -> list[str]:
     return images
 
 
+def bundle_sources(version: str, repo: Path = REPO) -> list[tuple[str, str]]:
+    """(name the default stack uses, what to pull for it). A third-party image is pulled by the digest reviewed in
+    BUNDLE_LOCK, never by whatever its tag names on the day; the release's own images are pinned by the caller."""
+    lock = (repo / BUNDLE_LOCK).read_text(encoding="utf-8")
+    locked = dict(re.findall(r"^\s*image:[ \t]*([^\s@#]+)@(sha256:[0-9a-f]{64})[ \t]*$", lock, re.M))
+    sources, missing = [], []
+    for image in bundle_images(version, repo):
+        if released_by_this_run(image, version):
+            sources.append((image, image))
+        elif image in locked:
+            sources.append((image, f"{image.rpartition(':')[0]}@{locked[image]}"))
+        else:
+            missing.append(image)
+    if missing:
+        raise SystemExit(f"::error::{BUNDLE_LOCK} has no digest for: {', '.join(missing)}. Add "
+                         "`image: <name>:<tag>@sha256:<index digest>` for each, as the Compose file names it.")
+    return sources
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -413,12 +434,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"package={package}\npublished={'true' if published else 'false'}\ndigest={published or ''}")
         return 0
     if args.cmd == "bundle-check":
-        require_readable([i for i in bundle_images(args.version) if not released_by_this_run(i, args.version)],
-                         "The offline bundle")
+        require_readable([source for image, source in bundle_sources(args.version)
+                          if not released_by_this_run(image, args.version)], "The offline bundle")
         return 0
     if args.cmd == "release-notes":
         return _release_notes_command(args.version, args.promote == "true", args.notes)
-    print("\n".join(bundle_images(args.version)))
+    print("\n".join(f"{image} {source}" for image, source in bundle_sources(args.version)))
     return 0
 
 

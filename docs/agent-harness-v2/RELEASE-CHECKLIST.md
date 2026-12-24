@@ -73,7 +73,8 @@ its check passes on the release commit.
      the bundle as install.sh will" step passed (ADR-SEC-06 D2).
   6. When Sigstore rotates its trusted root (a `cosign verify-blob` of a fresh signature fails offline): replace
      `deployment/docker-compose/sigstore-trusted-root.json` with the current one (`cosign initialize` on a connected
-     host writes it under `~/.sigstore/root/`) and its SHA-256 in install.sh's `PIPESHUB_SIGSTORE_ROOT_SHA256`.
+     host writes it under `~/.sigstore/root/`) and its SHA-256 in install.sh's `PIPESHUB_SIGSTORE_ROOT_SHA256` and in the
+     table of `guides/air-gapped-install.md`, which operators compare against (a test checks that the three agree).
 - [ ] **The store images, the chart and the GHCR copies went out with the release.** Check:
   `pipeshubai/pipeshub-migrate:<version>` and `pipeshubai/postgres:18-<PG_IMAGE_REV>` pull,
   `helm show chart oci://ghcr.io/pipeshub-ai/charts/pipeshub-ai --version <version>` answers, and

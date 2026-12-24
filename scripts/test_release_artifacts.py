@@ -16,7 +16,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -380,6 +379,231 @@ esac""")
                 done = self.bash(script, INPUT_VERSION=version, INPUT_PROMOTE="false",
                                  GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_RUN_ID="7")
                 self.assertEqual(done.returncode, code, done.stdout + done.stderr)
+
+
+class PublishedSet(Sandbox):
+    """What this run published is decided once, in promote, from what the release tags hold afterwards."""
+
+    VERSION_TAGS = tuple(f"r/{repo}:1.4.0-rc.1{suffix}" for repo in ("app", "sandbox", "migrate") for suffix in ("", "-slim"))
+
+    def promoted(self, existing: dict[str, str] | None = None, *, promote: str = "false", version: str = "1.4.0-rc.1",
+                 signed: bool = True, unreadable: str = "") -> subprocess.CompletedProcess[str]:
+        """The promote job's two tag steps, over a registry that remembers what is copied into it."""
+        folder = self.dir / "candidates"
+        folder.mkdir(exist_ok=True)
+        registry = self.dir / "registry"
+        registry.mkdir(exist_ok=True)
+        for tag, digest in (existing or {}).items():
+            (registry / tag.replace("/", "_")).write_text(digest + "\n")
+        records = []
+        for name, repo in (("app", "app"), ("app-slim", "app"), ("sandbox", "sandbox"), ("migrate", "migrate"),
+                           ("postgres-17", "postgres"), ("postgres-18", "postgres")):
+            (folder / f"{name}.ref").write_text(f"r/{repo}@{D2}\n")
+        for suffix in ("", "-slim"):
+            records += [f"r/app:{version}{suffix}@{D2}", f"r/sandbox:{version}{suffix}@{D2}"]
+        records += [f"r/migrate:{version}@{D2}", f"r/postgres:17-8@{D2}", f"r/postgres:18-8@{D2}"]
+        (self.dir / "digests" / "a").mkdir(parents=True, exist_ok=True)
+        (self.dir / "digests" / "a" / "digest.txt").write_text("".join(f"{line}\n" for line in records) if signed else "")
+        self.stub("crane", f"""file() {{ printf '%s/%s' "{registry}" "${{1//\\//_}}"; }}
+case "$1" in
+  digest) [ "$2" != "{unreadable}" ] || {{ echo UNAUTHORIZED >&2; exit 1; }}
+    cat "$(file "$2")" 2>/dev/null || {{ echo MANIFEST_UNKNOWN >&2; exit 1; }} ;;
+  copy) shift; [ "$1" != --no-clobber ] || shift; printf '%s\\n' "${{1#*@}}" > "$(file "$2")" ;;
+esac""")
+        self.stub("curl", "echo '{}'")
+        env = {"VERSION": version, "PROMOTE": promote, "PG_REV": "8", "IMAGE": "r/app", "SANDBOX_IMAGE": "r/sandbox",
+               "MIGRATE_IMAGE": "r/migrate", "POSTGRES_IMAGE": "r/postgres", "HUB_USERNAME": "u", "HUB_TOKEN": "t"}
+        done = self.bash(step_script("release-publish.yml", "promote", "Point release tags at the verified images"), **env)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        return self.bash(step_script("release-publish.yml", "promote", "Are the release tags the images this run signed"),
+                         **env)
+
+    def assert_published(self, done: subprocess.CompletedProcess[str], published: bool) -> None:
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.outputs(), f"published={str(published).lower()}\n", done.stdout)
+
+    def test_tags_this_run_wrote_are_published(self) -> None:
+        self.assert_published(self.promoted(), True)
+
+    def test_tags_an_earlier_run_left_are_not_this_runs_publication(self) -> None:
+        done = self.promoted(dict.fromkeys(self.VERSION_TAGS, D1))
+        self.assert_published(done, False)
+        self.assertIn("::warning::", done.stdout)
+        self.assertNotIn("crane copy r/app", self.calls())
+
+    def test_one_retained_tag_that_differs_is_enough(self) -> None:
+        for other in self.VERSION_TAGS:
+            with self.subTest(other=other):
+                self.assert_published(self.promoted({**dict.fromkeys(self.VERSION_TAGS, D2), other: D1}), False)
+
+    def test_retained_tags_that_hold_the_signed_images_are_published(self) -> None:
+        self.assert_published(self.promoted(dict.fromkeys(self.VERSION_TAGS, D2)), True)
+
+    def test_an_unsigned_run_publishes_nothing_further(self) -> None:
+        self.assert_published(self.promoted(signed=False), False)
+
+    def test_a_stable_rehearsal_publishes_nothing(self) -> None:
+        done = self.promoted(version="1.4.0")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertNotIn("published=true", self.outputs())
+
+    def test_a_tag_that_cannot_be_read_stops_the_job(self) -> None:
+        self.promoted()
+        self.stub("crane", "echo UNAUTHORIZED >&2; exit 1")
+        done = self.bash(step_script("release-publish.yml", "promote", "Are the release tags the images this run signed"),
+                         VERSION="1.4.0-rc.1", PROMOTE="false", PG_REV="8", IMAGE="r/app", SANDBOX_IMAGE="r/sandbox",
+                         MIGRATE_IMAGE="r/migrate", POSTGRES_IMAGE="r/postgres")
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertNotIn("published=", self.outputs())
+
+    def test_every_job_after_promote_publishes_only_what_promote_says_it_published(self) -> None:
+        release_jobs = jobs("release-publish.yml")
+        promote = release_jobs["promote"]
+        self.assertEqual(promote["outputs"]["published"], "${{ steps.published.outputs.published }}")
+        names = [step.get("name") for step in promote["steps"]]
+        self.assertLess(names.index("Point release tags at the verified images"),
+                        names.index("Are the release tags the images this run signed"))
+        after = {name for name, job in release_jobs.items() if "promote" in job.get("needs", [])}
+        self.assertLessEqual({"mirror-ghcr", "chart", "offline-bundle", "publish-digests"}, after)
+        for name in after:
+            condition = " ".join(str(release_jobs[name].get("if")).split())
+            self.assertIn("&& needs.promote.outputs.published == 'true' &&", condition, name)
+
+
+class GhcrMirror(Sandbox):
+    def test_the_mirror_waits_in_the_same_queue_as_promote(self) -> None:
+        release_jobs = jobs("release-publish.yml")
+        expected = {"group": "release-publish-tags", "queue": "max", "cancel-in-progress": False}
+        for name in ("promote", "mirror-ghcr"):
+            self.assertEqual(release_jobs[name].get("concurrency"), expected, name)
+        # A job that holds the group must not be waited for by one that needs the group to finish it.
+        self.assertIn("promote", release_jobs["mirror-ghcr"]["needs"])
+
+    def mirrored(self, latest: str) -> subprocess.CompletedProcess[str]:
+        """The mirror of stable 1.4.0, with Docker Hub's rolling tags holding `latest`."""
+        record = self.dir / "digests" / "a"
+        record.mkdir(parents=True, exist_ok=True)
+        lines = [f"r/{n}:1.4.0{s}@{D1}" for n in ("app", "sandbox") for s in ("", "-slim")]
+        lines += [f"r/migrate:1.4.0@{D1}", f"r/postgres:17-8@{D1}", f"r/postgres:18-8@{D1}"]
+        (record / "digest.txt").write_text("".join(f"{line}\n" for line in lines))
+        self.stub("crane", f"""[ "$1" = digest ] || exit 0
+case "$2" in *:latest|*:slim) echo {latest} ;; *) echo {D1} ;; esac""")
+        self.stub("cosign", "true")
+        return self.bash(step_script("release-publish.yml", "mirror-ghcr", "Copy the published tags by digest"),
+                         VERSION="1.4.0", PG_REV="8", MODE="keyless", IMAGE="r/app", SANDBOX_IMAGE="r/sandbox",
+                         MIGRATE_IMAGE="r/migrate", POSTGRES_IMAGE="r/postgres")
+
+    def test_rolling_tags_follow_this_release_while_docker_hub_still_names_it(self) -> None:
+        done = self.mirrored(D1)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn(f"crane copy r/app@{D1} ghcr.io/pipeshub-ai/pipeshub-ai:latest", self.calls())
+
+    def test_a_newer_release_keeps_the_rolling_tags_and_the_rest_is_still_mirrored(self) -> None:
+        done = self.mirrored(D3)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        copied = [line.split()[-1] for line in self.calls().splitlines() if line.startswith("crane copy")]
+        self.assertFalse([ref for ref in copied if ref.endswith((":latest", ":slim"))], copied)
+        for ref in ("pipeshub-ai:1.4.0", "pipeshub-migrate:1.4.0-slim", "postgres:17-8", "postgres:18-8"):
+            self.assertIn(f"ghcr.io/pipeshub-ai/{ref}", copied)
+        self.assertIn("::warning::", done.stdout)
+
+
+class BaseProposal(Sandbox):
+    """base-images.yml's last job, run again after it stopped part way. A re-run keeps the run id."""
+
+    PINS = ROOT / "contracts" / "supply-chain" / "release-bases.json"
+
+    def attempt(self, fail: str = "") -> subprocess.CompletedProcess[str]:
+        (self.dir / "digests").mkdir(exist_ok=True)
+        for tag, digest in (("python-deps", D1), ("python-deps-slim", D2), ("runtime", D3)):
+            (self.dir / "digests" / f"{tag}.digest").write_text(digest)
+        state = self.dir
+        self.stub("gh", f"""[[ -z "{fail}" || "$*" != *"{fail}"* ]] || {{ echo 'HTTP 502' >&2; exit 1; }}
+case "$*" in
+  *git/ref/heads/*) test -f "{state}/branch" ;;
+  *git/refs*) [ ! -f "{state}/branch" ] || {{ echo 'Reference already exists' >&2; exit 1; }}
+    touch "{state}/branch"; cp "{self.PINS}" "{state}/content" ;;
+  *'-X PUT'*) for arg; do case "$arg" in content=*) printf '%s' "${{arg#content=}}" | /usr/bin/base64 --decode > "{state}/content" ;; esac; done ;;
+  *'?ref='*) git hash-object "{state}/content" ;;
+  'pr list'*) [ ! -f "{state}/pr" ] || echo https://example.invalid/pr/1 ;;
+  'pr create'*) [ ! -f "{state}/pr" ] || {{ echo 'already exists' >&2; exit 1; }}; touch "{state}/pr" ;;
+esac""")
+        self.stub("base64", '/usr/bin/base64 < "$2" | tr -d "\\n"')
+        return self.bash(step_script("base-images.yml", "propose", "Commit the new pins on a branch and open the pull request"),
+                         GH_TOKEN="t", BASE_SHA="abc", RUN_URL="u", GITHUB_REPOSITORY="o/r", GITHUB_RUN_ID="5",
+                         GHCR_IMAGE="ghcr.io/o/base")
+
+    def test_a_rerun_carries_on_from_wherever_the_last_attempt_stopped(self) -> None:
+        for stopped_at in ("contents/", "-X PUT", "pr create"):
+            with self.subTest(stopped_at=stopped_at):
+                for name in ("branch", "content", "pr"):
+                    (self.dir / name).unlink(missing_ok=True)
+                self.assertNotEqual(self.attempt(fail=stopped_at).returncode, 0)
+                done = self.attempt()
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertTrue((self.dir / "pr").is_file())
+                self.assertEqual(json.loads((self.dir / "content").read_text())["digests"]["runtime"], D3)
+
+    def test_a_rerun_of_a_finished_job_changes_nothing(self) -> None:
+        self.assertEqual(self.attempt().returncode, 0)
+        self.log.write_text("")
+        done = self.attempt()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertNotIn("-X PUT", self.calls())
+        self.assertNotIn("pr create", self.calls())
+
+
+class TrustedRootAnchor(Sandbox):
+    """The guide publishes the trusted root's SHA-256, outside the bundle, and checks it before anything else."""
+
+    GUIDE = ROOT / "docs" / "agent-harness-v2" / "guides" / "air-gapped-install.md"
+
+    def published(self) -> str:
+        found = re.findall(r"(?m)^\| `sigstore-trusted-root\.json` \| `([0-9a-f]{64})` \|$",
+                           self.GUIDE.read_text(encoding="utf-8"))
+        self.assertEqual(len(found), 1, "the guide publishes one SHA-256 for the trusted root")
+        return found[0]
+
+    def test_the_published_value_the_installers_pin_and_the_file_agree(self) -> None:
+        pinned = re.search(r'(?m)^PIPESHUB_SIGSTORE_ROOT_SHA256="([0-9a-f]{64})"$',
+                           (COMPOSE_DIR / "install.sh").read_text(encoding="utf-8"))[1]
+        actual = hashlib.sha256((COMPOSE_DIR / "sigstore-trusted-root.json").read_bytes()).hexdigest()
+        self.assertEqual((self.published(), pinned), (actual, actual))
+
+    def follow_the_guide(self, root: bytes, listed: str) -> subprocess.CompletedProcess[str]:
+        """The guide's commands, on a folder whose signed manifest lists the archive `listed`."""
+        (block,) = [b for b in re.findall(r"(?ms)^```bash\n(.*?)^```", self.GUIDE.read_text(encoding="utf-8"))
+                    if "cosign verify-blob" in b]
+        script = (block.replace("<the SHA-256 above, from github.com>", self.published())
+                  .replace("<version>", "1.4.0").replace("<arch>", "amd64"))
+        folder = self.dir / "bundle"
+        folder.mkdir(exist_ok=True)
+        (folder / "sigstore-trusted-root.json").write_bytes(root)
+        for name in (listed, "pipeshub-offline-1.4.0-amd64-deploy.tar.gz"):
+            (folder / name).write_bytes(name.encode())
+        (folder / "pipeshub-offline-1.4.0-amd64.manifest").write_text(
+            f"file {listed} {hashlib.sha256(listed.encode()).hexdigest()}\n")
+        self.stub("cosign", "true")
+        self.stub("tar", "true")
+        if not shutil.which("sha256sum"):
+            self.stub("sha256sum", 'shasum -a 256 "$@"')
+        self.log.write_text("")
+        return self.bash(script, cwd=folder)
+
+    def test_the_guides_commands_stop_before_anything_is_unpacked(self) -> None:
+        genuine = (COMPOSE_DIR / "sigstore-trusted-root.json").read_bytes()
+        archive = "pipeshub-offline-1.4.0-amd64-deploy.tar.gz"
+        done = self.follow_the_guide(genuine, archive)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("tar -xzf " + archive, self.calls())
+        done = self.follow_the_guide(genuine + b"\n", archive)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertNotIn("cosign", self.calls())
+        self.assertNotIn("tar ", self.calls())
+        # A genuine, signed manifest of another release does not vouch for the archive about to be unpacked.
+        done = self.follow_the_guide(genuine, "pipeshub-offline-1.3.0-amd64-deploy.tar.gz")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertNotIn("tar ", self.calls())
 
 
 class SigningGuards(unittest.TestCase):
@@ -876,6 +1100,7 @@ class BundleCheck(Sandbox):
                 self.stub("crane", f'[[ "$2" != *"{unreadable}"* ]]')
                 done = self.bash(script, VERSION="9.8.7")
                 self.assertEqual(done.returncode, code, done.stdout + done.stderr)
+        self.assertRegex(self.calls(), r"crane manifest neo4j@sha256:[0-9a-f]{64}")
 
 
 class OfflineBundle(Sandbox):
@@ -900,6 +1125,26 @@ class OfflineBundle(Sandbox):
         self.assertIn("pipeshubai/pipeshub-sandbox:1.4.0", images)
         self.assertTrue(any(i.startswith("mongo:") for i in images) and any(i.startswith("qdrant/") for i in images))
 
+    def test_every_third_party_image_has_a_reviewed_digest_and_nothing_else_is_locked(self) -> None:
+        need(DOCKER, "docker compose")
+        lock = yaml.safe_load((ROOT / release.BUNDLE_LOCK).read_text(encoding="utf-8"))["services"]
+        locked = [service["image"] for service in lock.values()]
+        for image in locked:
+            self.assertRegex(image, r"^[^@]+@sha256:[0-9a-f]{64}$")
+        third_party = [i for i in release.bundle_images("1.4.0") if not release.released_by_this_run(i, "1.4.0")]
+        self.assertEqual(sorted(image.partition("@")[0] for image in locked), third_party)
+
+    def test_an_image_without_a_reviewed_digest_stops_the_bundle(self) -> None:
+        need(DOCKER, "docker compose")
+        tree = self.dir / "tree"
+        shutil.copytree(COMPOSE_DIR, tree / release.COMPOSE, ignore=shutil.ignore_patterns("tests"))
+        (tree / release.BUNDLE_LOCK).parent.mkdir(parents=True)
+        lock = (ROOT / release.BUNDLE_LOCK).read_text(encoding="utf-8")
+        (tree / release.BUNDLE_LOCK).write_text(re.sub(r"(image: redis:[^@]+)@sha256:\w+", r"\1", lock))
+        with self.assertRaises(SystemExit) as stopped:
+            release.bundle_sources("1.4.0", tree)
+        self.assertIn("redis:", str(stopped.exception))
+
     def test_the_bundle_loads_with_the_installer_and_carries_its_own_files(self) -> None:
         need(DOCKER, "docker compose")
         self.stub("docker", f"""case "$1" in
@@ -922,6 +1167,13 @@ esac""")
         self.assertIn(f"tag pipeshubai/pipeshub-sandbox@{D3} pipeshubai/pipeshub-sandbox:1.4.0", calls)
         for ref in release.bundle_images("1.4.0"):
             self.assertIn(f"image {ref}\n", done.stdout)
+        # Nothing is pulled by a tag: each third-party image comes by its reviewed digest and is then given its name.
+        pulled = [line.split()[-1] for line in calls.splitlines() if line.startswith("docker pull ")]
+        self.assertEqual([ref for ref in pulled if "@sha256:" not in ref], [])
+        for image, source in release.bundle_sources("1.4.0"):
+            if not release.released_by_this_run(image, "1.4.0"):
+                self.assertIn(source, pulled)
+                self.assertIn(f"docker tag {source} {image}\n", calls)
 
         sums = (out / "pipeshub-offline-1.4.0-arm64.SHA256SUMS").read_text().split("\n")[:-1]
         self.assertEqual({line.split()[1] for line in sums},
@@ -942,8 +1194,7 @@ esac""")
         self.assertEqual(loaded.returncode, 0, loaded.stdout + loaded.stderr)
 
         unpacked = self.dir / "unpacked"
-        with tarfile.open(out / "pipeshub-offline-1.4.0-arm64-deploy.tar.gz") as tar:
-            tar.extractall(unpacked, filter="data")
+        shutil.unpack_archive(out / "pipeshub-offline-1.4.0-arm64-deploy.tar.gz", unpacked, filter="data")
         compose = unpacked / "deployment" / "docker-compose"
         self.assertTrue((compose / "install.sh").is_file())
         self.assertFalse((compose / "tests").exists())

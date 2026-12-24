@@ -41,10 +41,35 @@ PIPESHUB_SANDBOX_IMAGE=registry.internal:5000/pipeshubai/pipeshub-sandbox:<tag> 
 `pipeshub-offline-<version>-<arch>.manifest`, its signature `….manifest.sigstore.json`, the archive parts it names
 (`….tar.gz.00`, `.01`, …: every image of a default install),
 `pipeshub-offline-<version>-<arch>-deploy.tar.gz` (the Compose files and `install.sh`), `….SHA256SUMS` and
-`sigstore-trusted-root.json`. Copy them into one folder on the host. Before unpacking the deploy archive, check the
-manifest's signature with `cosign verify-blob` (the identity is in RELEASE.md) and the archive's SHA-256 against the
-manifest's `file` line; `….SHA256SUMS` checks the copy of every file. Then `tar -xzf …-deploy.tar.gz`,
-`cd deployment/docker-compose`, put `cosign` (v2.4 or newer, checked against its published checksum) on the `PATH`, and run:
+`sigstore-trusted-root.json`. Copy them into one folder on the host.
+
+Check them **before unpacking the deploy archive**: the installer is inside it. The signature is checked against
+`sigstore-trusted-root.json`, which travels in the same folder, so whoever can replace the folder can replace it too.
+Compare it first with the SHA-256 below, taken from a source that did not travel with the bundle: open this page on
+github.com from a connected machine, at the tag of the release you are installing.
+
+| File | SHA-256 |
+|---|---|
+| `sigstore-trusted-root.json` | `6494e21ea73fa7ee769f85f57d5a3e6a08725eae1e38c755fc3517c9e6bc0b66` |
+
+Then run this in the folder, with the root SHA-256, version and architecture filled in. It needs `cosign` (v2.4 or
+newer, checked against its published checksum) on the `PATH`, and stops at the first check that fails:
+
+```bash
+root_sha256=<the SHA-256 above, from github.com>
+m=pipeshub-offline-<version>-<arch>.manifest
+deploy=pipeshub-offline-<version>-<arch>-deploy.tar.gz
+echo "$root_sha256  sigstore-trusted-root.json" | sha256sum -c - \
+  && cosign verify-blob --offline --new-bundle-format --bundle "$m.sigstore.json" --trusted-root sigstore-trusted-root.json \
+    --certificate-identity-regexp '^https://github\.com/pipeshub-ai/pipeshub-ai/\.github/workflows/release-publish\.yml@refs/tags/v[0-9]' \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com "$m" \
+  && grep -q "^file $deploy " "$m" \
+  && awk -v f="$deploy" '$1 == "file" && $2 == f { print $3 "  " $2 }' "$m" | sha256sum -c - \
+  && tar -xzf "$deploy"
+```
+
+`….SHA256SUMS` checks that every file was copied whole; it is not signed, so it proves nothing about their origin.
+Then `cd deployment/docker-compose` and run:
 
 ```sh
 ./install.sh --offline-bundle /media/pipeshub/pipeshub-offline-<version>-amd64.manifest
