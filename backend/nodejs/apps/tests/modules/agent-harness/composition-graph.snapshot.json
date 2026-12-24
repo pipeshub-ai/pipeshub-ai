@@ -18596,7 +18596,8 @@
       "repository": "MongoWorkspaceRepository",
       "runs": "ExecutionService",
       "writers": "MongoWorkspaceWriterStore"
-     }
+     },
+     "shown": "function"
     }
    }
   },

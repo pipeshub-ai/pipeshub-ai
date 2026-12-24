@@ -1159,10 +1159,12 @@ export class WorkspaceService {
    * `reseal` (the new session's key). Not a P6.4 fork: it records no origin
    * and is never merged back. Null when the source has no files yet; a fork
    * that already wrote its workspace (a resumed request) answers it again.
+   * `shown`: that revision's files as the forker is shown them; only those are copied.
    */
   async forkSession(
     request: SessionWorkspaceFork,
     reseal: () => Promise<ObjectReseal>,
+    shown: (revision: number) => Promise<Pick<WorkspaceManifestView, 'files'>>,
   ): Promise<ForkedSessionWorkspace | null> {
     const from = sessionWorkspaceId(request.fromSessionId);
     const into = sessionWorkspaceId(request.toSessionId);
@@ -1195,9 +1197,10 @@ export class WorkspaceService {
       from,
     );
     if (source.revision === 0) return null;
-    const bytes = source.files.reduce((sum, file) => sum + file.sizeBytes, 0);
+    const { files: wanted } = await shown(source.revision);
+    const bytes = wanted.reduce((sum, file) => sum + file.sizeBytes, 0);
     if (
-      source.files.length > MAX_WORKSPACE_FILES ||
+      wanted.length > MAX_WORKSPACE_FILES ||
       bytes > SESSION_FORK_MAX_WORKSPACE_BYTES
     ) {
       throw new WorkspaceError(
@@ -1207,7 +1210,7 @@ export class WorkspaceService {
     }
     const copy = await reseal();
     const files = await mapWithConcurrency(
-      source.files,
+      wanted,
       SESSION_FORK_OBJECT_CONCURRENCY,
       copy,
     );
@@ -1229,7 +1232,7 @@ export class WorkspaceService {
         error instanceof WorkspaceError &&
         error.code === 'WORKSPACE_CONFLICT'
       ) {
-        return this.forkSession(request, reseal);
+        return this.forkSession(request, reseal, shown);
       }
       throw error;
     }
