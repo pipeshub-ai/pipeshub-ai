@@ -64,7 +64,7 @@ async def _heir_before(graph: Any, heir_key: str, item: dict[str, Any]) -> dict[
 def _merged(item: dict[str, Any], first: dict[str, Any] | None) -> dict[str, Any]:
     """``item`` as recorded again. The delivery that stored ``first`` may have moved it already: an heir who is its
     owner by now is so by the hand-over, and ``first`` tells what they had. Any other role is what they have now."""
-    if first is None or item.get("heirRole") != "OWNER":
+    if first is None or item.get("heirRole") != "OWNER" or first.get("heirKey") != item.get("heirKey"):
         return item
     return {**{k: v for k, v in item.items() if k != "heirRole"}, **{k: v for k, v in first.items() if k == "heirRole"}}
 
@@ -79,13 +79,13 @@ async def record_handover(
     heir_key: str,
     items: list[dict[str, Any]],
 ) -> None:
-    """Adds ``items`` to the user's record, each with what the heir already holds on it. Raises when a store refuses,
-    so nothing moves unrecorded."""
+    """Adds ``items`` to the user's record, each with what the heir already holds on it. An item that goes to someone else
+    names them ("heirUserId", "heirKey"). Raises when a store refuses, so nothing moves unrecorded."""
     key = handover_key(org_id, user_id)
     new_ids = {(i["c"], i["id"]) for i in items}
 
     # A team's role is read under its own lock and comes with the item.
-    items = [i if i["c"] == _TEAMS else {**i, **await _heir_before(graph, heir_key, i)} for i in items]
+    items = [i if i["c"] == _TEAMS else {**i, **await _heir_before(graph, i.get("heirKey") or heir_key, i)} for i in items]
 
     def add(current: Any) -> dict[str, Any]:  # noqa: ANN401
         # Merged into the record as stored, so a hand-over recorded meanwhile keeps its items.
@@ -238,18 +238,18 @@ class _GiveBack:
 
 async def _give_back_items(
     graph: Any, org_id: str, user_id: str, user_key: str, record: dict[str, Any], returned: dict[str, str | None],  # noqa: ANN401
-    done: _GiveBack, *, projects_to_follow: bool, unnamed: bool,
+    done: _GiveBack, *, returned_by: str | None, projects_to_follow: bool, unnamed: bool,
 ) -> list[dict[str, Any]]:
-    """Returns the items that wait for their project."""
-    heir_key, heir_user_id = str(record["heirKey"]), record.get("heirUserId")
+    """Returns the items that wait for their project. ``returned_by``: whose roles ``returned`` tells."""
+    heirs = {i.get("heirUserId") or record.get("heirUserId") for i in record.get("items") or []} - {None}
 
     async def held_by_heir() -> dict[str, dict[str, Any]]:
         # Asked for by organization, as the hand-over does: a record cannot reach another organization's collection.
         return {
-            str(kb.get("id") or kb.get("_key")): kb for kb in await graph.get_nodes_by_filters(
-                _APPS, {"orgId": org_id, "type": Connectors.KNOWLEDGE_BASE.value, "createdBy": heir_user_id}, raise_on_error=True,
+            str(kb.get("id") or kb.get("_key")): kb for heir in sorted(heirs) for kb in await graph.get_nodes_by_filters(
+                _APPS, {"orgId": org_id, "type": Connectors.KNOWLEDGE_BASE.value, "createdBy": heir}, raise_on_error=True,
             )
-        } if heir_user_id else {}
+        }
 
     kbs = await held_by_heir()
     waiting: list[dict[str, Any]] = []
@@ -257,6 +257,7 @@ async def _give_back_items(
     async def give(item: dict[str, Any], *, again: bool) -> bool:
         nonlocal kbs
         collection, key = item["c"], item["id"]
+        heir_key, heir_user_id = str(item.get("heirKey") or record["heirKey"]), item.get("heirUserId") or record.get("heirUserId")
         if collection == _TEAMS:
             return await _give_back_team(graph, org_id, heir_key, heir_user_id, item)
         if again and collection == _APPS:
@@ -280,7 +281,9 @@ async def _give_back_items(
             # What the project gives the heir now decides whether they keep any; the role they had before, which one: a
             # viewer who edits through a team. A project has one owner: another OWNER is an older one left over.
             role, before = returned[key], item.get("heirRole")
-            if role and before and before != "OWNER":
+            before = None if before == "OWNER" else before
+            # The role is that of the project's heir. Someone else who holds the files has only what they had before.
+            if heir_user_id != returned_by or (role and before):
                 role = before
             item = {**item, "heirRole": role}
         await give_back_item(graph, user_key, heir_key, doc, item)
@@ -386,7 +389,7 @@ async def give_back_handover(
     try:
         if record:
             waiting = await _give_back_items(
-                graph, org_id, user_id, user_key, record, returned, done,
+                graph, org_id, user_id, user_key, record, returned, done, returned_by=heir_user_id,
                 projects_to_follow=projects_to_follow, unnamed=unnamed,
             )
         rest = {k: role for k, role in returned.items() if f"{_APPS}/{k}" not in done.given | done.failed.keys()}
@@ -396,7 +399,8 @@ async def give_back_handover(
         # Every collection concerned, given back now or by an earlier delivery that stopped before this.
         for key in {str(i["id"]) for i in record.get("items") or [] if i.get("c") == _APPS and i.get("id")} | set(returned):
             await notify_kb_records_changed(key, org_id)
-        await notify_principals_changed(org_id, user_ids=sorted({u for u in (user_id, heir_user_id, record.get("heirUserId")) if u}))
+        heirs = {i.get("heirUserId") for i in record.get("items") or []}
+        await notify_principals_changed(org_id, user_ids=sorted({u for u in (user_id, heir_user_id, record.get("heirUserId"), *heirs) if u}))
     if done.failed:
         graph.logger.error(
             "Not everything was given back to the restored user", extra={"target_user_id": user_id, "items": sorted(done.failed)},

@@ -181,6 +181,11 @@ async def _give_team(
     return await GraphDataStore(graph.logger, graph).execute_idempotent_in_transaction(write, explicit=True)
 
 
+def project_owners(payload: dict[str, Any]) -> dict[str, str]:
+    """``project_owners`` of ``transfer_user_ownership``, as an event says it; none when an older sender wrote it."""
+    return {str(c["id"]): str(c["ownerUserId"]) for c in payload.get("projectCollections") or [] if c.get("id") and c.get("ownerUserId")}
+
+
 async def transfer_user_ownership(
     graph: Any,  # noqa: ANN401 - IGraphDBProvider
     org_id: str,
@@ -191,6 +196,7 @@ async def transfer_user_ownership(
     dry_run: bool = False,
     record: RecordMoves | None = None,
     only_shared: bool = False,
+    project_owners: dict[str, str] | None = None,
 ) -> TransferResult:
     """Moves the user's knowledge bases (created by ``user_id``), agents and templates (created by ``user_key``).
     Without ``user_key`` (no graph user is known) only the knowledge bases move. A team they alone owned gets the heir as
@@ -200,16 +206,22 @@ async def transfer_user_ownership(
     Agents that would run as their creator are switched off on the way, so none starts running with the heir's
     rights until the heir turns it back on. With ``dry_run`` it only counts. ``record`` gets what is about to move
     before anything does, so a restore can give it back.
+
+    ``project_owners`` names, by collection, who owns the project of a collection where that is not the heir: it goes to
+    them, as the project did before the heir changed. While the project is still the user's own, it stays too.
     """
     heir = await graph.get_user_by_user_id(heir_user_id, raise_on_error=True, org_id=org_id)
     heir_key = _key(heir or {})
     if not heir_key:
         raise HeirNotFoundError(f"heir {heir_user_id} has no graph user")
     result = TransferResult(heir_key=heir_key)
+    project_owners = project_owners or {}
 
     kbs = await graph.get_nodes_by_filters(
         _APPS, {"orgId": org_id, "type": Connectors.KNOWLEDGE_BASE.value, "createdBy": user_id}, raise_on_error=True,
     )
+    of_projects = [kb for kb in kbs if project_owners.get(_key(kb), user_id) != user_id]
+    kbs = [kb for kb in kbs if _key(kb) not in project_owners]
     agents = await graph.get_nodes_by_filters(
         CollectionNames.AGENT_INSTANCES.value, {"createdBy": user_key}, raise_on_error=True,
     ) if user_key else []
@@ -229,7 +241,7 @@ async def transfer_user_ownership(
     teams = await _teams_left_without_owner(graph, org_id, user_key, heir_key) if user_key else []
     if dry_run:
         result.teams = len(teams)
-        result.kbs, result.agents, result.templates = len(kbs), len(agents), len(templates)
+        result.kbs, result.agents, result.templates = len(kbs) + len(of_projects), len(agents), len(templates)
         result.deactivated_agents = sum(1 for a in agents if runs_as_creator(a))
         return result
 
@@ -238,6 +250,18 @@ async def transfer_user_ownership(
     now = get_epoch_timestamp_in_ms()
     # (collection, key, the item before, its update), planned first so ``record`` sees them all before any moves.
     planned: list[tuple[str, str, dict[str, Any], dict[str, Any]]] = []
+    # Who gets a collection that does not go to the heir: (user id, graph key), by collection.
+    others: dict[str, tuple[str, str]] = {}
+    not_found: set[str] = set()
+    for kb in of_projects:
+        key = _key(kb)
+        owner_id = project_owners[key]
+        owner_key = _key(await graph.get_user_by_user_id(owner_id, raise_on_error=True, org_id=org_id) or {})
+        if not owner_key:
+            not_found.add(owner_id)
+            continue
+        others[key] = (owner_id, owner_key)
+        planned.append((_APPS, key, kb, {"createdBy": owner_id, "updatedAtTimestamp": now}))
     for kb in kbs:
         key = _key(kb)
         if not key:
@@ -269,7 +293,8 @@ async def transfer_user_ownership(
                 if (v := doc.get(f, True if f == "isActive" else None)) is not None
             },
                 # What a collection is called from now on: a restore knows by it whether the heir changed it.
-                **({"name": update.get("name", doc.get("name"))} if c == _APPS else {})}
+                **({"name": update.get("name", doc.get("name"))} if c == _APPS else {}),
+                **({"heirUserId": others[key][0], "heirKey": others[key][1]} if c == _APPS and key in others else {})}
             for c, key, doc, update in planned
         ] + [
             {"c": _TEAMS, "id": team_id, "at": now, "set": {"role": (held or {}).get("role")}} for team_id, held in teams
@@ -283,10 +308,11 @@ async def transfer_user_ownership(
 
     for collection, key, _doc, update in planned:
         if collection == _APPS:
+            to_key = others[key][1] if key in others else heir_key
             await _move_owner_edge(
-                graph, user_key, heir_key, key, _APPS, externalPermissionId="", lastUpdatedTimestampAtSource=now,
+                graph, user_key, to_key, key, _APPS, externalPermissionId="", lastUpdatedTimestampAtSource=now,
             )
-            await graph.ensure_app_membership(heir_key, _USERS, key, is_external=False)
+            await graph.ensure_app_membership(to_key, _USERS, key, is_external=False)
             if user_key:
                 # A restore makes them a member again of what comes back; what the heir keeps is not theirs to read.
                 await drop_membership(graph, user_key, key)
@@ -299,4 +325,7 @@ async def transfer_user_ownership(
             else:
                 result.templates += 1
         await graph.update_node(key, collection, update)
+    if not_found:
+        # Not to the heir instead: the files stay until the event is delivered again.
+        raise HeirNotFoundError(f"project owner(s) {sorted(not_found)} have no graph user")
     return result

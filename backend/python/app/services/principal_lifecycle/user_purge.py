@@ -144,19 +144,20 @@ async def purge_user(
     connector_deletes: list[str] | None = None,
     delete_data: bool = False,
     requested_at: int | None = None,
+    project_owners: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Purges one deleted user and stores the answer: done, busy (connector deletes still running), refused (the
     user is active again), failed (with the step) or dryRun (counts only). ``connector_deletes`` are the connectors an
     earlier answer listed as deleting (``deleting``), which Node hands back. With ``delete_data`` (the admin's choice at
     the delete) only what someone else reaches passes to the heir; the rest is deleted. ``requested_at`` names the
-    request; the answer carries it back, since every request of the user is answered at the same key. Raises only
-    when the answer cannot be stored."""
+    request; the answer carries it back, since every request of the user is answered at the same key. ``project_owners``:
+    as in ``transfer_user_ownership``. Raises only when the answer cannot be stored."""
     counts: dict[str, int] = {}
     step = ["resolve"]
     try:
         result = await _purge(
             deps, org_id, user_id, user_key, heir_user_id, dry_run=dry_run, counts=counts, step=step,
-            connector_deletes=set(connector_deletes or ()), delete_data=delete_data,
+            connector_deletes=set(connector_deletes or ()), delete_data=delete_data, project_owners=project_owners,
         )
     except Exception:
         deps.logger.error("user purge failed at step %s", step[0], exc_info=True)
@@ -182,6 +183,7 @@ async def _purge(
     step: list[str],
     connector_deletes: set[str],
     delete_data: bool = False,
+    project_owners: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     graph = deps.graph
     user = await graph.get_document(user_key, CollectionNames.USERS.value, raise_on_error=True) if user_key else None
@@ -197,7 +199,7 @@ async def _purge(
         if heir_user_id:
             planned = await transfer_user_ownership(
                 graph, org_id, user_key=user_key, user_id=user_id, heir_user_id=heir_user_id, dry_run=True,
-                only_shared=delete_data,
+                only_shared=delete_data, project_owners=project_owners,
             )
             counts.update(kbs=planned.kbs, agents=planned.agents, templates=planned.templates, teams=planned.teams)
         if delete_data:
@@ -211,6 +213,7 @@ async def _purge(
     if heir_user_id:
         moved = await transfer_user_ownership(
             graph, org_id, user_key=user_key, user_id=user_id, heir_user_id=heir_user_id, only_shared=delete_data,
+            project_owners=project_owners,
         )
         counts.update(kbs=moved.kbs, agents=moved.agents, templates=moved.templates, teams=moved.teams)
     if heir_user_id and not delete_data:

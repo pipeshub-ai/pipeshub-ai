@@ -23,6 +23,7 @@ import { setActivityRepository } from '../../../../src/libs/repositories/activit
 import { setAgentCallEraser } from '../../../../src/libs/middlewares/agent-call-hooks';
 import { setResetLinkRepository } from '../../../../src/libs/repositories/reset-link';
 import { setSessionFamilyRepository } from '../../../../src/libs/repositories/session-family';
+import { setProjectRepository } from '../../../../src/libs/repositories/project';
 import { setPictureRepository } from '../../../../src/libs/repositories/picture';
 import { setSlackUserLinkRepository } from '../../../../src/libs/repositories/slack-user-link';
 
@@ -165,6 +166,26 @@ function world(user: Partial<UserDto> = {}, { atomic = true }: { atomic?: boolea
 const key = purgeResultKey(ORG, U1);
 
 describe('userPurge janitor task', () => {
+  it('names the owner of a handed-over project for its files, unless that is the heir or still the person', async () => {
+    const owned = (id: string, userId: string) => ({ _id: id, userId, linkedKnowledgeBaseId: `kb-${id}` });
+    const asked: unknown[] = [];
+    setProjectRepository({
+      listWithLinkedKb: async (...args: unknown[]) => {
+        asked.push(args);
+        return [owned('p1', HEIR), owned('p2', 'earlier-heir'), owned('p3', U1)];
+      },
+    } as never);
+    try {
+      const handedOverProjects = ['p1', 'p2', 'p3'];
+      const w = world({ purge: { heirUserId: HEIR, handedOverProjects } });
+      await w.task.runBatch(ctx());
+      expect(asked).to.deep.equal([[ORG, handedOverProjects]]);
+      expect(w.published[0]!.payload).to.deep.include({ heirUserId: HEIR, projectCollections: [{ id: 'kb-p2', ownerUserId: 'earlier-heir' }] });
+    } finally {
+      setProjectRepository();
+    }
+  });
+
   afterEach(() => {
     delete process.env.USER_PURGE_GRACE_SECONDS;
   });

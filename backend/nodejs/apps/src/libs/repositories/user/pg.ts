@@ -1257,17 +1257,18 @@ export class PgUserRepository implements UserRepository, Importable {
     id: string,
     deletedAt: Date,
     tx?: Tx,
-  ): Promise<boolean> {
+  ): Promise<UserPurgeState | null> {
     const oid = oidOf(id);
-    if (oid === undefined) return false;
+    if (oid === undefined) return null;
     return inUnit(tx, { write: true }, async (k) => {
       assertOrg(k, orgId);
-      // FOR SHARE: a restore updates the row, so it waits for the caller's commit, or comes first and nothing is found.
-      const { rows } = await k.query(
-        '/* pipeshub:identity.user_hold_removed */ SELECT 1 FROM identity.users u WHERE u.org_id = $1 AND u.id = $2::text AND u.is_deleted AND u.deleted_at = $3 FOR SHARE',
+      // A restore updates the row, so it waits for the caller's commit, or comes first and nothing is found. Not FOR
+      // SHARE: two callers that then write the row would wait for each other.
+      const { rows } = await k.query<Pick<UserRow, 'purge'>>(
+        '/* pipeshub:identity.user_hold_removed */ SELECT u.purge FROM identity.users u WHERE u.org_id = $1 AND u.id = $2::text AND u.is_deleted AND u.deleted_at = $3 FOR NO KEY UPDATE',
         [k.orgId, oid, deletedAt],
       );
-      return rows.length > 0;
+      return rows[0] ? (rows[0].purge ?? {}) : null;
     });
   }
 

@@ -24,6 +24,7 @@ import {
   saveUserEnsuringAdminCap,
   saveUserEnsuringOrgRetainsAdmin,
 } from '../../src/modules/user_management/services/user-admin.service';
+import { handOverProjects } from '../../src/modules/user_management/services/user-lifecycle.service';
 import { createOrgLikeSignUp } from './contract/rest.contract';
 import { adminInviter, withoutSideStores } from './admin-invite-race';
 import { deleteRace, gate, parkAfter, waitUntil, type DeleteOutcome, type DeleteRace } from './admin-delete-race';
@@ -507,6 +508,27 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
           expect((await del.done).status).to.equal('deleted');
           expect((await inOrg(org, () => getProjectRepository().getLive(project._id), a))?.userId).to.equal(u._id);
           expect(await inOrg(org, () => users.getAny(org, u._id))).to.include({ isDeleted: false });
+        });
+
+        it('two deletes that hand over at the same time: neither writes over what the other one stored', async () => {
+          const org = await world.newOrg();
+          const a = await world.adminOf(org);
+          const u = (await account(org))._id;
+          const make = (name: string) => inOrg(org, () => getProjectRepository().create(org, u, { name, tools: [] }), u);
+          const [p, q] = [await make('Both know it'), await make('One found it later')];
+          await inOrg(org, () => getProjectRepository().upsertMembers(p._id, [{ principalId: a, principalType: 'user', role: 'editor' }], u), u);
+          const planned = { heirUserId: a, handedOverProjects: [p._id], heirProjectRoles: [{ projectId: p._id, role: 'editor' as const }] };
+          const removed = (await inOrg(org, () => users.markDeleted(org, u, planned), a))!;
+          const later = { ...removed, purge: { ...planned, handedOverProjects: [p._id, q._id] } };
+          // The heir leaves the project before it moves: the first move finds no role of theirs, and the second, which read an
+          // earlier state, does not bring it back.
+          await inOrg(org, () => getProjectRepository().removeMember(p._id, a, 'user'), u);
+          await inOrg(org, () => Promise.all([handOverProjects(removed, false), handOverProjects(later, false)]), a);
+          await inOrg(org, () => handOverProjects(removed, false), a);
+          const purge = (await inOrg(org, () => users.getAny(org, u), a))?.purge;
+          expect(purge?.handedOverProjects).to.have.members([p._id, q._id]);
+          expect(purge?.heirProjectRoles ?? []).to.deep.equal([]);
+          for (const { _id } of [p, q]) expect((await inOrg(org, () => getProjectRepository().getLive(_id), a))?.userId).to.equal(a);
         });
 
         it('a demotion of the heir waits while the projects move to them', async () => {

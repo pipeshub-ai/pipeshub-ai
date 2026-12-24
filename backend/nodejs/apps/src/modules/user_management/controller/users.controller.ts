@@ -175,6 +175,7 @@ import {
   leaveGroups,
   handOverUserApps,
   planHandOver,
+  projectCollections,
   removedByDelete,
   type RemovalStep,
   revokeUserAccess,
@@ -2105,10 +2106,12 @@ export class UserController {
     // when it can't be read that step fails.
     let account = user;
     const activeHeir = async (): Promise<string | null> => {
-      account = await withActiveHeir(account);
+      account = await withActiveHeir(
+        account,
+        this.config.rsAvailable === 'true',
+      );
       return account.purge?.heirUserId ?? null;
     };
-    let projectsMoved = false;
     let fields: Record<string, unknown> = {};
     await runRemovalSteps(user, [
       ['access', () => revokeUserAccess(orgId, userId)],
@@ -2138,11 +2141,7 @@ export class UserController {
         'projects',
         async () => {
           await activeHeir();
-          const moved = await handOverProjects(
-            account,
-            this.config.rsAvailable === 'true',
-          );
-          projectsMoved = moved.length > 0;
+          await handOverProjects(account, this.config.rsAvailable === 'true');
         },
       ],
       [
@@ -2192,14 +2191,19 @@ export class UserController {
       [
         'event',
         async () => {
+          const heirUserId = await activeHeir();
           // The files of the projects go where the projects went, or a restore would not find them.
-          const heirUserId = projectsMoved
-            ? (account.purge?.heirUserId ?? null)
-            : await activeHeir();
+          const now = await getUserRepository().getAny(orgId, userId);
+          const projects = await projectCollections(
+            orgId,
+            now?.purge,
+            heirUserId,
+          );
           await this.eventService.start();
           await this.eventService.publishEvent(
             userDeletedEvent({ orgId, _id: userId, email }, 'delete', {
               heirUserId,
+              ...projects,
               ...(purge?.deleteData ? { deleteData: true } : {}),
               deletedAt: new Date(user.deletedAt ?? Date.now()).getTime(),
             }),

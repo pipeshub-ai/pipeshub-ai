@@ -26,6 +26,7 @@ import {
   saveUserEnsuringAdminCap,
   saveUserEnsuringOrgRetainsAdmin,
 } from '../../src/modules/user_management/services/user-admin.service';
+import { handOverProjects } from '../../src/modules/user_management/services/user-lifecycle.service';
 import sinon from 'sinon';
 import { Logger } from '../../src/libs/services/logger.service';
 import { BadRequestError, ServiceUnavailableError } from '../../src/libs/errors/http.errors';
@@ -821,6 +822,33 @@ describe('MongoDB code paths against a real MongoDB', function () {
       expect((await del.done).status).to.equal('deleted');
       expect((await asRequestUser({ orgId }, () => getProjectRepository().getLive(project._id)))?.userId).to.equal(String(u._id));
       expect(await users.getAny(orgId, String(u._id))).to.include({ isDeleted: false });
+    });
+
+    it('two deletes that hand over at the same time: neither writes over what the other one stored', async () => {
+      const users = new MongoUserRepository();
+      const org = await newOrg();
+      const a = String((await newUser(org, 'admin'))._id);
+      const u = String((await newUser(org, 'member'))._id);
+      const make = (name: string) => asRequestUser({ orgId: org }, () => getProjectRepository().create(org, u, { name, tools: [] }));
+      const [p, q] = [await make('Both know it'), await make('One found it later')];
+      await asRequestUser({ orgId: org }, () => getProjectRepository().upsertMembers(p._id, [{ principalId: a, principalType: 'user', role: 'editor' }], u));
+      const planned = { heirUserId: a, handedOverProjects: [p._id], heirProjectRoles: [{ projectId: p._id, role: 'editor' as const }] };
+      const removed = (await asRequestUser({ orgId: org }, () => users.markDeleted(org, u, planned)))!;
+      const later = { ...removed, purge: { ...planned, handedOverProjects: [p._id, q._id] } };
+      // The heir leaves the project before it moves: the first move finds no role of theirs, and the second, which read an
+      // earlier state, does not bring it back.
+      await asRequestUser({ orgId: org }, () => getProjectRepository().removeMember(p._id, a, 'user'));
+      // Without transactions they can still meet between the read and the write: there, one after the other.
+      const both = [() => handOverProjects(later, rsAvailable), () => handOverProjects(removed, rsAvailable)];
+      await asRequestUser({ orgId: org }, async () => {
+        if (rsAvailable) await Promise.all(both.map((run) => run()));
+        else for (const run of both) await run();
+      });
+      await asRequestUser({ orgId: org }, () => handOverProjects(removed, rsAvailable));
+      const purge = (await asRequestUser({ orgId: org }, () => users.getAny(org, u)))?.purge;
+      expect(purge?.handedOverProjects).to.have.members([p._id, q._id]);
+      expect(purge?.heirProjectRoles ?? []).to.deep.equal([]);
+      for (const { _id } of [p, q]) expect((await asRequestUser({ orgId: org }, () => getProjectRepository().getLive(_id)))?.userId).to.equal(a);
     });
 
     if (rsAvailable) {

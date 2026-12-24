@@ -98,7 +98,10 @@ from app.services.principal_lifecycle.user_handover import (
     returned_collections,
 )
 from app.services.principal_lifecycle.user_purge import PurgeDeps, purge_user
-from app.services.principal_lifecycle.user_transfer import transfer_user_ownership
+from app.services.principal_lifecycle.user_transfer import (
+    project_owners,
+    transfer_user_ownership,
+)
 from app.utils import error_class
 from app.utils.error_class import error_text
 from app.utils.logging_fields import log_fields
@@ -1148,7 +1151,7 @@ class EntityEventService(BaseEventService):
             delete_data = payload.get("deleteData") is True
             moved = await transfer_user_ownership(
                 self.graph_provider, org_id, user_key=user_key, user_id=user_id, heir_user_id=heir,
-                record=record if heir_key else None, only_shared=delete_data,
+                record=record if heir_key else None, only_shared=delete_data, project_owners=project_owners(payload),
             )
             skills, reassigned = (0, 0) if delete_data else await transfer_skill_author(
                 self.graph_provider, org_id, [user_key, user_id], moved.heir_key, record=record,
@@ -1198,6 +1201,7 @@ class EntityEventService(BaseEventService):
             connector_deletes=[str(c) for c in payload.get("connectorDeletes") or [] if c],
             delete_data=payload.get("deleteData") is True,
             requested_at=_request_time(payload.get("requestedAt")),
+            project_owners=project_owners(payload),
         )
         if result["state"] == "done":
             await notify_principals_changed(org_id)

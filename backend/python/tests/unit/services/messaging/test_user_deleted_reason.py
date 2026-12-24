@@ -175,15 +175,19 @@ async def test_user_purged_dispatches_to_purge(monkeypatch: pytest.MonkeyPatch) 
     assert await svc.process_event("userPurged", _event(heirUserId="admin1", deletedAt=1, dryRun=False)) is True
     args, kwargs = purge.await_args
     assert args[1:] == ("org-1", "u1", "uk", "admin1")
-    assert kwargs == {"dry_run": False, "connector_deletes": [], "delete_data": False, "requested_at": None}
+    assert kwargs == {"dry_run": False, "connector_deletes": [], "delete_data": False, "requested_at": None, "project_owners": {}}
     await svc.process_event("userPurged", _event(heirUserId=None, deletedAt=1))
     assert purge.await_args.kwargs == {
-        "dry_run": True, "connector_deletes": [], "delete_data": False, "requested_at": None,
+        "dry_run": True, "connector_deletes": [], "delete_data": False, "requested_at": None, "project_owners": {},
     }
+    # Whose the files of a project are, when not the heir's.
+    owned = [{"id": "kb-p", "ownerUserId": "admin2"}]
+    await svc.process_event("userPurged", _event(heirUserId="admin1", deletedAt=1, dryRun=False, projectCollections=owned))
+    assert purge.await_args.kwargs["project_owners"] == {"kb-p": "admin2"}
     # The connectors an earlier answer listed as deleting come back with the next request.
     await svc.process_event("userPurged", _event(heirUserId="admin1", deletedAt=1, dryRun=False, connectorDeletes=["c-1"]))
     assert purge.await_args.kwargs == {
-        "dry_run": False, "connector_deletes": ["c-1"], "delete_data": False, "requested_at": None,
+        "dry_run": False, "connector_deletes": ["c-1"], "delete_data": False, "requested_at": None, "project_owners": {},
     }
     # The admin's choice at the delete reaches the purge, with a way to delete knowledge bases.
     await svc.process_event("userPurged", _event(heirUserId="admin1", deletedAt=1, dryRun=False, deleteData=True))

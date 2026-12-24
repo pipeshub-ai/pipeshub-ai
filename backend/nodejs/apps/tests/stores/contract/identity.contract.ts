@@ -1417,7 +1417,7 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect((await users.getLive(org, admin._id))!.role).to.equal('admin');
     });
 
-    it('holdRemoved holds an account that is still removed at that time inside a unit of work; false for anyone else', async () => {
+    it('holdRemoved holds an account that is still removed at that time inside a unit of work; null for anyone else', async () => {
       const org = await fx.newOrg();
       const live = await person(org);
       const [removed, restored] = [await person(org), await person(org)];
@@ -1425,6 +1425,7 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       const then = (await users.markDeleted(org, restored._id))!.deletedAt!;
       await users.restoreByEmails(org, [restored.email]);
       const other = await fx.newOrg();
+      await users.setPurgeState(org, removed._id, at, { heirUserId: 'h', handedOverProjects: ['p'] });
       const held = await fx.uow.run(
         async (tx) => [
           await users.holdRemoved(org, removed._id, at, tx),
@@ -1435,8 +1436,11 @@ export function describeIdentityContract(fx: IdentityFixture): void {
         ],
         { org },
       );
-      expect(held).to.deep.equal([true, false, false, false, false]);
-      expect(await fx.uow.run((tx) => users.holdRemoved(other, removed._id, at, tx), { org: other })).to.equal(false);
+      expect(held[0], 'its purge state, as stored').to.deep.include({ heirUserId: 'h', handedOverProjects: ['p'] });
+      expect(held.slice(1)).to.deep.equal([null, null, null, null]);
+      expect(await fx.uow.run((tx) => users.holdRemoved(other, removed._id, at, tx), { org: other })).to.equal(null);
+      await users.setPurgeState(org, removed._id, at, null);
+      expect(await fx.uow.run((tx) => users.holdRemoved(org, removed._id, at, tx), { org })).to.deep.equal({});
     });
 
     it('updateProfile inside a failing unit of work rolls back only when transactional', async () => {

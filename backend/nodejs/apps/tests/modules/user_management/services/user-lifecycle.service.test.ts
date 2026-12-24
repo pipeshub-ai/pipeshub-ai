@@ -28,6 +28,7 @@ const ORG = '65a000000000000000000001';
 const U = '65a0000000000000000000a1';
 const A1 = '65a0000000000000000000b1';
 const A2 = '65a0000000000000000000b2';
+const A3 = '65a0000000000000000000b3';
 
 // The person's own projects: p-private only they reach, p-team has a member, p-org is org-wide.
 const OWNED = [
@@ -123,13 +124,13 @@ describe('user lifecycle service', () => {
     const admins = (adminIds: string[], live: Array<Partial<UserDto>>) => {
       install([]);
       const setPurgeState = sinon.stub().resolves(true);
-      setUserRepository({ listAdminIds: async () => adminIds, listLiveByIds: async () => live, setPurgeState } as never);
+      setUserRepository({ listAdminIds: async () => adminIds, listLiveByIds: async () => live, setPurgeState, holdRemoved: async () => stored } as never);
       return setPurgeState;
     };
 
     it('stays the stored admin while they are an active one', async () => {
       const store = admins([A1, A2], [{ _id: A2, createdAt: new Date(1) }, { _id: A1, createdAt: new Date(2) }]);
-      expect(await withActiveHeir(removed)).to.equal(removed);
+      expect(await withActiveHeir(removed, false)).to.equal(removed);
       expect(store.called).to.equal(false);
     });
 
@@ -141,15 +142,34 @@ describe('user lifecycle service', () => {
       it(`is another active admin once the stored one was ${what}, kept for a restore of the projects still left`, async () => {
         const store = admins(ids, live);
         const purge = { ...stored, heirUserId: A2 };
-        expect((await withActiveHeir(removed)).purge).to.deep.equal(purge);
-        expect(store.args).to.deep.equal([[ORG, U, removed.deletedAt, purge, undefined, { whileRequestedAt: null }]]);
+        expect((await withActiveHeir(removed, false)).purge).to.deep.equal(purge);
+        expect(store.args.map((a) => a.slice(0, 4))).to.deep.equal([[ORG, U, removed.deletedAt, purge]]);
+        expect(store.firstCall.args[5]).to.deep.equal({ whileRequestedAt: null });
       });
     }
+
+    it('takes over what another delete stored meanwhile: its admin, and the projects it added', async () => {
+      const store = admins([A2, A3], [{ _id: A2, createdAt: new Date(1) }, { _id: A3, createdAt: new Date(2) }]);
+      const now: UserPurgeState = { heirUserId: A3, handedOverProjects: ['p-team', 'p-org'], heirProjectRoles: [] };
+      setUserRepository({ ...getUserRepository(), holdRemoved: async () => now } as never);
+      const { purge } = await withActiveHeir(removed, false);
+      expect(purge).to.deep.include({ heirUserId: A3, handedOverProjects: ['p-team', 'p-org', 'gone'] });
+      expect(store.called, 'nothing is written over it').to.equal(false);
+    });
+
+    it('is refused, to be tried again, when it changes under the write', async () => {
+      const store = admins([A2], [{ _id: A2 }]);
+      const holdRemoved = sinon.stub().resolves(stored);
+      holdRemoved.onSecondCall().resolves({ ...stored, handedOverProjects: ['p-team', 'gone', 'p-org'] });
+      setUserRepository({ ...getUserRepository(), holdRemoved } as never);
+      expect(await withActiveHeir(removed, false).then(() => null, (e: Error) => e.message)).to.equal('Another delete changed what is handed over');
+      expect(store.called).to.equal(false);
+    });
 
     it('keeps the stored one for a restore when no project is left to hand over', async () => {
       const store = admins([A2], [{ _id: A2 }]);
       const moved = { ...removed, purge: { ...stored, handedOverProjects: ['gone'] } };
-      expect((await withActiveHeir(moved)).purge?.heirUserId).to.equal(A2);
+      expect((await withActiveHeir(moved, false)).purge?.heirUserId).to.equal(A2);
       expect(store.called).to.equal(false);
     });
 
@@ -157,13 +177,13 @@ describe('user lifecycle service', () => {
       const store = admins([A2], [{ _id: A2 }]);
       setUserRepository({ ...getUserRepository(), holdLiveAdmin: async () => true } as never);
       const moved = { ...removed, purge: { ...stored, handedOverProjects: ['gone'] } };
-      expect(await handOverProjects(await withActiveHeir(moved), false)).to.deep.equal([]);
+      expect(await handOverProjects(await withActiveHeir(moved, false), false)).to.deep.equal([]);
       expect(store.called).to.equal(false);
     });
 
     it('is nobody without an active admin', async () => {
       const store = admins([], []);
-      expect((await withActiveHeir(removed)).purge?.heirUserId).to.equal(undefined);
+      expect((await withActiveHeir(removed, false)).purge?.heirUserId).to.equal(undefined);
       expect(store.called).to.equal(false);
     });
   });
@@ -174,7 +194,7 @@ describe('user lifecycle service', () => {
       heirProjectRoles: ['p-moved-before', 'p-member', 'p-left'].map((projectId) => ({ projectId, role: 'viewer' as const })),
     };
     const setPurgeState = sinon.stub().resolves(true);
-    setUserRepository({ holdLiveAdmin: async () => true, setPurgeState } as never);
+    setUserRepository({ holdLiveAdmin: async () => true, setPurgeState, holdRemoved: async () => purge } as never);
     const txs: unknown[] = [];
     setProjectRepository({
       transferOwner: async (...args: unknown[]) => {
@@ -191,10 +211,32 @@ describe('user lifecycle service', () => {
     expect(txs[0]).to.be.an('object').and.equal(setPurgeState.lastCall.args[4]);
   });
 
+  it('handOverProjects adds to what is stored now: another delete that moved some meanwhile is not written over', async () => {
+    const read = { heirUserId: A1, handedOverProjects: ['p1', 'p2'], heirProjectRoles: [{ projectId: 'p1', role: 'viewer' as const }] };
+    // The other one moved p1, where the heir was a member no longer, and added p3.
+    let now: UserPurgeState = { heirUserId: A1, handedOverProjects: ['p1', 'p3'], heirProjectRoles: [], deleteData: true };
+    setUserRepository({
+      holdLiveAdmin: async () => true,
+      holdRemoved: async () => now,
+      setPurgeState: async (_o: string, _u: string, _at: Date, purge: UserPurgeState) => ((now = purge), true),
+    } as never);
+    setProjectRepository({ transferOwner: async () => ['p2'] } as never);
+    const removed = { _id: U, orgId: ORG, email: 'u@x', isDeleted: true, deletedAt: new Date(5), purge: read } as UserDto;
+    await handOverProjects(removed, false);
+    expect(now).to.deep.equal({ heirUserId: A1, handedOverProjects: ['p1', 'p3', 'p2'], heirProjectRoles: [], deleteData: true });
+
+    // It chose another admin: nothing moves to the one this delete knows.
+    now = { ...now, heirUserId: A2 };
+    const transferOwner = sinon.stub().resolves(['p2']);
+    setProjectRepository({ transferOwner } as never);
+    expect(await handOverProjects(removed, false).then(() => 'moved', () => 'refused')).to.equal('refused');
+    expect(transferOwner.called).to.equal(false);
+  });
+
   for (const still of [true, false]) {
     it(`leaveGroups: ${still ? 'an account that is still removed leaves its groups, in the unit of work that holds it' : 'one restored meanwhile keeps the groups it is in now'}`, async () => {
       const deletedAt = new Date(5);
-      const holdRemoved = sinon.stub().resolves(still);
+      const holdRemoved = sinon.stub().resolves(still ? {} : null);
       const removeFromAll = sinon.stub().resolves();
       setUserRepository({ holdRemoved } as never);
       setGroupRepository({ removeFromAll } as never);
@@ -227,9 +269,9 @@ describe('user lifecycle service', () => {
       listWithLinkedKb: async () => [],
     } as never);
     const setPurgeState = sinon.stub().resolves(true);
-    setUserRepository({ ...getUserRepository(), setPurgeState } as never);
+    setUserRepository({ ...getUserRepository(), setPurgeState, holdRemoved: async () => purge } as never);
 
-    const next = await withActiveHeir({ _id: U, orgId: ORG, email: 'u@x', isDeleted: true, deletedAt: new Date(5), purge } as UserDto);
+    const next = await withActiveHeir({ _id: U, orgId: ORG, email: 'u@x', isDeleted: true, deletedAt: new Date(5), purge } as UserDto, false);
     await transferProjects(ORG, U, A2, ids);
     expect(owner).to.deep.equal({ p1: A2, p2: A2, p3: A2 });
     expect(setPurgeState.firstCall.args[3]).to.deep.equal(next.purge);

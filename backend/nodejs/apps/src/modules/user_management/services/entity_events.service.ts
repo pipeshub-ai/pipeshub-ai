@@ -114,6 +114,12 @@ export interface ReturnedCollection {
   heirRole: 'WRITER' | 'READER' | null;
 }
 
+/** A project's collection and who owns the project, where that is not the event's heir. */
+export interface ProjectCollection {
+  id: string;
+  ownerUserId: string;
+}
+
 export interface UserDeletedEvent {
   orgId: string;
   userId: string;
@@ -122,6 +128,8 @@ export interface UserDeletedEvent {
   reason?: 'delete' | 'suspend' | 'orgDeleted';
   /** The admin who took over what the person owned (`delete` only). */
   heirUserId?: string | null;
+  /** `delete` only: these go to the project's owner, not to the heir; while that is the person, they stay. */
+  projectCollections?: ProjectCollection[];
   /** Epoch ms of the removal (`delete` only). */
   deletedAt?: number;
   /** `delete` only: hand over only what others reach; the purge deletes the rest. */
@@ -134,6 +142,8 @@ export interface UserPurgedEvent {
   userId: string;
   email: string;
   heirUserId: string | null;
+  /** These go to the project's owner, not to the heir. */
+  projectCollections?: ProjectCollection[];
   deletedAt: number;
   /** Count only, change nothing. */
   dryRun: boolean;

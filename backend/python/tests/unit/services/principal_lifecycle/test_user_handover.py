@@ -15,7 +15,10 @@ from app.services.principal_lifecycle.user_handover import (
     handover_key,
     record_handover,
 )
-from app.services.principal_lifecycle.user_transfer import transfer_user_ownership
+from app.services.principal_lifecycle.user_transfer import (
+    HeirNotFoundError,
+    transfer_user_ownership,
+)
 from tests.unit.services.principal_lifecycle.support import FakeGraph, FakeKv
 from tests.unit.services.principal_lifecycle.test_user_transfer import (
     ORG,
@@ -535,6 +538,89 @@ def _with_project(g: FakeGraph, creator: str) -> FakeGraph:
     for user in ("hk", *(["ek"] if creator == "editor" else [])):
         g.link("userAppRelation", "users", user, "apps", "kb-p")
     return g
+
+
+def _with_two_heirs() -> FakeGraph:
+    """The project of ``kb-p`` went to ``admin1``, an editor of it, who then was no admin any more; ``admin2`` takes the rest."""
+    g = _world()
+    g.put("users", "jk", userId="admin2", email="a2@test.local")
+    g.put("apps", "kb-p", orgId=ORG, type="KB", isHidden=True, createdBy="u1", name="project:p")
+    g.link("permission", "users", "uk", "apps", "kb-p", role="OWNER")
+    g.link("permission", "users", "hk", "apps", "kb-p", role="WRITER")
+    return g
+
+
+OF_ADMIN1 = [{"id": "kb-p", "ownerUserId": "admin1"}]
+
+
+async def _delete_with(monkeypatch: pytest.MonkeyPatch, g: FakeGraph, kv: FakeKv, **extra: object) -> entity.EntityEventService:
+    svc = _handler(monkeypatch, g, kv)
+    for step in ("disable_personal_connectors", "delete_user_everywhere", "org_connector_ids", "stop_user_runs"):
+        monkeypatch.setattr(entity, step, AsyncMock(return_value=0))
+    for step in ("_unlink_source_accounts", "_remove_mcp_data", "_remove_personal_toolsets", "_remove_api_toolset_data", "_remove_personal_oauth_apps"):
+        monkeypatch.setattr(svc, step, AsyncMock())
+    monkeypatch.setattr(g, "batch_upsert_nodes", AsyncMock())  # the fake replaces a whole document
+    event = {"orgId": ORG, "userId": "u1", "email": "u1@test.local", "reason": "delete", "heirUserId": "admin2", **extra}
+    for _ in range(2):  # delivered twice
+        await svc._handle_user_deleted(event)
+    return svc
+
+
+@pytest.mark.parametrize("delete_data", [False, True])
+async def test_the_files_of_a_project_go_to_its_owner_and_the_rest_to_the_heir(monkeypatch: pytest.MonkeyPatch, delete_data: bool) -> None:
+    g, kv = _with_two_heirs(), FakeKv({})
+    svc = await _delete_with(monkeypatch, g, kv, projectCollections=OF_ADMIN1, deleteData=delete_data)
+    assert g.docs["apps"]["kb-p"]["createdBy"] == "admin1"
+    assert (_role(g, "hk", "kb-p"), _role(g, "jk", "kb-p"), _role(g, "uk", "kb-p")) == ("OWNER", None, None)
+    assert _member(g, "hk", "kb-p") and not _member(g, "jk", "kb-p")
+    # What nobody else reaches is never the demoted admin's.
+    assert g.docs["apps"]["kb-private"]["createdBy"] == ("u1" if delete_data else "admin2")
+    assert (g.docs["apps"]["kb-1"]["createdBy"], _role(g, "hk", "kb-1")) == ("admin2", None)
+
+    restored = {**EVENT_WITHOUT_A_LIST, "heirUserId": "admin1", "returnedCollections": [{"id": "kb-p", "heirRole": "WRITER"}]}
+    for _ in range(2):
+        assert await svc.process_event("userAdded", restored) is True
+        assert [g.docs["apps"][k]["createdBy"] for k in ("kb-p", "kb-1", "kb-private")] == ["u1"] * 3
+        assert (_role(g, "uk", "kb-p"), _role(g, "hk", "kb-p"), _role(g, "jk", "kb-p")) == ("OWNER", "WRITER", None)
+    assert KEY not in kv.keys
+
+
+async def test_the_files_of_a_project_that_did_not_move_yet_wait_for_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    g, kv = _with_two_heirs(), FakeKv({})
+    await _delete_with(monkeypatch, g, kv, projectCollections=[{"id": "kb-p", "ownerUserId": "u1"}])
+    assert (g.docs["apps"]["kb-p"]["createdBy"], _role(g, "jk", "kb-p")) == ("u1", None)
+    assert g.docs["apps"]["kb-1"]["createdBy"] == "admin2"
+    await _delete_with(monkeypatch, g, kv, projectCollections=[])  # the next delete moved it to the heir
+    assert g.docs["apps"]["kb-p"]["createdBy"] == "admin2"
+
+
+async def test_an_older_sender_names_no_project_owner_and_all_goes_to_the_heir(monkeypatch: pytest.MonkeyPatch) -> None:
+    g, kv = _with_two_heirs(), FakeKv({})
+    await _delete_with(monkeypatch, g, kv)
+    assert [g.docs["apps"][k]["createdBy"] for k in ("kb-p", "kb-1", "kb-private")] == ["admin2"] * 3
+    assert not any("heirUserId" in i for i in kv.keys[KEY]["items"])
+
+
+@pytest.mark.parametrize("before", [None, "READER"])
+async def test_a_holder_who_is_not_the_projects_heir_keeps_only_what_they_had_before(monkeypatch: pytest.MonkeyPatch, before: str | None) -> None:
+    g, kv = _with_two_heirs(), FakeKv({})
+    if before:
+        g.link("permission", "users", "jk", "apps", "kb-p", role=before)
+    svc = await _delete_with(monkeypatch, g, kv)  # one heir for everything, as an older sender says it
+    restored = {**EVENT_WITHOUT_A_LIST, "heirUserId": "admin1", "returnedCollections": [{"id": "kb-p", "heirRole": "WRITER"}]}
+    assert await svc.process_event("userAdded", restored) is True
+    assert g.docs["apps"]["kb-p"]["createdBy"] == "u1"
+    assert (_role(g, "jk", "kb-p"), _role(g, "hk", "kb-p"), _role(g, "uk", "kb-p")) == (before, "WRITER", "OWNER")
+
+
+async def test_a_project_owner_the_organization_does_not_have_gets_nothing_and_holds_up_nothing_else(monkeypatch: pytest.MonkeyPatch) -> None:
+    g, kv = _with_two_heirs(), FakeKv({})
+    g.put("users", "xk", userId="elsewhere", orgId="org-2")
+    with pytest.raises(HeirNotFoundError):
+        await _delete_with(monkeypatch, g, kv, projectCollections=[{"id": "kb-p", "ownerUserId": "elsewhere"}, {"id": "kb-other", "ownerUserId": "admin2"}])
+    assert (g.docs["apps"]["kb-p"]["createdBy"], _role(g, "xk", "kb-p"), _role(g, "jk", "kb-p")) == ("u1", None, None)
+    assert g.docs["apps"]["kb-1"]["createdBy"] == "admin2"
+    assert g.docs["apps"]["kb-other"]["createdBy"] == "u2"  # not the removed person's: naming it moves nothing
 
 
 @pytest.mark.parametrize("role", [None, "READER", "WRITER"])

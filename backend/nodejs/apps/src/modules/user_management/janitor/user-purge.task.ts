@@ -34,9 +34,11 @@ import {
   appendEntityEvent,
   EventType,
   type Event,
+  type ProjectCollection,
 } from '../services/entity_events.service';
 import {
   pickHeir,
+  projectCollections,
   settleProjectsForDataDelete,
 } from '../services/user-lifecycle.service';
 
@@ -107,6 +109,11 @@ export interface UserPurgeDeps {
     userId: string,
     stored: string | null,
   ) => Promise<string | null>;
+  /** Collections whose project went to someone else than the heir (`projectCollections`), for the event. */
+  projectCollections: (
+    user: UserDto,
+    heirUserId: string,
+  ) => Promise<{ projectCollections?: ProjectCollection[] }>;
   users: () => Pick<
     UserRepository,
     | 'stampDeletedAt'
@@ -180,6 +187,13 @@ const defaultDeps = (
   unitOfWork: () => createUnitOfWork(isReplicaSet()),
   atomicUnits: () => unitsAreAtomic(isReplicaSet()),
   heirOf: (orgId, userId, stored) => pickHeir(orgId, userId, stored),
+  projectCollections: async (user, heirUserId) => {
+    const { orgId, _id, purge } = user;
+    const all = await projectCollections(orgId, purge, heirUserId);
+    // Nothing waits for the person any more: what is still theirs goes to the heir.
+    const others = all.projectCollections?.filter((c) => c.ownerUserId !== _id);
+    return others?.length ? { projectCollections: others } : {};
+  },
   users: getUserRepository,
   eraseDocs: eraseUserDocs,
   hooks: installed,
@@ -234,14 +248,14 @@ export function createUserPurgeTask(
 ): JanitorTask {
   const deps = { ...defaultDeps(kv), ...overrides };
 
-  const purgeEvent = (
+  const purgeEvent = async (
     user: UserDto,
     deletedAt: Date,
     heirUserId: string,
     dryRun: boolean,
     requestedAt: number,
     connectorDeletes?: string[],
-  ): Event => ({
+  ): Promise<Event> => ({
     eventType: EventType.PurgeUserEvent,
     timestamp: Date.now(),
     payload: {
@@ -249,6 +263,7 @@ export function createUserPurgeTask(
       userId: user._id,
       email: user.email,
       heirUserId,
+      ...(await deps.projectCollections(user, heirUserId)),
       deletedAt: deletedAt.getTime(),
       dryRun,
       requestedAt,
@@ -389,7 +404,13 @@ export function createUserPurgeTask(
         return 'skipped';
       }
       stillOurs();
-      const event = purgeEvent(user, deletedAt, heir, ctx.task.dryRun, now);
+      const event = await purgeEvent(
+        user,
+        deletedAt,
+        heir,
+        ctx.task.dryRun,
+        now,
+      );
       if (ctx.task.dryRun) {
         await deps.appendEvent(event);
         return 'waiting';
@@ -492,7 +513,7 @@ export function createUserPurgeTask(
         ...(answer?.error ? { lastError: answer.error } : {}),
         ...retried,
       },
-      purgeEvent(
+      await purgeEvent(
         user,
         deletedAt,
         heir,

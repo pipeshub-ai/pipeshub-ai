@@ -1210,14 +1210,14 @@ export class MongoUserRepository implements UserRepository {
     id: string,
     deletedAt: Date,
     tx?: Tx,
-  ): Promise<boolean> {
+  ): Promise<UserPurgeState | null> {
     // A write in the transaction: a concurrent restore of the same document conflicts with it.
-    const fenced = await Users.updateOne(
+    const held = await Users.findOneAndUpdate(
       { _id: id, orgId, isDeleted: true, deletedAt },
       { $inc: { approvalDecisionFence: 1 } },
-      { session: sessionOf(tx), strict: false },
-    ).exec();
-    return fenced.matchedCount > 0;
+      { session: sessionOf(tx), strict: false, new: true },
+    ).lean();
+    return held ? (held.purge ?? {}) : null;
   }
 
   async withAdminLease<T>(
