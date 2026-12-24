@@ -20,6 +20,7 @@ from app.config import file_types
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import CollectionNames, RecordRelations
 from app.config.constants.service import config_node_constants
+from app.connectors.core.base.version_time import note_version_time_demand
 from app.connectors.sources.atlassian.jira.enrichment.record_identifiers import (
     is_jira_ticket_record,
 )
@@ -51,7 +52,15 @@ from app.models.entities import (
     clean_edition_fields,
     edition_fields_of,
 )
-from app.models.source_dates import SOURCE_TIMESTAMP_ORIGIN_FIELD, epoch_ms
+from app.models.source_dates import (
+    SOURCE_TIMESTAMP_ORIGIN_FIELD,
+    SOURCE_VERSION_PENDING_FIELD,
+    SOURCE_VERSION_REVISION_FIELD,
+    SOURCE_VERSION_TIME_FIELD,
+    STATED_DOCUMENT_TIMESTAMP_FIELD,
+    epoch_ms,
+    stated_day_ms,
+)
 from app.modules.agents.privacy.ledger import note_shown
 from app.modules.artifacts.reader import record_artifact_reader
 from app.modules.qna.prompt_templates import (
@@ -968,7 +977,16 @@ _GRAPH_DATE_FIELDS: dict[str, str] = {
     "sourceCreatedAtTimestamp": "source_created_at",
     "sourceLastModifiedTimestamp": "source_updated_at",
     SOURCE_TIMESTAMP_ORIGIN_FIELD: "source_timestamp_origin",
+    # The version time is valid only for the revision it was read for, so the revisions come with it.
+    "externalRevisionId": "external_revision_id",
+    SOURCE_VERSION_TIME_FIELD: "source_version_at",
+    SOURCE_VERSION_REVISION_FIELD: "source_version_revision",
+    SOURCE_VERSION_PENDING_FIELD: "source_version_pending_at",
+    STATED_DOCUMENT_TIMESTAMP_FIELD: "stated_document_at",
 }
+
+
+_GRAPH_OWNED_FIELDS = ("source_version_at", "source_version_revision", "source_version_pending_at", "stated_document_at")
 
 
 def graph_record_dates(base_doc: dict[str, Any]) -> dict[str, Any]:
@@ -986,6 +1004,11 @@ def _put_graph_dates(record: dict[str, Any], base_doc: dict[str, Any], *, copy_o
     if copy_of_another:
         for name in _GRAPH_DATE_FIELDS.values():
             record.pop(name, None)
+    else:
+        # Written by the graph after the blob was stored (a read lands, a marker goes, a stated day changes): the graph's
+        # value or nothing, never the blob's.
+        for name in _GRAPH_OWNED_FIELDS:
+            record.pop(name, None)
     record.update(graph_record_dates(base_doc))
 
 
@@ -994,7 +1017,13 @@ def _record_date_args(record_dict: dict[str, Any]) -> dict[str, Any]:
         "source_created_at": record_dict.get("source_created_at") or None,
         "source_updated_at": record_dict.get("source_updated_at") or None,
         "source_timestamp_origin": record_dict.get("source_timestamp_origin") or None,
+        "source_version_at": epoch_ms(record_dict.get("source_version_at")),
+        "source_version_revision": record_dict.get("source_version_revision") or None,
+        "source_version_pending_at": epoch_ms(record_dict.get("source_version_pending_at")),
+        "stated_document_at": stated_day_ms(record_dict.get("stated_document_at")),
     }
+    if isinstance(record_dict.get("external_revision_id"), str):
+        args["external_revision_id"] = record_dict["external_revision_id"]
     # Left unset when unknown: the model's default is the time it is built.
     created_at = epoch_ms(record_dict.get("created_at"))
     if created_at is not None:
@@ -4268,6 +4297,8 @@ async def get_record(virtual_record_id: str,virtual_record_id_to_result: dict[st
                 record["source_created_at"] = graphDb_record.get("sourceCreatedAtTimestamp")
                 record["source_updated_at"] = graphDb_record.get("sourceLastModifiedTimestamp")
                 _put_graph_dates(record, graphDb_record, copy_of_another=copy_of_another)
+                # Put in front of the model while its version time is still owed: read first by its connector's next run.
+                await note_version_time_demand([graphDb_record])
                 if graphDb_record.get("location"):
                     record["location"] = graphDb_record["location"]
                 if graphDb_record.get("publicationId"):

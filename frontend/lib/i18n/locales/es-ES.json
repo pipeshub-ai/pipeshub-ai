@@ -40,6 +40,7 @@
       "emptyDescriptionCanCreate": "Aquí aparecen los agentes que creas o que puedes usar. Para crear uno, selecciona Nuevo agente.",
       "searchPlaceholder": "Buscar agentes…",
       "searchLabel": "Buscar agentes",
+      "awaitingConfirmation": "Agentes de cuenta de servicio cuyas herramientas debe confirmar un administrador:",
       "closeSearch": "Cerrar búsqueda",
       "noSearchMatchesTitle": "Ningún agente coincide con tu búsqueda",
       "noSearchMatchesDescription": "Prueba con otra búsqueda."
@@ -4721,6 +4722,8 @@
           "pruned": "{{count}} eliminadas, ya no están en el sitio",
           "sitemapUrls": "{{count}} encontradas en sitemaps",
           "resumed": "Continuó una sincronización sin terminar",
+          "versionTimesPending": "Fechas de versión: {{count, number}} pendientes",
+          "versionTimesEta": "Fechas de versión: {{count, number}} pendientes, quedan aprox. {{days, number(style: unit; unit: day; unitDisplay: long)}}",
           "lastSyncedWithOutcome": "{{time}} ({{outcome}})"
         }
       },
@@ -5469,6 +5472,7 @@
           "personal": "Cada persona usa las suyas",
           "personalHint": "Cada persona inicia sesión con sus propias credenciales y solo obtiene el acceso que estas tienen.",
           "shared": "Una credencial compartida para todos",
+          "sharedPeopleNotice": "Todos los que usen este servidor, a través de cualquier agente, ven lo que puede ver la cuenta de esta credencial, incluidas sus listas de personas y grupos.",
           "sharedHint": "La añades una vez, abajo. Todos actúan con su acceso."
         },
         "advanced": "Avanzado",
@@ -7516,6 +7520,13 @@
     "reconnectOAuth": "Volver a conectar",
     "reauthenticateCta": "Volver a autenticar",
     "agentCredentialScopeCallout": "Estas credenciales se guardan para el agente, no para usuarios individuales. Quien use este agente las comparte al ejecutar este conjunto de herramientas.",
+    "agentCredentialPersonalSignInWarning": "Si inicias sesión con la cuenta propia de una persona, todos los que usen este agente podrán leer lo que esa cuenta puede leer, incluidos canales privados y mensajes directos. Usa una credencial de aplicación o de bot cuando el servicio la ofrezca.",
+    "agentPeopleListsNotice": "Las herramientas que enumeran personas, miembros, grupos o solicitudes de acceso no se añaden con una acción. Todos los que usen este agente ven esas listas como la cuenta conectada; añádelas una a una solo si es lo que quieres.",
+    "agentToolsConfirmWaitingAdmin": "Ningún administrador ha confirmado aún las herramientas de este agente, así que sus herramientas que enumeran personas están retenidas. Revisa sus herramientas y credenciales y luego confirma.",
+    "agentToolsConfirmWaitingMember": "Ningún administrador ha confirmado aún las herramientas de este agente, así que sus herramientas que enumeran personas están retenidas hasta que uno lo haga.",
+    "agentToolsConfirmButton": "Confirmar herramientas",
+    "agentToolsConfirmed": "Herramientas confirmadas",
+    "agentToolsConfirmFailed": "No se pudieron confirmar las herramientas",
     "agentCredentialsFieldsHeading": "Credenciales del agente",
     "credentialUpdateHint": "El agente está autenticado. Introduzca nuevos valores y guarde para actualizar las credenciales almacenadas.",
     "availableToolsHeading": "Herramientas disponibles ({{count}})",
@@ -7917,6 +7928,10 @@
       "version": "Versión",
       "createdAt": "Creado el",
       "updatedAt": "Actualizado el",
+      "versionDate": "Fecha de versión",
+      "documentDate": "Fecha del documento",
+      "statedByUser": "indicada por un usuario",
+      "statedByApp": "indicada por una aplicación",
       "collection": "Colección",
       "permissions": "Permisos",
       "noPermissions": "Sin permisos asignados",
@@ -9406,7 +9421,7 @@
         "unknown": "No se ha podido comprobar ahora. Vuelve a comprobar para intentarlo de nuevo.",
         "reason": {
           "code_execution_off": "La ejecución de código está desactivada en este servidor, así que los motores de código no tienen sandbox. Sigue la solución de abajo para activarla o pídeselo a quien gestiona tu servidor.",
-          "no_sandbox_broker": "Este servidor ejecuta código sin el broker de sandbox, y los motores de código lo necesitan.",
+          "no_sandbox_broker": "El broker de sandbox no está configurado en este servidor, y los motores de código lo necesitan.",
           "needs_engine_sandbox": "Primero necesita el sandbox de motores.",
           "broker_unreachable": "No se ha podido contactar con el broker de sandbox. Vuelve a comprobar para intentarlo de nuevo. Si los motores de código nunca se configuraron en este servidor, quien lo gestiona los activa con ./install.sh --enable-engines.",
           "broker_unreachable_short": "No se ha podido contactar con el broker de sandbox. Vuelve a comprobar para intentarlo de nuevo."

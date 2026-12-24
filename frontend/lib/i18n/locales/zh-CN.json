@@ -57,6 +57,7 @@
       "emptyDescriptionCanCreate": "您创建或可以使用的智能体会显示在这里。要新建一个，请选择“新建智能体”。",
       "searchPlaceholder": "搜索智能体…",
       "searchLabel": "搜索智能体",
+      "awaitingConfirmation": "等待管理员确认其工具的服务账号智能体：",
       "closeSearch": "关闭搜索",
       "noSearchMatchesTitle": "没有符合搜索条件的智能体",
       "noSearchMatchesDescription": "请尝试其他搜索词。"
@@ -4740,6 +4741,8 @@
           "pruned": "已移除 {{count}} 个已不在网站上的页面",
           "sitemapUrls": "在站点地图中找到 {{count}} 个",
           "resumed": "已继续未完成的同步",
+          "versionTimesPending": "版本日期：{{count, number}} 个待读取",
+          "versionTimesEta": "版本日期：{{count, number}} 个待读取，预计还需约 {{days, number(style: unit; unit: day; unitDisplay: long)}}",
           "lastSyncedWithOutcome": "{{time}}（{{outcome}}）"
         }
       },
@@ -5478,6 +5481,7 @@
           "personal": "每人使用自己的凭据",
           "personalHint": "每个人用自己的凭据登录，只获得这些凭据拥有的权限。",
           "shared": "所有人共用一个凭据",
+          "sharedPeopleNotice": "通过任何智能体使用此服务器的每个人，都能看到此凭据所属账号可见的内容，包括其人员和群组列表。",
           "sharedHint": "你在下方添加一次。所有人都以它的权限操作。"
         },
         "advanced": "高级",
@@ -7445,6 +7449,13 @@
     "reconnectOAuth": "重新连接",
     "reauthenticateCta": "重新验证",
     "agentCredentialScopeCallout": "这些凭据是为该智能体存储的，而非针对个别用户。任何使用此智能体的人在此工具集运行时都会共享这些凭据。",
+    "agentCredentialPersonalSignInWarning": "如果使用某个人自己的账号登录，所有使用此智能体的人都能读取该账号可读取的内容，包括私有频道和私信。在服务提供时，请使用应用或机器人凭据。",
+    "agentPeopleListsNotice": "列出人员、成员、群组或访问请求的工具不会随操作一起添加。所有使用此智能体的人都会以所连接账号的身份看到这些列表，因此仅在确有需要时逐个添加。",
+    "agentToolsConfirmWaitingAdmin": "尚无管理员确认此智能体的工具，因此其列出人员的工具已被暂停。请检查其工具和凭据，然后确认。",
+    "agentToolsConfirmWaitingMember": "尚无管理员确认此智能体的工具，因此其列出人员的工具将暂停，直到管理员确认。",
+    "agentToolsConfirmButton": "确认工具",
+    "agentToolsConfirmed": "工具已确认",
+    "agentToolsConfirmFailed": "无法确认工具",
     "agentCredentialsFieldsHeading": "智能体凭据",
     "credentialUpdateHint": "该智能体已通过身份验证。输入新值并保存即可更新已存储的凭据。",
     "availableToolsHeading": "可用工具（{{count}}）",
@@ -7793,6 +7804,10 @@
       "version": "版本",
       "createdAt": "创建时间",
       "updatedAt": "更新时间",
+      "versionDate": "版本日期",
+      "documentDate": "文档日期",
+      "statedByUser": "由用户指定",
+      "statedByApp": "由应用指定",
       "collection": "集合",
       "permissions": "权限",
       "noPermissions": "未分配任何权限",
@@ -9235,7 +9250,7 @@
         "unknown": "暂时无法检查。点击重新检查再试一次。",
         "reason": {
           "code_execution_off": "此服务器已关闭代码执行，因此编程引擎没有沙箱。请按下方的解决方法开启，或联系服务器管理员。",
-          "no_sandbox_broker": "此服务器不通过沙箱 broker 运行代码，而编程引擎需要它。",
+          "no_sandbox_broker": "此服务器尚未设置沙箱 broker，而编程引擎需要它。",
           "needs_engine_sandbox": "需要先有引擎沙箱。",
           "broker_unreachable": "无法连接沙箱 broker。点击重新检查再试一次。如果此服务器从未设置过编程引擎，由服务器管理员通过 ./install.sh --enable-engines 开启。",
           "broker_unreachable_short": "无法连接沙箱 broker。点击重新检查再试一次。"

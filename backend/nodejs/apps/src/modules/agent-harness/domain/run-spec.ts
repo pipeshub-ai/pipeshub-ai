@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { resolveDeliverable } from './deliverable';
 import type { RunSurface } from './admission';
 import type { RunAudience } from './session-audience';
@@ -508,6 +509,100 @@ const mcpPin = (
 
 const AT_FIRST_USE = 'at_first_use' as const;
 
+/** Every MCP tool's full name starts so (Python `agents/mcp/naming.py`). It says "an MCP tool", never whose. */
+const MCP_TOOL_PREFIX = 'mcp_';
+
+/** The MCP tools a client's tool list names, by full name. */
+export const pickedMcpTools = (
+  tools: readonly string[] | undefined,
+): string[] => (tools ?? []).filter((name) => name.startsWith(MCP_TOOL_PREFIX));
+
+/** The most of a server's part a long tool name keeps (Python `agents/mcp/naming.py` `_MAX_KEY_LENGTH`). */
+const MCP_SERVER_PART_MAX = 24;
+
+type DefinitionMcpServer = AgentRunDefinition['mcpServers'][number];
+
+/** The server's part of its tools' full names, before it is cut to length. */
+const serverPart = (
+  server: Pick<DefinitionMcpServer, 'typeId' | 'name' | 'namespace'>,
+): string =>
+  (server.namespace ?? (server.typeId || server.name))
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9_]/gu, '_');
+
+/**
+ * Whether an MCP tool's full name starts with this server's part of it: its `namespace`, else (a server with none, an
+ * older authority) what Python's `namespace_key` makes of the catalog type or the name, which two servers of one type
+ * share. It may be true of two servers; use it to explain or to refuse, never to grant.
+ */
+export const namedAfterMcpServer = (
+  fullName: string,
+  server: Pick<DefinitionMcpServer, 'typeId' | 'name' | 'namespace'>,
+): boolean => {
+  const part = serverPart(server);
+  return (
+    fullName.startsWith(`${MCP_TOOL_PREFIX}${part}_`) ||
+    (part.length > MCP_SERVER_PART_MAX &&
+      fullName.startsWith(
+        `${MCP_TOOL_PREFIX}${part.slice(0, MCP_SERVER_PART_MAX)}_`,
+      ))
+  );
+};
+
+/** The suffix that tells a second server of one type apart in its tools' names (Python `instance_tag`). */
+const instanceTag = (instanceId: string): string =>
+  createHash('sha1').update(instanceId, 'utf8').digest('hex').slice(0, 4);
+
+/** Whether `other`, which named no tool, may have the tool `owner` has by this full name. */
+const mayAlsoHave = (
+  other: DefinitionMcpServer,
+  owner: DefinitionMcpServer,
+  fullName: string,
+): boolean =>
+  namedAfterMcpServer(fullName, other) &&
+  // The second server of a type is named after the first plus its own tag: that name says which is meant.
+  !(
+    other.namespace !== undefined &&
+    fullName.startsWith(
+      `${MCP_TOOL_PREFIX}${other.namespace}_${instanceTag(owner.instanceId)}_`,
+    )
+  );
+
+/** Whether the description scanner held back a tool of `server` that would have this full name. */
+const holdsBack = (server: DefinitionMcpServer, fullName: string): boolean =>
+  (server.held ?? []).some(
+    (tool) =>
+      fullName ===
+      `${MCP_TOOL_PREFIX}${serverPart(server)}_${tool.replace(/[^a-zA-Z0-9_-]/gu, '_')}`,
+  );
+
+/**
+ * The full names of the servers granted whole that do not say which server was meant: two of them have the tool, or
+ * another server the name fits could not say what it has, or holds back a tool of that name.
+ */
+export const sharedMcpNames = (definition: AgentRunDefinition): Set<string> => {
+  const silent = definition.mcpServers.filter(
+    (server) =>
+      server.tools.length === 0 &&
+      server.atFirstUse !== true &&
+      server.unavailable?.reason !== 'no_tools',
+  );
+  const seen = new Set<string>();
+  const shared = new Set<string>();
+  for (const server of definition.mcpServers) {
+    if (server.atFirstUse !== true) continue;
+    for (const { fullName } of server.tools) {
+      const unclear =
+        seen.has(fullName) ||
+        silent.some((other) => mayAlsoHave(other, server, fullName)) ||
+        definition.mcpServers.some((other) => holdsBack(other, fullName));
+      (unclear ? shared : seen).add(fullName);
+    }
+  }
+  return shared;
+};
+
 /** Whether a pinned spec carries version-2 pins: a worker that claims it must verify them. */
 export const pinsDescriptors = (spec: RunSpec): boolean =>
   spec.grants.tools.some((grant) => grant.digestVersion !== undefined) ||
@@ -565,11 +660,12 @@ function grantedTools(
     }
   }
   const mcp: PipeshubRunSpecExtension['mcp'] = [];
+  const ambiguous = sharedMcpNames(definition);
   for (const server of actionsOn ? definition.mcpServers : []) {
-    if (server.atFirstUse === true) {
+    if (server.atFirstUse === true && requested === null) {
       // Granted whole (D-LAZY-2): the tools its first listing in the run offers, pinned by the worker then; the run's
-      // tool grants name none of them, and the client's tool list cannot name what nobody has listed yet.
-      if (ID.test(server.instanceId) && requested === null) {
+      // tool grants name none of them. A client's tool list grants no server whole, only the tools it names (below).
+      if (ID.test(server.instanceId)) {
         mcp.push({
           instanceId: server.instanceId,
           manifestDigest: canonicalDigest({
@@ -583,7 +679,7 @@ function grantedTools(
       continue;
     }
     const kept = server.tools
-      .filter((tool) => allowed(tool.fullName))
+      .filter((tool) => allowed(tool.fullName) && !ambiguous.has(tool.fullName))
       .filter((tool) =>
         add(
           toolId('mcp', server.instanceId, tool.name),

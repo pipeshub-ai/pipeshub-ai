@@ -2090,13 +2090,13 @@ class TestGraphDbHealthCheck:
         container.arango_client = AsyncMock(return_value=MagicMock())
         request.app.container = container
 
-        mock_sys_db = MagicMock()
         with patch("app.connectors_main.os.getenv", return_value="arangodb"), \
              patch("app.connectors_main.asyncio.to_thread", new_callable=AsyncMock) as mock_thread:
-            mock_thread.side_effect = [mock_sys_db, None]
+            mock_thread.return_value = "3.12.4"
             response = await graph_db_health_check(request)
 
         assert response.status_code == 200
+        assert mock_thread.await_args.args[0].__name__ == "arango_server_version"
 
     @pytest.mark.asyncio
     async def test_graph_db_health_arangodb_unhealthy(self):
