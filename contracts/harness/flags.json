@@ -1545,7 +1545,7 @@
           "flag": "/services/agentHarness/memory",
           "on": "mode user or agent for the org",
           "whenNot": "absent",
-          "reason": "absent: off (today's behaviour); unreadable or malformed: off (fail closed)"
+          "reason": "absent: off (today's behaviour); malformed: off; unreadable (the store cannot be read): memory is unavailable for the run, never off: the run is pinned `unavailable` and says so, and nothing settles until it can be read"
         },
         {
           "condition": "worker_feature_governed_memory",
@@ -2412,7 +2412,7 @@
     {
       "name": "SANDBOX_MAX_TOTAL",
       "kind": "env",
-      "reason": "tuning: governor cap"
+      "reason": "tuning: the sandbox ceiling on the daemon that runs them, one meaning for the governor and the broker (ADR-CAP-02)"
     },
     {
       "name": "SANDBOX_SLOT_WAIT_S",
@@ -2963,6 +2963,11 @@
       "name": "AGENT_HARNESS_INTERNAL_MAX_CONNECTIONS",
       "kind": "env",
       "reason": "tuning (C6.40, SEC-DOS-04): connections Node's internal listener holds at once (default 1024)"
+    },
+    {
+      "name": "MEMORY_PARTS_CONSUMERS",
+      "kind": "env",
+      "reason": "tuning (MEM-V2 V1.1): conversation-change consumers per Node process for the memory parts registry (1-64, default 32)"
     },
     {
       "name": "/services/agentHarness/roleCredentials/scrape",
