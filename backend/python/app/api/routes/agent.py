@@ -67,13 +67,14 @@ from app.agents.registry.toolset_registry import ToolsetRegistry
 from app.agents.role_models import RoleModel, RoleModelsRefused, agent_role_models
 from app.agents.run_definition import ASSISTANT_AGENT_KEY, AgentRunDefinition
 from app.agents.versions import (
+    REPLACED_SKILLS_FIELD,
     AgentVersion,
     AgentVersionConflict,
     AgentVersionStore,
     VersionSource,
     agent_definition,
-    definition_digest,
     pinned_agent,
+    without_replaced_skills,
 )
 from app.api.middlewares.admin_gate import require_admin_caller
 from app.api.middlewares.auth import (
@@ -1355,14 +1356,25 @@ async def agent_for_chat(
     config_service: ConfigurationService | None,
     *,
     resolved: bool = False,
+    skills: bool = True,
 ) -> dict[str, Any]:
     """The definition an agent chat runs: the latest published version (OWD-14), not an unpublished draft. Where the
     agent harness is off for the org it is the saved agent, as a release without versions ran (ADR-OPS-08). Node
     resolves a turn (``X-PipesHub-Resolved``) only for an org with the harness on, so a resolved turn reads no
-    setting for it."""
+    setting for it. ``skills=False`` is for a caller that reads no skill of it: they stay as the version froze them,
+    unchecked."""
     if not resolved and not await is_agent_harness_on(config_service):
         return agent
-    return pinned_agent(agent, await AgentVersionStore(graph_provider).current(org_key, agent_id, agent))
+    version = await AgentVersionStore(graph_provider).current(org_key, agent_id, agent)
+    published = pinned_agent(agent, version)
+    return await without_replaced_skills(graph_provider, org_key, published, version) if skills else published
+
+
+def _assigned_skill_names(agent: dict[str, Any]) -> list[str] | None:
+    """The skills a chat of ``agent`` is limited to; None: it assigns none. One whose skills were all replaced since
+    its version was published still has an assignment, of none."""
+    names = [s["name"] for s in agent.get("skills", []) if isinstance(s, dict) and s.get("name")]
+    return names or ([] if agent.get(REPLACED_SKILLS_FIELD) else None)
 
 
 # ============================================================================
@@ -1948,7 +1960,7 @@ async def _versioning(store: AgentVersionStore, org_key: str, agent_id: str, dra
     return {
         "latestVersion": latest.version,
         "latestDigest": latest.digest,
-        "unpublishedChanges": definition_digest(agent_definition(draft)) != latest.digest,
+        "unpublishedChanges": await store.differs(org_key, latest, draft),
     }
 
 
@@ -2122,10 +2134,11 @@ async def rollback_agent_version(request: Request, agent_id: str, version: int) 
         if not draft:
             raise AgentNotFoundError(agent_id)
         latest = await store.current(org_key, agent_id, draft)
-        discarded = definition_digest(agent_definition(draft)) != latest.digest
+        discarded = await store.differs(org_key, latest, draft)
+        definition = await without_replaced_skills(graph, org_key, target.definition, target)
         note = _version_note(await request.body())
         try:
-            await _write_draft(request, agent_id, await _draft_body(services, target.definition, draft), keep_gone=False)
+            await _write_draft(request, agent_id, await _draft_body(services, definition, draft), keep_gone=False)
         except HTTPException:
             raise
         except Exception as e:
@@ -2483,7 +2496,7 @@ async def get_agent_run_definition(
                 _log.warning(
                     "agent.version_unavailable agentKey=%s pinned=%s used=%s", agent_id, version, pinned.version,
                 )
-        agent = pinned_agent(agent, pinned)
+        agent = await without_replaced_skills(graph_provider, org_key, pinned_agent(agent, pinned), pinned)
         actions_enabled, mcp_enabled, owner = await asyncio.gather(
             is_actions_enabled(config_service), is_mcp_enabled(config_service), _owner_user_id(agent, graph_provider)
         )
@@ -2498,7 +2511,8 @@ async def get_agent_run_definition(
         )
         definition = definition.model_copy(update={"owner": owner})
         definition = await with_offered_skills(
-            definition, graph_provider, org_key, viewers, enabled=await _skills_on(config_service)
+            definition, graph_provider, org_key, viewers, enabled=await _skills_on(config_service),
+            replaced=agent.get(REPLACED_SKILLS_FIELD) or (),
         )
         definition = await pin_skill_content(
             definition, GraphSkillSource(graph_provider), org_key, trust=SkillTrust(config_service)
@@ -4035,7 +4049,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     "pickedSourceIds": picked_source_ids(chat_query.filters, filters),
                     # The chat's files it picked: with every member's, the only ones a turn others read is told of.
                     "pickedFileIds": picked_file_ids(chat_query.filters),
-                    "skills": [s["name"] for s in agent.get("skills", []) if isinstance(s, dict) and s.get("name")] or None,
+                    "skills": _assigned_skill_names(agent),
                     "agentOwnerKey": agent.get("createdBy"),
                     "connector_configs": connector_configs,
                     "toolsetConfigs": toolset_configs,
