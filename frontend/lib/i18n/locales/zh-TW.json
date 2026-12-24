@@ -1253,6 +1253,7 @@
     "sharedChatNotice": "只有能開啟助理為回答所讀取的全部內容的人，才能看到該回答，包括回答中未顯示的檔案。如果助理讀取了只有你能開啟的檔案，該回答會對他們保持隱藏。",
     "moreAgents": "更多代理",
     "agentHeaderMenuAria": "代理選項",
+    "composerFilterToolsNote": "篩選條件不會限制你已連接的應用程式和 MCP 伺服器。回答仍可能使用它們傳回的內容。",
     "agentMenuNewChat": "新對話",
     "agentMenuAllChats": "所有對話",
     "newAgent": "新增代理",

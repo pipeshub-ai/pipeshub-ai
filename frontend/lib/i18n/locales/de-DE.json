@@ -1234,6 +1234,7 @@
     "sharedChatNotice": "Personen sehen eine Antwort nur, wenn sie alles öffnen können, was der Assistent dafür gelesen hat, auch Dateien, die die Antwort nicht zeigt. Hat er Dateien gelesen, die nur du öffnen kannst, bleibt die Antwort für sie ausgeblendet.",
     "moreAgents": "Weitere Agenten",
     "agentHeaderMenuAria": "Agentenoptionen",
+    "composerFilterToolsNote": "Filter schränken deine verbundenen Apps und MCP-Server nicht ein. Antworten können weiterhin verwenden, was sie liefern.",
     "agentMenuNewChat": "Neuer Chat",
     "agentMenuAllChats": "Alle Chats",
     "newAgent": "Neuer Agent",

@@ -1253,6 +1253,7 @@
     "sharedChatNotice": "어시스턴트가 답변을 위해 읽은 모든 항목을 열 수 있는 사람만 그 답변을 볼 수 있습니다. 답변에 표시되지 않은 파일도 포함됩니다. 나만 열 수 있는 파일을 읽었다면 그 답변은 다른 사람에게 숨겨집니다.",
     "moreAgents": "더 많은 에이전트",
     "agentHeaderMenuAria": "에이전트 옵션",
+    "composerFilterToolsNote": "필터는 내 연결된 앱과 MCP 서버를 제한하지 않습니다. 답변에는 여기서 가져온 내용이 계속 사용될 수 있습니다.",
     "agentMenuNewChat": "새 채팅",
     "agentMenuAllChats": "모든 채팅",
     "newAgent": "새 에이전트",

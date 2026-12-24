@@ -1292,6 +1292,7 @@
     "sharedChatNotice": "Lidé uvidí odpověď, jen pokud mohou otevřít vše, co pro ni asistent přečetl, i soubory, které odpověď neukazuje. Pokud četl soubory, které můžete otevřít jen vy, zůstane jim odpověď skrytá.",
     "moreAgents": "Další agenti",
     "agentHeaderMenuAria": "Možnosti agenta",
+    "composerFilterToolsNote": "Filtry neomezují vaše připojené aplikace a servery MCP. Odpovědi mohou dál používat to, co vrátí.",
     "agentMenuNewChat": "Nový chat",
     "agentMenuAllChats": "Všechny chaty",
     "newAgent": "Nový agent",

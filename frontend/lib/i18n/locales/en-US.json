@@ -1256,6 +1256,7 @@
     "sharedChatNotice": "People see an answer only if they can open everything the assistant read for it, even files the answer doesn't show. If it read files only you can open, the answer stays hidden from them.",
     "moreAgents": "More agents",
     "agentHeaderMenuAria": "Agent options",
+    "composerFilterToolsNote": "Filters don't limit your connected apps and MCP servers. Answers can still use what they return.",
     "agentMenuNewChat": "New chat",
     "agentMenuAllChats": "All chats",
     "newAgent": "New agent",

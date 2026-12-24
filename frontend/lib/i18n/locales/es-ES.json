@@ -1253,6 +1253,7 @@
     "sharedChatNotice": "Las personas solo ven una respuesta si pueden abrir todo lo que el asistente leyó para ella, incluso archivos que la respuesta no muestra. Si leyó archivos que solo tú puedes abrir, la respuesta queda oculta para ellas.",
     "moreAgents": "Más agentes",
     "agentHeaderMenuAria": "Opciones del agente",
+    "composerFilterToolsNote": "Los filtros no limitan tus aplicaciones conectadas ni tus servidores MCP. Las respuestas pueden seguir usando lo que devuelven.",
     "agentMenuNewChat": "Nuevo chat",
     "agentMenuAllChats": "Todos los chats",
     "newAgent": "Nuevo agente",
