@@ -2,7 +2,7 @@
 
 import React, { useEffect, useLayoutEffect, useRef, useMemo, useCallback, useState } from 'react';
 import { useAui, useAuiState } from '@assistant-ui/react';
-import { Flex, Box } from '@radix-ui/themes';
+import { Flex, Box, Button, VisuallyHidden } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { ChatResponse } from './chat-response';
 import { FollowupChips } from './followup-chips';
@@ -145,6 +145,12 @@ function cubicBezierAt([x1, y1, x2, y2]: [number, number, number, number], t: nu
   return curve(y1, y2, u);
 }
 
+/** Whether the browser keeps the reader's place when rows are added above it. No browser does at the very top. */
+function browserKeepsPlace(container: HTMLElement): boolean {
+  if (container.scrollTop <= 0) return false;
+  return typeof CSS === 'undefined' || typeof CSS.supports !== 'function' || CSS.supports('overflow-anchor', 'auto');
+}
+
 const EMPTY_STRING = '';
 const EMPTY_CITATION_MAPS: CitationMaps = emptyCitationMaps();
 
@@ -224,6 +230,7 @@ export function MessageList({
   );
   const hasOlderMessages = messagePagination?.hasOlderMessages ?? false;
   const isLoadingOlder = messagePagination?.isLoadingOlder ?? false;
+  const oldestLoadedPage = messagePagination?.currentPage ?? 0;
   // ── Render-reason tracking ──────────────────────────────────────
   debugLog.tick('[chat] [MessageList]');
   const prevMsgListRef = useRef<Record<string, unknown>>({});
@@ -267,6 +274,8 @@ export function MessageList({
    * from a user-send append (first key stays the same).
    */
   const prevFirstPairKeyRef = useRef<string | null>(null);
+  /** The first row that stays, and where it was, just before a commit that puts older rows above it unanchored. */
+  const rowBeforeOlderRef = useRef<{ key: string; top: number } | null>(null);
 
   // ── Scroll infrastructure ──────────────────────────────────────────
   // All scroll actions flow through `executeScroll` (the single source of
@@ -445,6 +454,43 @@ export function MessageList({
     if (!seen.live || live !== false || seen.slotId !== useChatStore.getState().activeSlotId) return;
     liveAnswerTopRef.current = lastAnswerBox()?.getBoundingClientRect().top ?? null;
   }, [lastAnswerBox]);
+  const readBeforeOlderRows = useCallback(() => {
+    rowBeforeOlderRef.current = null;
+    const container = scrollContainerRef.current;
+    const pairs = messagePairsRef.current;
+    const addsAbove =
+      prevPairCountRef.current > 0
+      && pairs.length > prevPairCountRef.current
+      && pairs[0].key !== prevFirstPairKeyRef.current;
+    if (!container || !addsAbove || !hasPerformedInitialScrollRef.current || isStreamingRef.current) return;
+    if (prevActiveSlotIdRef.current !== useChatStore.getState().activeSlotId || browserKeepsPlace(container)) return;
+    // The refs still hold the rows as drawn before this commit.
+    const key = pairs.find((pair) => messageRefs.current.has(pair.key))?.key;
+    const row = key ? messageRefs.current.get(key) : undefined;
+    if (key && row) rowBeforeOlderRef.current = { key, top: row.getBoundingClientRect().top };
+  }, []);
+  const readBeforeCommit = useCallback(() => {
+    readBeforeRunEnd();
+    readBeforeOlderRows();
+  }, [readBeforeRunEnd, readBeforeOlderRows]);
+  // Older rows go in above the reader, who stays on the row they were reading. Left at the very top they could not
+  // scroll up any further, and only a scroll asks for the next page.
+  useLayoutEffect(() => {
+    const before = rowBeforeOlderRef.current;
+    const container = scrollContainerRef.current;
+    rowBeforeOlderRef.current = null;
+    const row = before ? messageRefs.current.get(before.key) : undefined;
+    if (!before || !row || !container) return;
+    const moved = row.getBoundingClientRect().top - before.top;
+    // A list that still fits the view shows the older rows and the reader's row together.
+    if (moved <= 0 || container.scrollHeight <= container.clientHeight) return;
+    const target = container.scrollTop + moved;
+    // A list that was shorter than the view has too little under the row to scroll that far: the spacer makes it up.
+    const short = target + container.clientHeight - container.scrollHeight;
+    const spacer = spacerRef.current;
+    if (short > 0 && spacer) spacer.style.minHeight = `${(parseFloat(spacer.style.minHeight) || 0) + short}px`;
+    container.scrollTop = target;
+  }, [messagePairs]);
 
   // ── Jump to newest ─────────────────────────────────────────────────
   const [showJumpToNewest, setShowJumpToNewest] = useState(false);
@@ -1045,7 +1091,7 @@ export function MessageList({
   // ── Load older messages trigger ────────────────────────────────────
   // Fires the async load. The browser's native CSS scroll anchoring
   // (overflow-anchor: auto) keeps the viewport stable when messages are
-  // prepended — no manual scrollTop adjustment needed.
+  // prepended, except at the very top (`readBeforeOlderRows`).
   const triggerLoadOlderMessages = useCallback(() => {
     if (loadOlderInFlightRef.current) return;
     if (!hasOlderMessagesRef.current || isLoadingOlderRef.current) return;
@@ -1301,6 +1347,41 @@ export function MessageList({
     prevActiveSlotIdRef.current = currentSlotId;
   }, [activeSlotId]);
 
+  // An older page that added little or nothing above (the rest of a turn already shown) leaves the reader near the
+  // top with nothing to scroll: ask for the next one. Declared before the init-scroll effect, so opening a chat does
+  // not count. A page that failed to load does not change the page number, so it is not asked for again here: the
+  // button at the top of the list does that.
+  useEffect(() => {
+    if (!hasPerformedInitialScrollRef.current) return undefined;
+    const frame = requestAnimationFrame(() => {
+      const container = scrollContainerRef.current;
+      if (container && container.scrollTop < LOAD_OLDER_THRESHOLD_PX && !isStreamingRef.current) {
+        triggerLoadOlderMessages();
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [oldestLoadedPage, triggerLoadOlderMessages]);
+
+  // A page that failed ends its load on the same page number: say so to a screen reader, which sees no change.
+  const [olderPageFailed, setOlderPageFailed] = useState(false);
+  const olderLoadRef = useRef<{ slotId: string | null; page: number } | null>(null);
+  useEffect(() => {
+    const load = olderLoadRef.current;
+    olderLoadRef.current = isLoadingOlder ? { slotId: activeSlotId, page: oldestLoadedPage } : null;
+    setOlderPageFailed(!isLoadingOlder && load !== null && load.slotId === activeSlotId && load.page === oldestLoadedPage);
+  }, [activeSlotId, isLoadingOlder, oldestLoadedPage]);
+
+  // The last older page takes the button away: focus that was on it goes to the list, not to the page.
+  const olderButtonFocusedRef = useRef(false);
+  useEffect(() => {
+    if (hasOlderMessages || !olderButtonFocusedRef.current) return;
+    olderButtonFocusedRef.current = false;
+    const container = scrollContainerRef.current;
+    if (!container || document.activeElement !== document.body) return;
+    container.tabIndex = -1;
+    container.focus({ preventScroll: true });
+  }, [hasOlderMessages]);
+
   // ── 1. Initialization & Activation: first scroll for a slot ───────
   // Fires when messages become available (isInitialized + pairs > 0)
   // after `hasPerformedInitialScrollRef` was reset by the slot-switch
@@ -1534,7 +1615,7 @@ export function MessageList({
           glideToLastMessageTop();
         }
       }
-      // Prepend: browser's native overflow-anchor preserves the viewport position.
+      // Prepend: the browser's overflow-anchor, or `readBeforeOlderRows` at the very top, keeps the reader's place.
     }
 
     prevPairCountRef.current = messagePairs.length;
@@ -1789,17 +1870,40 @@ export function MessageList({
       >
         <ThreadOwnerContext.Provider value={threadOwner}>
           <Flex direction="column" gap="6">
-            {/* Loading older messages indicator — shown at the very top while fetching */}
-            {isLoadingOlder && (
-              <Flex align="center" justify="center" style={{ padding: 'var(--space-4)', flexShrink: 0 }}>
-                <LottieLoader variant="loader" size={32} />
+            {/* Scrolling up loads older messages by itself. At the very top nothing scrolls, so after a page that
+                failed, or in a list too short to scroll, the button asks. It stays in place while a page loads, with
+                its focus. Older rows land below it, so the browser must not hold it in place of the row being read. */}
+            {(isLoadingOlder || (hasOlderMessages && messagePairs.length > 0)) && (
+              <Flex
+                align="center"
+                justify="center"
+                style={{ height: 'var(--space-9)', flexShrink: 0, overflowAnchor: 'none' }}
+              >
+                <VisuallyHidden aria-live="polite">
+                  {olderPageFailed ? t('chat.loadOlderMessagesFailed') : ''}
+                </VisuallyHidden>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  color="gray"
+                  size="2"
+                  className="touch-size"
+                  aria-label={t('chat.loadOlderMessages')}
+                  aria-busy={isLoadingOlder}
+                  aria-disabled={isLoadingOlder || isStreaming || undefined}
+                  onFocus={() => { olderButtonFocusedRef.current = true; }}
+                  onBlur={() => { olderButtonFocusedRef.current = false; }}
+                  onClick={() => { if (!isStreaming) triggerLoadOlderMessages(); }}
+                >
+                  {isLoadingOlder ? <LottieLoader variant="loader" size={32} /> : t('chat.loadOlderMessages')}
+                </Button>
               </Flex>
             )}
 
             {isLoadingConversation && <ConversationSkeleton />}
 
           <RowRenderKeyContext.Provider value={renderKeyOf}>
-            <BeforeCommit read={readBeforeRunEnd}>
+            <BeforeCommit read={readBeforeCommit}>
               <AnswerPanelScope.Provider value={panelScope}>{body}</AnswerPanelScope.Provider>
             </BeforeCommit>
           </RowRenderKeyContext.Provider>

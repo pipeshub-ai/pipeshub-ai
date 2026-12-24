@@ -268,7 +268,7 @@ kbDirectDownload:
 
 # Express `trust proxy` (TRUST_PROXY): how many proxies in front of the app
 # may set X-Forwarded-For, or a comma-separated list of their CIDRs. Empty
-# means "1" when ingress.enabled, otherwise trust no proxy. Use "2" when an L7
+# means "1" when ingress.enabled, httpRoute.trustProxy when httpRoute.enabled, otherwise trust no proxy. Use "2" when an L7
 # load balancer sits in front of the ingress controller (e.g. GCE, which adds
 # its own X-Forwarded-For entry). Never "true".
 trustProxy: ""
@@ -412,7 +412,10 @@ networkPolicy:
   # app's internet rule and the broker's registry rule, for clusters whose pod
   # addresses are not in a private range the rules already except.
   clusterCidrs: []
-  # Where every pod may resolve names (UDP and TCP 53). With NodeLocal DNSCache
+  # The ports of that DNS egress rule, a number or a list. A network policy matches the DNS pod's own port, which is
+  # 5353 on OpenShift.
+  dnsPorts: [53]
+  # Where every pod may resolve names (UDP and TCP, dnsPorts). With NodeLocal DNSCache
   # add its link-local address, e.g. - ipBlock: {cidr: 169.254.20.10/32}.
   dns:
     - namespaceSelector:
@@ -544,6 +547,13 @@ logging:
   nodeFiles:
     enabled: false
     path: /var/log/pipeshub/node
+  # Slow database calls: one db.query.slow log record each (docs/logging.md). Empty leaves each unset, so the code's
+  # default applies. The record names the statement by its template, never a value, unless parameters is true.
+  slowQuery:
+    ms: ""          # DB_SLOW_QUERY_MS (code default 500; 0 turns the records off)
+    level: ""       # DB_SLOW_QUERY_LEVEL: INFO or WARNING (unset: WARNING; the vector store's records INFO)
+    statement: ""   # DB_SLOW_QUERY_STATEMENT: off keeps only the statement's fingerprint
+    parameters: ""  # DB_SLOW_QUERY_PARAMETERS: true adds the bound values (the deployment's data; off by default)
 
 config:
   nodeEnv: "production"
@@ -571,6 +581,29 @@ config:
   # pod; per-process budgets divide by the count (app/utils/worker_scaling.py).
   # Blank by default, matching compose: unset means "let the service decide".
   queryUvicornWorkers: ""
+  # The five settings below are empty by default, which leaves the variable unset and the app's default in force.
+  # An extraEnv entry of the same name wins.
+  # "true" leaves other people's email addresses out of user lists and profiles (HIDE_EMAIL).
+  hideEmail: ""
+  # Data of deleted organizations (JANITOR_ORG_PURGE_DRY_RUN): "false" erases it after the waiting period,
+  # "true" only logs what would be erased. Unset leaves it to the setting stored in the app, which logs only unless
+  # someone changed it: set "true" to be sure that nothing is erased.
+  janitorOrgPurgeDryRun: ""
+  # Chat and agent turns one query worker runs at once (QUERY_MAX_TURNS_PER_WORKER; app default 40, 0 for no limit).
+  queryMaxTurnsPerWorker: ""
+  # "on" lets a search filter by whole connectors and knowledge bases instead of listing every record
+  # (SEARCH_CONTAINER_FILTER). Read the notes in backend/env.template before turning it on.
+  searchContainerFilter: ""
+  # A hosted reranking service for search, unused until an admin turns on "Rerank Search Results" in Labs
+  # (docs/ai-models.md). It receives questions and passages. Both url and model are needed.
+  reranker:
+    url: ""           # RERANKER_URL: the full rerank endpoint; http:// only for a local or private host
+    model: ""         # RERANKER_MODEL
+    wireFormat: ""    # RERANKER_WIRE_FORMAT: cohere (app default) or voyage
+    # RERANKER_API_KEY, read from a Secret you create in the release namespace. Set both or neither.
+    apiKeySecret:
+      name: ""
+      key: ""
   # Seconds a connector may show "syncing" with no progress before the app marks the run failed (and owes a resync). A
   # running sync records progress every minute, so this only catches a sync whose pod died. With more than one app pod,
   # every pod checks every 5 minutes, so the repair lands within 5 minutes after this window; values below 300 count as 300.
@@ -1489,8 +1522,9 @@ vectorDb:
   indexingConcurrency: ""  # VECTOR_INDEXING_CONCURRENCY
   searchConcurrency: ""    # VECTOR_SEARCH_CONCURRENCY
   slowCallSeconds: ""      # VECTOR_SLOW_CALL_SECONDS
-  slowSearchMs: ""         # VECTOR_SLOW_SEARCH_MS
-  slowWriteMs: ""          # VECTOR_SLOW_WRITE_MS
+  # A call at least this long writes one db.query.slow log record (docs/logging.md); 0 turns it off.
+  slowSearchMs: ""         # VECTOR_SLOW_SEARCH_MS (code default 1000)
+  slowWriteMs: ""          # VECTOR_SLOW_WRITE_MS (code default 2000)
   qdrantOversampling: ""   # QDRANT_OVERSAMPLING
   # QDRANT_WAL_CAPACITY_MB: WAL segment size of each collection PipesHub creates (code default 32; entities takes
   # the smaller of this and 8). It replaces qdrant.env.QDRANT__STORAGE__WAL__WAL_CAPACITY_MB for those collections;
@@ -1788,6 +1822,20 @@ parsing:
   enabled: false
   replicas: 1
   port: 8092
+  # Where a record's paid model calls run. remoteLegacy (the default): in the parsing pod, as before. remotePaidCore: in
+  # the application pods' paid-call endpoint (port 8094, reached through the <fullname>-paid-calls Service), under
+  # a plan the application signs into the parse grant; a record the endpoint cannot take (no endpoints, an older
+  # application without the plan, a format that still makes its own calls) runs as before. Upgrade order: roll the
+  # application first (the endpoint and its Service selector ship in it), then set remotePaidCore. Rolling back is
+  # setting remoteLegacy; the cache keys are the same. Nothing else is accepted.
+  podMode: remoteLegacy
+  # The paid-call hop carries the parse grant, the run reference and page images across the pod network. With
+  # paidCalls.tlsSecretName set, the endpoint serves HTTPS and the parsing pods call https://<service> and check its
+  # certificate against the secret's ca.crt. The secret holds tls.crt, tls.key and ca.crt, in the release's namespace; the
+  # certificate must name the <fullname>-paid-calls Service (<name>, <name>.<namespace>.svc). Empty: plain HTTP, which is
+  # for a cluster whose pod network is already encrypted (a service mesh with mTLS, or an encrypting CNI).
+  paidCalls:
+    tlsSecretName: ""
   # Where the parsing pods reach the Node app (storage routes, configuration). Empty = this release's application
   # Service on 3001 (http://<fullname>:3001). Set it only for a Node app outside the release; the chart then adds
   # no egress rule to this release's application pods, so with networkPolicy enabled allow the address yourself in
@@ -1929,3 +1977,29 @@ postgresExporter:
       memory: 32Mi
     limits:
       memory: 128Mi
+
+# Gateway API routes to the app's Service, for a cluster that routes with a Gateway instead of an Ingress
+# (values-gke.yaml, values-aks.yaml). The Gateway and the HTTPRoute CRD must already exist; the chart creates neither.
+# The first person to sign up becomes the administrator, so turn it on after you have created your account.
+httpRoute:
+  enabled: false
+  # The Gateway listeners to attach to, e.g. [{name: pipeshub-gateway, sectionName: https}].
+  parentRefs: []
+  # Empty matches every host the listener accepts.
+  hostnames: []
+  # Extra hosts routed to port 8088 (connector OAuth callbacks and webhooks).
+  connectorHostnames: []
+  # Passed to the route rule as is, e.g. {request: 0s} to turn the request timeout off.
+  timeouts: {}
+  # The next two take effect only while the route is enabled, so nothing trusts or admits the Gateway before that.
+  # Used for trustProxy when that is empty: the proxies the Gateway puts in front of the app.
+  trustProxy: ""
+  # NetworkPolicy peers the Gateway's traffic comes from, admitted to the app on 3001 and 8088.
+  proxies: []
+
+# GKE Gateway policies on the app's Service (CRDs that exist only on GKE). Empty renders none.
+gke:
+  # GCPBackendPolicy spec.default, e.g. {timeoutSec: 86400}.
+  backendPolicy: {}
+  # HealthCheckPolicy spec.default. An HTTP check of the app's readiness path on port 3001 is added unless you set config.
+  healthCheckPolicy: {}

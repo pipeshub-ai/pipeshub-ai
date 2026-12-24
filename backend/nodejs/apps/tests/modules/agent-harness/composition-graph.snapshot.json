@@ -2768,7 +2768,9 @@
       "cipher": "EnvelopeCipher"
      },
      "memories": {
-      "class": "MongoMemoryStore"
+      "class": "MongoMemoryStore",
+      "repairAfterMs": "number",
+      "transactions": "boolean"
      },
      "store": {
       "class": "MongoRunHistoryRedactionStore",
@@ -3836,7 +3838,9 @@
    "ttlMs": "number"
   },
   "AgentHarnessMemoryStore": {
-   "class": "MongoMemoryStore"
+   "class": "MongoMemoryStore",
+   "repairAfterMs": "number",
+   "transactions": "boolean"
   },
   "AgentHarnessNextRuns": {
    "class": "NextRunService",
@@ -5086,6 +5090,14 @@
    },
    "turnLabels": {
     "class": "SharedCitationService",
+    "holders": {
+     "class": "Object",
+     "memories": {
+      "class": "Object",
+      "byIds": "function"
+     },
+     "sessions": "fake:sessions"
+    },
     "logger": {
      "class": "Object",
      "debug": "function",
@@ -8147,6 +8159,14 @@
   },
   "AgentHarnessSharedCitations": {
    "class": "SharedCitationService",
+   "holders": {
+    "class": "Object",
+    "memories": {
+     "class": "Object",
+     "byIds": "function"
+    },
+    "sessions": "fake:sessions"
+   },
    "logger": {
     "class": "Object",
     "debug": "function",
@@ -12321,7 +12341,9 @@
       "cipher": "EnvelopeCipher"
      },
      "memories": {
-      "class": "MongoMemoryStore"
+      "class": "MongoMemoryStore",
+      "repairAfterMs": "number",
+      "transactions": "boolean"
      },
      "store": {
       "class": "MongoRunHistoryRedactionStore",
@@ -13907,6 +13929,14 @@
    "class": "MemoryService",
    "access": {
     "class": "SharedCitationService",
+    "holders": {
+     "class": "Object",
+     "memories": {
+      "class": "Object",
+      "byIds": "function"
+     },
+     "sessions": "fake:sessions"
+    },
     "logger": "fake:logger",
     "records": "fake:recordAccess"
    },
@@ -15081,6 +15111,11 @@
     "bus": "fake:activity.bus",
     "citations": {
      "class": "SharedCitationService",
+     "holders": {
+      "class": "Object",
+      "memories": "Object",
+      "sessions": "fake:sessions"
+     },
      "logger": "fake:logger",
      "records": "fake:recordAccess"
     },
@@ -16561,6 +16596,14 @@
    },
    "turnLabels": {
     "class": "SharedCitationService",
+    "holders": {
+     "class": "Object",
+     "memories": {
+      "class": "Object",
+      "byIds": "function"
+     },
+     "sessions": "fake:sessions"
+    },
     "logger": "fake:logger",
     "records": "fake:recordAccess"
    }
@@ -17476,6 +17519,14 @@
    },
    "sharedCitations": {
     "class": "SharedCitationService",
+    "holders": {
+     "class": "Object",
+     "memories": {
+      "class": "Object",
+      "byIds": "function"
+     },
+     "sessions": "fake:sessions"
+    },
     "logger": "fake:logger",
     "records": "fake:recordAccess"
    },
@@ -18330,6 +18381,11 @@
     },
     "citations": {
      "class": "SharedCitationService",
+     "holders": {
+      "class": "Object",
+      "memories": "Object",
+      "sessions": "fake:sessions"
+     },
      "logger": "fake:logger",
      "records": "fake:recordAccess"
     },
@@ -20404,6 +20460,14 @@
   },
   "AgentHarnessSharedCitations": {
    "class": "SharedCitationService",
+   "holders": {
+    "class": "Object",
+    "memories": {
+     "class": "Object",
+     "byIds": "function"
+    },
+    "sessions": "fake:sessions"
+   },
    "logger": "fake:logger",
    "records": "fake:recordAccess"
   },

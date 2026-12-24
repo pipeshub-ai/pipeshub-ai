@@ -41,6 +41,9 @@ export const shapeAppliedFilters = (v: unknown): Obj => ({
       list((v as Obj)[k]).map((i) => pick(i, FILTER_ITEM)),
     ]),
   ),
+  ...(isObj(v) && typeof v.narrowed === 'boolean'
+    ? { narrowed: v.narrowed }
+    : {}),
   // Kept only when the turn sent them, as the document schemas do (no default).
   ...(isObj(v) && Array.isArray(v.people)
     ? {

@@ -155,6 +155,7 @@ from app.services.featureflag.platform_settings import bind_pinned_stages
 from app.utils.citations import WEB_CITATION_STYLE, WebCitationStyle
 from app.utils.output_language import build_response_language
 from app.utils.run_model_scope import hold_run_model_scope
+from app.utils.time_conversion import resolve_zone
 from harness_core import bindings
 from harness_core.access.types import spec_route_id
 from harness_core.activity import BoundedCommandActivity
@@ -1302,7 +1303,7 @@ async def engine_memory(run: RunContext, claim: NodeClaim, log: HarnessLog) -> R
         log.warning("memory.recall_unavailable", reason=MemoryUnavailable.reason_code, errorType=type(exc).__name__)
         return RenderedMemories(UNAVAILABLE_NOTE, (), truncated=False)
     given = source_free(recalled)
-    rendered = render_memories(given)
+    rendered = render_memories(given, zone=resolve_zone(run.timezone))
     log.info(
         "memory.recalled",
         pinned=len(recalled),

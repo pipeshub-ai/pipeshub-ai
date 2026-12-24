@@ -39,6 +39,7 @@ from app.agents.actions.knowledge_graph.ops.timeline import (
 )
 from app.models.blocks import BlockType
 from app.models.source_dates import DATED_ONLY_TIME_RANGE_KEY
+from app.modules.retrieval import degraded_notice
 
 _BUILDER = "app.modules.retrieval.context.builder"
 
@@ -301,6 +302,29 @@ class TestShowsEveryPeriodInDateOrder:
         april = text.split("### April 2026", 1)[1].split("###", 1)[0]
         assert "This period's own search failed. Search it again" in april
         assert "mar yyy" in text and "may yyy" in text
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("some_read", [False, True])
+    async def test_a_period_storage_failed_for_while_its_records_were_read_says_so(self, some_read: bool) -> None:
+        """The searches were complete; reading April's records for the model was not. April must not read as empty, nor as whole."""
+        corpus = _Corpus({**_THREE_MONTHS, "apr2": "2026-04-20"})
+        every_unit = corpus.units
+
+        def units(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            unread = {"apr"} if some_read else {"apr", "apr2"}
+            if any(r["virtual_record_id"] in unread for r in results):
+                degraded_notice.note(degraded_notice.STORAGE_UNAVAILABLE)
+            return every_unit([r for r in results if r["virtual_record_id"] not in unread])
+
+        corpus.units = units  # type: ignore[method-assign]
+        text = await _run(corpus, start="2026-03-01", end="2026-05-31")
+
+        march, april, may = (part.split("###", 1)[0] for part in (text.split(f"### {m} 2026", 1)[1] for m in ("March", "April", "May")))
+        assert degraded_notice.STORAGE_INCOMPLETE_MESSAGE in april
+        assert "No matching records." not in april
+        assert ("Search it again before drawing conclusions" in april) is not some_read
+        assert ("apr2 yyy" in april) is some_read
+        assert degraded_notice.STORAGE_INCOMPLETE_MESSAGE not in march + may
 
     @pytest.mark.asyncio
     async def test_every_period_keeps_a_share_when_one_period_is_crowded(self) -> None:
