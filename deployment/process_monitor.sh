@@ -111,7 +111,8 @@ check_startup_limits
 
 # CPU ticks (user + system, including reaped children) used by a process and all its live descendants; empty
 # when it is gone. Descendants count because a service may sit in a wrapper while a child does the work.
-cpu_ticks() {
+# process_tree <pid>: "<pid> <cpu ticks>" for the process and each of its descendants; nothing once it is gone.
+process_tree() {
     # The command name may contain spaces and parentheses, so cut up to the last ") " before splitting fields.
     cat /proc/[0-9]*/stat 2>/dev/null | sed 's/^\([0-9]*\) (.*) \(.*\)/\1 \2/' | awk -v root="$1" '
         { ppid[$1] = $3; t[$1] = $13 + $14 + $15 + $16 }
@@ -122,9 +123,12 @@ cpu_ticks() {
                 grew = 0
                 for (p in ppid) if (!(p in mark) && (ppid[p] in mark)) { mark[p] = 1; grew = 1 }
             } while (grew)
-            for (p in mark) sum += t[p]
-            print sum
+            for (p in mark) print p, t[p]
         }'
+}
+
+cpu_ticks() {
+    process_tree "$1" | awk '{ sum += $2 } END { if (NR) print sum }'
 }
 
 # wait_ready <name> <pid> <health url>: 0 once the URL answers, 1 if the process died, hung or took too long.
@@ -406,13 +410,24 @@ RESTART_MAX_S=300
 RESTART_RESET_S=600
 declare -A RESTART_TRIES=() RESTART_NOT_BEFORE=() RESTART_STARTED=()
 
-# stop_child <pid>: SIGTERM, then SIGKILL once DRAIN_WAIT_S has passed.
+# stop_child <pid>: SIGTERM to the process, then SIGKILL to whatever of its tree is left once DRAIN_WAIT_S has passed. The tree is
+# read before the SIGTERM: a worker that outlives its parent is no longer its descendant, and could keep the port.
 stop_child() {
-    local pid=$1 until=$((SECONDS + DRAIN_WAIT_S))
+    local pid=$1 until=$((SECONDS + DRAIN_WAIT_S)) tree p live
     if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then return 0; fi
+    tree=$(process_tree "$pid" | cut -d' ' -f1)
     kill "$pid" 2>/dev/null || true
-    while kill -0 "$pid" 2>/dev/null && [ "$SECONDS" -lt "$until" ]; do sleep 0.5; done
-    kill -KILL "$pid" 2>/dev/null || true
+    while [ "$SECONDS" -lt "$until" ]; do
+        live=0
+        for p in $tree; do
+            if kill -0 "$p" 2>/dev/null; then live=1; fi
+        done
+        [ "$live" -eq 1 ] || return 0
+        sleep 0.5
+    done
+    for p in $tree $(process_tree "$pid" | cut -d' ' -f1); do
+        kill -KILL "$p" 2>/dev/null || true
+    done
 }
 
 # keep_running <name> <pid variable> <start function>: restart the service if it is not running and its backoff is over.
@@ -432,6 +447,8 @@ keep_running() {
     if "$start"; then
         RESTART_STARTED[$pid_var]=$SECONDS
     else
+        # Not "up since a good start" any more: only a start that comes up again may reset the backoff.
+        unset 'RESTART_STARTED[$pid_var]'
         stop_child "${!pid_var}"
         log "ERROR: $name did not come back healthy; next try in ${delay}s"
     fi
