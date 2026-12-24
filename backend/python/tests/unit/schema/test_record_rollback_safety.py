@@ -99,8 +99,14 @@ async def test_a_failed_artifact_bump_and_its_repair_write_only_fields_the_previ
     from app.sandbox.artifact_cleanup import reconcile_pending_artifacts
     from app.services.artifact_registry.access import AccessPolicy
     from app.services.artifact_registry.models import Actor
-    from app.services.artifact_registry.versioning import VersionManager, VersionSyncError
-    from tests.unit.services.artifact_registry.fakes import FakeBlobStore, FakeGraphProvider
+    from app.services.artifact_registry.versioning import (
+        VersionManager,
+        VersionSyncError,
+    )
+    from tests.unit.services.artifact_registry.fakes import (
+        FakeBlobStore,
+        FakeGraphProvider,
+    )
 
     graph, blob = FakeGraphProvider(), FakeBlobStore()
     graph.add_user("user-1")
