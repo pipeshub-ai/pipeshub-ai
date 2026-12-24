@@ -175,6 +175,8 @@ services:
         soft: 50000
         hard: 50000
     environment:
+      # Qdrant reports anonymous usage to telemetry.qdrant.io unless this is set.
+      QDRANT__TELEMETRY_DISABLED: "true"
       QDRANT__SERVICE__API_KEY: ${QDRANT_API_KEY:?set a random string of letters and digits}
       QDRANT__SERVICE__MAX_REQUEST_SIZE_MB: "64"
       QDRANT__STORAGE__ON_DISK_PAYLOAD: "true"
@@ -211,6 +213,9 @@ services:
         soft: 60000
         hard: 60000
     environment:
+      # Neo4j's usage report and Neo4j Browser's usage analytics, both on by default.
+      NEO4J_dbms_usage__report_enabled: "false"
+      NEO4J_client_allow__telemetry: "false"
       NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:?set a random string of 8 or more letters and digits}
       NEO4J_PLUGINS: '["apoc"]'
       NEO4J_dbms_security_procedures_unrestricted: apoc.*

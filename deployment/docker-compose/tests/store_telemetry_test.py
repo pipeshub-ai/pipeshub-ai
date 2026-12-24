@@ -9,6 +9,9 @@ which the MongoDB healthchecks run, skips reporting in a scripted run when it fi
 creates; the installer's MongoDB service also writes /etc/mongosh.conf with forceDisableTelemetry so an interactive
 shell in the container reports nothing either. Redis has no usage reporting.
 
+A one-shot job that only runs the store image's client shell (mongosh, cypher-shell or arangosh) against another
+service, such as the installer's *-users jobs, starts no store, so the server settings above do nothing there.
+
 Every *.yml / *.yaml with a top-level `services:` outside .github and node_modules is checked, `extends` resolved.
 """
 
@@ -89,12 +92,24 @@ def text(value: Any) -> str:
     return " ".join(map(str, value)) if isinstance(value, list) else str(value or "")
 
 
+CLIENT_SHELL = re.compile(r"(^|[\s/\"'])(mongosh|cypher-shell|arangosh)(\s|$)")
+
+
+def client_job(service: dict[str, Any]) -> bool:
+    # A store server is long-running; restart "no" plus a client shell is a job that exits once its script is done.
+    # Unquoted, YAML reads no as false.
+    return service.get("restart") in ("no", False) and bool(
+        CLIENT_SHELL.search(text(service.get("entrypoint")) + "\n" + text(service.get("command"))))
+
+
 def problems() -> list[str]:
     found = []
     for path in compose_files():
         rel = path.relative_to(REPO)
         for name in load(path)["services"] or {}:
             service = resolve(path, name)
+            if client_job(service):
+                continue
             image = str(service.get("image") or "")
             env = env_map(service.get("environment"))
             where = f"{rel}: service {name} ({image})"
@@ -111,7 +126,18 @@ def problems() -> list[str]:
     return found
 
 
+def self_check() -> None:
+    job = {"restart": "no", "entrypoint": ["mongosh", "--quiet", "--eval"], "command": ["print(1)"]}
+    assert client_job(job) and client_job({**job, "restart": False})
+    assert client_job({"restart": "no", "entrypoint": ["bash", "-ec"], "command": ["echo x | cypher-shell -d system"]})
+    # A server stays checked: one that restarts, or one with no client shell, even when it never restarts.
+    assert not client_job({**job, "restart": "always"})
+    assert not client_job({"restart": "no", "command": ["arangod", "--server.telemetrics-api=false"]})
+    assert not client_job({"restart": "no"})
+
+
 def main() -> int:
+    self_check()
     files = compose_files()
     assert INSTALLER in files, f"{INSTALLER} not found"
     found = problems()

@@ -205,8 +205,10 @@
     "environment": {
      "NEO4J_AUTH": "neo4j/s3nt-NEO4J_PASSWORD",
      "NEO4J_PLUGINS": "[\"apoc\"]",
+     "NEO4J_client_allow__telemetry": "false",
      "NEO4J_dbms_cypher_min__replan__interval": "30m",
      "NEO4J_dbms_security_procedures_unrestricted": "apoc.*",
+     "NEO4J_dbms_usage__report_enabled": "false",
      "NEO4J_server_memory_heap_initial__size": "1G",
      "NEO4J_server_memory_heap_max__size": "1G",
      "NEO4J_server_memory_pagecache_size": "1G"
@@ -272,7 +274,8 @@
      "QDRANT__STORAGE__OPTIMIZERS__INDEXING_THRESHOLD_KB": "20000",
      "QDRANT__STORAGE__OPTIMIZERS__MEMMAP_THRESHOLD": "10000",
      "QDRANT__STORAGE__PERFORMANCE__MAX_SEARCH_THREADS": "4",
-     "QDRANT__STORAGE__WAL__WAL_CAPACITY_MB": "256"
+     "QDRANT__STORAGE__WAL__WAL_CAPACITY_MB": "256",
+     "QDRANT__TELEMETRY_DISABLED": "true"
     },
     "healthcheck": {
      "interval": "10s",
