@@ -30,20 +30,12 @@ _HANDLER_NODE_TYPES = {
             c_family._EVALUATED),
     "csharp": (csharp._NAME_TYPES,),
     "php": (php._NAMES,),
-    "ruby": (ruby._NAMES,),
+    "ruby": (ruby._NAMES, ruby._SCOPES, ruby._BINDERS, ruby._PATTERN_OWNERS),
     "rust": (rust._PATHS, rust._ITEM_SCOPES, rust._MEMBER_LISTS),
 }
-# Configured today and absent from the locked grammar, so they never match. Pinned rather than deleted: removing
-# one changes no parse, and the language PR that next touches the config should decide (CG11 IMPL-NOTES).
-# Found on main 7e5ddae54f with the locked grammars; the same under the older tree-sitter 0.25.2 venv.
+# Configured today and absent from the locked grammar, so they never match. The 7 dead node names found on main
+# 7e5ddae54f (csharp, javascript, typescript/tsx, kotlin) were deleted from their configs in CG11 slice 2.
 KNOWN_ABSENT = frozenset({
-    ("csharp", "node", "record_struct_declaration"),
-    ("javascript", "node", "public_field_definition"),  # javascript 0.25 calls it field_definition
-    ("typescript", "node", "field_definition"),        # typescript 0.23 calls it public_field_definition
-    ("tsx", "node", "field_definition"),
-    ("kotlin", "node", "import_header"),               # kotlin 1.1 has `import` only
-    ("kotlin", "node", "simple_identifier"),           # kotlin 1.1 names with `identifier`
-    ("kotlin", "node", "type_identifier"),
     # Default fields these grammars lack, legitimately: `body` is found by body_fallback_child_types; `function`
     # is the generic callee's first try, and call_name_field (java, groovy, lua, ruby) or the first-child
     # fallback (dart, kotlin, swift) names the callee instead.

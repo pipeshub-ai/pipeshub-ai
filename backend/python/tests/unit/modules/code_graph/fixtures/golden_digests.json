@@ -24,16 +24,16 @@
   "edges": 4
  },
  "go:7700": {
-  "digest": "54d2151e031dcb06",
-  "edges": 3
+  "digest": "e3b1a6fe394e96e1",
+  "edges": 5
  },
  "go:7701": {
-  "digest": "87ccb7cdd6fb2fbe",
-  "edges": 3
+  "digest": "8836a9383c755c8d",
+  "edges": 5
  },
  "go:7702": {
-  "digest": "0f8f6b208eb31350",
-  "edges": 3
+  "digest": "f1182f9ff72fd5e4",
+  "edges": 5
  },
  "java:7700": {
   "digest": "16119eced6c39f54",

@@ -193,7 +193,7 @@ _JAVASCRIPT = LanguageConfig(
     class_types=frozenset({"class_declaration", "class"}),
     function_types=_JS_FUNCTION_TYPES,
     method_types=frozenset({"method_definition"}),
-    field_types=frozenset({"field_definition", "public_field_definition"}),
+    field_types=frozenset({"field_definition"}),
     import_types=frozenset({"import_statement"}),
     export_types=frozenset({"export_statement"}),
     binding_types=_JS_BINDING_TYPES,
@@ -210,7 +210,7 @@ _JAVASCRIPT = LanguageConfig(
 
 _TS_CLASS_TYPES = frozenset({"class_declaration", "abstract_class_declaration", "class"})
 _TS_METHOD_TYPES = frozenset({"method_definition", "method_signature", "abstract_method_signature"})
-_TS_FIELD_TYPES = frozenset({"public_field_definition", "property_signature", "field_definition"})
+_TS_FIELD_TYPES = frozenset({"public_field_definition", "property_signature"})
 _TS_IMPORT_TYPES = frozenset({"import_statement", "import_alias"})
 
 _TYPESCRIPT = LanguageConfig(
@@ -330,7 +330,7 @@ _CSHARP = LanguageConfig(
     class_types=frozenset({"class_declaration", "record_declaration"}),
     interface_types=frozenset({"interface_declaration"}),
     enum_types=frozenset({"enum_declaration"}),
-    struct_types=frozenset({"struct_declaration", "record_struct_declaration"}),
+    struct_types=frozenset({"struct_declaration"}),
     module_types=frozenset({"namespace_declaration", "file_scoped_namespace_declaration"}),
     statement_namespace_types=frozenset({"file_scoped_namespace_declaration"}),
     # A local function is part of its method: its calls are the method's, and nothing outside calls it.
@@ -387,11 +387,11 @@ _KOTLIN = LanguageConfig(
     class_types=frozenset({"class_declaration", "object_declaration"}),
     function_types=frozenset({"function_declaration"}),
     field_types=frozenset({"property_declaration"}),
-    # Grammar 1.1.0 names the import node `import`; older forks use `import_header`.
-    import_types=frozenset({"import", "import_header", "package_header"}),
-    name_fallback_child_types=("simple_identifier", "identifier", "type_identifier"),
+    import_types=frozenset({"import", "package_header"}),
+    name_fallback_child_types=("identifier",),
     body_fallback_child_types=("class_body", "enum_class_body", "function_body"),
     docstring_style=_BLOCK_DOC,
+    heritage_handler_name="kotlin",
 )
 
 _SCALA = LanguageConfig(
@@ -483,7 +483,7 @@ _RUST = LanguageConfig(
 
 _RUBY = LanguageConfig(
     name="ruby",
-    call_types=frozenset({"call"}),
+    call_types=frozenset({"call", "identifier"}),
     call_name_field="method",
     call_receiver_fields=("receiver",),
     ts_module="tree_sitter_ruby",
@@ -498,6 +498,8 @@ _RUBY = LanguageConfig(
     docstring_style=_LINE_DOC,
     doc_line_prefixes=("#",),
     heritage_handler_name="ruby",
+    # A module's `include M` is heritage too; its `def`s are methods already (method_types).
+    method_container_kinds=frozenset({"class", "module"}),
 )
 
 _PHP = LanguageConfig(

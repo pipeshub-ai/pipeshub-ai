@@ -132,6 +132,16 @@ NO_HERITAGE_LANGUAGES = frozenset(
 )
 
 
+# What heritage a name-matched language with a heritage handler has: one sentence each, shown in the coverage note.
+_HERITAGE_NOTES = {
+    "kotlin": "kotlin has INHERITS edges to a superclass (`: Base()`) and between interfaces, and IMPLEMENTS edges to "
+              "interfaces, matched by name (confidence INFERRED).",
+    "ruby": "ruby has INHERITS edges from a class's superclass and IMPLEMENTS edges from `include`/`extend`: a bare "
+            "name is matched by name (confidence INFERRED), a qualified one only to a class or module in that "
+            "namespace in the repo; a bare call reaches the class's own, inherited or mixed-in methods only.",
+}
+
+
 def coverage_for(blocks: "Iterable[dict[str, Any]]") -> dict[str, Any] | None:
     """The coverage gap for these blocks' languages, or None when there is none."""
     seen = {(b.get("language") or "").lower() for b in blocks} - {""}
@@ -160,9 +170,7 @@ def coverage_for(blocks: "Iterable[dict[str, Any]]") -> dict[str, Any] | None:
         parts.append(
             f"For {', '.join(name_only)}, CALLS edges are matched by name only (confidence INFERRED) and there "
             + ("are no IMPORTS or heritage edges." if not with_heritage else
-               f"are no IMPORTS edges. {has(with_heritage)} INHERITS edges from a class's superclass only: a bare "
-               "superclass is matched by name (confidence INFERRED), a qualified one only to a class in that "
-               "namespace in the repo; mixins are calls."
+               "are no IMPORTS edges. " + " ".join(_HERITAGE_NOTES[n] for n in with_heritage)
                + (f" {has(without)} no heritage edges." if without else ""))
         )
     if missing:

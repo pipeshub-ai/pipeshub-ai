@@ -27,8 +27,10 @@ def test_the_rows_reproduce_the_former_family_branches() -> None:
     # The rust row: test_rust_resolution; php's: test_php_resolution.
     for family in (None, "no-such-family"):
         assert rules_for(family) == FamilyRules(), family
-    # Ruby differs only in its qualified bases (test_ruby_heritage).
-    assert replace(rules_for("ruby"), qualified_types_pin_or_external=False) == FamilyRules()
+    # Ruby: qualified bases and constructors pin (test_ruby_heritage), bare calls stay on the class chain and in their
+    # file, and modules are mixins (test_ruby_calls).
+    assert replace(rules_for("ruby"), qualified_types_pin_or_external=False, bare_call_reaches_method="any",
+                   bare_calls_stay_in_scope=False, modules_are_mixins=False) == FamilyRules()
     # C/C++: includes seen transitively, a header's source as INFERRED, `this->` first, out-of-line methods
     # repo-wide with their owner class, types through includes (test_c_includes, test_cpp_receivers).
     c = rules_for("c")

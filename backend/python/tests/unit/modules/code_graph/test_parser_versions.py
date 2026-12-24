@@ -54,10 +54,33 @@ def _handler_modules(name: str) -> set:
     return modules | ({cython} if name == "python" else set())
 
 
+def _code_dump(source: str) -> str:
+    """The module as parsed code without docstrings: a docstring edit parses nothing differently."""
+    tree = ast.parse(source)
+    for node in ast.walk(tree):
+        body = getattr(node, "body", None)
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and body \
+                and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) \
+                and isinstance(body[0].value.value, str):
+            node.body = body[1:] or [ast.Pass()]
+    return ast.dump(tree)
+
+
+def test_a_docstring_edit_leaves_the_code_dump_unchanged() -> None:
+    src = '"""m"""\nclass A:\n    """old"""\n    x = 1\n\n    def f(self):\n        """old"""\n        return 1\n'
+    assert _code_dump(src) == _code_dump(src.replace("old", "new").replace('"""m"""', '"""module"""'))
+
+
+def test_a_code_edit_in_a_first_statement_changes_the_code_dump() -> None:
+    """Only a string-constant statement is a docstring: a first statement that is code still counts."""
+    assert _code_dump("def f():\n    g(1)\n    return 1\n") != _code_dump("def f():\n    g(2)\n    return 1\n")
+    assert _code_dump("x = 1\n") != _code_dump("x = 2\n")
+
+
 def fingerprint(name: str) -> str:
     cfg = LANGUAGES[name]
     parts = [repr(sorted((f.name, _canon(getattr(cfg, f.name))) for f in dataclasses.fields(cfg)))]
-    parts += [ast.dump(ast.parse(inspect.getsource(m))) for m in sorted(_handler_modules(name), key=lambda m: m.__name__)]
+    parts += [_code_dump(inspect.getsource(m)) for m in sorted(_handler_modules(name), key=lambda m: m.__name__)]
     return hashlib.sha256("\n".join(parts).encode()).hexdigest()[:16]
 
 

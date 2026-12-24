@@ -133,7 +133,14 @@ class FamilyRules:
     # Whether a qualified base (`class A < ActiveRecord::Base`) whose qualifier pins no repo type is outside the
     # repo, never a bare-name guess: Ruby has no import facts to mark `ActiveRecord` external, so a repo-unique
     # `Admin::Base` would win. An unqualified `< Base` is still name-guessed.
+    # A qualified constructor (`ActiveSupport::Concern.new`) follows the same rule: a call to the pinned class or none.
     qualified_types_pin_or_external: bool = False
+    # Whether a bare lowercase call (`validate`, `params`) that the class chain (own, inherited and mixed-in methods)
+    # does not place may still reach a top-level definition of its own file only, never another file's by import or
+    # name: Ruby reads a bare name as `self.name`, and Rails' `params`/`errors` come from library classes.
+    bare_calls_stay_in_scope: bool = False
+    # Whether a module is a base the type chain walks (a Ruby `include`d module's methods are the class's own).
+    modules_are_mixins: bool = False
 
 
 _DEFAULT = FamilyRules()
@@ -176,7 +183,9 @@ _RULES: dict[str, FamilyRules] = {
                      resident_imports=True, macro_scope=c_family.include_scope, includers=c_family.includers,
                      same_unit=c_family.same_unit, implicit_member_receivers=True,
                      qualified_callees=c_family.qualified_callees, evaluated_receivers=True),
-    "ruby": FamilyRules(qualified_types_pin_or_external=True),
+    # Ruby: a bare call is `self.name()` (Java's rule), and a lowercase one never leaves the class chain or its file.
+    "ruby": FamilyRules(bare_call_reaches_method="same_class", qualified_types_pin_or_external=True,
+                        bare_calls_stay_in_scope=True, modules_are_mixins=True),
 }
 
 

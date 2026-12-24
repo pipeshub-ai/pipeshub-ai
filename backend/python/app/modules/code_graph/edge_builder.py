@@ -57,6 +57,7 @@ from app.modules.parsers.code_parser.models import (
     PROPERTY_DONOR,
     READ,
     RETURNS,
+    SINGLETON_MIXIN,
     STAR_EXPORTS_MARK,
     STATIC,
     WRITE,
@@ -733,6 +734,8 @@ class _Builder:
         self._impl_names: _ImplNames | None = None
         # Edges this builder wrote on behalf of a type (an impl in one file naming a type of another): see ``resolve_rest``.
         self.owner_sourced: set[tuple[str, str, str]] = set()
+        # Heritage edges from a Ruby `extend M`: no OVERRIDES are derived from them.
+        self.singleton_mixins: set[tuple[str, str, str]] = set()
         self._impl_owners: dict[str, str | None] = {}
         self._impls_of_type: dict[str, list[str]] = {}
         self._py_classes: dict[str, list[str]] | None = None
@@ -1008,11 +1011,12 @@ class _Builder:
                 self.result.external_refs += 1
                 continue
             if family == "go":
-                # A Go import names a package, a folder of files, not one file.
-                self.module_imports.setdefault(from_file or "", set()).update(
-                    self.imports.go_package_files(target_file))
-                # shortcut: no IMPORTS_FROM edge, as the package has no one file to
-                # point at; add a package node if "who imports this" is needed for Go.
+                # A Go import names a package, a folder of files: an edge to each of its non-test files.
+                package_files = self.imports.go_package_files(target_file)
+                self.module_imports.setdefault(from_file or "", set()).update(package_files)
+                for package_file in package_files:
+                    if (package_record := self.index.record_by_file[package_file]):
+                        self._add_import_edge(block_id, fact, self._record_key(package_record), relation)
                 continue
             self.module_imports.setdefault(from_file or "", set()).add(target_file)
             target_record = self.index.record_by_file[target_file]
@@ -1296,6 +1300,19 @@ class _Builder:
                         resolution=RESOLUTION_TYPE,
                     )
                     continue
+                if rules_for(family).bare_calls_stay_in_scope and not fact.get("qualifiedPrefix") and name[:1].islower():
+                    # Ruby's `params` in a controller is an inherited library method: another file's `def params`
+                    # is never it. Only a top-level `def` of this file is in scope besides the class chain.
+                    top = self._top_level_in_file(call_file, name)
+                    if top in self.index.callable_blocks:
+                        self._add_edge(self._source_key(block_id, fact), self._block_key(top), relation,
+                                       confidence=CONFIDENCE_EXTRACTED, line=fact.get("line"),
+                                       resolution=RESOLUTION_SAME_FILE)
+                    elif self.index.candidates(name):
+                        self.result.unresolved += 1
+                    else:
+                        self.result.external_refs += 1
+                    continue
             if family == "py" and relation in _CALL_RELATIONS and not fact.get("qualifiedPrefix"):
                 target = self._class_body_name(block_id, name, fact)
                 if target:
@@ -1332,6 +1349,8 @@ class _Builder:
                 confidence=confidence, line=fact.get("line"), resolution=resolution,
                 context=fact.get("context"),
             )
+            if fact.get("context") == SINGLETON_MIXIN:
+                self.singleton_mixins.add((source, self._block_key(target), heritage))
             if source != self._source_key(block_id, fact):
                 # Written from an owner's point of view: any other file's impl of the same type may write this very edge, so
                 # which fact's data it keeps depends on the order the files are resolved in (see ``claim_owner_edges``).
@@ -1441,8 +1460,8 @@ class _Builder:
             return name_and_arity(self.index.rows[method].parent_block_id)
 
         for from_key, to_key, relation in list(self.edges):
-            if relation not in _TYPE_RELATIONS:
-                continue
+            if relation not in _TYPE_RELATIONS or (from_key, to_key, relation) in self.singleton_mixins:
+                continue  # a Ruby `extend M` gives singleton methods, which no instance method overrides
             base = to_key.rpartition("/")[2]
             child = from_key.rpartition("/")[2]
             # The base chain read here is the child's dependency, as in `resolve_rest`.
@@ -1684,7 +1703,7 @@ class _Builder:
             )
             if pinned:
                 return pinned[0], CONFIDENCE_EXTRACTED, RESOLUTION_QUALIFIER
-            if relation in _TYPE_RELATIONS and rules.qualified_types_pin_or_external:
+            if (relation in _TYPE_RELATIONS or relation in _CALL_RELATIONS) and rules.qualified_types_pin_or_external:
                 self.result.external_refs += 1
                 return None, CONFIDENCE_INFERRED, None
 
@@ -3274,8 +3293,10 @@ class _Builder:
                 return hit
         if qualified_prefix and family == "go":
             return None  # `http.Server` is that package's type: never a repo type named like it elsewhere
+        mixins = rules_for(family).modules_are_mixins
         candidates = [
             cid for cid in self.index.candidates(name) if cid in self.index.type_blocks
+            or (mixins and (cid.kind if cid.__class__ is Cand else self.index.rows[cid].kind) == "module")
         ]
         if family:
             candidates = [
@@ -3451,6 +3472,7 @@ async def build_code_graph_edges(
     reresolve = await _off_loop(
         _select_reresolve_set, index, touched_record_ids, changed_names,
     )
+    reresolve |= _go_package_importers(index, builder.imports, touched_record_ids)
     if touched_record_ids:
         reresolve |= await _records_pointing_into(
             graph_provider, index, org_id, record_group_id, touched_record_ids
@@ -4030,6 +4052,19 @@ def _select_reresolve_set(index: SymbolIndex, touched: set[str] | None,
                 selected.add(record_id)
         selected |= _transitive_includers(index, changed_names)
     return selected
+
+
+def _go_package_importers(index: SymbolIndex, imports: ImportResolution, touched: set[str] | None) -> set[str]:
+    """The records importing the package of a touched non-test Go file, by its exact import path: a file added to a
+    package owes each importer an IMPORTS_FROM edge, and the importer names the package (`module:example.com/app/store`),
+    never the file. A body edit selects no more: the package's importers already point into the file."""
+    wanted = {MODULE_PREFIX + import_path for record_id in touched or ()
+              if (file_path := index.file_by_record[record_id] or "").endswith(".go")
+              for import_path in imports.go_import_paths(file_path)}
+    if not wanted:
+        return set()
+    return {record_id for record_id, names in index.referenced_names_by_record.items()
+            if not wanted.isdisjoint(names)}
 
 
 def _transitive_includers(index: SymbolIndex, changed_names: set[str]) -> set[str]:

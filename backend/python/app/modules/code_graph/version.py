@@ -59,8 +59,14 @@ PARSER_VERSION = "2026.12.13"
 # compare stamps as three integers (symbol_index._version). A language's effective version is the later of this
 # and PARSER_VERSION, so a global bump still re-stamps every language and an old entry is simply outgrown.
 # test_parser_versions.py pins each language's config and handler modules to its version.
-# ruby 2026.12.24: `class A < Base` and `class A < M::Base` are INHERITS facts.
-LANGUAGE_PARSER_VERSIONS: dict[str, str] = {"ruby": "2026.12.24"}
+# A value is owed only to what shipped: a PR merged after another live value takes the next free date, strictly
+# after every live PARSER_VERSION and LANGUAGE_PARSER_VERSIONS value (fixes/DECISIONS.md).
+# ruby 2026.12.24: `class A < Base` and `class A < M::Base` are INHERITS facts; `include`/`extend` are IMPLEMENTS
+# (`extend` with context "extend"), also in modules, so a nested module's constants are fields; bare identifiers the
+# method does not bind are CALLS facts; `X.new` and a bare `new` call the class; mixin lines are no CALLS.
+# kotlin 2026.12.24: delegation specifiers are heritage facts (`: Base()` INHERITS, `: Iface` and `Iface by x`
+# IMPLEMENTS, an interface's supertypes INHERITS).
+LANGUAGE_PARSER_VERSIONS: dict[str, str] = {"kotlin": "2026.12.24", "ruby": "2026.12.24"}
 
 
 def parse_version(value: str) -> tuple[int, int, int]:
@@ -94,7 +100,9 @@ def parser_version_for(language: str | None) -> str:
 # A qualified base through a module's aliased re-export (`pkg.B` for `from .x import A as B`).
 # A Python property read or assignment calls its getter or setter.
 # 2026.12.24: a Ruby base qualified by a namespace the repo does not define (`< ActiveRecord::Base`) is outside
-# the repo, never a same-named repo class.
+# the repo, never a same-named repo class. Go imports are IMPORTS_FROM edges to each non-test file of the package;
+# a Ruby bare call is the class chain's method (own, inherited, mixed in), a lowercase one never another file's by
+# name; a qualified Ruby constructor pins its namespace or is external; no OVERRIDES through `extend`.
 # 2026.12.24 (shared with the tsconfig paths change): a repository connector's tsconfig/jsconfig is read from
 # its stored lines (its `paths` and `baseUrl` apply).
 EDGE_RULES_VERSION = "2026.12.24"

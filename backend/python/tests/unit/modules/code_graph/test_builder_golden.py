@@ -5,6 +5,7 @@ confidence, resolution, line and context, taken from base 44e9aa0d0 (the last co
 generated worlds of ``partition_worlds``. The overloads and Go-vote worlds are left out: this change fixes what base
 wrote for them (``test_chromium_overloads``, ``test_go_module_vote``). A change to an edge any repo today gets is a
 silent change to any repo's graph; this test says so, for the in-process build and for the bounded one.
+The go worlds were re-recorded when Go imports became IMPORTS_FROM edges (CG11 slice 2: 3 -> 5 edges each).
 """
 import hashlib
 import json
