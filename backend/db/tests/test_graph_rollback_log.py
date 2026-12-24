@@ -95,12 +95,13 @@ def test_every_graph_write_is_logged_with_its_keys_while_logging(rdb):
         c.execute("DELETE FROM graph.nodes WHERE org_id = %s AND coll = 'records' AND id = 'r1'", (ORG,))
         c.execute("MERGE INTO graph.nodes t USING (SELECT %s::text AS org_id, 'r4'::text AS id) s ON t.org_id = s.org_id AND t.coll = 'records' AND t.id = s.id "
                   "WHEN NOT MATCHED THEN INSERT (org_id, coll, id, doc) VALUES (s.org_id, 'records', s.id, '{}')", (ORG,))
-        with c.cursor().copy("COPY graph.nodes (org_id, coll, id, doc) FROM STDIN") as cp:
-            cp.write_row((ORG, "files", "f1", "{}"))
         c.execute(EDGE, (ORG, "u1", "r3"))
         c.execute("UPDATE graph.edges SET to_id = 'r4' WHERE org_id = %s AND to_id = 'r3'", (ORG,))
         c.execute("DELETE FROM graph.edges WHERE org_id = %s", (ORG,))
         c.execute("UPDATE graph.nodes SET doc = '{}' WHERE false")          # a statement that changes no row logs nothing
+    with connect(cluster, name) as c:        # COPY into a table under row-level security is refused to every role but the superuser
+        with c.cursor().copy("COPY graph.nodes (org_id, coll, id, doc) FROM STDIN") as cp:
+            cp.write_row((ORG, "files", "f1", "{}"))
     assert logged(cluster, name) == {
         (ORG, "N", "records", "r1", 3), (ORG, "N", "records", "r2", 3), (ORG, "N", "records", "r3", 3), (ORG, "N", "records", "r4", 3),
         (ORG, "N", "files", "f1", 3),
@@ -306,7 +307,7 @@ def test_every_role_that_writes_the_graph_can_log_and_no_service_writes_a_leaf(r
         assert leaf_writers <= {"pipeshub_owner", "pipeshub_restore"}
         triggers = c.execute("SELECT tgname, tgenabled FROM pg_trigger WHERE tgrelid IN ('graph.nodes'::regclass, 'graph.edges'::regclass) "
                              "AND tgname LIKE 'rollback%%'").fetchall()
-        assert len(triggers) == 10 and {e for _, e in triggers} == {"A"}, triggers
+        assert len(triggers) == 8 and {e for _, e in triggers} == {"A"}, triggers
     # A leaf attached or detached runs no DML trigger: nothing in the product moves a graph leaf.
     assert not [r for r in placement.ROOTS if r.startswith("graph.")]
     assert not [t for t in partitions.TABLES if partitions._root(t).startswith("graph.")]
@@ -317,7 +318,7 @@ def test_every_role_that_writes_the_graph_can_log_and_no_service_writes_a_leaf(r
 
 
 def test_writes_through_a_transaction_pooler_are_logged_and_held(rdb, tmp_path):
-    """The services reach PostgreSQL through a transaction pooler with the kernel's reset query: the gate and the log read only their own
+    """The services reach PostgreSQL through a transaction pooler with the kernel's reset query: the log trigger reads only its own
     transaction, so two clients that share one server connection are each logged under their own transaction, and both are held."""
     cluster, name = rdb
     start_logging(cluster, name)

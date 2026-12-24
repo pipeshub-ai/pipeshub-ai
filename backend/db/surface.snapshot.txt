@@ -1111,6 +1111,18 @@ column migration.graph_capture.seq type=bigint notnull=true identity= generated=
 column migration.graph_capture.to_coll type=text notnull=true identity= generated= default=''::text
 column migration.graph_capture.to_key type=text notnull=true identity= generated= default=''::text
 column migration.graph_capture.txid type=bigint notnull=true identity= generated= default=-
+column migration.graph_rollback_log.at type=timestamp with time zone notnull=true identity= generated= default=-
+column migration.graph_rollback_log.coll type=text notnull=true identity= generated= default=-
+column migration.graph_rollback_log.epoch type=bigint notnull=true identity= generated= default=-
+column migration.graph_rollback_log.keys type=jsonb notnull=true identity= generated= default=-
+column migration.graph_rollback_log.kind type="char" notnull=true identity= generated= default=-
+column migration.graph_rollback_log.org_id type=text notnull=true identity= generated= default=-
+column migration.graph_rollback_log.seq type=bigint notnull=true identity=a generated= default=-
+column migration.graph_rollback_log.txid type=bigint notnull=true identity= generated= default=-
+column migration.rollback_control.changed_at type=timestamp with time zone notnull=true identity= generated= default=clock_timestamp()
+column migration.rollback_control.epoch type=bigint notnull=true identity= generated= default=0
+column migration.rollback_control.only_row type=boolean notnull=true identity= generated= default=true
+column migration.rollback_control.state type=text notnull=true identity= generated= default='off'::text
 column oauth.access_tokens.actor_user_id type=oauth.oid24 notnull=false identity= generated= default=-
 column oauth.access_tokens.client_id type=text notnull=true identity= generated= default=-
 column oauth.access_tokens.created_at type=timestamp with time zone notnull=true identity= generated= default=-
@@ -1974,6 +1986,16 @@ constraint migration.graph_capture graph_capture_op_check c def=766320b3aa5c0d32
 constraint migration.graph_capture graph_capture_pkey p def=6f291a42b38b0822cbc1d6c6e4d6a7a9
 constraint migration.graph_capture org_id_format c def=e0f1eb94c06a8955f0a535ae12b27833
 constraint migration.graph_capture org_id_not_empty c def=86dc6958e5ad13c746af6a127e1321fd
+constraint migration.graph_rollback_log graph_rollback_log_coll_check c def=b2a26bf3dfc206960400285b0e6d023b
+constraint migration.graph_rollback_log graph_rollback_log_keys_check c def=f15d3e9c386e258af4a1ce3e30c7f6ef
+constraint migration.graph_rollback_log graph_rollback_log_kind_check c def=cd3f75b80822428f3f94902fe197c42b
+constraint migration.graph_rollback_log graph_rollback_log_pkey p def=6f291a42b38b0822cbc1d6c6e4d6a7a9
+constraint migration.graph_rollback_log org_id_format c def=e0f1eb94c06a8955f0a535ae12b27833
+constraint migration.graph_rollback_log org_id_not_empty c def=86dc6958e5ad13c746af6a127e1321fd
+constraint migration.rollback_control rollback_control_epoch_check c def=7b9a214619f46eb32c9360f8a4b29d32
+constraint migration.rollback_control rollback_control_only_row_check c def=9c36ac46f5384a7d512aaa5d1488907f
+constraint migration.rollback_control rollback_control_pkey p def=ca7720439a2998926379fc77922d3b88
+constraint migration.rollback_control rollback_control_state_check c def=1c5e1db73a7439795b29ab0545ad9973
 constraint oauth.access_tokens access_tokens_org_id_token_hash_key u def=a683321849b78094ef9e07f9a8f118fb
 constraint oauth.access_tokens access_tokens_pkey p def=655795516b9ce4f89b9340bd560bea63
 constraint oauth.access_tokens org_id_format c def=e0f1eb94c06a8955f0a535ae12b27833
@@ -2302,6 +2324,10 @@ func kg.w_trash_set(bigint[],smallint[],text[],smallint[],bigint[],text[]) owner
 func kg.write_mark() owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp body=0f4f64987be40fd261c77b6c60fbcadd ext=-
 func migration.capture_backlog(bigint,bigint) owner=pipeshub_owner secdef=false leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, migration, pg_temp body=f3db0069e7ec35582b570f5838235d6d ext=-
 func migration.capture_stamp() owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, migration, pg_temp body=e327d7911ab490a8ad61f5dda9f0aeed ext=-
+func migration.log_graph_rollback() owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, pg_temp;enable_nestloop=off;jit=off body=27baccb53cff38e79ed2a8a621478af3 ext=-
+func migration.refuse_graph_truncate() owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, pg_temp body=83d2eff721f7a83250409333248086c5 ext=-
+func migration.rollback_control_change() owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, pg_temp body=bf752dfc0e22e02b3eaefe26e77c88c3 ext=-
+func migration.rollback_log_guard() owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, pg_temp body=643c9e1afa460cd67b6e9a84b0545a6c ext=-
 func platform.docstore_log_change() owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, platform, pg_temp body=b3deca7d471ac77b2002c7f13ea80663 ext=-
 func platform.job_checkpoint(bigint,text) owner=pipeshub_vetted_platform secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, platform, pg_temp;standard_conforming_strings=on body=cf7661f94594d8ec819c0366b33552c3 ext=-
 func platform.job_finish(bigint,text) owner=pipeshub_vetted_platform secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, platform, pg_temp;standard_conforming_strings=on body=3d09739831c3da55ece8c82d25d49989 ext=-
@@ -2998,6 +3024,9 @@ index migration.capture_marker_by_txid on migration.capture_marker unique=false 
 index migration.capture_marker_pkey on migration.capture_marker unique=true exclusion=false valid=true def=e5770bfb10b5f79001f997d4fb16d93b
 index migration.graph_capture_by_txid on migration.graph_capture unique=false exclusion=false valid=true def=67f42d1df64a76111e3963136b09b3ea
 index migration.graph_capture_pkey on migration.graph_capture unique=true exclusion=false valid=true def=57c3202fb630708fe90509b6d73ee5b4
+index migration.graph_rollback_log_by_txid on migration.graph_rollback_log unique=false exclusion=false valid=true def=9ebab19bf715fb359225fd62c0f8c3e6
+index migration.graph_rollback_log_pkey on migration.graph_rollback_log unique=true exclusion=false valid=true def=9af392b39c3ed5b9ad66b8c43c917d3b
+index migration.rollback_control_pkey on migration.rollback_control unique=true exclusion=false valid=true def=aa127d602d167e70c2c09b4a97bd1944
 index oauth.access_tokens_by_actor on oauth.access_tokens unique=false exclusion=false valid=true def=bc3d7e0515e91dc35794e4be69c871f8
 index oauth.access_tokens_by_expiry on oauth.access_tokens unique=false exclusion=false valid=true def=607a7c7b97647c3b1fce93682b73ea0a
 index oauth.access_tokens_by_user on oauth.access_tokens unique=false exclusion=false valid=true def=62b4e4d4cb94e24ae60ed13a8a12c028
@@ -3778,6 +3807,11 @@ policy migration.graph_capture import_all cmd=* permissive=true roles=pipeshub_i
 policy migration.graph_capture org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy migration.graph_capture org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy migration.graph_capture restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
+policy migration.graph_rollback_log backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
+policy migration.graph_rollback_log import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
+policy migration.graph_rollback_log org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
+policy migration.graph_rollback_log org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
+policy migration.graph_rollback_log restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy oauth.access_tokens backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy oauth.access_tokens import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy oauth.access_tokens jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
@@ -4114,6 +4148,9 @@ rel migration.capture_heartbeat kind=r owner=pipeshub_owner rls=true force=false
 rel migration.capture_marker kind=r owner=pipeshub_owner rls=false force=false options=- ext=-
 rel migration.capture_seq kind=S owner=pipeshub_owner rls=false force=false options=- ext=-
 rel migration.graph_capture kind=r owner=pipeshub_owner rls=true force=true options=- ext=-
+rel migration.graph_rollback_log kind=r owner=pipeshub_owner rls=true force=true options=- ext=-
+rel migration.graph_rollback_log_seq_seq kind=S owner=pipeshub_owner rls=false force=false options=- ext=-
+rel migration.rollback_control kind=r owner=pipeshub_owner rls=false force=false options=- ext=-
 rel oauth.access_tokens kind=r owner=pipeshub_owner rls=true force=true options=- ext=-
 rel oauth.agent_call_events kind=r owner=pipeshub_owner rls=true force=true options=- ext=-
 rel oauth.agent_registrations kind=r owner=pipeshub_owner rls=true force=true options=- ext=-
@@ -5412,6 +5449,16 @@ relacl migration.graph_capture pipeshub_indexing SELECT grantable=false
 relacl migration.graph_capture pipeshub_query INSERT grantable=false
 relacl migration.graph_capture pipeshub_query SELECT grantable=false
 relacl migration.graph_capture pipeshub_restore INSERT grantable=false
+relacl migration.graph_rollback_log pipeshub_backup SELECT grantable=false
+relacl migration.graph_rollback_log pipeshub_connectors INSERT grantable=false
+relacl migration.graph_rollback_log pipeshub_import SELECT grantable=false
+relacl migration.graph_rollback_log pipeshub_indexing INSERT grantable=false
+relacl migration.graph_rollback_log pipeshub_query INSERT grantable=false
+relacl migration.graph_rollback_log pipeshub_restore INSERT grantable=false
+relacl migration.rollback_control pipeshub_connectors SELECT grantable=false
+relacl migration.rollback_control pipeshub_import SELECT grantable=false
+relacl migration.rollback_control pipeshub_indexing SELECT grantable=false
+relacl migration.rollback_control pipeshub_query SELECT grantable=false
 relacl oauth.access_tokens pipeshub_backup SELECT grantable=false
 relacl oauth.access_tokens pipeshub_import DELETE grantable=false
 relacl oauth.access_tokens pipeshub_import INSERT grantable=false
@@ -6056,6 +6103,10 @@ trigger graph.edges kg_edges_delete enabled=A function=kg.log_graph_change()
 trigger graph.edges kg_edges_insert enabled=A function=kg.log_graph_change()
 trigger graph.edges kg_edges_truncate enabled=A function=kg.refuse_truncate()
 trigger graph.edges kg_edges_update enabled=A function=kg.log_graph_change()
+trigger graph.edges rollback_log_delete enabled=A function=migration.log_graph_rollback()
+trigger graph.edges rollback_log_insert enabled=A function=migration.log_graph_rollback()
+trigger graph.edges rollback_log_update enabled=A function=migration.log_graph_rollback()
+trigger graph.edges rollback_truncate enabled=A function=migration.refuse_graph_truncate()
 trigger graph.edges stats_edges_delete enabled=A function=graph.stats_log_change()
 trigger graph.edges stats_edges_insert enabled=A function=graph.stats_log_change()
 trigger graph.edges stats_edges_update enabled=A function=graph.stats_log_change()
@@ -6063,6 +6114,10 @@ trigger graph.nodes kg_nodes_delete enabled=A function=kg.log_graph_change()
 trigger graph.nodes kg_nodes_insert enabled=A function=kg.log_graph_change()
 trigger graph.nodes kg_nodes_truncate enabled=A function=kg.refuse_truncate()
 trigger graph.nodes kg_nodes_update enabled=A function=kg.log_graph_change()
+trigger graph.nodes rollback_log_delete enabled=A function=migration.log_graph_rollback()
+trigger graph.nodes rollback_log_insert enabled=A function=migration.log_graph_rollback()
+trigger graph.nodes rollback_log_update enabled=A function=migration.log_graph_rollback()
+trigger graph.nodes rollback_truncate enabled=A function=migration.refuse_graph_truncate()
 trigger graph.nodes stats_nodes_delete enabled=A function=graph.stats_log_change()
 trigger graph.nodes stats_nodes_insert enabled=A function=graph.stats_log_change()
 trigger graph.nodes stats_nodes_update enabled=A function=graph.stats_log_change()
@@ -6099,6 +6154,8 @@ trigger kg.records kg_records_mark_insert enabled=O function=kg.write_mark()
 trigger kg.records kg_records_mark_update enabled=O function=kg.write_mark()
 trigger migration.capture_marker capture_stamp enabled=O function=migration.capture_stamp()
 trigger migration.graph_capture capture_stamp enabled=O function=migration.capture_stamp()
+trigger migration.graph_rollback_log rollback_log_guard enabled=A function=migration.rollback_log_guard()
+trigger migration.rollback_control rollback_control_change enabled=A function=migration.rollback_control_change()
 trigger oauth.access_tokens docstore_change_log enabled=O function=platform.docstore_log_change()
 trigger oauth.agent_registrations docstore_change_log enabled=O function=platform.docstore_log_change()
 trigger oauth.apps docstore_change_log enabled=O function=platform.docstore_log_change()

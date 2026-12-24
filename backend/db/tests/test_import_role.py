@@ -36,7 +36,7 @@ WRITTEN = sorted(
     "harness.cp_policy_history harness.cp_migration_ledger harness.cp_catalog_items harness.cp_installations harness.cp_installation_history "
     "harness.cp_grants harness.cp_capability_ledger harness.cp_bindings".split())
 # org tables the copy only reads: the row policy lets it see every org's rows, and its table privilege is SELECT
-READ_ONLY = ["migration.graph_capture"]      # the graph write capture
+READ_ONLY = ["migration.graph_capture", "migration.graph_rollback_log"]      # the graph write capture, and the rollback log of a graph store switch
 # R46-CARRY: deployment-wide tables (no org_id, no row policy) the import role writes by privilege alone
 DEPLOYMENT_WIDE = ["platform.docstore_keymap_deployment", "platform.docstore_refused", "harness.sandbox_reaps", "harness.erasure_backfill_plans", "harness.cp_deployment_head"]
 # tables that had no jobs privilege before, or only SELECT/DELETE (the sweeper) or SELECT/UPDATE/DELETE (the dispatcher)
