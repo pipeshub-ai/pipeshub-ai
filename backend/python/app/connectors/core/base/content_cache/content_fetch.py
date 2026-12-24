@@ -464,8 +464,11 @@ class ContentCache:
         streak = kills if kills is not None else FirstByteKills()
 
         def count(result: ChunkResult) -> None:
-            first_byte = result.failure is not None and result.failure.kind == "stalled" and result.failure.detail == "first_byte"
-            streak.count = streak.count + 1 if first_byte else 0
+            failure = result.failure
+            if failure is not None and failure.kind == "stalled" and failure.detail == "first_byte":
+                streak.count += 1
+            elif not (failure is not None and failure.kind == "admission" and not result.not_our_ref):
+                streak.count = 0  # the host answered; a memory refusal with no answer before it never reached the host
 
         while queue:
             part = queue.pop(0)

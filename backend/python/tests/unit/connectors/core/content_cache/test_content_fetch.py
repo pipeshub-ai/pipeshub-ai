@@ -480,6 +480,29 @@ async def test_a_silent_host_is_given_up_after_four_first_byte_kills_and_nothing
     assert sorted(s for p in parts for s in p.shas) == sorted(_fake_plan(8).shas), "every want is deferred, none dropped"
 
 
+async def test_a_memory_refusal_never_contacts_the_host_so_it_keeps_the_first_byte_kill_count(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only a fetch the host answered ends a run of first-byte kills: a part refused for memory before any request leaves the
+    count as it was, so its retry after the wait still stops at the sync's fourth kill."""
+    from app.connectors.core.base.content_cache.content_fetch import (
+        MAX_FIRST_BYTE_KILLS,
+        FirstByteKills,
+    )
+
+    async def refused(self: object, key: object, plan: ChunkPlan, **kw: object) -> ChunkResult:
+        return ChunkResult(0, (), 0, GitFailure("admission", "busy"))
+
+    monkeypatch.setattr(ContentCache, "fetch_chunk", refused)
+    kills = FirstByteKills(MAX_FIRST_BYTE_KILLS - 1)
+    parts = [s async for s in rig.cache().fetch_plan(KEY, _fake_plan(2), stop=Never(), budget=BUDGET, kills=kills)]
+    assert [p.disposition for p in parts] == ["admission"] and kills.count == MAX_FIRST_BYTE_KILLS - 1, (parts, kills)
+    calls: list[int] = []
+    monkeypatch.setattr(ContentCache, "fetch_chunk", _late_first_byte_above(0, calls))
+    parts = [s async for s in rig.cache().fetch_plan(KEY, _fake_plan(2), stop=Never(), budget=BUDGET, kills=kills)]
+    assert calls == [2] and {(p.disposition, p.reason) for p in parts} == {("deferred", "silent")}, (calls, parts)
+
+
 async def test_a_single_blob_that_stalls_is_deferred_not_sent_to_rest(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[int] = []
     monkeypatch.setattr(ContentCache, "fetch_chunk", _late_first_byte_above(0, calls))
