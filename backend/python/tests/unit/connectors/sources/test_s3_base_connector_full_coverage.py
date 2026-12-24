@@ -1510,6 +1510,33 @@ class TestFailedObjectCheckpoint:
         assert events[:2] == [("moved", [("b1/d/", legacy, [])]), ("folders", folders)]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("failing", ["flush", "processing"])
+    async def test_only_a_failed_write_outside_an_objects_processing_leaves_the_bucket_unseen(
+            self, connector, failing) -> None:
+        # A batch saved early for "d//" may hold other objects' records: the full sync must not unlink them.
+        from app.connectors.core.registry.folder_scope import FolderScope
+
+        self._prepare(connector, [("d/", _JAN[0]), ("d//", _JAN[0])], raising={"d//"} if failing == "processing" else ())
+        legacy = MagicMock(id="legacy", external_record_id="b1/d")
+        process = connector._process_s3_object.side_effect
+
+        async def queue_the_marker_move(obj: dict, bucket_name: str) -> tuple:
+            if obj["Key"] == "d/":
+                connector._moved_record_ids.setdefault("b1", {})["legacy"] = "b1/d/"
+                return legacy, []
+            return await process(obj, bucket_name)
+
+        connector._process_s3_object = AsyncMock(side_effect=queue_the_marker_move)
+        connector.data_entities_processor.get_records_by_external_ids = AsyncMock(return_value={})
+        connector.data_entities_processor.on_records_moved = AsyncMock(
+            side_effect=[RuntimeError("db"), None] if failing == "flush" else None)
+        connector._skipped_part_of_a_bucket = False
+
+        await connector._sync_bucket_prefix("b1", "", FolderScope(), {"b1/d/"}, [])
+
+        assert connector._skipped_part_of_a_bucket is (failing == "flush")
+
+    @pytest.mark.asyncio
     async def test_a_failed_object_holds_the_checkpoint_before_it(self, connector):
         self._prepare(connector, [("a.pdf", _JAN[0]), ("b.pdf", _JAN[1]), ("c.pdf", _JAN[2])], failing={"b.pdf"})
 

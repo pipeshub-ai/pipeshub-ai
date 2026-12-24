@@ -2301,6 +2301,27 @@ class TestGCSEmptyPathSegments:
         assert connector._moved_record_ids == {"legacy": "bucket/d/"}
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(("canonical_revision", "taken"), [(None, "legacy"), ("bucket/d/|", "canonical")],
+                             ids=["placeholder-made-for-a-child", "converted-marker"])
+    async def test_a_marker_record_wins_over_a_folder_made_for_a_child(
+            self, connector, canonical_revision, taken) -> None:
+        # "d/x" made "bucket/d" while the marker failed: the marker's record must not be left behind.
+        connector.scope = ConnectorScope.TEAM.value
+        legacy = MagicMock(id="legacy", external_record_id="bucket/d/", external_revision_id="m", version=0)
+        canonical = MagicMock(id="canonical", external_record_id="bucket/d", external_revision_id=canonical_revision,
+                              version=0)
+        processor = connector.data_entities_processor
+        processor.get_record_by_external_id = AsyncMock(
+            side_effect=lambda _, eid: {"bucket/d/": legacy, "bucket/d": canonical}.get(eid))
+
+        record, _ = await connector._process_gcs_object(
+            {"Key": "d/", "Size": 0, "Md5Hash": "m", "LastModified": "2025-06-01T00:00:00Z"}, "bucket")
+
+        assert (record.id, record.external_record_id) == (taken, "bucket/d")
+        assert connector._moved_record_ids == ({"legacy": "bucket/d/"} if taken == "legacy" else {})
+        assert processor.get_record_by_external_id.await_count == (2 if taken == "legacy" else 1)
+
+    @pytest.mark.asyncio
     async def test_a_marker_moving_off_an_id_does_not_lend_it_to_the_next_marker(self, connector) -> None:
         # "d/" moves the legacy record off "bucket/d/"; "d//" is the folder that ID now names.
         connector.scope = ConnectorScope.TEAM.value

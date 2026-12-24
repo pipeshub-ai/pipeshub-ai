@@ -1479,13 +1479,16 @@ class GCSConnector(BaseConnector):
                 # Already moving away from this ID in this batch (a legacy marker "d/" leaving
                 # "bucket/d/" for "bucket/d"): not this object's record, which would share its id.
                 existing_record = None
-            if existing_record is None and is_folder:
+            if is_folder and (existing_record is None or not existing_record.external_revision_id):
                 # A marker stored under its raw key is moved to its folder's ID in place, so what
-                # points at its record (a saved selection) still finds it.
-                existing_record = await legacy_marker_record(
+                # points at its record (a saved selection) still finds it. A folder record with no
+                # revision there was made for an object below it, perhaps while this marker failed:
+                # the move retires it as a duplicate and takes over what it holds.
+                legacy = await legacy_marker_record(
                     self.data_entities_processor, self.connector_id, bucket_name, normalized_key
                 )
-                if existing_record:
+                if legacy:
+                    existing_record = legacy
                     self._legacy_markers_found.add(existing_record.external_record_id)
                     self._moved_record_ids[existing_record.id] = existing_record.external_record_id
 
