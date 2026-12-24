@@ -5090,6 +5090,7 @@
           "found": "मिले",
           "changed": "नए या बदले हुए",
           "unchanged": "अपरिवर्तित",
+          "removed": "हटाए गए",
           "filtered": "फ़िल्टर द्वारा बाहर रखे गए",
           "failed": "इंडेक्स नहीं हो सके"
         },
@@ -5152,7 +5153,8 @@
           "full": "पूर्ण सिंक",
           "quick": "सिंक",
           "line": "{{kind}} · {{trigger}} · {{time}}",
-          "counts": "मिले: {{found, number}} · नए या बदले हुए: {{changed, number}}"
+          "counts": "मिले: {{found, number}} · नए या बदले हुए: {{changed, number}}",
+          "removed": "हटाए गए: {{removed, number}}"
         },
         "trigger": {
           "manual": "मैन्युअल रूप से शुरू किया गया",

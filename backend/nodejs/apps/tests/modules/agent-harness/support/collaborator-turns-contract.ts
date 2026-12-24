@@ -37,6 +37,7 @@ import {
   TURN_LABELS_FEATURE,
   TurnLabel,
 } from '../../../../src/modules/agent-harness/domain/turn-labels';
+import { MemoryHolderFixture } from './memory-holders';
 import { InMemoryRecordReadAccess } from '../../../../src/modules/agent-harness/adapters/in-memory-record-access';
 import { SharedCitationService } from '../../../../src/modules/agent-harness/application/shared-citations';
 import { canonicalJsonBytes } from '../../../../src/modules/agent-harness/contracts/canonical-json';
@@ -101,7 +102,8 @@ export function describeCollaboratorTurnsContract(
     let orgId: string;
 
     let records: InMemoryRecordReadAccess;
-    let labelCheck: Pick<SharedCitationService, 'passingTurns'>;
+    let labelCheck: Pick<SharedCitationService, 'passingAnswers'>;
+    let holders: MemoryHolderFixture;
 
     const admission = (askedAgain?: AskedAgainFor): RunAdmissionService =>
       new RunAdmissionService({
@@ -189,7 +191,8 @@ export function describeCollaboratorTurnsContract(
       bob = userId();
       carol = userId();
       records = new InMemoryRecordReadAccess();
-      labelCheck = new SharedCitationService(records);
+      holders = new MemoryHolderFixture();
+      labelCheck = new SharedCitationService(records, undefined, holders.access);
     });
 
     describe("the last question of a chat's earlier owner, asked again by its next owner", () => {
@@ -690,7 +693,11 @@ export function describeCollaboratorTurnsContract(
       const labelOf = (...ids: string[]): TurnLabel => ({ complete: true, sources: ids.map(indexed) });
 
       /** The run answers, its worker pinning `label` as its own work (none: an older worker). */
-      const answer = async (admitted: RunAdmissionResult, label: TurnLabel | null): Promise<void> => {
+      const answer = async (
+        admitted: RunAdmissionResult,
+        label: TurnLabel | null,
+        recalled: string[] = [],
+      ): Promise<void> => {
         const run = await h.claim(admitted.run, 'worker-a');
         await h.service.commit({
           commandId: `answer-${run.runId}`,
@@ -700,6 +707,24 @@ export function describeCollaboratorTurnsContract(
           attemptId: 'attempt-worker-a',
           fence: run.fence,
           events: [
+            ...(recalled.length > 0
+              ? [
+                  workerEvent(
+                    'x.pipeshub.memory.recalled',
+                    {
+                      entries: recalled.map((memoryId) => ({
+                        memoryId,
+                        scope: 'session',
+                        kind: 'fact',
+                        label: { complete: true, sources: [] },
+                      })),
+                      chars: 10,
+                      truncated: false,
+                    },
+                    { critical: false },
+                  ),
+                ]
+              : []),
             workerEvent(
               'x.pipeshub.answer.finalized',
               {
@@ -834,6 +859,49 @@ export function describeCollaboratorTurnsContract(
         records.revoke(`Bearer ${bob}`, 'r1');
         const next = await send(bob, { sessionId: first.sessionId });
         expect(await visibleOf(next)).to.equal(undefined);
+      });
+
+      describe('answers built on memory (ADR-MEM-06 E4, the reader check)', () => {
+        it('M-1: a turn stores the memories its model was given; another participant\'s run sees it only while they pass', async () => {
+          const first = await sharedSession();
+          await holders.keep(orgId, 'mem-private', alice, userId());
+          await answer(first, labelOf(), ['mem-private']);
+          expect(await storedLabels(first.sessionId, bob)).to.deep.equal([
+            { id: first.run.runId, label: { ...labelOf(), memories: ['mem-private'] } },
+          ]);
+          const mine = await send(bob, { sessionId: first.sessionId });
+          expect(await visibleOf(mine)).to.equal(undefined);
+        });
+
+        it('M-2: a memory learned in the conversation the reader takes part in passes; erased, it never does', async () => {
+          const first = await sharedSession();
+          await holders.keep(orgId, 'mem-here', alice, first.sessionId);
+          await answer(first, labelOf(), ['mem-here']);
+          const seen = await send(bob, { sessionId: first.sessionId });
+          expect(await visibleOf(seen)).to.deep.equal([first.run.runId]);
+          await answer(seen, labelOf());
+          await holders.erase(orgId, 'mem-here');
+          const next = await send(bob, { sessionId: first.sessionId });
+          expect(await visibleOf(next)).to.equal(undefined);
+        });
+
+        it('M-3: a restatement two turns later carries the memory with it, and stays a stub', async () => {
+          const first = await sharedSession();
+          await holders.keep(orgId, 'mem-private', alice, userId());
+          await answer(first, labelOf(), ['mem-private']);
+          const second = await send(alice, { sessionId: first.sessionId });
+          await answer(second, labelOf());
+          const third = await send(alice, { sessionId: first.sessionId });
+          await answer(third, labelOf());
+          const stored = await storedLabels(first.sessionId, bob);
+          expect(stored.map((turn) => turn.label?.memories)).to.deep.equal([
+            ['mem-private'],
+            ['mem-private'],
+            ['mem-private'],
+          ]);
+          const mine = await send(bob, { sessionId: first.sessionId });
+          expect(await visibleOf(mine)).to.equal(undefined);
+        });
       });
 
       it('ST-4: in a shared context a turn joins its own latest run and its visible runs, never an unseen one', async () => {

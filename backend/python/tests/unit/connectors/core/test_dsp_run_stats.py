@@ -602,6 +602,61 @@ class TestDeletes:
         assert _records(stats) == {"deleted": 1}
 
 
+    async def test_a_sync_counts_removed_only_what_its_counts_held(self) -> None:
+        """One folder goes with its two files and a table's column record. The panel never counted the folder
+        or the column, so "removed" is two: the store says which (``counted``)."""
+        gone = [{"record_id": "folder", "counted": False}, {"record_id": "a", "counted": True},
+                {"record_id": "b", "counted": True}, {"record_id": "column", "counted": False}]
+        tx_store = _make_tx_store()
+        tx_store.delete_records_recursive = AsyncMock(return_value={
+            "success": True, "successfully_deleted": 1, "deleted_records": gone,
+        })
+        proc, flag = self._proc(tx_store)
+
+        with _run() as stats, _sync() as progress, flag:
+            await proc.on_records_deleted_cascade(["folder"], "conn-1")
+
+        assert progress.removed == 2
+        assert _records(stats) == {"deleted": 4}, "the run's log tally still counts every record the delete took"
+
+    async def test_a_sync_counts_a_trashed_subtree_the_same_way(self) -> None:
+        tx_store = _make_tx_store()
+        tx_store.soft_delete_records = AsyncMock(return_value={"soft_deleted_records": [
+            {"record_id": "folder", "counted": False}, {"record_id": "a", "counted": True},
+        ]})
+        proc, flag = self._proc(tx_store, soft=True)
+
+        with _sync() as progress, flag:
+            await proc.on_records_deleted_cascade(["folder"], "conn-1")
+
+        assert progress.removed == 1
+
+    @pytest.mark.parametrize(("counted", "removed"), [(True, 1), (False, 0)])
+    async def test_a_sync_counts_one_removed_record_only_if_its_counts_held_it(self, counted: bool, removed: int) -> None:
+        tx_store = _make_tx_store()
+        tx_store.get_record_by_key = AsyncMock(return_value=_stored_doc())
+        tx_store.delete_single_record = AsyncMock(return_value={
+            "success": True, "deleted_records": [{"record_id": "r1", "counted": counted}],
+        })
+        proc, flag = self._proc(tx_store)
+
+        with _sync() as progress, flag:
+            await proc.on_record_deleted("r1")
+
+        assert progress.removed == removed
+
+    async def test_a_store_that_does_not_say_counts_nothing_removed(self) -> None:
+        """No number rather than a guessed one: an entry without ``counted`` is not assumed to be content."""
+        tx_store = _make_tx_store()
+        tx_store.delete_records_recursive = AsyncMock(return_value={"success": True, "deleted_records": _deleted("r1")})
+        proc, flag = self._proc(tx_store)
+
+        with _sync() as progress, flag:
+            await proc.on_records_deleted_cascade(["r1"], "conn-1")
+
+        assert progress.removed == 0
+
+
 class TestRunsStayApart:
     async def test_control_outside_a_run_nothing_is_counted_and_nothing_raises(self) -> None:
         """Control: passes on main as behaviour (it fails there only on the import). The KB upload path."""
