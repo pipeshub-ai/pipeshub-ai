@@ -2,6 +2,7 @@ import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import mongoose from 'mongoose'
+import { CHAT_TEXT } from '../../../../src/libs/repositories/conversation/citation-fields'
 
 describe('enterprise_search/schema/citation.schema', () => {
   afterEach(() => {
@@ -173,7 +174,7 @@ describe('enterprise_search/schema/citation.schema', () => {
         blockId: 'blk-1',
         span: { start: 4, end: 19 },
         quote: { exact: 'ships in May', prefix: 'The plan ', suffix: '.' },
-        blockHash: 'sha256-9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08',
+        blockHash: 'sha256-n4bQgYhMfWWaL+qgxVrQFaO/TxsrC4Is0V1sFbDwCgg=',
         quoteHash: 'sha256-n4bQgYhMfWWaL+qgxVrQFaO/TxsrC4Is0V1sFbDwCgg=',
         recordHash: 'md5-1B2M2Y8AsgTpgAmY7PhCfg==',
         fetchedAt: '2026-12-15T10:00:00.000Z',
@@ -186,6 +187,13 @@ describe('enterprise_search/schema/citation.schema', () => {
         const saved = new Citation(doc({ ...base, ...fields }))
         expect(saved.validateSync()).to.equal(undefined)
         expect(saved.toObject().metadata).to.deep.include(fields)
+      })
+
+      it('a chat citation saved as a document keeps none of its text, its text-fragment link included', async () => {
+        const saved = new Citation(doc({ ...base, ...fields, sourceKind: 'chat', webUrl: '/chat/c1#:~:text=the%20words' }))
+        await saved.validate()
+        const kept = saved.toObject().metadata
+        for (const k of ['quote', 'blockText', 'recordName', 'webUrl']) expect(kept, k).to.not.have.property(k)
       })
 
       it('the document schema, the PostgreSQL shape and the published schema list the same metadata fields', () => {
@@ -273,16 +281,16 @@ describe('enterprise_search/schema/citation.schema', () => {
         expect(plain.metadata.sourceKind).to.equal(fields.sourceKind)
       })
 
-      it('a chat citation keeps its references and hashes and no text: no quote, block text, content or name (R4-1)', async () => {
+      it('a chat citation keeps its references and hashes and no text: no quote, block text, content, name or link (R4-1)', async () => {
         const saved = new Citation({
-          ...doc({ ...base, ...fields, sourceKind: 'chat', recordName: '', blockText: 'SECRET' }),
+          ...doc({ ...base, ...fields, sourceKind: 'chat', recordName: '', blockText: 'SECRET', webUrl: 'https://x/#:~:text=SECRET' }),
           content: 'SECRET',
         })
         // validate() is what save() and insertMany() run before writing.
         await saved.validate()
         expect(saved.content).to.equal('')
         const meta = saved.toObject().metadata as Record<string, unknown>
-        expect(meta).to.not.have.any.keys('quote', 'blockText', 'recordName')
+        expect(meta).to.not.have.any.keys(...CHAT_TEXT)
         expect(meta).to.include({ sourceKind: 'chat', blockId: fields.blockId, quoteHash: fields.quoteHash })
         expect(meta.span).to.deep.equal(fields.span)
       })
