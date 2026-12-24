@@ -121,7 +121,7 @@ class _Index:
         return WriteOutcome(completed=True, written=len(documents), status="completed", inserted=inserted)
 
     async def write_scope(self, org_id: str, payloads: dict[str, dict[str, Any]], *, fence: int | None,
-                          insert_id: str | None = None) -> WriteOutcome:
+                          insert_id: str | None = None, unchanged: Any = None) -> WriteOutcome:  # noqa: ANN401
         self.scope_writes.append((dict(payloads), fence))
         if self.scope_write_pending:
             return WriteOutcome(completed=False, status="wait_timeout")
@@ -434,10 +434,10 @@ class _FlakyIndex(InMemoryRecordIndex):
         return outcome
 
     async def write_scope(self, org_id: str, payloads: Any, *, fence: int | None,  # noqa: ANN401
-                          insert_id: str | None = None) -> WriteOutcome:
+                          insert_id: str | None = None, unchanged: Any = None) -> WriteOutcome:  # noqa: ANN401
         if self.stuck:
             return WriteOutcome(completed=False, status="wait_timeout")
-        return await super().write_scope(org_id, payloads, fence=fence, insert_id=insert_id)
+        return await super().write_scope(org_id, payloads, fence=fence, insert_id=insert_id, unchanged=unchanged)
 
 
 def _stored(index: InMemoryRecordIndex, record_id: str) -> str:

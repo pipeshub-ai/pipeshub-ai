@@ -235,6 +235,19 @@ def test_a_document_already_there_takes_its_attributes_and_keeps_its_scope_part(
     assert not {"scopeStamp", "connectorIds", "scopeFence"} & set(attributes["set_payload"]["payload"])      # owned by the scope jobs
 
 
+def test_a_scope_write_held_to_a_read_requires_the_fence_and_insert_the_read_saw() -> None:
+    service = _Service("completed")
+    seen = {"r1": {"scopeFence": 7, "insertId": "t1"}, "r2": {}}
+    asyncio.run(qri.QdrantRecordIndex(service).write_scope(  # type: ignore[arg-type]
+        "org", {"r1": {"scopeStamp": "legacy"}, "r2": {"scopeStamp": "legacy"}, "r3": {"scopeStamp": "legacy"}}, fence=None, unchanged=seen))
+    operations = service.client.http.client.requests[0][2]["operations"]
+    musts = [op["set_payload"]["filter"]["must"] for op in operations]
+    assert len(operations) == 2      # r3 had no document in the read: one inserted since is its writer's
+    assert {"key": "scopeFence", "match": {"value": 7}} in musts[0] and {"key": "insertId", "match": {"value": "t1"}} in musts[0]
+    assert {"is_empty": {"key": "scopeFence"}} in musts[1] and {"is_empty": {"key": "insertId"}} in musts[1]
+    assert all("scopeFence" not in op["set_payload"]["payload"] for op in operations)
+
+
 def test_point_ids_are_stable_and_differ_by_org() -> None:
     assert qri.point_id("org", "r1") == qri.point_id("org", "r1") != qri.point_id("org2", "r1")
 

@@ -251,10 +251,15 @@ class QdrantRecordIndex(RecordIndex):
         return outcome
 
     @staticmethod
-    def _selector(org_id: str, pid: str, fence: int | None, insert_id: str | None = None) -> dict[str, Any]:
+    def _selector(org_id: str, pid: str, fence: int | None, insert_id: str | None = None,
+                  seen: Mapping[str, Any] | None = None) -> dict[str, Any]:
         selector: dict[str, Any] = {"must": [{"key": ORG_FIELD, "match": {"value": org_id}}, {"has_id": [pid]}]}
         if insert_id is not None:
             selector["must"].append({"key": INSERT_ID_FIELD, "match": {"value": insert_id}})
+        if seen is not None:      # the document as a read left it: a write or an insert since changed one of these
+            for key in (SCOPE_FENCE_FIELD, INSERT_ID_FIELD):
+                value = seen.get(key)
+                selector["must"].append({"is_empty": {"key": key}} if value is None else {"key": key, "match": {"value": value}})
         if fence is not None:      # a stored fence at or above this one was written from a later graph read
             selector["must_not"] = [{"key": SCOPE_FENCE_FIELD, "range": {"gte": fence}}]
         return selector
@@ -294,7 +299,7 @@ class QdrantRecordIndex(RecordIndex):
         return outcome if retried.completed else WriteOutcome(completed=False, status=retried.status)
 
     async def write_scope(self, org_id: str, payloads: Mapping[str, Mapping[str, Any]], *, fence: int | None,
-                          insert_id: str | None = None) -> WriteOutcome:
+                          insert_id: str | None = None, unchanged: Mapping[str, Mapping[str, Any]] | None = None) -> WriteOutcome:
         if not payloads:
             return WriteOutcome(completed=True)
         if not org_id:
@@ -306,7 +311,10 @@ class QdrantRecordIndex(RecordIndex):
             scope = {k: payload[k] for k in SCOPE_PART_KEYS if k in payload}
             if fence is not None:
                 scope[SCOPE_FENCE_FIELD] = fence
-            selector = self._selector(org_id, point_id(org_id, record_id), fence, insert_id)
+            if unchanged is not None and record_id not in unchanged:
+                continue
+            selector = self._selector(org_id, point_id(org_id, record_id), fence, insert_id,
+                                      None if unchanged is None else unchanged[record_id])
             operations.append({"set_payload": {"payload": scope, "filter": selector}})
         return await self._batch(operations, len(payloads), "write_scope")
 
@@ -315,7 +323,7 @@ class QdrantRecordIndex(RecordIndex):
             return {}
         points = await self._client.retrieve(
             collection_name=self._collection, ids=[point_id(org_id, r) for r in record_ids],
-            with_payload=[ORG_FIELD, RECORD_ID_FIELD, SCOPE_FENCE_FIELD, *SCOPE_PART_KEYS], with_vectors=False,
+            with_payload=[ORG_FIELD, RECORD_ID_FIELD, SCOPE_FENCE_FIELD, INSERT_ID_FIELD, *SCOPE_PART_KEYS], with_vectors=False,
         )
         out: dict[str, dict[str, Any]] = {}
         for p in points:

@@ -136,13 +136,37 @@ async def test_a_job_that_lost_the_connector_leaves_the_stale_marker_to_its_succ
     assert index.docs[(ORG, records[0])] == before
 
 
+async def test_a_stamp_a_successor_lands_after_the_last_read_is_not_overwritten_by_the_stale_marker() -> None:
+    """The guard passed, then the lease ran out and a successor stamped the document before the marker went out. The marker is conditional
+    on the document as this job last read it, so the successor's stamp stays, and it is not counted stale here."""
+    env, index, records = await env_and_records()
+    rid = records[0]
+    target = RecordIndexScope(env.graph, index)
+    want = (await target._project(ORG, [rid]))[rid]
+    index.docs[(ORG, rid)].update({"scopeStamp": "override", "aclScope": ["someone-else"]})
+
+    async def always_moving() -> Any:
+        async def guard() -> None:
+            raise Moved
+        return guard
+
+    async def successor_stamps() -> None:
+        index.before_write = None
+        await index.write_scope(ORG, {rid: want}, fence=2**52)
+
+    index.before_write = successor_stamps
+    count = await target.stamp(ORG, APP, [rid], always_moving, moved=Moved)
+    assert ScopeFields.from_payload(index.docs[(ORG, rid)]) == ScopeFields.from_payload(want)
+    assert count.stale == 0
+
+
 async def test_a_stale_marker_that_does_not_land_raises() -> None:
     env, index, records = await env_and_records()
     real = index.write_scope
 
-    async def refuses_unfenced(org: str, payloads: Any, *, fence: Any) -> Any:
+    async def refuses_unfenced(org: str, payloads: Any, *, fence: Any, unchanged: Any = None) -> Any:
         if fence is None:
-            return await real(org, {}, fence=None)
+            return await real(org, {}, fence=None, unchanged=unchanged)
         return await real(org, {r: {**p, "aclScope": ["wrong"]} for r, p in payloads.items()}, fence=fence)
 
     index.write_scope = refuses_unfenced

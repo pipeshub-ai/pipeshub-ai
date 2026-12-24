@@ -1,5 +1,5 @@
 """A `RecordIndex` in memory, with the conditional writes the Qdrant one makes: an insert of an absent document, an attribute replace, and a
-scope-part write refused where the stored ``scopeFence`` is at or above the writer's. Reads evaluate the scope tree with
+scope-part write refused where the stored ``scopeFence`` is at or above the writer's, or where the document changed since a read. Reads evaluate the scope tree with
 `scope_expr.evaluate`, the reference every store's translation is tested against. Attribute conditions are not supported (no test here
 filters on attributes)."""
 
@@ -73,11 +73,14 @@ class InMemoryRecordIndex(RecordIndex):
                             insert_id=token)
 
     async def write_scope(self, org_id: str, payloads: Mapping[str, Mapping[str, Any]], *, fence: int | None,
-                          insert_id: str | None = None) -> WriteOutcome:
+                          insert_id: str | None = None, unchanged: Mapping[str, Mapping[str, Any]] | None = None) -> WriteOutcome:
         await self._hook()
         for record_id, payload in payloads.items():
             held = self.docs.get((org_id, record_id))
             if held is None or not self._fresh(held, fence) or (insert_id is not None and held.get(INSERT_ID) != insert_id):
+                continue
+            if unchanged is not None and (record_id not in unchanged or any(
+                    held.get(k) != unchanged[record_id].get(k) for k in (SCOPE_FENCE_FIELD, INSERT_ID))):
                 continue
             held.update({k: copy.deepcopy(payload[k]) for k in SCOPE_PART_KEYS if k in payload})
             if fence is not None:
@@ -85,7 +88,7 @@ class InMemoryRecordIndex(RecordIndex):
         return WriteOutcome(completed=True, written=len(payloads), status="completed")
 
     async def read_scope(self, org_id: str, record_ids: Sequence[str]) -> dict[str, dict[str, Any]]:
-        return {r: {k: copy.deepcopy(v) for k, v in held.items() if k in (*SCOPE_PART_KEYS, SCOPE_FENCE_FIELD)}
+        return {r: {k: copy.deepcopy(v) for k, v in held.items() if k in (*SCOPE_PART_KEYS, SCOPE_FENCE_FIELD, INSERT_ID)}
                 for r in record_ids if (held := self.docs.get((org_id, r))) is not None}
 
     async def delete(self, org_id: str, record_ids: Sequence[str]) -> WriteOutcome:

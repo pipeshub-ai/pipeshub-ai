@@ -239,16 +239,18 @@ class RecordIndex(ABC):
 
     @abstractmethod
     async def write_scope(self, org_id: str, payloads: Mapping[str, Mapping[str, Any]], *, fence: int | None,
-                          insert_id: str | None = None) -> WriteOutcome:
+                          insert_id: str | None = None, unchanged: Mapping[str, Mapping[str, Any]] | None = None) -> WriteOutcome:
         """The scope part (``SCOPE_PART_KEYS``) of these records' documents, by record id, only where the stored ``scopeFence`` is below
         ``fence``; the stored fence becomes ``fence``. ``fence`` None writes whatever fence is stored and leaves it (the stale marker). A record
         with no document gets none. ``insert_id`` (an `upsert`'s ``WriteOutcome.insert_id``) also requires the document to be that call's
-        insert, in the same conditional write: one deleted and inserted again by another writer since is left alone."""
+        insert, in the same conditional write: one deleted and inserted again by another writer since is left alone. ``unchanged`` (a
+        `read_scope` answer) requires each document to still carry the ``scopeFence`` and ``insertId`` it had in that read, an absent one
+        matching absent: a document written or inserted again since is left to that writer."""
         raise NotImplementedError
 
     @abstractmethod
     async def read_scope(self, org_id: str, record_ids: Sequence[str]) -> dict[str, dict[str, Any]]:
-        """The scope part and ``scopeFence`` of these records' documents of ``org_id``; a record with no document is absent."""
+        """The scope part, ``scopeFence`` and ``insertId`` of these records' documents of ``org_id``; a record with no document is absent."""
         raise NotImplementedError
 
     @abstractmethod

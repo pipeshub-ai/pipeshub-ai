@@ -12,14 +12,14 @@ One call stamps a set of records of one connector, in rounds like the vector wri
    this one;
 3. the graph is read again and the documents read back: a record whose second read or stored part differs goes to the next round.
 
-What is still not right after ``MAX_ROUNDS`` gets the stale marker (``legacy``, version 0) whatever fence it carries, read back. A marker
-that does not land raises `RecordIndexScopeIncomplete`: the caller's root stays pending (hidden) or its pass fails.
+What is still not right after ``MAX_ROUNDS`` gets the stale marker (``legacy``, version 0) whatever fence it carries, read back, unless
+another writer changed the document since this job read it before its last guard. A marker that does not land on a document nobody changed
+raises `RecordIndexScopeIncomplete`: the caller's root stays pending (hidden) or its pass fails.
 """
 
 from __future__ import annotations
 
 import contextlib
-
 import logging
 import time
 from dataclasses import dataclass
@@ -129,13 +129,16 @@ class RecordIndexScope:
                 count.legacy += want[r].get(SCOPE_STAMP_FIELD) == Stamp.LEGACY.value
             todo = sorted(set(todo) - set(done) - (set(todo) - set(stored)))      # a document deleted meanwhile has nothing left to stamp
         if todo:
-            # The marker is written without a fence: only while this job still holds the connector, so a successor's stamp is not undone.
+            # The marker is written without a fence: only while this job still holds the connector, and only on a document as it was read
+            # before the guard passed, so a successor that stamps it after the guard (this job's lease ran out meanwhile) keeps its stamp.
             guard = await begin()
+            observed = await self._index.read_scope(org_id, todo)
             with contextlib.suppress(*(moved if isinstance(moved, tuple) else (moved,))):
                 await guard()
-            await self.mark_stale(org_id, todo)
-            count.stale += len(todo)
-            logger.warning("record_index.scope_stale", extra={"connector_id": connector_id, "count": len(todo)})
+            marked = await self.mark_stale(org_id, todo, observed)
+            count.stale += len(marked)
+            if marked:
+                logger.warning("record_index.scope_stale", extra={"connector_id": connector_id, "count": len(marked)})
         return count
 
     async def unnamed_change(self, org_id: str, record_ids: Sequence[str], roots: set[str]) -> bool:
@@ -171,11 +174,18 @@ class RecordIndexScope:
             for r in ids
         }
 
-    async def mark_stale(self, org_id: str, ids: Sequence[str]) -> None:
-        """The stale marker on these documents whatever fence they carry, read back; `RecordIndexScopeIncomplete` when one did not take it."""
+    async def mark_stale(self, org_id: str, ids: Sequence[str], observed: Mapping[str, Mapping[str, Any]]) -> list[str]:
+        """The stale marker on these documents whatever fence they carry, but only where each is still as ``observed`` (a `read_scope`
+        answer) left it, read back. Returns the ids now on the marker. A document another writer changed since is that writer's to settle;
+        one that is unchanged and still off the marker raises `RecordIndexScopeIncomplete`."""
         marker = STALE_SCOPE.to_payload()
-        outcome = await self._index.write_scope(org_id, dict.fromkeys(ids, marker), fence=None)
-        stored = await self._index.read_scope(org_id, list(ids))
-        left = [r for r, payload in stored.items() if not holds(payload, marker)]
+        targets = [r for r in ids if r in observed]
+        if not targets:
+            return []
+        outcome = await self._index.write_scope(org_id, dict.fromkeys(targets, marker), fence=None, unchanged=observed)
+        stored = await self._index.read_scope(org_id, targets)
+        marked = [r for r in targets if r in stored and holds(stored[r], marker)]
+        left = [r for r in targets if r in stored and r not in marked and stored[r] == observed[r]]
         if not outcome.completed or left:
-            raise RecordIndexScopeIncomplete(f"the stale marker did not land on {len(left) or len(ids)} record index document(s)")
+            raise RecordIndexScopeIncomplete(f"the stale marker did not land on {len(left) or len(targets)} record index document(s)")
+        return marked
