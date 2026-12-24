@@ -256,6 +256,11 @@ from app.services.graph_db.common.record_people_summary import (
     check_people_summary_args,
     pick_people_summary,
 )
+from app.services.graph_db.common.record_query_fragments import (
+    Dialect,
+    fragments_for,
+    stamp_prefix,
+)
 from app.services.graph_db.common.record_query_rows import (
     CLASSIFICATION_UNDECIDED,
     CLASSIFIED_ENTITY_TYPES,
@@ -27474,21 +27479,14 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                             AND LENGTH(t.{prop}[* FILTER NOT REGEX_TEST(TO_STRING(CURRENT), "^[ -~]*$")
                                 OR UPPER(TRIM(TO_STRING(CURRENT))) IN @lists_{i}]) == 0
                         LIMIT 1 RETURN 1) == 0""")
-        # Known misses only: claims whose stored text lacks the key, or every wanted value, cannot match. A record
-        # whose values were never read stays, for the evaluator to count unknown.
+        # Known misses only (``Pushdown.attributes``): a record goes only when its source claims lack the key or every
+        # wanted value, its extracted claims do not name the key, and its stamp of the key's chunk is shown current.
         for i, entry in enumerate(pushed.get("attributes", [])):
-            bind_vars[f"attr_{i}_needle"] = str(entry["needle"])
-            bind_vars[f"attr_{i}_values"] = [str(v) for v in entry["values"]]
-            claims = "CONCAT(TO_STRING(NOT_NULL(rec.sourceAttributes, \"\")), TO_STRING(NOT_NULL(rec.extractedAttributes, \"\")))"
-            where.append(f"""((CONTAINS({claims}, @attr_{i}_needle)
-                            AND (LENGTH(@attr_{i}_values) == 0
-                                 OR LENGTH(FOR v IN @attr_{i}_values FILTER CONTAINS(LOWER({claims}), v) LIMIT 1 RETURN 1) > 0))
-                        OR (rec.sourceVersion != null AND rec.valuesAsOf == null))""")
-        for i, needles in enumerate(pushed.get("any_attributes", [])):
-            bind_vars[f"any_attr_{i}"] = [str(n) for n in needles]
-            claims = "CONCAT(TO_STRING(NOT_NULL(rec.sourceAttributes, \"\")), TO_STRING(NOT_NULL(rec.extractedAttributes, \"\")))"
-            where.append(f"""(LENGTH(FOR n IN @any_attr_{i} FILTER CONTAINS({claims}, n) LIMIT 1 RETURN 1) > 0
-                        OR (rec.sourceVersion != null AND rec.valuesAsOf == null))""")
+            where.append(self._record_query_attribute_kept(entry, f"attr_{i}", bind_vars))
+        for i, branches in enumerate(pushed.get("any_attributes", [])):
+            where.append("(" + " OR ".join(
+                self._record_query_attribute_kept(entry, f"any_attr_{i}_{j}", bind_vars)
+                for j, entry in enumerate(branches)) + ")")
 
         seed = record_query_seed(pushed)
         loop = self._record_query_seed_aql(seed, pushed, bind_vars)
@@ -27535,6 +27533,22 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             RETURN {{keys, capped: {hit_cap}}}
             """
         return query, bind_vars
+
+    @staticmethod
+    def _record_query_attribute_kept(entry: Mapping[str, Any], name: str, bind_vars: dict[str, Any]) -> str:
+        """Whether a record stays for one pushed attribute condition; binds its variables under ``name``."""
+        bind_vars[f"{name}_needle"] = str(entry["needle"])
+        bind_vars[f"{name}_values"] = [str(v) for v in entry["values"]]
+        source = 'TO_STRING(NOT_NULL(rec.sourceAttributes, ""))'
+        kept = [
+            f"(CONTAINS({source}, @{name}_needle) AND (LENGTH(@{name}_values) == 0 "
+            f"OR LENGTH(FOR v IN @{name}_values FILTER CONTAINS(LOWER({source}), v) LIMIT 1 RETURN 1) > 0))",
+            f'CONTAINS(TO_STRING(NOT_NULL(rec.extractedAttributes, "")), @{name}_needle)',
+        ]
+        if entry.get("chunk") is not None:
+            bind_vars[f"{name}_stamp"] = stamp_prefix(int(entry["chunk"]))
+            kept.append("NOT " + fragments_for(Dialect.AQL).stamp_current("rec", f"{name}_stamp"))
+        return "(" + " OR ".join(kept) + ")"
 
     async def get_record_query_candidates(
         self,

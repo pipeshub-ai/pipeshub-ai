@@ -424,6 +424,10 @@ def test_a_fragment_writes_only_a_plain_identifier_into_its_statement(dialect: f
         builder.admitted_records(alias, param, admitted=proof)
     with pytest.raises(ValueError, match="plain identifier"):
         builder.admitted_records("rec", "ids}) DETACH DELETE r //", admitted=proof)
+    with pytest.raises(ValueError, match="plain identifier"):
+        builder.stamp_current(alias, param)
+    with pytest.raises(ValueError, match="plain identifier"):
+        builder.stamp_current("rec", "p}) DETACH DELETE r //")
 
 
 def test_the_cypher_fact_fragment_binds_each_admitted_record() -> None:

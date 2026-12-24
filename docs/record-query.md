@@ -553,12 +553,21 @@ value, summaries) and `agents/actions/knowledge_graph/ops/record_attributes.py`
   UTC. Past due is `{"field": "due", "to": "today-1d"}`. The answer names the
   time it read them at.
 - **The scan's prune.** A key condition that must hold (top level, not
-  `missing: true`) is pushed as `attributes: [{needle, values}]`: a candidate
-  is kept when its stored claim text contains `"<key>":` and, for `in`, one
-  of the values in lower case (ASCII values only; any other value prunes by
-  the key alone). A record whose values were never read (a source version
-  and no chunk stamp) is always kept, so it counts as unknown. The prune
-  only ever keeps too much; the evaluator decides.
+  `missing: true`) on an indexed key is pushed as
+  `attributes: [{needle, values, chunk}]`. A store drops a record only when
+  the evaluator's verdict for it is provably false: its source claim text
+  lacks `"<key>":` or, for `in`, every value in lower case (ASCII values
+  only; any other value prunes by the key alone), its extracted claim text
+  does not name the key, and its stored text shows its stamp of the key's
+  chunk equals its `sourceVersion` (`stamp_current` in
+  `record_query_fragments.py`, one text per dialect: `"<chunk>":<version>`
+  followed by `,` or `}`, or no source version with the chunk stamped, or a
+  map written with the record). A stale, never-read or unprovable stamp
+  keeps the record, so it reaches the evaluator and counts as unknown. A
+  key with no connector value (`chunk` null) prunes by its claims alone. An
+  `any_of` of key conditions pushes each key the same way
+  (`any_attributes`). The prune only ever keeps too much; the evaluator
+  decides.
 - **Exact from the graph.** Every key is answered from the graph, so totals
   are exact over what the asker reads. A read from the index of resolved
   values comes once that index has a reader.

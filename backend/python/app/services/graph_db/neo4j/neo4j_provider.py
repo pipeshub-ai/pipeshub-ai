@@ -230,6 +230,11 @@ from app.services.graph_db.common.org_scope import (
     cypher_user_in_org,
     request_org,
 )
+from app.services.graph_db.common.record_query_fragments import (
+    Dialect,
+    fragments_for,
+    stamp_prefix,
+)
 from app.services.graph_db.common.record_query_rows import (
     CLASSIFICATION_UNDECIDED,
     CLASSIFIED_ENTITY_TYPES,
@@ -30440,25 +30445,14 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 f"AND none(v IN t.{prop} WHERE NOT toString(v) =~ '[ -~]*' "
                 f"OR toUpper(trim(toString(v))) IN $lists_{i}) }}"
             )
-        # Known misses only: claims whose stored text lacks the key, or every wanted value, cannot match. A record
-        # whose values were never read stays, for the evaluator to count unknown.
+        # Known misses only (``Pushdown.attributes``): a record goes only when its source claims lack the key or every
+        # wanted value, its extracted claims do not name the key, and its stamp of the key's chunk is shown current.
         for i, entry in enumerate(pushed.get("attributes", [])):
-            params[f"attr_{i}_needle"] = str(entry["needle"])
-            params[f"attr_{i}_values"] = [str(v) for v in entry["values"]]
-            where.append(
-                f"((coalesce(rec.sourceAttributes, '') CONTAINS $attr_{i}_needle "
-                f"OR coalesce(rec.extractedAttributes, '') CONTAINS $attr_{i}_needle) "
-                f"AND (size($attr_{i}_values) = 0 OR any(v IN $attr_{i}_values WHERE "
-                f"toLower(coalesce(rec.sourceAttributes, '') + coalesce(rec.extractedAttributes, '')) CONTAINS v)) "
-                f"OR (rec.sourceVersion IS NOT NULL AND rec.valuesAsOf IS NULL))"
-            )
-        for i, needles in enumerate(pushed.get("any_attributes", [])):
-            params[f"any_attr_{i}"] = [str(n) for n in needles]
-            where.append(
-                f"(any(n IN $any_attr_{i} WHERE coalesce(rec.sourceAttributes, '') CONTAINS n "
-                f"OR coalesce(rec.extractedAttributes, '') CONTAINS n) "
-                f"OR (rec.sourceVersion IS NOT NULL AND rec.valuesAsOf IS NULL))"
-            )
+            where.append(self._record_query_attribute_kept(entry, f"attr_{i}", params))
+        for i, branches in enumerate(pushed.get("any_attributes", [])):
+            where.append("(" + " OR ".join(
+                self._record_query_attribute_kept(entry, f"any_attr_{i}_{j}", params)
+                for j, entry in enumerate(branches)) + ")")
 
         seed = record_query_seed(pushed)
         params["seed_id"] = None
@@ -30514,6 +30508,21 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             RETURN rec.id AS id, sort_ts
             """
         return query, params
+
+    @staticmethod
+    def _record_query_attribute_kept(entry: Mapping[str, Any], name: str, params: dict[str, Any]) -> str:
+        """Whether a record stays for one pushed attribute condition; binds its parameters under ``name``."""
+        params[f"{name}_needle"] = str(entry["needle"])
+        params[f"{name}_values"] = [str(v) for v in entry["values"]]
+        kept = [
+            f"(coalesce(rec.sourceAttributes, '') CONTAINS ${name}_needle AND (size(${name}_values) = 0 "
+            f"OR any(v IN ${name}_values WHERE toLower(coalesce(rec.sourceAttributes, '')) CONTAINS v)))",
+            f"coalesce(rec.extractedAttributes, '') CONTAINS ${name}_needle",
+        ]
+        if entry.get("chunk") is not None:
+            params[f"{name}_stamp"] = stamp_prefix(int(entry["chunk"]))
+            kept.append("NOT " + fragments_for(Dialect.CYPHER).stamp_current("rec", f"{name}_stamp"))
+        return "(" + " OR ".join(kept) + ")"
 
     async def get_record_query_candidates(
         self,

@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+from app.modules.attributes.claims import encode_map
 from app.modules.attributes.definition import (
     AttributeDefinition,
     AttributeType,
@@ -26,6 +27,10 @@ from app.modules.retrieval.record_query.evaluate import _group_keys, evaluate
 from app.modules.retrieval.record_query.model import FieldCondition, RecordQuery
 from app.modules.retrieval.record_query.pushdown import pushdown
 from app.modules.retrieval.record_query.relative_time import TimeAnchor
+from app.services.graph_db.common.record_query_fragments import (
+    stamp_needles,
+    stamp_prefix,
+)
 from app.services.graph_db.common.record_query_rows import (
     CandidateKey,
     RecordCandidates,
@@ -82,9 +87,18 @@ def _row(i: int, values: dict[str, Any] | None, *, connector: str = JIRA, priori
     return row
 
 
+def _stamp_shown_current(row: dict[str, Any], chunk: int) -> bool:
+    """The stores' ``stamp_current``, over the same stored text."""
+    stamps, version = row.get("valuesAsOf") or "", row.get("sourceVersion")
+    if version is None:
+        return not stamps or stamp_prefix(chunk) in stamps
+    return any(n in stamps for n in stamp_needles(chunk, version))
+
+
 class FakeProvider:
-    """Newest first; applies the connector scope and the attribute prune as the providers do (stored text holds the
-    key, and one of the values in lower case, or the values were never read)."""
+    """Newest first; applies the connector scope and the attribute prune as the providers do (``Pushdown.attributes``:
+    the source text holds the key and one of the values in lower case, the extracted text names the key, or the stored
+    text does not show the chunk's stamp is current)."""
 
     def __init__(self, rows: list[dict[str, Any]]) -> None:
         self.rows = rows
@@ -92,10 +106,12 @@ class FakeProvider:
         self.row_reads = 0
 
     def _kept(self, row: dict[str, Any], entry: dict[str, Any]) -> bool:
-        text = (row.get("sourceAttributes") or "") + (row.get("extractedAttributes") or "")
-        if row.get("sourceVersion") is not None and row.get("valuesAsOf") is None:
+        source = row.get("sourceAttributes") or ""
+        if entry["needle"] in source and (not entry["values"] or any(v in source.lower() for v in entry["values"])):
             return True
-        return entry["needle"] in text and (not entry["values"] or any(v in text.lower() for v in entry["values"]))
+        if entry["needle"] in (row.get("extractedAttributes") or ""):
+            return True
+        return entry["chunk"] is not None and not _stamp_shown_current(row, entry["chunk"])
 
     async def get_record_query_candidates(self, org_id: str, **kw: Any) -> RecordCandidates:  # noqa: ANN401
         pushed = kw["pushdown"]
@@ -103,8 +119,8 @@ class FakeProvider:
         rows = [r for r in self.rows if r["connectorId"] in kw["connector_ids"]]
         for entry in pushed.get("attributes", []):
             rows = [r for r in rows if self._kept(r, entry)]
-        for needles in pushed.get("any_attributes", []):
-            rows = [r for r in rows if any(self._kept(r, {"needle": n, "values": []}) for n in needles)]
+        for branches in pushed.get("any_attributes", []):
+            rows = [r for r in rows if any(self._kept(r, entry) for entry in branches)]
         rows.sort(key=lambda r: (-r["updatedAt"], r["_key"]))
         capped = len(rows) > kw["scan_cap"]
         return RecordCandidates([CandidateKey(r["_key"], r["updatedAt"]) for r in rows[: kw["scan_cap"]]], capped=capped)
@@ -326,11 +342,51 @@ def test_a_condition_that_must_hold_prunes_by_its_key_and_ascii_values_only() ->
                                {"field": TEAMS, "in": ["Équipe"]}, {"field": SHIP, "missing": True},
                                {"field": SHIP, "missing": False}]), _binding(*DEFS))
     assert pushed["attributes"] == [
-        {"needle": f'"{SEVERITY}":', "values": ["critical", "high"]},
-        {"needle": f'"{POINTS}":', "values": []},
-        {"needle": f'"{TEAMS}":', "values": []},
-        {"needle": f'"{SHIP}":', "values": []},
+        {"needle": f'"{SEVERITY}":', "values": ["critical", "high"], "chunk": 1},
+        {"needle": f'"{POINTS}":', "values": [], "chunk": 1},
+        {"needle": f'"{TEAMS}":', "values": [], "chunk": 1},
+        {"needle": f'"{SHIP}":', "values": [], "chunk": 1},
     ]
+
+
+def test_a_pushed_key_carries_its_stored_chunk_and_one_with_no_connector_value_none() -> None:
+    placed = _definition(SEVERITY, "Severity", AttributeType.KEYWORD, values_chunk=3)
+    extracted = _definition(POINTS, "Story points", AttributeType.NUMBER, claim_methods=(ClaimMethod.EXTRACTED,))
+    binding = attr.AttributeBinding({SEVERITY: placed, POINTS: extracted}, frozenset({SEVERITY, POINTS}))
+    pushed = pushdown(q(where=[{"field": SEVERITY, "in": ["High"]}, {"field": POINTS, "from": 1},
+                               {"any_of": [{"field": SEVERITY, "missing": False}, {"field": POINTS, "from": 1}]}]),
+                      binding)
+    assert [a["chunk"] for a in pushed["attributes"]] == [3, None]
+    assert pushed["any_attributes"] == [[{"needle": f'"{POINTS}":', "values": [], "chunk": None},
+                                         {"needle": f'"{SEVERITY}":', "values": [], "chunk": 3}]]
+    assert "attributes" not in pushdown(q(where=[{"field": SEVERITY, "in": ["High"]}]))  # nothing bound: no prune
+
+
+def test_the_stamp_fragments_needle_is_in_the_stored_map_exactly_when_the_stamp_equals_the_version() -> None:
+    def shown(stamps: dict[str, Any], chunk: int = 1, version: object = 100) -> bool:
+        return any(n in (encode_map(stamps) or "") for n in stamp_needles(chunk, version))
+
+    assert shown({"1": 100}) and shown({"1": 100, "2": 7}) and shown({"0": 5, "1": 100})
+    assert not shown({"1": 1000}) and not shown({"11": 100}) and not shown({"1": 100.0}) and not shown({"2": 100})
+    assert not shown({"1": 10}) and not shown({"1": 99})
+    assert stamp_prefix(1) in (encode_map({"1": 3}) or "") and stamp_prefix(1) not in (encode_map({"11": 3}) or "")
+
+
+@pytest.mark.parametrize(("stamps", "version", "kept"), [
+    ({"1": 50}, 100, True),  # read before the last change, holds another value
+    ({"2": 100}, 100, True),  # chunk 1 never read
+    ({"1": 100}, 100, False),  # current: a known miss
+    ({"1": 200}, 100, True),  # a stamp above the version is not shown equal: kept, never wrongly dropped
+])
+def test_the_prune_drops_a_record_only_when_its_miss_is_proven(stamps: dict[str, Any], version: int,
+                                                               kept: bool) -> None:
+    row = _row(1, {SEVERITY: "Low"})
+    row["sourceVersion"], row["valuesAsOf"] = version, encode_map(stamps)
+    entry = pushdown(q(where=[{"field": SEVERITY, "in": ["High"]}]), _binding(SEVERITY))["attributes"][0]
+    assert FakeProvider([])._kept(row, entry) is kept
+    draft = _row(2, None, extracted={"x@1": {SEVERITY: [{"v": "Low", "r": "draft"}]}})
+    draft["sourceVersion"], draft["valuesAsOf"] = 100, encode_map({"1": 100})
+    assert FakeProvider([])._kept(draft, entry)  # the extracted claims name the key: the evaluator judges them
 
 
 def test_a_nested_or_negated_attribute_condition_prunes_nothing() -> None:

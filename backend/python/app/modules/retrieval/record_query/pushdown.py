@@ -24,6 +24,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, TypedDict
 
 from app.modules.attributes.canonical import Case, keyword_set
+from app.modules.attributes.definition import ClaimMethod
 from app.modules.retrieval.record_fields import field, role_edges
 from app.modules.retrieval.record_query.model import (
     AnyOf,
@@ -61,7 +62,8 @@ class PushedList(TypedDict):
 
 class PushedAttribute(TypedDict):
     needle: str  # the key as a claim map's text holds it: '"<key>":'
-    values: list[str]  # lower case; the claim map's text holds one of them (empty: any value)
+    values: list[str]  # lower case; the source claim map's text holds one of them (empty: any value)
+    chunk: int | None  # the values chunk whose stamp decides the key's connector value; None: no connector value
 
 
 class PushedWalk(TypedDict):
@@ -112,16 +114,17 @@ class Pushdown(TypedDict, total=False):
       put it in the evaluator's canonical form (NFC, Unicode case mapping).
     - ``walk``: only the records walked from ``ids`` (``extensions.Walk``)
       are candidates; the provider returns the walk's edges with them.
-    - ``attributes``: a record whose claim maps (``sourceAttributes``,
-      ``extractedAttributes``, compared as stored text) do not hold ``needle``,
-      or hold none of ``values`` (lower case), is dropped; a record whose
-      values were never read (``sourceVersion`` set, no ``valuesAsOf``) stays,
-      for the evaluator to count unknown. A prune of known misses for an
-      attribute condition that must hold: the evaluator decides every record
-      kept.
-    - ``any_attributes``: each entry is a list of needles, any of which the
-      claim maps must hold (an ``any_of`` of attribute conditions that each
-      need their key); a record whose values were never read stays.
+    - ``attributes``: a record is dropped only when the evaluator's verdict
+      for it is provably false: its ``sourceAttributes`` text does not hold
+      ``needle`` with one of ``values`` (lower case), its
+      ``extractedAttributes`` text does not name the key (drafts and
+      rejections are the evaluator's to judge), and, when ``chunk`` is set,
+      the stored text shows its stamp of that chunk equals its
+      ``sourceVersion`` (``stamp_current``). Every other record stays, for
+      the evaluator to decide or count unknown.
+    - ``any_attributes``: each entry is a list of key-only
+      ``PushedAttribute``, any of which must keep the record by the same rule
+      (an ``any_of`` of attribute conditions that each need their key).
     """
 
     sources: list[str]
@@ -138,7 +141,7 @@ class Pushdown(TypedDict, total=False):
     lists: list[PushedList]
     walk: PushedWalk
     attributes: list[PushedAttribute]
-    any_attributes: list[list[str]]
+    any_attributes: list[list[PushedAttribute]]
     facts: PushedFacts
 
 
@@ -198,22 +201,25 @@ def _push_attribute(cond: FieldCondition, out: dict[str, Any], attributes: Attri
         return
     if attributes is None or not attributes.answers(cond.field):
         return
+    d = attributes.definitions[cond.field]
     out.setdefault("attributes", []).append(PushedAttribute(
         needle=f'"{cond.field}":', values=_value_needles(cond.in_) if cond.in_ is not None else [],
+        chunk=attributes.chunk(cond.field) if ClaimMethod.CONNECTOR in d.claim_methods else None,
     ))
 
 
 def _push_any_attribute(cond: AnyOf, out: dict[str, Any], attributes: AttributeBinding | None) -> None:
     """An ``any_of`` whose every branch needs its key: a record holding none of the keys matches no branch."""
-    needles: list[str] = []
+    branches: dict[str, PushedAttribute] = {}
     for part in cond.any_of:
         own: dict[str, Any] = {}
         if isinstance(part, FieldCondition) and part.attribute:
             _push_attribute(part, own, attributes)
         if not own.get("attributes"):
             return
-        needles.append(own["attributes"][0]["needle"])
-    out.setdefault("any_attributes", []).append(sorted(set(needles)))
+        pushed: PushedAttribute = own["attributes"][0]
+        branches[pushed["needle"]] = PushedAttribute(needle=pushed["needle"], values=[], chunk=pushed["chunk"])
+    out.setdefault("any_attributes", []).append([branches[n] for n in sorted(branches)])
 
 
 def _push(cond: object, out: dict[str, Any], attributes: AttributeBinding | None) -> None:

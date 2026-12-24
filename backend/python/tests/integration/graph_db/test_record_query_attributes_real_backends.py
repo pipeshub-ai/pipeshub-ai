@@ -35,6 +35,7 @@ from app.modules.attributes.definition import (
     AttributeDefinition,
     AttributeType,
     Cardinality,
+    ClaimMethod,
 )
 from app.modules.retrieval.entity_permissions import AdmittedIds, EntityAccessContext
 from app.modules.retrieval.record_query import attributes as attr
@@ -129,12 +130,15 @@ DEFS: dict[str, tuple[str, AttributeType, Cardinality]] = {
 }
 
 
-def _binding(g: Graph, *field_ids: str) -> attr.AttributeBinding:
+def _binding(g: Graph, *field_ids: str, extracted: tuple[str, ...] = ()) -> attr.AttributeBinding:
+    """``extracted``: the keys that also take an extractor's value."""
     defs = {}
     for f in field_ids:
         label, kind, cardinality = DEFS[f]
+        methods = (ClaimMethod.CONNECTOR, ClaimMethod.EXTRACTED) if f in extracted else (ClaimMethod.CONNECTOR,)
         defs[g.key(f)] = AttributeDefinition(key=g.key(f), label=label, type=kind, connector_name="JIRA",
-                                             connector_id=g.apps["jira"], cardinality=cardinality)
+                                             connector_id=g.apps["jira"], cardinality=cardinality,
+                                             claim_methods=methods)
     # Every key indexed, as the coverage document of a finished values pass says.
     return attr.AttributeBinding(defs, frozenset(defs))
 
@@ -283,23 +287,88 @@ async def test_the_scan_keeps_only_holders_of_the_key_and_records_never_read(see
     g = seeded
     query = RecordQuery.model_validate({"where": [{"field": g.key(SEV), "in": ["high"]}]})
     found = await g.graph.get_record_query_candidates(
-        g.org, connector_ids=[g.apps["jira"]], pushdown=pushdown(query), scan_cap=100, timeout_seconds=30,
+        g.org, connector_ids=[g.apps["jira"]], pushdown=pushdown(query, _binding(g, SEV)), scan_cap=100,
+        timeout_seconds=30,
     )
     # Every Jira holder of a value whose text holds "high", in any case; c holds Low; f holds nothing; h was never read.
     assert {k.id for k in found.keys} == {g.rid(n) for n in "abdeghi"}
 
 
-async def test_the_scan_keeps_holders_of_any_of_several_keys_and_records_never_read(seeded: Graph) -> None:
+async def test_the_scan_keeps_holders_of_any_of_several_keys_and_records_not_read_since_they_changed(
+    seeded: Graph,
+) -> None:
     g = seeded
     query = RecordQuery.model_validate({"where": [{"any_of": [
         {"field": g.key(TEAMS), "missing": False}, {"field": g.key(SHIP), "missing": False}]}]})
-    pushed = pushdown(query)
-    assert pushed["any_attributes"] == [sorted([f'"{g.key(TEAMS)}":', f'"{g.key(SHIP)}":'])]
+    pushed = pushdown(query, _binding(g, TEAMS, SHIP))
+    assert pushed["any_attributes"] == [[{"needle": n, "values": [], "chunk": 1}
+                                         for n in sorted([f'"{g.key(TEAMS)}":', f'"{g.key(SHIP)}":'])]]
     found = await g.graph.get_record_query_candidates(
         g.org, connector_ids=[g.apps["jira"]], pushdown=pushed, scan_cap=100, timeout_seconds=30,
     )
-    # a and c hold Teams, nobody holds Ship date, h was never read.
-    assert {k.id for k in found.keys} == {g.rid(n) for n in "ach"}
+    # a and c hold Teams, nobody holds Ship date, d's values are stale and h's were never read.
+    assert {k.id for k in found.keys} == {g.rid(n) for n in "acdh"}
+
+
+async def _candidates(g: Graph, query: RecordQuery, binding: attr.AttributeBinding) -> set[str]:
+    found = await g.graph.get_record_query_candidates(
+        g.org, connector_ids=[g.apps["jira"]], pushdown=pushdown(query, binding), scan_cap=100, timeout_seconds=30,
+    )
+    return {k.id for k in found.keys}
+
+
+async def _not_shown_current(g: Graph) -> None:
+    """Records whose stored text does not show their chunk-1 stamp equals their source version, none holding High:
+    a (current, no source value, a draft extraction of another value), b (only chunk 2 read), c (stale, holds Low), f
+    (stale, holds nothing)."""
+    draft = {"x@1": {g.key(SEV): [{"v": "Low", "c": 0.9, "x": "x@1", "r": "draft", "cr": ""}]}}
+    await _set_claims(g, g.rid("a"), {"sourceVersion": 100, "valuesAsOf": json.dumps({"1": 100}),
+                                      "sourceAttributes": None, "extractedAttributes": json.dumps(draft)})
+    await _set_claims(g, g.rid("b"), {"sourceVersion": 100, "valuesAsOf": json.dumps({"2": 100}),
+                                      "sourceAttributes": json.dumps({g.key(SEV): "Low"})})
+    await _set_claims(g, g.rid("c"), {"sourceVersion": 200, "valuesAsOf": json.dumps({"1": 100}),
+                                      "sourceAttributes": json.dumps({g.key(SEV): "Low"})})
+    await _set_claims(g, g.rid("f"), {"sourceVersion": 200, "valuesAsOf": json.dumps({"1": 100})})
+
+
+@pytest.mark.parametrize("form", ["in", "any_of"])
+async def test_a_record_the_store_cannot_show_current_reaches_the_evaluator_and_counts_unknown(
+    seeded: Graph, form: str,
+) -> None:
+    g = seeded
+    await _not_shown_current(g)
+    high = {"field": g.key(SEV), "in": ["High"]}
+    cond = high if form == "in" else {"any_of": [high, {"field": g.key(PTS), "from": 1000}]}
+    query, binding, result = await _run_bound(g, {"where": [cond], "limit": 50},
+                                              _binding(g, SEV, PTS, extracted=(SEV,)))
+    assert {g.rid(n) for n in "abcf"} <= await _candidates(g, query, binding)
+    # g and i hold High; a, b, c, f and the stale d and unread h could hold it: unknown, never a miss.
+    assert {r["record_id"] for r in result.rows} == {g.rid(n) for n in "gi"} == await _reference(g, query, binding)
+    assert result.total == 2
+    if form == "in":
+        assert result.unknown == {g.key(SEV): 6}
+
+
+async def test_a_current_record_that_holds_another_value_is_still_pruned(seeded: Graph) -> None:
+    g = seeded
+    # c's chunk-1 stamp equals its version, with another chunk after it in the stored map: a known miss.
+    await _set_claims(g, g.rid("c"), {"sourceVersion": 100, "valuesAsOf": json.dumps({"1": 100, "2": 50}),
+                                      "sourceAttributes": json.dumps({g.key(SEV): "Low"})})
+    binding = _binding(g, SEV)
+    found = await _candidates(g, RecordQuery.model_validate({"where": [{"field": g.key(SEV), "in": ["High"]}]}),
+                              binding)
+    assert g.rid("c") not in found and g.rid("g") in found
+    either = RecordQuery.model_validate({"where": [{"any_of": [{"field": g.key(TEAMS), "missing": False},
+                                                               {"field": g.key(SHIP), "missing": False}]}]})
+    # c no longer holds Teams, and its stamp is current: it holds neither key.
+    assert g.rid("c") not in await _candidates(g, either, _binding(g, TEAMS, SHIP))
+
+
+async def _run_bound(g: Graph, raw: dict[str, Any], binding: attr.AttributeBinding) -> Any:  # noqa: ANN401
+    query = RecordQuery.model_validate(raw)
+    result = await run_record_query(g.graph, _context(g), query, attributes=binding, anchor=TimeAnchor(NOW),
+                                    window=3, people_and_companies=True)
+    return query, binding, result
 
 
 async def test_numbers_lists_missing_and_the_rows_shown(seeded: Graph) -> None:
@@ -371,8 +440,10 @@ async def test_a_holder_probe_reads_past_hidden_holders_to_a_readable_one_and_en
     await _set_claims(g, g.rid("e"), g.stored(Spec("HIGH", None, {SEV: "High", PTS: 13, ESC: "Tier 2",
                                                                  ONLY_HIDDEN: "x"})))
     await _set_claims(g, g.rid("i"), g.stored(Spec("HIGH", None, {SEV: "High", ESC: "Tier 1"})))
-    # h's values read and empty: a record never read could hold any key, and would answer the probe first.
+    # d's and h's values read at their version: a record not read since it changed could hold any key, and would answer
+    # the probe first.
     await _set_claims(g, g.rid("h"), {"valuesAsOf": json.dumps({"1": 100})})
+    await _set_claims(g, g.rid("d"), {"valuesAsOf": json.dumps({"1": 100})})
 
     async def probe(field_id: str, *, until_deadline: bool) -> Any:  # noqa: ANN401
         query = RecordQuery.model_validate({"where": [{"field": g.key(field_id), "missing": False}], "limit": 0})

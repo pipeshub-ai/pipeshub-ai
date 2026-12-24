@@ -173,7 +173,8 @@ async def test_a_key_used_against_its_type_is_refused_after_one_holder_probe_and
     ok, text = await _find(world, where=[{"field": SEVERITY, "from": 3}])
     assert not ok and '"in"' in text
     # The probe alone: one capped read for a holder of the key, never the query itself.
-    assert [p["attributes"] for p in world["provider"].pushed] == [[{"needle": f'"{SEVERITY}":', "values": []}]]
+    assert [p["attributes"] for p in world["provider"].pushed] == [
+        [{"needle": f'"{SEVERITY}":', "values": [], "chunk": 1}]]
 
 
 NONEXISTENT = f"{JIRA}/customfield_404"
