@@ -5286,7 +5286,7 @@
           },
           "access_limit_kept": {
             "title": "Přístup se nepodařilo obnovit",
-            "message": "Přístup k obsahu tohoto konektoru zůstává omezený. Obsah zde může otevřít jen jeho tvůrce, a to jen ten, který už mohl otevřít dříve. Poslední úplná synchronizace nenačetla ze zdroje všechen obsah a přístupy. Spusťte úplnou synchronizaci znovu. Pokud se tato zpráva vrátí, zkontrolujte, zda účet konektoru může číst vše, co synchronizuje, včetně skupin a rolí."
+            "message": "Přístup k obsahu tohoto konektoru zůstává omezený. Někteří lidé zde možná neotevřou obsah, který mohou otevřít ve zdroji. Poslední úplná synchronizace nenačetla ze zdroje všechen obsah a přístupy. Spusťte úplnou synchronizaci znovu. Pokud se tato zpráva vrátí, zkontrolujte, zda účet konektoru může číst vše, co synchronizuje, včetně skupin a rolí."
           },
           "folder_filter_unmatched": {
             "title": "Vzor složky nic nenašel",

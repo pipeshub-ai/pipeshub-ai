@@ -5218,7 +5218,7 @@
           },
           "access_limit_kept": {
             "title": "Non è stato possibile ripristinare gli accessi",
-            "message": "L'accesso ai contenuti di questo connettore resta limitato. Solo la persona che l'ha creato può aprirne i contenuti, e solo quelli che poteva già aprire. L'ultima sincronizzazione completa non ha letto tutti i contenuti e gli accessi dalla fonte. Esegui di nuovo una sincronizzazione completa. Se questo messaggio ricompare, verifica che l'account del connettore possa leggere tutto ciò che sincronizza, inclusi gruppi e ruoli."
+            "message": "L'accesso ai contenuti di questo connettore resta limitato. Alcune persone potrebbero non riuscire ad aprire qui contenuti che possono aprire nella fonte. L'ultima sincronizzazione completa non ha letto tutti i contenuti e gli accessi dalla fonte. Esegui di nuovo una sincronizzazione completa. Se questo messaggio ricompare, verifica che l'account del connettore possa leggere tutto ciò che sincronizza, inclusi gruppi e ruoli."
           },
           "folder_filter_unmatched": {
             "title": "Il pattern di cartella non corrisponde a nulla",

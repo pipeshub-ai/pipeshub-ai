@@ -72148,8 +72148,9 @@ paths:
         A team connector in per-user mode shows each user only what the source returns to that
         user's own account. This returns whether the caller has connected their account, without
         the credential. A member of the connector's organization may call it, unless the
-        connector's access limit keeps them out. A connector that does not exist, belongs to
-        another organization, is not in per-user mode, or is limited to others gets the same `404`.
+        connector's access limit keeps them out; an organization admin may call it whatever the
+        limit. A connector that does not exist, belongs to another organization, is not in per-user
+        mode, or is limited to others (for a caller who is not an admin) gets the same `404`.
       operationId: getMyConnectorConnection
       security:
         - bearerAuth: []

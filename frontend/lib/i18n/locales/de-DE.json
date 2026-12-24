@@ -5036,7 +5036,7 @@
           },
           "access_limit_kept": {
             "title": "Zugriff konnte nicht wiederhergestellt werden",
-            "message": "Der Zugriff auf die Inhalte dieses Connectors bleibt eingeschränkt. Nur die Person, die ihn erstellt hat, kann hier Inhalte öffnen, und nur solche, die sie bereits öffnen konnte. Die letzte vollständige Synchronisierung hat nicht alle Inhalte und Zugriffsrechte aus der Quelle gelesen. Starten Sie erneut eine vollständige Synchronisierung. Wenn diese Meldung wieder erscheint, prüfen Sie, ob das Konto des Connectors alles lesen kann, was er synchronisiert, einschließlich Gruppen und Rollen."
+            "message": "Der Zugriff auf die Inhalte dieses Connectors bleibt eingeschränkt. Manche Personen können hier möglicherweise Inhalte nicht öffnen, die sie in der Quelle öffnen können. Die letzte vollständige Synchronisierung hat nicht alle Inhalte und Zugriffsrechte aus der Quelle gelesen. Starten Sie erneut eine vollständige Synchronisierung. Wenn diese Meldung wieder erscheint, prüfen Sie, ob das Konto des Connectors alles lesen kann, was er synchronisiert, einschließlich Gruppen und Rollen."
           },
           "folder_filter_unmatched": {
             "title": "Ordnermuster ohne Treffer",

@@ -1190,6 +1190,8 @@ async def test_erasing_an_org_leaves_a_connector_that_names_another_org_in_place
         await graph.delete_nodes_and_edges([org_id], CollectionNames.ORGS.value)
 
 
+# PostgreSQL keeps each org's connectors and links in the org's own partition, so two orgs cannot link one there.
+@pytest.mark.parametrize("sync", ["neo4j", "arango"], indirect=True)
 @pytest.mark.parametrize("in_graph", [False, True], ids=["connector-deletes", "graph-only"])
 async def test_erasing_an_org_leaves_what_names_no_org_and_another_org_links_too(
     sync: _Sync, in_graph: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
@@ -1197,8 +1199,6 @@ async def test_erasing_an_org_leaves_what_names_no_org_and_another_org_links_too
     """A connector and a collection that name no org, linked by the erased org and another one, stay as they are with all they hold; those
     that only the erased org links go, also when a pass that stopped part way had removed their link."""
     graph, org_id, now = sync.graph, sync.org_id, sync.now
-    if type(graph).__module__.startswith("app.services.graph_db.postgres"):
-        pytest.skip("PostgreSQL keeps each org's connectors and links in the org's own partition: two orgs cannot link one")
     run, kb, slack = uuid.uuid4().hex[:10], Connectors.KNOWLEDGE_BASE.value, Connectors.SLACK_WORKSPACE.value
     other = f"org-other-{run}"
     apps, orgs, links = CollectionNames.APPS.value, CollectionNames.ORGS.value, CollectionNames.ORG_APP_RELATION.value

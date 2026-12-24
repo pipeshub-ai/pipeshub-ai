@@ -2397,19 +2397,28 @@ class DataSourceEntitiesProcessor:
         self.__dict__.setdefault("_known_limited", set()).discard(connector_id)
         return True
 
-    async def _unlicensed(self, connector_id: str | None, read: dict[str, Any] | None = None) -> bool:
+    async def _unlicensed(
+        self, connector_id: str | None, read: dict[str, Any] | None = None, *, tx_store: TransactionStore | None = None,
+    ) -> bool:
         """True when this connector may not copy access from its source: the connector is company-wide and not a
         storage or database connector (``permission_sync_gate``), and the install has no licence for it. The licence is
         read only for such a connector. A failed read of the licence or the app raises. A processor not yet initialized
-        has no licence to read and changes nothing. The app document, when read here, is put in ``read["app"]``."""
+        has no licence to read and changes nothing. The app document, when read here, is put in ``read["app"]``.
+        A caller with an open transaction gives its ``tx_store``: the app is read on that connection, not on a second one."""
         if not connector_id or not self.__dict__.get("_reads_licence"):
             return False
         apps = self.__dict__.setdefault("_gated_apps", {})
         if connector_id not in apps:
             # Scope and type never change, so one read per connector.
-            app = await self.data_store_provider.graph_provider.get_document(
-                connector_id, CollectionNames.APPS.value, raise_on_error=True,
-            )
+            if tx_store is not None:
+                found = await tx_store.get_nodes_by_field_in(
+                    CollectionNames.APPS.value, "_key", [connector_id], raise_on_error=True,
+                )
+                app = found[0] if found else None
+            else:
+                app = await self.data_store_provider.graph_provider.get_document(
+                    connector_id, CollectionNames.APPS.value, raise_on_error=True,
+                )
             if read is not None:
                 read["app"] = app
             apps[connector_id] = _gated(app)
@@ -2727,7 +2736,7 @@ class DataSourceEntitiesProcessor:
         only one whose deleted parent added nothing of its own inherits
         (``access_from_above``): whoever reads the new parent read it already.
         """
-        licensed = not any(o.get("inherits") for o in orphans) or not await self._unlicensed(connector_id)
+        licensed = not any(o.get("inherits") for o in orphans) or not await self._unlicensed(connector_id, tx_store=tx_store)
         under_a_record: list[dict] = []
         for orphan in orphans:
             record_id = orphan.get("record_id")
@@ -2792,6 +2801,7 @@ class DataSourceEntitiesProcessor:
             return False
         return await tx_store.get_edge(
             doc.get("_key") or doc.get("id"), CollectionNames.RECORDS.value, *target, CollectionNames.INHERIT_PERMISSIONS.value,
+            raise_on_error=True,
         ) is not None
 
     async def _cut_from_parent(
@@ -2802,12 +2812,13 @@ class DataSourceEntitiesProcessor:
         ``keep_listed``, the hierarchy edge from it.
 
         Returns the entry ``_reparent_orphans`` takes, or None when the record has
-        neither ``new_parent``, a group nor ``app_id`` to fall back to.
+        neither ``new_parent``, a group nor ``app_id`` to fall back to. A failed read
+        raises: taken for "did not inherit", it would leave the record without its readers.
         """
         inherits = await tx_store.get_edge(
             record_id, CollectionNames.RECORDS.value,
             parent_id, CollectionNames.RECORDS.value,
-            CollectionNames.INHERIT_PERMISSIONS.value,
+            CollectionNames.INHERIT_PERMISSIONS.value, raise_on_error=True,
         ) is not None
         if not keep_listed:
             await tx_store.delete_edge(
@@ -2844,7 +2855,7 @@ class DataSourceEntitiesProcessor:
             return []
         new_parent = await self._record_above(tx_store, connector_id, deleted_doc.get("externalParentId"))
         # Read before the edges go; only an unlicensed connector asks (``_reparent_orphans``).
-        from_above = await self._unlicensed(connector_id) and await self._access_from_above(
+        from_above = await self._unlicensed(connector_id, tx_store=tx_store) and await self._access_from_above(
             tx_store, {**deleted_doc, "_key": deleted_record_id}, new_parent,
         )
 
@@ -5295,7 +5306,7 @@ class DataSourceEntitiesProcessor:
                         )
                         for edge in inheriting:
                             child_id = _edge_source_record_id(edge)
-                            if child_id and child_id != old_record.id and not await self._unlicensed(new_record.connector_id):
+                            if child_id and child_id != old_record.id and not await self._unlicensed(new_record.connector_id, tx_store=tx_store):
                                 await tx_store.create_inherit_permissions_relation_record(
                                     child_id, old_record.id
                                 )
@@ -5865,7 +5876,7 @@ class DataSourceEntitiesProcessor:
             above: dict[str, Record | None] = {}
             from_above: dict[str, bool] = {}
             for record_id in record_ids:
-                doc = await tx_store.get_record_by_key(record_id) or {}
+                doc = await tx_store.get_record_by_key(record_id, raise_on_error=True) or {}
                 connector_id = doc.get("connectorId")
                 parent_external_id = doc.get("externalParentId")
                 if not connector_id or not parent_external_id:
@@ -5879,8 +5890,8 @@ class DataSourceEntitiesProcessor:
                     above[parent.id] = await self._record_above(
                         tx_store, connector_id, parent.parent_external_record_id
                     )
-                    from_above[parent.id] = await self._unlicensed(connector_id) and await self._access_from_above(
-                        tx_store, await tx_store.get_record_by_key(parent.id) or {}, above[parent.id],
+                    from_above[parent.id] = await self._unlicensed(connector_id, tx_store=tx_store) and await self._access_from_above(
+                        tx_store, await tx_store.get_record_by_key(parent.id, raise_on_error=True) or {}, above[parent.id],
                     )
                 orphan = await self._cut_from_parent(
                     tx_store, record_id, doc.get("recordGroupId"), parent.id, new_parent=above[parent.id]
@@ -5973,7 +5984,7 @@ class DataSourceEntitiesProcessor:
         root_of_child: dict[str, str] = {}
         above_root: dict[str, Record | None] = {}
         for root_id in record_ids:
-            doc = await tx_store.get_record_by_key(root_id) or {}
+            doc = await tx_store.get_record_by_key(root_id, raise_on_error=True) or {}
             external_id = doc.get("externalRecordId")
             if not external_id:
                 continue
@@ -5994,11 +6005,11 @@ class DataSourceEntitiesProcessor:
     ) -> dict[str, str | None]:
         """Of the roots a delete takes, those ``_access_from_above`` holds for, with their group. Read before the delete,
         and only for an unlicensed connector: no other asks (``_reparent_orphans``)."""
-        if not above_root or not await self._unlicensed(connector_id):
+        if not above_root or not await self._unlicensed(connector_id, tx_store=tx_store):
             return {}
         out: dict[str, str | None] = {}
         for root_id, above in above_root.items():
-            doc = await tx_store.get_record_by_key(root_id) or {}
+            doc = await tx_store.get_record_by_key(root_id, raise_on_error=True) or {}
             if doc and await self._access_from_above(tx_store, {**doc, "_key": root_id}, above):
                 out[root_id] = doc.get("recordGroupId")
         return out
@@ -6066,7 +6077,9 @@ class DataSourceEntitiesProcessor:
                     not parent.get("isPlaceholder", False)
                     and bool(group_id) and bool(parent_group_id) and parent_group_id != group_id
                 )
-                if inherited and not other_group and not await self._unlicensed(parent.get("connectorId")):
+                if inherited and not other_group and not await self._unlicensed(
+                    parent.get("connectorId"), tx_store=tx_store,
+                ):
                     await tx_store.create_inherit_permissions_relation_record(record_id, parent_record_id)
 
     @retry_on_deadlock()

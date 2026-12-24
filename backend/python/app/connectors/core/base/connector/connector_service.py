@@ -130,8 +130,8 @@ def access_limit_kept_item() -> dict[str, object]:
         code="access_limit_kept",
         title="Access could not be brought back",
         message=(
-            "Access to this connector's content stays limited. Only its creator can open content here, and only what they "
-            "could already open. The last full sync did not read all content and access from the source. Run a full sync "
+            "Access to this connector's content stays limited. Some people may not be able to open content here that they "
+            "can open in the source. The last full sync did not read all content and access from the source. Run a full sync "
             "again. If this message comes back, check that the connector's account can read everything it syncs, including "
             "groups and roles."
         ),

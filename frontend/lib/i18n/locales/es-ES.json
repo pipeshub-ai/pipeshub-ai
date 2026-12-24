@@ -5092,7 +5092,7 @@
           },
           "access_limit_kept": {
             "title": "No se pudo restaurar el acceso",
-            "message": "El acceso al contenido de este conector sigue limitado. Solo la persona que lo creó puede abrir contenido aquí, y solo el que ya podía abrir. La última sincronización completa no leyó todo el contenido y los accesos de la fuente. Ejecuta de nuevo una sincronización completa. Si este mensaje vuelve a aparecer, comprueba que la cuenta del conector pueda leer todo lo que sincroniza, incluidos grupos y roles."
+            "message": "El acceso al contenido de este conector sigue limitado. Es posible que algunas personas no puedan abrir aquí contenido que sí pueden abrir en la fuente. La última sincronización completa no leyó todo el contenido y los accesos de la fuente. Ejecuta de nuevo una sincronización completa. Si este mensaje vuelve a aparecer, comprueba que la cuenta del conector pueda leer todo lo que sincroniza, incluidos grupos y roles."
           },
           "folder_filter_unmatched": {
             "title": "El patrón de carpeta no coincidió con nada",
