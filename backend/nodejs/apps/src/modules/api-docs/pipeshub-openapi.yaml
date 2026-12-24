@@ -61937,12 +61937,16 @@ paths:
             Internal server error, for example when an artifact of the conversation could not
             be copied into the fork (`Could not copy <n> artifact(s) into the fork`); no fork is
             created then.
+
+            A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '503':
           description: |
             The caller's access to an answer the copy would take could not be checked;
             nothing was copied, and trying again in a moment may succeed
-
-            A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
           content:
             application/json:
               schema:
@@ -68197,12 +68201,16 @@ paths:
             Internal server error, for example when an artifact of the conversation could not
             be copied into the fork (`Could not copy <n> artifact(s) into the fork`); no fork is
             created then.
+
+            A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '503':
           description: |
             The caller's access to an answer the copy would take could not be checked;
             nothing was copied, and trying again in a moment may succeed
-
-            A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
           content:
             application/json:
               schema:
