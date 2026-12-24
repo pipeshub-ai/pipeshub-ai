@@ -1136,8 +1136,8 @@ export function describeConversationContract(fx: ConversationFixture): void {
       const stored = async () => (await repo.listAttachmentsAndCitedRecords(s._id)).at(-1)!;
       expect(await stored()).to.not.have.property('filesPutBy');
       await repo.updateUserQueryContent(question!._id, org, s._id, 'edited', { attachments: ['r1', 'r2'].map((recordId) => ({ recordId, recordName: 'f' })), putBy: editor });
-      expect((await stored()).filesPutBy).to.deep.include({ recordId: 'r2', userId: editor });
-      expect((await stored()).filesPutBy!.find((f) => f.recordId === 'r1')?.userId).to.equal(user);
+      // Only the added file is noted: one without a note counts for the question's author.
+      expect((await stored()).filesPutBy!.map(({ recordId, userId }) => ({ recordId, userId }))).to.deep.equal([{ recordId: 'r2', userId: editor }]);
       expect((await repo.listMessages(s._id, { orgId: org })).pop()!.dto).to.not.have.property('filesPutBy');
     });
 
