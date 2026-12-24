@@ -108,6 +108,7 @@ from app.connectors.core.registry.folder_id_scope import (
     scope_applied,
 )
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
+from app.connectors.core.sync.run_context import log_sync_finished, note_unread_parts
 from app.connectors.core.sync.sync_coordinator import process_identity
 from app.connectors.sources.atlassian.core.people import (
     WITHDRAW_CONFIRMATIONS,
@@ -657,6 +658,11 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
     _sign_in_refused: bool = False
     # Box refused the stored stream position in this run's incremental read: a walk follows in the same run.
     _stream_gap: bool = False
+    # What this run left unread besides what ``_read_complete`` says (``_note_unread``): the event stream not read to its
+    # end, a walk not finished, and the accounts whose own read was cut short, kept apart from the run's flag.
+    _stream_unread: bool = False
+    _walk_unfinished: bool = False
+    _accounts_unread: frozenset = frozenset()
     _walk_reasons: frozenset = frozenset()
     _walk_after_gap: bool = False
     _seers_raised: bool = False
@@ -1095,6 +1101,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         self._kept_unread_this_run = False
         # Box refused the stored stream position in this run's incremental read: a walk follows in the same run.
         self._stream_gap = False
+        self._stream_unread, self._walk_unfinished, self._accounts_unread = False, False, frozenset()
         # An event owed a user's root a read (a group joined, a share of something not stored): read in this run.
         self._seers_raised = False
         self._seen = {}
@@ -1107,6 +1114,13 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         self._folder_scope_used = None
         if self.data_source is not None:
             self.data_source.start_run()
+
+    def _note_unread(self) -> None:
+        """At a run's end, count what it left unread, so it ends ``partial`` whichever path it took: the platform asks
+        ``full_sync_coverage`` only of its own full syncs. One changed item Box would not return is not counted: its mark
+        is kept and read again. Nothing counted here is lost: the stream position, the walk or the account stays owed."""
+        run_unread = not self._read_complete or self._sign_in_refused or self._stream_unread or self._walk_unfinished
+        note_unread_parts(int(run_unread) + len(self._accounts_unread))
 
     async def _stopped_by_refused_sign_in(self) -> bool:
         """True, after the one reconnect notice, once Box has refused the app's sign-in in this run."""
@@ -2311,6 +2325,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         except Exception as e:
             # Nobody is restored this run: none of them holds its drive grant yet, so the next run restores them.
             error_class.log_skipped_failure(self.logger, "box.account_restore.users_read_failed", e, include_error_text=False)
+            self._accounts_unread |= {u.source_user_id for u in returning}
             return
         walked = {u.source_user_id for u in returning if u.email and u.email.lower() in active and self._may_act_as(u.source_user_id)}
         run_complete = self._read_complete
@@ -2320,6 +2335,8 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                 try:
                     groups = await self._drive_groups(user)
                     if groups is None:
+                        if not self._read_complete:
+                            self._accounts_unread |= {user.source_user_id}
                         continue
                     # None keeps the stored grants: a withdrawn account has none left on them.
                     await self.data_entities_processor.on_new_record_groups([(g, None) for g in groups])
@@ -2334,6 +2351,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                     error_class.log_skipped_failure(
                         self.logger, "box.account_restore.failed", e, include_error_text=False, source_user_id=user.source_user_id,
                     )
+                self._accounts_unread |= {user.source_user_id}
                 self.logger.warning(
                     "The read restoring a Box account linked anew was cut short; the next run restores it again",
                     extra={"source_user_id": user.source_user_id},
@@ -3974,6 +3992,9 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                 ended = True
             finally:
                 await self._place_what_the_run_could_not_vouch_for(ended=ended)
+                if ended:
+                    self._note_unread()
+                    log_sync_finished(self.logger, "Box")
                 await self._withhold_content_hidden_this_run()
 
     async def _place_what_the_run_could_not_vouch_for(self, *, ended: bool) -> None:
@@ -4081,6 +4102,8 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         self._read_complete = True
         self._walk_covered = False
         self._place_unknown = False
+        # A refused stream position leads here in the same run, and this path reads every account again.
+        self._stream_unread, self._accounts_unread = False, frozenset()
         reconciler = EventReconciler(self)
         marks_loaded = await reconciler.load()
         if marks_loaded:
@@ -4171,8 +4194,6 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         await self._write_unplaced()
         await self._finish_walk(walk, checkpoint)
 
-        self.logger.info("✅ [Full Sync] Completed successfully.")
-
     async def raise_seer_marks(self, box_ids: list[str], trigger: str) -> bool:
         """Owe these users a read of their root (an event added them to a group that holds a share, say): the next run
         walks what it shows that the graph does not hold. Whether the store now holds what is owed."""
@@ -4243,7 +4264,11 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                         and self._may_act_as(user.source_user_id)
                     ):
                         marks.pop(user.source_user_id)
+                        self._accounts_unread -= {user.source_user_id}
+                    else:
+                        self._accounts_unread |= {user.source_user_id}
                 except Exception as e:
+                    self._accounts_unread |= {user.source_user_id}
                     error_class.log_skipped_failure(
                         self.logger, "box.seer_marks.walk_failed", e, include_error_text=False,
                         source_user_id=user.source_user_id,
@@ -4399,6 +4424,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         await walk.run()
         walk.report_action_items()
         self._walk_covered = walk.report.walked_every_root
+        self._walk_unfinished = not walk.report.finished
         if walk.report.place_unknown:
             # Items whose stored folder no listing of this run confirmed: where they are now is not known.
             self._place_unknown = True
@@ -4649,6 +4675,9 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         every pending mark is applied once, narrowing ones first, so a mark costs one read a run however many pages
         there are. A page whose marks cannot be stored is not passed. A stale group list (``refresh_complete`` false)
         applies no mark but deletes and revocations: a read written without a group drops that group's grant."""
+        # Until its end is reached below: every return before that leaves changes to the next run.
+        self._stream_unread = True
+        polled = True
         try:
             position = await self._stream_position()
         except Exception as e:
@@ -4680,6 +4709,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                     self._stream_gap = True
                     return
                 self.logger.warning("box.incremental.poll_failed", extra={"status": response.status})
+                polled = False
                 break
             data = self._to_dict(response.data)
             events = data.get('entries') or []
@@ -4722,6 +4752,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                 await self._save_stream_position(Anchor(stream_position, updated_at), reconciler)
             if await self._stopped_by_refused_sign_in():
                 return
+        self._stream_unread = not polled
         reconciler.report()
         self.logger.info(
             "box.incremental.done",
