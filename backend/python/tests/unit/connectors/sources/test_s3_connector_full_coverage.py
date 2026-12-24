@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.config.constants.arangodb import MimeTypes
 from app.connectors.core.registry.connector_builder import ConnectorScope
 from app.connectors.core.registry.folder_scope import listed_record_ids
 from app.connectors.sources.s3.base_connector import (
@@ -380,3 +381,35 @@ class TestS3EmptyPathSegments:
         assert record.external_record_id == "bucket/double//slash.txt"
         assert record.parent_external_record_id == "bucket/double/"
         assert record.record_name == "slash.txt"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("key", "expected"), [
+        ("double/", ("bucket/double", "double", None, "double")),
+        ("double//", ("bucket/double/", "/", "bucket/double", "double/")),
+        ("a//b/", ("bucket/a//b", "b", "bucket/a/", "a//b")),
+    ])
+    async def test_a_folder_marker_is_the_folder_its_key_stands_for(self, s3_connector, key, expected) -> None:
+        # "double/" and the folder "double" that "double//slash.txt" implies are one record,
+        # and "double//" is the folder named "/" inside it, so no two writers disagree.
+        processor = s3_connector.data_entities_processor
+        processor.get_record_by_external_id = AsyncMock(return_value=None)
+        processor.get_record_by_external_revision_id = AsyncMock(return_value=None)
+
+        record, _ = await s3_connector._process_s3_object({"Key": key, "ETag": '"e"', "Size": 0}, "bucket")
+
+        assert (record.external_record_id, record.record_name, record.parent_external_record_id,
+                record.path) == expected
+        assert record.is_file is False
+
+    @pytest.mark.asyncio
+    async def test_a_folder_record_is_not_checked_at_the_source_for_reindex(self, s3_connector) -> None:
+        processor = s3_connector.data_entities_processor
+        processor.reindex_existing_records = AsyncMock()
+        processor.on_new_records = AsyncMock()
+        s3_connector.data_source = MagicMock()
+        s3_connector._check_and_fetch_updated_record = AsyncMock(return_value=None)
+
+        await s3_connector.reindex_records([MagicMock(mime_type=MimeTypes.FOLDER.value)])
+
+        s3_connector._check_and_fetch_updated_record.assert_not_awaited()
+        processor.reindex_existing_records.assert_not_awaited()

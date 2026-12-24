@@ -14,7 +14,9 @@ from app.connectors.core.registry.folder_scope import (
     clean_up_scope,
     folder_path_problems,
     folder_record_name,
+    folders_above,
     listed_record_ids,
+    marker_folder_path,
     remove_records_not_listed,
     remove_records_outside_scope,
 )
@@ -342,7 +344,8 @@ class TestCleanUpScope:
 class TestRemoveRecordsNotListed:
     def test_a_listed_object_keeps_the_folders_above_it(self) -> None:
         assert listed_record_ids("b1", "a/b/c.txt") == {"b1/a", "b1/a/b", "b1/a/b/c.txt"}
-        assert listed_record_ids("b1", "a/b/") == {"b1/a", "b1/a/b", "b1/a/b/"}
+        # A folder marker is the folder it stands for, so "a/b/" keeps the record "a/b" only.
+        assert listed_record_ids("b1", "a/b/") == {"b1/a", "b1/a/b"}
         assert listed_record_ids("b1", "/top.txt") == {"b1/top.txt"}
         assert listed_record_ids("b1", "") == set()
 
@@ -351,7 +354,13 @@ class TestRemoveRecordsNotListed:
         # listing keeps both folders, or the sweep would delete the inner one every run.
         assert listed_record_ids("b1", "double//slash.txt") == {
             "b1/double", "b1/double/", "b1/double//slash.txt"}
-        assert listed_record_ids("b1", "a//b/") == {"b1/a", "b1/a/", "b1/a//b", "b1/a//b/"}
+        assert listed_record_ids("b1", "a//b/") == {"b1/a", "b1/a/", "b1/a//b"}
+        # The marker "a//" stands for the folder "a/", named "/" inside "a".
+        assert listed_record_ids("b1", "a//") == {"b1/a", "b1/a/"}
+
+    def test_a_folder_marker_stands_for_its_key_less_one_slash(self) -> None:
+        assert [marker_folder_path(k) for k in ("a/b/", "a//", "/a/", "a/b")] == ["a/b", "a/", "a", "a/b"]
+        assert [folders_above(p) for p in ("a", "a/", "a//b", "a/b/c")] == [[], ["a"], ["a", "a/"], ["a", "a/b"]]
 
     @pytest.mark.asyncio
     async def test_the_folder_of_an_empty_segment_is_kept_by_the_sweep(self) -> None:

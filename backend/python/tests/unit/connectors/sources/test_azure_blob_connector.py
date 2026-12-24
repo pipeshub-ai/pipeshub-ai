@@ -20,7 +20,7 @@ from app.config.constants.arangodb import (
 from app.connectors.core.base.connector.connector_service import ConnectorInitError
 from app.connectors.core.registry.connector_builder import ConnectorScope
 from app.connectors.core.registry.filters import FilterCollection, FilterOperator
-from app.connectors.core.registry.folder_scope import listed_record_ids
+from app.connectors.core.registry.folder_scope import FolderScope, listed_record_ids
 from app.connectors.sources.azure_blob.connector import (
     AzureBlobConnector,
     AzureBlobDataSourceEntitiesProcessor,
@@ -2955,3 +2955,20 @@ class TestAzureBlobEmptyPathSegments:
         assert record.external_record_id == "c1/double//slash.txt"
         assert record.parent_external_record_id == "c1/double/"
         assert record.record_name == "slash.txt"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("name", "folders", "kept"), [
+        ("dir/", ["dir"], {"c1/dir"}),
+        ("a//", ["a", "a/"], {"c1/a", "c1/a/"}),
+    ])
+    async def test_a_folder_marker_is_saved_as_the_folder_it_stands_for(
+            self, azure_blob_connector, name, folders, kept) -> None:
+        # "a//" is the folder "a/" (named "/") inside "a", as "a//b.txt" implies it.
+        harness = TestFailedBlobCheckpoint()
+        harness._prepare(azure_blob_connector, [(name, _JAN[0])])
+
+        listed, _ = await azure_blob_connector._sync_container_prefix(
+            "c1", "", FolderScope(), _AllRecorded(), [])
+
+        assert azure_blob_connector._ensure_parent_folders_exist.await_args.args[:2] == ("c1", folders)
+        assert listed == kept

@@ -53,7 +53,9 @@ from app.connectors.core.registry.folder_scope import (
     FolderScope,
     clean_up_scope,
     folder_record_name,
+    folders_above,
     listed_record_ids,
+    marker_folder_path,
     path_in_container,
     recorded_record_ids,
     remove_deselected_containers,
@@ -1202,10 +1204,12 @@ class GCSConnector(BaseConnector):
                             cutoff_ts = None if is_folder else obj_ts
 
                             # Ensure folder hierarchy exists from file path (GCS has no real folder objects)
-                            if not is_folder:
+                            if is_folder:
+                                path_segments = folders_above(marker_folder_path(key))
+                            else:
                                 path_segments = get_folder_path_segments_from_key(key)
-                                if path_segments:
-                                    await self._ensure_parent_folders_exist(bucket_name, path_segments)
+                            if path_segments:
+                                await self._ensure_parent_folders_exist(bucket_name, path_segments)
 
                             own_processing = True
                             record, permissions = await self._process_gcs_object(
@@ -1415,7 +1419,10 @@ class GCSConnector(BaseConnector):
             time_created = obj.get("TimeCreated")
             created_timestamp_ms = _gcs_datetime_to_epoch_ms(time_created) or timestamp_ms
 
-            external_record_id = f"{bucket_name}/{normalized_key}"
+            # A folder marker is the folder record its key stands for, which the
+            # keys of the files below it imply too.
+            folder_path = marker_folder_path(normalized_key) if is_folder else ""
+            external_record_id = f"{bucket_name}/{folder_path or normalized_key}"
 
             # Use a stable "content fingerprint" first (similar to S3 ETag usage).
             # - `Md5Hash` changes when content changes and is stable across renames/copies when content is identical
@@ -1473,14 +1480,20 @@ class GCSConnector(BaseConnector):
             mime_type = (MimeTypes.FOLDER.value if is_folder
                          else obj.get("ContentType") or get_mimetype_for_gcs(normalized_key))
 
-            parent_path = get_parent_path_from_key(normalized_key)
+            if is_folder:
+                parent_path = (folders_above(folder_path) or [None])[-1]
+            else:
+                parent_path = get_parent_path_from_key(normalized_key)
             parent_external_id = f"{bucket_name}/{parent_path}" if parent_path else None
             parent_record_type = RecordType.FILE if parent_path else None
 
             web_url = self._generate_web_url(bucket_name, normalized_key)
 
             record_id = existing_record.id if existing_record else str(uuid.uuid4())
-            record_name = normalized_key.rstrip("/").split("/")[-1] or normalized_key.rstrip("/")
+            if is_folder:
+                record_name = folder_record_name(folder_path)
+            else:
+                record_name = normalized_key.rstrip("/").split("/")[-1] or normalized_key.rstrip("/")
 
 
             version = 0 if not existing_record else existing_record.version + 1
@@ -1508,7 +1521,7 @@ class GCSConnector(BaseConnector):
                 size_in_bytes=obj.get("Size", 0) if is_file else 0,
                 is_file=is_file,
                 extension=extension,
-                path=normalized_key,
+                path=folder_path or normalized_key,
                 mime_type=mime_type,
                 md5_hash=obj.get("Md5Hash"),
                 crc32_hash=obj.get("Crc32c"),
@@ -1854,6 +1867,10 @@ class GCSConnector(BaseConnector):
             non_updated_records = []
 
             for record in record_results:
+                if record.mime_type == MimeTypes.FOLDER.value:
+                    # Nothing to index, and the listing keeps the record: a marker and the
+                    # keys below it are one folder, which the marker's key alone would not give.
+                    continue
                 try:
                     updated_record_data = await self._check_and_fetch_updated_record(
                         org_id, record

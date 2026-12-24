@@ -72,7 +72,9 @@ from app.connectors.core.registry.folder_scope import (
     FolderScope,
     clean_up_scope,
     folder_record_name,
+    folders_above,
     listed_record_ids,
+    marker_folder_path,
     path_in_container,
     recorded_ids,
     remove_container,
@@ -1285,10 +1287,12 @@ class S3CompatibleBaseConnector(BaseConnector):
                             cutoff_ts = None if is_folder else obj_ts
 
                             # Ensure folder hierarchy exists from file path (S3 has no folder objects)
-                            if not is_folder:
+                            if is_folder:
+                                path_segments = folders_above(marker_folder_path(key))
+                            else:
                                 path_segments = get_folder_path_segments_from_key(key)
-                                if path_segments:
-                                    await self._ensure_parent_folders_exist(bucket_name, path_segments)
+                            if path_segments:
+                                await self._ensure_parent_folders_exist(bucket_name, path_segments)
 
                             record, permissions = await self._process_s3_object(
                                 obj, bucket_name
@@ -1514,7 +1518,10 @@ class S3CompatibleBaseConnector(BaseConnector):
             else:
                 timestamp_ms = get_epoch_timestamp_in_ms()
 
-            external_record_id = f"{bucket_name}/{normalized_key}"
+            # A folder marker is the folder record its key stands for, which the
+            # keys of the files below it imply too.
+            folder_path = marker_folder_path(normalized_key) if is_folder else ""
+            external_record_id = f"{bucket_name}/{folder_path or normalized_key}"
             current_etag = obj.get("ETag", "").strip('"')
             composite_revision = make_s3_composite_revision(bucket_name, normalized_key, current_etag or None)
 
@@ -1568,7 +1575,10 @@ class S3CompatibleBaseConnector(BaseConnector):
             extension = get_file_extension(normalized_key) if is_file else None
             mime_type = get_mimetype_for_s3(normalized_key, is_folder=is_folder)
 
-            parent_path = get_parent_path_from_key(normalized_key)
+            if is_folder:
+                parent_path = (folders_above(folder_path) or [None])[-1]
+            else:
+                parent_path = get_parent_path_from_key(normalized_key)
             parent_external_id = (f"{bucket_name}/{parent_path}" if parent_path else None)
             parent_record_type = RecordType.FILE if parent_path else None
             # Root-level items: parent must be null, not the bucket
@@ -1580,7 +1590,10 @@ class S3CompatibleBaseConnector(BaseConnector):
 
             record_id = existing_record.id if existing_record else str(uuid.uuid4())
 
-            record_name = normalized_key.rstrip("/").split("/")[-1] or normalized_key.rstrip("/")
+            if is_folder:
+                record_name = folder_record_name(folder_path)
+            else:
+                record_name = normalized_key.rstrip("/").split("/")[-1] or normalized_key.rstrip("/")
 
             file_record = FileRecord(
                 id=record_id,
@@ -1607,7 +1620,7 @@ class S3CompatibleBaseConnector(BaseConnector):
                 size_in_bytes=obj.get("Size", 0) if is_file else 0,
                 is_file=is_file,
                 extension=extension,
-                path=normalized_key,
+                path=folder_path or normalized_key,
                 mime_type=mime_type,
                 etag=current_etag,
             )
@@ -2042,6 +2055,10 @@ class S3CompatibleBaseConnector(BaseConnector):
             non_updated_records = []
 
             for record in record_results:
+                if record.mime_type == MimeTypes.FOLDER.value:
+                    # Nothing to index, and the listing keeps the record: a marker and the
+                    # keys below it are one folder, which the marker's key alone would not give.
+                    continue
                 try:
                     updated_record_data = await self._check_and_fetch_updated_record(
                         org_id, record

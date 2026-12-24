@@ -2177,3 +2177,33 @@ class TestGCSEmptyPathSegments:
         assert record.external_record_id == "bucket/double//slash.txt"
         assert record.parent_external_record_id == "bucket/double/"
         assert record.record_name == "slash.txt"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("key", "expected"), [
+        ("double/", ("bucket/double", "double", None, "double")),
+        ("double//", ("bucket/double/", "/", "bucket/double", "double/")),
+        ("a//b/", ("bucket/a//b", "b", "bucket/a/", "a//b")),
+    ])
+    async def test_a_folder_marker_is_the_folder_its_key_stands_for(self, connector, key, expected) -> None:
+        connector.scope = ConnectorScope.TEAM.value
+        connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
+        connector.data_entities_processor.get_record_by_external_revision_id = AsyncMock(return_value=None)
+
+        record, _ = await connector._process_gcs_object(
+            {"Key": key, "Size": 0, "Md5Hash": "m", "LastModified": "2025-06-01T00:00:00Z"}, "bucket")
+
+        assert (record.external_record_id, record.record_name, record.parent_external_record_id,
+                record.path) == expected
+        assert record.is_file is False
+
+    @pytest.mark.asyncio
+    async def test_a_folder_record_is_not_checked_at_the_source_for_reindex(self, connector) -> None:
+        connector.data_entities_processor.reindex_existing_records = AsyncMock()
+        connector.data_entities_processor.on_new_records = AsyncMock()
+        connector.data_source = MagicMock()
+        connector._check_and_fetch_updated_record = AsyncMock(return_value=None)
+
+        await connector.reindex_records([MagicMock(mime_type=MimeTypes.FOLDER.value)])
+
+        connector._check_and_fetch_updated_record.assert_not_awaited()
+        connector.data_entities_processor.reindex_existing_records.assert_not_awaited()

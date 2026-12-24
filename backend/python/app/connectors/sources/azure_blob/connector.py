@@ -49,7 +49,9 @@ from app.connectors.core.registry.folder_scope import (
     FolderScope,
     clean_up_scope,
     folder_record_name,
+    folders_above,
     listed_record_ids,
+    marker_folder_path,
     path_in_container,
     recorded_record_ids,
     remove_container,
@@ -1285,18 +1287,18 @@ class AzureBlobConnector(BaseConnector):
 
                     if self._is_folder_blob(blob_dict):
                         # A folder marker ('a/b/') or an ADLS Gen2 directory ('a/b') is the same
-                        # folder record that the paths of its files imply (container/a/b).
-                        folder = blob_name.strip("/")
+                        # folder record that the paths of its files imply (container/a/b); a
+                        # marker 'a//' is the folder 'a/', named "/" inside 'a'.
+                        folder = marker_folder_path(blob_name)
                         if folder and scope.includes_folder(f"{folder}/"):
-                            listed |= listed_record_ids(container_name, folder)
+                            listed |= listed_record_ids(container_name, f"{folder}/")
                             judged = True
                             # An ADLS directory unchanged since the last sync already has its folder.
                             if not (last_sync_time and not self._pass_date_filters(
                                 blob_dict, modified_after_ms, modified_before_ms, created_after_ms, created_before_ms
                             )):
                                 await self._ensure_parent_folders_exist(
-                                    container_name, [*get_folder_path_segments_from_blob_name(folder), folder],
-                                    recorded, blob_dict,
+                                    container_name, [*folders_above(folder), folder], recorded, blob_dict,
                                 )
                         continue
 

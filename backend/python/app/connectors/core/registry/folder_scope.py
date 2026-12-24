@@ -809,19 +809,33 @@ def folder_record_name(folder_path: str) -> str:
     return folder_path.split("/")[-1] or EMPTY_SEGMENT_FOLDER_NAME
 
 
+def marker_folder_path(key: str) -> str:
+    """The folder a folder marker stands for: its key less one trailing slash.
+
+    ``a/b/`` is the folder ``a/b``, and ``a//`` is the folder ``a/`` (named "/" inside
+    ``a``), the same folder records the keys of the files below them imply.
+    """
+    key = key.lstrip("/")
+    return key[:-1] if key.endswith("/") else key
+
+
+def folders_above(folder_path: str) -> list[str]:
+    """The folders that hold the folder at ``folder_path``, outermost first ("a//b" -> ["a", "a/"])."""
+    parts = folder_path.split("/")
+    return ["/".join(parts[:i]) for i in range(1, len(parts))]
+
+
 def listed_record_ids(container_name: str, path: str) -> set[str]:
     """The record ids a listed object keeps: its own and those of the folders above it.
 
-    Folders are implicit in object keys, so ``a/b/c.txt`` keeps ``a`` and ``a/b``;
-    a folder object ``a/b/`` keeps both ``a/b/`` and ``a/b``. An empty segment is a
-    folder of its own, as the connectors store it: ``a//b`` keeps ``a`` and ``a/``.
+    Folders are implicit in object keys, so ``a/b/c.txt`` keeps ``a`` and ``a/b``. A
+    folder marker is the folder it stands for (``marker_folder_path``): ``a/b/`` keeps
+    ``a`` and ``a/b``. An empty segment is a folder of its own, as the connectors store
+    it: ``a//b`` keeps ``a`` and ``a/``, and the marker ``a//`` keeps ``a`` and ``a/``.
     """
-    key = path.lstrip("/")
-    parts = key.rstrip("/").split("/") if key.rstrip("/") else []
-    ids = {f"{container_name}/{'/'.join(parts[:i])}" for i in range(1, len(parts) + 1)}
-    if key:
-        ids.add(f"{container_name}/{key}")
-    return ids
+    body = marker_folder_path(path)
+    parts = body.split("/") if body else []
+    return {f"{container_name}/{'/'.join(parts[:i])}" for i in range(1, len(parts) + 1)}
 
 
 def _under_prefix(path: str, prefix: str) -> bool:
