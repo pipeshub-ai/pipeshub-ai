@@ -63,6 +63,7 @@ from app.core.db.errors import (
     WritesRefused,
 )
 from app.core.db.pool import connect_failure, create_pool, lost_state, went_silent
+from app.services.graph_db import attr_rev
 from app.utils import db_query_log, error_class, graph_call_metrics
 
 logger = logging.getLogger(__name__)
@@ -170,6 +171,8 @@ def pin_profile_epoch(database: tuple[str, int | None], epoch: int) -> int:
 # A role other than 'none' here is a session-level SET ROLE left behind by an earlier client.
 # The statement is parsed as the LOGIN, which holds no privileges until the switch, so only write UoWs (which call the
 # fence function) reference ``kernel``; the login needs USAGE on that schema and EXECUTE on the fence for them.
+# pipeshub.attr_rev_write is the release switch attr_rev.ATTR_REV_WRITE, set in every unit so the graph triggers that write attrRev,
+# changedAt and the deletion log (graph_0046, graph_0047) follow the code that reads them, never a database default (see ``_check_release_settings``).
 # JIT is off in every unit: its statements read rows by key, and the planner's estimate for a list of keys (or a plan with nodes disabled) passes
 # jit_above_cost at a few thousand keys, where compiling costs 100-400 ms for a read of a few ms. Set here, it holds on any server (a managed one's configuration and roles are not ours to change).
 _PROLOGUE = """
@@ -178,7 +181,7 @@ SELECT pre.r, now() AS started{fence_out} FROM pre, LATERAL (
   SELECT set_config('role', $1, true), set_config('app.request_id', $3, true),
          set_config('statement_timeout', $4, true), set_config('lock_timeout', $5, true),
          set_config('plan_cache_mode', $6, true), set_config('jit', 'off', true),
-         CASE WHEN $7 <> '' THEN set_config('work_mem', $7, true) END{fence}
+         CASE WHEN $7 <> '' THEN set_config('work_mem', $7, true) END, set_config('pipeshub.attr_rev_write', $8, true){fence}
   WHERE pre.r IS NOT NULL AND pre.org IS NOT NULL) s
 """
 PROLOGUE_READ = _PROLOGUE.format(fence="", fence_out="")
@@ -186,7 +189,37 @@ PROLOGUE_READ = _PROLOGUE.format(fence="", fence_out="")
 # output column is also referenced by the outer SELECT, so the call stays whatever the planner does with an unused column. It reads
 # the unit's org from app.org_id, which ``pre`` sets: ``s`` reads pre.org, so it runs after the materialized ``pre`` (an order given
 # by that dependency, not by the order of the expressions in one select list, which PostgreSQL does not define).
-PROLOGUE_WRITE = _PROLOGUE.format(fence=",\n         kernel.assert_profile_epoch($8) AS fence", fence_out=", s.fence")
+PROLOGUE_WRITE = _PROLOGUE.format(fence=",\n         kernel.assert_profile_epoch($9) AS fence", fence_out=", s.fence")
+
+
+ATTR_REV_WRITE_SETTING = "pipeshub.attr_rev_write"
+# The defaults a session of this app starts with: the database's, and those of the login it connects as (in this database or all).
+RELEASE_SETTINGS_SQL = """/* pipeshub:kernel.release_settings */ SELECT current_setting('pipeshub.attr_rev_write', true) AS here,
+  (SELECT array_agg(c) FROM pg_db_role_setting s, unnest(s.setconfig) AS c
+   WHERE s.setdatabase IN (0, (SELECT oid FROM pg_database WHERE datname = current_database()))
+     AND s.setrole IN (0, (SELECT oid FROM pg_roles WHERE rolname = session_user))
+     AND c LIKE 'pipeshub.attr\\_rev\\_write=%') AS defaults"""
+
+
+def attr_rev_write_setting() -> str:
+    """The value every unit gives ``pipeshub.attr_rev_write``: the release switch, read at call time."""
+    return "on" if attr_rev.ATTR_REV_WRITE else "off"
+
+
+async def _check_release_settings(tx: Tx) -> None:
+    """With the release switch on, refuse to start when the unit's prologue did not carry it, or when the database's default or
+    the app login's disagrees: a session of that login outside a unit would then write records without bumping them. Off, every
+    unit sets 'off' itself and a stale default changes nothing the app writes, so nothing is checked; another role's default is
+    that role's business (an operator may pin a restore role off)."""
+    if not attr_rev.ATTR_REV_WRITE:
+        return
+    want = attr_rev_write_setting()
+    row = await tx.fetchrow(RELEASE_SETTINGS_SQL)
+    here = row["here"] if row else None
+    stale = sorted({c.partition("=")[2] for c in (row["defaults"] or [])} - {want}) if row else []
+    if here != want or stale:
+        raise DbConfigError(f"{ATTR_REV_WRITE_SETTING} is {here!r} in a unit and {stale or 'unset'} as a database or login default; "
+                            f"the code's release switch says {want!r}")
 
 # A read unit sends BEGIN and its prologue as one simple query: one round trip fewer per unit (a turn opens ~80 units). Its values are
 # inlined, so every one must match _READ_LITERAL (role names, a hex org id, safe_request_id's alphabet, "<n>ms", plan modes, "<n>kB");
@@ -213,7 +246,8 @@ def read_begin_sql(isolation: str, args: Sequence[str], settings: Mapping[str, s
             f"SELECT set_config('app.org_id', {org}, true); "
             f"SELECT set_config('role', {role}, true), set_config('app.request_id', {rid}, true), "
             f"set_config('statement_timeout', {stmt}, true), set_config('lock_timeout', {lock}, true), "
-            f"set_config('plan_cache_mode', {mode}, true), set_config('jit', 'off', true)"
+            f"set_config('plan_cache_mode', {mode}, true), set_config('jit', 'off', true), "
+            f"set_config('{ATTR_REV_WRITE_SETTING}', '{attr_rev_write_setting()}', true)"
             + (f", set_config('work_mem', {work}, true)" if args[6] else "")
             + "".join(f", set_config('{k}', '{v}', true)" for k, v in (settings or {}).items()))
 
@@ -656,6 +690,7 @@ class KernelDB:
                 sql, names = caps_mod.probe_sql(table)
                 row = await tx.fetchrow(sql, names)
                 self.capabilities = caps_mod.evaluate(row, table, strict=cfg.strict, want=cfg.want_extensions)
+                await _check_release_settings(tx)
                 if cfg.fence:
                     epoch = await tx.fetchval("/* pipeshub:kernel.profile_epoch */ SELECT kernel.profile_epoch()")
                     if epoch is None:
@@ -992,7 +1027,8 @@ class KernelDB:
 
     async def _prologue(self, con: asyncpg.Connection, tx: Tx, role: str, org_id: str, request_id: str, statement_ms: int,
                         lock_ms: int, work_kb: int | None, *, write: bool, custom_plan: bool, generic_plan: bool = False) -> None:
-        args = _prologue_args(role, org_id, request_id, statement_ms, lock_ms, work_kb, custom_plan=custom_plan, generic_plan=generic_plan)
+        args = [*_prologue_args(role, org_id, request_id, statement_ms, lock_ms, work_kb, custom_plan=custom_plan, generic_plan=generic_plan),
+                attr_rev_write_setting()]
         fenced = write and self.profile_epoch is not None
         t0 = time.perf_counter()
         try:

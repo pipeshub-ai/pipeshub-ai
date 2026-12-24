@@ -690,6 +690,22 @@ class ProgressStatus(Enum):
     PASSWORD_PROTECTED = "PASSWORD_PROTECTED"
 
 
+# Where indexing leaves a record it has finished with: every status but the ones still waiting or running, and FAILED,
+# which the pipeline may take up again.
+INDEXING_SETTLED_STATUSES = [
+    status.value
+    for status in ProgressStatus
+    if status
+    not in (
+        ProgressStatus.NOT_STARTED,
+        ProgressStatus.QUEUED,
+        ProgressStatus.PAUSED,
+        ProgressStatus.IN_PROGRESS,
+        ProgressStatus.FAILED,
+    )
+]
+
+
 class DeleteSource(str, Enum):
     """Who moved a record to the trash. Decides whether a sync may restore it."""
 
