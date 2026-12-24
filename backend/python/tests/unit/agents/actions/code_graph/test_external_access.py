@@ -777,3 +777,17 @@ async def test_the_repos_route_lists_the_files_a_partial_graph_leaves_out() -> N
     assert set(missing) == set(spec["properties"]) == set(spec["required"])
     assert len(missing["sample"]) <= spec["properties"]["sample"]["maxItems"]
     assert "missing_files" not in by_repo["acme/admin"], "gaps an earlier build left are not shown beside another status"
+
+
+class _StuckOnly(Repos):
+    async def get_nodes_by_filters(self, collection, filters, return_fields=None, transaction=None,
+                                   raise_on_error=False) -> list[dict]:
+        if collection == "syncPoints":
+            return [{"lastEdgeBuildAt": 1700, "edgeBuildStatus": "partial", "edgeBuildVersion": EDGE_RULES_VERSION,
+                     "edgeBuildStuckFiles": 2, "edgeBuildGapSample": [{"path": "src/s.py", "status": "QUEUED"}]}]
+        return await super().get_nodes_by_filters(collection, filters, return_fields, transaction, raise_on_error)
+
+
+def test_a_repo_partial_only_from_stuck_files_lists_them() -> None:
+    by_repo = {r["repo"]: r for r in _client(_StuckOnly()).get("/api/v1/code-graph/repos").json()["repos"]}
+    assert by_repo["acme/shop"]["missing_files"] == {"failed": 0, "stuck": 2, "sample": ["src/s.py"]}

@@ -126,15 +126,29 @@ async def test_a_record_stuck_in_the_queue_does_not_hold_the_edges_back_for_ever
 
 @pytest.mark.asyncio
 async def test_records_that_keep_moving_keep_the_build_waiting() -> None:
-    """Guard: a repo that is still indexing (the unfinished count keeps changing) is never built around."""
+    """Guard: a repo that is still indexing (the unfinished count keeps going down) is never built around."""
     graph = _Repo({"a": ("COMPLETED", "src/a.py")})
     graph.points[sync_point_key_for("g")] = dict(OWED)
     runner, build = _runner(graph), AsyncMock(return_value=EdgeBuildResult())
-    for step in range(20):                     # ten hours; a different number of files waits at each check
-        graph.recs = {"a": ("COMPLETED", "src/a.py"), **{f"q{i}": ("QUEUED", f"q{i}.py") for i in range(1 + step % 3)}}
+    for step in range(20):                     # ten hours; one file fewer waits at each check
+        graph.recs = {"a": ("COMPLETED", "src/a.py"), **{f"q{i}": ("QUEUED", f"q{i}.py") for i in range(20 - step)}}
         await _build_at(runner, build, T0 + step * 30 * 60_000)
     assert build.await_count == 0
     assert graph.points[sync_point_key_for("g")]["edgeBuildStatus"] == "waiting_on_indexing"
+
+
+@pytest.mark.asyncio
+async def test_a_busy_repo_with_one_stuck_file_is_built_around_after_the_threshold() -> None:
+    """Other files that a sync adds and finishes do not restart the clock: only a drop below the lowest count is progress."""
+    graph = _Repo({"a": ("COMPLETED", "src/a.py"), "s": ("QUEUED", "src/stuck.py")})
+    graph.points[sync_point_key_for("g")] = dict(OWED)
+    runner, build = _runner(graph), AsyncMock(return_value=EdgeBuildResult())
+    first_build = None
+    for step in range(48):                     # 24 h of 30-min checks; every other check lands while a sync's file indexes
+        graph.recs["n"] = ("QUEUED" if step % 2 else "COMPLETED", "src/n.py")
+        await _build_at(runner, build, T0 + step * 30 * 60_000)
+        first_build = step if first_build is None and build.await_count else first_build
+    assert first_build == 12, f"first built at check {first_build}; the threshold is 6 h (check 12)"
 
 
 @pytest.mark.asyncio

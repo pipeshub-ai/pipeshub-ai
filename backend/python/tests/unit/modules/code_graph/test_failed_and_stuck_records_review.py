@@ -1,5 +1,6 @@
 """Reviewer tests for CG03 (failed and stuck records): boundaries, caps, outages and the sweeps' loop guards."""
 import logging
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -458,3 +459,63 @@ async def test_a_build_that_finds_nothing_new_still_reports_a_failed_file() -> N
     assert graph.points[KEY]["edgeBuildStatus"] == "partial"
     assert graph.points[KEY]["edgeBuildFailedFiles"] == 1
     assert [c.kwargs.get("outcome") for c in emit.call_args_list] == ["partial"]
+
+
+# Implementation review: each test kills a mutant the first tests let through (REVIEW-IMPL.md N02, N04, N06, N16).
+_EMIT = "app.modules.code_graph.edge_build_runner.platform_events.emit"
+
+
+def _held(graph: _Repo, unfinished: int) -> _Repo:
+    """The count has held for 7 h: the next build may go around the unfinished records."""
+    graph.points[KEY] = {**OWED, "edgeBuildUnfinished": unfinished, "edgeBuildUnfinishedSince": T0 - 7 * HOUR}
+    return graph
+
+
+@pytest.mark.asyncio
+async def test_the_share_cap_is_a_tenth_of_the_whole_repo_not_of_the_stuck_records() -> None:
+    """N02: 25 stuck of 325 records is under 10% of the repo: built around, though 25 > 20."""
+    recs = {f"c{i:03}": ("COMPLETED", f"src/c{i}.py") for i in range(300)} | {f"s{i:02}": ("QUEUED", f"src/s{i}.py") for i in range(25)}
+    graph = _held(_Repo(recs), 25)
+    build = AsyncMock(return_value=EdgeBuildResult())
+    await _build_at(_runner(graph), build, T0)
+    assert build.await_count == 1
+    assert graph.points[KEY]["edgeBuildStatus"] == "partial" and graph.points[KEY]["edgeBuildStuckFiles"] == 25
+
+
+@pytest.mark.asyncio
+async def test_a_build_around_stuck_records_settles_a_partial_event() -> None:
+    """N04: no FAILED file, only stuck ones built around: the event says partial, as the stored status does."""
+    graph = _held(_Repo({"a": ("COMPLETED", "src/a.py"), "s": ("QUEUED", "src/s.py")}), 1)
+    with patch(_EMIT) as emit:
+        await _build_at(_runner(graph), AsyncMock(return_value=EdgeBuildResult(edges_written=1)), T0)
+    assert [c.kwargs.get("outcome") for c in emit.call_args_list] == ["partial"]
+
+
+class _TwoRepos(_Repo):
+    """The connector's other repo has FAILED files too; a listing not scoped to the group returns them first."""
+
+    async def get_records_by_status(self, org_id, connector_id, status_filters, limit=None, offset=0, transaction=None,
+                                    record_group_id=None, **_) -> list[SimpleNamespace]:
+        mine = await super().get_records_by_status(org_id, connector_id, status_filters, limit, offset, transaction, record_group_id)
+        if record_group_id == "g":
+            return mine
+        return [SimpleNamespace(id="other", indexing_status="FAILED"), *mine][:limit]
+
+    async def get_file_paths_for_records(self, org_id, record_ids, transaction=None, *, raise_on_error=False) -> dict:
+        out = await super().get_file_paths_for_records(org_id, record_ids, transaction, raise_on_error=raise_on_error)
+        return out | ({"other": SimpleNamespace(path="other-repo/secret.py")} if "other" in record_ids else {})
+
+
+@pytest.mark.asyncio
+async def test_the_sample_names_only_this_repos_files() -> None:
+    """N06: the sample is read for this repo only; another repo's paths may be ones the reader cannot see."""
+    graph = _TwoRepos({"a": ("COMPLETED", "src/a.py"), "b": ("FAILED", "src/b.py")})
+    graph.points[KEY] = dict(OWED)
+    await _build_at(_runner(graph), AsyncMock(return_value=EdgeBuildResult()), T0)
+    assert [g["path"] for g in graph.points[KEY]["edgeBuildGapSample"]] == ["src/b.py"]
+
+
+def test_a_stored_sample_entry_that_is_not_an_object_is_dropped_on_read() -> None:
+    """N16: a hand-edited or foreign sync point must not break the note or the repos route (they call .get on each)."""
+    state = _state_from_row({"edgeBuildGapSample": ["src/x.py", None, {"path": "src/a.py", "status": "FAILED"}]})
+    assert state.gap_sample == ({"path": "src/a.py", "status": "FAILED"},)

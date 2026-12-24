@@ -140,11 +140,11 @@ class BuildState(NamedTuple):
     # When the last build that ran to the end started, including one that found nothing new and so kept the watermark
     # (``last_build``) where it was: the graph has seen every change made before this time.
     last_check: int | None = None
-    # The graph covers at least this commit: ``lastSyncedCommit`` when the last build that left no file out began (read before its
-    # drain check). A sync that lands during the build can add some of its own edges too.
+    # The graph covers at least this commit: ``lastSyncedCommit`` when the last build that left no file out (FAILED files aside)
+    # began (read before its drain check). A sync that lands during the build can add some of its own edges too.
     graph_commit: str | None = None
-    # The group's unfinished records at the last deferred build, and since when that count has held: a count that stays put for
-    # ``STUCK_AFTER_MS`` is records that stopped moving, and the build goes ahead without them.
+    # The lowest count of the group's unfinished records across its deferred builds, and since when no check went below it: a
+    # floor that holds for ``STUCK_AFTER_MS`` is records that stopped moving, and the build goes ahead without them.
     unfinished: int | None = None
     unfinished_since: int | None = None
     # What the last settled build left out for good, until a later build finds it gone: FAILED code files and stuck records it built

@@ -208,8 +208,11 @@ class CodeEdgeBuildRunner:
         unfinished = await edge_build_trigger.count_unfinished_records(self._graph_provider, org_id, record_group_id)
         if unfinished:
             now = _now_ms()
-            # Measured on this service's own clock across its deferred checks: the count has not moved since ``since``.
-            since = start.unfinished_since if start.unfinished == unfinished and start.unfinished_since is not None else now
+            # Measured on this service's own clock across its deferred checks. ``floor`` is the lowest count since ``since``: only
+            # a drop below it is progress, so files a busy repo's syncs add and finish do not restart the clock of a stuck one.
+            floor, since = start.unfinished, start.unfinished_since
+            if floor is None or since is None or unfinished < floor:
+                floor, since = unfinished, now
             known_stuck = bool(start.stuck_files) and unfinished <= start.stuck_files
             held = now - since >= STUCK_AFTER_MS
             # Built around only while they are a small share: an indexing outage must not build every repo from a few files.
@@ -221,7 +224,7 @@ class CodeEdgeBuildRunner:
                     "indexing; the last of them asks again", org_id, record_group_id,
                 )
                 await self._state.settle_deferred(
-                    org_id, record_group_id, lease_token=token, now_ms=now, unfinished=unfinished, since=since,
+                    org_id, record_group_id, lease_token=token, now_ms=now, unfinished=floor, since=since,
                     error=(f"{unfinished} file(s) stuck in indexing for over {STUCK_AFTER_HOURS} h; "
                            "too many to build without") if too_many else None)
                 platform_events.emit("code_graph.build.settled", outcome="waiting_on_indexing")
