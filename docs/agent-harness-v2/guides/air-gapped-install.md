@@ -39,8 +39,12 @@ PIPESHUB_SANDBOX_IMAGE=registry.internal:5000/pipeshubai/pipeshub-sandbox:<tag> 
 
 **From the release's offline bundle (recommended).** Each signed release attaches, per CPU architecture,
 `pipeshub-offline-<version>-<arch>.manifest`, its signature `….manifest.sigstore.json`, the archive parts it names
-(`….tar.gz.00`, `.01`, …: the app and sandbox images) and `sigstore-trusted-root.json`. Copy them into one folder
-on the host, put `cosign` (v2.4 or newer, checked against its published checksum) on the `PATH`, and run:
+(`….tar.gz.00`, `.01`, …: every image of a default install),
+`pipeshub-offline-<version>-<arch>-deploy.tar.gz` (the Compose files and `install.sh`), `….SHA256SUMS` and
+`sigstore-trusted-root.json`. Copy them into one folder on the host. Before unpacking the deploy archive, check the
+manifest's signature with `cosign verify-blob` (the identity is in RELEASE.md) and the archive's SHA-256 against the
+manifest's `file` line; `….SHA256SUMS` checks the copy of every file. Then `tar -xzf …-deploy.tar.gz`,
+`cd deployment/docker-compose`, put `cosign` (v2.4 or newer, checked against its published checksum) on the `PATH`, and run:
 
 ```sh
 ./install.sh --offline-bundle /media/pipeshub/pipeshub-offline-<version>-amd64.manifest

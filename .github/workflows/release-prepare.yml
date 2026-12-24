@@ -6,9 +6,12 @@ name: Release — prepare
 # tagged: the release workflow stops before any build when the file does not hold the tree's heads. Forgetting it
 # is how v1.3.0 failed, and its images were then pushed by hand, without a version.
 #
+# The Helm chart's version and appVersion (deployment/helm/pipeshub-ai/Chart.yaml) are always the release's, and the
+# release workflow stops a tag whose chart says otherwise.
+#
 # Run it on the branch you will tag (main, or the release branch for a hotfix) with the version. It runs the writer
-# (`python -m db.released_heads v<version>`) and opens a pull request with the result. Merge that, then tag the
-# merge commit. When the file already holds the tree's heads it says so, and you can tag straight away.
+# (`python -m db.released_heads v<version>`), sets the chart's two versions and opens one pull request with the result.
+# Merge that, then tag the merge commit. When both files are already current it says so, and you can tag straight away.
 #
 # A pull request opened with the job token starts no workflows, so its required checks do not run on their own:
 # close and reopen it to start them.
@@ -29,13 +32,15 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # Runs the branch's own code, so it holds no write permission; the job below only writes the file this one made.
+  # Runs the branch's own code, so it holds no write permission; the job below only writes the file this one made, and
+  # the version you typed.
   record:
     name: Record the migration heads
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       changed: ${{ steps.write.outputs.changed }}
+      chart: ${{ steps.chart.outputs.changed }}
     steps:
       - name: Check the version
         env:
@@ -53,16 +58,28 @@ jobs:
         with:
           persist-credentials: false
 
+      - id: chart
+        name: Look at the Helm chart's version
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          chart=deployment/helm/pipeshub-ai/Chart.yaml
+          changed=true
+          if grep -qxF "version: ${VERSION}" "$chart" && grep -qxF "appVersion: \"${VERSION}\"" "$chart"; then changed=false; fi
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+
       - id: write
         name: Write released_heads.json
         working-directory: backend
         env:
           VERSION: ${{ inputs.version }}
+          CHART_CHANGED: ${{ steps.chart.outputs.changed }}
         run: |
           set -euo pipefail
           if python3 -m db.released_heads --check; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::released_heads.json already holds this tree's migration heads: tag v${VERSION} on ${GITHUB_REF_NAME} now."
+            [ "$CHART_CHANGED" = true ] || echo "::notice::released_heads.json and the Helm chart are current: tag v${VERSION} on ${GITHUB_REF_NAME} now."
             exit 0
           fi
           python3 -m db.released_heads "v${VERSION}"
@@ -78,11 +95,12 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # No checkout: it writes one file through the API, after checking it is only a release name and epochs.
+  # No checkout: it writes through the API. released_heads.json is checked to be only a release name and epochs; in
+  # Chart.yaml, read from the API, only the two version lines change.
   open-pr:
     name: Open the pull request
     needs: record
-    if: needs.record.outputs.changed == 'true'
+    if: needs.record.outputs.changed == 'true' || needs.record.outputs.chart == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -90,6 +108,7 @@ jobs:
       pull-requests: write
     steps:
       - name: Download the file
+        if: needs.record.outputs.changed == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: released-heads
@@ -102,32 +121,46 @@ jobs:
           BASE: ${{ github.ref_name }}
           BASE_SHA: ${{ github.sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          HEADS_CHANGED: ${{ needs.record.outputs.changed }}
+          CHART_CHANGED: ${{ needs.record.outputs.chart }}
         run: |
           set -euo pipefail
           file="$RUNNER_TEMP/heads/released_heads.json"
           # Exactly {"release": "v<version>", "epochs": {branch: int, ...}}, and nothing else ships.
-          python3 -I - "$file" "v${VERSION}" <<'PY'
+          [ "$HEADS_CHANGED" != true ] || python3 -I - "$file" "v${VERSION}" <<'PY'
           import json, re, sys
           d = json.load(open(sys.argv[1]))
           ok = (set(d) == {"release", "epochs"} and d["release"] == sys.argv[2] and isinstance(d["epochs"], dict)
                 and d["epochs"] and all(re.fullmatch(r"[a-z_]+", k) and type(v) is int for k, v in d["epochs"].items()))
           sys.exit(0 if ok else "released_heads.json is not a release name and its epochs; nothing was pushed")
           PY
-          path=backend/db/released_heads.json
           # One branch per target and version, so preparing a hotfix branch never takes over main's pull request.
           branch="release/record-heads-v${VERSION}-${BASE//\//-}"
           repo="$GITHUB_REPOSITORY"
           # The commit is made on a branch of its own first, and the pull request's branch moved to it in one step: a run
-          # that stops partway never leaves that branch reset without the file. A branch left by an earlier run is replaced,
-          # so the pull request holds one fresh commit.
+          # that stops partway never leaves that branch reset without the files. A branch left by an earlier run is replaced,
+          # so the pull request holds only this run's commits, one for each file.
           tmp="${branch}-run-${GITHUB_RUN_ID}"
           # A re-run keeps the run id: an earlier attempt's branch goes first.
           gh api -X DELETE "repos/$repo/git/refs/heads/$tmp" >/dev/null 2>&1 || true
           gh api "repos/$repo/git/refs" -f ref="refs/heads/$tmp" -f sha="$BASE_SHA" >/dev/null
-          blob="$(gh api "repos/$repo/contents/$path?ref=$tmp" --jq .sha)"
-          commit="$(gh api -X PUT "repos/$repo/contents/$path" -f branch="$tmp" -f sha="$blob" \
-            -f message="chore(release): record the migration heads of v${VERSION}" \
-            -f content="$(base64 -w0 "$file")" --jq .commit.sha)"
+          put() { # args: path in the repository, new file, commit message; prints the commit
+            local blob
+            blob="$(gh api "repos/$repo/contents/$1?ref=$tmp" --jq .sha)"
+            gh api -X PUT "repos/$repo/contents/$1" -f branch="$tmp" -f sha="$blob" -f message="$3" \
+              -f content="$(base64 -w0 "$2")" --jq .commit.sha
+          }
+          if [ "$HEADS_CHANGED" = true ]; then
+            commit="$(put backend/db/released_heads.json "$file" "chore(release): record the migration heads of v${VERSION}")"
+          fi
+          if [ "$CHART_CHANGED" = true ]; then
+            chart=deployment/helm/pipeshub-ai/Chart.yaml
+            gh api -H "Accept: application/vnd.github.raw+json" "repos/$repo/contents/$chart?ref=$tmp" > "$RUNNER_TEMP/Chart.yaml"
+            sed -i -e "s/^version: .*/version: ${VERSION}/" -e "s/^appVersion: .*/appVersion: \"${VERSION}\"/" "$RUNNER_TEMP/Chart.yaml"
+            grep -qxF "version: ${VERSION}" "$RUNNER_TEMP/Chart.yaml"
+            grep -qxF "appVersion: \"${VERSION}\"" "$RUNNER_TEMP/Chart.yaml"
+            commit="$(put "$chart" "$RUNNER_TEMP/Chart.yaml" "chore(release): the Helm chart is v${VERSION}")"
+          fi
           if gh api "repos/$repo/git/ref/heads/$branch" >/dev/null 2>&1; then
             gh api -X PATCH "repos/$repo/git/refs/heads/$branch" -f sha="$commit" -F force=true >/dev/null
           else
@@ -139,8 +172,8 @@ jobs:
             exit 0
           fi
           gh pr create --repo "$repo" --base "$BASE" --head "$branch" \
-            --title "chore(release): record the migration heads of v${VERSION}" \
+            --title "chore(release): prepare v${VERSION}" \
             --body "$(printf '%s\n\n%s\n\n%s\n' \
-              "Records the migration heads v${VERSION} ships in \`backend/db/released_heads.json\`, written by \`python -m db.released_heads v${VERSION}\` on \`${BASE}\` (${RUN_URL})." \
-              "Merge it, then tag the merge commit \`v${VERSION}\`. The release workflow checks this file before it builds anything (\`deployment/docker-compose/RELEASE.md\`)." \
+              "Records what v${VERSION} ships, on \`${BASE}\` (${RUN_URL}): its migration heads in \`backend/db/released_heads.json\` (\`python -m db.released_heads v${VERSION}\`) and the version of the Helm chart in \`deployment/helm/pipeshub-ai/Chart.yaml\`. A file that was already current is left out." \
+              "Merge it, then tag the merge commit \`v${VERSION}\` soon: until that release is published, the chart on \`${BASE}\` names an image that does not exist yet. The release workflow checks both files before it builds anything (\`deployment/docker-compose/RELEASE.md\`)." \
               "Opened with the job token, so required checks have not started: close and reopen this pull request to run them.")"

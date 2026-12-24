@@ -47,20 +47,38 @@ its check passes on the release commit.
   the reviewed version (guides/SUPPLY-CHAIN.md).
 
 - [ ] **Release images are signed, and installs refuse unsigned ones** (ADR-SEC-05).
-  1. Create the `release-signing` environment with a maintainer as required reviewer, then set the repository variable
+  1. **Before anything else, restrict who may create `v*` tags.** The signature says "this workflow, on a `v*` tag",
+     and a pushed tag runs the workflow file of its own commit: without this rule, anyone with write access can tag an
+     edited copy that asks for no reviewer and signs as the release. Settings > Rules > Rulesets > New ruleset >
+     New tag ruleset:
+     - Name `release tags`; Enforcement status **Active**.
+     - Bypass list: only the people who cut releases (the repository admin role, or the release maintainers' team),
+       bypass mode **Always**. Not "GitHub Actions" and not the write role.
+     - Target tags: **Include by pattern** `v*` and, as a second pattern, `v*/**/*` (`*` stops at a slash). No
+       exclusions.
+     - Rules: **Restrict creations**, **Restrict updates**, **Restrict deletions**.
+
+     The release refuses to sign when it reads no active tag ruleset with both patterns, creations and updates. It
+     cannot read the bypass list, so check that by hand. Nor can it protect against a tag that drops the check: only
+     the ruleset does that.
+  2. Create the `release-signing` environment with a maintainer as required reviewer, then set the repository variable
      `RELEASE_SIGNING=keyless` (or `key`, with `RELEASE_COSIGN_KEY`/`RELEASE_COSIGN_PASSWORD` from the vault).
-  2. Push the release tag and approve the `sign` jobs. Check: `cosign verify pipeshubai/pipeshub-ai:<version>
+  3. Push the release tag and approve the `sign` jobs. Check: `cosign verify pipeshubai/pipeshub-ai:<version>
      --certificate-identity-regexp '^https://github\.com/pipeshub-ai/pipeshub-ai/\.github/workflows/release-publish\.yml@refs/tags/v[0-9]'
      --certificate-oidc-issuer https://token.actions.githubusercontent.com` succeeds, and `image-digests.txt` is on
      the GitHub release.
-  3. After the first signed release: set `IMAGE_VERIFY_DEFAULT="require"` in `deployment/docker-compose/install.sh`
-     and bump the chart's `appVersion`.
-  4. Approve the `offline-bundle` jobs too. Check: each architecture's `pipeshub-offline-<version>-<arch>.manifest`,
+  4. After the first signed release: set `IMAGE_VERIFY_DEFAULT="require"` in `deployment/docker-compose/install.sh`.
+  5. Approve the `offline-bundle` jobs too. Check: each architecture's `pipeshub-offline-<version>-<arch>.manifest`,
      its `.sigstore.json`, its parts and `sigstore-trusted-root.json` are on the GitHub release, and the job's "Check
      the bundle as install.sh will" step passed (ADR-SEC-06 D2).
-  5. When Sigstore rotates its trusted root (a `cosign verify-blob` of a fresh signature fails offline): replace
+  6. When Sigstore rotates its trusted root (a `cosign verify-blob` of a fresh signature fails offline): replace
      `deployment/docker-compose/sigstore-trusted-root.json` with the current one (`cosign initialize` on a connected
      host writes it under `~/.sigstore/root/`) and its SHA-256 in install.sh's `PIPESHUB_SIGSTORE_ROOT_SHA256`.
+- [ ] **The store images, the chart and the GHCR copies went out with the release.** Check:
+  `pipeshubai/pipeshub-migrate:<version>` and `pipeshubai/postgres:18-<PG_IMAGE_REV>` pull,
+  `helm show chart oci://ghcr.io/pipeshub-ai/charts/pipeshub-ai --version <version>` answers, and
+  `cosign verify ghcr.io/pipeshub-ai/pipeshub-ai:<version>` with the identity above succeeds (RELEASE.md,
+  "What a release publishes").
 - [ ] **CODEOWNERS takes effect.** The `@pipeshub-ai/maintainers` team exists with the owners in it, and branch
   protection on main requires review from code owners.
 
