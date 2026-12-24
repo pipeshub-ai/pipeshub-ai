@@ -18,7 +18,10 @@ from app.models.entities import (
     deserialize_artifact_versions,
     serialize_artifact_versions,
 )
-from app.services.artifact_registry.versioning import PENDING_RECONCILE_REASON
+from app.services.artifact_registry.versioning import (
+    PENDING_RECONCILE_REASON,
+    PENDING_VERSION_RUN_KEY,
+)
 from tests.support.eventually import until
 from tests.support.settle import SETTLE_S
 
@@ -40,7 +43,8 @@ async def test_a_pending_artifact_is_repaired_by_a_pass_with_no_org_bound(pg_pro
         await w.nodes("artifacts", {"_key": "art", "name": "ART", "artifactType": "REPORT", "conversationId": "c1",
                                     "versions": serialize_artifact_versions(stored)})
         # What VersionManager.add_version leaves when its artifact write fails: the marker carries the version it was making.
-        await pg_provider.update_node("art", "records", {"version": 3, "reason": PENDING_RECONCILE_REASON})
+        await pg_provider.update_node("art", "records", {"version": 3, "mimeType": "text/markdown", "reason": PENDING_RECONCILE_REASON,
+                                                         PENDING_VERSION_RUN_KEY: "run-bump"})
     monkeypatch.setattr("app.agents.actions.util.blob_staging.fetch_blob_bytes", AsyncMock(return_value=content))
     blob_store = AsyncMock()
     blob_store.get_document_version_history = AsyncMock(return_value=[{"version": 0}, {"version": 1}, {"version": 2}])
@@ -70,9 +74,12 @@ async def test_a_pending_artifact_is_repaired_by_a_pass_with_no_org_bound(pg_pro
             record = await pg_provider.get_document("art", "records")
             artifact = await pg_provider.get_document("art", "artifacts")
         assert record.get("reason") is None
+        assert PENDING_VERSION_RUN_KEY not in record        # cleared with the marker
         assert record["version"] == 3
         assert artifact["sizeInBytes"] == len(content)
-        assert [(e["registryVersion"], e["storageVersion"]) for e in deserialize_artifact_versions(artifact["versions"])] == [(1, 0), (2, 1), (3, 2)]
+        entries = deserialize_artifact_versions(artifact["versions"])
+        assert [(e["registryVersion"], e["storageVersion"]) for e in entries] == [(1, 0), (2, 1), (3, 2)]
+        assert (entries[-1].get("runId"), entries[-1].get("mimeType")) == ("run-bump", "text/markdown")     # erasure of the run finds it
     finally:
         with org_ctx(org):
             await pg_db.run(lambda tx: tx.execute("DELETE FROM graph.edges WHERE org_id = $1", org), write=True)

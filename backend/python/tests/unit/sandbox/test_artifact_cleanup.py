@@ -488,7 +488,7 @@ class TestReconcilePendingArtifacts:
         gp.update_node.assert_awaited_once()
         call_args = gp.update_node.call_args
         assert call_args[0][0] == "art-1"
-        assert call_args[0][2] == {"reason": None}
+        assert call_args[0][2] == {"reason": None, "pendingVersionRunId": None}
 
     @pytest.mark.asyncio
     async def test_no_version_history_skips(self):
@@ -731,15 +731,17 @@ class TestTheRepairCompletesTheBumpThatFailed:
         graph, blob = FakeGraphProvider(), FakeBlobStore()
         graph.add_user("user-1")
         manager = VersionManager(graph, blob, AccessPolicy(graph))
-        actor = Actor(org_id=self.ORG, user_id="user-1")
-        created = await manager.create(actor=actor, name="r.txt", artifact_type=ArtifactType.OTHER, mime_type="text/plain",
-                                       content=b"v1", conversation_id="conv-1")
+        def actor(run_id: str) -> Actor:
+            return Actor(org_id=self.ORG, user_id="user-1", run_id=run_id)
+        created = await manager.create(actor=actor("run-create"), name="r.txt", artifact_type=ArtifactType.OTHER,
+                                       mime_type="text/plain", content=b"v1", conversation_id="conv-1")
         for n in range(complete):
-            await manager.add_version(actor=actor, artifact_id=created.artifact_id, content=f"v{n + 2}".encode())
+            await manager.add_version(actor=actor(f"run-v{n + 2}"), artifact_id=created.artifact_id, content=f"v{n + 2}".encode())
         if fail_on is not None:
             with self._failing(graph, fail_on):
                 with pytest.raises(VersionSyncError):
-                    await manager.add_version(actor=actor, artifact_id=created.artifact_id, content=b"bumped")
+                    await manager.add_version(actor=actor("run-bump"), artifact_id=created.artifact_id, content=b"bumped",
+                                              mime_type="text/markdown")
 
         async def fetch(*, org_id: str, config_service: object, storage_document_id: str) -> bytes:
             return blob.documents[storage_document_id]["content"]
@@ -770,14 +772,29 @@ class TestTheRepairCompletesTheBumpThatFailed:
 
         return deserialize_artifact_versions(graph.nodes["artifacts"][artifact_id].get("versions"))
 
-    async def _assert_repaired_to(self, graph, blob, artifact_id: str, version: int) -> None:
-        from app.services.artifact_registry.versioning import compute_content_hash
+    async def _assert_repaired_to(self, graph, blob, artifact_id: str, version: int, *, carried: bool = True) -> None:
+        """``carried``: the marker named the bump's run and type, so its version entry does too (and ``artifact_version_writer``
+        names the run, which erasure matches); a marker that did not carry them leaves both unknown."""
+        from app.models.entities import ARTIFACT_VERSION_RUN_KEY, artifact_version_writer
+        from app.services.artifact_registry.versioning import (
+            PENDING_VERSION_RUN_KEY,
+            compute_content_hash,
+        )
 
         record = graph.nodes["records"][artifact_id]
         assert record.get("reason") is None
+        assert record.get(PENDING_VERSION_RUN_KEY) is None        # cleared with the marker
         assert record["version"] == version
+        (entry,) = [e for e in self._versions(graph, artifact_id) if e["registryVersion"] == version]
+        writer = artifact_version_writer(graph.nodes["artifacts"][artifact_id], version)
+        if carried:
+            assert (entry[ARTIFACT_VERSION_RUN_KEY], entry["mimeType"]) == ("run-bump", "text/markdown")
+            assert writer is not None and writer.run_id == "run-bump"
+            assert graph.nodes["artifacts"][artifact_id]["mimeType"] == "text/markdown"
+        else:
+            assert ARTIFACT_VERSION_RUN_KEY not in entry and "mimeType" not in entry
+            assert writer is None
         stored = {e["registryVersion"]: e["storageVersion"] for e in self._versions(graph, artifact_id)}
-        assert [e["registryVersion"] for e in self._versions(graph, artifact_id)].count(version) == 1
         history = blob.documents[record["externalRecordId"]]["version_history"]
         assert history[stored[version]] == b"bumped"
         assert graph.nodes["artifacts"][artifact_id]["contentHash"] == compute_content_hash(b"bumped")
@@ -816,7 +833,7 @@ class TestTheRepairCompletesTheBumpThatFailed:
         record["reason"] = PENDING_RECONCILE_REASON
 
         assert await reconcile_pending_artifacts(graph, blob, self.ORG) == 1
-        await self._assert_repaired_to(graph, blob, artifact_id, complete + 2)
+        await self._assert_repaired_to(graph, blob, artifact_id, complete + 2, carried=False)
 
     async def test_a_bump_whose_blob_write_failed_leaves_nothing_to_repair(self, monkeypatch) -> None:
         from app.services.artifact_registry.access import AccessPolicy
@@ -831,3 +848,17 @@ class TestTheRepairCompletesTheBumpThatFailed:
         assert graph.nodes["records"][artifact_id].get("reason") is None
         assert await reconcile_pending_artifacts(graph, blob, self.ORG) == 0
         assert graph.nodes["records"][artifact_id]["version"] == 2
+
+    async def test_erasing_the_run_of_a_repaired_bump_matches_the_version_it_wrote(self, monkeypatch) -> None:
+        """Only the repaired version names the run (the artifact was created and first bumped by others): without it, a
+        deleted run's bytes would stay."""
+        from app.services.artifact_registry.erasure import ArtifactEraser
+
+        graph, blob, artifact_id = await self._bumps(monkeypatch, complete=1, fail_on="artifacts")
+        assert await reconcile_pending_artifacts(graph, blob, self.ORG) == 1
+        eraser = ArtifactEraser(graph, blob)
+
+        assert (await eraser.redact_records(self.ORG, [], ["run-other"])).artifacts == 0
+        report = await eraser.redact_records(self.ORG, [], ["run-bump"])
+        assert (report.artifacts, report.blobs) == (1, 1)
+        assert graph.nodes["artifacts"][artifact_id]["lifecycleStatus"] == "SOURCE_REMOVED"
