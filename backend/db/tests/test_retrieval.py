@@ -1198,7 +1198,7 @@ def test_downgrading_the_said_time_column_drops_it_and_its_index_and_an_upgrade_
             return (a.execute("SELECT count(*) FROM pg_attribute WHERE attrelid = 'retrieval.points'::regclass AND attname = 'said_at' "
                               "AND NOT attisdropped").fetchone()[0],
                     a.execute("SELECT count(*) FROM pg_index i JOIN pg_class c ON c.oid = i.indrelid WHERE c.relnamespace = 'retrieval'::regnamespace "
-                              "AND c.relname LIKE 'points%%' AND i.indisvalid AND pg_get_indexdef(i.indexrelid) LIKE '%%said_at IS NOT NULL%%'").fetchone()[0],
+                              "AND c.relname LIKE 'points%%' AND i.indisvalid AND pg_get_indexdef(i.indexrelid) LIKE '%%partition_key, said_at)%%'").fetchone()[0],
                     a.execute("SELECT count(*) FROM kernel.rls_violations").fetchone()[0])
 
     with_index = state()

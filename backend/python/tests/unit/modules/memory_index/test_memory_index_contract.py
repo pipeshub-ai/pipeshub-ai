@@ -6,6 +6,7 @@ from dataclasses import replace
 import pytest
 
 from app.modules.retrieval import degraded_notice
+from app.services.vector_db.redis.errors import IndexBackfilling
 from tests.support.in_memory_vector_db import InMemoryVectorDBService
 from tests.support.memory_index_contract import (
     MemoryIndexContract,
@@ -76,3 +77,42 @@ async def test_v14_a_search_the_store_answered_in_part_says_so(note: bool, flag:
             world.org, PERSON, "line 1 v1", authority_seq=world.authority.head(world.org, PERSON))
     assert (answer.outcome.value, answer.reasons) == (outcome, ("search_partial",))
     assert len(answer.items) == (0 if empty else 1)
+
+
+class _PeriodNotReadyStore(InMemoryVectorDBService):
+    """A store whose index cannot answer a range yet, as Redis while it fills a field added to an index that held points."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.refuse_all = False
+
+    async def query_nearest_points(self, collection_name, requests):  # noqa: ANN202
+        if self.refuse_all or any(c.is_range() for r in requests for c in r.filter.must):
+            raise IndexBackfilling(collection_name, 0.4)
+        return await super().query_nearest_points(collection_name, requests)
+
+
+async def test_v14_a_period_the_store_cannot_filter_by_yet_is_answered_from_the_parts_own_times() -> None:
+    """The period's parts still come first and the rest are marked, and the answer says the index is not ready; never ``none``."""
+    from app.core.org_context import for_org
+    from app.modules.memory_index.index import SaidRange
+    from app.modules.memory_index.search import MemorySearch
+    from tests.support.memory_index_contract import PERSON, SAID_AT_MS, World, logger
+
+    service = _PeriodNotReadyStore()
+    world = World(service, "in-memory")
+    for n in range(1, 31):
+        world.authority.put(world.org, world.item(PERSON, n))  # said at SAID_AT_MS + n
+    await world.run(world.projector().catch_up(world.org, PERSON))
+    search = MemorySearch(world.index, world.embedder, logger)
+    head = world.authority.head(world.org, PERSON)
+    with for_org(world.org, job="test"):
+        answer = await search.search(world.org, PERSON, "line", authority_seq=head, limit=3, said=SaidRange(SAID_AT_MS + 7, SAID_AT_MS + 9))
+        empty = await search.search(world.org, PERSON, "line", authority_seq=head, limit=3, kinds=["claim"], said=SaidRange(SAID_AT_MS + 7, SAID_AT_MS + 9))
+        service.refuse_all = True
+        with pytest.raises(IndexBackfilling):  # nothing to leave out: a search without a period is not answered as an empty one
+            await search.search(world.org, PERSON, "line", authority_seq=head, limit=3)
+    assert (answer.outcome.value, answer.reasons) == ("results", ("index_rebuilding",))
+    assert sorted(f.hit.part_id for f in answer.items if not f.outside_period) == ["item-7", "item-8"]
+    assert [f.outside_period for f in answer.items] == [False, False, True]
+    assert (empty.outcome.value, empty.reasons, empty.items) == ("incomplete", ("index_rebuilding",), ())

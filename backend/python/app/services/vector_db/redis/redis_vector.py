@@ -211,7 +211,8 @@ _BACKFILL_POLL_SECONDS = 1.0
 # Fields a read may not use while the index is still filling them. A read is not held back in general (a search over a filling index sees
 # the documents reached so far, as for any field), but a filter on one of these works by *exclusion* (``codeVectorScope: summary`` leaves
 # out the points that carry the field), so a partial back-fill would silently let the points not reached yet through. Such a read is refused.
-_READ_NEEDS_COMPLETE_FIELDS = frozenset({"metadata_unitKind"})
+# A memory search by period (``metadata_saidAt``) is refused too: it presents what it finds as the period's parts, and falls back by itself.
+_READ_NEEDS_COMPLETE_FIELDS = frozenset({"metadata_unitKind", "metadata_saidAt"})
 # The set holds the run id of the server that recorded it: a restart that replays FT.CREATE or FT.ALTER from the AOF rebuilds the
 # index in the background while the server answers, and the set, persisted with the data, must not vouch for that rebuild.
 _THIS_RUN = "local run = 'run:' .. string.match(redis.call('INFO', 'server'), 'run_id:(%x+)')\n"
