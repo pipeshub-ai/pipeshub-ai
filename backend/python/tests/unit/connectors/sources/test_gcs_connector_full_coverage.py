@@ -1700,7 +1700,7 @@ class TestFailedObjectCheckpoint:
         connector._process_records_with_retry = AsyncMock(
             side_effect=lambda batch: events.append(("saved", [r for r, _ in batch])))
         connector._ensure_parent_folders_exist = AsyncMock(
-            side_effect=lambda bucket, segments: events.append(("folders", segments)))
+            side_effect=lambda bucket, segments, key="": events.append(("folders", segments)))
 
         await connector._sync_bucket_prefix("b1", "", FolderScope(), {"b1/d/": "legacy"}, [])
 

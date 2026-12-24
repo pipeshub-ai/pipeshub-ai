@@ -78,6 +78,7 @@ from app.connectors.core.registry.folder_scope import (
     legacy_marker_record,
     listed_record_ids,
     marker_folder_path,
+    marker_record_left_behind_by,
     moves_not_yet_saved,
     occupant_awaits_its_marker,
     path_in_container,
@@ -475,6 +476,8 @@ class S3CompatibleBaseConnector(BaseConnector):
         self._listed_marker_ids: set[str] = set()
         # Buckets whose listing resumed from a saved position: the markers before it are unseen.
         self._resumed_buckets: set[str] = set()
+        # Folder IDs this listing found clear of a marker record yet to move to them, per bucket.
+        self._parents_checked: set[str] = set()
         self.bucket_name: str | None = None
         self.region: str | None = None
         self.bucket_regions: dict[str, str] = {}  # Cache for bucket-to-region mapping
@@ -1187,6 +1190,7 @@ class S3CompatibleBaseConnector(BaseConnector):
         self._legacy_markers_found = {i for i in self._legacy_markers_found if not i.startswith(f"{bucket_name}/")}
         self._failed_legacy_ids = {i for i in self._failed_legacy_ids if not i.startswith(f"{bucket_name}/")}
         self._listed_marker_ids = {i for i in self._listed_marker_ids if not i.startswith(f"{bucket_name}/")}
+        self._parents_checked = {i for i in self._parents_checked if not i.startswith(f"{bucket_name}/")}
         self._resumed_buckets.discard(bucket_name)
         if resumed:
             self._resumed_buckets.add(bucket_name)
@@ -1330,7 +1334,7 @@ class S3CompatibleBaseConnector(BaseConnector):
                                     # a folder neither takes the record moving away nor stands where it goes.
                                     await self._save_records(*self._split_moves(batch_records, bucket_name))
                                     batch_records = []
-                                await self._ensure_parent_folders_exist(bucket_name, path_segments)
+                                await self._ensure_parent_folders_exist(bucket_name, path_segments, key)
 
                             own_processing = True
                             record, permissions = await self._process_s3_object(
@@ -1478,7 +1482,7 @@ class S3CompatibleBaseConnector(BaseConnector):
             await self.data_entities_processor.on_new_records(records)
 
     async def _ensure_parent_folders_exist(
-        self, bucket_name: str, path_segments: list[str]
+        self, bucket_name: str, path_segments: list[str], key: str = ""
     ) -> None:
         """Ensure folder records exist for each path segment (root to leaf).
 
@@ -1510,6 +1514,16 @@ class S3CompatibleBaseConnector(BaseConnector):
                             self.data_entities_processor, self.connector_id, bucket_name, held, self._listed_marker_ids,
                         )):
                     raise RuntimeError(f"{external_id} still holds the record of a marker this listing resumed past")
+            if (external_id not in self._listed_marker_ids and external_id not in self._parents_checked
+                    and (bucket_name in self._resumed_buckets or (key and f"{segment}/".encode() > key.encode()))):
+                # This listing has not reached the folder's marker "segment/" (it resumed past it, or
+                # "key" sorts first, as "/d//" does before "d/"): written now, the folder would stand
+                # where that marker's record moves. The object is retried once the marker has moved.
+                if await marker_record_left_behind_by(
+                    self.data_entities_processor, self.connector_id, bucket_name, segment,
+                ):
+                    raise RuntimeError(f"{external_id} waits for its marker's record to move there")
+                self._parents_checked.add(external_id)
             # Root folder: first segment has no parent. Others: parent is previous segment.
             parent_external_id = (
                 f"{bucket_name}/{path_segments[i - 1]}" if i > 0 else None

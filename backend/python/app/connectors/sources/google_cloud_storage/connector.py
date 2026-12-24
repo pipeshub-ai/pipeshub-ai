@@ -58,6 +58,7 @@ from app.connectors.core.registry.folder_scope import (
     folder_marker_revision,
     legacy_marker_id,
     legacy_marker_record,
+    marker_record_left_behind_by,
     moves_not_yet_saved,
     occupant_awaits_its_marker,
     marker_folder_path,
@@ -522,6 +523,8 @@ class GCSConnector(BaseConnector):
         self._listed_marker_ids: set[str] = set()
         # Buckets whose listing resumed from a saved position: the markers before it are unseen.
         self._resumed_buckets: set[str] = set()
+        # Folder IDs this listing found clear of a marker record yet to move to them, per bucket.
+        self._parents_checked: set[str] = set()
         self.bucket_name: str | None = None
         self.project_id: str | None = None
         # Part of the source was not read (a bucket, a listing, a bucket group, or a folder or batch write failed).
@@ -1149,6 +1152,7 @@ class GCSConnector(BaseConnector):
         self._legacy_markers_found = {i for i in self._legacy_markers_found if not i.startswith(f"{bucket_name}/")}
         self._failed_legacy_ids = {i for i in self._failed_legacy_ids if not i.startswith(f"{bucket_name}/")}
         self._listed_marker_ids = {i for i in self._listed_marker_ids if not i.startswith(f"{bucket_name}/")}
+        self._parents_checked = {i for i in self._parents_checked if not i.startswith(f"{bucket_name}/")}
         self._resumed_buckets.discard(bucket_name)
         if resumed:
             self._resumed_buckets.add(bucket_name)
@@ -1248,7 +1252,7 @@ class GCSConnector(BaseConnector):
                                     # a folder neither takes the record moving away nor stands where it goes.
                                     await self._process_records_with_retry(batch_records)
                                     batch_records = []
-                                await self._ensure_parent_folders_exist(bucket_name, path_segments)
+                                await self._ensure_parent_folders_exist(bucket_name, path_segments, key)
 
                             own_processing = True
                             record, permissions = await self._process_gcs_object(
@@ -1295,6 +1299,11 @@ class GCSConnector(BaseConnector):
                     page_token = objects_data.get("NextContinuationToken")
 
                     if page_token:
+                        # A saved token marks the pages before it done: their records, and a marker's
+                        # move among them, are written first, so a resumed run does not skip them.
+                        if batch_records:
+                            await self._process_records_with_retry(batch_records)
+                            batch_records = []
                         await self.record_sync_point.update_sync_point(
                             sync_point_key, {"page_token": page_token, "listing_started_at": listing_started_at}
                         )
@@ -1356,7 +1365,7 @@ class GCSConnector(BaseConnector):
             self.data_entities_processor.note_kept_records(self.connector_id, record_ids)
 
     async def _ensure_parent_folders_exist(
-        self, bucket_name: str, path_segments: list[str]
+        self, bucket_name: str, path_segments: list[str], key: str = ""
     ) -> None:
         """Ensure folder records exist for each path segment (root to leaf).
 
@@ -1384,6 +1393,16 @@ class GCSConnector(BaseConnector):
                             self.data_entities_processor, self.connector_id, bucket_name, held, self._listed_marker_ids,
                         )):
                     raise RuntimeError(f"{external_id} still holds the record of a marker this listing resumed past")
+            if (external_id not in self._listed_marker_ids and external_id not in self._parents_checked
+                    and (bucket_name in self._resumed_buckets or (key and f"{segment}/".encode() > key.encode()))):
+                # This listing has not reached the folder's marker "segment/" (it resumed past it, or
+                # "key" sorts first, as "/d//" does before "d/"): written now, the folder would stand
+                # where that marker's record moves. The object is retried once the marker has moved.
+                if await marker_record_left_behind_by(
+                    self.data_entities_processor, self.connector_id, bucket_name, segment,
+                ):
+                    raise RuntimeError(f"{external_id} waits for its marker's record to move there")
+                self._parents_checked.add(external_id)
 
             # Root folder: first segment has no parent. Others: parent is previous segment.
             parent_external_id = (

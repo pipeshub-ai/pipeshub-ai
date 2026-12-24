@@ -878,6 +878,21 @@ async def occupant_awaits_its_marker(
     return own is None or own.external_revision_id != folder_marker_revision(bucket_name, key)
 
 
+async def marker_record_left_behind_by(
+    processor: DataSourceEntitiesProcessor, connector_id: str, bucket_name: str, folder_path: str,
+) -> bool:
+    """Whether writing the folder ``folder_path`` now would leave its marker's record behind.
+
+    The marker "d/" stored under its raw key "bucket/d/" moves to its folder's ID "bucket/d" when
+    a listing reaches it, unless a record already stands there (that one is kept). Written before
+    the marker is reached, the folder would be that record, and the marker's own would stay behind.
+    """
+    legacy = await legacy_marker_record(processor, connector_id, bucket_name, f"{folder_path}/")
+    if legacy is None or not is_live_record(legacy):
+        return False
+    return await processor.get_record_by_external_id(connector_id, f"{bucket_name}/{folder_path}") is None
+
+
 async def moves_not_yet_saved(
     processor: DataSourceEntitiesProcessor,
     connector_id: str,

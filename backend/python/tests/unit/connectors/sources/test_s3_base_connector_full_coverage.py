@@ -1503,7 +1503,7 @@ class TestFailedObjectCheckpoint:
         processor.on_records_moved = AsyncMock(side_effect=lambda moves: events.append(("moved", moves)))
         connector._process_s3_object = AsyncMock(side_effect=process)
         connector._ensure_parent_folders_exist = AsyncMock(
-            side_effect=lambda bucket, segments: events.append(("folders", segments)))
+            side_effect=lambda bucket, segments, key="": events.append(("folders", segments)))
 
         await connector._sync_bucket_prefix("b1", "", FolderScope(), {"b1/d/"}, [])
 

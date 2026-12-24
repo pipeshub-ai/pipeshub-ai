@@ -2401,6 +2401,31 @@ class TestGCSEmptyPathSegments:
         assert ("bucket/d/" in saved) is not resumed
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("case", ["key-sorts-first", "resumed", "folder-stored", "in-order-key", "marker-listed"])
+    async def test_a_parent_waits_for_its_markers_record_to_move_there(self, connector, case) -> None:
+        # "/d//" lists before "d/": "bucket/d" written for it would stand where "d/"'s record at "bucket/d/" moves.
+        connector.scope = ConnectorScope.TEAM.value
+        stored = {"bucket/d/": _stored_record("legacy-d", "bucket/d/", "m", connector=Connectors.GCS)}
+        if case == "folder-stored":
+            stored["bucket/d"] = _stored_record("d", "bucket/d", None, connector=Connectors.GCS)
+        processor = connector.data_entities_processor
+        processor.get_record_by_external_id = AsyncMock(side_effect=lambda _, eid: stored.get(eid))
+        processor.on_new_records = AsyncMock()
+        if case == "resumed":
+            connector._resumed_buckets.add("bucket")
+        if case == "marker-listed":
+            connector._listed_marker_ids.add("bucket/d")
+        key = {"in-order-key": "d/x.txt", "resumed": "d/x.txt"}.get(case, "/d//")
+
+        if case in ("key-sorts-first", "resumed"):
+            with pytest.raises(RuntimeError):
+                await connector._ensure_parent_folders_exist("bucket", ["d"], key)
+            processor.on_new_records.assert_not_awaited()
+        else:
+            await connector._ensure_parent_folders_exist("bucket", ["d"], key)
+            processor.on_new_records.assert_awaited_once()
+
+    @pytest.mark.asyncio
     async def test_a_file_record_at_a_markers_folder_id_stays(self, connector) -> None:
         connector.scope = ConnectorScope.TEAM.value
         stored_file = _stored_record("file", "bucket/report.pdf", "m", mime_type="application/pdf", connector=Connectors.GCS)

@@ -63,3 +63,64 @@ class TestARecordLeftAtANestedMarkersFolderId:
         # Deleting it would detach what is below it, and with soft delete a save restores it anyway.
         assert db.deleted == []
         assert db.by_path()[path("d//x.txt")].parent_external_record_id == path("d/")
+
+
+def legacy_copy(db: FakeRecordsDb, template_id: str, external_id: str, record_id: str, revision: str) -> None:
+    """A marker record as it was stored under its raw key, before markers were their folders."""
+    template = db.records[template_id]
+    db.records[record_id] = template.model_copy(
+        update={"id": record_id, "external_record_id": external_id, "external_revision_id": revision}
+    )
+
+
+class TestAMarkerWhoseKeyListsBeforeAnotherMarkersFolder:
+    @pytest.mark.asyncio
+    async def test_each_markers_record_moves_to_its_own_folder(self, connector, store, db) -> None:
+        # "/d//" (the folder "/" inside "d") lists before "d/", whose folder "bucket/d" it needs as a parent.
+        store.put("/d//", "")
+        store.put("d/", "")
+        await connector.run_sync()
+        template = db.by_path()[path("d")].id
+        legacy_copy(db, template, path("d/"), "legacy-d", "legacy-d-content")
+        legacy_copy(db, template, path("d//"), "legacy-dd", "legacy-dd-content")
+        for record_id in [r.id for r in db.records.values() if r.id not in ("legacy-d", "legacy-dd")]:
+            del db.records[record_id]
+
+        await connector.run_sync()
+        await connector.run_sync()
+
+        records = db.by_path()
+        assert records[path("d")].id == "legacy-d", "d/'s record moved to its folder, not left behind"
+        assert records[path("d/")].id == "legacy-dd"
+        assert db.deleted == []
+
+
+class TestASavedListingPosition:
+    @pytest.mark.asyncio
+    async def test_marks_the_pages_before_it_written(self, kind, connector, store, db, checkpoints) -> None:
+        for key in ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"]:
+            store.put(key, key)
+        connector.batch_size = 100  # nothing flushes for size: only the saved position can
+        if kind == "gcs":
+            # GCS pages by batch size; a page whose objects leave fewer records ends with a partial batch.
+            list_blobs = connector.data_source.list_blobs
+
+            async def pages_of_two(*args: object, **kwargs: object) -> object:
+                return await list_blobs(*args, **{**kwargs, "max_results": 2})
+
+            connector.data_source.list_blobs = pages_of_two
+        positions: list[tuple[str, set[str]]] = []
+        update = checkpoints.update_sync_point
+
+        async def noting(key: str, data: dict) -> None:
+            token = data.get("page_token") or data.get("continuation_token")
+            if token:
+                positions.append((token, db.paths()))
+            await update(key, data)
+
+        checkpoints.update_sync_point = noting
+
+        await connector.run_sync()
+
+        assert positions, "a listing over pages saves its position"
+        assert {path("a.txt"), path("b.txt")} <= positions[0][1], "the first page's records are written first"

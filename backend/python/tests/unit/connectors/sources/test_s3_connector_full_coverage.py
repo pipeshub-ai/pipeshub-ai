@@ -559,6 +559,31 @@ class TestS3EmptyPathSegments:
         assert ("bucket/d/" in saved) is not resumed
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("case", ["key-sorts-first", "resumed", "folder-stored", "in-order-key", "marker-listed"])
+    async def test_a_parent_waits_for_its_markers_record_to_move_there(self, s3_connector, case) -> None:
+        # "/d//" lists before "d/": "bucket/d" written for it would stand where "d/"'s record at "bucket/d/" moves.
+        stored = {"bucket/d/": _stored_record("legacy-d", "bucket/d/", "bucket/e")}
+        if case == "folder-stored":
+            stored["bucket/d"] = _stored_record("d", "bucket/d", None)
+        processor = s3_connector.data_entities_processor
+        processor.get_record_by_external_id = AsyncMock(side_effect=lambda _, eid: stored.get(eid))
+        processor.on_new_records = AsyncMock()
+        s3_connector._create_s3_permissions = AsyncMock(return_value=[])
+        if case == "resumed":
+            s3_connector._resumed_buckets.add("bucket")
+        if case == "marker-listed":
+            s3_connector._listed_marker_ids.add("bucket/d")
+        key = {"in-order-key": "d/x.txt", "resumed": "d/x.txt"}.get(case, "/d//")
+
+        if case in ("key-sorts-first", "resumed"):
+            with pytest.raises(RuntimeError):
+                await s3_connector._ensure_parent_folders_exist("bucket", ["d"], key)
+            processor.on_new_records.assert_not_awaited()
+        else:
+            await s3_connector._ensure_parent_folders_exist("bucket", ["d"], key)
+            processor.on_new_records.assert_awaited_once()
+
+    @pytest.mark.asyncio
     async def test_a_file_record_at_a_markers_folder_id_stays(self, s3_connector) -> None:
         # "report.pdf" and its marker "report.pdf/" share the ID "bucket/report.pdf".
         stored_file = _stored_record("file", "bucket/report.pdf", "bucket/E", mime_type="application/pdf")
