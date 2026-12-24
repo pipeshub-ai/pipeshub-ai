@@ -6054,6 +6054,16 @@ components:
         harnessMemoryOff:
           type: boolean
           description: "The user turned their own agent memory off (`PUT /agent-harness/memories/preference`); absent: on"
+        harnessMemoryAgents:
+          type: array
+          description: "Agents the user did not author that may read the user's memory, each for the agent version the user agreed to; absent: none"
+          items:
+            type: object
+            required: [agentKey, definitionVersion, grantedAt]
+            properties:
+              agentKey: { type: string, maxLength: 128 }
+              definitionVersion: { type: integer }
+              grantedAt: { type: integer, description: "Epoch milliseconds, UTC" }
         profilePicture:
           type: string
           nullable: true
@@ -8822,6 +8832,16 @@ components:
         harnessMemoryOff:
           type: boolean
           description: "The user turned their own agent memory off (`PUT /agent-harness/memories/preference`); absent: on"
+        harnessMemoryAgents:
+          type: array
+          description: "Agents the user did not author that may read the user's memory, each for the agent version the user agreed to; absent: none"
+          items:
+            type: object
+            required: [agentKey, definitionVersion, grantedAt]
+            properties:
+              agentKey: { type: string, maxLength: 128 }
+              definitionVersion: { type: integer }
+              grantedAt: { type: integer, description: "Epoch milliseconds, UTC" }
         profilePicture:
           type: string
           nullable: true
@@ -8953,6 +8973,16 @@ components:
         harnessMemoryOff:
           type: boolean
           description: "The user turned their own agent memory off (`PUT /agent-harness/memories/preference`); absent: on"
+        harnessMemoryAgents:
+          type: array
+          description: "Agents the user did not author that may read the user's memory, each for the agent version the user agreed to; absent: none"
+          items:
+            type: object
+            required: [agentKey, definitionVersion, grantedAt]
+            properties:
+              agentKey: { type: string, maxLength: 128 }
+              definitionVersion: { type: integer }
+              grantedAt: { type: integer, description: "Epoch milliseconds, UTC" }
         profilePicture:
           type: string
           nullable: true
