@@ -57,7 +57,7 @@ patch() {
 }
 first_line() { head -n 1 "$1" 2>/dev/null | tr -d ' \t\r'; }
 
-qdrant_release() { ./qdrant --version 2>/dev/null | sed -n 's/^qdrant v\{0,1\}\([0-9][0-9.]*\).*/\1/p' | head -n 1; }
+qdrant_release() { ./qdrant --version 2>/dev/null | sed -n 's/^qdrant v\{0,1\}\([0-9][0-9.]*\).*/\1/p' | sed -n 1p; }
 
 # Whether Qdrant 1.16 has moved this storage off RocksDB, which 1.17 needs finished and which 1.16 does after /readyz
 # already answers: prints "data" while a segment has an .sst file or a non-empty RocksDB log, "none" once it has
@@ -117,7 +117,7 @@ record_opened() {
   is_release "$release" || return 1
   command -v bash >/dev/null 2>&1 || return 1
   bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$1" && printf "GET /readyz HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3 && head -n 1 <&3' \
-    _ "${QDRANT__SERVICE__HTTP_PORT:-6333}" 2>/dev/null | grep -q ' 200' || return 1
+    _ "${QDRANT__SERVICE__HTTP_PORT:-6333}" 2>/dev/null | grep ' 200' >/dev/null || return 1
   # Recovery mode answers /readyz on dummy shards without opening the collections: ready, but not a finished open.
   # The image's entrypoint.sh enters it on its own when QDRANT_ALLOW_RECOVERY_MODE is true and Qdrant is killed while it
   # initialises, setting QDRANT__STORAGE__RECOVERY_MODE for Qdrant alone, so while it is allowed, ready is no proof.
