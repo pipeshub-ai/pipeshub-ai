@@ -353,7 +353,9 @@ def local_oauth_credentials() -> None:
     base_url = os.getenv("PIPESHUB_BASE_URL", "").rstrip("/")
     if not base_url:
         return
-    install_test_license(base_url)
+    # A run given only CLIENT_ID and CLIENT_SECRET cannot sign in as an admin: it uses the licence its stack has.
+    if os.getenv("PIPESHUB_TEST_USER_EMAIL") and os.getenv("PIPESHUB_TEST_USER_PASSWORD"):
+        install_test_license(base_url)
     if os.getenv("CLIENT_ID") and os.getenv("CLIENT_SECRET"):
         return
     client_id, client_secret = obtain_local_oauth_credentials(base_url)

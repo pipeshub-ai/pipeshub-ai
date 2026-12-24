@@ -1064,6 +1064,15 @@ describe('license check: features, install and the permission sync answer', () =
       ).to.equal('EXPIRED');
     });
 
+    it('a server clock behind an installed key is no reason to blame an earlier check', async () => {
+      const fresh = new MemoryStore();
+      const issued = at(NOW, 4 * DAY_MS).toISOString();
+      const later = signed(payload({ licenseId: 'lic_later', issuedAt: issued, startDate: issued }));
+      await fresh.write(LICENSE_FILES_KEY, { licenses: [later] });
+      const short = signed(payload({ endDate: at(NOW, 2 * DAY_MS).toISOString() }));
+      expect(await reasonOf(() => installLicense(fresh, short, NOW))).to.equal('EXPIRED');
+    });
+
     it('dates answers by the server clock, and only answers', async () => {
       expect(await licenseClockLead(store, NOW)).to.equal(AHEAD_MS);
       expect(await licenseClockLead(new MemoryStore(), NOW)).to.equal(0);

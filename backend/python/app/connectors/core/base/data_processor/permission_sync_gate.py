@@ -65,7 +65,7 @@ async def permission_sync_licensed(config_service: ConfigurationService) -> bool
     """Whether the install is licensed, from the config cache, at most ``LICENCE_MAX_AGE_SECONDS`` old (a change by the
     Node backend drops the cached value at once). Only ``{"allowed": true}`` with an ``until`` still ahead is licensed;
     any other stored value is not. A failed read raises, and so does a missing answer (``LicenceNotCheckedError``):
-    callers retry, as they do while the store is down."""
+    as while the store is down, a sync that starts then fails and the next one asks again."""
     value = await config_service.get_config(
         PERMISSION_SYNC_LICENCE_KEY, use_cache=True, raise_on_error=True, max_age_seconds=LICENCE_MAX_AGE_SECONDS
     )

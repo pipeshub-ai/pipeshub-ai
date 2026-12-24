@@ -776,7 +776,7 @@ async function checkLicense(licenseStore: LicenseStore): Promise<void> {
     const seats = await installSeats(licenseStore);
     if (seats?.refusing && !lastRefusing) {
       logger.warn(
-        'More users than the licence covers: new users are refused and the paid features are off',
+        'More users than the licence covers: new users are refused and the licence turns no paid feature on',
         { seats: seats.seats, used: seats.used },
       );
     }

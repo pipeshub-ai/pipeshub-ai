@@ -2820,13 +2820,13 @@
           "included": "Included",
           "notIncluded": "Not included",
           "communityHas": {
-            "permissionSync": "Limited to each connector's creator after a 21-day grace",
+            "permissionSync": "Limited to each connector's creator",
             "samlSso": "Password, email one-time code, Google and Microsoft",
             "scim": "Manual user management",
             "collaborativeChat": "Share a chat to read",
             "groups": "Teams",
             "oidc": "Google and Microsoft",
-            "personalConnectors": "Up to 5 people per app after a 21-day grace"
+            "personalConnectors": "Up to 5 people per app"
           }
         },
         "faq": {
@@ -11848,7 +11848,7 @@
     "graceKeyWithoutSync": "Your license key starts on {{start}}, but it does not include copying access from sources. The upgrade grace keeps company-wide connectors copying access from their sources until {{date}}. After that, they'll be limited to the people who created them, even once the key starts. Nothing is deleted.",
     "graceKeyEnded": "Your license key ended on {{ended}}. The upgrade grace keeps company-wide connectors copying access from their sources until {{date}}. After that, without a new key, they'll be limited to the people who created them. Nothing is deleted.",
     "openLicensePage": "Open license settings",
-    "seatsOver": "Your install has {{used}} active users; your license covers {{seats}}. After {{date}}, no new users can be added and paid features stop.",
+    "seatsOver": "Your install has {{used}} active users; your license covers {{seats}}. From {{date}}, no new users can be added and paid features stop.",
     "seatsRefusing": "Your install is over its licensed users. New users can't be added and paid features are off until you remove users or install a key with more users.",
     "syncEndingKeyEnded": "Your license key ended on {{ended}}. Its grace keeps company-wide connectors copying access from their sources until {{date}}. After that, without a new key, they'll be limited to the people who created them. Nothing is deleted.",
     "syncEndingKeyEnds": "Your license key ends on {{ended}}. With its grace, company-wide connectors keep copying access from their sources until {{date}}. After that, without a new key, they'll be limited to the people who created them. Nothing is deleted."

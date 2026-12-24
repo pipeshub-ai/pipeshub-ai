@@ -239,7 +239,7 @@ describe('LicenseBanners', () => {
       served.notice = notice({ seatLimit: seats(false, until) });
       const { container } = show(<LicenseBanners />);
       expect(container.textContent).toContain(
-        `Your install has 12 active users; your license covers 10. After ${shortDate(until)}, no new users can be added and paid features stop.`,
+        `Your install has 12 active users; your license covers 10. From ${shortDate(until)}, no new users can be added and paid features stop.`,
       );
       expect(screen.getByText('Open license settings').closest('a')?.getAttribute('href')).toBe('/workspace/license/');
     });

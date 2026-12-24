@@ -53,7 +53,7 @@ export interface LicenseNotice {
   upgradeGrace: UpgradeGraceNotice | null;
   /** Set when the key in force stops allowing permission sync soon and no key takes over. */
   syncEnding: SyncEndingNotice | null;
-  /** Whether connectors may copy access from their sources now; true while nothing is enforced. */
+  /** Whether connectors may copy access from their sources now; true until the first check. */
   permissionSync: boolean;
   /** A development key is in force. */
   notForProduction: boolean;

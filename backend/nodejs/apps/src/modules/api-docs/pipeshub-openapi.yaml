@@ -1111,7 +1111,7 @@ components:
             account that is not removed, invited ones included; service accounts hold none. Once the count goes
             above the seats, admins are warned for 14 days; after that new users are refused and the paid
             features stop (people already here keep working) until the count is back within the license, which
-            clears `overSince`.
+            clears `overSince`. Permission sync goes on while the upgrade grace runs (`upgradeGrace`).
           additionalProperties: false
           required: [seats, used, over, overSince, refuseFrom, daysLeft, refusing]
           properties:

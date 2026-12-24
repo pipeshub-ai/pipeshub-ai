@@ -665,12 +665,13 @@ async function installOne(
     try {
       checkLicense(input, at);
     } catch (error) {
-      // Ended by license time only: say that the time is wrong, not the key.
+      // Ended only by the time saved at an earlier check: say that the time is wrong, not the key.
       if (
         error instanceof LicenseError &&
         error.reason === 'EXPIRED' &&
         candidate.endDate > clock &&
-        at.getTime() - clock.getTime() > CLOCK_ROLLBACK_TOLERANCE_MS
+        candidate.endDate <= now &&
+        now.getTime() - clock.getTime() > CLOCK_ROLLBACK_TOLERANCE_MS
       )
         throw new LicenseError('CLOCK_AHEAD');
       throw error;
