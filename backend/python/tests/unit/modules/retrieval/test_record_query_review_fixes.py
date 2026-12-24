@@ -8,6 +8,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from pydantic import ValidationError
 
 from app.agents.actions.knowledge_graph.ops import record_query as op
 from app.agents.agent_loop.knowledge_graph_policy import (
@@ -227,3 +228,24 @@ async def test_two_readable_copies_of_one_document_both_match_a_too_broad_mentio
     monkeypatch.setattr(access_module, "admitted_node_ids", admitted)
     result = await engine.run_record_query(graph, CONTEXT, q(where=[{"mentions": {"kind": "date"}}]), user_id="u1")
     assert result.matched_ids == {"a", "b"} and result.total == 2
+
+
+@pytest.mark.parametrize("role", ["assignee", "reporter", "creator"])
+def test_a_role_named_as_a_field_points_to_the_person_condition(role: str) -> None:
+    with pytest.raises(ValidationError) as caught:
+        q(where=[{"field": role, "in": ["Ann"]}])
+    message = str(caught.value)
+    assert f"unknown field {role!r}" in message
+    assert '"person": {"name": ' in message and f'"role": "{role}"' in message
+
+
+def test_a_role_named_in_a_group_by_points_to_person_role() -> None:
+    with pytest.raises(ValidationError) as caught:
+        q(group_by={"field": "Assignee"})
+    assert '"person_role": "assignee"' in str(caught.value)
+
+
+def test_a_name_that_is_no_role_gets_no_person_hint() -> None:
+    with pytest.raises(ValidationError) as caught:
+        q(where=[{"field": "colour", "in": ["red"]}])
+    assert "person" not in str(caught.value).split("fields:")[0]

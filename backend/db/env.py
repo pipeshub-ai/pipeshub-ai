@@ -38,6 +38,9 @@ def record_epoch(ctx, step, heads, run_args):
     if step.is_upgrade:
         min_code = getattr(step.up_revision.module, "min_code_epoch", 0)
         conn.execute(text("SELECT kernel.set_epoch(:b, :e, :m)"), {"b": branch, "e": n, "m": min_code})
+        # On an empty database each revision commits on its own: db.migrate names the one a lock wait ended the run in from these.
+        context.config.attributes["heads"] = tuple(heads)
+        context.config.attributes.setdefault("applied", []).append(step.up_revision.revision)
     elif conn.execute(text("SELECT to_regclass('kernel.schema_epoch') IS NOT NULL")).scalar():
         # Dev-only downgrade: the epoch follows the schema actually present; min_code_epoch never
         # decreases, so a contract stays a contract.
@@ -54,7 +57,8 @@ def run() -> None:
                            connect_args={
         # client_connection_check_interval: a statement still running after the runner was killed is
         # cancelled within seconds instead of finishing (and holding its locks) up to statement_timeout.
-        "options": "-c lock_timeout=5s -c statement_timeout=15min -c idle_in_transaction_session_timeout=10min "
+        # lock_timeout is ddl.LOCK_WAIT (written out: the lint test reads this text); db.migrate retries a lock timeout to its deadline.
+        "options": "-c lock_timeout=1s -c statement_timeout=15min -c idle_in_transaction_session_timeout=10min "
                    "-c client_connection_check_interval=5s",
         **KEEPALIVES,
     })
@@ -72,6 +76,8 @@ def run() -> None:
     with engine.connect() as connection:
         # db.migrate asks after a failure whether this session's transaction committed (read from the client: no statement, no transaction)
         cfg.attributes["upgrade_pid"] = connection.connection.driver_connection.info.backend_pid
+        # db.migrate's lock report samples this backend while the attempt runs; the attempt clears it when it ends
+        cfg.attributes["sampling_pid"] = cfg.attributes["upgrade_pid"]
         verify = cfg.attributes.get("verify")
         # Only an upgrade is atomic with its checks; a development downgrade of many modules in one transaction would run the
         # shared lock table out of memory.

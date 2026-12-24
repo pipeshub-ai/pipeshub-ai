@@ -394,6 +394,26 @@ def test_the_rss_model_is_fitted_and_never_prices_below_its_fallback_on_bad_data
     assert rss_anon_of(os.getpid()) > 0 and rss_anon_of(_dead_pid()) == 0
 
 
+def test_a_per_byte_cost_is_not_read_from_largest_objects_that_barely_differ() -> None:
+    """Peaks of one-blob fetches recorded on a busy host: the same 3.6 KB fetch peaks at 0.68 MB or 7.8 MB depending on
+    when it is sampled. Read over largest objects 400 bytes apart, that swing became about 10,600 bytes per byte, so one
+    blob at the platform floor was priced at 1.1 TB and every later fetch of unknown size went to REST. A per-byte cost
+    the samples cannot resolve keeps the fallback's, while the fixed and per-object parts are still fitted."""
+    from app.connectors.core.base.content_cache.size_budget import (
+        PLATFORM_MAX_BLOB,
+        BootstrapRss,
+    )
+
+    boot = BootstrapRss()
+    fallback = RssModel(boot.a, boot.b, boot.c)
+    peaks = [7860224, 679936, 675840, 679936, 675840, 675840, 7852032, 7782400, 679936, 7782400]
+    samples = [(150, 4000, 9_000_000)] + [(1, 3600, p) for p in peaks] + [(1, 4000, 7786496)]
+    fit = fit_rss_model(samples, fallback)
+    assert fit.c == fallback.c, fit
+    assert fit.expected(1, PLATFORM_MAX_BLOB) < 2 * PLATFORM_MAX_BLOB, fit
+    assert fit != fallback, "the parts the samples do resolve were not fitted"
+
+
 def test_an_index_whose_removal_is_busy_keeps_its_owner_file_and_an_orphan_owner_file_is_swept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Review thread: if unlinking the index returns EBUSY the owner file stays (it is the only record of who owned it, so the next
     pass still judges it); an owner file whose index is gone is removed once old enough."""

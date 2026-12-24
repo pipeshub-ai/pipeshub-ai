@@ -6,7 +6,7 @@ as READS: a method added to the interface fails ``test_attr_rev_writer_classific
   ``records`` and on a type collection (``tickets``): both bump the record (``test_claim_writes_real_backends.py``).
 - ``RECORD_WRITERS``: write a record by purpose. Run on a real store on a record, which is bumped.
 - ``STORE_BUMPED``: may write a record's properties, with no recipe here. ArangoDB's computed values and PostgreSQL's
-  trigger (graph_0045) bump every write of a record in the store; Neo4j has no such hook, so
+  trigger (graph_0046) bump every write of a record in the store; Neo4j has no such hook, so
   ``test_every_neo4j_record_write_bumps_it`` checks each of its statements that writes a Record.
 - ``NOT_A_NODE_PROPERTY_WRITE``: take a ``collection`` but write no node properties (edges, deletes) or no record or type
   row (sync points, taxonomy, apps).
@@ -74,7 +74,7 @@ NO_RECORD_WRITE = frozenset("""
     remove_grants_on_records_owned_by remove_kb_permission remove_listed_authenticator_links
     remove_user_access_to_connector remove_user_access_to_record
     replace_named_entity_values replace_record_permissions restore_external_memberships rollback_transaction
-    set_directory_link split_link_edges stage_state_compare_and_set stage_state_create stage_state_get
+    set_connector_declaration set_directory_link split_link_edges stage_state_compare_and_set stage_state_create stage_state_get
     stage_states_delete_for_virtual_records stage_states_delete_unheld_revisions stage_states_for_revision stage_states_stale
     stage_states_unheld_revisions stamp_external_org_parents stamp_kh_children_order stash_external_memberships
     store_page_token store_time sweep_deleted_connector_writes take_back_kept_record_group trim_deletion_log update_agent

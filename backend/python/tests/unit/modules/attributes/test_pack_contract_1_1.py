@@ -52,15 +52,22 @@ def test_a_namespaced_key_cannot_collide_with_a_core_key_or_another_pack() -> No
     assert (a.key, b.key) == ("*/legal.severity", "*/support.severity")
 
 
-def test_a_key_in_another_packs_namespace_and_the_reserved_name_are_refused() -> None:
+def test_another_packs_attribute_and_the_reserved_name_are_refused() -> None:
     class _Squatter(_Pack):
         def attributes(self, org_id: str) -> list[object]:
             return [pack_attribute("other", "x", "X", AttributeType.KEYWORD, namespaced=True)]
 
-    problems = check_pack(_Squatter("mine", []))
-    assert any("in pack 'other''s namespace" in p for p in problems)
-    assert any("origin 'pack:other'" in p for p in problems)
+    assert any("origin 'pack:other'" in p for p in check_pack(_Squatter("mine", [])))
     assert "name 'core' is reserved" in check_pack(_Pack("core", []))
+
+
+def test_a_pack_named_core_written_for_1_0_still_loads() -> None:
+    pack = _Pack("core", [("matter_phase", False)])
+    pack.contract_version = "1.0"
+    assert check_pack(pack) == []
+    registry = packs.PackRegistry()
+    registry.register(pack)
+    assert [a.key for a in registry.attributes("org")] == ["*/matter_phase"]
 
 
 def test_a_1_0_bare_key_still_loads_and_one_that_names_a_core_key_yields_to_the_core(caplog) -> None:
@@ -72,8 +79,19 @@ def test_a_1_0_bare_key_still_loads_and_one_that_names_a_core_key_yields_to_the_
     with caplog.at_level(logging.WARNING):
         keys = [a.key for a in registry.attributes("org")]
         registry.attributes("org")
-    assert keys == ["*/matter_phase", "*/legacy.own"]
+    assert keys == ["*/severity", "*/matter_phase", "*/legacy.own"]
     assert caplog.text.count("is a core key") == 1
+
+
+def test_a_pack_key_that_names_a_core_key_is_answered_with_the_core_definition_once() -> None:
+    from app.modules.attributes.core_keys import CORE_KEYS
+
+    registry = packs.PackRegistry()
+    for name in ("legacy", "other"):
+        pack = _Pack(name, [("severity", False)])
+        pack.contract_version = "1.0"
+        registry.register(pack)
+    assert registry.attributes("org") == [CORE_KEYS["*/severity"]]
 
 
 @pytest.mark.parametrize(("version", "expected"), [

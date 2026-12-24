@@ -40,7 +40,7 @@ import asyncpg
 from app import edition, platform_events
 from app.core import org_context
 from app.core.db import capabilities as caps_mod
-from app.core.db import catalog
+from app.core.db import catalog, login_check
 from app.core.db.config import TIMEOUT_CLASSES, DbConfig
 from app.core.db.errors import (
     CachedPlanInvalidated,
@@ -62,7 +62,7 @@ from app.core.db.errors import (
     UowUsageError,
     WritesRefused,
 )
-from app.core.db.pool import connect_failure, create_pool, lost_state
+from app.core.db.pool import connect_failure, create_pool, lost_state, went_silent
 from app.services.graph_db import attr_rev
 from app.utils import db_query_log, error_class, graph_call_metrics
 
@@ -131,12 +131,48 @@ BACKOFF_BASE_S = 0.01
 JOBS_ROLE = "pipeshub_jobs"
 ABORT_TIMEOUT_S = 5.0
 
+# The deployment-profile epoch this process started at, per database, pinned by the first pool it opens there: a pool opened later, on
+# any loop or thread, writes at this epoch, so a process that started before a profile switch cannot write after it however late it opens
+# a pool. Keyed by the database (its cluster's system identifier and its name: the same through a pooler or a direct connection), since a
+# second database (a separately configured vector store) has a profile and an epoch of its own.
+_boot_epoch: dict[tuple[str, int | None], int] = {}
+_boot_epoch_lock = threading.Lock()
+
+
+async def database_key(tx: Tx) -> tuple[str, int | None]:
+    """The key of the database ``tx`` runs on: its name and its cluster's system identifier, the same through a pooler as directly.
+
+    Every role may read the identifier by default; where an administrator took that away, the cluster is ``None`` (unknown), and
+    ``pin_profile_epoch`` holds the key to every pin of that name. Two statements: a function the login may not run fails the whole
+    statement, even under a CASE that would not call it.
+    """
+    row = await tx.fetchrow("/* pipeshub:kernel.database_key */ SELECT current_database() AS name, "
+                            "has_function_privilege('pg_catalog.pg_control_system()', 'EXECUTE') AS may")
+    if not row["may"]:
+        return row["name"], None
+    cluster = await tx.fetchval("/* pipeshub:kernel.database_key */ SELECT system_identifier FROM pg_catalog.pg_control_system()")
+    return row["name"], cluster
+
+
+def pin_profile_epoch(database: tuple[str, int | None], epoch: int) -> int:
+    """Pin ``epoch`` as this process's boot epoch for ``database`` and return it, or raise ``ProfileEpochMismatch`` when another one
+    is pinned for a key that may be the same database: the same name and cluster, or the same name where either cluster is unknown
+    (a grant or revoke of the identifier between two starts must not give one database a second pin)."""
+    name, cluster = database
+    with _boot_epoch_lock:
+        for (pinned_name, pinned_cluster), pinned in _boot_epoch.items():
+            same = pinned_cluster == cluster or pinned_cluster is None or cluster is None
+            if pinned_name == name and same and pinned != epoch:
+                raise ProfileEpochMismatch(f"the deployment profile moved from epoch {pinned} to {epoch} after this process started: restart it")
+        _boot_epoch[database] = epoch
+    return epoch
+
 # One round trip. ``pre`` is read before the role switch; the LATERAL subquery is correlated so it runs after it.
 # A role other than 'none' here is a session-level SET ROLE left behind by an earlier client.
 # The statement is parsed as the LOGIN, which holds no privileges until the switch, so only write UoWs (which call the
 # fence function) reference ``kernel``; the login needs USAGE on that schema and EXECUTE on the fence for them.
 # pipeshub.attr_rev_write is the release switch attr_rev.ATTR_REV_WRITE, set in every unit so the graph triggers that write attrRev,
-# changedAt and the deletion log (graph_0045, graph_0046) follow the code that reads them, never a database default (see ``_check_release_settings``).
+# changedAt and the deletion log (graph_0046, graph_0047) follow the code that reads them, never a database default (see ``_check_release_settings``).
 # JIT is off in every unit: its statements read rows by key, and the planner's estimate for a list of keys (or a plan with nodes disabled) passes
 # jit_above_cost at a few thousand keys, where compiling costs 100-400 ms for a read of a few ms. Set here, it holds on any server (a managed one's configuration and roles are not ours to change).
 _PROLOGUE = """
@@ -255,7 +291,11 @@ class Tx:
 
     def __init__(self, con: asyncpg.Connection, db: KernelDB, *, klass: str, idempotent: bool, request_id: str) -> None:
         self._con, self._db, self._class, self.idempotent, self.request_id = con, db, klass, idempotent, request_id
-        self.completed = 0
+        self.completed = 0  # the unit's own statements that answered (the kernel's settings, lineage and savepoints not counted)
+        self.begun = False  # BEGIN and the prologue answered: the unit holds a server connection (a pooler's queue is behind it)
+        # A statement lost its connection or got no reply in time (that reply may still come, and the transaction go on without the
+        # unit): nothing more is sent on it and the unit never commits, even if the body caught the error.
+        self.lost: ConnectionLost | None = None
         self.commit_sent = False
         task = None
         self.started: object = None  # transaction_timestamp() read by the prologue
@@ -292,6 +332,8 @@ class Tx:
     async def _run(self, op: str, sql: str, *args: object, internal: bool = False) -> Any:  # noqa: ANN401
         if not self._open:
             raise RuntimeError("transaction handle used outside its unit of work")
+        if self.lost is not None:
+            raise self.lost
         text = _text(sql)
         if not internal and text.refusal:
             raise UowUsageError(text.refusal)
@@ -333,7 +375,8 @@ class Tx:
         if threshold and (time.perf_counter() - t0) * 1000 >= threshold:
             self._record(op, site, t0)
         self._verify_in_transaction()
-        self.completed += 1
+        if not internal:
+            self.completed += 1
         return result
 
     def _verify_in_transaction(self) -> None:
@@ -360,6 +403,7 @@ class Tx:
         return await self._run("execute", sql, *args)
 
     async def executemany(self, sql: str, args: Sequence[Sequence[Any]]) -> None:
+        # one reply bound (the pool's command_timeout) covers the whole batch, while the server times each row: the batch must fit in it
         await self._run("executemany", sql, args)
 
     async def copy_into_temp(self, table: str, columns: Mapping[str, str], records: Sequence[Sequence[Any]]) -> None:
@@ -433,6 +477,8 @@ class Tx:
 
     async def _roll_back_to(self, name: str, mark: int) -> None:
         """ROLLBACK TO and RELEASE the savepoint in one round trip; the unit no longer counts as failed."""
+        if self.lost is not None:  # a lost connection is not recovered by a savepoint
+            raise self.lost
         t0 = time.perf_counter()
         try:
             # in a multi-statement string a failed ROLLBACK TO skips the RELEASE, as two calls would
@@ -608,6 +654,7 @@ class KernelDB:
         self._ending: set[asyncio.Task[None]] = set()  # reads whose COMMIT no caller waits for (the loop keeps tasks only weakly)
         self._side_pools: dict[asyncio.AbstractEventLoop, dict[bool, asyncio.Future[asyncpg.Pool]]] = {}
         self.capabilities: caps_mod.Capabilities | None = None
+        self.login: login_check.LoginCheck | None = None
         self.profile_epoch: int | None = None
         # set by app.services.graph_db.postgres.kg.flush.install: asked before a statement that writes the graph, and awaited before COMMIT of every write unit
         self.graph_write_hook: Callable[[Tx, str], None] | None = None
@@ -619,24 +666,38 @@ class KernelDB:
         name = f"pipeshub-{cfg.service}/{cfg.app_version}"
         self._home_loop = asyncio.get_running_loop()
         self._pool = await create_pool(cfg.dsn, max_size=cfg.pool_max, statement_cache_size=cfg.statement_cache_size, application_name=name,
-                                       idle_seconds=cfg.pool_idle_seconds, min_size=cfg.pool_min)
+                                       reply_s=_reply_s(cfg.timeout_class), idle_seconds=cfg.pool_idle_seconds, min_size=cfg.pool_min)
         try:
             self._reserved_pool = await create_pool(cfg.reserved_dsn or cfg.dsn, max_size=RESERVED_POOL_MAX, statement_cache_size=cfg.statement_cache_size,
-                                                    application_name=name + "/reserved", idle_seconds=cfg.pool_idle_seconds, min_size=0)
+                                                    application_name=name + "/reserved", reply_s=_reply_s(cfg.timeout_class),
+                                                    idle_seconds=cfg.pool_idle_seconds, min_size=0)
             if cfg.jobs_dsn:
                 self._jobs_pool = await create_pool(cfg.jobs_dsn, max_size=cfg.jobs_pool_max, statement_cache_size=cfg.statement_cache_size,
-                                                    application_name=name + "/jobs", idle_seconds=cfg.pool_idle_seconds, min_size=cfg.pool_min)
+                                                    application_name=name + "/jobs", reply_s=_reply_s("jobs"), idle_seconds=cfg.pool_idle_seconds,
+                                                    min_size=cfg.pool_min)
             table = caps_mod.load_table()
+            # on the login's own session, before any role switch: under the service role pg_stat_ssl hides this session's row
+            async with self._pool.acquire() as con:
+                self.login = await login_check.run(con)
+            login_check.refuse(self.login, "main", cfg.service)
+            if self._jobs_pool is not None:  # its own login: an administrator DSN is most likely pasted here
+                async with self._jobs_pool.acquire() as con:
+                    login_check.refuse(await login_check.run(con), "jobs", cfg.service)
+            if cfg.reserved_dsn:  # the main login on another database name, whose catalog (row security owners, definers) may differ
+                async with self._reserved_pool.acquire() as con:
+                    login_check.refuse(await login_check.run(con), "reserved", cfg.service)
             async with self._open(self._pool, role=cfg.role, org_id="", request_id="boot", klass=cfg.timeout_class, write=False) as tx:
                 sql, names = caps_mod.probe_sql(table)
                 row = await tx.fetchrow(sql, names)
                 self.capabilities = caps_mod.evaluate(row, table, strict=cfg.strict, want=cfg.want_extensions)
                 await _check_release_settings(tx)
                 if cfg.fence:
-                    self.profile_epoch = await tx.fetchval("/* pipeshub:kernel.profile_epoch */ SELECT kernel.profile_epoch()")
-                    if self.profile_epoch is None:
+                    epoch = await tx.fetchval("/* pipeshub:kernel.profile_epoch */ SELECT kernel.profile_epoch()")
+                    if epoch is None:
                         raise DbConfigError("the deployment profile has no row")
-            logger.info("database ready service=%s %s epoch=%s", cfg.service, self.capabilities.summary(), self.profile_epoch)
+                    self.profile_epoch = pin_profile_epoch(await database_key(tx), epoch)
+            logger.info("database ready service=%s %s %s epoch=%s", cfg.service, self.capabilities.summary(), self.login.summary(),
+                        self.profile_epoch)
         except BaseException:
             await self.close()
             raise
@@ -789,7 +850,7 @@ class KernelDB:
                 fut = mine[jobs] = org_context.spawn_detached(create_pool(
                     cfg.jobs_dsn if jobs else cfg.dsn, max_size=cfg.jobs_pool_max if jobs else cfg.pool_max,
                     statement_cache_size=cfg.statement_cache_size, application_name=name + ("/jobs" if jobs else ""),
-                    idle_seconds=cfg.pool_idle_seconds, min_size=cfg.pool_min))
+                    reply_s=_reply_s("jobs" if jobs else cfg.timeout_class), idle_seconds=cfg.pool_idle_seconds, min_size=cfg.pool_min))
                 fut.add_done_callback(lambda f: f.cancelled() or f.exception())    # mark a failure as seen: the callers get it
             return fut
 
@@ -828,8 +889,16 @@ class KernelDB:
         statement_ms = min(x for x in (tc.statement_ms, timeout_ms, limits and limits.statement_timeout_ms) if x)
         work_kb = min((x for x in (tc.work_mem_kb, limits and limits.work_mem_kb) if x), default=None)
         t_start = time.perf_counter()
+        deadline = time.monotonic() + (pool_wait_ms or statement_ms) / 1000  # one bound for the wait, pings and replacements included
         try:
-            con = await pool.acquire(timeout=(pool_wait_ms or statement_ms) / 1000)
+            con = await pool.acquire(timeout=deadline - time.monotonic())
+            # Not a re-run of the unit: nothing of it was sent. Ends: a replaced connection comes back newly opened, so is not pinged.
+            while await went_silent(con, self.cfg.pool_idle_seconds, deadline - time.monotonic()):
+                _terminate(con)
+                await self._release(pool, con)
+                if (left := deadline - time.monotonic()) <= 0:
+                    raise TimeoutError
+                con = await pool.acquire(timeout=left)
         except TimeoutError as e:
             raise PoolTimeout("no pooled connection became free in time") from e
         except (OSError, asyncpg.PostgresError) as e:  # the OS or the server refused a new connection
@@ -862,6 +931,7 @@ class KernelDB:
             if merged is not None:
                 txn = _SqlTxn(con)
                 await self._begin_read(con, tx, merged, t_begin)
+                tx.begun = True
             else:
                 try:
                     await txn.start()
@@ -871,6 +941,7 @@ class KernelDB:
                     raise mapped from e
                 await self._prologue(con, tx, role, org_id, request_id, statement_ms, tc.lock_ms, work_kb, write=write, custom_plan=custom_plan,
                                      generic_plan=generic_plan)
+                tx.begun = True
                 for name, value in (settings or {}).items():
                     await tx._run("execute", "/* pipeshub:kernel.settings */ SELECT set_config($1, $2, true)", name, value, internal=True)
             tx.settings = settings
@@ -878,6 +949,8 @@ class KernelDB:
                 await tx._run("execute", "/* pipeshub:kernel.lineage */ SELECT set_config('app.org_lineage', "
                               "array_to_string(kernel.org_lineage(current_setting('app.org_id')), ','), true)", internal=True)
             yield tx
+            if tx.lost is not None:  # the body caught it
+                raise tx.lost
             if write and self.pre_commit_hook is not None and not tx.failed:
                 await self.pre_commit_hook(tx)
             for step in tx.before_commit:
@@ -1036,12 +1109,15 @@ class KernelDB:
             return LockTimeout(str(e))
         if prologue and state == "55000":
             return ProfileEpochMismatch(str(e))
-        lost = isinstance(e, asyncpg.InterfaceError) or _broken_protocol(e, tx._con) or (
-            not isinstance(e, TimeoutError) and isinstance(e, (OSError, asyncio.IncompleteReadError))
-        ) or lost_state(state)
+        # A TimeoutError here is the pool's reply bound (create_pool ``reply_s``): no answer in the class's statement budget and
+        # more, so the connection is dropped, and a COMMIT that got none has an unknown outcome.
+        lost = isinstance(e, (asyncpg.InterfaceError, OSError, asyncio.IncompleteReadError)) or _broken_protocol(e, tx._con) or lost_state(state)
         if lost:
-            safe = not tx.commit_sent and (tx.idempotent or tx.completed == 0)
-            return ConnectionLost(str(e) or type(e).__name__, retry_safe=safe)
+            # A reply that never came before BEGIN and the prologue answered may be a wait in the pooler's queue, which a re-run only
+            # lengthens: not re-run. After that the path itself is dead, and the usual rule applies.
+            safe = not tx.commit_sent and (tx.begun or not isinstance(e, TimeoutError)) and (tx.idempotent or tx.completed == 0)
+            tx.lost = ConnectionLost(str(e) or type(e).__name__, retry_safe=safe)
+            return tx.lost
         if prologue:
             return PrologueFailed(f"{type(e).__name__}: {e}")
         return e
@@ -1098,6 +1174,10 @@ def connection_closed(con: asyncpg.Connection) -> bool:
         return con.is_closed()
     except asyncpg.InterfaceError:
         return True
+
+
+def _reply_s(klass: str) -> float:
+    return TIMEOUT_CLASSES[klass].reply_ms / 1000
 
 
 def _terminate(con: asyncpg.Connection) -> None:

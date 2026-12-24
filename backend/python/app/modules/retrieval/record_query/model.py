@@ -44,7 +44,7 @@ from app.modules.retrieval.record_query.relative_time import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
 
 MAX_ROWS = 50
 MAX_GROUPS = 20
@@ -70,10 +70,35 @@ def is_attribute_key(name: object) -> bool:
     return isinstance(name, str) and KEY_SEPARATOR in name and is_well_formed(name)
 
 
-def _field_name(name: object) -> object:
+def _field_name(name: object, role_form: Callable[[str], str] | None = None) -> object:
+    """``name`` as the registry names it. A person role named as a field is refused with ``role_form(role)``, the
+    form that asks for it, so the caller can repair the query in one step."""
+    if not isinstance(name, str):
+        return name
     if is_attribute_key(name):
         return name
-    return canonical_field(name) if isinstance(name, str) else name
+    try:
+        return canonical_field(name)
+    except ValueError as exc:
+        role = _role_named(name)
+        if role is None or role_form is None:
+            raise
+        raise ValueError(f"{exc}. {role!r} is a person role, not a field: use {role_form(role)}") from exc
+
+
+def _role_named(name: str) -> str | None:
+    try:
+        return canonical_role(name)
+    except ValueError:
+        return None
+
+
+def _person_condition_form(role: str) -> str:
+    return f'{{"person": {{"name": "<full name, email or me>", "role": "{role}"}}}}'
+
+
+def _group_by_role_form(role: str) -> str:
+    return f'{{"person_role": "{role}"}}'
 
 
 def _date_bound(bound: object) -> None:
@@ -113,7 +138,7 @@ class FieldCondition(_Strict):
     @field_validator("field", mode="before")
     @classmethod
     def _canonical(cls, name: object) -> object:
-        return _field_name(name)
+        return _field_name(name, _person_condition_form)
 
     @property
     def attribute(self) -> bool:
@@ -501,9 +526,14 @@ class GroupBy(_Strict):
     def _known_role(cls, role: str | None) -> str | None:
         return None if role is None else canonical_role(role)
 
-    @field_validator("field", "month", mode="before")
+    @field_validator("field", mode="before")
     @classmethod
     def _canonical(cls, name: object) -> object:
+        return _field_name(name, _group_by_role_form)
+
+    @field_validator("month", mode="before")
+    @classmethod
+    def _canonical_month(cls, name: object) -> object:
         return _field_name(name)
 
     @model_validator(mode="after")

@@ -66,29 +66,60 @@ def _strings(value: object, name: str) -> tuple[str, ...]:
     return tuple(value)
 
 
+def _list(row: Mapping[str, Any], name: str, default: list[Any] | None = None) -> list[Any]:
+    """Only an absent or null field takes the default: an empty list may mean something the default does not."""
+    value = row.get(name)
+    if value is None:
+        return list(default or [])
+    if not isinstance(value, list):
+        raise CatalogRowError(f"{name} is not a list")
+    return value
+
+
+def _flag(row: Mapping[str, Any], name: str) -> bool:
+    value = row.get(name, False)
+    if not isinstance(value, bool):
+        raise CatalogRowError(f"{name} is not a boolean")
+    return value
+
+
+def _capabilities(value: object) -> Capabilities | None:
+    if value is None:
+        return None
+    if not isinstance(value, Mapping):
+        raise CatalogRowError("capabilities is not an object")
+    return Capabilities(**value)
+
+
+def _count(value: object, name: str) -> int:
+    if value is None:
+        return 0
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise CatalogRowError(f"{name} is not a whole number")
+    return value
+
+
 def definition_from_row(row: object) -> AttributeDefinition:
     if not isinstance(row, Mapping):
         raise CatalogRowError("a catalog row is not an object")
     try:
-        caps = row.get("capabilities")
         return AttributeDefinition(
             key=str(row["key"]), label=str(row["label"]), type=AttributeType(row["type"]),
             connector_name=str(row.get("connectorName") or ""), connector_id=str(row["connectorId"]),
             origin=str(row.get("origin") or "connector"), description=str(row.get("description") or ""),
             visibility=Visibility(row.get("visibility") or Visibility.RECORD.value),
-            aliases=_strings(row.get("aliases") or [], "aliases"),
-            hidden_aliases=_strings(row.get("hiddenAliases") or [], "hiddenAliases"),
+            aliases=_strings(_list(row, "aliases"), "aliases"),
+            hidden_aliases=_strings(_list(row, "hiddenAliases"), "hiddenAliases"),
             subject=Subject(row.get("subject") or Subject.RECORD.value),
             cardinality=Cardinality(row.get("cardinality") or Cardinality.ONE.value),
             value_class=ValueClass(row["valueClass"]) if row.get("valueClass") else None,
-            enum_values=tuple((str(a), str(b)) for a, b in row.get("enumValues") or []),
+            enum_values=tuple((str(a), str(b)) for a, b in _list(row, "enumValues")),
             unit=str(row.get("unit") or ""), semantic_label=str(row.get("semanticLabel") or ""),
-            capabilities=Capabilities(**caps) if isinstance(caps, Mapping) else None,
-            claim_methods=tuple(ClaimMethod(m) for m in row.get("claimMethods") or [ClaimMethod.CONNECTOR.value]),
-            row_only=bool(row.get("rowOnly", False)), volatile=bool(row.get("volatile", False)),
-            history=bool(row.get("history", False)),
-            applicability=tuple(ApplicabilityContext(**c) for c in row.get("applicability") or []),
-            values_chunk=int(row.get("valuesChunk") or 0),
+            capabilities=_capabilities(row.get("capabilities")),
+            claim_methods=tuple(ClaimMethod(m) for m in _list(row, "claimMethods", [ClaimMethod.CONNECTOR.value])),
+            row_only=_flag(row, "rowOnly"), volatile=_flag(row, "volatile"), history=_flag(row, "history"),
+            applicability=tuple(ApplicabilityContext(**c) for c in _list(row, "applicability")),
+            values_chunk=_count(row.get("valuesChunk"), "valuesChunk"),
             status=DefinitionStatus(row.get("status") or DefinitionStatus.ACTIVE.value),
             supersedes=str(row.get("supersedes") or ""),
         )

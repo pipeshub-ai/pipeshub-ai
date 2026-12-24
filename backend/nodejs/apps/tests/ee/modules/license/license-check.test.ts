@@ -7,8 +7,10 @@ import 'reflect-metadata';
 import { expect } from 'chai';
 import { generateKeyPairSync, sign, type KeyObject } from 'crypto';
 import express from 'express';
+import { readFileSync } from 'fs';
 import { Container } from 'inversify';
 import type { AddressInfo } from 'net';
+import { join } from 'path';
 import sinon from 'sinon';
 import { PUBLIC_URL_ENV } from '../../../../src/ee/modules/license/license-binding';
 import {
@@ -26,31 +28,36 @@ import { useLicenseKeysForTesting } from '../../../../src/ee/modules/license/lic
 import {
   DEFAULT_GRACE_DAYS,
   DEVELOPMENT_SEATS,
-  LICENSE_ENFORCED,
   grantedFeatures,
   licenseGrants,
   SSO_FEATURE,
   PERMISSION_SYNC_FEATURE,
+  SEAT_WARNING_DAYS,
   UPGRADE_GRACE_DAYS,
 } from '../../../../src/ee/modules/license/license-policy';
 import {
   AFFECTED_REPORT_SKEW_MS,
+  byServerClock,
   CLOCK_KEY,
   featureLicensed,
   INSTALL_AFFECTED_KEY,
   installId,
   installLicense,
   LICENSE_FILES_KEY,
+  licenseClockLead,
   licenseNow,
   licenseStatus,
   PERMISSION_SYNC_LICENCE_KEY,
   publishPermissionSync,
+  SEAT_LIMIT_KEY,
   setInstallId,
   useRunningClockForTesting,
   UPGRADE_KEY,
   type LicenseStore,
   type UpgradeRecord,
+  type PermissionSyncAnswer,
 } from '../../../../src/ee/modules/license/license.service';
+import { checkSeats } from '../../../../src/ee/modules/license/license-seats';
 import {
   LICENSE_FORMAT,
   type LicensePayload,
@@ -101,6 +108,14 @@ class MemoryStore implements LicenseStore {
       : undefined;
   }
 }
+
+/** An install that used no paid features at the upgrade: the licenses alone decide. */
+const noUpgradeGrace = (store: MemoryStore): void => {
+  store.data.set(
+    UPGRADE_KEY,
+    JSON.stringify({ upgradedAt: at(NOW, -DAY_MS).toISOString(), affected: false }),
+  );
+};
 
 const reasonOf = async (run: () => Promise<unknown>): Promise<string> => {
   try {
@@ -186,6 +201,7 @@ describe('license check: features, install and the permission sync answer', () =
 
   beforeEach(() => {
     store = new MemoryStore();
+    noUpgradeGrace(store);
     restoreRunningClock = useRunningClockForTesting((wall) => wall.getTime());
   });
 
@@ -235,20 +251,22 @@ describe('license check: features, install and the permission sync answer', () =
       expect(
         licenseGrants({ type: 'pro', features: ['sso', 'laterFeature'] }, 'laterFeature'),
       ).to.equal(true);
-      expect(grantedFeatures({ type: 'pro' })).to.deep.equal([PERMISSION_SYNC_FEATURE, SSO_FEATURE]);
+      expect(grantedFeatures({ type: 'pro' })).to.deep.equal([PERMISSION_SYNC_FEATURE, SSO_FEATURE, 'liveUpdates']);
       expect(licenseGrants({ type: 'other' }, PERMISSION_SYNC_FEATURE)).to.equal(false);
     });
   });
 
   describe('the permission sync answer (C1, C3)', () => {
-    it("writes nothing while no key was ever installed, so the connectors keep today's behaviour", async () => {
-      expect(await publishAt(NOW)).to.equal(null);
-      expect(store.writes).to.deep.equal([]);
+    it('denies sync when no key was ever installed, and says nothing before the first check', async () => {
+      expect((await licenseStatus(new MemoryStore(), NOW)).permissionSync).to.equal(null);
+      const denied = { allowed: false, until: null, status: 'none' };
+      expect(await publishAt(NOW)).to.deep.equal(denied);
+      expect(store.answer()).to.deep.equal(denied);
       const status = await licenseStatus(store, NOW);
       expect(status).to.deep.include({
         status: 'none',
         license: null,
-        permissionSync: null,
+        permissionSync: denied,
         hadDevelopmentKey: false,
         hadPurchasedKey: false,
       });
@@ -295,7 +313,7 @@ describe('license check: features, install and the permission sync answer', () =
       });
     });
 
-    it('writes nothing for a key that has not started yet', async () => {
+    it('denies sync until a key that has not started yet starts', async () => {
       await installLicense(
         store,
         signed(
@@ -306,7 +324,7 @@ describe('license check: features, install and the permission sync answer', () =
         ),
         NOW,
       );
-      expect(store.answer()).to.equal(undefined);
+      expect(store.answer()).to.deep.include({ allowed: false });
       expect((await licenseStatus(store, NOW)).status).to.equal('pending');
       // Once it starts, it decides.
       expect(await publishAt(at(NOW, DAY_MS))).to.deep.include({
@@ -972,6 +990,141 @@ describe('license check: features, install and the permission sync answer', () =
     });
   });
 
+  it("the integration tests' licence verifies with the key their stacks trust, and turns on permission sync only", async () => {
+    const repo = join(__dirname, '../../../../../../..');
+    const file = JSON.parse(
+      readFileSync(join(repo, 'integration-tests/helper/test_license.json'), 'utf8'),
+    ) as SignedLicense;
+    for (const graph of ['neo4j', 'arango']) {
+      const compose = readFileSync(
+        join(repo, `deployment/docker-compose/integration/docker-compose.integration.${graph}.yml`),
+        'utf8',
+      );
+      const key = /PIPESHUB_LICENSE_PUBLIC_KEY:-([^}]+)\}/.exec(compose)?.[1];
+      const restore = useLicenseKeysForTesting([
+        `-----BEGIN PUBLIC KEY-----\n${String(key)}\n-----END PUBLIC KEY-----\n`,
+      ]);
+      try {
+        const fresh = new MemoryStore();
+        const { status } = await installLicense(fresh, file, NOW);
+        expect(status.permissionSync, graph).to.deep.include({ allowed: true });
+        expect(await featureLicensed(fresh, SSO_FEATURE, NOW)).to.equal(false);
+      } finally {
+        restore();
+      }
+    }
+  });
+
+  describe('over the seats for 14 days', () => {
+    const over = (since: Date) => store.write(SEAT_LIMIT_KEY, { overSince: since.toISOString() });
+    const off = at(NOW, SEAT_WARNING_DAYS * DAY_MS);
+
+    it('turns every paid feature off, though the key is still in force', async () => {
+      await installLicense(store, signed(payload()), NOW);
+      await over(NOW);
+      expect(await publishAt(at(off, -1))).to.deep.include({ allowed: true });
+      expect(await featureLicensed(store, SSO_FEATURE, at(off, -1))).to.equal(true);
+      const denied = { allowed: false, until: null, status: 'active' };
+      expect(await publishAt(off)).to.deep.equal(denied);
+      expect(store.answer()).to.deep.equal(denied);
+      expect(await featureLicensed(store, SSO_FEATURE, off)).to.equal(false);
+      expect((await licenseStatus(store, off)).permissionSync).to.deep.equal(denied);
+    });
+
+    it('the answer ends by itself at the cutoff, even if no later check runs', async () => {
+      await installLicense(store, signed(payload()), NOW);
+      expect(Date.parse((await publishAt(NOW)).until ?? '')).to.be.greaterThan(off.getTime());
+      await checkSeats(store, async () => 101, NOW);
+      expect(store.answer()).to.deep.include({ allowed: true, until: off.toISOString() });
+      expect((await licenseStatus(store, NOW)).permissionSync).to.deep.equal(store.answer());
+      await checkSeats(store, async () => 100, NOW);
+      expect(Date.parse((store.answer() as PermissionSyncAnswer).until ?? '')).to.be.greaterThan(off.getTime());
+    });
+
+    it('a failed publish never fails the seat check', async () => {
+      await installLicense(store, signed(payload()), NOW);
+      const read = store.read.bind(store);
+      store.read = async (key) => {
+        if (key === PERMISSION_SYNC_LICENCE_KEY) throw new Error('store down');
+        return read(key);
+      };
+      expect((await checkSeats(store, async () => 101, NOW))?.over).to.equal(1);
+    });
+
+    it('never touches a key with unlimited seats', async () => {
+      await installLicense(store, signed(payload({ seats: 'unlimited' })), NOW);
+      await over(NOW);
+      expect(await publishAt(off)).to.deep.include({ allowed: true });
+      expect(await featureLicensed(store, SSO_FEATURE, off)).to.equal(true);
+    });
+
+    it('leaves the upgrade grace running: it never needed a key', async () => {
+      store.data.delete(UPGRADE_KEY);
+      await installLicense(store, signed(payload()), NOW);
+      await over(NOW);
+      expect(await publishAt(off)).to.deep.equal({
+        allowed: true,
+        until: at(NOW, UPGRADE_GRACE_DAYS * DAY_MS).toISOString(),
+        status: 'active',
+      });
+    });
+  });
+
+  describe('license time ahead of the server clock, after a check made while the clock was wrong', () => {
+    const AHEAD_MS = 40 * DAY_MS;
+    beforeEach(async () => {
+      await publishAt(at(NOW, AHEAD_MS));
+      restoreRunningClock();
+      restoreRunningClock = useRunningClockForTesting((wall) => wall.getTime());
+    });
+
+    it('says the clock was wrong, not that the key has ended', async () => {
+      // Ends 30 days from now by the server clock, 10 days ago by license time.
+      expect(await reasonOf(() => installLicense(store, signed(payload()), NOW))).to.equal('CLOCK_AHEAD');
+      expect(
+        await reasonOf(() => installLicense(store, signed(payload({ endDate: at(NOW, -1).toISOString() })), NOW)),
+      ).to.equal('EXPIRED');
+    });
+
+    it('a server clock behind an installed key is no reason to blame an earlier check', async () => {
+      const fresh = new MemoryStore();
+      const issued = at(NOW, 4 * DAY_MS).toISOString();
+      const later = signed(payload({ licenseId: 'lic_later', issuedAt: issued, startDate: issued }));
+      await fresh.write(LICENSE_FILES_KEY, { licenses: [later] });
+      const short = signed(payload({ endDate: at(NOW, 2 * DAY_MS).toISOString() }));
+      expect(await reasonOf(() => installLicense(fresh, short, NOW))).to.equal('EXPIRED');
+    });
+
+    it('tells the connectors an end by the server clock, the only one they know', async () => {
+      let measured = 0;
+      restoreRunningClock();
+      restoreRunningClock = useRunningClockForTesting(() => measured);
+      store.data.delete(UPGRADE_KEY);
+      await store.write(UPGRADE_KEY, { upgradedAt: at(NOW, -100 * DAY_MS).toISOString(), affected: false });
+      await installLicense(store, signed(payload({ endDate: at(NOW, 400 * DAY_MS).toISOString() })), NOW);
+      await checkSeats(store, async () => 101, NOW);
+      const cutoff = at(NOW, SEAT_WARNING_DAYS * DAY_MS).toISOString();
+      expect(store.answer()).to.deep.include({ allowed: true, until: cutoff });
+      const told = store.answer();
+      // The next check, its two clocks a few ms apart.
+      measured += 5 * 60_000 + 7;
+      await publishAt(at(NOW, 5 * 60_000));
+      expect(store.answer()).to.deep.equal(told);
+    });
+
+    it('dates answers by the server clock, and only answers', async () => {
+      expect(await licenseClockLead(store, NOW)).to.equal(AHEAD_MS);
+      expect(await licenseClockLead(new MemoryStore(), NOW)).to.equal(0);
+      const status = await licenseStatus(store, NOW);
+      const view = { ...status, permissionSync: { allowed: true, until: at(NOW, AHEAD_MS + DAY_MS).toISOString() } };
+      expect(byServerClock(view, AHEAD_MS)).to.deep.equal({
+        ...status,
+        permissionSync: { allowed: true, until: at(NOW, DAY_MS).toISOString() },
+      });
+      expect(byServerClock(view, 0)).to.equal(view);
+    });
+  });
+
   describe('the stored values', () => {
     it('are encrypted the way the Python store reads every /services key', async () => {
       const kv = new Map<string, string>();
@@ -1045,8 +1198,8 @@ describe('license check: features, install and the permission sync answer', () =
 
   describe('the upgrade grace (N1, N2)', () => {
     const GRACE_END = at(NOW, UPGRADE_GRACE_DAYS * DAY_MS);
-    const enforcedAt = (when: Date) =>
-      publishPermissionSync(store, () => when, true);
+    // A first start: no upgrade record yet.
+    beforeEach(() => store.data.delete(UPGRADE_KEY));
     const upgrade = () => store.read(UPGRADE_KEY) as Promise<UpgradeRecord>;
     // Checked at NOW unless said otherwise: a report of this boot.
     const reportAffected = (affected: boolean, checkedAt: Date | null = NOW) =>
@@ -1056,17 +1209,8 @@ describe('license check: features, install and the permission sync answer', () =
         ...(checkedAt ? { checkedAt: checkedAt.toISOString() } : {}),
       });
 
-    it('is off in this build: an install without a key writes nothing, not even the upgrade time', async () => {
-      expect(LICENSE_ENFORCED).to.equal(false);
-      await reportAffected(true);
-      expect(await publishAt(NOW)).to.equal(null);
-      expect(store.answer()).to.equal(undefined);
-      expect(await store.read(UPGRADE_KEY)).to.equal(null);
-      expect((await licenseStatus(store, NOW)).upgradeGrace).to.equal(null);
-    });
-
-    it('when on, keeps an install not known to be unaffected licensed for 21 days from its first start', async () => {
-      expect(await enforcedAt(NOW)).to.deep.equal({
+    it('keeps an install not known to be unaffected licensed for 21 days from its first start', async () => {
+      expect(await publishAt(NOW)).to.deep.equal({
         allowed: true,
         until: GRACE_END.toISOString(),
         status: 'none',
@@ -1076,7 +1220,7 @@ describe('license check: features, install and the permission sync answer', () =
         affected: null,
       });
       // A later start keeps the first upgrade time.
-      expect(await enforcedAt(at(GRACE_END, -1))).to.deep.include({
+      expect(await publishAt(at(GRACE_END, -1))).to.deep.include({
         allowed: true,
       });
       expect((await upgrade()).upgradedAt).to.equal(NOW.toISOString());
@@ -1085,16 +1229,153 @@ describe('license check: features, install and the permission sync answer', () =
         endsAt: GRACE_END.toISOString(),
         affected: null,
       });
-      expect(await enforcedAt(GRACE_END)).to.deep.equal({
+      expect(await publishAt(GRACE_END)).to.deep.equal({
         allowed: false,
         until: null,
         status: 'none',
       });
     });
 
-    it('when on, gives no grace to an install the connectors report as unaffected', async () => {
+    describe('with no key installed, follows licence time, not the system clock', () => {
+      /** A restart: a process that has saved no mark, whose running clock moves as the wall clock given does. */
+      const restart = () => {
+        restoreRunningClock();
+        restoreRunningClock = useRunningClockForTesting((wall) =>
+          wall.getTime(),
+        );
+      };
+
+      it('a clock set back after the grace ended does not bring it back, restarted or not', async () => {
+        await publishAt(NOW);
+        const ended = at(GRACE_END, DAY_MS);
+        expect(await publishAt(ended)).to.deep.include({ allowed: false });
+        expect(await publishAt(at(NOW, DAY_MS))).to.deep.include({
+          allowed: false,
+        });
+        restart();
+        expect(await publishAt(at(NOW, DAY_MS))).to.deep.include({
+          allowed: false,
+        });
+      });
+
+      it('a first start with the clock read far ahead gets 21 days of running time, not a grace until then', async () => {
+        const ahead = new Date('2099-01-01T00:00:00.000Z');
+        await publishAt(ahead);
+        expect((await upgrade()).upgradedAt).to.equal(ahead.toISOString());
+        // The clock is put right and the process restarted: licence time counts on from the mark it saved.
+        restart();
+        expect(await publishAt(at(NOW, DAY_MS))).to.deep.include({
+          allowed: true,
+        });
+        expect(
+          await publishAt(at(NOW, (UPGRADE_GRACE_DAYS + 2) * DAY_MS)),
+        ).to.deep.include({ allowed: false });
+      });
+
+      it('after that start, removing the clock mark to recover gives 21 days from then, not a grace until the far date', async () => {
+        await reportAffected(true);
+        await publishAt(new Date('2099-01-01T00:00:00.000Z'));
+        await store.write(CLOCK_KEY, null);
+        restart();
+        const recovered = at(NOW, DAY_MS);
+        expect(await publishAt(recovered)).to.deep.equal({
+          allowed: true,
+          until: at(recovered, UPGRADE_GRACE_DAYS * DAY_MS).toISOString(),
+          status: 'none',
+        });
+        expect(await upgrade()).to.deep.equal({
+          upgradedAt: recovered.toISOString(),
+          affected: true,
+        });
+        expect(
+          await publishAt(at(recovered, UPGRADE_GRACE_DAYS * DAY_MS)),
+        ).to.deep.include({ allowed: false });
+      });
+    });
+
+    it('keeps an upgrade another replica dated from its own later clock mark', async () => {
+      const theirs = at(NOW, 22 * DAY_MS).toISOString();
+      let raced = false;
+      // The other replica, its clock 22 days ahead, saves its mark and then the record, after this pass saved its
+      // own mark and before it reads the record.
+      const racing: LicenseStore = {
+        write: (key, value) => store.write(key, value),
+        async read(key) {
+          if (key === UPGRADE_KEY && !raced) {
+            raced = true;
+            await store.write(CLOCK_KEY, { at: theirs, clock: theirs });
+            await store.write(UPGRADE_KEY, {
+              upgradedAt: theirs,
+              affected: null,
+            });
+          }
+          return store.read(key);
+        },
+      };
+      await publishPermissionSync(racing, () => NOW);
+      expect(raced).to.equal(true);
+      expect((await upgrade()).upgradedAt).to.equal(theirs);
+      restoreRunningClock();
+      restoreRunningClock = useRunningClockForTesting((wall) => wall.getTime());
+      expect(await publishAt(at(NOW, DAY_MS))).to.deep.include({
+        allowed: true,
+      });
+    });
+
+    describe('with another replica committing its record just before this pass commits', () => {
+      /** The shared store, where `theirs` and the clock mark it is dated from land before this pass's commit. */
+      const racingUpgrade = (theirs: UpgradeRecord): LicenseStore => {
+        let raced = false;
+        return {
+          read: (key) => store.read(key),
+          write: (key, value) => store.write(key, value),
+          async update(key, next) {
+            if (key === UPGRADE_KEY && !raced) {
+              raced = true;
+              await store.write(CLOCK_KEY, {
+                at: theirs.upgradedAt,
+                clock: theirs.upgradedAt,
+              });
+              await store.write(UPGRADE_KEY, theirs);
+            }
+            const value = next(await store.read(key));
+            if (value !== undefined) await store.write(key, value);
+          },
+        };
+      };
+
+      it('does not replace it with a record of its own, after reading none', async () => {
+        // The other replica's clock is 22 days ahead.
+        const theirs = at(NOW, 22 * DAY_MS);
+        const record = { upgradedAt: theirs.toISOString(), affected: null };
+        const answer = await publishPermissionSync(
+          racingUpgrade(record),
+          () => NOW,
+        );
+        expect(await upgrade()).to.deep.equal(record);
+        expect(answer).to.deep.include({
+          allowed: true,
+          until: at(theirs, UPGRADE_GRACE_DAYS * DAY_MS).toISOString(),
+        });
+      });
+
+      it('does not replace it with its own update of the record both read', async () => {
+        await publishAt(NOW);
+        // This pass would fill in "affected"; the other replica has just recorded the connectors' earlier answer.
+        await reportAffected(true);
+        const record = { upgradedAt: NOW.toISOString(), affected: false };
+        const answer = await publishPermissionSync(
+          racingUpgrade(record),
+          () => at(NOW, 1000),
+        );
+        expect(await upgrade()).to.deep.equal(record);
+        expect(answer).to.deep.include({ allowed: false });
+      });
+    });
+
+    it('gives no grace to an install the connectors report as unaffected', async () => {
       await reportAffected(false);
-      expect(await enforcedAt(NOW)).to.deep.equal({
+      expect(await publishAt(NOW)).to.deep.equal({
         allowed: false,
         until: null,
         status: 'none',
@@ -1105,50 +1386,50 @@ describe('license check: features, install and the permission sync answer', () =
       });
     });
 
-    it('when on, takes "unaffected" only from a report of this boot, never one left from before', async () => {
+    it('takes "unaffected" only from a report of this boot, never one left from before', async () => {
       // Left by an earlier boot: before connectors were added, or before a count that then failed.
       for (const stale of [at(NOW, -DAY_MS), null]) {
         await reportAffected(false, stale);
-        expect(await enforcedAt(NOW)).to.deep.include({ allowed: true });
+        expect(await publishAt(NOW)).to.deep.include({ allowed: true });
         expect((await upgrade()).affected).to.equal(null);
       }
       // Written just before this service's first check (the connectors finished first): this boot's.
       await reportAffected(false, at(NOW, -AFFECTED_REPORT_SKEW_MS));
-      expect(await enforcedAt(at(NOW, 1000))).to.deep.include({
+      expect(await publishAt(at(NOW, 1000))).to.deep.include({
         allowed: false,
       });
       expect((await upgrade()).affected).to.equal(false);
     });
 
-    it('when on, takes "affected" from any report: it only keeps the grace', async () => {
+    it('takes "affected" from any report: it only keeps the grace', async () => {
       await reportAffected(true, at(NOW, -DAY_MS));
-      await enforcedAt(NOW);
+      await publishAt(NOW);
       expect((await upgrade()).affected).to.equal(true);
     });
 
-    it('when on, keeps the first report: paid features added after the upgrade earn no grace', async () => {
-      await enforcedAt(NOW);
+    it('keeps the first report: paid features added after the upgrade earn no grace', async () => {
+      await publishAt(NOW);
       await reportAffected(false);
-      await enforcedAt(at(NOW, 1000));
+      await publishAt(at(NOW, 1000));
       expect((await upgrade()).affected).to.equal(false);
       await reportAffected(true);
-      expect(await enforcedAt(at(NOW, 2000))).to.deep.include({
+      expect(await publishAt(at(NOW, 2000))).to.deep.include({
         allowed: false,
       });
       expect((await upgrade()).affected).to.equal(false);
     });
 
-    it('when on, lets a key running past the grace end carry access to its own end, then gives no new grace', async () => {
+    it('lets a key running past the grace end carry access to its own end, then gives no new grace', async () => {
       await reportAffected(true);
-      await enforcedAt(NOW);
+      await publishAt(NOW);
       await installLicense(store, signed(payload()), NOW);
       // The key's grace ends after the upgrade grace: the later date wins.
-      expect(await enforcedAt(NOW)).to.deep.equal({
+      expect(await publishAt(NOW)).to.deep.equal({
         allowed: true,
         until: at(END, DEFAULT_GRACE_DAYS * DAY_MS).toISOString(),
         status: 'active',
       });
-      const lapsed = await enforcedAt(
+      const lapsed = await publishAt(
         at(END, (DEFAULT_GRACE_DAYS + 1) * DAY_MS),
       );
       expect(lapsed).to.deep.equal({
@@ -1170,14 +1451,14 @@ describe('license check: features, install and the permission sync answer', () =
         }),
       );
 
-    it('when on, keeps the upgrade grace when a trial installed early in it ends first', async () => {
+    it('keeps the upgrade grace when a trial installed early in it ends first', async () => {
       await reportAffected(true);
-      await enforcedAt(NOW);
+      await publishAt(NOW);
       // A trial with a short grace of its own: the 14 days and that grace end before the
       // 21-day upgrade grace, so the grace end wins.
       const trialGraceDays = 3;
       await installLicense(store, trial(DAY_MS, trialGraceDays), at(NOW, DAY_MS));
-      expect(await enforcedAt(at(NOW, DAY_MS))).to.deep.equal({
+      expect(await publishAt(at(NOW, DAY_MS))).to.deep.equal({
         allowed: true,
         until: GRACE_END.toISOString(),
         status: 'active',
@@ -1185,48 +1466,39 @@ describe('license check: features, install and the permission sync answer', () =
       // The trial has lapsed inside the upgrade grace: still allowed until the grace end.
       const afterTrial = at(NOW, (1 + 14 + trialGraceDays + 1) * DAY_MS);
       expect(afterTrial.getTime()).to.be.lessThan(GRACE_END.getTime());
-      expect(await enforcedAt(afterTrial)).to.deep.equal({
+      expect(await publishAt(afterTrial)).to.deep.equal({
         allowed: true,
         until: GRACE_END.toISOString(),
         status: 'expired',
       });
-      expect(await enforcedAt(GRACE_END)).to.deep.equal({
+      expect(await publishAt(GRACE_END)).to.deep.equal({
         allowed: false,
         until: null,
         status: 'expired',
       });
     });
 
-    it('when on, lets a trial that runs past the grace end carry access to its own end', async () => {
+    it('lets a trial that runs past the grace end carry access to its own end', async () => {
       await reportAffected(true);
-      await enforcedAt(NOW);
+      await publishAt(NOW);
       const start = 15 * DAY_MS;
       await installLicense(store, trial(start), at(NOW, start));
       const trialGraceEnd = at(
         NOW,
         start + (14 + DEFAULT_GRACE_DAYS) * DAY_MS,
       ).toISOString();
-      expect(await enforcedAt(at(NOW, start))).to.deep.include({
+      expect(await publishAt(at(NOW, start))).to.deep.include({
         allowed: true,
         until: trialGraceEnd,
       });
       // Past the upgrade grace, the running trial decides.
-      expect(await enforcedAt(at(GRACE_END, DAY_MS))).to.deep.include({
+      expect(await publishAt(at(GRACE_END, DAY_MS))).to.deep.include({
         allowed: true,
         until: trialGraceEnd,
       });
     });
 
-    it('when off, a lapsed trial is not allowed: there is no upgrade grace', async () => {
-      await reportAffected(true);
-      await installLicense(store, trial(0), NOW);
-      expect(
-        await publishAt(at(NOW, (14 + DEFAULT_GRACE_DAYS) * DAY_MS)),
-      ).to.deep.equal({ allowed: false, until: null, status: 'expired' });
-      expect(await store.read(UPGRADE_KEY)).to.equal(null);
-    });
-
-    it('when on, treats a key that has not started yet like no key', async () => {
+    it('treats a key that has not started yet like no key', async () => {
       await reportAffected(true);
       await installLicense(
         store,
@@ -1238,13 +1510,13 @@ describe('license check: features, install and the permission sync answer', () =
         ),
         NOW,
       );
-      expect(await enforcedAt(NOW)).to.deep.equal({
+      expect(await publishAt(NOW)).to.deep.equal({
         allowed: true,
         until: GRACE_END.toISOString(),
         status: 'pending',
       });
-      expect(await enforcedAt(GRACE_END)).to.deep.include({ allowed: false });
-      expect(await enforcedAt(at(NOW, 40 * DAY_MS))).to.deep.include({
+      expect(await publishAt(GRACE_END)).to.deep.include({ allowed: false });
+      expect(await publishAt(at(NOW, 40 * DAY_MS))).to.deep.include({
         allowed: true,
         status: 'active',
       });
@@ -1278,7 +1550,7 @@ describe('license check: features, install and the permission sync answer', () =
         seats: DEVELOPMENT_SEATS,
         url: null,
         notForProduction: true,
-        features: ['permissionSync', 'sso'],
+        features: ['permissionSync', 'sso', 'liveUpdates'],
       });
     });
 

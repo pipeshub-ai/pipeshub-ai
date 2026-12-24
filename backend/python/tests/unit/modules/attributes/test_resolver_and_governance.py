@@ -142,3 +142,26 @@ def test_the_default_store_reads_nothing_and_refuses_a_write_rather_than_lose_it
     assert asyncio.run(store.verdicts("org", ["r1"])) == {}
     with pytest.raises(GovernanceUnavailable):
         asyncio.run(store.put_verdict(_verdict(VerdictAction.REJECT, "x")))
+
+
+@pytest.mark.parametrize("bad", [{"c": float("nan")}, {"c": float("inf")}, {"c": 10**309}, {"t": float("inf")}])
+def test_a_claim_with_a_non_finite_or_overflowing_number_is_skipped_and_the_rest_still_parse(bad: dict) -> None:
+    claims = parse_extracted_claims({"ex": {"k": [{"v": "bad", **bad}, {"v": "good", "c": 0.9}]}}, "k")
+    assert [c.value for c in claims] == ["good"]
+
+
+def _rejection(rev: str, value: str = "v") -> Verdict:
+    return Verdict("o", "s", "k", VerdictAction.REJECT, value, "a", 1, content_rev=rev)
+
+
+def test_a_rejection_scoped_to_a_content_revision_can_be_withdrawn() -> None:
+    store = InMemoryGovernanceStore()
+    for rev in ("rev1", "rev2", ""):
+        asyncio.run(store.put_verdict(_rejection(rev)))
+    asyncio.run(store.put_verdict(_rejection("rev1", "other")))
+    assert asyncio.run(store.withdraw("o", "s", "k", VerdictAction.REJECT, "v", content_rev="rev1"))
+    held = asyncio.run(store.verdicts("o", ["s"]))["s"]
+    assert sorted((v.value, v.content_rev) for v in held) == [("other", "rev1"), ("v", ""), ("v", "rev2")]
+    assert asyncio.run(store.withdraw("o", "s", "k", VerdictAction.REJECT, "v"))
+    assert [(v.value, v.content_rev) for v in asyncio.run(store.verdicts("o", ["s"]))["s"]] == [("other", "rev1")]
+    assert not asyncio.run(store.withdraw("o", "s", "k", VerdictAction.REJECT, "v"))

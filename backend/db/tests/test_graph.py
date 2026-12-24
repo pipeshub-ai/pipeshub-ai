@@ -1853,7 +1853,7 @@ def test_a_retired_index_goes_after_the_commit_and_a_drop_that_had_to_wait_is_do
         assert all(_whole_and_valid(c, i) for i in RETIRED)
         _populate(c, 200)
     with connect(cluster, name) as c:
-        # graph_0047's online column step needs graph.nodes' exclusive lock and fails the upgrade behind a reader that outlasts its retries;
+        # graph_0048's online column step needs graph.nodes' exclusive lock and fails the upgrade behind a reader that outlasts its retries;
         # with the column in place the step skips it, and only the retired-index drops meet the reader
         c.execute("ALTER TABLE graph.nodes ADD COLUMN rv jsonb")
     with connect(cluster, name) as holder:

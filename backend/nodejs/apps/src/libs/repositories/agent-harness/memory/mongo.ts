@@ -1,7 +1,11 @@
 import { idOperator } from '../../id-filter-guard/mongo';
 import type { QueryFilter } from 'mongoose';
-import { MemoryEntry } from '../../../../modules/agent-harness/domain/memory';
 import {
+  MemoryEntry,
+  citingLimit,
+} from '../../../../modules/agent-harness/domain/memory';
+import {
+  CitingPage,
   MemoryChange,
   MemoryEraser,
   MemoryFilter,
@@ -60,6 +64,27 @@ export class MongoMemoryStore implements MemoryStore, MemoryEraser {
     return stored.map((document) => entryOf(document as MemoryDocument));
   }
 
+  async citing(
+    orgId: string,
+    recordId: string,
+    page: CitingPage,
+  ): Promise<MemoryEntry[]> {
+    const limit = citingLimit(page.limit);
+    if (limit === 0) return [];
+    const stored = await AgentMemoryModel.find({
+      orgId,
+      citations: { $exists: true },
+      'citations.recordId': recordId,
+      ...(page.after !== undefined
+        ? { memoryId: idOperator({ $gt: page.after }) }
+        : {}),
+    })
+      .sort({ memoryId: 1 })
+      .limit(limit)
+      .lean();
+    return stored.map((document) => entryOf(document as MemoryDocument));
+  }
+
   async list(orgId: string, filter: MemoryFilter): Promise<MemoryEntry[]> {
     const query: QueryFilter<MemoryDocument> = { orgId };
     if (filter.ownerId !== undefined) query.ownerId = filter.ownerId;
@@ -68,6 +93,19 @@ export class MongoMemoryStore implements MemoryStore, MemoryEraser {
     if (filter.scopes !== undefined) query.scope = { $in: [...filter.scopes] };
     if (filter.statuses !== undefined) {
       query.status = { $in: [...filter.statuses] };
+    }
+    if (filter.current === true) query.supersededBy = null;
+    if (filter.sessionOf !== undefined) {
+      query.$and = [
+        {
+          $or: [
+            { scope: { $ne: 'session' } },
+            ...(filter.sessionOf !== null
+              ? [{ sessionId: filter.sessionOf }]
+              : []),
+          ],
+        },
+      ];
     }
     if (filter.after !== undefined) {
       query.$or = [

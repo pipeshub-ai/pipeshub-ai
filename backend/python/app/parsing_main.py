@@ -298,7 +298,7 @@ def _build_registry(config_service: ConfigurationService, app_logger: logging.Lo
     # ----------------------------------------------------------------
     # Images
     # ----------------------------------------------------------------
-    for fmt in ("png", "jpg", "jpeg", "webp", "svg", "heic", "heif"):
+    for fmt in ("png", "jpg", "jpeg", "webp", "svg", "gif", "bmp", "tiff", "tif", "heic", "heif"):
         registry.register(fmt, ParserProvider.DEFAULT, image_parser)
 
     # ----------------------------------------------------------------

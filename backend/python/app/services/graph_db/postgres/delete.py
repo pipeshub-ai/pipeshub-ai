@@ -198,11 +198,12 @@ async def _delete_connector_atomically(tx: Tx, org: str, connector_id: str, *, s
 
 async def _delete_connector_logged(tx: Tx, org: str, connector_id: str) -> dict[str, Any]:
     await _purge_scope(tx, org, SCOPE_CONNECTOR, connector_id)
-    try:
-        return await _delete_connector(tx, org, connector_id)
-    finally:
-        # the caller's transaction goes on: its later deletes are of other nodes, each logged on its own
-        await tx.execute("/* pipeshub:graph.deletion_scope */ SELECT set_config('pipeshub.deletion_scope', '', true)")
+    out = await _delete_connector(tx, org, connector_id)
+    # The caller's transaction goes on: its later deletes are of other nodes, each logged on its own. Reset on success only: a
+    # failed statement leaves the transaction aborted, where the reset would fail too and replace the delete's error, and the
+    # rollback to the savepoint (or of the whole unit) undoes the setting anyway.
+    await tx.execute("/* pipeshub:graph.deletion_scope */ SELECT set_config('pipeshub.deletion_scope', '', true)")
+    return out
 
 
 async def _stash(tx: Tx, org: str, connector_id: str, kind: str, ids: list[str]) -> None:

@@ -1,7 +1,13 @@
 /* eslint-disable @typescript-eslint/require-await -- This deterministic adapter implements the asynchronous store port without I/O. */
-import { MemoryEntry, newestFirst } from '../domain/memory';
+import {
+  isCurrent,
+  MemoryEntry,
+  citingLimit,
+  newestFirst,
+} from '../domain/memory';
 import type { MemoryTombstone } from '../domain/memory-tombstones';
 import {
+  CitingPage,
   MemoryChange,
   MemoryEraser,
   MemoryFilter,
@@ -90,6 +96,25 @@ export class InMemoryMemoryStore implements MemoryStore, MemoryEraser {
     });
   }
 
+  async citing(
+    orgId: string,
+    recordId: string,
+    page: CitingPage,
+  ): Promise<MemoryEntry[]> {
+    return [...this.entries.values()]
+      .filter(
+        (entry) =>
+          entry.orgId === orgId &&
+          (page.after === undefined || entry.memoryId > page.after) &&
+          (entry.citations ?? []).some((c) => c.recordId === recordId),
+      )
+      .sort((a, b) =>
+        a.memoryId < b.memoryId ? -1 : a.memoryId > b.memoryId ? 1 : 0,
+      )
+      .slice(0, citingLimit(page.limit))
+      .map(copy);
+  }
+
   async list(orgId: string, filter: MemoryFilter): Promise<MemoryEntry[]> {
     return [...this.entries.values()]
       .filter(
@@ -103,6 +128,11 @@ export class InMemoryMemoryStore implements MemoryStore, MemoryEraser {
             filter.scopes.includes(entry.scope)) &&
           (filter.statuses === undefined ||
             filter.statuses.includes(entry.status)) &&
+          (filter.current !== true || isCurrent(entry)) &&
+          (filter.sessionOf === undefined ||
+            entry.scope !== 'session' ||
+            (filter.sessionOf !== null &&
+              entry.sessionId === filter.sessionOf)) &&
           (filter.after === undefined ||
             entry.createdAt < filter.after.createdAt ||
             (entry.createdAt === filter.after.createdAt &&

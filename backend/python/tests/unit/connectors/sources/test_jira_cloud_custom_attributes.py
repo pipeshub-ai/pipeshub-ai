@@ -46,6 +46,12 @@ def _connector(response: MagicMock) -> object:
         saved[key] = value
         return True
 
+    async def create_config_if_absent(key: str, value: object, *_: object, **__: object) -> bool:
+        if key in saved:
+            return False
+        saved[key] = value
+        return True
+
     async def list_keys_in_directory(directory: str) -> list[str]:
         return [k for k in saved if k.startswith(directory)]
 
@@ -63,6 +69,7 @@ def _connector(response: MagicMock) -> object:
     connector.config_service.set_config = set_config
     connector.config_service.update_config = update_config
     connector.config_service.compare_and_set_config = compare_and_set_config
+    connector.config_service.create_config_if_absent = create_config_if_absent
     connector.config_service.delete_config = delete_config
     connector.config_service.list_keys_in_directory = list_keys_in_directory
     connector.config_service.get_config = get_config

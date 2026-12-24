@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -70,3 +71,64 @@ def test_a_writer_that_always_loses_raises_and_a_malformed_document_is_an_outage
     config.data = {k: {"keys": {"a": "half"}} for k in config.data}
     with pytest.raises(cov.CoverageUnreadable):
         asyncio.run(cov.CoverageStore(config).load("org", "conn-1"))  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("first_seen", [True, False], ids=["key-past-the-first-chunk-was-recorded", "key-new-to-the-catalog"])
+def test_a_key_that_moves_into_a_finished_chunk_reads_building_until_a_full_pass_reads_it(first_seen: bool) -> None:
+    # Chunk places are by position: removing a field from chunk 1 moves the first key past it into chunk 1. No
+    # unchanged record was read with that key, so `indexed` would answer "no value" for every one of them.
+    config = _Config()
+    store = cov.CoverageStore(config)  # type: ignore[arg-type]
+    before = [_defn(i) for i in range(CHUNK_SIZE + (1 if first_seen else 0))]
+    asyncio.run(store.record_pass("org", "conn-1", before, {1}))
+    moved = _defn(CHUNK_SIZE)
+    after = [*before[1:CHUNK_SIZE], moved]
+    got = asyncio.run(store.record_pass("org", "conn-1", after, set()))
+    assert got[moved.key] == cov.BUILDING
+    assert got[after[0].key] == cov.INDEXED
+    assert asyncio.run(store.record_pass("org", "conn-1", after, {1}))[moved.key] == cov.INDEXED
+
+
+def test_a_key_removed_for_one_pass_and_added_back_reads_building() -> None:
+    # Records changed while the key was out of the catalog were read without it.
+    config = _Config()
+    store = cov.CoverageStore(config)  # type: ignore[arg-type]
+    defs = [_defn(i) for i in range(3)]
+    asyncio.run(store.record_pass("org", "conn-1", defs, {1}))
+    assert defs[2].key not in asyncio.run(store.record_pass("org", "conn-1", defs[:2], set()))
+    got = asyncio.run(store.record_pass("org", "conn-1", defs, set()))
+    assert got == {defs[0].key: cov.INDEXED, defs[1].key: cov.INDEXED, defs[2].key: cov.BUILDING}
+
+
+def test_an_indexed_key_stays_indexed_through_a_pass_that_finished_no_chunk() -> None:
+    config = _Config()
+    store = cov.CoverageStore(config)  # type: ignore[arg-type]
+    defs = [_defn(i) for i in range(3)]
+    asyncio.run(store.record_pass("org", "conn-1", defs, {1}))
+    assert set(asyncio.run(store.record_pass("org", "conn-1", defs, set())).values()) == {cov.INDEXED}
+
+
+def test_carrying_indexed_lifts_no_stale_volatile_or_not_fetched_key() -> None:
+    config = _Config()
+    store = cov.CoverageStore(config)  # type: ignore[arg-type]
+    stale, turns_volatile, pushed_out = _defn(1), _defn(2), _defn(3)
+    asyncio.run(store.record_pass("org", "conn-1", [stale, turns_volatile, pushed_out], {1}))
+    key = next(iter(config.data))
+    config.data[key] = {"connectorId": "conn-1", "keys": {**config.data[key]["keys"], stale.key: cov.STALE}}
+    ahead = [_defn(10_000 + i) for i in range(CHUNK_SIZE * MAX_VALUE_PASSES)]
+    got = asyncio.run(store.record_pass("org", "conn-1", [stale, _defn(2, volatile=True), *ahead, pushed_out], set()))
+    assert got[stale.key] == cov.STALE
+    assert got[turns_volatile.key] == cov.VOLATILE
+    assert got[pushed_out.key] == cov.NOT_FETCHED
+
+
+def test_no_code_reads_values_chunks_past_the_first() -> None:
+    # Coverage carries `indexed` per key, which is right only while chunk 1 alone is read. A chunk pass over chunks 2+
+    # needs each key's chunk stored first, so an indexed key cannot move into a chunk its records were never read with.
+    app = Path(__file__).resolve().parents[4] / "app"
+    callers = sorted(str(p.relative_to(app)) for p in app.rglob("*.py")
+                     if "run_chunk_pass(" in p.read_text(encoding="utf-8") and p.name != "values_pass.py")
+    assert not callers, (f"{callers} call run_chunk_pass: store each key's values chunk (stored chunk placement) "
+                         "before any code reads chunks past the first")
+    body = (app / "modules" / "attributes" / "values_pass.py").read_text(encoding="utf-8")
+    assert body.count("run_chunk_pass(") == 1, "values_pass.py itself calls run_chunk_pass: store chunk placement first"

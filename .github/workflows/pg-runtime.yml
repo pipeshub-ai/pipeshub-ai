@@ -44,6 +44,10 @@ on:
       - 'backend/python/tests/integration/pg_runtime/**'
       - 'backend/python/tests/integration/pg_fault/**'
       - 'backend/python/app/services/graph_db/postgres/**'
+      # Memory's chat nodes in its own graph collection (tests/integration/graph_db/*memory_chat_nodes*).
+      - 'backend/python/app/harness/memory_graph.py'
+      - 'backend/python/app/services/graph_db/memory_collections.py'
+      - 'backend/python/tests/integration/graph_db/memory_chat_nodes_contract.py'
       # The statement runner and the graph call metrics it reports to (graph_db/postgres/test_graph_call_metrics_pg.py).
       - 'backend/python/app/core/db/**'
       - 'backend/python/app/utils/graph_call_metrics.py'
@@ -60,6 +64,7 @@ on:
       - 'backend/python/app/services/graph_db/**'
       # The start-up backfill of a code path's scope runs on the PostgreSQL graph (graph_db/postgres/test_code_path_scope.py).
       - 'backend/python/app/migrations/code_path_scope_migration.py'
+      - 'backend/python/app/migrations/store_migrate/**'
       # The startup removal of the creator-to-admin link, and the connectors whose credentials act as an admin account: their real-store tests.
       - 'backend/python/app/migrations/workspace_admin_link_migration.py'
       - 'backend/python/app/connectors/sources/google/gmail/team/**'
@@ -87,6 +92,8 @@ on:
       - 'backend/python/tests/integration/graph_db/app_level_reach_support.py'
       - 'backend/python/tests/support/vrid_release_world.py'
       - 'backend/python/app/modules/indexing/taxonomy_cleanup.py'
+      # The read-time connector-off filter runs against the PostgreSQL graph in graph_db/postgres/test_connector_off_filter_pg.py.
+      - 'backend/python/app/modules/indexing/connector_off_events.py'
       - 'backend/python/app/modules/transformers/graphdb.py'
       - 'backend/python/tests/support/unindex_world.py'
       - 'backend/python/app/models/entities.py'
@@ -112,6 +119,13 @@ on:
       - 'backend/python/tests/integration/graph_db/agent_people_support.py'
       - 'backend/python/app/agents/actions/knowledge_graph/ops/people.py'
       - 'backend/python/app/agents/actions/knowledge_graph/ops/people_args.py'
+      # postgres/test_record_parent_twins_pg.py and test_record_depth_twins_pg.py: what a reader is told of a file under folders they cannot read
+      - 'backend/python/tests/integration/graph_permissions/connectors/record_parent_twins.py'
+      - 'backend/python/tests/integration/graph_permissions/connectors/record_depth_twins.py'
+      - 'backend/python/app/agents/actions/knowledge_graph/location.py'
+      - 'backend/python/app/api/record_parents.py'
+      - 'backend/python/app/connectors/api/router.py'
+      - 'backend/python/app/api/routes/search.py'
       # postgres/test_records_matching.py: get_record_ids_matching held to the reference model
       - 'backend/python/tests/integration/graph_db/records_matching_support.py'
       # postgres/test_search_under_filters.py: the search scope's golden parity and search, grep and titles end to end
@@ -173,8 +187,13 @@ on:
       - 'backend/python/tests/integration/graph_db/test_deletion_log_real_backends.py'
       - 'backend/python/tests/integration/graph_db/test_claim_writes_real_backends.py'
       - 'backend/python/app/modules/attributes/**'
+      # postgres/test_drupal_wiki_access.py drives the connector through drupal_wiki_world.py.
+      - 'backend/python/tests/integration/graph_db/drupal_wiki_world.py'
+      - 'backend/python/app/connectors/sources/drupal_wiki/**'
       - 'backend/python/tests/integration/graph_db/fresh_org_support.py'
       - 'backend/python/tests/integration/graph_db/sync_point_contract.py'
+      # What a code edge build reads of its repository (postgres/test_repository_reads.py).
+      - 'backend/python/tests/integration/graph_db/repository_reads_contract.py'
       # The GitLab deleted-item check's state document (postgres/test_gitlab_deletion_state.py) and the compare-and-set it goes through.
       - 'backend/python/tests/integration/graph_db/deletion_state_contract.py'
       - 'backend/python/app/connectors/sources/gitlab/deletion_state.py'
@@ -301,6 +320,7 @@ jobs:
       PG_BIN: /usr/lib/postgresql/${{ matrix.pg }}/bin
       CI: 'true'
       KERNEL_TEST_PORT_BASE: '62500'
+      PG_TEST_PGBOUNCER: /usr/sbin/pgbouncer   # test_store_migrate_run_pg.py: a migrate URL through a pooler is refused
       QDRANT_IT_HOST: localhost
       QDRANT_IT_PORT: '6333'
     steps:
@@ -472,7 +492,8 @@ jobs:
             reports+=("$RUNNER_TEMP/py-db-junit.xml" "$RUNNER_TEMP/py-runtime-junit.xml")
             collected+=(--collected "$RUNNER_TEMP/py-db.collected" --collected "$RUNNER_TEMP/py-runtime.collected")
           fi
-          python3 scripts/assert_no_skips.py "${reports[@]}" "${collected[@]}"
+          # The Knowledge Hub placement gap is a strict xfail that raises only PlacementMismatch: it ran, so it passes; a skip there still fails.
+          python3 scripts/assert_no_skips.py "${reports[@]}" "${collected[@]}" --allow-xfail 'test_record_parent_twins_pg::'
 
   # Every graph case runs in exactly one shard. It collects the folder and every shard (a few minutes), so it is a job of its own:
   # in a shard's job it ran after the tests and the job timeout cut it off (python (17, 4) was cancelled after all its tests passed).
@@ -544,8 +565,9 @@ jobs:
           if-no-files-found: warn
 
   # Infrastructure faults while every component is under load (tests/integration/pg_fault): the server restarted (fast and
-  # immediate), the pooler restarted, every service role's sessions terminated, the server away for 60 s. It restarts its own
-  # throwaway cluster, so it runs in a job of its own. The `chaos` cases of tests/integration/pg_runtime (a consumer killed
+  # immediate), the pooler restarted, every service role's sessions terminated, the server away for 60 s; and the path to the server or
+  # the pooler reset, down, silent, slow or dropped while a pooled connection sat idle (test_connection_loss.py, a Toxiproxy
+  # container). It restarts its own throwaway cluster, so it runs in a job of its own. The `chaos` cases of tests/integration/pg_runtime (a consumer killed
   # mid-message, a LISTEN connection gone silent or terminated) run here too.
   faults:
     if: >-

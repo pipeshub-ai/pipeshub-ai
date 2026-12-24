@@ -54,7 +54,10 @@ from app.services.graph_db.common.transaction_timeout import transaction_timeout
 from app.services.graph_db.errors import UniqueConstraintViolation, error_text_matches
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.graph_db.taxonomy import MAX_TAXONOMY_ALIASES
-from app.services.permissions.mode import scope_fields_enabled
+from app.services.permissions.mode import (
+    graph_serves_scope_fields,
+    scope_fields_enabled,
+)
 from app.services.permissions.structure_generation import (
     UNSAFE_KEY,
     ScopeGenerationConflict,
@@ -494,7 +497,7 @@ class GraphTransactionStore(TransactionStore):
     def __init__(self, graph_provider: IGraphDBProvider, txn: str, *, explicit: bool = False) -> None:
         # The structure bookkeeping (the guarded provider, the reads before and after a structural write, the bump) exists only while the
         # scope fields are on: with them off the store reaches the provider directly and makes no query it did not make before.
-        self.tracked = scope_fields_enabled()
+        self.tracked = scope_fields_enabled() and graph_serves_scope_fields(graph_provider)
         self.graph_provider = (
             _GuardedProvider(graph_provider) if self.tracked else graph_provider)
         self.txn = txn  # Transaction ID (string) for HTTP provider

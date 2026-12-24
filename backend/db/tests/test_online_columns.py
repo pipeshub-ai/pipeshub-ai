@@ -68,7 +68,7 @@ def _rv(c) -> bool:
 
 @pytest.mark.postgres
 def test_graph_nodes_rv_is_added_online_outside_the_upgrade_transaction(db):
-    """graph_0047 adds graph.nodes.rv with the online column step. Added in the upgrade's transaction, the column's exclusive lock on graph.nodes would be
+    """graph_0048 adds graph.nodes.rv with the online column step. Added in the upgrade's transaction, the column's exclusive lock on graph.nodes would be
     held until that transaction commits (its checks take seconds), and every reader of the table would queue behind it. Online, readers still queue behind
     each attempt of the step, up to its 2 s lock_timeout, and a reader that holds the table past the step's retries (about 7.5 s) fails the upgrade, which a
     later run completes. The reader here commits before the step can reach it, so the test pins only that the transaction holds no lock a reader waits for:
@@ -82,13 +82,14 @@ def test_graph_nodes_rv_is_added_online_outside_the_upgrade_transaction(db):
     cluster, name = db
     url = cluster.url(name, "pipeshub_migrate")
     assert run_migrate(url).returncode == 0
-    r = run_migrate(url, "downgrade", "graph_0046", PG_MIGRATE_ALLOW_DOWNGRADE="1")
+    r = run_migrate(url, "downgrade", "graph_0047", PG_MIGRATE_ALLOW_DOWNGRADE="1")
     assert r.returncode == 0, r.stdout + r.stderr
     with connect(cluster, name) as c:
         assert not _rv(c)
     holder = psycopg.connect(host="127.0.0.1", port=cluster.port, user="postgres", dbname=name)
     holder.execute("SELECT count(*) FROM graph.nodes")            # the reader's lock, held until the commit below
     refused: list[str] = []
+    reads: list[int] = []
     stop = threading.Event()
 
     def poll() -> None:
@@ -97,6 +98,7 @@ def test_graph_nodes_rv_is_added_online_outside_the_upgrade_transaction(db):
             while not stop.is_set():
                 try:
                     c.execute("SELECT count(*) FROM graph.nodes").fetchone()
+                    reads.append(1)
                 except psycopg.errors.LockNotAvailable as exc:
                     refused.append(str(exc).splitlines()[0])
                 time.sleep(0.05)
@@ -114,6 +116,8 @@ def test_graph_nodes_rv_is_added_online_outside_the_upgrade_transaction(db):
         poller.join()
     assert proc.returncode == 0, out
     assert "column graph.nodes.rv: added online" in out, out
+    # an upgrade that finished before the poller's first read would show nothing about readers
+    assert reads, "the poller completed no read during the upgrade"
     assert refused == [], refused
     with connect(cluster, name) as c:
         assert _rv(c)

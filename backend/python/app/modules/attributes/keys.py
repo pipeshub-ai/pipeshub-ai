@@ -35,6 +35,8 @@ _UNRESERVED = frozenset(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz01
 _ENCODED_PART = re.compile(r"^(?:[A-Za-z0-9._-]|%[0-9A-F]{2})+$")
 _SCOPE = re.compile(r"^[A-Za-z0-9._-]+$")
 _VERSION = re.compile(r"^[1-9][0-9]{0,5}$")
+#: The highest version ``_VERSION`` reads back; ``make_key`` writes none above it.
+MAX_VERSION = 999_999
 _PACK_NAME = re.compile(r"^[a-z][a-z0-9_]{1,62}$")
 _PERCENT = re.compile(r"%([0-9A-Fa-f]{2})")
 
@@ -128,8 +130,8 @@ def make_key(scope: str, *parts: str, version: int = 1, pre_encoded: bool = Fals
     _check_scope(scope)
     if not parts:
         raise InvalidKey("a key needs a field id")
-    if version < 1:
-        raise InvalidKey("a key version starts at 1")
+    if not 1 <= version <= MAX_VERSION:
+        raise InvalidKey(f"a key version is from 1 to {MAX_VERSION}")
     field_id = PART_SEPARATOR.join(encode_part(p, pre_encoded=pre_encoded) for p in parts)
     return _check_length(f"{scope}{KEY_SEPARATOR}{field_id}" + (f"{VERSION_MARK}{version}" if version > 1 else ""))
 
