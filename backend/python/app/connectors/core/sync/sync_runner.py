@@ -1719,8 +1719,8 @@ async def run_sync_task(
                     lifted = None if _full_sync_coverage(connector, seen).complete and incomplete is None and seen.count() else False
                     if lifted is None and not unlink_failed:
                         lifted = await _lift_access_limit(connector, gate, connector_id, graph_provider, seen, logger, ended)
-                    # Not while the retry this run owes may still lift it.
-                    if lifted is False and not unlink_failed:
+                    # Not while the retry this run owes may still lift it, nor once it was stopped: it owes a full sync.
+                    if lifted is False and not unlink_failed and not ended():
                         await _note_access_limit_kept(graph_provider, connector_id, logger)
             else:
                 # Also leaves the access limit on: the full sync it owes is the one that lifts it.

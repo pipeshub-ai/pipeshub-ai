@@ -2449,9 +2449,12 @@ class DataSourceEntitiesProcessor:
         storage or database connector (``permission_sync_gate``), and the install has no licence for it. The licence is
         read only for such a connector. A failed read of the licence or the app raises. A processor not yet initialized
         has no licence to read and changes nothing. The app document, when read here, is put in ``read["app"]``.
+        Also True to the end of a run that skipped a write of this connector (``held_permission_skips``).
         A caller with an open transaction gives its ``tx_store``: the app is read on that connection, not on a second one."""
         if not connector_id or not self.__dict__.get("_reads_licence"):
             return False
+        if connector_id in (held_permission_skips() or ()):
+            return True
         apps = self.__dict__.setdefault("_gated_apps", {})
         if connector_id not in apps:
             # Scope and type never change, so one read per connector.

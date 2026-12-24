@@ -42,7 +42,11 @@ from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.registry.connector_registry import ConnectorRegistry
 from app.connectors.core.sync import sync_runner
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
-from app.connectors.core.sync.run_context import reset_run_sync_id, set_run_sync_id
+from app.connectors.core.sync.run_context import (
+    permission_skip_scope,
+    reset_run_sync_id,
+    set_run_sync_id,
+)
 from app.connectors.core.sync.sync_coordinator import SyncLease
 from app.connectors.core.sync.sync_runner import run_sync_task
 from app.exceptions.graph_db_exceptions import GraphWriteError
@@ -595,6 +599,22 @@ async def test_a_record_that_moves_while_unlicensed_stops_inheriting_its_old_par
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("skipped", [True, False])
+async def test_a_child_of_a_deleted_record_follows_the_skip_its_run_holds(skipped: bool) -> None:
+    """A run that skipped a write skips to its end, so with the licence back it still gives no child a new parent's readers."""
+    proc, tx_store = _gate_processor(UNLICENSED if skipped else LICENSED, _app(limit=AccessLimit.CREATOR.value))
+    tx_store.get_nodes_by_field_in = AsyncMock(return_value=[_app()])
+    with _in_run(), permission_skip_scope():
+        assert await proc.skips_permission_writes(CONNECTOR) is skipped
+        proc.config_service = _config(LICENSED)
+        await proc._reparent_orphans(
+            tx_store, [{"record_id": "child-1", "record_group_id": "rg-1", "inherits": True}], CONNECTOR)
+
+    inherits = tx_store.create_inherit_permissions_relation_record_group
+    assert [c.args for c in inherits.await_args_list] == ([] if skipped else [("child-1", "rg-1")])
+
+
+@pytest.mark.asyncio
 async def test_an_issue_moved_while_unlicensed_keeps_its_held_level_seen() -> None:
     """Filed in another project now, it names no level, and the level group it still inherits counts as seen, so the
     unlink after a full sync does not drop that level's grants."""
@@ -954,7 +974,7 @@ async def test_a_date_windowed_full_sync_settles_the_shares_outside_its_window_t
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("signal", ["stop_requested", "lost"])
-@pytest.mark.parametrize("during", ["removal", "settling_shares"])
+@pytest.mark.parametrize("during", ["removal", "settling_shares", "settling_shares_unsettled"])
 async def test_a_run_stopped_while_it_finishes_does_not_lift_the_limit(
     signal: str, during: str, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -971,9 +991,9 @@ async def test_a_run_stopped_while_it_finishes_does_not_lift_the_limit(
         return 0, True
 
     async def settle(*_a: object, **_k: object) -> bool:
-        if during == "settling_shares":
+        if during != "removal":
             getattr(lease, signal).set()
-        return True
+        return during != "settling_shares_unsettled"
 
     gp.unlink_nodes_missed_by_full_sync = AsyncMock(side_effect=removal)
     monkeypatch.setattr(sync_runner, "settle_shares_outside_window", settle)

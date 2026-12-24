@@ -344,10 +344,12 @@ async def test_what_names_only_an_app_that_another_org_links_too_is_kept() -> No
     graph.edges = [(link, f"{ORGS}/{org}", f"{APPS}/{app}") for org, app in (("o1", "shared"), ("o2", "shared"), ("o1", "own"))]
 
     assert await count_org_nodes_generic(graph, "o1") == 3
+    # As the org purge does before its first page, for an app that no other org links.
+    next(d for d in graph.docs[APPS] if d["_key"] == "own")["orgId"] = "o1"
     while await sweep_org_page(graph, "o1", 100):
         pass
 
     assert graph.docs[blocks] == [{"_key": "b1", "connectorId": "shared"}]
     assert [r["_key"] for r in graph.docs[RECORDS]] == ["r1"]
-    assert {"_key": "shared"} in graph.docs[APPS]
+    assert graph.docs[APPS] == [{"_key": "shared"}]
     assert await count_org_nodes_generic(graph, "o1") == 0
