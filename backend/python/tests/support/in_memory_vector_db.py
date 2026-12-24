@@ -397,6 +397,7 @@ class InMemoryVectorDBService(IVectorDBService):
 
     async def set_payload(
         self, collection_name: str, payload: dict, filter: FilterExpression, refresh: bool = False,  # noqa: A002
+        *, fence: int | None = None,
     ) -> None:
         if filter.is_empty():
             raise ValueError("refusing to set payload with an empty filter")
@@ -404,8 +405,13 @@ class InMemoryVectorDBService(IVectorDBService):
         forbid_org_in_payload(payload)
         for point in self._points(collection_name).values():
             if _passes(point.payload, filter):
+                body = payload
+                if fence is not None:
+                    if int(point.payload.get(SCOPE_FENCE_FIELD) or 0) > fence:
+                        continue  # a later reader's point: refused, as the real stores refuse it
+                    body = {**payload, SCOPE_FENCE_FIELD: fence}
                 # A dotted key is a path, merged into the object it names, as on the real stores.
-                for parent, part in nested_payload_parts(copy.deepcopy(payload)):
+                for parent, part in nested_payload_parts(copy.deepcopy(body)):
                     target = point.payload
                     for key in (parent.split(".") if parent else ()):
                         target = target.setdefault(key, {})

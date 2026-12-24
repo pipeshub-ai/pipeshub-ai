@@ -1123,16 +1123,21 @@ class RedisVectorService(IVectorDBService):
         payload: dict,
         filter: FilterExpression,  # noqa: A002 - IVectorDBService's parameter name
         refresh: bool = False,  # noqa: FBT001, FBT002 - IVectorDBService's signature
+        *,
+        fence: int | None = None,
     ) -> None:
         if filter.is_empty():
             raise ValueError(
                 "set_payload called with an empty filter — this would update the entire "
                 "collection. Populate at least one filter condition (e.g. virtualRecordId)."
             )
-        require_filter_org(filter)
+        org_id = require_filter_org(filter)
         forbid_org_in_payload(payload)
+        if fence is not None:
+            fence = checked_fence(fence)
+            forbid_fence_in_payload(payload)
         self._assert_connected()
-        await self._hset_matching(collection_name, payload, filter)
+        await self._hset_matching(collection_name, payload, filter, fence=fence, org_id=org_id)
 
     async def update_payload_by_ids(
         self,
@@ -1188,17 +1193,25 @@ class RedisVectorService(IVectorDBService):
             forbid_fence_in_payload(payload)
         if not updates:
             return
+        await self._fenced_hset(collection_name, {self._key(collection_name, point_id): payload for point_id, payload in updates.items()},
+                                fence, org_id)
+
+    async def _fenced_hset_keys(self, collection_name: str, payload: dict, keys: list[str], fence: int, org_id: str) -> None:
+        if keys:
+            await self._fenced_hset(collection_name, dict.fromkeys(keys, payload), fence, org_id)
+
+    async def _fenced_hset(self, collection_name: str, payloads: Mapping[str, dict], fence: int, org_id: str) -> None:
+        """One pipeline of ``_FENCED_HSET`` scripts, one per hash key."""
         pipeline = self.client.pipeline(transaction=False)  # type: ignore
-        for point_id, payload in updates.items():
+        for key, payload in payloads.items():
             flat: list[Any] = []
             for field, value in payload.items():
                 flat += [field.replace(".", "_"), coerce_payload_hash_value(value)]
-            pipeline.execute_command("EVAL", self._FENCED_HSET, 1, self._key(collection_name, point_id), int(fence), org_id,
-                                     SCOPE_FENCE_FIELD, *flat)
+            pipeline.execute_command("EVAL", self._FENCED_HSET, 1, key, int(fence), org_id, SCOPE_FENCE_FIELD, *flat)
         results = await pipeline.execute()
         failed = [r for r in results or [] if isinstance(r, Exception)]
         if failed:
-            raise RuntimeError(f"Redis fenced payload write on '{collection_name}' had {len(failed)} failed command(s) of {len(updates)}. "
+            raise RuntimeError(f"Redis fenced payload write on '{collection_name}' had {len(failed)} failed command(s) of {len(payloads)}. "
                                f"First error: {failed[0]}")
 
     async def _hset_matching(
@@ -1206,15 +1219,21 @@ class RedisVectorService(IVectorDBService):
         collection_name: str,
         payload: dict,
         filter_expr: FilterExpression,
+        *,
+        fence: int | None = None,
+        org_id: str | None = None,
     ) -> None:
-        """Merge ``payload`` into every hash matching ``filter_expr``.
+        """Merge ``payload`` into every hash matching ``filter_expr``; with ``fence``, by ``_FENCED_HSET`` (``org_id`` is the filter's org).
 
         Redis HSET is inherently a merge, so overwrite and set share one body.
         """
         idx, query = self._index_name(collection_name), filter_expression_to_redis_query(filter_expr)
         while True:
             keys = await self._keys_matching_filter(collection_name, filter_expr)
-            await self._hset_keys(collection_name, payload, keys)
+            if fence is None:
+                await self._hset_keys(collection_name, payload, keys)
+            else:
+                await self._fenced_hset_keys(collection_name, payload, keys, fence, str(org_id))
             # As in delete_points: a scan that started meanwhile can hold matches the key scan did not see.
             if not await self._require_settled(idx, query):
                 break

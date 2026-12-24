@@ -7,39 +7,36 @@ graph rather than patching a single id in the vector DB.
 
 Concurrency boundary
 --------------------
-Recompute-then-write is not atomic, so two writers for one VRID can interleave
-and let the staler read win. ``_vrid_lock`` closes that within a process, which
-is where the overlap actually happens: one indexing consumer runs many events
-concurrently under MAX_CONCURRENT_INDEXING.
+Recompute-then-write is not atomic, so two writers for one VRID can interleave and let the staler read win. Two layers stop that.
 
-It is deliberately **not** a distributed lock. Across replicas the race is left
-open, because:
+* ``_vrid_lock`` serialises the writers of one VRID on one event loop of one process: it is keyed by (event loop, VRID), so the
+  record consumer's worker-thread loop and the main loop do not exclude each other, and neither do two replicas. It is deliberately
+  not a distributed lock: real mutual exclusion across processes needs a lock with a TTL, renewal and fencing tokens, a new failure
+  mode (stranded locks, split-brain writers) in exchange for closing one, and the broker cannot serialise it either (a VRID is minted
+  during processing and changes on an N:1 split, and Redis Streams has no key affinity).
+* The store's conditional write orders the rest. With scope fields on, the sync takes a fence (``stamp_fence``: a time read before the
+  graph) and writes its stamp and arrays through ``write_stamped``: per point and atomically, the store keeps a point that a writer with
+  a later fence wrote (``scopeFence`` on Qdrant, OpenSearch and Redis, ``computed_at`` on pgvector's group row). The scope rewrite,
+  back-fill and sweep write under the same fences, so a sync whose graph read was overtaken by a rewrite on another loop or replica
+  cannot narrow the rewrite's stamp, and a held-up rewrite cannot narrow a later sync's.
 
-* No vector provider offers compare-and-set on a payload, so a correct
-  cross-process guard means real mutual exclusion — Redis lock plus TTL,
-  renewal, and fencing tokens, since a lease can expire while its holder is
-  still writing. That is a new failure mode (stranded locks, split-brain
-  writers) in exchange for closing one.
-* The broker cannot serialise it either: record lifecycle events cannot be keyed
-  by VRID (a VRID is minted during processing and changes on an N:1 split), and
-  Redis Streams — the default broker — has no key affinity at all.
-* The blast radius is small and self-healing. Retrieval is graph-first, so these
-  arrays are not on the read path today; a lost update means a point misses one
-  connectorId until the next write or a backfill pass, and
-  ``IndexingPipeline.sync_vector_membership`` is idempotent by construction.
-
-The repair path is the per-connector backfill: clear ``vectorMembershipBackfilled``
-on the app document and the scanner re-walks that connector. Revisit this if
-retrieval ever becomes vector-first, because then a stale array becomes a missing
-search result rather than a cosmetic one.
+This matters because a stamp decides what scoped search returns: a stamp that is too narrow hides a record its reader may open, and
+nothing lists such a point for repair (it carries the current field version and scope generation), so it would stay wrong until that
+record is next synced or its subtree rewritten. What is left: the stale marker (``STALE_SCOPE``) and the first index of new points are
+written without a fence (a marker only sends the point to the legacy filter, and a new point has no fence to refuse), and the order of two
+fences is only as good as the clocks they come from (pgvector's database clock; host clocks elsewhere, within
+``MAX_FENCE_SKEW_MICROS`` of ``scope_rewrite``). With scope fields off the arrays are written unconditionally, as before: they are not on the
+scoped read path then, and the per-connector backfill (clear ``vectorMembershipBackfilled`` on the app document) repairs a lost update.
 """
 from __future__ import annotations
 
 import asyncio
+import inspect
 import weakref
 from contextlib import AsyncExitStack, asynccontextmanager
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -211,11 +208,10 @@ def vector_point_payload(metadata: dict, page_content: str) -> dict[str, Any]:
     return payload
 
 
-# Membership writes are read-graph → recompute → overwrite, with no CAS in any
-# vector provider. Two concurrent writers for one VRID would otherwise let the
-# staler read win and drop an instance permanently. Locks are weakly held so the
-# map does not grow with every VRID ever touched; a caller keeps its lock alive
-# for the duration of the critical section.
+# Membership writes are read-graph → recompute → overwrite. Two concurrent writers for one VRID on one loop would otherwise let the
+# staler read win and drop an instance permanently; across loops and replicas only the fenced write (``write_stamped``) orders them.
+# Locks are weakly held so the map does not grow with every VRID ever touched; a caller keeps its lock alive for the duration of the
+# critical section.
 _vrid_locks: "weakref.WeakValueDictionary[tuple[int, str], asyncio.Lock]" = (
     weakref.WeakValueDictionary()
 )
@@ -254,8 +250,8 @@ def _vrid_lock(virtual_record_id: str) -> asyncio.Lock:
     consumer's worker-thread loop and some on the main loop. An ``asyncio.Lock``
     binds to the first loop that awaits it and raises on any other, so a single
     shared lock per VRID would turn a cross-loop call into a hard error. Locks
-    are per (loop, VRID): each loop serialises its own writers, which is what
-    actually prevents the lost update.
+    are per (loop, VRID): each loop serialises its own writers; a writer on
+    another loop or replica is ordered only by the fenced write.
     """
     try:
         loop_id = id(asyncio.get_running_loop())
@@ -778,14 +774,68 @@ async def orgs_holding_points(vector_db, collections: Sequence[str], virtual_rec
     return orgs
 
 
+@dataclass(frozen=True)
+class StampFence:
+    """The time taken just before the graph read a stamp is computed from. A store's conditional write refuses it on a point a writer that read
+    the graph later has written (`generation_fence`: Qdrant, OpenSearch, Redis; `computed_at` on pgvector's group row)."""
+
+    at: datetime
+
+    @property
+    def micros(self) -> int:
+        return int(self.at.timestamp() * 1_000_000)
+
+
+async def stamp_fence(vector_db) -> StampFence:  # noqa: ANN001
+    """The store's clock where it has one a client can ask (pgvector's `fence_time`), this host's otherwise: every writer of a store's stamps
+    measures its fence in the same clock, so the order of two reads of the graph is the order of their fences (`MAX_FENCE_SKEW_MICROS` bounds
+    the skew between hosts for the stores without a clock)."""
+    if getattr(type(vector_db), "fence_time", None) is None:
+        return StampFence(datetime.now(UTC))
+    return StampFence(await vector_db.fence_time())
+
+
+def fenced_by_time(vector_db) -> bool:  # noqa: ANN001
+    return "computed_at" in inspect.signature(vector_db.update_payload_by_ids).parameters
+
+
+def fence_extra(vector_db, fence: int | None, at: datetime | None) -> dict[str, Any]:  # noqa: ANN001
+    """The keyword a store's conditional write takes: ``fence`` where it has `generation_fence`, ``computed_at`` on a store whose fence is the
+    time on its group row. Empty for a store with neither (or a ``fence`` of None on a generation store): the write is unconditional."""
+    if getattr(vector_db, "generation_fence", False) is True:
+        return {"fence": fence} if fence is not None else {}
+    if at is not None and fenced_by_time(vector_db):
+        return {"computed_at": at}
+    return {}
+
+
+async def write_stamped(
+    vector_db, collections: Sequence[str], virtual_record_ids: str | Sequence[str], org_id: str, payload: dict[str, Any],  # noqa: ANN001
+    fence: StampFence | None,
+) -> None:
+    """Merge ``payload`` into this org's points of these virtual records, in each collection: the one write of a payload that carries a stamp
+    from the sync. With ``fence`` it is conditional, per point and atomically in the store: a point a writer with a later fence wrote keeps
+    that writer's fields (no error), so a sync whose graph read was overtaken by a scope rewrite cannot narrow the rewrite's stamp."""
+    filt = await vector_db.filter_collection(must={"orgId": org_id, "virtualRecordId": virtual_record_ids})
+    extra = fence_extra(vector_db, fence.micros, fence.at) if fence is not None else {}
+    ids = [virtual_record_ids] if isinstance(virtual_record_ids, str) else list(virtual_record_ids)
+    # inside a caller's bump (every caller today) this sends nothing
+    async with membership_seq.bump_before_write(ids):
+        for name in collections:
+            await vector_db.set_payload(name, payload, filt, **extra)
+
+
 async def write_scope_fields(
-    vector_db, collections: Sequence[str], virtual_record_ids: Sequence[str], fields: ScopeFields, org_id: str | None  # noqa: ANN001
+    vector_db, collections: Sequence[str], virtual_record_ids: Sequence[str], fields: ScopeFields, org_id: str | None,  # noqa: ANN001
+    fence: StampFence | None = None,
 ) -> None:
     """Write the scope keys (and only those) of the points of these virtual records. Matches this organisation's points when one is
     known; the membership arrays are written by their own call, with their own filter, exactly as without scope fields.
 
     With no org (the caller then writes ``STALE_SCOPE``, which invalidates a stamp) the write goes to each org that holds points of
     these records, found from the points: every write names an org, and no point of another record is touched.
+
+    ``fence``: the write is conditional (`write_stamped`); a stamp computed from the graph carries one, the stale marker need not.
     """
     ids = list(virtual_record_ids)
     if org_id:
@@ -800,9 +850,7 @@ async def write_scope_fields(
     # the bump comes before the first write; with no org bound, a refused bump's mark is written in each org that holds points
     async with membership_seq.bump_before_write(ids, orgs=None if org_id else orgs):
         for org in orgs:
-            filt = await vector_db.filter_collection(must={"virtualRecordId": ids, "orgId": org})
-            for name in collections:
-                await vector_db.set_payload(name, fields.to_payload(), filt)
+            await write_stamped(vector_db, collections, ids, org, fields.to_payload(), fence)
 
 
 async def mark_scope_stale(vector_db, locator: CollectionLocator, virtual_record_id: str, logger) -> None:  # noqa: ANN001
@@ -1063,6 +1111,9 @@ async def _resolve_and_write_membership(
 
             async def alongside(keys: list[str]) -> None:
                 await stamper.prefetch(stamp_org, keys)
+    # Taken before the graph is read, on the write path only (a first-index run's skip check writes nothing, and its refused skip reads again
+    # through this path).
+    fence = await stamp_fence(vector_db) if expected is None and scope_fields_enabled() else None
     state = await resolve_virtual_record_state(graph_provider, virtual_record_id, org_id=org_id, alongside=alongside)
     connector_ids, record_group_ids = state.connector_ids, state.record_group_ids
 
@@ -1133,10 +1184,7 @@ async def _resolve_and_write_membership(
         # the old membership, which the legacy filter reads as it always did.
         together = scope is not None and scope_org == filter_org
         if scope is not None and not together:
-            await write_scope_fields(vector_db, collections, [virtual_record_id], scope, scope_org)
-        filt = await vector_db.filter_collection(
-            must={"orgId": filter_org, "virtualRecordId": virtual_record_id}
-        )
+            await write_scope_fields(vector_db, collections, [virtual_record_id], scope, scope_org, fence)
         payload: dict[str, Any] = {
             CONNECTOR_IDS_FIELD: connector_ids,
             RECORD_GROUP_IDS_FIELD: record_group_ids,
@@ -1154,8 +1202,7 @@ async def _resolve_and_write_membership(
                 "not be derived from the graph",
                 virtual_record_id,
             )
-        for collection_name in collections:
-            await vector_db.set_payload(collection_name, payload, filt)
+        await write_stamped(vector_db, collections, virtual_record_id, filter_org, payload, fence)
     if logger is not None:
         # Counts at info, contents at debug: the backfill runs this for every
         # VRID in the corpus, and full arrays at info would drown the log.

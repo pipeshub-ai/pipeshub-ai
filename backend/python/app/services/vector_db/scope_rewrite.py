@@ -28,7 +28,6 @@ them it is only read.
 from __future__ import annotations
 
 import asyncio
-import inspect
 import logging
 import secrets
 import time
@@ -69,6 +68,8 @@ from app.services.vector_db.errors import PartialResult
 from app.services.vector_db.membership import (
     STALE_SCOPE,
     VirtualRecordState,
+    fence_extra,
+    fenced_by_time,
     resolve_virtual_record_state,
     scope_fields_for_states,
     vrid_write_locks,
@@ -405,7 +406,7 @@ class ScopeRewriteJob:
                 rounds += 1
                 if todo and rounds >= MAX_ROUNDS:
                     platform_events.emit("permission.scope_fields.failed", stage="rewrite")
-                    if top == 0 and _fenced_by_time(self._vdb):
+                    if top == 0 and fenced_by_time(self._vdb):
                         self._log.warning("%s refused or lost the write of %d virtual record(s) of %s: a group row computed after %s? (a host clock "
                                           "ahead of the database's); the root stays pending", type(self._vdb).__name__, len(todo), connector_id, at)
                     failed.update(dict.fromkeys(todo, "a write did not show, or the points kept changing"))
@@ -543,7 +544,7 @@ class ScopeRewriteJob:
     def _needs_fence(self, stored: Mapping[str, Any], fence: int) -> bool:
         if self._vdb.generation_fence:
             return int(stored.get(SCOPE_FENCE_FIELD) or 0) < fence
-        return _fenced_by_time(self._vdb)  # pgvector's fence is a time on the group row, which a read of the point does not show
+        return fenced_by_time(self._vdb)  # pgvector's fence is a time on the group row, which a read of the point does not show
 
     async def _put(self, org_id: str, connector_id: str, name: str, updates: Mapping[str, dict[str, Any]], epoch: Epoch, fence: int | None,
                    at: datetime, *, vrid_of: Mapping[str, str]) -> None:
@@ -552,7 +553,7 @@ class ScopeRewriteJob:
         always has `computed_at`, and a row computed later still refuses it."""
         if not updates:
             return
-        extra: dict[str, Any] = ({"fence": fence} if fence is not None else {}) if self._vdb.generation_fence else {"computed_at": at} if _fenced_by_time(self._vdb) else {}
+        extra = fence_extra(self._vdb, fence, at)
         ids = list(updates)
         for i in range(0, len(ids), WRITE_BATCH):
             await self._guard(connector_id, epoch)
@@ -743,10 +744,6 @@ def _same(a: object, b: object) -> bool:
 def _holds(stored: Mapping[str, Any], want: Mapping[str, Any]) -> bool:
     """Whether a stored payload holds these values (lists as sets of ids, in any order)."""
     return all(_same(stored.get(k) if stored.get(k) is not None else [] if isinstance(v, list) else None, v) for k, v in want.items())
-
-
-def _fenced_by_time(vdb: IVectorDBService) -> bool:
-    return "computed_at" in inspect.signature(vdb.update_payload_by_ids).parameters
 
 
 __all__ = ["PENDING_KEY", "RewriteIncomplete", "RewriteResult", "ScopeRewriteJob", "releasable", "remove_pending"]

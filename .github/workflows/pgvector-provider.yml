@@ -30,6 +30,7 @@ on:
       - 'backend/python/tests/support/wire_serialisers.py'
       - 'backend/python/app/modules/pipeline/leases.py'
       - 'backend/python/tests/integration/vector_db/test_pgvector_*.py'
+      - 'backend/python/tests/integration/vector_db/test_scope_sync_fence_stores.py'
       # Search's scope path (SEARCH_CONTAINER_FILTER) decides what the serving search reads.
       - 'backend/python/app/modules/retrieval/retrieval_service.py'
       # Holds the fixtures that pick that path for a test (container_filter_on / _off and the default pin).
@@ -141,6 +142,7 @@ jobs:
             tests/integration/vector_db/test_pgvector_scope_filter.py
             tests/integration/vector_db/test_pgvector_pending_corpus.py
             tests/integration/vector_db/test_pgvector_scope_rewrite.py
+            tests/integration/vector_db/test_pgvector_scope_sync_fence.py
             tests/integration/vector_db/test_pgvector_serving.py
             tests/integration/vector_db/test_pgvector_serving_search.py
             tests/integration/vector_db/test_pgvector_precision_pin.py

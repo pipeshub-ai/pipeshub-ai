@@ -1567,13 +1567,25 @@ class OpenSearchService(IVectorDBService):
             )
         require_filter_org(points)
         keep_org_in_overwrite(payload, points)
+        await self._update_matching(collection_name, payload, points, refresh=refresh, fence=None)
+
+    async def _update_matching(
+        self, collection_name: str, payload: dict, points: FilterExpression, *, refresh: bool, fence: int | None,
+    ) -> None:
         await self._assert_connected()
         if not await self._guard_scope_mapping(collection_name, payload):
             payload = self._without_scope(payload)
+            # a point whose scope fields cannot be written must not take the fence: a later correct write at an equal or lower one would be refused
+            fence = None
             if not payload:
                 return
         script_parts = []
         params: Dict[str, Any] = {}
+        if fence is not None:
+            # checked again when the script runs: the query reads the last refreshed view, the script the document as stored
+            script_parts.append(f"def f = ctx._source.{SCOPE_FENCE_FIELD}; if (f != null && f > params.p_fence) {{ ctx.op = 'noop'; return; }} "
+                                f"ctx._source.{SCOPE_FENCE_FIELD} = params.p_fence")
+            params["p_fence"] = fence
         for key, value in payload.items():
             # Sanitise param name: replace non-alphanumeric chars with underscores
             param_name = "p_" + re.sub(r"[^a-zA-Z0-9]", "_", key)
@@ -1596,6 +1608,13 @@ class OpenSearchService(IVectorDBService):
             await self.client.indices.refresh(index=collection_name)  # type: ignore
             self._forget_refreshed(collection_name, refreshed_at)
         pending_keys = self._pinned_virtual_records(points) or {_ANY}
+
+        def query(max_terms: int) -> dict[str, Any]:
+            found = OpenSearchUtils.filter_expression_to_bool_query(points, max_terms)
+            if fence is None:
+                return found
+            return {"bool": {"must": [found], "must_not": [{"range": {SCOPE_FENCE_FIELD: {"gt": fence}}}]}}
+
         async def update(max_terms: int) -> None:
             reply = await self.client.update_by_query(  # type: ignore
                 index=collection_name,
@@ -1607,7 +1626,7 @@ class OpenSearchService(IVectorDBService):
                 # Opt-in, same reason as delete_points.
                 refresh=refresh,
                 body={
-                    "query": OpenSearchUtils.filter_expression_to_bool_query(points, max_terms),
+                    "query": query(max_terms),
                     "script": {
                         "lang": "painless",
                         "source": "; ".join(script_parts),
@@ -1638,6 +1657,8 @@ class OpenSearchService(IVectorDBService):
         payload: dict,
         filter: FilterExpression,
         refresh: bool = False,
+        *,
+        fence: int | None = None,
     ) -> None:
         if filter.is_empty():
             raise ValueError(
@@ -1646,7 +1667,10 @@ class OpenSearchService(IVectorDBService):
             )
         require_filter_org(filter)
         forbid_org_in_payload(payload)
-        await self.overwrite_payload(collection_name, payload, filter, refresh=refresh)
+        if fence is not None:
+            fence = checked_fence(fence)
+            forbid_fence_in_payload(payload)
+        await self._update_matching(collection_name, payload, filter, refresh=refresh, fence=fence)
 
     async def update_payload_by_ids(
         self,

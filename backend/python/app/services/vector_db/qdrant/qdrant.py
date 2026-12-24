@@ -1953,6 +1953,8 @@ class QdrantService(IVectorDBService):
         payload: dict,
         filter: FilterExpression,
         refresh: bool = False,
+        *,
+        fence: int | None = None,
     ) -> None:
         if filter.is_empty():
             raise ValueError(
@@ -1961,8 +1963,17 @@ class QdrantService(IVectorDBService):
             )
         require_filter_org(filter)
         forbid_org_in_payload(payload)
+        if fence is not None:
+            fence = checked_fence(fence)
+            forbid_fence_in_payload(payload)
         self._assert_connected()
         qdrant_filter = QdrantUtils.filter_expression_to_qdrant(filter)
+        if fence is not None:
+            # One operation per part: the shard applies it point by point with no other write between the check and the write, so a point a
+            # newer reader wrote is left out of this write, not overwritten.
+            qdrant_filter = qdrant_filter.model_copy(update={"must_not": [
+                *(qdrant_filter.must_not or []), QdrantFieldCondition(key=SCOPE_FENCE_FIELD, range=Range(gt=fence))]})
+            payload = {**payload, SCOPE_FENCE_FIELD: fence}
         # wait=True for the same reason as delete_points: the connector cleanup
         # re-reads the matched set after each write to decide when it is done.
         # A dotted key ("metadata.unitKind") is a path, as on the other stores: it is merged into the object it names, not stored as a
