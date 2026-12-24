@@ -140,7 +140,7 @@ export class ConnectorScheduleSweepService {
       });
       // BullMQ emits 'error' asynchronously; without a listener Node treats it as uncaught.
       // The Redis client reconnects by itself, and every failed attempt is one of these events.
-      const logAsyncError = (message: string) =>
+      const logAsyncError = (message: string): ((error: unknown) => void) =>
         oncePerOutage((level, error) => {
           this.logger[level](message, { error });
         });
