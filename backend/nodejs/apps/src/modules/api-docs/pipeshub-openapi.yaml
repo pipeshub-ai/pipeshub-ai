@@ -1115,7 +1115,8 @@ components:
             account that is not removed, invited ones included; service accounts hold none. Once the count goes
             above the seats, admins are warned for 14 days; after that new users are refused and the paid
             features stop (people already here keep working) until the count is back within the license, which
-            clears `overSince`. Permission sync goes on while the upgrade grace runs (`upgradeGrace`).
+            clears `overSince`. Going over again within 14 days of coming back continues the same warning, unless
+            the license's seats changed. Permission sync goes on while the upgrade grace runs (`upgradeGrace`).
           additionalProperties: false
           required: [seats, used, over, overSince, refuseFrom, daysLeft, refusing]
           properties:
@@ -1124,7 +1125,7 @@ components:
             over: { type: integer, description: How many `used` is above `seats`; 0 when within. }
             overSince: { type: string, format: date-time, nullable: true, description: When the count first went above the seats; null when within. }
             refuseFrom: { type: string, format: date-time, nullable: true, description: 'When new users start being refused and the paid features stop, 14 days after `overSince`.' }
-            daysLeft: { type: integer, nullable: true, description: 'Whole days left before refusal, rounded up; 0 once refusing, null when within.' }
+            daysLeft: { type: integer, nullable: true, description: 'Whole days left before refusal, rounded up; 0 once refusing, and also while within when a recent warning is used up (then only free seats can be filled). Otherwise null when within.' }
             refusing: { type: boolean, description: New users are refused and the paid features are off now. }
     DataExplorerStatus:
       type: object
@@ -46648,6 +46649,12 @@ paths:
           $ref: '#/components/responses/LicenseUnauthorized'
         '403':
           $ref: '#/components/responses/LicenseNotAdmin'
+        '409':
+          description: "`reasonCode` `already_licensed`: a purchased key is already running here. Change its seats instead."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
           description: "`reasonCode` `disposable_email`: a throwaway address."
           content:

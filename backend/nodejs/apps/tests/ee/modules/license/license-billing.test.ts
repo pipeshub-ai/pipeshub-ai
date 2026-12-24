@@ -699,6 +699,24 @@ describe('licence: trial, development key, purchase and renewal through the bill
       expect((await buy(40)).launchOffer).to.equal(true);
     });
 
+    it('refuses a second purchase while a bought key runs, and allows one in its grace', async () => {
+      replies['POST /v1/checkouts'] = started();
+      setIdentityPort({ oldestOrgId: async () => 'org' } as never);
+      setUserRepository({ countLive: async () => 2 } as never);
+      const order = { plan: 'business_annual', seats: 25 };
+      await installed(signed());
+      const refused = await route('checkout', order);
+      expect(refused.status).to.equal(409);
+      expect(refused.json.reasonCode).to.equal('already_licensed');
+      expect(calls).to.deep.equal([]);
+      const day = (n: number) =>
+        new Date(Date.now() + n * DAY_MS).toISOString().replace(/\.\d+Z$/, 'Z');
+      await installed(
+        signed({ startDate: day(-31), issuedAt: day(-31), endDate: day(-1) }),
+      );
+      expect((await route('checkout', order)).status).to.equal(200);
+    });
+
     it('refuses a link that is not the billing service redirect, and keeps nothing', async () => {
       for (const url of [
         `http://elsewhere.test/v1/checkouts/${CHECKOUT}/redirect`,

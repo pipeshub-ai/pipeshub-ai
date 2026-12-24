@@ -2577,6 +2577,8 @@
         "successDescriptionCount_other": "{{count}} Benutzer wurden eingeladen",
         "alreadyMembersSkipped_one": "{{count}} Adresse gehört bereits einem Mitglied, daher wurde keine Einladung gesendet.",
         "alreadyMembersSkipped_other": "{{count}} Adressen gehören bereits Mitgliedern, daher wurden keine Einladungen gesendet.",
+        "noSeatsTitle": "Nicht alle wurden eingeladen",
+        "noSeatsDescription": "Für die noch aufgeführten Adressen war kein Platz frei. Senden Sie erneut, sobald Benutzer entfernt oder Plätze hinzugefügt wurden.",
         "alreadyMembersTitle": "Bereits Mitglieder – keine Einladungen gesendet",
         "alreadyMembersDescription_one": "Diese Adresse gehört bereits einem aktiven Mitglied.",
         "alreadyMembersDescription_other": "Jede Adresse gehört bereits einem aktiven Mitglied.",
@@ -7058,6 +7060,7 @@
       },
       "notForProduction": "Nicht für den Produktivbetrieb",
       "unlimitedSeats": "Unbegrenzt",
+      "seatsInUse": "{{used}} von {{seats}} belegt",
       "fields": {
         "type": "Plan",
         "licensee": "Lizenziert für",
@@ -7140,6 +7143,9 @@
         "seatsChanged": "Plätze geändert.",
         "seatsGoDown": "Ab {{date}} beträgt die Zahl der Benutzer {{seats}}. Bis dahin behalten Sie die bezahlten Plätze.",
         "seatsHint": "Mehr Benutzer: Die Differenz für den restlichen Zeitraum wird sofort berechnet. Weniger Benutzer: gilt ab der nächsten Verlängerung, ohne Gutschrift.",
+        "seatsHintCancelled": "Dieses Abonnement endet am {{date}}, daher gibt es keine Verlängerung, ab der eine niedrigere Zahl gelten könnte. Mehr Benutzer: Die Differenz für den restlichen Zeitraum wird sofort berechnet.",
+        "seatsRenewalShort": "Derzeit belegen {{used}} Personen einen Platz, ab dem {{date}} sind aber nur {{seats}} abgedeckt. Entfernen Sie vorher Benutzer oder wählen Sie eine höhere Zahl. Andernfalls können 14 Tage später keine neuen Benutzer mehr hinzugefügt werden, und die kostenpflichtigen Funktionen werden abgeschaltet.",
+        "seatsTooMany": "Für mehr als {{max}} Benutzer schreiben Sie an {{email}}.",
         "manageSubscription": "Abonnement verwalten",
         "subscriptionLoadFailed": "Das Abonnement konnte nicht gelesen werden. Der Schlüssel hier funktioniert weiter; versuchen Sie es später erneut.",
         "errors": {
@@ -11850,8 +11856,8 @@
     "graceKeyWithoutSync": "Ihr Lizenzschlüssel gilt ab {{start}}, umfasst aber nicht das Übernehmen von Zugriffsrechten aus Quellen. Dank der Kulanzzeit nach dem Upgrade übernehmen unternehmensweite Connectors bis {{date}} weiter Zugriffsrechte aus ihren Quellen. Danach werden sie auf die Personen beschränkt, die sie erstellt haben, auch nach dem Start des Schlüssels. Es wird nichts gelöscht.",
     "graceKeyEnded": "Ihr Lizenzschlüssel ist am {{ended}} abgelaufen. Dank der Kulanzzeit nach dem Upgrade übernehmen unternehmensweite Connectors bis {{date}} weiter Zugriffsrechte aus ihren Quellen. Danach werden sie ohne neuen Schlüssel auf die Personen beschränkt, die sie erstellt haben. Es wird nichts gelöscht.",
     "openLicensePage": "Lizenzeinstellungen öffnen",
-    "seatsOver": "Ihre Installation hat {{used}} aktive Benutzer; Ihre Lizenz deckt {{seats}} ab. Ab dem {{date}} können keine neuen Benutzer mehr hinzugefügt werden, und die kostenpflichtigen Funktionen werden abgeschaltet.",
-    "seatsRefusing": "Ihre Installation hat mehr Benutzer, als die Lizenz abdeckt. Es können keine neuen Benutzer hinzugefügt werden, und die kostenpflichtigen Funktionen sind abgeschaltet, bis Sie Benutzer entfernen oder einen Schlüssel für mehr Benutzer installieren.",
+    "seatsOver": "Ihre Installation hat {{used}} Benutzer, eingeladene und deaktivierte mitgezählt; Ihre Lizenz deckt {{seats}} ab. Ab dem {{date}} können keine neuen Benutzer mehr hinzugefügt werden, und die kostenpflichtigen Funktionen werden abgeschaltet.",
+    "seatsRefusing": "Ihre Installation hat mehr Benutzer, als die Lizenz abdeckt. Es können keine neuen Benutzer hinzugefügt werden, und die kostenpflichtigen Funktionen sind abgeschaltet, bis Sie Benutzer entfernen (Deaktivieren gibt keinen Platz frei) oder einen Schlüssel für mehr Benutzer installieren.",
     "syncEndingKeyEnded": "Ihr Lizenzschlüssel ist am {{ended}} abgelaufen. Dank seiner Kulanzzeit übernehmen unternehmensweite Konnektoren bis {{date}} weiter Zugriffsrechte aus ihren Quellen. Danach werden sie ohne neuen Schlüssel auf die Personen beschränkt, die sie erstellt haben. Es wird nichts gelöscht.",
     "syncEndingKeyEnds": "Ihr Lizenzschlüssel läuft am {{ended}} ab. Mit seiner Kulanzzeit übernehmen unternehmensweite Konnektoren bis {{date}} weiter Zugriffsrechte aus ihren Quellen. Danach werden sie ohne neuen Schlüssel auf die Personen beschränkt, die sie erstellt haben. Es wird nichts gelöscht."
   },

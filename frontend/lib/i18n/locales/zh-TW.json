@@ -2576,6 +2576,8 @@
         "userCount_other": "{{count}} 位使用者",
         "successDescriptionCount_other": "已邀請 {{count}} 位使用者",
         "alreadyMembersSkipped_other": "{{count}} 個地址已屬於成員，因此未向其傳送邀請。",
+        "noSeatsTitle": "並非所有人都已受邀",
+        "noSeatsDescription": "仍在清單中的地址沒有空閒席位。移除使用者或增加席位後，請重新傳送。",
         "alreadyMembersTitle": "已是成員 — 未傳送邀請",
         "alreadyMembersDescription_other": "所有地址都已屬於使用中的成員。",
         "importUnsupportedType": "只能匯入 .csv、.xlsx 和 .xls 檔案。",
@@ -7028,6 +7030,7 @@
       },
       "notForProduction": "不可用於正式環境",
       "unlimitedSeats": "不限",
+      "seatsInUse": "已使用 {{used}} / {{seats}}",
       "fields": {
         "type": "方案",
         "licensee": "授權對象",
@@ -7110,6 +7113,9 @@
         "seatsChanged": "席位已變更。",
         "seatsGoDown": "將於 {{date}} 減少到 {{seats}} 位使用者。在此之前，您已付費的席位維持不變。",
         "seatsHint": "增加使用者：立即收取剩餘週期的差額。減少使用者：從下次續訂起生效，不退款，也不折抵後續帳單。",
+        "seatsHintCancelled": "此訂閱將於 {{date}} 結束，因此沒有可讓較少使用者數生效的續訂。增加使用者：立即收取剩餘週期的差額。",
+        "seatsRenewalShort": "目前有 {{used}} 人佔用席位，但自 {{date}} 起僅涵蓋 {{seats}} 人。請在此之前移除使用者或選擇更大的數量。否則，14 天後將無法新增使用者，付費功能也會停止。",
+        "seatsTooMany": "如需超過 {{max}} 位使用者，請寄電子郵件至 {{email}}。",
         "manageSubscription": "管理訂閱",
         "subscriptionLoadFailed": "無法讀取訂閱。這裡的金鑰仍可使用；請稍後再試。",
         "errors": {
@@ -11735,8 +11741,8 @@
     "graceKeyWithoutSync": "您的授權金鑰將於 {{start}} 生效，但不包含從資料來源複製存取權限。升級寬限期會讓全公司連接器繼續從資料來源複製存取權限，直至 {{date}}。之後，即使金鑰生效，它們也將僅限其建立者使用。不會刪除任何內容。",
     "graceKeyEnded": "您的授權金鑰已於 {{ended}} 到期。升級寬限期會讓全公司連接器繼續從資料來源複製存取權限，直至 {{date}}。之後如果沒有新金鑰，它們將僅限其建立者使用。不會刪除任何內容。",
     "openLicensePage": "開啟授權設定",
-    "seatsOver": "您的安裝有 {{used}} 位活躍使用者；您的授權涵蓋 {{seats}} 位。自 {{date}} 起將無法新增使用者，付費功能也會停止。",
-    "seatsRefusing": "您的安裝使用者數已超出授權範圍。在您移除使用者或安裝支援更多使用者的金鑰之前，無法新增使用者，付費功能也會停用。",
+    "seatsOver": "您的安裝有 {{used}} 位使用者（含已邀請和已停用的使用者）；您的授權涵蓋 {{seats}} 位。自 {{date}} 起將無法新增使用者，付費功能也會停止。",
+    "seatsRefusing": "您的安裝使用者數已超出授權範圍。在您移除使用者（停用使用者不會釋出席位）或安裝支援更多使用者的金鑰之前，無法新增使用者，付費功能也會停用。",
     "syncEndingKeyEnded": "您的授權金鑰已於 {{ended}} 到期。其寬限期會讓全公司連接器繼續從資料來源複製存取權限，直至 {{date}}。之後如果沒有新金鑰，它們將僅限其建立者使用。不會刪除任何內容。",
     "syncEndingKeyEnds": "您的授權金鑰將於 {{ended}} 到期。加上其寬限期，全公司連接器會繼續從資料來源複製存取權限，直至 {{date}}。之後如果沒有新金鑰，它們將僅限其建立者使用。不會刪除任何內容。"
   },

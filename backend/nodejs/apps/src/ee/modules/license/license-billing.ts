@@ -23,6 +23,7 @@ import {
 import {
   installedLicenses,
   installId,
+  licenseStatus,
   LICENSE_FILES_KEY,
   setInstallId,
   type LicenseStore,
@@ -50,6 +51,7 @@ export const UNREACHABLE = 'unreachable';
 export const NO_ADDRESS = 'no_address';
 export const NO_CHECKOUT = 'no_checkout';
 export const INSTALL_LICENSED = 'install_licensed';
+export const ALREADY_LICENSED = 'already_licensed';
 export const EMAIL_NOT_VERIFIED = 'email_not_verified';
 export const SEATS_IN_USE = 'seats_in_use';
 export const NO_SUBSCRIPTION = 'no_subscription';
@@ -490,8 +492,9 @@ async function refuseBelowPeople(
 }
 
 /**
- * Starts a purchase for the verified email; refused below the people already here. Keeps the poll token here and
- * gives the browser only the redirect.
+ * Starts a purchase for the verified email; refused below the people already here, and while a purchased key runs, so
+ * nobody pays for two subscriptions (in that key's grace, the page offers buying again only once its subscription has
+ * ended). Keeps the poll token here and gives the browser only the redirect.
  */
 export async function startCheckout(
   store: LicenseStore,
@@ -508,6 +511,12 @@ export async function startCheckout(
     }),
     body,
   );
+  const { status, license } = await licenseStatus(store, now);
+  if (license?.type === 'pro' && (status === 'active' || status === 'expiring'))
+    throw new ConflictError(
+      'This installation already has a purchased license key. Change its seats on the License page instead.',
+      { reasonCode: ALREADY_LICENSED },
+    );
   await refuseBelowPeople(request.seats, peopleHoldingSeats);
   const answer = await call('POST', '/v1/checkouts', {
     body: {

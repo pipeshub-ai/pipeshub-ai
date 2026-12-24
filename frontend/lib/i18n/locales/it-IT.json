@@ -2649,6 +2649,8 @@
         "alreadyMembersSkipped_one": "{{count}} indirizzo appartiene già a un membro, quindi non gli è stato inviato alcun invito.",
         "alreadyMembersSkipped_other": "{{count}} indirizzi appartengono già a dei membri, quindi non sono stati inviati inviti.",
         "alreadyMembersSkipped_many": "{{count}} indirizzi appartengono già a dei membri, quindi non sono stati inviati inviti.",
+        "noSeatsTitle": "Non tutti sono stati invitati",
+        "noSeatsDescription": "Non c'erano postazioni libere per gli indirizzi ancora in elenco. Quando saranno stati rimossi utenti o aggiunte postazioni, invia di nuovo.",
         "alreadyMembersTitle": "Già membri — nessun invito inviato",
         "alreadyMembersDescription_one": "Questo indirizzo appartiene già a un membro attivo.",
         "alreadyMembersDescription_other": "Tutti gli indirizzi appartengono già a membri attivi.",
@@ -7170,6 +7172,7 @@
       },
       "notForProduction": "Non per la produzione",
       "unlimitedSeats": "Illimitati",
+      "seatsInUse": "{{used}} di {{seats}} in uso",
       "fields": {
         "type": "Piano",
         "licensee": "Concessa a",
@@ -7252,6 +7255,9 @@
         "seatsChanged": "Postazioni modificate.",
         "seatsGoDown": "Dal {{date}} il numero di utenti scenderà a {{seats}}. Fino ad allora mantieni le postazioni già pagate.",
         "seatsHint": "Più utenti: la differenza per il resto del periodo viene addebitata subito. Meno utenti: vale dal prossimo rinnovo, senza accredito.",
+        "seatsHintCancelled": "Questo abbonamento termina il {{date}}, quindi non c'è un rinnovo da cui far valere un numero più basso. Più utenti: la differenza per il resto del periodo viene addebitata subito.",
+        "seatsRenewalShort": "Ora {{used}} persone occupano una postazione, ma dal {{date}} ne sono coperte solo {{seats}}. Rimuovi degli utenti o scegli un numero più alto prima di allora. In caso contrario, 14 giorni dopo non sarà possibile aggiungere nuovi utenti e le funzionalità a pagamento smetteranno di funzionare.",
+        "seatsTooMany": "Per più di {{max}} utenti, scrivi a {{email}}.",
         "manageSubscription": "Gestisci abbonamento",
         "subscriptionLoadFailed": "Impossibile leggere l'abbonamento. La chiave qui continua a funzionare; riprova più tardi.",
         "errors": {
@@ -12063,8 +12069,8 @@
     "graceKeyWithoutSync": "La tua chiave di licenza inizia il {{start}}, ma non include la copia degli accessi dalle fonti. Il periodo di tolleranza dell'aggiornamento mantiene la copia degli accessi dalle fonti per i connettori aziendali fino al {{date}}. Dopo, saranno limitati alle persone che li hanno creati, anche dopo l'inizio della chiave. Non viene eliminato nulla.",
     "graceKeyEnded": "La tua chiave di licenza è scaduta il {{ended}}. Il periodo di tolleranza dell'aggiornamento mantiene la copia degli accessi dalle fonti per i connettori aziendali fino al {{date}}. Dopo, senza una nuova chiave, saranno limitati alle persone che li hanno creati. Non viene eliminato nulla.",
     "openLicensePage": "Apri le impostazioni della licenza",
-    "seatsOver": "La tua installazione ha {{used}} utenti attivi; la licenza ne copre {{seats}}. Dal {{date}} non sarà possibile aggiungere nuovi utenti e le funzionalità a pagamento smetteranno di funzionare.",
-    "seatsRefusing": "La tua installazione supera gli utenti previsti dalla licenza. Non è possibile aggiungere nuovi utenti e le funzionalità a pagamento sono disattivate finché non rimuovi alcuni utenti o installi una chiave con più utenti.",
+    "seatsOver": "La tua installazione ha {{used}} utenti, contando quelli invitati e disattivati; la licenza ne copre {{seats}}. Dal {{date}} non sarà possibile aggiungere nuovi utenti e le funzionalità a pagamento smetteranno di funzionare.",
+    "seatsRefusing": "La tua installazione supera gli utenti previsti dalla licenza. Non è possibile aggiungere nuovi utenti e le funzionalità a pagamento sono disattivate finché non rimuovi alcuni utenti (disattivarli non libera una postazione) o installi una chiave con più utenti.",
     "syncEndingKeyEnded": "La tua chiave di licenza è scaduta il {{ended}}. Il periodo di tolleranza consente ai connettori a livello aziendale di continuare a copiare gli accessi dalle rispettive fonti fino al {{date}}. Dopo tale data, senza una nuova chiave, saranno limitati alle persone che li hanno creati. Nulla viene eliminato.",
     "syncEndingKeyEnds": "La tua chiave di licenza scade il {{ended}}. Con il periodo di tolleranza, i connettori a livello aziendale continuano a copiare gli accessi dalle rispettive fonti fino al {{date}}. Dopo tale data, senza una nuova chiave, saranno limitati alle persone che li hanno creati. Nulla viene eliminato."
   },

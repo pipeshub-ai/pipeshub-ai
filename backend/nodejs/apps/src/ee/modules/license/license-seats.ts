@@ -9,10 +9,11 @@ import {
   publishPermissionSync,
   SEAT_LIMIT_KEY,
   seatsInForce,
-  storedOverSince,
+  storedSeatWarning,
   type LicenseStore,
+  type SeatWarning,
 } from './license.service';
-import { isUnlimitedSeats, type LicenseSeats } from './license.types';
+import { isUnlimitedSeats } from './license.types';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -34,41 +35,58 @@ export interface SeatLimit {
   overSince: string | null;
   /** When new users start being refused and the paid features stop: `overSince` plus SEAT_WARNING_DAYS. */
   refuseFrom: string | null;
-  /** Whole days, rounded up, until `refuseFrom`; 0 once refusing, null when within. */
+  /** Whole days, rounded up, until `refuseFrom`; 0 once refusing, or while within with a recent warning used up; else null. */
   daysLeft: number | null;
   /** New users are refused and the paid features are off now; those already here keep working. */
   refusing: boolean;
 }
 
-/** The seat state, or null when nothing limits seats: no license in force, or `unlimited`. */
-export function seatLimitState(
-  seats: LicenseSeats | null,
-  used: number,
-  since: Date | null,
-  now: Date,
-): SeatLimit | null {
-  if (seats === null || isUnlimitedSeats(seats)) return null;
-  const over = Math.max(0, used - seats);
-  const overSince = over > 0 ? (since ?? now) : null;
-  const refuseFrom = overSince
-    ? new Date(overSince.getTime() + SEAT_WARNING_MS)
-    : null;
-  const left = refuseFrom ? refuseFrom.getTime() - now.getTime() : null;
-  return {
-    seats,
-    used,
-    over,
-    overSince: overSince?.toISOString() ?? null,
-    refuseFrom: refuseFrom?.toISOString() ?? null,
-    daysLeft: left === null ? null : Math.max(0, Math.ceil(left / DAY_MS)),
-    refusing: left !== null && left <= 0,
-  };
+/**
+ * The stored warning, unless it no longer counts: dated ahead of licence time (left from a wrong clock since put
+ * right, so the warning starts again from now, as the upgrade record does in license.service.ts), or the install has
+ * been back within its seats for as long as a warning lasts.
+ */
+function warningInForce(stored: unknown, now: Date): SeatWarning | null {
+  const warning = storedSeatWarning(stored);
+  if (!warning) return null;
+  const { overSince, withinSince } = warning;
+  const ahead = (at: Date): boolean =>
+    at.getTime() - now.getTime() > CLOCK_ROLLBACK_TOLERANCE_MS;
+  if (ahead(overSince)) return null;
+  if (!withinSince) return warning;
+  return ahead(withinSince) ||
+    now.getTime() - withinSince.getTime() >= SEAT_WARNING_MS
+    ? null
+    : warning;
 }
 
 /**
- * Works out the seat state and stores when the install first went over,
- * clearing it once back within (or once nothing limits seats), so going over
- * again starts a new warning and paid features that stopped come back. People are counted only when seats are capped.
+ * The warning after this count. Dipping back to the limit for a moment does not restart its 14 days: it is kept for as
+ * long as a warning lasts, and goes on when the install is over again. A license with other seats settles it (more were
+ * bought, or a renewal brought fewer), so what follows gets its own 14 days.
+ */
+function nextWarning(
+  current: SeatWarning | null,
+  seats: number,
+  over: number,
+  now: Date,
+): SeatWarning | null {
+  const settled =
+    current !== null &&
+    current.seats !== null &&
+    current.seats !== seats &&
+    (over === 0 || current.withinSince !== null);
+  const kept = settled ? null : current;
+  if (over > 0)
+    return kept
+      ? { ...kept, withinSince: null }
+      : { overSince: now, withinSince: null, seats };
+  return kept && { ...kept, withinSince: kept.withinSince ?? now };
+}
+
+/**
+ * Works out the seat state, null when nothing limits seats (no license in force, or `unlimited`), and stores the
+ * warning as it changes. Paid features that stopped come back once within. People are counted only when seats are capped.
  */
 export async function checkSeats(
   store: LicenseStore,
@@ -78,28 +96,45 @@ export async function checkSeats(
   const now = await licenseNow(store, clock);
   const seats = await seatsInForce(store, now);
   const stored = await store.read(SEAT_LIMIT_KEY);
-  const limited = seats !== null && !isUnlimitedSeats(seats);
-  const used = limited ? await countPeople() : 0;
-  const since = storedOverSince(stored);
-  // Dated ahead of licence time: left from a wrong clock since put right, so the warning starts again from now, as the
-  // upgrade record does (license.service.ts).
-  const ahead =
-    since !== null &&
-    since.getTime() - now.getTime() > CLOCK_ROLLBACK_TOLERANCE_MS;
-  const state = seatLimitState(seats, used, ahead ? null : since, now);
-  const overSince = state?.overSince ?? null;
-  if (overSince !== (storedOverSince(stored)?.toISOString() ?? null)) {
-    await store.write(SEAT_LIMIT_KEY, { overSince });
+  const cap = seats === null || isUnlimitedSeats(seats) ? null : seats;
+  const used = cap === null ? 0 : await countPeople();
+  const over = cap === null ? 0 : Math.max(0, used - cap);
+  const warning =
+    cap === null
+      ? null
+      : nextWarning(warningInForce(stored, now), cap, over, now);
+  if (JSON.stringify(warning) !== JSON.stringify(storedSeatWarning(stored))) {
+    await store.write(SEAT_LIMIT_KEY, warning ?? { overSince: null });
     // The connectors' answer ends at the seat cutoff, so it changes with it. A failure never stops what asked for the
     // seats (adding a user, reading the license): the periodic check publishes it again, and logs what is wrong.
     await publishPermissionSync(store, () => clock).catch(() => undefined);
   }
-  return state;
+  if (cap === null) return null;
+  const refuseFrom =
+    warning && new Date(warning.overSince.getTime() + SEAT_WARNING_MS);
+  const left = refuseFrom && refuseFrom.getTime() - now.getTime();
+  const usedUp = left !== null && left <= 0;
+  return {
+    seats: cap,
+    used,
+    over,
+    overSince: over > 0 ? (warning?.overSince.toISOString() ?? null) : null,
+    refuseFrom: over > 0 ? (refuseFrom?.toISOString() ?? null) : null,
+    daysLeft: usedUp
+      ? 0
+      : over > 0 && left !== null
+        ? Math.ceil(left / DAY_MS)
+        : null,
+    refusing: over > 0 && usedUp,
+  };
 }
 
-/** How many more people may be added now: any number unless new users are refused, then the seats left. */
+/**
+ * How many more people may be added now: any number, or the seats left once the warning is used up. That holds back
+ * within the seats too while the warning is kept: one person too many would stop the paid features at once.
+ */
 export const seatRoom = (limit: SeatLimit | null): number =>
-  limit?.refusing ? Math.max(0, limit.seats - limit.used) : Infinity;
+  limit?.daysLeft === 0 ? Math.max(0, limit.seats - limit.used) : Infinity;
 
 /** What an admin adding users is told once the seats are full. */
 export const seatRefusal = (seats: number): string =>

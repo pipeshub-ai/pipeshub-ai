@@ -2699,6 +2699,8 @@
         "alreadyMembersSkipped_few": "{{count}} adresy už patří členům, proto na ně nebyly odeslány pozvánky.",
         "alreadyMembersSkipped_many": "{{count}} adresy už patří členům, proto na ně nebyly odeslány pozvánky.",
         "alreadyMembersSkipped_other": "{{count}} adres už patří členům, proto na ně nebyly odeslány pozvánky.",
+        "noSeatsTitle": "Nebyli pozváni všichni",
+        "noSeatsDescription": "Pro adresy, které zůstaly v seznamu, nebylo volné místo. Až budou odebráni uživatelé nebo přidána místa, odešlete pozvánky znovu.",
         "alreadyMembersTitle": "Už jsou členy – pozvánky nebyly odeslány",
         "alreadyMembersDescription_one": "Tato adresa už patří aktivnímu členovi.",
         "alreadyMembersDescription_few": "Všechny adresy už patří aktivním členům.",
@@ -7260,6 +7262,7 @@
       },
       "notForProduction": "Není pro produkční provoz",
       "unlimitedSeats": "Neomezeně",
+      "seatsInUse": "Využito {{used}} z {{seats}}",
       "fields": {
         "type": "Plán",
         "licensee": "Držitel licence",
@@ -7342,6 +7345,9 @@
         "seatsChanged": "Počet míst změněn.",
         "seatsGoDown": "{{date}} se počet uživatelů sníží na {{seats}}. Do té doby zůstávají místa, která jste zaplatili.",
         "seatsHint": "Více uživatelů: rozdíl za zbytek období se účtuje hned. Méně uživatelů: platí od příštího obnovení a peníze se nevracejí ani nezapočítávají do další faktury.",
+        "seatsHintCancelled": "Toto předplatné končí {{date}}, takže nenastane obnovení, od kterého by nižší počet platil. Více uživatelů: rozdíl za zbytek období se účtuje hned.",
+        "seatsRenewalShort": "Obsazená místa: {{used}}, od {{date}} ale bude pokryto jen {{seats}}. Do té doby odeberte uživatele nebo zvolte vyšší počet. Jinak po 14 dnech nepůjde přidávat nové uživatele a placené funkce přestanou fungovat.",
+        "seatsTooMany": "Pro více než {{max}} uživatelů napište na {{email}}.",
         "manageSubscription": "Správa předplatného",
         "subscriptionLoadFailed": "Předplatné se nepodařilo načíst. Klíč zde funguje dál; zkuste to později.",
         "errors": {
@@ -12276,8 +12282,8 @@
     "graceKeyWithoutSync": "Váš licenční klíč začíná platit {{start}}, ale nezahrnuje přebírání přístupových práv ze zdrojů. Ochranná lhůta po upgradu nechává celofiremní konektory přebírat přístupová práva ze zdrojů do {{date}}. Potom budou omezené na osoby, které je vytvořily, i po začátku platnosti klíče. Nic se nesmaže.",
     "graceKeyEnded": "Platnost vašeho licenčního klíče skončila {{ended}}. Ochranná lhůta po upgradu nechává celofiremní konektory přebírat přístupová práva ze zdrojů do {{date}}. Potom budou bez nového klíče omezené na osoby, které je vytvořily. Nic se nesmaže.",
     "openLicensePage": "Otevřít nastavení licence",
-    "seatsOver": "Počet aktivních uživatelů ve vaší instalaci: {{used}}. Vaše licence jich pokrývá {{seats}}. Od {{date}} nepůjde přidávat nové uživatele a placené funkce přestanou fungovat.",
-    "seatsRefusing": "Vaše instalace má více uživatelů, než pokrývá licence. Nové uživatele nelze přidat a placené funkce jsou vypnuté, dokud některé uživatele neodeberete nebo nenainstalujete klíč pro více uživatelů.",
+    "seatsOver": "Počet uživatelů ve vaší instalaci včetně pozvaných a deaktivovaných: {{used}}. Vaše licence jich pokrývá {{seats}}. Od {{date}} nepůjde přidávat nové uživatele a placené funkce přestanou fungovat.",
+    "seatsRefusing": "Vaše instalace má více uživatelů, než pokrývá licence. Nové uživatele nelze přidat a placené funkce jsou vypnuté, dokud některé uživatele neodeberete (deaktivace místo neuvolní) nebo nenainstalujete klíč pro více uživatelů.",
     "syncEndingKeyEnded": "Platnost vašeho licenčního klíče skončila {{ended}}. Jeho ochranná lhůta nechává celofiremní konektory přebírat přístupová práva ze zdrojů do {{date}}. Potom budou bez nového klíče omezené na osoby, které je vytvořily. Nic se nesmaže.",
     "syncEndingKeyEnds": "Platnost vašeho licenčního klíče končí {{ended}}. Díky jeho ochranné lhůtě budou celofiremní konektory přebírat přístupová práva ze zdrojů do {{date}}. Potom budou bez nového klíče omezené na osoby, které je vytvořily. Nic se nesmaže."
   },

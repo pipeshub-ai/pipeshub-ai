@@ -43,6 +43,9 @@ export function installErrorMessage(t: TFunction, reason: string | null, serverM
   }
 }
 
+/** Who sells more time, and more than the page does. */
+export const SALES_EMAIL = 'sales@pipeshub.com';
+
 /** Reasons the billing service (or the install on its way there) gives that the page words itself. */
 const PROCUREMENT_REASONS = new Set([
   'domain_used',
