@@ -2239,12 +2239,18 @@ class TestGCSEmptyPathSegments:
         connector.data_entities_processor.get_record_by_external_revision_id.assert_not_awaited()
         assert record.id != "other"
 
-    async def test_a_file_never_takes_over_a_folder_record_with_the_same_content(self, connector) -> None:
+    @pytest.mark.parametrize("folder", [
+        {"external_record_id": "bucket/a", "is_file": False},
+        # Arango and PostgreSQL return a base Record, with no is_file; a marker stored before
+        # this change is under its raw key.
+        {"external_record_id": "bucket/a/", "spec": ["id", "external_record_id"]},
+    ], ids=["typed-record", "legacy-marker-base-record"])
+    async def test_a_file_never_takes_over_a_folder_record_with_the_same_content(self, connector, folder) -> None:
         # A marker stored before its revision was its key has the MD5 every empty file has.
         connector.scope = ConnectorScope.TEAM.value
         connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
-        connector.data_entities_processor.get_record_by_external_revision_id = AsyncMock(return_value=MagicMock(
-            id="folder", external_record_id="bucket/a", is_file=False))
+        connector.data_entities_processor.get_record_by_external_revision_id = AsyncMock(
+            return_value=MagicMock(id="folder", **folder))
         connector._still_in_bucket = AsyncMock(return_value=False)
 
         record, _ = await connector._process_gcs_object(

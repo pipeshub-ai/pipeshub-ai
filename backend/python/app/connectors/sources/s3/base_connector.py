@@ -1557,9 +1557,13 @@ class S3CompatibleBaseConnector(BaseConnector):
                 existing_record = await self.data_entities_processor.get_record_by_external_revision_id(
                     self.connector_id, composite_revision
                 )
-                if existing_record and getattr(existing_record, "is_file", None) is False:
+                if existing_record and (
+                    getattr(existing_record, "is_file", None) is False
+                    or str(existing_record.external_record_id or "").endswith("/")
+                ):
                     # A folder holds no content, so a file cannot have moved from one. A marker's
-                    # revision is its key, so this guards only records stored before it was.
+                    # revision is its key; one stored before that is under its raw key ("a/"),
+                    # which no file has, and a base record (Arango, PostgreSQL) has no is_file.
                     existing_record = None
                 if existing_record and (
                     existing_record.id in self._moved_record_ids.get(bucket_name, {}) or await self._still_in_bucket(existing_record)
