@@ -78,6 +78,10 @@ export function audienceContains(
 
 export type ScopeRefusal = 'scope' | 'audience' | 'agent_consent';
 
+const runWithinHolder = (place: RunPlace, item: HeldItem): boolean =>
+  place.audience !== undefined &&
+  audienceContains(place.audience, item.holderAudience, item.authorId);
+
 /**
  * The rule table of design 3.10, for one holder of an item: null when it may be served, else why not. A scope
  * filter a caller adds can only narrow what this allows.
@@ -98,12 +102,14 @@ export function mayServe(
         ? null
         : 'scope';
     case 'agent':
-      return subject.path !== 'export' &&
-        place.agentMemoryOn &&
-        subject.agentKey !== null &&
-        item.scope.id === subject.agentKey
-        ? null
-        : 'scope';
+      if (
+        subject.path === 'export' ||
+        !place.agentMemoryOn ||
+        subject.agentKey === null ||
+        item.scope.id !== subject.agentKey
+      )
+        return 'scope';
+      return runWithinHolder(place, item) ? null : 'audience';
     case 'person':
     case 'project':
       if (!own) return 'scope';
@@ -115,10 +121,7 @@ export function mayServe(
         item.holderProjectId !== item.scope.id
       )
         return 'scope';
-      return place.audience !== undefined &&
-        audienceContains(place.audience, item.holderAudience, item.authorId)
-        ? null
-        : 'audience';
+      return runWithinHolder(place, item) ? null : 'audience';
     case 'team':
     case 'product':
     case 'org':
