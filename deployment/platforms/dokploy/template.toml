@@ -1,0 +1,27 @@
+# GENERATED from ../compose.yaml by ../generate.py. Do not edit.
+# Dokploy creates this domain without HTTPS, and this file cannot turn on isolation: see ../dokploy.md.
+[variables]
+main_domain = "${domain}"
+secret_key = "${password:64}"
+pipeshub_setup_token = "${password:64}"
+mongo_password = "${password:32}"
+redis_password = "${password:32}"
+neo4j_password = "${password:32}"
+qdrant_api_key = "${password:32}"
+
+[config]
+mounts = []
+
+[[config.domains]]
+serviceName = "pipeshub"
+port = 3000
+host = "${main_domain}"
+
+[config.env]
+FRONTEND_PUBLIC_URL = "https://${main_domain}"
+SECRET_KEY = "${secret_key}"
+PIPESHUB_SETUP_TOKEN = "${pipeshub_setup_token}"
+MONGO_PASSWORD = "${mongo_password}"
+REDIS_PASSWORD = "${redis_password}"
+NEO4J_PASSWORD = "${neo4j_password}"
+QDRANT_API_KEY = "${qdrant_api_key}"

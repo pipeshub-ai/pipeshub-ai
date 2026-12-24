@@ -1,0 +1,53 @@
+{
+  "version": "2",
+  "templates": [
+    {
+      "type": 3,
+      "title": "PipesHub (community, untested)",
+      "description": "Enterprise search and AI agents. Create the administrator account at once.",
+      "categories": [
+        "ai"
+      ],
+      "platform": "linux",
+      "repository": {
+        "url": "https://github.com/pipeshub-ai/pipeshub-ai",
+        "stackfile": "deployment/platforms/compose.yaml"
+      },
+      "env": [
+        {
+          "name": "FRONTEND_PUBLIC_URL",
+          "label": "Public https address, without a trailing slash"
+        },
+        {
+          "name": "SECRET_KEY",
+          "label": "SECRET_KEY (64 random letters and digits)"
+        },
+        {
+          "name": "PIPESHUB_SETUP_TOKEN",
+          "label": "PIPESHUB_SETUP_TOKEN (64 random letters and digits)"
+        },
+        {
+          "name": "MONGO_PASSWORD",
+          "label": "MONGO_PASSWORD (32 random letters and digits)"
+        },
+        {
+          "name": "REDIS_PASSWORD",
+          "label": "REDIS_PASSWORD (32 random letters and digits)"
+        },
+        {
+          "name": "NEO4J_PASSWORD",
+          "label": "NEO4J_PASSWORD (32 random letters and digits)"
+        },
+        {
+          "name": "QDRANT_API_KEY",
+          "label": "QDRANT_API_KEY (32 random letters and digits)"
+        },
+        {
+          "name": "APP_BIND_ADDRESS",
+          "label": "Address the app port listens on",
+          "default": "127.0.0.1"
+        }
+      ]
+    }
+  ]
+}
