@@ -16,6 +16,7 @@ Focuses on:
 - on_new_app_users error path
 """
 
+import contextlib
 import logging
 import uuid
 from typing import Never
@@ -8331,6 +8332,7 @@ class TestOnRecordsMovedDuplicateGuard:
         tx_store.get_edges_from_node.assert_awaited_once_with(
             f"{CollectionNames.RECORDS.value}/rec-duplicate",
             CollectionNames.NODE_RELATIONS.value,
+            raise_on_error=True,
         )
         tx_store.create_record_relation.assert_any_await(
             "rec-original", "child-1", RecordRelations.PARENT_CHILD.value
@@ -8340,6 +8342,26 @@ class TestOnRecordsMovedDuplicateGuard:
         )
         # The duplicate must still be retired, same as before.
         tx_store.delete_record_by_key.assert_awaited_once_with("rec-duplicate")
+
+    async def test_a_failed_read_of_the_duplicates_children_retires_nothing(self) -> None:
+        """Read as empty, the failure would delete the duplicate and the edges to its children with it."""
+        tx_store = _make_tx_store()
+        old_record = _make_old_record(record_id="rec-original")
+        interloper = _make_old_record(record_id="rec-duplicate")
+        new_record = _make_code_record(record_id="fresh-uuid")
+        proc = self._setup(tx_store, old_record, interloper)
+
+        async def edges_from(node_id, collection, *, raise_on_error=False) -> list[dict]:
+            if raise_on_error:
+                raise RuntimeError("read failed")
+            return []
+
+        tx_store.get_edges_from_node = AsyncMock(side_effect=edges_from)
+
+        with contextlib.suppress(RuntimeError):
+            await proc.on_records_moved([("/ns/-/blob/HEAD/src/old.py", new_record, [])])
+
+        tx_store.delete_record_by_key.assert_not_awaited()
 
     async def test_records_inheriting_from_the_duplicate_inherit_from_the_survivor(self) -> None:
         """Search reaches a record by walking INHERIT_PERMISSIONS up to its group.

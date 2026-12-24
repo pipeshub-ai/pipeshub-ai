@@ -25,7 +25,10 @@ from app.connectors.core.registry.filters import (
     SyncFilterKey,
     name_passes_filter,
 )
-from app.services.graph_db.common.record_visibility import RecordVisibility
+from app.services.graph_db.common.record_visibility import (
+    RecordVisibility,
+    is_live_record,
+)
 from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.path_glob import name_regex
 
@@ -848,6 +851,31 @@ async def legacy_marker_record(
     if record is None or not revision or revision == f"{record.external_record_id}/|":
         return None
     return record
+
+
+async def occupant_awaits_its_marker(
+    processor: DataSourceEntitiesProcessor,
+    connector_id: str,
+    bucket_name: str,
+    occupant: Record,
+    listed_marker_ids: Container[str],
+) -> bool:
+    """Whether a live record at a nested marker's folder ID is another marker's that has yet to move.
+
+    "bucket/d/", the folder ID of "d//", is the raw key "d/" had before markers were their folders.
+    That marker has moved to "bucket/d" once a marker of this listing was saved there, or once a
+    record there carries its revision. Until then the record at "bucket/d/" is still its only one.
+    """
+    if not is_live_record(occupant):
+        return False
+    key = str(occupant.external_record_id or "")[len(bucket_name) + 1:]
+    if not key.endswith("/"):
+        return False
+    own_id = f"{bucket_name}/{marker_folder_path(key)}"
+    if own_id in listed_marker_ids:
+        return False
+    own = await processor.get_record_by_external_id(connector_id, own_id)
+    return own is None or own.external_revision_id != folder_marker_revision(bucket_name, key)
 
 
 async def moves_not_yet_saved(

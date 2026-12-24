@@ -79,6 +79,7 @@ from app.connectors.core.registry.folder_scope import (
     listed_record_ids,
     marker_folder_path,
     moves_not_yet_saved,
+    occupant_awaits_its_marker,
     path_in_container,
     recorded_ids,
     remove_container,
@@ -470,6 +471,8 @@ class S3CompatibleBaseConnector(BaseConnector):
         self._legacy_markers_found: set[str] = set()
         # Raw-key IDs whose marker failed this run: still that marker's, no other folder takes them.
         self._failed_legacy_ids: set[str] = set()
+        # Folder IDs the folder markers of this listing were saved under, per bucket.
+        self._listed_marker_ids: set[str] = set()
         self.bucket_name: str | None = None
         self.region: str | None = None
         self.bucket_regions: dict[str, str] = {}  # Cache for bucket-to-region mapping
@@ -1181,6 +1184,7 @@ class S3CompatibleBaseConnector(BaseConnector):
         # Only this bucket's: other buckets may be listed at the same time.
         self._legacy_markers_found = {i for i in self._legacy_markers_found if not i.startswith(f"{bucket_name}/")}
         self._failed_legacy_ids = {i for i in self._failed_legacy_ids if not i.startswith(f"{bucket_name}/")}
+        self._listed_marker_ids = {i for i in self._listed_marker_ids if not i.startswith(f"{bucket_name}/")}
         has_more = True
         listing_failed = bucket_gone = False
         failed = FailedItems()
@@ -1593,9 +1597,18 @@ class S3CompatibleBaseConnector(BaseConnector):
                 self.logger.warning(f"Not syncing {normalized_key} yet: its folder ID still holds an unconverted marker")
                 return None, []
             occupant = None
-            if is_folder and existing_record and existing_record.external_revision_id not in (None, "", composite_revision):
+            if (is_folder and existing_record and existing_record.is_file is False
+                    and existing_record.external_revision_id not in (None, "", composite_revision)):
                 # Another marker's record from before markers were their folders ("d/" still under
-                # "bucket/d/" when this is "d//" and "bucket/d" was already a folder): not this one's.
+                # "bucket/d/" when this is "d//"). A file's record shares the ID by design and stays.
+                if await occupant_awaits_its_marker(
+                    self.data_entities_processor, self.connector_id, bucket_name, existing_record,
+                    self._listed_marker_ids,
+                ):
+                    # That marker has not moved to its folder's ID yet (its page was cut short):
+                    # moving this marker's record in would retire its only record.
+                    self.logger.warning(f"Not syncing {normalized_key} yet: its folder ID still holds an unconverted marker")
+                    return None, []
                 occupant, existing_record = existing_record, None
             if existing_record is None and is_folder:
                 # A marker stored under its raw key is moved to its folder's ID in place, so what
@@ -1610,8 +1623,11 @@ class S3CompatibleBaseConnector(BaseConnector):
                         existing_record.external_record_id
                     )
             if occupant is not None and existing_record is None:
-                # No record of this marker to move in: the stale one goes, not to be written over.
-                await self.data_entities_processor.on_record_deleted(occupant.id)
+                # No record of this marker's own to move in: the one there stays its record. Deleting it
+                # frees no ID (a save restores a trashed record at its ID) and detaches its children.
+                existing_record = occupant
+            if is_folder:
+                self._listed_marker_ids.add(external_record_id)
 
             if existing_record:
                 # Found by path - check if revision (composite) changed (content change)

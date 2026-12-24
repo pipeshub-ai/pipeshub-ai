@@ -2323,12 +2323,14 @@ class TestGCSEmptyPathSegments:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("own_legacy", [True, False], ids=["its-own-legacy-moves-in", "none-of-its-own"])
-    async def test_a_nested_marker_never_takes_another_markers_legacy_record(self, connector, own_legacy) -> None:
-        # "bucket/d" was already the folder of "d/", whose legacy record still sits at "bucket/d/".
+    async def test_a_nested_marker_at_another_markers_legacy_record(self, connector, own_legacy) -> None:
+        # "bucket/d" is already the folder of "d/", whose legacy record still sits at "bucket/d/".
         connector.scope = ConnectorScope.TEAM.value
-        occupant = MagicMock(id="legacy-d", external_record_id="bucket/d/", external_revision_id="m", version=0)
+        occupant = MagicMock(id="legacy-d", external_record_id="bucket/d/", external_revision_id="m",
+                             version=0, is_file=False, is_deleted=False)
         own = MagicMock(id="legacy-dd", external_record_id="bucket/d//", external_revision_id="n", version=0)
-        stored = {"bucket/d/": occupant, **({"bucket/d//": own} if own_legacy else {})}
+        converted = MagicMock(id="d", external_record_id="bucket/d", external_revision_id="bucket/d/|", version=0)
+        stored = {"bucket/d/": occupant, "bucket/d": converted, **({"bucket/d//": own} if own_legacy else {})}
         processor = connector.data_entities_processor
         processor.get_record_by_external_id = AsyncMock(side_effect=lambda _, eid: stored.get(eid))
         processor.on_record_deleted = AsyncMock()
@@ -2336,12 +2338,48 @@ class TestGCSEmptyPathSegments:
         record, _ = await connector._process_gcs_object(
             {"Key": "d//", "Size": 0, "Md5Hash": "m", "LastModified": "2025-06-01T00:00:00Z"}, "bucket")
 
-        assert record.external_record_id == "bucket/d/" and record.id != "legacy-d"
-        if own_legacy:
-            assert record.id == "legacy-dd"
-            processor.on_record_deleted.assert_not_awaited()  # the move retires the occupant
+        assert record.external_record_id == "bucket/d/"
+        assert record.id == ("legacy-dd" if own_legacy else "legacy-d")
+        processor.on_record_deleted.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("folder", ["placeholder", "listed-this-run"])
+    async def test_a_nested_marker_waits_while_the_record_at_its_id_awaits_its_marker(self, connector, folder) -> None:
+        # A listing resumed past "d/" (its page token saved before its move) before "d/" moved.
+        connector.scope = ConnectorScope.TEAM.value
+        occupant = MagicMock(id="legacy-d", external_record_id="bucket/d/", external_revision_id="m",
+                             version=0, is_file=False, is_deleted=False)
+        own = MagicMock(id="legacy-dd", external_record_id="bucket/d//", external_revision_id="n", version=0)
+        placeholder = MagicMock(id="d", external_record_id="bucket/d", external_revision_id=None, version=0)
+        stored = {"bucket/d/": occupant, "bucket/d//": own, "bucket/d": placeholder}
+        if folder == "listed-this-run":
+            connector._listed_marker_ids.add("bucket/d")
+        connector.data_entities_processor.get_record_by_external_id = AsyncMock(
+            side_effect=lambda _, eid: stored.get(eid))
+
+        record, _ = await connector._process_gcs_object(
+            {"Key": "d//", "Size": 0, "Md5Hash": "m", "LastModified": "2025-06-01T00:00:00Z"}, "bucket")
+
+        if folder == "placeholder":
+            assert record is None and "legacy-d" not in connector._moved_record_ids
         else:
-            processor.on_record_deleted.assert_awaited_once_with("legacy-d")
+            assert record.id == "legacy-dd"
+
+    @pytest.mark.asyncio
+    async def test_a_file_record_at_a_markers_folder_id_stays(self, connector) -> None:
+        connector.scope = ConnectorScope.TEAM.value
+        stored_file = MagicMock(id="file", external_record_id="bucket/report.pdf", external_revision_id="m",
+                                version=0, is_file=True, is_deleted=False)
+        processor = connector.data_entities_processor
+        processor.get_record_by_external_id = AsyncMock(
+            side_effect=lambda _, eid: stored_file if eid == "bucket/report.pdf" else None)
+        processor.on_record_deleted = AsyncMock()
+
+        record, _ = await connector._process_gcs_object(
+            {"Key": "report.pdf/", "Size": 0, "Md5Hash": "m", "LastModified": "2025-06-01T00:00:00Z"}, "bucket")
+
+        assert record.id == "file"
+        processor.on_record_deleted.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_a_folder_whose_id_holds_a_failed_markers_record_waits(self, connector) -> None:

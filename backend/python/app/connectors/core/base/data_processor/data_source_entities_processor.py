@@ -5022,9 +5022,11 @@ class DataSourceEntitiesProcessor:
                         # re-pointed at the surviving vertex (old_record.id, about
                         # to become new_record.id) before the duplicate is gone, or
                         # the children are silently orphaned from the tree.
+                        # Strict: read as empty, a failure would delete the duplicate with its children's edges.
                         duplicate_children = await tx_store.get_edges_from_node(
                             f"{CollectionNames.RECORDS.value}/{duplicate.id}",
                             CollectionNames.NODE_RELATIONS.value,
+                            raise_on_error=True,
                         )
                         for edge in duplicate_children:
                             if edge.get("relationshipType") != RecordRelations.PARENT_CHILD.value:

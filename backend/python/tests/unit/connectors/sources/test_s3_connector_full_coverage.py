@@ -477,23 +477,63 @@ class TestS3EmptyPathSegments:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("own_legacy", [True, False], ids=["its-own-legacy-moves-in", "none-of-its-own"])
-    async def test_a_nested_marker_never_takes_another_markers_legacy_record(self, s3_connector, own_legacy) -> None:
-        # "bucket/d" was already the folder of "d/", whose legacy record still sits at "bucket/d/".
-        occupant = MagicMock(id="legacy-d", external_record_id="bucket/d/", external_revision_id="bucket/e", version=0)
+    async def test_a_nested_marker_at_another_markers_legacy_record(self, s3_connector, own_legacy) -> None:
+        # "bucket/d" is already the folder of "d/", whose legacy record still sits at "bucket/d/".
+        occupant = MagicMock(id="legacy-d", external_record_id="bucket/d/", external_revision_id="bucket/e",
+                             version=0, is_file=False, is_deleted=False)
         own = MagicMock(id="legacy-dd", external_record_id="bucket/d//", external_revision_id="bucket/f", version=0)
-        stored = {"bucket/d/": occupant, **({"bucket/d//": own} if own_legacy else {})}
+        converted = MagicMock(id="d", external_record_id="bucket/d", external_revision_id="bucket/d/|", version=0)
+        stored = {"bucket/d/": occupant, "bucket/d": converted, **({"bucket/d//": own} if own_legacy else {})}
         processor = s3_connector.data_entities_processor
         processor.get_record_by_external_id = AsyncMock(side_effect=lambda _, eid: stored.get(eid))
         processor.on_record_deleted = AsyncMock()
 
         record, _ = await s3_connector._process_s3_object({"Key": "d//", "ETag": '"e"', "Size": 0}, "bucket")
 
-        assert record.external_record_id == "bucket/d/" and record.id != "legacy-d"
-        if own_legacy:
-            assert record.id == "legacy-dd"
-            processor.on_record_deleted.assert_not_awaited()  # the move retires the occupant
+        assert record.external_record_id == "bucket/d/"
+        # Its own moves in and the move retires the other; with none, the record there stays,
+        # since a delete would not free the ID (a save restores a trashed record at it).
+        assert record.id == ("legacy-dd" if own_legacy else "legacy-d")
+        processor.on_record_deleted.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("folder", ["missing", "placeholder", "listed-this-run", "occupant-trashed"])
+    async def test_a_nested_marker_waits_while_the_record_at_its_id_awaits_its_marker(
+            self, s3_connector, folder) -> None:
+        # A listing resumed past "d/" before "d/" moved from "bucket/d/" to "bucket/d".
+        occupant = MagicMock(id="legacy-d", external_record_id="bucket/d/", external_revision_id="bucket/e",
+                             version=0, is_file=False, is_deleted=folder == "occupant-trashed")
+        own = MagicMock(id="legacy-dd", external_record_id="bucket/d//", external_revision_id="bucket/f", version=0)
+        stored = {"bucket/d/": occupant, "bucket/d//": own}
+        if folder != "missing":
+            stored["bucket/d"] = MagicMock(id="d", external_record_id="bucket/d", external_revision_id=None, version=0)
+        if folder == "listed-this-run":
+            s3_connector._listed_marker_ids.add("bucket/d")
+        processor = s3_connector.data_entities_processor
+        processor.get_record_by_external_id = AsyncMock(side_effect=lambda _, eid: stored.get(eid))
+
+        record, _ = await s3_connector._process_s3_object({"Key": "d//", "ETag": '"e"', "Size": 0}, "bucket")
+
+        if folder in ("missing", "placeholder"):
+            assert record is None, "moving its own record in would retire d/'s only one"
+            assert "legacy-d" not in s3_connector._moved_record_ids.get("bucket", {})
         else:
-            processor.on_record_deleted.assert_awaited_once_with("legacy-d")
+            assert record.id == "legacy-dd"
+
+    @pytest.mark.asyncio
+    async def test_a_file_record_at_a_markers_folder_id_stays(self, s3_connector) -> None:
+        # "report.pdf" and its marker "report.pdf/" share the ID "bucket/report.pdf".
+        stored_file = MagicMock(id="file", external_record_id="bucket/report.pdf", external_revision_id="bucket/E",
+                                version=0, is_file=True, is_deleted=False)
+        processor = s3_connector.data_entities_processor
+        processor.get_record_by_external_id = AsyncMock(
+            side_effect=lambda _, eid: stored_file if eid == "bucket/report.pdf" else None)
+        processor.on_record_deleted = AsyncMock()
+
+        record, _ = await s3_connector._process_s3_object({"Key": "report.pdf/", "ETag": '"e"', "Size": 0}, "bucket")
+
+        assert record.id == "file"
+        processor.on_record_deleted.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_a_nested_markers_own_converted_record_is_kept(self, s3_connector) -> None:
