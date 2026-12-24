@@ -25,6 +25,7 @@ import {
   installId,
   LICENSE_FILES_KEY,
   licenseNow,
+  licenseStatus,
   setInstallId,
   type LicenseStore,
 } from './license.service';
@@ -492,10 +493,23 @@ async function refuseBelowPeople(
   );
 }
 
+/** Whether the subscription is over for good: cancelled, or its key revoked. A late payment can still renew any other. */
+async function subscriptionEnded(
+  store: LicenseStore,
+  now: Date,
+): Promise<boolean> {
+  try {
+    return (await fetchSubscription(store, now))?.view.status === 'canceled';
+  } catch (error) {
+    if (refusedWith(error, LICENSE_REVOKED)) return true;
+    throw error;
+  }
+}
+
 /**
- * Starts a purchase for the verified email; refused below the people already here, and while a subscription's key runs, so
- * nobody pays for two subscriptions (in that key's grace, the page offers buying again only once its subscription has
- * ended). Keeps the poll token here and gives the browser only the redirect.
+ * Starts a purchase for the verified email; refused below the people already here, and while a subscription's key runs or,
+ * in that key's grace, could still be renewed, so nobody pays for two subscriptions (the page hides buying the same
+ * way). Keeps the poll token here and gives the browser only the redirect.
  */
 export async function startCheckout(
   store: LicenseStore,
@@ -514,9 +528,14 @@ export async function startCheckout(
   );
   const held = await subscriptionKey(store, now);
   const at = await licenseNow(store, now);
-  if (held && Date.parse(held.license.endDate) > at.getTime())
+  const { status } = await licenseStatus(store, now);
+  if (
+    held &&
+    (Date.parse(held.license.endDate) > at.getTime() ||
+      (status === 'grace' && !(await subscriptionEnded(store, now))))
+  )
     throw new ConflictError(
-      'This installation already has a purchased license key. Change its seats on the License page instead.',
+      'This installation already has a subscription. Change or settle it on the License page instead.',
       { reasonCode: ALREADY_LICENSED },
     );
   await refuseBelowPeople(request.seats, peopleHoldingSeats);

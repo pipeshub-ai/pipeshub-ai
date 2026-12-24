@@ -702,7 +702,7 @@ describe('licence: trial, development key, purchase and renewal through the bill
       expect((await buy(40)).launchOffer).to.equal(true);
     });
 
-    it('refuses a second purchase while a bought key runs, and allows one in its grace', async () => {
+    it('refuses a second purchase while a bought key runs, and in its grace until the subscription has ended', async () => {
       replies['POST /v1/checkouts'] = started();
       setIdentityPort({ oldestOrgId: async () => 'org' } as never);
       setUserRepository({ countLive: async () => 2 } as never);
@@ -729,10 +729,29 @@ describe('licence: trial, development key, purchase and renewal through the bill
       expect(calls).to.deep.equal([]);
       const day = (n: number) =>
         new Date(Date.now() + n * DAY_MS).toISOString().replace(/\.\d+Z$/, 'Z');
-      await installed(
-        signed({ startDate: day(-31), issuedAt: day(-31), endDate: day(-1) }),
-      );
-      expect((await route('checkout', order)).status).to.equal(200);
+      const ended = signed({
+        startDate: day(-31),
+        issuedAt: day(-31),
+        endDate: day(-1),
+      });
+      await installed(ended);
+      const read = subscriptionAnswer(ended);
+      for (const status of ['active', 'past_due']) {
+        replies['GET /v1/subscription'] = {
+          ...read,
+          body: { ...(read.body as object), status },
+        };
+        const late = await route('checkout', order);
+        expect(late.json.reasonCode, status).to.equal('already_licensed');
+      }
+      expect(calls.map((c) => c.method)).to.deep.equal(['GET', 'GET']);
+      for (const over of [
+        { ...read, body: { ...(read.body as object), status: 'canceled' } },
+        refusal(410, 'LICENSE_REVOKED'),
+      ]) {
+        replies['GET /v1/subscription'] = over;
+        expect((await route('checkout', order)).status).to.equal(200);
+      }
       // A key made by hand for an address has no subscription behind it, so it does not stand in the way.
       store.data.delete(LICENSE_FILES_KEY);
       await installed(signed({ installId: undefined, url: ADDRESS }));
