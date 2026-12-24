@@ -581,6 +581,12 @@ class CollectionMemoryFootprint:
     segments: int = 0
     # Structures every query walks that sit in the cold tier ("quantized", "hnsw"): counted above all the same.
     cold_hot_path: tuple[str, ...] = ()
+    # Bytes of those cold structures, counted per dense vector.
+    cold_hot_path_bytes: int = 0
+    # Bytes on Qdrant's heap (pinned quantized copies and pinned payload indexes), in its allocator's figure.
+    heap_bytes: int = 0
+    # The part of the collection the busiest node holds (1 on a single node): the bytes above are the whole collection.
+    node_share: float = 1.0
     # Dense vectors the segments hold: the points, plus deleted ones not yet vacuumed when telemetry tells.
     stored_vectors: int = 0
     # Bytes of the stored full-precision dense vectors, and the collection's segment cap (None: Qdrant's choice).
@@ -652,11 +658,7 @@ class VectorDBMemoryReport:
 
     @property
     def cold_hot_path_bytes(self) -> int:
-        return sum(
-            (fp.quantized_vectors_bytes if "quantized" in fp.cold_hot_path else 0)
-            + (fp.hnsw_bytes if "hnsw" in fp.cold_hot_path else 0)
-            for fp in self.collections
-        )
+        return int(sum(fp.cold_hot_path_bytes * fp.node_share for fp in self.collections))
 
 
 @dataclass

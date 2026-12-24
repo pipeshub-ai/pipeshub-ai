@@ -26,6 +26,8 @@ class LayoutSnapshot:
     indexed_payload_fields: frozenset[str]
     cold_payload_indexes: frozenset[str]
     server_version: ServerVersion | None
+    # Bits a dimension of the full-precision vectors takes: what an unquantized collection's copy is sized from.
+    original_bits_per_dimension: float = 32.0
 
 
 class Rung(Enum):
@@ -77,6 +79,10 @@ class Decision:
     def acts(self) -> bool:
         return self.rung is not None
 
+
+# Quantizations whose copy and graph the autotuner places. An int8 or unquantized collection was created that way on
+# purpose or by an older release; rewriting it to another quantization changes recall, so it is left as it is.
+PLACEABLE_QUANTIZATION = (QuantizationType.TURBO, QuantizationType.BINARY)
 
 # The balanced layout: TurboQuant 2-bit pinned and the graph cached. On 20k real 1536-dim staging vectors it
 # kept recall@10 at or above int8 (0.947 at oversampling 2) at a quarter of int8's bytes per point.

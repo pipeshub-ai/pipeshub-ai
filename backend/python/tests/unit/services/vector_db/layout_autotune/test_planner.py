@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from app.services.vector_db.const.const import WRITE_PATH_PAYLOAD_INDEX_FIELDS
@@ -25,13 +27,14 @@ from app.services.vector_db.models import (
     MemoryTier,
     QuantizationType,
     TurboBits,
+    VectorDBMemoryReport,
 )
 from app.services.vector_db.qdrant.memory_sizing import (
     assess_memory,
     collection_footprint,
 )
 
-from .fakes import GIB, INT8, TURBO_2BIT, report, snapshot
+from .fakes import GIB, INT8, TURBO_2BIT, footprint, report, snapshot
 
 HOURS = 3600.0
 TURBO2_COLD = DenseQuantization(QuantizationType.TURBO, turbo_bits=TurboBits.BITS2, memory=MemoryTier.COLD)
@@ -39,6 +42,7 @@ TURBO2_CACHED = DenseQuantization(QuantizationType.TURBO, turbo_bits=TurboBits.B
 # The test site's layout: 2-bit codes and graph cold because only VECTOR_QUANTIZATION was set.
 SITE = {"quantization": TURBO2_COLD, "hnsw": MemoryTier.COLD}
 AT_TIER_1 = {"quantization": TURBO_2BIT, "hnsw": MemoryTier.CACHED}
+TURBO_1BIT_PINNED = DenseQuantization(QuantizationType.TURBO, turbo_bits=TurboBits.BITS1, memory=MemoryTier.PINNED)
 
 
 def plan(snapshots, *, rep=None, settings=None, running=None, since=None) -> Decision:
@@ -304,3 +308,60 @@ def test_without_qdrant_memory_limit_the_reported_figure_is_not_a_budget() -> No
     rep = report(source="reported", budget=64 * GIB, bytes_per_code=384)
     decision = plan([snapshot(**SITE)], rep=rep, settings=AutotuneSettings(memory_limit_set=False))
     assert decision.reason == "no_budget" and not decision.acts
+
+
+def _report_of(*footprints, budget: int = 4 * GIB) -> VectorDBMemoryReport:
+    index = sum(fp.index_bytes for fp in footprints)
+    return VectorDBMemoryReport(status="insufficient", needed_bytes=index + 2 * GIB, index_bytes=index,
+                                base_bytes=2 * GIB, available_bytes=budget, available_source="configured",
+                                points=sum(fp.points for fp in footprints), nodes=1, collections=list(footprints))
+
+
+class TestReviewedProjection:
+    def test_the_lossy_opt_in_requantizes_an_unquantized_collection(self) -> None:
+        """The docs promise the opted-in 1-bit step for an unquantized collection too."""
+        rep = report("insufficient", collections={"records": 2_000_000}, bytes_per_code=6144, budget=4 * GIB)
+        decision = plan([snapshot(quantization=None, hnsw=MemoryTier.CACHED)], rep=rep,
+                        settings=AutotuneSettings(allow_lossy=True))
+        assert decision.rung.lossy and decision.rung.target_quantization.turbo_bits == TurboBits.BITS1
+
+    def test_float16_originals_make_twice_the_1bit_codes_of_their_bytes(self) -> None:
+        rep = report("insufficient", collections={"records": 1_000_000}, bytes_per_code=3072, budget=4 * GIB)
+        none = DenseQuantization(QuantizationType.NONE)
+        lossy = AutotuneSettings(allow_lossy=True)
+        f32 = plan([snapshot(quantization=none, hnsw=MemoryTier.CACHED)], rep=rep, settings=lossy)
+        f16 = plan([replace(snapshot(quantization=none, hnsw=MemoryTier.CACHED), original_bits_per_dimension=16.0)],
+                   rep=rep, settings=lossy)
+        # 3072 bytes a point: 768 float32 or 1536 float16 dimensions, so 96 or 192 bytes of 1-bit codes.
+        assert f16.projected_bytes_per_million_points - f32.projected_bytes_per_million_points == \
+            pytest.approx(96 * 1.2 * 1_000_000, abs=2)
+
+    def test_the_lossy_projection_counts_a_collection_it_cannot_requantize(self) -> None:
+        """2.5M 2-bit points plus 1M already 1-bit: the 1-bit collection's memory is still there."""
+        rep = _report_of(footprint("a", 2_500_000, bytes_per_code=384), footprint("b", 1_000_000, bytes_per_code=192))
+        snaps = [snapshot("a", **AT_TIER_1), snapshot("b", quantization=TURBO_1BIT_PINNED, hnsw=MemoryTier.CACHED)]
+        settings = AutotuneSettings(allow_lossy=True)
+        candidate, projection, _ = choose_tier(rep, snaps, settings, rep.available_bytes)
+        assert not (candidate.tier == Tier.PINNED and candidate.lossy)
+        assert projection.need <= rep.available_bytes
+
+    def test_the_budget_is_one_nodes_share(self) -> None:
+        """Sharded across two nodes, each holds half: the planner must not demote what the report calls fitting."""
+        full = footprint("records", 3_000_000, bytes_per_code=384)
+        snaps = [snapshot(**AT_TIER_1)]
+        assert plan(snaps, rep=_report_of(full)).tier != Tier.PINNED
+        assert plan(snaps, rep=_report_of(replace(full, node_share=0.5))).tier == Tier.PINNED
+
+    def test_write_indexes_of_a_collection_left_alone_are_not_cooled(self) -> None:
+        rep = report("insufficient", collections={"records": 20_000_000}, budget=4 * GIB)
+        decision = plan([snapshot(quantization=INT8, hnsw=MemoryTier.CACHED)], rep=rep)
+        assert decision.rung is None or decision.rung.rung != Rung.COLD_WRITE_INDEXES
+
+    def test_a_move_that_frees_memory_goes_before_one_that_adds_it(self) -> None:
+        """The cached tier: the larger collection is cold (warming adds memory), the smaller pinned (freeing it).
+        Warming first would run while the other still held what the projection counts as released."""
+        rep = report(collections={"records": 2_000_000, "entities": 1_000_000}, bytes_per_code=384, budget=4 * GIB)
+        snaps = [snapshot("records", **SITE), snapshot("entities", **AT_TIER_1)]
+        decision = plan(snaps, rep=rep)
+        assert decision.tier == Tier.CACHED
+        assert decision.collection == "entities" and decision.rung.lighter

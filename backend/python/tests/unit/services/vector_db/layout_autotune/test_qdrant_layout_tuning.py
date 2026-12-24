@@ -14,6 +14,7 @@ from app.services.vector_db.layout_autotune.model import (
 from app.services.vector_db.layout_autotune.port import LayoutTunable
 from app.services.vector_db.models import (
     BinaryEncoding,
+    DenseQuantization,
     MemoryTier,
     QuantizationType,
     TurboBits,
@@ -59,8 +60,16 @@ class TestSnapshot:
         assert snap.quantization.binary_encoding == BinaryEncoding.ONE_BIT
         assert snap.quantization.bits_per_dimension == 1.0
 
-    def test_no_quantization_is_none(self) -> None:
-        assert layout_tuning.snapshot_from_info("r", _info(None), None).quantization is None
+    def test_no_quantization_reads_as_none_kind(self) -> None:
+        """As the planner's fakes and the hint expect: an unquantized collection is NONE, not unknown."""
+        snap = layout_tuning.snapshot_from_info("r", _info(None), None)
+        assert snap.quantization.kind == QuantizationType.NONE
+        assert snap.original_bits_per_dimension == 32.0
+
+    def test_float16_originals_are_read(self) -> None:
+        info = _info(None)
+        info.config.params.vectors["dense"].datatype = "float16"
+        assert layout_tuning.snapshot_from_info("r", info, None).original_bits_per_dimension == 16.0
 
     def test_cold_payload_indexes_include_the_legacy_on_disk_flag(self) -> None:
         schema = {"metadata.blockId": _index(memory="cold"), "metadata.embedKey": _index(on_disk=True),
@@ -139,6 +148,18 @@ async def test_requantizing_is_one_update_with_the_graph_tier() -> None:
     turbo = kwargs["quantization_config"].turbo
     assert (turbo.bits.value, turbo.memory.value, turbo.always_ram) == ("bits2", "pinned", True)
     assert kwargs["hnsw_config"].memory.value == "cached"
+
+
+async def test_placing_a_binary_copy_keeps_its_query_encoding() -> None:
+    """Qdrant replaces the quantization config whole, so an encoding left out would go back to its default."""
+    service = _service((1, 20, 2))
+    service.client.get_collection.return_value = _info(SimpleNamespace(binary=SimpleNamespace(
+        encoding="one_bit", query_encoding="scalar8bits", memory="cold", always_ram=None)))
+    placed = DenseQuantization(QuantizationType.BINARY, binary_encoding=BinaryEncoding.ONE_BIT,
+                               memory=MemoryTier.PINNED)
+    await service.set_dense_quantization("records", placed, MemoryTier.CACHED)
+    binary = service.client.update_collection.await_args.kwargs["quantization_config"].binary
+    assert (binary.query_encoding.value, binary.memory.value) == ("scalar8bits", "pinned")
 
 
 async def test_requantizing_is_refused_on_a_server_that_would_drop_it() -> None:

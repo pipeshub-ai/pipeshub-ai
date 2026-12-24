@@ -685,6 +685,32 @@ class TestColdHotPath:
         info["points_count"] = 0
         assert collection_footprint("records", info).cold_hot_path == ()
 
+    def test_only_the_cold_vectors_bytes_are_cold(self) -> None:
+        """Two named vectors, one copy pinned and one cold: only the cold one's bytes are read from disk."""
+        info = _two_vectors(pinned={"turbo": {"bits": "bits2", "memory": "pinned"}},
+                            other={"turbo": {"bits": "bits2", "memory": "cold"}})
+        fp = collection_footprint("records", info)
+        assert fp.cold_hot_path == ("quantized",)
+        assert fp.cold_hot_path_bytes == fp.quantized_vectors_bytes // 2
+
+    def test_cold_bytes_are_the_nodes_share_like_the_index(self) -> None:
+        info = copy.deepcopy(SITE_COLLECTION)
+        info["config"]["params"].update(shard_number=2, replication_factor=1)
+        one = assess_memory({"records": info}, configured_limit_bytes=64 * GIB, host_ram_bytes=None, nodes=1)
+        two = assess_memory({"records": info}, configured_limit_bytes=64 * GIB, host_ram_bytes=None, nodes=2)
+        assert two.cold_hot_path_bytes == pytest.approx(one.cold_hot_path_bytes / 2, abs=1)
+        assert two.cold_hot_path_bytes <= two.index_bytes
+
+
+def _two_vectors(*, pinned: dict, other: dict) -> dict:
+    """SITE_COLLECTION with two named dense vectors, each with its own quantization, and the graph cached."""
+    info = copy.deepcopy(SITE_COLLECTION)
+    dense = info["config"]["params"]["vectors"]["dense"]
+    info["config"]["params"]["vectors"] = {"dense": {**dense, "quantization_config": pinned},
+                                           "other": {**dense, "quantization_config": other}}
+    info["config"]["hnsw_config"]["memory"] = "cached"
+    return info
+
 
 class TestMeasuredBase:
     """The base is what Qdrant's allocator holds beyond the counted heap, not a 2 GiB constant: a small install
@@ -723,6 +749,26 @@ class TestMeasuredBase:
         fp = collection_footprint("records", info)
         report = assess_memory({"records": info}, configured_limit_bytes=6 * GIB, host_ram_bytes=None,
                                process_resident_bytes=fp.payload_index_bytes + 700 * self.MIB)
+        assert report.base_bytes == 700 * self.MIB
+
+    def test_a_cached_named_vector_is_not_subtracted_next_to_a_pinned_one(self) -> None:
+        info = _two_vectors(pinned={"turbo": {"bits": "bits2", "memory": "pinned"}},
+                            other={"turbo": {"bits": "bits2", "memory": "cached"}})
+        fp = collection_footprint("records", info)
+        pinned = fp.quantized_vectors_bytes // 2
+        report = assess_memory({"records": info}, configured_limit_bytes=6 * GIB, host_ram_bytes=None,
+                               process_resident_bytes=pinned + fp.payload_index_bytes + 700 * self.MIB)
+        assert report.base_bytes == 700 * self.MIB
+
+    def test_a_cached_payload_index_is_not_subtracted(self) -> None:
+        """A cached payload index is memory-mapped; only a pinned (or legacy in-RAM) one is on Qdrant's heap."""
+        info = self._pinned_site(750_000)
+        info["payload_schema"]["metadata.orgId"]["params"] = {"type": "keyword", "memory": "cached"}
+        fp = collection_footprint("records", info)
+        cached = 750_000 * 33
+        report = assess_memory({"records": info}, configured_limit_bytes=6 * GIB, host_ram_bytes=None,
+                               process_resident_bytes=fp.quantized_vectors_bytes + fp.payload_index_bytes - cached
+                               + 700 * self.MIB)
         assert report.base_bytes == 700 * self.MIB
 
     def test_without_telemetry_the_constant_stays(self) -> None:

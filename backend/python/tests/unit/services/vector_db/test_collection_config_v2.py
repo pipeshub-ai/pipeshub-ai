@@ -251,7 +251,6 @@ class TestQdrantCreate:
         {sl.QUANTIZATION_ENV: "turbo", sl.TURBO_BITS_ENV: "2"},
         {sl.QUANTIZATION_ENV: "turbo"},
         {sl.QUANTIZATION_ENV: "binary"},
-        {sl.QUANTIZATION_ENV: "scalar"},
     ])
     async def test_a_chosen_quantization_without_tiers_is_pinned_with_the_graph_cached(self, monkeypatch, env) -> None:
         """A quantization env alone used to leave the copy and the graph cold, so every query read them from disk."""
@@ -265,6 +264,16 @@ class TestQdrantCreate:
         assert kw["hnsw_config"].memory == Memory.CACHED
         # The full vectors stay on disk.
         assert kw["vectors_config"]["dense"].on_disk is True and kw["vectors_config"]["dense"].memory is None
+
+    async def test_a_chosen_int8_copy_is_cached_not_pinned(self, monkeypatch) -> None:
+        """The layout autotuner never moves an int8 copy, so a pinned one could only grow past the budget."""
+        monkeypatch.setenv(sl.QUANTIZATION_ENV, "scalar")
+        svc = _qdrant("1.20.2")
+        await svc.create_collection("c", sl.new_collection_config(8, enable_sparse=True))
+        kw = svc.client.create_collection.call_args.kwargs
+        assert kw["quantization_config"].scalar.memory == Memory.CACHED
+        assert not kw["quantization_config"].scalar.always_ram
+        assert kw["hnsw_config"].memory == Memory.CACHED
 
     async def test_an_explicit_cold_tier_still_wins(self, monkeypatch) -> None:
         monkeypatch.setenv(sl.QUANTIZATION_ENV, "turbo")

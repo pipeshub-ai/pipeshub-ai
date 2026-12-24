@@ -272,7 +272,7 @@ def _cold_report() -> VectorDBMemoryReport:
     cold = CollectionMemoryFootprint(
         name="records", points=3_670_000, quantization="turbo", always_ram=False,
         quantized_vectors_bytes=1_409_280_000, hnsw_bytes=293_600_000, sparse_index_bytes=0, payload_index_bytes=0,
-        cold_hot_path=("hnsw", "quantized"),
+        cold_hot_path=("hnsw", "quantized"), cold_hot_path_bytes=1_409_280_000 + 293_600_000,
     )
     report = _report(STATUS_LAYOUT_COLD, index_gib=1.6)
     report.collections = [cold]
@@ -288,6 +288,8 @@ def test_a_cold_working_set_warns_once_at_start_up_and_names_the_fix(guard, capl
     assert fields["collections"] == "records:hnsw+quantized"
     assert fields["cold_bytes"] == 1_409_280_000 + 293_600_000
     assert "VECTOR_MEMORY_QUANTIZED=pinned" in fields["fix"] and "1.19" in fields["fix"]
+    # Plan mode only logs: the fix must not promise a rewrite there.
+    assert "VECTOR_STORAGE_AUTOTUNE=auto" in fields["fix"] and "not off" not in fields["fix"]
     # Not a shortfall: the limit holds the working set, it is the layout that reads it from disk.
     assert not _events(caplog, "vector_db.memory_insufficient")
     guard.observe(_report(STATUS_OK, available_gib=16))

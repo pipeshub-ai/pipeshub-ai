@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 
 from app.services.vector_db.const.const import WRITE_PATH_PAYLOAD_INDEX_FIELDS
 from app.services.vector_db.layout_autotune.model import (
+    PLACEABLE_QUANTIZATION,
     Decision,
     LayoutSnapshot,
     Rung,
@@ -67,11 +68,6 @@ class _Candidate:
     lossy: bool = False
 
 
-# Copies whose placement the autotuner moves. An int8 or unquantized collection was created that way on purpose or by an
-# older release; rewriting it to another quantization changes recall, so it is left as it is (see QUANTIZE_HINT).
-_PLACEABLE = (QuantizationType.TURBO, QuantizationType.BINARY)
-
-
 def target_quantization(
     current: DenseQuantization | None, settings: AutotuneSettings, *, lossy: bool = False
 ) -> DenseQuantization | None:
@@ -79,14 +75,15 @@ def target_quantization(
 
     Only placement changes. The one requantization is the opted-in lossy step to 1-bit TurboQuant.
     """
-    if current is None or current.kind == QuantizationType.PRODUCT:
+    current = current or DenseQuantization(QuantizationType.NONE)
+    if current.kind == QuantizationType.PRODUCT:
         # Product quantization's size depends on a ratio this model does not compare.
         return None
     if lossy:
         if settings.quantization_owned or current.bits_per_dimension <= TURBO_1BIT.bits_per_dimension:
             return None
         return TURBO_1BIT
-    return current if current.kind in _PLACEABLE else None
+    return current if current.kind in PLACEABLE_QUANTIZATION else None
 
 
 def current_tier(snapshot: LayoutSnapshot) -> Tier | None:
@@ -132,8 +129,16 @@ def _dense_done(snapshot: LayoutSnapshot, tier: Tier, target: DenseQuantization)
     return codes == MemoryTier.COLD or (current.kind, current.encoding) == (target.kind, target.encoding)
 
 
+def moves_lighter(snapshot: LayoutSnapshot, codes: MemoryTier) -> bool:
+    """Whether placing the copy at ``codes`` holds less of it in memory than ``snapshot`` does."""
+    return _CODES_RANK[codes] > _codes_rank(snapshot)
+
+
 def _codes_bytes(fp: CollectionMemoryFootprint, snapshot: LayoutSnapshot, target: DenseQuantization) -> int:
-    current_bits = snapshot.quantization.bits_per_dimension if snapshot.quantization is not None else 32.0
+    current = snapshot.quantization
+    unquantized = current is None or current.kind == QuantizationType.NONE
+    # An unquantized collection's "copy" is its full-precision vectors, float16 or float32.
+    current_bits = snapshot.original_bits_per_dimension if unquantized else current.bits_per_dimension  # type: ignore[union-attr]
     return int(fp.quantized_vectors_bytes * target.bits_per_dimension / current_bits) if current_bits else 0
 
 
@@ -170,27 +175,30 @@ def _project(
     segment = 0
     points = 0
     targets: dict[str, DenseQuantization] = {}
+    requantized = False
     for snapshot in snapshots:
         fp = footprints.get(snapshot.collection)
         if fp is None:
             continue
-        target = target_quantization(snapshot.quantization, settings, lossy=candidate.lossy)
+        # The footprint is the whole collection; the budget is one node's, which holds node_share of it.
+        points += int(fp.points * fp.node_share)
+        lossy = target_quantization(snapshot.quantization, settings, lossy=True) if candidate.lossy else None
+        # One the lossy step cannot requantize (already 1-bit, say) is still placed for the tier, or left alone.
+        target = lossy or target_quantization(snapshot.quantization, settings)
+        requantized = requantized or lossy is not None
         if target is None:
-            if candidate.lossy:
-                continue
             # Left alone: it keeps what it holds now.
-            held += fp.index_bytes
-            points += fp.points
+            held += int(fp.index_bytes * fp.node_share)
             continue
         targets[snapshot.collection] = target
         size = must_fit(fp, candidate.tier, _codes_bytes(fp, snapshot, target))
-        held += size
-        points += fp.points
+        held += int(size * fp.node_share)
+        # A segment is the same size on any node, so these are not scaled.
         segment = max(segment, size // max(fp.segments, 1))
         if not _dense_done(snapshot, candidate.tier, target):
             # While a segment is rewritten its old and new copies both exist.
             temp_segment = max(temp_segment, size // max(fp.segments, 1))
-    if candidate.lossy and not targets:
+    if candidate.lossy and not requantized:
         return None
     need = int(held * HEADROOM) + report.base_bytes + temp_segment
     if candidate.tier == Tier.PINNED:
@@ -249,7 +257,7 @@ def plan_next_step(
 
     candidate, projection, over = choose_tier(report, snapshots, settings, report.available_bytes, base_swing_bytes)
     tier = candidate.tier
-    unplaceable = any(s.quantization is not None and s.quantization.kind in (QuantizationType.SCALAR, QuantizationType.NONE)
+    unplaceable = any(s.quantization is None or s.quantization.kind in (QuantizationType.SCALAR, QuantizationType.NONE)
                       for s in snapshots)
     if unplaceable and (over or report.status == STATUS_INSUFFICIENT):
         hint = QUANTIZE_HINT
@@ -265,7 +273,8 @@ def plan_next_step(
     skipped: list[str] = []
     if tier in (Tier.COLD_WRITE_INDEXES, Tier.COLD):
         for snapshot in snapshots:
-            if _write_indexes_cold(snapshot):
+            # One left alone keeps its whole layout: the projection counted it as it is.
+            if snapshot.collection not in projection.targets or _write_indexes_cold(snapshot):
                 continue
             if snapshot.server_version is None or snapshot.server_version < WRITE_INDEX_TIER_SINCE:
                 skipped.append(f"{Rung.COLD_WRITE_INDEXES.value}:{snapshot.collection}:server_too_old")
@@ -274,7 +283,9 @@ def plan_next_step(
             return decision("apply", rung=spec, collection=snapshot.collection, skipped=tuple(skipped))
 
     codes, graph = PLACEMENT[tier]
-    for snapshot in snapshots:
+    # Moves that free memory first: one that adds memory then waits for their rebuilds (rebuild_running below), so it
+    # never runs while another collection still holds what the projection counts as released.
+    for snapshot in sorted(snapshots, key=lambda s: not moves_lighter(s, codes)):
         target = projection.targets.get(snapshot.collection)
         if target is None:
             skipped.append(f"{Rung.DENSE_LAYOUT.value}:{snapshot.collection}:left_alone")
@@ -286,7 +297,7 @@ def plan_next_step(
             continue
         # A move toward less pinned memory is never held back: pinned memory keeps growing with the points, and a
         # rewrite already queued is re-targeted by Qdrant to the newest config. One that is itself this move is done.
-        lighter = _CODES_RANK[codes] > _codes_rank(snapshot)
+        lighter = moves_lighter(snapshot, codes)
         if not lighter:
             if any(running is not False for running in rebuild_running.values()):
                 return decision("rebuild_running", collection=snapshot.collection, skipped=tuple(skipped))

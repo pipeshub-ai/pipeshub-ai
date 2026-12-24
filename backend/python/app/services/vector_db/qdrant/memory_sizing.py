@@ -34,6 +34,7 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import Any, Optional
 
 from app.services.vector_db.const.const import WRITE_PATH_PAYLOAD_INDEX_FIELDS
@@ -79,6 +80,7 @@ _BINARY_BITS = {"one_bit": 1.0, "one_and_half_bits": 1.5, "two_bits": 2.0}
 _TURBO_BITS = {"bits1": 1.0, "bits1_5": 1.5, "bits2": 2.0, "bits4": 4.0, "bits8": 8.0}
 _DEFAULT_TURBO_BITS = "bits4"
 _COLD = "cold"
+_PINNED = "pinned"
 _HOT_TIERS = ("pinned", "cached")
 _SIZE_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([kmgtp]?)(i?)(b?)\s*$", re.IGNORECASE)
 _UNIT_POWER = {"": 0, "k": 1, "m": 2, "g": 3, "t": 4, "p": 5}
@@ -124,27 +126,32 @@ def _memory(structure: Any) -> str | None:  # noqa: ANN401
     return str(tier).lower() if tier else None
 
 
-def payload_index_cold(params: Any) -> bool:  # noqa: ANN401 - raw JSON or the client's typed model
-    """A payload index held on disk: ``memory: cold``, or the legacy ``on_disk: true`` without a tier."""
+def payload_index_tier(params: Any) -> str:  # noqa: ANN401 - raw JSON or the client's typed model
+    """A payload index's memory tier; without one, the legacy ``on_disk: true`` is cold and anything else pinned."""
     def read(key: str) -> object:
         return params.get(key) if isinstance(params, Mapping) else getattr(params, key, None)
 
     tier = read("memory")
     tier = getattr(tier, "value", tier)
     if tier:
-        return str(tier).lower() == _COLD
-    return bool(read("on_disk"))
+        return str(tier).lower()
+    return _COLD if read("on_disk") else _PINNED
+
+
+def payload_index_cold(params: Any) -> bool:  # noqa: ANN401 - raw JSON or the client's typed model
+    """A payload index held on disk: ``memory: cold``, or the legacy ``on_disk: true`` without a tier."""
+    return payload_index_tier(params) == _COLD
 
 
 def _legacy_tier(structure: Any) -> str:  # noqa: ANN401
     """The tier of a structure without one: Qdrant maps ``on_disk: true`` (PipesHub's default) to cold, and
     ``on_disk`` false or absent (Qdrant's default) to RAM."""
-    return _COLD if isinstance(structure, Mapping) and structure.get("on_disk") else "pinned"
+    return _COLD if isinstance(structure, Mapping) and structure.get("on_disk") else _PINNED
 
 
 def _pinned(cfg: Mapping[str, Any]) -> bool:
     tier = _memory(cfg)
-    return tier == "pinned" if tier else bool(cfg.get("always_ram"))
+    return tier == _PINNED if tier else bool(cfg.get("always_ram"))
 
 
 def original_bytes(vector: Mapping[str, Any]) -> int:
@@ -213,6 +220,9 @@ def collection_footprint(
     quantized = 0
     originals = 0
     hnsw = 0
+    # Counted per vector: named vectors can each sit in their own tier.
+    heap = 0
+    cold_bytes = 0
     kinds: list[str] = []
     cold: set[str] = set()
     always_ram = False
@@ -236,15 +246,19 @@ def collection_footprint(
             originals += points * dimension * per_dimension
         full_vectors += held * dimension * per_dimension
         # Quantized vectors without a tier inherit the originals' placement (Memory tiers, legacy mapping).
-        if (tier or ("pinned" if pinned else originals_tier or _legacy_tier(vector))) == _COLD and held:
+        if (tier or (_PINNED if pinned else originals_tier or _legacy_tier(vector))) == _COLD and held:
             cold.add(COLD_QUANTIZED)
+            cold_bytes += held * per_point
         quantized += held * per_point
+        heap += held * per_point if pinned else 0
         m = (vector.get("hnsw_config") or {}).get("m", collection_m)
         hnsw_config = {**(config.get("hnsw_config") or {}), **(vector.get("hnsw_config") or {})}
         hnsw_tier = _memory(hnsw_config) or _legacy_tier(hnsw_config)
+        graph = int(held * HNSW_BYTES_PER_POINT_AT_M16 * (m or 0) / 16)
         if hnsw_tier == _COLD and held and m:
             cold.add(COLD_HNSW)
-        hnsw += int(held * HNSW_BYTES_PER_POINT_AT_M16 * (m or 0) / 16)
+            cold_bytes += graph
+        hnsw += graph
 
     sparse_vectors = params.get("sparse_vectors") or {}
     hot_sparse = [
@@ -254,12 +268,15 @@ def collection_footprint(
     sparse = points * SPARSE_INDEX_BYTES_PER_POINT * len(hot_sparse)
 
     payload_schema = info.get("payload_schema") or {}
+    tiers = {name: payload_index_tier((schema or {}).get("params")) for name, schema in payload_schema.items()}
     warm = {
         name: int((schema or {}).get("points") or 0)
         for name, schema in payload_schema.items()
-        if not payload_index_cold((schema or {}).get("params"))
+        if tiers[name] != _COLD
     }
     payload = sum(warm.values()) * PAYLOAD_INDEX_BYTES_PER_FIELD_POINT
+    # A cached index is memory-mapped (page cache); only a pinned one is on Qdrant's heap.
+    heap += sum(n for name, n in warm.items() if tiers[name] == _PINNED) * PAYLOAD_INDEX_BYTES_PER_FIELD_POINT
     write_path = sum(n for name, n in warm.items() if name in WRITE_PATH_PAYLOAD_INDEX_FIELDS)
 
     cap_kb = (config.get("optimizer_config") or {}).get("max_segment_size")
@@ -276,6 +293,8 @@ def collection_footprint(
         write_path_payload_index_bytes=write_path * PAYLOAD_INDEX_BYTES_PER_FIELD_POINT,
         segments=int(info.get("segments_count") or 0),
         cold_hot_path=tuple(sorted(cold)),
+        cold_hot_path_bytes=cold_bytes,
+        heap_bytes=heap,
         stored_vectors=most_held,
         full_vector_bytes=full_vectors,
         max_segment_size_kb=int(cap_kb) if cap_kb else None,
@@ -332,7 +351,7 @@ def assess_memory(
     which is as good as a configured limit.
 
     ``process_resident_bytes`` is Qdrant's allocator-resident memory (telemetry ``memory.resident_bytes``). The base
-    is then what it holds beyond the heap structures counted here (pinned quantized copies and payload indexes),
+    is then what it holds beyond the heap structures counted here (pinned quantized copies and pinned payload indexes),
     floored at ``MIN_BASE_BYTES``; without it the base is ``BASE_BYTES``, sized for a large collection.
 
     Writing is judged on its own (``write_status``): search plus the page cache the largest merge reads
@@ -345,24 +364,18 @@ def assess_memory(
     stored_vectors = stored_vectors or {}
     shares = {name: node_share(info, nodes) for name, info in collections.items()}
     footprints = [
-        collection_footprint(
-            name, info, {k: v / shares[name] for k, v in (stored_vectors.get(name) or {}).items()}
+        replace(
+            collection_footprint(
+                name, info, {k: v / shares[name] for k, v in (stored_vectors.get(name) or {}).items()}
+            ),
+            node_share=shares[name],
         )
         for name, info in collections.items()
     ]
-    index_bytes = int(
-        sum(
-            fp.index_bytes * node_share(collections[fp.name], nodes)
-            for fp in footprints
-        )
-    )
+    index_bytes = int(sum(fp.index_bytes * fp.node_share for fp in footprints))
     base = BASE_BYTES
     if process_resident_bytes:
-        heap = sum(
-            ((fp.quantized_vectors_bytes if fp.always_ram else 0) + fp.payload_index_bytes)
-            * node_share(collections[fp.name], nodes)
-            for fp in footprints
-        )
+        heap = sum(fp.heap_bytes * fp.node_share for fp in footprints)
         base = max(MIN_BASE_BYTES, int(process_resident_bytes - heap))
     needed = int(index_bytes * HEADROOM) + base
     points = sum(fp.points for fp in footprints)

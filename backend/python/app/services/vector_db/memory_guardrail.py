@@ -60,10 +60,11 @@ LIMIT_ENV = "QDRANT_MEMORY_LIMIT"
 HELM_LIMIT_VALUE = "qdrant.resources.limits.memory"
 SIZING_DOC = "docs/deployment/vector-db-sizing.md"
 # Says when the autotuner acts rather than promising it will: an operator may have placed the copy cold, turned the
-# autotuner off, or run a Qdrant older than 1.19, which has no tiers.
+# autotuner off or to plan, or run a Qdrant older than 1.19, which has no tiers.
 AUTOTUNE_FIX = (
-    "on Qdrant 1.19+ with QDRANT_MEMORY_LIMIT set, VECTOR_STORAGE_AUTOTUNE not off and no VECTOR_MEMORY_* tier or "
-    "preset chosen, the layout autotuner pins a TurboQuant or binary copy and caches the graph once they fit; to place "
+    "on Qdrant 1.19+ with QDRANT_MEMORY_LIMIT set, VECTOR_STORAGE_AUTOTUNE=auto (the default; plan only logs) and "
+    "no VECTOR_MEMORY_* tier or preset chosen, the layout autotuner pins a TurboQuant or binary copy and caches the "
+    "graph once they fit; to place "
     "them yourself on 1.19+, set VECTOR_MEMORY_QUANTIZED=pinned, VECTOR_MEMORY_HNSW=cached and "
     "VECTOR_STORAGE_RECONCILE_ENABLED=true"
 )
