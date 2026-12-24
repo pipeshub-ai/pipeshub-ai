@@ -571,6 +571,7 @@
       "is_dependent_node": false,
       "is_file": true,
       "extension": "txt",
+      "fetched_at": "<timestamp>",
       "context_metadata": "Record ID: live:00000000000000000000000000000001\nName: Q3 plan.txt\nConnector: DRIVE\nType: FILE\nExternal ID: file-q3\nCreated At: N/A\nLast Updated At: N/A\nConnector ID: N/A\nMIME Type: text/plain\nFile Information:\n* Extension: txt",
       "frontend_url": ""
      }
@@ -816,7 +817,17 @@
        "hideWeburl": true,
        "updatedAt": null,
        "sourceKind": "live",
-       "externalRecordId": "file-q3"
+       "externalRecordId": "file-q3",
+       "fetchedAt": "<timestamp>",
+       "blockId": "block-0",
+       "span": {
+        "start": 0,
+        "end": 27
+       },
+       "quoteHash": "sha256-ifvfxY5klCvnuwMLEuYa9WqKVCDZffXmOcidRWySWug=",
+       "quote": {
+        "exact": "The Q3 launch moves to May."
+       }
       },
       "citationType": "vectordb|document"
      },
@@ -850,7 +861,17 @@
        "hideWeburl": true,
        "updatedAt": null,
        "sourceKind": "live",
-       "externalRecordId": "file-q3"
+       "externalRecordId": "file-q3",
+       "fetchedAt": "<timestamp>",
+       "blockId": "block-1",
+       "span": {
+        "start": 0,
+        "end": 27
+       },
+       "quoteHash": "sha256-/7Re8xyetFgtZ8O1dw2V9PU0qcHhn0tWM9C+liz+i9Q=",
+       "quote": {
+        "exact": "The Q3 budget is unchanged."
+       }
       },
       "citationType": "vectordb|document"
      }
@@ -971,7 +992,17 @@
         "hideWeburl": true,
         "updatedAt": null,
         "sourceKind": "live",
-        "externalRecordId": "file-q3"
+        "externalRecordId": "file-q3",
+        "fetchedAt": "<timestamp>",
+        "blockId": "block-0",
+        "span": {
+         "start": 0,
+         "end": 27
+        },
+        "quoteHash": "sha256-ifvfxY5klCvnuwMLEuYa9WqKVCDZffXmOcidRWySWug=",
+        "quote": {
+         "exact": "The Q3 launch moves to May."
+        }
        },
        "citationType": "vectordb|document"
       }
@@ -1022,7 +1053,17 @@
         "hideWeburl": true,
         "updatedAt": null,
         "sourceKind": "live",
-        "externalRecordId": "file-q3"
+        "externalRecordId": "file-q3",
+        "fetchedAt": "<timestamp>",
+        "blockId": "block-0",
+        "span": {
+         "start": 0,
+         "end": 27
+        },
+        "quoteHash": "sha256-ifvfxY5klCvnuwMLEuYa9WqKVCDZffXmOcidRWySWug=",
+        "quote": {
+         "exact": "The Q3 launch moves to May."
+        }
        },
        "citationType": "vectordb|document"
       },
@@ -1056,7 +1097,17 @@
         "hideWeburl": true,
         "updatedAt": null,
         "sourceKind": "live",
-        "externalRecordId": "file-q3"
+        "externalRecordId": "file-q3",
+        "fetchedAt": "<timestamp>",
+        "blockId": "block-1",
+        "span": {
+         "start": 0,
+         "end": 27
+        },
+        "quoteHash": "sha256-/7Re8xyetFgtZ8O1dw2V9PU0qcHhn0tWM9C+liz+i9Q=",
+        "quote": {
+         "exact": "The Q3 budget is unchanged."
+        }
        },
        "citationType": "vectordb|document"
       }
