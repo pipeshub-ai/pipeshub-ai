@@ -6813,7 +6813,7 @@ class IGraphDBProvider(ABC):
         pass
 
     async def remove_listed_authenticator_links(self, app_types: list[str]) -> tuple[list[dict], list[str]]:
-        """Remove, in every org (external ones too), the authenticated-as link of each connector instance whose app type is in
+        """Remove, in every org, the authenticated-as link of each connector instance whose app type is in
         ``app_types`` and whose link is wrong: the user it hangs off is listed by the connector as one of the source's own users
         (a source-user relation to the app with a source id, not an external collaborator), or the link points at that user
         itself. A link of a user the connector does not list stays. Needs a system context. Answers the links removed,
