@@ -14,7 +14,10 @@ from unittest.mock import AsyncMock
 import pytest
 
 import app.sandbox.artifact_cleanup as cleanup
-from app.models.entities import deserialize_artifact_versions, serialize_artifact_versions
+from app.models.entities import (
+    deserialize_artifact_versions,
+    serialize_artifact_versions,
+)
 from app.services.artifact_registry.versioning import PENDING_RECONCILE_REASON
 from tests.support.eventually import until
 from tests.support.settle import SETTLE_S

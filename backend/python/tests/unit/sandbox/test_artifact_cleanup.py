@@ -5,6 +5,7 @@ import contextlib
 import logging
 import os
 import time
+from collections.abc import Iterator
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -713,13 +714,19 @@ class TestTheRepairCompletesTheBumpThatFailed:
 
     ORG = "org-1"
 
-    async def _bumps(self, monkeypatch, *, complete: int, fail_on: str | None = None):
+    async def _bumps(self, monkeypatch, *, complete: int, fail_on: str | None = None) -> tuple[object, object, str]:
         """An artifact bumped ``complete`` times, then once more with the first ``fail_on`` graph write failing."""
         from app.models.entities import ArtifactType
         from app.services.artifact_registry.access import AccessPolicy
         from app.services.artifact_registry.models import Actor
-        from app.services.artifact_registry.versioning import VersionManager, VersionSyncError
-        from tests.unit.services.artifact_registry.fakes import FakeBlobStore, FakeGraphProvider
+        from app.services.artifact_registry.versioning import (
+            VersionManager,
+            VersionSyncError,
+        )
+        from tests.unit.services.artifact_registry.fakes import (
+            FakeBlobStore,
+            FakeGraphProvider,
+        )
 
         graph, blob = FakeGraphProvider(), FakeBlobStore()
         graph.add_user("user-1")
@@ -741,7 +748,7 @@ class TestTheRepairCompletesTheBumpThatFailed:
 
     @staticmethod
     @contextlib.contextmanager
-    def _failing(graph, collection: str):
+    def _failing(graph, collection: str) -> Iterator[None]:
         """The first write to ``collection`` raises; every other write goes through."""
         real = graph.update_node
         failed: list[str] = []
@@ -779,14 +786,14 @@ class TestTheRepairCompletesTheBumpThatFailed:
 
     @pytest.mark.parametrize("complete", [0, 1])
     @pytest.mark.parametrize("fail_on", ["records", "artifacts"])
-    async def test_a_bump_whose_graph_write_failed_is_completed_at_its_own_version(self, monkeypatch, complete, fail_on):
+    async def test_a_bump_whose_graph_write_failed_is_completed_at_its_own_version(self, monkeypatch, complete, fail_on) -> None:
         graph, blob, artifact_id = await self._bumps(monkeypatch, complete=complete, fail_on=fail_on)
         assert graph.nodes["records"][artifact_id]["version"] == complete + 2       # the marker carries the bump
 
         assert await reconcile_pending_artifacts(graph, blob, self.ORG) == 1
         await self._assert_repaired_to(graph, blob, artifact_id, complete + 2)
 
-    async def test_a_repair_cut_short_after_the_artifact_write_is_completed_by_the_next_pass(self, monkeypatch):
+    async def test_a_repair_cut_short_after_the_artifact_write_is_completed_by_the_next_pass(self, monkeypatch) -> None:
         graph, blob, artifact_id = await self._bumps(monkeypatch, complete=1, fail_on="artifacts")
         with self._failing(graph, "records"):
             assert await reconcile_pending_artifacts(graph, blob, self.ORG) == 0
@@ -798,7 +805,7 @@ class TestTheRepairCompletesTheBumpThatFailed:
         await self._assert_repaired_to(graph, blob, artifact_id, 3)
 
     @pytest.mark.parametrize("complete", [0, 1])
-    async def test_a_marker_that_does_not_carry_the_bump_still_gets_one_version(self, monkeypatch, complete):
+    async def test_a_marker_that_does_not_carry_the_bump_still_gets_one_version(self, monkeypatch, complete) -> None:
         """A marker written before it carried the bump: the record still shows the last version that was completed."""
         from app.services.artifact_registry.versioning import PENDING_RECONCILE_REASON
 
@@ -811,7 +818,7 @@ class TestTheRepairCompletesTheBumpThatFailed:
         assert await reconcile_pending_artifacts(graph, blob, self.ORG) == 1
         await self._assert_repaired_to(graph, blob, artifact_id, complete + 2)
 
-    async def test_a_bump_whose_blob_write_failed_leaves_nothing_to_repair(self, monkeypatch):
+    async def test_a_bump_whose_blob_write_failed_leaves_nothing_to_repair(self, monkeypatch) -> None:
         from app.services.artifact_registry.access import AccessPolicy
         from app.services.artifact_registry.models import Actor
         from app.services.artifact_registry.versioning import VersionManager
