@@ -376,3 +376,15 @@ async def test_an_admin_who_cannot_read_a_record_learns_the_verdict_and_nothing_
         wire = json.dumps(denied.as_dict())
         assert denied.admitted is False and "vault" not in wire and "salary-sheet" not in wire
         assert json.loads(wire)["container"] == {"name": None, "restricted": True}
+
+
+def test_postgres_explains_access_while_it_refuses_the_stamp_graph() -> None:
+    """`explain` reads apps and nodes only, which PostgreSQL has: it does not need the stamps that store refuses."""
+    from app.services.graph_db.postgres.base import NotImplementedInPostgres
+    from app.services.graph_db.postgres.permission_stamps import PostgresStampGraph
+    from app.services.graph_db.postgres.provider import PostgresGraphProvider
+
+    provider = object.__new__(PostgresGraphProvider)
+    assert isinstance(ExplainService(provider)._provider.explain_graph(), PostgresStampGraph)
+    with pytest.raises(NotImplementedInPostgres):
+        provider.permission_stamp_graph()
