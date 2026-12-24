@@ -4435,11 +4435,6 @@
         "description": "Chat a globální agent odpovídají v tomto jazyce. Agenti vytvoření v Agent Builderu zůstávají u svých vlastních pokynů.",
         "default": "Podle otázky (výchozí)"
       },
-      "defaultLanguage": {
-        "title": "Výchozí jazyk aplikace",
-        "description": "Jazyk aplikace pro ty, kdo si nezvolili vlastní. Každý si může v nabídce vybrat jiný jazyk.",
-        "none": "Nenastaveno (angličtina)"
-      },
       "fileUploadLimitPlaceholder": "max. 1024",
       "callout": "Změny se okamžitě projeví u všech nahrávaných souborů, včetně Knowledge Hub a dalších nahrávání vynucovaných backendem",
       "toasts": {

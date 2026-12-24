@@ -35,7 +35,12 @@ import {
   type ReasoningEffort,
 } from '@/chat/types';
 import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
-import { selectAgentHarnessOn, selectFeatureFlagsKnown, useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
+import {
+  selectAgentHarnessOn,
+  selectFeatureFlagsKnown,
+  selectReasoningEffortChoiceEnabled,
+  useFeatureFlagsStore,
+} from '@/lib/store/feature-flags-store';
 import { ModelSelectorExtraOptions, modelUnavailableReasons } from '@/config';
 import { CompareToggle, useCompareAvailable } from '@/chat/compare/components/compare-picker-toggle';
 import { useCompareStore } from '@/chat/compare/compare-store';
@@ -261,7 +266,8 @@ export function ModelSelectorPanel({
   const activeModel = models.find(
     (model) => model.modelKey === activeKey && model.modelName === activeName
   );
-  const showReasoningEffort = Boolean(activeModel?.isReasoning);
+  const reasoningChoiceEnabled = useFeatureFlagsStore(selectReasoningEffortChoiceEnabled);
+  const showReasoningEffort = reasoningChoiceEnabled && Boolean(activeModel?.isReasoning);
   const modelDefaultEffort = normalizeReasoningEffort(activeModel?.defaultReasoningEffort ?? null);
 
   const handleReasoningEffortSelect = useCallback(

@@ -4265,11 +4265,6 @@
         "description": "聊天和全域智慧代理會使用此語言回答。在 Agent Builder 中建立的智慧代理仍使用各自的指令。",
         "default": "與提問語言一致（預設）"
       },
-      "defaultLanguage": {
-        "title": "預設介面語言",
-        "description": "未自行選擇語言的使用者看到的應用程式語言。任何人都可以在選單中選擇其他語言。",
-        "none": "未設定（英文）"
-      },
       "fileUploadLimitPlaceholder": "最大 1024",
       "callout": "變更會立即套用於所有檔案上傳，包括 Knowledge Hub 及其他由後端強制執行的上傳",
       "toasts": {

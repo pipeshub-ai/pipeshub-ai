@@ -4189,11 +4189,6 @@
         "description": "Chat und der globale Agent antworten in dieser Sprache. Im Agent Builder erstellte Agenten behalten ihre eigenen Anweisungen.",
         "default": "An die Frage anpassen (Standard)"
       },
-      "defaultLanguage": {
-        "title": "Standard-Anzeigesprache",
-        "description": "Die Sprache der App für alle, die keine eigene gewählt haben. Jede Person kann in ihrem Menü eine andere Sprache wählen.",
-        "none": "Nicht festgelegt (Englisch)"
-      },
       "fileUploadLimitPlaceholder": "max. 1024",
       "callout": "Änderungen gelten sofort für alle Datei-Uploads, einschließlich Knowledge Hub und andere Backend-durchgesetzte Uploads",
       "toasts": {

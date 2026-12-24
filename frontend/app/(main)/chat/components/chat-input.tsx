@@ -120,6 +120,7 @@ import {
   selectActionsEnabled,
   selectMcpEnabled,
   selectPromptLibraryEnabled,
+  selectReasoningEffortChoiceEnabled,
   selectSkillsEnabled,
   useFeatureFlagsStore,
 } from '@/lib/store/feature-flags-store';
@@ -841,7 +842,9 @@ export function ChatInput({
   const activeModelSupportsReasoning = isModelReasoningCapable(modelCtxKey, displayModel);
   // A self-hosted model with no effort chosen does not think: the chip names no level.
   const activeModelIsLocal = isModelLocal(modelCtxKey, displayModel);
-  const reasoningEffortOverride = settings.reasoningEffort[modelCtxKey] ?? null;
+  // Off in Labs: a pick made earlier no longer applies, so the chip shows the agent's or the model's effort.
+  const reasoningChoiceEnabled = useFeatureFlagsStore(selectReasoningEffortChoiceEnabled);
+  const reasoningEffortOverride = reasoningChoiceEnabled ? (settings.reasoningEffort[modelCtxKey] ?? null) : null;
   const agentDefault = useChatStore((s) => s.settings.agentDefaultReasoningEffort[modelCtxKey] ?? null);
   const reasoningEffortLabel = activeModelSupportsReasoning
     ? getAppliedReasoningEffortLabel(t, {

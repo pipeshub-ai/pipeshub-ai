@@ -20,8 +20,6 @@ export interface LabsFormData {
   resets: string[];
   /** Language agents answer in; '' = not set */
   responseLanguage: string;
-  /** Screen language for people who have not chosen their own; '' = not set */
-  defaultLanguage: string;
 }
 
 export interface LabsErrors {
@@ -49,7 +47,6 @@ interface LabsActions {
   setFlagValue: (key: string, value: boolean) => void;
   resetFlag: (key: string) => void;
   setResponseLanguage: (value: string) => void;
-  setDefaultLanguage: (value: string) => void;
   setForm: (
     form: LabsFormData,
     availableFlags: AvailableFlag[],
@@ -93,7 +90,6 @@ export function labsChanges(
   for (const key of form.resets) featureFlags[key] = defaultOf(flags, key);
   const sizeChanged = form.fileSizeLimitMb !== saved.fileSizeLimitMb && form.fileSizeLimitMb !== '';
   const languageChanged = form.responseLanguage !== saved.responseLanguage;
-  const defaultLanguageChanged = form.defaultLanguage !== saved.defaultLanguage;
   // UX2: each setting sent carries what this page showed, so a newer choice by someone else is refused, not overwritten.
   const expectedFlags = Object.fromEntries(
     Object.keys(featureFlags)
@@ -104,12 +100,10 @@ export function labsChanges(
     ...(Object.keys(expectedFlags).length > 0 ? { featureFlags: expectedFlags } : {}),
     ...(sizeChanged && savedFileUploadBytes !== null ? { fileUploadMaxSizeBytes: savedFileUploadBytes } : {}),
     ...(languageChanged ? { responseLanguage: saved.responseLanguage } : {}),
-    ...(defaultLanguageChanged ? { defaultLanguage: saved.defaultLanguage } : {}),
   };
   return {
     ...(sizeChanged ? { fileUploadMaxSizeBytes: mbToBytes(Number(form.fileSizeLimitMb)) } : {}),
     ...(languageChanged ? { responseLanguage: form.responseLanguage } : {}),
-    ...(defaultLanguageChanged ? { defaultLanguage: form.defaultLanguage } : {}),
     ...(Object.keys(featureFlags).length > 0 ? { featureFlags } : {}),
     ...(Object.keys(expected).length > 0 ? { expected } : {}),
   };
@@ -149,7 +143,6 @@ const DEFAULT_FORM: LabsFormData = {
   featureFlags: {},
   resets: [],
   responseLanguage: '',
-  defaultLanguage: '',
 };
 
 const copyForm = (form: LabsFormData): LabsFormData => ({
@@ -200,11 +193,6 @@ export const useLabsStore = create<LabsStore>()(
           state.form.responseLanguage = value;
         }),
 
-      setDefaultLanguage: (value) =>
-        set((state) => {
-          state.form.defaultLanguage = value;
-        }),
-
       setForm: (form, availableFlags, overrides = {}, savedFileUploadBytes = null) =>
         set((state) => {
           state.form = copyForm(form);
@@ -227,14 +215,11 @@ export const useLabsStore = create<LabsStore>()(
           const editedSize = state.form.fileSizeLimitMb;
           const languageEdited = state.form.responseLanguage !== state.savedForm.responseLanguage;
           const editedLanguage = state.form.responseLanguage;
-          const defaultLanguageEdited = state.form.defaultLanguage !== state.savedForm.defaultLanguage;
-          const editedDefaultLanguage = state.form.defaultLanguage;
           state.savedForm = {
             fileSizeLimitMb: bytesToMb(settings.fileUploadMaxSizeBytes),
             featureFlags: stored,
             resets: [],
             responseLanguage: settings.responseLanguage ?? '',
-            defaultLanguage: settings.defaultLanguage ?? '',
           };
           state.savedFileUploadBytes = settings.fileUploadMaxSizeBytes;
           state.overrides = { ...(settings.featureFlagOverrides ?? {}) };
@@ -244,7 +229,6 @@ export const useLabsStore = create<LabsStore>()(
           for (const [key, value] of Object.entries(pending.featureFlags ?? {})) state.form.featureFlags[key] = value;
           if (sizeEdited) state.form.fileSizeLimitMb = editedSize;
           if (languageEdited) state.form.responseLanguage = editedLanguage;
-          if (defaultLanguageEdited) state.form.defaultLanguage = editedDefaultLanguage;
         }),
 
       markSaved: () =>
@@ -286,7 +270,6 @@ export const useLabsStore = create<LabsStore>()(
         const { form, savedForm } = get();
         if (form.fileSizeLimitMb !== savedForm.fileSizeLimitMb) return true;
         if (form.responseLanguage !== savedForm.responseLanguage) return true;
-        if (form.defaultLanguage !== savedForm.defaultLanguage) return true;
         if (form.resets.length > 0) return true;
         const keys = Object.keys({ ...form.featureFlags, ...savedForm.featureFlags });
         return keys.some((k) => form.featureFlags[k] !== savedForm.featureFlags[k]);

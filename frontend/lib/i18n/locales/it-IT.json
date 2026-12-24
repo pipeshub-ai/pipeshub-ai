@@ -4369,11 +4369,6 @@
         "description": "La chat e l'agente globale rispondono in questa lingua. Gli agenti creati in Agent Builder mantengono le proprie istruzioni.",
         "default": "Come la domanda (predefinito)"
       },
-      "defaultLanguage": {
-        "title": "Lingua predefinita dell'interfaccia",
-        "description": "La lingua dell'app per chi non ne ha scelta una propria. Chiunque può scegliere un'altra lingua dal proprio menu.",
-        "none": "Non impostata (inglese)"
-      },
       "fileUploadLimitPlaceholder": "max. 1024",
       "callout": "Le modifiche si applicano immediatamente a tutti i caricamenti di file, inclusi Knowledge Hub e gli altri caricamenti controllati dal backend",
       "toasts": {

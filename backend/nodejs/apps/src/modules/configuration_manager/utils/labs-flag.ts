@@ -55,6 +55,36 @@ export async function isLabsFlagOn(
   }
 }
 
+/**
+ * Removes `field` from the request body while the flag is off, so the request goes on as if it had not sent it.
+ * Runs after sign-in (a build with settings per workspace reads the caller's workspace) and before validation.
+ */
+export const dropBodyFieldWhileLabsFlagOff =
+  (key: string, field: string, whenUnreadable: boolean) =>
+  async (req: Request, _res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const body = req.body as Record<string, unknown> | undefined;
+      if (
+        body !== null &&
+        typeof body === 'object' &&
+        field in body &&
+        !(await isLabsFlagOn(key, whenUnreadable))
+      ) {
+        delete body[field];
+      }
+      next();
+    } catch (error) {
+      next(error);
+    }
+  };
+
+/** A chat request's reasoning effort counts only while admins let people choose it (on unless turned off). */
+export const reasoningEffortChoice = dropBodyFieldWhileLabsFlagOff(
+  'ENABLE_REASONING_EFFORT_CHOICE',
+  'reasoningEffort',
+  true,
+);
+
 /** Refuses the request with 403 `message` while the flag is off. */
 export const requireLabsFlag =
   (key: string, message: string, whenUnreadable: boolean) =>

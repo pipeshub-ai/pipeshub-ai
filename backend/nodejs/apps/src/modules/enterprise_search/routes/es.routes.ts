@@ -289,6 +289,7 @@ import { pipeshubPromptCommands } from '../../agent-harness/application/pipeshub
 import type { SessionWorkspaceService } from '../../agent-harness/application/session-workspace-service';
 import { AGENT_HARNESS_SESSION_WORKSPACES } from '../../agent-harness/binders/tokens';
 import { rejectClientConversationHistory } from '../utils/client-history-guard';
+import { reasoningEffortChoice } from '../../configuration_manager/utils/labs-flag';
 
 /** `/review` and `/init`, PipesHub's own prompt commands (SLASH2), expanded before SLASH1's user commands. */
 const pipeshubCommandsOf = (
@@ -352,7 +353,8 @@ export function createConversationalRouter(container: Container): Router {
     remove: (id, req) => deleteConversationArtifacts(appConfig, id, req),
     removeOne: (id, req) => deleteArtifactById(appConfig, id, req),
   };
-  const defaultChatModel = fillDefaultChatModel(container);
+  // The person's reasoning effort is dropped while the admin has turned the choice off (before any model default fills in).
+  const defaultChatModel = [reasoningEffortChoice, fillDefaultChatModel(container)];
   const chatPdfUpload = createMulter({
     storage: multer.memoryStorage(),
     limits: { fileSize: CHAT_ATTACHMENT_UPLOAD_MAX_BYTES, files: 10 },
@@ -1349,7 +1351,10 @@ export function createAgentConversationalRouter(container: Container): Router {
   const keyValueStoreService = container.isBound('KeyValueStoreService')
     ? container.get<KeyValueStoreService>('KeyValueStoreService')
     : undefined;
-  const agentModel = requireChatModel(keyValueStoreService);
+  const agentModel = [
+    reasoningEffortChoice,
+    requireChatModel(keyValueStoreService),
+  ];
 
   const agentAttachmentUpload = createMulter({
     storage: multer.memoryStorage(),

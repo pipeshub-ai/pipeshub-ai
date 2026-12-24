@@ -13,11 +13,7 @@ import { FollowUpBody } from './follow-up-turn';
 import { openConversation } from './non-streaming-chat';
 import { sentRunId } from '../services/conversation/turn/turn-run';
 import { conversationTitleFromQuery } from './quoted-selection';
-import {
-  BadRequestError,
-  ForbiddenError,
-} from '../../../libs/errors/http.errors';
-import { isLabsFlagOn } from '../../configuration_manager/utils/labs-flag';
+import { BadRequestError } from '../../../libs/errors/http.errors';
 import { TEMPORARY_CHAT_TITLE, temporaryExpiry } from './temporary-chat';
 import {
   buildUserQueryMessage,
@@ -117,19 +113,6 @@ export async function createPlainFirstTurn(
   };
 }
 
-export const TEMPORARY_CHAT_DISABLED_MESSAGE =
-  'Temporary chats are turned off for this workspace. An admin can turn them on in Workspace > Labs.';
-
 /** Creates the conversation with the caller's first message, through the turn extension. */
-export async function createFirstTurn(
-  input: FirstTurnInput,
-): Promise<AppendedTurn> {
-  if (
-    input.target.kind === 'assistant' &&
-    (input.body as FollowUpBody).temporary === true &&
-    !(await isLabsFlagOn('ENABLE_TEMPORARY_CHAT', true))
-  ) {
-    throw new ForbiddenError(TEMPORARY_CHAT_DISABLED_MESSAGE);
-  }
-  return conversationExtensions().turns.createFirstTurn(input);
-}
+export const createFirstTurn = (input: FirstTurnInput): Promise<AppendedTurn> =>
+  conversationExtensions().turns.createFirstTurn(input);

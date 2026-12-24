@@ -97,6 +97,7 @@ const { ChatApi } = await import('../api');
 const { normalizeReasoningEffort } = await import('../types');
 const { applyConversationModelInfoToStore } = await import('../utils/apply-conversation-model-info');
 const { getModelDefaultReasoningEffort } = await import('../store');
+const { useFeatureFlagsStore, selectReasoningEffortChoiceEnabled } = await import('@/lib/store/feature-flags-store');
 const { getAppliedReasoningEffortLabel, ReasoningEffortSelector } = await import(
   '../components/chat-panel/expansion-panels/model-selector/model-selector-panel'
 );
@@ -595,5 +596,35 @@ describe('a model menu entry an edition adds', () => {
     } finally {
       agent.mockRestore();
     }
+  });
+});
+
+describe('Labs: an admin turns the reasoning effort choice off', () => {
+  afterEach(() => useFeatureFlagsStore.setState({ flags: null }));
+
+  it('is on until the flags load, while the flag is absent, and while it is on', () => {
+    for (const flags of [null, {}, { ENABLE_REASONING_EFFORT_CHOICE: true }]) {
+      expect(selectReasoningEffortChoiceEnabled({ flags })).toBe(true);
+    }
+    expect(selectReasoningEffortChoiceEnabled({ flags: { ENABLE_REASONING_EFFORT_CHOICE: false } })).toBe(false);
+  });
+
+  it("sends no effort, even one the person picked or the agent's default; the server applies the agent's or the model's own", () => {
+    registerModel('agent-99', { isReasoning: true });
+    setAgentDefault('agent-99', 'medium');
+    useChatStore.getState().setReasoningEffortForCtx('agent-99', 'max');
+    const slotId = useChatStore.getState().createSlot(null);
+    useChatStore.getState().updateSlot(slotId, { threadAgentId: 'agent-99' });
+    useFeatureFlagsStore.setState({ flags: { ENABLE_REASONING_EFFORT_CHOICE: false } });
+    expect(buildStreamChatRequestForSlot(slotId, 'hello')).not.toHaveProperty('reasoningEffort');
+  });
+
+  it("sends the person's pick again once the choice is back on", () => {
+    registerModel('agent-99', { isReasoning: true });
+    useChatStore.getState().setReasoningEffortForCtx('agent-99', 'max');
+    const slotId = useChatStore.getState().createSlot(null);
+    useChatStore.getState().updateSlot(slotId, { threadAgentId: 'agent-99' });
+    useFeatureFlagsStore.setState({ flags: { ENABLE_REASONING_EFFORT_CHOICE: true } });
+    expect(buildStreamChatRequestForSlot(slotId, 'hello')?.reasoningEffort).toBe('max');
   });
 });
