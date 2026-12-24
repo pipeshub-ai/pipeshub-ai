@@ -243,6 +243,10 @@ app_schema = {
             "syncHeartbeatClock": {"type": ["string", "null"]},
             "syncHeartbeatSeen": {"type": ["number", "null"]},
             "syncHeartbeatSeenAt": {"type": ["number", "null"]},
+            # The pod (host name) whose connectors process started the run a running row shows (app.connectors.core.sync.sync_coordinator).
+            "syncRunPod": {"type": ["string", "null"]},
+            # The start time of the run a person asked to stop that could not be stopped there and then; its repair owes no resync (sync_runner.SYNC_STOP_REQUESTED_FOR).
+            "syncStopRequestedFor": {"type": ["number", "null"]},
             "lastSyncSummary": {"type": ["string", "null"]},
             "failedSyncsInARow": {"type": ["number", "null"]},
             # What the connector's admin has to do (JSON text, see ActionItem); null when nothing.
@@ -380,9 +384,9 @@ app_schema = {
     "message": "Document does not match the app schema.",
 }
 
-# Raised by one with every change to ``app_schema`` (8: bootResumeToken; 9: syncStartClock, syncStartedAtStore (the round-14 rule); 10: + syncStartedAtStoreFor, syncHeartbeatClock, syncHeartbeatSeen, syncHeartbeatSeenAt; 11: + failedSyncsInARow); applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
+# Raised by one with every change to ``app_schema`` (8: bootResumeToken; 9: syncStartClock, syncStartedAtStore (the round-14 rule); 10: + syncStartedAtStoreFor, syncHeartbeatClock, syncHeartbeatSeen, syncHeartbeatSeenAt; 11: + failedSyncsInARow; 12: + syncRunPod, syncStopRequestedFor); applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-APP_SCHEMA_GENERATION = 11
+APP_SCHEMA_GENERATION = 12
 app_schema["rule"]["$comment"] = f"pipeshub-app-schema gen={APP_SCHEMA_GENERATION}"
 
 # Record schema for ArangoDB
@@ -668,6 +672,9 @@ stage_state_schema = {
             "priority": {"type": "string"},
             "trigger": {"type": "string"},
             "force": {"type": "boolean"},
+            # The forced request of the last claim, and the latest ones a run has answered.
+            "forceId": {"type": ["string", "null"]},
+            "forceAnswered": {"type": "array", "items": {"type": "string"}},
             "mimeType": {"type": ["string", "null"]},
             "textDigest": {"type": "string"},
             "blocksDigest": {"type": "string"},
