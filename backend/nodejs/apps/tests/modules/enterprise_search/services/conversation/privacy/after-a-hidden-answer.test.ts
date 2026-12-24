@@ -387,6 +387,24 @@ for (const [loop, stored] of Object.entries(LOOPS)) {
         expect(await last()).to.equal('no_access');
       });
 
+      it('one a memory reached, or given an answer one reached, as its label or its lists say', async () => {
+        const cases: Array<[unknown, Fields, string]> = [
+          [list(), {}, 'open'],
+          [list(), { sourcesRead: { ...list(), memories: true } }, 'no_access'],
+          [{ ...list(), memories: true }, {}, 'no_access'],
+          [list(), { label: { complete: true, sources: [], memories: ['m1'] } }, 'no_access'],
+        ];
+        for (const [given, over, shown] of cases) {
+          rows = [];
+          closedTurn();
+          ask();
+          say([], given, over);
+          const why = JSON.stringify([given, over]);
+          expect(await last(), why).to.equal(shown);
+          expect((await answers(DANA)).at(-1), why).to.equal('open');
+        }
+      });
+
       const OWN: Array<[string, Fields]> = [
         ['does not say what it read', { sourcesRead: undefined }],
         ['read something it does not name, as an old file of the workspace', { sourcesRead: { recordIds: [], complete: false, callsCounted: true }, parts: [step('run_code')] }],

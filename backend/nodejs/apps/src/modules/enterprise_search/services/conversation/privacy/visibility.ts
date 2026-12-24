@@ -74,6 +74,7 @@ import {
   labelMayLack,
   historyForModel,
   newReadable,
+  reachedByMemory,
   readableRecordIds,
   redactMessagesFor,
   startsTurn,
@@ -7143,7 +7144,8 @@ interface HiddenEarlier {
   verdict: Extract<Verdict, 'hidden' | 'unchecked'>;
   /**
    * A later answer is judged by what it was given (`sourcesGiven`), not by what came before it. Only while every
-   * answer hidden so far was hidden for a source: those are what the lists name.
+   * answer hidden so far was hidden for a source: those are what the lists name. One a memory reached is never judged
+   * by its lists, which name none (`reachedByMemory`).
    */
   bySource: boolean;
 }
@@ -7427,6 +7429,7 @@ function withoutLabels<M extends object>(
           before?.bySource === true &&
           !isLimited &&
           !tookInQuote(row) &&
+          !reachedByMemory(row) &&
           listsAllGiven(row.sourcesGiven)
         )
       ) {
