@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { cleanStoredCitation } from '../../../libs/repositories/conversation/citation-fields';
 import type {
   ChildMap,
   CollectionMapping,
@@ -399,6 +400,17 @@ export const citations: CollectionMapping = {
   ],
   // org_id, record_id and record_name are copies of metadata.orgId, .recordId and .recordName (checked by the invariants below)
   derived: ['org_id', 'record_id', 'record_name'],
+  transforms: [
+    {
+      // The rules every citation write keeps (citation-fields.ts): a row a raw MongoDB write left unclean is not copied so.
+      name: 'citation fields cleaned',
+      apply(doc: Doc): boolean {
+        const r = cleanStoredCitation(doc);
+        if (r.changed) Object.assign(doc, r.doc);
+        return r.changed;
+      },
+    },
+  ],
 };
 
 export const redactedRecords: CollectionMapping = {
@@ -422,12 +434,62 @@ export const redactedRecords: CollectionMapping = {
   derived: [],
 };
 
+export const citationVerifications: CollectionMapping = {
+  collection: 'citationVerifications',
+  repository: 'citation-verification',
+  table: 'conversation.citation_verifications',
+  idCol: 'id',
+  stringId: true,
+  orgPath: 'orgId',
+  orgCol: 'org_id',
+  fields: [
+    { col: 'org_id', path: 'orgId', type: 'text' },
+    { col: 'citation_id', path: 'citationId', type: 'text' },
+    { col: 'status', path: 'status', type: 'text' },
+    {
+      col: 'last_verified_at',
+      path: 'lastVerifiedAt',
+      type: 'date',
+      presence: 'null',
+    },
+    {
+      col: 'verified_revision',
+      path: 'verifiedRevision',
+      type: 'text',
+      presence: 'null',
+    },
+    { col: 'checks', path: 'checks', type: 'json' },
+    { col: 'policy_mode', path: 'policy.mode', type: 'text' },
+    {
+      col: 'policy_max_age_ms',
+      path: 'policy.maxAgeMs',
+      type: 'bigint',
+      presence: 'null',
+    },
+    {
+      col: 'last_attempt_at',
+      path: 'lastAttemptAt',
+      type: 'date',
+      presence: 'null',
+    },
+    {
+      col: 'last_attempt_status',
+      path: 'lastAttemptStatus',
+      type: 'text',
+      presence: 'null',
+    },
+    { col: 'version', path: 'version', type: 'bigint' },
+  ],
+  derived: [],
+};
+
 export const CONVERSATION_MAPPINGS: CollectionMapping[] = [
   chatSessions,
   chatSessionMessages,
   searches,
   citations,
   redactedRecords,
+  citationVerifications,
 ];
 
 export const CONVERSATION_IGNORED: IgnoredCollection[] = [

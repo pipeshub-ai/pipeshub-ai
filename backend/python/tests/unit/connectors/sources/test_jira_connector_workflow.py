@@ -59,6 +59,7 @@ def _make_mock_deps():
     data_entities_processor = MagicMock()
     data_entities_processor.org_id = "org-jira-1"
     data_entities_processor.on_new_app_users = AsyncMock()
+    data_entities_processor.get_app_user_links = AsyncMock(return_value=[])
     data_entities_processor.withdraw_team_app_edge = AsyncMock()
     data_entities_processor.unlink_authenticator = AsyncMock()
     data_entities_processor.on_new_user_groups = AsyncMock()
@@ -394,6 +395,7 @@ class TestPermissionScheme:
     @pytest.mark.asyncio
     async def test_fetch_permission_scheme_all_types(self):
         connector, *_ = _make_connector()
+        connector.data_entities_processor.source_accounts.return_value.before_grants = AsyncMock(return_value=True)  # checked in its own tests
         connector._user_read_unfinished = True  # no user map: the grant's own email is only used after a cut-short user read
         connector._licensed_account_ids = {"a1"}  # a licensed account the cut-short read did not show
         connector.data_source = MagicMock()

@@ -4,6 +4,7 @@ import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { Box, Flex, Text, IconButton, Tooltip } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Fold } from '@/app/components/ui/fold';
 import { ConnectorIcon } from '@/app/components/ui';
 import { ThemeableAssetIcon, themeableAssetIconPresets } from '@/app/components/ui/themeable-asset-icon';
 import { AGENT_TOOLSET_FALLBACK_ICON } from '../display-utils';
@@ -190,13 +191,14 @@ export function SidebarCategoryRow(props: {
           color="gray"
           className="touch-hit"
           aria-expanded={isExpanded}
-          aria-label={isExpanded ? t('agentBuilder.sidebarCollapseTools') : t('agentBuilder.sidebarExpandTools')}
+          aria-label={isExpanded ? t('agentBuilder.collapse') : t('agentBuilder.expand')}
           onClick={(e) => {
             e.stopPropagation();
             onToggle();
           }}
           onPointerDown={(e) => e.stopPropagation()}
-          style={{ flexShrink: 0 }}
+          // A ghost button's negative margin pulled it 4px from the row's edge and left 8px above and below.
+          style={{ flexShrink: 0, margin: 0 }}
         >
           <MaterialIcon
             name={isExpanded ? 'expand_more' : 'chevron_right'}
@@ -211,20 +213,24 @@ export function SidebarCategoryRow(props: {
             gap="2"
             flexGrow="1"
             flexShrink="1"
-            py="1"
+            // No vertical padding: the 24px chevron sets the row's height, so it sits 8px from every edge.
             px="1"
             draggable={dragZoneActive}
             onDragStart={dragZoneActive ? handleDragZoneStart : undefined}
             onPointerDown={(e) => {
               if (dragZoneActive) e.stopPropagation();
             }}
-            onClick={(e) => e.stopPropagation()}
+            // Clicking the name opens or closes the group, as the chevron does (it stays the keyboard control).
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggle();
+            }}
             style={{
               flex: 1,
               minWidth: 0,
               maxWidth: '100%',
               overflowX: 'hidden',
-              cursor: dragType ? 'grab' : onDragAttempt && !dragType ? 'not-allowed' : 'default',
+              cursor: dragType ? 'grab' : 'pointer',
               borderRadius: 'var(--radius-1)',
             }}
           >
@@ -387,11 +393,11 @@ export function SidebarCategoryRow(props: {
         </Flex>
       </Flex>
       {badge}
-      {isExpanded ? (
+      <Fold open={isExpanded}>
         <Box pl="3" pr="1" pt="1" style={{ borderLeft: '1px solid var(--olive-4)', marginLeft: 18 }}>
           {children}
         </Box>
-      ) : null}
+      </Fold>
     </Box>
   );
 }

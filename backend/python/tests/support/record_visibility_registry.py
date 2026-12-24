@@ -142,6 +142,9 @@ REGISTRY: dict[str, tuple[Rule, str]] = {
     "get_records_by_record_type": (Rule.ALL, _SYNC_LOOKUP),
     "get_existing_record_keys": (Rule.ALL, "upsert pre-check by key"),
     "page_records_for_vector_membership_backfill": (Rule.ALL, "backfill walks every stored record"),
+    "page_records_for_version_time": (Rule.ALL, "the version-time marking scan walks every stored record; it skips a trashed one itself"),
+    "get_version_time_pending_page": (Rule.ALL, "the owed records from their index, trashed ones too: the runner removes a trashed record's marker without reading it"),
+    "count_version_time_pending": (Rule.ALL, "counts the same index entries as get_version_time_pending_page"),
     "count_records_by_indexing_status": (
         Rule.ALL, "the gauge counts every record from the status index alone; an isDeleted filter would read every record",
     ),
@@ -283,4 +286,5 @@ REGISTRY: dict[str, tuple[Rule, str]] = {
     "batch_upsert_node_relations": (Rule.WRITE, ""),
     "delete_record_entity_relations": (Rule.WRITE, "one record's own edges, whatever its state"),
     "replace_record_entity_relations": (Rule.WRITE, "one record's own edges, whatever its state"),
+    "replace_records_entity_relations": (Rule.WRITE, "the records' own edges, whatever their state"),
 }

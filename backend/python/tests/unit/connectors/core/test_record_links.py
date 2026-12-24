@@ -477,6 +477,17 @@ class TestMarkdownProse:
         body = "See [spec][1]\n\n[1]: https://docs.example.com/a\n[2]: https://docs.example.com/b"
         assert [r.weburl for r in mentions_in(markdown_prose(body))] == ["https://docs.example.com/a"]
 
+    def test_a_label_with_an_escaped_line_break_names_its_definition(self) -> None:
+        body = "[x][a\\\nb]\n\n[a\\\nb]: https://docs.example.com/a"
+        assert [r.weburl for r in mentions_in(markdown_prose(body))] == ["https://docs.example.com/a"]
+
+    def test_a_reference_address_is_read_where_its_link_is(self) -> None:
+        """An early reference link keeps its place in the address budget ahead of later prose addresses."""
+        later = "\n".join(f"https://other.example.com/{i}" for i in range(MAX_LINKED_URLS))
+        body = f"See [spec][1].\n\n[1]: https://docs.example.com/spec\n\n{later}"
+        weburls = [r.weburl for r in mentions_in(markdown_prose(body))]
+        assert weburls[0] == "https://docs.example.com/spec"
+
     @pytest.mark.parametrize("unit", ["[a]: /x\n", "[a][b] ", "[[a]", "https://", " www.a"])
     def test_definitions_references_and_bare_urls_cost_linear_time(self, unit: str) -> None:
         def cost(chars: int) -> float:
@@ -486,6 +497,25 @@ class TestMarkdownProse:
                 started = time.process_time()
                 markdown_prose(body)
                 runs.append(time.process_time() - started)
+            return min(runs)
+
+        quarter = cost(MAX_MARKDOWN_CHARS // 4)
+        assert cost(MAX_MARKDOWN_CHARS) < 10 * quarter + 0.05
+
+    @pytest.mark.parametrize("unit", ["[a]\n\n", "[a][a]\n\n", "[b] [a]\n\n"])
+    def test_a_reference_repeated_in_many_paragraphs_costs_linear_time(self, unit: str) -> None:
+        # The definition comes first so the cut at the limit keeps it; each paragraph is the same inline text, and
+        # a pass over every use of a label once per paragraph grows sixteen-fold from a quarter of the limit.
+        definitions = "[a]: https://docs.example.com/a\n[b]: https://docs.example.com/b\n\n"
+
+        def cost(chars: int) -> float:
+            body = definitions + unit * ((chars - len(definitions)) // len(unit))
+            runs = []
+            for _ in range(3):
+                started = time.process_time()
+                prose = markdown_prose(body)
+                runs.append(time.process_time() - started)
+            assert prose.count("https://docs.example.com/a") == 1
             return min(runs)
 
         quarter = cost(MAX_MARKDOWN_CHARS // 4)

@@ -4,8 +4,18 @@ import { immer } from 'zustand/middleware/immer';
 import { isElectron } from '@/lib/electron';
 import { allowChatDraftWrites, discardAllChatDrafts } from '@/lib/storage/chat-drafts';
 import { allowChatUnreadWrites, discardAllChatUnread } from '@/lib/storage/chat-unread';
-import { clearSessionCache } from '@/lib/api/session-cache';
+import { captureSession, clearSessionCache } from '@/lib/api/session-cache';
+import { createRefreshCycle } from '@/lib/api/refresh-cycle';
+import { createCooldownRetrier } from '@/lib/api/refresh-retry';
 import {
+  isSignInPath,
+  keepReturnToFor,
+  leaveSignedOutPage,
+  rememberExpiredPage,
+} from '@/lib/auth/post-sign-in-return';
+import {
+  abandonSessionRequests,
+  accountOfToken,
   clearLegacyTokens,
   clearSignedInMark,
   endServerSession as endSessionOnServer,
@@ -17,6 +27,7 @@ import {
   rememberRefreshToken,
   requestAccessToken,
   signedInMark,
+  type AccessTokenAnswer,
 } from '@/lib/auth/session-credential';
 import {
   clearElectronLogoutServerState,
@@ -32,12 +43,21 @@ export interface User {
   updated_at?: string;
 }
 
+/**
+ * The restore at page load while the server gives no verdict on the session: `waiting` for the first few seconds,
+ * `slow` once the page should say so, `stopped` when the cycle gave up (it runs again on its own, or on "Try again").
+ * null: nothing is pending. The page is not signed in while this is set, and must not be sent to sign in either.
+ */
+export type SessionCheck = 'waiting' | 'slow' | 'stopped' | null;
+
 interface AuthState {
   /** In memory only (ADR-WEB-02): a reload gets a new one from the session's refresh token. */
   accessToken: string | null;
   user: User | null;
   isAuthenticated: boolean;
+  /** The restore has its verdict (or there was nothing to restore). False for as long as `sessionCheck` is set. */
   isHydrated: boolean;
+  sessionCheck: SessionCheck;
 }
 
 interface AuthActions {
@@ -51,6 +71,8 @@ interface AuthActions {
   setUser: (user: User | null) => void;
   logout: () => void;
   setHydrated: (value: boolean) => void;
+  /** Asks again now, when the restore gave up without a verdict: "Try again", back online, back on the tab. */
+  retrySessionCheck: () => void;
 }
 
 type AuthStore = AuthState & AuthActions;
@@ -60,7 +82,15 @@ const initialState: AuthState = {
   user: null,
   isAuthenticated: false,
   isHydrated: false,
+  sessionCheck: null,
 };
+
+/** A sign-in or a sign-out settles a session the restore was still asking about. */
+function settleSessionCheck(state: AuthState): void {
+  if (state.sessionCheck === null) return;
+  state.sessionCheck = null;
+  state.isHydrated = true;
+}
 
 /**
  * Electron main holds the access token in memory so Local FS keeps syncing;
@@ -84,20 +114,28 @@ export const useAuthStore = create<AuthStore>()(
       setTokens: (accessToken, refreshToken) => {
         allowChatUnreadWrites();
         allowChatDraftWrites();
+        // A refresh still out belongs to whoever was here before.
+        abandonSessionRequests();
+        keepReturnToFor(accountOfToken(accessToken));
         markSignedIn(accessToken);
         persistElectronServerUrlOnLogin();
         set((state) => {
           state.accessToken = accessToken;
           state.isAuthenticated = true;
+          settleSessionCheck(state);
         });
         if (refreshToken) void rememberRefreshToken(refreshToken);
       },
 
       setAccessToken: (accessToken) => {
-        if (accessToken) markSignedIn(accessToken);
+        if (accessToken) {
+          keepReturnToFor(accountOfToken(accessToken));
+          markSignedIn(accessToken);
+        }
         set((state) => {
           state.accessToken = accessToken;
           state.isAuthenticated = !!accessToken;
+          settleSessionCheck(state);
         });
       },
 
@@ -110,13 +148,18 @@ export const useAuthStore = create<AuthStore>()(
         const accessToken = useAuthStore.getState().accessToken;
         clearSignedInMark(accessToken ? markOf(accessToken) : undefined);
         clearLegacyTokens();
+        abandonSessionRequests();
         forgetRefreshToken();
+        // An ended session notes its page after this (rememberExpiredPage).
+        leaveSignedOutPage();
         clearElectronDesktopCredential();
         set((state) => {
           state.accessToken = null;
           state.user = null;
           state.isAuthenticated = false;
+          settleSessionCheck(state);
         });
+        endRestoreWait?.();
         clearSessionCache();
       },
 
@@ -124,6 +167,12 @@ export const useAuthStore = create<AuthStore>()(
         set((state) => {
           state.isHydrated = value;
         }),
+
+      retrySessionCheck: () => {
+        if (useAuthStore.getState().sessionCheck !== 'stopped') return;
+        restoreCooldown.reset();
+        void restoreSession();
+      },
     })),
     { name: 'AuthStore' }
   )
@@ -145,49 +194,144 @@ function legacyAccessTokenUsable(token: string | null): boolean {
  * If the server will not take it but the old access token is still good, the
  * page keeps that one in memory, so nobody is signed out mid-task by the
  * upgrade. The keys stay only when the server could not be reached, to move
- * them on the next load.
+ * them on the next attempt.
  */
-async function migrateLegacyTokens(legacy: { accessToken: string | null; refreshToken: string | null }): Promise<string | null> {
-  const answer = legacy.refreshToken ? await keepRefreshToken(legacy.refreshToken) : null;
-  if (answer?.outcome !== 'unreachable') clearLegacyTokens();
-  if (answer?.outcome === 'issued') return answer.accessToken;
-  return legacyAccessTokenUsable(legacy.accessToken) ? legacy.accessToken : null;
+async function migrateLegacyTokens(legacy: {
+  accessToken: string | null;
+  refreshToken: string | null;
+}): Promise<AccessTokenAnswer> {
+  const answer: AccessTokenAnswer = legacy.refreshToken
+    ? await keepRefreshToken(legacy.refreshToken)
+    : { outcome: 'refused' };
+  if (answer.outcome !== 'unreachable') clearLegacyTokens();
+  if (answer.outcome !== 'issued' && legacy.accessToken && legacyAccessTokenUsable(legacy.accessToken)) {
+    return { outcome: 'issued', accessToken: legacy.accessToken };
+  }
+  return answer;
 }
 
-async function restoreFromCredential(mark: string | null): Promise<string | null> {
-  const answer = await requestAccessToken();
-  if (answer.outcome === 'issued') return answer.accessToken;
-  if (answer.outcome === 'refused') clearSignedInMark(mark);
-  return null;
+const hasLegacyTokens = (legacy: ReturnType<typeof readLegacyTokens>): boolean =>
+  Boolean(legacy.accessToken || legacy.refreshToken);
+
+const hasSessionToRestore = (): boolean =>
+  hasLegacyTokens(readLegacyTokens()) || isElectron() || signedInMark() !== null;
+
+/** One attempt. A throw (for example the cross-tab lock was aborted) is no verdict on the session. */
+async function askForAccessToken(mark: string | null): Promise<AccessTokenAnswer> {
+  try {
+    const legacy = readLegacyTokens();
+    if (hasLegacyTokens(legacy)) return await migrateLegacyTokens(legacy);
+    const answer = await requestAccessToken();
+    // The mark still names this session: the server ended it. Gone or another's: a sign-out or sign-in elsewhere.
+    if (answer.outcome === 'refused' && mark !== null && signedInMark() === mark) {
+      rememberExpiredPage(mark.includes(':') ? mark : null);
+      clearSignedInMark(mark);
+    }
+    return answer;
+  } catch {
+    return { outcome: 'unreachable' };
+  }
+}
+
+/** How long the restore waits behind the plain loader before the page says that it is reconnecting. */
+const RESTORE_QUIET_MS = 5_000;
+
+/** Ends the wait between two attempts early: a sign-out settles the restore at once. */
+let endRestoreWait: (() => void) | null = null;
+
+function waitForNextAttempt(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      endRestoreWait = null;
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    endRestoreWait = done;
+  });
+}
+
+function setSessionCheck(sessionCheck: SessionCheck): void {
+  useAuthStore.setState({ sessionCheck });
+}
+
+// A restore that gave up starts again later, a bounded number of times.
+const restoreCooldown = createCooldownRetrier(() => {
+  void restoreSession();
+});
+
+/**
+ * The session's access token, or null when there is no session to restore, the
+ * server refused it, or no verdict came for the whole cycle (`sessionCheck` is
+ * then `stopped`). No verdict (429, 408, 5xx, offline) is asked again as a
+ * refresh is (refresh-cycle.ts).
+ *
+ * The sign-in pages ask once: they work without a session, and a late answer
+ * must not replace the cookie of the sign-in under way.
+ */
+async function restoreAccessToken(): Promise<string | null> {
+  const startedAt = Date.now();
+  const cycle = createRefreshCycle();
+  const resumed = useAuthStore.getState().sessionCheck === 'stopped';
+  if (resumed) setSessionCheck('slow');
+  const current = captureSession();
+  // Signed out here while no mark names the account (the desktop, an older build's tokens): only this can tell.
+  const signedOutHere = () => signedInMark() === null && !current();
+  for (;;) {
+    if (useAuthStore.getState().isAuthenticated || !hasSessionToRestore() || signedOutHere()) return null;
+    const mark = signedInMark();
+    const answer = await askForAccessToken(mark);
+    // A sign-out in another tab while the refresh was out wins (R48MIGFIX-3): storing its token would mark this
+    // browser signed in as the person who just left. After another account's sign-in the session is theirs: ask again.
+    const markNow = signedInMark();
+    if (mark !== null && markNow !== mark) {
+      if (markNow === null) return null;
+      continue;
+    }
+    if (signedOutHere()) return null;
+    if (answer.outcome === 'issued') return answer.accessToken;
+    if (answer.outcome === 'refused' || isSignInPath(window.location.pathname)) return null;
+
+    const wait = cycle.nextWaitMs(answer);
+    if (wait === null) {
+      setSessionCheck('stopped');
+      restoreCooldown.arm();
+      return null;
+    }
+    const slow = resumed || Date.now() - startedAt + wait > RESTORE_QUIET_MS;
+    setSessionCheck(slow || useAuthStore.getState().sessionCheck === 'slow' ? 'slow' : 'waiting');
+    await waitForNextAttempt(wait);
+  }
 }
 
 let restoring: Promise<void> | null = null;
 
 /**
  * Signs this page in from the session it already has: after a reload, in a new
- * tab, or when another tab signs in. Resolves once `isHydrated` is true;
- * concurrent callers share one attempt. With nothing to restore it finishes at
- * once, without a request.
+ * tab, or when another tab signs in. Resolves with `isHydrated` true, or with
+ * `sessionCheck` `'stopped'` when the server gave no verdict for the whole
+ * retry cycle; concurrent callers share one cycle. With nothing to restore it
+ * finishes at once, without a request.
  */
 export function restoreSession(): Promise<void> {
   if (typeof window === 'undefined') return Promise.resolve();
   if (restoring) return restoring;
-  const legacy = readLegacyTokens();
-  const hasLegacy = Boolean(legacy.accessToken || legacy.refreshToken);
-  const mark = signedInMark();
-  const hasSession = hasLegacy || isElectron() || mark !== null;
-  if (!hasSession) {
+  if (!hasSessionToRestore()) {
+    setSessionCheck(null);
     useAuthStore.getState().setHydrated(true);
     return Promise.resolve();
   }
+  // The first attempt may hang, or wait its turn behind another tab's: the page says so all the same.
+  const quiet = setTimeout(() => {
+    const { isHydrated, sessionCheck } = useAuthStore.getState();
+    if (!isHydrated && sessionCheck !== 'stopped') setSessionCheck('slow');
+  }, RESTORE_QUIET_MS);
   const attempt = (async () => {
     try {
-      const accessToken = hasLegacy ? await migrateLegacyTokens(legacy) : await restoreFromCredential(mark);
-      // Signed in meanwhile (this page or another tab) wins over the restore. So does a sign-out (or another account's
-      // sign-in) in another tab while the refresh was out (R48MIGFIX-3): storing its token would mark this browser
-      // signed in as the person who just left.
-      const signedOutMeanwhile = mark !== null && signedInMark() !== mark;
-      if (accessToken && !signedOutMeanwhile && !useAuthStore.getState().isAuthenticated) {
+      const accessToken = await restoreAccessToken();
+      // A sign-in on this page meanwhile wins over the restore.
+      if (accessToken && !useAuthStore.getState().isAuthenticated) {
+        restoreCooldown.reset();
         allowChatUnreadWrites();
         allowChatDraftWrites();
         useAuthStore.getState().setAccessToken(accessToken);
@@ -195,7 +339,11 @@ export function restoreSession(): Promise<void> {
     } catch {
       // Nothing to restore from: the page shows sign-in.
     } finally {
-      useAuthStore.getState().setHydrated(true);
+      clearTimeout(quiet);
+      if (useAuthStore.getState().sessionCheck !== 'stopped') {
+        setSessionCheck(null);
+        useAuthStore.getState().setHydrated(true);
+      }
     }
   })();
   restoring = attempt;

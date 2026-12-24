@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import ast
 import functools
+import inspect
 from pathlib import Path
 from typing import NamedTuple
 from unittest.mock import AsyncMock, MagicMock
@@ -37,7 +38,9 @@ _ORG_BOUND_USER_IDS = {"created_by"}
 _OPTIONAL_ORG_WRAPPERS = {("utils/user_lookup.py", "get_user_or_503")}
 
 # Every caller below passes the organisation today. The set may grow, never shrink: a caller that stops scoping its
-# lookup fails here even when the organisation is no longer named anywhere else in the function.
+# lookup fails here even when the organisation is no longer named anywhere else in the function. (Two postgres callers left it for
+# ``identity.user_doc_in(tx, org, user_id)``, whose org is a required argument: entity_access.get_entity_access_context and
+# permissions.get_accessible_containers.)
 _SCOPED_LOOKUP_CALLERS = frozenset(
     {
         ('agents/actions/knowledge_graph/ops/scope.py', '_catalog_fallback'),
@@ -135,12 +138,10 @@ _SCOPED_LOOKUP_CALLERS = frozenset(
         ('services/graph_db/neo4j/neo4j_provider.py', 'update_agent_permission'),
         ('services/graph_db/postgres/delete.py', '_refuse_without_delete_role'),
         ('services/graph_db/postgres/delete.py', 'delete_record'),
-        ('services/graph_db/postgres/entity_access.py', 'get_entity_access_context'),
         ('services/graph_db/postgres/identity.py', 'get_app_creator_user'),
         ('services/graph_db/postgres/kb.py', '_kb_writer'),
         ('services/graph_db/postgres/permissions.py', 'check_record_access_with_details'),
         ('services/graph_db/postgres/permissions.py', 'get_accessible_connector_types'),
-        ('services/graph_db/postgres/permissions.py', 'get_accessible_containers'),
         ('services/graph_db/postgres/permissions.py', '_accessible_records'),
         ('services/graph_db/postgres/trash.py', 'reindex_record_group_records'),
         ('services/graph_db/postgres/trash.py', 'reindex_single_record'),
@@ -418,6 +419,7 @@ class TestHandlersAndStoresPassTheOrg:
         )
 
         store = object.__new__(GraphTransactionStore)
+        store.txn = "txn-1"
         store.graph_provider = MagicMock(get_user_by_user_id=AsyncMock(return_value=None))
         await store.get_user_by_user_id(USER_ID, org_id=ORG_B)
         assert store.graph_provider.get_user_by_user_id.await_args.kwargs["org_id"] == ORG_B
@@ -452,12 +454,16 @@ class _UsersByOrg:
     def __init__(self, *orgs: str) -> None:
         self.orgs = orgs or (ORG_B,)
         self.asked: list[str | None] = []
+        self.transactions: list[str | None] = []
 
     def doc(self, org: str) -> dict:
         return {"_key": f"key-{org}", "userId": USER_ID, "orgId": org, "email": f"{org}@test.com"}
 
-    async def __call__(self, user_id: str = "", *, raise_on_error: bool = False, org_id: str | None = None) -> dict | None:
+    async def __call__(
+        self, user_id: str = "", *, raise_on_error: bool = False, org_id: str | None = None, transaction: str | None = None
+    ) -> dict | None:
         self.asked.append(org_id)
+        self.transactions.append(transaction)
         if user_id != USER_ID:
             return None
         org = self.orgs[0] if org_id is None else org_id
@@ -663,6 +669,20 @@ class TestStoresReadTheUserInTheOrgTheyServe:
             creator = await provider.get_app_creator_user("conn-1")
         assert creator is not None
         assert users.asked == [None]   # the bound org (``_mine``), never the empty one
+
+    async def test_an_apps_creator_is_read_on_the_callers_transaction_on_postgres(self) -> None:
+        provider = _provider("postgres")
+        provider.get_document = AsyncMock(return_value={"_key": "conn-1", "createdBy": USER_ID, "orgId": ORG_B})
+        provider.get_user_by_user_id = users = _UsersByOrg(ORG_B)
+        with _bound(ORG_B):
+            creator = await provider.get_app_creator_user("conn-1", transaction="txn-1")
+        assert creator is not None
+        assert users.transactions == ["txn-1"]
+
+    def test_the_user_store_fake_takes_what_the_real_lookup_takes(self) -> None:
+        # @_soft answers a TypeError from a fake that lags the real signature as "no user", so the tests above would pass or fail on it.
+        real = inspect.signature(_provider("postgres").get_user_by_user_id).parameters
+        assert list(inspect.signature(_UsersByOrg()).parameters) == list(real)
 
     @pytest.mark.parametrize(("bound_org", "unknown_user"), [(ORG_B, False), (ORG_A, True)])
     async def test_a_knowledge_base_writer_is_read_in_the_bound_org(self, bound_org, unknown_user) -> None:

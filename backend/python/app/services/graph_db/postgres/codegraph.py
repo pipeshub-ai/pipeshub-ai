@@ -12,7 +12,7 @@ import re
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from app.config.constants.arangodb import CollectionNames, ProgressStatus
+from app.config.constants.arangodb import CollectionNames, ProgressStatus, RecordTypes
 from app.core import org_context
 from app.core.org_context import current_or_system, current_org_id, org_optional
 from app.models.entities import repo_key
@@ -336,15 +336,14 @@ class CodeGraphMixin(PgBase):
         if current_or_system().kind != "system":
             return [None]
         orgs: set[str] = set()
-        for external in (False, True):       # active or not, internal or external, in pages of 1,000
-            after, after_id = "", ""
-            while True:
-                rows = await self._system_read(lambda tx, a=after, i=after_id, x=external: tx.fetch(
-                    "/* pipeshub:graph.system_orgs */ SELECT org_id, node_id FROM graph.system_orgs($1, $2, $3, $4, 1000)", True, x, a, i))
-                orgs.update(r[0] for r in rows)
-                if len(rows) < 1000:
-                    break
-                after, after_id = rows[-1][0], rows[-1][1]
+        after, after_id = "", ""
+        while True:      # active or not, in pages of 1,000; an extracted (external) organization is a node in its org's partition, not an org
+            rows = await self._system_read(lambda tx, a=after, i=after_id: tx.fetch(
+                "/* pipeshub:graph.system_orgs */ SELECT org_id, node_id FROM graph.system_orgs($1, $2, $3, $4, 1000)", True, False, a, i))
+            orgs.update(r[0] for r in rows)
+            if len(rows) < 1000:
+                break
+            after, after_id = rows[-1][0], rows[-1][1]
         return sorted(orgs)
 
     @contextmanager
@@ -444,7 +443,15 @@ class CodeGraphMixin(PgBase):
                                       return_fields: list[str] | None = None, transaction: str | None = None, *, raise_on_error: bool = False) -> list[dict]:
         org = current_org_id()
         keys, vals, ins = _filters(filters)
+        group = _records_by_group(collection, filters, None)
         try:
+            if group is not None and group[2] is not None and transaction is None:
+                docs = await self._records_of_repository("""/* pipeshub:graph.get_nodes_updated_since_in_group */ SELECT p.node_id AS id,
+                      CASE WHEN p.doc->$4 > to_jsonb($5::bigint) AND p.doc->>'orgId' = $6 THEN p.doc END AS kept
+                    FROM graph.records_page_by_group($1, $2, $3) p ORDER BY p.node_id""", group[0], _field(timestamp_field), since, group[2])
+                if docs is not None:
+                    found = [_arango(_doc(doc), collection) for doc in docs]
+                    return [{f: d.get(f) for f in return_fields} for d in found] if return_fields else found
             rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.get_nodes_updated_since */ SELECT n.doc FROM graph.nodes n
                 WHERE n.org_id = $1 AND n.coll = $2 AND n.doc->$3 > to_jsonb($4::bigint)
                 AND NOT EXISTS (SELECT 1 FROM unnest($5::text[], $6::text[]) f(k, v) WHERE n.doc->f.k IS DISTINCT FROM f.v::jsonb)
@@ -725,6 +732,34 @@ class CodeGraphMixin(PgBase):
                                     op="get_edge_rollup_by_file_prefix")
             return []
         return [dict(r) for r in rows]
+
+    async def get_code_file_ids(self, org_id: str, record_group_id: str) -> list[str]:
+        rows = await self._records_of_repository("""/* pipeshub:graph.get_code_file_ids */ SELECT p.node_id AS id,
+              CASE WHEN p.doc->>'recordType' = $4 AND p.doc->>'orgId' = $5 THEN p.node_id END AS kept
+            FROM graph.records_page_by_group($1, $2, $3) p ORDER BY p.node_id""", record_group_id, RecordTypes.CODE_FILE.value, org_id)
+        return await super().get_code_file_ids(org_id, record_group_id) if rows is None else rows
+
+    async def _records_of_repository(self, sql: str, record_group_id: str, *args: Any) -> list | None:  # noqa: ANN401
+        """The non-null ``kept`` of each row of ``sql``, a statement over ``graph.records_page_by_group($1, $2, $3)`` that also answers the row's
+        ``id``: the records of one repository in id order, a page at a time and in one snapshot, read by the index on the group (row-level security
+        hides it from a plain statement, which reads every record of the org). None for what the function refuses: a group id it does not take, or a
+        page that ends at an id over 200 characters."""
+        current_org_id()
+        page = 1000
+
+        async def read(tx: Tx) -> list | None:
+            kept: list = []
+            after = ""
+            while True:
+                rows = await tx.fetch(sql, record_group_id, after, page, *args)
+                kept += [r["kept"] for r in rows if r["kept"] is not None]
+                if len(rows) < page:
+                    return kept
+                after = rows[-1]["id"]
+                if len(after) > 200:
+                    return None
+
+        return await self._db.run(read, isolation="repeatable_read") if 1 <= len(record_group_id) <= 200 else None
 
     async def get_file_paths_for_records(self, org_id: str, record_ids: list[str], transaction: str | None = None, *,
                                          raise_on_error: bool = False) -> dict[str, CodeFileInfo]:

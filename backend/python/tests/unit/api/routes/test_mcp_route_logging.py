@@ -334,7 +334,9 @@ async def test_a_failed_registration_is_misconfigured_unless_the_provider_is_dow
             response = await client.get(f"{BASE}/instances/inst-1/oauth/authorize")
 
     assert response.status_code == 502
-    assert response.json()["detail"].startswith("Dynamic client registration with the OAuth provider failed.")
+    detail = response.json()["detail"]
+    assert detail["reasonCode"] == "dcr_failed"
+    assert detail["message"].startswith("Dynamic client registration with the OAuth provider failed.")
     record, fields = _end(capture)
     assert _loud(capture) == [record] and record.levelno == level
     assert (fields["error_class"], fields["reason"], fields["mcp_server_id"]) == (cls, "dcr_failed", "inst-1")
@@ -695,7 +697,9 @@ async def test_a_refresh_whose_token_endpoint_never_answers_is_a_bad_gateway(cap
         response = await _call(_app(store), "POST", f"{BASE}/instances/inst-1/oauth/refresh")
 
     assert (response.status_code, response.json()) == (
-        502, {"detail": "Failed to refresh the OAuth token. Please try again or reconnect this MCP server."})
+        502, {"detail": {
+            "reasonCode": "unreachable",
+            "message": "Failed to refresh the OAuth token. Please try again or reconnect this MCP server."}})
     record, fields = _end(capture)
     _assert_quiet_lines(capture, record, cls, refreshes=1)
     assert (fields["error_class"], fields["reason"], fields["mcp_server_id"]) == (cls, "unreachable", "inst-1")
@@ -793,7 +797,9 @@ async def test_a_refresh_whose_provider_answers_a_malformed_token_is_a_bad_gatew
         response = await _call(_app(store), "POST", f"{BASE}/instances/inst-1/oauth/refresh")
 
     assert (response.status_code, response.json()) == (
-        502, {"detail": "Failed to refresh the OAuth token. Please try again or reconnect this MCP server."})
+        502, {"detail": {
+            "reasonCode": "auth_expired",
+            "message": "Failed to refresh the OAuth token. Please try again or reconnect this MCP server."}})
     attempt = next(r for r in capture.records if r.getMessage() == "credential_refresh.end")
     assert (attempt.levelno, log_record_fields(attempt)["error_class"], log_record_fields(attempt)["reason"]) == (
         logging.ERROR, "misconfigured", "malformed_token")

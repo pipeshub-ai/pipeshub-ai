@@ -57,6 +57,9 @@ from app.sources.client.notion.notion import (
     NotionRESTClientViaToken,
 )
 from app.sources.external.servicenow.models import TableAPIRecord
+from tests.unit.connectors.sources.microsoft.source_accounts_stub import (
+    stub_source_accounts,
+)
 
 
 async def _send(call: Callable[[], object]) -> object:
@@ -665,7 +668,7 @@ def _directory_conn(connector_cls: type, pages: list[dict], admin: object = None
         return_value=None if isinstance(admin, Exception) else admin,
         side_effect=admin if isinstance(admin, Exception) else None,
     )
-    return _connector(
+    conn = _connector(
         connector_cls,
         config={"credentials": {"auth": {"adminEmail": "admin@corp.com"}}},
         admin_data_source=admin_data_source,
@@ -681,6 +684,7 @@ def _directory_conn(connector_cls: type, pages: list[dict], admin: object = None
         synced_users=[],
         synced_user_emails=set(),
     )
+    return stub_source_accounts(conn)
 
 
 def _row(email: str, uid: str, aliases: list[str] | None = None, hidden: list[str] | None = None) -> dict:
@@ -713,10 +717,12 @@ class TestGoogleWorkspaceListing:
 
     async def test_a_complete_gmail_listing_is_complete(self) -> None:
         conn = _directory_conn(GoogleGmailTeamConnector, [{"users": [_row("alice@corp.com", "1")]}])
+        conn.source_accounts.settle = AsyncMock(wraps=conn.source_accounts.settle)
 
         await GoogleGmailTeamConnector._sync_users(conn)
 
         assert _nobody(conn) is Presence.ABSENT
+        conn.source_accounts.settle.assert_awaited_once()
 
     async def test_a_cut_listing_is_incomplete(self) -> None:
         conn = _directory_conn(
@@ -1297,8 +1303,11 @@ class TestJiraCloudSyncOrder:
         conn.drop_authenticator_link_if_listed = step("drop")
         conn.data_entities_processor = MagicMock(
             get_all_active_users=step("active", active_users), on_new_app_users=step("write"),
+            get_app_user_links=AsyncMock(return_value=[]),
             withdraw_team_app_edge=step("gate"),
         )
+        conn._stored_app_users = []
+        conn._link_app_users = partial(JiraConnector._link_app_users, conn)
         self.listing = _creator_listing("creator@corp.com")
 
         async def fetch(**_: object) -> list:
@@ -1426,14 +1435,22 @@ class TestJiraDataCenterSyncOrder:
         step = _steps(order)
         conn = _connector(
             JiraDataCenterConnector, data_source=MagicMock(), config_service=MagicMock(), _user_listing=None,
-            _user_read_unfinished=False, _listed_user_keys={"key-1"},
+            _user_read_unfinished=False, _listed_user_keys={"key-1"}, _seen_user_keys={"key-1"},
         )
         conn.drop_authenticator_link_if_listed = step("drop")
         conn._read_own_account = step("own", ("admin@corp.com", "key-admin"))
         conn._read_server_version = step("version")
         conn.data_entities_processor = MagicMock(
             get_all_active_users=step("active", active_users), on_new_app_users=step("write"),
+            get_app_user_links=AsyncMock(return_value=[]),
         )
+        conn._stored_app_users = []
+        conn._link_app_users = partial(JiraDataCenterConnector._link_app_users, conn)
+        conn._without_unproven_handovers = partial(JiraDataCenterConnector._without_unproven_handovers, conn)
+        conn._handovers = partial(JiraDataCenterConnector._handovers, conn)
+        conn._by_address = JiraDataCenterConnector._by_address
+        conn._user_read_complete = partial(JiraDataCenterConnector._user_read_complete, conn)
+        conn._left_addresses = partial(JiraDataCenterConnector._left_addresses, conn)
         self.listing = _creator_listing("creator@corp.com")
 
         async def fetch() -> list:
@@ -1670,6 +1687,7 @@ class TestConfluenceCloudUserListing:
             ConfluenceConnector, _held_back_users=[], _user_listing=None,
             _account_statuses_known=True, _inactive_account_ids=inactive or set(),
         )
+        conn.data_entities_processor = MagicMock(get_app_user_links=AsyncMock(return_value=[]))
         conn._get_fresh_datasource = AsyncMock(return_value=datasource)
         conn._read_site_listing = partial(ConfluenceConnector._read_site_listing, conn)
         conn._note_problem = MagicMock()
@@ -1970,6 +1988,7 @@ class TestConfluenceDataCenterUserListing:
         conn._get_fresh_datasource = AsyncMock(return_value=datasource)
         conn.data_entities_processor = MagicMock(
             on_new_app_users=AsyncMock(), migrate_group_to_user_by_external_id=AsyncMock(),
+            get_app_user_links=AsyncMock(return_value=[]),
         )
         conn._transform_to_app_user = lambda data: SimpleNamespace(
             source_user_id=data["userKey"], email=data["email"],

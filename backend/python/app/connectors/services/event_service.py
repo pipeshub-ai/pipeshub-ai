@@ -22,7 +22,9 @@ from app.config.constants.arangodb import (
 )
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
+    connector_sync_lock,
     dispose_connector,
+    init_connector,
 )
 from app.connectors.core.base.connector.instance_lock import connector_init_lock
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
@@ -136,7 +138,7 @@ def _message_timestamp_ms(payload: dict[str, Any]) -> int | None:
 
 
 def _running_here(connector_id: str) -> bool:
-    """Is a sync for this connector running in *this* process?
+    """Is a sync for this connector running in *this* process, or a job that holds its sync lock (linking a new user)?
 
     Deliberately the local question, and deliberately synchronous: its callers
     are protecting an in-process object (a connector's HTTP sessions) from being
@@ -145,7 +147,9 @@ def _running_here(connector_id: str) -> bool:
     something they are not asking.
     """
     coordinator = get_coordinator()
-    return coordinator is not None and coordinator.is_running_here(connector_id)
+    return connector_sync_lock(connector_id).locked() or (
+        coordinator is not None and coordinator.is_running_here(connector_id)
+    )
 
 
 def _is_folder(record: object) -> bool:
@@ -322,6 +326,14 @@ class ConnectorCacheMarks(Protocol):
     async def write_delete_marks(self, org_id: str, connector_id: str) -> None: ...
 
     async def clear_delete_marks(self, org_id: str, connector_id: str) -> None: ...
+
+
+def _same_source_version(read: object, stored: object) -> bool:
+    """Whether ``stored`` is still the version of the record a batch read: only a connector's write changes these."""
+    return all(
+        getattr(read, field, None) == getattr(stored, field, None)
+        for field in ("version", "external_revision_id", "source_updated_at")
+    )
 
 
 class EventService:
@@ -755,10 +767,11 @@ class EventService:
                 self.logger.error(f"Failed to create {connector_name} connector")
                 return False
 
-            is_initialized = await connector.init()
+            is_initialized = await init_connector(connector)
 
             if not is_initialized:
-                self.logger.error(f"Failed to initialize {connector_name} connector (init returned False). Not storing in container.")
+                # The connector logged why; a refused setup is the customer's to fix.
+                self.logger.warning(f"Failed to initialize {connector_name} connector (init returned False). Not storing in container.")
                 await self._dispose_unstored(connector_name, connector)
                 return False
 
@@ -1762,7 +1775,7 @@ class EventService:
                 after_key = last_id
                 continue
 
-            self.logger.info(f"Processing batch of {len(records)} records (after_key: {after_key})")
+            self.logger.debug(f"Processing batch of {len(records)} records (after_key: {after_key})")
 
             # Advance the cursor from the last row of the batch, before doing any
             # work: a record that fails and flips back into the filter must not be
@@ -1825,7 +1838,7 @@ class EventService:
                     if not stamp.tripped:
                         batch_error = error
             if stamp.tripped:
-                self.logger.info(f"A sync of {connector_id} ran during this reindex batch; its newer writes stand over the batch's")
+                self.logger.debug(f"A sync of {connector_id} ran during this reindex batch; its newer writes stand over the batch's")
             elif batch_error is not None:
                 # One batch that fails (a source call, a lookup the connector makes) must not leave every later batch
                 # unvisited. Its records still NOT_STARTED are reindexed as stored, and the run still ends as failed.
@@ -1866,11 +1879,16 @@ class EventService:
         self, connector: BaseConnector, records: list[Record], withheld: set[str],
     ) -> int:
         """Reindex, as stored, the batch's records that are still NOT_STARTED (the connector stopped before publishing
-        them), except those the connector withheld on purpose. Returns how many events reached the broker."""
-        stored = await self.graph_provider.get_typed_records_batch(
-            [r.id for r in records if r.id not in withheld], raise_on_error=True,
-        )
-        left = [r for r in stored.values() if r is not None and r.indexing_status == ProgressStatus.NOT_STARTED.value]
+        them), except those the connector withheld on purpose and still stored as the batch read them: a sync that
+        wrote a newer version of a withheld record since is pending work of its own. Returns how many events reached
+        the broker."""
+        snapshot = {r.id: r for r in records}
+        stored = await self.graph_provider.get_typed_records_batch([r.id for r in records], raise_on_error=True)
+        left = [
+            r for r in stored.values()
+            if r is not None and r.indexing_status == ProgressStatus.NOT_STARTED.value
+            and not (r.id in withheld and _same_source_version(snapshot.get(r.id), r))
+        ]
         if not left:
             return 0
         return len(await connector.data_entities_processor.reindex_existing_records(left))
@@ -1922,7 +1940,7 @@ class EventService:
                 ended.add(record_id)
         kept = running - ended
         if kept:
-            self.logger.info("Kept the Force reindex request of %d record(s) that are running; each is refreshed when its run ends", len(kept))
+            self.logger.debug("Kept the Force reindex request of %d record(s) that are running; each is refreshed when its run ends", len(kept))
         return [r for r in records if r.id not in kept], len(kept)
 
     async def _rerun_stage_by_state(
@@ -1970,7 +1988,7 @@ class EventService:
                     records = [r for r in records if r.id in allowed]
                 records = await _records_in_scope(self.graph_provider, connector, connector_id, records, self.logger)
                 if records:
-                    self.logger.info(
+                    self.logger.debug(
                         f"Re-running {stages} for {len(records)} records ({stage} {status}, after {after_key})"
                     )
                     await connector.data_entities_processor.reindex_existing_records(

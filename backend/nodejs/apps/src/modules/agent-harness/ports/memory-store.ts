@@ -20,6 +20,12 @@ export interface MemoryFilter {
   limit: number;
 }
 
+/** A page of `citing`. */
+export interface CitingPage {
+  limit: number;
+  after?: string;
+}
+
 export interface MemoryChange {
   content?: string;
   origin?: MemoryOrigin;
@@ -38,6 +44,18 @@ export interface PendingRun {
   runId: string;
 }
 
+/** How the sweeper shares one batch between orgs (`pendingRuns`). */
+export interface PendingRunsOptions {
+  /** At most this many runs of any one org, its oldest first, so one org's backlog cannot fill the batch. */
+  perOrg?: number;
+  /** Orgs left out (the sweeper is backing off them). */
+  skipOrgs?: readonly string[];
+  /** Runs left out (the sweeper already looked at them in this tick). */
+  skipRuns?: readonly PendingRun[];
+  /** People whose runs are left out, each in their org (the sweeper is backing off them). */
+  skipOwners?: readonly { orgId: string; ownerId: string }[];
+}
+
 /**
  * Governed memories, one document per memory. Every method but
  * `pendingRuns` (the sweeper's, across orgs) is scoped by org; none reads
@@ -50,6 +68,16 @@ export interface MemoryStore {
   ): Promise<{ memory: MemoryEntry; created: boolean }>;
   get(orgId: string, memoryId: string): Promise<MemoryEntry | null>;
   byIds(orgId: string, memoryIds: readonly string[]): Promise<MemoryEntry[]>;
+  /**
+   * The org's memories whose citations name `recordId`, by id, after `page.after` when given, at most `page.limit`
+   * (clamped to `MAX_CITING_MEMORIES`; none for a limit below 1): memory's own reverse index, so a record's change
+   * reaches the memories resting on it without reading any other store. Page on with the last id answered.
+   */
+  citing(
+    orgId: string,
+    recordId: string,
+    page: CitingPage,
+  ): Promise<MemoryEntry[]>;
   /** Newest first (ties by id), at most `filter.limit`. */
   list(orgId: string, filter: MemoryFilter): Promise<MemoryEntry[]>;
   /**
@@ -81,8 +109,13 @@ export interface MemoryStore {
   /**
    * Runs with proposals still pending that were made before `before`,
    * oldest proposal first, at most `limit`: where a settlement was missed.
+   * `options` caps the runs of each org and leaves orgs out.
    */
-  pendingRuns(before: number, limit: number): Promise<PendingRun[]>;
+  pendingRuns(
+    before: number,
+    limit: number,
+    options?: PendingRunsOptions,
+  ): Promise<PendingRun[]>;
   /**
    * ADR-MEM-03 D4: remembers that a person deleted a memory, without its words (idempotent). Tombstones are never
    * memories: no list, count or recall reads them. They go with the person's, the session's and the org's erasure.

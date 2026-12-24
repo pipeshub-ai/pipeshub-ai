@@ -29,6 +29,7 @@ from app.connectors.sources.microsoft.outlook.connector import (
     OutlookUserListing,
 )
 from tests.support.data_store import runs_in_its_transaction
+from tests.support.log_capture import logged_line
 from tests.unit.connectors.sources.microsoft.source_accounts_stub import (
     stub_source_accounts,
 )
@@ -695,26 +696,30 @@ class TestGetGroupMembers:
         member.display_name = "Alice"
         member.id = "m1"
 
-        mock_data = MagicMock()
-        mock_data.value = [member]
-        mock_data.odata_next_link = None
+        first, second = MagicMock(), MagicMock()
+        first.value, first.odata_next_link = [member], "https://graph/next"
+        second.value, second.odata_next_link = [member], None
 
         connector.external_users_client = MagicMock()
-        connector.external_users_client.groups_list_transitive_members = AsyncMock(
-            return_value=_make_graph_response(success=True, data=mock_data)
-        )
+        builder = connector.external_users_client.client.groups.by_group_id.return_value.transitive_members
+        builder.get = AsyncMock(return_value=first)
+        builder.with_url.return_value.get = AsyncMock(return_value=second)
 
         members = await connector._get_group_members("g1")
-        assert len(members) == 1
+        assert len(members) == 2
+        builder.with_url.assert_called_once_with("https://graph/next")
 
     @pytest.mark.asyncio
-    async def test_api_failure_raises(self) -> None:
+    async def test_api_failure_raises_microsofts_error(self) -> None:
+        from msgraph.generated.models.o_data_errors.o_data_error import ODataError
+
         connector = _make_connector()
         connector.external_users_client = MagicMock()
-        connector.external_users_client.groups_list_transitive_members = AsyncMock(
-            return_value=_make_graph_response(success=False, error="Forbidden")
-        )
-        with pytest.raises(Exception, match="Forbidden"):
+        refusal = ODataError()
+        refusal.response_status_code = 403
+        builder = connector.external_users_client.client.groups.by_group_id.return_value.transitive_members
+        builder.get = AsyncMock(side_effect=refusal)
+        with pytest.raises(ODataError):
             await connector._get_group_members("g1")
 
 
@@ -1864,8 +1869,10 @@ class TestProcessSingleEmailWithFolder:
         assert result.record.record_name == "Test Subject"
 
     @pytest.mark.asyncio
-    async def test_existing_email_content_changed(self):
+    async def test_existing_email_content_changed(self, caplog) -> None:
         connector = _make_connector()
+        connector.logger = logging.getLogger("test.outlook.mail_lines")
+        caplog.set_level(logging.DEBUG, logger="test.outlook.mail_lines")
         connector.external_outlook_client = MagicMock()
         connector.indexing_filters = MagicMock()
         connector.indexing_filters.is_enabled = MagicMock(return_value=True)
@@ -1903,6 +1910,8 @@ class TestProcessSingleEmailWithFolder:
         assert result is not None
         assert result.is_updated is True
         assert result.content_changed is True
+        logged_line(caplog.records, logging.DEBUG, "Email m2 content changed")
+        assert not [r for r in caplog.records if r.levelno == logging.INFO and "m2" in r.getMessage()]
 
     @pytest.mark.asyncio
     async def test_existing_email_moved_to_different_folder(self):

@@ -299,7 +299,7 @@ def _link_label_open(state: StateInline, silent: bool) -> bool:  # noqa: FBT001 
 
 
 # A link label: at most 999 characters and no unescaped bracket (CommonMark).
-_REFERENCE_LABEL = re.compile(r"(?:[^\[\]\\]|\\.){0,999}+")
+_REFERENCE_LABEL = re.compile(r"(?:[^\[\]\\]|\\.){0,999}+", re.DOTALL)
 
 
 def _reference_end(state: StateInline, start: int, pos: int) -> int | None:
@@ -326,7 +326,9 @@ def _used_reference(state: StateInline, key: str, after: int) -> int | None:
     uses are rendered, so markdown_prose keeps no other."""
     if key not in state.env["references"]:
         return None
-    state.env.setdefault("_used_references", set()).add(key)
+    # Keyed by the inline text that uses it, so markdown_prose puts the address where the link is, in reading order.
+    # A dict keeps first-use order and holds each key once: a label used thousands of times stores one entry.
+    state.env.setdefault("_used_references", {}).setdefault(state.src, {})[key] = None
     return after
 
 
@@ -547,17 +549,26 @@ def markdown_prose(text: str) -> str:
     # Line endings as the parser reads them before the cut, so a "\r\n" body keeps as much text as a "\n" one.
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     env: dict[str, object] = {}
-    for token in _MARKDOWN.parse(text[:MAX_MARKDOWN_CHARS], env):
+    tokens = _MARKDOWN.parse(text[:MAX_MARKDOWN_CHARS], env)
+    # A reference definition renders as nothing, but the links that use it point at its address: it is placed right
+    # after the text of the first link that uses it, so it is read in the same order as an inline link would be.
+    references = env.get("references")
+    references = references if isinstance(references, dict) else {}
+    used = env.get("_used_references")
+    used = used if isinstance(used, dict) else {}
+    placed: set[str] = set()
+    for token in tokens:
         if token.type == "inline":
             parts.append(_inline_prose(token.children or []))
+            # Identical inline texts use the same definitions, all placed after the first of them, so each text's
+            # keys are read once rather than once per repeat of the paragraph.
+            for key in used.pop(token.content, ()):
+                ref = references.get(key)
+                if key not in placed and isinstance(ref, dict) and ref.get("href"):
+                    placed.add(key)
+                    parts.append(ref["href"])
         elif token.type == "html_block":
             parts.append(_without_comments(token.content))
-    # A reference definition renders as nothing, but the links that use it point at its address.
-    references = env.get("references")
-    used = env.get("_used_references") or set()
-    if isinstance(references, dict):
-        parts.extend(ref["href"] for key, ref in references.items()
-                     if key in used and isinstance(ref, dict) and ref.get("href"))
     return "\n".join(parts)
 
 

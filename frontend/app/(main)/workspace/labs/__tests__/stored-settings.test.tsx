@@ -116,6 +116,7 @@ vi.mock('react-i18next', async () => {
 });
 
 vi.mock('../api', () => ({
+  MAX_FILE_SIZE_LIMIT_MB: 1024,
   bytesToMb: (bytes: number) => Math.round(bytes / (1024 * 1024)),
   mbToBytes: (mb: number) => mb * 1024 * 1024,
   LabsApi: {

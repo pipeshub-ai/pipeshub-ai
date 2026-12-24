@@ -427,6 +427,26 @@ def test_a_lookup_of_graph_0004_returns_what_the_plain_statement_returned_for_th
                 assert c.execute(f"SELECT count(*) FROM graph.{fn}({', '.join(['%s'] * pred.count('%s'))})", args).fetchone()[0] == 0
 
 
+def test_the_batched_record_lookup_of_graph_0044_returns_what_the_one_id_lookup_returns_for_each_id(rdb):
+    cluster, name = rdb
+    with connect(cluster, name) as c:
+        _seed_lookups(c)
+        for org in (A, B):
+            as_role(c, "pipeshub_connectors", org)
+            for conn, ids in (("app1", ["e1", "e2", "nope"]), ("app2", ["e1", "e1"]), ("app1", []), ("app1", ["only-a"])):
+                each = sorted((x, r[0]) for x in dict.fromkeys(ids) for r in c.execute("SELECT node_id FROM graph.record_by_external(%s, %s)", (conn, x)))
+                batched = sorted(tuple(r) for r in c.execute("SELECT external_id, node_id FROM graph.records_by_external_ids(%s, %s)", (conn, ids)))
+                assert batched == each, (org, conn, ids, batched, each)
+        as_role(c, "pipeshub_connectors", A)
+        assert sorted(r[0] for r in c.execute("SELECT node_id FROM graph.records_by_external_ids('app1', ARRAY['e1'])")) == ["r0", "rdel"]
+        for org in ("", "c" * 24):     # no org, or an org with no rows: nothing
+            as_role(c, "pipeshub_connectors", org)
+            assert c.execute("SELECT count(*) FROM graph.records_by_external_ids('app1', ARRAY['e1'])").fetchone()[0] == 0
+        as_role(c, "pipeshub_connectors", A)
+        with pytest.raises(psycopg.errors.InvalidParameterValue):
+            c.execute("SELECT * FROM graph.records_by_external_ids('app1', %s)", ([f"e{i}" for i in range(1001)],))
+
+
 def test_the_virtual_record_lookup_returns_the_records_of_the_org_that_hold_a_virtual_record_id(rdb):
     cluster, name = rdb
     docs = {"a1": {"virtualRecordId": "v1", "orgId": A}, "a2": {"virtualRecordId": "v1", "orgId": A, "isDeleted": True}, "a3": {"virtualRecordId": "v2", "orgId": A},
@@ -1656,9 +1676,9 @@ ONLINE = ("nodes_record_ticket_url", "nodes_record_pending_vrid", "nodes_record_
           "nodes_record_waiting", "nodes_record_waiting_due", "nodes_record_waiting_deferral", "nodes_record_waiting_upload",
           "nodes_record_classify_owed_due", "nodes_record_entities_owed_due", "nodes_stage_followers_due",
           "nodes_record_extraction_queued", "nodes_record_extraction_deferred",
-          "nodes_source_account_email", "nodes_source_account_connector", "nodes_record_change",
+          "nodes_source_account_email", "nodes_source_account_connector", "nodes_record_change", "nodes_record_md5", "nodes_record_ext_revision", "nodes_record_group_page",
           "nodes_link_state_owed", "nodes_link_key_owed")
-ONLINE_EDGES = ("edges_external_by_holder", "edges_external_by_app", "edges_app_by_grantee", "edges_by_record_group")      # graph_0026, graph_0033 and graph_0042, on graph.edges, which holds no rows here
+ONLINE_EDGES = ("edges_external_by_holder", "edges_external_by_app", "edges_app_by_grantee", "edges_by_record_group", "edges_group_parent")      # graph_0026, graph_0033, graph_0042 and graph_0043, on graph.edges, which holds no rows here
 RETIRED_EDGES = ("edges_app_by_holder",)      # graph_0032 builds it, graph_0033 retires it
 RETIRED = ("nodes_block_record", "nodes_block_name")
 _DDL = re.compile(r"^(CREATE (UNIQUE )?INDEX|DROP INDEX|ALTER INDEX|REINDEX)\b", re.I)
@@ -1669,7 +1689,7 @@ def _populate(c, n: int = 3000) -> str:
     as_role(c, "pipeshub_connectors", A)
     c.execute("INSERT INTO graph.nodes SELECT %s, 'records', 'r' || i, jsonb_build_object('orgId', %s::text, 'recordType', 'TICKET', "
               "'webUrl', 'https://s.atlassian.net/browse/K-' || i, 'pendingVirtualRecordId', 'v' || i, 'refreshIntentId', 'ri' || i, "
-              "'connectorId', 'c1', 'updatedAtTimestamp', i) "
+              "'connectorId', 'c1', 'updatedAtTimestamp', i, 'md5Checksum', 'm' || i, 'externalRevisionId', 'rev' || i) "
               "FROM generate_series(1, %s) i", (A, A, n))
     c.execute("INSERT INTO graph.nodes SELECT %s, 'blocks', 'b' || i, jsonb_build_object('orgId', %s::text, 'recordId', 'r' || i, 'connectorId', 'c1', "
               "'nameFolded', 'n' || i) FROM generate_series(1, %s) i", (A, A, n))

@@ -8,6 +8,7 @@ handling connection pooling, transaction management, and query execution.
 import asyncio
 import logging
 import math
+import os
 import random
 import re
 import threading
@@ -46,7 +47,9 @@ from app.services.graph_db.neo4j.pool_wait import time_pool_acquires
 from app.services.resource_governor.feedback import get_default_downstream_feedback
 from app.utils import error_class, graph_call_metrics
 from app.utils.db_query_log import note_server_ms, query_logged
+from app.utils.error_class import error_text
 from app.utils.logging_fields import log_event
+from app.utils.store_tls import env_flag, store_ssl_context
 from harness_core.deadline import CONNECT_TIMEOUT_S, bounded_read
 
 if TYPE_CHECKING:
@@ -254,6 +257,23 @@ def _notice_code(status: Any) -> str:  # noqa: ANN401
     return _HINT_NOTICE if status.classification == NotificationClassification.HINT else status.gql_status
 
 
+def neo4j_tls_options(uri: str, env: "dict[str, str] | os._Environ[str]" = os.environ) -> dict[str, Any]:
+    """Driver options for NEO4J_TLS_ENABLED / NEO4J_TLS_CA_PATH / NEO4J_TLS_REJECT_UNAUTHORIZED.
+
+    A ``+s`` or ``+ssc`` URI already turns TLS on with the system trust store, and the driver refuses an SSL context
+    alongside one, so a private CA needs a plain ``bolt://`` or ``neo4j://`` URI with these variables.
+    """
+    if not env_flag(env, "NEO4J_TLS_ENABLED", default=False):
+        return {}
+    scheme = uri.split("://", 1)[0].lower()
+    if "+" in scheme:
+        raise ValueError(
+            f"NEO4J_TLS_ENABLED=true with a {scheme}:// URI: use bolt:// or neo4j:// and let NEO4J_TLS_CA_PATH name the CA"
+        )
+    verify = env_flag(env, "NEO4J_TLS_REJECT_UNAUTHORIZED", default=True)
+    return {"encrypted": True, "ssl_context": store_ssl_context(env.get("NEO4J_TLS_CA_PATH") or None, verify=verify)}
+
+
 class Neo4jClient:
     """Async client wrapper for Neo4j driver"""
 
@@ -312,6 +332,8 @@ class Neo4jClient:
         # Assign logger first before using it
         self.logger = logger
         self.uri = uri
+        # Built here so a TLS misconfiguration fails the start, not every connect with a logged retry.
+        self._tls_options = neo4j_tls_options(uri)
         self.username = username
         self.password = password
         self.database = database
@@ -363,6 +385,15 @@ class Neo4jClient:
         # Log connection details
         self.logger.info(f"Connecting to Neo4j at {uri}, database {database}")
 
+
+    async def server_started_at(self) -> int | None:
+        """When the server process started (epoch ms), to tell a restart: the driver reconnects an idle pool to a
+        restarted server in place, so no connect shows it. ``SHOW DATABASES``' ``lastStartTime`` survives a restart."""
+        rows = await self.execute_query(
+            'CALL dbms.queryJmx("java.lang:type=Runtime") YIELD attributes RETURN attributes.StartTime.value AS started',
+            parameters={},
+        )
+        return rows[0].get("started") if rows else None
 
     @staticmethod
     def _current_loop() -> Any:
@@ -451,6 +482,7 @@ class Neo4jClient:
             driver = AsyncGraphDatabase.driver(
                 self.uri,
                 auth=(self.username, self.password),
+                **self._tls_options,
                 keep_alive=True,
                 max_connection_lifetime=self._max_connection_lifetime,
                 max_connection_pool_size=self._max_connection_pool_size,
@@ -589,7 +621,7 @@ class Neo4jClient:
                 await resource.close()
             return True
         except Exception as e:
-            self.logger.warning("Error closing %s: %s", what, e)
+            self.logger.warning("Error closing %s: %s", what, error_text(e))
             return False
 
     def _close_could_be_retried(self, owner: Any) -> bool:
@@ -838,7 +870,7 @@ class Neo4jClient:
                     # lost connection) cannot be rolled back and needs no
                     # rollback; the session close below still releases the
                     # pooled connection either way.
-                    self.logger.warning("Neo4j rollback of %s raised: %s", txn_id, e)
+                    self.logger.warning("Neo4j rollback of %s raised: %s", txn_id, error_text(e))
             await session.close()
             self.logger.debug(f"Aborted Neo4j transaction: {txn_id}")
         finally:

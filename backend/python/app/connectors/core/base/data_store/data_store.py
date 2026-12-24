@@ -1,5 +1,5 @@
 from abc import ABC, abstractmethod
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from logging import Logger
 from typing import Any, AsyncContextManager, Optional
 
@@ -568,6 +568,14 @@ class BaseDataStore(ABC):
         ``to_collections`` with ``edges``, atomically; see
         ``IGraphDBProvider.replace_record_entity_relations``."""
         pass
+
+    async def replace_records_entity_relations(
+        self, edges_by_record: Mapping[str, list[dict]], to_collections: list[str], origin: str,
+        *, keep_edge_types: Collection[str] = (),
+    ) -> None:
+        """``replace_record_entity_relations`` for each record; see ``IGraphDBProvider.replace_records_entity_relations``."""
+        for record_id, edges in edges_by_record.items():
+            await self.replace_record_entity_relations(record_id, to_collections, origin, edges, keep_edge_types=keep_edge_types)
 
     @abstractmethod
     async def ensure_team_app_edge(self, connector_id: str, org_id: str) -> None:
