@@ -300,19 +300,25 @@ async def test_declare_does_not_refuse_a_running_process(owner, started) -> None
 
 async def test_the_services_read_the_store_through_the_function_and_cannot_change_it(owner) -> None:
     svc = await asyncpg.connect(URL)
-    await svc.execute(f"SET ROLE pipeshub_{SERVICE}")              # the login holds nothing until it acts as its service role
+
+    async def as_service(sql: str) -> object:
+        # The login holds nothing until it acts as its service role. SET LOCAL in a transaction of its own, as the runtime's units
+        # do: a session-level SET ROLE does not survive a transaction pooler, which may run the next statement on another session.
+        async with svc.transaction():
+            await svc.execute(f"SET LOCAL ROLE pipeshub_{SERVICE}")
+            return await svc.fetchval(sql)
     try:
         await owner.execute("UPDATE platform.deployment_profile SET profile = profile - 'stores'")
-        assert await svc.fetchval("SELECT platform.profile_store('graph')") is None
+        assert await as_service("SELECT platform.profile_store('graph')") is None
         await owner.fetchval("SELECT platform.declare_profile_store($1, 'graph', 'neo4j')", await epoch(owner))
-        assert await svc.fetchval("SELECT platform.profile_store('graph')") == "neo4j"
+        assert await as_service("SELECT platform.profile_store('graph')") == "neo4j"
         with pytest.raises(asyncpg.InvalidParameterValueError):
-            await svc.fetchval("SELECT platform.profile_store('kv')")
+            await as_service("SELECT platform.profile_store('kv')")
         with pytest.raises(asyncpg.InsufficientPrivilegeError):
-            await svc.fetchval("SELECT profile FROM platform.deployment_profile")
+            await as_service("SELECT profile FROM platform.deployment_profile")
         for fn in ("declare_profile_store", "switch_profile_store"):
             with pytest.raises(asyncpg.InsufficientPrivilegeError):
-                await svc.fetchval(f"SELECT platform.{fn}(1, 'graph', 'postgres')")
+                await as_service(f"SELECT platform.{fn}(1, 'graph', 'postgres')")
     finally:
         await svc.close()
 
