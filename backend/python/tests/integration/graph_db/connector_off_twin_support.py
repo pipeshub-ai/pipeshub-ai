@@ -711,15 +711,34 @@ async def check_a_sign_in_between_the_scan_read_and_its_finish_stops_nothing(wor
     scanner._notify_switched_off.assert_not_awaited()
 
 
-async def check_two_scanners_finish_an_unfinished_switch_off_once(world: World, *, bus: bool) -> None:
-    """Two processes scan the same unfinished switch-off at once, and scan again while the consumer has not run (bus up: a stand-in
-    that publishes and writes nothing). Only the scanner whose write turned the connector off publishes and tells its owner."""
+async def check_a_lagging_consumer_hears_one_switch_off(world: World, *, scans: int = 3) -> None:
+    """Bus up, but its consumer has not applied appDisabled yet (lag, or the consumer down). Scan after scan finds the same switch-off:
+    the first finish turns the connector off, so it is published and its owner told once, not once per scan."""
+    from unittest.mock import AsyncMock, patch
+
+    app, apps = world.apps["off"], CollectionNames.APPS.value
+    await world.set_off(_unfinished(world))
+    scanner = _striking_service(world.graph)
+    scanner._send_app_disabled_event = AsyncMock(return_value=True)  # taken by the bus, applied by no one
+    scanner._filter_authenticated_oauth_connectors = AsyncMock(return_value=[])
+    with patch("app.connectors.core.base.token_service.token_refresh_service.notify_connector_permissions_changed", new_callable=AsyncMock):
+        for _ in range(scans):
+            await scanner._refresh_org_tokens(world.org)
+    stored = await world.graph.get_document(app, apps)
+    assert (stored.get("isAuthenticated"), stored.get("isActive")) == (False, False) and stored.get(REVOKED) is not None, stored
+    assert (scanner._send_app_disabled_event.await_count, scanner._notify_switched_off.await_count) == (1, 1)
+
+
+async def check_two_scanners_finish_an_unfinished_switch_off_once(world: World, *, bus: bool, graph_b: Any = None) -> None:  # noqa: ANN401
+    """Two processes (``graph_b``: the second one's own connection to the store) scan the same unfinished switch-off at once, and scan
+    again while the consumer has not run (bus up: a stand-in that publishes and writes nothing). Only the scanner whose write turned
+    the connector off publishes and tells its owner."""
     import asyncio
     from unittest.mock import AsyncMock, patch
 
     app, apps = world.apps["off"], CollectionNames.APPS.value
     await world.set_off(_unfinished(world))
-    scanners = [_striking_service(world.graph), _striking_service(world.graph)]
+    scanners = [_striking_service(world.graph), _striking_service(graph_b if graph_b is not None else world.graph)]
     for scanner in scanners:
         scanner._send_app_disabled_event = AsyncMock(return_value=bus)
         scanner._filter_authenticated_oauth_connectors = AsyncMock(return_value=[])

@@ -7,7 +7,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import uuid
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -18,6 +18,7 @@ from tests.integration.graph_db.connector_off_twin_support import (
     check_a_failed_mark_sends_no_app_disabled_event,
     check_a_failed_revoked_mark_is_struck_again,
     check_a_failed_take_back_is_retried_by_the_scan,
+    check_a_lagging_consumer_hears_one_switch_off,
     check_a_retried_on_clears_only_after_a_recorded_handoff,
     check_a_reverted_off_restores_a_handoff_only_for_the_state_it_read,
     check_a_sign_in_before_the_direct_write_leaves_it_on_and_tells_no_one,
@@ -51,17 +52,21 @@ async def arm_world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPa
 
     log = logging.getLogger("connector-off-twin-it")
     async with contextlib.AsyncExitStack() as cleanup:
-        try:
-            graph = await (connect_neo4j(log, monkeypatch) if request.param == "neo4j" else connect_arango(log, "connector_off_twin_it"))
-        except Exception as exc:
-            backend_unavailable(request.param, exc)
-        if (disconnect := getattr(graph, "disconnect", None)) is not None:
-            cleanup.push_async_callback(disconnect)
+        async def connect() -> Any:  # noqa: ANN401
+            try:
+                graph = await (connect_neo4j(log, monkeypatch) if request.param == "neo4j" else connect_arango(log, "connector_off_twin_it"))
+            except Exception as exc:
+                backend_unavailable(request.param, exc)
+            if (disconnect := getattr(graph, "disconnect", None)) is not None:
+                cleanup.push_async_callback(disconnect)
+            return graph
+        graph = await connect()
 
         async def build(arm: str) -> World:
             w = World(graph, f"org-off-{uuid.uuid4().hex[:10]}", arm)
             await w.seed(cleanup)
             return w
+        build.connect = connect  # type: ignore[attr-defined]  # a second process's own connection to the same store
         yield build
 
 
@@ -144,6 +149,10 @@ async def test_a_sign_in_between_the_scan_read_and_its_finish_stops_nothing(worl
     await check_a_sign_in_between_the_scan_read_and_its_finish_stops_nothing(world)
 
 
+async def test_a_lagging_consumer_hears_one_switch_off(world: World) -> None:
+    await check_a_lagging_consumer_hears_one_switch_off(world)
+
+
 @pytest.mark.parametrize("bus", [True, False])
-async def test_two_scanners_finish_an_unfinished_switch_off_once(world: World, bus: bool) -> None:
-    await check_two_scanners_finish_an_unfinished_switch_off_once(world, bus=bus)
+async def test_two_scanners_finish_an_unfinished_switch_off_once(arm_world: Callable[[str], Awaitable[World]], world: World, bus: bool) -> None:
+    await check_two_scanners_finish_an_unfinished_switch_off_once(world, bus=bus, graph_b=await arm_world.connect())  # type: ignore[attr-defined]

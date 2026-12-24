@@ -1272,3 +1272,63 @@ async def test_a_connector_switched_off_for_a_revoked_sign_in_cannot_be_turned_o
 async def test_the_revoked_sign_in_refusal_needs_both_the_mark_and_the_sign_out(state: dict) -> None:
     trace, answer = await _toggle_traced({"type": "sync", "enabled": True}, isActive=False, **state)
     assert not (isinstance(answer, HTTPException) and answer.detail == "Sign in again to turn this connector back on.")
+
+
+# The same refusal for an OAuth connector that still holds a (rejected) token pair: the OAuth branch's own check only looks for an
+# access token, so the mark and the sign-out must decide before it.
+_ROUTER = "app.connectors.api.router"
+
+
+def _oauth_stored(**o: object) -> dict[str, Any]:
+    return {"_key": "c1", "type": "Drive", "scope": "team", "createdBy": "u1", "authType": "OAUTH", "isActive": False,
+            "isAgentActive": False, "supportsAgent": True, "isConfigured": True, "name": "Drive", "appGroup": "Google Workspace",
+            "isAuthenticated": False, "credentialsRevokedAt": 1_700_000_000_000, "recordsWhenOff": "hide", **o}
+
+
+async def _oauth_toggle(stored: dict[str, Any]) -> tuple[Any, dict[str, int]]:
+    from app.connectors.api.router import toggle_connector_instance
+
+    request = MagicMock()
+    request.state.user = {"userId": "u1", "orgId": "o1", "role": "admin"}
+    request.headers = {}
+    request.json = AsyncMock(return_value={"type": "sync", "enabled": True})
+    request.app.container.logger.return_value = logging.getLogger("t")
+    request.app.container.messaging_producer = AsyncMock()
+    registry = request.app.state.connector_registry = AsyncMock()
+
+    async def get_document(key: str, collection: str, *_a: object, **_k: object) -> dict[str, Any]:
+        return stored if collection == "apps" else {"_key": "o1", "accountType": "free"}
+    graph = AsyncMock()
+    graph.get_document = AsyncMock(side_effect=get_document)
+    graph.begin_transaction = AsyncMock(return_value="txn1")
+    graph.increment_node_field = AsyncMock(return_value=7)
+    registry.get_connector_instance = AsyncMock(return_value={k: v for k, v in stored.items() if k not in ("adminOffAt", "configSaveOffAt")})
+    registry.update_connector_instance = AsyncMock(return_value={"updatedAtTimestamp": 1000})
+    init = AsyncMock()
+
+    async def oauth_config(*_a: object, **_k: object) -> dict[str, Any]:
+        return {"credentials": {"access_token": "stale-but-present", "refresh_token": "rejected"}}
+    with patch(f"{_ROUTER}.check_beta_connector_access", new_callable=AsyncMock), patch(f"{_ROUTER}.evict_cached_connector", new_callable=AsyncMock), \
+         patch(f"{_ROUTER}.resolve_config_service", return_value=AsyncMock()), patch(f"{_ROUTER}._validate_sync_filter_selections", new_callable=AsyncMock), \
+         patch(f"{_ROUTER}._ensure_connector_initialized", init), patch(f"{_ROUTER}.read_oauth_config", side_effect=oauth_config):
+        try:
+            answer: Any = await toggle_connector_instance("c1", request, graph_provider=graph)
+        except HTTPException as refused:
+            answer = refused
+    return answer, {"writes": registry.update_connector_instance.await_count, "seq": graph.increment_node_field.await_count,
+                    "events": request.app.container.messaging_producer.send_message.await_count, "init": init.await_count}
+
+
+@pytest.mark.asyncio
+async def test_an_oauth_connector_holding_a_rejected_token_cannot_be_turned_on_without_signing_in() -> None:
+    answer, done = await _oauth_toggle(_oauth_stored())
+    assert isinstance(answer, HTTPException) and answer.status_code == 400, (answer, done)
+    assert answer.detail == "Sign in again to turn this connector back on."
+    assert done == {"writes": 0, "seq": 0, "events": 0, "init": 0}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", [{"isAuthenticated": True}, {"credentialsRevokedAt": None}])
+async def test_an_oauth_turn_on_goes_through_when_signed_in_or_never_marked(state: dict) -> None:
+    answer, _done = await _oauth_toggle(_oauth_stored(**state))
+    assert not isinstance(answer, HTTPException) and answer["changed"] is True, answer

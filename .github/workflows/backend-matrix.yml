@@ -82,6 +82,10 @@ on:
       - 'backend/python/app/config/**'
       - 'backend/python/app/connectors/core/base/data_processor/**'
       - 'backend/python/app/connectors/core/base/data_store/**'
+      # The token refresh switch-off, the scan that finishes it and the toggle route: their twins on each graph store
+      # (tests/integration/graph_db/test_connector_off_twin_real_backends.py).
+      - 'backend/python/app/connectors/core/base/token_service/**'
+      - 'backend/python/app/connectors/api/router.py'
       - 'backend/python/app/modules/transformers/**'
       # Every model call the indexing path makes resolves the AI mode first (test_multimodal_indexing.py runs it).
       - 'backend/python/app/ai_mode/**'
