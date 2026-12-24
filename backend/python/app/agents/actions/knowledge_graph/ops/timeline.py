@@ -79,6 +79,7 @@ from app.agents.actions.knowledge_graph.ops.people_args import with_people_claus
 from app.agents.actions.knowledge_graph.ops.results import (
     _RECORD_NAME_RE,
     dedupe_append_final_results,
+    dedupe_append_tool_records,
     result_text,
     search_result_summary,
     tool_output,
@@ -1341,12 +1342,7 @@ def _remember_shown(state: ChatState, shown: _Shown) -> None:
     if not isinstance(live, dict):
         live = state["virtual_record_id_to_result"] = {}
     merge_into_records_map(live, shown.records)
-    existing = state.get("tool_records")
-    existing = existing if isinstance(existing, list) else []
-    existing_ids = {r.get("_id") for r in existing if isinstance(r, dict)}
-    state["tool_records"] = existing + [
-        r for r in shown.records.values() if not (isinstance(r, dict) and r.get("_id") in existing_ids)
-    ]
+    state["tool_records"] = dedupe_append_tool_records(state.get("tool_records"), list(shown.records.values()))
     note_retrieved_by(state, "vector", [
         (vrid, record.get("id") or record.get("_key"), record.get("record_name") or record.get("recordName"))
         for vrid, record in shown.records.items() if isinstance(record, dict)

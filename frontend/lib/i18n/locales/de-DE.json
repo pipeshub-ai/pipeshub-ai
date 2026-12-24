@@ -40,6 +40,7 @@
       "emptyDescriptionCanCreate": "Agenten, die Sie erstellen oder verwenden können, erscheinen hier. Um einen zu erstellen, wählen Sie Neuer Agent.",
       "searchPlaceholder": "Agenten suchen…",
       "searchLabel": "Agenten suchen",
+      "awaitingConfirmation": "Service-Account-Agenten, deren Tools ein Admin noch bestätigen muss:",
       "closeSearch": "Suche schließen",
       "noSearchMatchesTitle": "Keine Agenten entsprechen Ihrer Suche",
       "noSearchMatchesDescription": "Versuchen Sie eine andere Suche."
@@ -327,7 +328,7 @@
       "accessKeyPlaceholder": "Zugriffsschlüssel eingeben",
       "secretKeyLabel": "Geheimer Schlüssel (optional)",
       "secretKeyPlaceholder": "Geheimen Schlüssel eingeben",
-      "credentialsHint": "Lassen Sie beide Schlüssel leer, um sich mit der IAM-Rolle der EC2-/ECS-Instanz zu authentifizieren.",
+      "credentialsHint": "Lassen Sie beide Schlüssel leer, um die IAM-Rolle des Pods oder der Instanz zu verwenden, auf der PipesHub läuft (EKS, ECS oder EC2).",
       "credentialsPartialError": "Geben Sie Zugriffsschlüssel und geheimen Schlüssel gemeinsam an oder lassen Sie beide leer, um die IAM-Rolle der Instanz zu verwenden.",
       "bucketLabel": "Bucket*",
       "bucketPlaceholder": "Bucket eingeben",
@@ -344,7 +345,17 @@
       "baseUrlLabel": "Basis-URL (optional)",
       "baseUrlPlaceholder": "z.B.: http://localhost:3000/files",
       "saveSuccessFallback": "Speicherkonfiguration gespeichert.",
-      "saveErrorFallback": "Speicherkonfiguration konnte nicht gespeichert werden."
+      "saveErrorFallback": "Speicherkonfiguration konnte nicht gespeichert werden.",
+      "providerAzure": "Azure Blob Storage",
+      "storedSecretPlaceholder": "Gespeichert. Leer lassen, um ihn zu behalten",
+      "credentialsLabel": "Anmeldedaten",
+      "credentialsKeepStored": "Gespeichertes Zugriffsschlüsselpaar behalten",
+      "credentialsEnterNew": "Neues Zugriffsschlüsselpaar eingeben",
+      "credentialsUseIamRole": "IAM-Rolle des Pods oder der Instanz verwenden, auf der PipesHub läuft (EKS, ECS oder EC2)",
+      "credentialsNewPairPartialError": "Geben Sie die Zugriffsschlüssel-ID und den geheimen Zugriffsschlüssel ein, oder wählen Sie oben die IAM-Rolle.",
+      "credentialsKeptOnlyForSameBucket": "Das gespeicherte Schlüsselpaar bleibt nur für den Bucket und die Region erhalten, mit denen es gespeichert wurde. Geben Sie die Schlüssel erneut ein oder wählen Sie die IAM-Rolle.",
+      "regionPlaceholder": "z. B. us-east-1",
+      "reloadFailed": "Die gespeicherten Einstellungen konnten nach dem Speichern nicht gelesen werden. Laden Sie die Seite neu, bevor Sie erneut speichern."
     },
     "stepSmtp": {
       "stepName": "SMTP",
@@ -3705,7 +3716,8 @@
         "memories": "Erinnerungen",
         "aiSettings": "KI-Einstellungen",
         "agentActivity": "Agentenaktivität",
-        "license": "Lizenz"
+        "license": "Lizenz",
+        "storage": "Speicher"
       }
     },
     "actions": {
@@ -4425,6 +4437,8 @@
         "confirming": "Wird deaktiviert..."
       },
       "disabledSearchNotice": "Datensätze aus diesem Konnektor bleiben durchsuchbar, mit den Zugriffsrechten, die sie beim Deaktivieren hatten. Änderungen an der Freigabe in {{source}} erreichen PipesHub erst, wenn Sie ihn wieder aktivieren. Um die Datensätze zu entfernen, löschen Sie den Konnektor.",
+      "disabledHiddenNotice": "Datensätze dieses Connectors werden in Suche, Chat, Knowledge Hub und API ausgeblendet, bis Sie ihn wieder aktivieren. Es wird nichts gelöscht.",
+      "disabledForSaveHiddenNotice": "Datensätze dieses Connectors bleiben 30 Minuten lang durchsuchbar, während Sie speichern. Ist er danach noch deaktiviert, werden sie in Suche, Chat, Knowledge Hub und API ausgeblendet, bis Sie ihn wieder aktivieren. Es wird nichts gelöscht.",
       "fullSync": {
         "disabledTooltip": "Stoppen Sie die laufende Synchronisierung, bevor Sie eine vollständige Synchronisierung starten"
       },
@@ -4654,6 +4668,8 @@
           "pruned": "{{count}} entfernt, nicht mehr auf der Website",
           "sitemapUrls": "{{count}} in Sitemaps gefunden",
           "resumed": "Unvollständige Synchronisierung fortgesetzt",
+          "versionTimesPending": "Versionsdaten: {{count, number}} ausstehend",
+          "versionTimesEta": "Versionsdaten: {{count, number}} ausstehend, noch etwa {{days, number(style: unit; unit: day; unitDisplay: long)}}",
           "lastSyncedWithOutcome": "{{time}} ({{outcome}})"
         }
       },
@@ -4675,7 +4691,22 @@
         "syncInterval": "Synchronisierungsintervall",
         "syncIntervalHelper": "Legen Sie fest, wie oft {{name}}-Daten aktualisiert werden",
         "removeInstance": "Konnektorinstanz entfernen",
-        "removeInstanceDescription": "Entfernen Sie diese Konnektorinstanz dauerhaft und beenden Sie die Synchronisierung ihrer Daten. Dies kann nicht rückgängig gemacht werden."
+        "removeInstanceDescription": "Entfernen Sie diese Konnektorinstanz dauerhaft und beenden Sie die Synchronisierung ihrer Daten. Dies kann nicht rückgängig gemacht werden.",
+        "recordsWhenOff": {
+          "title": "Wenn dieser Connector aus ist",
+          "label": "Was mit den Datensätzen dieses Connectors passiert, während er aus ist",
+          "intro": "Legen Sie fest, was aus diesem Connector noch auffindbar ist, während er ausgeschaltet ist.",
+          "keep": {
+            "label": "Datensätze durchsuchbar lassen",
+            "description": "Datensätze bleiben in Suche, Chat und Knowledge Hub mit den Zugriffsrechten, die sie beim Ausschalten hatten. Änderungen an Freigaben in {{source}} erreichen PipesHub erst, wenn Sie ihn wieder einschalten."
+          },
+          "hide": {
+            "label": "Datensätze ausblenden",
+            "description": "Beim Ausschalten werden die Datensätze sofort ausgeblendet. Akzeptiert {{source}} die Anmeldung des Connectors nicht mehr, bleiben die Datensätze 24 Stunden durchsuchbar und werden dann ausgeblendet, bis sich jemand erneut anmeldet. Ausschalten nur zum Speichern von Konfigurationsänderungen blendet sie erst nach 30 Minuten aus. Es wird nichts gelöscht; Einschalten zeigt sie wieder an."
+          },
+          "adminOnly": "Bei einem Team-Connector kann nur ein Admin dies ändern.",
+          "saveError": "Die Einstellung konnte nicht gespeichert werden. Versuchen Sie es erneut."
+        }
       },
       "instanceCard": {
         "recordsSelected": "Ausgewählte Datensätze",
@@ -5397,6 +5428,7 @@
           "personal": "Jede Person nutzt eigene Zugangsdaten",
           "personalHint": "Personen melden sich mit ihren eigenen Zugangsdaten an und erhalten nur deren Zugriff.",
           "shared": "Gemeinsame Zugangsdaten für alle",
+          "sharedPeopleNotice": "Jeder, der diesen Server über einen beliebigen Agenten nutzt, sieht, was das Konto dieser Anmeldung sehen kann, einschließlich seiner Listen von Personen und Gruppen.",
           "sharedHint": "Sie fügen sie einmal unten hinzu. Alle handeln mit deren Zugriff."
         },
         "advanced": "Erweitert",
@@ -7106,7 +7138,9 @@
         "pastDue": "Die letzte Zahlung ist fehlgeschlagen. Aktualisieren Sie Ihre Karte unter Abonnement verwalten, um Ihre Lizenz zu behalten.",
         "revoked": "Dieses Abonnement wurde widerrufen. Der Schlüssel hier funktioniert bis zu seinem Ende und danach noch während seiner Kulanzzeit.",
         "changeSeats": "Plätze ändern",
-        "seatsChanged": "Plätze geändert. Der neue Schlüssel ist installiert.",
+        "seatsChanged": "Plätze geändert.",
+        "seatsGoDown": "Ab {{date}} beträgt die Zahl der Benutzer {{seats}}. Bis dahin behalten Sie die bezahlten Plätze.",
+        "seatsHint": "Mehr Benutzer: Die Differenz für den restlichen Zeitraum wird sofort berechnet. Weniger Benutzer: gilt ab der nächsten Verlängerung, ohne Gutschrift.",
         "manageSubscription": "Abonnement verwalten",
         "subscriptionLoadFailed": "Das Abonnement konnte nicht gelesen werden. Der Schlüssel hier funktioniert weiter; versuchen Sie es später erneut.",
         "errors": {
@@ -7136,6 +7170,39 @@
           "no_subscription": "Hier ist kein gekaufter Schlüssel installiert.",
           "generic": "Etwas ist schiefgelaufen. Versuchen Sie es erneut."
         }
+      }
+    },
+    "storage": {
+      "title": "Speicher",
+      "subtitle": "Wo PipesHub hochgeladene Dateien und ihre Versionen ablegt.",
+      "loading": "Speichereinstellungen werden geladen",
+      "loadFailed": "Die Speichereinstellungen konnten nicht geladen werden.",
+      "retry": "Erneut versuchen",
+      "currentTitle": "Aktueller Speicher",
+      "noneSaved": "Es ist noch kein Speicher gespeichert. Dateien landen im lokalen Speicher, bis Sie einen speichern.",
+      "notSet": "Nicht festgelegt",
+      "editTitle": "Speicher ändern",
+      "editDescription": "Amazon-S3-Einstellungen werden vor dem Speichern am Bucket geprüft. Geheime Schlüssel werden nie angezeigt; lassen Sie ein Geheimnis leer, um das gespeicherte zu behalten.",
+      "save": "Speichern",
+      "saving": "Wird gespeichert…",
+      "saved": "Speichereinstellungen gespeichert",
+      "summary": {
+        "provider": "Anbieter",
+        "bucket": "Bucket",
+        "region": "Region",
+        "credentials": "Anmeldedaten",
+        "iamRole": "IAM-Rolle des Pods oder der Instanz",
+        "account": "Konto",
+        "connectionString": "Verbindungszeichenfolge (gespeichert)",
+        "container": "Container",
+        "mountName": "Mount-Name",
+        "baseUrl": "Basis-URL",
+        "accessKeyPair": "Zugriffsschlüsselpaar (gespeichert)"
+      },
+      "switchDialog": {
+        "title": "Speicherort für Dateien ändern?",
+        "message": "Bereits hochgeladene Dateien bleiben, wo sie sind: Sie werden weder verschoben noch kopiert. Neue Dateien gehen in den neuen Speicher, und Dateien im aktuellen Speicher können in PipesHub erst wieder geöffnet oder heruntergeladen werden, wenn Sie zu ihm zurückwechseln.",
+        "confirm": "Speicher ändern"
       }
     }
   },
@@ -7380,6 +7447,13 @@
     "reconnectOAuth": "Erneut verbinden",
     "reauthenticateCta": "Erneut authentifizieren",
     "agentCredentialScopeCallout": "Diese Anmeldedaten werden für den Agenten gespeichert, nicht für einzelne Benutzer. Alle Nutzer dieses Agenten teilen sie bei Aufrufen dieses Toolsets.",
+    "agentCredentialPersonalSignInWarning": "Wenn Sie sich mit dem eigenen Konto einer Person anmelden, kann jeder, der diesen Agenten nutzt, lesen, was dieses Konto lesen kann, einschließlich privater Kanäle und Direktnachrichten. Verwenden Sie eine App- oder Bot-Anmeldung, wo der Dienst eine anbietet.",
+    "agentPeopleListsNotice": "Tools, die Personen, Mitglieder, Gruppen oder Zugriffsanfragen auflisten, werden nicht mit einer Aktion hinzugefügt. Alle Nutzer dieses Agenten sehen diese Listen so wie das verbundene Konto; fügen Sie sie nur einzeln hinzu, wenn das gewollt ist.",
+    "agentToolsConfirmWaitingAdmin": "Noch kein Admin hat die Tools dieses Agenten bestätigt, daher sind seine Tools, die Personen auflisten, zurückgehalten. Prüfen Sie Tools und Anmeldedaten und bestätigen Sie dann.",
+    "agentToolsConfirmWaitingMember": "Noch kein Admin hat die Tools dieses Agenten bestätigt, daher sind seine Tools, die Personen auflisten, zurückgehalten, bis ein Admin das tut.",
+    "agentToolsConfirmButton": "Tools bestätigen",
+    "agentToolsConfirmed": "Tools bestätigt",
+    "agentToolsConfirmFailed": "Die Tools konnten nicht bestätigt werden",
     "agentCredentialsFieldsHeading": "Agenten-Anmeldedaten",
     "credentialUpdateHint": "Der Agent ist authentifiziert. Geben Sie neue Werte ein und speichern Sie, um die gespeicherten Anmeldedaten zu aktualisieren.",
     "availableToolsHeading": "Verfügbare Tools ({{count}})",
@@ -7778,6 +7852,10 @@
       "version": "Version",
       "createdAt": "Erstellt am",
       "updatedAt": "Aktualisiert am",
+      "versionDate": "Versionsdatum",
+      "documentDate": "Dokumentdatum",
+      "statedByUser": "angegeben von einer Person",
+      "statedByApp": "angegeben von einer App",
       "collection": "Sammlung",
       "permissions": "Berechtigungen",
       "noPermissions": "Keine Berechtigungen zugewiesen",
@@ -9255,7 +9333,7 @@
         "unknown": "Konnte gerade nicht geprüft werden. Prüfen Sie erneut, um es noch einmal zu versuchen.",
         "reason": {
           "code_execution_off": "Die Codeausführung ist auf diesem Server aus, daher haben Coding-Engines keine Sandbox. Schalten Sie sie mit der Lösung unten ein, oder fragen Sie den Betreiber Ihres Servers.",
-          "no_sandbox_broker": "Dieser Server führt Code ohne den Sandbox-Broker aus, und Coding-Engines brauchen ihn.",
+          "no_sandbox_broker": "Der Sandbox-Broker ist auf diesem Server nicht eingerichtet, und Coding-Engines brauchen ihn.",
           "needs_engine_sandbox": "Braucht zuerst die Engine-Sandbox.",
           "broker_unreachable": "Der Sandbox-Broker war nicht erreichbar. Prüfen Sie erneut, um es noch einmal zu versuchen. Wurden Coding-Engines auf diesem Server nie eingerichtet, schaltet sie der Betreiber mit ./install.sh --enable-engines ein.",
           "broker_unreachable_short": "Der Sandbox-Broker war nicht erreichbar. Prüfen Sie erneut, um es noch einmal zu versuchen."
@@ -10444,7 +10522,8 @@
         "notAttachment": "Diese Dateien liegen im Ordner der Sandbox, damit Code sie nutzen kann. Sie werden Ihrer nächsten Nachricht nicht angehängt.",
         "tooLarge": "Zu groß: höchstens 100 MiB pro Datei, 512 MiB pro Upload und 2 GiB im Arbeitsbereich.",
         "refusedPath": "Diese Dateien können dort nicht hin: ein Name, den manche Computer nicht zulassen (etwa CON oder ein Name mit Punkt am Ende), ein Einstellungsordner einer Engine oder ein Pfad außerhalb des Arbeitsbereichs.",
-        "failed": "Die Dateien konnten nicht zum Arbeitsbereich hinzugefügt werden. Versuchen Sie es erneut."
+        "failed": "Die Dateien konnten nicht zum Arbeitsbereich hinzugefügt werden. Versuchen Sie es erneut.",
+        "ownerChanging": "Der Arbeitsbereich dieses Chats wird für Sie als neuen Eigentümer eingerichtet; die Dateien des vorherigen Eigentümers sind darin nicht enthalten. Warten Sie einige Minuten und versuchen Sie es dann erneut. Wenn es nach einer Stunde noch immer fehlschlägt, bitten Sie die Person, die PipesHub für Ihre Organisation betreibt, es zu prüfen."
       },
       "engine": {
         "heading": "Coding-Engine für diesen Chat",

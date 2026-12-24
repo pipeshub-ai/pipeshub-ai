@@ -1,0 +1,8 @@
+{
+  "put": [
+    {"recordId": "chat:aaa", "createdAt": 1, "lastActivityAt": 2},
+    {"recordId": "chat:bbb", "createdAt": null, "lastActivityAt": null},
+    {"recordId": "chat:ccc", "createdAt": 1700000000000, "lastActivityAt": null}
+  ],
+  "remove": ["chat:ddd"]
+}

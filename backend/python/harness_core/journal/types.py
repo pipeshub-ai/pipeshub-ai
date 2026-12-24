@@ -287,6 +287,8 @@ FOLLOWUPS_ANSWER_CHOICES: Final = "followups_answer_choices"
 # context.noted, a resolved note (MEM-V2 V1.5): Node names it only while every live worker can fold the event, so a
 # session never holds one that a worker in the fleet cannot read
 RESOLVED_NOTES: Final = "resolved_notes"
+# POST /runs/{runId}/live: a Node without a Redis server takes the run's live frames there
+LIVE_FRAMES: Final = "live_frames"
 
 
 @dataclass(frozen=True)

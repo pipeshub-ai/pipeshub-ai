@@ -437,12 +437,62 @@ export const redactedRecords: CollectionMapping = {
   derived: [],
 };
 
+export const citationVerifications: CollectionMapping = {
+  collection: 'citationVerifications',
+  repository: 'citation-verification',
+  table: 'conversation.citation_verifications',
+  idCol: 'id',
+  stringId: true,
+  orgPath: 'orgId',
+  orgCol: 'org_id',
+  fields: [
+    { col: 'org_id', path: 'orgId', type: 'text' },
+    { col: 'citation_id', path: 'citationId', type: 'text' },
+    { col: 'status', path: 'status', type: 'text' },
+    {
+      col: 'last_verified_at',
+      path: 'lastVerifiedAt',
+      type: 'date',
+      presence: 'null',
+    },
+    {
+      col: 'verified_revision',
+      path: 'verifiedRevision',
+      type: 'text',
+      presence: 'null',
+    },
+    { col: 'checks', path: 'checks', type: 'json' },
+    { col: 'policy_mode', path: 'policy.mode', type: 'text' },
+    {
+      col: 'policy_max_age_ms',
+      path: 'policy.maxAgeMs',
+      type: 'bigint',
+      presence: 'null',
+    },
+    {
+      col: 'last_attempt_at',
+      path: 'lastAttemptAt',
+      type: 'date',
+      presence: 'null',
+    },
+    {
+      col: 'last_attempt_status',
+      path: 'lastAttemptStatus',
+      type: 'text',
+      presence: 'null',
+    },
+    { col: 'version', path: 'version', type: 'bigint' },
+  ],
+  derived: [],
+};
+
 export const CONVERSATION_MAPPINGS: CollectionMapping[] = [
   chatSessions,
   chatSessionMessages,
   searches,
   citations,
   redactedRecords,
+  citationVerifications,
 ];
 
 export const CONVERSATION_IGNORED: IgnoredCollection[] = [
