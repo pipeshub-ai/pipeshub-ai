@@ -10,6 +10,7 @@ from app.agent_loop_lib.tools.budget import MAX_TOOLS_PER_REQUEST
 from app.agent_loop_lib.tools.index import KeywordToolIndex, ToolIndex
 
 if TYPE_CHECKING:
+    from app.agent_loop_lib.core.scope import RunScope
     from app.agent_loop_lib.tools.index import ToolMatch
     from app.agent_loop_lib.tools.registry import ToolRegistry
 
@@ -36,12 +37,24 @@ tool_disclosure` — so there is nothing for preloading to usefully unlock).
 
 logger = logging.getLogger(__name__)
 
-# The pointer part ("may also be relevant") this run's preloading rendered, exactly as it is in the prompt, or None, so
-# a model-call interceptor can tell those bytes apart from the rest of the prompt: read it as
-# `ctx.scope.run.get(RENDERED_POINTERS)`. It lives on the run's scope, not in a ContextVar, because a ContextVar
-# belongs to the task: a child run awaited inline or a resumed run (which skips PRE_AGENT and builds its prompt
-# from a fresh scope with no preload section) would read what another run rendered.
-RENDERED_POINTERS: StateSlot[str | None] = StateSlot(key="tool_preloading.rendered_pointers", default_factory=lambda: None)
+_SECTION = "preloaded_tools"
+
+# Read it through `rendered_pointers`. On the run's scope, not in a ContextVar, because a ContextVar belongs to the
+# task: a child run awaited inline or a resumed run (which skips PRE_AGENT and builds its prompt from a fresh scope
+# with no preload section) would read what another run rendered.
+_RENDERED_POINTERS: StateSlot[str | None] = StateSlot(key="tool_preloading.rendered_pointers", default_factory=lambda: None)
+
+
+def rendered_pointers(scope: RunScope) -> str | None:
+    """The pointer part ("may also be relevant") this run's preloading rendered, as it stands in the run's
+    `preloaded_tools` prompt section now, or None: a model-call interceptor uses it to tell those bytes apart from the
+    rest of the prompt (`rendered_pointers(ctx.scope.run)`).
+
+    Preloading runs once, before the first turn, and `Agent.set_prompt_section` can remove or replace the section
+    between turns, so the text is checked against the section on every read. A spec whose own `system_prompt_builder`
+    leaves the extra sections out has a prompt without this text; no scope can tell that."""
+    pointers = scope.get(_RENDERED_POINTERS)
+    return pointers if pointers and pointers in scope.extra_prompt_sections.get(_SECTION, "") else None
 
 
 def tool_preloading(
@@ -110,11 +123,11 @@ def tool_preloading(
             scope.visible_tools = scope.visible_tools | set(unlock_names)
 
         section = _render_preload_section(unlocked, pointers)
-        scope.set(RENDERED_POINTERS, _render_pointers(pointers) or None)
+        scope.set(_RENDERED_POINTERS, _render_pointers(pointers) or None)
         if section:
-            scope.extra_prompt_sections["preloaded_tools"] = section
+            scope.extra_prompt_sections[_SECTION] = section
         else:
-            scope.extra_prompt_sections.pop("preloaded_tools", None)
+            scope.extra_prompt_sections.pop(_SECTION, None)
 
         await next_fn()
 
@@ -229,4 +242,4 @@ def _render_pointers(pointers: list[tuple[str, str]]) -> str:
     )
 
 
-__all__ = ["RENDERED_POINTERS", "tool_preloading"]
+__all__ = ["rendered_pointers", "tool_preloading"]

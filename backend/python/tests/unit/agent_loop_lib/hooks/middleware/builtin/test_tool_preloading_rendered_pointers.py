@@ -1,5 +1,5 @@
-"""`tool_preloading.RENDERED_POINTERS`: the pointer part ("may also be relevant") a run's preloading rendered, as it is
-in the prompt, kept on the run's scope. A real `Agent` runs with the middleware on its runtime's hooks; a PRE_MODEL
+"""`tool_preloading.rendered_pointers`: the pointer part ("may also be relevant") a run's preloading rendered, as it
+stands in the run's prompt section, read from the run's scope. A real `Agent` runs with the middleware on its runtime's hooks; a PRE_MODEL
 interceptor reads the value from its call's scope on every model call. It is the run's own on its first model call, a
 child run never sees its parent's, a later or resumed run on the same task never sees an earlier run's, and a run that
 renders no pointers reads None."""
@@ -16,7 +16,7 @@ from app.agent_loop_lib.agent.spec import AgentSpec, ModelSpec
 from app.agent_loop_lib.core.types import Goal, ToolCall
 from app.agent_loop_lib.hooks.events import HookEvent
 from app.agent_loop_lib.hooks.middleware.builtin.tool_preloading import (
-    RENDERED_POINTERS,
+    rendered_pointers,
     tool_preloading,
 )
 from app.agent_loop_lib.runtime.runtime import AgentRuntime
@@ -81,7 +81,7 @@ class World:
     async def _read(self, ctx: ModelCallContext, next_fn) -> None:
         """A model-call interceptor: what it reads is the value of the run that makes this call."""
         assert ctx.scope is not None
-        self.transports[ctx.scope.run.spec.name].seen.append(ctx.scope.run.get(RENDERED_POINTERS))
+        self.transports[ctx.scope.run.spec.name].seen.append(rendered_pointers(ctx.scope.run))
         await next_fn()
 
     def _spec(self, role: str, **overrides: Any) -> AgentSpec:  # noqa: ANN401
@@ -107,6 +107,30 @@ async def test_the_first_model_call_of_the_run_reads_the_pointers_it_rendered() 
     await w.agent().run(Goal(description="jira bug report"))
     assert w.transports["parent"].seen[0] == POINTER
     assert POINTER in w.transports["parent"].systems[0], "the recorded text is the prompt's own bytes"
+
+
+@pytest.mark.parametrize("content", [None, "Use the jira tools for tickets."])
+async def test_a_section_removed_or_replaced_between_turns_reads_none_from_then_on(content: str | None) -> None:
+    """Preloading renders once, before the first turn; the next prompt no longer has the text, so no reader may be told it does."""
+    w = World()
+    agent = w.agent()
+
+    async def change(ctx: object, next_fn) -> None:
+        agent.set_prompt_section("preloaded_tools", content)
+        await next_fn()
+
+    w.runtime.hooks.on(HookEvent.POST_TOOL_USE).use(change)
+    w.transports["parent"].add_tool_call(ToolCall(id="c1", name="jira_create_issue", arguments={})).add_text("done")
+    await agent.run(Goal(description="jira bug report"))
+    assert w.transports["parent"].seen == [POINTER, None]
+    assert [POINTER in system for system in w.transports["parent"].systems] == [True, False], "what is read matches each prompt"
+
+
+async def test_a_section_that_gains_text_between_turns_still_reads_its_pointers() -> None:
+    ctx = await _run(_registry_with_jira_and_slack(), preload_threshold=0.99, mention_threshold=0.1)
+    before = rendered_pointers(ctx.scope)
+    ctx.scope.extra_prompt_sections["preloaded_tools"] += "\n\nOne more line."
+    assert before and rendered_pointers(ctx.scope) == before
 
 
 async def test_a_run_that_renders_no_pointers_reads_none() -> None:
@@ -162,10 +186,10 @@ async def test_a_later_run_that_preloads_nothing_never_reads_an_earlier_runs_poi
 async def test_a_section_with_only_loaded_toolsets_records_no_pointers() -> None:
     ctx = await _run(_registry_with_jira_and_slack(), preload_threshold=0.5, mention_threshold=0.1)
     assert "already been loaded" in ctx.scope.extra_prompt_sections["preloaded_tools"]
-    assert ctx.scope.get(RENDERED_POINTERS) is None
+    assert rendered_pointers(ctx.scope) is None
 
 
 async def test_the_recorded_pointers_are_the_end_of_the_section_and_never_the_loaded_part() -> None:
     ctx = await _run(_registry_with_jira_and_slack(), preload_threshold=0.99, mention_threshold=0.1)
-    section, recorded = ctx.scope.extra_prompt_sections["preloaded_tools"], ctx.scope.get(RENDERED_POINTERS)
+    section, recorded = ctx.scope.extra_prompt_sections["preloaded_tools"], rendered_pointers(ctx.scope)
     assert recorded and section.endswith(recorded) and "already been loaded" not in recorded
