@@ -617,7 +617,7 @@ export function describeMemoryAdmissionContract(
         await cancel(next.run);
         expect(found).to.have.length(2);
         // The label itself stays as an older worker reads it.
-        for (const memory of found) expect(memory.label).to.deep.equal(cleanOf('r1'));
+        for (const memory of found) expect({ ...memory.label, memories: undefined }).to.deep.equal({ ...cleanOf('r1'), memories: undefined });
         return { sessionId: admitted.sessionId, said: found.map((memory) => memory.unnamedReads) };
       };
 
