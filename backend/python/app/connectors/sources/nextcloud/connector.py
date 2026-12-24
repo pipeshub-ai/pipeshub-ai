@@ -2007,6 +2007,10 @@ class NextcloudConnector(BaseConnector):
 
         # Process modifications and new files
         failed_paths: dict[str, str] = {}
+        # A folder an earlier attempt saved without all its contents is listed again: its
+        # record is stored now, so the activity alone would not have its contents read.
+        pending_subtrees = {str(p) for p in sync_point_data.get("pending_subtrees") or [] if p}
+        unfinished_subtrees: set[str] = set()
         if modified_paths:
             self.logger.info(f"📝 [Incremental Sync] Processing {len(modified_paths)} modified/new files")
             failed_paths = await self._process_modified_files(
@@ -2015,9 +2019,13 @@ class NextcloudConnector(BaseConnector):
                 user_email,
                 record_group_id,
                 found_ids,
-                with_contents,
+                with_contents | (pending_subtrees & set(modified_paths)),
+                unfinished_subtrees,
             )
             failures.update(failed_paths)
+        subtree_fields = {
+            "pending_subtrees": sorted((pending_subtrees - set(modified_paths)) | unfinished_subtrees)
+        }
 
         parked: list[str] = []
         # The feed won't list these activities again once the cursor moves past them.
@@ -2027,7 +2035,7 @@ class NextcloudConnector(BaseConnector):
                 await self.activity_sync_point.update_sync_point(
                     sync_point_key,
                     {"cursor": str(last_activity_id), "held_attempts": held_attempts,
-                     **pending_delete_fields(pending_deletes, pending_paths)},
+                     **pending_delete_fields(pending_deletes, pending_paths), **subtree_fields},
                 )
                 raise NextcloudChangesHeldError(
                     f"{len(failures)} change(s) could not be applied (attempt {held_attempts} of "
@@ -2059,7 +2067,7 @@ class NextcloudConnector(BaseConnector):
 
         # Update cursor to latest activity ID
         fields: dict[str, object] = {"cursor": str(max_activity_id), "held_attempts": 0,
-                                     **pending_delete_fields(pending_deletes, pending_paths)}
+                                     **pending_delete_fields(pending_deletes, pending_paths), **subtree_fields}
         if parked:
             fields["pending_changes"] = parked
         await self.activity_sync_point.update_sync_point(sync_point_key, fields)
@@ -2078,12 +2086,18 @@ class NextcloudConnector(BaseConnector):
         pending = sorted(str(p) for p in checkpoint.get("pending_changes") or [] if p)
         if not pending:
             return
+        subtrees = {str(p) for p in checkpoint.get("pending_subtrees") or [] if p}
+        unfinished: set[str] = set()
         failures = await self._process_modified_files(
-            pending, self.current_user_id, self.current_user_email or self.current_user_id, record_group_id
+            pending, self.current_user_id, self.current_user_email or self.current_user_id, record_group_id,
+            restored_paths=subtrees & set(pending), unfinished_subtrees=unfinished,
         )
         remaining = sorted(failures)
-        if remaining != pending:
-            await self.activity_sync_point.update_sync_point(sync_point_key, {"pending_changes": remaining})
+        remaining_subtrees = sorted((subtrees - set(pending)) | unfinished)
+        if remaining != pending or remaining_subtrees != sorted(subtrees):
+            await self.activity_sync_point.update_sync_point(
+                sync_point_key, {"pending_changes": remaining, "pending_subtrees": remaining_subtrees}
+            )
         if remaining:
             self.logger.warning(
                 f"⚠️ [Incremental Sync] {len(remaining)} earlier change(s) still could not be applied; "
@@ -2348,13 +2362,16 @@ class NextcloudConnector(BaseConnector):
         record_group_id: str,
         found_ids: set[str] | None = None,
         restored_paths: set[str] | None = None,
+        unfinished_subtrees: set[str] | None = None,
     ) -> dict[str, str]:
         """
         Process modified files by fetching their latest metadata.
         For incremental sync, sends new records immediately (no batching needed for small changes).
         Returns the paths that could not be fetched or saved, each with the reason; empty when all were.
         Adds the file ID of every entry Nextcloud listed to ``found_ids``. A folder in
-        ``restored_paths``, or one with no record yet, is saved with everything below it.
+        ``restored_paths``, or one with no record yet, is saved with everything below it;
+        one whose contents were not all saved is added to ``unfinished_subtrees``, since a
+        retry finds its record stored and would not list them again on its own.
         Args:
             file_paths: List of file paths that were modified
             user_id: User ID
@@ -2377,6 +2394,7 @@ class NextcloudConnector(BaseConnector):
             # A folder before anything inside it: saved as a missing parent of one of those
             # paths, it would look already stored and its contents would not be listed.
             for path in sorted(file_paths, key=get_path_depth):
+                walking_contents = False
                 try:
                     parents_ready = await self._ensure_parent_folders(
                         path,
@@ -2463,16 +2481,21 @@ class NextcloudConnector(BaseConnector):
                     # this account couldn't see it, and none for what it holds.
                     restored = bool(restored_paths) and path in restored_paths and entries[0].get('is_collection')
                     if new_folder or restored:
+                        walking_contents = True
                         reason = await self._save_folder_contents(
                             path, user_id, user_email, record_group_id, user_root_path,
-                            path_to_external_id, found_ids,
+                            path_to_external_id, found_ids, str(entries[0].get('file_id') or ''),
                         )
                         if reason:
                             failed[path] = reason
+                            if unfinished_subtrees is not None:
+                                unfinished_subtrees.add(path)
 
                 except Exception as e:
                     self.logger.error(f"Error processing modified file {path}: {e}", exc_info=True)
                     failed[path] = str(e) or type(e).__name__
+                    if walking_contents and unfinished_subtrees is not None:
+                        unfinished_subtrees.add(path)
 
             return failed
 
@@ -2499,8 +2522,13 @@ class NextcloudConnector(BaseConnector):
         user_root_path: str,
         path_to_external_id: dict[str, str],
         found_ids: set[str] | None,
+        folder_id: str = "",
     ) -> str | None:
-        """Save everything below the folder at ``path``; returns why it couldn't, or None."""
+        """Save everything below the folder at ``path``; returns why it couldn't, or None.
+
+        ``folder_id`` is the file ID the folder was saved under: when another folder has
+        taken the path since, its contents are not saved under the first one's record.
+        """
         try:
             entries, unread = await self._list_tree(user_id, path.strip("/"))
         except FileNotFoundError:
@@ -2509,6 +2537,9 @@ class NextcloudConnector(BaseConnector):
             return f"its contents could not be listed: {e}"
         if unread:
             return f"folders inside it could not be read: {describe_failures(unread)}"
+        listed_id = str(entries[0].get('file_id') or '') if entries else ''
+        if folder_id and listed_id and listed_id != folder_id:
+            return f"another folder (ID {listed_id}) took its place while it was read"
         below = self._sort_entries_by_hierarchy(entries[1:])
         path_to_external_id.update(await self._build_path_to_external_id_map(below))
         if found_ids is not None:

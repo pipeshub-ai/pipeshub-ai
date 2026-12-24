@@ -920,6 +920,68 @@ class TestIncrementalSync:
 
         assert db.path_of("other.txt") == "Handover/other.txt"
 
+    async def test_a_moved_in_folder_whose_contents_failed_is_listed_again_when_the_page_is_read_again(
+            self, server, db, store) -> None:
+        connector = await synced(server, db, store)
+        cursor = store.cursor()
+        server.move_in("Handover", {"plan.txt": b"plan", "Old/minutes.txt": b"minutes"})
+        db.fail_write_for.add("plan.txt")
+
+        await sync(connector)
+        assert store.cursor() == cursor, "held: the folder is saved, not all of its contents"
+        assert "Handover" in db.names() and "plan.txt" not in db.names()
+
+        db.fail_write_for.clear()
+        await sync(connector)
+
+        assert db.path_of("plan.txt") == "Handover/plan.txt"
+        assert db.path_of("minutes.txt") == "Handover/Old/minutes.txt"
+        assert store.cursor() == str(server.latest_activity_id)
+        assert not store.checkpoint().get("pending_subtrees")
+
+    async def test_a_moved_in_folder_given_up_on_is_listed_again_by_the_path_retry(
+            self, server, db, store) -> None:
+        connector = await synced(server, db, store)
+        server.move_in("Handover", {"plan.txt": b"plan"})
+        db.fail_write_for.add("plan.txt")
+
+        for _ in range(MAX_HELD_ATTEMPTS):
+            await sync(connector)
+        assert store.cursor() == str(server.latest_activity_id), "the page is given up on"
+        assert "plan.txt" not in db.names()
+
+        db.fail_write_for.clear()
+        await connector.run_sync()  # no new activity: the parked path is retried before the feed is read
+
+        assert db.path_of("plan.txt") == "Handover/plan.txt"
+        assert not store.checkpoint().get("pending_subtrees")
+        assert not store.checkpoint().get("pending_changes")
+
+    async def test_contents_are_not_saved_under_a_folder_that_was_replaced_while_it_was_read(
+            self, server, db, store) -> None:
+        connector = await synced(server, db, store)
+        cursor = store.cursor()
+        server.move_in("Handover", {"plan.txt": b"plan"})
+        list_tree = connector._list_tree
+        replaced = []
+
+        async def another_folder_at_the_path(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            entries, unread = await list_tree(*args, **kwargs)
+            if not replaced:
+                replaced.append(True)
+                entries = [{**entries[0], "file_id": "999999"}, *entries[1:]]
+            return entries, unread
+
+        connector._list_tree = another_folder_at_the_path
+
+        await sync(connector)
+        assert store.cursor() == cursor
+        assert "plan.txt" not in db.names()
+
+        await sync(connector)
+        assert db.path_of("plan.txt") == "Handover/plan.txt"
+        assert store.cursor() == str(server.latest_activity_id)
+
     async def test_a_change_to_a_stored_folder_does_not_list_its_contents(self, server, db, store) -> None:
         connector = await synced(server, db, store)
         before = len(server.calls("PROPFIND"))
