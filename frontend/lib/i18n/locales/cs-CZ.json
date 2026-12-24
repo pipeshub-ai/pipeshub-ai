@@ -3515,6 +3515,8 @@
         "indexingRoleDescription": "Model používaný během indexování k sumarizaci a klasifikaci dokumentů a extrakci dat. Přiřaďte menší, cenově výhodný model, abyste snížili náklady.",
         "indexingRoleAssigned": "Pro indexování se používá {{model}}",
         "indexingRoleFallback": "Není nastaveno — použije se váš model pro dotazy.",
+        "noImageReader": "Žádný nastavený model neumí číst obrázky, proto žádný model obrázky nepopisuje ani nečte naskenované stránky a obrázkové soubory. Přidejte model se zapnutou multimodalitou a zvolte ho jako model pro indexování.",
+        "imageReaderOther": "Obrázky a naskenované stránky čte {{model}}, protože model pro indexování obrázky číst neumí.",
         "requiredHint": "Pro pokračování prosím zvolte, jak se má model pro indexování chovat.",
         "useDefaultModel": "Stejný jako model pro dotazy",
         "selectModel": "Vyberte model",

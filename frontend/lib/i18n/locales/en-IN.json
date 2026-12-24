@@ -3273,6 +3273,8 @@
         "indexingRoleDescription": "Model used for document summarisation, classification, and data extraction during indexing. Assign a smaller, cost-effective model to reduce costs.",
         "indexingRoleAssigned": "Using {{model}} for indexing",
         "indexingRoleFallback": "Not set — falls back to your query model.",
+        "noImageReader": "No configured model reads images, so no model describes pictures or reads scanned pages and image files. Add a model with Multimodal turned on, then choose it as the Indexing model.",
+        "imageReaderOther": "Images and scanned pages are read by {{model}}, because the Indexing model can't read images.",
         "requiredHint": "Please choose how the indexing model should behave to continue.",
         "useDefaultModel": "Same as query model",
         "selectModel": "Select a model",

@@ -5513,8 +5513,9 @@ components:
             - `otp`: One-time password via email (6-digit, expires in 10 minutes)
             - `google`: Google OAuth 2.0
             - `microsoft`: Microsoft OAuth 2.0
-            - `samlSso`: SAML single sign-on, offered only while the install's license key covers
-              SSO. It signs in through `/saml/signIn`, never `/userAccount/authenticate`, and must
+            - `samlSso`: SAML single sign-on. It is held back while the install's license does not
+              cover SSO, and once the install has had more users than its license covers for over
+              14 days, until it is back within them. It signs in through `/saml/signIn`, never `/userAccount/authenticate`, and must
               be a one-step sign-in
             - `github`: no sign-in flow implements it, so `/orgAuthConfig/updateAuthMethod` refuses
               it. A policy saved before that may still name it: `/userAccount/initAuth` never lists
@@ -5523,8 +5524,7 @@ components:
             `oauth` (removed in 1.0) and `azureAd` (now `microsoft`) are refused when a policy is
             saved. A stored policy that still names one is read without it (`azureAd` reads as
             `microsoft`), with `password` added to the first step. A stored `samlSso` is kept
-            while the license does not cover SSO and read without it until a key covers it; a
-            step it leaves with no other method offers `password` in its place.
+            while SAML is held back and read without it until it no longer is; a step it leaves with no other method offers `password` in its place.
       required:
         - type
     AuthStep:
@@ -5573,7 +5573,8 @@ components:
             type: string
           description: |
             Sign-in methods held back now, left out of `authMethods`: `samlSso` while the
-            install's license key does not cover SSO. A saved policy keeps them.
+            install's license does not cover SSO, or the install has had more users than its
+            license covers for over 14 days. A saved policy keeps them.
       required:
         - authMethods
     UpdateAuthMethodResponse:
@@ -40345,15 +40346,16 @@ paths:
         Returns an array of authentication steps, each containing:
         - `order`: The step's position, 1, 2 or 3. Steps are returned in ascending order of the
           `order` they were saved with and renumbered from 1. A method removed in 1.0 is left out
-          (`azureAd` reads as `microsoft`), and so is `samlSso` while the license key does not
-          cover SSO; a step left with no method is dropped. When a method removed in 1.0 was left
+          (`azureAd` reads as `microsoft`), and so is `samlSso` while it is held
+          back; a step left with no method is dropped. When a method removed in 1.0 was left
           out, `password` is added to the first step. A step that `samlSso` leaves with no other
           method offers `password` in its place instead; one with another method left gets no
           `password`
         - `allowedMethods`: Array of methods allowed for that step
 
-        `unavailableMethods` names the methods held back (`samlSso` without a license key that
-        covers SSO), so a settings page can leave them out.
+        `unavailableMethods` names the methods held back, so a settings page can leave them out: `samlSso`
+        while the license does not cover SSO, or once the install has had more users than its license
+        covers for over 14 days.
 
         **Example Response:**
 
@@ -40458,8 +40460,8 @@ paths:
                       enum: [samlSso, oauth]
                     description: |
                       The sign-in methods the upgrade removed from the stored policy when it ran.
-                      Later releases no longer remove `samlSso`: SAML is offered again while the
-                      license key covers SSO, and an admin can turn it back on.
+                      Later releases no longer remove `samlSso`: SAML is offered again while it is
+                      not held back, and an admin can turn it back on.
                   peopleWithoutPassword:
                     type: array
                     items:
@@ -40567,8 +40569,8 @@ paths:
       description: |
         Starts SAML sign-in for the sign-in session `sessionToken` names (from
         `/userAccount/initAuth`), and redirects the browser to the identity provider with an
-        AuthnRequest. Available while the install's license key covers SSO; SAML must be allowed
-        at the step the session is on.
+        AuthnRequest. Available while the install's license covers SSO and SAML is not held back (see `AuthMethod`);
+        SAML must be allowed at the step the session is on.
 
         The client, PKCE challenge and session are kept on the server under the AuthnRequest's
         ID, so the response that answers it is held to them whatever RelayState comes back.
@@ -40610,8 +40612,8 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            SAML is not in the organization's policy, or the install's license key does not
-            cover SSO
+            SAML is not in the organization's policy, the install's license does not cover SSO, or
+            the install has had more users than its license covers for over 14 days
           content:
             application/json:
               schema:
@@ -40682,7 +40684,8 @@ paths:
             code in the address for a desktop sign-in), or to the login page with `saml_error`
         '403':
           description: |
-            SAML single sign-on is not available: the install's license key does not cover SSO
+            SAML single sign-on is not available: the install's license does not cover SSO, or the
+            install has had more users than its license covers for over 14 days
           content:
             application/json:
               schema:
@@ -40747,7 +40750,8 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            SAML single sign-on is not available: the install's license key does not cover SSO
+            SAML single sign-on is not available: the install's license does not cover SSO, or the
+            install has had more users than its license covers for over 14 days
           content:
             application/json:
               schema:
@@ -40799,7 +40803,8 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            SAML single sign-on is not available: the install's license key does not cover SSO
+            SAML single sign-on is not available: the install's license does not cover SSO, or the
+            install has had more users than its license covers for over 14 days
           content:
             application/json:
               schema:
@@ -40825,14 +40830,16 @@ paths:
         - Each step must have at least one method that is ready to use, or nobody could sign in:
           `password` always is; `otp` when email is set up and turned on; `google` and
           `microsoft` when their client ID is saved; `samlSso` when its entry point is saved
-        - `samlSso` is accepted only while the install's license key covers SSO (`403`
-          otherwise), and only in a policy of one step
-        - While the license does not cover SSO, a saved `samlSso` is kept where it was: a save
+        - `samlSso` is refused with `403` while SAML is held back (the license does not cover SSO, or the
+          install has had more users than its license covers for over 14 days), and accepted only
+          in a policy of one step
+        - While SAML is held back, a saved `samlSso` is kept where it was: a save
           that leaves it out (the settings page does not show it) puts it back in the same step.
           This works only when both the saved policy and the new one have one step. Otherwise
           the save is refused with `400 HTTP_BAD_REQUEST` and nothing changes, so a saved policy
-          of more than one step that names `samlSso` can be changed only after a license key
-          that covers SSO is entered
+          of more than one step that names `samlSso` can be changed only once SAML is no
+          longer held back: a license key that covers SSO is in force, and the number of
+          users is within its seats
 
         The two rules that compare steps with each other (unique `order`, a method in only one
         step) are not expressed in the request schema below; the API refuses a request that
@@ -40846,7 +40853,7 @@ paths:
         - `otp`: One-time password via email
         - `google`: Google OAuth 2.0
         - `microsoft`: Microsoft OAuth 2.0
-        - `samlSso`: SAML single sign-on, with a license key that covers SSO
+        - `samlSso`: SAML single sign-on, while it is not held back
 
         **Example - Single Factor (Password or Google):**
 
@@ -40938,9 +40945,9 @@ paths:
             access token, a personal access token or a service token rather than an interactive
             user session
 
-            Also returned when the policy names `samlSso` and the install's license key does not
-            cover SSO (`HTTP_FORBIDDEN`, `"samlSso" sign-in is not available: the license key here
-            does not cover it. ...`)
+            Also returned when the policy names `samlSso` while SAML is held back: the install's
+            license does not cover SSO, or the install has had more users than its license covers
+            for over 14 days (`HTTP_FORBIDDEN`, `"samlSso" sign-in is not available: ...`)
           content:
             application/json:
               schema:
@@ -60411,9 +60418,14 @@ paths:
         one that cannot be shown to be the caller's upload. A file uploaded
         but never sent is removed by a separate clean-up. A normal
         conversation answers `400`. Used when the user leaves a temporary
-        chat. If deleting a file fails, the request fails and the chat
-        stays, so it can be sent again; a sweeper also deletes the chat after
-        `expiresAt`, and tries again while a file fails.
+        chat. The request asks for an answer still being written to stop and
+        waits a few seconds for it to end; if it does not, the chat is
+        deleted all the same. It stops the answer to the last question, not
+        an answer being regenerated: cancel that run before this request.
+        If deleting a file fails, the
+        request fails and the chat stays, so it can be sent again; a sweeper
+        also deletes the chat after `expiresAt`, and tries again while a file
+        fails.
       operationId: purgeTemporaryConversation
       x-pipeshub-sdk: true
       security:
@@ -89307,8 +89319,8 @@ paths:
         - Authentication Configuration
       summary: Configure SAML single sign-on
       description: |
-        Saves the SAML identity provider settings, replacing any saved before. Available while
-        the install's license key covers SSO. Every API process reads the settings for each
+        Saves the SAML identity provider settings, replacing any saved before. Available while the install's license covers SSO and
+        SAML is not held back (see `AuthMethod`). Every API process reads the settings for each
         sign-in, so a save takes effect at once. Fields the schema does not list are dropped.
       operationId: setSamlAuthConfig
       security:
@@ -89364,8 +89376,8 @@ paths:
         '403':
           description: |
             The caller is not an admin of this organization, the bearer token is not an
-            interactive session or lacks `config:write`, or the install's license key does not
-            cover SSO
+            interactive session or lacks `config:write`, the install's license does not cover SSO,
+            or the install has had more users than its license covers for over 14 days
           content:
             application/json:
               schema:
@@ -89385,7 +89397,8 @@ paths:
       summary: Get SAML single sign-on configuration
       description: |
         The saved SAML settings with the SP entity ID and ACS URL, or only those two when nothing
-        is saved. Available while the install's license key covers SSO.
+        is saved. Available while the install's license covers SSO and SAML
+        is not held back (see `AuthMethod`).
       operationId: getSamlAuthConfig
       security:
         - bearerAuth: []
@@ -89418,7 +89431,8 @@ paths:
         '403':
           description: |
             The caller is not an admin of this organization, the bearer token lacks
-            `config:read`, or the install's license key does not cover SSO
+            `config:read`, the install's license does not cover SSO, or the install has had more
+            users than its license covers for over 14 days
           content:
             application/json:
               schema:

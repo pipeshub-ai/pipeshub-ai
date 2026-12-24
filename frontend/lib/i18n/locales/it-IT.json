@@ -3451,6 +3451,8 @@
         "indexingRoleDescription": "Modello usato per riepilogo, classificazione ed estrazione dei dati dei documenti durante l'indicizzazione. Assegna un modello più piccolo ed economico per ridurre i costi.",
         "indexingRoleAssigned": "Uso di {{model}} per l'indicizzazione",
         "indexingRoleFallback": "Non impostato — viene usato il modello di query.",
+        "noImageReader": "Nessun modello configurato legge le immagini, quindi nessun modello descrive le immagini né legge pagine scansionate o file immagine. Aggiungi un modello con Multimodale attivo e sceglilo come modello di indicizzazione.",
+        "imageReaderOther": "Le immagini e le pagine scansionate sono lette da {{model}}, perché il modello di indicizzazione non può leggere immagini.",
         "requiredHint": "Scegli come deve comportarsi il modello di indicizzazione per continuare.",
         "useDefaultModel": "Uguale al modello di query",
         "selectModel": "Seleziona un modello",

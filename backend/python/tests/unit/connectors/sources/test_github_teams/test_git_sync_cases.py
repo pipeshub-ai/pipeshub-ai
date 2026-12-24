@@ -426,7 +426,8 @@ async def test_a_listing_that_stalls_twice_falls_back_and_the_delta_path_learns_
 
 
 async def test_a_chunk_killed_for_silence_is_learned_from(rig: SyncRig, monkeypatch: pytest.MonkeyPatch) -> None:
-    """K3: a chunk that stalled raises the limit of the next chunk (not the listing's)."""
+    """K3: a chunk that stalled raises the limit of the chunk fetches after it in the same plan (not the listing's); a plan that
+    ends deferred leaves the next one at its own price."""
     from app.connectors.core.base.content_cache.content_fetch import (
         ChunkResult,
         ContentCache,
@@ -434,14 +435,316 @@ async def test_a_chunk_killed_for_silence_is_learned_from(rig: SyncRig, monkeypa
     from harness_core.repos import git_cli
 
     repos, _ = rig.repos()
+    factors: list[float] = []
 
     async def stalled(self: object, key: object, plan: object, **kw: object) -> ChunkResult:
+        factors.append(repos.git._stall_factor.get("chunk", 1.0))
         return ChunkResult(0, (), 0, git_cli.GitFailure("stalled", "first_byte"))
 
     monkeypatch.setattr(ContentCache, "fetch_chunk", stalled)
     await repos._full_sync(rig.source.repo(), rig.source.head())
-    assert repos.git._stall_factor.get("chunk", 1.0) >= 2.0
+    assert factors == [1.0, 2.0, 2.0, 4.0], factors
+    assert repos.git._stall_factor.get("chunk", 1.0) == 1.0, "a plan that ended deferred kept its grown limit"
     assert repos.git._stall_factor.get("listing", 1.0) == 1.0, "a chunk's stall raised the listing's limit"
+
+
+async def test_a_silent_host_costs_bounded_seconds_across_syncs_then_its_files_are_read_per_file(
+    rig: SyncRig, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each sync gives a silent host four first-byte waits that grow to at most four times the chunk's price; after three such
+    syncs running the repository's held files are read per file (persisted, so they leave the held set)."""
+    from app.connectors.core.base.content_cache.content_fetch import (
+        ChunkResult,
+        ContentCache,
+    )
+    from app.connectors.core.base.content_cache.source_choice import (
+        SLACK,
+        first_byte_limit_s,
+    )
+    from harness_core.repos import git_cli
+
+    repos, _ = rig.repos()
+    waits: list[list[float]] = []
+
+    async def silent(self: object, key: object, plan: ChunkPlan, **kw: object) -> ChunkResult:
+        waits[-1].append(repos.git._chunk_limits(plan).first_byte_s)
+        return ChunkResult(0, (), 0, git_cli.GitFailure("stalled", "first_byte"))
+
+    monkeypatch.setattr(ContentCache, "fetch_chunk", silent)
+    for _ in range(git_sync.STALLED_SYNCS_TO_REST):
+        waits.append([])
+        assert await repos._full_sync(rig.source.repo(), rig.source.head()) is False
+        assert repos.git.stats.source == "git" and repos.git.stats.rest == 0
+    price = first_byte_limit_s(repos.git.rates, 150, kind="chunk")
+    for sync in waits:
+        assert len(sync) == 4 and max(sync) <= SLACK * SLACK * price, waits
+        assert sum(sync) <= (1 + 2 + 2 + 4) * price, waits
+    assert waits[0] == waits[-1], "a later sync waited longer than the first"
+    waits.append([])
+    await repos._full_sync(rig.source.repo(), rig.source.head())
+    assert waits[-1] == [] and repos.git.stats.source == "api", "the fourth sync still fetched by git"
+    assert repos.git.key_of(rig.source.repo().id) not in repos.git._stalled_syncs
+
+
+async def test_the_stall_streak_outlives_a_rebuilt_connector_and_the_switch_to_rest_backs_off_index_time_git_reads(
+    rig: SyncRig, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An evicted or replaced connector instance (or a restart) builds a new ``GitSync``: the streak is kept with what the
+    account learned, so the fourth sync still reads the held files per file. That switch also backs off index-time git
+    reads of the repository, so a held file's read goes straight to REST instead of waiting on the silent host first."""
+    from app.connectors.core.base.content_cache.content_fetch import (
+        ChunkResult,
+        ContentCache,
+    )
+    from harness_core.repos import git_cli
+    from tests.support.config_double import bridge_cas
+
+    bridge_cas(rig.kv)  # a store that saves, as the configuration service does
+    fetches = [0]
+
+    async def silent(self: object, key: object, plan: ChunkPlan, **kw: object) -> ChunkResult:
+        fetches[0] += 1
+        return ChunkResult(0, (), 0, git_cli.GitFailure("stalled", "first_byte"))
+
+    monkeypatch.setattr(ContentCache, "fetch_chunk", silent)
+    repo = rig.source.repo()
+    for _ in range(git_sync.STALLED_SYNCS_TO_REST):
+        repos, _ = rig.repos()  # a fresh connector for every sync
+        assert await repos._full_sync(repo, rig.source.head()) is False
+        assert repos.git.stats.source == "git" and repos.git.stats.rest == 0
+    repos, _ = rig.repos()
+    await repos._full_sync(repo, rig.source.head())
+    g = repos.git
+    assert g.stats.source == "api", "the streak started again on a rebuilt connector"
+    assert g.key_of(repo.id) not in g._stalled_syncs
+    meta, path = git("ls-tree", "-r", rig.source.head(), cwd=rig.source.seed).splitlines()[0].split("\t")
+    before = fetches[0]
+    assert await g.fetch_blobs(repo, {meta.split()[2]: [path]}) is False
+    assert fetches[0] == before, "an index-time read tried git first after the switch to per-file reads"
+    again, _ = rig.repos()
+    again.git._stalled_syncs[g.key_of(repo.id)] = 1  # what a worker that last loaded before the switch still holds
+    await again.git._ensure_learned()
+    await again.git._load_stalled(g.key_of(repo.id))
+    assert not again.git._stalled_syncs, "the cleared streak was not saved"
+
+
+async def test_a_worker_reads_the_stall_count_another_worker_saved_and_saves_only_its_own_repository(
+    rig: SyncRig, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two workers hold the same connector: each sync starts from the repository's count as stored, not the copy its worker
+    loaded earlier, and its save writes that repository's count alone, never an older copy of another repository's."""
+    from app.connectors.core.base.content_cache import learned
+    from app.connectors.core.base.content_cache.content_fetch import (
+        ChunkResult,
+        ContentCache,
+    )
+    from harness_core.repos import git_cli
+    from tests.support.config_double import bridge_cas
+
+    bridge_cas(rig.kv)  # a store that saves, as the configuration service does
+    real = ContentCache.fetch_chunk
+
+    async def silent(self: object, key: object, plan: ChunkPlan, **kw: object) -> ChunkResult:
+        return ChunkResult(0, (), 0, git_cli.GitFailure("stalled", "first_byte"))
+
+    repo = rig.source.repo()
+    first, _ = rig.repos()
+    second, _ = rig.repos()
+    key = first.git.key_of(repo.id)
+    other = first.git.key_of("other-repo")
+    monkeypatch.setattr(ContentCache, "fetch_chunk", silent)
+    for _ in range(git_sync.STALLED_SYNCS_TO_REST - 1):
+        assert await first._full_sync(repo, rig.source.head()) is False
+    await second.git._ensure_learned()  # the second worker has loaded the account before the host recovers
+    monkeypatch.setattr(ContentCache, "fetch_chunk", real)
+    assert await second._full_sync(repo, rig.source.head()) is True  # the host recovered: the streak ends
+    monkeypatch.setattr(ContentCache, "fetch_chunk", silent)
+    first.git._stalled_syncs[other] = 0
+    await first.git._save_learned(other)  # the first worker's sync of another repository saves
+    stored = await learned.stalled_syncs(
+        rig.kv, str(first.git.c.data_entities_processor.org_id), first.git._learned_for, first.git.host.connector_type,
+        connector_id=str(first.git.c.connector_id), repo_id=key.repo_id,
+    )
+    assert stored == 0, "a save of another repository wrote back an older copy of this repository's count"
+    assert await first._full_sync(repo, rig.source.head()) is False
+    assert first.git.stats.source == "git" and first.git._stalled_syncs.get(key) == 1, "the sync counted from a stale copy"
+
+
+async def test_a_silent_host_costs_four_waits_per_sync_however_many_chunks_the_repository_has(
+    rig: SyncRig, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The four first-byte kills that give up on a silent host bound the whole sync of a repository, not each chunk plan: the
+    plans after it are deferred to the next sync without a fetch."""
+    from app.connectors.core.base.content_cache.content_fetch import (
+        MAX_FIRST_BYTE_KILLS,
+        ChunkResult,
+        ContentCache,
+    )
+    from harness_core.repos import git_cli
+
+    repos, _ = rig.repos()
+    fetches = [0]
+
+    async def silent(self: object, key: object, plan: ChunkPlan, **kw: object) -> ChunkResult:
+        fetches[0] += 1
+        return ChunkResult(0, (), 0, git_cli.GitFailure("stalled", "first_byte"))
+
+    monkeypatch.setattr(ContentCache, "fetch_chunk", silent)
+    monkeypatch.setattr(repos.git, "_chunk_wants", lambda _key: 50)  # the 150 held files are three plans
+    assert await repos._full_sync(rig.source.repo(), rig.source.head()) is False
+    assert fetches[0] == MAX_FIRST_BYTE_KILLS, fetches
+    assert repos.git.stats.deferred == 150 and repos.git.stats.rest == 0
+
+
+async def test_a_silent_host_costs_four_waits_per_sync_when_every_plan_is_one_file(
+    rig: SyncRig, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A plan of one file cannot halve, so it stops after its retry: the kills must count across plans, or each of the
+    repository's one-file plans would wait twice on a silent host."""
+    from app.connectors.core.base.content_cache.content_fetch import (
+        MAX_FIRST_BYTE_KILLS,
+        ChunkResult,
+        ContentCache,
+    )
+    from harness_core.repos import git_cli
+
+    repos, _ = rig.repos()
+    fetches = [0]
+
+    async def silent(self: object, key: object, plan: ChunkPlan, **kw: object) -> ChunkResult:
+        fetches[0] += 1
+        return ChunkResult(0, (), 0, git_cli.GitFailure("stalled", "first_byte"))
+
+    monkeypatch.setattr(ContentCache, "fetch_chunk", silent)
+    monkeypatch.setattr(repos.git, "_chunk_wants", lambda _key: 1)  # the 150 held files are 150 one-file plans
+    assert await repos._full_sync(rig.source.repo(), rig.source.head()) is False
+    assert fetches[0] == MAX_FIRST_BYTE_KILLS, fetches
+    assert repos.git.stats.deferred == 150 and repos.git.stats.rest == 0
+
+
+async def test_a_per_file_read_that_did_not_finish_keeps_the_stall_streak(rig: SyncRig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The switch to per-file reads after a streak of stalled syncs holds until those reads are saved: a sync that chose them and
+    could not save them all reads per file again next time, instead of going back to the silent host."""
+    from app.connectors.core.base.content_cache.content_fetch import (
+        ChunkResult,
+        ContentCache,
+    )
+    from harness_core.repos import git_cli
+
+    repos, _ = rig.repos()
+    g = repos.git
+    key = g.key_of(rig.source.repo().id)
+    fetches = [0]
+
+    async def silent(self: object, key: object, plan: ChunkPlan, **kw: object) -> ChunkResult:
+        fetches[0] += 1
+        return ChunkResult(0, (), 0, git_cli.GitFailure("stalled", "first_byte"))
+
+    monkeypatch.setattr(ContentCache, "fetch_chunk", silent)
+    g._stalled_syncs[key] = git_sync.STALLED_SYNCS_TO_REST
+    saved = repos._process_records
+
+    async def unsaved_per_file(records: object) -> bool:
+        return False if g.stats.source == "api" else await saved(records)
+
+    monkeypatch.setattr(repos, "_process_records", unsaved_per_file)
+    assert await repos._full_sync(rig.source.repo(), rig.source.head()) is False
+    assert g.stats.source == "api" and g._stalled_syncs.get(key) == git_sync.STALLED_SYNCS_TO_REST
+    monkeypatch.setattr(repos, "_process_records", saved)
+    assert await repos._full_sync(rig.source.repo(), rig.source.head()) is True
+    assert g.stats.source == "api" and fetches[0] == 0, "the unfinished per-file read went back to the silent host"
+    assert key not in g._stalled_syncs
+
+
+async def test_a_sync_whose_chunks_stalled_is_recovered_by_git_at_the_next_sync_with_no_rest(
+    rig: SyncRig, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.connectors.core.base.content_cache.content_fetch import (
+        ChunkResult,
+        ContentCache,
+    )
+    from harness_core.repos import git_cli
+
+    repos, _ = rig.repos()
+    real = ContentCache.fetch_chunk
+
+    async def silent(self: object, key: object, plan: ChunkPlan, **kw: object) -> ChunkResult:
+        return ChunkResult(0, (), 0, git_cli.GitFailure("stalled", "first_byte"))
+
+    monkeypatch.setattr(ContentCache, "fetch_chunk", silent)
+    assert await repos._full_sync(rig.source.repo(), rig.source.head()) is False
+    assert repos.git.stats.deferred == 150 and repos.git.stats.persisted == 0
+    monkeypatch.setattr(ContentCache, "fetch_chunk", real)
+    assert await repos._full_sync(rig.source.repo(), rig.source.head()) is True
+    assert repos.git.stats.source == "git" and repos.git.stats.rest == 0 and repos.git.stats.persisted == 150
+    assert not repos.git._stalled_syncs
+
+
+async def test_a_full_sync_that_reads_per_file_or_holds_nothing_ends_the_stall_streak(
+    rig: SyncRig, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Stalls must be consecutive to switch a repository to per-file reads: a full sync that chose the API, or had no held
+    file to fetch, did not stall."""
+    repos, _ = rig.repos()
+    g = repos.git
+    key = g.key_of(rig.source.repo().id)
+
+    async def api(*_a: object, **_k: object) -> str:
+        return "api"
+
+    monkeypatch.setattr(g, "_choose", api)
+    g._stalled_syncs[key] = git_sync.STALLED_SYNCS_TO_REST - 1
+    assert await repos._full_sync(rig.source.repo(), rig.source.head()) is True
+    assert g.stats.source == "api" and key not in g._stalled_syncs
+    from app.connectors.core.base.content_cache.repo_index import RepoIndex
+
+    monkeypatch.setattr(RepoIndex, "held_stats", lambda _self: (0, 0, 0))
+    g._stalled_syncs[key] = git_sync.STALLED_SYNCS_TO_REST - 1
+    assert await repos._full_sync(rig.source.repo(), rig.source.head()) is True
+    assert key not in g._stalled_syncs, "a sync with nothing held kept the streak"
+
+
+async def test_a_silent_delta_fetch_leaves_the_next_plan_at_its_own_price(rig: SyncRig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The delta path defers a stalled chunk too (REST reads its files at index time); its kills must not leave the next full
+    sync's chunks starting at four times their price."""
+    from app.connectors.core.base.content_cache.content_fetch import (
+        ChunkResult,
+        ContentCache,
+    )
+    from harness_core.repos import git_cli
+
+    repos, _ = rig.repos()
+    g = repos.git
+
+    async def git_is_cheaper(*_a: object, **_k: object) -> object:
+        return SimpleNamespace(source=SimpleNamespace(value="git"))
+
+    async def silent(self: object, key: object, plan: ChunkPlan, **kw: object) -> ChunkResult:
+        return ChunkResult(0, (), 0, git_cli.GitFailure("stalled", "first_byte"))
+
+    monkeypatch.setattr(g, "_price", git_is_cheaper)
+    monkeypatch.setattr(ContentCache, "fetch_chunk", silent)
+    assert await g.delta_content(rig.source.repo(), {"a.py": "a" * 40, "b.py": "b" * 40}, rig.source.head()) == {}
+    assert g._stall_factor.get("chunk", 1.0) == 1.0
+
+
+@pytest.mark.parametrize("failure", ["admission:", "stopped:", "not_our_ref:again"])
+async def test_memory_or_stop_deferrals_never_switch_a_repository_to_rest(
+    rig: SyncRig, monkeypatch: pytest.MonkeyPatch, failure: str,
+) -> None:
+    from app.connectors.sources.github_teams.git_source import ContentStep, StepKind
+
+    repos, _ = rig.repos()
+
+    async def deferring(_cache: object, _key: object, held: object, **_kw: object):  # noqa: ANN202
+        shas = tuple(h.sha for h in held)  # type: ignore[attr-defined]
+        yield ContentStep(StepKind.DEFERRED, shas, {}, ChunkPlan(0, shas, 0), "x", failure)
+
+    monkeypatch.setattr(git_sync, "content_steps", deferring)
+    for _ in range(git_sync.STALLED_SYNCS_TO_REST + 1):
+        assert await repos._full_sync(rig.source.repo(), rig.source.head()) is False
+        assert repos.git.stats.source == "git"
+    assert not repos.git._stalled_syncs
 
 
 async def test_a_finished_fetch_eases_a_raised_limit_back_through_the_observer(rig: SyncRig) -> None:
@@ -1288,7 +1591,8 @@ async def test_a_base_url_the_token_could_reach_the_wrong_host_through_is_refuse
 # -- evicting packs on incremental runs -------------------------------------------------------------------------------
 async def test_pack_eviction_on_delta(rig: SyncRig, monkeypatch: pytest.MonkeyPatch) -> None:
     """Every incremental run that fetches changed blobs adds one pack to ``content.git``. Once the records a pack served are
-    past indexing it goes with the next run, so the pack count stays bounded however many runs there are."""
+    past indexing it goes with the next run, so each run leaves only its own pack and the count stays bounded however many
+    runs there are (each run is a real fetch from the local host, so a few runs prove it)."""
     repos, head = await _synced(rig)
     g = repos.git
 
@@ -1300,7 +1604,7 @@ async def test_pack_eviction_on_delta(rig: SyncRig, monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(g, "_measure", lambda sample=False: roomy)
     key = g.key_of(1)
     counts: list[int] = []
-    for i in range(50):
+    for i in range(8):
         (rig.source.seed / "d0/s0/f0.py").write_bytes((f"change {i} " * 400).encode())
         new = rig.source.commit(f"c{i}")
         assert await repos._incremental_sync(rig.source.repo(), head, new) is True
@@ -1308,7 +1612,7 @@ async def test_pack_eviction_on_delta(rig: SyncRig, monkeypatch: pytest.MonkeyPa
         head = new
         counts.append(len(g.content.pack_members(key)))
     assert counts[-1] >= 1, f"the control: the runs fetched blobs into content.git: {counts}"
-    assert max(counts) <= 3, f"packs grew with the runs: {counts}"
+    assert counts == [1] * len(counts), f"a run kept an earlier run's pack: {counts}"
 
 
 # -- the coverage rule of a platform full sync -------------------------------------------------------------------------

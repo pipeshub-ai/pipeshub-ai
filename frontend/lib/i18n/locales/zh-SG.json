@@ -3350,6 +3350,8 @@
         "indexingRoleDescription": "用于在索引过程中进行文档摘要、分类和数据提取的模型。分配一个更小、更经济的模型以降低成本。",
         "indexingRoleAssigned": "正在使用 {{model}} 进行索引",
         "indexingRoleFallback": "未设置——将回退到您的查询模型。",
+        "noImageReader": "没有已配置的模型能读取图像，因此不会有模型描述图片，也不会有模型读取扫描页面和图像文件。请添加一个开启多模态的模型，并将其设为索引模型。",
+        "imageReaderOther": "由于索引模型无法读取图像，图像和扫描页面由 {{model}} 读取。",
         "requiredHint": "请选择索引模型的行为方式以继续。",
         "useDefaultModel": "与查询模型相同",
         "selectModel": "选择模型",
