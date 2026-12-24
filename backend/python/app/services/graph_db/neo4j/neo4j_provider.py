@@ -221,6 +221,7 @@ from app.services.graph_db.common.name_match import (
 from app.services.graph_db.common.org_scope import (
     cypher_agent_in_org,
     cypher_app_in_org,
+    cypher_app_of_no_other_org,
     cypher_app_org,
     cypher_group_or_role_of_org,
     cypher_principal_of_org,
@@ -22945,6 +22946,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             conditions = [
                 "doc.id IS NOT NULL",
                 f"EXISTS {{ MATCH (:{org_label} {{id: $org_id}})-[:{org_rel}]->(doc) }}",
+                cypher_app_of_no_other_org("doc", "$org_id"),
                 "(doc.scope = $team_scope OR doc.createdBy = $user_id)",
             ]
             params = {"org_id": org_id, "team_scope": "team", "user_id": user_id}
@@ -23385,6 +23387,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             MATCH (n:{label})
             WHERE n.id IS NOT NULL
               AND EXISTS {{ MATCH (:{org_label} {{id: $org_id}})-[:{org_rel}]->(n) }}
+              AND {cypher_app_of_no_other_org("n", "$org_id")}
               AND (
                 n.scope = $team_scope OR
                 (n.scope = $personal_scope AND n.createdBy = $user_id)

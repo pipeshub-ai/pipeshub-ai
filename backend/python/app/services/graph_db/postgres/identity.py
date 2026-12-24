@@ -1023,8 +1023,10 @@ class IdentityMixin(PgBase):
             return []
         rows = await self._id_rows("""/* pipeshub:graph.get_user_connector_instances */ SELECT n.doc FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = $2
             AND EXISTS (SELECT 1 FROM graph.edges o WHERE o.org_id = $1 AND o.coll = 'orgAppRelation' AND o.from_coll = 'organizations' AND o.from_id = $1 AND o.to_id = n.id)
+            AND __OF_NO_OTHER_ORG__
             AND (n.doc->>'scope' = $3 OR (n.doc->>'scope' = $4 AND n.doc->>'createdBy' = $5))
-            AND (NOT $6::boolean OR __LIMIT_KEEPS__)""".replace("__LIMIT_KEEPS__", _limit_keeps("$5", "$1")),
+            AND (NOT $6::boolean OR __LIMIT_KEEPS__)""".replace("__LIMIT_KEEPS__", _limit_keeps("$5", "$1")).replace(
+                "__OF_NO_OTHER_ORG__", access_sql.app_of_no_other_org("n", "$1")),
                                 [current_org_id(), collection, team_scope, personal_scope, user_id, apply_access_limit], transaction)
         return [_arango(_doc(r["doc"]), collection) for r in rows]
 
@@ -1037,17 +1039,18 @@ class IdentityMixin(PgBase):
                                                transaction: str | None = None, raise_on_error: bool = False, apply_access_limit: bool = False) -> tuple[list[dict], int]:
         if not org_id or not self._mine(org_id):
             return [], 0
-        # The org edge is the tenant boundary of an instance; only the creator sees a personal one, admins included. Every filter is a bound
-        # parameter of one fixed statement (NULL: not asked).
+        # The org edge and an orgId that names no other org are the tenant boundary of an instance, on every arm and for an admin too; only the
+        # creator sees a personal one, admins included. Every filter is a bound parameter of one fixed statement (NULL: not asked).
         # With no scope a member's list hides a limited team connector its limit does not name, linked or not (the creator still manages it); an
         # unlimited one stays. The team list follows the gate (PermissionsMixin._gate): the links to one limited to its creator count for the creator alone.
         # One plan per server connection: planned each time, it cost 7 ms against 0.4 ms to run.
         rows = await self._id_rows("""/* pipeshub:graph.get_filtered_connector_instances */ WITH f AS (SELECT n.id, n.doc FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = $2
               AND EXISTS (SELECT 1 FROM graph.edges o WHERE o.org_id = $1 AND o.coll = $3 AND o.from_coll = 'organizations' AND o.from_id = $1 AND o.to_id = n.id)
+              AND __OF_NO_OTHER_ORG__
               AND (n.doc->>'scope' = 'team' OR n.doc->>'createdBy' = $4)
               AND ($5::text IS NULL OR n.doc->>'type' <> $5)
               AND (NOT $6::boolean OR (n.doc->>'scope' = 'personal' AND n.doc->>'createdBy' = $4))
-              AND (NOT $7::boolean OR (n.doc->>'scope' = 'team' AND ($8::boolean OR (coalesce(n.doc->>'orgId', '') IN ('', $1) AND __ORG_LIMIT_ADMITS__)
+              AND (NOT $7::boolean OR (n.doc->>'scope' = 'team' AND ($8::boolean OR __ORG_LIMIT_ADMITS__
                 OR (__LINKS_COUNT__ AND n.id IN (
                     SELECT e.to_id FROM graph.nodes u JOIN graph.edges e ON e.org_id = u.org_id AND e.coll = 'userAppRelation' AND e.from_coll = 'users' AND e.from_id = u.id
                     WHERE u.org_id = $1 AND u.coll = 'users' AND u.doc->>'userId' = $4 AND u.doc->>'orgId' = $1
@@ -1071,7 +1074,7 @@ class IdentityMixin(PgBase):
                     "n", "$1",
                     # the user's own row in this org only (its orgId names it): a row of another org's user gets nothing, as on the other stores
                     "(SELECT u.id FROM graph.nodes u WHERE u.org_id = $1 AND u.coll = 'users' AND u.doc->>'userId' = $4 AND u.doc->>'orgId' = $1 LIMIT 1)")
-            ).replace("__LIMIT_KEEPS__", _limit_keeps("$4", "$1")),
+            ).replace("__LIMIT_KEEPS__", _limit_keeps("$4", "$1")).replace("__OF_NO_OTHER_ORG__", access_sql.app_of_no_other_org("n", "$1")),
                                   [current_org_id(), collection, edge_collection, user_id, kb_connector_type if exclude_kb and kb_connector_type else None,
                 scope == "personal", scope == "team", is_admin, search or None, is_authenticated, is_active, connector_type_filter or None,
                 is_configured, is_agent_active, list(allowed_connector_types) if allowed_connector_types is not None else None,

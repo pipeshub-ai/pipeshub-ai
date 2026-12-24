@@ -232,6 +232,7 @@ from app.services.graph_db.common.name_match import (
 )
 from app.services.graph_db.common.org_scope import (
     aql_app_in_org,
+    aql_app_of_no_other_org,
     aql_app_org,
     aql_group_or_role_of_org,
     aql_has_org,
@@ -3586,19 +3587,18 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     doc.scope == @team_scope OR
                     (doc.scope == @personal_scope AND doc.createdBy == @user_id)
                 )
-            """ + (_aql_access_limit_filter() if apply_access_limit else "") + """
+            """ + f"    FILTER {aql_app_of_no_other_org('doc', '@org_id')}\n" + (_aql_access_limit_filter() if apply_access_limit else "") + """
                 RETURN doc
             """
             bind_vars = {
                 "@collection": collection,
                 "@org_edge_collection": CollectionNames.ORG_APP_RELATION.value,
                 "org_handle": f"{CollectionNames.ORGS.value}/{org_id}",
+                "org_id": org_id,
                 "team_scope": team_scope,
                 "personal_scope": personal_scope,
                 "user_id": user_id,
             }
-            if apply_access_limit:
-                bind_vars["org_id"] = org_id
             results = await self.execute_query(query, bind_vars=bind_vars, transaction=transaction)
             return results or []
 

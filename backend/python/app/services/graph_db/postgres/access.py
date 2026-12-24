@@ -56,6 +56,11 @@ SOURCE_ACCOUNT_COLLS = ("users", "sourceAccounts")
 HOLDER_COLLS = [*PRINCIPALS, "sourceAccounts"]
 
 
+def app_of_no_other_org(a: str, org: str) -> str:
+    """As ``cypher_app_of_no_other_org`` and ``aql_app_of_no_other_org`` (org_scope.py): app ``a``, which ``org`` links, does not name another org."""
+    return f"coalesce({a}.doc->>'orgId', '') IN ('', {org})"
+
+
 def app_of_org(a: str, org: str) -> str:
     """Whether app ``a`` (alias of a graph.nodes row) is org ``org``'s: its orgId names that org, or it has none (one the orgId backfill could
     not stamp) and that org links it (an orgAppRelation edge), as the connector list reads it. An orgId naming another org never is. The

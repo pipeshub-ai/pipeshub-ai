@@ -24,6 +24,9 @@ from app.services.graph_db.neo4j.neo4j_provider import (
 ORG = "org-acme"
 NEO4J_ORG_PREDICATE = "EXISTS { MATCH (:Organization {id: $org_id})-[:ORG_APP_RELATION]->(doc) }"
 ARANGO_ORG_PREDICATE = "FILTER e._to == doc._id AND e._from == @org_handle"
+# An app whose orgId names another org is in no list, whatever links it.
+NEO4J_NO_OTHER_ORG = "coalesce(doc.orgId, '') IN ['', $org_id]"
+ARANGO_NO_OTHER_ORG = 'FILTER NOT_NULL(doc.orgId, "") IN ["", @org_id]'
 
 LISTING_CALLS = [
     pytest.param({}, id="no-scope"),
@@ -66,6 +69,7 @@ class TestNeo4jConnectorListsAreOrgScoped:
         assert len(calls) == 2
         for call in calls:
             assert NEO4J_ORG_PREDICATE in call.args[0]
+            assert NEO4J_NO_OTHER_ORG in call.args[0]
             assert call.kwargs["parameters"]["org_id"] == ORG
 
     @pytest.mark.asyncio
@@ -81,6 +85,7 @@ class TestNeo4jConnectorListsAreOrgScoped:
 
         call = neo4j_provider.client.execute_query.await_args
         assert NEO4J_ORG_PREDICATE.replace("(doc)", "(n)") in call.args[0]
+        assert NEO4J_NO_OTHER_ORG.replace("doc.", "n.") in call.args[0]
         assert call.kwargs["parameters"]["org_id"] == ORG
 
 
@@ -116,6 +121,7 @@ class TestArangoConnectorListsAreOrgScoped:
 
         call = arango_provider.execute_query.await_args
         assert ARANGO_ORG_PREDICATE in call.args[0]
+        assert ARANGO_NO_OTHER_ORG in call.args[0]
         assert call.kwargs["bind_vars"]["org_handle"] == f"organizations/{ORG}"
         assert call.kwargs["bind_vars"]["@org_edge_collection"] == "orgAppRelation"
 
@@ -172,4 +178,4 @@ class TestTheAccessLimitIsAskedOnlyWhenTheCallerSaysSo:
         )
         call = arango_provider.execute_query.await_args
         assert (_aql_access_limit_filter() in call.args[0]) is limited
-        assert call.kwargs["bind_vars"].get("org_id") == (ORG if limited else None)
+        assert call.kwargs["bind_vars"]["org_id"] == ORG

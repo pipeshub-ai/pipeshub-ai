@@ -888,6 +888,86 @@ async def test_a_source_account_link_is_not_written_while_unlicensed_and_a_stale
         await sync.graph.delete_nodes_and_edges([sync.org_id], CollectionNames.ORGS.value)
 
 
+async def a_connector_that_names_another_org_is_in_no_list(graph: object, org_id: str, creator: tuple[str, str], other: tuple[str, str]) -> None:
+    """``orgId`` decides whose an app is. An org links five: "own" (limited to its creator) and "ownPersonal" name it, "blank" names no
+    org, and "foreignOpen" and "foreignLimited" (limited to the same creator) name another, as "foreignPersonal" does. Both people hold a link to every
+    team one. No list shows a foreign one to anybody, an admin included, no total counts it, its detail page is not this org's and the gate does
+    not open. ``creator`` and ``other`` are (graph key, userId) of two people of the org."""
+    run = uuid.uuid4().hex[:10]
+    now = get_epoch_timestamp_in_ms()
+    stamps = {"createdAtTimestamp": now, "updatedAtTimestamp": now}
+    elsewhere = uuid.uuid4().hex[:24]
+    shapes = {
+        "own": ("team", org_id, "CREATOR"), "ownPersonal": ("personal", org_id, None), "blank": ("team", None, None),
+        "foreignOpen": ("team", elsewhere, None), "foreignLimited": ("team", elsewhere, "CREATOR"), "foreignPersonal": ("personal", elsewhere, None),
+    }
+    ids = {name: f"{name}-{run}" for name in shapes}
+    names = {app_id: name for name, app_id in ids.items()}
+    try:
+        await graph.batch_upsert_nodes([{"id": org_id, "isActive": True, "accountType": "enterprise", **stamps}], collection=CollectionNames.ORGS.value)
+        assert await graph.batch_upsert_nodes(
+            [{"id": ids[name], "name": ids[name], "type": Connectors.SLACK_WORKSPACE.value, "appGroup": "Slack", "scope": scope, "isActive": True,
+              "createdBy": creator[1], **({"orgId": org} if org else {}), **({"accessLimit": limit} if limit else {}), **stamps}
+             for name, (scope, org, limit) in shapes.items()],
+            collection=CollectionNames.APPS.value,
+        )
+        await graph.batch_create_edges(
+            [{"from_id": org_id, "from_collection": CollectionNames.ORGS.value, "to_id": app_id, "to_collection": CollectionNames.APPS.value,
+              "createdAtTimestamp": now} for app_id in names],
+            collection=CollectionNames.ORG_APP_RELATION.value,
+        )
+        await graph.batch_create_edges(
+            [{"from_id": key, "from_collection": CollectionNames.USERS.value, "to_id": ids[name], "to_collection": CollectionNames.APPS.value,
+              "syncState": "NOT_STARTED", "lastSyncUpdate": now, **stamps}
+             for key, _ in (creator, other) for name, (scope, _org, _limit) in shapes.items() if scope == "team"],
+            collection=CollectionNames.USER_APP_RELATION.value,
+        )
+
+        async def listed(user_id: str, scope: str | None, *, is_admin: bool) -> set[str]:
+            rows, total = await graph.get_filtered_connector_instances(
+                CollectionNames.APPS.value, CollectionNames.ORG_APP_RELATION.value, org_id, user_id, scope=scope, search=run,
+                limit=50, is_admin=is_admin, raise_on_error=True)
+            found = {names[r.get("_key") or r.get("id")] for r in rows}
+            assert total == len(rows) == len(found), "the total counts the rows"
+            return found
+
+        team = {"own", "blank"}
+        for (_, user_id), member_team, personal in ((creator, team, {"ownPersonal"}), (other, {"blank"}, set())):
+            assert await listed(user_id, "team", is_admin=False) == member_team, user_id
+            assert await listed(user_id, None, is_admin=False) == member_team | personal, user_id
+            assert await listed(user_id, "team", is_admin=True) == team, user_id
+            assert await listed(user_id, None, is_admin=True) == team | personal, user_id
+            for is_admin in (False, True):
+                assert await listed(user_id, "personal", is_admin=is_admin) == personal, user_id
+            for limited, want in ((True, member_team | personal), (False, team | personal)):
+                rows = await graph.get_user_connector_instances(
+                    CollectionNames.APPS.value, user_id, org_id, "team", "personal", apply_access_limit=limited, raise_on_error=True)
+                assert {names[k] for r in rows if (k := r.get("_key") or r.get("id")) in names} == want, (user_id, limited)
+
+        foreign = {ids[name] for name in shapes if name.startswith("foreign")}
+        for key, user_id in (creator, other):
+            gated = {a.get("_key") or a.get("id") for a in await graph.get_gated_apps(key, org_id)}
+            assert not gated & foreign, user_id
+            assert (ids["own"] in gated) == (key == creator[0]), user_id
+
+        container = MagicMock()
+        container.logger.return_value = logger
+        container.data_store = AsyncMock(return_value=GraphDataStore(logger, graph))
+        registry = ConnectorRegistry(container)
+        for name in shapes:
+            app = await graph.get_document(ids[name], CollectionNames.APPS.value)
+            assert await registry.belongs_to_org(app, org_id) == (not name.startswith("foreign")), name
+    finally:
+        await graph.delete_nodes_and_edges(list(names), CollectionNames.APPS.value)
+
+
+async def test_a_connector_that_names_another_org_is_in_no_list(sync: _Sync) -> None:
+    try:
+        await a_connector_that_names_another_org_is_in_no_list(sync.graph, sync.org_id, (sync.alice, sync.alice), (sync.bob, sync.bob))
+    finally:
+        await sync.graph.delete_nodes_and_edges([sync.org_id], CollectionNames.ORGS.value)
+
+
 async def test_a_gated_connectors_empty_grants_keep_the_stored_ones_and_the_limit_still_hides_them(sync: _Sync) -> None:
     """The connector PRs answer a gated read with empty grants (None means "could not read" there); unlicensed, the
     processor keeps what is stored for both a group and a record, and the limit hides it. Licensed, the source's

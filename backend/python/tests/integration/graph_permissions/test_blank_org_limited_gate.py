@@ -30,7 +30,7 @@ async def test_a_limited_connector_without_an_org_id_passes_the_gate_for_whom_it
     suffix = uuid.uuid4().hex[:8]
     org, other = f"org-q-{suffix}", f"org-r-{suffix}"
     creator, member = f"c-{suffix}", f"m-{suffix}"
-    ids = {k: f"{k}-{suffix}" for k in ("c", "m", "limMine", "limOrg", "limThere", "limForeign", "limStamped", "limUnlinked", "open")}
+    ids = {k: f"{k}-{suffix}" for k in ("c", "m", "limMine", "limOrg", "limThere", "limForeign", "limStamped", "limUnlinked", "open", "openForeign")}
 
     def _limited(key: str, limit: str, created_by: str, **props) -> dict:
         return app(ids[key], ids[key], connector="JIRA", app_group="Test", permissionModel="APP_LEVEL", accessLimit=limit,
@@ -45,14 +45,15 @@ async def test_a_limited_connector_without_an_org_id_passes_the_gate_for_whom_it
         _limited("limThere", "CREATOR", creator, with_org=False), _limited("limForeign", "CREATOR", creator, orgId=other),
         _limited("limStamped", "CREATOR", creator, orgId=org), _limited("limUnlinked", "CREATOR", creator, orgId=org),
         app(ids["open"], ids["open"], connector="JIRA", app_group="Test", orgId=org, vectorMembershipBackfilled=True),
+        app(ids["openForeign"], ids["openForeign"], connector="JIRA", app_group="Test", permissionModel="APP_LEVEL", orgId=other, vectorMembershipBackfilled=True),
     ]
     edges = [bt(ids["c"], org, entity_type="ORGANIZATION"), bt(ids["m"], org, entity_type="ORGANIZATION")] + [
         {"type": "ORG_APP_RELATION", "from": o, "to": ids[k], "props": {"createdAtTimestamp": TS}}
-        for o, k in ((org, "limMine"), (org, "limOrg"), (other, "limThere"), (org, "limForeign"), (org, "limStamped"), (org, "limUnlinked"), (org, "open"))]
+        for o, k in ((org, "limMine"), (org, "limOrg"), (other, "limThere"), (org, "limForeign"), (org, "limStamped"), (org, "limUnlinked"), (org, "open"), (org, "openForeign"))]
     # Both hold a link to every limited connector but one: the limit keeps the member out whatever they hold, and the creator
     # reads nothing of the one they hold no link to.
-    edges += [user_app(ids[u], ids[k]) for u in ("c", "m") for k in ("limMine", "limOrg", "limThere", "limForeign", "limStamped")]
-    for key in ("limMine", "limOrg", "limThere", "limForeign", "limStamped", "limUnlinked"):
+    edges += [user_app(ids[u], ids[k]) for u in ("c", "m") for k in ("limMine", "limOrg", "limThere", "limForeign", "limStamped", "openForeign")]
+    for key in ("limMine", "limOrg", "limThere", "limForeign", "limStamped", "limUnlinked", "openForeign"):
         group, record = f"g-{ids[key]}", f"r-{ids[key]}"
         nodes += [rg(group, group, group_type="PROJECT", connector="JIRA", connectorId=ids[key], orgId=org),
                   rec(record, record, record_type="TICKET", connector_id=ids[key], orgId=org, virtualRecordId=f"v-{ids[key]}",
@@ -62,7 +63,7 @@ async def test_a_limited_connector_without_an_org_id_passes_the_gate_for_whom_it
         await load_into_arango(arango_settings, *arango_shape(nodes, edges))
     else:
         await load_into_neo4j(neo4j_settings, nodes, edges)
-    ours = {ids[k] for k in ("limMine", "limOrg", "limThere", "limForeign", "limStamped", "limUnlinked")}
+    ours = {ids[k] for k in ("limMine", "limOrg", "limThere", "limForeign", "limStamped", "limUnlinked", "openForeign")}
 
     for who, key, reached in ((creator, "c", {ids["limMine"], ids["limStamped"]}), (member, "m", set())):
         gated = {a.get("_key") or a.get("id") for a in await provider.get_gated_apps(ids[key], org)}

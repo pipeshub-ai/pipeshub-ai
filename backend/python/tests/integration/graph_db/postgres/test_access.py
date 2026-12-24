@@ -91,7 +91,7 @@ async def test_an_org_limit_opens_a_connector_to_the_members_of_its_own_org_only
 async def test_a_limited_connector_without_an_org_id_passes_the_gate_for_whom_its_limit_admits(w: World) -> None:
     """A limited connector the orgId backfill could not stamp is the org's only once the org links it (orgAppRelation); then its limit decides who
     passes the gate, finds it in entity search and sees it in the team list: CREATOR its creator alone, through a link they hold, ORG, which names no org, nobody. One whose
-    orgId names another org stays out, linked or not."""
+    orgId names another org stays out, limited or not, linked or not, and no list shows it, an admin's included."""
     await w.nodes("users", {"_key": "c", "userId": "uid-c"}, {"_key": "m", "userId": "uid-m"})
     await w.nodes("organizations", {"_key": w.org})
     for who in ("c", "m"):
@@ -100,9 +100,10 @@ async def test_a_limited_connector_without_an_org_id_passes_the_gate_for_whom_it
     await w.nodes("apps", {"_key": "mine", "accessLimit": "CREATOR", "orgId": None, **limited},
                   {"_key": "empty", "accessLimit": "CREATOR", "orgId": "", **limited},
                   {"_key": "orgWide", "accessLimit": "ORG", "orgId": None, **limited},
-                  {"_key": "foreign", "accessLimit": "CREATOR", "orgId": "elsewhere", **limited})
-    apps = ("mine", "empty", "orgWide", "foreign")
-    records = ["r-mine", "r-empty", "r-orgWide", "r-foreign"]
+                  {"_key": "foreign", "accessLimit": "CREATOR", "orgId": "elsewhere", **limited},
+                  {"_key": "foreignOpen", "orgId": "elsewhere", **limited})
+    apps = ("mine", "empty", "orgWide", "foreign", "foreignOpen")
+    records = ["r-mine", "r-empty", "r-orgWide", "r-foreign", "r-foreignOpen"]
     for app in apps:
         await w.nodes("records", rec(f"r-{app}", connectorId=app))
         await w.child(("apps", app), ("records", f"r-{app}"))
@@ -126,6 +127,12 @@ async def test_a_limited_connector_without_an_org_id_passes_the_gate_for_whom_it
         assert {r["_key"] for r in listed} & set(apps) == reached, user_id
         listed, _ = await w.p.get_filtered_connector_instances("apps", "orgAppRelation", w.org, user_id)      # no scope: the same limited ones
         assert {r["_key"] for r in listed} & set(apps) == reached, user_id
+        for scope in ("team", None):
+            listed, _ = await w.p.get_filtered_connector_instances("apps", "orgAppRelation", w.org, user_id, scope=scope, is_admin=True)
+            assert {r["_key"] for r in listed} & set(apps) == {"mine", "empty", "orgWide"}, (user_id, scope)
+        for limit, seen in ((True, reached), (False, {"mine", "empty", "orgWide"})):
+            listed = await w.p.get_user_connector_instances("apps", user_id, w.org, "team", "personal", apply_access_limit=limit)
+            assert {r["_key"] for r in listed} & set(apps) == seen, (user_id, limit)
 
 
 async def test_a_creator_with_no_link_to_a_limited_connector_reads_nothing_of_it_and_is_still_listed_it(w: World) -> None:
