@@ -22,6 +22,9 @@ import { inMongoDurableTransaction } from '../../src/libs/repositories/agent-har
 import type { Tx } from '../../src/libs/repositories/uow';
 import { MongoConversationRepository, UNLINK_BATCH } from '../../src/libs/repositories/conversation/mongo';
 import { describeConversationContract } from './contract/conversation.contract';
+import { describeCitationVerificationContract } from './contract/citation-verification.contract';
+import { MongoCitationVerificationStore } from '../../src/libs/repositories/citation-verification/mongo';
+import { CitationVerificationModel } from '../../src/modules/enterprise_search/schema/citation.verification.schema';
 import { planOf, readsOf, seedProjectWorld, type ProjectWorld } from './project-sections-world';
 import { Logger } from '../../src/libs/services/logger.service';
 import {
@@ -86,6 +89,21 @@ describe('MongoConversationRepository against a real MongoDB', function () {
     repo: scoped(new MongoConversationRepository(), ledger, CONVERSATION_ORG_ARGS),
     newId: () => new mongoose.Types.ObjectId().toHexString(),
   });
+
+  describe('citation verification contract (CIT-03)', () => {
+    describeCitationVerificationContract({
+      store: new MongoCitationVerificationStore(),
+      newOrg: () => new mongoose.Types.ObjectId().toHexString(),
+      countRows: (orgId) => CitationVerificationModel.countDocuments({ orgId }),
+      plantRow: async (orgId, citationId, asOrg) => {
+        await CitationVerificationModel.collection.insertOne({
+          _id: `${orgId}:${citationId}`, orgId: asOrg, citationId, status: 'verified', lastVerifiedAt: null, verifiedRevision: null,
+          checks: [], policy: { mode: 'on_event', maxAgeMs: null }, lastAttemptAt: null, lastAttemptStatus: null, version: 1,
+        } as never);
+      },
+    });
+  });
+
   describeConversationContract({
     repo: scoped(new MongoConversationRepository(), ledger, CONVERSATION_ORG_ARGS),
     unbound: new MongoConversationRepository(),
