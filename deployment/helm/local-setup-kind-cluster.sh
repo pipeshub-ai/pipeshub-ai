@@ -26,6 +26,8 @@ source "${SCRIPT_DIR}/scripts/wait-for-release.sh"
 #                  queued Kafka events would be lost): keep Kafka with EXTRA_HELM_ARGS="--set messageBroker.type=kafka".
 #   FORCE_FRESH      Set to 1 to delete the namespace (and PVCs) before install.
 #                  Use when you need a clean slate; omit on re-runs to keep data.
+#                  Without it the namespace is deleted only for an interrupted first install that left no app Secret
+#                  and no bound volume claim; any other stuck release stops the script with the command to run.
 APP_IMAGE="${APP_IMAGE:-pipeshubai/pipeshub-ai:slim}"
 FORCE_FRESH="${FORCE_FRESH:-0}"
 VALUES_FILE="${VALUES_FILE:-${CHART_DIR}/values-local.yaml}"
@@ -149,9 +151,50 @@ read_k8s_secret() {
     -o "jsonpath={.data.${secret_key}}" 2>/dev/null | base64 "${b64_decode_flag}" 2>/dev/null || true
 }
 
-namespace_has_stateful_pvcs() {
-  kubectl get pvc -n "${NAMESPACE}" -o name 2>/dev/null \
-    | grep -E 'mongodb|neo4j|redis' >/dev/null
+# The queries below decide what may be overwritten or deleted, so a query that fails stops the script: it is not
+# the same answer as "nothing there".
+query_cluster() {
+  kubectl -n "${NAMESPACE}" "$@" || {
+    echo "Error: 'kubectl -n ${NAMESPACE} $*' failed; nothing was changed. Check the cluster and run this again." >&2
+    return 1
+  }
+}
+
+# The release status, empty when there is no such release.
+release_status() {
+  local output status
+  if ! output="$(helm status "${RELEASE_NAME}" -n "${NAMESPACE}" 2>&1)"; then
+    [[ "${output}" == *"release: not found"* ]] && return 0
+    printf '%s\n' "${output}" >&2
+    echo "Error: could not read the status of release ${RELEASE_NAME}; nothing was changed." >&2
+    return 1
+  fi
+  status="$(printf '%s\n' "${output}" | awk -F': ' '/^STATUS:/{print $2}')"
+  if [[ -z "${status}" ]]; then
+    echo "Error: 'helm status ${RELEASE_NAME}' reported no status; nothing was changed." >&2
+    return 1
+  fi
+  printf '%s\n' "${status}"
+}
+
+stop_for_stuck_release() {
+  local status="$1" revision=""
+  echo "Error: Helm release ${RELEASE_NAME} is in status '${status}' and the namespace holds data; nothing was deleted."
+  echo "Make sure no other helm command is still working on this release, then run:"
+  if [[ "${status}" == pending-upgrade || "${status}" == pending-rollback ]]; then
+    revision="$(helm history "${RELEASE_NAME}" -n "${NAMESPACE}" 2>/dev/null \
+      | awk -F'\t' '{ gsub(/ /, "", $3) } $3 == "deployed" || $3 == "superseded" { r = $1 + 0 } END { if (r) print r }')" \
+      || revision=""
+  fi
+  if [[ -n "${revision}" ]]; then
+    echo "  helm rollback ${RELEASE_NAME} ${revision} -n ${NAMESPACE}"
+  else
+    # Removes only Helm's record of the interrupted operation; the next install takes over the existing objects.
+    echo "  kubectl -n ${NAMESPACE} delete secret -l owner=helm,name=${RELEASE_NAME},status=${status}"
+  fi
+  echo "and run this script again."
+  echo "To delete the data and start over instead: FORCE_FRESH=1 ./deployment/helm/local-setup-kind-cluster.sh"
+  exit 1
 }
 
 reset_namespace_for_fresh_install() {
@@ -203,15 +246,29 @@ if [[ "${FORCE_FRESH}" == "1" ]]; then
   reset_namespace_for_fresh_install
 fi
 
-EXISTING_STATUS="$(helm status "${RELEASE_NAME}" -n "${NAMESPACE}" 2>/dev/null | awk -F': ' '/^STATUS:/{print $2}' || true)"
-if [[ "${EXISTING_STATUS}" == pending-* ]] || [[ "${EXISTING_STATUS}" == uninstalling ]]; then
-  echo "Found stuck Helm release in status '${EXISTING_STATUS}', cleaning it up..."
-  reset_namespace_for_fresh_install
+APP_SECRET_NAME="${RELEASE_NAME}-secrets"
+EXISTING_STATUS="$(release_status)"
+if [[ "${EXISTING_STATUS}" == pending-* || "${EXISTING_STATUS}" == uninstalling ]]; then
+  APP_SECRET="$(query_cluster get secret "${APP_SECRET_NAME}" --ignore-not-found -o name)"
+  CLAIM_PHASES="$(query_cluster get pvc -o jsonpath='{range .items[*]}{.status.phase}{"\n"}{end}')"
+  # A claim that is not Pending has, or had, a volume behind it.
+  if [[ "${EXISTING_STATUS}" == pending-install && -z "${APP_SECRET}" ]] \
+    && ! grep -qvE '^(Pending)?$' <<<"${CLAIM_PHASES}"; then
+    echo "Found an interrupted first install with no data, cleaning it up..."
+    reset_namespace_for_fresh_install
+  else
+    stop_for_stuck_release "${EXISTING_STATUS}"
+  fi
 fi
 
-APP_SECRET_NAME="${RELEASE_NAME}-secrets"
 REUSE_SECRETS=0
-if [[ "${FORCE_FRESH}" != "1" ]] && kubectl get secret "${APP_SECRET_NAME}" -n "${NAMESPACE}" >/dev/null 2>&1; then
+APP_SECRET=""
+CLAIMS=""
+if [[ "${FORCE_FRESH}" != "1" ]]; then
+  APP_SECRET="$(query_cluster get secret "${APP_SECRET_NAME}" --ignore-not-found -o name)"
+  [[ -n "${APP_SECRET}" ]] || CLAIMS="$(query_cluster get pvc -o name)"
+fi
+if [[ -n "${APP_SECRET}" ]]; then
   REUSE_SECRETS=1
   echo "Reusing credentials from existing ${APP_SECRET_NAME} (matches PVC-initialized passwords)."
   SECRET_KEY="$(read_k8s_secret "${APP_SECRET_NAME}" secret-key)"
@@ -231,7 +288,7 @@ if [[ "${FORCE_FRESH}" != "1" ]] && kubectl get secret "${APP_SECRET_NAME}" -n "
     echo "           FORCE_FRESH=1 ./deployment/helm/local-setup-kind-cluster.sh"
     MONGO_APP_PASSWORD="${MONGO_ROOT_PASSWORD}"
   fi
-elif [[ "${FORCE_FRESH}" != "1" ]] && kubectl get namespace "${NAMESPACE}" >/dev/null 2>&1 && namespace_has_stateful_pvcs; then
+elif grep -qE 'mongodb|neo4j|redis' <<<"${CLAIMS}"; then
   echo "Error: MongoDB/Neo4j/Redis PVCs exist but ${APP_SECRET_NAME} is missing."
   echo "Reinstalling with new passwords will cause authentication failures."
   echo "  FORCE_FRESH=1 ./deployment/helm/local-setup-kind-cluster.sh"

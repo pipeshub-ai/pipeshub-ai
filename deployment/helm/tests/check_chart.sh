@@ -118,6 +118,7 @@ if ! python3 -m unittest discover -s ../tests -p 'test_*.py' >"$OUT/unittest.log
   cat "$OUT/unittest.log"; failed=1
 fi
 python3 ../tests/check_values_refs.py . || failed=1
+bash ../tests/kind_setup_data_test.sh || failed=1
 
 for entry in "${VARIANTS[@]}"; do
   name="${entry%%|*}"
