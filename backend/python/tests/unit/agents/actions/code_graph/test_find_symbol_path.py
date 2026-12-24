@@ -101,7 +101,7 @@ class TestDirectCallsFirst:
     async def test_a_chain_that_is_not_all_calls_says_so(self, graph) -> None:
         result = await _path(graph, b=THING)
         assert [h["relation"] for h in result["hops"]] == ["CALLS", "INHERITS"]
-        assert "No chain of direct calls" in result["note"]
+        assert f"No chain of direct calls within {path_mod.DEFAULT_MAX_DEPTH} hops" in result["note"]
 
     async def test_a_call_to_a_class_steps_into_its_constructor_as_a_call(self, graph) -> None:
         """`Thing()` runs `Thing.__init__`: a call chain, with the step marked as constructing."""
@@ -119,24 +119,33 @@ class TestDirectCallsFirst:
         assert (await _path(graph))["found"] is False
 
 
-    async def test_a_start_class_does_not_step_into_its_own_constructor_ahead_of_a_call_chain(self, graph) -> None:
-        """Thing -DEFINES-> __init__ -CALLS-> target is two hops but starts with no call; the call chain wins."""
+    async def test_a_start_class_reaches_through_its_own_constructor_as_a_call_chain(self, graph) -> None:
+        """Constructing Thing runs __init__, which calls target: a call chain, with no mixed-path note."""
         _add(graph, "k_init", "__init__", "method", parent="k_class")
-        _add(graph, "k_m1", "m1", "function", parent="k_class")
-        _add(graph, "k_m2", "m2", "function", parent="k_class")
         graph.edges.append({"_from": f"{BLOCKS}/k_class", "_to": f"{BLOCKS}/k_init", "relationshipType": "DEFINES"})
         _call(graph, "k_init", "k_target")
-        _call(graph, "k_class", "k_m1")
-        _call(graph, "k_m1", "k_m2")
-        _call(graph, "k_m2", "k_target")
         result = await _path(graph, a=THING, b=("src/b.py", "function:target"))
-        assert [h["relation"] for h in result["hops"]] == ["CALLS", "CALLS", "CALLS"]
+        assert [h["relation"] for h in result["hops"]] == ["DEFINES", "CALLS"]
+        assert result["hops"][0]["constructs"] is True
         assert "note" not in result
+
+    async def test_a_method_named_constructor_is_not_construction_in_python(self, graph) -> None:
+        """`C()` in Python runs `__init__`; a method called `constructor` is only a method."""
+        _add(graph, "k_ctor", "constructor", "method", parent="k_class")
+        graph.blocks["k_ctor"]["language"] = "python"
+        graph.edges.append({"_from": f"{BLOCKS}/k_class", "_to": f"{BLOCKS}/k_ctor", "relationshipType": "DEFINES"})
+        _add(graph, "k_maker", "maker", "function", parent="")
+        _call(graph, "k_maker", "k_class")
+        _call(graph, "k_ctor", "k_target")
+        result = await _path(graph, a=("src/b.py", "function:maker"), b=("src/b.py", "function:target"))
+        assert result["found"] is False
 
     async def test_a_nested_init_in_a_function_is_not_construction(self, graph) -> None:
         _add(graph, "k_init", "__init__", "function", parent="k_target")
         graph.edges.append({"_from": f"{BLOCKS}/k_target", "_to": f"{BLOCKS}/k_init", "relationshipType": "DEFINES"})
         result = await _path(graph, b=("src/b.py", "function:__init__"))
+        assert result["found"] is True
+        assert [h["relation"] for h in result["hops"]] == ["CALLS", "DEFINES"]
         assert not any(h.get("constructs") for h in result["hops"])
 
     async def test_an_undirected_search_makes_no_claim_about_call_chains(self, graph) -> None:

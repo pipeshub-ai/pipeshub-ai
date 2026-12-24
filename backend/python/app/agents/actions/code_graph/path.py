@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.agents.agent_loop.public_error import public_error
 from app.config.constants.arangodb import RecordRelations
-from app.modules.code_graph.guards import TYPE_KINDS
+from app.modules.code_graph.guards import TYPE_KINDS, lang_family
 
 from .neighbours import _override_closure
 from .ops import (
@@ -47,6 +47,7 @@ _FRONTIER_LIMIT = 2000
 _FRONTIER_SCAN_LIMIT = 4 * _FRONTIER_LIMIT
 # What `Foo()` runs: a Python, then a JS/TS constructor.
 _CONSTRUCTORS = frozenset({"__init__", "constructor"})
+_CONSTRUCTOR_BY_FAMILY = {"py": "__init__", "js": "constructor"}
 
 # ---------------------------------------------------------------------------
 # Tool 3 — how two symbols are connected
@@ -184,10 +185,11 @@ async def find_symbol_path_impl(
             # A hop through something the caller cannot read is not a path they
             # are allowed to see.
             return {"found": False, "hops": []}
-        # Only a class's constructor runs when the class is called; a function's nested `__init__` does not.
+        # Only a class's constructor runs when the class is called (or is the start); a nested `__init__` does not.
         constructs = (edge["relation"] in STRUCTURAL_RELATIONS and edge["direction"] == "outbound"
-                      and src.get("kind") in TYPE_KINDS and dst.get("name") in _CONSTRUCTORS and bool(hops)
-                      and hops[-1]["relation"] == RecordRelations.CALLS.value and hops[-1]["direction"] == "outbound")
+                      and src.get("kind") in TYPE_KINDS and _is_constructor(dst.get("name"), dst.get("language"))
+                      and (not hops or (hops[-1]["relation"] == RecordRelations.CALLS.value
+                                        and hops[-1]["direction"] == "outbound")))
         hops.append({
             "from": SymbolRef.from_block(src),
             "to": SymbolRef.from_block(dst),
@@ -209,7 +211,7 @@ async def find_symbol_path_impl(
     if not edge_types and not undirected and not all(direct(h) for h in hops):
         found["note"] = (
             ("The call-only search hit its traversal cap, so a chain of direct calls may still exist; "
-             if calls_capped else "No chain of direct calls joins them; ")
+             if calls_capped else f"No chain of direct calls within {max_depth} hops joins them; ")
             + "this one also takes hops with `via` or a relation other than CALLS, which are not calls "
             "written in the code. For a call chain, read those hops' code: the call that really runs there "
             "may lead on.")
@@ -277,7 +279,7 @@ async def constructor_target(
     constructor is a path to its class, then the one step down into it. Anything else is aimed at as it is.
     """
     end_key = end.get("_key") or end.get("id")
-    if end.get("name") not in _CONSTRUCTORS or not end.get("parentBlockId"):
+    if not _is_constructor(end.get("name"), end.get("language")) or not end.get("parentBlockId"):
         return end_key, None
     # Only the one row asked about is kept, so other members of a big class cannot crowd it out.
     rows, _, _ = await _readable_neighbour_rows(
@@ -343,7 +345,7 @@ async def _bfs_edges(
     # Callee -> the implementations walked from it ([] when none): each callee is looked up once.
     impls_of: dict[str, list[str]] = {}
     # Block key -> (name, kind), looked up once per search (calls_mode).
-    block_info: dict[str, tuple[str, str]] = {}
+    block_info: dict[str, tuple[str, str, str]] = {}
 
     for _ in range(max_depth):
         if not frontier:
@@ -377,7 +379,7 @@ async def _bfs_edges(
             # classes on the frontier are opened: a method's members never fill the frontier cap.
             unseen = [k for k in phases_by_key if k not in block_info]
             block_info.update(await _block_info(graph_provider, unseen))
-            classes = {k: v for k, v in phases_by_key.items() if block_info.get(k, ("", ""))[1] in TYPE_KINDS}
+            classes = {k: v for k, v in phases_by_key.items() if block_info.get(k, ("", "", ""))[1] in TYPE_KINDS}
             if classes:
                 inner, inner_cap = await _neighbour_rows(
                     graph_provider, classes, [r for r in all_relations if r in STRUCTURAL_RELATIONS],
@@ -385,7 +387,7 @@ async def _bfs_edges(
                 capped = capped or inner_cap
                 members = [r["key"] for r in inner if r["key"] not in block_info]
                 block_info.update(await _block_info(graph_provider, members))
-                rows = [*rows, *(r for r in inner if block_info.get(r["key"], ("", ""))[0] in _CONSTRUCTORS)]
+                rows = [*rows, *(r for r in inner if _is_constructor(*block_info.get(r["key"], ("", "", ""))[::2]))]
         if implementations is not None:
             callees = [row for row in rows if _dispatches(row, implementations)]
             new = list(dict.fromkeys(row["key"] for row in callees if row["key"] not in impls_of))
@@ -476,14 +478,21 @@ async def _neighbour_rows(
 _CLIMBING, _CROSSING, _DESCENDING = 0, 1, 2
 
 
-async def _block_info(graph_provider: IGraphDBProvider, keys: list[str]) -> dict[str, tuple[str, str]]:
-    """(name, kind) of each block; unknown keys get empty strings, so they are not asked again."""
+def _is_constructor(name: str | None, language: str | None) -> bool:
+    """Whether a method of this name is what constructing its class runs, in its language."""
+    want = _CONSTRUCTOR_BY_FAMILY.get(lang_family(language) or "")
+    return name == want if want else name in _CONSTRUCTORS
+
+
+async def _block_info(graph_provider: IGraphDBProvider, keys: list[str]) -> dict[str, tuple[str, str, str]]:
+    """(name, kind, language) of each block; unknown keys get empty strings, so they are not asked again."""
     if not keys:
         return {}
     rows = await graph_provider.get_nodes_by_field_in(
         collection=_BLOCKS, field_name="_key", field_values=keys, raise_on_error=True)
-    found = {(r.get("_key") or r.get("id")): (r.get("name") or "", r.get("kind") or "") for r in rows or []}
-    return {k: found.get(k, ("", "")) for k in keys}
+    found = {(r.get("_key") or r.get("id")): (r.get("name") or "", r.get("kind") or "", r.get("language") or "")
+             for r in rows or []}
+    return {k: found.get(k, ("", "", "")) for k in keys}
 
 
 def _next_phase(phase: int, row: dict[str, Any], *, undirected: bool, calls_mode: bool = False) -> int | None:
@@ -493,9 +502,9 @@ def _next_phase(phase: int, row: dict[str, Any], *, undirected: bool, calls_mode
     outbound = row.get("direction") == "outbound"
     if calls_mode:
         # Calls only, and from a class a call reached into its constructor (filtered by name by the caller).
-        # Only after a call: a start class's own constructor step would let a mixed chain beat a call chain.
+        # A start class's own constructor step is a call chain too: `constructs` marks it (find_symbol_path_impl).
         if structural:
-            return _CROSSING if outbound and phase == _CROSSING else None
+            return _CROSSING if outbound and phase != _DESCENDING else None
         return _CROSSING if outbound else None
     if structural and not outbound:
         return _CLIMBING if phase == _CLIMBING else None
