@@ -82,6 +82,7 @@ from app.connectors.core.sync.sync_coordinator import (
     run_left_by_replaced_pod,
     this_pod,
 )
+from app.connectors.core.sync.version_time_runner import run_version_times
 from app.core.org_context import for_org, spawn_detached, spawn_in_request
 from app.core.org_jobs import for_each_org
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
@@ -1407,6 +1408,17 @@ async def run_sync_task(
                 )
             # Also when no full sync is owed for it: on a retry that skipped the same part again, or when every bucket was refused.
             source_read_in_part = not _full_sync_coverage(connector, seen).complete
+        if not (lease is not None and (lease.stop_requested.is_set() or lease.lost.is_set())):
+            # Version times still owed are read after every sync, within their own budget; this never fails the run.
+            # Under the sync's lease: once it is lost or a stop is asked, no further read is made.
+            version_times = await run_version_times(
+                connector, connector_id, graph_provider,
+                should_stop=lambda: lease is not None and (lease.stop_requested.is_set() or lease.lost.is_set()),
+            )
+            if version_times is not None:
+                summary = getattr(connector, "last_sync_summary", None)
+                summary = summary if isinstance(summary, dict) else {}
+                connector.last_sync_summary = {**summary, "versionTimes": version_times}
         if incomplete is not None:
             raise incomplete
     except asyncio.CancelledError:

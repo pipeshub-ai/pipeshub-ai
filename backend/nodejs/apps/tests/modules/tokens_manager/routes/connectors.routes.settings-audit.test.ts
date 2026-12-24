@@ -41,6 +41,7 @@ const SAVES: Save[] = [
   { name: 'O1 OAuth app create', method: 'POST', path: `${O}/Jira`, body: { oauthInstanceName: 'Jira app', config: { clientSecret: SECRET } }, saved: { success: true, oauthConfig: { _id: CREATED } }, event: 'config.connector_oauth_app.create', reason: null, target: CREATED },
   { name: 'O2 OAuth app update', method: 'PUT', path: `${O}/Jira/${ID}`, body: { config: { clientSecret: SECRET } }, event: 'config.connector_oauth_app.update', reason: null, target: ID },
   { name: 'O3 OAuth app delete', method: 'DELETE', path: `${O}/Jira/${ID}`, event: 'config.connector_oauth_app.delete', reason: null, target: ID },
+  { name: 'C10 records when off', method: 'PUT', path: `${C}/${ID}/records-when-off`, body: { recordsWhenOff: 'hide' }, event: 'config.connector.update', reason: 'records_when_off', target: ID },
 ]
 
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms))

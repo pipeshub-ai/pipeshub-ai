@@ -60,7 +60,7 @@ from .model import HIERARCHY_RELATIONS, Mutation
 from .runner import OracleLayer
 from .scope_layer import OracleScopeLayer
 from .stamp_world import ORG
-from .store_harness import Loaded, expected, load, read_stamps, vrids_for
+from .store_harness import Loaded, expected, load, load_index, read_stamps, vrids_for
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Collection
@@ -82,6 +82,9 @@ NAME = "w"
 PREFIX = f"{NAME}:"
 STRUCTURAL = frozenset({"moved", "inherit_set", "rule_set"})
 GRANTS = frozenset({"grant_added", "grant_removed"})
+#: A delete is registered as the sync's delete path does: a deleted record is a root (its subtree's stamps change), a deleted group the whole
+#: connector.
+DELETES = frozenset({"deleted"})
 #: Mutations of who holds a grant or a membership: they change a viewer's scopes and no stamp.
 VIEWER_ONLY = frozenset({"grant_added", "grant_removed", "member_added", "member_removed", "user_removed", "user_deactivated"})
 log = logging.getLogger("rewrite-kit")
@@ -108,7 +111,7 @@ def registration(before: World, after: World, muts: tuple[Mutation, ...], *, sta
     roots: dict[str, set[str]] = {}
     whole: set[str] = set()
     for m in muts:
-        if m.kind not in GRANTS | STRUCTURAL:
+        if m.kind not in GRANTS | STRUCTURAL | DELETES:
             continue
         node = after.node(m.node)
         if m.kind in GRANTS:
@@ -159,6 +162,8 @@ class Env:
                    collection: str = COLL, create: bool = True) -> Env:
         vdb = vdb or FencedMemoryVectorDB()
         loaded = await load(vdb, collection, {NAME: world}, share=share, chunks=chunks, create=create)
+        if (index := vdb.record_index()) is not None:
+            await load_index(index, loaded)
         for field_name, schema in (*PAYLOAD_KEYWORD_INDEXES, *SCOPE_KEYWORD_INDEXES, *SCOPE_INTEGER_INDEXES):      # (the search filter reads them)
             await vdb.create_index(collection, field_name, schema)
         await vdb.make_searchable(collection)      # (a set_payload finds only the points a search sees)
@@ -255,11 +260,28 @@ class Env:
         if self.pending() or current != set(self.apps):
             out.append(f"not settled: current={sorted(current)} pending={self.pending()}")
         stored, want = await read_stamps(self.vdb, self.loaded), await expected(self.loaded)
-        wrong = sorted(v for v in self.loaded.points if stored.get(v) != want.get(v))
+        # The product's delete path removes a point with no live sharer left; this harness does not run it. Until then the point must read
+        # as legacy (unstamped, legacy or the stale marker): a stamp would mean a deleted record was projected as alive.
+        gone = {v for v, recs in self.loaded.records.items() if all(self.graph.stamps.node_map[r].deleted for r in recs)}
+        wrong = sorted(v for v in self.loaded.points if v not in gone and stored.get(v) != want.get(v))
         if wrong:
             out.append(f"stored fields differ from the projection of the graph: {wrong[:5]}")
+        stamped = sorted(v for v in gone if v in self.loaded.points and (f := stored.get(v)) is not None and f.exact)
+        if stamped:
+            out.append(f"a point whose sharers are all deleted carries a stamp: {stamped[:5]}")
+        # The same for a deleted record's own record index document, which is stamped per record and so reaches the projector.
+        dead = sorted(r for recs in self.loaded.records.values() for r in recs if self.graph.stamps.node_map[r].deleted)
+        if dead and (index := self.vdb.record_index()) is not None:
+            docs = await index.read_scope(ORG, dead)
+            exact = sorted(r for r, doc in docs.items() if (f := ScopeFields.from_payload(doc)) is not None and f.exact)
+            if exact:
+                out.append(f"a deleted record's record index document carries a stamp: {exact[:5]}")
         for v, pids in self.loaded.points.items():
-            groups = sorted({g for r in self.loaded.records[v] for g in self.graph.stamps.node_map[r].groups})
+            # a deleted sharer is not read for membership (the graph's records of a virtual record leave it out)
+            if v in gone:
+                continue
+            live = [n for r in self.loaded.records[v] if not (n := self.graph.stamps.node_map[r]).deleted]
+            groups = sorted({g for n in live for g in n.groups})
             out += [f"{v}: recordGroupIds {p.payload.get('recordGroupIds')} != {groups}"
                     for p in await self.vdb.retrieve_points(self.loaded.collection, pids) if sorted(p.payload.get("recordGroupIds") or []) != groups]
         return out
@@ -374,12 +396,14 @@ async def play(env: Env, muts: list[Mutation], mode: str, into: Log) -> None:
 
 def random_change(world: World, rng: random.Random) -> Mutation | None:
     """One structural change a sync could report on a record of this world: a move (to another record or group of the same app, never into
-    its own subtree), an inheritance break or restore, or a new access rule. None when the world has nothing to change."""
+    its own subtree), an inheritance break or restore, a new access rule, or a delete. None when the world has nothing to change."""
     records = [n for n in world.nodes if n.kind == "record" and n.connector and not n.deleted and not n.placeholder]
     if not records:
         return None
     node = rng.choice(records)
-    kind = rng.choice(["moved", "inherit_set", "rule_set"])
+    kind = rng.choice(["moved", "inherit_set", "rule_set", "deleted"])
+    if kind == "deleted":
+        return Mutation("deleted", node.id)
     if kind == "rule_set":
         return Mutation("rule_set", node.id, value=rng.choice(["RESTRICTED", "STRICT", ""]))
     if kind == "inherit_set":

@@ -98,9 +98,16 @@ class ScopeProjector:
         self._graph = graph
         self._max_depth = max_depth
         self._apps: dict[tuple[str, str], StampApp] = {}  # one read of an app's facts per projector (a batch)
+        # Nodes read by this projector, and the records whose whole closure is among them. A projector serves one batch (a page, a sync)
+        # and is dropped with it: a later read of the graph builds a new one, so nothing here outlives the read it came from.
+        self._known: dict[str, StampNode] = {}
+        self._prefetched: set[str] = set()
 
     async def _closure(self, org_id: str, seeds: Iterable[str]) -> dict[str, StampNode]:
-        """The seeds, every hierarchy ancestor, and the record-group chains, level by level (one read per level)."""
+        """The seeds, every hierarchy ancestor, and the record-group chains. With `closure_step` one read for the whole ancestry (up to
+        `CLOSURE_DEPTH`; it also gives the apps of the records it returns), and another only for what it left out; else one `nodes` read per
+        level. Never one per record."""
+        step = getattr(self._graph, "closure_step", None)
         known: dict[str, StampNode] = {}
         missing: set[str] = set()
         frontier = set(seeds)
@@ -108,18 +115,43 @@ class ScopeProjector:
             want = frozenset(frontier - known.keys() - missing)
             if not want:
                 break
-            found = await self._graph.nodes(org_id, want)
+            if step is not None:
+                found, apps = await step(org_id, want)
+                for app_id, app in apps.items():
+                    self._apps.setdefault((org_id, app_id), app)
+            else:
+                found = await self._graph.nodes(org_id, want)
             known.update(found)
             missing |= want - found.keys()
             frontier = {i for n in found.values() for i in (*n.parents, *n.groups)}
         return known
 
+    async def prefetch(self, org_id: str, record_ids: Iterable[str]) -> None:
+        """Read the closure of these records now (alongside another read), for `project` to use. A failed read is left for `project` to redo."""
+        ids = [r for r in dict.fromkeys(record_ids) if r not in self._known]
+        if not ids:
+            return
+        try:
+            self._known.update(await self._closure(org_id, ids))
+            self._prefetched.update(ids)
+        except Exception:      # `project` reads again and fails there, where the caller handles it
+            return
+
     async def project(self, org_id: str, app_id: str, record_ids: Iterable[str]) -> dict[str, Projection]:
         ids = list(dict.fromkeys(record_ids))
+        served = [r for r in ids if r in self._prefetched]
+        todo = [r for r in ids if r not in self._prefetched]
+        # The prefetched closure serves its records once; every other projection reads the graph now, so no node outlives the read it came
+        # from (a node read for another app's records, deleted since, is not seen alive here).
+        nodes: dict[str, StampNode] = dict(self._known) if served else {}
+        self._prefetched.difference_update(ids)
+        if not self._prefetched:
+            self._known = {}
+        if todo:
+            nodes.update(await self._closure(org_id, todo))
         if (org_id, app_id) not in self._apps:
             self._apps[(org_id, app_id)] = await self._graph.app(org_id, app_id)
         app = self._apps[(org_id, app_id)]
-        nodes = await self._closure(org_id, ids)
         return {rid: self._one(app, app_id, nodes, rid) for rid in ids}
 
     async def project_virtual_records(self, org_id: str, vrids: Mapping[str, Mapping[str, str]]) -> dict[str, tuple[ScopeFields, list[Projection]]]:

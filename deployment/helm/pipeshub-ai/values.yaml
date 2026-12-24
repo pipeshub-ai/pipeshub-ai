@@ -68,7 +68,7 @@ secretManagement:
   externalSecrets:
     enabled: false
     apiVersion: "v1"  # Use "v1" for ESO v0.17+ (recommended), "v1beta1" for older versions
-    targetSecretName: ""  # Defaults to <release>-pipeshub-ai-secrets
+    targetSecretName: ""  # Defaults to <release fullname>-secrets
     secretStoreRef:
       name: ""
       kind: "ClusterSecretStore"  # Or "SecretStore" for namespaced
@@ -127,6 +127,14 @@ image:
 imagePullSecrets: []
 nameOverride: ""
 fullnameOverride: ""
+# An upgrade that would change the resource name prefix (fullnameOverride, nameOverride) is refused, because the stores'
+# StatefulSets and PVCs would be recreated empty under the new names. Set true for one upgrade to rename on purpose,
+# after the data is migrated or backed up. Helm template and client dry-run renders cannot see the cluster and are not
+# checked (`--dry-run=server` is). The value is stored with the release, so `helm upgrade --reuse-values` keeps it true:
+# set it back with `--set allowRename=false` on the next upgrade, or the guard stays off.
+# Only fullnameOverride and nameOverride are guarded. mongodb.fullnameOverride is not supported: the application addresses
+# MongoDB as <release>-mongodb, so renaming that subchart's resources breaks it (and orphans its data).
+allowRename: false
 
 serviceAccount:
   # Specifies whether a service account should be created
@@ -625,6 +633,16 @@ config:
   # "true" through extraEnv. With it on, no one connector type holds more than
   # 4 of the first 10 records of a search API result; the records it pushes
   # down come back after the first page.
+  # SEARCH_CONTAINER_FILTER is not part of this mode: searches take the
+  # record-scoped path unless it is set to "on" through extraEnv. Quote it
+  # (value: "on"): a bare on is a YAML boolean. Read at start-up, so a change
+  # needs the pods restarted. The record-scoped path keeps result ranking
+  # independent of records the user cannot open; the container filter is
+  # faster at very large scale (around 100,000 records a user can open).
+  # With OpenSearch, a record-scoped search whose scope (every record the
+  # user can open, narrowed by any sources or filters it names) lists more
+  # than 200,000 records returns no results with record_scope_too_large:
+  # narrow the search, or set it to "on".
   highAccuracyMode: false
   # Custom (non-catalog) MCP servers with the STDIO transport run the command an
   # org admin enters as a process in this pod, with the app's identity, network
@@ -657,6 +675,10 @@ config:
   # no isolation; single-tenant development clusters only, and refused unless
   # `sandboxAllowLocal` is also true.
   # Either Docker-backed mode needs a daemon or the install is refused.
+  # "off": no code execution. SANDBOX_MODE reaches the app empty, so the code
+  # tools are not offered, and no Docker daemon, docker-proxy or sandbox broker
+  # is rendered, even with sandbox.dind.enabled. For a cluster that should run
+  # no privileged container or cannot pull the sandbox image.
   # Empty follows `hardened`: "broker" when hardened, else "docker", the mode
   # the chart before the sandbox broker defaulted to.
   sandboxMode: ""
@@ -684,6 +706,16 @@ config:
   # gateway and Docker's configured upstreams are already allowed).
   sandboxEgressDnsServers: ""
   sandboxEgressNetwork: "pipeshub_sandbox_egress"
+  # Where allowlisted package installs go in docker and broker modes
+  # (SANDBOX_PIP_INDEX_URL, SANDBOX_NPM_REGISTRY), e.g. a mirror inside the
+  # cluster's network; e2b ignores both. Empty leaves the app's defaults,
+  # https://pypi.org/simple and https://registry.npmjs.org. A URL with a login
+  # in it is a secret: pass it through extraEnvFrom instead. Without a
+  # reachable index, a run that asks for a package not in the sandbox image
+  # fails with an install error and its code does not run; runs that need no
+  # new package still work with what the image already has.
+  sandboxPipIndexUrl: ""
+  sandboxNpmRegistry: ""
   # Writable-layer cap for EACH docker-mode sandbox container (default 10g;
   # 0/off disables), so one run cannot fill the daemon's storage. This is a
   # per-container limit, not an aggregate cap: many containers and image layers
@@ -1006,8 +1038,11 @@ sandbox:
   # so many pods on a small daemon together can admit more runs than it fits.
   # Set maxTotal to cap each pod exactly.
   capacity:
-    # Replaces the computed cap per pod (up to 1024). Empty or 0: sized
-    # automatically (and split between pods sharing config.dockerHost).
+    # Replaces the computed cap (up to 1024). Empty or 0: sized automatically
+    # from the daemon that runs the sandboxes. With config.sandboxMode=docker
+    # it is per pod, and an empty one is split between pods sharing
+    # config.dockerHost. With the sandbox broker it is the broker's ceiling on
+    # every sandbox of its daemon, and the app pods split it (ADR-CAP-02).
     maxTotal: ""
     # The most sandboxes one org may hold at once in a pod (empty: no cap).
     maxPerOrg: ""
@@ -1016,7 +1051,8 @@ sandbox:
     maxPerRequest: ""
     minTotal: ""
     # Share of the dind sidecar's memory limit sandboxes may claim. Only used
-    # with the dind sidecar, which runs nothing else.
+    # with the dind sidecar (the app pod's, or the sandbox broker's), which
+    # runs nothing else.
     memoryShare: "0.9"
     # Share of the CPUs sandboxes may claim (default 0.75).
     cpuFactor: ""
@@ -1811,7 +1847,9 @@ parsing:
 postgresExporter:
   enabled: false
   image:
-    repository: quay.io/prometheuscommunity/postgres-exporter
+    # Used when global.imageRegistry is empty.
+    registry: quay.io
+    repository: prometheuscommunity/postgres-exporter
     tag: v0.20.1
     digest: "sha256:ac5ec343104fae0e2d84a27bb8d69b38430a11910c5382cad85d478d2bab713e"
   dataSource: ""

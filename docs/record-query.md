@@ -64,10 +64,23 @@ graph providers, or the `find_records` agent tool.
 issue, ticket, task or story from a tracker or help desk; `issue` is read as
 `TICKET` (`RECORD_TYPE_ALIASES`), `story` is not: it is an `item_type`.
 Field names have aliases too (`FIELD_ALIASES`: a source's own name for a
-field, such as `sprint`, `fix_version`, `story_points`). A domain pack may
+field, such as `sprint`, `fix_version`). A domain pack may
 add aliases of its own (`docs/domain-packs.md`); the core's names are read
 first and always win. A value field with fixed values echoes them as
 declared ("Not started" is `not_started`).
+
+**Normalised fields and source fields.** `points` is the normalised
+estimate, one number per item: a source's story points, estimate or weight,
+and where a source has several estimate fields, the first one filled. Since
+it can combine source fields, no alias lands a source's own field name on it
+(`story_points` is not another name of `points`): `describe` looks that
+name up in the attribute catalog, where the source's own field keeps its
+exact name.
+
+**A role is not a field.** `{"field": "assignee"}` (or any other role in
+`ROLE_EDGES`) is refused with the form that asks for it:
+`{"person": {"name": ..., "role": "assignee"}}` in a condition,
+`{"person_role": "assignee"}` in a `group_by`.
 
 **Releases and iterations.** `RELEASE` (a Jira version, a GitHub or
 GitLab milestone) and `ITERATION` (a Jira sprint, a GitLab iteration, a
@@ -109,7 +122,13 @@ prune of known misses (`state_categories`, `lists`): a record whose type
 node stores a value outside the wanted ones is dropped; one with nothing
 stored, or no type node, stays, and the evaluator reads its state category
 from its status or counts it unknown. So "open records" fills the scan cap
-with candidates, not done tickets, and its total stays exact. A negated
+with candidates, not done tickets, and its total stays exact. The wanted
+values go down in the evaluator's canonical form (`attributes/canonical.py`:
+NFC, trimmed, upper case); a store compares a stored list value trimmed and
+upper case, and keeps a record with a stored value outside printable ASCII,
+whose canonical form it cannot compute (NFC, Unicode case mapping), so a
+padded or decomposed label is never pruned while the evaluator counts it.
+PostgreSQL does not serve the scan yet (`NotImplementedInPostgres`). A negated
 condition, or one inside `any_of`, pushes nothing. The prune is a
 per-candidate check on the type node of records the indexed conditions
 already selected, so no index on `stateCategory` is added: the scan is

@@ -514,11 +514,10 @@ async def test_a_payload_cannot_move_points_to_another_org(db, payload) -> None:
 
 # the org-less invalidation of a scope stamp reaches the points of that record, org by org, and nothing else
 async def test_marking_a_record_stale_with_no_org_bound_invalidates_every_owners_stamp_and_only_this_records(db, monkeypatch) -> None:
-    from app.services.permissions.mode import ENV_SCOPE_FIELDS
     from app.services.permissions.scope_fields import ScopeFields
     from app.services.vector_db.membership import mark_scope_stale
 
-    monkeypatch.setenv(ENV_SCOPE_FIELDS, "1")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", True)
     other = _point(A, "o1")
     other.id, other.payload["metadata"]["virtualRecordId"] = "a-other", "vr-other"
     await db.upsert_points(COLL, [other])

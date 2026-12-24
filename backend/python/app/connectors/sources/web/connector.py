@@ -1316,7 +1316,7 @@ class WebConnector(BaseConnector):
             return sorted(unreached_last_sync)
         missed_again = [r for r in unreached if r.external_record_id in unreached_last_sync]
         for record in missed_again:
-            self.logger.info("Removing %s: no longer reached by two complete crawls in a row", record.weburl)
+            self.logger.debug("Removing %s: no longer reached by two complete crawls in a row", record.weburl)
             await self._remove_record(record, record.weburl or record.external_record_id)
         report.pruned = len(missed_again)
         removed = {r.external_record_id for r in missed_again}
@@ -1855,7 +1855,7 @@ class WebConnector(BaseConnector):
                 earliest = min(self._domain_next_retry_at[d] for d in domain_map)
                 sleep_secs = max(0.0, earliest - now)
                 if sleep_secs > 0:
-                    self.logger.info("Sleeping %.0fs before next domain retry", sleep_secs)
+                    self.logger.debug("Sleeping %.0fs before next domain retry", sleep_secs)
                     await asyncio.sleep(sleep_secs)
 
                 now = asyncio.get_event_loop().time()
@@ -2004,7 +2004,7 @@ class WebConnector(BaseConnector):
                 )
                 shared_host_gate.observe(host, raw_result.status_code if raw_result else None, now=self._monotonic())
                 if self._should_try_crawl4ai_fallback(raw_result, url) and await self._ensure_crawl4ai_fetcher():
-                    self.logger.info(
+                    self.logger.debug(
                         "🌐 [crawl4ai fallback] Non-headless strategies failed for %s (status=%s) — trying headless",
                         url, raw_result.status_code if raw_result else "connection error",
                     )
@@ -2504,7 +2504,7 @@ class WebConnector(BaseConnector):
             analysis = analyze_rendering(pre_len, post_len)
 
             if analysis.is_csr:
-                self.logger.info(
+                self.logger.debug(
                     "🔍 CSR detected for %s (verdict=%s, confidence=%s, "
                     "pre_text=%d, post_text=%d, text_ratio=%.2f) "
                     "— auto-enabling headless browser",
@@ -3119,7 +3119,7 @@ class WebConnector(BaseConnector):
                     if self._should_try_crawl4ai_fallback(raw, url):
                         fetcher = await self._ensure_crawl4ai_fetcher()
                         if fetcher:
-                            self.logger.info(
+                            self.logger.debug(
                                 "🌐 [crawl4ai fallback] Non-headless strategies failed for %s (status=%s) — trying headless",
                                 url,
                                 raw.status_code if raw else "connection error",
@@ -3665,7 +3665,7 @@ class WebConnector(BaseConnector):
         if external_id not in self._gone_last_sync:
             self._gone_this_sync.add(external_id)
             return
-        self.logger.info("Removing %s: gone, or moved to another stored page, on two syncs in a row", url)
+        self.logger.debug("Removing %s: gone, or moved to another stored page, on two syncs in a row", url)
         await self._remove_record(record, url)
 
     async def _remove_failed_placeholder(self, url: str) -> None:
@@ -3686,7 +3686,7 @@ class WebConnector(BaseConnector):
         """
         record = await self._stored_record(result.final_url)
         if record is not None and not record.is_internal:
-            self.logger.info("Removing %s: the file-type filter now leaves it out", result.final_url)
+            self.logger.debug("Removing %s: the file-type filter now leaves it out", result.final_url)
             await self._remove_record(record, result.final_url)
         if self._normalize_url(requested_url) == self._normalize_url(result.final_url):
             return
@@ -3695,13 +3695,13 @@ class WebConnector(BaseConnector):
             return
         _, old_extension = self._determine_mime_type(requested_url, (old.mime_type or "").lower())
         if not self._pass_extension_filter(old_extension):
-            self.logger.info("Removing %s: the file-type filter now leaves it out", requested_url)
+            self.logger.debug("Removing %s: the file-type filter now leaves it out", requested_url)
             await self._remove_record(old, requested_url)
 
     async def _remove_stored_page(self, url: str, reason: str) -> None:
         stored = await self._stored_record(url)
         if stored is not None and not stored.is_internal:
-            self.logger.info("Removing %s: %s", redact_url(url), reason)
+            self.logger.debug("Removing %s: %s", redact_url(url), reason)
             await self._remove_record(stored, url)
 
     async def _remove_record(self, record: Record, url: str) -> None:
