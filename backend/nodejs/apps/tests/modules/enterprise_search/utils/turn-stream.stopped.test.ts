@@ -105,7 +105,7 @@ describe('a stopped run keeps what it streamed', () => {
 
       const calls = transcript.getParts().filter((p) => p.type === 'tool_call')
       expect(calls.map((p) => [p.toolCallId, p.toolName, p.approved])).to.deep.equal([
-        ['c1', 'create_issue', true], ['c2', calls[1].toolName, undefined], ['x1', 'send_mail', true],
+        ['c1', 'create_issue', true], ['c2', calls[1]!.toolName, undefined], ['x1', 'send_mail', true],
       ])
     })
 

@@ -27,7 +27,7 @@ class CheckedJournal extends ActivityJournal {
       { shape: { data: { shape: Record<string, { parse(value: unknown): unknown }> } } } | undefined
     >;
     const schema = schemas[type];
-    if (schema) for (const [field, value] of Object.entries(data)) schema.shape.data.shape[field].parse(value);
+    if (schema) for (const [field, value] of Object.entries(data)) schema.shape.data.shape[field]!.parse(value);
     return super.add(type, data, writer);
   }
 }

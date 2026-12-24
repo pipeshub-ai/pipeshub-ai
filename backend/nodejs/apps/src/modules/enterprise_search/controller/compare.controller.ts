@@ -17,10 +17,8 @@ import {
   InternalServerError,
   NotFoundError,
 } from '../../../libs/errors/http.errors';
-import {
-  refuseRepeatedAction,
-  type StoredAnswer,
-} from '../../agent-harness/application/started-actions';
+import { refuseRepeatedAction } from '../../agent-harness/application/started-actions';
+import type { StoredAnswer } from '../../agent-harness/domain/started-actions';
 import type { ConversationTurnDeps } from '../services/conversation/turn/turn-deps';
 import { CONVERSATION_STATUS } from '../constants/constants';
 import { Logger } from '../../../libs/services/logger.service';
