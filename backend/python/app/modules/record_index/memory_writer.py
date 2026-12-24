@@ -113,11 +113,12 @@ class InMemoryIndexWriter(IndexWriterV2):
     async def read(self, org_id: str, record_ids: Sequence[str]) -> dict[str, dict[str, Any]]:
         return {rid: copy.deepcopy(d) for rid in record_ids if (d := self._docs.get((org_id, rid))) is not None}
 
-    async def versions(self, org_id: str, connector_id: str, *, after: str | None, limit: int) -> list[VersionRow]:
-        rows = sorted((rid, d) for (org, rid), d in self._docs.items()
-                      if org == org_id and d.get("connectorId") == connector_id and (after is None or rid > after))
-        return [VersionRow(rid, int(d[FENCE_FIELD]), str(d[DOC_HASH_FIELD] or ""), bool(d[TOMBSTONE_FIELD]))
-                for rid, d in rows[:limit]]
+    async def versions(self, org_id: str, connector_id: str | None, *, after: str | None, limit: int) -> list[VersionRow]:
+        rows = sorted(((rid, d) for (org, rid), d in self._docs.items()
+                       if org == org_id and (connector_id is None or d.get("connectorId") == connector_id)
+                       and (after is None or rid > after)), key=lambda row: row[0])
+        return [VersionRow(rid, int(d[FENCE_FIELD]), str(d[DOC_HASH_FIELD] or ""), bool(d[TOMBSTONE_FIELD]),
+                           str(d.get("connectorId") or "")) for rid, d in rows[:limit]]
 
     async def holds_any(self, org_id: str, connector_id: str | None) -> bool:
         return any(org == org_id and (connector_id is None or d.get("connectorId") == connector_id)

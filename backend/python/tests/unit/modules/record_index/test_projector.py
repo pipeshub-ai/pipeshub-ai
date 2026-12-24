@@ -13,7 +13,8 @@ import pytest
 
 from app.core.org_context import bound_org_id, current_or_system
 from app.exceptions.graph_db_exceptions import GraphIndexNotReady
-from app.modules.attributes.coverage import BUILDING, INDEXED, STALE
+from app.modules.attributes import coverage as coverage_module
+from app.modules.attributes.coverage import BUILDING, INDEXED, STALE, CoverageStore
 from app.modules.attributes.definition import AttributeDefinition, AttributeType
 from app.modules.record_index import projector as projector_module
 from app.modules.record_index.memory_writer import InMemoryIndexWriter
@@ -25,6 +26,7 @@ from app.modules.record_index.projector import (
     start_projector_loop,
 )
 from app.modules.record_index.projector_state import InMemoryProjectorState
+from app.modules.record_index.stores import StoreWriteFailed
 from app.services.graph_db import attr_rev
 from app.services.vector_db.record_index import (
     MAX_FENCE,
@@ -35,11 +37,12 @@ from app.services.vector_db.record_index import (
     fence_of,
 )
 from tests.support.eventually import until
+from tests.support.in_memory_config import InMemoryConfigService
 from tests.support.log_capture import logged_line
 from tests.support.projection_graph import ProjectionGraph
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Mapping, Sequence
 
 ORG, CONN, STORE = "org-1", "conn-a", "memory"
 
@@ -67,19 +70,33 @@ class Catalog:
                             for d in self.definitions]
 
 
-class Coverage:
+class Coverage(CoverageStore):
+    """The real coverage store over an in-memory config: ``held`` is what a reader acts on (the overlay applied), and
+    ``history`` holds it after each write."""
+
     def __init__(self, held: Mapping[str, str] | None = None) -> None:
-        self.held: dict[str, str] = dict(held or {})
+        self.config = InMemoryConfigService()
+        super().__init__(self.config)  # type: ignore[arg-type]
         self.history: list[dict[str, str]] = []
+        if held:
+            self.config.values[self._doc_key()] = {"connectorId": CONN, "keys": dict(held)}
 
-    async def load(self, org_id: str, connector_id: str) -> dict[str, str]:
-        return dict(self.held)
+    @staticmethod
+    def _doc_key() -> str:
+        return coverage_module._key(ORG, CONN)
 
-    async def update(self, org_id: str, connector_id: str,
-                     mutate: Callable[[dict[str, str]], dict[str, str]]) -> dict[str, str]:
-        self.held = mutate(dict(self.held))
-        self.history.append(dict(self.held))
-        return dict(self.held)
+    @property
+    def held(self) -> dict[str, str]:
+        return coverage_module.effective(coverage_module._decode(self.config.values.get(self._doc_key())))
+
+    @property
+    def stored(self) -> dict[str, Any]:
+        return dict(self.config.values.get(self._doc_key()) or {})
+
+    async def _rewrite(self, org_id: str, connector_id: str, change: Any) -> Any:  # noqa: ANN401
+        out = await super()._rewrite(org_id, connector_id, change)
+        self.history.append(self.held)
+        return out
 
 
 class CountingWriter(InMemoryIndexWriter):
@@ -552,6 +569,57 @@ async def test_a_store_that_refuses_its_collection_is_not_projected() -> None:
     assert task is None and writer.ensured == 1 and writer.written == []
 
 
+# ---- coverage ------------------------------------------------------------------------------------------------------------
+
+
+class _FlakyState(InMemoryProjectorState):
+    def __init__(self) -> None:
+        super().__init__()
+        self.fail_saves = 0
+
+    async def save(self, org_id: str, connector_id: str, store: str, state: dict[str, Any]) -> None:
+        if self.fail_saves:
+            self.fail_saves -= 1
+            raise StoreWriteFailed("record index projector state was not saved")
+        await super().save(org_id, connector_id, store, state)
+
+
+async def test_a_failed_state_save_after_the_hold_does_not_leave_the_key_stale_for_ever() -> None:
+    coverage = Coverage({TEAM.key: INDEXED})
+    graph, writer, catalog = ProjectionGraph(ORG), CountingWriter(), Catalog(TEAM, SEVERITY)
+    state = _FlakyState()
+    projector = RecordIndexProjector(graph, writer, state, catalog, store=STORE, coverage=coverage, page_size=3,
+                                     clock_ms=lambda: graph.now_ms)
+    graph.put("r1", CONN, **_claims("a"))
+    await projector.run_connector(ORG, CONN)
+    catalog.flip(TEAM.key, label="Team (renamed)")
+    state.fail_saves = 1
+    with pytest.raises(StoreWriteFailed):
+        await projector.run_connector(ORG, CONN)
+    assert coverage.held[TEAM.key] == STALE
+    report = await projector.run_connector(ORG, CONN)
+    assert report.mode == "repair" and report.finished
+    assert coverage.held[TEAM.key] == INDEXED
+
+
+async def test_a_key_indexed_during_the_first_pass_reads_building_until_the_pass_ends() -> None:
+    coverage = Coverage({TEAM.key: INDEXED, SEVERITY.key: BUILDING})
+    seen: list[str] = []
+
+    async def steps(step: str, **_: Any) -> None:  # noqa: ANN401
+        if step == "page.read" and not seen:
+            # The values pass finishes SEVERITY's chunk while the first pass is still writing.
+            await coverage.update(ORG, CONN, lambda current: current | {SEVERITY.key: INDEXED})
+            seen.append(coverage.held[SEVERITY.key])
+
+    graph, _, _, _, projector = _rig(coverage=coverage, steps=steps, page_size=1)
+    graph.put("r1", CONN, bump=False, **_claims("a"))
+    graph.put("r2", CONN, bump=False, **_claims("a"))
+    await projector.run_connector(ORG, CONN)
+    assert seen == [BUILDING]
+    assert coverage.held == {TEAM.key: INDEXED, SEVERITY.key: INDEXED}
+
+
 # ---- empty connectors, epochs during a pass ---------------------------------------------------------------------------
 
 
@@ -892,3 +960,230 @@ async def test_a_scan_whose_index_is_not_ready_waits_a_round_without_a_failure_l
     assert writer.written == []
     assert not [r for r in caplog.records if r.getMessage() == "record_index.project.failed"]
     logged_line(caplog.records, logging.DEBUG, "record_index.project.index_not_ready")
+
+
+# ---- an org being erased ------------------------------------------------------------------------------------------------
+
+
+async def test_a_page_built_before_the_org_went_inactive_writes_nothing() -> None:
+    async def steps(step: str, **_: Any) -> None:  # noqa: ANN401
+        if step == "page.built":
+            graph.org_active = False
+
+    graph, writer, _, _, projector = _rig(steps=steps)
+    graph.put("r1", CONN, **_claims("a"))
+    report = await projector.run_connector(ORG, CONN)
+    assert writer.written == [] and graph.rv_writes == 0 and report.unfinished_pages == 1 and not report.finished
+
+
+async def test_an_rv_write_after_the_org_went_inactive_is_not_sent() -> None:
+    async def steps(step: str, **_: Any) -> None:  # noqa: ANN401
+        if step == "index.written":
+            graph.org_active = False
+
+    graph, writer, _, _, projector = _rig(steps=steps)
+    graph.put("r1", CONN, **_claims("a"))
+    report = await projector.run_connector(ORG, CONN)
+    assert len(writer.written) == 1 and graph.rv_writes == 0 and report.unfinished_pages == 1
+
+
+@pytest.mark.parametrize("org_active", [False, None])
+async def test_an_erasable_org_is_not_projected(org_active: bool | None) -> None:
+    graph, writer, state, _, projector = _rig()
+    graph.put("r1", CONN, **_claims("a"))
+    graph.delete("r1")
+    graph.put("r2", CONN, **_claims("a"))
+    graph.org_active = org_active
+    await projector.run_org(ORG, [CONN])
+    assert writer.written == [] and graph.rv_writes == 0
+    assert await state.load(ORG, CONN, STORE) is None and await state.load_deletions(ORG, STORE) is None
+
+
+async def test_an_unreadable_org_node_writes_nothing() -> None:
+    async def steps(step: str, **_: Any) -> None:  # noqa: ANN401
+        if step == "page.built":
+            graph.fail_next["get_document"] = RuntimeError("store down")
+
+    graph, writer, _, _, projector = _rig(steps=steps)
+    graph.put("r1", CONN, **_claims("a"))
+    report = await projector.run_connector(ORG, CONN)
+    assert writer.written == [] and graph.rv_writes == 0 and report.unfinished_pages == 1
+
+
+async def test_a_tombstone_is_not_written_for_an_org_that_went_inactive() -> None:
+    graph, writer, state, _, projector = _rig()
+    graph.put("r1", CONN, **_claims("a"))
+    await projector.run_connector(ORG, CONN)
+    graph.delete("r1")
+    graph.org_active = False
+    with pytest.raises(PageNotFinished):
+        await projector.run_deletions(ORG)
+    assert not (await _docs(writer, "r1"))["r1"].get("tombstone")
+    assert await state.load_deletions(ORG, STORE) is None
+
+
+# ---- the deletion checkpoint ------------------------------------------------------------------------------------------
+
+
+def _late_row(graph: ProjectionGraph, key: str, deleted_at: int) -> None:
+    """A delete stamped at ``deleted_at`` whose transaction commits only now: its row shows after later ones were read."""
+    node = graph.records.pop(key)
+    graph.rv.pop(key, None)
+    graph.log.append({"orgId": ORG, "scope": "node", "coll": "records", "connectorId": node["connectorId"], "nodeId": key,
+                      "deletedAt": deleted_at, "rowId": str(len(graph.log) + 1)})
+
+
+async def test_a_delete_that_commits_after_a_later_one_is_still_tombstoned() -> None:
+    graph, writer, _, _, projector = _rig()
+    graph.put("r1", CONN, **_claims("a"))
+    graph.put("r2", CONN, **_claims("b"))
+    await projector.run_connector(ORG, CONN)
+    stamped = graph._tick()
+    graph.delete("r2")
+    await projector.run_deletions(ORG)
+    _late_row(graph, "r1", stamped)
+    await projector.run_deletions(ORG)
+    docs = await _docs(writer, "r1", "r2")
+    assert docs["r1"]["tombstone"] is True and docs["r2"]["tombstone"] is True
+
+
+async def test_the_deletion_checkpoint_never_passes_the_settle_horizon() -> None:
+    graph, _, state, _, projector = _rig()
+    graph.put("r1", CONN, **_claims("a"))
+    await projector.run_connector(ORG, CONN)
+    graph.delete("r1")
+    await projector.run_deletions(ORG)
+    held = await state.load_deletions(ORG, STORE)
+    assert held["since"] == graph.now_ms - projector_module.DELETION_SETTLE_MS
+    assert all(r["deletedAt"] >= held["since"] for r in graph.log), "an unsettled row is read again"
+    graph.now_ms += 10 * projector_module.DELETION_SETTLE_MS
+    await projector.run_deletions(ORG)
+    assert (await state.load_deletions(ORG, STORE))["since"] == graph.now_ms - projector_module.DELETION_SETTLE_MS
+
+
+async def test_a_replayed_connector_row_purges_once_and_adds_one_second_pass() -> None:
+    graph, writer, state, catalog, projector = _rig()
+    graph.put("r1", CONN, **_claims("a"))
+    await projector.run_connector(ORG, CONN)
+    graph.purge_connector(CONN)
+    await projector.run_deletions(ORG)
+    await projector.run_deletions(ORG)
+    restarted = RecordIndexProjector(graph, writer, state, catalog, store=STORE, page_size=3, clock_ms=lambda: graph.now_ms)
+    await restarted.run_deletions(ORG)
+    assert writer.purges == [CONN]
+    assert len((await state.load_deletions(ORG, STORE))["second"]) == 1
+
+
+async def test_a_restart_applies_the_unsettled_rows_again_and_changes_nothing() -> None:
+    graph, writer, state, catalog, projector = _rig()
+    graph.put("r1", CONN, **_claims("a"))
+    graph.put("r2", CONN, **_claims("b"))
+    await projector.run_connector(ORG, CONN)
+    graph.delete("r1")
+    assert await projector.run_deletions(ORG) == 1
+    assert await projector.run_deletions(ORG) == 0, "this process skips the rows it applied"
+    before = await _docs(writer, "r1", "r2")
+    restarted = RecordIndexProjector(graph, writer, state, catalog, store=STORE, page_size=3, clock_ms=lambda: graph.now_ms)
+    assert await restarted.run_deletions(ORG) == 1
+    assert await _docs(writer, "r1", "r2") == before and writer.purges == []
+
+
+async def test_no_store_clock_applies_no_deletion(caplog: pytest.LogCaptureFixture) -> None:
+    graph, writer, state, _, projector = _rig()
+    graph.put("r1", CONN, **_claims("a"))
+    await projector.run_connector(ORG, CONN)
+    graph.delete("r1")
+    graph.fail_next["store_time"] = RuntimeError("clock down")
+    with caplog.at_level(logging.WARNING):
+        assert await projector.run_deletions(ORG) == 0
+    assert (await _docs(writer, "r1"))["r1"]["tombstone"] is False
+    assert await state.load_deletions(ORG, STORE) is None
+    assert any(r.getMessage() == "record_index.project.no_store_clock" for r in caplog.records)
+
+
+# ---- a trimmed deletion log -------------------------------------------------------------------------------------------
+
+
+def _trim(graph: ProjectionGraph, state: InMemoryProjectorState) -> None:
+    """The trimmer ran past every row: the horizon moved, then the rows went."""
+    state.trimmed_before[ORG] = graph.now_ms
+    graph.log.clear()
+
+
+async def test_a_trimmed_deletion_is_found_as_a_gap_and_its_document_is_tombstoned(caplog: pytest.LogCaptureFixture) -> None:
+    graph, writer, state, _, projector = _rig()
+    graph.put("r1", CONN, **_claims("a"))
+    graph.put("r2", CONN, **_claims("b"))
+    await projector.run_connector(ORG, CONN)
+    graph.delete("r1")
+    _trim(graph, state)
+    with caplog.at_level(logging.WARNING):
+        await projector.run_deletions(ORG)
+    logged_line(caplog.records, logging.WARNING, "record_index.project.deletion_gap")
+    docs = await _docs(writer, "r1", "r2")
+    assert docs["r1"]["tombstone"] is True and docs["r2"]["tombstone"] is False
+    held = await state.load_deletions(ORG, STORE)
+    assert held["gap"] is None and held["since"] >= state.trimmed_before[ORG]
+
+
+async def test_a_gap_sweep_removes_documents_of_a_connector_the_graph_no_longer_lists() -> None:
+    graph, writer, state, _, projector = _rig(TEAM, SEVERITY, replace(TEAM, key="conn-b/team", connector_id="conn-b"))
+    graph.put("a1", CONN, **_claims("a"))
+    graph.put("b1", "conn-b")
+    graph.put("b2", "conn-b")
+    await projector.run_connector(ORG, CONN)
+    await projector.run_connector(ORG, "conn-b")
+    graph.purge_connector("conn-b")
+    _trim(graph, state)
+    await projector.run_deletions(ORG)
+    docs = await _docs(writer, "a1", "b1", "b2")
+    assert docs["a1"]["tombstone"] is False and docs["b1"]["tombstone"] is True and docs["b2"]["tombstone"] is True
+
+
+async def test_no_gap_when_the_index_holds_nothing(caplog: pytest.LogCaptureFixture) -> None:
+    graph, writer, state, _, projector = _rig()
+    state.trimmed_before[ORG] = graph.now_ms
+    with caplog.at_level(logging.WARNING):
+        await projector.run_deletions(ORG)
+    assert not [r for r in caplog.records if r.getMessage() == "record_index.project.deletion_gap"]
+    assert (await state.load_deletions(ORG, STORE)).get("gap") is None
+
+
+async def test_a_lost_checkpoint_on_a_trimmed_log_is_a_gap() -> None:
+    graph, writer, state, _, projector = _rig()
+    graph.put("r1", CONN, **_claims("a"))
+    await projector.run_connector(ORG, CONN)
+    await projector.run_deletions(ORG)
+    graph.delete("r1")
+    state.deletions.clear()
+    _trim(graph, state)
+    await projector.run_deletions(ORG)
+    assert (await _docs(writer, "r1"))["r1"]["tombstone"] is True
+
+
+async def test_the_sweep_resumes_from_its_cursor(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(projector_module, "MAX_GAP_SWEEP_PAGES_PER_RUN", 1)
+    graph, writer, state, _, projector = _rig()
+    for i in range(7):
+        graph.put(f"r{i}", CONN, **_claims("a"))
+    await projector.run_connector(ORG, CONN)
+    await projector.run_connector(ORG, CONN)
+    graph.delete("r1", "r5")
+    _trim(graph, state)
+    listed: list[str | None] = []
+    real = writer.versions
+
+    async def versions(org_id: str, connector_id: str | None, *, after: str | None, limit: int) -> Any:  # noqa: ANN401
+        listed.append(after)
+        return await real(org_id, connector_id, after=after, limit=limit)
+
+    writer.versions = versions  # type: ignore[method-assign]
+    await projector.run_deletions(ORG)
+    held = await state.load_deletions(ORG, STORE)
+    assert held["gap"]["after"] == "r2" and (await _docs(writer, "r1"))["r1"]["tombstone"] is True
+    assert (await _docs(writer, "r5"))["r5"]["tombstone"] is False
+    await projector.run_deletions(ORG)
+    await projector.run_deletions(ORG)
+    assert listed == [None, "r2", "r5"]
+    assert (await _docs(writer, "r5"))["r5"]["tombstone"] is True
+    assert (await state.load_deletions(ORG, STORE))["gap"] is None

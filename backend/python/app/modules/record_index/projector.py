@@ -16,7 +16,8 @@ A page is read, built from one resolution per key, written to the index (fenced)
 the two leaves the page to be read again, and the replay writes only what is missing.
 
 Deletes come from the graph's deletion log, per org: a record's row becomes a tombstone, a connector or org row a purge,
-run again ``PURGE_SECOND_PASS_S`` later for a page that was in flight elsewhere.
+run again ``PURGE_SECOND_PASS_S`` later for a page that was in flight elsewhere. The checkpoint stays
+``DELETION_SETTLE_MS`` behind the store's clock, and a log trimmed past it is a gap closed by a sweep of the index.
 
 Ships off (``RECORD_INDEX_V2_WRITE``): it runs only once the stores bump ``attrRev`` on every record write and log every
 delete (``attr_rev.ATTR_REV_WRITE``), or the feed would miss changes for good.
@@ -36,7 +37,6 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from app.core.org_context import for_org, spawn_detached, spawn_in_request, system
 from app.exceptions.graph_db_exceptions import GraphIndexNotReady
-from app.modules.attributes.coverage import BUILDING, INDEXED, STALE
 from app.modules.attributes.governance import NoGovernanceStore
 from app.modules.attributes.keys import ANY_SOURCE, ORG_SCOPE
 from app.modules.record_index.projection import core_row, project_record, type_row_of
@@ -48,6 +48,7 @@ from app.services.graph_db.deletion_log import (
     TOMBSTONE_TTL_S,
 )
 from app.services.graph_db.errors import is_write_conflict
+from app.services.principal_lifecycle.org_state import org_erasable
 from app.services.vector_db.record_index import stale_marker_scope
 from app.utils.error_class import log_failure
 from app.utils.logging_fields import log_event
@@ -72,6 +73,13 @@ FEED_OVERLAP_MS = 120_000
 #: Pages one run of a connector's full pass writes before it gives the next connector a turn.
 MAX_FULL_PASS_PAGES_PER_RUN = 50
 PURGE_SECOND_PASS_S = 1_200
+#: The longest a deletion row is assumed to take from its stamp to its commit: the deletion checkpoint stays this far
+#: behind the store's clock. The same bound as the feed's overlap; a server-side limit on graph writes is what makes it hold.
+DELETION_SETTLE_MS = FEED_OVERLAP_MS
+#: A store clock read slower than this is no clock: no deletion is applied that run.
+STORE_CLOCK_TIMEOUT_S = 5.0
+#: Pages of the index one run of a deletion-gap sweep reads before it gives the org's other work a turn.
+MAX_GAP_SWEEP_PAGES_PER_RUN = 50
 #: A page built from graph reads older than this is read again before it is written.
 MAX_WRITE_READ_AGE_S = 600
 #: A page whose catalog moved while it was written is rebuilt at most this many times in the run.
@@ -104,8 +112,11 @@ class CatalogReader(Protocol):
 
 
 class Coverage(Protocol):
-    async def update(self, org_id: str, connector_id: str,
-                     mutate: Callable[[dict[str, str]], dict[str, str]]) -> dict[str, str]: ...
+    """The projector's overlay on per-key coverage (``attributes.coverage.CoverageStore``)."""
+
+    async def hold(self, org_id: str, connector_id: str, stale: Mapping[str, int], *, first_pass: bool) -> None: ...
+
+    async def release(self, org_id: str, connector_id: str, upto: Mapping[str, int], *, first_pass: bool) -> None: ...
 
 
 class Steps(Protocol):
@@ -199,6 +210,8 @@ class RecordIndexProjector:
         self._slots = concurrency if concurrency is not None else asyncio.Semaphore(PROJECTOR_WRITE_CONCURRENCY)
         self._clock_ms = clock_ms if clock_ms is not None else (lambda: int(time.time() * 1000))
         self._locks: dict[tuple[str, str], asyncio.Lock] = {}
+        #: Per org, the deletion rows this process applied above the checkpoint, by row id, with their time.
+        self._applied: dict[str, dict[str, int]] = {}
 
     async def _step(self, step: str, **ids: Any) -> None:  # noqa: ANN401
         if self._steps is not None:
@@ -256,12 +269,11 @@ class RecordIndexProjector:
             unfinished = full if full is not None and not full.get("done") else None
             full = {"after": None, "done": False, "epoch": epoch,
                     "repair": bool(moved_keys) or bool((unfinished or {}).get("repair")),
-                    "feed_from_ms": self._clock_ms(), "prior": {}, "key_epochs": catalog.epochs}
-            if self._coverage is not None:
-                held_now = await self._hold_coverage(org_id, connector_id, catalog, moved_keys,
-                                                     first=held.get("watermark") is None)
-                # A restarted pass still owes the states its first start replaced; those are the ones to put back.
-                full["prior"] = held_now | dict((unfinished or {}).get("prior") or {})
+                    "first": held.get("watermark") is None or bool((unfinished or {}).get("first")),
+                    "feed_from_ms": self._clock_ms(), "key_epochs": catalog.epochs}
+            # Marked before the state that names the pass is saved: a crash between the two starts the pass again,
+            # which marks the same keys again and releases them when it ends.
+            await self._hold_coverage(org_id, connector_id, catalog, moved_keys, first=bool(full["first"]))
             held = held | {"full": full}
             await self._state.save(org_id, connector_id, self._store, held)
 
@@ -297,8 +309,7 @@ class RecordIndexProjector:
         # before a later write is read again by the feed. The key epochs saved are those read when the pass started:
         # a key whose epoch moved during the pass has its holders re-projected by the next run.
         watermark = held.get("watermark") or {"changedAt": int(full["feed_from_ms"]) - FEED_OVERLAP_MS, "key": None}
-        if self._coverage is not None:
-            await self._release_coverage(org_id, connector_id, full.get("prior") or {})
+        await self._release_coverage(org_id, connector_id, full["key_epochs"], first=bool(full.get("first")))
         await self._state.save(org_id, connector_id, self._store,
                                {"watermark": watermark, "epoch": epoch, "key_epochs": full["key_epochs"], "full": None})
         return report
@@ -427,6 +438,7 @@ class RecordIndexProjector:
         await self._step("page.built", connector_id=connector_id)
         if self._clock_ms() - read_at > MAX_WRITE_READ_AGE_S * 1000:
             raise PageNotFinished("the page's graph reads are too old to write")
+        await self._org_writable(org_id)
         outcome = await self._writer.upsert_attributes_fenced([p.document for p in projections],
                                                               insert_scope=self._insert_scope, repair=repair)
         report.written += len(outcome.written)
@@ -439,6 +451,7 @@ class RecordIndexProjector:
             raise PageNotFinished("the index did not prove every write of the page")
         rv_rows = [p.rv for p in projections if p.rv is not None]
         if rv_rows:
+            await self._org_writable(org_id)
             report.rv_written += len(await self._write_resolved_values(org_id, rv_rows))
         await self._step("rv.written", connector_id=connector_id)
         log_event(logger, "record_index.project.page", level=logging.DEBUG, correlation_id=cid,
@@ -474,55 +487,73 @@ class RecordIndexProjector:
                 await asyncio.sleep(RV_WRITE_RETRY_BASE_S * attempt)
         raise AssertionError("unreachable")
 
+    async def _org_writable(self, org_id: str) -> None:
+        """Right before each index, tombstone and ``rv`` write: an org being erased gets none, and one whose node cannot be
+        read gets none either. The erase waits out a write already sent (``ORG_PURGE_PROJECTOR_QUIESCE_S``)."""
+        try:
+            erasable = await org_erasable(self._graph, org_id)
+        except Exception as exc:
+            raise PageNotFinished("the org's node could not be read") from exc
+        if erasable:
+            raise PageNotFinished("the org is being erased")
+
     # coverage ------------------------------------------------------------------------------------------------------
 
     async def _hold_coverage(self, org_id: str, connector_id: str, catalog: _Catalog, moved_keys: Sequence[str], *,
-                             first: bool) -> dict[str, str]:
-        """Before a pass: keys whose epoch moved are ``stale``, and on a connector's first pass its ``indexed`` keys are
-        ``building``. Returns the states replaced, which the pass puts back when it ends."""
-        prior: dict[str, str] = {}
-        moved = set(moved_keys)
+                             first: bool) -> None:
+        """Before a pass: keys whose epoch moved read ``stale`` at their new epoch, and on a connector's first pass its
+        ``indexed`` keys read ``building``, until the pass ends."""
+        if self._coverage is None:
+            return
+        stale = {key: catalog.epochs[key] for key in moved_keys if key in catalog.epochs}
+        if stale or first:
+            await self._coverage.hold(org_id, connector_id, stale, first_pass=first)
 
-        def mutate(current: dict[str, str]) -> dict[str, str]:
-            prior.clear()
-            out = dict(current)
-            for key in catalog.epochs:
-                if key in moved and key in current and current[key] != STALE:
-                    # A key with no coverage is left without: put back as indexed it would claim a pass never run.
-                    prior[key] = current[key]
-                    out[key] = STALE
-                elif first and current.get(key) == INDEXED:
-                    prior[key] = INDEXED
-                    out[key] = BUILDING
-            return out
-
-        await self._coverage.update(org_id, connector_id, mutate)  # type: ignore[union-attr]
-        return dict(prior)
-
-    async def _release_coverage(self, org_id: str, connector_id: str, prior: Mapping[str, str]) -> None:
-        def mutate(current: dict[str, str]) -> dict[str, str]:
-            return current | {key: before for key, before in prior.items() if current.get(key) in (STALE, BUILDING)}
-
-        await self._coverage.update(org_id, connector_id, mutate)  # type: ignore[union-attr]
+    async def _release_coverage(self, org_id: str, connector_id: str, key_epochs: Mapping[str, int], *,
+                                first: bool) -> None:
+        if self._coverage is not None:
+            await self._coverage.release(org_id, connector_id, key_epochs, first_pass=first)
 
     # deletes -------------------------------------------------------------------------------------------------------
 
     async def run_deletions(self, org_id: str) -> int:
-        """Apply the org's deletion log since its watermark, then any purge whose second pass is due. Returns the rows
-        applied."""
-        held = await self._state.load_deletions(org_id, self._store) or {"since": 0, "after": None, "second": []}
+        """Apply the org's deletion log since its checkpoint, then any purge whose second pass is due. Returns the rows
+        applied.
+
+        A row's time is taken in the deleting statement and the row shows only at commit, so a row stamped earlier can
+        appear after a later one was read. The checkpoint therefore never passes the store's clock less
+        ``DELETION_SETTLE_MS``: rows above that are applied at once and read again next run, skipped then through the
+        rows this process applied (a node row applied twice changes nothing) and, for connector and org rows, through
+        the ones the saved state remembers, so a purge runs once. No store clock, no deletion applied."""
+        held = await self._state.load_deletions(org_id, self._store) or {"since": 0, "second": []}
+        try:
+            store_now = int(await asyncio.wait_for(self._graph.store_time(), STORE_CLOCK_TIMEOUT_S) * 1000)
+        except Exception as exc:
+            log_failure(logger, "record_index.project.no_store_clock", exc, include_error_text=False, store=self._store)
+            return 0
+        settled = store_now - DELETION_SETTLE_MS
+        if not await self._close_deletion_gap(org_id, held):
+            return 0
+        seen = self._applied.setdefault(org_id, {})
         applied = 0
+        since, after = int(held["since"]), None
         while True:
-            rows = await self._graph.read_deletion_log(org_id, since_ms=int(held["since"]), limit=self._page_size,
-                                                       after_row=held.get("after"))
+            rows = await self._graph.read_deletion_log(org_id, since_ms=since, limit=self._page_size, after_row=after)
             if not rows:
                 break
-            await self._apply_deletions(org_id, rows, held)
-            applied += len(rows)
-            held["since"], held["after"] = int(rows[-1]["deletedAt"]), str(rows[-1]["rowId"])
+            purged = held.setdefault("purged", {})
+            fresh = [r for r in rows if str(r["rowId"]) not in seen and str(r["rowId"]) not in purged]
+            await self._apply_deletions(org_id, fresh, held)
+            seen.update({str(r["rowId"]): int(r["deletedAt"]) for r in fresh})
+            applied += len(fresh)
+            since, after = int(rows[-1]["deletedAt"]), str(rows[-1]["rowId"])
+            # Rows of the last row's time not read yet are read again from it; nothing above the settle is passed.
+            self._move_deletion_checkpoint(org_id, held, min(settled, since))
             await self._state.save_deletions(org_id, self._store, held)
             if len(rows) < self._page_size:
                 break
+        self._move_deletion_checkpoint(org_id, held, settled)
+        await self._state.save_deletions(org_id, self._store, held)
         now = self._clock_ms()
         due = [p for p in held.get("second", []) if int(p["due_ms"]) <= now]
         for purge in due:
@@ -533,6 +564,58 @@ class RecordIndexProjector:
         if applied or due:
             log_event(logger, "record_index.project.deletions", store=self._store, rows=applied, second_passes=len(due))
         return applied
+
+    def _move_deletion_checkpoint(self, org_id: str, held: dict[str, Any], to_ms: int) -> None:
+        """Never backwards. Rows below the checkpoint are never read again, so what remembers them is dropped."""
+        held["since"] = max(int(held["since"]), int(to_ms))
+        held.pop("after", None)
+        floor = held["since"]
+        held["purged"] = {k: at for k, at in (held.get("purged") or {}).items() if int(at) >= floor}
+        seen = self._applied.get(org_id)
+        if seen:
+            self._applied[org_id] = {k: at for k, at in seen.items() if at >= floor}
+
+    async def _close_deletion_gap(self, org_id: str, held: dict[str, Any]) -> bool:
+        """True when the log can be read from the checkpoint. The trimmer removes rows by age alone; when its horizon is
+        above the checkpoint and the index holds documents of the org, rows this reader never read are gone, and the
+        documents of records deleted then are found by a sweep instead: every document whose record the graph no
+        longer has is tombstoned. The checkpoint moves to the horizon only once the sweep ends; it resumes from its
+        cursor."""
+        gap = held.get("gap")
+        if gap is None:
+            horizon = await self._state.trim_horizon(org_id)
+            if horizon <= int(held["since"]) or not await self._writer.holds_any(org_id, None):
+                return True
+            log_event(logger, "record_index.project.deletion_gap", level=logging.WARNING, store=self._store,
+                      checkpoint=int(held["since"]), trimmed_before=horizon)
+            gap = held["gap"] = {"after": None, "horizon": horizon, "tombstoned": 0}
+            await self._state.save_deletions(org_id, self._store, held)
+        for _ in range(MAX_GAP_SWEEP_PAGES_PER_RUN):
+            rows = await self._writer.versions(org_id, None, after=gap.get("after"), limit=self._page_size)
+            live = [v for v in rows if not v.tombstone]
+            if live:
+                found = await self._graph.get_nodes_by_field_in("records", "_key", [v.record_id for v in live],
+                                                                 raise_on_error=True)
+                have = {str(n.get("_key") or n.get("id")) for n in found}
+                ghosts: dict[str, list[str]] = {}
+                for v in live:
+                    if v.record_id not in have:
+                        ghosts.setdefault(v.connector_id, []).append(v.record_id)
+                if ghosts:
+                    now = self._clock_ms()
+                    gap["tombstoned"] = int(gap.get("tombstoned", 0)) + sum(len(ids) for ids in ghosts.values())
+                    await self._flush_deletes(org_id, ghosts, dict.fromkeys(ghosts, now))
+            if rows:
+                gap["after"] = rows[-1].record_id
+            if len(rows) < self._page_size:
+                log_event(logger, "record_index.project.deletion_gap_swept", store=self._store,
+                          tombstoned=int(gap.get("tombstoned", 0)))
+                self._move_deletion_checkpoint(org_id, held, int(gap["horizon"]))
+                held["gap"] = None
+                await self._state.save_deletions(org_id, self._store, held)
+                return True
+            await self._state.save_deletions(org_id, self._store, held)
+        return False
 
     async def _apply_deletions(self, org_id: str, rows: Sequence[Mapping[str, Any]], held: dict[str, Any]) -> None:
         by_connector: dict[str, list[str]] = {}
@@ -551,9 +634,14 @@ class RecordIndexProjector:
                 await self._purge(org_id, connector)
                 held.setdefault("second", []).append(
                     {"connector": connector, "due_ms": self._clock_ms() + PURGE_SECOND_PASS_S * 1000})
+                # Saved at once: a replay of the row (it is read again until it settles) must not purge again.
+                held.setdefault("purged", {})[str(row["rowId"])] = int(row["deletedAt"])
+                await self._state.save_deletions(org_id, self._store, held)
         await self._flush_deletes(org_id, by_connector, deleted_at)
 
     async def _flush_deletes(self, org_id: str, by_connector: dict[str, list[str]], deleted_at: dict[str, int]) -> None:
+        if by_connector:
+            await self._org_writable(org_id)
         for connector, ids in by_connector.items():
             outcome = await self._writer.delete_fenced(org_id, connector, ids, deleted_at_ms=deleted_at[connector])
             if outcome.unproven:
@@ -585,6 +673,10 @@ class RecordIndexProjector:
     # the loop ------------------------------------------------------------------------------------------------------
 
     async def run_org(self, org_id: str, connector_ids: Sequence[str]) -> None:
+        if await org_erasable(self._graph, org_id):
+            # The org erase removes its documents; a page written now could land after the erase's last check.
+            log_event(logger, "record_index.project.org_erasable", level=logging.DEBUG, store=self._store)
+            return
         await self.run_deletions(org_id)
         results = await asyncio.gather(*(self.run_connector(org_id, c) for c in connector_ids), return_exceptions=True)
         for connector_id, result in zip(connector_ids, results):

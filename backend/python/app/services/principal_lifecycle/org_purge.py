@@ -18,6 +18,7 @@ from app.connectors.services import late_write_sweep, storage_release
 from app.connectors.services.connector_intents import ConnectorIntentStore
 from app.connectors.sources.local_repo import store as local_repo_store
 from app.modules.indexing.deleted_org import settle_deleted_org_records
+from app.services.principal_lifecycle.org_state import org_node_erasable
 from app.services.principal_lifecycle.purge_results import org_purge_requested
 from app.services.vector_db.collection_epoch import (
     EPOCH_DIRECTORY,
@@ -48,6 +49,11 @@ _INTENT_DIRECTORIES = (
 # QUEUED or IN_PROGRESS (its event lost, its worker gone) would otherwise hold the erase forever.
 DEFAULT_INDEXING_WAIT_SECONDS = 6 * 3600.0
 INDEXING_WAIT_PREFIX = "/services/janitor/orgPurge/indexingWait/"
+# How long the erase holds the vector delete once it first finds the org erasable while a record-index projector may be
+# writing: a projector page checks the org right before each write, so only a write it had already sent can land, and
+# that write ends within the store's page write deadline (``PROJECTOR_PAGE_WRITE_DEADLINE_S``), well inside this.
+ORG_PURGE_PROJECTOR_QUIESCE_S = 180
+PROJECTOR_QUIESCE_PREFIX = "/services/janitor/orgPurge/projectorQuiesce/"
 # Stuck records named in the result and the log.
 _STUCK_SAMPLE = 20
 
@@ -183,6 +189,41 @@ async def _settle(deps: OrgPurgeDeps, org_id: str, now: int) -> dict[str, Any] |
     return None
 
 
+def projector_quiesce_key(org_id: str) -> str:
+    return f"{PROJECTOR_QUIESCE_PREFIX}{org_id}"
+
+
+def _projector_serves(deps: OrgPurgeDeps) -> bool:
+    """Whether a record-index projector can be writing this install's index: both its switches on and a writer that
+    serves readers. Off, nothing writes the index outside a request, and the erase does not wait."""
+    from app.modules.record_index.projector import (
+        switched_on,  # deferred: the projector imports widely
+    )
+
+    if not switched_on():
+        return False
+    getter = getattr(deps.vector_db, "record_index_writer", None)
+    writer = getter() if callable(getter) else None
+    return writer is not None and bool(writer.capabilities().serves_readers)
+
+
+async def _projector_quiesce(deps: OrgPurgeDeps, org_id: str, now: int) -> dict[str, Any] | None:
+    """``busy`` for ``ORG_PURGE_PROJECTOR_QUIESCE_S`` from the first pass that reaches the vector delete, while a projector
+    serves readers; None when the pass may go on. A repeated residual check cannot replace it: a write in flight can
+    land after any check."""
+    if not _projector_serves(deps):
+        return None
+    key = projector_quiesce_key(org_id)
+    state = await deps.config_service.get_config(key, use_cache=False, raise_on_error=True)
+    since = state.get("since") if isinstance(state, dict) else None
+    if not isinstance(since, (int, float)):
+        await deps.config_service.update_config(key, lambda _current: {"since": now}, keep_in_cache=False)
+        since = now
+    if now - since < ORG_PURGE_PROJECTOR_QUIESCE_S * 1000:
+        return {"state": "busy", "at": now, "reason": "projector", "waitingSince": since}
+    return None
+
+
 async def _apps(
     graph: IGraphDBProvider, org_id: str, *, has_org_node: bool,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -229,8 +270,8 @@ def org_keyed_directories() -> tuple[str, ...]:
     from app.modules.attributes.coverage import COVERAGE_ROOT
     from app.modules.demo_data.access import DEMO_DATA_DIRECTORY
     from app.modules.indexing.points_repair import STATE_DIRECTORY
-    from app.modules.record_index.projector_state import PROJECTOR_ROOT
     from app.modules.memory_index.watermarks import WATERMARK_DIRECTORY
+    from app.modules.record_index.projector_state import PROJECTOR_ROOT
     from app.modules.record_index.stores import CATALOG_ROOT, CHECKPOINT_ROOT
     from app.services.principal_lifecycle.user_handover import HANDOVER_DIRECTORY
 
@@ -296,7 +337,7 @@ async def purge_org(
                     return {"state": "done", "at": now, **counts, "kv": 0}
                 log.warning("Org purge refused: org %s has no graph node and Node did not ask for it", org_id)
                 return {"state": "refused", "at": now, "reason": "noOrgNode", **counts}
-        elif org.get("isActive") is not False:
+        elif not org_node_erasable(org):
             log.warning("Org purge refused: the graph says org %s is active", org_id)
             return {"state": "refused", "at": now, "reason": "orgActive"}
         if dry_run:
@@ -329,6 +370,8 @@ async def purge_org(
         if (waiting := await _indexing_gate(deps, org_id, now)) is not None:
             return waiting
 
+        if (waiting := await _projector_quiesce(deps, org_id, now)) is not None:
+            return waiting
         await delete_org_vectors(log, org_id, deps.registry, deps.vector_db, deps.entity_store)
         await deps.purge_paid_results(org_id)
         await asyncio.to_thread(local_repo_store.remove_org_dir, org_id, deps.local_repo_base)
@@ -363,6 +406,7 @@ async def purge_org(
         if isinstance(wait, dict) and wait.get("skipped"):
             result["indexingSkipped"] = wait["skipped"]
         await deps.config_service.delete_config(indexing_wait_key(org_id))
+        await deps.config_service.delete_config(projector_quiesce_key(org_id))
         await deps.extension.after_done(org_id)
         return result
     except Exception as e:

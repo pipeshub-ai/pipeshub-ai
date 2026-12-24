@@ -426,6 +426,7 @@ class VersionRow:
     fence: int
     doc_hash: str
     tombstone: bool
+    connector_id: str = ""
 
 
 class IndexWriterV2(ABC):
@@ -477,7 +478,8 @@ class IndexWriterV2(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    async def versions(self, org_id: str, connector_id: str, *, after: str | None, limit: int) -> list[VersionRow]:
+    async def versions(self, org_id: str, connector_id: str | None, *, after: str | None, limit: int) -> list[VersionRow]:
+        """The stored documents of the connector (None: of the org), tombstones included, by record id after ``after``."""
         raise NotImplementedError
 
     @abstractmethod

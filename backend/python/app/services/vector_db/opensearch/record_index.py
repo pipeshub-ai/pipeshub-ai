@@ -336,7 +336,7 @@ class OpenSearchRecordIndexWriter(IndexWriterV2):
             raise RecordIndexReadError("the store could not read every document")
         return {d["_source"][RECORD_ID_FIELD]: d["_source"] for d in docs if d.get("found")}
 
-    async def versions(self, org_id: str, connector_id: str, *, after: str | None, limit: int) -> list[VersionRow]:
+    async def versions(self, org_id: str, connector_id: str | None, *, after: str | None, limit: int) -> list[VersionRow]:
         if after is None:
             # A listing starts from what the last refresh made searchable: refresh once at its start so a document
             # written just before is listed.
@@ -346,12 +346,12 @@ class OpenSearchRecordIndexWriter(IndexWriterV2):
                 return []
         body: dict[str, Any] = {"query": _org_query(org_id, connector_id), "size": int(limit),
                                 "sort": [{RECORD_ID_FIELD: "asc"}],
-                                "_source": [RECORD_ID_FIELD, FENCE_FIELD, DOC_HASH_FIELD, TOMBSTONE_FIELD]}
+                                "_source": [RECORD_ID_FIELD, CONNECTOR_FIELD, FENCE_FIELD, DOC_HASH_FIELD, TOMBSTONE_FIELD]}
         if after is not None:
             body["search_after"] = [after]
         hits = (await self._client().search(index=INDEX, body=body))["hits"]["hits"]
         return [VersionRow(h["_source"][RECORD_ID_FIELD], int(h["_source"][FENCE_FIELD]), h["_source"].get(DOC_HASH_FIELD) or "",
-                           bool(h["_source"].get(TOMBSTONE_FIELD))) for h in hits]
+                           bool(h["_source"].get(TOMBSTONE_FIELD)), h["_source"].get(CONNECTOR_FIELD) or "") for h in hits]
 
     async def holds_any(self, org_id: str, connector_id: str | None) -> bool:
         # False sends the connector to a full pass, so a document written since the last refresh must count.

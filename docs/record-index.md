@@ -189,6 +189,39 @@ read the field list keeps the values a ticket holds. Jira has no per-user field 
 Jira Data Center and the other sources (Linear, GitHub, Salesforce) register no custom fields: each needs its own adapter
 and field-list read, like Jira Cloud's.
 
+## Projector
+
+`app/modules/record_index/projector.py` copies each record's resolved attributes into the index (document v2) and back
+onto the graph node (`rv`). It ships off (`RECORD_INDEX_V2_WRITE`, and only after `attr_rev.ATTR_REV_WRITE`). Every
+indexing replica runs it; there is no leader lease, so each rule below holds with two projectors on the same connector.
+
+- **Coverage is an overlay.** The coverage document (`attributes/coverage.py`) keeps the values pass's states in `keys`
+  and the projector's marks beside them: `stale: {key: key_epoch}` and `first_pass`. `CoverageStore.load` answers the
+  effective state (a marked key is `stale`; while `first_pass` holds, an `indexed` key reads `building`), and the values
+  pass's rewrites carry the overlay through. The projector marks before it saves the state that names the pass, and a
+  pass releases a key only up to the epoch it started with, so a crash between the two, or another replica marking a
+  newer epoch, never leaves a key stale for ever nor clears it early. `stale` inside `keys` is unreadable.
+- **A stale chunk is one token.** A key the source left empty has no claim, so it is not in the record's keys. When its
+  values chunk is older than the record, that absence says nothing; the projection adds one token per such chunk
+  (`values_pass.chunk_token`, `#c<n>`, at most `MAX_VALUE_PASSES`) to `attr_unknown` and `rv_unknown`, for chunks
+  holding a filterable key of the connector. `values_pass.key_is_unknown` is the only test of "unknown" a reader uses.
+- **An org being erased gets no write.** `principal_lifecycle/org_state.org_erasable` (node gone, or `isActive` false) is
+  the one predicate. The projector skips such an org and reads it again right before every index, tombstone and `rv`
+  write; erasable or unreadable ends the page unfinished. While a projector serves readers, the org erase answers
+  `busy`/`projector` for `ORG_PURGE_PROJECTOR_QUIESCE_S` before it deletes vectors, so a write already sent lands first.
+- **The deletion checkpoint settles.** A log row's time is taken in the deleting statement and the row shows at commit,
+  so a row stamped earlier can appear after a later one was read. `run_deletions` reads the store's clock
+  (`store_time()`) first and never moves the checkpoint past it less `DELETION_SETTLE_MS` (the feed's overlap). Rows
+  above that are applied at once and read again next run, skipped through the rows the process applied; connector and
+  org rows are remembered in the saved state, so a replay purges once. No store clock, no deletion applied. The bound
+  holds only while every stamped graph write commits within the settle; a server-side limit per store is still owed.
+- **A trimmed log is a gap, not a loss.** The trimmer (`connectors/services/deletion_log_trim.py`) removes rows by age.
+  Before its first delete in an org it raises `PROJECTOR_ROOT/<org>/deletionLogTrimmedBefore` by compare-and-set, never
+  lower; a horizon it cannot store trims nothing. When the horizon is above the projector's checkpoint and the index
+  holds documents of the org, the projector logs `record_index.project.deletion_gap` and sweeps the org's documents
+  (`writer.versions(org, None)`, resumable by cursor), tombstoning each whose record the graph no longer has; the
+  checkpoint moves to the horizon only when the sweep ends. A reader must not treat an org with a `gap` as exact.
+
 ## Guarantees and their tests
 
 - **A field among thousands.** Catalog search ranks an exact label first, then label words, then field id, aliases and
@@ -220,3 +253,8 @@ and field-list read, like Jira Cloud's.
 | Index and graph evaluator decide every membership pair alike | `tests/unit/modules/attributes/test_canonical_parity.py` |
 | The key grammar's golden table | `tests/unit/modules/attributes/test_keys.py` |
 | v2 catalog: whole snapshots, swap races, GC, epochs, v1 fallback, unreadable rows raise | `tests/unit/modules/attributes/test_catalog_store_v2.py` |
+| Coverage overlay: marks survive a failed state save and a newer epoch's mark survives an older release | `tests/unit/modules/attributes/test_coverage.py`, `tests/unit/modules/record_index/test_projector.py` |
+| An unclaimed key of a stale chunk reads unknown | `tests/unit/modules/record_index/test_projection.py` |
+| No projector write for an org being erased; the erase waits for the projector to quiesce | `test_projector.py`, `tests/unit/services/principal_lifecycle/test_org_purge.py` |
+| A delete that commits after a later one is applied; a replayed purge runs once; no store clock, no deletion | `tests/unit/modules/record_index/test_projector.py` |
+| A trimmed deletion is found as a gap and swept; the trim horizon is stored before the first delete and never lowered | `test_projector.py`, `tests/unit/connectors/services/test_deletion_log_trim.py` |

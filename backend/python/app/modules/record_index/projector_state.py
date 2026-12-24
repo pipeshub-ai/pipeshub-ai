@@ -4,6 +4,9 @@ Per ``(org, connector, index store)``: the feed watermark, the full pass's check
 was last fully projected at, and the key epochs it last projected with. Per ``(org, index store)``: the deletion log's
 watermark and the purges whose second pass is due. Per org: the projection epoch.
 
+Per org, also the deletion log's trim horizon (``deletionLogTrimmedBefore``): the trimmer raises it before it removes
+a row, so a reader whose checkpoint is below it knows rows it never read are gone.
+
 Every key sits under ``PROJECTOR_ROOT/<org>/``, so the org's erase removes them with it.
 """
 
@@ -22,6 +25,28 @@ PROJECTOR_ROOT = "/services/recordIndex/projector"
 MAX_CAS_RETRIES = 5
 
 
+def trim_horizon_key(org_id: str) -> str:
+    return f"{PROJECTOR_ROOT}/{org_id}/deletionLogTrimmedBefore"
+
+
+def _horizon_of(raw: object) -> int:
+    value = raw.get("before_ms") if isinstance(raw, dict) else None
+    return int(value) if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+async def raise_trim_horizon(config: ConfigurationService, org_id: str, before_ms: int) -> None:
+    """Raise the org's trim horizon to ``before_ms`` by compare-and-set, never lower. Raises when it is not stored: the
+    trimmer then removes nothing, so no row goes unannounced."""
+    key = trim_horizon_key(org_id)
+    for _ in range(MAX_CAS_RETRIES):
+        raw = await config.get_config(key, use_cache=False, raise_on_error=True)
+        if _horizon_of(raw) >= before_ms:
+            return
+        if await config.compare_and_set_config(key, raw, {"before_ms": int(before_ms)}):
+            return
+    raise StoreWriteFailed("deletion log trim horizon lost every compare-and-set round")
+
+
 class ProjectorState(Protocol):
     async def load(self, org_id: str, connector_id: str, store: str) -> dict[str, Any] | None: ...
 
@@ -36,6 +61,8 @@ class ProjectorState(Protocol):
     async def proj_epoch(self, org_id: str) -> int: ...
 
     async def bump_proj_epoch(self, org_id: str) -> int: ...
+
+    async def trim_horizon(self, org_id: str) -> int: ...
 
 
 def _slug(connector_id: str) -> str:
@@ -98,12 +125,16 @@ class ConfigProjectorState:
                 return epoch
         raise StoreWriteFailed("projection epoch lost every compare-and-set round")
 
+    async def trim_horizon(self, org_id: str) -> int:
+        return _horizon_of(await self._config.get_config(trim_horizon_key(org_id), use_cache=False, raise_on_error=True))
+
 
 class InMemoryProjectorState:
     def __init__(self) -> None:
         self.connectors: dict[tuple[str, str, str], dict[str, Any]] = {}
         self.deletions: dict[tuple[str, str], dict[str, Any]] = {}
         self.epochs: dict[str, int] = {}
+        self.trimmed_before: dict[str, int] = {}
 
     async def load(self, org_id: str, connector_id: str, store: str) -> dict[str, Any] | None:
         held = self.connectors.get((org_id, connector_id, store))
@@ -128,3 +159,6 @@ class InMemoryProjectorState:
     async def bump_proj_epoch(self, org_id: str) -> int:
         self.epochs[org_id] = self.epochs.get(org_id, 0) + 1
         return self.epochs[org_id]
+
+    async def trim_horizon(self, org_id: str) -> int:
+        return self.trimmed_before.get(org_id, 0)

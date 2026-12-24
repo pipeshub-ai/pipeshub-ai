@@ -183,6 +183,19 @@ async def versions_page_by_record_id(writer: IndexWriterV2, write_scope: WriteSc
     assert first[0].fence == fence_of(0, 1)
 
 
+async def versions_of_the_whole_org_name_each_documents_connector(writer: IndexWriterV2, write_scope: WriteScope) -> None:
+    org, other = _org(), _org()
+    docs = [doc(org, "a1", rev=1), doc(org, "b1", rev=1, connector=OTHER_CONNECTOR), doc(org, "c1", rev=1),
+            doc(other, "a1", rev=1)]
+    await writer.upsert_attributes_fenced(docs, insert_scope=stale_marker_scope)
+    await writer.delete_fenced(org, CONNECTOR, ["c1"], deleted_at_ms=5)
+    first = await writer.versions(org, None, after=None, limit=2)
+    rest = await writer.versions(org, None, after=first[-1].record_id, limit=10)
+    assert [(v.record_id, v.connector_id, v.tombstone) for v in (*first, *rest)] == [
+        ("a1", CONNECTOR, False), ("b1", OTHER_CONNECTOR, False), ("c1", CONNECTOR, True)]
+    assert [v.connector_id for v in await writer.versions(org, CONNECTOR, after=None, limit=10)] == [CONNECTOR, CONNECTOR]
+
+
 async def every_write_sets_the_whole_attribute_part(writer: IndexWriterV2, write_scope: WriteScope) -> None:
     org = _org()
     await writer.upsert_attributes_fenced([doc(org, "r1", rev=1)], insert_scope=stale_marker_scope)
@@ -240,6 +253,7 @@ def conformance_cases() -> list[Case]:
         a_purge_removes_its_connector_or_its_org_and_nothing_else,
         an_id_the_insert_scope_leaves_out_is_not_inserted,
         versions_page_by_record_id,
+        versions_of_the_whole_org_name_each_documents_connector,
         every_write_sets_the_whole_attribute_part,
         a_write_for_another_connector_moves_the_document_there,
         two_documents_of_one_record_in_one_call_write_the_higher_fence_once,

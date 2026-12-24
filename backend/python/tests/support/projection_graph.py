@@ -25,6 +25,8 @@ class ProjectionGraph:
     rv_writes: int = 0
     #: Raised by the next call of the named method, then cleared.
     fail_next: dict[str, Exception] = field(default_factory=dict)
+    #: The org node's ``isActive``; None: the org has no node.
+    org_active: bool | None = True
 
     def _tick(self) -> int:
         self.now_ms += 1
@@ -102,6 +104,17 @@ class ProjectionGraph:
         assert collection == "tickets", collection
         return [{"_key": k, **self.records[k]["ticket"]} for k in values
                 if k in self.records and isinstance(self.records[k].get("ticket"), dict)]
+
+    async def store_time(self) -> float:
+        self._maybe_fail("store_time")
+        return self.now_ms / 1000
+
+    async def get_document(self, key: str, collection: str, *, raise_on_error: bool = False) -> dict[str, Any] | None:
+        self._maybe_fail("get_document")
+        assert collection == "organizations", collection
+        if key != self.org_id or self.org_active is None:
+            return None
+        return {"_key": key, "isActive": self.org_active}
 
     async def read_deletion_log(self, org_id: str, *, since_ms: int, limit: int,
                                 after_row: str | None = None) -> list[dict[str, Any]]:
