@@ -13,7 +13,11 @@
  */
 import { randomUUID } from 'crypto';
 import { pgRuntime, withJobsUow } from '../../db';
-import { orgContextStorage, system } from '../../context/orgContext';
+import {
+  forEnumeratedOrg,
+  orgContextStorage,
+  system,
+} from '../../context/orgContext';
 import type { Tx as PgKernelTx } from '../../db';
 import { CONVERSATION_STATUS } from '../../../modules/enterprise_search/constants/constants';
 import { BadRequestError, InternalServerError } from '../../errors/http.errors';
@@ -5250,7 +5254,7 @@ export class PgConversationRepository
   ): Promise<DeletedSessionDto[]> {
     const afterId = after !== null ? oidOf(after.id) : null;
     if (limit <= 0 || afterId === undefined) return [];
-    return jobsReadAcrossOrgs(reason, async (k) => {
+    const deleted = await jobsReadAcrossOrgs(reason, async (k) => {
       const { rows } = await k.query<{
         org_id: string;
         id: string;
@@ -5258,13 +5262,10 @@ export class PgConversationRepository
         deleted_at: string;
         access_revoked_at: string | null;
         erasure_requested_at: string | null;
-        sharees: string[];
       }>(
         fill(
           `/* pipeshub:conversation.deleted_sessions_by_time */ SELECT s.org_id, s.id, s.user_id, s.deleted_at, s.access_revoked_at,
-              s.erasure_requested_at,
-              COALESCE((SELECT array_agg(DISTINCT m.user_id::text) FROM conversation.chat_session_members m
-                WHERE m.org_id = s.org_id AND m.session_id = s.id AND m.user_id <> s.user_id), '{}'::text[]) AS sharees
+              s.erasure_requested_at
             FROM conversation.chat_sessions s
             WHERE s.is_deleted AND (s.erasure_requested_at IS NULL OR s.erasure_requested_at <= $4::bigint) AND @{PRED}
               AND ($1::bigint IS NULL OR (s.deleted_at, s.id) > ($1::bigint, $2::text))
@@ -5279,20 +5280,45 @@ export class PgConversationRepository
           ...(cutoffMs !== null ? [cutoffMs] : []),
         ],
       );
-      return rows.map((r) => ({
-        orgId: r.org_id,
-        id: r.id,
-        ownerId: r.user_id,
-        sharedWithUserIds: r.sharees,
-        deletedAt: Number(r.deleted_at),
-        ...(r.access_revoked_at !== null
-          ? { accessRevokedAt: Number(r.access_revoked_at) }
-          : {}),
-        ...(r.erasure_requested_at !== null
-          ? { erasureRequestedAt: Number(r.erasure_requested_at) }
-          : {}),
-      }));
+      return rows;
     });
+    const idsByOrg = new Map<string, string[]>();
+    for (const r of deleted)
+      idsByOrg.set(r.org_id, [...(idsByOrg.get(r.org_id) ?? []), r.id]);
+    // A chat's people are read in its own organisation, not as the jobs role, through the share seam.
+    const people = new Map<string, string[]>();
+    for (const [orgId, ids] of idsByOrg) {
+      const found = await forEnumeratedOrg(orgId, reason, () =>
+        inUnit(undefined, { write: false }, async (k) => {
+          assertOrg(k, orgId);
+          const { rows } = await k.query<{
+            session_id: string;
+            user_ids: string[];
+          }>(
+            `/* pipeshub:conversation.deleted_session_people */ SELECT m.session_id, array_agg(DISTINCT m.user_id::text) AS user_ids
+              FROM conversation.session_members m WHERE m.org_id = $1 AND m.session_id = ANY($2::text[]) GROUP BY m.session_id`,
+            [k.orgId, ids],
+          );
+          return rows;
+        }),
+      );
+      for (const p of found) people.set(`${orgId}/${p.session_id}`, p.user_ids);
+    }
+    return deleted.map((r) => ({
+      orgId: r.org_id,
+      id: r.id,
+      ownerId: r.user_id,
+      sharedWithUserIds: (people.get(`${r.org_id}/${r.id}`) ?? []).filter(
+        (u) => u !== r.user_id,
+      ),
+      deletedAt: Number(r.deleted_at),
+      ...(r.access_revoked_at !== null
+        ? { accessRevokedAt: Number(r.access_revoked_at) }
+        : {}),
+      ...(r.erasure_requested_at !== null
+        ? { erasureRequestedAt: Number(r.erasure_requested_at) }
+        : {}),
+    }));
   }
 
   async listSessionAttachmentRefs(
