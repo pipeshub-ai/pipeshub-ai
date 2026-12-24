@@ -78,6 +78,24 @@ export const INTERNAL_RECORD_FIELDS: ReadonlySet<string> = new Set([
   'statedDocumentDateBy',
   // A stored date-only value: answered as its day instead (date-only-fields.ts).
   'statedDocumentTimestamp',
+  // Claim maps and resolved values: some sit under field grants the reader may lack.
+  'sourceAttributes',
+  'extractedAttributes',
+  'valuesAsOf',
+  'sourceVersion',
+  'attrRev',
+  'changedAt',
+  'rv_kw',
+  'rv_nk',
+  'rv_nv',
+  'rv_dk',
+  'rv_dv',
+  'rv_unknown',
+  'rv_draft',
+  'rv_extracted',
+  'rv_corrected',
+  'rvFence',
+  'rvHash',
 ]);
 
 /** A projected property value on a Neo4j record node (`p_<name>`). */
