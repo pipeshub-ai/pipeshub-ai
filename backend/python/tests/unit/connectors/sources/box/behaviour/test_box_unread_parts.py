@@ -8,9 +8,6 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 import pytest
-from app.config.constants.arangodb import AppStatus
-from app.connectors.core.constants import ConnectorStateKeys
-from app.connectors.core.sync.sync_runner import run_sync_task
 from box_behaviour_fakes import (
     CONNECTOR_ID,
     ROOT_ID,
@@ -22,6 +19,10 @@ from box_behaviour_fakes import (
     ready_connector,
 )
 from box_walk_worlds import runner_graph
+
+from app.config.constants.arangodb import AppStatus
+from app.connectors.core.constants import ConnectorStateKeys
+from app.connectors.core.sync.sync_runner import run_sync_task
 
 if TYPE_CHECKING:
     from app.connectors.sources.box.connector import BoxConnector
@@ -130,6 +131,57 @@ async def test_an_account_whose_own_files_could_not_be_read_makes_the_run_partia
     box_api.faults.clear()
     assert await run(connector, db, caplog) == "succeeded"
     assert "file-c" in db.records
+
+
+async def test_an_account_outside_pipeshub_whose_restore_was_cut_short_makes_the_whole_read_partial(
+    box_api: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore, caplog: pytest.LogCaptureFixture, world: World,
+) -> None:
+    """A whole read keeps what it holds of that account from the unlink, so only the account itself is still owed."""
+    connector, _ = world
+    box_api.add_user(CAROL, MAIL[CAROL], "Carol")
+    box_api.add_file("file-c", "carol.txt", CAROL)
+    box_api.collaborate("file-c", ALICE)
+    assert await run(connector, db, caplog) == "succeeded"
+    box_api.set_status(CAROL, "inactive")
+    assert await run(connector, db, caplog) == "succeeded"
+    box_api.set_status(CAROL, "active")
+    checkpoints.sync_points.clear()
+    original = db.on_new_record_groups
+
+    async def refuse_her_grant(groups: list[tuple[Any, list[Any] | None]]) -> None:
+        if any(perms and group.external_group_id == CAROL for group, perms in groups):
+            raise RuntimeError("database unavailable")
+        await original(groups)
+
+    db.on_new_record_groups = refuse_her_grant
+    assert await run(connector, db, caplog) == "partial"
+
+    db.on_new_record_groups = original
+    assert await run(connector, db, caplog) == "succeeded"
+
+
+async def test_a_run_that_cannot_tell_whose_root_is_owed_a_read_is_partial(
+    db: FakeBoxRecordsDb, caplog: pytest.LogCaptureFixture, world: World,
+) -> None:
+    connector, _ = world
+    db.fail_active_users = True
+
+    assert await run(connector, db, caplog) == "partial"
+
+    db.fail_active_users = False
+    assert await run(connector, db, caplog) == "succeeded"
+
+
+async def test_more_changes_than_one_run_reads_make_it_partial(
+    box_api: FakeBoxApi, db: FakeBoxRecordsDb, caplog: pytest.LogCaptureFixture, world: World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    connector, _ = world
+    monkeypatch.setattr(connector, "MAX_EVENT_PAGES", 1)
+
+    assert await run(connector, db, caplog) == "partial"
+    # The next run starts at the stream's end.
+    assert await run(connector, db, caplog) == "succeeded"
+    assert "file-1" in db.records
 
 
 async def test_one_changed_file_box_would_not_return_does_not_make_the_run_partial(
