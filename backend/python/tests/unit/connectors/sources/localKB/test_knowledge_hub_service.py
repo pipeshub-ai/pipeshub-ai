@@ -424,8 +424,14 @@ class TestGetNodesWebUrl:
                 "id": row_id, "name": row_id, "nodeType": "record", "sortKey": row_id, "nullRank": 0,
                 "parentId": "p1", "parentType": "recordGroup", "parentName": "Parent",
                 "origin": "CONNECTOR", "connector": connector, "webUrl": placeholder_url,
+                "connectorName": connector, "connectorId": f"app-{row_id}",
                 "createdAt": 1, "updatedAt": 2, "hasChildren": False,
             }
+
+        # Each row's app, whose type the link rule reads from the store.
+        apps = {"app-r1": "Gmail Workspace", "app-r2": "Drive"}
+        mock_graph_provider.get_document = AsyncMock(side_effect=lambda key, coll, *a, **k: {"_key": key, "type": apps[key]}
+                                                     if coll == "apps" and key in apps else None)
 
         mock_graph_provider.get_knowledge_hub_connector_page_v3.return_value = {
             "rows": [row("r1", "GMAIL WORKSPACE"), row("r2", "DRIVE")],

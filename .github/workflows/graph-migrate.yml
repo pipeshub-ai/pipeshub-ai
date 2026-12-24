@@ -1,0 +1,108 @@
+name: graph-migrate
+
+# The copy of an install's graph into PostgreSQL (backend/python/app/migrations/graph_to_pg), against a real ArangoDB and a migrated
+# PostgreSQL 17 and 18: a generated world copied and checked equal, the same access on both stores, a stopped or killed copy resumed,
+# planted differences named, and every refusal. The tests switch the ArangoDB server to read-only mode and back, so they run here, one at
+# a time, on servers no other suite uses (scripts/graph_shards.py leaves the folder out of backend-matrix). A skip is a failure.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+    # Heavy: on a pull request its jobs run only with the ci:full or ci:db label (CONTRIBUTING.md).
+    branches:
+      - 'main'
+    paths:
+      - 'backend/python/app/migrations/graph_to_pg/**'
+      - 'backend/python/app/migrations/code_path_scope_migration.py'
+      - 'backend/python/tests/integration/graph_to_pg/**'
+      - 'backend/python/app/services/graph_db/postgres/**'
+      - 'backend/python/app/services/graph_db/arango/arango_http_provider.py'
+      - 'backend/python/app/services/graph_db/arango/arango_http_client.py'
+      - 'backend/python/app/core/org_context.py'
+      - 'backend/python/app/core/db/**'
+      - 'backend/python/tests/worldgen/**'
+      - 'backend/python/tests/integration/real_graph.py'
+      - 'backend/python/tests/integration/graph_db/code_path_scope_support.py'
+      - 'backend/db/versions/graph/**'
+      - 'backend/db/versions/kg/**'
+      - 'backend/db/versions/identity/**'
+      - 'backend/db/versions/platform/**'
+      - 'scripts/prepare_pg_test_db.sh'
+      - 'scripts/ensure_pg_cluster.sh'
+      - 'scripts/assert_no_skips.py'
+      - '.github/workflows/graph-migrate.yml'
+  schedule:
+    - cron: '40 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: graph-migrate-${{ github.event_name == 'pull_request' && format('pr-{0}-{1}', github.event.pull_request.number, (contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name) || (github.event.action != 'labeled' && github.event.action != 'unlabeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')))) && 'heavy' || format('other-{0}', github.run_id)) || format('{0}-{1}-{2}', github.event_name, github.ref, github.run_id) }}
+  cancel-in-progress: true
+
+jobs:
+  arango-to-pg:
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
+      (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
+       (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))
+    name: ArangoDB to PostgreSQL ${{ matrix.pg }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: ['17', '18']
+    services:
+      arango:
+        image: arangodb:3.12.4@sha256:b7cc8dbf5f24c0fe235b6e50a26dbcfaebaf9abe0d322acefcf3dab63b5a0102
+        ports:
+          - 18530:8529
+        env:
+          ARANGO_ROOT_PASSWORD: graph-migrate-pass
+          ARANGODB_OVERRIDE_DETECTED_TOTAL_MEMORY: 1G
+        options: >-
+          --health-cmd "arangosh --server.endpoint tcp://localhost:8529 --server.password graph-migrate-pass --javascript.execute-string 'db._version()' || exit 1"
+          --health-interval 5s --health-timeout 10s --health-retries 30
+    env:
+      ARANGO_IT_URL: http://localhost:18530
+      ARANGO_IT_PASSWORD: graph-migrate-pass
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+
+      - name: Install PostgreSQL ${{ matrix.pg }}
+        run: |
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
+          sudo apt-get update -qq -o Acquire::Retries=5
+          sudo apt-get install -y -qq -o Acquire::Retries=5 "postgresql-${{ matrix.pg }}" "postgresql-${{ matrix.pg }}-pgvector"
+          sudo systemctl stop postgresql || true
+
+      - name: Install the migration tool and the Python dependencies
+        run: |
+          python3 -m venv "$RUNNER_TEMP/migrate-venv"
+          "$RUNNER_TEMP/migrate-venv/bin/pip" install --require-hashes --no-deps -r backend/db/requirements.lock
+          cd backend/python
+          requirements/install.sh dev --project . --editable
+
+      - name: Copy tests (ArangoDB)
+        working-directory: backend/python
+        run: |
+          PG_PORT="$("$GITHUB_WORKSPACE/scripts/ensure_pg_cluster.sh" "${{ matrix.pg }}")"
+          eval "$(PG_ADMIN_URL="postgresql://postgres@127.0.0.1:${PG_PORT}/postgres" PREPARE_PG_PYTHON="$RUNNER_TEMP/migrate-venv/bin/python" "$GITHUB_WORKSPACE/scripts/prepare_pg_test_db.sh")"
+          args=(tests/integration/graph_to_pg/test_arango_to_pg.py -m integration -p no:cacheprovider)
+          python3 "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/graph-migrate-${{ matrix.pg }}.collected" "${args[@]}"
+          python3 -m pytest "${args[@]}" -rs --junitxml="$RUNNER_TEMP/graph-migrate-junit-${{ matrix.pg }}.xml"
+          python3 "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" "$RUNNER_TEMP/graph-migrate-junit-${{ matrix.pg }}.xml" --collected "$RUNNER_TEMP/graph-migrate-${{ matrix.pg }}.collected"

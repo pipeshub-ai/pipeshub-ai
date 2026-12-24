@@ -1,6 +1,9 @@
 import { forEnumeratedOrg } from '../../../libs/context/orgContext';
 import type { CostEraser } from '../ports/cost-ledger';
-import { HarnessConflictError } from '../domain/errors';
+import {
+  HarnessConflictError,
+  HarnessUnavailableError,
+} from '../domain/errors';
 import { DAY_MS } from '../domain/session-retention';
 import {
   nextPrincipalStep,
@@ -8,8 +11,12 @@ import {
   PrincipalErasureJob,
   UserErasureStep,
 } from '../domain/principal-erasure';
-import { erasureBackoffMs } from '../domain/session-erasure';
 import {
+  ERASURE_ALERT_AFTER_FAILURES,
+  erasureBackoffMs,
+} from '../domain/session-erasure';
+import {
+  ConversationOwners,
   OrgDataStore,
   OrgDeletedAnnouncer,
   OrgQueryServiceEraser,
@@ -24,6 +31,7 @@ import { SessionErasureQueue } from '../ports/session-erasure';
 import type { CodingEnginePreferences } from '../ports/coding-engines';
 import { ExecutionService } from './execution-service';
 import { eraseUnsentPage, type UnsentUploads } from './unsent-uploads';
+import type { WorkspaceService } from './workspace-service';
 import {
   harnessLogMeta,
   HarnessLogger,
@@ -85,6 +93,10 @@ export interface PrincipalErasureDependencies<Tx> {
   controlPlane?: UserControlPlaneEraser | null;
   /** A deleted person's spend rows; absent: none are kept here. */
   costs?: Pick<CostEraser, 'eraseUser'> | null;
+  /** The moved conversations' workspaces, reopened to their new owner; absent: no workspaces here. */
+  ownerWorkspaces?: Pick<WorkspaceService, 'reopenRetired'> | null;
+  /** The moved conversations' current owners; absent: each transfer's recipient stands for it. */
+  conversationOwners?: ConversationOwners | null;
   /** The person's default-chat coding engine (ENGPICK); absent: no coding engines here. */
   engineChoices?: Pick<CodingEnginePreferences, 'eraseUser'> | null;
   transaction: <T>(work: (tx: Tx) => Promise<T>) => Promise<T>;
@@ -101,6 +113,17 @@ export const UNSENT_SETTLE_MS = 5 * 60_000;
 
 const errorType = (error: unknown): string =>
   error instanceof Error ? error.name : typeof error;
+
+/** The job as its running step last wrote it. */
+interface StepProgress {
+  job: PrincipalErasureJob;
+}
+
+/** A user job's `cursor` at `owner_workspaces`: the index of the next transfer (absent or unreadable: the first). */
+const transferCursor = (cursor: string | null): number => {
+  const index = cursor === null ? 0 : Number(cursor);
+  return Number.isSafeInteger(index) && index >= 0 ? index : 0;
+};
 
 const add = (
   into: Record<string, number>,
@@ -149,27 +172,34 @@ export class PrincipalErasureRunner<Tx> {
     let finished = 0;
     for (;;) {
       const step = job.step;
+      // What the step itself wrote before it failed (a journaled move, a reopened workspace) stays written.
+      const progress: StepProgress = { job };
       let outcome: Outcome;
       try {
-        outcome = await this.step(job, now);
+        outcome = await this.step(job, now, progress);
       } catch (error) {
         const failures = job.failures + 1;
         const failed = {
-          ...job,
+          ...progress.job,
           failures,
           nextAttemptAt: now + erasureBackoffMs(failures),
           lastErrorType: errorType(error),
         };
         await this.deps.jobs.writeProgress(failed, step);
-        this.logger.warn(
-          'principal_erasure.retry',
-          harnessLogMeta('principal_erasure.retry', {
-            ...this.ids(job),
-            step,
-            failures,
-            errorType: errorType(error),
-          }),
-        );
+        const fields = harnessLogMeta('principal_erasure.retry', {
+          ...this.ids(job),
+          step,
+          failures,
+          errorType: errorType(error),
+          retryInMs: erasureBackoffMs(failures),
+        });
+        // As session erasure: a step stuck this long holds the later steps (and, at `owner_workspaces`, the new
+        // owner's files), so it is raised to the operator; it is still retried.
+        if (failures >= ERASURE_ALERT_AFTER_FAILURES) {
+          this.logger.error('principal_erasure.retry', fields);
+        } else {
+          this.logger.warn('principal_erasure.retry', fields);
+        }
         return finished;
       }
       if (outcome.kind === 'wait') {
@@ -224,13 +254,18 @@ export class PrincipalErasureRunner<Tx> {
     return { kind: job.kind, orgId: job.orgId, userId: job.userId };
   }
 
-  private step(job: PrincipalErasureJob, now: number): Promise<Outcome> {
+  private step(
+    job: PrincipalErasureJob,
+    now: number,
+    progress: StepProgress,
+  ): Promise<Outcome> {
     if (job.kind === 'org') return this.orgStep(job, now);
     const steps: Record<
       UserErasureStep,
       (job: PrincipalErasureJob) => Promise<Outcome>
     > = {
-      journal_transfers: (j) => this.journalTransfers(j),
+      journal_transfers: (j) => this.journalTransfers(j, progress),
+      owner_workspaces: (j) => this.ownerWorkspaces(j, progress),
       unsent_uploads: (j) => this.unsentUploads(j, now),
       control_plane: (j) => this.controlPlane(j),
       cost_ledger: async (j) => {
@@ -281,7 +316,10 @@ export class PrincipalErasureRunner<Tx> {
     });
   }
 
-  private async journalTransfers(job: PrincipalErasureJob): Promise<Outcome> {
+  private async journalTransfers(
+    job: PrincipalErasureJob,
+    progress: StepProgress,
+  ): Promise<Outcome> {
     const recorder = this.deps.recorder;
     const userId = job.userId;
     if (recorder === null || userId === null) return { kind: 'done' };
@@ -311,13 +349,81 @@ export class PrincipalErasureRunner<Tx> {
         }
         return true;
       });
-      if (saved) current = next;
+      if (saved) {
+        current = next;
+        progress.job = next;
+      }
     }
     return {
       kind: 'done',
       counts: { ownersChanged: current.transfers.length },
       patch: { journaled: current.journaled },
     };
+  }
+
+  /**
+   * Each moved conversation's workspace, retired when it moved, loses its tree's manifests, fork and skill-bundle
+   * heads and write leases, and opens, empty, to the admin it moved to. The sealed file objects and the session's key
+   * stay. Progress (`cursor`: the next transfer) and counts are written after each conversation, so a retry resumes
+   * there and keeps what earlier passes counted. A failure is retried; until then nobody reaches those files.
+   */
+  private async ownerWorkspaces(
+    job: PrincipalErasureJob,
+    progress: StepProgress,
+  ): Promise<Outcome> {
+    const workspaces = this.deps.ownerWorkspaces;
+    if (job.transfers.length === 0) return { kind: 'done' };
+    // Unlike an optional store, a missing one here leaves every moved conversation's files held: the step is
+    // retried (and raised to an error after a few tries), never passed as done.
+    if (workspaces === undefined || workspaces === null) {
+      throw new HarnessUnavailableError(
+        'The workspaces of the moved conversations cannot be reopened here',
+      );
+    }
+    let current = job;
+    let pass: Record<string, number> = {};
+    for (
+      let index = transferCursor(current.cursor);
+      index < current.transfers.length;
+      index += 1
+    ) {
+      const transfer = current.transfers[index];
+      if (transfer === undefined) break;
+      // A root moved before roots were retired is retired here to the principal given. Two such moves of one
+      // conversation leave two jobs, and the older one may run first: naming its own recipient would lock out the
+      // owner the later move made. A conversation that is gone has no owner left to lock out.
+      const owner =
+        (await this.deps.conversationOwners?.ownerOf(
+          job.orgId,
+          transfer.sessionId,
+        )) ?? transfer.to;
+      const reopened = await workspaces.reopenRetired(
+        job.orgId,
+        transfer.sessionId,
+        owner,
+      );
+      const counts = {
+        workspacesReopened: reopened.reopened ? 1 : 0,
+        workspaceManifests: reopened.manifests,
+        workspaceForks: reopened.workspaces,
+      };
+      const next = {
+        ...current,
+        cursor: String(index + 1),
+        counts: add(current.counts, counts),
+      };
+      if (!(await this.deps.jobs.writeProgress(next, current.step))) {
+        throw new HarnessConflictError(
+          'INVALID_TRANSITION',
+          'The user erasure moved on',
+        );
+      }
+      current = next;
+      progress.job = next;
+      pass = add(pass, counts);
+    }
+    // The runner adds `counts` to the counts it read, which already hold what earlier passes wrote.
+    return { kind: 'done', counts: pass, patch: { cursor: null } };
   }
 
   private async controlPlane(job: PrincipalErasureJob): Promise<Outcome> {
