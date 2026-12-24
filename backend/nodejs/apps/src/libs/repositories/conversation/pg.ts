@@ -5154,9 +5154,9 @@ export class PgConversationRepository
     return inUnit(undefined, { write: true }, async (k) => {
       assertOrg(k, orgId);
       const { rows } = await k.query<{ id: string }>(
-        `/* pipeshub:conversation.unlink_taken_from */ UPDATE conversation.chat_sessions s SET project_id = NULL, project_visibility = NULL, updated_at = $4
+        SQL(`/* pipeshub:conversation.unlink_taken_from */ UPDATE conversation.chat_sessions s SET project_id = NULL, project_visibility = NULL, updated_at = $4
           WHERE s.org_id = $1 AND s.user_id <> $2::text AND s.project_id = $3::text AND NOT s.is_deleted
-            AND s.metadata->'${HANDED_OVER}' @> jsonb_build_array(jsonb_build_object('from', $2::text)) RETURNING s.id`,
+            AND s.metadata->'@{HANDED}' @> jsonb_build_array(jsonb_build_object('from', $2::text)) RETURNING s.id`),
         [k.orgId, user, project, new Date()],
       );
       const ids = rows.map((r) => r.id);
