@@ -1181,3 +1181,31 @@ class MemorySearchContract:
             await world.service.make_searchable(world.index.collection)
         answer = await self._search(world, "line", kinds=("kept",))
         assert [f.hit.part_id for f in answer.items] == ["item-2"]
+
+    async def test_v14_spans_of_one_part_never_crowd_out_the_parts_asked_for(self, world: World) -> None:
+        """A part may have any number of spans: ten of part 1 match the query exactly, part 2 ranks eleventh, and a search for
+        two parts still finds both (the request widens past the first read of four spans a part)."""
+        line = " ".join(["topic"] * 10)
+        world.authority.put(world.org, world.item(PERSON, 1, canonical_line=line, spans=tuple((6 * i, 6 * i + 5) for i in range(10))))
+        world.authority.put(world.org, world.item(PERSON, 2, canonical_line="topic!", spans=((0, 6),)))
+        await world.run(world.projector().catch_up(world.org, PERSON))
+        with for_org(world.org, job="test"):
+            await world.service.make_searchable(world.index.collection)
+        answer = await self._search(world, "topic", limit=2)
+        assert answer.outcome is SearchOutcome.RESULTS
+        assert [f.hit.part_id for f in answer.items] == ["item-1", "item-2"]
+
+    async def test_v14_a_reset_while_the_query_embeds_is_never_none(self, world: World) -> None:
+        """Coverage read before the search vouched for the partition; an org reset that empties it meanwhile leaves no hits, and
+        the answer says the index is behind instead of ``none``."""
+        from app.modules.memory_index.model_change import reset_for_model_change
+
+        await self._days(world, 0)
+
+        async def reset_meanwhile() -> None:
+            with for_org(world.org, job="test"):
+                await reset_for_model_change(world.index, world.registry, world.org, org_scoped=True)
+
+        world.embedder.before_embed = reset_meanwhile
+        answer = await self._search(world, "note 1")
+        assert (answer.outcome, answer.reasons, answer.items) == (SearchOutcome.INCOMPLETE, ("index_lagging",), ())
