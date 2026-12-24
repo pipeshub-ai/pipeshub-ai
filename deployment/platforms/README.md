@@ -12,8 +12,12 @@ guide has these steps in order. Do not add a domain before your account exists, 
 
 An SSH tunnel does not reserve that port for you: until your account exists, anyone who can log in to the server, and
 any program on it, can sign up first. Deploy on a server that only you use, and create the account as soon as the app
-answers. If the instance already has an account that you did not create, delete the deployment and its volumes and start
-again.
+answers.
+
+If the instance already has an account that you did not create, someone or something else can reach that port. Stop the
+deployment, and do not start it again on this server until you know who or what it was and have removed its access:
+deleting the volumes alone lets it sign up first again. If you cannot tell, use a new server. Whoever signed up was an
+administrator, so also replace every password and API key you entered, and every secret you set for the deployment.
 
 Use Docker Engine 28 or newer: [older releases](https://docs.docker.com/engine/network/port-publishing/) let
 machines on the same network segment reach ports published to localhost.
