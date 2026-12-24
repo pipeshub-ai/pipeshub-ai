@@ -246,6 +246,7 @@ CLASSIFICATION: dict[str, str] = {
     **dict.fromkeys(["update_node", "batch_update_nodes", "update_node_fields_if_match", "update_node_fields_if", "update_knowledge_base", "compare_and_set_record_fields",
                      "write_attempt_start", "update_nodes_if", "settle_owed_copy"], "update"),
     "update_node_if_match": "replace",
+    "import_nodes": "replace",
     "update_record_fields_for_ids": "update", "update_queued_duplicates_status": "targeted",
     **dict.fromkeys(["batch_update_connector_status", "compare_and_set_indexing_status", "update_indexing_status_for_record_ids",
                      "stage_state_compare_and_set", "soft_delete_records", "restore_records", "record_purge_failure", "retag_push_record",
@@ -255,6 +256,7 @@ CLASSIFICATION: dict[str, str] = {
                      "upsert_authenticated_as", "set_directory_link", "link_record_to_group", "batch_update_team_member_roles", "update_edge", "update_user_sync_state",
                      "batch_create_entity_relations", "replace_record_entity_relations",
                      "replace_records_entity_relations"], "edge"),
+    "set_connector_declaration": "targeted",     # one string on the app node, validated by the connector before it is written
     "create_named_entities_if_absent": "create", "replace_named_entity_values": "replace",
     **dict.fromkeys(["schedule_named_entity_persist_retry", "schedule_named_entity_reextract", "schedule_named_entity_reproject"], "create"),
     **dict.fromkeys(["add_named_entity_aliases", "mark_orphan_named_entities"], "targeted"),
@@ -284,7 +286,7 @@ CLASSIFICATION: dict[str, str] = {
 }
 #: Targeted writers whose every value comes from a typed argument that no schema narrows (a count, a free string, a constant), so no caller
 #: input can be invalid; they are classified for completeness and exercised only by the valid-path matrix where that is cheap.
-TYPED_ONLY = {"update_queued_duplicates_status", "set_owed_due_time",   # the due time is a typed argument; the others' fields are constants or typed
+TYPED_ONLY = {"update_queued_duplicates_status", "set_owed_due_time", "set_connector_declaration",   # the due time is a typed argument; the others' fields are constants or typed
               "stage_state_followers_cas",   # its fields come from typed arguments and constants, validated when the copies are written
               "restore_records", "record_purge_failure", "retag_push_record", "claim_push_record", "take_back_kept_record_group",
               "update_kb_permission",      # its role is checked against OWNER/WRITER/READER first and its timestamps are generated
@@ -388,6 +390,7 @@ INVALID: list[tuple[str, str, tuple, dict]] = [
 VALID: list[tuple[str, str, tuple, dict]] = [
     ("intent-only fields", "update_record_fields_for_ids", (["r1"], {"refreshIntentId": "i1", "refreshIntentAtMs": 1}), {}),
     ("create", "create_node_if_absent", ("r1", "records", rec()), {}),
+    ("import", "import_nodes", ([rec("r1")], "records"), {}),
     ("create with nullables", "create_node_if_absent", ("r1", "records", rec(mimeType=None, externalParentId=None, webUrl=None)), {}),
     ("ensure_nodes", "ensure_nodes", ([rec("r1"), rec("r2")], "records"), {}),
     ("stage_state_create no schema match skipped", "stage_state_create", ({"id": "s1", "orgId": ORG, "virtualRecordId": "v", "rev": "1", "stage": "parse", "status": "NOT_STARTED",
@@ -452,6 +455,11 @@ VALID: list[tuple[str, str, tuple, dict]] = [
     ("stamp_external_org_parents", "stamp_external_org_parents", (ORG,), {}),
 ]
 
+# (id, method, args, kwargs) of a writer that returns the invalid document of ``records`` keyed ``r1`` as refused instead of raising
+REFUSED: list[tuple[str, str, tuple, dict]] = [
+    ("import missing required", "import_nodes", ([without(rec("r1"), "recordName")], "records"), {}),
+]
+
 
 def _run(h_args: tuple[str, str, tuple, dict]) -> tuple[Harness, str, tuple, dict]:
     _id, method, args, kwargs = h_args
@@ -466,7 +474,7 @@ def test_every_payload_writer_has_an_invalid_and_a_valid_case() -> None:
     exempt = {"batch_update_connector_status", "update_indexing_status_for_record_ids", "link_record_to_group", "ensure_team_app_edge",
               "ensure_taxonomy_hierarchy_edge",     # its edge too; and a taxonomy node has no schema to break
               "create_taxonomy_node_if_absent"}
-    assert needing - {m for _, m, _, _ in INVALID} - exempt == set(), "writers with no invalid-payload case"
+    assert needing - {m for _, m, _, _ in INVALID + REFUSED} - exempt == set(), "writers with no invalid-payload case"
     assert needing - {m for _, m, _, _ in VALID} == set(), "writers with no valid-payload case"
     assert {m for _, m, _, _ in INVALID} <= set(CLASSIFICATION)
 
@@ -543,6 +551,17 @@ async def test_indexing_status_for_record_ids_with_a_bad_status_issues_no_statem
     with suppress(SchemaValidationError):
         await h.call("update_indexing_status_for_record_ids", ["r1"], "NOT_A_STATUS")
     assert_nothing_issued(h)
+
+
+# ---- writers that refuse an invalid document instead of raising --------------------------------------------------------------------------
+
+@pytest.mark.parametrize("case", REFUSED, ids=[c[0] for c in REFUSED])
+async def test_an_invalid_document_is_refused_and_issues_no_write(case: tuple) -> None:
+    """A copy reports each invalid document and writes the rest, so the schema error comes back as a refusal, not an exception."""
+    h, method, args, kwargs = _run(case)
+    refused = await h.call(method, *args, **kwargs)
+    assert [(r.collection, r.key) for r in refused] == [("records", "r1")] and "recordName" in refused[0].reason
+    assert h.validated("validate_node") and h.writes == []
 
 
 # ---- rule 3 / create vs upsert: the lazy required check ---------------------------------------------------------------------------------

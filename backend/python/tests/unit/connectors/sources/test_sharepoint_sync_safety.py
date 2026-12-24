@@ -3,6 +3,7 @@ removal of what a complete listing lacks, the memory of known containers, and Sh
 retry rather than pass a failure off as an empty answer."""
 
 import asyncio
+import functools
 import logging
 from collections.abc import AsyncIterator
 from types import SimpleNamespace
@@ -465,6 +466,23 @@ class TestMissingGraphPermission:
 
         with pytest.raises(ConnectorInitError, match=GRAPH_PERMISSION):
             await connector.test_connection_and_access()
+
+    @pytest.mark.parametrize(("status", "named"), [(403, True), (404, False)])
+    async def test_a_refused_permission_read_names_the_sharepoint_permission(
+        self, monkeypatch: pytest.MonkeyPatch, status: int, named: bool
+    ) -> None:
+        connector = _permission_connector(_GraphError(403))
+        connector.client.sites.get = AsyncMock()
+        connector.sharepoint_domain = "https://contoso.sharepoint.com"
+        connector._get_sharepoint_access_token = AsyncMock(return_value="token")
+        transport = httpx.MockTransport(lambda _request: httpx.Response(status))
+        monkeypatch.setattr(httpx, "AsyncClient", functools.partial(httpx.AsyncClient, transport=transport))
+
+        if named:
+            with pytest.raises(ConnectorInitError, match=r"Sites\.FullControl\.All of the SharePoint API"):
+                await connector.test_connection_and_access()
+        else:
+            assert await connector.test_connection_and_access() is False
 
     async def test_the_admin_is_told_once_while_it_stays_missing(self) -> None:
         connector = _permission_connector(_GraphError(403))

@@ -657,6 +657,10 @@ def neo4j_memory_gaps(svc: dict[str, Any]) -> list[str]:
     they exceed the limit, and exits 3 at start; so both are set, and fit under the limit together."""
     if _image_repo(_image_ref(svc)) != "neo4j":
         return []
+    # A service of the image that runs a client (neo4j-users runs cypher-shell) starts no server to size.
+    cmd = svc.get("command")
+    if cmd and (cmd if isinstance(cmd, list) else str(cmd).split())[0] not in ("neo4j", "console"):
+        return []
     limit = _bytes(_limits(svc).get("memory"))
     if limit is None:
         return []
@@ -690,6 +694,12 @@ def test_the_neo4j_memory_rule_sees_each_shape(env: object, limit: str | None, e
     if limit:
         svc["deploy"] = {"resources": {"limits": {"memory": limit}}}
     assert neo4j_memory_gaps(svc) == expect
+
+
+def test_the_neo4j_memory_rule_skips_a_client_but_not_the_server() -> None:
+    base: dict[str, Any] = {"image": "neo4j:5.26.0", "deploy": {"resources": {"limits": {"memory": "512M"}}}}
+    assert neo4j_memory_gaps({**base, "command": ["cypher-shell -d system"]}) == []
+    assert neo4j_memory_gaps({**base, "command": ["neo4j"]}) == ["memory limit without a heap and page cache size"]
 
 
 def test_the_same_image_rule_sees_each_shape() -> None:
