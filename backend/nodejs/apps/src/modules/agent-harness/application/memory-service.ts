@@ -10,6 +10,7 @@ import { CHILD_MAX_DEPTH } from '../domain/child-runs';
 import { childOf, HarnessRun } from '../domain/execution';
 import {
   DECLASSIFIED_LABEL,
+  heldOf,
   isCurrent,
   isMemoryKind,
   isMemoryScope,
@@ -24,6 +25,7 @@ import {
   MemoryPin,
   MemoryPolicy,
   MemoryScope,
+  MemoryStatus,
   memoryContent,
   memoryView,
   MemoryView,
@@ -34,6 +36,7 @@ import {
   currentRecallable,
   RecallSubject,
   settlement,
+  UNACCEPTED_STATUSES,
   writeScopes,
 } from '../domain/memory';
 import { relevanceScores, searchOrder } from '../domain/memory-ranking';
@@ -48,6 +51,7 @@ import { principalRefFor, PinnedRunSpec } from '../domain/run-spec';
 import type { LabelledTurn, TurnLabel } from '../domain/turn-labels';
 import { ExecutionStore } from '../ports/execution-store';
 import {
+  MemoryChange,
   MemorySettings,
   MemoryStore,
   PendingRun,
@@ -210,6 +214,36 @@ const saidOf = (entry: MemoryEntry): Pick<RecalledMemory, 'unnamedReads'> =>
 
 const memoryNotFound = (): HarnessMemoryRefusedError =>
   new HarnessMemoryRefusedError('MEMORY_NOT_FOUND', 'Memory not found');
+
+const memoryNotReviewable = (
+  message = 'This memory changed meanwhile; reload it',
+): HarnessMemoryRefusedError =>
+  new HarnessMemoryRefusedError('MEMORY_NOT_REVIEWABLE', message);
+
+const memoryChanged = (): HarnessMemoryRefusedError =>
+  new HarnessMemoryRefusedError(
+    'MEMORY_CHANGED',
+    'This memory changed meanwhile; reload it',
+  );
+
+/**
+ * A held correction (`target_changed`) is decided only from a card that named the version it would replace: the
+ * request's `expectedCurrentMemoryId` must be that version (null: it was deleted), and must be absent for any other
+ * memory. A stale card, another tab or an API client that read before the hold gets `MEMORY_CHANGED` and reloads.
+ */
+const requireShownVersion = (
+  entry: MemoryEntry,
+  expected: string | null | undefined,
+): void => {
+  const shown =
+    entry.settleReason === 'target_changed'
+      ? (entry.currentHead ?? null)
+      : undefined;
+  if (expected !== shown) throw memoryChanged();
+};
+
+/** Corrections followed to find a memory's current version; a longer chain answers none. */
+const MAX_VERSION_HOPS = 20;
 
 /** The pin a claimed run carries (`x.pipeshub.memory`), or null. */
 export function pinnedMemory(
@@ -845,7 +879,14 @@ export class MemoryService {
       throw unknown();
     }
     if (entry.runId === turnRunId && entry.status === 'pending') {
-      await this.store.delete(run.orgId, entry.memoryId);
+      if (
+        !(await this.store.delete(run.orgId, entry.memoryId, {
+          statuses: ['pending'],
+        }))
+      ) {
+        // Its person decided it meanwhile: accepted, it is a memory this run was not given.
+        throw unknown();
+      }
       // The withdrawn proposal may itself have corrected a memory the run was given; the new one inherits that, or the
       // old memory would stay recallable beside the latest correction.
       return entry.replaces ?? null;
@@ -859,26 +900,126 @@ export class MemoryService {
     return replaces;
   }
 
-  /** An accepted correction retires the memory it replaces; that one stays for audit and erasure only. */
-  private async supersede(correction: MemoryEntry, now: number): Promise<void> {
-    const replaces = correction.replaces ?? null;
-    if (replaces === null) return;
-    const old = await this.store.update(
-      correction.orgId,
-      replaces,
-      { supersededBy: correction.memoryId, updatedAt: now },
-      'accepted',
+  /**
+   * Accepts `entry`. A correction retires the memory it replaces in the same write (that one stays for audit and
+   * erasure only), and only while that memory is still current with the status given: two corrections of one memory
+   * never both become current, and a write that fails changes neither. `replaced_changed`: it was replaced, deleted or
+   * sent back to review meanwhile. Null: `entry` was decided meanwhile. Nothing was written for either.
+   */
+  private async accept(
+    entry: MemoryEntry,
+    change: MemoryChange,
+    replaces: Pick<MemoryEntry, 'memoryId' | 'status'> | null,
+  ): Promise<MemoryEntry | 'replaced_changed' | null> {
+    const accepted = { ...change, status: 'accepted' as const };
+    const { orgId, memoryId, status } = entry;
+    // Held or released since it was read, it is decided from a card that showed another version (or none).
+    const held = heldOf(entry);
+    if (replaces === null) {
+      // A correction may have retired it while it waited (`currentVersionOf`); accepted then, it would only seem kept.
+      return this.store.update(orgId, memoryId, accepted, {
+        status,
+        current: true,
+        held,
+      });
+    }
+    const updated = await this.store.updateCorrection(
+      orgId,
+      memoryId,
+      accepted,
+      { status, held },
+      { memoryId: replaces.memoryId, retire: true, status: replaces.status },
     );
-    this.logger.info(
-      'memory.superseded',
-      harnessLogMeta('memory.superseded', {
-        orgId: correction.orgId,
-        sessionId: correction.sessionId ?? undefined,
-        runId: correction.runId ?? undefined,
-        memoryId: replaces,
-        supersededBy: correction.memoryId,
-        found: old !== null,
-      }),
+    if (updated !== null) {
+      this.logger.info(
+        'memory.superseded',
+        harnessLogMeta('memory.superseded', {
+          orgId,
+          sessionId: entry.sessionId ?? undefined,
+          runId: entry.runId ?? undefined,
+          memoryId: replaces.memoryId,
+          supersededBy: memoryId,
+          found: updated !== 'replaced_changed',
+        }),
+      );
+    }
+    return updated;
+  }
+
+  /**
+   * A correction of a memory that changed meanwhile is not accepted: it waits for its owner (`target_changed`), naming
+   * the version current now, so it never sits current beside that version. `settled`: what its run's end says of it.
+   */
+  private async holdForChangedTarget(
+    correction: MemoryEntry,
+    now: number,
+    settled?: Pick<MemoryChange, 'label' | 'unnamedReads'>,
+  ): Promise<MemoryEntry | null> {
+    return this.store.update(
+      correction.orgId,
+      correction.memoryId,
+      {
+        status: 'proposed',
+        settleReason: 'target_changed',
+        currentHead:
+          (await this.versionReplacedBy(correction))?.memoryId ?? null,
+        ...settled,
+        updatedAt: now,
+      },
+      // Only over the review state it read: a hold written since names a newer version than this one may.
+      { status: correction.status, current: true, held: heldOf(correction) },
+    );
+  }
+
+  /**
+   * The current version of `memoryId`, following the corrections that replaced it; null when it is gone. One sent back
+   * to review is not current itself: the version it would replace is, and only when that is gone does it stand for
+   * the fact. Taking it for none would let the correction and it both be accepted, two current versions of one fact.
+   */
+  private async currentVersionOf(
+    orgId: string,
+    memoryId: string | null | undefined,
+    hops = MAX_VERSION_HOPS,
+  ): Promise<MemoryEntry | null> {
+    if (memoryId === null || memoryId === undefined || hops === 0) return null;
+    const entry = await this.store.get(orgId, memoryId);
+    if (entry === null) return null;
+    if (!isCurrent(entry)) {
+      // A lineage longer than the walk is not a deleted memory: the furthest version read stands for it. Retiring that
+      // one fails (it is not current), so the correction is held again from there and nothing is kept beside the
+      // version that is current.
+      if (hops === 1) return entry;
+      return this.currentVersionOf(orgId, entry.supersededBy, hops - 1);
+    }
+    if (entry.status === 'accepted') return entry;
+    return (await this.versionReplacedBy(entry, hops - 1)) ?? entry;
+  }
+
+  /**
+   * The version a held correction would replace now. Not the one its card names (replaced or deleted since): it is
+   * held again naming the current one, and the caller gets `MEMORY_CHANGED`, so nothing is decided from a stale card.
+   */
+  private async heldTarget(
+    correction: MemoryEntry,
+    now: number,
+  ): Promise<MemoryEntry | null> {
+    const target = await this.versionReplacedBy(correction);
+    if ((target?.memoryId ?? null) !== (correction.currentHead ?? null)) {
+      await this.holdForChangedTarget(correction, now);
+      throw memoryChanged();
+    }
+    return target;
+  }
+
+  /** The version `correction` would replace now: of the one its card names or, that one gone, of what it corrected. */
+  private async versionReplacedBy(
+    correction: MemoryEntry,
+    hops = MAX_VERSION_HOPS,
+  ): Promise<MemoryEntry | null> {
+    const { orgId, currentHead, replaces } = correction;
+    return (
+      (await this.currentVersionOf(orgId, currentHead, hops)) ??
+      (await this.currentVersionOf(orgId, replaces, hops))
     );
   }
 
@@ -901,7 +1042,13 @@ export class MemoryService {
     // Either read failing throws before anything moves: every proposal stays pending for the sweep to settle.
     const policy = await this.policy(run.orgId);
     const off = await this.personOff(run.orgId, run.actorId);
-    const counts = { accepted: 0, proposed: 0, discarded: 0, buried: 0 };
+    const counts = {
+      accepted: 0,
+      proposed: 0,
+      discarded: 0,
+      buried: 0,
+      targetChanged: 0,
+    };
     // Only of a complete label: an incomplete one already says that something is not known.
     const unnamedReads =
       !off && label?.complete === true
@@ -929,33 +1076,44 @@ export class MemoryService {
         counts.buried += 1;
       }
       if (decided === 'discarded') {
-        if (await this.store.delete(run.orgId, entry.memoryId)) {
+        const pendingOnly = { statuses: ['pending'] as const };
+        if (await this.store.delete(run.orgId, entry.memoryId, pendingOnly)) {
           counts.discarded += 1;
         }
         continue;
       }
-      const updated = await this.store.update(
-        run.orgId,
-        entry.memoryId,
-        {
-          status: decided,
-          label,
-          ...(unnamedReads !== undefined ? { unnamedReads } : {}),
-          updatedAt: now,
-        },
-        'pending',
-      );
+      const replaces = entry.replaces ?? null;
+      const labelled = {
+        label,
+        ...(unnamedReads !== undefined ? { unnamedReads } : {}),
+      };
+      const change = { ...labelled, updatedAt: now };
+      const updated =
+        decided === 'accepted'
+          ? await this.accept(
+              entry,
+              change,
+              replaces === null
+                ? null
+                : { memoryId: replaces, status: 'accepted' },
+            )
+          : await this.store.update(
+              run.orgId,
+              entry.memoryId,
+              { ...change, status: decided },
+              'pending',
+            );
+      if (updated === 'replaced_changed') {
+        const held = await this.holdForChangedTarget(entry, now, labelled);
+        if (held === null) continue;
+        counts.proposed += 1;
+        counts.targetChanged += 1;
+        continue;
+      }
       if (updated !== null) counts[decided] += 1;
       if (updated?.status === 'accepted') accepted.push(updated);
     }
-    const kept = await this.unburiedSince(
-      run.orgId,
-      accepted,
-      tombstoneIds,
-      now,
-      counts,
-    );
-    for (const correction of kept) await this.supersede(correction, now);
+    await this.holdBuriedSince(run.orgId, accepted, tombstoneIds, now, counts);
     const event =
       label === null ? 'memory.settled_unlabelled' : 'memory.settled';
     this.logger.info(
@@ -1000,38 +1158,39 @@ export class MemoryService {
    * delete buries before it deletes, so one whose bury this second read misses began after these were accepted: the
    * person deleted it later, as they may any memory. What was buried meanwhile goes back to the person to decide.
    */
-  private async unburiedSince(
+  private async holdBuriedSince(
     orgId: string,
     accepted: MemoryEntry[],
     tombstoneIds: ReadonlyMap<string, string | null>,
     now: number,
     counts: { accepted: number; proposed: number; buried: number },
-  ): Promise<MemoryEntry[]> {
+  ): Promise<void> {
     const ids = accepted
       .map((entry) => tombstoneIds.get(entry.memoryId) ?? null)
       .filter((id): id is string => id !== null);
-    if (ids.length === 0) return accepted;
+    if (ids.length === 0) return;
     const buried = await this.store.buried(orgId, ids);
-    if (buried.size === 0) return accepted;
-    const kept: MemoryEntry[] = [];
     for (const entry of accepted) {
       const tombstoneId = tombstoneIds.get(entry.memoryId) ?? null;
-      if (tombstoneId === null || !buried.has(tombstoneId)) {
-        kept.push(entry);
-        continue;
-      }
-      const held = await this.store.update(
-        orgId,
-        entry.memoryId,
-        { status: 'proposed', updatedAt: now },
-        'accepted',
-      );
+      if (tombstoneId === null || !buried.has(tombstoneId)) continue;
+      const change = { status: 'proposed' as const, updatedAt: now };
+      const replaces = entry.replaces ?? null;
+      // A correction that goes back to the person gives the memory it retired back too.
+      const held =
+        replaces === null
+          ? await this.store.update(orgId, entry.memoryId, change, 'accepted')
+          : await this.store.updateCorrection(
+              orgId,
+              entry.memoryId,
+              change,
+              'accepted',
+              { memoryId: replaces, retire: false },
+            );
       if (held === null) continue;
       counts.accepted -= 1;
       counts.proposed += 1;
       counts.buried += 1;
     }
-    return kept;
   }
 
   /**
@@ -1223,8 +1382,10 @@ export class MemoryService {
     viewer: MemoryViewer,
     memoryId: string,
     content: unknown,
+    expectedCurrentMemoryId?: string | null,
   ): Promise<MemoryView> {
     const entry = await this.ownVisible(viewer, memoryId);
+    requireShownVersion(entry, expectedCurrentMemoryId);
     const text = memoryContent(content);
     if (text === null) {
       throw new HarnessMemoryRefusedError(
@@ -1232,14 +1393,31 @@ export class MemoryService {
         'A memory is 1 to 500 characters of text',
       );
     }
-    const updated = await this.store.update(viewer.orgId, memoryId, {
-      content: text,
-      origin: 'user',
-      updatedAt: this.now(),
-    });
-    if (updated === null) throw memoryNotFound();
+    const now = this.now();
+    const held = entry.settleReason === 'target_changed';
+    if (held) await this.heldTarget(entry, now);
+    // Checked in the write: the card checked above is still what is stored (not replaced, decided or held again).
+    const updated = await this.store.update(
+      viewer.orgId,
+      memoryId,
+      { content: text, origin: 'user', updatedAt: now },
+      { status: entry.status, current: true, held: heldOf(entry) },
+    );
+    if (updated === null) {
+      // Replaced, decided or held again since it was read; the edit would land on a card no one checked.
+      if ((await this.store.get(viewer.orgId, memoryId)) !== null) {
+        throw memoryChanged();
+      }
+      throw memoryNotFound();
+    }
     this.logGovernance('memory.edited', viewer, entry);
-    return memoryView(updated);
+    if (!held) return memoryView(updated);
+    // The version it names may have been replaced after the check above: held again, it names the one current now.
+    const target = (await this.versionReplacedBy(updated))?.memoryId ?? null;
+    if (target === (updated.currentHead ?? null)) return memoryView(updated);
+    const rehold = await this.holdForChangedTarget(updated, now);
+    if (rehold === null) throw memoryChanged();
+    return memoryView(rehold);
   }
 
   /**
@@ -1368,28 +1546,69 @@ export class MemoryService {
    * the delete holds only while the memory still has the content read; an edit landing in between is read and
    * buried in turn. Buried before the delete (a failed bury leaves the memory for a retry) and after it (a review
    * accepting it meanwhile lifts the tombstone; the last of the two to finish leaves it buried). Null: it is gone.
+   * `statuses`: only while it has one of them, checked by the delete itself; otherwise refused, and not left buried.
    */
   private async deleteBuried(
     orgId: string,
     memoryId: string,
     owns: (entry: MemoryEntry) => boolean,
+    statuses?: readonly MemoryStatus[],
   ): Promise<MemoryEntry | null> {
+    // Each attempt buries the content it read; an edit in between means a later one buries other words.
+    const buried: MemoryEntry[] = [];
     for (let attempt = 0; attempt < DELETE_ATTEMPTS; attempt += 1) {
       const entry = await this.store.get(orgId, memoryId);
       if (entry === null) return null;
       if (!owns(entry)) throw memoryNotFound();
+      if (statuses?.includes(entry.status) === false) {
+        await this.withdrawBuried(buried);
+        throw memoryNotReviewable();
+      }
       await this.bury(entry);
-      if (
-        await this.store.delete(orgId, memoryId, { content: entry.content })
-      ) {
+      buried.push(entry);
+      const { content } = entry;
+      if (await this.store.delete(orgId, memoryId, { content, statuses })) {
         await this.bury(entry);
         return entry;
       }
     }
-    throw new HarnessMemoryRefusedError(
-      'MEMORY_NOT_REVIEWABLE',
-      'This memory changed meanwhile; reload it',
-    );
+    // The last delete lost to a decision the loop no longer re-reads: as above, a memory kept is not left buried.
+    const last =
+      statuses === undefined ? null : await this.store.get(orgId, memoryId);
+    if (last !== null && statuses?.includes(last.status) === false) {
+      await this.withdrawBuried(buried);
+    }
+    throw memoryNotReviewable();
+  }
+
+  /**
+   * Takes back the marks a delete that lost to an acceptance left, for every content it buried; other deletes of the
+   * fact stay buried. Deleted meanwhile after all (a delete sharing this memory's mark), it is buried again.
+   */
+  private async withdrawBuried(buried: readonly MemoryEntry[]): Promise<void> {
+    const [first] = buried;
+    if (first === undefined) return;
+    for (const entry of buried) {
+      const tombstoneId = tombstoneIdOf(entry);
+      if (tombstoneId === null) continue;
+      await this.store.withdrawBury(entry.orgId, tombstoneId, entry.memoryId);
+    }
+    if ((await this.store.get(first.orgId, first.memoryId)) === null) {
+      for (const entry of buried) await this.bury(entry);
+    }
+  }
+
+  /** Lifts the tombstone of a memory that is kept; deleted meanwhile, it is buried again. */
+  private async unbury(
+    entry: MemoryEntry,
+    keep?: { buriedBy: string },
+  ): Promise<void> {
+    const tombstoneId = tombstoneIdOf(entry);
+    if (tombstoneId === null) return;
+    await this.store.unbury(entry.orgId, tombstoneId, keep);
+    if ((await this.store.get(entry.orgId, entry.memoryId)) === null) {
+      await this.bury(entry);
+    }
   }
 
   /**
@@ -1406,65 +1625,79 @@ export class MemoryService {
     viewer: MemoryViewer,
     memoryId: string,
     decision: ReviewDecision,
+    expectedCurrentMemoryId?: string | null,
   ): Promise<MemoryView | null> {
     const entry = await this.ownVisible(viewer, memoryId);
-    return this.review(viewer, entry, decision);
+    return this.review(viewer, entry, decision, expectedCurrentMemoryId);
   }
 
   protected async review(
     viewer: MemoryViewer,
     entry: MemoryEntry,
     decision: ReviewDecision,
+    expectedCurrentMemoryId?: string | null,
   ): Promise<MemoryView | null> {
     if (entry.status === 'accepted') {
-      throw new HarnessMemoryRefusedError(
-        'MEMORY_NOT_REVIEWABLE',
-        'This memory was already accepted',
-      );
+      throw memoryNotReviewable('This memory was already accepted');
     }
     if (decision === 'rejected') {
       await this.deleteBuried(
         viewer.orgId,
         entry.memoryId,
         (found) => found.ownerId === viewer.userId,
+        // Accepted in another tab since it was read, deleting it would take the memory it replaced with it.
+        UNACCEPTED_STATUSES,
       );
       this.logGovernance('memory.reviewed', viewer, entry, { decision });
       return null;
     }
+    requireShownVersion(entry, expectedCurrentMemoryId);
     const now = this.now();
-    const updated = await this.store.update(
-      viewer.orgId,
-      entry.memoryId,
+    // Accepted from a card that named the version current then, it replaces that version.
+    const waited = entry.settleReason === 'target_changed';
+    const { replaces = null } = entry;
+    let target: Pick<MemoryEntry, 'memoryId' | 'status'> | null = null;
+    if (waited) {
+      target = await this.heldTarget(entry, now);
+    } else if (replaces !== null) {
+      target = { memoryId: replaces, status: 'accepted' };
+    }
+    const updated = await this.accept(
+      entry,
       {
-        status: 'accepted',
         label:
           entry.label?.complete === true ? entry.label : DECLASSIFIED_LABEL,
         reviewedBy: principalRefFor(viewer.userId),
         reviewedAt: now,
         updatedAt: now,
+        ...(waited
+          ? {
+              replaces: target?.memoryId ?? null,
+              settleReason: null,
+              currentHead: null,
+            }
+          : {}),
       },
-      entry.status,
+      target,
     );
     if (updated === null) {
-      throw new HarnessMemoryRefusedError(
-        'MEMORY_NOT_REVIEWABLE',
-        'This memory changed meanwhile; reload it',
-      );
+      // Still current and waiting with the status read: held or released since, so the card decided from is stale.
+      const stored = await this.store.get(viewer.orgId, entry.memoryId);
+      if (stored?.status === entry.status && isCurrent(stored)) {
+        throw memoryChanged();
+      }
+      throw memoryNotReviewable();
     }
-    await this.supersede(updated, now);
+    if (updated === 'replaced_changed') {
+      // The review did not happen: no label, reviewer or audit line was written.
+      await this.holdForChangedTarget(entry, now);
+      throw memoryChanged();
+    }
     // The person kept it again: a later restatement of it is kept as any other. Never the tombstone a delete of this
     // same memory is writing meanwhile (ADR-MEM-04: the tombstone names the memory whose delete buried it), so a
     // forget racing this acceptance keeps it whatever the order. A tombstone from before that was recorded has no
     // memory: gone now, the memory is buried again.
-    const tombstoneId = tombstoneIdOf(updated);
-    if (tombstoneId !== null) {
-      await this.store.unbury(viewer.orgId, tombstoneId, {
-        buriedBy: updated.memoryId,
-      });
-      if ((await this.store.get(viewer.orgId, updated.memoryId)) === null) {
-        await this.bury(updated);
-      }
-    }
+    await this.unbury(updated, { buriedBy: updated.memoryId });
     this.logGovernance('memory.reviewed', viewer, entry, {
       decision,
       declassified: entry.label?.complete !== true,

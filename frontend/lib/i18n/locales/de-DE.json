@@ -2579,6 +2579,8 @@
         "successDescriptionCount_other": "{{count}} Benutzer wurden eingeladen",
         "alreadyMembersSkipped_one": "{{count}} Adresse gehört bereits einem Mitglied, daher wurde keine Einladung gesendet.",
         "alreadyMembersSkipped_other": "{{count}} Adressen gehören bereits Mitgliedern, daher wurden keine Einladungen gesendet.",
+        "noSeatsTitle": "Nicht alle wurden eingeladen",
+        "noSeatsDescription": "Für die noch aufgeführten Adressen war kein Platz frei. Senden Sie erneut, sobald Benutzer entfernt oder Plätze hinzugefügt wurden.",
         "alreadyMembersTitle": "Bereits Mitglieder – keine Einladungen gesendet",
         "alreadyMembersDescription_one": "Diese Adresse gehört bereits einem aktiven Mitglied.",
         "alreadyMembersDescription_other": "Jede Adresse gehört bereits einem aktiven Mitglied.",
@@ -7233,6 +7235,7 @@
       },
       "notForProduction": "Nicht für den Produktivbetrieb",
       "unlimitedSeats": "Unbegrenzt",
+      "seatsInUse": "{{used}} von {{seats}} belegt",
       "fields": {
         "type": "Plan",
         "licensee": "Lizenziert für",
@@ -7315,6 +7318,9 @@
         "seatsChanged": "Plätze geändert.",
         "seatsGoDown": "Ab {{date}} beträgt die Zahl der Benutzer {{seats}}. Bis dahin behalten Sie die bezahlten Plätze.",
         "seatsHint": "Mehr Benutzer: Die Differenz für den restlichen Zeitraum wird sofort berechnet. Weniger Benutzer: gilt ab der nächsten Verlängerung, ohne Gutschrift.",
+        "seatsHintCancelled": "Dieses Abonnement endet am {{date}}, daher gibt es keine Verlängerung, ab der eine niedrigere Zahl gelten könnte. Mehr Benutzer: Die Differenz für den restlichen Zeitraum wird sofort berechnet.",
+        "seatsRenewalShort": "Derzeit belegen {{used}} Personen einen Platz, ab dem {{date}} sind aber nur {{seats}} abgedeckt. Entfernen Sie vorher Benutzer oder wählen Sie eine höhere Zahl. Andernfalls können keine neuen Benutzer mehr hinzugefügt werden, und die kostenpflichtigen Funktionen werden 14 Tage später abgeschaltet.",
+        "seatsTooMany": "Für mehr als {{max}} Benutzer schreiben Sie an {{email}}.",
         "manageSubscription": "Abonnement verwalten",
         "subscriptionLoadFailed": "Das Abonnement konnte nicht gelesen werden. Der Schlüssel hier funktioniert weiter; versuchen Sie es später erneut.",
         "errors": {
@@ -7337,6 +7343,7 @@
           "seats_in_use": "Mehr Personen haben bereits einen Platz. Wählen Sie eine größere Zahl oder entfernen Sie zuerst Personen.",
           "payment_failed": "Die Karte wurde abgelehnt, daher hat sich nichts geändert. Aktualisieren Sie sie unter Abonnement verwalten.",
           "subscription_not_active": "Das Abonnement ist nicht aktiv. Klären Sie das zuerst unter Abonnement verwalten.",
+          "subscription_cancelled": "Dieses Abonnement ist gekündigt, daher gibt es keine Verlängerung, ab der eine niedrigere Zahl gelten könnte.",
           "license_expired": "Der Schlüssel hier ist abgelaufen. Er wird bei der nächsten täglichen Aktualisierung ersetzt, oder öffnen Sie Abonnement verwalten.",
           "license_revoked": "Dieses Abonnement wurde widerrufen.",
           "rate_limited": "Zu viele Anfragen. Warten Sie eine Minute und versuchen Sie es erneut.",
@@ -9644,6 +9651,9 @@
     "editedByYou": "Von Ihnen bearbeitet",
     "unknownOrigin": "Das stammt aus Inhalten unbekannter Herkunft. Nur Sie sehen es, und es wird erst verwendet, wenn Sie es akzeptieren.",
     "followedOutsideContent": "Das wurde vorgeschlagen, nachdem der Assistent Inhalte von außerhalb Ihrer Organisation gelesen hat, etwa eine Webseite oder eine externe E-Mail. Prüfen Sie, ob Sie das wirklich möchten, bevor Sie es akzeptieren.",
+    "targetChanged": "Die Erinnerung, die hiermit korrigiert wird, wurde geändert, nachdem dies vorgeschlagen wurde. Wenn Sie es akzeptieren, ersetzt es die aktuelle Version.",
+    "targetChangedTo": "Die Erinnerung, die hiermit korrigiert wird, wurde geändert, nachdem dies vorgeschlagen wurde. Wenn Sie es akzeptieren, ersetzt es die aktuelle Version: „{{content}}“.",
+    "targetDeleted": "Die Erinnerung, die hiermit korrigiert wird, wurde gelöscht, nachdem dies vorgeschlagen wurde. Wenn Sie es akzeptieren, wird es als neue Erinnerung gespeichert.",
     "status": {
       "pending": "Noch nicht geprüft",
       "proposed": "Wartet auf Prüfung",
@@ -9680,7 +9690,8 @@
       "notReviewable": "Diese Erinnerung wurde bereits geprüft.",
       "policyInvalid": "Prüfen Sie die Erinnerungseinstellungen.",
       "replaceUnknown": "Diese Erinnerung kann hier nicht ersetzt werden.",
-      "forgetNotApproved": "Diese Erinnerung wurde nicht vergessen: Deine Zustimmung zu dieser Anfrage konnte nicht bestätigt werden. Du kannst sie hier löschen."
+      "forgetNotApproved": "Diese Erinnerung wurde nicht vergessen: Deine Zustimmung zu dieser Anfrage konnte nicht bestätigt werden. Du kannst sie hier löschen.",
+      "changed": "Diese Erinnerung wurde inzwischen geändert. Laden Sie neu, um die aktuelle Version zu sehen."
     },
     "notSaving": "Der Agent speichert keine neuen Erinnerungen, solange der dauerhafte Agent-Chat ausgeschaltet ist. Sie können Gespeichertes hier weiterhin prüfen, bearbeiten und löschen."
   },
@@ -12025,8 +12036,9 @@
     "graceKeyWithoutSync": "Ihr Lizenzschlüssel gilt ab {{start}}, umfasst aber nicht das Übernehmen von Zugriffsrechten aus Quellen. Dank der Kulanzzeit nach dem Upgrade übernehmen unternehmensweite Connectors bis {{date}} weiter Zugriffsrechte aus ihren Quellen. Danach werden sie auf die Personen beschränkt, die sie erstellt haben, auch nach dem Start des Schlüssels. Es wird nichts gelöscht.",
     "graceKeyEnded": "Ihr Lizenzschlüssel ist am {{ended}} abgelaufen. Dank der Kulanzzeit nach dem Upgrade übernehmen unternehmensweite Connectors bis {{date}} weiter Zugriffsrechte aus ihren Quellen. Danach werden sie ohne neuen Schlüssel auf die Personen beschränkt, die sie erstellt haben. Es wird nichts gelöscht.",
     "openLicensePage": "Lizenzeinstellungen öffnen",
-    "seatsOver": "Ihre Installation hat {{used}} aktive Benutzer; Ihre Lizenz deckt {{seats}} ab. Ab dem {{date}} können keine neuen Benutzer mehr hinzugefügt werden, und die kostenpflichtigen Funktionen werden abgeschaltet.",
-    "seatsRefusing": "Ihre Installation hat mehr Benutzer, als die Lizenz abdeckt. Es können keine neuen Benutzer hinzugefügt werden, und die kostenpflichtigen Funktionen sind abgeschaltet, bis Sie Benutzer entfernen oder einen Schlüssel für mehr Benutzer installieren.",
+    "seatsFull": "Alle {{seats}} Plätze Ihrer Lizenz sind belegt, eingeladene und deaktivierte Benutzer mitgezählt. Um weitere hinzuzufügen, buchen Sie Plätze hinzu oder entfernen Sie Benutzer.",
+    "seatsOver": "Ihre Installation hat {{used}} Benutzer, eingeladene und deaktivierte mitgezählt; Ihre Lizenz deckt {{seats}} ab. Es können keine neuen Benutzer hinzugefügt werden, und die kostenpflichtigen Funktionen werden am {{date}} abgeschaltet.",
+    "seatsRefusing": "Ihre Installation hat mehr Benutzer, als die Lizenz abdeckt. Es können keine neuen Benutzer hinzugefügt werden, und die kostenpflichtigen Funktionen sind abgeschaltet, bis Sie Benutzer entfernen (Deaktivieren gibt keinen Platz frei) oder einen Schlüssel für mehr Benutzer installieren.",
     "syncEndingKeyEnded": "Ihr Lizenzschlüssel ist am {{ended}} abgelaufen. Dank seiner Kulanzzeit übernehmen unternehmensweite Konnektoren bis {{date}} weiter Zugriffsrechte aus ihren Quellen. Danach werden sie ohne neuen Schlüssel auf die Personen beschränkt, die sie erstellt haben. Es wird nichts gelöscht.",
     "syncEndingKeyEnds": "Ihr Lizenzschlüssel läuft am {{ended}} ab. Mit seiner Kulanzzeit übernehmen unternehmensweite Konnektoren bis {{date}} weiter Zugriffsrechte aus ihren Quellen. Danach werden sie ohne neuen Schlüssel auf die Personen beschränkt, die sie erstellt haben. Es wird nichts gelöscht."
   },
