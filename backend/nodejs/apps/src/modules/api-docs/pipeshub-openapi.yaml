@@ -19052,8 +19052,8 @@ components:
           type: boolean
           description: |
             Present (`true`) only when storage could not read some of the matching documents, so
-            they are left out and `message` says the results are incomplete. With none left to show,
-            the search answers `503` (`storage_unavailable`) instead of an empty result.
+            they are left out and `message` says the results are incomplete. When storage could read
+            none of the search's matches, it answers `503` (`storage_unavailable`) instead.
         unindexedMatches:
           type: array
           description: |

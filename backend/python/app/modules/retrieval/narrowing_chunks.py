@@ -11,11 +11,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from app.exceptions.fastapi_responses import Status
-from app.modules.retrieval.degraded_notice import (
-    STORAGE_INCOMPLETE_FLAG,
-    STORAGE_INCOMPLETE_MESSAGE,
-    STORAGE_OUTAGE_MESSAGE,
-)
+from app.modules.retrieval.degraded_notice import STORAGE_INCOMPLETE_FLAG, STORAGE_INCOMPLETE_MESSAGE
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -40,16 +36,6 @@ def lost_to_storage(response: Any) -> bool:  # noqa: ANN401
     """Storage could not read some or all of this answer's matches: its structured flag (or an outage status), never its
     wording. Only one ``searchIncomplete`` survives a merge and messages are rewritten, so the words prove nothing."""
     return isinstance(response, dict) and (is_storage_outage(response) or response.get(STORAGE_INCOMPLETE_FLAG) is True)
-
-
-def storage_outage(out: dict[str, Any]) -> dict[str, Any]:
-    """``out`` with no readable record left after storage lost some of it: an outage (503), never an empty 200 that reads as
-    "no documents match". The other flags it carried stay."""
-    return {
-        **out, "searchResults": [], "records": [], "status": Status.STORAGE_UNAVAILABLE.value, "status_code": 503,
-        "message": STORAGE_OUTAGE_MESSAGE, "searchIncomplete": out.get("searchIncomplete") or STORAGE_INCOMPLETE_MESSAGE,
-        "searchDegraded": True, STORAGE_INCOMPLETE_FLAG: True,
-    }
 
 
 def said_incomplete(out: dict[str, Any]) -> dict[str, Any]:
@@ -85,8 +71,7 @@ def merge_chunk_responses(responses: Sequence[dict[str, Any]], limit: int, *, in
                 out[flag] = value
         if incomplete:
             out["narrowingIncomplete"] = True
-        # No chunk has a readable record: with storage lost anywhere, that is an outage, not "nothing found" (SEC-184).
-        return storage_outage(out) if outage else out
+        return said_incomplete(out) if outage else out
     seen: set[Any] = set()
     hits: list[dict[str, Any]] = []
     for response in wins:

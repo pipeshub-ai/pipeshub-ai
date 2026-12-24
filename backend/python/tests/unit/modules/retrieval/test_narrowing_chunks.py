@@ -130,12 +130,11 @@ class TestAStorageOutageInOneChunk:
         assert out["searchDegraded"] is True
         assert out["message"] == mod.SEARCH_STORAGE_UNAVAILABLE_MESSAGE
 
-    def test_an_outage_beside_chunks_that_found_nothing_is_a_503_never_an_empty_200(self) -> None:
-        """No readable record remains and a part was unavailable: a 200 with nothing would read as "no documents match"."""
+    def test_an_outage_beside_chunks_that_found_nothing_is_an_incomplete_empty_200_never_nothing_matched(self) -> None:
         out = merge_chunk_responses([_nothing(), _outage()], 10)
-        assert (out["status"], out["status_code"]) == (Status.STORAGE_UNAVAILABLE.value, 503)
-        assert out["searchResults"] == [] and out["records"] == []
-        assert out["message"] == mod.SEARCH_STORAGE_OUTAGE_MESSAGE
+        assert out["status_code"] == 200 and out["searchResults"] == []
+        assert out["searchIncomplete"] == mod.SEARCH_STORAGE_UNAVAILABLE_MESSAGE
+        assert out["message"].startswith(mod.SEARCH_STORAGE_UNAVAILABLE_MESSAGE)
         assert out["storageIncomplete"] is True
 
     def test_storage_loss_is_read_from_its_flag_never_from_the_wording(self) -> None:
