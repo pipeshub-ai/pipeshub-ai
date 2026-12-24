@@ -152,6 +152,8 @@ async def test_a_copied_world_is_equal_and_grants_the_same_access_before_and_aft
     assert (access["over"], access["under"], access["seed"]) == (0, 0, 7) and access["admitted"] > 0, access
     assert report["unexplained"] == 0 and all(c["source"] == c["target"] for c in report["collections"].values()), report["collections"]
     assert report["collections"]["edge:permission"]["source"] > 0 and report["unread_rows"] == {}
+    memory = report["collections"].get("node:memoryItems")
+    assert memory is not None and memory["source"] == memory["target"] >= 1, report["collections"]   # the chat node is counted, not just copied
     target = (await rig.build()).target
     assert passed(await world_verify(rig.manifest, target))                # the manifest's access facts hold on PostgreSQL (the walk)
     db = KernelDB(DbConfig.from_env("connectors"))
