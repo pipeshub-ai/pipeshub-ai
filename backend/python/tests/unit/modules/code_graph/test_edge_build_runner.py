@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.config.constants.arangodb import CollectionNames
 from app.modules.code_graph import edge_build_trigger
 from app.modules.code_graph.bounded_build import ScratchDiskUnavailable
 from app.modules.code_graph.build_budget import WaitingOnMemory
@@ -538,3 +539,29 @@ async def test_a_build_that_finds_nothing_new_still_names_the_synced_commit() ->
     await _run(runner, build)
     build.assert_not_awaited()
     assert _point(graph)["graphCommit"] == "B"
+
+
+@pytest.mark.asyncio
+async def test_a_group_read_that_fails_like_a_provider_fails_the_build() -> None:
+    """The providers answer None on an outage unless asked to raise; None must not read as 'no commit, build ready'."""
+    runner, graph = _runner({**OWED, "graphCommit": "A"})
+
+    async def get_document(key, collection, transaction=None, *, raise_on_error=False) -> dict | None:
+        assert collection == CollectionNames.RECORD_GROUPS.value
+        if raise_on_error:
+            raise ConnectionError("graph down")
+        return None
+
+    graph.get_document = get_document
+    with pytest.raises(ConnectionError):
+        await _run(runner, AsyncMock(return_value=EdgeBuildResult(edges_written=1)))
+    assert _point(graph).get("edgeBuildStatus") != "ready"
+
+
+@pytest.mark.asyncio
+async def test_a_group_without_a_synced_commit_keeps_the_earlier_one() -> None:
+    """No lastSyncedCommit says nothing about the commit; it must not erase A."""
+    runner, graph = _runner({**OWED, "graphCommit": "A"})
+    graph.record_groups = {"g": {"_key": "g"}}
+    await _run(runner, AsyncMock(return_value=EdgeBuildResult(edges_written=1)))
+    assert _point(graph)["graphCommit"] == "A"

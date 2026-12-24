@@ -62,7 +62,7 @@ async def test_the_drain_check_reads_the_index_on_the_group(pg_db, monkeypatch) 
     graph, world = await _stored(pg_db, files=3, neighbour=50)
     with statements(monkeypatch) as sent:
         await READS["still indexing"](graph, world)
-    assert dict(sent) == {"graph.records_count_by_group": 2}
+    assert dict(sent) == {"graph.records_exist_by_group": 2}
 
 
 async def test_a_group_id_the_index_read_refuses_is_still_answered(pg_db) -> None:

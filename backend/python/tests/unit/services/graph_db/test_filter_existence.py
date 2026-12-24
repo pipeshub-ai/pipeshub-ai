@@ -123,7 +123,7 @@ async def test_postgres_existence_of_a_groups_records_reads_the_index_on_the_gro
     sent: list = []
     with for_org("org-1", job="t"):
         assert await _postgres(sent).has_nodes_by_filters(CollectionNames.RECORDS.value, FILTERS, IN_FILTERS) is True
-    assert sent == [("/* pipeshub:graph.records_count_by_group */", ("repo-1", IN_FILTERS["indexingStatus"], "org-1"))]
+    assert sent == [("/* pipeshub:graph.records_exist_by_group */", ("repo-1", IN_FILTERS["indexingStatus"], "org-1"))]
 
 
 @pytest.mark.asyncio
@@ -132,3 +132,27 @@ async def test_postgres_existence_of_anything_else_stays_on_the_generic_statemen
     with for_org("org-1", job="t"):
         await _postgres(sent).has_nodes_by_filters(CollectionNames.RECORDS.value, {**FILTERS, "recordType": "CODE_FILE"}, IN_FILTERS)
     assert [sql for sql, _ in sent] == ["/* pipeshub:graph.has_nodes_by_filters */"]
+
+
+@pytest.mark.asyncio
+async def test_postgres_existence_sends_the_statuses_to_the_exists_read() -> None:
+    """The statement, not only its name (the real-store test is the full check; this one runs without docker): the statuses are bound, and the
+    read stops at the first match (a count read the group's whole backlog on every finished file)."""
+    sent: list = []
+    provider = object.__new__(PostgresGraphProvider)
+
+    class Tx:
+        async def fetchval(self, sql: str, *args: object) -> bool:
+            sent.append((sql, args))
+            return False
+
+    async def q(fn, transaction=None) -> object:
+        return await fn(Tx())
+
+    provider._q = q  # type: ignore[method-assign]
+    waiting = [ProgressStatus.QUEUED.value]
+    with for_org("org-1", job="t"):
+        assert await provider.has_nodes_by_filters(CollectionNames.RECORDS.value, {"orgId": "org-1", "recordGroupId": "g1"},
+                                                   {"indexingStatus": waiting}) is False
+    (sql, args), = sent
+    assert sql.endswith("SELECT graph.records_exist_by_group($1, $2, $3)") and args == ("g1", waiting, "org-1")

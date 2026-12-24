@@ -190,8 +190,11 @@ async def test_the_graph_view_says_waiting_while_files_index() -> None:
     assert await CodeSource(repo, "org", "user")._status({GROUP}) == "ready"
 
 
-async def test_the_graph_view_says_unknown_on_a_drain_outage() -> None:
-    assert await CodeSource(_down_built(), "org", "user")._status({GROUP}) == "unknown"
+async def test_the_graph_view_says_unknown_on_a_drain_outage(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.DEBUG, logger="app.modules.graph_view.sources.code"):
+        assert await CodeSource(_down_built(), "org", "user")._status({GROUP}) == "unknown"
+    fields = failure_line(caplog.records, "code_graph.status_unreadable", CONNECTION_ERROR, logging.WARNING, "10.0.0.7")
+    assert fields["record_group_id"] == GROUP
 
 
 async def test_settle_built_stamps_the_graph_commit_only_when_no_file_is_owed() -> None:
@@ -205,3 +208,63 @@ async def test_settle_built_stamps_the_graph_commit_only_when_no_file_is_owed() 
     await store.settle_built("org", GROUP, lease_token="lease-2", start=start, started_at_ms=3_000,
                              advance_watermark=True, full=False, skipped=["r9"], graph_commit="C")
     assert (await store.read("org", GROUP)).graph_commit == "B"
+
+
+class _Two(FakeSyncPoints):
+    """Three built repos: ``ready`` drained, ``busy`` with a file indexing, ``broken``; ``down`` (if set) cannot be read."""
+
+    def __init__(self, down: str | None = None) -> None:
+        super().__init__()
+        self.down = down
+        for g, commit in (("ready", "A"), ("busy", "B"), ("broken", "C")):
+            self.points[sync_point_key_for(g)] = {
+                "syncPointKey": sync_point_key_for(g), "orgId": "org", "connectorId": "conn", "syncDataPointType": "codeEdgeBuild",
+                "lastEdgeBuildAt": 1_000, "lastEdgeCheckAt": 1_000, "edgeBuildStatus": "ready", "edgeBuildPending": False,
+                "graphCommit": commit,
+            }
+
+    async def has_nodes_by_filters(self, collection, filters=None, in_filters=None, transaction=None) -> bool:
+        if filters["recordGroupId"] == self.down:
+            raise ConnectionError("graph down")
+        return filters["recordGroupId"] == "busy"
+
+
+def _walk_of(*groups: str) -> dict:
+    return touched({"callers": []}, [{"recordGroupId": g} for g in groups])
+
+
+async def _acme(groups: list[str]) -> dict[str, str]:
+    return {g: f"acme/{g}" for g in groups}
+
+
+async def test_a_ready_repo_beside_a_waiting_one_shows_no_commit() -> None:
+    """graph_commit sits next to a not-ready status only, also when the result touches a ready repo too."""
+    out = await attach_graph_status(_walk_of("ready", "busy"), _Two(), "org", _acme)
+    assert out["graph_status"] == {"acme/busy": "waiting_on_indexing"}
+    assert out["graph_commit"] == {"acme/busy": "B"}
+
+
+async def test_one_unreadable_repo_does_not_hide_the_others() -> None:
+    """An outage on one repo gives it unknown; the next repo (sorted order: broken, busy) still gets its own status."""
+    out = await attach_graph_status(_walk_of("broken", "busy"), _Two(down="broken"), "org", _acme)
+    assert out["graph_status"] == {"acme/broken": "unknown", "acme/busy": "waiting_on_indexing"}
+
+
+async def _settled(full: bool, skipped: list[str] | None, owed_before: list[str] | None = None) -> str | None:
+    repo = _Two()
+    if owed_before:
+        repo.points[sync_point_key_for("ready")]["edgeBuildSkipped"] = owed_before
+    store = BuildStateStore(repo)
+    start = await store.begin("org", "conn", "ready", "lease-1")
+    await store.settle_built("org", "ready", lease_token="lease-1", start=start, started_at_ms=2_000, advance_watermark=True,
+                             full=full, skipped=skipped, graph_commit="Z")
+    return (await store.read("org", "ready")).graph_commit
+
+
+async def test_a_full_build_that_skipped_files_keeps_the_earlier_commit() -> None:
+    assert await _settled(full=True, skipped=["r9"]) == "A"
+
+
+async def test_a_settle_that_knows_nothing_new_of_owed_files_keeps_the_earlier_commit() -> None:
+    """skipped=None keeps the files owed from before, so the graph is not complete at Z."""
+    assert await _settled(full=False, skipped=None, owed_before=["r9"]) == "A"

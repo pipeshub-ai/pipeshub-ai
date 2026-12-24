@@ -25,6 +25,8 @@ from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailable
 from app.models.entities import RecordType
 from app.modules.retrieval.selection_scope import SelectionTooLargeError
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
+from app.utils.error_class import classify_error
+from tests.support.log_capture import failure_line
 from tests.support.openapi_spec import openapi_spec
 
 from .conftest import CONN, ORG, USER, FakeBlobStore, QueryGraphProvider
@@ -475,10 +477,15 @@ async def test_the_repos_route_says_waiting_for_a_repo_whose_files_index() -> No
     assert by_repo["acme/shop"]["graph_commit"] == by_repo["acme/admin"]["graph_commit"] == "a" * 40
 
 
-async def test_the_repos_route_says_unknown_when_the_drain_check_fails() -> None:
-    res = _client(_Indexing(down=True)).get("/api/v1/code-graph/repos")
+async def test_the_repos_route_says_unknown_when_the_drain_check_fails(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.DEBUG, logger="test"):
+        res = _client(_Indexing(down=True)).get("/api/v1/code-graph/repos")
     assert res.status_code == 200
     assert {r["graph_status"] for r in res.json()["repos"]} == {"unknown"}
+    lines = [r for r in caplog.records if r.getMessage() == "code_graph.status_unreadable"]
+    assert len(lines) == len(res.json()["repos"])          # one per repo, each naming its group
+    for line in lines:
+        assert failure_line([line], "code_graph.status_unreadable", classify_error(ConnectionError("x")), logging.WARNING, "graph down")["record_group_id"]
 
 
 async def test_every_key_of_a_repos_item_is_in_the_spec() -> None:

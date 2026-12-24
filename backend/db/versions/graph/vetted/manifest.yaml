@@ -1002,6 +1002,26 @@ functions:
           AND (p_statuses IS NULL OR n.doc->>'indexingStatus' = ANY(p_statuses))
           AND (p_stamp IS NULL OR n.doc->>'orgId' = p_stamp));
 
+  # Whether any of those records exists (graph_0046): the same rows as records_count_by_group, stopping at the first. The indexing handler asks it once per
+  # finished file of a repository (is the repository still indexing?), so a count there read about N^2/2 index entries over a first index of N files.
+  - name: graph.records_exist_by_group
+    class: read
+    scope: org
+    grants: [pipeshub_connectors, pipeshub_indexing, pipeshub_query]
+    args:
+      - {name: p_group_id, type: text, length: [1, 200]}
+      - {name: p_statuses, type: "text[]", nullable: true, default: "NULL", max_items: 64, item_not_null: true, item_length: [1, 200]}
+      - {name: p_stamp, type: text, nullable: true, default: "NULL", length: [1, 200]}
+    returns: boolean
+    no_org: "false"
+    reads: [graph.nodes]
+    custom_plan: true
+    body: |
+      RETURN EXISTS (SELECT 1 FROM graph.nodes n
+        WHERE n.org_id = v_org AND n.coll = 'records' AND n.doc->>'recordGroupId' = p_group_id
+          AND (p_statuses IS NULL OR n.doc->>'indexingStatus' = ANY(p_statuses))
+          AND (p_stamp IS NULL OR n.doc->>'orgId' = p_stamp));
+
 # ---- the storage documents a knowledge-base push may inline (graph_0013) ------------------------------------------------------------------
 # Same reason as above. A storage document belongs to one org (the storage service reads it by org and id), so the links that matter for it are those of that org.
 

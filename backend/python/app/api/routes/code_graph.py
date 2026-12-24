@@ -8,6 +8,7 @@ owning record, exactly as in-product.
 from __future__ import annotations
 
 import json
+import logging
 import re
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any, Literal
@@ -45,6 +46,7 @@ from app.api.middlewares.auth import connection_limit, require_scopes
 from app.config.constants.service import OAuthScopes
 from app.modules.code_graph.build_state import BuildStateStore, reported_graph_status
 from app.modules.transformers.blob_storage import BlobStorage
+from app.utils.error_class import log_failure
 
 if TYPE_CHECKING:
     from app.containers.query import QueryAppContainer
@@ -438,9 +440,9 @@ async def code_repos(request: Request) -> JSONResponse:
         try:
             state = await store.read(org_id, r.group_id)
             status = await reported_graph_status(graph_provider, org_id, r.group_id, state)
-        except Exception:
-            container.logger().warning("code-graph build state unreadable for %s", r.group_id,
-                                       exc_info=True)
+        except Exception as exc:
+            log_failure(container.logger(), "code_graph.status_unreadable", exc, include_error_text=False,
+                        level=logging.WARNING, record_group_id=r.group_id)
             entry["graph_status"] = "unknown"
         else:
             entry["graph_status"] = status.value
