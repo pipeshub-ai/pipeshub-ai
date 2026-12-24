@@ -147,7 +147,7 @@ async def test_an_invited_guest_keeps_the_org_edge(make_provider) -> None:
     await provider.batch_upsert_app_users([guest], org_id=ORG)
 
     provider.delete_edge.assert_not_awaited()
-    provider.logger.info.assert_any_call(
+    provider.logger.debug.assert_any_call(
         "Guest user %s is active in PipesHub; keeping their organization membership", stored.id
     )
 

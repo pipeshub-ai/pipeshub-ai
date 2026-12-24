@@ -83,6 +83,7 @@ import type {
   MessageDto,
   ConversationChangeKind,
   PartVersionDto,
+  SessionStateDto,
   MessageLabelRow,
   MessageRow,
   NewCitation,
@@ -588,6 +589,11 @@ const agentInProjectOf = (row: AgentInProjectRow): AgentSessionInProject => ({
     : {}),
   hasMembers: (row.sharedWith?.length ?? 0) > 0,
 });
+const visibilityOf = (v: string | null | undefined): 'private' | 'project' =>
+  v === 'project' ? 'project' : 'private';
+const sessionTypeOf = (
+  t: string | null | undefined,
+): 'chat' | 'agent' | null => (t === 'chat' || t === 'agent' ? t : null);
 
 export class MongoConversationRepository implements ConversationRepository {
   internalSessionFields(): ReadonlySet<string> {
@@ -3299,54 +3305,25 @@ export class MongoConversationRepository implements ConversationRepository {
         }>
       >();
     if (rows.length === 0) return [];
-    const sessions = await ChatSession.find(
-      {
-        _id: {
-          $in: [...new Set(rows.map((r) => String(r.sessionId)))].map(oid),
-        },
-        orgId: org,
-      },
-      {
-        _id: 1,
-        userId: 1,
-        isDeleted: 1,
-        isTemporary: 1,
-        memoryOn: 1,
-        isShared: 1,
-        isArchived: 1,
-        sessionType: 1,
-        sharedWith: 1,
-        agentKey: 1,
-        projectId: 1,
-        projectVisibility: 1,
-      },
-    )
-      .read('primary')
-      .lean<
-        Array<{
-          _id: mongoose.Types.ObjectId;
-          userId: mongoose.Types.ObjectId;
-          isDeleted?: boolean;
-          isTemporary?: boolean;
-          memoryOn?: boolean;
-          isShared?: boolean;
-          isArchived?: boolean;
-          sessionType?: string;
-          sharedWith?: Array<{
-            userId?: mongoose.Types.ObjectId;
-            teamId?: string;
-          } | null>;
-          agentKey?: string;
-          projectId?: mongoose.Types.ObjectId;
-          projectVisibility?: string;
-        }>
-      >();
-    const byId = new Map(sessions.map((s) => [String(s._id), s]));
+    const byId = new Map(
+      (
+        await this.currentSessionStates(
+          orgId,
+          rows.map((r) => String(r.sessionId)),
+        )
+      ).map(
+        ({
+          sessionId,
+          projectVisibility: _visibility,
+          rev: _rev,
+          sessionType: _type,
+          ...state
+        }) => [sessionId, state],
+      ),
+    );
     return rows.flatMap((row) => {
       const session = byId.get(String(row.sessionId));
       if (session === undefined) return [];
-      const projectId =
-        session.projectId == null ? null : String(session.projectId);
       return [
         {
           messageId: String(row._id),
@@ -3370,31 +3347,89 @@ export class MongoConversationRepository implements ConversationRepository {
             ? { parts: row.parts }
             : {}),
           removed: row.removedAt != null,
-          session: {
-            live: session.isDeleted !== true,
-            temporary: session.isTemporary === true,
-            memoryOn: session.memoryOn !== false,
-            ownerId: String(session.userId),
-            agentKey: session.agentKey ?? null,
-            projectId,
-            audience: audienceOf({
-              ownerId: String(session.userId),
-              isShared: session.isShared === true,
-              isArchived: session.isArchived === true,
-              agentChat:
-                session.sessionType === 'agent' || session.agentKey != null,
-              shareUserIds: (session.sharedWith ?? []).flatMap((m) =>
-                m?.userId == null ? [] : [m.userId.toString()],
-              ),
-              shareTeamIds: (session.sharedWith ?? []).flatMap((m) =>
-                typeof m?.teamId === 'string' ? [m.teamId] : [],
-              ),
-              projectId,
-              projectVisibility: session.projectVisibility ?? null,
-            }),
-          },
+          session,
         },
       ];
+    });
+  }
+
+  async currentSessionStates(
+    orgId: string,
+    sessionIds: readonly string[],
+  ): Promise<SessionStateDto[]> {
+    const org = oid(orgOfCall(orgId));
+    const ids = [...new Set(sessionIds)].filter((id) => validIds(id));
+    if (ids.length === 0) return [];
+    const sessions = await ChatSession.find(
+      { _id: { $in: oids(ids) }, orgId: org },
+      {
+        _id: 1,
+        userId: 1,
+        isDeleted: 1,
+        isTemporary: 1,
+        memoryOn: 1,
+        isShared: 1,
+        isArchived: 1,
+        sessionType: 1,
+        sharedWith: 1,
+        agentKey: 1,
+        projectId: 1,
+        projectVisibility: 1,
+        rev: 1,
+      },
+    )
+      .read('primary')
+      .lean<
+        Array<{
+          _id: mongoose.Types.ObjectId;
+          userId: mongoose.Types.ObjectId;
+          isDeleted?: boolean;
+          isTemporary?: boolean;
+          memoryOn?: boolean;
+          isShared?: boolean;
+          isArchived?: boolean;
+          sessionType?: string;
+          sharedWith?: Array<{
+            userId?: mongoose.Types.ObjectId;
+            teamId?: string;
+          } | null>;
+          agentKey?: string;
+          projectId?: mongoose.Types.ObjectId;
+          projectVisibility?: string;
+          rev?: number;
+        }>
+      >();
+    return sessions.map((session) => {
+      const projectId =
+        session.projectId == null ? null : String(session.projectId);
+      return {
+        sessionId: String(session._id),
+        live: session.isDeleted !== true,
+        temporary: session.isTemporary === true,
+        memoryOn: session.memoryOn !== false,
+        ownerId: String(session.userId),
+        agentKey: session.agentKey ?? null,
+        projectId,
+        projectVisibility:
+          projectId === null ? null : visibilityOf(session.projectVisibility),
+        rev: session.rev ?? 0,
+        sessionType: sessionTypeOf(session.sessionType),
+        audience: audienceOf({
+          ownerId: String(session.userId),
+          isShared: session.isShared === true,
+          isArchived: session.isArchived === true,
+          agentChat:
+            session.sessionType === 'agent' || session.agentKey != null,
+          shareUserIds: (session.sharedWith ?? []).flatMap((m) =>
+            m?.userId == null ? [] : [m.userId.toString()],
+          ),
+          shareTeamIds: (session.sharedWith ?? []).flatMap((m) =>
+            typeof m?.teamId === 'string' ? [m.teamId] : [],
+          ),
+          projectId,
+          projectVisibility: session.projectVisibility ?? null,
+        }),
+      };
     });
   }
 
