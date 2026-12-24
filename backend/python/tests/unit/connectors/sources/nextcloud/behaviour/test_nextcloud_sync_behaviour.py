@@ -1230,10 +1230,15 @@ class TestIncrementalSync:
         owed = set(zip(store.checkpoint()["pending_subtrees"], store.checkpoint()["pending_subtree_ids"]))
         assert ("/Docs/Handover", handover.file_id) in owed
 
+    @pytest.mark.parametrize("sibling_moved_in", [False, True], ids=["its-own-contents", "a-stored-sibling-moved-in"])
     async def test_a_full_listing_keeps_a_folder_followed_under_a_folder_it_did_not_read(
-            self, server, db, store) -> None:
+            self, server, db, store, sibling_moved_in) -> None:
         # Saved there, Reports would go under the parent the index has at that path, not one read now.
+        server.add_file("Docs/Team/plan.txt", b"plan")
         connector = await synced(server, db, store)
+        if sibling_moved_in:
+            # Stored beside Reports, so not in its stored subtree: kept for being listed below it.
+            server.move("Docs/Team", "Docs/Reports/Team")
         reports = db.by_name("Reports")
         list_tree = connector._list_tree
 
@@ -1248,9 +1253,10 @@ class TestIncrementalSync:
 
         connector._list_tree = reports_followed_under_an_unread_folder
         store.checkpoint()["last_full_sync_ms"] -= nextcloud_connector.FULL_SYNC_INTERVAL_MS
-        await sync(connector)
+        assert await sync(connector), "the full listing must finish for what it keeps to be tested"
 
         assert db.path_of("q1.pdf") == "Docs/Reports/q1.pdf", "kept as stored, not saved under an unread parent"
+        assert db.path_of("plan.txt") == "Docs/Team/plan.txt", "kept as stored, not removed for a 404 there"
 
     async def test_a_followed_folder_that_moves_again_is_still_owed_where_it_went(self, server, db, store) -> None:
         connector = await synced(server, db, store)

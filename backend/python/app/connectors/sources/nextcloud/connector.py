@@ -1235,8 +1235,16 @@ class NextcloudConnector(BaseConnector):
                 if (entry.get(FOLLOWED_BY_ID) and entry.get('path', '').rstrip('/').rsplit('/', 1)[0] not in observed
                         and not any(_is_at_or_below(entry, top) for top in unplaced)):
                     unplaced.append(entry)
+            # Kept by ID, not by where the index stores them: a folder stored beside a top can now sit below it.
+            unplaced_ids: list[str] = []
             if unplaced:
-                entries = [e for e in entries if not any(_is_at_or_below(e, top) for top in unplaced)]
+                placed = []
+                for e in entries:
+                    if not any(_is_at_or_below(e, top) for top in unplaced):
+                        placed.append(e)
+                    elif e.get('file_id'):
+                        unplaced_ids.append(str(e['file_id']))
+                entries = placed
                 for top in unplaced:
                     unreadable["/" + path_inside_user_home(top.get('path', ''), user_id)] = (
                         "it moved under a folder this listing did not read"
@@ -1249,10 +1257,8 @@ class NextcloudConnector(BaseConnector):
             stored_records = await self._stored_records() if entries or unreadable else {}
             if unreadable:
                 kept = await self._stored_records_below(list(unreadable), record_group_id, stored_records)
-                kept += [
-                    r for r in self._stored_subtrees([str(top.get('file_id') or '') for top in unplaced], stored_records)
-                    if r not in kept
-                ]
+                kept_ids = {r.id for r in kept}
+                kept += [r for r in self._stored_subtrees(unplaced_ids, stored_records) if r.id not in kept_ids]
                 self.logger.warning(
                     f"⚠️ {len(unreadable)} folder(s) could not be read; their {len(kept)} stored record(s) "
                     f"are kept as they are: {describe_failures(unreadable)}"
@@ -1515,9 +1521,13 @@ class NextcloudConnector(BaseConnector):
             if record.parent_external_record_id:
                 children[str(record.parent_external_record_id)].append(record)
         found: list[Record] = []
+        seen: set[str] = set()
         pending = [stored[i] for i in file_ids if i in stored]
         while pending:
             record = pending.pop()
+            if record.id in seen:
+                continue
+            seen.add(record.id)
             found.append(record)
             pending.extend(children.get(str(record.external_record_id), []))
         return found
