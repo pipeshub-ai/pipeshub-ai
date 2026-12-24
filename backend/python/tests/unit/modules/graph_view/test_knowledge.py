@@ -551,6 +551,17 @@ def test_a_placeholder_opens_from_its_folder_and_not_from_a_virtual_id() -> None
     assert res.status_code == 404
 
 
+def test_a_virtual_id_the_check_could_not_decide_is_not_a_missing_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    graph = world()
+
+    async def undecided(*_: object, **__: object) -> AccessCheck:
+        return AccessCheck(undecided=frozenset({"v-stub"}))
+
+    monkeypatch.setattr(graph, "check_access", undecided)
+    res = client(graph, "ada").post("/api/v1/graph/resolve", json={"source": "knowledge", "virtualRecordId": "v-stub"})
+    assert res.status_code == 503
+
+
 def test_eve_sees_app_level_records_and_not_the_record_level_neighbour() -> None:
     res = expand(world(), "eve", ["record_group:GB"])
     assert "record:R5" in ids_of(res) and "record:R6" not in ids_of(res)
