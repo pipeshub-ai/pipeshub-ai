@@ -14,6 +14,8 @@ import pytest
 
 from app.harness.assembly.assembler import PipesHubRuntimeAssembler
 from app.harness.credentials.connect import CatalogConnectGate, declined_text
+from harness_core.contracts import validate_contract
+from harness_core.contracts.generated.run_spec import RunSpec
 from harness_core.interactions.connect import ConnectGate, ConnectNeed
 from harness_core.kernel.core.messages import ToolCall
 from harness_core.kernel.durable import ToolContext
@@ -62,7 +64,7 @@ async def test_ga07_an_unconnected_toolset_and_mcp_server_make_their_calls_wait_
     ids=["saved-list", "no-list"],
 )
 async def test_ga07_an_unconnected_server_granted_whole_leads_to_its_connect_too(
-    saved: list[dict[str, str]], stand_in: str, monkeypatch: pytest.MonkeyPatch,
+    saved: list[dict[str, str]], stand_in: str,
 ) -> None:
     server = {"instanceId": w.MCP, "name": "GitHubMCP", "displayName": "GitHub", "typeId": "github", "allTools": True, "tools": saved}
 
@@ -91,11 +93,36 @@ async def test_ga07_an_unconnected_server_granted_whole_leads_to_its_connect_too
     assert ("Couldn't reach the MCP server" if saved else "Unknown tool") in str(again.content)
 
     # A server the agent may not use is not named, connected or not.
-    monkeypatch.setattr("app.edition_config.unusable_agent_mcp_server_ids", AsyncMock(return_value=frozenset({w.MCP})))
-    monkeypatch.setattr("app.agents.mcp.service.is_effective_auth_authenticated", lambda auth: False)
-    left_out = await build()
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr("app.edition_config.unusable_agent_mcp_server_ids", AsyncMock(return_value=frozenset({w.MCP})))
+        patched.setattr("app.agents.mcp.service.is_effective_auth_authenticated", lambda auth: False)
+        left_out = await build()
     assert not [name for name in left_out.tools.names if name.startswith("mcp_")]  # type: ignore[attr-defined]
     assert left_out.connect is not None and left_out.connect.need(_call(stand_in)) is None
+
+
+@pytest.mark.parametrize("saved", [[{"name": "list_prs"}, {"name": "gone"}], []], ids=["saved-list", "no-list"])
+async def test_ga07_a_childs_unconnected_server_is_listed_by_its_carried_pin(saved: list[dict[str, str]]) -> None:
+    server = {"instanceId": w.MCP, "name": "GitHubMCP", "displayName": "GitHub", "typeId": "github", "allTools": True, "tools": saved}
+    spec = w.pinned_spec(tool_ids=[JIRA_SEARCH], whole=[w.MCP]).model_dump(by_alias=True, mode="json", exclude_none=True)
+    spec["extensions"]["x.pipeshub"]["mcp"][0]["pins"] = {"list_issues": w.DIGEST}
+    port = ScriptedModelPort(ScriptedModel(ModelScript(id="t", turns=[Turn(reply=Reply(text="ok"))])))
+    assembler = PipesHubRuntimeAssembler(w.Services(w.agent_doc(mcpServers=[server])), model_factory=w.model_factory(port))
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr("app.agents.mcp.service.is_effective_auth_authenticated", lambda auth: False)
+        runtime = await assembler.build(w.claim(validate_contract(RunSpec, spec)))
+    assert [name for name in runtime.tools.names if name.startswith("mcp_")] == ["mcp_github_list_issues"]  # type: ignore[attr-defined]
+    assert runtime.connect is not None and runtime.connect.need(_call("mcp_github_list_issues")) is not None
+
+
+async def test_ga07_an_all_tools_server_keeps_an_approved_tool_its_saved_list_lacks() -> None:
+    server = {"instanceId": w.MCP, "name": "GitHubMCP", "displayName": "GitHub", "typeId": "github", "allTools": True, "tools": [{"name": "old"}]}
+    port = ScriptedModelPort(ScriptedModel(ModelScript(id="t", turns=[Turn(reply=Reply(text="ok"))])))
+    assembler = PipesHubRuntimeAssembler(w.Services(w.agent_doc(mcpServers=[server])), model_factory=w.model_factory(port))
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr("app.agents.mcp.service.is_effective_auth_authenticated", lambda auth: False)
+        runtime = await assembler.build(w.claim(w.pinned_spec(tool_ids=[JIRA_SEARCH, MCP_PRS], mcp=[w.MCP])))
+    assert [name for name in runtime.tools.names if name.startswith("mcp_")] == ["mcp_github_list_prs"]  # type: ignore[attr-defined]
 
 
 async def test_ga07_once_connected_the_next_attempt_has_nothing_to_wait_on() -> None:
