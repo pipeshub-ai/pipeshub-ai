@@ -117,6 +117,8 @@ ACTIVITY_STREAM = "all"
 ACTIVITY_PAGE_SIZE = 200
 # Pages of activity one incremental run reads at most, before leaving the rest to the next run.
 INCREMENTAL_TIME_BUDGET_SECONDS = 600
+# Seconds before the first retry of a failed checkpoint write; each later one waits longer.
+CHECKPOINT_RETRY_DELAY_SECONDS = 0.5
 # A full listing and reconcile runs on the schedule this often, for what the activity feed never reports.
 FULL_SYNC_INTERVAL_MS = 24 * 60 * 60 * 1000
 # Folders listed at once by a full listing, each its own Depth 1 PROPFIND.
@@ -2121,6 +2123,18 @@ class NextcloudConnector(BaseConnector):
         )
         return str(max_activity_id)
 
+    async def _write_with_retries(self, sync_point_key: str, fields: dict, attempts: int = 3) -> None:
+        """``update_sync_point`` tried up to ``attempts`` times, a little longer apart each time."""
+        for attempt in range(attempts):
+            try:
+                await self.activity_sync_point.update_sync_point(sync_point_key, fields)
+                return
+            except Exception as e:
+                if attempt == attempts - 1:
+                    raise
+                self.logger.warning(f"Writing the sync checkpoint failed ({e}); trying again")
+                await asyncio.sleep(CHECKPOINT_RETRY_DELAY_SECONDS * (attempt + 1))
+
     def _subtree_owing(
         self, sync_point_key: str, stored: set[Subtree], unwritten: set[Subtree] | None = None,
     ) -> Callable[[Subtree], Awaitable[None]]:
@@ -2174,7 +2188,9 @@ class NextcloudConnector(BaseConnector):
         remaining = sorted(failures)
         remaining_subtrees = still_pending_subtrees(subtrees, pending, unfinished)
         if remaining != queued or remaining_subtrees != stored_subtrees:
-            await self.activity_sync_point.update_sync_point(
+            # Retried before the run gives up: only this write holds a folder owed its contents
+            # that an earlier write could not store, and the deletion that found it is done.
+            await self._write_with_retries(
                 sync_point_key, {"pending_changes": remaining, **pending_subtree_fields(remaining_subtrees)}
             )
         if remaining:
@@ -2512,6 +2528,8 @@ class NextcloudConnector(BaseConnector):
                 walking_contents = False
                 new_folder = False
                 folder_id = ""
+                # Entries of this path whose own record update could not be saved.
+                unsaved_ids: set[str] = set()
                 # The folders an earlier attempt saved without all their contents at this path.
                 owed_ids = {i for i in owed.get(path, ()) if i}
                 try:
@@ -2601,6 +2619,7 @@ class NextcloudConnector(BaseConnector):
                                     )
                                 elif not await self._handle_record_updates(record_update):
                                     failed[path] = "the change could not be saved"
+                                    unsaved_ids.add(str(entry.get('file_id') or ''))
                         except Exception:
                             # A later entry below this one would be saved under a parent that was
                             # never stored; a save links a child only to a stored parent, and a
@@ -2631,7 +2650,9 @@ class NextcloudConnector(BaseConnector):
                             failed[path] = reason
                             if unfinished_subtrees is not None:
                                 unfinished_subtrees.add((path, folder_id))
-                        else:
+                        elif folder_id not in unsaved_ids:
+                            # Done only with its own record saved too: a folder whose update failed
+                            # stays owed by its ID, which finds it wherever it is when retried.
                             completed.add(folder_id)
 
                 except Exception as e:

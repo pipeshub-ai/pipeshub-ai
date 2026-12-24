@@ -1129,6 +1129,30 @@ class TestIncrementalSync:
         assert db.path_of("other.txt") == "Handover/other.txt"
         assert not store.checkpoint().get("pending_subtrees")
 
+    async def test_a_folder_whose_own_update_fails_stays_owed_by_its_id_though_its_contents_saved(
+            self, server, db, store) -> None:
+        connector = await synced(server, db, store)
+        handover = server.move_in("Handover", {"plan.txt": b"plan"})
+        db.fail_write_for.add("plan.txt")
+        await sync(connector)
+        db.fail_write_for.clear()
+        handle_updates = connector._handle_record_updates
+        refused: list[str] = []
+
+        async def the_folder_update_fails(record_update: Any) -> bool:  # noqa: ANN401
+            if record_update.record and record_update.record.record_name == "Handover":
+                refused.append(record_update.record.record_name)
+                return False
+            return await handle_updates(record_update)
+
+        connector._handle_record_updates = the_folder_update_fails
+        server.change("Handover")
+        await sync(connector)
+
+        assert refused and db.path_of("plan.txt") == "Handover/plan.txt"
+        owed = set(zip(store.checkpoint()["pending_subtrees"], store.checkpoint()["pending_subtree_ids"]))
+        assert ("/Handover", handover.file_id) in owed
+
     async def test_a_followed_folder_that_moves_again_is_still_owed_where_it_went(self, server, db, store) -> None:
         connector = await synced(server, db, store)
         handover = server.move_in("Handover", {"plan.txt": b"plan"})
@@ -1561,6 +1585,31 @@ class TestIncrementalSync:
         connector._list_subfolder = moved_out_before_it_is_listed
         connector.activity_sync_point.update_sync_point = hand_off_write_fails
         return connector, failed
+
+    @pytest.mark.parametrize("failures", [2, 3], ids=["written-on-the-third-try", "gives-up-after-three"])
+    async def test_the_retry_of_changes_tries_its_checkpoint_write_again_before_giving_up(
+            self, server, db, store, monkeypatch, failures) -> None:
+        connector = await synced(server, db, store)
+        monkeypatch.setattr("app.connectors.sources.nextcloud.connector.CHECKPOINT_RETRY_DELAY_SECONDS", 0)
+        write = connector.activity_sync_point.update_sync_point
+        tries: list[dict] = []
+
+        async def fails_at_first(key: str, data: dict, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            tries.append(data)
+            if len(tries) <= failures:
+                raise RuntimeError("database unavailable")
+            return await write(key, data, *args, **kwargs)
+
+        connector.activity_sync_point.update_sync_point = fails_at_first
+        owed = {"pending_changes": [], "pending_subtrees": ["/Gone"], "pending_subtree_ids": ["9"]}
+
+        if failures == 3:
+            with pytest.raises(RuntimeError):
+                await connector._retry_pending_changes("activity_cursor", owed, connector.current_user_id)
+        else:
+            await connector._retry_pending_changes("activity_cursor", owed, connector.current_user_id)
+            assert not store.checkpoint().get("pending_subtrees")
+        assert len(tries) == 3
 
     async def test_a_folder_whose_checkpoint_write_fails_is_written_when_it_is_owed_again(
             self, server, db, store) -> None:
