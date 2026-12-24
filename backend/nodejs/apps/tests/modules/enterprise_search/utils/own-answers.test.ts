@@ -408,6 +408,19 @@ describe("the harness's checks of a person's own answers", () => {
         expect((await given({ leaving: rows[1]!._id, picks }))?.picked).to.deep.equal(['kb-1'])
       })
 
+      it('so does one in a chat whose earlier answer they lost', async () => {
+        readable = ['kb-1', 'kb-2']
+        rows = [
+          ask(1, 'budget?'),
+          answer(2, FACT, { citations: [cite('rec-1')], sourcesRead: FROM_1, sourcesGiven: NONE }),
+          ask(3, 'and the plans?'),
+          answer(4, 'Nothing found.', { sourcesRead: NONE, sourcesGiven: NONE }),
+        ]
+        const checked = await check({ leaving: rows[3]!._id, picks })
+        expect(checked?.withheld).to.not.equal(undefined)
+        expect(checked?.given.picked).to.deep.equal(['kb-1', 'kb-2'])
+      })
+
       it('a check that cannot answer says nothing of them, so they count', async () => {
         accessStatus = 500
         rows = []

@@ -219,7 +219,11 @@ export const senderHistoryCheck =
           .digest('hex')
           .slice(0, 32),
       },
-      given: await picksGiven(filters, givenBy(rows.filter(isGiven))),
+      given: await picksGiven(
+        filters,
+        givenBy(rows.filter(isGiven)),
+        sent,
+      ),
       through,
     };
   };
