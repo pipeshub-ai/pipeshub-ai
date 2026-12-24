@@ -514,7 +514,7 @@ class UsersSync:
                     )
                     if not members_res.success:
                         self._cut()
-                        self.logger.info("Error in fetching members for group %s", group_id)
+                        self.logger.warning("Error in fetching members for group %s", group_id)
                         total_groups_skipped += 1
                         continue
                     for member in members_res.data:
