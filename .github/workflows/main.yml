@@ -516,7 +516,7 @@ jobs:
         run: npm ci --ignore-scripts --no-audit --no-fund
 
       - name: Test the coverage script
-        run: python3 -m unittest discover -s scripts -p 'test_*.py'
+        run: python3 scripts/run_script_tests.py
 
       # Fails if a harness file has no component, the gap totals are stale, or the generated test inventory is committed.
       # The inventory is built here instead; HEAD^1 is the branch the pull request merges into, and the tests lost
