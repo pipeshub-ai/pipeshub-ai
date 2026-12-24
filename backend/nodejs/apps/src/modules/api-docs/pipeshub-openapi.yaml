@@ -18860,7 +18860,10 @@ components:
             couldn't be read just now, so these results are incomplete.` when storage could
             not read some matching documents (they are left out of `searchResults` and
             `records`, and `message` says the same). When storage could read none of them,
-            the search answers `503` instead.
+            the search answers `503` instead, except for a search run in parts (a filter
+            naming more records than one query takes): there a part whose matches storage
+            could not read beside parts that found nothing gives an empty, incomplete answer
+            rather than a `503`, so read this field even when `searchResults` is empty.
     AccessNotices:
       type: array
       description: |
@@ -64601,7 +64604,11 @@ paths:
             the request: the message says what to check. Also returned when
             storage could not read any of the matching documents ("The matching
             documents couldn't be read from storage just now, so no results are
-            shown. ..."): an outage, not "nothing matched".
+            shown. ..."): an outage, not "nothing matched". A search run in parts
+            (a filter naming more records than one query takes) answers this only
+            when storage could read nothing in every part; when the other parts
+            found nothing, the answer is empty and its `searchIncomplete` and
+            `message` say it is incomplete.
           headers:
             Retry-After:
               description: Seconds to wait before trying again. 60 when the embedding model's provider is limiting requests; other 503s may also carry it.
@@ -64816,7 +64823,10 @@ paths:
             Also returned when that provider refused the request: the message says what to check.
             Also returned when storage could not read any of the matching documents (an outage, not
             "nothing matched"). When it could read some, the answer is a `200` whose `searchIncomplete`
-            and `message` say the results are incomplete.
+            and `message` say the results are incomplete. A search run in parts (a filter naming more
+            records than one query takes) answers this only when storage could read nothing in every
+            part; when the other parts found nothing, the answer is empty and its `searchIncomplete` and
+            `message` say it is incomplete.
           headers:
             Retry-After:
               description: Seconds to wait before trying again. 60 when the embedding model's provider is limiting requests; other 503s may also carry it.
