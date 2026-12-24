@@ -145,6 +145,18 @@ async def test_a_deck_read_in_parts_names_the_slide_in_each_part_and_stays_in_it
     assert all(f"Title {n}\n" in seen[n] and f"note of slide {n}\n" in seen[n] for n in range(1, 41))
 
 
+async def test_a_short_first_block_keeps_its_slide_line_in_a_small_budget() -> None:
+    deck = Presentation()
+    deck.slides.add_slide(deck.slide_layouts[5]).shapes.title.text = "Go"
+    container = await _indexed(_save(deck))
+
+    def read(chars: int) -> str:
+        return _read(container, budget=RenderBudget(max_chars=chars, max_blocks=None))
+
+    fits = next(chars for chars in range(1, 1000) if "Go" in read(chars))
+    assert "Slide 1:" in read(fits + 2 * len("Slide 1:\n"))
+
+
 async def test_a_comment_is_not_a_speaker_note() -> None:
     from docling_core.types.doc.document import ContentLayer, DocumentOrigin
     from docling_core.types.doc.labels import DocItemLabel, GroupLabel

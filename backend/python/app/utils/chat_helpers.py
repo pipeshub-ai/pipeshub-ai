@@ -105,12 +105,14 @@ valid_group_labels = [
 from app.utils.error_class import error_text  # noqa: E402
 from app.utils.record_block_selection import (  # noqa: E402
     API_READ_HINTS,
+    BLOCK_RENDER_OVERHEAD,
     FETCH_RECORD_HINTS,
     RECORD_CLOSE,
     ReadHints,
     block_positions,
     continuation_hint,
     describe_gaps,
+    estimate_block_chars,
     grouped_row_indexes,
     no_fit_hint,
     record_trailer_reserve,
@@ -5532,7 +5534,8 @@ def record_to_message_content(
             marker = gap_markers.get(block_index, "")
             slide = _slide_of(block)
             slide_line = _slide_line(slide, shown_slide)
-            if slide_line and render_budget.can_afford_chars(len(marker) + len(slide_line) + _MIN_PROGRESS_CHARS):
+            block_needs = min(_MIN_PROGRESS_CHARS, estimate_block_chars(block) + BLOCK_RENDER_OVERHEAD)
+            if slide_line and render_budget.can_afford_chars(len(marker) + len(slide_line) + block_needs):
                 marker += slide_line
             elif slide_line and _renderable_rendered:
                 # Without its line the block would read as part of the slide
