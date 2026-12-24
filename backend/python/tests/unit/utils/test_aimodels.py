@@ -989,11 +989,17 @@ class TestGetEmbeddingModel:
 
     @patch("app.utils.custom_embeddings.VoyageEmbeddings")
     def test_voyage(self, mock_cls):
+        from app.config.constants.ai_models import (
+            REMOTE_EMBEDDING_REQUEST_TIMEOUT_SECONDS,
+        )
         mock_cls.return_value = MagicMock()
         config = self._base_config()
         result = get_embedding_model(EmbeddingProvider.VOYAGE.value, config)
         mock_cls.assert_called_once()
         assert _beneath_limiter(result) is mock_cls.return_value
+        # Its requests run in a thread that a cancel waits for: only the transport timeout bounds a stalled one.
+        assert mock_cls.call_args.kwargs["request_timeout"] == REMOTE_EMBEDDING_REQUEST_TIMEOUT_SECONDS
+        assert "max_retries" not in mock_cls.call_args.kwargs  # no sdk_retries: the client keeps its own retries
 
     def test_unknown_provider_raises(self):
         config = self._base_config()

@@ -2197,8 +2197,8 @@ async def _probe_image_embedding(
     """None when this model really can embed an image, else why it cannot.
     Raises `_ImageEmbeddingSettingsError` when the settings are at fault.
 
-    `dense_embeddings` is the text model the health check just built; Voyage's
-    image provider embeds through it.
+    `dense_embeddings` is the checked text model, built again with no SDK
+    retries; Voyage's image provider embeds through it.
 
     Uses the same `MultimodalEmbeddingFactory` the indexing pipeline uses, so a
     provider with no implementation is caught here rather than by images
@@ -2384,7 +2384,15 @@ async def perform_embedding_health_check(
                     try:
                         image_error = await _probe_image_embedding(
                             embedding_config, model_name, embedding_dimension, logger,
-                            dense_embeddings=embedding_model,
+                            # Built like the text model but with no SDK retries: the image call's
+                            # one retry layer is the embedding gateway, as in indexing.
+                            dense_embeddings=await asyncio.to_thread(
+                                get_embedding_model,
+                                provider=embedding_config.get("provider"),
+                                config=_unstamped(embedding_config),
+                                model_name=model_name,
+                                sdk_retries=0,
+                            ),
                         )
                     except _ImageEmbeddingSettingsError as exc:
                         return _config_error(exc.message, embedding_config, model_name)
