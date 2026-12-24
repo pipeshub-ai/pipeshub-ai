@@ -616,12 +616,14 @@ export function describeMemoryAdmissionContract(
         await Promise.all(settling);
         const { given } = await inAnotherChat(memoryId);
         const kept = await store.get(orgId, memoryId);
-        // The label itself stays as an older worker reads it.
-        expect(kept?.label).to.deep.equal(cleanOf());
-        return { sessionId: admitted.sessionId, memoryId, result: { given, unnamedReads: kept?.unnamedReads } };
+        // The label of a kept one stays as an older worker reads it; where the turn's list is not whole, it is unknown.
+        expect(kept?.label).to.deep.equal({ ...cleanOf(), complete: kept?.status === 'accepted' });
+        return { sessionId: admitted.sessionId, memoryId, result: { given, status: kept?.status, unnamedReads: kept?.unnamedReads } };
       };
-      const GIVEN = { given: true, unnamedReads: false };
-      const HELD = { given: false, unnamedReads: true };
+      const GIVEN = { given: true, status: 'accepted', unnamedReads: false };
+      const HELD = { given: false, status: 'accepted', unnamedReads: true };
+      /** The turn's list says itself that it is not whole: its person decides whether the memory is kept. */
+      const WAITS = { given: false, status: 'proposed', unnamedReads: undefined };
 
       beforeEach(async () => {
         await setPolicy({ mode: 'user', review: 'auto' });
@@ -656,6 +658,7 @@ export function describeMemoryAdmissionContract(
 
       it('yes: the label names no source, yet the journal names something the turn was given, and so for a later turn', async () => {
         const live = { recordId: 'live:1', connector: 'Drive', externalRecordId: 'x1' };
+        const unlisted = ['something no id names', 'a chat message'];
         for (const [what, event] of [
           ['a search', recorded({ records: { v1: { recordId: 'r1' } } })],
           ['a tool\'s record', recorded({ toolRecords: [{ id: 'r1' }] })],
@@ -674,7 +677,7 @@ export function describeMemoryAdmissionContract(
             { critical: false },
           )],
         ] as const) {
-          expect((await keptAfter([event])).result, what).to.deep.equal(HELD);
+          expect((await keptAfter([event])).result, what).to.deep.equal(unlisted.includes(what) ? WAITS : HELD);
         }
         const { sessionId } = await keptAfter([recorded({ knownRecordIds: ['r1'] })]);
         expect((await keptAfter([], sessionId)).result, 'a turn later').to.deep.equal(HELD);
@@ -809,7 +812,7 @@ export function describeMemoryAdmissionContract(
           expect((await store.get(orgId, memoryId))?.status).to.equal('accepted');
           expect(await nextAnswer(false)).to.deep.equal(FREE);
           expect(await nextAnswer(true)).to.deep.equal({
-            given: [], found: [memoryId], read: { recordIds: ['r1'], complete: true }, shown: false,
+            given: [], found: [memoryId], read: { recordIds: ['r1'], complete: true, told: ['r1'] }, shown: false,
           });
           expect(await nextAnswer(false), 'the answer after that one').to.deep.equal(FREE);
         });
@@ -846,7 +849,7 @@ export function describeMemoryAdmissionContract(
           { entries: [{ memoryId: older.memoryId, scope: 'user', kind: 'fact', label: labelOf() }], chars: 30, truncated: false },
           { critical: false },
         );
-        expect((await keptAfter([lookedUp])).result).to.deep.equal(HELD);
+        expect((await keptAfter([lookedUp])).result).to.deep.equal(WAITS);
       });
     });
 
