@@ -1431,7 +1431,8 @@ export async function streamMessageForSlot(
                   custom: {
                     ...session?.userRowCustom,
                     createdAt: new Date().toISOString(),
-                    ...((request.agentId || hasComposerApplied(request.appliedFilters)) && request.appliedFilters
+                    // A project question asked with every source off keeps its empty scope: the chat goes on with it.
+                    ...((request.agentId || request.noSources || hasComposerApplied(request.appliedFilters)) && request.appliedFilters
                       ? { appliedFilters: request.appliedFilters }
                       : {}),
                     ...(request.attachments?.length ? { attachments: request.attachments } : {}),

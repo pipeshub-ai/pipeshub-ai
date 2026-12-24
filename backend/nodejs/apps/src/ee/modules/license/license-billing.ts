@@ -24,10 +24,17 @@ import {
   installedLicenses,
   installId,
   LICENSE_FILES_KEY,
+  licenseNow,
   setInstallId,
   type LicenseStore,
 } from './license.service';
-import { INSTALL_ID, webOrigin, type SignedLicense } from './license.types';
+import { windowStatus } from './license-state';
+import {
+  INSTALL_ID,
+  webOrigin,
+  type SignedLicense,
+  type VerifiedLicense,
+} from './license.types';
 
 /**
  * The billing service's API: registration, emailed codes, checkouts and the
@@ -50,9 +57,11 @@ export const UNREACHABLE = 'unreachable';
 export const NO_ADDRESS = 'no_address';
 export const NO_CHECKOUT = 'no_checkout';
 export const INSTALL_LICENSED = 'install_licensed';
+export const ALREADY_LICENSED = 'already_licensed';
 export const EMAIL_NOT_VERIFIED = 'email_not_verified';
 export const SEATS_IN_USE = 'seats_in_use';
 export const NO_SUBSCRIPTION = 'no_subscription';
+export const SUBSCRIPTION_CANCELLED = 'subscription_cancelled';
 export const LICENSE_REVOKED = 'license_revoked';
 
 /** The statuses the billing service refuses with that mean something to the admin; anything else is its failure. */
@@ -489,9 +498,23 @@ async function refuseBelowPeople(
   );
 }
 
+/** Whether the subscription is over for good: cancelled, or its key revoked. A late payment can still renew any other. */
+async function subscriptionEnded(
+  store: LicenseStore,
+  now: Date,
+): Promise<boolean> {
+  try {
+    return (await fetchSubscription(store, now))?.view.status === 'canceled';
+  } catch (error) {
+    if (refusedWith(error, LICENSE_REVOKED)) return true;
+    throw error;
+  }
+}
+
 /**
- * Starts a purchase for the verified email; refused below the people already here. Keeps the poll token here and
- * gives the browser only the redirect.
+ * Starts a purchase for the verified email; refused below the people already here, and while a subscription's key runs or,
+ * in that key's grace, could still be renewed, so nobody pays for two subscriptions (the page hides buying the same
+ * way). Keeps the poll token here and gives the browser only the redirect.
  */
 export async function startCheckout(
   store: LicenseStore,
@@ -508,6 +531,21 @@ export async function startCheckout(
     }),
     body,
   );
+  // The bought key's own window: a key issued for an address can run beside it and says nothing about the subscription.
+  // One dated ahead counts too: billing never issues that, so this server's clock is behind and the subscription is paid.
+  const held = await subscriptionLicense(store, now);
+  const window =
+    held &&
+    windowStatus(held.endDate, held.graceEndsAt, await licenseNow(store, now));
+  if (
+    window !== null &&
+    window !== 'expired' &&
+    (window !== 'grace' || !(await subscriptionEnded(store, now)))
+  )
+    throw new ConflictError(
+      'This installation already has a subscription. Change or settle it on the License page instead.',
+      { reasonCode: ALREADY_LICENSED },
+    );
   await refuseBelowPeople(request.seats, peopleHoldingSeats);
   const answer = await call('POST', '/v1/checkouts', {
     body: {
@@ -630,17 +668,24 @@ const bearerOf = (file: SignedLicense): string =>
  * of the billing service's `pro` keys installed here, ended ones included,
  * since a lapsed install still reads its status and opens the portal with one.
  */
-export async function subscriptionKey(
+async function subscriptionLicense(
   store: LicenseStore,
-  clock: Date = new Date(),
-): Promise<SignedLicense | null> {
+  clock: Date,
+): Promise<VerifiedLicense | null> {
   const purchased = (await installedLicenses(store, clock)).filter(
     (license) =>
       license.payload.type === 'pro' && license.payload.installId !== undefined,
   );
   purchased.sort((a, b) => b.issuedAt.getTime() - a.issuedAt.getTime());
-  return purchased[0]?.file ?? null;
+  return purchased[0] ?? null;
 }
+
+/** `subscriptionLicense`, as its key file. */
+export const subscriptionKey = async (
+  store: LicenseStore,
+  clock: Date = new Date(),
+): Promise<SignedLicense | null> =>
+  (await subscriptionLicense(store, clock))?.file ?? null;
 
 const subscriptionAnswer = z.object({
   status: z.string().max(64),
@@ -743,7 +788,8 @@ async function heldToken(store: LicenseStore): Promise<string> {
 
 /**
  * Changes the seats; a lower count is refused below the people already holding one. More seats are charged now; fewer
- * start at the next renewal (`renewalSeats`). Answers with the newest key to install.
+ * start at the next renewal (`renewalSeats`), so a cancelled subscription, which has none, refuses them. Answers with
+ * the newest key to install.
  */
 export async function changeSeats(
   store: LicenseStore,
@@ -752,14 +798,24 @@ export async function changeSeats(
 ): Promise<SubscriptionAnswer> {
   const { seats: count } = parse(z.object({ seats }), body);
   const key = await requireSubscriptionKey(store);
+  const registration = await heldToken(store);
+  // The subscription's own seats: the key held can be from before a change that has since started.
+  const { view } = subscriptionOf(
+    await call('GET', '/v1/subscription', { bearer: bearerOf(key) }),
+  );
   // Keeping or adding seats is always let through: over their seats, that is how an admin takes a decrease back.
-  if (count < Number(key.license.seats)) {
+  if (count < view.seats) {
     await refuseBelowPeople(count, peopleHoldingSeats);
+    if (view.cancelAtPeriodEnd)
+      throw new ConflictError(
+        'This subscription is cancelled, so there is no renewal for a lower number to start at.',
+        { reasonCode: SUBSCRIPTION_CANCELLED },
+      );
   }
   return subscriptionOf(
     await call('POST', '/v1/subscription/seats', {
       bearer: bearerOf(key),
-      body: { registrationToken: await heldToken(store), seats: count },
+      body: { registrationToken: registration, seats: count },
     }),
   );
 }
