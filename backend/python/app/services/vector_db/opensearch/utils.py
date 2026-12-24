@@ -112,6 +112,9 @@ class OpenSearchUtils:
 
     @staticmethod
     def _field_condition_to_clause(cond: FieldCondition, max_terms: int = DEFAULT_MAX_TERMS_COUNT) -> dict[str, Any]:
+        if cond.is_range():
+            bounds = {k: v for k, v in (("gte", cond.gte), ("lt", cond.lt)) if v is not None}
+            return {"range": {cond.key: bounds}}
         if cond.values_count_lte is not None:
             # No native array-length filter; doc values on a keyword field give
             # the count. A field with no values counts as zero, which is why

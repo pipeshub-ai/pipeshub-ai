@@ -116,8 +116,9 @@ def _sources(*names: str) -> frozenset[str]:
 
 
 #: Sources whose access is never finer than the container a record sits in (a bucket, a repository, a collection,
-#: one person's own account): whoever reads the record reads every folder above it, so its stored path (which some
-#: readers open locally) and its source link are answered as stored. Not on it: SMB/CIFS (permissions can be set on
+#: one person's own account), so their source link is answered as stored, and their stored path (which some readers
+#: open locally) to a reader of the record's containers; any other reader gets a path rebuilt from their own trail
+#: (``app/api/record_parents.py``). Not on it: SMB/CIFS (permissions can be set on
 #: each file), GitLab (links carry the group path, and a project member's view of a private parent
 #: group is not proven), the demo fixtures (links are whatever a fixture holds).
 SOURCE_PATH_AS_STORED = _sources(
@@ -824,11 +825,14 @@ class Record(StampedOnce):
 
         if self.edition_fields:
             # Imported here: that module imports this one.
-            from app.connectors.core.base.source_metadata import source_metadata
+            from app.connectors.core.base.source_metadata import (
+                shown_edition_fields,
+                source_metadata,
+            )
 
             # Each on one line here too: the values are the source's words, and a line break in one would start a header line.
             # NEL as well, which ``str.splitlines`` breaks a line on.
-            reader_lines = source_metadata().context_lines(self.edition_fields)
+            reader_lines = source_metadata().context_lines(shown_edition_fields(self.edition_fields, self.org_id))
             lines.extend(one_line(line).replace("\x85", "\\x85") for line in reader_lines)
 
         if self.semantic_metadata:

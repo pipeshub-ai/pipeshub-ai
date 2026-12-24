@@ -50,6 +50,23 @@ export interface CitationVerificationResult {
   policy: { mode: VerificationPolicyMode; maxAgeMs: number | null };
 }
 
+/**
+ * The row a check started from, as its caller read it before the check (`basisOf`): the verifier's answer carries it back
+ * so the write lands only on that row. A row read when the answer arrives may already hold a newer check's result.
+ * `lastVerifiedAt` is ISO 8601 (it crosses to and from the Python verifier as JSON).
+ */
+export interface VerificationBasis {
+  version: number;
+  status: CitationVerificationStatus;
+  verifiedRevision: string | null;
+  lastVerifiedAt: string | null;
+}
+
+/** A result as the Python verifier answers it: with the row it was checked against. */
+export interface CheckedCitationResult extends CitationVerificationResult {
+  basis: VerificationBasis;
+}
+
 export interface CitationVerification {
   citationId: string;
   /** The last real result (never `unreachable`), or `unverified` while there is none. */
@@ -82,6 +99,14 @@ export const unverified = (
   version: 0,
 });
 
+/** The basis of a check that starts from `row`. */
+export const basisOf = (row: CitationVerification): VerificationBasis => ({
+  version: row.version,
+  status: row.status,
+  verifiedRevision: row.verifiedRevision,
+  lastVerifiedAt: row.lastVerifiedAt?.toISOString() ?? null,
+});
+
 export interface CitationVerificationReader {
   /** The stored rows of these citations of the org, by citation id; a citation without one is absent (`unverified`). */
   getVerifications(
@@ -94,6 +119,16 @@ export interface CitationVerificationReader {
  * The verifier's write. Only the verifier holds one (a test keeps every other module from importing it).
  */
 export interface CitationVerificationWriter extends CitationVerificationReader {
+  /** The org's rows in citation-id order after `page.after`, at most `page.limit` (the sweep's resumable page). */
+  listVerifications(
+    orgId: string,
+    page: { after?: string; limit: number },
+  ): Promise<CitationVerification[]>;
+  /** Deletes the org's rows of these citations: rows whose citation is gone (the sweep's orphans). Counts them. */
+  deleteVerifications(
+    orgId: string,
+    citationIds: readonly string[],
+  ): Promise<number>;
   /**
    * Stores `result` only while the row is as the verifier read it (`read`: the row, or `unverified(...)` when there was
    * none): the same `version` and `verifiedRevision`. The version is the store's, so a check that read the row before

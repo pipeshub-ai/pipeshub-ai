@@ -15,10 +15,16 @@ from typing import TYPE_CHECKING, Any, Optional
 if TYPE_CHECKING:
     from jinja2 import Template
 
+from app.agents.actions.knowledge_graph.location import LOCATION_GROUP_IDS_KEY
 from app.config import file_types
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import CollectionNames, RecordRelations
 from app.config.constants.service import config_node_constants
+from app.connectors.core.base.source_metadata import (
+    prepare_shown_fields,
+    shown_edition_fields,
+    source_metadata,
+)
 from app.connectors.core.base.version_time import note_version_time_demand
 from app.connectors.sources.atlassian.jira.enrichment.record_identifiers import (
     is_jira_ticket_record,
@@ -33,6 +39,7 @@ from app.models.blocks import (
 )
 from app.models.citation_source import is_live_record_id, live_citation_metadata
 from app.models.entities import (
+    EDITION_FIELDS_KEY,
     CodeFileRecord,
     Connectors,
     DealRecord,
@@ -115,7 +122,9 @@ valid_group_labels = [
         GroupType.CONVERSATION.value
     ]
 
-from app.utils.error_class import error_text  # noqa: E402
+from app.modules.retrieval import degraded_notice  # noqa: E402
+from app.modules.transformers.blob_storage import StorageDocumentNotFoundError  # noqa: E402
+from app.utils.error_class import error_text, log_failure  # noqa: E402
 from app.utils.record_block_selection import (  # noqa: E402
     API_READ_HINTS,
     FETCH_RECORD_HINTS,
@@ -925,7 +934,6 @@ def get_record_id_shortener_if_enabled(state: dict[str, Any]) -> "RecordIdShorte
 
 # Create a logger for this module
 logger = create_logger("chat_helpers")
-
 def generate_text_fragment_url(
     base_url: str, text_snippet: str, source_format: SourceFormat | None = None
 ) -> str:
@@ -985,6 +993,8 @@ _GRAPH_TO_RECORD_FIELDS: dict[str, str] = {
     "origin": "origin",
     "sourceCreatedAtTimestamp": "source_created_at",
     "sourceLastModifiedTimestamp": "source_updated_at",
+    # The org a record's source metadata is shown for (``SourceMetadataReader.shown_fields``) is the record's own.
+    "orgId": "org_id",
 }
 
 
@@ -1137,6 +1147,7 @@ def create_record_instance_from_dict(record_dict: dict[str, Any], graph_doc: dic
         try:
             return Record(
                 id=record_dict.get("id", ""),
+                org_id=record_dict.get("org_id") or "",
                 record_name=record_dict.get("record_name", ""),
                 record_type=RecordType(record_dict.get("record_type")),
                 connector_name=parsed_connector(record_dict.get("connector_name")),
@@ -1414,7 +1425,6 @@ def as_blob_record(record: dict[str, Any]) -> dict[str, Any]:
         return record
     converted = _build_record_dict_from_graph_base(record)
     converted["virtual_record_id"] = record.get("virtualRecordId", "")
-    converted["org_id"] = record.get("orgId", "")
     # What the record already holds in the blob's shape wins over the conversion.
     return {**converted, **{key: value for key, value in record.items() if value is not None}}
 
@@ -1587,6 +1597,7 @@ async def _build_linked_record_context_metadata(
     base_doc = doc_index.get(record_id)
     if not base_doc or not isinstance(base_doc, dict):
         return None
+    await prepare_shown_fields([base_doc])
     try:
         blob_record = None
         if vrid and blob_store and org_id:
@@ -1934,6 +1945,8 @@ async def _resolve_target_metadata(
         type_docs = await _fetch_type_specific_docs_batched(
             graph_provider, out_of_context_ids, doc_index
         )
+        # Only the hit records' apps were learned: a related record's link would read its app as unknown.
+        await learn_app_types(graph_provider, [doc_index[rid].get("connectorId") for rid in out_of_context_ids])
 
         ctx_results = await gather_with_concurrency(
             GRAPH_FANOUT_CONCURRENCY,
@@ -2519,10 +2532,12 @@ async def describe_search_records(
     and what it links to, so an API caller sees what the assistant sees.
 
     Sets ``statusSummary`` on a ticket, pull request or project ("Merged
-    2026-09-25 by alice"), and ``linkedRecords`` on a record that names, or
+    2026-09-25 by alice"), ``linkedRecords`` on a record that names, or
     is named by, records the user may read: each ``{relation, recordId,
-    recordName, recordType, connector, status?}``. Both keys are left out
-    when there is nothing to say.
+    recordName, recordType, connector, status?}``, and ``headerDetails`` on
+    one whose source metadata gives header lines (``Record.to_llm_context``),
+    each from the record's own fields. Every key is left out when there is
+    nothing to say.
     """
     docs: dict[str, dict[str, Any]] = {}
     for record in records:
@@ -2530,9 +2545,25 @@ async def describe_search_records(
             continue
         record.pop("statusSummary", None)
         record.pop("linkedRecords", None)
+        record.pop("headerDetails", None)
         rid = record.get("_key") or record.get("id")
         if rid:
             docs[rid] = record
+    from app.core.org_context import org_of
+
+    await prepare_shown_fields(docs.values())
+    for doc in docs.values():
+        fields = edition_fields_of(doc)
+        if not fields:
+            continue
+        shown = shown_edition_fields(fields, org_of(doc))
+        if shown != fields:
+            doc[EDITION_FIELDS_KEY] = shown
+        lines = source_metadata().context_lines(shown)
+        # As the header shows them: a value cannot start a line of its own.
+        details = [one_line(line).replace("\x85", "\\x85") for line in lines]
+        if details:
+            doc["headerDetails"] = details
     if not docs or not graph_provider:
         return
     for rid, summary in (await status_summaries_by_id(graph_provider, docs)).items():
@@ -3495,10 +3526,20 @@ async def get_flattened_results(result_set: list[dict[str, Any]], blob_store: Bl
     async def _fetch_record(virtual_record_id: str) -> None:
         # One unreadable blob (e.g. its storage document was deleted) must not
         # fail the whole search; treat it like a record that fetched empty.
+        record_id = ((virtual_to_record_map or {}).get(virtual_record_id) or {}).get("_key")
         try:
             await get_record(virtual_record_id,virtual_record_id_to_result,blob_store,org_id,virtual_to_record_map,graph_provider,frontend_url,batched_lookups.get(virtual_record_id),type_docs)
+        except StorageDocumentNotFoundError as e:
+            # The store says it is gone: an answer, not an outage.
+            log_failure(logger, "record_fetch.gone", e, level=logging.WARNING, include_error_text=False,
+                        record_id=record_id, virtual_record_id=virtual_record_id)
+            virtual_record_id_to_result[virtual_record_id] = None
         except Exception as e:
-            logger.warning("Skipping record %s: fetch failed: %s", virtual_record_id, error_text(e))
+            # Anything else (storage could not say, a storage 500, a failed signed read) is unknown, not gone: the
+            # record is left out and the answer's context is marked partial, as search marks its page.
+            log_failure(logger, "record_fetch.unreadable", e, level=logging.ERROR, include_error_text=False,
+                        record_id=record_id, virtual_record_id=virtual_record_id)
+            degraded_notice.note(degraded_notice.STORAGE_UNAVAILABLE)
             virtual_record_id_to_result[virtual_record_id] = None
 
     await asyncio.gather(*[_fetch_record(virtual_record_id) for virtual_record_id in records_to_fetch])
@@ -4354,10 +4395,14 @@ async def get_record(virtual_record_id: str,virtual_record_id_to_result: dict[st
                 record["preview_renderable"] = graphDb_record.get("previewRenderable", True)
                 record["hide_weburl"] = graphDb_record.get("hideWeburl", False)
                 record["mime_type"] = graphDb_record.get("mimeType")
+                await prepare_shown_fields([graphDb_record])
                 edition_fields = edition_fields_of(graphDb_record)
                 if edition_fields:
-                    # Journaled with the read, for an edition that decides by what the source said of the item.
-                    record["edition_fields"] = edition_fields
+                    # Journaled with the read, for an edition that decides by what the source said of the item: only
+                    # what a reader of the record is shown (the result reaches the run's journal and its tools).
+                    from app.core.org_context import org_of
+
+                    record["edition_fields"] = shown_edition_fields(edition_fields, org_of(graphDb_record))
                 record["source_created_at"] = graphDb_record.get("sourceCreatedAtTimestamp")
                 record["source_updated_at"] = graphDb_record.get("sourceLastModifiedTimestamp")
                 _put_graph_dates(record, graphDb_record, copy_of_another=copy_of_another)
@@ -4365,6 +4410,8 @@ async def get_record(virtual_record_id: str,virtual_record_id_to_result: dict[st
                 await note_version_time_demand([graphDb_record])
                 if graphDb_record.get("location"):
                     record["location"] = graphDb_record["location"]
+                    if graphDb_record.get(LOCATION_GROUP_IDS_KEY):
+                        record[LOCATION_GROUP_IDS_KEY] = graphDb_record[LOCATION_GROUP_IDS_KEY]
                 if graphDb_record.get("publicationId"):
                     # Only a publication put this record in reach (P2.13): labels and raw reads key off it.
                     record["publicationId"] = graphDb_record["publicationId"]
