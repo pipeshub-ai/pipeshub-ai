@@ -196,6 +196,18 @@ describe('licence seat limit', () => {
       expect(seatRoom(limit)).to.equal(Infinity);
     });
 
+    it('a first time over dated by a wrong clock starts again from now', async () => {
+      await install(10);
+      await store.write(SEAT_LIMIT_KEY, {
+        overSince: at(40 * DAY_MS).toISOString(),
+      });
+      expect(await checkSeats(store, people(11), NOW)).to.deep.include({
+        overSince: NOW.toISOString(),
+        daysLeft: SEAT_WARNING_DAYS,
+      });
+      expect(store.overSince()).to.equal(NOW.toISOString());
+    });
+
     it('day 14: new users are refused', async () => {
       await install(10);
       await checkSeats(store, people(11), NOW);

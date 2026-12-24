@@ -3,7 +3,7 @@
 // ee folder. Free for development, testing and evaluation. Production use needs
 // a PipesHub licence key.
 
-import { SEAT_WARNING_MS } from './license-policy';
+import { CLOCK_ROLLBACK_TOLERANCE_MS, SEAT_WARNING_MS } from './license-policy';
 import {
   licenseNow,
   publishPermissionSync,
@@ -80,7 +80,13 @@ export async function checkSeats(
   const stored = await store.read(SEAT_LIMIT_KEY);
   const limited = seats !== null && !isUnlimitedSeats(seats);
   const used = limited ? await countPeople() : 0;
-  const state = seatLimitState(seats, used, storedOverSince(stored), now);
+  const since = storedOverSince(stored);
+  // Dated ahead of licence time: left from a wrong clock since put right, so the warning starts again from now, as the
+  // upgrade record does (license.service.ts).
+  const ahead =
+    since !== null &&
+    since.getTime() - now.getTime() > CLOCK_ROLLBACK_TOLERANCE_MS;
+  const state = seatLimitState(seats, used, ahead ? null : since, now);
   const overSince = state?.overSince ?? null;
   if (overSince !== (storedOverSince(stored)?.toISOString() ?? null)) {
     await store.write(SEAT_LIMIT_KEY, { overSince });
