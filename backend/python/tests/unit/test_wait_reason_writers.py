@@ -387,6 +387,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'too_large'"): 2,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'too_large' if decision.refusal == 'too_large' else 'unsupported_type'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'CONNECTOR_OFF'): 2,
+    ('services/messaging/kafka/handlers/record.py', 'keyword', 'CONNECTOR_REMOVED'): 1,  # the FAILED parse-now marker of a removed connector, never a queued reason
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'FIELDS_ONLY_NOTHING_TO_INDEX'): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'FOLDER_NOTHING_TO_INDEX'): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'RETRIES_EXHAUSTED'): 3,
