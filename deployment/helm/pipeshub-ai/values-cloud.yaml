@@ -1,7 +1,7 @@
 # PipesHub-AI — CLOUD HA preset
 #
-# Generic high-availability preset for managed Kubernetes (EKS / GKE / AKS /
-# OpenShift / Rancher / on-prem). The chart's own defaults already encode HA
+# Generic high-availability preset for Kubernetes (OpenShift / Rancher / on-prem
+# and other clusters without a preset of their own). The chart's own defaults already encode HA
 # topology (2 app replicas + 3-node Mongo replicaset + Redis master and replica as
 # the message broker + 3 Qdrant); this file pins them explicitly and adds the storage + ingress
 # placeholders you MUST fill in for your environment.
@@ -53,14 +53,13 @@
 #
 # Provider-specific storage class hints:
 #   - EKS:  use values-eks.yaml (gp3 only, no NFS). Do not use this file on EKS.
-#   - GKE:  global.storageClass=standard-rwo       persistence.storageClass=filestore-csi (Filestore CSI)
-#   - AKS:  global.storageClass=managed-csi        persistence.storageClass=azurefile-csi (Azure Files CSI)
+#   - GKE:  use values-gke.yaml (docs/deployment/gke.md)
+#   - AKS:  use values-aks.yaml (docs/deployment/aks.md)
 #   - On-prem: any block class (Longhorn/Ceph)     persistence.storageClass=<rwx class>
 #
 # Provider-specific ingress hints:
 #   - EKS:  ingress.className=alb, annotations for ALB + ACM cert ARN
-#   - GKE:  ingress.className=gce, annotations for GCE LB + managed cert
-#   - AKS:  ingress.className=nginx (recommended) or webapprouting.kubernetes.azure.com
+#   - GKE and AKS: the presets above route with the Gateway API
 #   - Other: ingress.className=nginx with cert-manager-issued TLS
 
 # ----- App image -----

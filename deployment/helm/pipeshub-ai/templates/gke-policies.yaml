@@ -1,0 +1,37 @@
+{{- $fullname := include "pipeshub-ai.fullname" . -}}
+{{- with .Values.gke.backendPolicy }}
+apiVersion: networking.gke.io/v1
+kind: GCPBackendPolicy
+metadata:
+  name: {{ $fullname }}
+  labels:
+    {{- include "pipeshub-ai.labels" $ | nindent 4 }}
+spec:
+  default:
+    {{- toYaml . | nindent 4 }}
+  targetRef:
+    group: ""
+    kind: Service
+    name: {{ $fullname }}
+{{- end }}
+{{- if .Values.gke.healthCheckPolicy }}
+{{- $spec := deepCopy .Values.gke.healthCheckPolicy }}
+{{- if not $spec.config }}
+{{- /* The same check the kubelet makes (pipeshub-ai.appReadinessPath), not "/", which answers as soon as the web server does. */}}
+{{- $_ := set $spec "config" (dict "type" "HTTP" "httpHealthCheck" (dict "portSpecification" "USE_FIXED_PORT" "port" 3001 "requestPath" (include "pipeshub-ai.appReadinessPath" .))) }}
+{{- end }}
+---
+apiVersion: networking.gke.io/v1
+kind: HealthCheckPolicy
+metadata:
+  name: {{ $fullname }}
+  labels:
+    {{- include "pipeshub-ai.labels" . | nindent 4 }}
+spec:
+  default:
+    {{- toYaml $spec | nindent 4 }}
+  targetRef:
+    group: ""
+    kind: Service
+    name: {{ $fullname }}
+{{- end }}

@@ -1,0 +1,280 @@
+# PipesHub on Azure Kubernetes Service (Standard). See docs/deployment/aks.md.
+#
+# Traffic comes in through a Gateway you create with the application routing add-on's Gateway API
+# implementation (GatewayClass approuting-istio), not the retired NGINX add-on.
+#
+#   kubectl apply -f deployment/helm/aks/storageclasses.yaml
+#   helm upgrade --install pipeshub-ai ./deployment/helm/pipeshub-ai -n pipeshub \
+#     -f deployment/helm/pipeshub-ai/values-aks.yaml -f pipeshub-aks.yaml
+#
+# Release name must be pipeshub-ai: the spread selectors name it.
+# Node pools: `app` (label pipeshub/role=app) and `data` (label and NoSchedule taint pipeshub/role=data),
+# beside the cluster's system pool.
+
+# A release up to 1.3.0 needs image.capabilities=none (see image.capabilities in values.yaml and the guide).
+image:
+  repository: pipeshubai/pipeshub-ai
+  tag: ""
+  pullPolicy: IfNotPresent
+
+preset: aks
+# Fixed count. The app node pool holds these two pods and the one extra pod a rollout starts.
+replicaCount: 2
+podDisruptionBudget:
+  enabled: true
+  maxUnavailable: 1
+  minAvailable: null
+
+resources:
+  requests:
+    cpu: 2
+    memory: 4Gi
+  limits:
+    cpu: 8
+    memory: 8Gi
+
+# The app pods share one ReadWriteMany volume. The class comes from deployment/helm/aks/storageclasses.yaml.
+persistence:
+  enabled: true
+  size: 100Gi
+  accessModes:
+    - ReadWriteMany
+  storageClass: pipeshub-aks-files
+
+nodeSelector:
+  pipeshub/role: app
+# The app holds a shared claim, so the chart's spreadAcrossNodes does not apply; spread the replicas here.
+affinity:
+  podAntiAffinity:
+    preferredDuringSchedulingIgnoredDuringExecution:
+      - weight: 100
+        podAffinityTerm:
+          topologyKey: topology.kubernetes.io/zone
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: pipeshub-ai
+              app.kubernetes.io/instance: pipeshub-ai
+              app.kubernetes.io/component: main
+      - weight: 50
+        podAffinityTerm:
+          topologyKey: kubernetes.io/hostname
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: pipeshub-ai
+              app.kubernetes.io/instance: pipeshub-ai
+              app.kubernetes.io/component: main
+
+# Microsoft Entra Workload ID, only if something in the pod calls Azure APIs with it. It needs both the
+# annotation and the pod label. The app does not use it for file storage or models today.
+# serviceAccount:
+#   annotations:
+#     azure.workload.identity/client-id: "00000000-0000-0000-0000-000000000000"
+# podLabels:
+#   azure.workload.identity/use: "true"
+
+global:
+  storageClass: pipeshub-aks-premium
+  applyStorageClassToStatefulSets: true
+
+config:
+  kvStoreType: redis
+  # Empty follows `hardened`: broker (the DinD sidecar below then runs in the sandbox-broker pod), else docker.
+  sandboxMode: ""
+  sandboxAllowNetwork: false
+  sandboxEgressNetwork: pipeshub_sandbox_egress
+
+sandbox:
+  dind:
+    enabled: true
+    resources:
+      # Requests equal limits: the code sandbox cap is sized from the limits.
+      requests:
+        cpu: "4"
+        memory: 4Gi
+      limits:
+        cpu: "4"
+        memory: 4Gi
+    storage:
+      sizeLimit: 30Gi
+
+messageBroker:
+  type: redis
+
+mongodb:
+  enabled: false
+  builtin:
+    enabled: true
+    cacheSizeGB: 1
+    resources:
+      requests:
+        cpu: "1"
+        memory: 2Gi
+      limits:
+        cpu: "2"
+        memory: 3Gi
+    nodeSelector:
+      pipeshub/role: data
+    tolerations:
+      - key: pipeshub/role
+        operator: Equal
+        value: data
+        effect: NoSchedule
+    topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: topology.kubernetes.io/zone
+        whenUnsatisfiable: DoNotSchedule
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: pipeshub-ai
+            app.kubernetes.io/instance: pipeshub-ai
+            app.kubernetes.io/component: mongodb
+  architecture: replicaset
+  replicaSetName: rs0
+  replicaCount: 3
+  arbiter:
+    enabled: false
+  persistence:
+    size: 50Gi
+    storageClass: pipeshub-aks-premium
+
+redis:
+  enabled: false
+  builtin:
+    enabled: true
+    maxmemory: 2gb
+    maxmemoryPolicy: noeviction
+    resources:
+      requests:
+        cpu: "1"
+        memory: 2Gi
+      limits:
+        cpu: "2"
+        memory: 3Gi
+    persistence:
+      size: 20Gi
+    nodeSelector:
+      pipeshub/role: data
+    tolerations:
+      - key: pipeshub/role
+        operator: Equal
+        value: data
+        effect: NoSchedule
+    topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: topology.kubernetes.io/zone
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: pipeshub-ai
+            app.kubernetes.io/instance: pipeshub-ai
+            app.kubernetes.io/component: redis
+  architecture: replication
+  replica:
+    replicaCount: 1
+  sentinel:
+    enabled: false
+  mode: standalone
+  persistence:
+    storageClass: pipeshub-aks-premium
+
+qdrant:
+  replicaCount: 3
+  orderedStartup: true
+  # Per pod. Search slows sharply once the index outgrows the memory limit; size
+  # it from docs/deployment/vector-db-sizing.md. The chart passes the limit to
+  # the app as QDRANT_MEMORY_LIMIT for the warning on the Services page.
+  resources:
+    requests:
+      cpu: "2"
+      memory: 8Gi
+    limits:
+      cpu: "4"
+      memory: 8Gi
+  persistence:
+    size: 100Gi
+    storageClass: pipeshub-aks-premium
+  env:
+    QDRANT__STORAGE__ON_DISK_PAYLOAD: "true"
+    QDRANT__SERVICE__MAX_REQUEST_SIZE_MB: "64"
+    QDRANT__SERVICE__GRPC_PORT: "6334"
+    QDRANT__SERVICE__HTTP_PORT: "6333"
+    QDRANT__STORAGE__PERFORMANCE__MAX_SEARCH_THREADS: "4"
+    QDRANT__STORAGE__OPTIMIZERS__DEFAULT_SEGMENT_NUMBER: "8"
+    QDRANT__STORAGE__OPTIMIZERS__MEMMAP_THRESHOLD: "10000"
+    QDRANT__STORAGE__WAL__WAL_CAPACITY_MB: "32"
+    QDRANT__CLUSTER__CONSENSUS__MAX_MESSAGE_QUEUE_SIZE: "1000"
+    QDRANT__STORAGE__COLLECTION__REPLICATION_FACTOR: "2"
+    QDRANT__STORAGE__COLLECTION__WRITE_CONSISTENCY_FACTOR: "1"
+  antiAffinity: hard
+  topologySpreadConstraints:
+    - maxSkew: 1
+      topologyKey: topology.kubernetes.io/zone
+      # A soft spread: a disk may be tied to its zone, and a hard spread could then leave a pod Pending.
+      whenUnsatisfiable: ScheduleAnyway
+      labelSelector:
+        matchLabels:
+          app.kubernetes.io/name: pipeshub-ai
+          app.kubernetes.io/instance: pipeshub-ai
+          app.kubernetes.io/component: qdrant
+  nodeSelector:
+    pipeshub/role: data
+  tolerations:
+    - key: pipeshub/role
+      operator: Equal
+      value: data
+      effect: NoSchedule
+
+neo4j:
+  enabled: true
+  replicaCount: 1
+  resources:
+    requests:
+      cpu: "2"
+      memory: 8Gi
+    limits:
+      cpu: "4"
+      memory: 8Gi
+  persistence:
+    size: 100Gi
+    logsSize: 10Gi
+    storageClass: pipeshub-aks-premium
+  env:
+    NEO4J_PLUGINS: '["apoc"]'
+    NEO4J_dbms_security_procedures_unrestricted: "apoc.*"
+    NEO4J_dbms_memory_heap_initial__size: 1g
+    NEO4J_dbms_memory_heap_max__size: 4g
+    NEO4J_dbms_memory_pagecache_size: 2g
+  nodeSelector:
+    pipeshub/role: data
+  tolerations:
+    - key: pipeshub/role
+      operator: Equal
+      value: data
+      effect: NoSchedule
+
+ingress:
+  enabled: false
+
+httpRoute:
+  enabled: true
+  parentRefs:
+    - name: pipeshub-gateway
+      namespace: pipeshub-gateway
+      sectionName: https
+  # hostnames are yours: set them in your own values file.
+  # No request timeout: a streamed answer can run for minutes.
+  timeouts:
+    request: 0s
+
+# One proxy, the Gateway's. It sees the client's address only with externalTrafficPolicy Local (the guide).
+trustProxy: "1"
+
+# Unset `enabled` follows `hardened`. Needs a network policy engine (the guide creates the cluster with Cilium).
+networkPolicy:
+  enabled: null
+  # The Gateway's proxy pods run in the Gateway's namespace. Keep it apart from the release's namespace,
+  # whose default-deny would cut them off.
+  ingressControllers:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: pipeshub-gateway

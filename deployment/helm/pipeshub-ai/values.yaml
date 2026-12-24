@@ -1937,3 +1937,24 @@ postgresExporter:
       memory: 32Mi
     limits:
       memory: 128Mi
+
+# Gateway API routes to the app's Service, for a cluster that routes with a Gateway instead of an Ingress
+# (values-gke.yaml, values-aks.yaml). The Gateway and the HTTPRoute CRD must already exist; the chart creates neither.
+# With ingress.enabled false the app trusts no proxy unless you set trustProxy.
+httpRoute:
+  enabled: false
+  # The Gateway listeners to attach to, e.g. [{name: pipeshub-gateway, sectionName: https}].
+  parentRefs: []
+  # Empty matches every host the listener accepts.
+  hostnames: []
+  # Extra hosts routed to port 8088 (connector OAuth callbacks and webhooks).
+  connectorHostnames: []
+  # Passed to the route rule as is, e.g. {request: 0s} to turn the request timeout off.
+  timeouts: {}
+
+# GKE Gateway policies on the app's Service (CRDs that exist only on GKE). Empty renders none.
+gke:
+  # GCPBackendPolicy spec.default, e.g. {timeoutSec: 86400}.
+  backendPolicy: {}
+  # HealthCheckPolicy spec.default. An HTTP check of the app's readiness path on port 3001 is added unless you set config.
+  healthCheckPolicy: {}
