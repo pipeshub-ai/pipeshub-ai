@@ -4042,6 +4042,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/harness/assembly/test_cache_principal.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/harness/assembly/test_chat.py",
      "level": "unit",
      "markers": []
@@ -5943,6 +5948,11 @@
     },
     {
      "path": "backend/python/tests/unit/harness_core/models/test_c13_04_open_models.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/harness_core/models/test_call_cache_salt.py",
      "level": "unit",
      "markers": []
     },
@@ -17948,6 +17958,16 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/agents/agent_loop/prompt_cache/test_cache_isolation.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/agents/agent_loop/prompt_cache/test_cache_principal.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/agents/agent_loop/prompt_cache/test_g52_date_line_cache.py",
      "level": "unit",
      "markers": []
@@ -18941,6 +18961,11 @@
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_agent_api_toolsets.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/api/routes/test_agent_cache_principal.py",
      "level": "unit",
      "markers": []
     },

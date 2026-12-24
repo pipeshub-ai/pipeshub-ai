@@ -898,6 +898,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/harness/assembly/test_assist1_assistant_environment.py` unit
 - `backend/python/tests/unit/harness/assembly/test_bgui10_task_parts.py` unit
 - `backend/python/tests/unit/harness/assembly/test_bgui11_handback.py` unit
+- `backend/python/tests/unit/harness/assembly/test_cache_principal.py` unit
 - `backend/python/tests/unit/harness/assembly/test_chat.py` unit
 - `backend/python/tests/unit/harness/assembly/test_chat_environment_user.py` unit
 - `backend/python/tests/unit/harness/assembly/test_cjfixb_sub_agent_pool.py` unit
@@ -1273,6 +1274,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/harness_core/models/test_bedrock_converse.py` unit
 - `backend/python/tests/unit/harness_core/models/test_c13_03_model_capabilities.py` unit
 - `backend/python/tests/unit/harness_core/models/test_c13_04_open_models.py` unit
+- `backend/python/tests/unit/harness_core/models/test_call_cache_salt.py` unit
 - `backend/python/tests/unit/harness_core/models/test_families.py` unit
 - `backend/python/tests/unit/harness_core/models/test_flag_off_requests.py` unit
 - `backend/python/tests/unit/harness_core/models/test_image_tool_result_wire.py` unit
@@ -3619,6 +3621,8 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/agents/agent_loop/hooks/test_repo_instructions.py` unit
 - `backend/python/tests/unit/agents/agent_loop/hooks/test_selected_nodes.py` unit
 - `backend/python/tests/unit/agents/agent_loop/hooks/test_tool_blocking_logging.py` unit
+- `backend/python/tests/unit/agents/agent_loop/prompt_cache/test_cache_isolation.py` unit
+- `backend/python/tests/unit/agents/agent_loop/prompt_cache/test_cache_principal.py` unit
 - `backend/python/tests/unit/agents/agent_loop/prompt_cache/test_g52_date_line_cache.py` unit
 - `backend/python/tests/unit/agents/agent_loop/prompt_cache/test_no_tool_call_turn.py` unit
 - `backend/python/tests/unit/agents/agent_loop/prompt_cache/test_prefix_stability.py` unit
@@ -3818,6 +3822,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/api/routes/test_agent.py` unit
 - `backend/python/tests/unit/api/routes/test_agent_acts_as_caller.py` unit
 - `backend/python/tests/unit/api/routes/test_agent_api_toolsets.py` unit
+- `backend/python/tests/unit/api/routes/test_agent_cache_principal.py` unit
 - `backend/python/tests/unit/api/routes/test_agent_capabilities_gate.py` unit
 - `backend/python/tests/unit/api/routes/test_agent_chat_non_streaming.py` unit
 - `backend/python/tests/unit/api/routes/test_agent_chat_route.py` unit
