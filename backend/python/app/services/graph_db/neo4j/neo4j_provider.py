@@ -401,6 +401,7 @@ from app.services.graph_db.neo4j.index_retirement import (
     UnknownFleet,
     allowed_by_fleet,
     drop_retired,
+    still_there,
     without_retired,
 )
 from app.services.graph_db.neo4j.kh_scope import by_id as _cypher_by_id
@@ -2309,13 +2310,6 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         )
 
 
-        # SINGLE: duplicateReconcilePending. The reconcile retry sweep looks for
-        # the few records with it set; unindexed that is a label scan per tick.
-        indexes.append(
-            "CREATE INDEX record_duplicate_reconcile_pending IF NOT EXISTS "
-            "FOR (n:Record) ON (n.duplicateReconcilePending, n.duplicateReconcileDueAt)"
-        )
-
         # SINGLE: indexingStatus (pipeline queries)
         indexes.append(
             "CREATE INDEX record_indexing_status IF NOT EXISTS "
@@ -2574,8 +2568,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             "FOR (n:Message) ON (n.threadId)"
         )
 
-        # COMPOSITE: Record recordType + externalGroupId (for channel-based message queries)
-        # Pattern: MATCH (r:Record {recordType: "MESSAGE", externalGroupId: $channelId})
+        # COMPOSITE: Record recordType + externalGroupId, for the messages of one channel (`get_slack_message_records_in_span`).
+        # Without it that reads every record of the connector.
         indexes.append(
             "CREATE INDEX record_message_channel IF NOT EXISTS "
             "FOR (n:Record) ON (n.recordType, n.externalGroupId)"
@@ -2694,6 +2688,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             # id. Keyed on the flag, not on the free-text reason: the index holds only the parked rows (a record carries a reason of ~250
             # bytes on any failure, and every status change of such a record re-keyed the reason index).
             "CREATE INDEX record_parked_flag IF NOT EXISTS FOR (n:Record) ON (n.connectorId, n.indexingStatus, n.parkedWhileOff, n.id)",
+            # The few records whose duplicate reconcile is pending, read by the retry sweep every minute. Keyed on the flag alone: the sweep
+            # counts a missing due time as due, and an index on both holds no node without one, so Neo4j read every record instead.
+            "CREATE INDEX record_duplicate_reconcile_flag IF NOT EXISTS FOR (n:Record) ON (n.duplicateReconcilePending)",
         ]
 
     async def _await_indexes_online(self, seconds: int = 20) -> None:
@@ -3004,9 +3001,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             retiring = await allowed_by_fleet(self.fleet_verdict, self.logger)
             await self._apply_schema(without_retired(self._generate_performance_indexes(), retiring), "performance indexes")
             await self._apply_schema(self._generate_replacement_indexes(), "replacement indexes")
-            if retiring:        # only a drop needs the replacements online; with nothing to retire the wait would only delay the start
+            # Only a drop needs the replacements online: with no retired index left in the store the wait would only delay the start.
+            if await still_there(self.client, retiring, self.logger):
                 await self._await_indexes_online()
-            await drop_retired(self.client, retiring, self.logger, self.fleet_verdict)
+                await drop_retired(self.client, retiring, self.logger, self.fleet_verdict)
             await self._apply_schema(
                 self._generate_fulltext_indexes(), "full-text indexes", failure_level=logging.DEBUG,
             )
@@ -10979,7 +10977,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
                 hops = clamp_hops(ACCESS_WALK_MAX_DEPTH)
 
-                def reached(hint: str, inherits: str) -> str:
+                # Named apart from the other `reached` calls in the application: the vocabulary scan matches a parameter's callers by name.
+                def pinned_rows(hint: str, inherits: str) -> str:
                     return f"""
                     UNWIND $vrids AS v
                     MATCH (r:Record {{virtualRecordId: v}})
@@ -10998,7 +10997,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     arms.append("AND EXISTS { (r)-[:BELONGS_TO]->(kh_dg:RecordGroup) WHERE kh_dg.id IN $declaredScope }")
                 rows = []
                 for inherits in arms:
-                    rows += await self._execute_hinted(reached(_VRID_COPIES_HINT, inherits), reached("", inherits), pinned, None,
+                    rows += await self._execute_hinted(pinned_rows(_VRID_COPIES_HINT, inherits), pinned_rows("", inherits), pinned, None,
                                                        index=_VRID_COPIES_INDEX, warning=_VRID_COPIES_HINT_WARNING) or []
                 if decide is None:
                     return smallest_per_virtual_id((r["virtualId"], r["recordId"]) for r in rows or [])
