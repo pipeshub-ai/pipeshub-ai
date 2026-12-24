@@ -34,7 +34,7 @@ class _Graph:
         if self.fail:
             raise RuntimeError("graph down")
         return [
-            {"_key": rid, "recordName": f"{rid}.py", "recordType": "FILE", "connectorName": "GITHUB"}
+            {"_key": rid, "recordName": f"{rid}.py", "recordType": "FILE", "connectorName": "GITHUB", "connectorId": "gh-1"}
             for rid in ids if self.known is None or rid in self.known
         ]
 
@@ -50,6 +50,9 @@ Run = Callable[..., Awaitable[dict]]
 
 @pytest.fixture
 def env(monkeypatch: pytest.MonkeyPatch) -> tuple[dict, Run]:
+    from app.models.entities import remember_app_types
+
+    remember_app_types({"gh-1": "GitHub"})      # the records' app, as the store holds it
     graph = _Graph()
     state: dict = {
         "org_id": "org-1", "user_id": "user-1", "graph_provider": graph,

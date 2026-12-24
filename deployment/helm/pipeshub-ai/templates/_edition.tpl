@@ -17,3 +17,21 @@ autoscaling.* values when it is not "true": nothing in the chart reads them.
 */}}
 {{- define "pipeshub-ai.hooks.appAutoscaling" -}}
 {{- end -}}
+
+{{/*
+More entries for the app container's env list, as YAML list items, or "" for none.
+*/}}
+{{- define "pipeshub-ai.hooks.appContainerEnv" -}}
+{{- end -}}
+
+{{/*
+More volumes for the app pod, as YAML list items, or "" for none.
+*/}}
+{{- define "pipeshub-ai.hooks.appVolumes" -}}
+{{- end -}}
+
+{{/*
+More volume mounts for the app container, as YAML list items, or "" for none.
+*/}}
+{{- define "pipeshub-ai.hooks.appVolumeMounts" -}}
+{{- end -}}

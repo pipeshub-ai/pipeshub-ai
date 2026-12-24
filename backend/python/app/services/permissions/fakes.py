@@ -6,7 +6,15 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
 from .errors import ViewerScopesUnavailable
-from .ports import SUBTREE_DEPTH, AppFacts, Principal, ScopeNode, StampApp, StampNode
+from .ports import (
+    CLOSURE_DEPTH,
+    SUBTREE_DEPTH,
+    AppFacts,
+    Principal,
+    ScopeNode,
+    StampApp,
+    StampNode,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -88,10 +96,32 @@ class InMemoryStampGraph:
         self.reads.append(len(ids))
         return {i: self.node_map[i] for i in ids if i in self.node_map} if org_id == self.org_id else {}
 
+    async def closure_step(self, org_id: str, ids: frozenset[str]) -> tuple[dict[str, StampNode], dict[str, StampApp]]:
+        self._check()
+        self.reads.append(len(ids))
+        if org_id != self.org_id:
+            return {}, {}
+        level = [self.node_map[i] for i in ids if i in self.node_map]
+        found = {n.id: n for n in level}
+        for _ in range(CLOSURE_DEPTH):      # the whole ancestry up to the bound, as the stores' one statement
+            level = [self.node_map[i] for n in level for i in (*n.parents, *n.groups) if i in self.node_map and i not in found]
+            if not level:
+                break
+            found.update({n.id: n for n in level})
+        apps = {n.connector_id: self.apps.get(n.connector_id, StampApp("", False, False))
+                for n in found.values() if n.kind == "record" and n.connector_id}
+        return found, apps
+
     async def subtree_vrids(self, org_id: str, ids: Sequence[str]) -> list[str]:
+        return sorted({n.vrid for k in await self._subtree(org_id, ids) if (n := self.node_map[k]).kind == "record" and n.vrid})
+
+    async def subtree_records(self, org_id: str, ids: Sequence[str]) -> list[str]:
+        return sorted(k for k in await self._subtree(org_id, ids) if self.node_map[k].kind == "record")
+
+    async def _subtree(self, org_id: str, ids: Sequence[str]) -> set[str]:
         self._check()
         if org_id != self.org_id:
-            return []
+            return set()
         seen = {i for i in ids if i in self.node_map}
         frontier = list(seen)
         for depth in range(1, SUBTREE_DEPTH + 2):
@@ -101,7 +131,7 @@ class InMemoryStampGraph:
             if depth > SUBTREE_DEPTH:
                 raise ViewerScopesUnavailable("subtree_too_deep")
             seen.update(frontier)
-        return sorted({n.vrid for k in seen if (n := self.node_map[k]).kind == "record" and n.vrid})
+        return seen
 
     async def record_page(self, org_id: str, app_id: str, after: str | None, limit: int) -> list[str]:
         self._check()

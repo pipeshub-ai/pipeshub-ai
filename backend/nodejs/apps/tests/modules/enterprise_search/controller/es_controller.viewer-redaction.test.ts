@@ -81,7 +81,7 @@ const citation = (id: string, recordId: string, content: string) => ({
   _id: id,
   content,
   chunkIndex: 1,
-  metadata: { recordId, recordName: `${recordId}.pdf`, webUrl: `https://x/${recordId}`, orgId: ORG },
+  metadata: { recordId, recordName: `${recordId}.pdf`, connector: 'BOX', webUrl: `https://x/${recordId}`, orgId: ORG },
 })
 
 const answer = () => ({
