@@ -5418,6 +5418,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `deployment/docker-compose/tests/sandbox_plane_smoke.sh` deployment
 - `deployment/docker-compose/tests/sandbox_plane_test.sh` deployment
 - `deployment/docker-compose/tests/store_auth_test.sh` deployment
+- `deployment/docker-compose/tests/store_users_test.sh` deployment
 - `deployment/docker-compose/tests/updater_test.sh` deployment
 - `deployment/docker-compose/tests/upgrade_smoke.sh` deployment
 - `deployment/e2e/app_from_source.sh` e2e-browser
