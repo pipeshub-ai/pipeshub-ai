@@ -266,6 +266,10 @@ class _Rollback(Exception):
 
 
 class PgBase:
+    # Every graph write is checked with this. A provider whose build adds node fields (an App's access settings) names the
+    # validator of its own registry here, as the Neo4j provider's ``validator``; the shared check would refuse those fields.
+    _validator: NodeSchemaValidator = _VALIDATOR
+
     def __init__(self, logger: Logger, db: KernelDB, config_service: Any = None) -> None:  # noqa: ANN401
         self.logger, self._db = logger, db
         from app.services.graph_db.postgres.kg.flush import install as install_kg
@@ -299,7 +303,7 @@ class PgBase:
             merged[key] = {**merged.get(key, {}), **d}
         lacking = {}
         for key, d in merged.items():
-            if missing := _VALIDATOR.validate_node_upsert(collection, d):
+            if missing := self._validator.validate_node_upsert(collection, d):
                 if not isinstance(key, str):
                     raise SchemaValidationError(collection, f"a document without an id lacks required fields {missing}")
                 lacking[key] = missing

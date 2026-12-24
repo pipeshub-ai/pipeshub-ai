@@ -156,8 +156,18 @@ def test_a_stored_schema_from_before_the_facet_rules_still_adapts_and_stays_as_n
 @pytest.mark.parametrize(("field", "value"), [
     ("capabilities", []), ("capabilities", "filterable"), ("valuesChunk", 1.5), ("valuesChunk", "2"),
     ("valuesChunk", True), ("rowOnly", "false"), ("volatile", 1), ("history", None),
+    # an empty or non-list value is malformed: only an absent or null field takes the default
+    ("claimMethods", []), ("claimMethods", ""), ("claimMethods", "connector"), ("aliases", ""), ("aliases", {}),
+    ("hiddenAliases", 0), ("enumValues", ""), ("applicability", {}),
 ])
 def test_a_row_with_a_malformed_field_is_refused_not_defaulted(field: str, value: object) -> None:
     row = {**definition_to_row(_d()), field: value}
     with pytest.raises(CatalogRowError):
         definition_from_row(row)
+
+
+@pytest.mark.parametrize("field", ["claimMethods", "aliases", "hiddenAliases", "enumValues", "applicability"])
+def test_an_absent_or_null_list_field_takes_its_default(field: str) -> None:
+    row = definition_to_row(_d())
+    assert definition_from_row({k: v for k, v in row.items() if k != field}) == _d()
+    assert definition_from_row({**row, field: None}) == _d()

@@ -3,7 +3,10 @@
 Each crafted integration test runs a search whose store serves the container filter, through one of the shapes a source read
 misses: an alias import, a module attribute, a helper module, a conftest fixture, the membership flag set through a constant or
 far from its value, mocked served containers, a declaration only in a comment, a search through an HTTP route, a search in a
-fixture's setup or teardown, a file named ``*_test.py``. Every one fails, each with the guard's own message. The controls pass: a declared test either way, a store that declines, a unit test.
+fixture's setup or teardown, a file named ``*_test.py``, a fixture that turns the switch on. Every one fails, each with the guard's own
+message. The controls pass: a declared test either way (a fixture, setting the constant in the body, which also covers its teardown,
+or a scoped patch), a store that declines, a unit test; and the guard's own read of a test double changes neither its call count
+nor its side-effect list.
 """
 
 from __future__ import annotations
@@ -170,6 +173,16 @@ FLAGGED = {
         async def test_it():
             await search(make())
     """),
+    "fixture_turns_the_switch_on": ("test_fixture_on.py", """
+        import pytest
+        import app.modules.retrieval.retrieval_service as rs
+        from helpers import make, search
+        @pytest.fixture
+        def my_switch(monkeypatch):
+            monkeypatch.setattr(rs, "SEARCH_CONTAINER_FILTER", True)
+        async def test_it(my_switch):
+            await search(make())
+    """),
 }
 PASSING = {
     "declared_on": ("test_declared_on.py", """
@@ -192,6 +205,55 @@ PASSING = {
         from helpers import ServingStandIn, make, search
         async def test_it():
             await search(make(ServingStandIn([{"_key": "a"}])))
+    """),
+    "declared_by_setting_the_constant": ("test_declared_constant.py", """
+        import app.modules.retrieval.retrieval_service as rs
+        from helpers import make, search
+        async def test_it(monkeypatch):
+            monkeypatch.setattr(rs, "SEARCH_CONTAINER_FILTER", False)
+            containers, _a, _u = await search(make())
+            assert containers is None
+    """),
+    "declared_by_a_scoped_patch": ("test_declared_patch.py", """
+        from unittest.mock import patch
+        import app.modules.retrieval.retrieval_service as rs
+        from helpers import make, search
+        async def test_it():
+            with patch.object(rs, "SEARCH_CONTAINER_FILTER", True):
+                containers, _a, _u = await search(make())
+            assert containers is not None
+    """),
+    "declared_in_the_body_covers_teardown": ("test_declared_teardown.py", """
+        import pytest
+        import app.modules.retrieval.retrieval_service as rs
+        from helpers import make, search
+        @pytest.fixture
+        async def searched_after():
+            yield
+            await search(make())
+        async def test_it(searched_after, monkeypatch):
+            monkeypatch.setattr(rs, "SEARCH_CONTAINER_FILTER", False)
+    """),
+    "a_declining_double_is_not_called": ("test_not_awaited.py", """
+        from unittest.mock import AsyncMock, MagicMock
+        from app.services.graph_db.interface.graph_db_provider import AccessibleContainers
+        from helpers import make, search
+        async def test_it():
+            graph = MagicMock()
+            graph.get_accessible_containers = AsyncMock(return_value=AccessibleContainers(fallback_reason="declined"))
+            await search(make(graph))
+            graph.get_accessible_containers.assert_not_awaited()
+    """),
+    "a_side_effect_list_keeps_its_items": ("test_side_effect.py", """
+        from unittest.mock import AsyncMock, MagicMock
+        from app.services.graph_db.interface.graph_db_provider import AccessibleContainers
+        from helpers import make, search
+        async def test_it():
+            graph = MagicMock()
+            graph.get_accessible_containers = AsyncMock(side_effect=[AccessibleContainers(fallback_reason="declined")])
+            await search(make(graph))
+            assert graph.get_accessible_containers.await_count == 0
+            assert (await graph.get_accessible_containers()).fallback_reason == "declined"
     """),
 }
 UNIT = ("test_unit_not_watched.py", """
@@ -275,7 +337,9 @@ def test_retrieval_imported_after_the_default_is_pinned_reads_the_record_scoped_
     with the switch exported, that import still reads the shipped route."""
     import app.modules.retrieval as package
 
-    monkeypatch.setattr(package, "retrieval_service", package.retrieval_service)  # restored with sys.modules below
+    # imported first, so there is a module to put back: run alone, this file may be the first to import it
+    shipped = importlib.import_module("app.modules.retrieval.retrieval_service")
+    monkeypatch.setattr(package, "retrieval_service", shipped)  # restored with sys.modules below
     monkeypatch.delitem(sys.modules, "app.modules.retrieval.retrieval_service")
     monkeypatch.setenv("SEARCH_CONTAINER_FILTER", "on")
 

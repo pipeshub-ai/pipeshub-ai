@@ -33,6 +33,7 @@ NOT_A_LOCK = CollectionMissing(
 def _provider(error: Exception) -> ArangoHTTPProvider:
     provider = ArangoHTTPProvider(logging.getLogger("purge-locks-test"), MagicMock())
     provider.http_client = MagicMock()
+    provider.__dict__["_deletion_log_ready"] = True
     provider.http_client.begin_transaction = AsyncMock(side_effect=error)
     provider._get_all_edge_collections = AsyncMock(return_value=["recordRelations", "belongsTo"])
     return provider
