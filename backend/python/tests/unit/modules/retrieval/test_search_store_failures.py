@@ -159,6 +159,7 @@ async def test_with_the_record_scoped_default_a_filter_too_large_says_so_and_nam
     assert (result["status"], result["status_code"]) == (Status.RECORD_SCOPE_TOO_LARGE.value, 422)
     assert result["message"] == RECORD_SCOPE_TOO_LARGE_MESSAGE
     assert "SEARCH_CONTAINER_FILTER=on" in result["message"]
+    assert "Narrow it" in result["message"]
     assert result["searchResults"] == []
     line = logged_line(caplog.records, logging.WARNING, "search.filter_too_large")
     assert (line.store, line.values, line.cap) == ("OpenSearch", 250_000, 200_000)

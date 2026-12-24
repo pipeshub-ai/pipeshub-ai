@@ -608,9 +608,9 @@ SEARCH_INDEX_UNREACHABLE_MESSAGE = (
 FILTER_TOO_LARGE_MESSAGE = (
     "This search covers too many records to filter at once. Narrow it: choose fewer sources or add a filter."
 )
-# The same refusal on the record-scoped path, whose filter lists every record the user can open (SEARCH_CONTAINER_FILTER).
+# The same refusal on the record-scoped path, whose filter lists every record in the search's scope (SEARCH_CONTAINER_FILTER).
 RECORD_SCOPE_TOO_LARGE_MESSAGE = (
-    "You can open more records than this search index takes in one record-scoped search, so nothing was searched. "
+    "This search covers more records than the search index takes in one record-scoped search, so no results are shown. "
     "Narrow it (choose fewer sources or add a filter), or ask an admin to set SEARCH_CONTAINER_FILTER=on."
 )
 EMBEDDER_MISMATCH_MESSAGE = (

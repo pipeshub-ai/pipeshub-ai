@@ -14,8 +14,10 @@ class Status(Enum):
     PERMISSION_CHECK_UNAVAILABLE = "permission_check_unavailable"
     # A filter the search cannot run as given: malformed, or matching too many records.
     INVALID_FILTER = "invalid_filter"
-    # The record-scoped search lists every record the user can open, and the vector store takes fewer values in one
-    # search (OpenSearch: 200,000). Nothing was searched; an admin can set SEARCH_CONTAINER_FILTER=on.
+    # The record-scoped search's filter lists every record in its scope (what the user can open, narrowed by the sources
+    # or filters it names), and the vector store takes fewer values in one search (OpenSearch: 200,000). No results are
+    # returned (another collection may already have been searched); narrow the search, or an admin can set
+    # SEARCH_CONTAINER_FILTER=on.
     RECORD_SCOPE_TOO_LARGE = "record_scope_too_large"
     # The vector store timed out or could not be reached, after a retry. Not
     # EMPTY_RESPONSE: nothing was searched, so nothing is known to be missing.

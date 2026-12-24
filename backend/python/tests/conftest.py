@@ -758,9 +758,17 @@ def _search_route_is_the_shipped_default(monkeypatch: pytest.MonkeyPatch) -> Non
     """``SEARCH_CONTAINER_FILTER`` is read once at import, from the shell that started pytest. Every test starts on the
     shipped record-scoped route whatever that shell exported, so a developer with the switch on sees the same results as
     CI; ``container_filter_on`` (requested after this runs) turns the container route on."""
+    pin_shipped_search_route(monkeypatch)
+
+
+def pin_shipped_search_route(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Patches the constant when retrieval is imported; otherwise unsets the variable, so a test that imports it later
+    (in its body or a fixture, in a narrow selection) still reads the record-scoped route."""
     module = sys.modules.get("app.modules.retrieval.retrieval_service")
     if module is not None:
         monkeypatch.setattr(module, "SEARCH_CONTAINER_FILTER", False)
+    else:
+        monkeypatch.delenv("SEARCH_CONTAINER_FILTER", raising=False)
 
 
 @pytest.fixture
