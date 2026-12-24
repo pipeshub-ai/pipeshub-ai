@@ -214,7 +214,7 @@ def test_every_compose_file_is_classified() -> None:
     assert on_disk == set(SHIPPED) | set(NOT_SHIPPED), "classify the new Compose file in SHIPPED or NOT_SHIPPED"
 
 
-def _merged(definition: Any, change: Any) -> Any:
+def _merged(definition: object, change: object) -> object:
     """``change`` laid over ``definition``, as far as the baseline cares: lists add up, mappings merge, a reset removes."""
     if isinstance(definition, dict) and isinstance(change, dict):
         out = {**definition, **{k: _merged(definition.get(k), v) for k, v in change.items()}}

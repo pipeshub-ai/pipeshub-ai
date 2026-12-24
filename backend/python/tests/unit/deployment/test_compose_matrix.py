@@ -437,8 +437,8 @@ def test_the_log_driver_docs_name_the_services_it_does_not_reach(path: Path) -> 
         if file.name.startswith(("docker-compose.build", "docker-compose.dev")):
             continue
         for name, svc in (yaml.load(file.read_text(encoding="utf-8"), Loader=_Tags).get("services") or {}).items():
-            svc = svc or {}
-            services[name] = services.get(name, False) or "${LOG_DRIVER" in str((svc.get("logging") or {}).get("driver"))
+            logging = (svc or {}).get("logging") or {}
+            services[name] = services.get(name, False) or "${LOG_DRIVER" in str(logging.get("driver"))
     text = path.read_text(encoding="utf-8")
     paragraph = next(p for p in re.split(r"\n\s*\n|\n#\s*\n", text) if "LOG_DRIVER" in p and "log driver of" in p)
     unnamed = [n for n, reached in services.items() if not reached and n not in paragraph]
