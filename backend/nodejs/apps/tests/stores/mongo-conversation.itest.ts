@@ -22,6 +22,9 @@ import { inMongoDurableTransaction } from '../../src/libs/repositories/agent-har
 import type { Tx } from '../../src/libs/repositories/uow';
 import { MongoConversationRepository, UNLINK_BATCH } from '../../src/libs/repositories/conversation/mongo';
 import { describeConversationContract } from './contract/conversation.contract';
+import { describeCitationVerificationContract } from './contract/citation-verification.contract';
+import { MongoCitationVerificationStore } from '../../src/libs/repositories/citation-verification/mongo';
+import { CitationVerificationModel } from '../../src/modules/enterprise_search/schema/citation.verification.schema';
 import { planOf, readsOf, seedProjectWorld, type ProjectWorld } from './project-sections-world';
 import { Logger } from '../../src/libs/services/logger.service';
 import {
@@ -31,9 +34,13 @@ import {
   forgetMissingIndexWarnings,
 } from '../../src/libs/repositories/conversation/list/mongo-hints';
 import { describeConversationChangeContract } from './contract/conversation-changes.contract';
+import { describeChatRecordsContract } from './contract/chat-records.contract';
 import { describePartRegistryContract } from '../modules/agent-harness/support/part-registry-contract';
 import { describeMemoryPartsContract, type MemoryPartsFixture } from './contract/memory-parts.contract';
 import { MongoPartRegistry } from '../../src/libs/repositories/agent-harness/memory-parts/mongo';
+import { AgentMemoryPartHolderModel } from '../../src/libs/repositories/agent-harness/memory-parts/schema/memory-parts.schema';
+import { registrationOf } from '../../src/modules/agent-harness/domain/memory-parts';
+import { makeOrgContext, runWithOrgContext } from '../../src/libs/context/orgContext';
 import { OutboxEvent } from '../../src/libs/repositories/outbox/schema/outbox.schema';
 import { copySessionUpToMessage } from '../../src/modules/enterprise_search/utils/fork-conversation';
 import { setMessageFields } from '../../src/libs/repositories/conversation/row-writer/mongo';
@@ -78,6 +85,25 @@ describe('MongoConversationRepository against a real MongoDB', function () {
 
   // Each call runs as a request of its org does, as on PostgreSQL: methods that name no org act for the bound one.
   const ledger = new OrgLedger();
+  describeChatRecordsContract({
+    repo: scoped(new MongoConversationRepository(), ledger, CONVERSATION_ORG_ARGS),
+    newId: () => new mongoose.Types.ObjectId().toHexString(),
+  });
+
+  describe('citation verification contract (CIT-03)', () => {
+    describeCitationVerificationContract({
+      store: new MongoCitationVerificationStore(),
+      newOrg: () => new mongoose.Types.ObjectId().toHexString(),
+      countRows: (orgId) => CitationVerificationModel.countDocuments({ orgId }),
+      plantRow: async (orgId, citationId, asOrg) => {
+        await CitationVerificationModel.collection.insertOne({
+          _id: `${orgId}:${citationId}`, orgId: asOrg, citationId, status: 'verified', lastVerifiedAt: null, verifiedRevision: null,
+          checks: [], policy: { mode: 'on_event', maxAgeMs: null }, lastAttemptAt: null, lastAttemptStatus: null, version: 1,
+        } as never);
+      },
+    });
+  });
+
   describeConversationContract({
     repo: scoped(new MongoConversationRepository(), ledger, CONVERSATION_ORG_ARGS),
     unbound: new MongoConversationRepository(),
@@ -246,6 +272,38 @@ describe('MongoConversationRepository against a real MongoDB', function () {
   };
   describeMemoryPartsContract(partsFixture);
   describePartRegistryContract(partsFixture);
+
+  it('without transactions, a put that writes back a lost holder\'s content between the repair\'s check and its delete keeps the holder', async () => {
+    const registry = new MongoPartRegistry();
+    const org = new mongoose.Types.ObjectId().toHexString();
+    const registration = registrationOf(
+      's1',
+      'author',
+      { messageId: 'm1', messageType: 'user_query', content: 'restored meanwhile', createdAt: 1_000 },
+      { contentRev: 0, suspended: false, projectId: null, agentKey: null },
+    )!;
+    const before = process.env.REPLICA_SET_AVAILABLE;
+    process.env.REPLICA_SET_AVAILABLE = 'false';
+    try {
+      await runWithOrgContext(makeOrgContext({ orgId: org, userId: org, kind: 'user', source: 'jwt' }), async () => {
+        await registry.putHolders(org, [registration]);
+        await partsFixture.dropContentRow!(org, registration.part.contentKey);
+        // The put runs just before the repair's delete: after the repair found the content gone.
+        const deleteMany = AgentMemoryPartHolderModel.deleteMany.bind(AgentMemoryPartHolderModel);
+        const raced = sinon.stub(AgentMemoryPartHolderModel, 'deleteMany').callsFake(((filter: never) => {
+          raced.restore();
+          return registry.putHolders(org, [registration]).then(() => deleteMany(filter));
+        }) as never);
+        await registry.repairOrphans(org);
+        expect(await registry.counts(org)).to.deep.equal({ parts: 1, holders: 1 });
+        expect(await registry.holdersOfSession(org, 's1')).to.have.length(1);
+      });
+    } finally {
+      sinon.restore();
+      if (before === undefined) delete process.env.REPLICA_SET_AVAILABLE;
+      else process.env.REPLICA_SET_AVAILABLE = before;
+    }
+  });
 
   it("the audience descriptor names an edition's team share rows, and a row with neither a person nor a team names nobody", async () => {
     const repo = new MongoConversationRepository();

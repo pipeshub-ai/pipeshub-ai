@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import logging
 import os
 import re
-import threading
 from dataclasses import dataclass, field
 from typing import Literal
-from urllib.parse import parse_qs, urlsplit, urlunsplit
+from urllib.parse import urlsplit, urlunsplit
 
+from app.core.db import tls
 from app.core.db.errors import DbConfigError
 
 Pooler = Literal["pgbouncer_txn", "none", "azure_pgbouncer", "pgbouncer_session"]
@@ -17,36 +16,11 @@ _POOLERS = ("pgbouncer_txn", "none", "azure_pgbouncer", "pgbouncer_session")
 _SERVICE = re.compile(r"[a-z][a-z0-9_]{0,30}")
 
 
-_LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
-_PLAINTEXT_MODES = ("disable", "allow", "prefer")
-# Callers rebuild configs on every use; without this the same warning repeats many times per process.
-_PLAINTEXT_WARNED: set[tuple[str, str, str]] = set()
-_PLAINTEXT_WARNED_LOCK = threading.Lock()
-
-
-def warn_if_plaintext_remote(var: str, url: str) -> None:
-    """Warn once per process per (variable, host, sslmode) when a non-local PostgreSQL URL may connect without TLS.
-
-    Names the variable, never the URL.
-    """
-    try:
-        parts = urlsplit(url)
-        host = (parts.hostname or "").lower()
-        query = parse_qs(parts.query)
-    except ValueError:
-        return
-    host = (query.get("host") or [host])[0]
-    if not host or host.startswith("/") or host in _LOCAL_HOSTS:
-        return
-    sslmode = (query.get("sslmode") or ["prefer"])[0]
-    if sslmode in _PLAINTEXT_MODES:
-        with _PLAINTEXT_WARNED_LOCK:
-            if (var, host, sslmode) in _PLAINTEXT_WARNED:
-                return
-            _PLAINTEXT_WARNED.add((var, host, sslmode))
-        logging.getLogger(__name__).warning(
-            "%s points at a non-local PostgreSQL host without TLS; add ?sslmode=verify-full (at least require)", var
-        )
+# How much longer than the class's statement budget the client waits for any reply. The server ends a statement at its
+# statement_timeout and answers; no reply by then plus this means the server or the path to it is gone (a connection that
+# went silent). Above the in-unit raises of statement_timeout: kg samples raise query units to 10 s (kg/net.py compare,
+# kg/hierarchy.py SAMPLE_WALK); a raise past the class budget plus this would be cut as a lost connection.
+REPLY_SLACK_MS = 10_000
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,6 +28,11 @@ class TimeoutClass:
     statement_ms: int
     lock_ms: int
     work_mem_kb: int | None = None
+
+    @property
+    def reply_ms(self) -> int:
+        """The longest the client waits for a reply on a connection of this class (asyncpg ``command_timeout``)."""
+        return self.statement_ms + REPLY_SLACK_MS
 
 
 # Defaults by service class. An org limit can lower them, never raise them.
@@ -75,7 +54,9 @@ class DbConfig:
     pooler: Pooler = "pgbouncer_txn"
     pool_max: int = 10
     jobs_pool_max: int = 3
-    pool_idle_seconds: float = 300.0  # an idle connection older than this is closed (asyncpg's own default)
+    # Under the 4-minute idle timeout of cloud load balancers: an idle connection above pool_min is closed after this, and one at the
+    # floor is pinged before a unit uses it (pool.went_silent). 0 turns off both.
+    pool_idle_seconds: float = 180.0
     pool_min: int = 1  # connections a pool keeps open when idle; 0 lets an idle process hold none
     strict: bool = True
     fence: bool = True  # write UoWs assert the deployment-profile epoch read at start
@@ -112,7 +93,7 @@ class DbConfig:
     def from_env(cls, service: str) -> DbConfig:
         env = os.environ
         for var in ("PG_CORE_URL", "PG_JOBS_URL"):
-            warn_if_plaintext_remote(var, env.get(var, ""))
+            tls.note_plaintext(var, env.get(var, ""))
         return cls(
             service=service,
             dsn=env.get("PG_CORE_URL", ""),
@@ -122,7 +103,7 @@ class DbConfig:
             strict=env.get("PG_STRICT", "true").strip().lower() not in ("0", "false", "no"),
             pool_max=int(env.get("PG_POOL_MAX") or 10),
             jobs_pool_max=int(env.get("PG_JOBS_POOL_MAX") or 3),
-            pool_idle_seconds=float(env.get("PG_POOL_IDLE_SECONDS") or 300),
+            pool_idle_seconds=float(env.get("PG_POOL_IDLE_SECONDS") or 180),
             pool_min=int(env.get("PG_POOL_MIN") or 1),
         )
 

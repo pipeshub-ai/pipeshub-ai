@@ -57,6 +57,7 @@
       "emptyDescriptionCanCreate": "您建立或可使用的代理會顯示在這裡。若要建立，請選取「新增代理」。",
       "searchPlaceholder": "搜尋代理…",
       "searchLabel": "搜尋代理",
+      "awaitingConfirmation": "等待管理員確認其工具的服務帳號代理：",
       "closeSearch": "關閉搜尋",
       "noSearchMatchesTitle": "沒有符合搜尋條件的代理",
       "noSearchMatchesDescription": "請嘗試其他搜尋字詞。"
@@ -993,6 +994,7 @@
       "collectionExists": "你已有名為「{{name}}」的集合。請換一個名稱。"
     },
     "sourcesNotReady": "部分來源仍在準備中，尚未列出（{{count}}）。請稍後再試。",
+    "fewerThanOverview": "此清單比連接器顯示的數量少，因為有些記錄位於您的帳戶無法開啟的位置。",
     "sourcePreparing": "正在準備此來源… 其中的項目稍後將顯示在這裡。",
     "selectionActionsNotice": "優先索引",
     "selectionActionsNoticeEnterprise": "選擇先為哪些已選項目建立索引屬於企業版。",
@@ -2035,6 +2037,7 @@
       "downloadFile": "下載 {{name}}"
     },
     "deleteChatArtifactsNote": "助理在此聊天中建立的檔案也會一併刪除。",
+    "sourcesSettingUp": "仍在設定中：{{sources}}。回答可能尚未包含這些來源中的全部內容。",
     "noResultsFor": "找不到「{{query}}」的結果",
     "matchedByName": "依名稱符合",
     "contentNotIndexedYet": "內容尚未索引",
@@ -2806,13 +2809,13 @@
           "included": "包含",
           "notIncluded": "不包含",
           "communityHas": {
-            "permissionSync": "需要授權金鑰後，經過 21 天寬限期，僅限各連接器的建立者使用",
+            "permissionSync": "僅限各連接器的建立者使用",
             "samlSso": "密碼、電子郵件一次性驗證碼、Google 和 Microsoft",
             "scim": "手動管理使用者",
             "collaborativeChat": "共用聊天供閱讀",
             "groups": "團隊",
             "oidc": "Google 和 Microsoft",
-            "personalConnectors": "需要授權金鑰後，經過 21 天寬限期，每個應用程式最多 5 人"
+            "personalConnectors": "每個應用程式最多 5 人"
           }
         },
         "faq": {
@@ -3347,6 +3350,8 @@
         "indexingRoleDescription": "在索引期間用於文件摘要、分類與資料擷取的模型。指派較小、具成本效益的模型以降低成本。",
         "indexingRoleAssigned": "索引使用 {{model}}",
         "indexingRoleFallback": "未設定——將改用您的查詢模型。",
+        "noImageReader": "沒有已設定的模型能讀取影像，因此不會有模型描述圖片，也不會有模型讀取掃描頁面和影像檔案。請新增一個開啟多模態的模型，並將其設為索引模型。",
+        "imageReaderOther": "由於索引模型無法讀取影像，影像和掃描頁面由 {{model}} 讀取。",
         "requiredHint": "請先選擇索引模型的運作方式，才能繼續。",
         "useDefaultModel": "與查詢模型相同",
         "selectModel": "選取模型",
@@ -4511,6 +4516,8 @@
         "confirming": "正在停用..."
       },
       "disabledSearchNotice": "此連接器中的記錄仍可搜尋，存取權限維持停用時的狀態。在 {{source}} 中對共用設定所做的變更，在重新啟用之前不會同步到 PipesHub。若要移除這些記錄，請刪除該連接器。",
+      "disabledHiddenNotice": "在您重新啟用此連接器之前，其記錄將從搜尋、聊天、Knowledge Hub 和 API 中隱藏。不會刪除任何內容。",
+      "disabledForSaveHiddenNotice": "儲存期間，此連接器的記錄在 30 分鐘內仍可搜尋。如果之後仍處於關閉狀態，在您重新啟用之前，其記錄將從搜尋、聊天、Knowledge Hub 和 API 中隱藏。不會刪除任何內容。",
       "fullSync": {
         "disabledTooltip": "請先停止進行中的同步，再開始完整同步"
       },
@@ -4740,6 +4747,8 @@
           "pruned": "已移除 {{count}} 個已不在網站上的頁面",
           "sitemapUrls": "在網站地圖中找到 {{count}} 個",
           "resumed": "已繼續未完成的同步",
+          "versionTimesPending": "版本日期：{{count, number}} 個待讀取",
+          "versionTimesEta": "版本日期：{{count, number}} 個待讀取，預計還需約 {{days, number(style: unit; unit: day; unitDisplay: long)}}",
           "lastSyncedWithOutcome": "{{time}}（{{outcome}}）"
         }
       },
@@ -4761,7 +4770,22 @@
         "syncInterval": "同步間隔",
         "syncIntervalHelper": "設定 {{name}} 資料的重新整理頻率",
         "removeInstance": "移除連接器執行個體",
-        "removeInstanceDescription": "永久移除此連接器執行個體並停止同步其資料。此操作無法復原。"
+        "removeInstanceDescription": "永久移除此連接器執行個體並停止同步其資料。此操作無法復原。",
+        "recordsWhenOff": {
+          "title": "此連接器關閉時",
+          "label": "此連接器關閉期間其記錄的處理方式",
+          "intro": "選擇此連接器關閉期間，使用者仍能從中找到哪些內容。",
+          "keep": {
+            "label": "保持記錄可搜尋",
+            "description": "記錄仍保留在搜尋、聊天和 Knowledge Hub 中，存取權限與關閉連接器時相同。在您重新啟用之前，{{source}} 中的共用變更不會同步到 PipesHub。"
+          },
+          "hide": {
+            "label": "隱藏記錄",
+            "description": "關閉連接器後，其記錄會立即隱藏。如果 {{source}} 不再接受連接器的登入，記錄會在 24 小時內保持可搜尋，之後隱藏，直到有人重新登入。僅為儲存設定變更而關閉時，記錄在 30 分鐘後才會隱藏。不會刪除任何內容，重新啟用後記錄會再次顯示。"
+          },
+          "adminOnly": "團隊連接器只有管理員可以變更此設定。",
+          "saveError": "無法儲存此設定。請再試一次。"
+        }
       },
       "instanceCard": {
         "recordsSelected": "已選取的記錄",
@@ -5096,6 +5120,177 @@
             "message_exclude": "此連接器同步的資料夾中沒有與 {{values}} 相符的，因此它不會排除任何內容。請檢查 Folders 篩選器中的拼寫。",
             "title_several_exclude": "{{count}} 個資料夾模式未比對到任何內容",
             "message_several_exclude": "此連接器同步的資料夾中沒有與 {{values}} 相符的，因此它們不會排除任何內容。請檢查 Folders 篩選器中的拼寫。"
+          }
+        }
+      },
+      "progress": {
+        "label": "狀態",
+        "removing": "正在移除此連接器…",
+        "off": "已關閉。不會同步任何內容。",
+        "queued": "正在等待空出的同步名額",
+        "notSyncedYet": "尚未同步",
+        "noSyncRecorded": "可搜尋 · 歷史紀錄將從下次同步開始",
+        "upToDate": "已是最新",
+        "upToDateAgo": "已是最新 · 同步於 {{time}}",
+        "withFailures": "{{base}} · {{n, number}} 個項目無法建立索引",
+        "lastFailed": "上次同步失敗：{{reason}}",
+        "skipped": "已略過上次同步：桌面應用程式未連線",
+        "stopped": "上次同步在完成前已停止",
+        "partial": "上次同步已完成，但未涵蓋全部內容",
+        "stoppedAfterFailure": "上次同步已停止。再上一次同步失敗：{{reason}}",
+        "approximate": "此次同步規模過大，無法準確統計每個項目，因此不顯示數量。",
+        "viewRecords": "檢視記錄",
+        "run": {
+          "starting": "開始從 {{source}} 讀取",
+          "people": "正在從 {{source}} 讀取人員和群組",
+          "containers": "正在尋找 {{source}} 中要讀取的內容 · 目前位置數：{{containers, number}}",
+          "content": "正在從 {{source}} 讀取 · 已找到 {{found, number}} 個 · {{changed, number}} 個新增或變更",
+          "finishing": "即將完成：正在移除 {{source}} 中已不存在的內容",
+          "units": "正在從 {{source}} 讀取 · {{unitName}}：{{done, number}} / {{total, number}} · 已找到 {{found, number}} 個",
+          "ofTotal": "正在從 {{source}} 讀取 · {{found, number}} / {{total, number}}",
+          "throttled": "已暫停：{{source}} 要求我們放慢速度 · 預計 {{time}} 繼續",
+          "stalled": "已有 {{n, number}} 分鐘沒有進度。來源可能速度較慢或無法連線。"
+        },
+        "indexing": {
+          "left": "正在處理以供搜尋 · 剩餘 {{n, number}} 個",
+          "leftWithEta": "正在處理以供搜尋 · 剩餘 {{n, number}} 個 · {{eta}}",
+          "inLine": "{{n, number}} 個項目正在等待處理以供搜尋。目前沒有項目正在索引。",
+          "inLineHelp": "索引工作由多個連接器共用，因此這些項目可能正在等待其他工作完成。"
+        },
+        "eta": {
+          "underMinute": "不到一分鐘",
+          "minutes": "約 {{n, number}} 分鐘",
+          "hours": "約 {{n, number}} 小時",
+          "longer": "數小時",
+          "unknown": "尚無估算"
+        },
+        "duration": {
+          "underMinute": "不到一分鐘",
+          "minutes": "{{n, number}} 分鐘"
+        },
+        "stage": {
+          "reading": "從 {{source}} 讀取"
+        },
+        "count": {
+          "found": "已找到",
+          "changed": "新增或變更",
+          "unchanged": "未變更",
+          "removed": "已移除",
+          "filtered": "被篩選條件排除",
+          "failed": "無法建立索引"
+        },
+        "units": {
+          "user": "人員",
+          "mailbox": "信箱",
+          "drive": "磁碟機",
+          "site": "網站",
+          "bucket": "儲存貯體",
+          "share": "共用",
+          "channel": "頻道",
+          "space": "空間",
+          "project": "專案",
+          "repository": "存放庫",
+          "table": "資料表",
+          "feed": "動態饋送",
+          "page": "頁面",
+          "container": "容器",
+          "folder": "資料夾",
+          "item": "項目"
+        },
+        "attention": {
+          "title": "需要處理"
+        },
+        "records": {
+          "title": "記錄",
+          "viewAll": "檢視所有記錄",
+          "searchable": "可搜尋",
+          "ofTotal": "共 {{total, number}} 筆記錄",
+          "indexing": "正在建立索引",
+          "notIndexed": "未建立索引",
+          "byType": "依類型",
+          "showDetails": "顯示詳細資料",
+          "hideDetails": "隱藏詳細資料"
+        },
+        "actions": {
+          "syncNow": "立即同步",
+          "reindexFailed": "重新為失敗的記錄建立索引（{{n, number}}）",
+          "manualIndex": "手動建立索引（{{n, number}}）"
+        },
+        "list": {
+          "showAll": "顯示全部 {{n, number}} 項",
+          "showFewer": "收合"
+        },
+        "notIndexed": {
+          "title": "未建立索引（因設定或內容本身）"
+        },
+        "status": {
+          "FAILED": "無法建立索引",
+          "ENABLE_MULTIMODAL_MODELS": "需要能讀取圖片的 AI 模型",
+          "AUTO_INDEX_OFF": "僅限手動索引",
+          "FILE_TYPE_NOT_SUPPORTED": "不支援的檔案類型",
+          "EMPTY": "空白",
+          "SKIPPED": "已略過",
+          "PAUSED": "已暫停",
+          "PASSWORD_PROTECTED": "受密碼保護"
+        },
+        "history": {
+          "title": "最近同步",
+          "full": "完整同步",
+          "quick": "同步",
+          "line": "{{kind}} · {{trigger}} · {{time}}",
+          "counts": "已找到 {{found, number}} 個 · {{changed, number}} 個新增或變更",
+          "removed": "已移除 {{removed, number}} 個"
+        },
+        "trigger": {
+          "manual": "手動啟動",
+          "schedule": "依排程",
+          "enable": "連接器已開啟",
+          "startup": "重新啟動後",
+          "resume": "重新啟動後繼續",
+          "follow_up": "在另一次同步執行期間要求",
+          "unknown": "已啟動"
+        },
+        "error": {
+          "detail": "詳細資料：{{detail}}",
+          "auth": {
+            "title": "{{source}} 拒絕了登入",
+            "action": "請在此連接器的設定中重新連結帳戶。如果仍然失敗，可能需要管理員核准該應用程式或其權限。"
+          },
+          "permission": {
+            "title": "PipesHub 無法存取 {{source}} 的部分內容",
+            "action": "請為已連結的帳戶授予存取權，使其能存取此連接器需要讀取的內容，然後重新同步。"
+          },
+          "rate_limit": {
+            "title": "{{source}} 限制了我們的讀取速度",
+            "action": "目前不需要任何操作：下次同步會繼續進行。如果這種情況經常發生，請降低同步頻率。"
+          },
+          "network": {
+            "title": "無法連線到 {{source}}",
+            "action": "請檢查執行 PipesHub 的環境能否連線到 {{source}}，然後重新同步。"
+          },
+          "source_unavailable": {
+            "title": "{{source}} 本身發生問題",
+            "action": "這通常是暫時性的。請過幾分鐘後重新同步。"
+          },
+          "not_found": {
+            "title": "此連接器讀取的部分內容在 {{source}} 中已不存在",
+            "action": "請檢查連接器的設定：所選的資料夾、網站或專案可能已被移除或重新命名。"
+          },
+          "config": {
+            "title": "連接器的設定需要處理",
+            "action": "請開啟連接器的設定，檢查位址和選項，然後重新同步。"
+          },
+          "incomplete": {
+            "title": "無法讀取 {{source}} 的部分內容",
+            "action": "其餘內容皆已同步。下次同步會重新嘗試缺少的部分。"
+          },
+          "interrupted": {
+            "title": "PipesHub 在同步期間重新啟動",
+            "action": "同步會自動重新執行：在下一次排程時間執行；如果是完整同步，則會立即執行。"
+          },
+          "unknown": {
+            "title": "發生問題",
+            "action": "請重新同步。如果仍然失敗，請檢查連接器的設定或聯絡管理員。"
           }
         }
       },
@@ -5478,6 +5673,7 @@
           "personal": "每人使用自己的憑證",
           "personalHint": "每個人用自己的憑證登入，只取得這些憑證擁有的權限。",
           "shared": "所有人共用一個憑證",
+          "sharedPeopleNotice": "透過任何代理使用此伺服器的每個人，都能看到此憑證所屬帳號可見的內容，包括其人員和群組清單。",
           "sharedHint": "你在下方新增一次。所有人都以它的權限操作。"
         },
         "advanced": "進階",
@@ -7018,7 +7214,6 @@
       },
       "on": "開啟",
       "off": "關閉",
-      "notEnforced": "此版本暫不要求授權金鑰，因此權限同步維持開啟。SAML 登入需要包含此功能的金鑰。",
       "installTitle": "安裝授權金鑰",
       "installDescription": "貼上授權金鑰檔案的內容，或上傳該檔案。目前使用的金鑰顯示在本頁的狀態中。",
       "keyLabel": "授權金鑰",
@@ -7087,7 +7282,9 @@
         "pastDue": "上次付款失敗。請在「管理訂閱」中更新信用卡以保留授權。",
         "revoked": "此訂閱已被撤銷。這裡的金鑰在到期前仍可使用，之後在其寬限期內仍可使用。",
         "changeSeats": "變更席位",
-        "seatsChanged": "席位已變更。新金鑰已安裝。",
+        "seatsChanged": "席位已變更。",
+        "seatsGoDown": "將於 {{date}} 減少到 {{seats}} 位使用者。在此之前，您已付費的席位維持不變。",
+        "seatsHint": "增加使用者：立即收取剩餘週期的差額。減少使用者：從下次續訂起生效，不退款，也不折抵後續帳單。",
         "manageSubscription": "管理訂閱",
         "subscriptionLoadFailed": "無法讀取訂閱。這裡的金鑰仍可使用；請稍後再試。",
         "errors": {
@@ -7445,6 +7642,13 @@
     "reconnectOAuth": "重新連接",
     "reauthenticateCta": "重新驗證",
     "agentCredentialScopeCallout": "這些憑證是為代理儲存的，而非個別使用者。此工具組執行時，所有使用此代理的人都會共用這些憑證。",
+    "agentCredentialPersonalSignInWarning": "如果使用某個人自己的帳號登入，所有使用此代理的人都能讀取該帳號可讀取的內容，包括私人頻道和私訊。在服務提供時，請使用應用程式或機器人憑證。",
+    "agentPeopleListsNotice": "列出人員、成員、群組或存取要求的工具不會隨動作一起加入。所有使用此代理的人都會以所連接帳號的身分看到這些清單，因此僅在確有需要時逐一加入。",
+    "agentToolsConfirmWaitingAdmin": "尚無管理員確認此代理的工具，因此其列出人員的工具已暫停。請檢查其工具和憑證，然後確認。",
+    "agentToolsConfirmWaitingMember": "尚無管理員確認此代理的工具，因此其列出人員的工具將暫停，直到管理員確認。",
+    "agentToolsConfirmButton": "確認工具",
+    "agentToolsConfirmed": "工具已確認",
+    "agentToolsConfirmFailed": "無法確認工具",
     "agentCredentialsFieldsHeading": "代理憑證",
     "credentialUpdateHint": "代理已通過驗證。輸入新的值並儲存即可更新已儲存的憑證。",
     "availableToolsHeading": "可用工具（{{count}}）",
@@ -7793,6 +7997,10 @@
       "version": "版本",
       "createdAt": "建立時間",
       "updatedAt": "更新時間",
+      "versionDate": "版本日期",
+      "documentDate": "文件日期",
+      "statedByUser": "由使用者指定",
+      "statedByApp": "由應用程式指定",
       "collection": "集合",
       "permissions": "權限",
       "noPermissions": "尚未指派任何權限",
@@ -9235,7 +9443,7 @@
         "unknown": "暫時無法檢查。點擊重新檢查再試一次。",
         "reason": {
           "code_execution_off": "此伺服器已關閉程式碼執行，因此程式設計引擎沒有沙箱。請依下方的解決方式開啟，或聯絡伺服器管理員。",
-          "no_sandbox_broker": "此伺服器不透過沙箱 broker 執行程式碼，而程式設計引擎需要它。",
+          "no_sandbox_broker": "此伺服器尚未設定沙箱 broker，而程式設計引擎需要它。",
           "needs_engine_sandbox": "需要先有引擎沙箱。",
           "broker_unreachable": "無法連線沙箱 broker。點擊重新檢查再試一次。如果此伺服器從未設定過程式設計引擎，由伺服器管理員透過 ./install.sh --enable-engines 開啟。",
           "broker_unreachable_short": "無法連線沙箱 broker。點擊重新檢查再試一次。"
@@ -10422,7 +10630,8 @@
         "notAttachment": "這些檔案位於沙盒資料夾中供程式碼使用，不會附加到你的下一則訊息。",
         "tooLarge": "太大：每個檔案最多 100 MiB，每次上傳 512 MiB，工作區 2 GiB。",
         "refusedPath": "這些檔案不能放在那裡：某些電腦無法使用的名稱（如 CON 或以句點結尾的名稱）、引擎的設定資料夾，或位於工作區之外的路徑。",
-        "failed": "無法將檔案新增至工作區。請再試一次。"
+        "failed": "無法將檔案新增至工作區。請再試一次。",
+        "ownerChanging": "正在為身為新擁有者的你準備此聊天的工作區；其中不會包含前一位擁有者的檔案。請等候幾分鐘，然後再試一次。如果一小時後仍然失敗，請讓貴組織負責執行 PipesHub 的人員檢查。"
       },
       "engine": {
         "heading": "本聊天的編碼引擎",
@@ -11701,8 +11910,8 @@
     "graceKeyWithoutSync": "您的授權金鑰將於 {{start}} 生效，但不包含從資料來源複製存取權限。升級寬限期會讓全公司連接器繼續從資料來源複製存取權限，直至 {{date}}。之後，即使金鑰生效，它們也將僅限其建立者使用。不會刪除任何內容。",
     "graceKeyEnded": "您的授權金鑰已於 {{ended}} 到期。升級寬限期會讓全公司連接器繼續從資料來源複製存取權限，直至 {{date}}。之後如果沒有新金鑰，它們將僅限其建立者使用。不會刪除任何內容。",
     "openLicensePage": "開啟授權設定",
-    "seatsOver": "您的安裝有 {{used}} 位活躍使用者；您的授權涵蓋 {{seats}} 位。在 {{date}} 之前仍可新增使用者。",
-    "seatsRefusing": "您的安裝使用者數已超出授權範圍。在您移除使用者或安裝支援更多使用者的金鑰之前，無法新增使用者。",
+    "seatsOver": "您的安裝有 {{used}} 位活躍使用者；您的授權涵蓋 {{seats}} 位。自 {{date}} 起將無法新增使用者，付費功能也會停止。",
+    "seatsRefusing": "您的安裝使用者數已超出授權範圍。在您移除使用者或安裝支援更多使用者的金鑰之前，無法新增使用者，付費功能也會停用。",
     "syncEndingKeyEnded": "您的授權金鑰已於 {{ended}} 到期。其寬限期會讓全公司連接器繼續從資料來源複製存取權限，直至 {{date}}。之後如果沒有新金鑰，它們將僅限其建立者使用。不會刪除任何內容。",
     "syncEndingKeyEnds": "您的授權金鑰將於 {{ended}} 到期。加上其寬限期，全公司連接器會繼續從資料來源複製存取權限，直至 {{date}}。之後如果沒有新金鑰，它們將僅限其建立者使用。不會刪除任何內容。"
   },

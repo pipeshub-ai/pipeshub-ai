@@ -1471,7 +1471,7 @@ class Slack:
         parameters=[
             ToolParameter(name="user", type=ParameterType.STRING, description="Slack user identifier. Use email or Slack user ID (starts with 'U')", required=True),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="resolve")],
     )
     async def get_user_info(self, user: str) -> Tuple[bool, str]:
         """Get the info of a user with transformed response for easy field extraction"""
@@ -1673,7 +1673,7 @@ class Slack:
         parameters=[
             ToolParameter(name="channel", type=ParameterType.STRING, description="The channel to get the members of", required=True),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="enumerate")],
     )
     async def get_channel_members(self, channel: str) -> Tuple[bool, str]:
         """Get the members of a channel"""
@@ -1707,7 +1707,7 @@ class Slack:
         parameters=[
             ToolParameter(name="channel_id", type=ParameterType.STRING, description="The channel ID to get the members of", required=True),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="enumerate")],
     )
     async def get_channel_members_by_id(self, channel_id: str) -> Tuple[bool, str]:
         """Get the members of a channel by ID"""
@@ -1735,7 +1735,7 @@ class Slack:
         parameters=[
             ToolParameter(name="user_id", type=ParameterType.STRING, description="The user ID to resolve", required=True),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="resolve")],
     )
     async def resolve_user(self, user_id: str) -> Tuple[bool, str]:
         """Resolve a Slack user ID to display name and email"""
@@ -1773,7 +1773,7 @@ class Slack:
             ToolParameter(name="name", type=ParameterType.STRING, description="The name to search for (display name, real name, or username). Minimum 2 characters.", required=True),
             ToolParameter(name="include_bots", type=ParameterType.BOOLEAN, description="Include bot users in results. Defaults to false.", required=False),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="resolve")],
         args_summary=args_template('Searching Slack users: "{name}"', "name"),
         result_summary=list_summary(
             ("data", "users"),
@@ -2788,7 +2788,7 @@ class Slack:
             ToolParameter(name="include_deleted", type=ParameterType.BOOLEAN, description="Include deleted users in the list. Defaults to True.", required=False),
             ToolParameter(name="limit", type=ParameterType.INTEGER, description="Maximum number of users to return. If not specified, returns ALL users with pagination.", required=False),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="enumerate")],
     )
     async def get_users_list(self, include_deleted: Optional[bool] = None, limit: Optional[int] = None) -> Tuple[bool, str]:
         """Get list of all users in the organization with pagination"""
@@ -2890,7 +2890,7 @@ class Slack:
             ToolParameter(name="include_users", type=ParameterType.BOOLEAN, description="Include users in each user group", required=False),
             ToolParameter(name="include_disabled", type=ParameterType.BOOLEAN, description="Include disabled user groups", required=False),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="enumerate")],
     )
     async def get_user_groups(self, include_users: Optional[bool] = None, include_disabled: Optional[bool] = None) -> Tuple[bool, str]:
         """Get list of user groups in the organization"""
@@ -2940,7 +2940,7 @@ class Slack:
             ToolParameter(name="usergroup", type=ParameterType.STRING, description="User group ID to get info for", required=True),
             ToolParameter(name="include_disabled", type=ParameterType.BOOLEAN, description="Include disabled user groups", required=False),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="enumerate")],
     )
     async def get_user_group_info(self, usergroup: str, include_disabled: Optional[bool] = None) -> Tuple[bool, str]:
         """Get information about a specific user group"""

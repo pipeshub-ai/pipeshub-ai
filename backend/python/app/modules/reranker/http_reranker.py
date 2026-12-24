@@ -7,7 +7,8 @@ Errors never carry the response body, which can echo the passages.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+import json
+from typing import TYPE_CHECKING, Any, Final
 
 import httpx
 
@@ -25,6 +26,8 @@ if TYPE_CHECKING:
 
     from app.modules.reranker.wire_formats import RerankWireFormat
 
+# A reply holds an index and a score per passage, far under this. More is refused before it is read whole or parsed.
+MAX_RESPONSE_BYTES: Final = 1024 * 1024
 
 class HttpReranker(IReranker):
     def __init__(
@@ -60,8 +63,15 @@ class HttpReranker(IReranker):
         await self._allowed()
         body = self._wire_format.request_body(self._model, query, documents, top_n)
         try:
-            async with self._client_factory(self._url, self._timeout_seconds) as client:
-                response = await client.post(self._url, json=body)
+            async with (
+                self._client_factory(self._url, self._timeout_seconds) as client,
+                client.stream("POST", self._url, json=body) as response,
+            ):
+                raw = bytearray()
+                async for chunk in response.aiter_bytes():
+                    raw += chunk
+                    if len(raw) > MAX_RESPONSE_BYTES:
+                        raise RerankerError("rerank response is too large")
         except httpx.HTTPError as exc:
             raise RerankerError(f"rerank request failed: {type(exc).__name__}") from exc
         if response.status_code == 503 and response.headers.get(RERANKER_STATE_HEADER) == "loading":
@@ -69,7 +79,7 @@ class HttpReranker(IReranker):
         if response.status_code >= 400:
             raise RerankerError(f"rerank request returned HTTP {response.status_code}")
         try:
-            payload: Any = response.json()
+            payload: Any = json.loads(raw)
         except ValueError as exc:
             raise RerankerError("rerank response is not JSON") from exc
         hits = [hit for hit in self._wire_format.parse_hits(payload) if 0 <= hit.index < len(documents)]
