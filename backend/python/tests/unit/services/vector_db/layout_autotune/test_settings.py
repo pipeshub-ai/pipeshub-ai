@@ -58,13 +58,26 @@ def test_min_interval_has_a_floor_and_a_fallback(raw, expected) -> None:
     assert settings(**{MIN_INTERVAL_ENV: raw}).min_interval_s == expected
 
 
-@pytest.mark.parametrize("name", [PRESET_ENV, QUANTIZATION_ENV, BINARY_ENCODING_ENV, BINARY_QUERY_ENCODING_ENV, TURBO_BITS_ENV,
-                                  TIER_ENVS["quantized"], TIER_ENVS["payload_indexes"]])
-def test_any_layout_setting_makes_the_layout_the_operators(name) -> None:
+@pytest.mark.parametrize("name", [PRESET_ENV, TIER_ENVS["quantized"], TIER_ENVS["hnsw"], TIER_ENVS["payload_indexes"]])
+def test_a_placement_setting_makes_the_layout_the_operators(name) -> None:
     assert settings(**{name: "x"}).operator_owned
     assert not settings(**{name: "  "}).operator_owned
+
+
+@pytest.mark.parametrize("name", [QUANTIZATION_ENV, BINARY_ENCODING_ENV, BINARY_QUERY_ENCODING_ENV, TURBO_BITS_ENV])
+def test_a_quantization_setting_keeps_the_quantization_but_not_the_placement(name) -> None:
+    """VECTOR_QUANTIZATION=turbo alone left the test site's copy and graph cold, with the autotuner asleep."""
+    chosen = settings(**{name: "x"})
+    assert chosen.quantization_owned and not chosen.operator_owned
+    assert not settings(**{name: "  "}).quantization_owned
 
 
 @pytest.mark.parametrize("value", ["default", " Default "])
 def test_the_default_preset_leaves_the_layout_to_the_autotuner(value) -> None:
     assert not settings(**{PRESET_ENV: value}).operator_owned
+
+
+@pytest.mark.parametrize("raw, expected", [("6G", True), ("2400m", True), ("", False), ("plenty", False)])
+def test_the_budget_needs_qdrant_memory_limit(raw, expected) -> None:
+    assert settings(QDRANT_MEMORY_LIMIT=raw).memory_limit_set is expected
+    assert settings().memory_limit_set is False

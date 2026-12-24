@@ -254,6 +254,7 @@ from app.utils.table_row_memory import end_previous_rows
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_errors import (
     CONNECTOR_OFF,
+    CONNECTOR_REMOVED,
     ENRICHMENT_FAILED,
     ENRICHMENT_STOPPED_CONNECTOR_OFF,
     ENRICHMENT_STOPPED_CONNECTOR_REMOVED,
@@ -3407,6 +3408,9 @@ class RecordEventHandler(BaseEventService):
                         yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
                         return
                     if state is ConnectorState.REMOVED:
+                        if parse_now:
+                            # As for a turned-off connector below: no run will write the marker the reader waits for.
+                            await self._mark_parse_now(record_id, record, ParseNowStatus.FAILED, reason=CONNECTOR_REMOVED)
                         refresh_run = await self._end_request_unserved(record_id, refresh_run)
                         note(outcome="skipped", reason="connector_missing")
                         self.logger.debug(

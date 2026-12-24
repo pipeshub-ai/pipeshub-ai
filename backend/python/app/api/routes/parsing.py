@@ -17,6 +17,7 @@ GET  /health
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import threading
@@ -67,6 +68,16 @@ from app.services.paid_cache.orphan import (
     guard_from_request,
     orphan_check_enabled,
 )
+from app.services.paid_calls.context import RemoteRecord, bound_remote_record
+from app.services.paid_calls.interface import (
+    PaidCallRefused,
+    PaidCallsLeaves,
+    PaidCallsUnavailable,
+    PaidCeilingExceeded,
+    RunOutcome,
+)
+from app.services.paid_calls.paths import open_remote_record
+from app.services.paid_calls.tripwire import PaidCallOutsideCore, in_process_paid_calls
 from app.services.parsing.drain import until_drain_deadline
 from app.services.parsing.interface import (
     AI_SETTINGS_UNAVAILABLE_REASON,
@@ -144,6 +155,7 @@ from app.utils.table_row_memory import (
 from app.utils.user_errors import SCANNED_DOCUMENT_NEEDS_OCR
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from contextvars import Token
 
 logger = logging.getLogger(__name__)
@@ -283,6 +295,63 @@ def _release_when_work_ends(release: Any, work: ThreadWork, deadline_at: float, 
             stuck_conversions().remove(token)
 
     work.when_idle(hop_to_loop)
+
+
+
+@contextlib.contextmanager
+def _record_paid_calls(remote: RemoteRecord | None) -> Iterator[None]:
+    """The parse under its record's paid-call path: the core's (ambient to the parsers), or this process's own, which
+    lifts the tripwire for the record."""
+    with bound_remote_record(remote) if remote is not None else in_process_paid_calls():
+        yield
+
+
+async def _close_paid_run(remote: RemoteRecord | None, paid_run: Any, outcome: RunOutcome, request: Request) -> None:  # noqa: ANN401
+    if remote is not None:
+        await remote.paid.close_run(remote.run, outcome)
+        await remote.paid.aclose()  # type: ignore[attr-defined]
+    elif outcome is RunOutcome.COMPLETED:
+        await complete_run(paid_run, _config_service(request), logger)
+    else:
+        await abandon_run(paid_run, _config_service(request), logger)
+
+
+
+def _paid_calls_error_response(exc: BaseException, record_name: str, message_id: str) -> JSONResponse:
+    """The answer for an error of the paid-call interface. The endpoint being unavailable is a wait, answered
+    like a provider outage (424, ``PARSE_BACKPRESSURE``: not a 5xx, which the client counts against its breaker, and not a
+    new code, which an older client reads as a verdict). The others are facts about this record or this build."""
+    if isinstance(exc, PaidCallsUnavailable):
+        logger.warning("Parse deferred: record='%s' the paid-call endpoint is unavailable", record_name)
+        return JSONResponse(
+            status_code=status.HTTP_424_FAILED_DEPENDENCY,
+            headers={"Retry-After": str(max(1, round(exc.retry_after or PARSE_BACKPRESSURE_RETRY_AFTER_SECONDS)))},
+            content={
+                "success": False,
+                "error": {
+                    "code": ParseErrorCode.PARSE_BACKPRESSURE.value,
+                    "message": "The paid-call endpoint is unavailable; retry later",
+                    "details": {"requestId": message_id, "reason": "paid_calls_unavailable"},
+                },
+            },
+        )
+    reason = (
+        "paid_ceiling" if isinstance(exc, PaidCeilingExceeded)
+        else "paid_call_refused" if isinstance(exc, PaidCallRefused)
+        else "paid_call_outside_core"
+    )
+    logger.warning("Parse stopped: record='%s' reason=%s", record_name, reason)
+    return JSONResponse(
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        content={
+            "success": False,
+            "error": {
+                "code": ParseErrorCode.PARSE_FAILED.value,
+                "message": "Parsing was stopped by a paid-call refusal that a retry would repeat",
+                "details": {"requestId": message_id, "reason": reason},
+            },
+        },
+    )
 
 
 _budget_mismatch_logged: set[tuple[float, float]] = set()
@@ -774,32 +843,41 @@ async def _parse_file(
                 # and the service's own settings apply. A budget that differs from this service's is logged.
                 stage_limit = lock_limits.stage_deadline_for(record_budget_s)
                 _warn_if_budget_differs(record_budget_s, extension, mime_type)
-                # A refresh is claimed once: the client's own retry of the request reuses what the first paid for.
-                first_request = not refresh_paid_outputs or await claim_refresh(
-                    _config_service(request), (refresh_token or "")[:128], logger,
+                # Where this record's paid calls run is decided here, once (``paid_calls.paths``): in the trusted core
+                # (``remote``), or in this process as always (legacy; the tripwire is lifted for it below).
+                remote = await open_remote_record(
+                    claims, str(claims.get("user") or ""),
+                    refresh=refresh_paid_outputs, refresh_token=(refresh_token or "")[:128] or None,
+                    stage_deadline_s=stage_limit, orphan=(orphan_fields._asdict() if orphan_fields is not None else {}),
                 )
-                paid_run = start_run(
-                    content_revision(content), "parse", refresh=refresh_paid_outputs, stage_deadline_s=stage_limit,
-                    reuse_prior_attempt=refresh_paid_outputs and not first_request,
-                )
-                # The caller's delete markers: a marker that changed since its run started refuses the parse (410), and
-                # the caller confirms with the graph. An older caller sends none: no check (fail open).
-                identity = ambient_identity()
-                if identity is not None and orphan_check_enabled() and orphan_fields is not None:
-                    orphan = guard_from_request(
-                        identity[0], identity[1], present=orphan_fields.present, record_marker=orphan_fields.record_marker,
-                        org_marker=orphan_fields.org_marker, stop_disabled=orphan_fields.stop_disabled,
+                paid_run = None
+                if remote is None:
+                    # A refresh is claimed once: the client's own retry of the request reuses what the first paid for.
+                    first_request = not refresh_paid_outputs or await claim_refresh(
+                        _config_service(request), (refresh_token or "")[:128], logger,
                     )
-                    if orphan is not None:
-                        orphan.backend_of = getattr(paid_cache_access.paid_cache_for(_config_service(request), logger), "_backend", None)
-                        bind_guard(orphan)
+                    paid_run = start_run(
+                        content_revision(content), "parse", refresh=refresh_paid_outputs, stage_deadline_s=stage_limit,
+                        reuse_prior_attempt=refresh_paid_outputs and not first_request,
+                    )
+                    # The caller's delete markers: a marker that changed since its run started refuses the parse (410), and
+                    # the caller confirms with the graph. An older caller sends none: no check (fail open).
+                    identity = ambient_identity()
+                    if identity is not None and orphan_check_enabled() and orphan_fields is not None:
+                        orphan = guard_from_request(
+                            identity[0], identity[1], present=orphan_fields.present, record_marker=orphan_fields.record_marker,
+                            org_marker=orphan_fields.org_marker, stop_disabled=orphan_fields.stop_disabled,
+                        )
+                        if orphan is not None:
+                            orphan.backend_of = getattr(paid_cache_access.paid_cache_for(_config_service(request), logger), "_backend", None)
+                            bind_guard(orphan)
                 # Bounded server-side: a client that gave up does not stop a parse, and its paid calls must not
                 # outlive what the delayed re-purge after a delete covers. The bound is the longest record budget
                 # configured (never shorter than the client's own read timeout for the record), and only this
                 # timeout is the stage deadline: a TimeoutError raised inside the parser is the parser's.
                 stage_timer = asyncio.timeout(max(0.0, stage_limit - look_seconds))  # one deadline for the look and the parse
                 try:
-                    with track(thread_work):
+                    with track(thread_work), _record_paid_calls(remote):
                         async with stage_timer:
                             result = await _parse_or_read_as_text(
                                 registry, parser, content, record_name, config,
@@ -807,11 +885,11 @@ async def _parse_file(
                             )
                 except BaseException as exc:
                     # A parse that failed keeps its open manifest, brought up to date: what it paid for stays protected.
-                    await abandon_run(paid_run, _config_service(request), logger)
+                    await _close_paid_run(remote, paid_run, RunOutcome.ABANDONED, request)
                     if isinstance(exc, TimeoutError) and stage_timer.expired():
                         raise _StageDeadlineExceeded(stage_limit) from exc
                     raise
-                await complete_run(paid_run, _config_service(request), logger)
+                await _close_paid_run(remote, paid_run, RunOutcome.COMPLETED, request)
         except PasswordProtectedError as exc:
             return _password_required_response(record_name, provider_enum, exc)
         except RecordGone as exc:
@@ -875,6 +953,8 @@ async def _parse_file(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 content={"success": False, "error": exc.to_dict()},
             )
+        except (PaidCallsLeaves, PaidCallOutsideCore) as exc:
+            return _paid_calls_error_response(exc, record_name, message_id)
         except NonRetryableError as exc:
             # A deliberate stop (a model call refused for good, say): sending the file again gets the same answer.
             # As a 500 the client retried it and counted it against the parsing circuit breaker.

@@ -90,6 +90,8 @@ services:
       # Public endpoints
       - CONNECTOR_PUBLIC_BACKEND=${CONNECTOR_PUBLIC_BACKEND:-}
       - FRONTEND_PUBLIC_URL=${FRONTEND_PUBLIC_URL:-}
+      # Development only: whose licence keys this build accepts. Release images ignore it. See integration-tests/README.md.
+      - PIPESHUB_LICENSE_PUBLIC_KEY=${PIPESHUB_LICENSE_PUBLIC_KEY:-}
 
       # Internal service URLs
       - QUERY_BACKEND=http://localhost:8000

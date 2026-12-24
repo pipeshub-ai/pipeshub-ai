@@ -77,6 +77,9 @@ from app.services.llm_gateway.fleet_redis import bind_fleet_redis, bind_service_
 from app.services.llm_gateway.gateway import get_llm_gateway
 from app.services.llm_gateway.wire import hook_status as wire_hook_status
 from app.services.messaging.config import messaging_env
+from app.services.paid_calls.paths import path_stats
+from app.services.paid_calls.pod_mode import pod_mode
+from app.services.paid_calls.tripwire import in_process_paid_calls, install_for_pod_mode
 from app.services.parsing.drain import (
     CANCEL_CLEANUP_WAIT_S,
     UNWIND_JOIN_SECONDS,
@@ -299,7 +302,7 @@ def _build_registry(config_service: ConfigurationService, app_logger: logging.Lo
     # ----------------------------------------------------------------
     # Images
     # ----------------------------------------------------------------
-    for fmt in ("png", "jpg", "jpeg", "webp", "svg", "heic", "heif"):
+    for fmt in ("png", "jpg", "jpeg", "webp", "svg", "gif", "bmp", "tiff", "tif", "heic", "heif"):
         registry.register(fmt, ParserProvider.DEFAULT, image_parser)
 
     # ----------------------------------------------------------------
@@ -331,6 +334,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     # Table summaries made while parsing follow the org's AI mode.
     install_indexing_gate(config_service)
+
+    app_logger.info("Paid-call pod mode: %s", pod_mode().value)   # an unknown podMode stops the start, here
 
     enable_recycled_conversions(recycled_local_docling())
     app.state.parser_registry = _build_registry(config_service, app_logger)
@@ -391,6 +396,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         os.getenv("PDF_RASTER_WORKERS", "auto"),
         os.getenv("PARSING_UVICORN_WORKERS", "1"),
     )
+
+    # Last, after everything that sets the gateway and the fleet breaker up: in a remotePaidCore pod the paid entry points
+    # now raise unless a record fell back to this process's own route (``paid_calls.tripwire``).
+    install_for_pod_mode()
 
     yield
 
@@ -482,7 +491,9 @@ def _start_health_section(name: str, fn: Callable[..., Any], *args: object) -> a
 
 
 def _gateway_stats() -> dict:
-    return {"llm_gateway": get_llm_gateway().stats(), "llm_wire_hooks": wire_hook_status()}
+    # A read of counters, not a paid call: the tripwire of a remotePaidCore pod is lifted for it.
+    with in_process_paid_calls():
+        return {"llm_gateway": get_llm_gateway().stats(), "llm_wire_hooks": wire_hook_status()}
 
 
 async def _gather_health_sections(jobs: dict[str, asyncio.Future | None]) -> dict[str, tuple[bool, Any]]:
@@ -569,6 +580,7 @@ async def health_check() -> JSONResponse:
             governor_value if not governor_ok else parse_value, level=logging.WARNING, include_error_text=False,
         )
         content["admission"] = {"error": "unavailable"}
+    content["paid_calls"] = {"pod_mode": pod_mode().value, "records_by_path": path_stats()}
     # Table summaries, image descriptions and VLM OCR call models through this process's gateway.
     ok, value = results["gateway"]
     if ok:

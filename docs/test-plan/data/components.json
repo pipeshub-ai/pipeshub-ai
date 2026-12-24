@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "description": "Component map of the agent harness and its control plane for the master test plan. Source and test globs are repo-relative; ** matches any depth. Edit here, then run scripts/harness_test_inventory.py.",
+  "description": "Component map of the agent harness and its control plane for the master test plan. Source and test globs are repo-relative; ** matches any depth. Edit here, then run scripts/harness_test_inventory.py --check.",
   "owners": {
     "HL": "harness lead (execution track)",
     "PF": "platform / infrastructure",
@@ -1979,12 +1979,11 @@
       "name": "Governed memory",
       "group": "run-path",
       "owner": "HL",
-      "status": "built, off by default (policy unset)",
+      "status": "built; with no policy bound every org runs personal memory (user, auto) wherever the harness is on",
       "responsibilities": "Memories per actor (and agent), labelled and access-checked; proposals and review; settlement after commit (durable via sweeper); rendering band",
       "interfaces": [
         "MemoryService",
         "MemoryStore",
-        "/api/v1/agent-harness/admin/memory-policy",
         "memory routes"
       ],
       "depends": [
@@ -1999,6 +1998,7 @@
         "backend/nodejs/apps/src/modules/agent-harness/domain/memory.ts",
         "backend/nodejs/apps/src/modules/agent-harness/domain/memory-ranking.ts",
         "backend/nodejs/apps/src/modules/agent-harness/domain/memory-tombstones.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/domain/memory-scopes.ts",
         "backend/nodejs/apps/src/modules/agent-harness/domain/chat-records.ts",
         "backend/nodejs/apps/src/modules/agent-harness/application/chat-records.ts",
         "backend/nodejs/apps/src/modules/agent-harness/ports/chat-nodes.ts",
@@ -2022,7 +2022,12 @@
         "backend/nodejs/apps/src/modules/agent-harness/application/memory-parts/*.ts",
         "backend/nodejs/apps/src/modules/agent-harness/domain/memory-parts.ts",
         "backend/nodejs/apps/src/modules/agent-harness/ports/part-registry.ts",
-        "backend/nodejs/apps/src/modules/agent-harness/adapters/in-memory-part-registry.ts"
+        "backend/nodejs/apps/src/modules/agent-harness/adapters/in-memory-part-registry.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/application/memory-index/*.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/domain/memory-index.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/ports/memory-index-feed.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/adapters/in-memory-memory-index-feed.ts",
+        "backend/nodejs/apps/src/libs/repositories/agent-harness/memory-index-feed/**"
       ],
       "tests": [
         "backend/nodejs/apps/tests/modules/agent-harness/memory*.ts",
@@ -2043,10 +2048,12 @@
         "backend/nodejs/apps/tests/modules/agent-harness/fixtures/memory-recall-slices.v1.json",
         "backend/nodejs/apps/tests/modules/agent-harness/support/memory-recall-*.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/support/memory-store-contract.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/support/memory-holders.ts",
         "backend/python/tests/unit/harness_core/memories/**",
         "backend/python/tests/unit/harness/test_memories.py",
         "backend/python/tests/unit/harness/test_mem03_recall_memories.py",
         "backend/python/tests/unit/harness/test_mem02_incidental_facts.py",
+        "backend/python/tests/unit/harness/test_mem_v2_flow_fact.py",
         "frontend/app/(main)/workspace/memories/**/*.test.ts*",
         "backend/python/tests/unit/modules/memory_index/test_*.py",
         "backend/python/tests/support/memory_index_contract.py",
@@ -2055,7 +2062,8 @@
         "backend/python/tests/unit/services/vector_db/test_memory_collection_type.py",
         "backend/python/tests/integration/vector_db/test_pgvector_memory_columns.py",
         "backend/nodejs/apps/tests/modules/agent-harness/support/memory-parts-e2e.ts",
-        "backend/nodejs/apps/tests/modules/agent-harness/support/part-registry-contract.ts"
+        "backend/nodejs/apps/tests/modules/agent-harness/support/part-registry-contract.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/support/memory-index-feed-contract.ts"
       ]
     },
     {
@@ -2716,7 +2724,7 @@
         "vendor_rules.json + .sig",
         "model-account routes",
         "AGENT_HARNESS_OFFERING",
-        "/api/v1/agent-harness/engine-accounts",
+        "/api/v1/agent-harness/engine-accounts/*",
         "vendor_hosts.json + .sig",
         "Redis harness:signin:* (sign-in relay)",
         "ModelPlacementSource (AGENT_HARNESS_MODEL_PLACEMENT)",
@@ -2927,7 +2935,6 @@
         "retention sweeper",
         "erasure-backfill-cli plan|execute|status",
         "session.erased",
-        "/admin/session-retention",
         "snapshots.ttlDays",
         "RegionPort / HarnessEdition.region",
         "RunPlacement (AGENT_HARNESS_RUN_PLACEMENT)",
