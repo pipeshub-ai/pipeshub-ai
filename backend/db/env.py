@@ -70,6 +70,8 @@ def run() -> None:
     with engine.connect() as connection:
         # db.migrate asks after a failure whether this session's transaction committed (read from the client: no statement, no transaction)
         cfg.attributes["upgrade_pid"] = connection.connection.driver_connection.info.backend_pid
+        # db.migrate's lock report samples this backend while the attempt runs; the attempt clears it when it ends
+        cfg.attributes["sampling_pid"] = cfg.attributes["upgrade_pid"]
         verify = cfg.attributes.get("verify")
         # Only an upgrade is atomic with its checks; a development downgrade of many modules in one transaction would run the
         # shared lock table out of memory.

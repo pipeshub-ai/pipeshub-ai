@@ -171,7 +171,7 @@ BLOCKERS_SQL = ("SELECT b.pid, a.usename, a.application_name, (SELECT l.virtualx
                 "LEFT JOIN pg_stat_activity a ON a.pid = b.pid WHERE w.pid = %s")
 # pg_blocking_pids gives 0 for a prepared transaction: which ones hold a lock that the session ``%s`` waits for. A prepared transaction's
 # locks have no pid; its transactionid lock, under the same virtualtransaction, names it in pg_prepared_xacts (checked on 17 and 18).
-PREPARED_SQL = ("SELECT DISTINCT p.gid, p.transaction::text FROM pg_locks w JOIN pg_locks h ON h.granted AND h.pid IS NULL "
+PREPARED_SQL = ("SELECT DISTINCT p.gid, p.transaction::text, h.mode FROM pg_locks w JOIN pg_locks h ON h.granted AND h.pid IS NULL "
                 "AND h.locktype = w.locktype AND h.database IS NOT DISTINCT FROM w.database AND h.relation IS NOT DISTINCT FROM w.relation "
                 "AND h.page IS NOT DISTINCT FROM w.page AND h.tuple IS NOT DISTINCT FROM w.tuple "
                 "AND h.virtualxid IS NOT DISTINCT FROM w.virtualxid AND h.transactionid IS NOT DISTINCT FROM w.transactionid "
@@ -180,9 +180,33 @@ PREPARED_SQL = ("SELECT DISTINCT p.gid, p.transaction::text FROM pg_locks w JOIN
                 "JOIN pg_locks x ON x.pid IS NULL AND x.granted AND x.locktype = 'transactionid' "
                 "AND x.virtualtransaction = h.virtualtransaction "
                 "JOIN pg_prepared_xacts p ON p.transaction = x.transactionid WHERE w.pid = %s AND NOT w.granted")
-# At the deadline: which of those transactions are still open (``%s``: virtualxids, ``%s``: prepared transactions' xids).
-STILL_OPEN_SQL = ("SELECT 's' || virtualxid FROM pg_locks WHERE locktype = 'virtualxid' AND granted AND virtualxid = ANY(%s) "
-                  "UNION ALL SELECT 'p' || transaction::text FROM pg_prepared_xacts WHERE transaction::text = ANY(%s)")
+_TARGET = "locktype, database, relation, page, tuple, virtualxid, transactionid, classid, objid, objsubid"
+# The lock the session ``%s`` waits for: its target and mode.
+WANTED_SQL = f"SELECT {_TARGET}, mode FROM pg_locks WHERE pid = %s AND NOT granted"
+# At the deadline: the locks the sessions ``%s`` still hold (their virtualxid among them), and which prepared transactions (``%s``: xids)
+# are still prepared.
+HELD_SQL = f"SELECT pid, {_TARGET}, mode FROM pg_locks WHERE granted AND pid = ANY(%s)"
+PREPARED_OPEN_SQL = "SELECT transaction::text FROM pg_prepared_xacts WHERE transaction::text = ANY(%s)"
+
+# Which held modes keep a requested mode waiting: Table 13.2, Conflicting Lock Modes, as pg_locks names the modes
+# (https://www.postgresql.org/docs/17/explicit-locking.html#TABLE-LOCK-COMPATIBILITY). The lock manager applies it to every lock type.
+_MODES = ("AccessShareLock", "RowShareLock", "RowExclusiveLock", "ShareUpdateExclusiveLock", "ShareLock", "ShareRowExclusiveLock",
+          "ExclusiveLock", "AccessExclusiveLock")
+CONFLICTS = {
+    "AccessShareLock": {"AccessExclusiveLock"},
+    "RowShareLock": {"ExclusiveLock", "AccessExclusiveLock"},
+    "RowExclusiveLock": {"ShareLock", "ShareRowExclusiveLock", "ExclusiveLock", "AccessExclusiveLock"},
+    "ShareUpdateExclusiveLock": {"ShareUpdateExclusiveLock", "ShareLock", "ShareRowExclusiveLock", "ExclusiveLock", "AccessExclusiveLock"},
+    "ShareLock": {"RowExclusiveLock", "ShareUpdateExclusiveLock", "ShareRowExclusiveLock", "ExclusiveLock", "AccessExclusiveLock"},
+    "ShareRowExclusiveLock": set(_MODES[2:]),
+    "ExclusiveLock": set(_MODES[1:]),
+    "AccessExclusiveLock": set(_MODES),
+}
+
+
+def _conflicts(wanted: str, held: str) -> bool:
+    """Whether ``held`` keeps ``wanted`` waiting; a mode outside the table counts as in the way."""
+    return held in CONFLICTS[wanted] if wanted in CONFLICTS else True
 
 
 def _who(row: tuple) -> str:
@@ -201,15 +225,21 @@ class _Blockers:
 
     def __init__(self, cfg: Config) -> None:
         self.cfg, self.attempt = cfg, 0
-        # (pid, "s" + virtualxid | "p" + prepared xid | None) -> [who, seconds seen blocking, last attempt it blocked]
+        # (pid, "s" + virtualxid | "p" + prepared xid | None) -> [who, seconds seen blocking, last attempt it blocked, the target of
+        # the lock it kept waiting, the mode wanted there]
         self.seen: dict[tuple, list] = {}
+        self._started = False
         self._lock = threading.Lock()                  # guards ``seen`` only, never held over a statement
         self._stop, self._final_wanted, self._final_ready = threading.Event(), threading.Event(), threading.Event()
-        self._still_open: set | None = None
+        self._still: set = set()
         self._thread = threading.Thread(target=self._work, daemon=True)
 
     def __enter__(self) -> "_Blockers":
-        self._thread.start()
+        try:
+            self._thread.start()
+            self._started = True
+        except RuntimeError as exc:                     # no thread to be had: the upgrade goes on, unnamed
+            log(f"the sessions holding a lock cannot be named ({exc})")
         return self
 
     def __exit__(self, *exc: object) -> None:
@@ -222,31 +252,49 @@ class _Blockers:
                                  **KEEPALIVES) as c:
                 own = {c.info.backend_pid, *self.cfg.attributes.get("runner_pids", ())}
                 while not self._stop.wait(self.POLL_S):
-                    if pid := self.cfg.attributes.get("upgrade_pid"):       # the backend of the attempt running now (env.py sets it)
+                    # the backend of the attempt running now: env.py sets it on connect, the attempt clears it when it ends
+                    if pid := self.cfg.attributes.get("sampling_pid"):
                         self._sample(c, pid, own)
                 if self._final_wanted.is_set():
-                    keys = list(self.seen)
-                    self._still_open = {r[0] for r in c.execute(STILL_OPEN_SQL, ([k[1][1:] for k in keys if k[1] and k[1][0] == "s"],
-                                                                                 [k[1][1:] for k in keys if k[1] and k[1][0] == "p"]))}
+                    self._still = self._still_in_the_way(c)
                     self._final_ready.set()
         except Exception as exc:                        # naming is a report: the deadline bounds the run without it
             log(f"the sessions holding a lock cannot be named ({type(exc).__name__})")
 
     def _sample(self, c: psycopg.Connection, pid: int, own: set) -> None:
-        found = []
-        for row in c.execute(BLOCKERS_SQL, (pid,)).fetchall():
-            if row[0] == 0:
-                prepared = c.execute(PREPARED_SQL, (pid,)).fetchall()
-                found += [((0, "p" + xid), f"prepared transaction {gid!r} (xid {xid})") for gid, xid in prepared]
-                if not prepared:                        # ended since, or not identified: never named as holding the lock
-                    found.append(((0, None), "a prepared transaction"))
-            elif row[0] not in own:
-                found.append(((row[0], "s" + row[3] if row[3] else None), _who(row)))
+        rows = c.execute(BLOCKERS_SQL, (pid,)).fetchall()
+        wanted = c.execute(WANTED_SQL, (pid,)).fetchall() if rows else []
+        if not wanted:                                  # not waiting, or the wait ended between the reads
+            return
+        *target, mode = wanted[0]
+        found = {(r[0], "s" + r[3] if r[3] else None): _who(r) for r in rows if r[0] != 0 and r[0] not in own}
+        if any(r[0] == 0 for r in rows):                # one 0 per prepared transaction in the way: resolved once
+            prepared = {(0, "p" + xid): f"prepared transaction {gid!r} (xid {xid})"
+                        for gid, xid, held in c.execute(PREPARED_SQL, (pid,)).fetchall() if _conflicts(mode, held)}
+            found |= prepared or {(0, None): "a prepared transaction"}     # not identified: never named as holding the lock
         with self._lock:
-            for key, who in found:
-                w = self.seen.setdefault(key, [who, 0.0, 0])
+            for key, who in found.items():
+                w = self.seen.setdefault(key, [who, 0.0, 0, None, None])
                 w[1] += self.POLL_S
-                w[2] = self.attempt
+                w[2:] = [self.attempt, tuple(target), mode]
+
+    def _still_in_the_way(self, c: psycopg.Connection) -> set:
+        """The blockers that still hold a lock in the way of the one they kept waiting: a session in the same transaction (virtualxid)
+        with a conflicting granted lock on that target (ROLLBACK TO SAVEPOINT lets go of one); a prepared transaction still prepared."""
+        with self._lock:
+            items = [(k, w[3], w[4]) for k, w in self.seen.items() if k[1]]
+        held: dict[int, list] = {}
+        for pid, *lock in c.execute(HELD_SQL, ([k[0] for k, _, _ in items if k[0]],)).fetchall():
+            held.setdefault(pid, []).append(lock)
+        prepared = {x for (x,) in c.execute(PREPARED_OPEN_SQL, ([k[1][1:] for k, _, _ in items if not k[0]],)).fetchall()}
+        still = set()
+        for (pid, ident), target, mode in items:
+            locks = held.get(pid, [])
+            if (ident[1:] in prepared if not pid else
+                    any(lk[0] == "virtualxid" and lk[5] == ident[1:] for lk in locks)
+                    and any(tuple(lk[:10]) == target and _conflicts(mode, lk[10]) for lk in locks)):
+                still.add((pid, ident))
+        return still
 
     def describe(self) -> str:
         """Who still holds the lock: a transaction that blocked the last attempt and is still open, read once more by the worker (the
@@ -254,13 +302,13 @@ class _Blockers:
         worker has no answer within ``FINAL_WAIT_S``, nothing is claimed as still held."""
         self._final_wanted.set()
         self._stop.set()
-        ready = self._final_ready.wait(self.FINAL_WAIT_S)
+        ready = self._started and self._final_ready.wait(self.FINAL_WAIT_S)
         with self._lock:
             seen = sorted(self.seen.items(), key=lambda kv: -kv[1][1])
-        still_open = (self._still_open or set()) if ready else set()
+        still = self._still if ready else set()
         now, before = [], []
-        for (_, ident), (who, secs, last) in seen:
-            (now if last == self.attempt and ident in still_open else before).append(f"{who}, seen blocking for {secs:.0f}s")
+        for key, (who, secs, last, *_) in seen:
+            (now if last == self.attempt and key in still else before).append(f"{who}, seen blocking for {secs:.0f}s")
         text = "; ".join(now) if now else ("sessions that could not be named" if ready else
                                            "sessions that could not be read again at the deadline")
         return text + (f"; also seen blocking earlier, since ended or no longer in the way: {'; '.join(before)}" if before else "")
@@ -287,9 +335,11 @@ def _upgrade_with_retries(cfg: Config, target: str) -> None:
                                   f"{blockers.describe()}. The revision waiting for it was rolled back: run the upgrade again once "
                                   "they end") from last
             blockers.attempt = attempt
-            cfg.attributes["upgrade_pid"] = None    # until this attempt's session connects: never sample a pid another backend reuses
             try:
-                return command.upgrade(cfg, target)
+                try:
+                    return command.upgrade(cfg, target)
+                finally:                            # its session is gone: its pid may be another backend's next (upgrade_pid stays for _committed)
+                    cfg.attributes["sampling_pid"] = None
             except (OperationalError, psycopg.errors.LockNotAvailable) as exc:
                 if not _lock_timeout(exc):
                     raise
