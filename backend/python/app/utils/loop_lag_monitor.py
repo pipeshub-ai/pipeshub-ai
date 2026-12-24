@@ -12,7 +12,10 @@ the last line), and the figures are kept for ``/health``.
 A sleeping task cannot report a loop that never comes back, so a watchdog
 thread also checks how long ago the task last ran. Past ``stack_after`` it
 logs what the loop thread is executing at that moment, once per stall: the
-frame that is holding the loop.
+frame that is holding the loop. The line also says how late the watchdog itself
+was. A blocked loop leaves the watchdog on time; a paused or CPU-starved
+process, or a call that keeps the GIL, delays both, and the stack is then only
+where the loop was when the watchdog could run again.
 
 Overhead: one wake-up per interval on the loop and one on the thread.
 
@@ -264,9 +267,10 @@ class LoopLagMonitor:
         self._pending_count = 0
         self._pending_max = 0.0
 
-    def check_stalled(self, now: float | None = None) -> bool:
+    def check_stalled(self, now: float | None = None, *, watchdog_late: float = 0.0) -> bool:
         """Log the loop thread's stack if the loop has not run for ``stack_after``.
 
+        *watchdog_late* is how much of that time the watchdog thread was overdue too.
         Returns True when a stack was logged. Called by the watchdog thread.
         """
         if self.stack_after is None or self._last_tick is None:
@@ -284,17 +288,32 @@ class LoopLagMonitor:
             else "<loop thread not found>"
         )
         self.logger.warning(
-            "Event loop %s has not run for %.1fs; it is executing:\n%s",
+            "Event loop %s has not run for %.1fs (watchdog thread late for %.1fs of that: "
+            "near zero, the loop alone was blocked; near all of it, the whole process was "
+            "paused, short of CPU or held by a call that keeps the GIL, and the stack may not show the cause); "
+            "it is executing:\n%s",
             self.name,
             silent_for,
+            watchdog_late,
             stack,
         )
         return True
 
     def _watch(self) -> None:
+        tick = self._last_tick
+        late = 0.0
+        due = self._clock() + self.interval
         while not self._stop.wait(self.interval):
             with contextlib.suppress(Exception):
-                self.check_stalled()
+                now = self._clock()
+                if self._last_tick != tick:
+                    tick = self._last_tick
+                    late = 0.0
+                if tick is not None:
+                    # Summed over the stall's wake-ups, and counted from where silent_for starts, so it is a part of it.
+                    late += max(0.0, now - max(due, tick + self.interval))
+                self.check_stalled(now, watchdog_late=late)
+            due = self._clock() + self.interval
 
     def stats(self) -> dict[str, Any]:
         return {

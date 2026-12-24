@@ -152,6 +152,66 @@ async def test_watchdog_thread_reports_a_blocked_loop(logger, caplog) -> None:
     assert "test_watchdog_thread_reports_a_blocked_loop" in stall_lines[0]
 
 
+class _ScriptedStop:
+    """The watchdog's stop event: each wait takes the next scripted time, then it is set."""
+
+    def __init__(self, clock: _Clock, waits: list[float], on_wake=lambda _wake: None) -> None:
+        self._clock = clock
+        self._waits = waits
+        self._on_wake = on_wake
+        self._wake = 0
+
+    def wait(self, _timeout: float) -> bool:
+        if self._wake == len(self._waits):
+            return True
+        self._clock.now += self._waits[self._wake]
+        self._wake += 1
+        self._on_wake(self._wake)
+        return False
+
+
+@pytest.mark.parametrize(
+    ("waits", "silent", "late"),
+    [
+        pytest.param([0.5] * 11, "5.0s", "0.0s", id="only-the-loop-is-blocked"),
+        pytest.param([6.0], "5.5s", "5.5s", id="the-whole-process-is-held"),
+        pytest.param([0.5, 0.5, 3.0, 0.5, 2.5], "6.5s", "4.5s", id="held-in-two-parts"),
+    ],
+)
+def test_a_stall_says_how_late_the_watchdog_itself_was(logger, caplog, waits, silent, late) -> None:
+    clock = _Clock()
+    monitor = LoopLagMonitor(logger, "worker", interval=0.5, stack_after=5.0, clock=clock)
+    monitor._loop_thread_id = threading.get_ident()
+    monitor._last_tick = clock.now
+    monitor._stop = _ScriptedStop(clock, waits)
+    with caplog.at_level(logging.WARNING, logger=logger.name):
+        monitor._watch()
+
+    (line,) = _warnings(caplog)
+    assert f"has not run for {silent} (watchdog thread late for {late} of that" in line
+    # The parse benchmark takes the stack from after this marker.
+    assert "it is executing:\n  File " in line
+
+
+def test_watchdog_lateness_before_the_last_tick_is_not_counted(logger, caplog) -> None:
+    clock = _Clock()
+    monitor = LoopLagMonitor(logger, "worker", interval=0.5, stack_after=5.0, clock=clock)
+    monitor._loop_thread_id = threading.get_ident()
+    monitor._last_tick = clock.now
+
+    def tick_after_the_first_wake(wake: int) -> None:
+        if wake == 1:
+            monitor._last_tick = clock.now
+
+    # The process is held for 4 s and the loop resumes first; then the loop alone is blocked.
+    monitor._stop = _ScriptedStop(clock, [4.0] + [0.5] * 11, tick_after_the_first_wake)
+    with caplog.at_level(logging.WARNING, logger=logger.name):
+        monitor._watch()
+
+    (line,) = _warnings(caplog)
+    assert "has not run for 5.0s (watchdog thread late for 0.0s of that" in line
+
+
 async def _yield_to_the_monitor() -> None:
     for _ in range(3):
         await asyncio.sleep(0)
