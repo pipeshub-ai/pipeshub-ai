@@ -217,6 +217,8 @@ export class PrincipalDeletionService {
             by: ERASURE_RETENTION_PRINCIPAL,
             requestedAt: now,
             transfers,
+            // The removal decided what else of the person's goes; a tool of theirs may still serve others.
+            chatsOnly: true,
           },
           tx,
         );

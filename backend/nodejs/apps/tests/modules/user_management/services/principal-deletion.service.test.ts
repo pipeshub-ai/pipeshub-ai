@@ -292,7 +292,7 @@ describe('CLEANUP-G2 PrincipalDeletionService', () => {
         expect(transferOwners.firstCall.args.slice(0, 4)).to.deep.equal([ORG, ['s1', 's2'], USER, HEIR]);
         expect(workspaces.retireRoots.args).to.deep.equal([[ORG, ['s1'], HEIR, NOW, TX]]);
         expect(jobs.requestUser.args).to.deep.equal([
-          [{ orgId: ORG, userId: USER, by: 'p_system_retention', requestedAt: NOW, transfers: [{ sessionId: 's1', to: HEIR }] }, TX],
+          [{ orgId: ORG, userId: USER, by: 'p_system_retention', requestedAt: NOW, transfers: [{ sessionId: 's1', to: HEIR }], chatsOnly: true }, TX],
         ]);
       });
 

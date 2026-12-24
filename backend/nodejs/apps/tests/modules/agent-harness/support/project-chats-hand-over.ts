@@ -247,7 +247,7 @@ export async function expectSharedChatOutlivesItsProject(w: Omit<HandOverWorld, 
   const root = await w.inOrg(org, () => createWorkspaceRepository().head(org, `ws:${shared}`));
   expect(root).to.deep.include({ retired: true, principal: admin });
   const job = (await w.inOrg(org, () => createPrincipalErasureJobs().due(Number.MAX_SAFE_INTEGER, 100))).find((j) => j.orgId === org);
-  expect(job).to.deep.include({ kind: 'user', userId: leaving, transfers: [{ sessionId: shared, to: admin }] });
+  expect(job).to.deep.include({ kind: 'user', userId: leaving, transfers: [{ sessionId: shared, to: admin }], chatsOnly: true });
   expect((kept?.sharedWith ?? []).map((m) => m.userId), 'no more readers than before').to.deep.equal([reader]);
   const opens = (readerId: string, orgId = org) =>
     w.inOrg(orgId, async () => {

@@ -52,6 +52,7 @@ const toJob = (doc: StoredJob): PrincipalErasureJob => ({
   cursor: doc.cursor ?? null,
   transfers: [...doc.transfers],
   journaled: doc.journaled,
+  ...(doc.chatsOnly === true ? { chatsOnly: true } : {}),
   incarnation: doc.incarnation ?? null,
   counts: { ...doc.counts },
   extension: doc.extension ?? null,
@@ -137,6 +138,7 @@ export class PgPrincipalErasureJobs implements PrincipalErasureJobStore<Tx> {
       by: string;
       requestedAt: number;
       transfers: PrincipalErasureJob['transfers'];
+      chatsOnly?: boolean;
     },
     tx: Tx,
   ): Promise<void> {
@@ -152,6 +154,7 @@ export class PgPrincipalErasureJobs implements PrincipalErasureJobStore<Tx> {
       cursor: null,
       transfers: request.transfers,
       journaled: 0,
+      ...(request.chatsOnly === true ? { chatsOnly: true } : {}),
       incarnation: randomUUID(),
       counts: {},
       failures: 0,
@@ -168,7 +171,7 @@ export class PgPrincipalErasureJobs implements PrincipalErasureJobStore<Tx> {
            (org_id, id, doc, region) VALUES ($1, $2, $3::jsonb, $4)
          ON CONFLICT (org_id, id) DO UPDATE
            SET doc = jsonb_set(
-             j.doc || jsonb_build_object(
+             (CASE WHEN EXCLUDED.doc ? 'chatsOnly' THEN j.doc ELSE j.doc - 'chatsOnly' END) || jsonb_build_object(
                'step', EXCLUDED.doc->'step', 'cursor', 'null'::jsonb, 'failures', 0,
                'nextAttemptAt', EXCLUDED.doc->'nextAttemptAt', 'lastErrorType', 'null'::jsonb,
                'incarnation', EXCLUDED.doc->'incarnation'),

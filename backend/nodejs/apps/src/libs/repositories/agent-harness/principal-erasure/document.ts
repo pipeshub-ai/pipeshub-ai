@@ -23,6 +23,8 @@ export interface PrincipalErasureDocument {
   cursor: string | null;
   transfers: OwnerTransfer[];
   journaled: number;
+  /** `PrincipalErasureJob.chatsOnly`; absent: every step. */
+  chatsOnly?: boolean;
   /** The request the job is at (`PrincipalErasureJob.incarnation`); absent on a job stored before it was kept. */
   incarnation?: string | null;
   counts: Record<string, number>;

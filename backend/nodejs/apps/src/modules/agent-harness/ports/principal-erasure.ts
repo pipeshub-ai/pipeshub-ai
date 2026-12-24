@@ -23,6 +23,8 @@ export interface PrincipalErasureJobStore<Tx> {
   /**
    * A user's deletion, carrying the conversations moved to an admin. A user deleted again adds its transfers to the
    * waiting job and starts it again from its first step (`journaled` kept), so every handover gets every step.
+   * `chatsOnly`: the steps of the moved conversations alone, unless the waiting job already runs them all; a request
+   * without it makes the waiting job run them all.
    */
   requestUser(
     request: {
@@ -31,6 +33,7 @@ export interface PrincipalErasureJobStore<Tx> {
       by: string;
       requestedAt: number;
       transfers: OwnerTransfer[];
+      chatsOnly?: boolean;
     },
     tx: Tx,
   ): Promise<void>;

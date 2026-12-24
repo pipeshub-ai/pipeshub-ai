@@ -276,6 +276,18 @@ describe('CLEANUP-G2: every step of the user job, over fakes', () => {
     expect(w.named('eraseUserEngineChoices')[0]!.args).to.deep.equal(['org-1', 'u-gone']);
   });
 
+  it('a job for the moved conversations alone journals and reopens them, touches nothing else the person had, and is done', async () => {
+    const w = fullWorld(
+      orgJob({ kind: 'user', userId: 'u-gone', step: 'journal_transfers', transfers: [{ sessionId: 's-shared', to: 'admin-1' }], chatsOnly: true }),
+    );
+    expect(await w.runner.tick(NOW)).to.equal(2);
+    expect(w.stored()).to.equal(null);
+    expect(w.named('ownerChanged')).to.have.length(1);
+    expect(w.named('reopenRetired')).to.have.length(1);
+    for (const other of ['eraseAttachments', 'eraseUserCp', 'eraseUserCosts', 'eraseUserEngineChoices'])
+      expect(w.named(other), other).to.deep.equal([]);
+  });
+
 });
 
 describe('a step that fails after writing part of its progress keeps that progress', () => {
