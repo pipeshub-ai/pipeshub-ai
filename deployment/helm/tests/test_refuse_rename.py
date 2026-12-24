@@ -81,6 +81,12 @@ class RenameDecision(unittest.TestCase):
         for text in ('"old-app"', f'"{FULLNAME}"', "allowRename=true", "fullnameOverride", "secretKey"):
             self.assertIn(text, out.stderr)
 
+    def test_rr_1_two_old_prefixes_do_not_become_one_secret_name(self) -> None:
+        found = [{"name": "old-app", "role": "app"}, {"name": "older-app-qdrant", "role": "qdrant"}]
+        out = self.render(found)
+        self.assertIn("secretKey", out.stderr)
+        self.assertNotIn("older-app-secrets", out.stderr)
+
     def test_rr_1_one_renamed_store_alone_fails(self) -> None:
         found = [{"name": FULLNAME, "role": "app"}, {"name": "old-app-zookeeper", "role": "zookeeper"}]
         out = self.render(found)

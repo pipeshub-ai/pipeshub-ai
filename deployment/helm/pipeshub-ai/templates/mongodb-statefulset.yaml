@@ -230,7 +230,7 @@ spec:
       volumes:
         - name: keyfile-secret
           secret:
-            secretName: {{ .Values.mongodb.builtin.existingKeyfileSecret | default $keyName }}
+            secretName: {{ .Values.mongodb.builtin.existingKeyfileSecret | default $keyName | toString | quote }}
             defaultMode: 0400
         - name: keyfile
           emptyDir: {}

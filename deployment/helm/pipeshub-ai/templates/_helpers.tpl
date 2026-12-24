@@ -379,19 +379,6 @@ an install only; on a running release they may be changed on purpose. Nothing is
 {{- end -}}
 {{- end -}}
 
-{{/*
-The key the app reads the bundled MongoDB's password from. When the subchart reads the app's own Secret
-(mongodb.auth.existingSecret), both read the root password's key. With mongodb.auth.usernames the app may log in as
-one of those users, so its own key stays.
-*/}}
-{{- define "pipeshub-ai.mongodbPasswordKey" -}}
-{{- if and (not (include "pipeshub-ai.createSecrets" .)) .Values.mongodb.enabled (not .Values.mongodb.auth.usernames) (eq (.Values.mongodb.auth.existingSecret | default "") (include "pipeshub-ai.mongodbSecretName" .)) -}}
-mongodb-root-password
-{{- else -}}
-mongodb-password
-{{- end -}}
-{{- end -}}
-
 {{/* The key of the Redis password in the app's Secret: the one the bundled Redis reads, when it reads that Secret. */}}
 {{- define "pipeshub-ai.redisPasswordKey" -}}
 {{- if and (not (include "pipeshub-ai.createSecrets" .)) .Values.redis.enabled (eq (.Values.redis.auth.existingSecret | default "") (include "pipeshub-ai.redisSecretName" .)) -}}
@@ -486,7 +473,7 @@ password is given to the subchart and no live Secret contradicts it, or when the
 {{- if not (include "pipeshub-ai.createSecrets" .) -}}
 {{- if and .Values.mongodb.enabled .Values.mongodb.auth.enabled -}}
 {{- $app := include "pipeshub-ai.mongodbSecretName" . -}}
-{{- include "pipeshub-ai.checkStorePassword" (dict "root" . "store" "MongoDB" "appSecret" $app "appKey" (include "pipeshub-ai.mongodbPasswordKey" .) "existingSecret" .Values.mongodb.auth.existingSecret "storeKey" "mongodb-root-password" "password" .Values.mongodb.auth.rootPassword "usernames" .Values.mongodb.auth.usernames "userPasswords" .Values.mongodb.auth.passwords "ownSecret" (printf "%s-mongodb" .Release.Name) "fix" (printf "Set mongodb.auth.existingSecret=%s. That Secret needs mongodb-root-password (the same value as mongodb-password) and, for a replica set, mongodb-replica-set-key. On an existing release copy the running values from Secret %s-mongodb into it first: the upgrade deletes that Secret, and members with a new replica set key cannot join" $app .Release.Name)) -}}
+{{- include "pipeshub-ai.checkStorePassword" (dict "root" . "store" "MongoDB" "appSecret" $app "appKey" "mongodb-password" "existingSecret" .Values.mongodb.auth.existingSecret "storeKey" "mongodb-root-password" "password" .Values.mongodb.auth.rootPassword "rootUser" (.Values.mongodb.auth.rootUser | default "root") "usernames" (concat (compact (list .Values.mongodb.auth.username)) (.Values.mongodb.auth.usernames | default list)) "userPasswords" (concat (compact (list .Values.mongodb.auth.password)) (.Values.mongodb.auth.passwords | default list)) "ownSecret" (printf "%s-mongodb" .Release.Name) "fix" (printf "Set mongodb.auth.existingSecret=%s. That Secret needs mongodb-root-password (the same value as mongodb-password) and, for a replica set, mongodb-replica-set-key. On an existing release copy the running values from Secret %s-mongodb into it first: the upgrade deletes that Secret, and members with a new replica set key cannot join" $app .Release.Name)) -}}
 {{- end -}}
 {{- if and .Values.redis.enabled .Values.redis.auth.enabled -}}
 {{- $app := include "pipeshub-ai.redisSecretName" . -}}
@@ -497,7 +484,21 @@ password is given to the subchart and no live Secret contradicts it, or when the
 
 {{- define "pipeshub-ai.checkStorePassword" -}}
 {{- $same := and (eq (.existingSecret | default "") .appSecret) (or (eq .store "MongoDB") (eq .appKey .storeKey)) -}}
-{{- if not $same -}}
+{{- /* MongoDB has accounts: the app logs in with the mongodb-username and mongodb-password its Secret declares. */ -}}
+{{- $appUser := "" -}}
+{{- if eq .store "MongoDB" -}}
+{{- $appUser = include "pipeshub-ai.liveValue" (dict "root" .root "name" .appSecret "key" "mongodb-username") | b64dec -}}
+{{- end -}}
+{{- /* An account of your own (neither root nor one the subchart creates) has nothing to do with the root password. */ -}}
+{{- $ownAccount := and $appUser (ne $appUser (.rootUser | default "")) (not (has $appUser (.usernames | default list))) -}}
+{{- if and $same .root.Release.IsInstall (eq $appUser (.rootUser | default "")) $appUser -}}
+{{- $password := include "pipeshub-ai.liveValue" (dict "root" .root "name" .appSecret "key" .appKey) -}}
+{{- $rootPassword := include "pipeshub-ai.liveValue" (dict "root" .root "name" .appSecret "key" .storeKey) -}}
+{{- if and $password $rootPassword (ne $password $rootPassword) -}}
+{{- fail (printf "The app logs in to MongoDB as %s, but mongodb-password and mongodb-root-password differ in Secret %s. Give both the same value, or name an account of your own in mongodb-username." $appUser .appSecret) -}}
+{{- end -}}
+{{- end -}}
+{{- if not (or $same $ownAccount) -}}
 {{- $appValue := include "pipeshub-ai.liveValue" (dict "root" .root "name" .appSecret "key" .appKey) -}}
 {{- $storeValue := "" -}}
 {{- if .existingSecret -}}
@@ -1324,7 +1325,7 @@ The volume and mount behind etcdEnv. Call the volume with (dict "root" . "client
 {{- if .root.Values.etcd.enabled }}
 - name: etcd-tls
   secret:
-    secretName: {{ index (include "pipeshub-ai.etcdTls.names" .root | fromYaml) .client }}
+    secretName: {{ index (include "pipeshub-ai.etcdTls.names" .root | fromYaml) .client | quote }}
     defaultMode: 0440
 {{- end }}
 {{- end -}}
@@ -1980,13 +1981,13 @@ Usage: include "pipeshub-ai.imageCan" (dict "root" . "cap" "sandbox-broker")
 custom tag, or a digest alone, says nothing, and the variable is read by every image.
 */}}
 {{- define "pipeshub-ai.tagReadsKeyFile" -}}
-{{- $digestOnly := and .Values.image.digest (not .Values.image.tag) -}}
 {{- $version := .Values.image.tag | default .Chart.AppVersion | toString | trimSuffix "-slim" | trimPrefix "v" -}}
 {{- /* A semantic version with a one-digit major: a date (2024.10.15, 24.12.1) is not a release. */ -}}
 {{- $number := "(0|[1-9][0-9]{0,8})" -}}
 {{- $part := "(0|[1-9][0-9]{0,8}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)" -}}
 {{- $release := printf "^(0|[1-9])\\.%s\\.%s(-%s(\\.%s)*)?$" $number $number $part $part -}}
-{{- if and (not $digestOnly) (regexMatch $release $version) -}}
+{{- /* A digest decides what runs, whatever the tag beside it says: then the tag tells nothing. */ -}}
+{{- if and (not .Values.image.digest) (regexMatch $release $version) -}}
 {{- if semverCompare ">=1.4.0-0" $version }}true{{ end -}}
 {{- end -}}
 {{- end -}}
@@ -3190,7 +3191,7 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               valueFrom:
                 secretKeyRef:
                   name: {{ include "pipeshub-ai.mongodbSecretName" . }}
-                  key: {{ include "pipeshub-ai.mongodbPasswordKey" . }}
+                  key: mongodb-password
             {{- if include "pipeshub-ai.mongodbBuiltinTls" . }}
             {{- $mongoRsParam = printf "%s&tls=true&tlsCAFile=%s" $mongoRsParam (include "pipeshub-ai.storeTlsCaPath" .) }}
             {{- end }}

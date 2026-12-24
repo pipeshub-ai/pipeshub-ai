@@ -102,7 +102,7 @@ spec:
       volumes:
         - name: etcd-tls
           secret:
-            secretName: {{ (include "pipeshub-ai.etcdTls.names" . | fromYaml).server }}
+            secretName: {{ (include "pipeshub-ai.etcdTls.names" . | fromYaml).server | quote }}
             defaultMode: 0440
         - name: etcd-data
           {{- if .Values.etcd.persistence.enabled }}

@@ -126,8 +126,9 @@ image:
   # What the app image can run: the image's `ai.pipeshub.capabilities` label
   # (docker image inspect <image> --format '{{ index .Config.Labels "ai.pipeshub.capabilities" }}').
   # "auto", alone or in a list ("auto,live-probes"), is sandbox-broker and agent-harness, plus secret-key-file when the image tag names a release after 1.3
-  # (releases up to 1.3, moving tags such as `slim` and `latest`, custom tags and a digest alone get SECRET_KEY as a
-  # variable, which every image reads). For any other image, list its label here; "none" for one older than the
+  # (releases up to 1.3, moving tags such as `slim` and `latest`, custom tags, and any image pinned by `digest`, where
+  # the tag does not say what runs, get SECRET_KEY as a variable, which every image reads; for a pinned image that reads
+  # the file, set "auto,secret-key-file"). For any other image, list its label here; "none" for one older than the
   # label: the chart then renders what the upstream chart did for it (SECRET_KEY as a variable, docker code
   # execution, the agent harness off). `live-probes` (the app's /api/v1/health/live route) is not in "auto": the
   # liveness probe stays on /api/v1/health until you add it. Nor is `ready-probes` (the app's /api/v1/health/ready
@@ -1231,9 +1232,11 @@ mongodb:
     # default: the app logs in as rootUser.
     usernames: []
     passwords: []
+    # The subchart's single-user form of the three lists above.
+    username: ""
+    password: ""
     rootUser: "root"  # MongoDB root username for application
     # rootPassword: ""  # Set via --set mongodb.auth.rootPassword=<password> or use external secret
-    # password: ""  # Set via --set mongodb.auth.password=<password> or use external secret
     # database: pipeshub
   persistence:
     enabled: true
@@ -1439,7 +1442,11 @@ etcd:
     pullPolicy: IfNotPresent
   # Your own TLS Secrets (tls.crt, tls.key, ca.crt; one CA), all three or none. Empty: the chart generates them,
   # which `helm template` and GitOps tools render anew each time. The server certificate needs the names
-  # <release fullname>-etcd and localhost, and the address 127.0.0.1.
+  # <release fullname>-etcd and localhost, and the address 127.0.0.1. Use a CA that issues nothing else: etcd lets in
+  # any client certificate it signed. Each role takes its own Secret.
+  # - server: extended key usage serverAuth and clientAuth (etcd's own probes present it as a client certificate).
+  # - app: CN pipeshub-ai, clientAuth. sandboxBroker: CN sandbox-broker, clientAuth. etcd's role-based auth, which the
+  #   app turns on, takes the user name from the CN.
   tls:
     existingSecrets:
       server: ""

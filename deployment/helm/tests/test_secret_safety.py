@@ -158,6 +158,13 @@ class SecretKeyDelivery(unittest.TestCase):
             digest = docs(*BASE, "--set", "image.digest=sha256:" + "0" * 64, chart=chart)
             self.assertIn("SECRET_KEY", env_of(digest))
 
+    def test_with_a_digest_the_tag_says_nothing_about_the_image(self) -> None:
+        pinned = ["--set", "image.tag=1.4.0", "--set", "image.digest=sha256:" + "0" * 64]
+        self.assertEqual(self.delivery(*pinned), "variable")
+        self.assertEqual(self.delivery(*pinned, "--set", "image.capabilities=auto\\,secret-key-file"), "file")
+        self.assertIn("add secret-key-file to image.capabilities", notes(*BASE, *pinned))
+        self.assertNotIn("add secret-key-file", notes(*BASE, "--set", "image.tag=1.4.0"))
+
     def test_a_year_style_tag_is_no_release(self) -> None:
         self.assertEqual(self.delivery("--set-string", "image.tag=24.12.1"), "variable")
 
@@ -286,6 +293,29 @@ class SameInputsSameOutput(unittest.TestCase):
             with self.subTest(args=args):
                 self.assertIn("the upgrade would delete", helm(*BASE, *args).stderr)
 
+    def test_secret_names_that_look_like_other_types_stay_strings(self) -> None:
+        for names in (("true", "123", "null"), ("1e3", "off", "0123")):
+            with self.subTest(names=names):
+                args = [a for role, name in zip(("server", "app", "sandboxBroker"), names)
+                        for a in ("--set-string", f"etcd.tls.existingSecrets.{role}={name}")]
+                rendered = docs(*BASE, "--set", "etcd.enabled=true", "--set", "config.sandboxMode=broker",
+                                "--set", "mongodb.builtin.existingKeyfileSecret=x", *args)
+                mounted = {v["secret"]["secretName"] for spec in pods(rendered).values()
+                           for v in spec.get("volumes", []) if v.get("name") == "etcd-tls"}
+                self.assertEqual(mounted, set(names))
+
+    def test_one_secret_for_two_roles_is_refused(self) -> None:
+        done = helm(*BASE, "--set", "etcd.enabled=true", "--set", "etcd.tls.existingSecrets.server=a",
+                    "--set", "etcd.tls.existingSecrets.app=a", "--set", "etcd.tls.existingSecrets.sandboxBroker=b")
+        self.assertIn("a Secret of its own", done.stderr)
+
+    def test_a_keyfile_secret_named_like_a_number_stays_a_string(self) -> None:
+        rendered = docs(*BASE, "--set", "mongodb.builtin.enabled=true", "--set", "mongodb.enabled=false",
+                        "--set-string", "mongodb.builtin.existingKeyfileSecret=123")
+        names = [v["secret"]["secretName"] for spec in pods(rendered).values() for v in spec.get("volumes", [])
+                 if "secret" in v]
+        self.assertIn("123", names)
+
     def test_part_of_the_etcd_set_is_refused(self) -> None:
         done = helm(*BASE, "--set", "etcd.enabled=true", "--set", "etcd.tls.existingSecrets.server=a")
         self.assertIn("needs all of server, app and sandboxBroker", done.stderr)
@@ -311,7 +341,8 @@ class BundledStoresUseTheAppPasswords(unittest.TestCase):
 
     def assert_one_reference(self, rendered: list[dict[str, Any]], secret: str, redis_key: str = "redis-password") -> None:
         app = env_of(rendered)
-        self.assertEqual(ref(app["MONGO_PASSWORD"]), (secret, "mongodb-root-password"))
+        self.assertEqual(ref(app["MONGO_PASSWORD"]), (secret, "mongodb-password"))
+        self.assertEqual(ref(app["MONGO_USERNAME"]), (secret, "mongodb-username"))
         self.assertEqual(ref(app["REDIS_PASSWORD"]), (secret, redis_key))
         specs = pods(rendered)
         for name in ("StatefulSet/ci-mongodb", "StatefulSet/ci-redis-master"):
@@ -355,6 +386,48 @@ class BundledStoresUseTheAppPasswords(unittest.TestCase):
                 (external,) = [d for d in rendered if d["kind"] == "ExternalSecret"]
                 data = {e["secretKey"]: e["remoteRef"]["key"] for e in external["spec"]["data"]}
                 self.assertEqual({k: data.get(k) for k in expected}, expected)
+
+    def held(self, user: str, password: str, root: str, secret: str = "mysec") -> dict[str, str]:
+        return {"mysec.mongodb-username": user, "mysec.mongodb-password": password,
+                f"{secret}.mongodb-root-password": root, "mysec.redis-password": "r", f"{secret}.redis-password": "r"}
+
+    def test_an_app_account_of_your_own_in_the_shared_secret_keeps_its_password(self) -> None:
+        args = [*NO_PASSWORDS, *EXISTING, *store_refs("mysec")]
+        for upgrade in ([], ["--is-upgrade", "--set", "mongodb.auth.rootPassword=root-pw"]):
+            with self.subTest(upgrade=bool(upgrade)):
+                done = self.live(self.held("pipeshub_app", "app-pw", "root-pw"), *args, *upgrade)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                app = env_of([d for d in yaml.safe_load_all(done.stdout) if d])
+                self.assertEqual(ref(app["MONGO_PASSWORD"]), ("mysec", "mongodb-password"))
+
+    def test_a_root_login_with_another_root_password_is_refused_on_install_only(self) -> None:
+        args = [*NO_PASSWORDS, *EXISTING, *store_refs("mysec")]
+        held = self.held("root", "one", "two")
+        self.assertIn("mongodb-password and mongodb-root-password differ", self.live(held, *args).stderr)
+        upgrade = self.live(held, *args, "--is-upgrade", "--set", "mongodb.auth.rootPassword=two")
+        self.assertEqual(upgrade.returncode, 0, upgrade.stderr)
+
+    def test_an_app_account_of_your_own_with_the_store_in_another_secret(self) -> None:
+        args = [*NO_PASSWORDS, *EXISTING, *store_refs("other")]
+        done = self.live(self.held("pipeshub_app", "app-pw", "root-pw", "other"), *args)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        done = self.live(self.held("root", "app-pw", "root-pw", "other"), *args)
+        self.assertIn("the bundled MongoDB would not use it", done.stderr)
+
+    def test_the_singular_application_user_counts_like_the_list(self) -> None:
+        given = [*NO_PASSWORDS, *EXISTING, "--set", "mongodb.auth.username=app", "--set", "mongodb.auth.password=app-pw",
+                 "--set", "mongodb.auth.database=es", "--set", "redis.auth.password=r",
+                 "--set", "mongodb.auth.rootPassword=root-pw"]
+        done = self.live({"mysec.mongodb-password": "app-pw", "mysec.redis-password": "r"}, *given)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        # The same user, its password read from the Secret the subchart reads.
+        shared = [*NO_PASSWORDS, *EXISTING, *store_refs("other"), "--set", "mongodb.auth.username=app",
+                  "--set", "mongodb.auth.database=es"]
+        held = {"mysec.mongodb-username": "root", "mysec.mongodb-password": "app-pw",
+                "other.mongodb-root-password": "x", "other.mongodb-passwords": "app-pw",
+                "mysec.redis-password": "r", "other.redis-password": "r"}
+        done = self.live(held, *shared)
+        self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_random_store_passwords_are_refused_with_the_flag_to_set(self) -> None:
         for args in (EXISTING, EXTERNAL):
@@ -510,6 +583,23 @@ class LeavingExternalSecrets(unittest.TestCase):
         for done in (self.upgrade(self.TO_EXISTING, external_secret="theirs"),
                      self.upgrade(self.TO_EXISTING, "--set", f"probe.ownerName.{APP_SECRET}=mine")):
             self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_an_owner_of_another_kind_is_left_alone(self) -> None:
+        done = self.upgrade(self.TO_EXISTING, owned_by="SealedSecret")
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_every_secret_in_use_is_checked(self) -> None:
+        marks = ["--set", "probe.ownerKind.other=ExternalSecret"]
+        for value in ("secretManagement.existingSecrets.mongodbSecretName",
+                      "secretManagement.existingSecrets.redisSecretName",
+                      "secretManagement.existingSecrets.neo4jSecretName",
+                      "secretManagement.existingSecrets.arangoSecretName",
+                      "secretManagement.existingSecrets.qdrantSecretName"):
+            with self.subTest(value=value):
+                held = ["--set", "probe.secrets.other.mongodb-password=m", "--set", "probe.secrets.other.redis-password=r"]
+                done = self.upgrade(self.TO_EXISTING, *marks, *held, "--set", f"{value}=other",
+                                    "--set", "secretManagement.allowSeparateStoreSecrets=true", owned_by="")
+                self.assertIn("Secret other belongs to ExternalSecret", done.stderr)
 
     def test_staying_on_external_secrets_is_not_refused(self) -> None:
         done = self.upgrade([*EXTERNAL, *store_refs(APP_SECRET), "--set", "mongodb.auth.rootPassword=m"])

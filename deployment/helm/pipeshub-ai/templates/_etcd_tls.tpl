@@ -67,6 +67,9 @@ the same every time. All three or none, and none of them a Secret the chart writ
 {{- if ne (len $set) 3 -}}
 {{- fail "etcd.tls.existingSecrets needs all of server, app and sandboxBroker (one CA signs all three), or none" -}}
 {{- end -}}
+{{- if ne (len (uniq $set)) 3 -}}
+{{- fail "etcd.tls.existingSecrets: server, app and sandboxBroker each need a Secret of its own, or a client would hold another's private key" -}}
+{{- end -}}
 {{- $fullname := include "pipeshub-ai.fullname" . -}}
 {{- range $own := list "etcd-server-tls" "etcd-client-pipeshub-ai" "etcd-client-sandbox-broker" -}}
 {{- if has (printf "%s-%s" $fullname $own) $set -}}
@@ -80,9 +83,9 @@ true
 {{- define "pipeshub-ai.etcdTls.names" -}}
 {{- if include "pipeshub-ai.etcdTls.supplied" . -}}
 {{- with .Values.etcd.tls.existingSecrets -}}
-server: {{ .server }}
-pipeshub-ai: {{ .app }}
-sandbox-broker: {{ .sandboxBroker }}
+server: {{ .server | toString | quote }}
+pipeshub-ai: {{ .app | toString | quote }}
+sandbox-broker: {{ .sandboxBroker | toString | quote }}
 {{- end -}}
 {{- else -}}
 {{- $fullname := include "pipeshub-ai.fullname" . -}}

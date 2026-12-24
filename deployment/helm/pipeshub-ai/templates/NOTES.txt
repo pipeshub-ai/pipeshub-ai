@@ -50,6 +50,13 @@ WARNING: image.tag={{ $movingTag }} moves. A restarted or added pod can pull ano
 a rollback cannot return to it. Set image.tag to a release (for example {{ .Chart.AppVersion }}-slim) or pin image.digest.
 {{- end }}
 
+{{- $listedCaps := splitList "," (.Values.image.capabilities | default "" | toString | replace " " "" | lower) }}
+{{- if and .Values.image.digest .Values.secretKeyAsFile (has "auto" $listedCaps) (not (has "secret-key-file" $listedCaps)) }}
+
+image.digest is set, so "auto" does not assume that the image reads SECRET_KEY_FILE: it gets the SECRET_KEY variable.
+If its ai.pipeshub.capabilities label lists secret-key-file, add secret-key-file to image.capabilities.
+{{- end }}
+
 {{- if .Values.allowRename }}
 
 The release-rename guard is OFF (allowRename=true). Helm keeps this value with the

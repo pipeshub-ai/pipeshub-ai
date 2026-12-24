@@ -798,7 +798,9 @@ The Bitnami subcharts generate their own passwords unless told which Secret to r
   `root`), `mongodb-password`, `mongodb-root-password` with the same value, and for a replica set
   `mongodb-replica-set-key`. With `externalSecrets` the chart maps the root password from `remoteRefs.mongodbPassword`
   and the key from `remoteRefs.mongodbReplicaSetKey`.
-  Leave `mongodb.auth.usernames` unset; with it the Secret also needs `mongodb-passwords`.
+  The app logs in with `mongodb-username` and `mongodb-password`. To use an account of your own instead of root, name
+  it there; the two passwords then differ, and creating the account is yours.
+  With `mongodb.auth.usernames` (or `username`) the Secret also needs `mongodb-passwords`.
 - `redis.auth.existingSecret=<the app's Redis Secret>` (key `redis-password`, or `redis.auth.existingSecretPasswordKey`).
 
 Passing the same password as `mongodb.auth.rootPassword` / `redis.auth.password` is also accepted. **On a release that
@@ -839,6 +841,14 @@ run the two commands, and only then sync the change.
 
 When you go back to inline values, pass the `secretKey` the app runs now. Left empty, the chart takes whatever its
 `<release fullname>-secrets` holds, which after `existingSecrets` can be an older key.
+
+If that Secret was kept and holds an older key, the upgrade refuses the running one. Once the app no longer reads it:
+
+1. Save a copy: `kubectl get secret <release fullname>-secrets --namespace <namespace> -o yaml > old-secret.yaml`
+2. Make sure nothing stored is still encrypted with its key.
+3. Delete that Secret only, not the PersistentVolumeClaims:
+   `kubectl delete secret <release fullname>-secrets --namespace <namespace>`
+4. Upgrade with the running `secretKey` and store passwords.
 
 ## Uninstall and reinstall
 
@@ -887,7 +897,8 @@ values is still the way to have Git describe the release.
 | `etcd.tls.existingSecrets.{server,app,sandboxBroker}` | `etcd.enabled` |
 
 On a release that Helm installed, copy the values it runs from its Secrets before you hand it to a GitOps tool:
-`secretKey` above all, then the store passwords, the keyfile and the replica set key. `existingKeyfileSecret` and `etcd.tls.existingSecrets` must name Secrets other
+`secretKey` above all, then the store passwords, the keyfile and the replica set key. What each etcd certificate needs is
+written at `etcd.tls.existingSecrets` in `values.yaml`. `existingKeyfileSecret` and `etcd.tls.existingSecrets` must name Secrets other
 than the chart's own.
 
 ## Coding sandbox
