@@ -3639,6 +3639,8 @@ class RecordGroup(StampedOnce):
     stored_connector_name: object = Field(default=None, exclude=True, repr=False)
     connector_id: str = Field(description="Unique identifier for the connector configuration instance")
     web_url: str | None = Field(default=None, description="Web URL of the record group")
+    # None leaves hideWeburl out of the stored group: a store whose record-group schema predates it refuses a group that carries it.
+    hide_weburl: bool | None = Field(default=None, description="Flag indicating if web URL should be hidden; None when the group does not set it")
     group_type: RecordGroupType | None = Field(description="Type of the record group")
     created_at: int = Field(default_factory=get_epoch_timestamp_in_ms, description="Epoch timestamp in milliseconds of the record group creation")
     updated_at: int = Field(default_factory=get_epoch_timestamp_in_ms, description="Epoch timestamp in milliseconds of the record group update")
@@ -3691,6 +3693,7 @@ class RecordGroup(StampedOnce):
             "accessRule": self.access_rule.value,
             "permissionModel": (self.permission_model.value if self.permission_model else None),
             "webUrl": self.web_url,
+            **({"hideWeburl": self.hide_weburl} if self.hide_weburl is not None else {}),
             "createdAtTimestamp": self.created_at,
             "updatedAtTimestamp": self.updated_at,
             "sourceCreatedAtTimestamp": self.source_created_at,
@@ -3723,6 +3726,7 @@ class RecordGroup(StampedOnce):
             access_only=bool(arango_base_record_group.get("accessOnly", False)),
             group_type=arango_base_record_group.get("groupType", RecordGroupType.KB),
             web_url=arango_base_record_group.get("webUrl"),
+            hide_weburl=None if (hide := arango_base_record_group.get("hideWeburl")) is None else bool(hide),
             created_at=arango_base_record_group.get("createdAtTimestamp", get_epoch_timestamp_in_ms()),
             updated_at=arango_base_record_group.get("updatedAtTimestamp", get_epoch_timestamp_in_ms()),
             source_created_at=arango_base_record_group.get("sourceCreatedAtTimestamp"),
