@@ -5,7 +5,7 @@ it. `mutations` breaks that document in exactly one way (or, for ACCEPTED kinds,
 hard-coded per collection.
 
 Supported keywords: type (string or list), enum, properties, required, patternProperties (simple
-`^literal[class]{m,n}$` patterns), items, minLength/maxLength, minItems, minimum/maximum, anyOf and
+`^literal[class]{m,n}$` patterns), items, minLength/maxLength, minItems, minimum/maximum, multipleOf, anyOf and
 oneOf (first branch). `nullable` is deliberately not honoured: neither ArangoDB's draft-4 validator
 nor jsonschema reads it, so a null is only valid where the type list says so. A schema using any
 other combinator (allOf, not, $ref) raises `Ungeneratable`; the tests turn that into a failure
@@ -114,6 +114,8 @@ def _value(schema: dict, rng: random.Random, full: bool, depth: int = 0) -> obje
         lo = schema.get("minimum", 0)
         return min(rng.randint(lo, lo + 1000), schema.get("maximum", 10**9))
     if kind == "number":
+        if "multipleOf" in schema:     # a whole multiple (a date-only time: epoch ms of 00:00 UTC)
+            return schema["multipleOf"] * rng.randint(1, 1000)
         return float(schema.get("minimum", 0)) + rng.randint(0, 1000) + 0.5
     if kind == "boolean":
         return rng.choice([True, False])
@@ -210,7 +212,8 @@ def mutations(schema: dict, doc: dict, kind: str, skip: frozenset = frozenset())
             elif kind == "null" and types and "null" not in types and None not in sub.get("enum", []):
                 found.append((f"{label}=None", _set(doc, path, None), label))
             elif kind == "int_for_number" and "number" in types and "integer" not in types:
-                found.append((f"{label}=7", _set(doc, path, 7), label))
+                whole = 7 * sub.get("multipleOf", 1)
+                found.append((f"{label}={whole}", _set(doc, path, whole), label))
             elif kind == "float_for_integer" and "integer" in types and "number" not in types:
                 found.append((f"{label}=1.5", _set(doc, path, 1.5), label))
     return found

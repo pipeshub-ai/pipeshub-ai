@@ -47,7 +47,8 @@ from tests.integration.vector_db.test_pgvector_scope_filter import A, point
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterator
 
-pytestmark = [pytest.mark.integration, pytest.mark.timeout(900)]
+# The serving planner reads the container path only (SEARCH_CONTAINER_FILTER=on).
+pytestmark = [pytest.mark.integration, pytest.mark.timeout(900), pytest.mark.usefixtures("container_filter_on")]
 G2 = {v for v, (_, groups, _r, stamp) in WORLD.items() if "g2" in groups and (stamp or {}).get("scopeStamp") == "container"}
 
 
