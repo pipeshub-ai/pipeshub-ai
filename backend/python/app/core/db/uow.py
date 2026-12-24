@@ -221,7 +221,8 @@ class Tx:
 
     def __init__(self, con: asyncpg.Connection, db: KernelDB, *, klass: str, idempotent: bool, request_id: str) -> None:
         self._con, self._db, self._class, self.idempotent, self.request_id = con, db, klass, idempotent, request_id
-        self.completed = 0
+        self.completed = 0  # the unit's own statements that answered (the kernel's settings, lineage and savepoints not counted)
+        self.begun = False  # BEGIN and the prologue answered: the unit holds a server connection (a pooler's queue is behind it)
         self.commit_sent = False
         task = None
         self.started: object = None  # transaction_timestamp() read by the prologue
@@ -299,7 +300,8 @@ class Tx:
         if threshold and (time.perf_counter() - t0) * 1000 >= threshold:
             self._record(op, site, t0)
         self._verify_in_transaction()
-        self.completed += 1
+        if not internal:
+            self.completed += 1
         return result
 
     def _verify_in_transaction(self) -> None:
@@ -830,6 +832,7 @@ class KernelDB:
             if merged is not None:
                 txn = _SqlTxn(con)
                 await self._begin_read(con, tx, merged, t_begin)
+                tx.begun = True
             else:
                 try:
                     await txn.start()
@@ -839,6 +842,7 @@ class KernelDB:
                     raise mapped from e
                 await self._prologue(con, tx, role, org_id, request_id, statement_ms, tc.lock_ms, work_kb, write=write, custom_plan=custom_plan,
                                      generic_plan=generic_plan)
+                tx.begun = True
                 for name, value in (settings or {}).items():
                     await tx._run("execute", "/* pipeshub:kernel.settings */ SELECT set_config($1, $2, true)", name, value, internal=True)
             tx.settings = settings
@@ -1007,10 +1011,9 @@ class KernelDB:
         # more, so the connection is dropped, and a COMMIT that got none has an unknown outcome.
         lost = isinstance(e, (asyncpg.InterfaceError, OSError, asyncio.IncompleteReadError)) or _broken_protocol(e, tx._con) or lost_state(state)
         if lost:
-            if isinstance(e, TimeoutError):  # no reply before the first statement is not re-run: the wait may be the pooler's queue
-                safe = not tx.commit_sent and tx.idempotent and tx.completed > 0
-            else:
-                safe = not tx.commit_sent and (tx.idempotent or tx.completed == 0)
+            # A reply that never came before BEGIN and the prologue answered may be a wait in the pooler's queue, which a re-run only
+            # lengthens: not re-run. After that the path itself is dead, and the usual rule applies.
+            safe = not tx.commit_sent and (tx.begun or not isinstance(e, TimeoutError)) and (tx.idempotent or tx.completed == 0)
             return ConnectionLost(str(e) or type(e).__name__, retry_safe=safe)
         if prologue:
             return PrologueFailed(f"{type(e).__name__}: {e}")

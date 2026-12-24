@@ -87,7 +87,7 @@ class DbConfig:
     pooler: Pooler = "pgbouncer_txn"
     pool_max: int = 10
     jobs_pool_max: int = 3
-    pool_idle_seconds: float = 300.0  # an idle connection older than this is closed (asyncpg's own default)
+    pool_idle_seconds: float = 180.0  # an idle connection above pool_min is closed after this: under the 4-minute idle timeout of cloud load balancers
     pool_min: int = 1  # connections a pool keeps open when idle; 0 lets an idle process hold none
     strict: bool = True
     fence: bool = True  # write UoWs assert the deployment-profile epoch read at start
@@ -134,7 +134,7 @@ class DbConfig:
             strict=env.get("PG_STRICT", "true").strip().lower() not in ("0", "false", "no"),
             pool_max=int(env.get("PG_POOL_MAX") or 10),
             jobs_pool_max=int(env.get("PG_JOBS_POOL_MAX") or 3),
-            pool_idle_seconds=float(env.get("PG_POOL_IDLE_SECONDS") or 300),
+            pool_idle_seconds=float(env.get("PG_POOL_IDLE_SECONDS") or 180),
             pool_min=int(env.get("PG_POOL_MIN") or 1),
         )
 

@@ -52,6 +52,7 @@ def _tx(**kw) -> Tx:
     t = Tx(None, _db(), klass="query", idempotent=kw.get("idempotent", False), request_id="r")  # type: ignore[arg-type]
     t.completed = kw.get("completed", 0)
     t.commit_sent = kw.get("commit_sent", False)
+    t.begun = kw.get("begun", False)
     return t
 
 
@@ -186,13 +187,74 @@ def test_no_reply_within_the_reply_bound_is_a_lost_connection() -> None:
 
 @pytest.mark.parametrize(
     ("tx_kw", "safe"),
-    [({}, False), ({"idempotent": True}, False), ({"completed": 2}, False), ({"completed": 2, "idempotent": True}, True),
-     ({"completed": 2, "idempotent": True, "commit_sent": True}, False)],
+    [({}, False), ({"idempotent": True}, False),
+     ({"begun": True}, True), ({"begun": True, "idempotent": True}, True), ({"begun": True, "completed": 2}, False),
+     ({"begun": True, "completed": 2, "idempotent": True}, True),
+     ({"begun": True, "completed": 2, "idempotent": True, "commit_sent": True}, False)],
 )
-def test_no_reply_before_the_first_statement_is_never_retried(tx_kw: dict, safe: bool) -> None:
-    """The wait may be the pooler's queue for a server connection, which a re-run only lengthens; after a statement answered, the
-    path itself went silent, and an idempotent unit may run again as for any lost connection."""
+def test_no_reply_before_the_transaction_began_is_never_retried(tx_kw: dict, safe: bool) -> None:
+    """Before BEGIN and the prologue answered, the wait may be the pooler's queue for a server connection, which a re-run only
+    lengthens. Once they answered, the unit holds a server connection, so the path itself went silent: the usual rule applies."""
     assert _db().map_error(TimeoutError(), _tx(**tx_kw)).retry_safe is safe
+
+
+class _GoesSilent:
+    """A pooled connection whose first unit gets BEGIN and the prologue answered and no reply to its first statement; every later
+    unit's BEGIN gets no reply (the path stays dead)."""
+
+    def __init__(self) -> None:
+        self.units = 0
+
+    def transaction(self, **_: object) -> _GoesSilent:
+        self.units += 1
+        return self
+
+    def _begin(self) -> None:
+        if self.units > 1:
+            raise TimeoutError
+
+    async def start(self) -> None:
+        self._begin()
+
+    async def rollback(self) -> None:
+        return None
+
+    async def fetchrow(self, sql: str, *args: object) -> dict:  # the write prologue
+        return {"r": "none", "started": 1}
+
+    async def execute(self, sql: str, *args: object) -> str:  # a read unit's BEGIN + prologue, settings, lineage
+        if sql.lstrip().upper().startswith("BEGIN"):
+            self._begin()
+        return "OK"
+
+    async def fetchval(self, sql: str, *args: object) -> object:
+        raise TimeoutError  # the unit's first statement
+
+    def is_in_transaction(self) -> bool:
+        return True
+
+    def is_closed(self) -> bool:
+        return False
+
+    def terminate(self) -> None:
+        return None
+
+
+@pytest.mark.parametrize(("write", "idempotent", "opts"), [
+    (False, True, {}),
+    (True, True, {}),
+    (True, False, {"settings": {"app.x": "1"}, "lineage": True}),  # its own set_config statements answered: not statements of the unit
+])
+async def test_a_unit_whose_first_statement_gets_no_reply_after_begin_runs_once_more(write: bool, idempotent: bool, opts: dict) -> None:
+    """BEGIN answered, so the silence is the path, not the pooler's queue: one re-run on a new connection. Its BEGIN gets no reply
+    either, so that attempt is not retried and the unit stops after two."""
+    db = KernelDB(DbConfig(service="connectors", dsn="postgresql://x@h/db"))
+    db._home_loop = asyncio.get_running_loop()
+    con = _GoesSilent()
+    db._pool = SimpleNamespace(acquire=lambda timeout: asyncio.sleep(0, con), release=lambda c: asyncio.sleep(0))
+    with org_context.bind(org_context.OrgContext("a" * 24, None, "job", "job:t", "r")), pytest.raises(ConnectionLost) as lost:
+        await db.run(lambda tx: tx.fetchval("SELECT 1"), write=write, idempotent=idempotent, **opts)
+    assert (con.units, lost.value.retry_safe) == (2, False)
 
 
 async def test_a_unit_whose_first_reply_never_comes_is_run_once(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -966,12 +1028,21 @@ def test_close_terminates_closed_loop_pools_and_leaves_a_running_loops_to_that_l
     live.close()
 
 
+def test_an_idle_pooled_connection_is_closed_before_a_load_balancer_drops_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A load balancer or NAT on the path drops an idle flow without a word after 4 minutes by default (Azure's), and the next
+    BEGIN on that connection then waits for the reply bound and fails. The pool closes an idle connection above its floor before that."""
+    monkeypatch.setenv("PG_CORE_URL", "postgresql://x@h/db")
+    monkeypatch.delenv("PG_POOL_IDLE_SECONDS", raising=False)
+    for c in (DbConfig(service="query", dsn="postgresql://x@h/db"), DbConfig.from_env("query")):
+        assert 0 < c.pool_idle_seconds < 240
+
+
 def test_pool_sizes_idle_time_and_minimum_come_from_the_environment(monkeypatch) -> None:
     monkeypatch.setenv("PG_CORE_URL", "postgresql://x@h/db")
     for key in ("PG_POOL_MAX", "PG_JOBS_POOL_MAX", "PG_POOL_IDLE_SECONDS", "PG_POOL_MIN"):
         monkeypatch.delenv(key, raising=False)
     c = DbConfig.from_env("indexing")
-    assert (c.pool_max, c.jobs_pool_max, c.pool_idle_seconds, c.pool_min) == (10, 3, 300.0, 1)  # unchanged for every other deployment
+    assert (c.pool_max, c.jobs_pool_max, c.pool_idle_seconds, c.pool_min) == (10, 3, 180.0, 1)  # unchanged for every other deployment
     monkeypatch.setenv("PG_POOL_MAX", "4")
     monkeypatch.setenv("PG_JOBS_POOL_MAX", "2")
     monkeypatch.setenv("PG_POOL_IDLE_SECONDS", "30")

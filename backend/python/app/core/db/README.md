@@ -52,8 +52,12 @@ result = await db.run(fn, write=True)            # re-runs fn on 40001 / 40P01 a
   so a connection that went silent never holds a unit forever (`tests/integration/pg_fault/test_connection_loss.py`).
   The bound follows the pool's class, not a unit's lowered budget. It also cuts a wait in PgBouncer's queue for a server
   connection (before, `query_wait_timeout`, 120 s by default, ended it), and a whole `executemany` batch (the server times
-  each row). No reply before the unit's first statement is not retried by `run` (`retry_safe` false): the wait may be the
-  pooler's queue, which a re-run only lengthens.
+  each row). No reply before BEGIN and the prologue answered is not retried by `run` (`retry_safe` false): the wait may be the
+  pooler's queue, which a re-run only lengthens. After they answered, the unit holds a server connection, so the path is dead and
+  the usual rule applies (COMMIT not sent; idempotent, or none of the unit's own statements answered), as in Node. A pooled
+  connection above `PG_POOL_MIN` idle for `PG_POOL_IDLE_SECONDS` (180 s) is closed, before the 4-minute idle timeout of common
+  cloud load balancers drops it without a reset. asyncpg keeps the `PG_POOL_MIN` floor open however long it is idle: behind such a
+  path, set `PG_POOL_MIN=0`.
 * **Capabilities** (`capabilities.py`, `backend/db/capabilities.yaml`): floors and tested-up-to versions as data.
 * **Catalog and lints** (`catalog.py`, `sql_lint.py`): tag every statement `/* pipeshub:<module>.<fn> */`; record with
   `catalog.recording()`, export JSON, and run `explain_gate` in tests; `sql_lint.scan_paths` flags session SQL,
