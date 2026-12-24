@@ -38,7 +38,7 @@ def _row(i: int, *, assignee: str, status: str = "OPEN", amount: float | None = 
         "connectorId": "zd", "recordGroupId": "queue", "createdAt": MAR_1 + i, "updatedAt": MAR_1 + i,
         "ticket": {"status": status, "sourceStatus": status.title(), "priority": "HIGH", "resolvedAt": None},
         "deal": {"amount": amount, "isClosed": True, "isWon": True} if amount is not None else None,
-        "people": [{"role": "ASSIGNED_TO", "id": assignee, "name": assignee.title()}],
+        "people": [{"role": "ASSIGNED_TO", "id": assignee, "collection": "users", "name": assignee.title()}],
         "organizations": [{"id": "orrin", "name": "Orrin Biotech"}], "links": [],
     }
 
@@ -318,7 +318,8 @@ async def test_me_is_the_person_asking(readable: set[str]) -> None:
     assert {r["record_id"] for r in result.rows} == {"r001", "r002"}
 
 
-async def test_people_group_by_person_with_a_readable_label(readable: set[str]) -> None:
+async def test_people_group_by_person_with_a_readable_label(readable: set[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("HIDE_EMAIL", raising=False)
     rows = [_row(1, assignee="ravi"), _row(2, assignee="ravi-zd"), _row(3, assignee="ama")]
     rows[0]["people"][0]["email"] = "ravi@x.io"
     rows[1]["people"][0].update(email="RAVI@x.io", name=None)

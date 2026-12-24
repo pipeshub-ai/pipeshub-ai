@@ -513,6 +513,9 @@ config:
   # While on, an admin can reveal them from a signed-in session and API tokens never can.
   # Off, every caller allowed to read the config gets the stored values, API tokens included.
   hideSecretConfig: true
+  # Hide members' emails from other users (HIDE_EMAIL): "true" hides them in the API and in agent answers.
+  # Empty leaves them shown.
+  hideEmail: ""
   # NOTE: with the Kafka broker, per-partition ordering means only one
   # message per partition is processed at a time — actual concurrency is
   # also capped by the record-events topic's partition count, regardless

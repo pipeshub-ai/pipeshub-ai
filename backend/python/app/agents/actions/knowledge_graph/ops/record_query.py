@@ -749,6 +749,7 @@ async def _judge_model(state: ChatState) -> tuple[Any, str]:
 
 
 _AGAIN = 'Call knowledgegraph__find_records again with that person\'s email as person.name.'
+_IDS_HINT = "To pick a person shown with an id, call knowledgegraph__find_records again with that id in person.ids."
 NO_ONE_LABEL = "no one linked to a record you can open"
 
 
@@ -806,7 +807,7 @@ async def resolve_person_names(
         except Exception as exc:
             raise EntityAccessError("person lookup failed") from exc
         if len(shown) > 1:
-            return people_op._ambiguous(asked, [group for group, _ in shown], again=_AGAIN), {}
+            return people_op._ambiguous(asked, [group for group, _ in shown], again=_AGAIN, ids_hint=_IDS_HINT), {}
         if not shown and any(id(c) in required for c in conds):
             return people_op._no_match(state, asked, context), {}
         if not shown:

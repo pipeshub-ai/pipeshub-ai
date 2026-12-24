@@ -21,7 +21,13 @@ from typing import TYPE_CHECKING, Any
 from app.models.entities import pull_request_state_category
 from app.models.work_state import state_category_of
 from app.modules.attributes.canonical import Case, canonical_keyword, keyword_set
-from app.modules.retrieval.person_identity import group_people, person_key
+from app.modules.retrieval.person_identity import (
+    Viewer,
+    group_people,
+    label_for,
+    labels_for,
+    person_key,
+)
 from app.modules.retrieval.record_fields import (
     FIELDS,
     INTERNAL_FIELDS,
@@ -61,7 +67,7 @@ from app.services.graph_db.common.record_query_rows import (
 from app.utils.time_conversion import utc_day
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Mapping
 
     from app.modules.retrieval.record_query.model import Condition, RecordQuery
 
@@ -442,7 +448,8 @@ def _group_keys(query: RecordQuery, row: Row) -> list[tuple[str, str]]:
         return [] if value is None else [(_iso(value)[:7],) * 2]
     if by.organization:
         return [(o["id"], o.get("name") or o["id"]) for o in row.get("organizations") or []]
-    return [(person_key(p.get("email"), p["id"]), "") for p in _people_in_role(by.person_role, row)]
+    return [(person_key(p.get("email"), p["id"], str(p.get("collection") or "")), "")
+            for p in _people_in_role(by.person_role, row)]
 
 
 def _people_in_role(role: str | None, row: Row) -> list[dict[str, Any]]:
@@ -450,11 +457,15 @@ def _people_in_role(role: str | None, row: Row) -> list[dict[str, Any]]:
     return [p for p in row.get("people") or [] if p["role"] in edges]
 
 
-def groups(query: RecordQuery, rows: list[Row]) -> list[Group]:
+def groups(
+    query: RecordQuery, rows: list[Row], *, app_names: Mapping[str, str] | None = None, viewer: Viewer | None = None,
+) -> list[Group]:
     """Top groups by count; a row with two people in the role counts for both,
     and a row with two values of a list field (two labels) under each.
     People group by person (``person_identity``), not by node: the key is
-    one of their ids, the label their name and email."""
+    one of their ids, the label ``labels_for`` over the groups shown, the
+    apps that tell namesakes apart read from ``app_names`` and the group's own
+    (admitted) rows."""
     by = query.group_by
     if by is None:
         return []
@@ -462,16 +473,24 @@ def groups(query: RecordQuery, rows: list[Row]) -> list[Group]:
     for row in rows:
         for key in dict.fromkeys(_group_keys(query, row)):
             members[key].append(row)
-    if by.by_person or by.person_role is not None:
-        people = {
-            p.key: p for p in group_people(
-                {"id": n["id"], "name": n.get("name"), "email": n.get("email")}
-                for row in rows for n in _people_in_role(by.person_role, row)
-            )
-        }
-        members = {(people[key].ids[0], people[key].label): rows_in for (key, _), rows_in in members.items()}
-    ranked = sorted(members.items(), key=lambda kv: (-len(kv[1]), kv[0][1]))[: query.top]
-    return [_group(query, key, label, rows_in) for (key, label), rows_in in ranked]
+    if not (by.by_person or by.person_role is not None):
+        ranked = sorted(members.items(), key=lambda kv: (-len(kv[1]), kv[0][1]))[: query.top]
+        return [_group(query, key, label, rows_in) for (key, label), rows_in in ranked]
+    people = {
+        p.key: p for p in group_people(
+            {"id": n["id"], "collection": n.get("collection"), "name": n.get("name"), "email": n.get("email")}
+            for row in rows for n in _people_in_role(by.person_role, row)
+        )
+    }
+    viewer = viewer or Viewer.of_install()
+    # Ranked by count, then by the plain label and id; namesakes are told apart only among the groups shown.
+    shown = sorted(members.items(), key=lambda kv: (
+        -len(kv[1]), label_for(people[kv[0][0]], viewer), people[kv[0][0]].ids[0]))[: query.top]
+    apps = {key: [(app_names or {}).get(str(r.get("connectorId") or ""), "") for r in rows_in]
+            for (key, _), rows_in in shown}
+    labels = labels_for([people[key] for (key, _), _ in shown], viewer, apps=apps)
+    return [_group(query, people[key].ids[0], label, rows_in)
+            for ((key, _), rows_in), label in zip(shown, labels, strict=True)]
 
 
 # Rows grouped by organisation that fall in no organisation, by why. Never

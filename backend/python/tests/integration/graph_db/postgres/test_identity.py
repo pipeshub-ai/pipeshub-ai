@@ -135,6 +135,14 @@ async def test_find_users_matches_a_person_by_email_or_name_words(w: World) -> N
     assert await w.p.find_users(w.org, "") == [] and await w.p.find_users(_org(), "ann") == []
 
 
+async def test_find_users_with_emails_hidden_matches_no_address_and_no_local_part(w: World) -> None:
+    await member(w, "a1", fullName="Ann Lee", email="zed@x.com")
+    assert {r["id"] for r in await w.p.find_users(w.org, "zed")} == {"a1"}              # the local part, while shown
+    assert await w.p.find_users(w.org, "ZED@x.com", match_email=False) == []
+    assert await w.p.find_users(w.org, "zed", match_email=False) == []
+    assert {r["id"] for r in await w.p.find_users(w.org, "ann", match_email=False)} == {"a1"}
+
+
 async def test_the_orgs_and_their_apps(w: World, org_ctx) -> None:
     await w.nodes("apps", {"_key": "off", "type": "SLACK", "isActive": False})
     await w.edge("orgAppRelation", ("organizations", w.org), ("apps", "off"))
