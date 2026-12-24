@@ -1172,7 +1172,7 @@ async def test_the_scan_finishes_a_switch_off_that_stopped_after_its_statement(b
     service._notify_switched_off = AsyncMock(return_value=True)
     await _scan(service, graph)
     assert graph.doc["isActive"] is False                         # written first, under the mark, bus up or down
-    service._send_app_disabled_event.assert_awaited_once_with("c1")
+    service._send_app_disabled_event.assert_awaited_once_with("c1", toggle_seq=0)  # never toggled
     service._notify_switched_off.assert_awaited_once_with("c1")
 
 
