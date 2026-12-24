@@ -29,6 +29,7 @@ import pytest
 from app.harness.adapters.content_store import PipesHubContentStore
 from app.harness.assembly.assembler import PipesHubRuntimeAssembler
 from app.harness.assembly.model import ClassifiedModelPort, ResolvedModel
+from app.harness.labels import marks_unnamed
 from harness_core.contracts.generated.common import ContentRef
 from harness_core.driver import RunDriver
 from harness_core.failpoints import Arm, Nth, Raise
@@ -264,6 +265,23 @@ def _on_clock(clock: ManualClock) -> type[datetime]:
             return clock.now().astimezone(tz)
 
     return _Datetime
+
+
+def recorded_sources(events: list[JournalEvent]) -> list[dict[str, Any]]:
+    """What each ``x.pipeshub.citations.recorded`` brought. Every attempt also says there, once, that it marks what it
+    can't name (``marks_unnamed``): that is no source, and a run claimed twice holds it twice."""
+    found = []
+    for event in events:
+        if event.type != "x.pipeshub.citations.recorded":
+            continue
+        data = dict(event.data)
+        said = marks_unnamed(event.attempt_id or "")
+        labels = [entry for entry in data.pop("skillLabels", []) if entry != said]
+        if labels:
+            data["skillLabels"] = labels
+        if data:
+            found.append(data)
+    return found
 
 
 async def run_durably(
