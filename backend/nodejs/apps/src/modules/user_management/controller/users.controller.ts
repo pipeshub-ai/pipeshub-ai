@@ -2099,7 +2099,6 @@ export class UserController {
     more: RemovalStep[] = [],
   ): Promise<Record<string, unknown>> {
     const { orgId, _id: userId, email, purge } = user;
-    const projects = purge?.handedOverProjects ?? [];
     // Looked at again by each step that hands something over: an admin demoted or removed since takes nothing more, and
     // when it can't be read that step fails.
     let account = user;
