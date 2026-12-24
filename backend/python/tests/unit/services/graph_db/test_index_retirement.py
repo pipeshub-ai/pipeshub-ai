@@ -6,7 +6,7 @@ import inspect
 import logging
 from dataclasses import replace
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -154,3 +154,38 @@ async def test_a_drop_that_fails_is_logged_and_the_next_one_still_runs() -> None
     client = Failing(online={r.replaced_by for r in allowed if r.replaced_by})
     dropped = await drop_retired(client, allowed, log)
     assert allowed[1].name not in dropped and len(dropped) == len(allowed) - 1
+
+
+RETIRED_DROPS = {f"DROP INDEX {r.name} IF EXISTS" for r in RETIRED_INDEXES}      # the full-text step drops an index of its own
+
+
+def _provider(fleet: Any, client: Client) -> Neo4jProvider:  # noqa: ANN401
+    provider = Neo4jProvider(logger=log, config_service=MagicMock())
+    provider.client = client  # type: ignore[assignment]
+    provider.fleet_verdict = fleet
+    provider._remove_duplicate_sync_points = AsyncMock()  # type: ignore[method-assign]
+    provider._count_duplicate_sync_point_keys = AsyncMock(return_value=0)  # type: ignore[method-assign]
+    provider.heal_taxonomy_alias_nodes = AsyncMock()  # type: ignore[method-assign]
+    provider._initialize_departments = AsyncMock()  # type: ignore[method-assign]
+    return provider
+
+
+@pytest.mark.parametrize("fleet", [UnknownFleet(), Fleet(SCHEMA_GENERATION - 1), Fleet(error=True)])
+async def test_a_start_with_nothing_to_retire_does_not_wait_for_the_indexes(fleet: Any) -> None:  # noqa: ANN401
+    client = Client(online=set())
+    provider = _provider(fleet, client)
+    assert await provider.ensure_schema()
+    assert not [s for s in client.statements if "db.awaitIndexes" in s or s in RETIRED_DROPS]
+    created = [s for s in client.statements if s.startswith("CREATE INDEX")]
+    assert {*provider._generate_performance_indexes(), *provider._generate_replacement_indexes()} <= set(created), "every index is still asked for"
+
+
+async def test_a_start_that_retires_waits_once_after_the_replacements_and_before_the_first_drop() -> None:
+    client = Client(online={r.replaced_by for r in RETIRED_INDEXES if r.replaced_by})
+    provider = _provider(Fleet(SCHEMA_GENERATION), client)
+    assert await provider.ensure_schema()
+    waits = [i for i, s in enumerate(client.statements) if "db.awaitIndexes" in s]
+    drops = [i for i, s in enumerate(client.statements) if s in RETIRED_DROPS]
+    replacements = [client.statements.index(s) for s in provider._generate_replacement_indexes()]
+    assert len(waits) == 1 and len(drops) == len(RETIRED_INDEXES)
+    assert max(replacements) < waits[0] < min(drops)

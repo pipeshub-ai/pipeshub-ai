@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { BSON, Db, Document, Filter, ObjectId } from 'mongodb';
 
 const { EJSON } = BSON;
+import { cleanStoredCitation } from '../../conversation/citation-fields';
 import { sessionWorkspaceId } from '../../../../modules/agent-harness/domain/workspace';
 import {
   archiveFileDigest,
@@ -343,7 +344,12 @@ export class MongoSessionBackup {
         }
         continue;
       }
-      await this.db.collection(name).insertMany(documents, { ordered: true });
+      // A citation comes back in as every citation write keeps it (an archive can predate the rules).
+      const restored =
+        name === 'citations'
+          ? documents.map((document) => cleanStoredCitation(document).doc)
+          : documents;
+      await this.db.collection(name).insertMany(restored, { ordered: true });
     }
     return manifest;
   }

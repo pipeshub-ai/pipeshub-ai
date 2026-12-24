@@ -24,7 +24,8 @@ pytestmark = pytest.mark.integration
 @pytest.fixture
 async def world(runtime: object, monkeypatch: pytest.MonkeyPatch, uid: str) -> tuple[PgQueue, str, list[str]]:
     monkeypatch.setenv(keep_old_copy.ENV_ENABLED, "on")
-    monkeypatch.setenv(keep_old_copy.ENV_PG_BROKER_CONFIRMED, "on")
+    monkeypatch.setattr(keep_old_copy, "PG_QUIET_SECONDS", 0.0)
+    monkeypatch.setattr(keep_old_copy, "_pg_quiet_since", None)
     monkeypatch.setattr(mconfig, "get_message_broker_type", lambda: mconfig.MessageBrokerType.POSTGRES)
     keep_old_copy._refusals_logged.clear()
     reasons: list[str] = []
@@ -64,9 +65,9 @@ async def test_a_connector_consumer_that_is_working_does_not_refuse_it(world, ui
     assert await keep_old_copy.swap_allowed(object()) is True, reasons
 
 
-async def test_without_the_operators_statement_the_swap_is_refused_whatever_the_claims_say(world, uid: str, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_the_swap_waits_for_the_quiet_period_after_the_last_older_claim(world, uid: str, monkeypatch: pytest.MonkeyPatch) -> None:
     queue, group, reasons = world
     await _claim(queue, f"record-events-{uid}", group, tagged(f"indexing-{uid}"))
-    monkeypatch.delenv(keep_old_copy.ENV_PG_BROKER_CONFIRMED)
+    monkeypatch.setattr(keep_old_copy, "PG_QUIET_SECONDS", 3600.0)
     assert await keep_old_copy.swap_allowed(object()) is False
-    assert reasons == ["pg_broker_unconfirmed"]
+    assert reasons == ["pg_broker_settling"]

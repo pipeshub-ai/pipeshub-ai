@@ -56,11 +56,13 @@ from tests.integration.gitlab_simulated.glsim.model import (
 )
 from tests.integration.gitlab_simulated.glsim.model import World as GitLab
 from tests.integration.gitlab_simulated.glsim.server import Server
+from tests.integration.gitlab_simulated.helpers import virtual_call_budget
 from tests.integration.real_graph import (
     backend_unavailable,
     connect_arango,
     connect_neo4j,
 )
+from tests.support.config_double import bridge_cas_class
 from tests.support.in_memory_config import InMemoryConfigService
 
 if TYPE_CHECKING:
@@ -162,6 +164,8 @@ class ConfigService:
 
     async def list_keys_in_directory(self, directory: str) -> list[str]:
         return [k for k in self.kv if k.startswith(directory)]
+
+bridge_cas_class(ConfigService)
 
 
 class LogCapture(logging.Handler):
@@ -469,6 +473,7 @@ class World:
             connector.repos._dates = GitLabDates(
                 connector.repos, cache_root=Path(self.git_dir) / "cache", ca_file=self.git_ca, base_url=git_url,
             )
+        connector.repos.dates.budget = virtual_call_budget()
         self.connector = connector
         return connector
 

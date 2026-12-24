@@ -368,7 +368,6 @@ async def test_an_empty_partial_answer_flags_the_lexical_search(service, mock_ve
     mock_vector_db_service.get_capabilities = MagicMock(return_value=VectorDBCapabilities(supports_server_side_text_search=True))
     mock_vector_db_service.query_nearest_points = _partial_and_empty()
     service._capabilities = mock_vector_db_service.get_capabilities()
-    service._container_filter_enabled = AsyncMock(return_value=False)
 
     result = await service.search_lexical(["rollback"], user_id="u1", org_id="o1")
 
@@ -378,7 +377,6 @@ async def test_an_empty_partial_answer_flags_the_lexical_search(service, mock_ve
 async def test_a_complete_lexical_search_is_not_flagged(service, mock_vector_db_service, tracked_request) -> None:
     mock_vector_db_service.query_nearest_points = AsyncMock(return_value=[[]])
     service._capabilities = VectorDBCapabilities(supports_server_side_text_search=True)
-    service._container_filter_enabled = AsyncMock(return_value=False)
 
     assert (await service.search_lexical(["rollback"], user_id="u1", org_id="o1")).degraded is False
 
@@ -520,3 +518,51 @@ async def test_a_diversity_read_that_moved_to_the_record_ids_keeps_only_their_pa
 
     assert by_record_ids.await_count == 1
     assert plan.degraded is False and plan.incomplete_notice() is None
+
+
+async def test_a_settings_store_outage_is_raised_not_reported_as_no_results(service) -> None:
+    # The route answers the raised ConfigStoreUnavailable as 503; swallowed, it became 200 "no results".
+    from app.config.configuration_service import ConfigStoreUnavailable
+
+    service.get_embedding_model_instance = AsyncMock(side_effect=ConfigStoreUnavailable("/services/aiModels", read=True))
+
+    with pytest.raises(ConfigStoreUnavailable):
+        await _search(service)
+
+
+async def test_the_model_readers_raise_a_settings_store_outage(service, mock_config_service) -> None:
+    from app.config.configuration_service import ConfigStoreUnavailable
+
+    mock_config_service.get_config = AsyncMock(side_effect=ConfigStoreUnavailable("/services/aiModels", read=True))
+    del service.get_embedding_model_instance  # the real method, not the fixture's stub
+
+    for read in (service.get_llm_instance, service.get_embedding_model_instance, service.get_current_embedding_model_name):
+        with pytest.raises(ConfigStoreUnavailable):
+            await read()
+
+
+async def test_the_model_readers_raise_when_the_real_settings_service_cannot_reach_its_store(
+    service, logger, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A read that answers its default here embeds the query with the built-in model and searches another model's vectors.
+    import asyncio
+
+    from app.config.configuration_service import (
+        ConfigStoreUnavailable,
+        ConfigurationService,
+    )
+
+    class Paused:
+        async def get_key(self, key: str, **_: object) -> None:
+            await asyncio.Event().wait()  # _no_backoff patches asyncio.sleep
+
+    monkeypatch.setenv("KV_OPERATION_TIMEOUT_MS", "50")
+    monkeypatch.setenv("SECRET_KEY", "k")
+    monkeypatch.setenv("PIPESHUB_HARDENED", "false")  # a key this short
+    with patch.object(ConfigurationService, "_start_watch"):
+        service.config_service = ConfigurationService(logger, Paused())
+    del service.get_embedding_model_instance  # the real method, not the fixture's stub
+
+    for read in (service.get_llm_instance, service.get_embedding_model_instance, service.get_current_embedding_model_name):
+        with pytest.raises(ConfigStoreUnavailable):
+            await read()

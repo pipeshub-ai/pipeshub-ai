@@ -5,7 +5,7 @@ import json
 import logging
 import random
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from collections.abc import Set as AbstractSet
 from datetime import datetime, timedelta, timezone, tzinfo
@@ -123,10 +123,13 @@ from app.ee.permission_sync.jira_issue_security import (
     close_kept_issues,
     closed_level_groups,
     custom_field_ids_from_members,
+    field_group_ids,
+    group_members_digest,
     level_reads_alike,
     levels_after_walk,
     pre_walk_marker,
     read_security_level,
+    shared_emails,
     unreadable_reason,
 )
 from app.connectors.sources.atlassian.core.oauth import (
@@ -184,6 +187,7 @@ from app.models.blocks import (
     GroupType,
 )
 from app.models.entities import (
+    AppRole,
     AppUser,
     CommentRecord,
     FileRecord,
@@ -212,6 +216,7 @@ from app.sources.external.common.atlassian import (
 )
 from app.sources.external.jira.jira import JiraDataSource
 from app.utils.api_call import ApiCallError
+from app.utils.error_class import log_skipped_part
 from app.utils.filename_utils import sanitize_filename_for_content_disposition
 from app.utils.logging_fields import log_event
 from app.utils.streaming import create_stream_record_response
@@ -299,18 +304,6 @@ ISSUE_PLACEMENT: str = "issues-under-readable-parent+restricted-comment-records"
 # Parents named in one ``parent in (...)`` clause when their children are re-read.
 SUBTASK_REREAD_CHUNK: int = 50
 # Accounts per JQL when re-reading the issues that name newly listed accounts.
-# Seconds to wait for the search made with no credentials that tells whether a project is public.
-ANONYMOUS_READ_TIMEOUT_S: float = 20.0
-# Pages of that search followed past empty ones; reaching it on a fresh token is no answer, and the gate stays as it is.
-ANONYMOUS_READ_PAGES: int = 20
-# Answers to one page of it before a 429 or gateway error counts as no answer, each after the wait Jira asks for.
-ANONYMOUS_READ_ATTEMPTS: int = 3
-# Seconds one project's signed-out check may take in all (a read timeout applies per chunk): past it, no answer.
-ANONYMOUS_READ_DEADLINE_S: float = 120.0
-# The connector's sync point holding when that search last confirmed every public project, which ones, and a closing
-# notice still due. Past ANONYMOUS_GATE_MAX_AGE_MS with no answer since, the org's access closes until a search confirms it.
-ANONYMOUS_GATE_KEY: str = "anonymous_gate"
-ANONYMOUS_GATE_MAX_AGE_MS: int = 24 * 60 * 60 * 1000
 PEOPLE_REREAD_CHUNK: int = 20  # kept small: a clause's argument limit is not published
 # The connector's sync point holding newly listed accounts not yet handed to every project.
 PEOPLE_REREAD_KEY: str = "people_reread"
@@ -612,8 +605,17 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         # The role list security levels apply: the one read this sync, or the last one kept (``roles_for_levels``).
         self._level_roles: dict[str, list[dict[str, Any]]] = {}
         # Members of each group (by id and name) and role (``<key>_<role id>``, ``<key>_projectLead``) read in full by the
-        # last group and role read, so a level's members are known (``level_readers``). One not read then is unknown.
-        self._group_members: dict[str, list[AppUser]] = {}
+        # last group and role read, so a level's members are known (``level_readers``). One not read then is unknown (None).
+        self._group_members: dict[str, list[AppUser] | None] = {}
+        # The last group read listed every group, so a group it did not list has no member (``groups_complete``) and a group
+        # name that does not resolve names no group.
+        self._groups_complete: bool = False
+        # Level id -> the groups the group pickers of the issues this project sync wrote select (``_save_field_groups``).
+        self._field_groups_seen: dict[str, set[str]] = {}
+        # The record groups of picked groups (``picker_group_external_id``) this project sync wrote with grants, each with its
+        # level and groups, and those an issue it wrote inherits (``_save_picker_groups``).
+        self._picker_groups_written: dict[str, tuple[str, list[str]]] = {}
+        self._picker_groups_used: set[str] = set()
         self._role_members: dict[str, list[AppUser]] = {}
         # True when the group list stopped on something other than 401/403 (rate limit, outage,
         # dropped connection): the groups are there and could not be read this time.
@@ -642,6 +644,9 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         # groups are unknown. They are noted as seen before run_sync returns, so a full
         # sync's unlink leaves them alone without the refusal making every full sync incomplete.
         self._kept_after_refusal: list[tuple[str, str]] = []
+        # Roles this sync held back for a group whose members are not known: (project key, role, the members that were read,
+        # the group). ``_sync_project_roles`` reports their projects as failed unless the unread bound closes them.
+        self._roles_unread: list[tuple[str, AppRole, list[AppUser], str]] = []
         # This sync's users-and-roles reads, which the later steps of run_sync rely on:
         # the stored app users and deactivated accounts (_fetch_users) decide the withdraw,
         # and the application-role mapping is read once and reused for project access.
@@ -649,6 +654,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         self._stored_app_users: list[AppUser] = []
         self._deactivated_account_ids: set[str] = set()
         self._shown_inactive_ids: set[str] = set()
+        # True when this sync holds the withdrawal of many accounts missing from a complete user list.
+        self._absence_held = False
         # A placeholder sweep's read of an ancestor failed (not "Jira has no such issue"), this sweep.
         self._ancestor_read_failed = False
         self._newly_listed_account_ids: list[str] = []
@@ -675,12 +682,6 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         self._unresolved_selected_keys: set[str] = set()
         # Selected keys Jira finds no live project for; their stored grants are not rewritten.
         self._missing_selected_keys: set[str] = set()
-        # Public project keys and ids, and when the signed-out check confirmed them, whose closed org gate opens once
-        # the issue pass has read them; and the public project keys of a gate this sync kept open.
-        self._org_gate_to_open: tuple[set[str], list[str], int] | None = None
-        self._org_gate_open_keys: set[str] = set()
-        # When a gate kept without an answer this sync reaches its day: settled after the issue pass, it closes then.
-        self._org_gate_kept_until = 0
         # Keys of the projects this sync covers; None outside run_sync (a reindex keeps what is stored).
         self._synced_project_keys: set[str] | None = None
         # True when the bulk user list was refused on its first page: the account cannot
@@ -764,9 +765,9 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         if not data:
             return
 
+        # Id and email from the same answer: an email this answer hides is hidden, not one left from an earlier read.
         email = data.get("emailAddress")
-        if email:
-            self._authenticated_jira_email = email.strip()
+        self._authenticated_jira_email = email.strip() if isinstance(email, str) and email.strip() else None
         self._authenticated_jira_account_id = data.get("accountId")
 
         tz_name = data.get("timeZone")
@@ -847,6 +848,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
 
     async def init(self) -> bool:
         """Initialize Jira client and DataSource from connector auth config."""
+        if self.scope == ConnectorScope.TEAM.value:
+            await self._withdraw_org_team_edge()
         try:
             client = await self._build_jira_client()
             rest_client = client.get_client()
@@ -879,6 +882,16 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             # (return False only yields a generic "check credentials" message).
             raise ConnectorInitError(str(e)) from e
 
+    async def _withdraw_org_team_edge(self) -> None:
+        """Earlier releases let the org's All team through the gate for projects open to anyone; nobody without a Jira
+        account reads them. First in init and graph only, so an init that keeps failing cannot keep that edge; a failed
+        withdrawal is logged, not raised, so init still reports what Jira answered, and every sync withdraws it again."""
+        try:
+            await self.data_entities_processor.withdraw_team_app_edge(self.connector_id)
+        except Exception as e:
+            self.logger.warning("Could not withdraw the org's All team from connector %s; the sync tries again: %s",
+                                self.connector_id, e)
+
     async def on_background_init_failed(self, error: Optional[Exception]) -> None:
         if isinstance(getattr(error, "__cause__", None), AtlassianMultiSiteError):
             return  # init already told them
@@ -898,7 +911,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         why = await self._rejected_sign_in()
         if why is None:
             return
-        self.logger.error(
+        self.logger.debug(
             "Jira rejected the connector's credentials (HTTP 401) and they cannot be renewed (%s). The token was "
             "revoked, expired or is wrong, or its app was removed. The sync stops until the connector is reconnected.",
             why,
@@ -1175,7 +1188,9 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             # First, with no source call: it can raise outside its own try, and must not skip the removal pass.
             self._user_listing = None
             await self.drop_authenticator_link_if_listed()
-            await self._expire_org_gate()
+            if self.scope == ConnectorScope.TEAM.value:
+                # Again here, raising: init only logs a failed withdrawal, so its error stays the one Jira caused.
+                await self.data_entities_processor.withdraw_team_app_edge(self.connector_id)
             # 1. Init is done by event_service / setup before run_sync is scheduled
             if not self.data_source:
                 init_error = RuntimeError(
@@ -1221,7 +1236,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             # Their issues were written without their own grants (or lost them when withdrawn).
             self._newly_listed_account_ids = await self._note_newly_listed(jira_users)
             if jira_users:
-                await self.data_entities_processor.on_new_app_users(jira_users)
+                await self._link_app_users(jira_users)
                 self.logger.info(f"👥 Synced {len(jira_users)} Jira users")
             # An account missing from the list is gone only after a complete read; one it shows deactivated or
             # without product access is ineligible whatever the read.
@@ -1229,10 +1244,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 jira_users, unlicensed_ids | (
                     self._deactivated_account_ids if self._directory_read_complete() else self._shown_inactive_ids)
             )
-            await self.register_authenticated_source_user(
-                self._authenticated_jira_email, self._authenticated_jira_account_id,
-                listing=self._user_listing,
-            )
+            await self._link_authenticated_account()
             # Saving a group replaces its members, so on an unfinished user read a group whose
             # members are stored keeps them.
             groups_members_map = await self._sync_user_groups(jira_users)
@@ -1267,24 +1279,15 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                     # the unlink after that sync does not take away the access kept here.
                     await self._has_stored_access("record_group", str(group.external_group_id))
             readable_projects = await self._keep_stored_project_access(readable_projects)
-            await self._close_org_gate_for_unconfirmed(readable_projects)
             await self.data_entities_processor.on_new_record_groups(readable_projects)
             # A project kept as stored may still be granted through roles under its old key.
             access_written_in_full = len(readable_projects) == len(projects)
-            await self._admit_everyone_to_public_projects(
-                readable_projects, written_in_full=access_written_in_full and not (
-                    self.scope == ConnectorScope.TEAM.value
-                    and await self._stored_projects_left_out({str(group.external_group_id) for group, _ in projects})
-                ),
-            )
 
             # 7. Sync issues (incremental via checkpoint), then deletions
             await self._load_attribute_fields()
             last_sync_time = await self._get_issues_sync_checkpoint()
             sync_stats = await self._sync_all_project_issues(projects, jira_users, last_sync_time)
             failed_issue_projects = set(sync_stats.get("failed_project_keys") or [])
-            # Before the checkpoint write: a write that fails must not keep open a gate an unread project closes.
-            await self._settle_org_gate(failed_issue_projects | set(sync_stats.get("incomplete_project_keys") or []))
             await self._update_issues_sync_checkpoint(sync_stats, len(projects))
             await self._handle_issue_deletions(
                 last_sync_time,
@@ -1359,7 +1362,6 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             )
 
         except Exception as e:
-            self.logger.error(f"❌ Error during Jira sync: {e}", exc_info=True)
             # Skip if init/multi-site already notified for this failure
             if await self._notify_if_signed_out(e):
                 pass
@@ -1468,7 +1470,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         self._ancestor_read_failed = False
         while frontier:
             depth += 1
-            self.logger.info(f"🧹 Placeholder sweep: backfilling {len(frontier)} ancestor stub(s)")
+            self.logger.debug(f"🧹 Placeholder sweep: backfilling {len(frontier)} ancestor stub(s)")
             issues = await self._bulk_fetch_ancestor_level(frontier)
             fetched = [issue for issue in issues if issue]
             self._remember_parent_levels(fetched)
@@ -1851,6 +1853,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         issues_to_retry: str | None = None,
         people_reread: str | None = None,
         people_read: int | None = None,
+        level_field_groups: str | None = None,
+        picker_groups: str | None = None,
         *,
         add_retry: str | None = None,
         ack_retry: dict[str, str] | None = None,
@@ -1889,6 +1893,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 "issues_to_retry": issues_to_retry if issues_to_retry is not None else existing.get("issues_to_retry"),
                 "people_reread": people_reread if people_reread is not None else existing.get("people_reread"),
                 "people_read": people_read if people_read is not None else existing.get("people_read"),
+                "level_field_groups": level_field_groups if level_field_groups is not None else existing.get("level_field_groups"),
+                "picker_groups": picker_groups if picker_groups is not None else existing.get("picker_groups"),
                 "reindex_retry": json.dumps(requests, sort_keys=True),
             }
 
@@ -1989,7 +1995,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         preview = ", ".join(removed[:10])
         if len(removed) > 10:
             preview = f"{preview}, and {len(removed) - 10} more"
-        self.logger.info("🧹 Removed %d project(s) this sync no longer covers: %s", len(removed), preview)
+        self.logger.debug("🧹 Removed %d project(s) this sync no longer covers: %s", len(removed), preview)
         await self.notify(
             type=NotificationType.CONNECTOR_WARNING,
             severity=NotificationSeverity.INFO,
@@ -2049,7 +2055,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             if len(page) < RECORD_SCAN_PAGE_SIZE:
                 break
             after_key = page[-1].id
-        self.logger.info(
+        self.logger.debug(
             "Removing project %s and its %d record(s): this sync no longer covers it", project_key, len(record_ids)
         )
         deleted: set[str] = set()
@@ -2098,7 +2104,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             for external_role_id in stale:
                 await self.data_entities_processor.on_app_role_deleted(external_role_id, self.connector_id)
             if stale:
-                self.logger.info("🧹 Removed %d project role(s) of projects this sync does not cover", len(stale))
+                self.logger.debug("🧹 Removed %d project role(s) of projects this sync does not cover", len(stale))
         except Exception as e:
             self.logger.warning("Could not remove roles of projects that left the sync: %s", e)
 
@@ -2131,7 +2137,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 return checkpoint_ms, False
 
             if not deleted_issue_keys:
-                self.logger.info("ℹ️ No deleted issues found in audit log")
+                self.logger.debug("ℹ️ No deleted issues found in audit log")
                 return checkpoint_ms, True
 
             all_handled = True
@@ -2154,7 +2160,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             return checkpoint_ms, all_handled
 
         except Exception as e:
-            self.logger.error(f"❌ Error detecting deletions: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"❌ Error detecting deletions: {e}")
             return checkpoint_ms, False
 
     async def _fetch_deleted_issues_from_audit(
@@ -2239,7 +2245,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 offset += limit
 
             except Exception as e:
-                self.logger.error(f"❌ Error fetching audit records at offset {offset}: {e}")
+                log_skipped_part(self.logger, e, f"❌ Error fetching audit records at offset {offset}: {e}")
                 ok = False
                 break
 
@@ -2509,7 +2515,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             # Linked here, they are no longer new to the next sync: its re-read of their issues is saved first.
             await self._note_newly_listed(jira_users)
             if jira_users:
-                await self.data_entities_processor.on_new_app_users(jira_users)
+                await self._link_app_users(jira_users)
             groups_members_map = await self._sync_user_groups(jira_users)
             # Only keys and leads are needed: skip the permission scheme read of every project.
             raw_projects = await self._list_projects_with_filter(*self._project_keys_filter())
@@ -2790,7 +2796,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
 
             users_batch = self._safe_json_parse(response, "users fetch")
             if users_batch is None:
-                self.logger.error("Failed to parse users response, stopping user fetch")
+                self.logger.warning("Failed to parse users response, stopping user fetch")
                 self._user_read_unfinished = True
                 break
 
@@ -2800,7 +2806,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 batch_users = users_batch["values"]
             else:
                 # Not a page of users: it says nothing about whether more follow.
-                self.logger.error("Users response is not a page of users, stopping user fetch")
+                self.logger.warning("Users response is not a page of users, stopping user fetch")
                 self._user_read_unfinished = True
                 break
 
@@ -3037,7 +3043,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             self.logger.info(f"🔐 Fetched {len(mapping)} application roles with group mappings")
 
         except Exception as e:
-            self.logger.error(f"❌ Error fetching application roles: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"❌ Error fetching application roles: {e}")
             # A network error or an unparseable body: the mapping is unknown, not empty.
             self._app_roles_unread = True
             return {}
@@ -3087,9 +3093,76 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             licensed.update(members)
         return licensed
 
+    async def _link_app_users(self, jira_users: list[AppUser]) -> None:
+        """Link the listed accounts. An address whose one stored link names another account than the one account
+        listed with it was given to a new account (an account can be deleted and its email reassigned,
+        https://support.atlassian.com/user-management/docs/delete-a-managed-account/). That user's grants were written
+        for the old account, and an issue naming it is not read again when nothing on it changes, so they go first, by
+        the user's node, and the old account stops counting as linked this run (on a user list not read in full,
+        ``_linked_not_read`` would resolve an issue naming it to the address). A failed removal raises before anything
+        is linked, and the next pass finds the old link and tries again. The link itself is written by
+        ``on_new_app_users`` as before. Groups and roles are written again after this, and issues naming the new
+        account are read again because it is newly listed (``_note_newly_listed``). A full sync writes projects again
+        too; a link pass leaves permission schemes to the next full sync, so a project that names the new account
+        directly is closed to the user until then. That window is accepted: it fails closed, and the old account's
+        grant must not stand in for the new account's meanwhile.
+
+        An account can also change its email, keeping its account id, which owns its content, access and permissions
+        (https://support.atlassian.com/atlassian-cloud/kb/change-atlassian-account-email-addresses/). After a complete
+        user read, an address listed with no account whose one stored link names an account stored nowhere else and
+        listed at another address is one that account left: the user there holds nothing of it any more, so its grants
+        and its link go (by node, raising like the above), and the account's issues are read again for its new
+        address. Guests count as any stored user (the stored view includes them). The link goes too, since a link left
+        naming the account would still resolve it to the old address."""
+        listed: dict[str, list[AppUser]] = defaultdict(list)
+        for user in jira_users:
+            if user.email and user.source_user_id:
+                listed[user.email.lower()].append(user)
+        # Guests too: ``_stored_app_users`` lists org members only, and a link of a user with no org membership
+        # (written as a guest by another connector) changes hands the same way. A failed read raises.
+        links = await self.data_entities_processor.get_app_user_links(self.connector_id)
+        stored: dict[str, list[Any]] = defaultdict(list)
+        for link in links:
+            if link.email and link.source_user_id and link.id:
+                stored[link.email.lower()].append(link)
+        # shortcut: an address held by two accounts on either side is left as it was, since the email upsert cannot
+        # place two accounts on one address; revisit with links keyed by account.
+        changes = [
+            (stored[email][0], users[0]) for email, users in listed.items()
+            if len(users) == 1 and len(stored.get(email, [])) == 1 and stored[email][0].source_user_id != users[0].source_user_id
+        ]
+        replaced = [old for old, _new in changes]
+        moved: list[Any] = []
+        if self._directory_read_complete():
+            # Stored at one address only: listed elsewhere, its email was read from Jira, not filled from that link.
+            stored_at = Counter(u.source_user_id for held in stored.values() for u in held)
+            listed_at = Counter(u.source_user_id for users in listed.values() for u in users)
+            moved = [
+                held[0] for email, held in stored.items()
+                if email not in listed and len(held) == 1
+                and stored_at[held[0].source_user_id] == 1 and listed_at[held[0].source_user_id] == 1
+            ]
+        # A new holder already linked at another address is not newly listed, yet its issues granted that address:
+        # queued for reread before anything is removed, so a pass that fails midway still reads them. So is an
+        # account that moved, for the address it moved to.
+        linked = {link.source_user_id for link in links}
+        if again := ({new.source_user_id for _old, new in changes} & linked) | {u.source_user_id for u in moved}:
+            self._newly_listed_account_ids = await self._note_people_to_reread(again)
+        for old in replaced:
+            await self.data_entities_processor.remove_user_node_access_to_connector(self.connector_id, old.id)
+        for left in moved:
+            await self.data_entities_processor.withdraw_user_from_connector(self.connector_id, left.id)
+        gone = {old.source_user_id for old in replaced}
+        left_ids = {left.id for left in moved}
+        self._stored_app_users = [
+            u for u in self._stored_app_users if u.source_user_id not in gone and u.id not in left_ids
+        ]
+        await self.data_entities_processor.on_new_app_users(jira_users)
+
     async def _withdraw_ineligible_app_users(self, jira_users: list[AppUser], ineligible_ids: set[str]) -> None:
         """Take the connector away from stored users whose account Jira reports deactivated or
-        without product access, unless another account with their email was kept this run."""
+        without product access, unless another account with their email was kept this run (``_link_app_users``
+        took the old account's grants when it linked that one)."""
         kept_emails = {u.email.lower() for u in jira_users if u.email}
         gone = [
             u for u in self._stored_app_users
@@ -3102,6 +3175,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             self.issues_sync_point, {u.source_user_id for u in absent}, len(self._stored_app_users),
             get_epoch_timestamp_in_ms(),
         ) if self._directory_read_complete() else (True, False)
+        self._absence_held = not due
         if not due:
             gone = [u for u in gone if u not in absent]
             self.logger.warning(
@@ -3124,6 +3198,45 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             await self.data_entities_processor.withdraw_app_user_access(self.connector_id, gone, drop_grants=True)
             # No longer linked: the rest of this sync must not count them as linked accounts.
             self._stored_app_users = [u for u in self._stored_app_users if u not in gone]
+
+    async def _link_authenticated_account(self) -> None:
+        """The user who configured the connector reads what its Jira account reads (``authenticatedAs``), and that link
+        passes the connector gate, so it is written or removed by what this sync reads of the account itself, whether
+        or not the account is still stored (``_authenticated_link``)."""
+        decision = self._authenticated_link()
+        if decision == "link":
+            await self.register_authenticated_source_user(
+                self._authenticated_jira_email, self._authenticated_jira_account_id, listing=self._user_listing,
+            )
+            return
+        if decision == "unlink":
+            await self.data_entities_processor.unlink_authenticator(self.connector_id)
+        # Never links: a listing that shows the authenticator records them listed and removes their link.
+        await self.drop_authenticator_link_if_listed(self._user_listing)
+
+    def _authenticated_link(self) -> str:
+        """``link``, ``unlink`` or ``keep`` the configuring user's link to the connector's own Jira account, after the
+        user and product-access reads. Account not read this process: keep. A row showing it deactivated: unlink. Product access read in
+        full: link exactly when it includes the account (only active members of a product group count), whatever the
+        user list shows. Product access unread: a complete user list showing the account active links it; one without
+        it unlinks, unless that sync holds the withdrawal of many missing accounts (``absent_accounts_due``), which
+        keeps the link as it is; a user list not read in full tells nothing, so the link goes (fail closed)."""
+        me, licensed = self._authenticated_jira_account_id, self._licensed_account_ids
+        if not me:
+            # /myself was not read this process (init logs a failed read and goes on): no evidence the account
+            # changed. A User answer names the account by accountId, "which uniquely identifies the user across all
+            # Atlassian products" (User schema, https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-users/);
+            # one without it is no answer either.
+            return "keep"
+        if me in self._shown_inactive_ids:
+            return "unlink"
+        if licensed is not None:
+            return "link" if me in licensed else "unlink"
+        if not self._directory_read_complete():
+            return "unlink"
+        if me in self._listed_account_ids:
+            return "link"
+        return "keep" if self._absence_held else "unlink"
 
     def _directory_read_complete(self) -> bool:
         """The user list was read in full: not cut short, not refused, and not empty when accounts were linked
@@ -3186,262 +3299,6 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         # A grant by account (the directory holds no email for it) is kept when that account is listed.
         return [p for p in permissions if p.entity_type != EntityType.USER or (p.email or "").lower() in listed
                 or (p.external_id and p.external_id in accounts)]
-
-    async def _admit_everyone_to_public_projects(
-        self, projects: list[tuple[RecordGroup, list[Permission]]], *, written_in_full: bool,
-    ) -> None:
-        """Browse held by ``anyone`` makes a project public only where the site allows it: "Spaces from Free Jira
-        sites can't be opened to the public" (https://support.atlassian.com/jira-cloud-administration/docs/
-        prevent-or-remove-public-access/), anonymous access to the app is switched on in Atlassian Administration
-        (https://support.atlassian.com/user-management/docs/give-users-access-to-products/), and a "Prevent
-        anonymous access" policy can block it ("Users must be logged in to see work items covered by this control",
-        https://support.atlassian.com/security-and-access-policies/docs/prevent-anonymous-access/). So the org's
-        All team passes the connector gate only while every synced project granting ``anyone`` answers a search
-        made with no credentials, and every project's access was written this sync. Otherwise the gate is closed
-        and the ORG grant reaches only linked (licensed) accounts, as before. ``anyone`` is the only ORG grant this
-        connector writes on a project."""
-        if self.scope != ConnectorScope.TEAM.value:
-            return
-        self._org_gate_to_open = None
-        self._org_gate_open_keys = set()
-        self._org_gate_kept_until = 0
-        if await self.data_entities_processor.skips_permission_writes(self.connector_id):
-            # Without a licence key no scheme was read (every project came back with no grants) and the edge stays as
-            # stored: zeroing its confirmation would make the first licensed sync close it before any project is read.
-            return
-        # A selected project left out (its key not looked up, not found, or not built) keeps its stored grants unasked.
-        written_in_full = (written_in_full and not self._unresolved_selected_keys and not self._skipped_project_keys
-                           and not self._missing_selected_keys)
-        public = [group for group, perms in projects if any(p.entity_type == EntityType.ORG for p in perms or [])]
-        answers: list[bool | None] = []
-        for group in public if written_in_full else []:
-            answers.append(await self._read_anonymously(group.short_name))
-            if answers[-1] is False:
-                break  # a project signed-out visitors cannot read closes the gate whatever the others answer
-        if not written_in_full or not public or False in answers:
-            # Closed before any store read, so a failed read cannot leave it open.
-            await self.data_entities_processor.withdraw_team_app_edge(self.connector_id)
-            if int(((await self.issues_sync_point.read_sync_point(ANONYMOUS_GATE_KEY)) or {}).get("confirmed_at") or 0):
-                await self._save_org_gate(0, [])
-            return
-        now = get_epoch_timestamp_in_ms()
-        state = (await self.issues_sync_point.read_sync_point(ANONYMOUS_GATE_KEY)) or {}
-        confirmed_at = int(state.get("confirmed_at") or 0)
-        confirmed = set(json.loads(state.get("projects") or "[]"))
-        ids = sorted(str(g.external_group_id) for g in public)
-        keys = {g.short_name for g in public if g.short_name}
-        fresh = bool(confirmed_at) and now - confirmed_at < ANONYMOUS_GATE_MAX_AGE_MS
-        if all(a is True for a in answers):
-            # The live edge, not the saved time, says the gate is open: a withdrawal whose state write failed leaves the time.
-            if fresh and await self.data_entities_processor.org_team_app_edge_exists(self.connector_id):
-                if await self._open_org_gate(now, ids):
-                    self._org_gate_open_keys = keys
-                else:
-                    await self._save_org_gate(0, [])
-                return
-            if confirmed_at and not fresh:
-                # Its confirmation turned a day old while the checks ran: closed, with no read that could fail first,
-                # until a clean issue pass reopens it.
-                await self.data_entities_processor.withdraw_team_app_edge(self.connector_id)
-                await self._save_org_gate(0, [])
-            # A closed gate opens after the issue pass: a stored issue that gained a level since its last sync
-            # still inherits its project until that pass writes the level (``_settle_org_gate``).
-            self._org_gate_to_open = (keys, ids, now)
-            return
-        # Only a project shown public now or at the last confirmation may keep the gate open without an answer.
-        covered = all(a is True or str(g.external_group_id) in confirmed for g, a in zip(public, answers))
-        if covered and fresh:
-            # A search with no answer is not proof either way: an open gate stays open, a closed one closed.
-            self.logger.warning("Could not tell whether every public Jira project is public; org access kept as is")
-            self._org_gate_open_keys = keys
-            self._org_gate_kept_until = confirmed_at + ANONYMOUS_GATE_MAX_AGE_MS
-            return
-        await self.data_entities_processor.withdraw_team_app_edge(self.connector_id)
-        if confirmed_at:
-            # Unanswered for a day: a project made private meanwhile must not stay open to the whole org.
-            await self._save_org_gate(0, [], notice=covered)
-
-    async def _settle_org_gate(self, unread_project_keys: set[str]) -> None:
-        """After the issue pass. The gate ``_admit_everyone_to_public_projects`` found every public project confirmed for
-        opens once that pass has written each stored issue's current level, measured from the signed-out check (not
-        the pass) for its day, and only when the edge is there to confirm. A public project whose pass failed, skipped
-        an issue or got a partial search closes the gate, open or not: an issue may still hold its old access."""
-        pending, self._org_gate_to_open = self._org_gate_to_open, None
-        if pending:
-            keys, ids, checked_at = pending
-            if keys & unread_project_keys:
-                self.logger.warning("Org access to public Jira projects stays closed: the issues of %s were not all read",
-                                    ", ".join(sorted(keys & unread_project_keys)))
-                return
-            if get_epoch_timestamp_in_ms() - checked_at >= ANONYMOUS_GATE_MAX_AGE_MS:
-                self.logger.warning("Org access to public Jira projects stays closed: their check is a day old")
-                return
-            if not await self._open_org_gate(checked_at, ids):
-                self.logger.warning("Org access to public Jira projects stays closed: the org has no All team")
-            return
-        if self._org_gate_open_keys & unread_project_keys:
-            self.logger.warning("Org access to public Jira projects closed: the issues of %s were not all read",
-                                ", ".join(sorted(self._org_gate_open_keys & unread_project_keys)))
-            await self.data_entities_processor.withdraw_team_app_edge(self.connector_id)
-            await self._save_org_gate(0, [])
-        elif self._org_gate_kept_until and get_epoch_timestamp_in_ms() >= self._org_gate_kept_until:
-            # Kept without an answer just before its day ended, and the issue pass ran past it.
-            await self.data_entities_processor.withdraw_team_app_edge(self.connector_id)
-            await self._save_org_gate(0, [], notice=True)
-
-    async def _open_org_gate(self, confirmed_at: int, project_ids: list[str]) -> bool:
-        """Open the edge and save its confirmation; False when the org has no All team (nothing is saved). Any failure or
-        cancellation after the edge may have been written closes it again before it goes on: an edge left open without its
-        saved confirmation would never expire, and one opened over a failed cleanup would reach the grants it left."""
-        try:
-            if not await self.data_entities_processor.open_app_to_org_team(self.connector_id):
-                return False
-            await self._save_org_gate(confirmed_at, project_ids)
-            return True
-        except BaseException:
-            try:
-                await self.data_entities_processor.withdraw_team_app_edge(self.connector_id)
-            except Exception as e:
-                self.logger.error("Could not close org access to public Jira projects after a failed opening: %s", e)
-            raise
-
-    async def _stored_projects_left_out(self, listed_project_ids: set[str]) -> bool:
-        """Whether a stored project is missing from this sync's listing while it may still hold its grants, ``anyone`` among
-        them, or whether that cannot be told. One the filter still selects keeps them until a definite answer removes it;
-        one the filter now leaves out keeps them until the full sync's unlink, which runs after the gate."""
-        try:
-            for pid, key in await self._stored_projects():
-                if pid in listed_project_ids:
-                    continue
-                if self._project_still_selected({"key": key}) or await self.data_entities_processor.has_stored_permissions(
-                        "record_group", self.connector_id, pid):
-                    return True
-        except Exception as e:
-            self.logger.warning("Could not read the stored projects; org access to public projects stays closed: %s", e)
-            return True
-        return False
-
-    async def _close_org_gate_for_unconfirmed(self, projects: list[tuple[RecordGroup, list[Permission]]]) -> None:
-        """Before project grants are written: through an open gate, a project about to grant ``anyone`` that the last
-        confirmation did not cover would reach the org before the signed-out search asks about it."""
-        if self.scope != ConnectorScope.TEAM.value:
-            return
-        public = {str(g.external_group_id) for g, perms in projects if any(p.entity_type == EntityType.ORG for p in perms or [])}
-        if not public:
-            return
-        state = (await self.issues_sync_point.read_sync_point(ANONYMOUS_GATE_KEY)) or {}
-        if not int(state.get("confirmed_at") or 0) or public <= set(json.loads(state.get("projects") or "[]")):
-            return
-        await self.data_entities_processor.withdraw_team_app_edge(self.connector_id)
-        await self._save_org_gate(0, [])
-
-    async def _expire_org_gate(self) -> None:
-        """First on every sync, whether or not it reaches the gate: a confirmation ANONYMOUS_GATE_MAX_AGE_MS old closes
-        it, and a closing notice the owner was not sent yet is sent. Without a licence key the edge stays as stored
-        (``withdraw_team_app_edge`` changes nothing), so its confirmation is left as saved too."""
-        if self.scope != ConnectorScope.TEAM.value or await self.data_entities_processor.skips_permission_writes(self.connector_id):
-            return
-        try:
-            state = (await self.issues_sync_point.read_sync_point(ANONYMOUS_GATE_KEY)) or {}
-            open_now = await self.data_entities_processor.org_team_app_edge_exists(self.connector_id)
-        except Exception as e:
-            self.logger.warning("Could not read when public Jira projects were last confirmed (%s); org access closed", e)
-            await self.data_entities_processor.withdraw_team_app_edge(self.connector_id)
-            return
-        confirmed_at = int(state.get("confirmed_at") or 0)
-        if confirmed_at and get_epoch_timestamp_in_ms() - confirmed_at >= ANONYMOUS_GATE_MAX_AGE_MS:
-            await self.data_entities_processor.withdraw_team_app_edge(self.connector_id)
-            await self._save_org_gate(0, [], notice=True)
-        elif open_now and not confirmed_at:
-            # Open with no saved confirmation (its write failed): nothing would ever expire it.
-            self.logger.warning("The org could read public Jira projects with no confirmation saved; org access closed")
-            await self.data_entities_processor.withdraw_team_app_edge(self.connector_id)
-        elif state.get("notice") == "due":
-            await self._send_org_gate_notice()
-
-    async def _save_org_gate(self, confirmed_at: int, project_ids: list[str], *, notice: bool = False) -> None:
-        await self.issues_sync_point.update_sync_point(ANONYMOUS_GATE_KEY, {
-            "confirmed_at": confirmed_at, "projects": json.dumps(project_ids), "notice": "due" if notice else ""})
-        if notice:
-            await self._send_org_gate_notice()
-
-    async def _send_org_gate_notice(self) -> None:
-        """Due until the broker takes it: a notice lost on the way would never be sent again."""
-        outcome = await self.notify_and_wait(
-            type=NotificationType.CONNECTOR_WARNING,
-            severity=NotificationSeverity.WARNING,
-            title=self._notification_title("closed public projects to the organization"),
-            message=(
-                "For a day, PipesHub could not confirm which Jira projects are public: Jira did not answer the "
-                "signed-out search, or no sync got that far. Public projects now reach only linked Jira users until "
-                "a sync confirms them again."
-            ),
-        )
-        if outcome is not NotificationOutcome.SENT:
-            self.logger.info("Notice of closed public projects not delivered (%s); a later sync tries again", outcome.value)
-            return
-        await self._save_org_gate(0, [])
-
-    async def _read_anonymously(self, project_key: str | None) -> bool | None:
-        """Whether a search with no credentials returns an issue of the project; None when it gave no answer. POST
-        /rest/api/3/search/jql: "This operation can be accessed anonymously." Issues are included "where the user
-        has: Browse projects project permission"; nextPageToken: "If this result represents the last or the only page
-        this token will be null" (https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issue-search/).
-        The operation documents 200, 400 ("Returned if the search request is invalid") and 401 ("Returned if the
-        authentication credentials are incorrect or missing"). A terminal page with no issue, a 400, a 401, a body
-        that is not JSON, or any other status the docs do not describe (403, ...) reads as not public: a project with
-        no issue has nothing to read anyway. A rate limit or gateway error (429, RETRYABLE_SERVER_STATUSES) is asked
-        again ANONYMOUS_READ_ATTEMPTS times after the wait Jira asks for: Retry-After is "Only returned with 429
-        responses. Indicates how many seconds to wait before retrying", and "Some transient 5xx responses (such as 503)
-        may also include a Retry-After header" (https://developer.atlassian.com/cloud/jira/platform/rate-limiting/).
-        One that lasts, no response, or the page bound reached while the token is still new is no answer."""
-        if not self.site_url or not project_key:
-            return False
-        jql = 'project = "{}"'.format(project_key.replace("\\", "\\\\").replace('"', '\\"'))
-        token: str | None = None
-        used: set[str] = set()
-        try:
-            async with asyncio.timeout(ANONYMOUS_READ_DEADLINE_S), httpx.AsyncClient(timeout=ANONYMOUS_READ_TIMEOUT_S) as client:
-                for _ in range(ANONYMOUS_READ_PAGES):
-                    body: dict[str, Any] = {"jql": jql, "maxResults": ISSUE_ID_LISTING_PAGE_SIZE, "fields": ["id"]}
-                    if token:
-                        body["nextPageToken"] = token
-                    for attempt in range(ANONYMOUS_READ_ATTEMPTS):
-                        response = await client.post(
-                            f"{self.site_url.rstrip('/')}/rest/api/3/search/jql", json=body,
-                            headers={"Accept": "application/json"},
-                        )
-                        if not (response.status_code == HttpStatusCode.TOO_MANY_REQUESTS.value
-                                or response.status_code in RETRYABLE_SERVER_STATUSES):
-                            break
-                        if attempt < ANONYMOUS_READ_ATTEMPTS - 1:
-                            await asyncio.sleep(self._rate_limit_delay(response, attempt))
-                    else:
-                        self.logger.warning("Signed-out search of project %s answered %s; asking again next sync",
-                                            project_key, response.status_code)
-                        return None
-                    data = response.json() if response.status_code == HttpStatusCode.OK.value else None
-                    issues = data.get("issues") if isinstance(data, dict) else None
-                    if not isinstance(issues, list):
-                        return False
-                    if issues:
-                        # Only a row with the id the request asks for shows a readable issue; anything else is malformed.
-                        return any(isinstance(issue, dict) and issue.get("id") for issue in issues)
-                    # An empty page that is not the last (isLast false, a nextPageToken) can precede one with issues;
-                    # a terminal empty page is the answer of a site that does not let signed-out visitors read.
-                    token = data.get("nextPageToken")
-                    if data.get("isLast") is True or not token or not isinstance(token, str) or token in used:
-                        return False
-                    used.add(token)
-        except (httpx.HTTPError, TimeoutError) as e:
-            self.logger.warning("Could not check whether project %s is public: %r", project_key, e)
-            return None
-        except (ValueError, AttributeError) as e:
-            self.logger.warning("Could not check whether project %s is public: %s", project_key, e)
-            return False
-        self.logger.warning("Signed-out search of project %s still had pages after %s; asking again next sync",
-                            project_key, ANONYMOUS_READ_PAGES)
-        return None
 
     async def _map_bounded(
         self,
@@ -3548,7 +3405,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 start_at += len(batch_members)
 
             except Exception as e:
-                self.logger.error(f"❌ Error fetching members for group {group_name}: {e}")
+                log_skipped_part(self.logger, e, f"❌ Error fetching members for group {group_name}: {e}")
                 if note:
                     self._note_unread(None)
                 ok = False
@@ -3780,13 +3637,13 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             # replaces the stored ACL, which would hide the project from everyone until a later
             # sync succeeds. run_sync keeps the stored ACL and still syncs the project's issues.
             if project_permissions:
-                self.logger.info(f"🔐 Project {project_key}: {len(project_permissions)} permission grants from scheme")
+                self.logger.debug(f"🔐 Project {project_key}: {len(project_permissions)} permission grants from scheme")
 
             return (record_group, project_permissions)
 
         except Exception as e:
-            self.logger.error(
-                f"❌ Failed to build record group for project {project.get('key')}: {e}", exc_info=True
+            log_skipped_part(
+                self.logger, e, f"❌ Failed to build record group for project {project.get('key')}: {e}"
             )
             return None
 
@@ -3937,7 +3794,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 # success, so the next sync resumes it. run_sync notifies with the keys.
                 failed_project_keys.append(project.short_name)
                 failed_project_statuses[project.short_name] = getattr(e, "status", None)
-                self.logger.error(f"❌ Error processing issues for project {project.short_name}: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"❌ Error processing issues for project {project.short_name}: {e}")
             await self._sync_project_work_periods(project)
 
         await self._warn_unreadable_security()
@@ -3981,6 +3838,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 await self._read_project_versions(project), project_key=project.short_name, site_url=self.site_url,
             ),
             sprints=self._sprints_seen.pop(project.external_group_id),
+            indexing_off=bool(self.indexing_filters) and not self.indexing_filters.is_enabled(IndexingFilterKey.ISSUES),
         )
 
     async def _sync_project_issues(
@@ -4021,8 +3879,11 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             await self._load_issue_security(project_key), project_key
         )
         self._issue_security[project_id] = security
-        security.level_readers = self._level_readers(
-            security, project_key, self._grant_directory({u.source_user_id: u for u in jira_users if u.source_user_id}))
+        directory = self._grant_directory({u.source_user_id: u for u in jira_users if u.source_user_id})
+        security.level_readers = self._level_readers(security, project_key, directory)
+        security.shared_emails = shared_emails(directory)
+        security.group_members, security.groups_complete = self._group_members, self._groups_complete
+        self._field_groups_seen, self._picker_groups_written, self._picker_groups_used = {}, {}, set()
         self._issue_build_failures = 0
         self._issue_search_cut_short = False
         self._parents_to_retry = set()
@@ -4051,6 +3912,20 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         browse = security.browse_fingerprint()
         if not is_new_project and browse not in ("?", stored_browse):
             reread, changed_levels = "project", None
+        field_levels = self._field_group_levels(security) if readable and not security.defer_checkpoint else []
+        try:
+            stored_field_groups = json.loads((project_sync_data or {}).get("level_field_groups") or "{}")
+        except (TypeError, ValueError):
+            stored_field_groups = {}
+        if not isinstance(stored_field_groups, dict):
+            stored_field_groups = {}
+        # Who is in a group a group picker selects moves no issue's `updated` and no level digest: a level whose picked
+        # groups gained or lost a member (or that no sync tracked yet) reads its issues again.
+        moved = [lid for lid in field_levels if not isinstance(stored_field_groups.get(lid), dict) or any(
+            digest != group_members_digest(self._group_members.get(gid, [] if self._groups_complete else None))
+            for gid, digest in stored_field_groups[lid].items())]
+        if moved and not is_new_project and reread in (None, "levels"):
+            reread, changed_levels = "levels", sorted({*(changed_levels or []), *moved})
         browse_to_save = browse
         if browse == "?" and stored_browse != "?":
             # Saved before the walk, as the level marker is: issues written meanwhile keep their stored grants, and
@@ -4069,6 +3944,26 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 # As an issue's own grants: the synced directory, and the linked accounts a list cut short did not show.
                 self._grant_directory({user.source_user_id: user for user in jira_users if user.source_user_id}),
             )
+        if stored_levels is not None and not security.defer_checkpoint:
+            # A level whose members were not read writes its issues without the grants of those who read them alone. Saved before
+            # the walk with the retry marker, as the markers below: a walk that fails leaves the next sync a pass over the leveled
+            # issues, whether or not the members are read by then. The save after a clean walk clears the marker.
+            unread = {lid: v for lid, v in levels_to_save.items() if v.endswith(":?") and stored_levels.get(lid) != v}
+            if unread:
+                await self._record_security_levels(project_key, pre_walk_marker({**stored_levels, **unread}), force=True)
+        try:
+            stored_pickers = [(str(lid), sorted(str(g) for g in gids)) for lid, gids in
+                              json.loads((project_sync_data or {}).get("picker_groups") or "[]")]
+        except (TypeError, ValueError):
+            stored_pickers = []
+        # Browse holders unread: no issue is moved to or from these groups now, so they keep what they hold.
+        pickers_known = readable and not security.defer_checkpoint and security.browse_holders is not None
+        if pickers_known:
+            # Before any issue, as the level groups: a changed level's other holders reach the record groups of its picked
+            # groups at once, and one of a level that no longer holds a group picker holder (or is gone, or a project whose
+            # Browse no longer names people on each issue) is written with no grant, so an issue still inheriting it closes.
+            await self._write_picker_groups(project_id, project_key, security, stored_pickers, self._grant_directory(
+                {user.source_user_id: user for user in jira_users if user.source_user_id}))
         # A changed level's issues are read again even when its group's write holds the change: a sub-task holds a copy of
         # its level's holders, and an OPEN issue a grant to a user holder who reads it alone (``_reads_alone``).
         unreadable = not readable and security.knowledge != SchemeKnowledge.NONE
@@ -4083,9 +3978,9 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         project_last_sync_time = project_sync_data.get("last_sync_time") or global_last_sync_time if not is_new_project else None
 
         if is_new_project:
-            self.logger.info(f"🆕 New project detected: {project_key}. Fetching ALL issues (no timestamp filter).")
+            self.logger.debug(f"🆕 New project detected: {project_key}. Fetching ALL issues (no timestamp filter).")
         elif resume_from_timestamp:
-            self.logger.info(f"🔄 Starting sync for project {project_key} from timestamp {resume_from_timestamp}")
+            self.logger.debug(f"🔄 Starting sync for project {project_key} from timestamp {resume_from_timestamp}")
 
         # Fetch and process issues in batches
         total_issues_processed = 0
@@ -4163,7 +4058,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                     )
                 continue
 
-            self.logger.info(f"📦 Processing batch {batch_number} for project {project_key}: {batch_size} records")
+            self.logger.debug(f"📦 Processing batch {batch_number} for project {project_key}: {batch_size} records")
             # An issue read again may have a new level, which Jira copies onto its sub-tasks and
             # which decides whether its stories stay filed under it. A full read reaches every
             # child itself. Only the issue that is not itself a sub-task names its children.
@@ -4248,6 +4143,13 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                     f"Some issues of {project_key} could not be read again; re-reading them next sync"
                 )
 
+        every_issue = is_new_project or reread in ("leveled", "project") or placement_reread
+        reread_levels = set(changed_levels or []) if reread == "levels" else set()
+        if readable and not security.defer_checkpoint:  # otherwise nothing was settled: the saved groups stay
+            await self._save_field_groups(project_key, field_levels, stored_field_groups,
+                                          every_issue=every_issue, reread_levels=reread_levels)
+        if pickers_known:
+            await self._save_picker_groups(project_key, stored_pickers, every_issue=every_issue, reread_levels=reread_levels)
         saved_retry = await self._save_issues_to_retry(project_key, saved_retry)
         if self.data_entities_processor.full_sync_running(self.connector_id) is True:
             if self._issue_search_cut_short:
@@ -4271,7 +4173,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             unsettled_parents = await self._save_parents_to_retry(project_key, unsettled_parents)
 
         if total_issues_processed == 0:
-            self.logger.info(f"ℹ️ No new/updated issues for project {project_key}")
+            self.logger.debug(f"ℹ️ No new/updated issues for project {project_key}")
         else:
             self.logger.info(f"✅ Synced {total_issues_processed} records for project {project_key}")
 
@@ -4577,7 +4479,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             # Use checkpoint timestamp (works for both resume and incremental sync), reading a
             # little before it for issues the search index returned late (INCREMENTAL_OVERLAP_MS).
             modified_after = max(resume_from_timestamp - INCREMENTAL_OVERLAP_MS, 1)
-            self.logger.info(f"🔄 Starting from timestamp: {resume_from_timestamp}")
+            self.logger.debug(f"🔄 Starting from timestamp: {resume_from_timestamp}")
         elif modified_after:
             if last_sync_time:
                 modified_after = max(modified_after, last_sync_time)
@@ -4607,7 +4509,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         # Build final JQL (ORDER BY required for consistent pagination)
         # Add id ASC as secondary sort for stable ordering when timestamps are equal
         jql = " AND ".join(jql_conditions) + " ORDER BY updated ASC, id ASC"
-        self.logger.info("JQL query for %s: %d characters", project_key, len(jql))
+        self.logger.debug("JQL query for %s: %d characters", project_key, len(jql))
 
         page_count = 0
         next_page_token = None
@@ -4651,7 +4553,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                     raise Exception(f"Failed to parse issues response for project {project_key}")
 
             except Exception as e:
-                self.logger.error(f"❌ Failed to fetch issues for project {project_key}: {e}")
+                self.logger.debug(f"❌ Failed to fetch issues for project {project_key}: {e}")
                 raise
 
             if isinstance(issues_batch_response.get("warnings"), list) and issues_batch_response["warnings"]:
@@ -4824,7 +4726,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
 
     def _note_work_field_ids(self, fields_list: list[Any]) -> None:
         self._work_field_ids = work_field_ids(fields_list)
-        self.logger.info(
+        self.logger.debug(
             "Jira work fields: sprint %s, story points %s",
             list(self._work_field_ids.sprint) or "none", list(self._work_field_ids.story_points) or "none",
         )
@@ -4917,7 +4819,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
 
             issues_count = sum(1 for r, _, _ in batch if isinstance(r, TicketRecord))
             files_count = sum(1 for r, _, _ in batch if isinstance(r, FileRecord))
-            self.logger.info(
+            self.logger.debug(
                 f"📦 Batch {batch_number}: {issues_count} issues, "
                 f"{files_count} attachments ({new_count} new, "
                 f"{len(changed_records)} updated, {edge_rebuild_count} edge-rebuild)"
@@ -5318,6 +5220,9 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         # Create accountId -> AppUser lookup for matching issue creators/assignees. A user list not read in full
         # leaves out linked accounts, whose grants (a level holder named by account id alone) would be dropped.
         user_by_account_id = {u.source_user_id: u for u in [*self._linked_not_read(), *users] if u.source_user_id}
+        if (security := self._issue_security.get(project_id)) is not None:
+            # Once per batch, from the directory its issues resolve against (``_reads_alone``).
+            security.shared_emails = shared_emails(self._grant_directory(user_by_account_id))
 
         # A story's place depends on its epic's level, which the story does not carry.
         self._remember_parent_levels(issues)
@@ -5336,9 +5241,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                     stored_only=stored_only,
                 )
             except Exception as e:
-                self.logger.error(
-                    f"❌ Skipping issue {issue.get('key') or issue.get('id')} — failed to build record: {e}",
-                    exc_info=True,
+                log_skipped_part(
+                    self.logger, e, f"❌ Skipping issue {issue.get('key') or issue.get('id')} — failed to build record: {e}",
                 )
                 self._issue_build_failures += 1
                 if str(issue.get("id") or "").isdigit():      # the cursor moves past it: the next sync reads it first
@@ -5541,6 +5445,12 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                                                                  existing_record.access_rule)), None),
             )
             permissions = self._directory_grants(permissions, user_by_account_id)
+            level_id = read_security_level(fields)[1]
+            if security.browse_holders and level_id:
+                self._field_groups_seen.setdefault(level_id, set()).update(
+                    field_group_ids(security.members_by_level.get(level_id, []), fields)[0])
+                await self._ensure_picker_group(issue_record, project_id, project_key, security, fields,
+                                                self._grant_directory(user_by_account_id))
             if skipped_holders and (logged := (project_id, read_security_level(fields)[1], ",".join(skipped_holders))) \
                     not in self._skipped_holders_logged:
                 self._skipped_holders_logged.add(logged)
@@ -5631,7 +5541,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             if attachment_records:
                 records.extend(attachment_records)
         except Exception as e:
-            self.logger.error(f"❌ Failed to fetch attachments for issue {issue_key}: {e}")
+            log_skipped_part(self.logger, e, f"❌ Failed to fetch attachments for issue {issue_key}: {e}")
             self._leave_changed(issue_record, existing_record, retry=True)
 
         if len(records) > 1 and issue_record.source_updated_at == updated_at:
@@ -5974,9 +5884,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                         (attachment_record, attachment_permissions, content_changed)
                     )
                 except Exception as e:
-                    self.logger.error(
-                        f"❌ Skipping attachment {attachment_id} on issue {issue_key} — failed to build record: {e}",
-                        exc_info=True,
+                    log_skipped_part(
+                        self.logger, e, f"❌ Skipping attachment {attachment_id} on issue {issue_key} — failed to build record: {e}",
                     )
                     if failed is not None:
                         failed.append(str(attachment_id))
@@ -5986,7 +5895,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             return attachment_records
 
         except Exception as e:
-            self.logger.error(f"Failed to fetch attachments for issue {issue_key}: {e}", exc_info=True)
+            self.logger.debug(f"Failed to fetch attachments for issue {issue_key}: {e}", exc_info=True)
             raise
 
     def _extract_attachment_filenames_from_wiki(self, text: str) -> set[str]:
@@ -6114,7 +6023,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             # Early return if no unmatched filenames / description reconciliation needed
             if not unmatched_removed_filenames and not has_description_change and not changelog_truncated:
                 if deleted_count > 0:
-                    self.logger.info(
+                    self.logger.debug(
                         f"🗑️ Deleting {deleted_count} attachment(s) for issue {issue_key} based on changelog events"
                     )
                 return delete_ids
@@ -6156,12 +6065,12 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
 
             if deleted_count > 0:
                 if deleted_by_filename > 0:
-                    self.logger.info(
+                    self.logger.debug(
                         f"🗑️ Deleting {deleted_count} attachment(s) for issue {issue_key} "
                         f"({deleted_by_filename} by filename match, {deleted_count - deleted_by_filename} by ID diff)"
                     )
                 else:
-                    self.logger.info(
+                    self.logger.debug(
                         f"🗑️ Deleting {deleted_count} attachment(s) for issue {issue_key} that were removed from Jira"
                     )
 
@@ -6169,9 +6078,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
 
         except Exception as e:
             issue_key = issue.get("key", "unknown")
-            self.logger.error(
-                f"❌ Error handling attachment deletions from changelog for issue {issue_key}: {e}",
-                exc_info=True,
+            log_skipped_part(
+                self.logger, e, f"❌ Error handling attachment deletions from changelog for issue {issue_key}: {e}",
             )
             return delete_ids
 
@@ -6261,7 +6169,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 attachment_images_not_inlined(raw_description_html, desc_inlined, attachments_by_id),
             )
             if fallback is not None:
-                self.logger.info(
+                self.logger.debug(
                     "Jira issue %s: rendered description lost text to an unknown-macro "
                     "placeholder; indexing the raw description instead",
                     issue_key or issue_id,
@@ -6345,7 +6253,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                         attachment_images_not_inlined(raw_comment_html, comment_inlined, attachments_by_id),
                     )
                     if fallback is not None:
-                        self.logger.info(
+                        self.logger.debug(
                             "Jira issue %s: rendered comment %s lost text to an unknown-macro "
                             "placeholder; indexing the raw comment instead",
                             issue_key or issue_id, comment_id,
@@ -6592,13 +6500,13 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
 
             except Exception as e:
                 attachment_id = attachment.get("id", "unknown")
-                self.logger.error(f"❌ Error processing issue attachment {attachment_id} for children_records: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"❌ Error processing issue attachment {attachment_id} for children_records: {e}")
                 continue
 
         # Save any new FileRecords
         if new_file_records:
             await self.data_entities_processor.on_new_records(new_file_records)
-            self.logger.info(f"📎 Created {len(new_file_records)} new FileRecords for attachments added after sync")
+            self.logger.debug(f"📎 Created {len(new_file_records)} new FileRecords for attachments added after sync")
 
         return attachment_children_map
 
@@ -6651,8 +6559,9 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                     break
                 backoff = 0.5 * (2 ** attempt)  # 0.5s, 1.0s, ...
                 self.logger.warning(
-                    "Transient transport error (%s, attempt %s/%s): %s — retrying in %.1fs",
-                    ctx, attempt + 1, max_attempts, e, backoff,
+                    # The type too: httpx timeouts usually carry no text.
+                    "Transient transport error (%s, attempt %s/%s): %s: %s — retrying in %.1fs",
+                    ctx, attempt + 1, max_attempts, type(e).__name__, e, backoff,
                 )
                 await asyncio.sleep(backoff)
                 continue
@@ -7100,7 +7009,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         try:
             return response.json()
         except Exception as e:
-            self.logger.error(f"❌ Failed to parse JSON from {context}: {e}")
+            log_skipped_part(self.logger, e, f"❌ Failed to parse JSON from {context}: {e}")
             return None
 
     async def handle_webhook_notification(self, notification: dict) -> None:
@@ -7305,7 +7214,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             if not record_results:
                 return
 
-            self.logger.info(f"Starting reindex for {len(record_results)} Jira records")
+            self.logger.debug(f"Starting reindex for {len(record_results)} Jira records")
 
             # Ensure external clients are initialized
             if not self.data_source:
@@ -7338,13 +7247,13 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                     else:
                         non_updated_records.append(record)
                 except Exception as e:
-                    self.logger.error(f"Error checking record {record.id} at source: {e}")
+                    log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
                     continue
 
             # Update DB only for records that changed at source
             if updated_records:
                 await self.data_entities_processor.on_new_records(updated_records)
-                self.logger.info(f"Updated {len(updated_records)} records in DB that changed at source")
+                self.logger.debug(f"Updated {len(updated_records)} records in DB that changed at source")
 
             # Publish reindex events for non updated records
             if non_updated_records:
@@ -7367,7 +7276,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 if reindexable_records:
                     try:
                         await self.data_entities_processor.reindex_existing_records(reindexable_records)
-                        self.logger.info(f"Published reindex events for {len(reindexable_records)} records")
+                        self.logger.debug(f"Published reindex events for {len(reindexable_records)} records")
                     except NotImplementedError as e:
                         self.logger.warning(
                             f"Cannot reindex records - to_kafka_record not implemented: {e}"
@@ -7409,7 +7318,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 return None
 
         except Exception as e:
-            self.logger.error(f"Error checking record {record.id} at source: {e}")
+            log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
             return None
 
     async def _check_and_fetch_updated_issue(
@@ -7458,7 +7367,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             current_project_id = self._issue_project_id(issue)
             stored_project_id = str(getattr(record, "external_record_group_id", None) or "")
             if current_project_id and stored_project_id and current_project_id != stored_project_id:
-                self.logger.info(
+                self.logger.debug(
                     "Issue %s moved to project %s since it was synced; left for the next sync", issue_id, current_project_id
                 )
                 return None
@@ -7471,7 +7380,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 self.logger.debug(f"Issue {issue_id} has not changed at source")
                 return None
 
-            self.logger.info(f"Issue {issue_id} has changed at source (timestamp: {record.source_updated_at if hasattr(record, 'source_updated_at') else 'N/A'} -> {current_updated_at})")
+            self.logger.debug(f"Issue {issue_id} has changed at source (timestamp: {record.source_updated_at if hasattr(record, 'source_updated_at') else 'N/A'} -> {current_updated_at})")
 
             # A reindex does not rebuild comment records (it has not read the roles, groups and product
             # access a sync reads): an issue that has or had a restricted comment leaves them to the next
@@ -7518,10 +7427,13 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                     await self._load_issue_security(project_ref, cached=False),
                     project_ref, fresh=True,
                 )
-                security.level_readers = await self._reindex_level_readers(
-                    security, project.get("key") or project_ref, synced_user_by_account_id or {})
                 if security_by_project is not None:
                     security_by_project[project_ref] = security
+            picked_groups: set[str] = set()
+            if not (fields.get("issuetype") or {}).get("subtask"):  # a sub-task's level readers are never used (``grouped``)
+                picked_groups = await self._reindex_level_readers(
+                    security, project.get("key") or project_ref, synced_user_by_account_id or {}, read_security_level(fields)[1],
+                    fields)
 
             # The epic's level may have changed since the last sync read it.
             await self._learn_parent_levels([issue], refresh=True, security=security)
@@ -7604,19 +7516,25 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             permissions = self._directory_grants(permissions, synced_user_by_account_id or {})
             # The level's members are not known in this process yet (no sync since it started): written without a grant
             # through them, never wider, and read again by the next sync.
-            members_pending = LEVEL_MEMBERS_UNREAD in skipped_holders
+            # Or its group pickers select groups the next sync must track (``_save_field_groups``): a later change of who is
+            # in them moves neither its `updated` nor a level digest.
+            members_pending = LEVEL_MEMBERS_UNREAD in skipped_holders or bool(picked_groups)
             skipped_holders = [h for h in skipped_holders if h != LEVEL_MEMBERS_UNREAD]
             if settled and not skipped_holders and issue_record.access_group_external_id:
                 skipped_holders = await self._ensure_level_group(
                     project_id, project.get("key") or project_ref,
                     security, read_security_level(fields)[1], self._grant_directory(synced_user_by_account_id or {}),
                 )
+                if not skipped_holders:
+                    await self._ensure_picker_group(
+                        issue_record, project_id, project.get("key") or project_ref, security, fields,
+                        self._grant_directory(synced_user_by_account_id or {}), once=False)
             if not settled or skipped_holders:
                 # The level could not be read in full (a null level always can), or a holder
                 # did not resolve (application roles are read by the sync): writing would
                 # replace the stored audience with a partial one. A level read in full that
                 # grants nobody is settled and is written. The stored record stays as it is.
-                self.logger.info(
+                self.logger.debug(
                     f"Issue {issue_id}: its security level cannot be applied outside a sync; "
                     "leaving the stored record for the next sync"
                 )
@@ -7626,14 +7544,14 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 # Its `updated` and the level digests do not move, so only the project's retry list brings it back.
                 await self._retry_in_next_sync(project.get("key") or project_ref, str(issue_id))
             if comments_wait or members_pending:
-                self.logger.info(
+                self.logger.debug(
                     f"Issue {issue_id}: its access is written now and its restricted comments or level members by the next sync"
                 )
                 issue_record.source_updated_at = getattr(record, "source_updated_at", None) or 0
             return (issue_record, permissions)
 
         except Exception as e:
-            self.logger.error(f"Error fetching issue {record.external_record_id}: {e}")
+            log_skipped_part(self.logger, e, f"Error fetching issue {record.external_record_id}: {e}")
             return None
 
     async def _check_and_fetch_updated_attachment(
@@ -7713,7 +7631,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 self.logger.debug(f"Attachment {attachment_id} has not changed at source")
                 return None
 
-            self.logger.info(f"🔄 Attachment {attachment_id} has changed at source")
+            self.logger.debug(f"🔄 Attachment {attachment_id} has changed at source")
 
             # Increment version
             version = record.version + 1 if hasattr(record, 'version') else 1
@@ -7750,7 +7668,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             return (attachment_record, permissions)
 
         except Exception as e:
-            self.logger.error(f"Error fetching attachment {record.external_record_id}: {e}")
+            log_skipped_part(self.logger, e, f"Error fetching attachment {record.external_record_id}: {e}")
             return None
 
     # ============================================================================

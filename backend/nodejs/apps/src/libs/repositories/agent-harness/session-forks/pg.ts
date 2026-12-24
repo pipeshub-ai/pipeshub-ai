@@ -17,7 +17,7 @@ import {
 import { decodeDoc, docParam, orgUnit, rowRegion } from '../pg-documents/pg';
 import { hasValidIds, sessionIs } from '../chat-session-repository/pg';
 import { sessionParticipantsOf } from '../session-roles/mongo';
-import { sourceMessage } from './mongo';
+import { copiedAt, sourceMessage } from './mongo';
 
 interface ForkRow {
   fork_session_id: string;
@@ -150,6 +150,7 @@ export class PgHarnessSessionForkStore implements SessionForkStore<Tx> {
               harnessLedger: EMPTY_LEDGER,
             }
           : {}),
+        copyOf: fork.key.sourceSessionId,
       },
       tx,
     );
@@ -178,6 +179,7 @@ export class PgHarnessSessionForkStore implements SessionForkStore<Tx> {
             messageType: message.messageType,
             content: message.content,
             ...message.fields,
+            ...copiedAt(message.fields),
             citations: message.citations.map(({ data: _data, ...use }) => ({
               ...use,
               citationId: citationIdAt(),

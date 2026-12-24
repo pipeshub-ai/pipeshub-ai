@@ -543,7 +543,7 @@ eq "a malformed release normalizes to nothing" "$(gvisor_release_normal 'release
   eq "nor one without the sandbox broker" "$rc" "0"
 ) || fail "the preflight cases run to the end"
 for launch in 'export PIPESHUB_APP_PINNED="" PIPESHUB_SANDBOX_PINNED=""' 'pin_release_images "$_DO_PULL"'; do
-  order="$(awk -v at="$launch" 'index($0, at) {go=1} go && /^  (preflight_gvisor_engines|upgrade_qdrant_storage)$/ {print $1}' "$INSTALLER" | head -n 2 | tr '\n' ' ')"
+  order="$(awk -v at="$launch" 'index($0, at) {go=1} go && /^  (preflight_gvisor_engines|upgrade_qdrant_storage)$/ {print $1}' "$INSTALLER" | sed -n 1,2p | tr '\n' ' ')"
   eq "the release preflight comes before the Qdrant walk ($launch path)" "$order" "preflight_gvisor_engines upgrade_qdrant_storage "
 done
 (
@@ -688,6 +688,8 @@ contains "the sandbox plane is prepared before the prebuilt start" "$inner" '  p
   info "Starting containers..."'
 eq "isolation label on runc says reduced" "$(sandbox_isolation_label broker skip:docker_desktop)" "hardened Docker (runc) via the sandbox broker: reduced isolation, shared host kernel"
 eq "isolation label with gVisor" "$(sandbox_isolation_label migrate present)" "gVisor (runsc) via the sandbox broker"
+eq "isolation label without the broker" "$(SANDBOX_MODE=docker sandbox_isolation_label docker '')" \
+  "hardened Docker (runc) through the Docker API proxy (SANDBOX_MODE=docker): reduced isolation, shared host kernel"
 eq "isolation label for eval" "$(sandbox_isolation_label disabled '')" "off (run_code unavailable)"
 
 echo "== IN-8 the real installer on an existing .env (--upgrade --print-env-only) =="
@@ -768,7 +770,7 @@ if command -v shellcheck >/dev/null 2>&1; then
   if out="$(shellcheck -s bash "$TMP_ROOT/d1-functions.sh" 2>&1)"; then
     pass "shellcheck: the D1 functions are clean"
   else
-    fail "shellcheck: the D1 functions are clean"; printf '%s\n' "$out" | head -40
+    fail "shellcheck: the D1 functions are clean"; printf '%s\n' "$out" | sed -n 1,40p
   fi
 else
   printf "  skip - shellcheck not installed\n"

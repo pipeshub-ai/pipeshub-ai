@@ -89,7 +89,7 @@ from tests.support.stress_marker import skip_stress_tests  # noqa: E402 - after 
 
 # Loaded before any test module is collected, so module-level sys.modules edits are checked too. Registered only here:
 # importing it directly as well would import it before pytest can rewrite its asserts.
-pytest_plugins = ("tests.support.sys_modules_guard",)
+pytest_plugins = ("tests.support.sys_modules_guard", "tests.support.search_route_guard")
 # Before the optional-package probes below load onnxruntime, whose uploader is native and bypasses NetworkGuard.
 disable_vendor_telemetry()
 
@@ -137,9 +137,10 @@ def pytest_configure(config: pytest.Config) -> None:
     if _network_guard is not None:
         _network_guard.register(config)
     if config.pluginmanager.hasplugin("timeout"):
-        from tests.support.timeout_backstop import TimeoutBackstop
+        from tests.support.timeout_backstop import FixtureDeadline, TimeoutBackstop
 
         config.pluginmanager.register(TimeoutBackstop(), "pxh-timeout-backstop")
+        config.pluginmanager.register(FixtureDeadline(), "pxh-fixture-deadline")
     _own_sandbox_objects()
 
 
@@ -499,6 +500,18 @@ def _vrid_lease_binding_is_per_test() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _membership_sync_publisher_binding_is_per_test() -> Iterator[None]:
+    """The publisher of a deferred membership sync is a class attribute too, set by the same start-up: left bound, a later test
+    whose resync times out would publish on an earlier test's producer."""
+    module = sys.modules.get("app.modules.transformers.vectorstore")
+    before = None if module is None else module.VectorStore.membership_sync_publisher
+    yield
+    module = sys.modules.get("app.modules.transformers.vectorstore")
+    if module is not None:
+        module.VectorStore.membership_sync_publisher = before
+
+
+@pytest.fixture(autouse=True)
 def _membership_seq_is_per_test(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """The membership token store is chosen by the deployment's Redis mode, and the refused mark's graph is registered by the vector store
     that is built. A test gets an in-memory store and no registered graph, so no test dials a Redis that is not there and none sees
@@ -738,6 +751,34 @@ def logger():
     # "test" is the parent of every test.* logger, so a level left behind here
     # silences them in every later test, and caplog then sees nothing.
     log.setLevel(previous_level)
+
+
+@pytest.fixture(autouse=True)
+def _search_route_is_the_shipped_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``SEARCH_CONTAINER_FILTER`` is read once at import, from the shell that started pytest. Every test starts on the
+    shipped record-scoped route whatever that shell exported, so a developer with the switch on sees the same results as
+    CI; ``container_filter_on`` (requested after this runs) turns the container route on."""
+    module = sys.modules.get("app.modules.retrieval.retrieval_service")
+    if module is not None:
+        monkeypatch.setattr(module, "SEARCH_CONTAINER_FILTER", False)
+
+
+@pytest.fixture
+def container_filter_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Searches may take the container filter, as with ``SEARCH_CONTAINER_FILTER=on``: what the tests of that
+    path describe. It is off by default, and read once at import, so the module constant is patched."""
+    import app.modules.retrieval.retrieval_service as retrieval_service
+
+    monkeypatch.setattr(retrieval_service, "SEARCH_CONTAINER_FILTER", True)
+
+
+@pytest.fixture
+def container_filter_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Searches keep the record-scoped path, the shipped default, whatever the environment says: for a test whose world
+    writes the membership arrays (so a store would serve containers) but means the record-id route."""
+    import app.modules.retrieval.retrieval_service as retrieval_service
+
+    monkeypatch.setattr(retrieval_service, "SEARCH_CONTAINER_FILTER", False)
 
 
 @pytest.fixture

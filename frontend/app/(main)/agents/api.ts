@@ -1,6 +1,8 @@
 import { apiClient } from '@/lib/api';
+import { i18n } from '@/lib/i18n';
 import {
   refreshSwrKey,
+  revalidateSwrKey,
   revalidateSwrNamespace,
   SWR_NS,
   writeSwrKey,
@@ -53,6 +55,7 @@ import type {
 import type { AgentFormPayload } from './agent-builder/types';
 import type { BuilderSidebarToolset } from '@/app/(main)/toolsets/api';
 import type { CatalogPage } from './agent-builder/hooks/paged-catalog';
+import { recordStep } from '@/app/(main)/components/getting-started/store';
 
 const AGENTS_BASE_URL = '/api/v1/agents';
 
@@ -284,6 +287,24 @@ export function buildAgentChatToolGroups(agent: AgentDetail | null | undefined):
     });
   }
   return groups;
+}
+
+/** An attached MCP server the person viewing can't use in this chat, with the reason when there is one. */
+export interface AgentChatUnusableMcpServer {
+  instanceId: string;
+  label: string;
+  reason?: string;
+}
+
+/** The agent's MCP servers the chat leaves out (`usableByViewer: false`), for the MCP tab to explain. */
+export function buildAgentChatUnusableMcpServers(agent: AgentDetail | null | undefined): AgentChatUnusableMcpServer[] {
+  return (agent?.mcpServers ?? [])
+    .filter((server) => server.usableByViewer === false && typeof server.instanceId === 'string')
+    .map((server) => ({
+      instanceId: server.instanceId,
+      label: (server.displayName || server.name || i18n.t('agentBuilder.mcpServerDefaultName')).trim(),
+      ...(server.unusableReason ? { reason: server.unusableReason } : {}),
+    }));
 }
 
 /** MCP server groups for agent chat MCP tab — mirrors `buildAgentChatToolGroups` one-to-one. */
@@ -527,6 +548,11 @@ function emptyPagination(): AgentsListPagination {
 
 /** SWR key of one agent's detail (`GET /agents/:agentKey`). */
 export const agentDetailKey = (agentKey: string) => [SWR_NS.agentDetails, agentKey] as const;
+/** Whether an admin confirmed a service account agent's tools; a save can change it. */
+export const agentToolConfirmationKey = (agentKey: string) =>
+  [SWR_NS.agentDetails, agentKey, 'toolConfirmation'] as const;
+/** For an org admin: the service account agents waiting for a confirmation; any agent save can change it. */
+export const agentsAwaitingConfirmationKey = [SWR_NS.agentLists, 'awaitingConfirmation'] as const;
 
 // The chat page, the agent sidebar and the model loader ask for the same agent at once on open.
 const pendingAgentRequests = new Map<string, Promise<GetAgentResult>>();
@@ -894,6 +920,7 @@ export const AgentsApi = {
     // The request succeeded, so the agent may exist even if the body lacks it.
     revalidateSwrNamespace(SWR_NS.agentLists);
     if (!data?.agent) throw new Error('Create agent failed');
+    recordStep('createAgent');
     return data.agent;
   },
 
@@ -915,6 +942,9 @@ export const AgentsApi = {
       ? await apiClient.put<UpdateAgentApiResponse>(url, body, { suppressErrorToast: true })
       : await apiClient.put<UpdateAgentApiResponse>(url, body);
 
+    // A tool change confirms the agent, or (`toolsConfirmed: false`) leaves it waiting: the banner reads which.
+    // Before the publish check: a draft whose publish failed is still saved, and its save may have confirmed it.
+    revalidateSwrKey(agentToolConfirmationKey(agentKey));
     if (data?.status === 'partial_success') {
       const { agent } = await this.getAgent(agentKey);
       throw new AgentPublishIncompleteError(typeof data.message === 'string' ? data.message : '', agent);

@@ -42,6 +42,8 @@ from app.sources.client.gitlab.gitlab import (
     take_rate_limit_signal,
 )
 from app.utils.credential_refresh_log import EVENT_CHECK_FAILED, log_refresh_failure
+from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import log_skipped_part
 
 from .constants import (
     GITLAB_CLOUD_URL,
@@ -360,6 +362,8 @@ class RuntimeHelper:
                 self.logger.debug("Updating GitLab client with refreshed OAuth token")
                 self._apply_access_token_to_clients(fresh_token)
             return True
+        except SecretUnavailable:
+            raise
         except Exception as e:
             self.logger.warning("Could not refresh GitLab token: %s", e)
             return False
@@ -460,6 +464,8 @@ class RuntimeHelper:
             log_refresh_failure(self.logger, EVENT_CHECK_FAILED, e)
             self._cannot_refresh = "GitLab also rejected the refresh token"
             return False
+        except SecretUnavailable:
+            raise
         except Exception as e:
             log_refresh_failure(self.logger, EVENT_CHECK_FAILED, e)
             return False
@@ -556,7 +562,7 @@ class RuntimeHelper:
         try:
             return await asyncio.wait_for(coro, timeout=budget)
         except asyncio.TimeoutError:
-            self.logger.error(
+            self.logger.warning(
                 "GitLab op %s exceeded %.0fs wall-clock budget; abandoning the "
                 "in-flight worker and returning success=False. "
                 "Increase the budget or narrow sync_filters if this fires under normal load.",
@@ -747,7 +753,7 @@ class RuntimeHelper:
                     timeout=_GITLAB_PAGE_BATCH_TIMEOUT_SECONDS,
                 )
             except asyncio.TimeoutError:
-                self.logger.error(
+                self.logger.warning(
                     "%s: page batch exceeded %.0fs wall-clock budget after %s items; "
                     "abandoning the worker thread. Increase the budget or narrow sync_filters.",
                     progress_label,
@@ -764,7 +770,7 @@ class RuntimeHelper:
             if signal is not None:
                 self._note_window(signal.remaining, signal.reset_in)
             if items:
-                self.logger.info("%s: fetched %s so far", progress_label, len(items))
+                self.logger.debug("%s: fetched %s so far", progress_label, len(items))
             status = getattr(err, "response_code", None)
             limited = err is not None and (
                 status == _TOO_MANY
@@ -774,18 +780,12 @@ class RuntimeHelper:
             if limited and await waits.after_refusal(signal.wait if signal is not None else None) is None:
                 continue
             if err is not None:
-                self.logger.error(
-                    "%s: error after %s items: %s",
-                    progress_label,
-                    len(items),
-                    err,
-                    exc_info=err,
-                )
+                log_skipped_part(self.logger, err, "%s: error after %s items: %s", progress_label, len(items), err)
                 if getattr(err, "response_code", None) == HttpStatusCode.TOO_MANY_REQUESTS.value:
                     self.c.run_state.rate_limited = True
                 return GitLabResponse(success=False, data=items, error=str(err))
             if done:
                 break
 
-        self.logger.info("%s: complete, total=%s", progress_label, len(items))
+        self.logger.debug("%s: complete, total=%s", progress_label, len(items))
         return GitLabResponse(success=True, data=items)

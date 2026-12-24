@@ -35,6 +35,7 @@ from app.services.graph_db.interface.graph_db_provider import (
     SELECTION_FILTER_KEYS,
     STRICT_SCOPE_FILTER_KEY,
 )
+from app.utils.error_class import error_text
 from app.utils.record_access import knowledge_user_id_of
 
 if TYPE_CHECKING:
@@ -274,8 +275,9 @@ async def chat_attachment_ids(
     node_ids: Sequence[str],
 ) -> set[str]:
     """Of ``node_ids``, the files attached to this conversation, in this turn
-    or an earlier one, that are real chat uploads of this org. They are part
-    of the question, not of the sources, so no limit of the turn holds them."""
+    or an earlier one, that are real chat uploads of this org and not in the
+    trash. They are part of the question, not of the sources, so no limit of
+    the turn holds them."""
     from app.config.constants.arangodb import CollectionNames
     from app.utils.attachment_utils import is_chat_attachment
 
@@ -295,9 +297,13 @@ async def chat_attachment_ids(
     # this org passes the scope as an attachment.
     rows = await graph_provider.get_nodes_by_field_in(
         CollectionNames.RECORDS.value, "id", sorted(attached),
-        return_fields=["id", "orgId", "origin", "connectorId"], raise_on_error=True,
+        return_fields=["id", "orgId", "origin", "connectorId", "isDeleted"], raise_on_error=True,
     )
-    return {row.get("id") or row.get("_key") for row in rows or [] if is_chat_attachment(row, org_id)}
+    # Live as every store reads it: only a stored ``true`` is in the trash.
+    return {
+        row.get("id") or row.get("_key") for row in rows or []
+        if is_chat_attachment(row, org_id) and row.get("isDeleted") is not True
+    }
 
 
 async def ids_within_scope(
@@ -310,9 +316,14 @@ async def ids_within_scope(
     with_people: bool = True,
     with_dates: bool = False,
 ) -> set[str]:
-    """Of ``node_ids``, those the turn may read: inside the selection below
-    app level, or the whole apps picked without one, and inside every bound.
-    All of them for a turn with none of these.
+    """Of ``node_ids``, those inside the turn's scope: inside the selection
+    below app level, or the whole apps picked without one, and inside every
+    bound. All of them for a turn with none of these.
+
+    It narrows, it does not grant: on a turn with no selection, picked apps or
+    bound no access check runs here, and the people gate keeps records that are
+    not indexed yet without one. Every caller must still check that the reader
+    may open what it returns.
 
     For the tools that reach a record by name or by id, which no vector
     filter narrows. A file the user attached to this conversation, in this
@@ -385,36 +396,52 @@ async def ids_by_turn_dates(
     Search holds a dated turn's records to its dates; a record reached by id (``fetch_record``, ``lookup_record``,
     the record ``navigate`` opens) is held to them the same way (``outside_dates.outside_bounds``), so an answer never
     cites a record from outside them whichever tool reached it. A file attached to this conversation, a folder,
-    a record group and an app always pass, as under the turn's people. It only narrows.
+    a record group and an app always pass, as under the turn's people, and by the same rule: an id counts only when
+    the store names it as a live node of the turn's org (``turn_people._org_node_kinds``); an id with a NUL byte names
+    nothing. It only narrows.
 
     Raises:
-        PermissionVerificationUnavailableError: the records' dates could not be read.
+        PermissionVerificationUnavailableError: the records' dates or the node kinds could not be read.
     """
     window = turn_dates_of(state)
     if window is None:
         return None
     from app.agents.actions.knowledge_graph.ops.outside_dates import outside_bounds
+    from app.agents.actions.knowledge_graph.ops.people_args import _org_bound
+    from app.agents.actions.knowledge_graph.ops.turn_people import _org_node_kinds
     from app.config.constants.arangodb import CollectionNames
     from app.exceptions.graph_db_exceptions import (
         PermissionVerificationUnavailableError,
     )
     from app.modules.pipeline.parse_now import is_folder_record
 
-    ids = [i for i in dict.fromkeys(node_ids) if i]
+    # No stored id holds a NUL byte (PostgreSQL text refuses one), so such an id names nothing: refused unread.
+    ids = [i for i in dict.fromkeys(node_ids) if i and "\x00" not in i]
     if not ids:
         return set()
     try:
-        kept = await chat_attachment_ids(state or {}, graph_provider, org_id, ids)
-        rest = [i for i in ids if i not in kept]
-        rows = await graph_provider.get_nodes_by_field_in(
-            CollectionNames.RECORDS.value, "id", rest, return_fields=list(_DATE_FIELDS), raise_on_error=True,
-        ) if rest else []
+        with _org_bound(org_id):
+            kept = await chat_attachment_ids(state or {}, graph_provider, org_id, ids)
+            rest = [i for i in ids if i not in kept]
+            kinds = await _org_node_kinds(graph_provider, org_id, rest) if rest else {}
+            asked = [i for i in rest if kinds.get(i) == CollectionNames.RECORDS.value]
+            rows = await graph_provider.get_nodes_by_field_in(
+                CollectionNames.RECORDS.value, "id", asked, return_fields=list(_DATE_FIELDS), raise_on_error=True,
+            ) if asked else []
+    except PermissionVerificationUnavailableError:
+        raise
     except Exception as exc:
         raise PermissionVerificationUnavailableError() from exc
-    records = {str(row.get("id") or row.get("_key")): row for row in rows or [] if isinstance(row, dict)}
+    wanted = set(asked)
+    records = {
+        key: row for row in rows or [] if isinstance(row, dict)
+        and (key := str(row.get("id") or row.get("_key"))) in wanted
+    }
+    containers = (CollectionNames.RECORD_GROUPS.value, CollectionNames.APPS.value)
     return kept | {
         i for i in rest
-        if i not in records or is_folder_record(records[i]) or not outside_bounds(records[i], window)
+        if kinds.get(i) in containers
+        or (i in records and (is_folder_record(records[i]) or not outside_bounds(records[i], window)))
     }
 
 
@@ -656,7 +683,7 @@ async def _catalog_fallback(state: "ChatState") -> KnowledgeScope | None:
         app_ids = tuple(catalog.connector_ids())
         return KnowledgeScope(app_ids=app_ids, kb_ids=())
     except Exception as err:
-        logger.warning("resolve_scope: catalog fallback failed: %s", err)
+        logger.warning("resolve_scope: catalog fallback failed: %s", error_text(err))
         return None
 
 
@@ -682,11 +709,43 @@ NODE_ID_HINT = (
 SELECTION_OUTSIDE_MESSAGE = f"No item with that id is inside what this conversation is limited to. {NODE_ID_HINT}"
 NODE_NOT_FOUND_MESSAGE = f"No item this user can open has that id. {NODE_ID_HINT}"
 # A record the user can open that the filters they set on this conversation (people, dates) leave out: a normal
-# answer, not a failure, so the model neither retries it nor reads it as missing.
-OUTSIDE_FILTERS_MESSAGE = (
-    "That record is outside the filters set on this conversation (its people or dates), so it is not used here. "
-    "Do not cite it; answer from records inside the filters, or tell the user it falls outside them."
+# answer, not a failure, so the model neither retries it nor reads it as missing. It names the filter that left the
+# record out (``outside_filters_message``), so the model does not call it an access restriction.
+def _outside_filters_text(which: str) -> str:
+    return (
+        f"That record is outside the {which} set on this conversation, so it is not used here. "
+        f"Do not cite it; answer from records inside the {which}, or tell the user it falls outside it."
+    )
+
+
+_FILTERS_BOTH = "date or people filters"
+OUTSIDE_FILTERS_MESSAGE = _outside_filters_text(_FILTERS_BOTH)
+OUTSIDE_DATE_FILTER_MESSAGE = _outside_filters_text("date filter")
+OUTSIDE_PEOPLE_FILTER_MESSAGE = _outside_filters_text("people filter")
+OUTSIDE_FILTERS_MESSAGES = frozenset(
+    {OUTSIDE_FILTERS_MESSAGE, OUTSIDE_DATE_FILTER_MESSAGE, OUTSIDE_PEOPLE_FILTER_MESSAGE},
 )
+
+
+def turn_filter_name(state: "Mapping[str, object] | None") -> str:
+    """Which of the turn's filters a record can be left out by: "date filter", "people filter", or both. Read from
+    the turn's own filters only, so it says nothing about the record."""
+    from app.agents.actions.knowledge_graph.ops.turn_people import turn_people_clauses
+
+    dated = turn_dates_of(state) is not None
+    people = turn_people_clauses(state) is not None  # type: ignore[arg-type]
+    if dated and not people:
+        return "date filter"
+    if people and not dated:
+        return "people filter"
+    return _FILTERS_BOTH
+
+
+def outside_filters_message(state: "Mapping[str, object] | None") -> str:
+    """What to tell the model about a record only the turn's filters leave out, naming the filter."""
+    return _outside_filters_text(turn_filter_name(state))
+
+
 SELECTION_ALONE_MESSAGE = (
     "That item is part of this conversation on its own; what is under it is not."
 )
@@ -709,7 +768,7 @@ async def turn_filters_refusal(
     if all(kept is None or node_id in kept for kept in (held, dated)):
         return None
     refused = await ids_refused_by_turn_filters(state, graph_provider, user_key, org_id, [node_id])
-    return OUTSIDE_FILTERS_MESSAGE if node_id in refused else NODE_NOT_FOUND_MESSAGE
+    return outside_filters_message(state) if node_id in refused else NODE_NOT_FOUND_MESSAGE
 
 
 async def selection_browse_refusal(

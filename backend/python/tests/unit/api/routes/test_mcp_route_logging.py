@@ -88,6 +88,16 @@ def mcp_enabled() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _the_credentials_instance_exists() -> Iterator[None]:
+    """A refresh runs with the target check on: the credential's instance exists and has not moved its target."""
+    async def instance_record(instance_id: str, _owner_id: str, _org_id: object, _config_service: object) -> dict[str, Any]:
+        return _instance(instance_id, authMode=MCPAuthMode.OAUTH.value)
+
+    with patch("app.agents.mcp.service.instance_record", new=instance_record):
+        yield
+
+
+@pytest.fixture(autouse=True)
 def capture(caplog: pytest.LogCaptureFixture) -> pytest.LogCaptureFixture:
     caplog.set_level(logging.DEBUG)
     caplog.set_level(logging.DEBUG, logger="app.api.middlewares.request_log")
@@ -237,7 +247,8 @@ class _SaveFails(FakeConfigService):
 
 @pytest.mark.parametrize(("saved", "gone", "strike"), [
     (True, False, {"strike": "1/3", "counted": True}),
-    (False, False, {"strike": "1/3", "counted": False, "reason": "not_saved"}),
+    # The store did not take the write: update_config raises it (never an answer of False), so a failure line, still the provider's 409.
+    (False, False, {"strike": "1/3", "counted": False}),
     (True, True, None),  # removed (Disconnect) before the strike's write: nothing to count
     (None, False, {"strike": "1/3", "counted": False}),  # the write raises: a failure line, still the provider's 409
 ], ids=["counted", "not-saved", "gone", "write-raises"])
@@ -323,7 +334,9 @@ async def test_a_failed_registration_is_misconfigured_unless_the_provider_is_dow
             response = await client.get(f"{BASE}/instances/inst-1/oauth/authorize")
 
     assert response.status_code == 502
-    assert response.json()["detail"].startswith("Dynamic client registration with the OAuth provider failed.")
+    detail = response.json()["detail"]
+    assert detail["reasonCode"] == "dcr_failed"
+    assert detail["message"].startswith("Dynamic client registration with the OAuth provider failed.")
     record, fields = _end(capture)
     assert _loud(capture) == [record] and record.levelno == level
     assert (fields["error_class"], fields["reason"], fields["mcp_server_id"]) == (cls, "dcr_failed", "inst-1")
@@ -549,7 +562,8 @@ def _not_saved(flow: _Flow) -> str:
      {"mcp_server_id": "inst-1"}),
     (_exchange_answered_200, "token_exchange_failed", logging.WARNING, "auth_expired", "MCPOAuthError",
      {"mcp_server_id": "inst-1"}),
-    (_not_saved, "credentials_not_saved", logging.WARNING, "unavailable", None, {"mcp_server_id": "inst-1"}),
+    (_not_saved, "credentials_not_saved", logging.WARNING, "unavailable", "ConfigStoreUnavailable",
+     {"mcp_server_id": "inst-1"}),
 ])
 async def test_each_callback_failure_is_one_end_line_with_its_reason(capture, break_step, body_error, level, cls,
                                                                      error_type, ids) -> None:
@@ -683,7 +697,9 @@ async def test_a_refresh_whose_token_endpoint_never_answers_is_a_bad_gateway(cap
         response = await _call(_app(store), "POST", f"{BASE}/instances/inst-1/oauth/refresh")
 
     assert (response.status_code, response.json()) == (
-        502, {"detail": "Failed to refresh the OAuth token. Please try again or reconnect this MCP server."})
+        502, {"detail": {
+            "reasonCode": "unreachable",
+            "message": "Failed to refresh the OAuth token. Please try again or reconnect this MCP server."}})
     record, fields = _end(capture)
     _assert_quiet_lines(capture, record, cls, refreshes=1)
     assert (fields["error_class"], fields["reason"], fields["mcp_server_id"]) == (cls, "unreachable", "inst-1")
@@ -781,7 +797,9 @@ async def test_a_refresh_whose_provider_answers_a_malformed_token_is_a_bad_gatew
         response = await _call(_app(store), "POST", f"{BASE}/instances/inst-1/oauth/refresh")
 
     assert (response.status_code, response.json()) == (
-        502, {"detail": "Failed to refresh the OAuth token. Please try again or reconnect this MCP server."})
+        502, {"detail": {
+            "reasonCode": "auth_expired",
+            "message": "Failed to refresh the OAuth token. Please try again or reconnect this MCP server."}})
     attempt = next(r for r in capture.records if r.getMessage() == "credential_refresh.end")
     assert (attempt.levelno, log_record_fields(attempt)["error_class"], log_record_fields(attempt)["reason"]) == (
         logging.ERROR, "misconfigured", "malformed_token")

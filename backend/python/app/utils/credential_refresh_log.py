@@ -51,6 +51,7 @@ EVENT_STRIKE = "credential_refresh.strike"
 EVENT_DEAUTHENTICATED = "credential_refresh.deauthenticated"
 EVENT_DEAUTHENTICATE_FAILED = "credential_refresh.deauthenticate_failed"
 EVENT_APP_DISABLED_EVENT_FAILED = "credential_refresh.app_disabled_event_failed"
+EVENT_REVOKED_MARK_FAILED = "credential_refresh.revoked_mark_failed"
 EVENT_SKIPPED = "credential_refresh.skipped"
 
 JOB = "credential_refresh"
@@ -76,7 +77,7 @@ ERROR_CLASS_BY_REASON = {
     "invalid_grant": "auth_expired", "config_missing": "misconfigured",
     # MCP (app/agents/mcp/token_refresh.py, oauth_client.py)
     "no_refresh_token": "auth_expired", "invalid_token_record": "auth_expired", "no_token_url": "auth_expired",
-    "no_credential": "not_found", "credential_removed": "conflict", "lock_contention": "unavailable", "lock_lost": "conflict",
+    "no_credential": "not_found", "target_changed": "auth_expired", "credential_removed": "conflict", "lock_contention": "unavailable", "lock_lost": "conflict",
     "url_blocked": "misconfigured", "host_unresolved": "unavailable",
     # A 2xx answer with no access token (oauth_service.TokenResponseError, MCP oauth_client): the token URL or provider setup is wrong.
     "no_access_token": "misconfigured",

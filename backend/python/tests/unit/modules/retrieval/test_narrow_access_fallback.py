@@ -38,6 +38,9 @@ from app.services.vector_db.models import (
     VectorDBCapabilities,
 )
 
+# These tests describe the container path, which a deployment turns on.
+pytestmark = pytest.mark.usefixtures("container_filter_on")
+
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
 
@@ -152,7 +155,7 @@ def _graph(access: _Access) -> AsyncMock:
             node_ids_in_scope=nodes,
         )
 
-    async def records(record_ids: list[str], org_id: str) -> list[dict[str, Any]]:
+    async def records(record_ids: list[str], org_id: str, **_: object) -> list[dict[str, Any]]:
         return [{
             "_key": rid, "virtualRecordId": rid.removeprefix("rec-"), "origin": "CONNECTOR",
             "recordName": f"{rid}.txt", "mimeType": "text/plain", "connectorName": "X",
@@ -234,7 +237,9 @@ async def _both(corpus: _Corpus, access: _Access, limit: int) -> tuple[dict, dic
     reference = await _search(_service(_FakeStore(list(corpus.points)), _graph(access), containers=False), limit)
     mod.narrow_access_memo.clear()
     store = _FakeStore(list(corpus.points))
-    candidate = await _search(_service(store, _graph(access)), limit)
+    graph = _graph(access)
+    candidate = await _search(_service(store, graph), limit)
+    graph.get_accessible_containers.assert_awaited()  # the candidate took the container path, or the comparison is empty
     return reference, candidate, store
 
 
