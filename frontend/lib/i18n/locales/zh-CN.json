@@ -2578,6 +2578,8 @@
         "userCount_other": "{{count}} 位用户",
         "successDescriptionCount_other": "已邀请 {{count}} 位用户",
         "alreadyMembersSkipped_other": "{{count}} 个地址已属于成员，因此未向其发送邀请。",
+        "noSeatsTitle": "并非所有人都已受邀",
+        "noSeatsDescription": "仍在列表中的地址没有空闲席位。移除用户或增加席位后，请重新发送。",
         "alreadyMembersTitle": "已是成员 — 未发送邀请",
         "alreadyMembersDescription_other": "所有地址都已属于活跃成员。",
         "importUnsupportedType": "只能导入 .csv、.xlsx 和 .xls 文件。",
@@ -6709,7 +6711,9 @@
         "title": "搜索索引超出了向量数据库的内存",
         "message": "搜索索引需要约 {{needed}} GB 内存才能保持快速；向量数据库只有约 {{available}} GB，因此搜索会从磁盘读取，多个搜索同时运行时会更慢。",
         "messageHost": "搜索索引需要约 {{needed}} GB 内存才能保持快速；运行向量数据库的服务器总共只有约 {{available}} GB，因此搜索会从磁盘读取，多个搜索同时运行时会更慢。",
-        "guide": "向量数据库容量规划指南"
+        "guide": "向量数据库容量规划指南",
+        "layoutColdTitle": "部分搜索索引从磁盘读取",
+        "layoutColdMessage": "每次搜索读取的部分数据保存在磁盘上，因此搜索比应有的速度慢。容量规划指南说明了如何将其保留在内存中。"
       }
     },
     "tenants": {
@@ -7203,6 +7207,7 @@
       },
       "notForProduction": "不可用于生产环境",
       "unlimitedSeats": "不限",
+      "seatsInUse": "已使用 {{used}} / {{seats}}",
       "fields": {
         "type": "方案",
         "licensee": "授权给",
@@ -7285,6 +7290,9 @@
         "seatsChanged": "席位已更改。",
         "seatsGoDown": "将于 {{date}} 减少到 {{seats}} 位用户。在此之前，您已付费的席位保持不变。",
         "seatsHint": "增加用户：立即收取剩余周期的差额。减少用户：从下次续订起生效，不退款，也不抵扣后续账单。",
+        "seatsHintCancelled": "此订阅将于 {{date}} 结束，因此没有可让较少用户数生效的续订。增加用户：立即收取剩余周期的差额。",
+        "seatsRenewalShort": "目前有 {{used}} 人占用席位，但自 {{date}} 起仅涵盖 {{seats}} 人。请在此之前移除用户或选择更大的数量。否则将无法添加新用户，付费功能也会在 14 天后停止。",
+        "seatsTooMany": "如需超过 {{max}} 名用户，请发送邮件至 {{email}}。",
         "manageSubscription": "管理订阅",
         "subscriptionLoadFailed": "无法读取订阅。这里的密钥仍可使用；请稍后重试。",
         "errors": {
@@ -7307,6 +7315,7 @@
           "seats_in_use": "已占用席位的人数超过该数量。请选择更大的数字，或先移除部分人员。",
           "payment_failed": "银行卡被拒，因此没有任何更改。请在“管理订阅”中更新银行卡。",
           "subscription_not_active": "订阅未处于有效状态。请先在“管理订阅”中处理。",
+          "subscription_cancelled": "此订阅已取消，因此没有可让较少用户数生效的续订。",
           "license_expired": "这里的密钥已到期。它会在下次每日刷新时被替换，或打开“管理订阅”。",
           "license_revoked": "此订阅已被撤销。",
           "rate_limited": "请求过多。请等待一分钟后重试。",
@@ -9579,6 +9588,9 @@
     "editedByYou": "由您编辑",
     "unknownOrigin": "这来自来源不明的内容。只有您能看到它，在您接受之前不会被使用。",
     "followedOutsideContent": "这是助手读取了组织外部的内容（例如网页或外部邮件）后提出的。接受之前，请确认这是您想要的。",
+    "targetChanged": "此项要更正的记忆在提出后已被更改。接受后，它将替换当前版本。",
+    "targetChangedTo": "此项要更正的记忆在提出后已被更改。接受后，它将替换当前版本：“{{content}}”。",
+    "targetDeleted": "此项要更正的记忆在提出后已被删除。接受后，它将作为一条新记忆保存。",
     "status": {
       "pending": "尚未审核",
       "proposed": "等待审核",
@@ -9615,7 +9627,8 @@
       "notReviewable": "这条记忆已审核过。",
       "policyInvalid": "请检查记忆设置。",
       "replaceUnknown": "此处无法替换该记忆。",
-      "forgetNotApproved": "这条记忆没有被忘记：无法确认你对该请求的批准。你可以在这里删除它。"
+      "forgetNotApproved": "这条记忆没有被忘记：无法确认你对该请求的批准。你可以在这里删除它。",
+      "changed": "此记忆在此期间已更改。请重新加载以查看当前版本。"
     },
     "notSaving": "持久化代理聊天关闭期间，代理不会保存新的记忆。你仍可以在此查看、编辑和删除已保存的内容。"
   },
@@ -11910,8 +11923,9 @@
     "graceKeyWithoutSync": "您的许可证密钥将于 {{start}} 生效，但不包含从数据源复制访问权限。升级宽限期会让全公司连接器继续从数据源复制访问权限，直至 {{date}}。之后，即使密钥生效，它们也将仅限其创建者使用。不会删除任何内容。",
     "graceKeyEnded": "您的许可证密钥已于 {{ended}} 到期。升级宽限期会让全公司连接器继续从数据源复制访问权限，直至 {{date}}。之后如果没有新密钥，它们将仅限其创建者使用。不会删除任何内容。",
     "openLicensePage": "打开许可证设置",
-    "seatsOver": "您的安装有 {{used}} 名活跃用户；您的许可证涵盖 {{seats}} 名。自 {{date}} 起将无法添加新用户，付费功能也会停止。",
-    "seatsRefusing": "您的安装用户数已超出许可证范围。在您移除用户或安装支持更多用户的密钥之前，无法添加新用户，付费功能也会停用。",
+    "seatsFull": "您的许可证的 {{seats}} 个席位已全部占用（含已邀请和已停用的用户）。如需添加其他人，请增加席位或移除用户。",
+    "seatsOver": "您的安装有 {{used}} 名用户（含已邀请和已停用的用户）；您的许可证涵盖 {{seats}} 名。现在无法添加新用户，付费功能将于 {{date}} 停止。",
+    "seatsRefusing": "您的安装用户数已超出许可证范围。在您移除用户（停用用户不会释放席位）或安装支持更多用户的密钥之前，无法添加新用户，付费功能也会停用。",
     "syncEndingKeyEnded": "您的许可证密钥已于 {{ended}} 到期。其宽限期会让全公司连接器继续从数据源复制访问权限，直至 {{date}}。之后如果没有新密钥，它们将仅限其创建者使用。不会删除任何内容。",
     "syncEndingKeyEnds": "您的许可证密钥将于 {{ended}} 到期。加上其宽限期，全公司连接器会继续从数据源复制访问权限，直至 {{date}}。之后如果没有新密钥，它们将仅限其创建者使用。不会删除任何内容。"
   },
