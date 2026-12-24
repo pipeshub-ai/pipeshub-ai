@@ -32,6 +32,7 @@ from app.services.llm_gateway.embedding_gateway import EmbeddingGateway
 from app.utils.aimodels import get_embedding_model
 from app.utils.custom_embeddings import VoyageAPIError
 from harness_core.deadline import DependencyTimeout
+from tests.support.log_capture import assert_not_logged, failure_line
 from tests.unit.modules.retrieval import test_source_diversity as search_world
 
 if TYPE_CHECKING:
@@ -238,9 +239,11 @@ async def test_out_of_credit_is_still_its_own_answer(provider: _Provider) -> Non
     assert (await _search(provider))["status"] == Status.EMBEDDING_OUT_OF_CREDIT.value
 
 
-@pytest.mark.parametrize("status", [500, 502, 503, 504])
+@pytest.mark.parametrize(("status", "error_class"), [
+    (500, "upstream_5xx"), (502, "upstream_5xx"), (503, "unavailable"), (504, "timeout"),
+])
 async def test_an_embedding_model_that_cannot_serve_the_query_is_named(
-    provider: _Provider, caplog: pytest.LogCaptureFixture, status: int,
+    provider: _Provider, caplog: pytest.LogCaptureFixture, status: int, error_class: str,
 ) -> None:
     """The local embedding server answers a 500 when its model is not installed and downloads are off."""
     provider.status = status
@@ -253,8 +256,8 @@ async def test_an_embedding_model_that_cannot_serve_the_query_is_named(
     assert result["message"] == retrieval.EMBEDDING_UNAVAILABLE_MESSAGE
     assert result["searchResults"] == []
     assert "gateway-key" not in json.dumps(result)
-    assert "search.failed" in caplog.text
-    assert "gateway-key" not in caplog.text
+    failure_line(caplog.records, "search.failed", error_class, logging.WARNING, "gateway-key")
+    assert_not_logged(caplog.records, "gateway-key")
 
 
 async def test_an_embedding_server_that_cannot_be_reached_is_named(provider: _Provider) -> None:
