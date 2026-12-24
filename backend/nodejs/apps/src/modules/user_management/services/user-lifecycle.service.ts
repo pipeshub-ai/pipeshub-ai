@@ -385,6 +385,32 @@ export async function withActiveHeir(user: UserDto): Promise<UserDto> {
   return { ...user, purge: next };
 }
 
+/**
+ * A removed account with the projects it still owns added to the planned ones: one that came back to it between the plan
+ * and the removal. `handOverProjects` stores them with the rest, so a restore finds them too.
+ */
+export async function withProjectsLeft(user: UserDto): Promise<UserDto> {
+  const { orgId, _id: userId, purge } = user;
+  // No admin to take them: they wait for the purge, as the planned ones would.
+  if (!purge?.heirUserId) return user;
+  const ids = purge.handedOverProjects ?? [];
+  const more = (await ownedProjects(orgId, userId)).filter(
+    (p) => !ids.includes(p._id) && (!purge.deleteData || isSharedProject(p)),
+  );
+  if (more.length === 0) return user;
+  return {
+    ...user,
+    purge: {
+      ...purge,
+      handedOverProjects: [...ids, ...more.map((p) => p._id)],
+      heirProjectRoles: [
+        ...(purge.heirProjectRoles ?? []),
+        ...rolesOf(more, purge.heirUserId),
+      ],
+    },
+  };
+}
+
 export const REMOVAL_NOT_FINISHED =
   'The account is deleted, but part of the clean-up did not finish. Delete it again to finish.';
 export const REMOVAL_RESTORED =

@@ -181,6 +181,7 @@ import {
   revokeUserSessions,
   runRemovalSteps,
   withActiveHeir,
+  withProjectsLeft,
   userDeletedEvent,
 } from '../services/user-lifecycle.service';
 import { ProjectKnowledgeBaseService } from '../../projects/services/project-kb.service';
@@ -2125,6 +2126,13 @@ export class UserController {
       ],
       ['engineSignIns', () => this.engineSignIns?.eraseUser(orgId, userId)],
       ...more,
+      // Before the heir is looked at again: another one takes these over with the rest.
+      [
+        'projectsLeft',
+        async () => {
+          account = await withProjectsLeft(account);
+        },
+      ],
       ['apps', async () => handOverUserApps(orgId, userId, await activeHeir())],
       [
         'projects',

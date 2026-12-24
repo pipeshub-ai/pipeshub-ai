@@ -3730,6 +3730,70 @@ describe('UserController', () => {
       expect(stored.firstCall.args[3]).to.include({ heirUserId: other });
     });
 
+    describe('a project that comes back to the account between the plan and the removal', () => {
+      const heir = '507f1f77bcf86cd7994390aa';
+      let owner: Record<string, string>;
+      let storeDown: boolean;
+
+      beforeEach(() => {
+        storeDown = false;
+        req.user._id = req.user.userId = heir;
+        sinon.stub(ProjectKnowledgeBaseService, 'revokePrincipalPermission').resolves();
+        owner = { p1: userId, p2: heir };
+        const list = async (orgId: string, of: string) => {
+          if (storeDown && mockUser.isDeleted === true) throw new Error('store down');
+          expect(orgId).to.equal(String(req.user.orgId));
+          const rows = Object.keys(owner)
+            .filter((id) => owner[id] === of)
+            .map((_id) => ({ _id, visibility: 'private', members: [{ principalType: 'user', principalId: heir, role: 'editor' }] }));
+          return { rows, total: rows.length };
+        };
+        setProjectRepository({
+          list,
+          transferOwner: async (_orgId: string, from: string, to: string, ids: string[] = Object.keys(owner)) => {
+            const moved = ids.filter((id) => owner[id] === from);
+            for (const id of moved) owner[id] = to;
+            return moved;
+          },
+        } as never);
+        const { markDeleted } = MongoUserRepository.prototype;
+        sinon.stub(MongoUserRepository.prototype, 'markDeleted').callsFake(async function (this: MongoUserRepository, ...args) {
+          owner.p2 = userId;
+          return markDeleted.apply(this, args);
+        });
+      });
+
+      it('goes to the heir with the others, and a restore finds it', async () => {
+        await deleting(null).deleteUser(req, res, next);
+
+        expect(next.called).to.be.false;
+        expect(removal.firstCall.args[1].$set.purge.handedOverProjects).to.deep.equal(['p1']);
+        expect(owner).to.deep.equal({ p1: heir, p2: heir });
+        expect(stored.lastCall.args[3]).to.deep.include({
+          heirUserId: heir,
+          handedOverProjects: ['p1', 'p2'],
+          heirProjectRoles: [{ projectId: 'p1', role: 'editor' }, { projectId: 'p2', role: 'editor' }],
+        });
+      });
+
+      it('when it cannot be looked for, the delete is not finished, and the next one hands it over', async () => {
+        storeDown = true;
+
+        await deleting(null).deleteUser(req, res, next);
+
+        expect(next.firstCall.args[0]).to.be.instanceOf(ServiceUnavailableError);
+        expect((next.firstCall.args[0] as Error).message).to.equal(REMOVAL_NOT_FINISHED);
+        expect(res.json.called, 'not reported as done').to.be.false;
+        expect(owner, 'the others did not wait').to.deep.equal({ p1: heir, p2: userId });
+
+        storeDown = false;
+        await deleting(null).deleteUser(req, res, next);
+
+        expect(next.calledOnce).to.be.true;
+        expect(owner.p2).to.equal(heir);
+      });
+    });
+
     it('a person restored while the projects move keeps them: nothing more is taken, and no failure is reported', async () => {
       const heir = '507f1f77bcf86cd7994390aa';
       req.user._id = req.user.userId = heir;
