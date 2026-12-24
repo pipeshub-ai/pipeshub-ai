@@ -127,11 +127,15 @@ docker compose up -d
 
 On an install that already built the PostgreSQL image, `docker compose up -d` rebuilds it (the `postgres` service builds it with `pull_policy: build`) and recreates `pg-backup` from it. The tag's revision (`PG_IMAGE_REV`, recorded in `postgres/image-rev.txt` with the build context it was cut from; `tests/pg_image_rev_test.sh` fails if they drift) also moves, so an image built from an older checkout, or started with `--no-build`, is not taken for the current one. An image that predates the backup metrics says so: `pg-backup` logs `STALE IMAGE` at start and stays unhealthy; rebuild with `docker compose build postgres` (the `postgres` service builds the image `pg-backup` runs), then `docker compose up -d`.
 
-With `install.sh`, list the file in `PIPESHUB_COMPOSE_OVERRIDES` as well: the installer passes its own `-f` files, ignores `COMPOSE_FILE`, and reads the last `PIPESHUB_COMPOSE_OVERRIDES` line of `.env` (install.sh saves a command-line value only when it writes a new `.env`). On an existing install, add it to the files the install already uses and restart through the installer:
+With `install.sh`, list the file in `PIPESHUB_COMPOSE_OVERRIDES` as well: the installer passes its own `-f` files, ignores `COMPOSE_FILE`, and reads the last `PIPESHUB_COMPOSE_OVERRIDES` line of `.env` (install.sh saves a command-line value only when it writes a new `.env`). On an existing install, open `.env` in an editor and add the file to the last `PIPESHUB_COMPOSE_OVERRIDES` line, after the files already there and a colon (inside the quotes, if the value has them). If there is no such line, add one with only this file. For example:
+
+```
+PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-only.yml:docker-compose.postgres-backup.yml
+```
+
+Then restart through the installer:
 
 ```bash
-files=$(sed -n 's/^PIPESHUB_COMPOSE_OVERRIDES=//p' .env | tail -n 1 | tr -d "\"'")
-echo "PIPESHUB_COMPOSE_OVERRIDES=${files:+$files:}docker-compose.postgres-backup.yml" >> .env
 ./install.sh --no-pull
 ```
 
