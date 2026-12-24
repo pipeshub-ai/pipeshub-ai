@@ -72,8 +72,12 @@ async def reconcile_pending_artifacts(graph_provider: Any, blob_store: Any, org_
                 )
                 continue
             try:
-                if await complete_pending_version(
-                    graph_provider=graph_provider, blob_store=blob_store, org_id=org_id, record=record,
+                # The page was read before this row's turn: a write may have completed the version since, or moved past it.
+                current = await graph_provider.get_document(
+                    str(artifact_id), CollectionNames.RECORDS.value, raise_on_error=True,
+                )
+                if (current or {}).get("reason") == PENDING_RECONCILE_REASON and await complete_pending_version(
+                    graph_provider=graph_provider, blob_store=blob_store, org_id=org_id, record=current,
                 ):
                     reconciled += 1
             except Exception:

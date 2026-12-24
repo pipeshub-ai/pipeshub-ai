@@ -238,8 +238,13 @@ async def complete_pending_version(
     3. Writes the artifact, then clears the marker, each only while what it read is unchanged, so a write that lands in
        between is never overwritten; the marker then stays for a later attempt.
 
+    It completes only the version right after the artifact's newest, at a storage index no other version holds (or that
+    version again, where a cut-short repair already mapped it at the latest index). Any other state means the artifact
+    moved on without this marker: the marker is cleared, if the record still holds it as read, and the artifact is left
+    as it is.
+
     True once repaired. False when left marked (no storage history yet, or something moved since it was read), or when
-    a stale marker was cleared because the artifact is gone. Raises on a store failure, which leaves the marker.
+    a stale marker was cleared. Raises on a store failure, which leaves the marker.
     """
     artifact_id = str(record.get("_key") or record.get("id"))
     document_id = record.get("externalRecordId")
@@ -261,23 +266,44 @@ async def complete_pending_version(
     content = await fetch_blob_bytes(org_id=org_id, config_service=blob_store.config_service, storage_document_id=document_id)
     content_hash = compute_content_hash(content)
     storage_version = version_history[-1].get("version")
+    # The bytes are the latest index's only if no upload landed while they were fetched.
+    fetched_from = await blob_store.get_document_version_history(org_id, document_id)
+    if not fetched_from or fetched_from[-1].get("version") != storage_version:
+        return False
     versions = deserialize_artifact_versions(artifact_doc.get("versions"))
 
     new_version = int(record.get("version", 1))
-    recorded = {e.get("registryVersion"): e.get("storageVersion") for e in versions}
+    recorded = {
+        r: st for e in versions
+        if isinstance(r := e.get("registryVersion"), int) and isinstance(st := e.get("storageVersion"), int)
+    }
     # No bump makes version 1, and a version recorded at an older index was completed: the marker did not carry the bump.
     carried = new_version != 1 and recorded.get(new_version, storage_version) == storage_version
     if not carried:
         new_version += 1
-    # The writer as add_version records it (present, None for no run, when known): an entry a cut-short repair left
-    # keeps its own, else the marker's.
+    newest = max(recorded, default=1)
+    again = newest == new_version and recorded[new_version] == storage_version
+    if not (newest == new_version - 1 or again) or any(
+        r != new_version and st >= storage_version for r, st in recorded.items()
+    ):
+        logger.warning(
+            "complete_pending_version: artifact %s is at version %d, which version %d does not follow; clearing the marker",
+            artifact_id, newest, new_version,
+        )
+        await graph_provider.update_node_fields_if_match(
+            artifact_id, CollectionNames.RECORDS.value, cleared,
+            {"version": record.get("version"), "reason": PENDING_RECONCILE_REASON},
+        )
+        return False
+    # The writer and type as add_version records them (the run present, None for no run, when known): an entry a
+    # cut-short repair left keeps its own, else the marker's.
     left = next((e for e in versions if e.get("registryVersion") == new_version), {})
     marked = record.get(PENDING_VERSION_RUN_KEY)
     if ARTIFACT_VERSION_RUN_KEY in left:
         run = {ARTIFACT_VERSION_RUN_KEY: left[ARTIFACT_VERSION_RUN_KEY]}
     else:
         run = {ARTIFACT_VERSION_RUN_KEY: marked or None} if marked is not None else {}
-    mime_type = record.get("mimeType") if carried else None
+    mime_type = left.get("mimeType") or (record.get("mimeType") if carried else None)
     versions = [e for e in versions if e.get("registryVersion") != new_version]
     versions.append({
         "registryVersion": new_version,
