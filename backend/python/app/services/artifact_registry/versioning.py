@@ -456,11 +456,11 @@ class VersionManager:
             new_writer=writer,
             now=now,
         )
+        record_update = {"version": new_version, "sizeInBytes": len(content), "updatedAtTimestamp": now,
+                         "isLatestVersion": True, "mimeType": effective_mime}
         try:
             await self._graph_provider.update_node(
-                artifact_id, CollectionNames.RECORDS.value,
-                {"version": new_version, "sizeInBytes": len(content), "updatedAtTimestamp": now,
-                 "isLatestVersion": True, "mimeType": effective_mime, "reason": None},
+                artifact_id, CollectionNames.RECORDS.value, {**record_update, "reason": None},
             )
             await self._graph_provider.update_node(
                 artifact_id, CollectionNames.ARTIFACTS.value,
@@ -477,8 +477,10 @@ class VersionManager:
                 artifact_id, document_id, new_version, content_hash, exc_info=True,
             )
             try:
+                # The marker carries the version the blob now holds, whichever write failed, so the repair completes
+                # this version and never makes another.
                 await self._graph_provider.update_node(
-                    artifact_id, CollectionNames.RECORDS.value, {"reason": PENDING_RECONCILE_REASON},
+                    artifact_id, CollectionNames.RECORDS.value, {**record_update, "reason": PENDING_RECONCILE_REASON},
                 )
             except Exception:
                 logger.critical("Failed to even mark artifact %s as PENDING_RECONCILE", artifact_id, exc_info=True)

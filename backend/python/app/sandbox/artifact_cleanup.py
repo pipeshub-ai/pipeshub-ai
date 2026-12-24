@@ -34,22 +34,23 @@ _cleanup_task: asyncio.Task | None = None
 _MAX_RECONCILE_PER_SWEEP = 200
 
 
-async def reconcile_pending_artifacts(graph_provider: Any, blob_store: Any) -> int:
-    """Repair artifacts left in `PENDING_RECONCILE` by `VersionManager.add_version`
-    — the blob write for a version bump succeeded, but the graph-side
-    version bump failed right after, so the `records`/`artifacts` docs still
-    show the OLD version/size/hash. The blob layer's `versionHistory` is the
-    ground truth here (the write DID happen), so this pass:
+async def reconcile_pending_artifacts(graph_provider: Any, blob_store: Any, org_id: str) -> int:
+    """Repair the artifacts of ``org_id`` left in `PENDING_RECONCILE` by `VersionManager.add_version`
+    — the blob write for a version bump succeeded, but a graph write after it
+    failed, so the `artifacts` doc still shows the OLD hash/size/bookkeeping.
+    The blob layer's `versionHistory` is the ground truth here (the write DID
+    happen), so this pass:
 
-    1. Finds every `records` doc with `reason == PENDING_RECONCILE_REASON`.
+    1. Finds the org's `records` docs with `reason == PENDING_RECONCILE_REASON`.
     2. Re-downloads the CURRENT bytes for that artifact's document and
        re-hashes them (the graph never got the new hash, and there is no
        other authoritative source for it).
-    3. Reads the storage `versionHistory` to recover the storage index the
-       failed bump landed at, and bumps `records.version` by exactly one —
-       matching what `add_version` intended before it failed. Also stamps
-       `versions` bookkeeping so a subsequent `get_content(version=N)` call
-       for the now-reconciled version resolves.
+    3. Completes the version the failed bump was making: the marker wrote it
+       to `records.version`. A marker written before it carried the version
+       leaves the last completed one there instead (version 1, or one recorded
+       at an older storage index), which is then bumped by one. Stamps that
+       version's `versions` entry at the latest storage index, replacing any
+       entry a cut-short repair left, so a re-run changes nothing.
     4. Clears `reason` only after both graph writes succeed, so a second
        failure leaves the marker in place for the next sweep instead of
        silently giving up.
@@ -72,7 +73,7 @@ async def reconcile_pending_artifacts(graph_provider: Any, blob_store: Any) -> i
     try:
         pending = await graph_provider.get_documents_paginated(
             CollectionNames.RECORDS.value, skip=0, limit=_MAX_RECONCILE_PER_SWEEP,
-            filters={"reason": PENDING_RECONCILE_REASON},
+            filters={"reason": PENDING_RECONCILE_REASON, "orgId": org_id},
         )
     except Exception:
         logger.exception("reconcile_pending_artifacts: failed to query PENDING_RECONCILE records")
@@ -82,8 +83,7 @@ async def reconcile_pending_artifacts(graph_provider: Any, blob_store: Any) -> i
     for record in pending:
         artifact_id = record.get("_key") or record.get("id")
         document_id = record.get("externalRecordId")
-        org_id = record.get("orgId")
-        if not artifact_id or not document_id or not org_id:
+        if not artifact_id or not document_id:
             logger.warning(
                 "reconcile_pending_artifacts: skipping malformed PENDING_RECONCILE record: %s",
                 artifact_id or "<unknown>",
@@ -110,10 +110,14 @@ async def reconcile_pending_artifacts(graph_provider: Any, blob_store: Any) -> i
                 org_id=org_id, config_service=blob_store.config_service, storage_document_id=document_id,
             )
             content_hash = compute_content_hash(content)
-            new_version = int(record.get("version", 1)) + 1
             storage_version = version_history[-1].get("version")
-
             versions = deserialize_artifact_versions(artifact_doc.get("versions"))
+
+            new_version = int(record.get("version", 1))
+            recorded = {e.get("registryVersion"): e.get("storageVersion") for e in versions}
+            if new_version == 1 or recorded.get(new_version, storage_version) != storage_version:
+                new_version += 1        # no bump makes version 1; a version recorded at an older index was completed
+            versions = [e for e in versions if e.get("registryVersion") != new_version]
             versions.append({
                 "registryVersion": new_version,
                 "storageVersion": storage_version,
@@ -145,8 +149,8 @@ async def _reconcile_each_org(graph_provider: Any, blob_store: Any) -> int:  # n
     for the org it is bound to. Returns how many artifacts were repaired."""
     repaired: list[int] = []
 
-    async def one(_org_id: str) -> None:
-        repaired.append(await reconcile_pending_artifacts(graph_provider, blob_store))
+    async def one(org_id: str) -> None:
+        repaired.append(await reconcile_pending_artifacts(graph_provider, blob_store, org_id))
 
     await for_each_org(graph_provider, "artifact_reconcile", one, logger)
     return sum(repaired)
