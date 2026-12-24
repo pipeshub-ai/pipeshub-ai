@@ -625,3 +625,32 @@ def test_a_volatile_backup_read_rule_is_refused(conns, tmp_path):
             restore_window.open_window(admin, migrate, backup, NEW_ORG, PASSWORD, hours=1)
     finally:
         backup_body(admin, "SELECT true")
+
+
+def test_an_org_with_graph_capture_intents_round_trips_and_no_later_intent_reuses_a_position(conns, tmp_path):
+    """The restore role may only insert: it holds no privilege on the capture sequence, so the load keeps the exported positions and
+    the `sequences` step moves the sequence past them. The load's own transaction is stamped, so the copy reads the rows as new."""
+    org_db, admin, migrate, backup = conns
+    intent = "INSERT INTO migration.graph_capture (org_id, epoch, pod, op, coll, key) VALUES (%s, 1, 'p1', 'N', 'records', %s) RETURNING seq"
+    try:
+        seqs = [admin.execute(intent, (NEW_ORG, k)).fetchone()[0] for k in ("r1", "r2")]
+        order = restore_window.export_org(migrate, backup, NEW_ORG, tmp_path)
+        assert "migration.graph_capture" in order
+        exported_txids = {r[0] for r in admin.execute("SELECT txid FROM migration.graph_capture WHERE org_id = %s", (NEW_ORG,))}
+        admin.execute("DELETE FROM migration.graph_capture WHERE org_id = %s", (NEW_ORG,))
+        admin.execute("SELECT setval('migration.capture_seq', 1)")                         # a restore into an install that handed out fewer
+        restore_window.open_window(admin, migrate, backup, NEW_ORG, PASSWORD, hours=1)
+        with as_restore(org_db) as r:
+            assert restore_window.load_org(r, migrate, NEW_ORG, tmp_path, set(order))["migration.graph_capture"] == 2
+        rows = admin.execute("SELECT seq, txid FROM migration.graph_capture WHERE org_id = %s ORDER BY seq", (NEW_ORG,)).fetchall()
+        assert [s for s, _ in rows] == seqs
+        assert len({t for _, t in rows}) == 1 and not {t for _, t in rows} & exported_txids
+        assert "migration.capture_seq" in restore_window.restore_sequences(migrate, backup)
+        restore_window.close_window(admin, migrate)
+        with admin.transaction():
+            admin.execute("SET LOCAL ROLE pipeshub_connectors")
+            admin.execute("SELECT set_config('app.org_id', %s, true)", (NEW_ORG,))
+            assert admin.execute(intent, (NEW_ORG, "r3")).fetchone()[0] > max(seqs)
+    finally:
+        restore_window.close_window(admin, migrate, abandon=True)
+        admin.execute("DELETE FROM migration.graph_capture WHERE org_id = %s", (NEW_ORG,))

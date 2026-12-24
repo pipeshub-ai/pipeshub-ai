@@ -78,6 +78,7 @@ It runs in its own image (`backend/db/Dockerfile`, `pipeshubai/pipeshub-migrate`
 - `identity_0012` and `oauth_0008` (delete times): `identity.user_groups` and `oauth.apps` gain `deleted_at` (epoch ms), the clock of the group and app purges. Rows deleted earlier get their last write time.
 - `identity_0013` (removed members by time): the partial index `users_removed_by_time (org_id, updated_at) WHERE is_deleted`, which finds the members removed since a time inside one organisation's unit. The start-up rewrite of session-end records walks organisations with `identity.next_org` and `identity.deleted_orgs`, then reads each organisation's own rows in that organisation's unit.
 - `platform_data_0014` (organisation erase): the node role gets DELETE on `platform.connectors_config` under its org row policy, so the org purge removes a removed organisation's connector settings.
+- `migration` (schema = branch) holds the write capture of an online move of the graph store (ArangoDB or Neo4j) to PostgreSQL. `migration_0001`: `migration.capture_control` (one row: `epoch`, `state` off/planned/armed/retired; written only by the migrate role), `capture_heartbeat` (one row per graph-writing process; a row policy lets a service role write only its own rows, and `seen_at` only as `now()`; every live writer always reports a floor, `floor_seq` is `NOT NULL`, and the feed holds at the lowest), `graph_capture` (org table: the keys a process is about to write, appended before the write; a `BEFORE INSERT` trigger, `migration.capture_stamp`, sets `seq`, `txid` and `at` whatever the statement says, so a writer cannot choose its position; the restore role, which may only insert, keeps the exported `seq`, and `migration.capture_seq` is owned by `graph_capture.seq` so the restore's `sequences` step moves it past them; its `txid` and `at` are still stamped, so a restored row sorts after every cursor and is read as a new intent), `capture_marker` (collections to re-copy, no org and no key) and `capture_cursor` (the copy's durable `(txid, seq)` position). Intents and markers share `migration.capture_seq` (`CACHE 1`), but a lower `seq` can commit after a higher one, so the copy reads in `(txid, seq)` order and only rows whose `txid` is below `pg_snapshot_xmin(pg_current_snapshot())`: every transaction below that has finished, so no row appears later behind the cursor. The graph writers (connectors, indexing, query) append and read their own org's rows; none of them may update or delete one, and nothing is deleted before the move is retired. The import role reads every row; `migration.capture_backlog(txid, seq)` refuses (`42501`) on any other login, which would count 0 under forced row security.
 - Extra module directories: `EXTRA_MIGRATION_LOCATIONS` in `backend/python/app/edition.py` (paths relative to
   `backend/`). Empty here.
 
@@ -114,19 +115,40 @@ session really holds it, and refuses (exit 2) when it does not, which is what ha
 Exit codes: 0 done, 1 a migration failed, 2 configuration, 3 lock wait timed out
 (`PG_MIGRATE_LOCK_TIMEOUT_S`, default 600; a waiting run polls the lock instead of waiting in a statement, so it holds no snapshot that a running
 `CREATE INDEX CONCURRENTLY` would wait for), 4 `kernel.rls_violations` not empty.
+5 and 6 are not used by `db.migrate` (they are `db.maintain`'s), 7 a lock the upgrade needs was still held at `PG_MIGRATE_DDL_WAIT_S`.
+
+Each statement of a revision waits at most 1 s for a lock (`lock_timeout`, `ddl.LOCK_WAIT`; the online steps outside the upgrade's
+transaction wait as long). That is below the 2 s an application unit waits for one, so the readers and writers that queue behind a
+waiting DDL statement are held up at most that long. Readers of a table that an earlier statement of the same upgrade already locked still
+wait until the upgrade commits. A lock timeout rolls the attempt back (on an existing install the whole upgrade is one transaction),
+and the runner tries again after 1, 2, 4 ... 30 s until `PG_MIGRATE_DDL_WAIT_S` (default 360, at least 1) has passed. No attempt starts
+after it. It then exits 7. First it names the sessions that still hold the lock: those that `pg_blocking_pids` reported for the last
+attempt's session and that, in the same transaction, still hold a lock on its target in a mode that conflicts with the one it
+wanted (a `ROLLBACK TO SAVEPOINT` can let go of it). Then, as seen blocking earlier, all the others. Each is given with its pid, login and application name, and how long it was seen blocking. A prepared
+transaction (`PREPARE TRANSACTION`) has no session: it is named by its gid and xid, and only if one of its locks conflicts with the
+mode wanted. The message then says what stays: on an installed database the upgrade was rolled back as a whole; on an empty database,
+where each revision commits on its own, it names the revision that waited, and the ones before it stay applied (the next run continues
+from it); in an online step it names the statement, and the upgrade had not started. The report is read on one session of its own for the
+whole run (application name `db.migrate lock report`), handed each waiting statement in turn, whose
+statements stop after 3 s. If it has no answer within 2 s at the deadline, the run still stops: it then names nobody as still holding
+the lock and lists everything it saw as seen earlier. It never names the query or the runner's own sessions. A long transaction on a
+table the upgrade does not touch costs it nothing. An online index build (`CREATE INDEX CONCURRENTLY`) waits, without a limit, for every
+transaction older than its snapshot. Each progress line (every 10 s) names the sessions it waits for, which may hold no lock on the table
+at all.
 
 An upgrade of an installed database runs in this order: the lock, then the **online column step**, then the **online index step**, then one transaction
 (revisions, epochs, checks), then the **retired-index drops**. The online column step adds the `ONLINE_COLUMNS` of every pending revision,
 `[{"table": ..., "name": ..., "type": ...}]`: a nullable column with no default (any other key, or a type that carries a default, `NOT NULL`, a constraint,
 a collation or a generation expression, is refused with exit 2 before anything is added), so each `ALTER TABLE ... ADD COLUMN` changes the catalog only,
-under a 2 s `lock_timeout` with retries. A column that exists, or a table a pending revision creates, is skipped; the revision's own
+under a 1 s `lock_timeout` (`ddl.LOCK_WAIT`), retried to `PG_MIGRATE_DDL_WAIT_S` like the upgrade. A column that exists, or a table a pending revision creates, is skipped; the revision's own
 `ADD COLUMN IF NOT EXISTS` then does nothing. It is what lets an `ONLINE_INDEXES` entry key on a column its revision adds (`kg_0035`'s
 `records_depth_name` on `kg.records.hdepth`). If the upgrade does not commit, the step's columns are dropped again after its indexes (they are
 surface lines too). The online index step builds the `ONLINE_INDEXES` of every pending revision (a revision `<branch>_<NNNN>` is pending
 while the branch's epoch is below NNNN) on its own autocommit session as the owner role: `ON ONLY` the parent, `CREATE INDEX CONCURRENTLY` per leaf
 that holds rows (a plain build on an empty leaf), then `ATTACH`, one leaf at a time; writers and readers keep working. The session has no
 `statement_timeout` and no `lock_timeout` for the concurrent build (its lock admits readers and writers; it waits for older transactions); the
-statements that take a lock writers wait for (the `ON ONLY` parent, a plain build, `ATTACH`) give up after 2 s and are retried.
+statements that take a lock writers wait for (the `ON ONLY` parent, a plain build, `ATTACH`) give up after 1 s and are retried to
+`PG_MIGRATE_DDL_WAIT_S` like the upgrade: past it the run exits 7 with the same report of who held the lock.
 `PG_INDEX_BUILD_MEMORY_MB` sets that session's `maintenance_work_mem` (a whole number of megabytes; unset keeps the server's; the budget of the whole
 build, its parallel workers included, so keep it under the server's memory and, for parallel builds, under its shared memory size). Each index is
 logged when it starts and ends, and every 10 s while it builds (its phase, blocks and partitions done from `pg_stat_progress_create_index`). A table that got an index with an expression key is analyzed once its indexes are built: the planner estimates an expression from the statistics `ANALYZE` stores for each leaf's index, and there are none before it runs ([PostgreSQL: pg_statistic](https://www.postgresql.org/docs/17/catalog-pg-statistic.html)). A stopped run (killed, a lost connection) leaves an invalid index: the next run of this build drops and rebuilds it
@@ -184,7 +206,7 @@ or operator class an earlier pending revision adds fails at its first statement,
 revision's transaction, as before the step existed. A changed definition is a new name (`CREATE INDEX IF NOT EXISTS` does not
 compare definitions; the surface check does, by hash). The old index is retired by a later revision: `ONLINE_DROPS = ["schema.index"]`, and `db.lint` requires the
 revision to say `min_code_epoch` (older code plans with the index) or `older_code_compatible = "<why nothing reads it>"`; db.migrate drops it after the commit (a partitioned index cannot be dropped `CONCURRENTLY`, nor an
-attached leaf index, so it is a plain `DROP INDEX`, a catalog change of a moment, under a 2 s `lock_timeout` with retries; an index of a plain table
+attached leaf index, so it is a plain `DROP INDEX`, a catalog change of a moment, under a 1 s `lock_timeout` with five tries; an index of a plain table
 is dropped `CONCURRENTLY`). Until it is gone the surface check accepts its line, and a drop that could not get its lock is a warning that the next
 run retries, never a failed upgrade. Revisions released before the online step (up to `released_heads.json`) built theirs in the transaction and are
 not changed: a database that ran them keeps what they built. `python -m db.lint` refuses, in a revision no release has shipped, an `ensure_partitioned_index(..., blocking=True)` on a table the revision does not create unless the index is one of its `ONLINE_INDEXES` or of a later revision's of its branch (that revision is pending whenever this one is, so the online step normally builds it first; when an earlier pending revision adds the indexed column, the step falls back and the revision's transaction builds it, as above; `graph_0020` lists `graph_0019`'s) or the module sets `blocking_index_ok = "<why it cannot be built ahead>"` (at least four words; `kg_0019` and `platform_data_0005` do), and, without `min_code_epoch`, SQL in `upgrade()` that is a `DROP INDEX` or is not constant text: an f-string, `+` with anything but a literal, `%`, `.format`, a call, or a name other than a module constant that nothing else in the file binds counts as a possible drop, wherever the unknown part is, and, in the `.py` and the `.sql` of a revision no release has shipped, the body of every `DO` and of every function or procedure the revision creates and runs (a `CALL`, a `SELECT`, a `PERFORM` in a `DO` body, a trigger, or from a routine that is run; names match with or without their schema) is read as code: a `DROP INDEX`, an `EXECUTE`, a dollar-quoted string or a statement that is code itself (a `DO`, a routine, a trigger, a rule, however quoted) inside it, or a body that is not one dollar-quoted string after `AS` (a quoted string, `BEGIN ATOMIC`, a C function), counts as one too (a waiver does not clear it; a routine the revision only creates is not read). It reads every revision's `.py`, with or without a `.sql`.

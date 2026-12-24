@@ -4512,6 +4512,8 @@
         "confirming": "正在停用..."
       },
       "disabledSearchNotice": "此連接器中的記錄仍可搜尋，存取權限維持停用時的狀態。在 {{source}} 中對共用設定所做的變更，在重新啟用之前不會同步到 PipesHub。若要移除這些記錄，請刪除該連接器。",
+      "disabledHiddenNotice": "在您重新啟用此連接器之前，其記錄將從搜尋、聊天、Knowledge Hub 和 API 中隱藏。不會刪除任何內容。",
+      "disabledForSaveHiddenNotice": "儲存期間，此連接器的記錄在 30 分鐘內仍可搜尋。如果之後仍處於關閉狀態，在您重新啟用之前，其記錄將從搜尋、聊天、Knowledge Hub 和 API 中隱藏。不會刪除任何內容。",
       "fullSync": {
         "disabledTooltip": "請先停止進行中的同步，再開始完整同步"
       },
@@ -4764,7 +4766,22 @@
         "syncInterval": "同步間隔",
         "syncIntervalHelper": "設定 {{name}} 資料的重新整理頻率",
         "removeInstance": "移除連接器執行個體",
-        "removeInstanceDescription": "永久移除此連接器執行個體並停止同步其資料。此操作無法復原。"
+        "removeInstanceDescription": "永久移除此連接器執行個體並停止同步其資料。此操作無法復原。",
+        "recordsWhenOff": {
+          "title": "此連接器關閉時",
+          "label": "此連接器關閉期間其記錄的處理方式",
+          "intro": "選擇此連接器關閉期間，使用者仍能從中找到哪些內容。",
+          "keep": {
+            "label": "保持記錄可搜尋",
+            "description": "記錄仍保留在搜尋、聊天和 Knowledge Hub 中，存取權限與關閉連接器時相同。在您重新啟用之前，{{source}} 中的共用變更不會同步到 PipesHub。"
+          },
+          "hide": {
+            "label": "隱藏記錄",
+            "description": "關閉連接器後，其記錄會立即隱藏。如果 {{source}} 不再接受連接器的登入，記錄會在 24 小時內保持可搜尋，之後隱藏，直到有人重新登入。僅為儲存設定變更而關閉時，記錄在 30 分鐘後才會隱藏。不會刪除任何內容，重新啟用後記錄會再次顯示。"
+          },
+          "adminOnly": "團隊連接器只有管理員可以變更此設定。",
+          "saveError": "無法儲存此設定。請再試一次。"
+        }
       },
       "instanceCard": {
         "recordsSelected": "已選取的記錄",
