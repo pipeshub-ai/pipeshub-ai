@@ -34,6 +34,9 @@ import {
 import { ModelAccessService } from '../application/model-access-service';
 import { NextRunService } from '../application/next-run-service';
 import { SharedCitationService } from '../application/shared-citations';
+import { MemoryServeGate } from '../application/memory-serve-gate';
+import { PersonalAgentConsent } from '../application/memory-agent-consent';
+import { getConversationRepository } from '../../../libs/repositories/conversation';
 import { WorkerFeatureAvailability } from '../application/worker-feature-availability';
 import { WorkspaceService } from '../application/workspace-service';
 import { profileExecutor, runSpecResolver } from '../domain/run-spec';
@@ -64,6 +67,7 @@ import {
   AGENT_HARNESS_EXECUTION_STORE,
   AGENT_HARNESS_MEMORIES,
   AGENT_HARNESS_MEMORY_STORE,
+  AGENT_HARNESS_MEMORY_SERVE_GATE,
   AGENT_HARNESS_MODEL_ACCESS,
   AGENT_HARNESS_NEXT_RUNS,
   AGENT_HARNESS_SHARED_CITATIONS,
@@ -318,9 +322,10 @@ function bindMemories(
       container,
       AGENT_HARNESS_MEMORY_SERVICE_FACTORY,
     ) ?? ((options) => new MemoryService(options));
+  const settings = memorySettingsOf(container);
   const memories = make({
     store: container.get<MemoryStore>(AGENT_HARNESS_MEMORY_STORE),
-    settings: memorySettingsOf(container),
+    settings,
     access: container.get<SharedCitationService>(
       AGENT_HARNESS_SHARED_CITATIONS,
     ),
@@ -352,6 +357,30 @@ function bindMemories(
   container
     .bind<MemoryService>(AGENT_HARNESS_MEMORIES)
     .toConstantValue(memories);
+  const { choices, optIns } = dependencies.memory;
+  if (choices !== undefined && optIns !== undefined) {
+    container
+      .bind<MemoryServeGate>(AGENT_HARNESS_MEMORY_SERVE_GATE)
+      .toConstantValue(
+        new MemoryServeGate({
+          // Read when the gate is called, so the repository's store is the one chosen at start-up.
+          conversations: {
+            currentPartVersions: (orgId, messageIds) =>
+              getConversationRepository().currentPartVersions(
+                orgId,
+                messageIds,
+              ),
+          },
+          settings,
+          personal: choices,
+          consent: new PersonalAgentConsent(optIns),
+          labels: container.get<SharedCitationService>(
+            AGENT_HARNESS_SHARED_CITATIONS,
+          ),
+          logger,
+        }),
+      );
+  }
 }
 
 function sessionSharedLookup(

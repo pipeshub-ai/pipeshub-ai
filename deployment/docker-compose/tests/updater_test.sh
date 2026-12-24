@@ -199,17 +199,24 @@ run >/dev/null
 [[ -z "$(status)" ]] && pass "and with no request nothing is reported" || fail "and with no request nothing is reported"
 
 echo "== one upgrade at a time"
-started() { ps -o lstart= -p "$1" | tr -s ' '; }
+started() { LC_ALL=C TZ=UTC ps -o lstart= -p "$1" | tr -s ' '; }
 setup slim
 mkdir "$WORK/.pipeshub-upgrade.lock"
 printf '%s\n%s\n' "$$" "$(started $$)" >"$WORK/.pipeshub-upgrade.lock/owner"
 printf '{"state":"running","version":"1.4.0"}\n' >"$WORK/updates/outbox/status.json"
 printf '1.4.0\n' >"$WORK/updates/inbox/request"
-run >/dev/null
+TZ=Asia/Tokyo run >/dev/null   # the holder's and the reader's time zones differ: cron, systemd, a login shell
 [[ -z "$(args)" ]] && pass "a second request while one runs does nothing" || fail "a second request while one runs does nothing"
 check "and leaves the running report alone" "$(status)" '"state":"running"'
 [[ -f "$WORK/updates/inbox/request" ]] && pass "the request waits in the inbox for the next run" \
   || fail "the request waits in the inbox for the next run"
+setup slim
+# as the helper wrote it before: the start time in the language and time zone of whoever ran it
+mkdir "$WORK/.pipeshub-upgrade.lock"
+printf '%s\n%s\n' "$$" "$(TZ=Asia/Tokyo ps -o lstart= -p $$ | tr -s ' ')" >"$WORK/.pipeshub-upgrade.lock/owner"
+printf '1.4.0\n' >"$WORK/updates/inbox/request"
+TZ=Asia/Tokyo run >/dev/null
+[[ -z "$(args)" ]] && pass "a live lock written by the earlier helper is kept" || fail "a live lock written by the earlier helper is kept"
 setup slim
 mkdir "$WORK/.pipeshub-upgrade.lock"
 printf '999999999\nMon Jan  1 00:00:00 2024\n' >"$WORK/.pipeshub-upgrade.lock/owner"
@@ -219,6 +226,7 @@ check "a lock left by a process that is gone is taken over" "$(args)" "--version
 setup slim
 mkdir "$WORK/.pipeshub-upgrade.lock"
 printf '%s\nMon Jan  1 00:00:00 2024\n' "$$" >"$WORK/.pipeshub-upgrade.lock/owner"
+touch -t 202401010000 "$WORK/.pipeshub-upgrade.lock/owner"   # written before this process started
 printf '1.4.0\n' >"$WORK/updates/inbox/request"
 run >/dev/null
 check "so is one whose pid now belongs to a process started later (a reboot)" "$(args)" "--version 1.4.0-slim"
