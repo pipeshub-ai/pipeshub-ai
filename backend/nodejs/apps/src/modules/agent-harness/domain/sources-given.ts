@@ -31,6 +31,8 @@ export interface SourcesGiven {
    * earlier answers of their chat, as an answer from before these were kept is: the answer goes once one of those does.
    */
   tooMany?: true;
+  /** A memory reached the run of one of those answers, or it can't say (`SourcesRead.memories`). */
+  memories?: true;
   /** False when the run was given a source these do not name: the answer is then unconfirmed for every reader. */
   complete: boolean;
 }
@@ -92,6 +94,9 @@ export function joinSourcesGiven(
     ...(unopened.length > 0 && { unopened }),
     ...(cut ? { readCut: true as const } : read.length > 0 && { read }),
     ...(tooMany && { tooMany }),
+    ...(all.some((part) => part.memories === true) && {
+      memories: true as const,
+    }),
     complete: all.every((part) => part.complete),
   };
 }
@@ -133,6 +138,7 @@ export function parseSourcesGiven(value: unknown): SourcesGiven | undefined {
     ...(given.readCut === true && { readCut: true as const }),
     ...(given.tooMany === true &&
       given.complete !== true && { tooMany: true as const }),
+    ...(given.memories === true && { memories: true as const }),
     complete: given.complete === true,
   };
 }
@@ -171,6 +177,7 @@ export function withSourcesLeft(
       ...((left.readCut === true ||
         !left.complete ||
         (left.urls ?? []).length > 0) && { readCut: true as const }),
+      ...(left.memories === true && { memories: true as const }),
       complete: true,
     },
   ]);
