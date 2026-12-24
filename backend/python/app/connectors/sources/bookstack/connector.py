@@ -1811,7 +1811,7 @@ class BookStackConnector(BookStackPermissionsMixin, BaseConnector):
 
         if book_ids:
             action = "Excluding" if book_ids_operator.value == "not_in" else "Including"
-            self.logger.info(f"🔍 Filter: {action} books by IDs: {book_ids}")
+            self.logger.debug(f"🔍 Filter: {action} books by IDs: {book_ids}")
 
         return book_ids, book_ids_operator
 

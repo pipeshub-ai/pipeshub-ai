@@ -3358,7 +3358,7 @@ class ReposSync:
         if isinstance(extra, int) and extra > 1:
             self.dates.budget.spend(extra - 1)
         if data.get("capped"):
-            self.logger.info("gitlab.file_dates.page_cap project=%s cap=%s", project_id, FALLBACK_PAGE_CAP)
+            self.logger.debug("gitlab.file_dates.page_cap project=%s cap=%s", project_id, FALLBACK_PAGE_CAP)
             return (None, None)
         return (_gitlab_timestamp_to_ms(data.get("oldest_committed_date")), _gitlab_timestamp_to_ms(data.get("newest_committed_date")))
 

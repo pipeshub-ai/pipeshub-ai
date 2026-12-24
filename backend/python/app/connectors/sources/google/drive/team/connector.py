@@ -3588,7 +3588,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             # A 403 with no reason, or one not known here, may clear, so it is not a refusal.
             if e.resp.status != HttpStatusCode.NOT_FOUND.value and not is_directory_refusal_403(e):
                 raise
-            self.logger.info(f"The directory could not list the members of a group (HTTP {e.resp.status})")
+            self.logger.debug(f"The directory could not list the members of a group (HTTP {e.resp.status})")
             found = None
             self._group_people[group_email] = None
         else:

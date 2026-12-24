@@ -646,12 +646,12 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
         # `time.time() - 0` would send "now" as Slack's `oldest` and silently
         # return zero messages.
         if secs and secs > 0:
-            self.logger.info(f"Computing sync window oldest from seconds: {secs}")
+            self.logger.debug(f"Computing sync window oldest from seconds: {secs}")
             return f"{time.time() - secs:.6f}"
 
         if op == FilterOperator.IS_AFTER:
             start_epoch = sw.get_datetime_start()
-            self.logger.info(f"[SyncWindow] IS_AFTER branch: start_epoch_ms={start_epoch!r}")
+            self.logger.debug(f"[SyncWindow] IS_AFTER branch: start_epoch_ms={start_epoch!r}")
             if start_epoch:
                 return f"{start_epoch / 1000.0:.6f}"
 
