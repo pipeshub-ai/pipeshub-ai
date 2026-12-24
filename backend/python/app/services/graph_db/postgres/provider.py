@@ -20,6 +20,9 @@ from app.services.graph_db.common.record_group_stamp import (
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.graph_db.postgres.base import NotImplementedInPostgres, PgBase
 from app.services.graph_db.postgres.codegraph import CodeGraphMixin
+from app.services.graph_db.postgres.connector_declarations import (
+    ConnectorDeclarationsMixin,
+)
 from app.services.graph_db.postgres.core import CoreMixin
 from app.services.graph_db.postgres.delete import DeleteMixin
 from app.services.graph_db.postgres.entities import EntityMixin
@@ -49,9 +52,11 @@ from app.services.graph_db.postgres.trash import TrashMixin
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from app.services.permissions.ports import StampGraph
+
 __all__ = ["NotImplementedInPostgres", "PostgresGraphProvider", "unimplemented"]
 
-_MIXINS = (CodeGraphMixin, RecordsMixin, PropertySweepMixin, HierarchyMixin, HubMixin, TrashMixin, LookupsMixin, DeleteMixin, PeopleMixin, OrganizationsMixin, IdentityMixin, PermissionsMixin, KbMixin, KbListingsMixin, KhBrowseMixin, KhListingMixin, SyncStateMixin, EntityMixin, EntityReadsMixin, EntityAccessMixin, TaxonomyMixin, LegacyMigrationMixin, ExplorerMixin, RecordFilterMixin, GraphImportMixin, CoreMixin)
+_MIXINS = (CodeGraphMixin, RecordsMixin, PropertySweepMixin, HierarchyMixin, HubMixin, TrashMixin, LookupsMixin, DeleteMixin, PeopleMixin, OrganizationsMixin, IdentityMixin, PermissionsMixin, KbMixin, KbListingsMixin, KhBrowseMixin, KhListingMixin, SyncStateMixin, EntityMixin, EntityReadsMixin, EntityAccessMixin, TaxonomyMixin, LegacyMigrationMixin, ExplorerMixin, RecordFilterMixin, ConnectorDeclarationsMixin, GraphImportMixin, CoreMixin)
 for _m in _MIXINS:
     instrument_org_methods(_m)  # the interface does it for methods a subclass defines itself, not for inherited ones
     instrument_writers(_m)  # the kg registry's guard names the provider method that writes the graph
@@ -59,6 +64,7 @@ for _m in _MIXINS:
 
 
 class PostgresGraphProvider(*_MIXINS, PgBase, IGraphDBProvider):
+    captures_writes = False      # the copy's target, never its source
     transaction_sees_later_commits = True      # write transactions are read committed
     ENTITY_INDEX_PAGE_ORDER = "c"      # records page in byte order (the vetted connector page), not the database's default collation
     record_rows_max = 10_000      # its listing reads more per readable document than the other stores (record rows' "too broad" bound)
@@ -67,11 +73,17 @@ class PostgresGraphProvider(*_MIXINS, PgBase, IGraphDBProvider):
     kh_collection_dated_by_ingest = False      # the listing dates every row by kg.records created_ms / updated_ms (``listing_ts``): its own date first
 
     def serves(self, method: str) -> bool:
-        """See :meth:`IGraphDBProvider.serves`: every method but the ones still stubbed."""
-        return method not in _STUBBED
+        """See :meth:`IGraphDBProvider.serves`: every method but the ones still stubbed or refused."""
+        return method not in _STUBBED and method not in _REFUSED
+
+    def permission_stamp_graph(self) -> "StampGraph":
+        """Not served yet: scope fields stay on the stale marker here and no sweep starts (`graph_serves_scope_fields` asks `serves`)."""
+        raise NotImplementedInPostgres("PostgresGraphProvider.permission_stamp_graph is not implemented")
 
 
 _STUBBED: set[str] = set()
+#: Concrete interface methods this provider overrides only to refuse (`NotImplementedInPostgres`).
+_REFUSED = frozenset({"permission_stamp_graph"})
 
 
 def unimplemented() -> list[str]:

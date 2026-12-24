@@ -3,12 +3,14 @@
  * behaviour itself is the shared contract `stores/contract/chat-records.contract.ts` (MongoDB and PostgreSQL).
  */
 import { expect } from 'chai';
-import { ChatRecords, type ChatRecordStore } from '../../../src/modules/agent-harness/application/chat-records';
+import { ChatRecords, chatMemoryAllowance, type ChatMemoryAllowance, type ChatRecordStore } from '../../../src/modules/agent-harness/application/chat-records';
+import { MEMORY_OFF, PERSONAL_MEMORY } from '../../../src/modules/agent-harness/domain/memory';
 import { contentHashOf, partVersionIdOf } from '../../../src/modules/agent-harness/domain/memory-parts';
 import type { HarnessSessionRow, MessageRow, PartVersionDto } from '../../../src/libs/repositories/conversation/types';
 
 const SESSION = 's1';
 const audience = { owner: 'u1', shareUsers: [], shareTeams: [] };
+const ALLOW: ChatMemoryAllowance = { allows: async () => true };
 
 function store(count: number, over: Partial<PartVersionDto['session']> = {}): ChatRecordStore & { pages: number } {
   const rows: MessageRow[] = Array.from({ length: count }, (_, i) => ({
@@ -36,16 +38,16 @@ function store(count: number, over: Partial<PartVersionDto['session']> = {}): Ch
 describe('ChatRecords', () => {
   it('reads every part of a long conversation, page by page (twice: the text is read between two revision reads)', async () => {
     const s = store(450);
-    const record = await new ChatRecords(s).resolve('o1', `chat:${SESSION}`);
+    const record = await new ChatRecords(s, ALLOW).resolve('o1', `chat:${SESSION}`);
     expect(record?.blocks).to.have.length(450);
     expect(s.pages).to.equal(6);
     expect(record).to.deep.include({ rev: 7, lastActivityAt: 9, createdAt: 5, chatKind: 'default', projectVisibility: null });
   });
 
   it('the latest state read decides: memory turned off or the chat deleted between the reads means no record; a chat with no part yet is a record with no block', async () => {
-    expect(await new ChatRecords(store(2, { memoryOn: false })).resolve('o1', `chat:${SESSION}`)).to.equal(null);
-    expect(await new ChatRecords(store(2, { live: false })).resolve('o1', `chat:${SESSION}`)).to.equal(null);
-    expect((await new ChatRecords(store(0)).resolve('o1', `chat:${SESSION}`))?.blocks).to.deep.equal([]);
+    expect(await new ChatRecords(store(2, { memoryOn: false }), ALLOW).resolve('o1', `chat:${SESSION}`)).to.equal(null);
+    expect(await new ChatRecords(store(2, { live: false }), ALLOW).resolve('o1', `chat:${SESSION}`)).to.equal(null);
+    expect((await new ChatRecords(store(0), ALLOW).resolve('o1', `chat:${SESSION}`))?.blocks).to.deep.equal([]);
   });
 
   it('N citations of one chat cost one read of it; other kinds read nothing', async () => {
@@ -54,7 +56,7 @@ describe('ChatRecords', () => {
     const find = s.findHarnessSession.bind(s);
     s.findHarnessSession = (...args: Parameters<typeof find>) => { sessionReads += 1; return find(...args); };
     const cite = (i: number) => ({ sourceKind: 'chat', recordId: `chat:${SESSION}`, blockId: partVersionIdOf(SESSION, `m${String(i)}`, i % 2 ? 'answer' : 'user', 0, contentHashOf({ content: `t${String(i)}` })) });
-    const got = await new ChatRecords(s).resolveCitations('o1', [
+    const got = await new ChatRecords(s, ALLOW).resolveCitations('o1', [
       cite(0), cite(1), cite(2), cite(3), { sourceKind: 'indexed', recordId: 'r1', blockId: 'b' }, { ...cite(0), blockId: 'gone' },
     ]);
     expect([sessionReads, s.pages]).to.deep.equal([1, 2]);
@@ -65,7 +67,7 @@ describe('ChatRecords', () => {
     it(`C4: a store outage in ${read} raises, never reads as no record`, async () => {
       const s = store(2) as unknown as Record<string, unknown>;
       s[read] = async () => { throw new Error('store down'); };
-      const records = new ChatRecords(s as unknown as ChatRecordStore);
+      const records = new ChatRecords(s as unknown as ChatRecordStore, ALLOW);
       let raised = 0;
       await records.resolve('o1', `chat:${SESSION}`).catch(() => { raised += 1; });
       await records.resolveCitations('o1', [
@@ -85,7 +87,7 @@ describe('ChatRecords', () => {
       const rows = await list(...args);
       return [...rows, { dto: { _id: `new${String(extra)}`, sessionId: SESSION, orgId: 'o1', seq: 100 + extra, messageType: 'bot_response', content: 'n' } }];
     };
-    const record = await new ChatRecords(s).resolve('o1', `chat:${SESSION}`);
+    const record = await new ChatRecords(s, ALLOW).resolve('o1', `chat:${SESSION}`);
     expect(record?.blocks.map((b) => b.messageId)).to.deep.equal(['m0', 'm1']);
     expect(record?.omitted).to.deep.equal({ unsettled: 1, unreadable: 0 });
   });
@@ -99,7 +101,7 @@ describe('ChatRecords', () => {
           ? { dto: { ...r.dto, parts: [JSON.parse('{"type":"tool_call","args":{"__proto__":{"a":1}}}') as never] } }
           : r,
       );
-    const record = await new ChatRecords(s).resolve('o1', `chat:${SESSION}`);
+    const record = await new ChatRecords(s, ALLOW).resolve('o1', `chat:${SESSION}`);
     expect(record?.blocks.map((b) => b.messageId)).to.deep.equal(['m0']);
     expect(record?.omitted).to.deep.equal({ unsettled: 0, unreadable: 1 });
   });
@@ -111,7 +113,43 @@ describe('ChatRecords', () => {
       const row = (await find(...args))!;
       return { ...row, sessionType: 'chat', session: { ...row.session, projectId: 'p1', projectVisibility: 'project', rev: 4 } };
     };
-    const record = await new ChatRecords(s).resolve('o1', `chat:${SESSION}`);
+    const record = await new ChatRecords(s, ALLOW).resolve('o1', `chat:${SESSION}`);
     expect(record).to.deep.include({ projectId: 'p2', projectVisibility: 'private', rev: 9, chatKind: 'agent' });
+  });
+
+  describe('CHAT-4: the person and the org decide too', () => {
+    const allowance = (mode: 'off' | 'on', off: Record<string, boolean | Error>) =>
+      chatMemoryAllowance(
+        { read: async () => (mode === 'off' ? MEMORY_OFF : PERSONAL_MEMORY) },
+        { memoryOff: async (_org: string, user: string) => { const v = off[user]; if (v instanceof Error) throw v; return v === true; } },
+      );
+
+    it("no record when the owner's own switch is off or the org's policy is off; the owner's switch is the one read", async () => {
+      expect(await new ChatRecords(store(2), allowance('on', { u1: true })).resolve('o1', `chat:${SESSION}`)).to.equal(null);
+      expect(await new ChatRecords(store(2), allowance('off', {})).resolve('o1', `chat:${SESSION}`)).to.equal(null);
+      expect(await new ChatRecords(store(2), allowance('on', { u2: true })).resolve('o1', `chat:${SESSION}`)).to.not.equal(null);
+      expect(await new ChatRecords(store(2), allowance('on', { u1: true })).head('o1', SESSION)).to.equal(null);
+    });
+
+    it('a switch or a policy that cannot be read raises: an outage is never "no record"', async () => {
+      const unreadable = [
+        allowance('on', { u1: new Error('store down') }),
+        chatMemoryAllowance({ read: async () => { throw new Error('config down'); } }, undefined),
+      ];
+      for (const a of unreadable) {
+        let raised = 0;
+        await new ChatRecords(store(2), a).resolve('o1', `chat:${SESSION}`).catch(() => { raised += 1; });
+        await new ChatRecords(store(2), a).head('o1', SESSION).catch(() => { raised += 1; });
+        expect(raised).to.equal(2);
+      }
+    });
+
+    it("head: a chat record's id and dates without reading its messages", async () => {
+      const s = store(3);
+      expect(await new ChatRecords(s, ALLOW).head('o1', SESSION)).to.deep.equal({ recordId: `chat:${SESSION}`, createdAt: 5, lastActivityAt: 9 });
+      expect(s.pages).to.equal(0);
+      expect(await new ChatRecords(store(2, { memoryOn: false }), ALLOW).head('o1', SESSION)).to.equal(null);
+      expect(await new ChatRecords(store(2, { temporary: true }), ALLOW).head('o1', SESSION)).to.equal(null);
+    });
   });
 });

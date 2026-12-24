@@ -13,6 +13,7 @@ from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.service import config_node_constants
 from app.connectors.core.address_policy import connector_public_only
+from app.connectors.core.base.source_metadata import prepare_shown_fields
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.harness.knowledge.read_gate import RecordReadGate
 from app.models.entities import (
@@ -20,6 +21,7 @@ from app.models.entities import (
     Record,
     RecordType,
     TicketRecord,
+    learn_app_types,
     substitute_user_email,
 )
 from app.modules.authz.chat_content_access import is_chat_content
@@ -624,9 +626,11 @@ class _RecordResolver:
             await self._ensure_frontend_url(await self._ensure_blob_store())
         except Exception:
             logger.debug("Could not resolve the frontend URL", exc_info=True)
+        await learn_app_types(self._graph_provider, [graph_record.get("connectorId")])
         try:
             typed = await self._graph_provider.get_record_by_id(record_id)
             if isinstance(typed, Record) and typed.id == record_id:
+                await prepare_shown_fields([typed])
                 return typed.to_llm_context(frontend_url=self._frontend_url)
         except Exception:
             logger.debug("Typed record unavailable for %s", record_id, exc_info=True)

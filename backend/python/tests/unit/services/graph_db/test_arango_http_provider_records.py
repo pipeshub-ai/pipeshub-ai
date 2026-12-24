@@ -1531,6 +1531,7 @@ class TestUpdateQueuedDuplicatesStatus:
 # batch_upsert_record_permissions
 # ===================================================================
 
+@pytest.mark.usefixtures("arango_grant_locks_off")
 class TestBatchUpsertRecordPermissions:
     async def test_success(self, connected_provider):
         perms = [{"_from": "users/u1", "_to": "records/r1", "role": "OWNER"}]
@@ -1766,10 +1767,37 @@ class TestBatchUpsertRecords:
         rec.record_type = RecordType.FILE
         rec.to_arango_base_record.return_value = {"_key": "r1"}
         rec.to_arango_record.return_value = {"_key": "r1"}
-        connected_provider.batch_upsert_nodes = AsyncMock(side_effect=Exception("err"))
+        connected_provider._upsert_nodes = AsyncMock(side_effect=Exception("err"))
         connected_provider.batch_create_edges = AsyncMock()
         with pytest.raises(Exception, match="err"):
             await connected_provider.batch_upsert_records([rec])
+
+    @pytest.mark.parametrize("switch", [False, True])
+    async def test_without_a_callers_transaction_a_failed_record_write_takes_its_type_rows_back(
+            self, connected_provider, monkeypatch: pytest.MonkeyPatch, switch: bool) -> None:
+        # type rows go first: written outside a transaction, a failed record write would leave them newer than their record
+        from app.models.entities import RecordType
+        from app.services.graph_db import attr_rev
+
+        monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", switch)
+        rec = MagicMock()
+        rec.id = "r1"
+        rec.record_type = RecordType.TICKET
+        rec.to_arango_base_record.return_value = {"id": "r1"}
+        rec.to_arango_record.return_value = {"id": "r1"}
+        http = connected_provider.http_client
+        http.begin_transaction = AsyncMock(return_value="own-txn")
+        http.commit_transaction = AsyncMock()
+        http.abort_transaction = AsyncMock()
+        connected_provider._upsert_nodes = AsyncMock()
+        connected_provider._upsert_record_base_docs = AsyncMock(side_effect=RuntimeError("record write refused"))
+        connected_provider._upsert_record_nodes_releasing_trash = AsyncMock(side_effect=RuntimeError("record write refused"))
+        connected_provider.batch_upsert_nodes = AsyncMock(side_effect=RuntimeError("record write refused"))
+        with pytest.raises(RuntimeError, match="record write refused"):
+            await connected_provider.batch_upsert_records([rec])
+        assert connected_provider._upsert_nodes.await_args.args[2] == "own-txn"
+        http.commit_transaction.assert_not_awaited()
+        http.abort_transaction.assert_awaited_once_with("own-txn")
 
 
 # ===================================================================
@@ -3340,6 +3368,7 @@ class TestDeleteConnectorSyncEdges:
 # remove_user_access_to_record  (lines 7616-7673)
 # ===================================================================
 
+@pytest.mark.usefixtures("arango_grant_locks_off")
 class TestRemoveUserAccessToRecord:
     async def test_success_with_permissions(self, connected_provider):
         mock_record = _make_mock_record("r1")

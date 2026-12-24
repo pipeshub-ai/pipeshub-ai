@@ -93,6 +93,17 @@ describe('the helper', () => {
   })
 })
 
+describe('what the source of a record says of it', () => {
+  const said = { editionFields: { status: 'approved' }, headerDetails: ['Status: approved'] }
+
+  it('is answered live, and left out of a search saved before', () => {
+    expect(apiRecord({ ...KEPT, ...said })).to.deep.equal({ ...KEPT, ...said })
+    const out = apiStoredRecords({ a: JSON.stringify({ ...KEPT, ...said }), b: { ...KEPT, ...said } }) as Record<string, unknown>
+    expect(JSON.parse(out.a as string)).to.deep.equal(KEPT)
+    expect(out.b).to.deep.equal(KEPT)
+  })
+})
+
 describe('the helper, edge cases', () => {
   it('leaves non-records alone and tells a projected key from a lookalike', () => {
     expect(apiRecord(null)).to.equal(null)

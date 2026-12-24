@@ -39,6 +39,8 @@ class TestAcceptedServiceScopes:
                 "capabilities:read",
                 # Node's control plane (CPD-11): a user's teams and roles.
                 "directory:read",
+                # Node's citation checks (MEM-V2-CIT-3b): one org's citations against their sources.
+                "citation:verify",
                 "fetch:config",
                 "document:parse",
                 "document:classify",
@@ -46,6 +48,8 @@ class TestAcceptedServiceScopes:
                 # Node user and org deletion (C-14): the principal's personal toolset and MCP instances.
                 "principal:erase",
                 "entity:user:ensure",
+                # Node's memory reconciliation (memory v2 CHAT-3): the org's chat-record nodes.
+                "memory:graph",
             }
         )
 
