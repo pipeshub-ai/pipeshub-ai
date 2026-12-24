@@ -74,7 +74,7 @@ NO_RECORD_WRITE = frozenset("""
     remove_grants_on_records_owned_by remove_kb_permission remove_listed_authenticator_links
     remove_user_access_to_connector remove_user_access_to_record
     replace_named_entity_values replace_record_permissions restore_external_memberships rollback_transaction
-    set_directory_link split_link_edges stage_state_compare_and_set stage_state_create stage_state_get
+    set_connector_declaration set_directory_link split_link_edges stage_state_compare_and_set stage_state_create stage_state_get
     stage_states_delete_for_virtual_records stage_states_delete_unheld_revisions stage_states_for_revision stage_states_stale
     stage_states_unheld_revisions stamp_external_org_parents stamp_kh_children_order stash_external_memberships
     store_page_token store_time sweep_deleted_connector_writes take_back_kept_record_group trim_deletion_log update_agent

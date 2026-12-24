@@ -79,6 +79,8 @@ _WHOLE_DOC = re.compile(r"SET doc = (EXCLUDED\.doc|\$\d+(::jsonb)?|jsonb_strip_n
 #: Statements that write a whole node document, and why no record loses its attrRev or claims there.
 _WHOLE_DOC_NODE_WRITES = {
     "graph.replace_named_entity_values": "named entity value nodes, never records",
+    "graph.import_nodes": "a copy from another graph store writes the source's whole document, its claims and attrRev included; "
+                          "the trigger counts attrRev on from the stored row",
 }
 
 
