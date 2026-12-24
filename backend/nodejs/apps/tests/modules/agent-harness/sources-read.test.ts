@@ -13,6 +13,7 @@ import { JournalEvent, JournalEventInput } from '../../../src/modules/agent-harn
 import {
   MAX_SOURCES_READ,
   parseSourcesRead,
+  readAsAgent,
   sourcesReadOfRun,
   withAllNamed,
   readNothingOf,
@@ -93,7 +94,11 @@ describe('sourcesRead: what a durable run read', () => {
 
       for (const [how, told] of [['given', given], ['looked up', found]] as const) {
         it(`a memory it was ${how} counts with the records it was learned from`, () => {
-          expect(sourcesReadOfRun([told(label(PRIVATE), label('rec-b'))], 'r')).to.deep.equal({ recordIds: ['rec-b', PRIVATE], complete: true });
+          expect(sourcesReadOfRun([told(label(PRIVATE), label('rec-b'))], 'r')).to.deep.equal({
+            recordIds: ['rec-b', PRIVATE],
+            complete: true,
+            told: ['rec-b', PRIVATE],
+          });
           // One a person typed, or that a turn learned without reading anything, adds nothing.
           expect(sourcesReadOfRun([told(label())], 'r')).to.equal(undefined);
         });
@@ -101,14 +106,14 @@ describe('sourcesRead: what a durable run read', () => {
         it(`a memory it was ${how} whose sources are not known leaves it incomplete`, () => {
           const live = { complete: true, sources: [{ kind: 'live', connector: 'DRIVE', externalRecordId: 'f' }] };
           for (const unknown of [{ complete: false, sources: [] }, null, undefined, { sources: 'x' }, live])
-            expect(sourcesReadOfRun([told(label(PRIVATE), unknown)], 'r')).to.deep.equal({ recordIds: [PRIVATE], complete: false });
+            expect(sourcesReadOfRun([told(label(PRIVATE), unknown)], 'r')).to.deep.equal({ recordIds: [PRIVATE], complete: false, told: [PRIVATE] });
         });
       }
 
       it('a memory beside the entry a worker leaves for what it could not name: its records are listed, the list stays incomplete', () => {
         const cut = recorded('r', { callId: 'c2', toolRecords: [{ id: 'rec-a', trimmed: true }, { trimmed: true }] });
         for (const told of [given, found])
-          expect(sourcesReadOfRun([told(label(PRIVATE)), cut], 'r')).to.deep.equal({ recordIds: ['rec-a', PRIVATE].sort(), complete: false });
+          expect(sourcesReadOfRun([told(label(PRIVATE)), cut], 'r')).to.deep.equal({ recordIds: ['rec-a', PRIVATE].sort(), complete: false, told: [PRIVATE] });
         // The entry alone, with nothing else named, is never "read nothing".
         expect(sourcesReadOfRun([given(label()), recorded('r', { toolRecords: [{ trimmed: true }] })], 'r')).to.deep.equal({ recordIds: [], complete: false });
       });
@@ -120,8 +125,29 @@ describe('sourcesRead: what a durable run read', () => {
 
       it('they do not change whom the run read as', () => {
         const asAgent = recorded('r', { records: { v1: { id: 'a' } }, asAgent: true });
-        expect(sourcesReadOfRun([given(label('m')), asAgent], 'r')).to.deep.equal({ recordIds: ['a', 'm'], complete: true, asAgent: true });
-        expect(sourcesReadOfRun([given(label('m'))], 'r')).to.deep.equal({ recordIds: ['m'], complete: true });
+        expect(sourcesReadOfRun([given(label('m')), asAgent], 'r')).to.deep.equal({
+          recordIds: ['a', 'm'],
+          complete: true,
+          asAgent: true,
+          told: ['m'],
+        });
+        expect(sourcesReadOfRun([given(label('m'))], 'r')).to.deep.equal({ recordIds: ['m'], complete: true, told: ['m'] });
+      });
+
+      it('nor when only a sub-agent was given them, and they are never what the agent read', () => {
+        const asAgent = recorded('r', { records: { v1: { id: 'a' } }, asAgent: true });
+        const child = sourcesReadOfRun([given(label('m'))], 'r');
+        const read = sourcesReadOfRun([asAgent], 'r', [child]);
+        expect(read).to.deep.equal({ recordIds: ['a', 'm'], complete: true, asAgent: true, told: ['m'] });
+        expect([...(readAsAgent(parseSourcesRead(read)) ?? [])]).to.deep.equal(['a']);
+        // One the run read as the agent too is the agent's.
+        expect(sourcesReadOfRun([given(label('a')), asAgent], 'r', [child])).to.deep.equal(read);
+        // A sub-agent that read as the person still counts for them.
+        expect(sourcesReadOfRun([asAgent], 'r', [{ recordIds: ['c', 'm'], complete: true, told: ['m'] }])).to.deep.equal({
+          recordIds: ['a', 'c', 'm'],
+          complete: true,
+          told: ['m'],
+        });
       });
     });
 
@@ -306,7 +332,7 @@ describe('sourcesRead: what a durable run read', () => {
       for (const [complete, recordIds] of [[true, [PRIVATE]], [false, []]] as const) {
         const transcript = await ending([recalled(complete)]);
         if (transcript.kind !== 'answer') throw new Error('expected an answer');
-        expect(transcript.completion.sourcesRead).to.deep.equal({ recordIds, complete });
+        expect(transcript.completion.sourcesRead).to.deep.equal({ recordIds, complete, ...(complete && { told: recordIds }) });
       }
     });
 
@@ -331,11 +357,15 @@ describe('sourcesRead: what a durable run read', () => {
 
       // Agent mode searches only by a call: with its searches off, or on and none called, its journal is the same.
       it('agent mode, searches off or on and unused, nothing picked: the memory is all it was given', async () => {
-        expect(await listOf(memory(PRIVATE))).to.deep.equal({ recordIds: [PRIVATE], complete: true });
+        expect(await listOf(memory(PRIVATE))).to.deep.equal({ recordIds: [PRIVATE], complete: true, told: [PRIVATE] });
       });
 
       it('normal mode: the memory counts beside what the search before the model found', async () => {
-        expect(await listOf(searchedFirst, memory(PRIVATE))).to.deep.equal({ recordIds: [PRIVATE, 'rec-open'].sort(), complete: true });
+        expect(await listOf(searchedFirst, memory(PRIVATE))).to.deep.equal({
+          recordIds: [PRIVATE, 'rec-open'].sort(),
+          complete: true,
+          told: [PRIVATE],
+        });
         expect(await listOf(searchedFirst)).to.deep.equal({ recordIds: ['rec-open'], complete: true });
       });
 
