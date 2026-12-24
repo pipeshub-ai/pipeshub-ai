@@ -66,6 +66,13 @@ export interface User extends Document, Address {
   codingEngine?: string;
   /** The person turned their own agent memory off; absent: on. */
   harnessMemoryOff?: boolean;
+  /** Agents the person did not author that may read their memory, each for the version they said yes to. */
+  harnessMemoryAgents?: Array<{
+    agentKey: string;
+    definitionVersion: number;
+    /** Epoch milliseconds, UTC. */
+    grantedAt: number;
+  }>;
 }
 
 export const userSchema = new Schema<User>(
@@ -118,6 +125,17 @@ export const userSchema = new Schema<User>(
     },
     codingEngine: { type: String, maxlength: 64 },
     harnessMemoryOff: { type: Boolean },
+    harnessMemoryAgents: {
+      type: [
+        {
+          _id: false,
+          agentKey: { type: String, required: true, maxlength: 128 },
+          definitionVersion: { type: Number, required: true },
+          grantedAt: { type: Number, required: true },
+        },
+      ],
+      default: undefined,
+    },
   },
   { timestamps: true },
 );

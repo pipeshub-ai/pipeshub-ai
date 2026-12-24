@@ -6068,6 +6068,16 @@ components:
         harnessMemoryOff:
           type: boolean
           description: "The user turned their own agent memory off (`PUT /agent-harness/memories/preference`); absent: on"
+        harnessMemoryAgents:
+          type: array
+          description: "Agents the user did not author that may read the user's memory, each for the agent version the user agreed to; absent: none"
+          items:
+            type: object
+            required: [agentKey, definitionVersion, grantedAt]
+            properties:
+              agentKey: { type: string, maxLength: 128 }
+              definitionVersion: { type: integer }
+              grantedAt: { type: integer, description: "Epoch milliseconds, UTC" }
         profilePicture:
           type: string
           nullable: true
@@ -8837,6 +8847,16 @@ components:
         harnessMemoryOff:
           type: boolean
           description: "The user turned their own agent memory off (`PUT /agent-harness/memories/preference`); absent: on"
+        harnessMemoryAgents:
+          type: array
+          description: "Agents the user did not author that may read the user's memory, each for the agent version the user agreed to; absent: none"
+          items:
+            type: object
+            required: [agentKey, definitionVersion, grantedAt]
+            properties:
+              agentKey: { type: string, maxLength: 128 }
+              definitionVersion: { type: integer }
+              grantedAt: { type: integer, description: "Epoch milliseconds, UTC" }
         profilePicture:
           type: string
           nullable: true
@@ -8968,6 +8988,16 @@ components:
         harnessMemoryOff:
           type: boolean
           description: "The user turned their own agent memory off (`PUT /agent-harness/memories/preference`); absent: on"
+        harnessMemoryAgents:
+          type: array
+          description: "Agents the user did not author that may read the user's memory, each for the agent version the user agreed to; absent: none"
+          items:
+            type: object
+            required: [agentKey, definitionVersion, grantedAt]
+            properties:
+              agentKey: { type: string, maxLength: 128 }
+              definitionVersion: { type: integer }
+              grantedAt: { type: integer, description: "Epoch milliseconds, UTC" }
         profilePicture:
           type: string
           nullable: true
@@ -102208,6 +102238,249 @@ paths:
         '400': { description: Malformed org id or query }
         '401': { description: Missing or invalid worker credential (an attempt token or a user token is refused) }
         '503': { description: "The live layer cannot be read; the holder keeps its last one and fails closed when that is older than 30 s" }
+
+  /agent-harness/internal/memory-index/orgs:
+    get:
+      tags: [Agent Harness Internal]
+      summary: List the orgs the memory index holds parts of
+      operationId: internalMemoryIndexOrgs
+      x-internal: true
+      description: |
+        For the memory projector in the harness worker (MEM-V2 V1.3): the orgs whose
+        parts registry holds a content, for its reconcile round. Ids only.
+      security:
+        - harnessWorkerCredential: []
+      responses:
+        '200':
+          description: The answer
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [orgIds]
+                properties:
+                  orgIds: { type: array, items: { type: string } }
+        '401': { description: Missing or invalid worker credential (an attempt token or a user token is refused) }
+        '503': { description: "Memory's parts cannot be read; the projector leaves the index as it is and tries again" }
+
+  /agent-harness/internal/memory-index/orgs/{orgId}/partitions:
+    get:
+      tags: [Agent Harness Internal]
+      summary: List an org's memory partitions
+      operationId: internalMemoryIndexPartitions
+      x-internal: true
+      description: |
+        Every partition of the org that holds a content (`person:<id>`), for the projector's
+        reconcile round. Keys only.
+      security:
+        - harnessWorkerCredential: []
+      parameters:
+        - { name: orgId, in: path, required: true, schema: { type: string, maxLength: 128 } }
+      responses:
+        '200':
+          description: The answer
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [partitionKeys]
+                properties:
+                  partitionKeys: { type: array, items: { type: string } }
+        '400': { description: "Malformed org id, partition, content key or query" }
+        '401': { description: Missing or invalid worker credential (an attempt token or a user token is refused) }
+        '503': { description: "Memory's parts cannot be read; the projector leaves the index as it is and tries again" }
+
+  /agent-harness/internal/memory-index/orgs/{orgId}/owners:
+    post:
+      tags: [Agent Harness Internal]
+      summary: Which memory partitions still have an owner
+      operationId: internalMemoryIndexOwners
+      x-internal: true
+      description: |
+        Of the partitions named, those whose owner still exists. The projector deletes every
+        point of the others (an erased person's).
+      security:
+        - harnessWorkerCredential: []
+      parameters:
+        - { name: orgId, in: path, required: true, schema: { type: string, maxLength: 128 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [partitionKeys]
+              properties:
+                partitionKeys: { type: array, maxItems: 500, items: { type: string, maxLength: 160 } }
+      responses:
+        '200':
+          description: The answer
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [partitionKeys]
+                properties:
+                  partitionKeys: { type: array, items: { type: string } }
+        '400': { description: "Malformed org id, partition, content key or query" }
+        '401': { description: Missing or invalid worker credential (an attempt token or a user token is refused) }
+        '503': { description: "Memory's parts cannot be read; the projector leaves the index as it is and tries again" }
+
+  /agent-harness/internal/memory-index/orgs/{orgId}/items:
+    post:
+      tags: [Agent Harness Internal]
+      summary: Read memory parts for the index
+      operationId: internalMemoryIndexItems
+      x-internal: true
+      description: |
+        The live parts among the content keys named, each with its text read now from the
+        conversation store, its speaker, the time it was said (epoch ms UTC) and the ranges
+        its text came from. A part is live while a conversation holds it with memory on and
+        its message still says the words its key names; any other is absent, and the projector
+        deletes its points. This is the only route that returns a part's text: it is for the
+        projector, never served to a model.
+      security:
+        - harnessWorkerCredential: []
+      parameters:
+        - { name: orgId, in: path, required: true, schema: { type: string, maxLength: 128 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [partitionKey, itemIds]
+              properties:
+                partitionKey: { type: string, maxLength: 160 }
+                itemIds: { type: array, maxItems: 500, items: { type: string, pattern: '^[0-9a-f]{64}$' } }
+      responses:
+        '200':
+          description: The answer
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [itemId, version, text, speaker, saidAt, origins]
+                      properties:
+                        itemId: { type: string }
+                        version: { type: string }
+                        text: { type: string }
+                        speaker: { type: string, enum: [user, assistant] }
+                        saidAt: { type: integer, minimum: 0, description: When it was said, epoch ms UTC }
+                        origins:
+                          type: array
+                          items:
+                            type: object
+                            required: [start, end, origin]
+                            properties:
+                              start: { type: integer, minimum: 0 }
+                              end: { type: integer, minimum: 0 }
+                              origin: { type: string, enum: [typed, pasted, attached, unknown] }
+        '400': { description: "Malformed org id, partition, content key or query" }
+        '401': { description: Missing or invalid worker credential (an attempt token or a user token is refused) }
+        '503': { description: "Memory's parts cannot be read; the projector leaves the index as it is and tries again" }
+
+  /agent-harness/internal/memory-index/orgs/{orgId}/changes:
+    get:
+      tags: [Agent Harness Internal]
+      summary: Read a memory partition's changes after a sequence
+      operationId: internalMemoryIndexChanges
+      x-internal: true
+      description: |
+        The content keys of the partition changed after `after`, and the sequence the answer
+        is as of. `feed` is null when the feed cannot say (a sequence from before the person's
+        erasure, ahead of the partition's, or more than 1,000 changes): the projector then
+        reconciles the partition whole.
+      security:
+        - harnessWorkerCredential: []
+      parameters:
+        - { name: orgId, in: path, required: true, schema: { type: string, maxLength: 128 } }
+        - name: partitionKey
+          in: query
+          required: true
+          description: "`person:<id>` or `team:<id>`."
+          schema: { type: string, maxLength: 160, pattern: '^(person|team):[A-Za-z0-9._-]{1,128}$' }
+        - name: after
+          in: query
+          required: true
+          schema: { type: integer, minimum: 0 }
+      responses:
+        '200':
+          description: The answer
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [feed]
+                properties:
+                  feed:
+                    nullable: true
+                    type: object
+                    additionalProperties: false
+                    required: [seq, itemIds]
+                    properties:
+                      seq: { type: integer, minimum: 0 }
+                      itemIds: { type: array, items: { type: string } }
+        '400': { description: "Malformed org id, partition, content key or query" }
+        '401': { description: Missing or invalid worker credential (an attempt token or a user token is refused) }
+        '503': { description: "Memory's parts cannot be read; the projector leaves the index as it is and tries again" }
+
+  /agent-harness/internal/memory-index/orgs/{orgId}/listing:
+    get:
+      tags: [Agent Harness Internal]
+      summary: List a memory partition's live parts and their versions
+      operationId: internalMemoryIndexListing
+      x-internal: true
+      description: |
+        One page of the partition's live parts in key order after `cursor`, each with its
+        version, and the partition's sequence read before the page. No text.
+      security:
+        - harnessWorkerCredential: []
+      parameters:
+        - { name: orgId, in: path, required: true, schema: { type: string, maxLength: 128 } }
+        - name: partitionKey
+          in: query
+          required: true
+          description: "`person:<id>` or `team:<id>`."
+          schema: { type: string, maxLength: 160, pattern: '^(person|team):[A-Za-z0-9._-]{1,128}$' }
+        - name: cursor
+          in: query
+          required: false
+          schema: { type: string, pattern: '^[0-9a-f]{64}$' }
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 500, default: 500 }
+      responses:
+        '200':
+          description: The answer
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [seq, versions, nextCursor]
+                properties:
+                  seq: { type: integer, minimum: 0 }
+                  versions: { type: object, additionalProperties: { type: string } }
+                  nextCursor: { type: string, nullable: true }
+        '400': { description: "Malformed org id, partition, content key or query" }
+        '401': { description: Missing or invalid worker credential (an attempt token or a user token is refused) }
+        '503': { description: "Memory's parts cannot be read; the projector leaves the index as it is and tries again" }
 
   /agent-harness/internal/runs/{runId}/budget:
     get:
