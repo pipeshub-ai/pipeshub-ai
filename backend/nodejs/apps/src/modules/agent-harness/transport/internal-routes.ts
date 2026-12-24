@@ -42,6 +42,8 @@ import { AgentHarnessGatewayTokenController } from './gateway-token-controller';
 import { GatewayTokenService } from '../application/gateway-token-service';
 import { AgentHarnessInternalController } from './internal-controller';
 import { AgentHarnessFollowupsController } from './followups-controller';
+import { AgentHarnessLiveFramesController } from './live-frames-controller';
+import type { LiveFrameIngest } from '../application/live-frame-ingest';
 import { HarnessLogger } from '../application/harness-log';
 import { LiveLayerService } from '../application/live-layer-service';
 import { AGENT_HARNESS_LIVE_LAYERS } from '../binders/change-notifier';
@@ -53,6 +55,7 @@ import type { ChatScheduleService } from '../application/chat-schedules';
 import {
   AGENT_HARNESS_CHAT_SCHEDULES,
   AGENT_HARNESS_CLAIM_FEATURES,
+  AGENT_HARNESS_LIVE_FRAMES,
   AGENT_HARNESS_METRICS_TARGETS,
   AGENT_HARNESS_LOCAL_METRICS,
 } from '../binders/tokens';
@@ -68,7 +71,10 @@ import {
   engineReadinessSchema,
 } from './engine-readiness-route';
 import type { LocalMetrics } from '../application/harness-local-metrics';
-import { advertisedNodeCapabilities } from '../domain/node-capabilities';
+import {
+  advertisedNodeCapabilities,
+  LIVE_FRAMES_FEATURE,
+} from '../domain/node-capabilities';
 import { recordedRunFeatures } from '../domain/recorded-run-fields';
 import type { NodeCapabilities } from '../contracts/generated/core/node-capabilities';
 import {
@@ -111,7 +117,7 @@ export const CHAT_SCHEDULES_PER_RUN_PER_MINUTE = 30;
  */
 export const MEMORY_FORGETS_PER_RUN_PER_MINUTE = 30;
 
-/** What this Node names to its workers: its own features and those of an edition's bound services. */
+/** What this Node names to its workers: its own features, the live-frame route it serves, an edition's services'. */
 export function nodeCapabilitiesOf(
   container: Container,
 ): Readonly<NodeCapabilities> {
@@ -119,7 +125,13 @@ export function nodeCapabilitiesOf(
     ? container.get<ClaimFeatureSource>(AGENT_HARNESS_CLAIM_FEATURES).features()
     : [];
   return advertisedNodeCapabilities({
-    edition: [...recordedRunFeatures(), ...services],
+    edition: [
+      ...recordedRunFeatures(),
+      ...services,
+      ...(container.isBound(AGENT_HARNESS_LIVE_FRAMES)
+        ? [LIVE_FRAMES_FEATURE]
+        : []),
+    ],
   });
 }
 
@@ -288,6 +300,17 @@ export function createAgentHarnessInternalRouter(container: Container): Router {
   );
   // UX5: after the run's terminal commit, with the attempt token that ran it.
   router.post('/runs/:runId/followups', attempt, followups.offer);
+  if (container.isBound(AGENT_HARNESS_LIVE_FRAMES)) {
+    const live = new AgentHarnessLiveFramesController(
+      container.get<LiveFrameIngest>(AGENT_HARNESS_LIVE_FRAMES),
+      logger,
+    );
+    router.post(
+      '/runs/:runId/live',
+      thenJson(requireAttemptToken(authority, logger), 'live-frames'),
+      live.publish,
+    );
+  }
 
   if (container.isBound(AGENT_HARNESS_CHILD_RUNS)) {
     const children = new AgentHarnessChildController(

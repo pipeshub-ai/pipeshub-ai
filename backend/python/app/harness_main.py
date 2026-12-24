@@ -42,6 +42,7 @@ from app.harness.inline import node_state_url
 from app.harness.journal_node import NodeJournal
 from app.harness.journal_node.credentials import ConfiguredWorkerCredential
 from app.harness.livebus import RedisLiveBus
+from app.harness.livebus_node import LiveSinks
 from app.harness.mcp_hub.hub import process_mcp_hub
 from app.harness.mcp_runner.process import process_mcp_runner
 from app.harness.provider_gate import provider_admission
@@ -173,6 +174,7 @@ async def run_worker(
         lease_ms=lease_ms,
         capabilities=capabilities,
     )
+    sinks = LiveSinks(live, journal)
     clock = SystemClock()
     # What pinned runs are narrowed by while they run (CPD-6); nothing is joined or read until one is claimed.
     live_layer = worker_live_layer(services, base_url=node_state_url(), credentials=credentials, clock=clock)
@@ -189,12 +191,12 @@ async def run_worker(
         assembler=assembler
         or PipesHubRuntimeAssembler(
             run_services,
-            activity=live.activity_bus() if live is not None else None,
+            activity=sinks.activity(),
             policies=policies,
             admission=admission,
         ),
         clock=clock,
-        live=live,
+        live=sinks.chat,
         children=journal,
         child_workspaces=node_child_workspaces(journal),
         renew_interval_s=renew_ms / 1000,
@@ -282,7 +284,7 @@ async def run_worker(
                 objects=PipesHubBinaryObjectStore(await run_services.blob_store()),
                 interactions=wakeup,
                 renew_interval_s=renew_ms / 1000,
-                activity=live.activity_bus() if live is not None else None,
+                activity=sinks.activity(),
                 policies=policies,
                 signin_relay=live.signin_relay() if live is not None else None,
                 preempt=preempt,
@@ -347,7 +349,7 @@ async def run_worker(
             "worker.started",
             slots=slots,
             leaseMs=lease_ms,
-            livebus="redis" if live is not None else "none",
+            livebus=sinks.transport,
         )
         # The worker serves by polling from here; hints only wake it, and joining a Kafka group takes seconds.
         hints = spawn_detached(consumer.start(DispatchHints(claimer).handle))
@@ -410,6 +412,7 @@ async def run_worker(
             log.warning("worker.live_layer_stop_failed", errorType=type(exc).__name__)
         if ready is not None:
             await ready.aclose()
+        await sinks.aclose()
         await journal.aclose()
         if live is not None:
             await live.aclose()
