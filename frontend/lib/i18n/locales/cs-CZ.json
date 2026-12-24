@@ -97,6 +97,7 @@
   },
   "chatStream": {
     "thinkingFallback": "Přemýšlím…",
+    "takingLonger": "Trvá to déle než obvykle. Můžete dál čekat, nebo to zastavit.",
     "refiningResponse": "Upřesňuji odpověď…",
     "reconnecting": "Obnovování připojení…",
     "durableStreamLost": "Spojení se přerušilo, ale na odpovědi se stále pracuje. Načtěte stránku znovu a uvidíte ji.",
@@ -1413,6 +1414,8 @@
     },
     "loadFailedTitle": "Tento chat se nepodařilo načíst",
     "loadFailedDescription": "Zkontrolujte připojení a zkuste to znovu.",
+    "loadRefusedTitle": "Tento chat není k dispozici",
+    "loadRefusedDescription": "Možná byl smazán nebo k němu nemáte přístup.",
     "toasts": {
       "stopStreamTitle": "Zastavování…",
       "stopStreamDescription": "Odpověď se za okamžik zastaví. Případná částečná odpověď zůstane zachována.",

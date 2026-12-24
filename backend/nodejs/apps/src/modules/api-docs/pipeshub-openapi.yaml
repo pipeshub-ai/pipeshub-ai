@@ -18951,6 +18951,14 @@ components:
             connected app with a limit, only records inside it. Absent when there are none.
           items:
             $ref: '#/components/schemas/SemanticSearchLinkedRecord'
+        headerDetails:
+          type: array
+          description: |
+            On `records` entries only: what the record's own source metadata says of it, one fact per
+            line, as the assistant reads it in the record's header (for example its status or the
+            version number its source gives it). Read from this record alone. Absent when there is none.
+          items:
+            type: string
     SemanticSearchGraphRecord:
       type: object
       description: |
