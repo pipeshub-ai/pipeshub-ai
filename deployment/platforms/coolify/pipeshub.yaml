@@ -1,6 +1,7 @@
 # GENERATED from ../compose.yaml by ../generate.py. Do not edit.
-# Community template, not yet tested on a live platform. The pinned release, 1.3.0, does not check the setup
-# token: create the administrator account as soon as the app answers.
+# Community template, not yet tested on a live platform. The pinned release, 1.3.0, does not check the
+# setup token: create the administrator account through an SSH tunnel BEFORE you add a domain or a proxy.
+# It does not read PIPESHUB_HARDENED either.
 # documentation: https://docs.pipeshub.com
 # slogan: Enterprise search and AI agents with permission-aware answers.
 # category: ai
@@ -21,51 +22,52 @@ services:
         hard: 65536
     security_opt:
     - no-new-privileges:true
+    ports:
+    - ${APP_BIND_ADDRESS:-127.0.0.1}:${APP_PORT:-3100}:3000
     environment:
-    - SERVICE_URL_PIPESHUB_3000
-    - NODE_ENV=production
-    - LOG_LEVEL=${LOG_LEVEL:-info}
-    - SECRET_KEY=${SERVICE_PASSWORD_64_SECRETKEY}
-    - PIPESHUB_SETUP_TOKEN=${SERVICE_PASSWORD_64_SETUPTOKEN}
-    - FRONTEND_PUBLIC_URL=${SERVICE_URL_PIPESHUB}
-    - ALLOWED_ORIGINS=${SERVICE_URL_PIPESHUB}
-    - TRUST_PROXY=${TRUST_PROXY:-1}
-    - PIPESHUB_HARDENED=true
-    - SANDBOX_MODE=
-    - AGENT_HARNESS_WORKER_ENABLED=false
-    - AGENT_HARNESS_RELAY_ENABLED=false
-    - MCP_ALLOW_CUSTOM_STDIO=false
-    - PIPESHUB_SKIP_SLACKBOT=${PIPESHUB_SKIP_SLACKBOT:-true}
-    - QUERY_BACKEND=http://localhost:8000
-    - CONNECTOR_BACKEND=http://localhost:8088
-    - INDEXING_BACKEND=http://localhost:8091
-    - EMBEDDING_SERVER_URL=http://localhost:8002
-    - OMP_NUM_THREADS=2
-    - OLLAMA_API_URL=http://host.docker.internal:11434
-    - BLOB_STORAGE_COMPRESSION=false
-    - MAX_REQUESTS_PER_MINUTE=2000
-    - TELEMETRY_COLLECTION_FLAG=${TELEMETRY_COLLECTION_FLAG:-}
-    - SLACK_SIGNING_SECRET=${SLACK_SIGNING_SECRET:-}
-    - BOT_TOKEN=${BOT_TOKEN:-}
-    - DATA_STORE=neo4j
-    - NEO4J_URI=bolt://pipeshub-neo4j:7687
-    - NEO4J_USERNAME=neo4j
-    - NEO4J_PASSWORD=${SERVICE_PASSWORD_NEO4JPASSWORD}
-    - NEO4J_DATABASE=neo4j
-    - KV_STORE_TYPE=redis
-    - MESSAGE_BROKER=redis
-    - REDIS_HOST=pipeshub-redis
-    - REDIS_PORT=6379
-    - REDIS_PASSWORD=${SERVICE_PASSWORD_REDISPASSWORD}
-    - REDIS_URL=redis://:${SERVICE_PASSWORD_REDISPASSWORD}@pipeshub-redis:6379
-    - MONGO_URI=mongodb://admin:${SERVICE_PASSWORD_MONGOPASSWORD}@pipeshub-mongodb:27017/?authSource=admin
-    - MONGO_DB_NAME=es
-    - REPLICA_SET_AVAILABLE=false
-    - QDRANT_HOST=pipeshub-qdrant
-    - QDRANT_PORT=6333
-    - QDRANT_GRPC_PORT=6334
-    - QDRANT_API_KEY=${SERVICE_PASSWORD_QDRANTAPIKEY}
-    - QDRANT_MEMORY_LIMIT=${QDRANT_MEMORY_LIMIT:-4G}
+      NODE_ENV: production
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      SECRET_KEY: ${SERVICE_PASSWORD_64_SECRETKEY}
+      PIPESHUB_SETUP_TOKEN: ${SERVICE_PASSWORD_64_SETUPTOKEN}
+      FRONTEND_PUBLIC_URL: ${FRONTEND_PUBLIC_URL:-http://localhost:3000}
+      ALLOWED_ORIGINS: ${FRONTEND_PUBLIC_URL:-http://localhost:3000}
+      TRUST_PROXY: ${TRUST_PROXY:-1}
+      PIPESHUB_HARDENED: 'true'
+      SANDBOX_MODE: ''
+      AGENT_HARNESS_WORKER_ENABLED: 'false'
+      AGENT_HARNESS_RELAY_ENABLED: 'false'
+      MCP_ALLOW_CUSTOM_STDIO: 'false'
+      PIPESHUB_SKIP_SLACKBOT: ${PIPESHUB_SKIP_SLACKBOT:-true}
+      QUERY_BACKEND: http://localhost:8000
+      CONNECTOR_BACKEND: http://localhost:8088
+      INDEXING_BACKEND: http://localhost:8091
+      EMBEDDING_SERVER_URL: http://localhost:8002
+      OMP_NUM_THREADS: '2'
+      OLLAMA_API_URL: http://host.docker.internal:11434
+      BLOB_STORAGE_COMPRESSION: 'false'
+      MAX_REQUESTS_PER_MINUTE: '2000'
+      TELEMETRY_COLLECTION_FLAG: ${TELEMETRY_COLLECTION_FLAG:-}
+      SLACK_SIGNING_SECRET: ${SLACK_SIGNING_SECRET:-}
+      BOT_TOKEN: ${BOT_TOKEN:-}
+      DATA_STORE: neo4j
+      NEO4J_URI: bolt://pipeshub-neo4j:7687
+      NEO4J_USERNAME: neo4j
+      NEO4J_PASSWORD: ${SERVICE_PASSWORD_NEO4JPASSWORD}
+      NEO4J_DATABASE: neo4j
+      KV_STORE_TYPE: redis
+      MESSAGE_BROKER: redis
+      REDIS_HOST: pipeshub-redis
+      REDIS_PORT: '6379'
+      REDIS_PASSWORD: ${SERVICE_PASSWORD_REDISPASSWORD}
+      REDIS_URL: redis://:${SERVICE_PASSWORD_REDISPASSWORD}@pipeshub-redis:6379
+      MONGO_URI: mongodb://admin:${SERVICE_PASSWORD_MONGOPASSWORD}@pipeshub-mongodb:27017/?authSource=admin
+      MONGO_DB_NAME: es
+      REPLICA_SET_AVAILABLE: 'false'
+      QDRANT_HOST: pipeshub-qdrant
+      QDRANT_PORT: '6333'
+      QDRANT_GRPC_PORT: '6334'
+      QDRANT_API_KEY: ${SERVICE_PASSWORD_QDRANTAPIKEY}
+      QDRANT_MEMORY_LIMIT: ${QDRANT_MEMORY_LIMIT:-4G}
     volumes:
     - pipeshub-data:/data/pipeshub
     - pipeshub-files:/root/.local

@@ -1,8 +1,10 @@
 # GENERATED from ../compose.yaml by ../generate.py. Do not edit.
-# Community template, not yet tested on a live platform. The pinned release, 1.3.0, does not check the setup
-# token: create the administrator account as soon as the app answers.
-# REQUIRED before the first deploy: turn on isolated deployment (../dokploy.md). Without it, other projects on
-# the server can call the app's embedding and document-parsing ports without a login.
+# Community template, not yet tested on a live platform. The pinned release, 1.3.0, does not check the
+# setup token: create the administrator account through an SSH tunnel BEFORE you add a domain or a proxy.
+# It does not read PIPESHUB_HARDENED either.
+# REQUIRED before the first deploy: turn on isolated deployment (../dokploy.md). Without it, once a domain
+# is added, other projects on the server can call the app's embedding and document-parsing ports without a
+# login.
 services:
   pipeshub:
     image: pipeshubai/pipeshub-ai:1.3.0-slim@sha256:7c3bac5a294e32809c74bd7564dd72b9061b7072628e0cbc5e1f5050a4248b7b
@@ -18,13 +20,15 @@ services:
         hard: 65536
     security_opt:
     - no-new-privileges:true
+    ports:
+    - ${APP_BIND_ADDRESS:-127.0.0.1}:${APP_PORT:-3100}:3000
     environment:
       NODE_ENV: production
       LOG_LEVEL: ${LOG_LEVEL:-info}
       SECRET_KEY: ${SECRET_KEY:?set a random string of 32 or more letters and digits}
       PIPESHUB_SETUP_TOKEN: ${PIPESHUB_SETUP_TOKEN:?set a random string of 32 or more letters and digits}
-      FRONTEND_PUBLIC_URL: ${FRONTEND_PUBLIC_URL:?set the https address people open, without a trailing slash}
-      ALLOWED_ORIGINS: ${FRONTEND_PUBLIC_URL:?set the https address people open, without a trailing slash}
+      FRONTEND_PUBLIC_URL: ${FRONTEND_PUBLIC_URL:-http://localhost:3000}
+      ALLOWED_ORIGINS: ${FRONTEND_PUBLIC_URL:-http://localhost:3000}
       TRUST_PROXY: ${TRUST_PROXY:-1}
       PIPESHUB_HARDENED: 'true'
       SANDBOX_MODE: ''
@@ -93,8 +97,6 @@ services:
       options:
         max-size: 20m
         max-file: '5'
-    expose:
-    - '3000'
   pipeshub-mongodb:
     image: mongo:8.0.17@sha256:9814652e33f0cf8b9fddea8b46dfc9d8e19b130dcfdd7b510ca58bb0d40c8b71
     restart: always

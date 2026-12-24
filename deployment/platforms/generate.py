@@ -2,7 +2,7 @@
 """Writes the Coolify, Dokploy and Portainer variants from compose.yaml.
 
     python3 generate.py           # rewrite the generated files
-    python3 generate.py --check   # exit 1 if any generated file differs (CI)
+    python3 generate.py --check   # exit 1 if a generated file differs or is left over (CI)
 
 Needs PyYAML.
 """
@@ -19,6 +19,9 @@ HERE = Path(__file__).resolve().parent
 APP = "pipeshub"
 PORT = 3000
 
+# Folders that hold generated files only.
+FOLDERS = ("coolify", "dokploy", "portainer")
+
 # Variables a platform has to fill in, and how long the generated value is.
 SECRETS = {
     "SECRET_KEY": 64,
@@ -28,11 +31,10 @@ SECRETS = {
     "NEO4J_PASSWORD": 32,
     "QDRANT_API_KEY": 32,
 }
-URL = "FRONTEND_PUBLIC_URL"
 
 # https://coolify.io/docs/knowledge-base/docker/compose (read 2026-12-24): SERVICE_PASSWORD_<ID> is 32
-# characters, SERVICE_PASSWORD_64_<ID> is 64, <ID> has no underscores, and SERVICE_URL_<ID>_<port> routes the
-# generated address to that port.
+# characters, SERVICE_PASSWORD_64_<ID> is 64, and <ID> has no underscores. There is no SERVICE_URL_ or
+# SERVICE_FQDN_ variable on purpose: one would give the app a public address before anyone has an account.
 COOLIFY_NAMES = {
     name: f"SERVICE_PASSWORD_{'64_' if length == 64 else ''}{name.replace('PIPESHUB_', '').replace('_', '')}"
     for name, length in SECRETS.items()
@@ -40,8 +42,14 @@ COOLIFY_NAMES = {
 
 NOTE = "# GENERATED from ../compose.yaml by ../generate.py. Do not edit.\n"
 WARNING = (
-    "# Community template, not yet tested on a live platform. The pinned release, 1.3.0, does not check the setup\n"
-    "# token: create the administrator account as soon as the app answers.\n"
+    "# Community template, not yet tested on a live platform. The pinned release, {version}, does not check the\n"
+    "# setup token: create the administrator account through an SSH tunnel BEFORE you add a domain or a proxy.\n"
+    "# It does not read PIPESHUB_HARDENED either.\n"
+)
+ISOLATION = (
+    "# REQUIRED before the first deploy: turn on isolated deployment (../dokploy.md). Without it, once a domain\n"
+    "# is added, other projects on the server can call the app's embedding and document-parsing ports without a\n"
+    "# login.\n"
 )
 
 _REQUIRED = re.compile(r"(?<!\$)\$\{([A-Z0-9_]+):\?[^}]*\}")
@@ -64,29 +72,34 @@ def _yaml(data):
     return yaml.dump(data, Dumper=_Dumper, sort_keys=False, width=110)
 
 
-def required_variables(compose):
-    found = []
+def check_secrets(compose):
+    """Every use of a secret must be `${NAME:?...}`: any other spelling is left alone by the Coolify rewrite,
+    and starts with an empty password where nobody sets the variable."""
+    required, other = set(), set()
 
     def collect(text):
-        found.extend(_REQUIRED.findall(text))
+        required.update(_REQUIRED.findall(text))
+        left = _REQUIRED.sub("", text)
+        other.update(n for n in SECRETS if re.search(rf"(?<!\$)\$\{{?{n}(?![A-Z0-9_])", left))
         return text
 
     _walk(compose, collect)
-    return sorted(set(found))
+    if other:
+        raise SystemExit(f"compose.yaml must write these as ${{NAME:?message}}: {sorted(other)}")
+    if required != set(SECRETS):
+        raise SystemExit(f"compose.yaml and generate.py disagree about secrets: {sorted(required ^ set(SECRETS))}")
 
 
-def coolify(compose):
-    names = {**COOLIFY_NAMES, URL: f"SERVICE_URL_{APP.upper()}"}
-    data = _walk(copy.deepcopy(compose), lambda s: _REQUIRED.sub(lambda m: "${%s}" % names[m.group(1)], s))
+def release(compose):
+    return re.search(r":([0-9]+\.[0-9]+\.[0-9]+)-slim@", compose["services"][APP]["image"]).group(1)
+
+
+def coolify(compose, warning):
+    data = _walk(copy.deepcopy(compose), lambda s: _REQUIRED.sub(lambda m: "${%s}" % COOLIFY_NAMES[m.group(1)], s))
     data.pop("x-logging", None)
-    app = data["services"][APP]
-    del app["ports"]
-    # Naming the variable is what makes Coolify create the address and route it to the port.
-    # The list form, as in Coolify's documentation: the first entry has no value.
-    app["environment"] = [f"SERVICE_URL_{APP.upper()}_{PORT}"] + [f"{k}={v}" for k, v in app["environment"].items()]
     header = (
         NOTE
-        + WARNING
+        + warning
         + "# documentation: https://docs.pipeshub.com\n"
         "# slogan: Enterprise search and AI agents with permission-aware answers.\n"
         "# category: ai\n"
@@ -96,51 +109,38 @@ def coolify(compose):
     return header + _yaml(data)
 
 
-def dokploy_compose(compose):
+def dokploy_compose(compose, warning):
     data = copy.deepcopy(compose)
     data.pop("x-logging", None)
-    app = data["services"][APP]
-    # https://github.com/Dokploy/templates README: expose, not ports; Traefik reaches the container.
-    del app["ports"]
-    app["expose"] = [str(PORT)]
-    isolation = (
-        "# REQUIRED before the first deploy: turn on isolated deployment (../dokploy.md). Without it, other projects on\n"
-        "# the server can call the app's embedding and document-parsing ports without a login.\n"
-    )
-    return NOTE + WARNING + isolation + _yaml(data)
+    return NOTE + warning + ISOLATION + _yaml(data)
 
 
 def dokploy_toml():
+    # ${hash:N} is hex from crypto.randomBytes. Dokploy's ${password:N} uses Math.random().
     lines = [
         NOTE.rstrip(),
-        "# Dokploy creates this domain without HTTPS, and this file cannot turn on isolation: see ../dokploy.md.",
+        "# No domain on purpose, and this file cannot turn on isolated deployment: see ../dokploy.md.",
         "[variables]",
-        'main_domain = "${domain}"',
     ]
-    lines += [f'{name.lower()} = "${{password:{length}}}"' for name, length in SECRETS.items()]
+    lines += [f'{name.lower()} = "${{hash:{length}}}"' for name, length in SECRETS.items()]
     lines += [
         "",
         "[config]",
         "mounts = []",
-        "",
-        "[[config.domains]]",
-        f'serviceName = "{APP}"',
-        f"port = {PORT}",
-        'host = "${main_domain}"',
+        "domains = []",
         "",
         "[config.env]",
-        f'{URL} = "https://${{main_domain}}"',
     ]
     lines += [f'{name} = "${{{name.lower()}}}"' for name in SECRETS]
     return "\n".join(lines) + "\n"
 
 
-def dokploy_meta():
+def dokploy_meta(version):
     return json.dumps(
         {
             "id": APP,
             "name": "PipesHub",
-            "version": "1.3.0",
+            "version": version,
             "description": "Enterprise search and AI agents with permission-aware answers.",
             "logo": "pipeshub.svg",
             "links": {
@@ -157,9 +157,13 @@ def dokploy_meta():
 def portainer():
     # https://docs.portainer.io/advanced/app-templates/format: type 3 is a Compose stack read from a Git
     # repository. Portainer generates no secrets, so none has a default.
-    env = [{"name": URL, "label": "Public https address, without a trailing slash"}]
-    env += [{"name": name, "label": f"{name} ({length} random letters and digits)"} for name, length in SECRETS.items()]
-    env += [{"name": "APP_BIND_ADDRESS", "label": "Address the app port listens on", "default": "127.0.0.1"}]
+    env = [{"name": name, "label": f"{name} ({length} random letters and digits)"} for name, length in SECRETS.items()]
+    env += [
+        {"name": "FRONTEND_PUBLIC_URL", "label": "Address people open. Change it only after your account exists",
+         "default": "http://localhost:3000"},
+        {"name": "APP_BIND_ADDRESS", "label": "Address the app port listens on", "default": "127.0.0.1"},
+        {"name": "APP_PORT", "label": "Port on that address", "default": "3100"},
+    ]
     return json.dumps(
         {
             "version": "2",
@@ -167,7 +171,7 @@ def portainer():
                 {
                     "type": 3,
                     "title": "PipesHub (community, untested)",
-                    "description": "Enterprise search and AI agents. Create the administrator account at once.",
+                    "description": "Enterprise search and AI agents. Create the administrator account before adding a proxy.",
                     "categories": ["ai"],
                     "platform": "linux",
                     "repository": {
@@ -183,17 +187,22 @@ def portainer():
 
 
 def render():
-    compose = yaml.safe_load((HERE / "compose.yaml").read_text())
-    unknown = set(required_variables(compose)) ^ (set(SECRETS) | {URL})
-    if unknown:
-        raise SystemExit(f"compose.yaml and generate.py disagree about required variables: {sorted(unknown)}")
+    compose = yaml.safe_load((HERE / "compose.yaml").read_text(encoding="utf-8"))
+    check_secrets(compose)
+    version = release(compose)
+    warning = WARNING.format(version=version)
     return {
-        "coolify/pipeshub.yaml": coolify(compose),
-        "dokploy/docker-compose.yml": dokploy_compose(compose),
+        "coolify/pipeshub.yaml": coolify(compose, warning),
+        "dokploy/docker-compose.yml": dokploy_compose(compose, warning),
         "dokploy/template.toml": dokploy_toml(),
-        "dokploy/meta.json": dokploy_meta(),
+        "dokploy/meta.json": dokploy_meta(version),
         "portainer/templates.json": portainer(),
     }
+
+
+def left_over(outputs):
+    found = (p for folder in FOLDERS for p in (HERE / folder).rglob("*") if p.is_file() and p.name != ".DS_Store")
+    return sorted(set(p.relative_to(HERE).as_posix() for p in found) - set(outputs))
 
 
 def main(argv):
@@ -201,15 +210,17 @@ def main(argv):
     if argv and not check:
         print(__doc__, file=sys.stderr)
         return 2
-    stale = []
-    for name, text in render().items():
+    outputs = render()
+    stale = left_over(outputs) if check else []
+    for name, text in outputs.items():
         path = HERE / name
+        # Bytes, so that changed line endings count as a change.
         if check:
-            if not path.is_file() or path.read_text() != text:
+            if not path.is_file() or path.read_bytes() != text.encode():
                 stale.append(name)
         else:
             path.parent.mkdir(exist_ok=True)
-            path.write_text(text)
+            path.write_bytes(text.encode())
     if stale:
         print(f"Out of date: {', '.join(stale)}. Run: python3 deployment/platforms/generate.py", file=sys.stderr)
         return 1

@@ -4,7 +4,7 @@
     {
       "type": 3,
       "title": "PipesHub (community, untested)",
-      "description": "Enterprise search and AI agents. Create the administrator account at once.",
+      "description": "Enterprise search and AI agents. Create the administrator account before adding a proxy.",
       "categories": [
         "ai"
       ],
@@ -14,10 +14,6 @@
         "stackfile": "deployment/platforms/compose.yaml"
       },
       "env": [
-        {
-          "name": "FRONTEND_PUBLIC_URL",
-          "label": "Public https address, without a trailing slash"
-        },
         {
           "name": "SECRET_KEY",
           "label": "SECRET_KEY (64 random letters and digits)"
@@ -43,9 +39,19 @@
           "label": "QDRANT_API_KEY (32 random letters and digits)"
         },
         {
+          "name": "FRONTEND_PUBLIC_URL",
+          "label": "Address people open. Change it only after your account exists",
+          "default": "http://localhost:3000"
+        },
+        {
           "name": "APP_BIND_ADDRESS",
           "label": "Address the app port listens on",
           "default": "127.0.0.1"
+        },
+        {
+          "name": "APP_PORT",
+          "label": "Port on that address",
+          "default": "3100"
         }
       ]
     }

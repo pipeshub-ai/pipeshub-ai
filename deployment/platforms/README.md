@@ -6,17 +6,15 @@
 ## Before you deploy
 
 **The pinned release, 1.3.0, does not check the setup token.** The first person who opens a new instance and signs
-up becomes its administrator. Create your account before anyone else can reach the address:
+up becomes its administrator. So no template here creates a public address. The app is published on the server's
+`127.0.0.1:3100` only; you create your account through an SSH tunnel, and only then add a domain or a proxy. Each
+guide has these steps in order. Do not add a domain before your account exists, even behind a long first start.
 
-- Coolify and Dokploy publish no host port; the app is reached only through their proxy. Restrict that address
-  with your cloud provider's firewall until your account exists. Docker's published ports bypass host firewalls
-  such as `ufw`.
-- `compose.yaml` and Portainer publish port 3000 on `127.0.0.1` only. Set
-  `FRONTEND_PUBLIC_URL=http://localhost:3000`, create the account through an SSH tunnel, then set your HTTPS
-  address, redeploy and point your reverse proxy at the port.
+Use Docker Engine 28 or newer: [older releases](https://docs.docker.com/engine/network/port-publishing/) let
+machines on the same network segment reach ports published to localhost.
 
-The templates already require `PIPESHUB_SETUP_TOKEN` (16 characters or more), so releases that check it are covered
-without a change here. Once your release asks for a setup token at sign-up, paste the value of that variable.
+The templates already require `PIPESHUB_SETUP_TOKEN` (16 characters or more). Checking it is planned for a later
+release; 1.3.0 ignores it. They also set `PIPESHUB_HARDENED`, which 1.3.0 does not read either.
 
 Browsers need HTTPS on any address other than `localhost`.
 
@@ -33,7 +31,7 @@ Browsers need HTTPS on any address other than `localhost`.
 
 ## What runs
 
-The app, MongoDB, Redis, Qdrant and Neo4j, with data in named volumes. Only the app's port 3000 is exposed. Code
+The app, MongoDB, Redis, Qdrant and Neo4j, with data in named volumes. Only the app's web port is published, on `127.0.0.1:3100` (`APP_PORT`). Code
 execution and the agent harness are off, because they need the Docker socket. The `slim` image downloads its local
 embedding model (about 2.5 GB) on first use unless you configure an API embedding model. The first start takes
 several minutes.
@@ -100,4 +98,8 @@ python3 deployment/platforms/generate.py
 python3 -m unittest discover -s deployment/platforms/tests
 ```
 
-CI fails if a generated file differs from what `generate.py` writes.
+`tests/expected.json` lists everything each service may have, as Docker Compose renders it. After a deliberate
+change, run `python3 deployment/platforms/tests/rules.py --update` and review the difference. `tests/mutations.py`
+holds rule breaks that the tests must report.
+
+CI fails if a generated file differs from what `generate.py` writes, or if a generated folder holds another file.

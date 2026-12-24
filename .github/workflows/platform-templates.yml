@@ -7,6 +7,9 @@ on:
     paths:
       - 'deployment/platforms/**'
       - '.github/workflows/platform-templates.yml'
+      # The PyYAML install reads these.
+      - 'backend/python/requirements/**'
+      - 'backend/python/pyproject.toml'
 
 permissions:
   contents: read

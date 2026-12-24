@@ -1,0 +1,492 @@
+{
+ "compose": {
+  "name": "pipeshub-rules",
+  "networks": {
+   "default": {
+    "name": "pipeshub-rules_default"
+   }
+  },
+  "services": {
+   "pipeshub": {
+    "depends_on": {
+     "pipeshub-mongodb": {
+      "condition": "service_healthy"
+     },
+     "pipeshub-neo4j": {
+      "condition": "service_healthy"
+     },
+     "pipeshub-qdrant": {
+      "condition": "service_healthy"
+     },
+     "pipeshub-redis": {
+      "condition": "service_healthy"
+     }
+    },
+    "deploy": {
+     "resources": {
+      "limits": {
+       "memory": "8589934592"
+      }
+     }
+    },
+    "environment": {
+     "AGENT_HARNESS_RELAY_ENABLED": "false",
+     "AGENT_HARNESS_WORKER_ENABLED": "false",
+     "ALLOWED_ORIGINS": "http://localhost:3000",
+     "BLOB_STORAGE_COMPRESSION": "false",
+     "BOT_TOKEN": "",
+     "CONNECTOR_BACKEND": "http://localhost:8088",
+     "DATA_STORE": "neo4j",
+     "EMBEDDING_SERVER_URL": "http://localhost:8002",
+     "FRONTEND_PUBLIC_URL": "http://localhost:3000",
+     "INDEXING_BACKEND": "http://localhost:8091",
+     "KV_STORE_TYPE": "redis",
+     "LOG_LEVEL": "info",
+     "MAX_REQUESTS_PER_MINUTE": "2000",
+     "MCP_ALLOW_CUSTOM_STDIO": "false",
+     "MESSAGE_BROKER": "redis",
+     "MONGO_DB_NAME": "es",
+     "MONGO_URI": "mongodb://admin:s3nt-MONGO_PASSWORD@pipeshub-mongodb:27017/?authSource=admin",
+     "NEO4J_DATABASE": "neo4j",
+     "NEO4J_PASSWORD": "s3nt-NEO4J_PASSWORD",
+     "NEO4J_URI": "bolt://pipeshub-neo4j:7687",
+     "NEO4J_USERNAME": "neo4j",
+     "NODE_ENV": "production",
+     "OLLAMA_API_URL": "http://host.docker.internal:11434",
+     "OMP_NUM_THREADS": "2",
+     "PIPESHUB_HARDENED": "true",
+     "PIPESHUB_SETUP_TOKEN": "s3nt-PIPESHUB_SETUP_TOKEN",
+     "PIPESHUB_SKIP_SLACKBOT": "true",
+     "QDRANT_API_KEY": "s3nt-QDRANT_API_KEY",
+     "QDRANT_GRPC_PORT": "6334",
+     "QDRANT_HOST": "pipeshub-qdrant",
+     "QDRANT_MEMORY_LIMIT": "4G",
+     "QDRANT_PORT": "6333",
+     "QUERY_BACKEND": "http://localhost:8000",
+     "REDIS_HOST": "pipeshub-redis",
+     "REDIS_PASSWORD": "s3nt-REDIS_PASSWORD",
+     "REDIS_PORT": "6379",
+     "REDIS_URL": "redis://:s3nt-REDIS_PASSWORD@pipeshub-redis:6379",
+     "REPLICA_SET_AVAILABLE": "false",
+     "SANDBOX_MODE": "",
+     "SECRET_KEY": "s3nt-SECRET_KEY",
+     "SLACK_SIGNING_SECRET": "",
+     "TELEMETRY_COLLECTION_FLAG": "",
+     "TRUST_PROXY": "1"
+    },
+    "extra_hosts": [
+     "host.docker.internal=host-gateway"
+    ],
+    "healthcheck": {
+     "interval": "15s",
+     "retries": "5",
+     "start_period": "15m0s",
+     "test": [
+      "CMD-SHELL",
+      "curl -sf http://localhost:3000/api/v1/health/services -o /tmp/hc.json && python3 -c \"import json,sys; s=json.load(open('/tmp/hc.json')).get('services') or {}; sys.exit(0 if all(s.get(k)=='healthy' for k in ('query','connector','indexing','docling')) else 1)\""
+     ],
+     "timeout": "10s"
+    },
+    "image": "pipeshubai/pipeshub-ai:1.3.0-slim@sha256:7c3bac5a294e32809c74bd7564dd72b9061b7072628e0cbc5e1f5050a4248b7b",
+    "init": true,
+    "logging": {
+     "driver": "json-file",
+     "options": {
+      "max-file": "5",
+      "max-size": "20m"
+     }
+    },
+    "ports": [
+     {
+      "host_ip": "127.0.0.1",
+      "mode": "ingress",
+      "protocol": "tcp",
+      "published": "3100",
+      "target": "3000"
+     }
+    ],
+    "restart": "always",
+    "security_opt": [
+     "no-new-privileges:true"
+    ],
+    "shm_size": "2147483648",
+    "stop_grace_period": "1m0s",
+    "ulimits": {
+     "nofile": {
+      "hard": "65536",
+      "soft": "65536"
+     }
+    },
+    "volumes": [
+     {
+      "source": "pipeshub-data",
+      "target": "/data/pipeshub",
+      "type": "volume"
+     },
+     {
+      "source": "pipeshub-files",
+      "target": "/root/.local",
+      "type": "volume"
+     },
+     {
+      "source": "pipeshub-models",
+      "target": "/root/.cache/huggingface",
+      "type": "volume"
+     }
+    ]
+   },
+   "pipeshub-mongodb": {
+    "command": [
+     "mongod",
+     "--bind_ip_all",
+     "--wiredTigerCacheSizeGB",
+     "1"
+    ],
+    "deploy": {
+     "resources": {
+      "limits": {
+       "memory": "2147483648"
+      }
+     }
+    },
+    "environment": {
+     "GLIBC_TUNABLES": "glibc.pthread.rseq=0",
+     "MONGO_INITDB_ROOT_PASSWORD": "s3nt-MONGO_PASSWORD",
+     "MONGO_INITDB_ROOT_USERNAME": "admin"
+    },
+    "healthcheck": {
+     "interval": "15s",
+     "retries": "5",
+     "start_period": "1m0s",
+     "test": [
+      "CMD",
+      "mongosh",
+      "--quiet",
+      "--norc",
+      "--eval",
+      "db.adminCommand('ping')"
+     ],
+     "timeout": "10s"
+    },
+    "image": "mongo:8.0.17@sha256:9814652e33f0cf8b9fddea8b46dfc9d8e19b130dcfdd7b510ca58bb0d40c8b71",
+    "logging": {
+     "driver": "json-file",
+     "options": {
+      "max-file": "5",
+      "max-size": "20m"
+     }
+    },
+    "restart": "always",
+    "security_opt": [
+     "no-new-privileges:true"
+    ],
+    "ulimits": {
+     "nofile": {
+      "hard": "64000",
+      "soft": "64000"
+     }
+    },
+    "volumes": [
+     {
+      "source": "mongodb-data",
+      "target": "/data/db",
+      "type": "volume"
+     }
+    ]
+   },
+   "pipeshub-neo4j": {
+    "deploy": {
+     "resources": {
+      "limits": {
+       "memory": "4294967296"
+      }
+     }
+    },
+    "environment": {
+     "NEO4J_AUTH": "neo4j/s3nt-NEO4J_PASSWORD",
+     "NEO4J_PLUGINS": "[\"apoc\"]",
+     "NEO4J_dbms_cypher_min__replan__interval": "30m",
+     "NEO4J_dbms_security_procedures_unrestricted": "apoc.*",
+     "NEO4J_server_memory_heap_initial__size": "1G",
+     "NEO4J_server_memory_heap_max__size": "1G",
+     "NEO4J_server_memory_pagecache_size": "1G"
+    },
+    "healthcheck": {
+     "interval": "10s",
+     "retries": "12",
+     "start_period": "1m0s",
+     "test": [
+      "CMD-SHELL",
+      "wget --no-verbose --tries=1 --spider http://localhost:7474 || exit 1"
+     ],
+     "timeout": "5s"
+    },
+    "image": "neo4j:5.26.0@sha256:5a015e53de1895e7eee1574ae0325cf8c4b89587222778108c594bdd45a474b5",
+    "logging": {
+     "driver": "json-file",
+     "options": {
+      "max-file": "5",
+      "max-size": "20m"
+     }
+    },
+    "restart": "always",
+    "security_opt": [
+     "no-new-privileges:true"
+    ],
+    "stop_grace_period": "2m0s",
+    "ulimits": {
+     "nofile": {
+      "hard": "60000",
+      "soft": "60000"
+     }
+    },
+    "volumes": [
+     {
+      "source": "neo4j-data",
+      "target": "/data",
+      "type": "volume"
+     },
+     {
+      "source": "neo4j-logs",
+      "target": "/logs",
+      "type": "volume"
+     }
+    ]
+   },
+   "pipeshub-qdrant": {
+    "deploy": {
+     "resources": {
+      "limits": {
+       "memory": "4294967296"
+      }
+     }
+    },
+    "environment": {
+     "QDRANT__CLUSTER__CONSENSUS__MAX_MESSAGE_QUEUE_SIZE": "1000",
+     "QDRANT__SERVICE__API_KEY": "s3nt-QDRANT_API_KEY",
+     "QDRANT__SERVICE__GRPC_PORT": "6334",
+     "QDRANT__SERVICE__HTTP_PORT": "6333",
+     "QDRANT__SERVICE__MAX_REQUEST_SIZE_MB": "64",
+     "QDRANT__STORAGE__ON_DISK_PAYLOAD": "true",
+     "QDRANT__STORAGE__OPTIMIZERS__DEFAULT_SEGMENT_NUMBER": "8",
+     "QDRANT__STORAGE__OPTIMIZERS__INDEXING_THRESHOLD_KB": "20000",
+     "QDRANT__STORAGE__OPTIMIZERS__MEMMAP_THRESHOLD": "10000",
+     "QDRANT__STORAGE__PERFORMANCE__MAX_SEARCH_THREADS": "4",
+     "QDRANT__STORAGE__WAL__WAL_CAPACITY_MB": "256"
+    },
+    "healthcheck": {
+     "interval": "10s",
+     "retries": "10",
+     "start_period": "30s",
+     "test": [
+      "CMD-SHELL",
+      "bash -c ':> /dev/tcp/127.0.0.1/6333' || exit 1"
+     ],
+     "timeout": "5s"
+    },
+    "image": "qdrant/qdrant:v1.15@sha256:0fb8897412abc81d1c0430a899b9a81eb8328aa634e7242d1bc804c1fe8fe863",
+    "init": true,
+    "logging": {
+     "driver": "json-file",
+     "options": {
+      "max-file": "5",
+      "max-size": "20m"
+     }
+    },
+    "restart": "always",
+    "security_opt": [
+     "no-new-privileges:true"
+    ],
+    "stop_grace_period": "2m0s",
+    "ulimits": {
+     "nofile": {
+      "hard": "50000",
+      "soft": "50000"
+     }
+    },
+    "volumes": [
+     {
+      "source": "qdrant-data",
+      "target": "/qdrant/storage",
+      "type": "volume"
+     }
+    ]
+   },
+   "pipeshub-redis": {
+    "command": [
+     "redis-server",
+     "--appendonly",
+     "yes",
+     "--appendfsync",
+     "everysec",
+     "--requirepass",
+     "s3nt-REDIS_PASSWORD"
+    ],
+    "deploy": {
+     "resources": {
+      "limits": {
+       "memory": "2147483648"
+      }
+     }
+    },
+    "environment": {
+     "REDISCLI_AUTH": "s3nt-REDIS_PASSWORD"
+    },
+    "healthcheck": {
+     "interval": "5s",
+     "retries": "10",
+     "test": [
+      "CMD-SHELL",
+      "redis-cli ping | grep -q PONG"
+     ],
+     "timeout": "3s"
+    },
+    "image": "redis:7.4.12-bookworm@sha256:2e3eb11462c4e3759e6972678dd051d150ff54b1e60714b3c33b701260172a90",
+    "logging": {
+     "driver": "json-file",
+     "options": {
+      "max-file": "5",
+      "max-size": "20m"
+     }
+    },
+    "restart": "always",
+    "security_opt": [
+     "no-new-privileges:true"
+    ],
+    "volumes": [
+     {
+      "source": "redis-data",
+      "target": "/data",
+      "type": "volume"
+     }
+    ]
+   }
+  },
+  "volumes": {
+   "mongodb-data": {
+    "name": "pipeshub-rules_mongodb-data"
+   },
+   "neo4j-data": {
+    "name": "pipeshub-rules_neo4j-data"
+   },
+   "neo4j-logs": {
+    "name": "pipeshub-rules_neo4j-logs"
+   },
+   "pipeshub-data": {
+    "name": "pipeshub-rules_pipeshub-data"
+   },
+   "pipeshub-files": {
+    "name": "pipeshub-rules_pipeshub-files"
+   },
+   "pipeshub-models": {
+    "name": "pipeshub-rules_pipeshub-models"
+   },
+   "qdrant-data": {
+    "name": "pipeshub-rules_qdrant-data"
+   },
+   "redis-data": {
+    "name": "pipeshub-rules_redis-data"
+   }
+  }
+ },
+ "dokploy/meta.json": {
+  "description": "Enterprise search and AI agents with permission-aware answers.",
+  "id": "pipeshub",
+  "links": {
+   "docs": "https://docs.pipeshub.com",
+   "github": "https://github.com/pipeshub-ai/pipeshub-ai",
+   "website": "https://www.pipeshub.com"
+  },
+  "logo": "pipeshub.svg",
+  "name": "PipesHub",
+  "tags": [
+   "ai",
+   "search",
+   "rag",
+   "agents",
+   "mcp"
+  ],
+  "version": "1.3.0"
+ },
+ "dokploy/template.toml": {
+  "config": {
+   "domains": [],
+   "env": {
+    "MONGO_PASSWORD": "${mongo_password}",
+    "NEO4J_PASSWORD": "${neo4j_password}",
+    "PIPESHUB_SETUP_TOKEN": "${pipeshub_setup_token}",
+    "QDRANT_API_KEY": "${qdrant_api_key}",
+    "REDIS_PASSWORD": "${redis_password}",
+    "SECRET_KEY": "${secret_key}"
+   },
+   "mounts": []
+  },
+  "variables": {
+   "mongo_password": "${hash:32}",
+   "neo4j_password": "${hash:32}",
+   "pipeshub_setup_token": "${hash:64}",
+   "qdrant_api_key": "${hash:32}",
+   "redis_password": "${hash:32}",
+   "secret_key": "${hash:64}"
+  }
+ },
+ "portainer/templates.json": {
+  "templates": [
+   {
+    "categories": [
+     "ai"
+    ],
+    "description": "Enterprise search and AI agents. Create the administrator account before adding a proxy.",
+    "env": [
+     {
+      "label": "SECRET_KEY (64 random letters and digits)",
+      "name": "SECRET_KEY"
+     },
+     {
+      "label": "PIPESHUB_SETUP_TOKEN (64 random letters and digits)",
+      "name": "PIPESHUB_SETUP_TOKEN"
+     },
+     {
+      "label": "MONGO_PASSWORD (32 random letters and digits)",
+      "name": "MONGO_PASSWORD"
+     },
+     {
+      "label": "REDIS_PASSWORD (32 random letters and digits)",
+      "name": "REDIS_PASSWORD"
+     },
+     {
+      "label": "NEO4J_PASSWORD (32 random letters and digits)",
+      "name": "NEO4J_PASSWORD"
+     },
+     {
+      "label": "QDRANT_API_KEY (32 random letters and digits)",
+      "name": "QDRANT_API_KEY"
+     },
+     {
+      "default": "http://localhost:3000",
+      "label": "Address people open. Change it only after your account exists",
+      "name": "FRONTEND_PUBLIC_URL"
+     },
+     {
+      "default": "127.0.0.1",
+      "label": "Address the app port listens on",
+      "name": "APP_BIND_ADDRESS"
+     },
+     {
+      "default": "3100",
+      "label": "Port on that address",
+      "name": "APP_PORT"
+     }
+    ],
+    "platform": "linux",
+    "repository": {
+     "stackfile": "deployment/platforms/compose.yaml",
+     "url": "https://github.com/pipeshub-ai/pipeshub-ai"
+    },
+    "title": "PipesHub (community, untested)",
+    "type": 3
+   }
+  ],
+  "version": "2"
+ }
+}

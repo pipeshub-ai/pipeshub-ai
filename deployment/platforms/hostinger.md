@@ -1,18 +1,30 @@
 # Hostinger and other Docker hosts
 
-Community template, **not yet tested on a live platform**. Read [README.md](README.md) first, in particular the warning
-about who becomes administrator. Size and cost: 4 vCPU and 16 GB RAM (for example Hostinger KVM 4), see the README
-table.
+Community template, **not yet tested on a live platform**. Read [README.md](README.md) first. Size and cost: 4 vCPU
+and 16 GB RAM (for example Hostinger KVM 4), see the README table.
 
-[`compose.yaml`](compose.yaml) is self-contained: give its contents, or its raw URL, to your host's Compose
-manager, or run it yourself:
+[`compose.yaml`](compose.yaml) is self-contained. Release 1.3.0 makes whoever signs up first the administrator, so
+do the steps in this order.
 
-```bash
-# .env, readable only by you: FRONTEND_PUBLIC_URL and the six secrets named in compose.yaml
-docker compose -f compose.yaml up -d
-```
+## Steps
 
-The template does not set up HTTPS. Put a reverse proxy with a certificate in front of port 3000. The port is
-published on `127.0.0.1`; set `APP_BIND_ADDRESS` only if the proxy is on another machine.
+1. Give the file's contents, or its raw URL, to your host's Compose manager, or copy it to the server.
+2. Set the six secrets named in the file, each from `openssl rand -hex 32`, in the manager or in a `.env` file that
+   only you can read. Leave `FRONTEND_PUBLIC_URL` unset.
+3. **Do not add a domain or a proxy yet.** The app is published on the server's `127.0.0.1:3100` only.
+4. **Deploy**, in the manager or with:
 
-A host that cannot generate secrets needs you to type them: use `openssl rand -hex 32` for each.
+   ```bash
+   docker compose -f compose.yaml up -d
+   ```
+
+5. On your own computer, open an SSH tunnel to the server, and leave it running:
+
+   ```bash
+   ssh -N -L 3000:127.0.0.1:3100 user@your-server
+   ```
+
+   Open <http://localhost:3000> and create the administrator account.
+6. **Only after the account exists**, put a reverse proxy with a certificate in front of `127.0.0.1:3100`, set
+   `FRONTEND_PUBLIC_URL` to its `https://` address, and deploy again. Set `APP_BIND_ADDRESS` only if the proxy is on
+   another machine.
