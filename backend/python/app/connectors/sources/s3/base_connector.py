@@ -1305,13 +1305,14 @@ class S3CompatibleBaseConnector(BaseConnector):
                                 path_segments = get_folder_path_segments_from_key(key)
                             if path_segments:
                                 moved = self._moved_record_ids.get(bucket_name, {})
+                                folder_ids = {f"{bucket_name}/{s}" for s in path_segments}
                                 if any(
-                                    moved.get(queued.id) in {f"{bucket_name}/{s}" for s in path_segments}
+                                    queued.id in moved and {moved[queued.id], queued.external_record_id} & folder_ids
                                     for queued, _ in batch_records
                                 ):
-                                    # A queued move leaves one of these folders' IDs ("d/" leaving "bucket/d/"
-                                    # for "bucket/d" before "d//x" needs "bucket/d/"): saved first, so the
-                                    # folder gets a record of its own, not the one that is moving away.
+                                    # A queued move leaves or takes one of these folders' IDs ("d/" leaving
+                                    # "bucket/d/" for "bucket/d", which "d//" or "d//x" needs): saved first, so
+                                    # a folder neither takes the record moving away nor stands where it goes.
                                     await self._save_records(*self._split_moves(batch_records, bucket_name))
                                     batch_records = []
                                 await self._ensure_parent_folders_exist(bucket_name, path_segments)
