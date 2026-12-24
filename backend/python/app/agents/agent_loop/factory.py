@@ -527,6 +527,16 @@ def session_tool_grant(tool_names: list[str], context: "AgentContext", registry:
     return [*names, _FETCH_FULL_RECORD_TOOL_NAME]
 
 
+def cache_scope_for(context: "AgentContext") -> CacheScope:
+    """Whose provider prompt caches this run may share: its org and the
+    authenticated caller (`AgentContext.cache_principal_id`), never `user_id`,
+    which for a service agent is the identity it runs as and is shared by every caller."""
+    return CacheScope(
+        context.org_id, context.conversation_id,
+        principal_id=context.cache_principal_id or f"user:{context.user_id}",
+    )
+
+
 def _turn_window(profile: "ChatProfile", configured: int | None, model_window: int | None) -> int | None:
     if not profile.private:
         return configured
@@ -591,7 +601,7 @@ class PipesHubAgentFactory:
 
         output_cap = max_turn_output_chars()
         cache_settings = PromptCacheSettings.from_env()
-        cache_scope = CacheScope(context.org_id, context.conversation_id)
+        cache_scope = cache_scope_for(context)
 
         chat_profile = turn_profile(context)
         # A Private turn is shaped for its profile's window whatever the caller passed (a saved agent passes the

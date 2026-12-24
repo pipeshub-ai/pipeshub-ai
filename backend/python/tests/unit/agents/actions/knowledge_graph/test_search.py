@@ -385,6 +385,51 @@ class TestExecuteSearchFanOut:
 
     @pytest.mark.asyncio
     @patch("app.agents.actions.knowledge_graph.ops.time_range.parse_time_range", return_value=({}, None))
+    async def test_fan_out_asks_each_source_for_no_hosted_rerank_plan(self, mock_parse) -> None:
+        """The standard mode's rerank plan keeps one search's count and a fan-out has one per source, so each source's
+        search is told to make no such plan: it fetches what it was asked for and the merged list is built as before."""
+        from app.modules.retrieval.context.builder import KnowledgeContextBuilder
+
+        def response(vrid: str) -> dict:
+            return {
+                "status_code": 200,
+                "searchResults": [
+                    {"score": 1 - i / 100, "metadata": {"virtualRecordId": vrid, "blockId": f"{vrid}{i}"}}
+                    for i in range(50)
+                ],
+                "virtual_to_record_map": {vrid: {"id": vrid}},
+            }
+
+        retrieval = AsyncMock()
+        retrieval.search_with_filters.side_effect = [response("a"), response("b")]
+        state = {
+            "logger": MagicMock(),
+            "retrieval_service": retrieval,
+            "graph_provider": AsyncMock(),
+            "config_service": MagicMock(),
+            "org_id": "o1",
+            "user_id": "u1",
+            "filters": {"apps": [], "kb": ["kb-1", "kb-2"]},
+        }
+        built: dict = {}
+
+        async def build(self, search_results, virtual_to_record_map, **kwargs) -> None:
+            built.update(hits=search_results, **kwargs)
+            raise RuntimeError("stop after the fan-out")
+
+        with patch("app.agents.actions.knowledge_graph.ops.search.BlobStorage"), patch.object(
+            KnowledgeContextBuilder, "build", build,
+        ):
+            await execute_search(state, "test query", source_ids=["kb-1", "kb-2"])
+
+        calls = retrieval.search_with_filters.await_args_list
+        assert len(calls) == 2
+        assert all(c.kwargs["hosted_rerank"] is False and c.kwargs["limit"] == 50 for c in calls)
+        assert len(built["hits"]) == 100
+        assert built["evidence"] is None and built["max_units"] is None
+
+    @pytest.mark.asyncio
+    @patch("app.agents.actions.knowledge_graph.ops.time_range.parse_time_range", return_value=({}, None))
     async def test_retrieval_status_202_treated_as_error(self, mock_parse) -> None:
         retrieval = AsyncMock()
         retrieval.search_with_filters.return_value = {

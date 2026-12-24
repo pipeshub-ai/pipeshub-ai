@@ -30,6 +30,7 @@ from msgraph.generated.users.users_request_builder import UsersRequestBuilder
 
 from app.models.entities import AppUser, FileRecord
 from app.models.permission import Permission, PermissionType
+from app.utils.error_class import log_skipped_part
 
 GUEST_USER_TYPE = "Guest"
 # Not hierarchicalsharing: that reports only the root of a sharing change, and every item stores its own
@@ -314,7 +315,7 @@ class MSGraphClient:
             return members
 
         except Exception as e:
-            self.logger.error(f"Error fetching group members for {group_id}: {e}")
+            log_skipped_part(self.logger, e, f"Error fetching group members for {group_id}: {e}")
             if raise_on_error:
                 raise
             return []
@@ -555,7 +556,7 @@ class MSGraphClient:
             if hasattr(result, 'odata_delta_link') and result.odata_delta_link:
                 response['delta_link'] = result.odata_delta_link
 
-            self.logger.info(f"Retrieved delta response with {len(response['drive_items'])} items")
+            self.logger.debug(f"Retrieved delta response with {len(response['drive_items'])} items")
             return response
 
         except Exception as ex:
@@ -609,7 +610,7 @@ class MSGraphClient:
                 if hasattr(result, 'odata_delta_link') and result.odata_delta_link:
                     response['delta_link'] = result.odata_delta_link
 
-                self.logger.info(f"Retrieved delta response with {len(response['drive_items'])} items")
+                self.logger.debug(f"Retrieved delta response with {len(response['drive_items'])} items")
                 return response
 
         except Exception as ex:
@@ -661,7 +662,7 @@ class MSGraphClient:
                 if hasattr(result, 'odata_delta_link') and result.odata_delta_link:
                     response['delta_link'] = result.odata_delta_link
 
-            self.logger.info(f"Retrieved groups delta response with {len(response['groups'])} groups")
+            self.logger.debug(f"Retrieved groups delta response with {len(response['groups'])} groups")
             return response
 
         except Exception as ex:
@@ -700,15 +701,15 @@ class MSGraphClient:
                 else:
                     break
 
-            self.logger.info(f"Retrieved {len(permissions)} permissions for file ID {item_id}.")
+            self.logger.debug(f"Retrieved {len(permissions)} permissions for file ID {item_id}.")
             return permissions
         except ODataError as e:
-            self.logger.error(f"Error fetching file permissions for File ID {item_id}: {e}")
+            log_skipped_part(self.logger, e, f"Error fetching file permissions for File ID {item_id}: {e}")
             if raise_on_error:
                 raise
             return []
         except Exception as ex:
-            self.logger.error(f"Unexpected error fetching file permissions for File ID {item_id}: {ex}")
+            log_skipped_part(self.logger, ex, f"Unexpected error fetching file permissions for File ID {item_id}: {ex}")
             if raise_on_error:
                 raise
             return []
@@ -743,16 +744,16 @@ class MSGraphClient:
                 else:
                     break
 
-            self.logger.info(f"Retrieved {len(children)} children for folder {folder_id}")
+            self.logger.debug(f"Retrieved {len(children)} children for folder {folder_id}")
             return children
 
         except ODataError as e:
-            self.logger.error(f"Error listing folder children for {folder_id}: {e}")
+            log_skipped_part(self.logger, e, f"Error listing folder children for {folder_id}: {e}")
             if raise_on_error:
                 raise
             return []
         except Exception as ex:
-            self.logger.error(f"Unexpected error listing folder children for {folder_id}: {ex}")
+            log_skipped_part(self.logger, ex, f"Unexpected error listing folder children for {folder_id}: {ex}")
             if raise_on_error:
                 raise
             return []
