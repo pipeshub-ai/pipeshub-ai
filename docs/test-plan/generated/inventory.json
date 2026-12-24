@@ -11174,6 +11174,11 @@
      "markers": []
     },
     {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/owner-change-workspace.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/qafix3-version-run.test.ts",
      "level": "unit",
      "markers": []
@@ -27183,6 +27188,11 @@
      "markers": []
     },
     {
+     "path": "deployment/helm/tests/test_image_pinning.py",
+     "level": "deployment",
+     "markers": []
+    },
+    {
      "path": "deployment/helm/tests/test_indexing_spool_env.py",
      "level": "deployment",
      "markers": []
@@ -27283,7 +27293,17 @@
      "markers": []
     },
     {
+     "path": "deployment/helm/tests/test_refuse_rename.py",
+     "level": "deployment",
+     "markers": []
+    },
+    {
      "path": "deployment/helm/tests/test_replica_range.py",
+     "level": "deployment",
+     "markers": []
+    },
+    {
+     "path": "deployment/helm/tests/test_restricted_profile.py",
      "level": "deployment",
      "markers": []
     },

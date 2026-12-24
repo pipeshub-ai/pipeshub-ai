@@ -2295,6 +2295,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 
 - `backend/nodejs/apps/tests/modules/agent-harness/cmdui2-first-message-engine.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/owd16-principal-workspaces.test.ts` unit
+- `backend/nodejs/apps/tests/modules/agent-harness/owner-change-workspace.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/qafix3-version-run.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/sec-fs-02-names.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/slash2-c3-workspace-conformance.test.ts` unit
@@ -5465,6 +5466,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `deployment/helm/tests/test_harness_env.py` deployment
 - `deployment/helm/tests/test_harness_metrics.py` deployment
 - `deployment/helm/tests/test_helm_workflow.py` deployment
+- `deployment/helm/tests/test_image_pinning.py` deployment
 - `deployment/helm/tests/test_indexing_spool_env.py` deployment
 - `deployment/helm/tests/test_jvm_heap_within_limit.py` deployment
 - `deployment/helm/tests/test_kafka_waits_for_zookeeper.py` deployment
@@ -5485,7 +5487,9 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `deployment/helm/tests/test_pdb.py` deployment
 - `deployment/helm/tests/test_qdrant_seccomp_oci.py` deployment
 - `deployment/helm/tests/test_qdrant_vector_storage.py` deployment
+- `deployment/helm/tests/test_refuse_rename.py` deployment
 - `deployment/helm/tests/test_replica_range.py` deployment
+- `deployment/helm/tests/test_restricted_profile.py` deployment
 - `deployment/helm/tests/test_rollout_availability.py` deployment
 - `deployment/helm/tests/test_rollout_gap.py` deployment
 - `deployment/helm/tests/test_secret_key_ring.py` deployment

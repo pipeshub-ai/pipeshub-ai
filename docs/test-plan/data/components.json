@@ -2588,6 +2588,7 @@
       "tests": [
         "backend/python/tests/unit/harness_core/workspace/**",
         "backend/nodejs/apps/tests/modules/agent-harness/owd16-principal-workspaces.test.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/owner-change-workspace.test.ts",
         "backend/python/tests/unit/harness/test_sandbox_workspace*.py",
         "backend/python/tests/unit/harness/test_virtual_fs.py",
         "backend/python/tests/unit/harness/test_node_workspace_contract.py",
