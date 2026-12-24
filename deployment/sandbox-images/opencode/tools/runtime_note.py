@@ -129,7 +129,8 @@ Also installed, as their dependencies: {also}.
 - Charts: matplotlib draws without a display; save figures as PNG files with `savefig`.
 - Office files: python-docx writes `.docx`, python-pptx writes `.pptx`, openpyxl or XlsxWriter write `.xlsx`.
 - PDFs: reportlab writes them (platypus tables paginate), pypdf merges, splits and fills forms, pdfplumber
-  extracts text and tables.
+  extracts text and tables. With pypdf, add a page to a `PdfWriter` before you change it (`merge_page`, a
+  watermark): changing a page that still belongs to a `PdfReader` raises an error.
 """ + (_render_node(node_lock) if node_lock is not None else "")
 
 
