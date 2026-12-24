@@ -32,6 +32,9 @@ GATE_RUNS: dict[str, str] = {
     "tests/integration/ai_mode/test_local_llama_live.py": (
         "local-ai live gate, by hand against a llama.cpp with the profile's flags (PIPESHUB_LIVE_LLAMA_URL)"
     ),
+    "tests/integration/graph_db/test_attr_rev_write_cost_real_backends.py": (
+        "attrRev write-cost gate, by hand on a quiet host before the release that turns attr_rev.ATTR_REV_WRITE on"
+    ),
     "tests/perf/test_local_cpu_models.py": "CPU model parity and rerank latency (local-cpu-models.yml: weekly and on a change)",
     "tests/perf/indexing_throughput/test_embed_throughput.py": "Embedding throughput cases against a fake provider (perf-embedding.yml: nightly and by hand)",
     "tests/perf/indexing_throughput/test_record_concurrency_tail.py": "Record-concurrency heavy-tail worlds over fresh seeds (perf-embedding.yml: nightly and by hand)",

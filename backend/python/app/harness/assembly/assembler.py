@@ -229,6 +229,7 @@ from harness_core.memories import (
     ForgetMemoryTool,
     MemoryContextHost,
     MemoryContextShaper,
+    MemoryNoteResolver,
     MemoryRecallStep,
     RecallMemoriesTool,
     RememberTool,
@@ -898,7 +899,7 @@ class PipesHubRuntimeAssembler:
                 after_run=() if command else built.after_run,
                 pre_run_gate=None if command else ClarificationGate(),
                 shaper=_viewed(
-                    MemoryContextShaper(built.shaper) if memory is not None and memory.recalled else built.shaper,
+                    MemoryContextShaper(built.shaper, notes, log=log) if (notes := memory_notes(memory, log)) else built.shaper,
                     tools.workspace,
                 ),
                 review=None if command else PipesHubResponseReview(built.shaper, built.hooks, log),
@@ -919,6 +920,8 @@ class PipesHubRuntimeAssembler:
                     env, built.presenter, log, counted=claim.journal_accepts(ATTACHMENT_COUNT)
                 ),
                 history=LegacyHistory(env, log, answers_only=run.history_answers_only),
+                # The standing note's text, resolved on each request (MEM-V2 V1.5); with no memories given, none.
+                notes=memory_notes(memory, log),
                 audience=run.history_audience,
                 # A chat others read: earlier turns as their questions and answers' text only (``x.pipeshub.history``).
                 answers_only_history=run.history_answers_only,
@@ -1814,6 +1817,11 @@ class _RunMemory:
     # (no write scope, so no after-turn extraction), and `remember` is offered with `remember_scopes` only to say so.
     unavailable: bool = False
     remember_scopes: tuple[MemoryScope, ...] = ()
+
+
+def memory_notes(memory: _RunMemory | None, log: HarnessLog) -> MemoryNoteResolver | None:
+    """The resolver of the run's standing note (MEM-V2 V1.5): only for a run its admission gave memories."""
+    return MemoryNoteResolver(memory.source, log=log) if memory is not None and memory.recalled else None
 
 
 def remember_tool(memory: _RunMemory | None, registry: ToolRegistry) -> SourcedTool | None:
