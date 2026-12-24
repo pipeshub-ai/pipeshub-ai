@@ -49,3 +49,13 @@ describe('preview surfaces hand a range-read PDF to the renderer', () => {
     expect(chatPreviewProps({ ...file }).file.rangeSource).toBe(transport);
   });
 });
+
+it('phone: Download and Close grow themselves for fingers, so neither tap area lies over the other', () => {
+  const stored = { ...file, blob: new Blob(['x']) };
+  render(<Theme><FilePreviewMobile source="chat" file={stored} showDownload open onOpenChange={() => {}} /></Theme>);
+  const icon = (name: string) => document.querySelector(`button[title="${name}"]`);
+  for (const name of ['Download', 'Close']) {
+    expect(icon(name)?.classList.contains('touch-size')).toBe(true);
+    expect(icon(name)?.classList.contains('touch-hit')).toBe(false);
+  }
+});

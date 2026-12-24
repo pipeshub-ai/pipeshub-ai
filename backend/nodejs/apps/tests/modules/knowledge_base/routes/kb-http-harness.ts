@@ -379,6 +379,7 @@ export const KB_ROUTES: KbRoute[] = [
   { method: 'GET', pattern: '/record/:recordId/download-link', path: `/record/${RECORD_ID}/download-link`, scope: 'kb:read', forwards: `GET /api/v1/stream/record/${RECORD_ID}/download-link`, reply: { status: 200, body: { url: null } } },
   { method: 'POST', pattern: '/reindex/record/:recordId', path: `/reindex/record/${RECORD_ID}`, json: {}, scope: 'kb:write', forwards: `POST /api/v1/records/${RECORD_ID}/reindex`, reply: { status: 200, body: { success: true } } },
   { method: 'POST', pattern: '/reindex/record-group/:recordGroupId', path: `/reindex/record-group/${RECORD_GROUP_ID}`, json: {}, scope: 'kb:write', forwards: `POST /api/v1/record-groups/${RECORD_GROUP_ID}/reindex`, reply: { status: 200, body: { success: true } } },
+  { method: 'GET', pattern: '/upload-readiness', path: '/upload-readiness?kind=attachment', scope: 'kb:read' },
   { method: 'GET', pattern: '/limits', path: '/limits', scope: 'kb:read' },
   { method: 'GET', pattern: '/:kbId', path: `/${KB_ID}`, scope: 'kb:read', forwards: `GET /api/v1/kb/${KB_ID}`, reply: { status: 200, body: { id: KB_ID, userRole: 'OWNER' } } },
   { method: 'PUT', pattern: '/:kbId', path: `/${KB_ID}`, json: { kbName: 'Renamed' }, scope: 'kb:write', forwards: `PUT /api/v1/kb/${KB_ID}`, reply: { status: 200, body: { id: KB_ID } } },

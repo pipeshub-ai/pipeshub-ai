@@ -2113,7 +2113,8 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
             SkillVersionInfo(
                 version=d.get("version") or "0.0.0",
                 updated_by=d.get("updatedBy"),
-                created_at=str(d.get("createdAtTimestamp", "")),
+                # When this version was saved; the row itself is written later, as the next version replaces it.
+                created_at=str(d.get("stateUpdatedAtTimestamp") or d.get("createdAtTimestamp", "")),
                 summary=d.get("summary") or "",
             )
             for d in {d.get("version"): d for d in reversed(docs)}.values()  # one per version: its latest state

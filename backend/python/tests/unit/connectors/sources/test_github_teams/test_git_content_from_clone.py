@@ -789,10 +789,10 @@ async def test_only_a_host_failure_backs_reads_off(
     git = rig.repos()[0].git
     key = git.key_of(1)
     git.content.fetch_chunk = AsyncMock(return_value=ChunkResult(0, (), 0, failure))  # type: ignore[method-assign]
-    with caplog.at_level(logging.INFO, logger=git_sync.logger.name):
+    with caplog.at_level(logging.DEBUG, logger=git_sync.logger.name):
         assert await git._read_fetch(key, {"a" * 40: ["src/a.c"]}) is False
     assert (key in git._read_backoff) is backs_off
-    logged_line(caplog.records, logging.INFO, "github.git_sync.read_fetch", shown)
+    logged_line(caplog.records, logging.DEBUG, "github.git_sync.read_fetch", shown)
 
 
 async def test_a_full_sync_that_lists_the_repository_ends_the_back_off(rig: SyncRig) -> None:

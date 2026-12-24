@@ -1,25 +1,11 @@
 'use client';
 
 import { Box, Flex } from '@radix-ui/themes';
+import { SkeletonBar, SkeletonGlyph } from '@/app/components/ui/list-skeleton';
 import { ProgressiveBlur } from '@/app/components/ui/progressive-blur';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 
 const CARDS = 18;
-
-function Bar({ width, height, delay, radius = 4 }: { width: string | number; height: number; delay: number; radius?: number }) {
-  return (
-    <Box
-      className="skeleton-shimmer"
-      style={{
-        width,
-        height,
-        borderRadius: radius,
-        backgroundColor: 'var(--fill-active)',
-        animationDelay: `${delay}ms`,
-      }}
-    />
-  );
-}
 
 /**
  * The grid's loading picture: placeholder cards on the same grid and card
@@ -43,8 +29,8 @@ export function KbGridSkeleton({ label }: { label: string }) {
         >
           {/* Where "Select all" sits above the real cards, so they start at the same height. */}
           <Flex align="center" gap="2" style={{ marginBottom: 'var(--space-3)', height: 16 }}>
-            <Bar width={16} height={16} delay={0} radius={3} />
-            <Bar width={56} height={8} delay={0} />
+            <SkeletonGlyph size={16} />
+            <SkeletonBar width={56} size="paragraph" />
           </Flex>
           <Box
             style={{
@@ -54,7 +40,6 @@ export function KbGridSkeleton({ label }: { label: string }) {
             }}
           >
             {Array.from({ length: CARDS }, (_, i) => {
-              const delay = (i % 6) * 80;
               return (
                 <Flex
                   key={i}
@@ -68,17 +53,17 @@ export function KbGridSkeleton({ label }: { label: string }) {
                   }}
                 >
                   <Flex align="center" justify="between" style={{ height: isMobile ? 40 : 24 }}>
-                    <Bar width={20} height={20} delay={delay} radius={4} />
-                    <Bar width={16} height={4} delay={delay} />
+                    <SkeletonGlyph size={20} />
+                    <SkeletonBar width={16} style={{ height: 4 }} />
                   </Flex>
                   <Flex direction="column" justify="center" gap="2" style={{ minHeight: 'calc(2 * var(--line-height-2))' }}>
-                    <Bar width="70%" height={10} delay={delay} />
+                    <SkeletonBar width="70%" />
                   </Flex>
                   <Flex align="center" style={{ minHeight: 20 }}>
-                    <Bar width="45%" height={10} delay={delay} />
+                    <SkeletonBar width="45%" />
                   </Flex>
                   <Flex align="center" style={{ minHeight: 16 }}>
-                    <Bar width="60%" height={8} delay={delay} />
+                    <SkeletonBar width="60%" size="paragraph" />
                   </Flex>
                 </Flex>
               );

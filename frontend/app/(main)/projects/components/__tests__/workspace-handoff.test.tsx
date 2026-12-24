@@ -13,6 +13,7 @@ const routerPush = vi.fn();
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: routerPush, replace: vi.fn() }),
   usePathname: () => '/projects',
+  useSearchParams: () => new URLSearchParams(),
 }));
 
 type OnSend = (message: string, attachments?: unknown, nodes?: unknown, extra?: unknown) => unknown;

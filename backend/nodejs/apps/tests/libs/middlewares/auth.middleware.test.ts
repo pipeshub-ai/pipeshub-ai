@@ -858,6 +858,21 @@ describe('AuthMiddleware', () => {
       })
     }
 
+    it('answers 401, not a server error, for a token whose payload is not JSON', async () => {
+      tokenService.verifyToken.rejects(new UnauthorizedError('Invalid token'))
+      const [header, , signature] = jwt.sign({ userId: 'user1' }, 'test-secret').split('.')
+      const damaged = `${header}.${Buffer.from('{"userId":"us\u0001').toString('base64url')}.${signature}`
+      const next = createMockNext()
+
+      await authMiddleware.authenticate(
+        createMockRequest({ headers: { authorization: `Bearer ${damaged}` } }),
+        createMockResponse(),
+        next,
+      )
+
+      expect(next.firstCall.args[0]).to.be.instanceOf(UnauthorizedError)
+    })
+
     it('should route a phpat_-prefixed personal access token to OAuth auth, not regular auth', async () => {
       // Deliberately does not stub jwt.decode — this exercises the real
       // type-detection peek in authenticate(), which is what missed the
@@ -1648,6 +1663,30 @@ describe('AuthMiddleware', () => {
       const error = next.firstCall.args[0]
       expect(error).to.be.instanceOf(UnauthorizedError)
       expect(error.message).to.include('Password reset link expired')
+    })
+
+    it('says an email link was used, not a password link, when the address was changed since', async () => {
+      tokenService.verifyScopedToken.resolves({
+        userId: 'user1',
+        orgId: 'org1',
+        iat: Math.floor((Date.now() - 100000) / 1000),
+        scopes: [TokenScopes.VALIDATE_EMAIL],
+      })
+      sinon.stub(UserActivities, 'findOne').returns(
+        createMockQuery({ activityType: 'PASSWORD CHANGED', createdAt: new Date() }),
+      )
+
+      const next = createMockNext()
+      await authMiddleware.scopedTokenValidator(TokenScopes.VALIDATE_EMAIL)(
+        createMockRequest({ headers: { authorization: 'Bearer scoped-token' } }),
+        createMockResponse(),
+        next,
+      )
+
+      const error = next.firstCall.args[0]
+      expect(error).to.be.instanceOf(UnauthorizedError)
+      expect(error.message).to.include('This email link was already used or has expired')
+      expect(error.message).not.to.match(/password/i)
     })
 
     it('should allow password reset token if no recent password change activity', async () => {

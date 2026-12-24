@@ -30,8 +30,8 @@ from app.services.model_identity.boundary import principal_from_request_user
 from app.services.model_identity.runtime import call_scope
 from app.services.model_identity.workload import Workload
 from app.utils.chat_helpers import accessible_node_ids, get_enhanced_metadata
-from app.utils.error_class import log_failure
-from app.utils.fetch_full_record import STORAGE_ERROR, _fetch_multiple_records_impl
+from app.utils.error_class import error_text, log_failure
+from app.utils.fetch_full_record import _fetch_multiple_records_impl, storage_failed
 from app.utils.fetch_slack_thread import (
     _fetch_thread_records_impl,
     _resolve_slack_channel_record,
@@ -166,7 +166,7 @@ async def read_record_content(
                 record_id, graph_provider, raise_on_error=True,
             )
         except Exception as exc:
-            logger.error("Error resolving the thread of %s: %s", record_id, exc, exc_info=True)
+            logger.error("Error resolving the thread of %s: %s", record_id, error_text(exc), exc_info=True)
             raise HTTPException(
                 status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
                 detail="Failed to read the thread",
@@ -193,7 +193,7 @@ async def read_record_content(
                 scope_state=None if limit is None else {"filters": within_connection({}, limit)},
             )
         except Exception as exc:
-            logger.error("Error reading the thread of %s: %s", record_id, exc, exc_info=True)
+            logger.error("Error reading the thread of %s: %s", record_id, error_text(exc), exc_info=True)
             raise HTTPException(
                 status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
                 detail="Failed to read the thread",
@@ -251,7 +251,7 @@ async def read_record_content(
             ),
         )
     except Exception as exc:
-        logger.error("Error fetching record content for %s: %s", record_id, exc, exc_info=True)
+        logger.error("Error fetching record content for %s: %s", record_id, error_text(exc), exc_info=True)
         raise HTTPException(
             status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
             detail="Failed to fetch record content",
@@ -261,6 +261,11 @@ async def read_record_content(
         # Past the access check, so a record without indexed content is
         # described rather than reported as missing.
         unindexed = (result.get("not_indexed_records") or {}).get(record_id)
+        if not unindexed and storage_failed(result, record_id):
+            raise HTTPException(
+                status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
+                detail="Failed to fetch record content",
+            )
         content = (
             f"{unindexed['context']}\n\n{not_indexed_note(unindexed['status'], preparing=unindexed.get('preparing'), waited=unindexed.get('waited'))}"
             if unindexed else "No record found"
@@ -295,7 +300,7 @@ async def read_record_content(
         except HTTPException:
             raise
         except Exception as exc:
-            logger.error("Error extracting from record %s: %s", record_id, exc, exc_info=True)
+            logger.error("Error extracting from record %s: %s", record_id, error_text(exc), exc_info=True)
             raise HTTPException(
                 status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
                 detail="Failed to format record content",
@@ -311,7 +316,7 @@ async def read_record_content(
             org_id=org_id,
         )
     except Exception as exc:
-        logger.error("Error formatting record content for %s: %s", record_id, exc, exc_info=True)
+        logger.error("Error formatting record content for %s: %s", record_id, error_text(exc), exc_info=True)
         raise HTTPException(
             status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
             detail="Failed to format record content",
@@ -367,8 +372,7 @@ async def get_block_position(
         raise HTTPException(
             status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail="Failed to read the block",
         ) from exc
-    if meta is None and (result.get("unavailable_reasons") or {}).get(record_id) == STORAGE_ERROR:
-        # The store failed (the reader logged it where it failed): a read failure, not a block the record lacks.
+    if meta is None and storage_failed(result, record_id):
         raise HTTPException(status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail="Failed to read the block")
     if meta is None:
         # The refusal's own answer: an out-of-range link and a record the caller can't open look alike.

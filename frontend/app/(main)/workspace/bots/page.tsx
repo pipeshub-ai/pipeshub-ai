@@ -34,6 +34,7 @@ export default function BotsPage() {
     agents,
     agentsComplete,
     isLoading,
+    error,
     openPanel,
     setEditingBot,
     setConfigs,
@@ -91,6 +92,7 @@ export default function BotsPage() {
         agents={agents}
         agentsComplete={agentsComplete}
         isLoading={isLoading}
+        onRetry={error ? () => void fetchData() : undefined}
         onCreateBot={openPanel}
         onRefresh={handleRefresh}
         onManage={(configId) => setEditingBot(configId)}

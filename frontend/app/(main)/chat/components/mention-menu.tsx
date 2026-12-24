@@ -27,6 +27,7 @@ import {
   type MentionMenuSection,
 } from '@/chat/utils/mention-groups';
 import { readRecentSources, recentSourceTimes, rememberRecentSources } from '@/chat/utils/recent-sources';
+import { checkStateOf } from '@/chat/utils/tree-selection';
 import { CollectionLeadingIcon } from '@/chat/components/chat-panel/expansion-panels/connectors-collections/collection-row';
 import {
   NodeCheckbox,
@@ -39,7 +40,7 @@ import {
 } from '@/chat/components/chat-panel/expansion-panels/connectors-collections/knowledge-tree';
 import { KnowledgeHubApi } from '@/knowledge-base/api';
 import { KbNodeNameIcon } from '@/knowledge-base/utils/kb-node-name-icon';
-import type { KnowledgeHubNode, NodeType } from '@/knowledge-base/types';
+import type { KnowledgeHubApiResponse, KnowledgeHubNode, NodeType } from '@/knowledge-base/types';
 import type { MentionParent } from '@/chat/components/mention-composer-field';
 
 const ROOTS_PAGE_SIZE = 50;
@@ -101,6 +102,13 @@ export interface MentionSourcesOptions {
   first?: boolean;
   /** No Sources group. */
   hidden?: boolean;
+  /**
+   * Only these sources and what lies under them (a project's): they are the roots, a search runs under each of them,
+   * and no other source is listed or reached. A root the user cannot open is left out.
+   */
+  onlyUnder?: readonly MentionNode[] | null;
+  /** With `onlyUnder`: a collection listed as its own "Project files" group, and searched with the roots. */
+  projectFiles?: string | null;
 }
 
 interface MentionMenuProps {
@@ -374,7 +382,250 @@ function useMentionSearch(query: string, level: { id: string; nodeType: string }
   return { ...state, loadMore, retry };
 }
 
+// ── Search under a fixed set of scopes (a project's sources and its files) ──
+
+/** Searches that run at once under a project's scopes; the others wait their turn. */
+export const SCOPED_SEARCH_CONCURRENCY = 6;
+/** A project search waits for a pause in typing this long: each query asks the server several times. */
+export const SCOPED_SEARCH_DEBOUNCE_MS = 300;
+/** Apps (connectors and collections) searched together in one request; more go in another, so the URL stays short. */
+export const SCOPED_SEARCH_APPS_PER_REQUEST = 100;
+/** Scopes that each need a request of their own (record groups, folders, records, the project's files), per query. */
+export const SCOPED_SEARCH_MAX_SINGLE = 20;
+const NO_ROOTS: readonly MentionNode[] = [];
+
+interface SearchScope {
+  id: string;
+  nodeType: string;
+}
+
+/** One request of a scoped search: under one node, or under several apps at once. */
+interface SearchUnit {
+  key: string;
+  parent?: SearchScope;
+  connectorIds?: string[];
+}
+
+interface ScopedSearchPlan {
+  /** In the order their results are listed: the order of the scopes they cover. */
+  units: SearchUnit[];
+  /** The same units, in the order they are asked. */
+  asked: SearchUnit[];
+  /** Scopes left out of this search. */
+  skipped: number;
+}
+
+const scopeKey = (scope: SearchScope): string => `${scope.nodeType}:${scope.id}`;
+
+/** One key for the scopes, each once, in their order. */
+function scopesKey(scopes: readonly SearchScope[]): string {
+  return [...new Set(scopes.map(scopeKey))].join('\u0000');
+}
+
+function scopesOfKey(key: string): SearchScope[] {
+  if (!key) return [];
+  return key.split('\u0000').map((entry) => {
+    const colon = entry.indexOf(':');
+    return { nodeType: entry.slice(0, colon), id: entry.slice(colon + 1) };
+  });
+}
+
+/** Which one-by-one scopes the cap keeps first: containers hold more than a single record. */
+const SINGLE_SCOPE_RANK: Record<string, number> = { recordGroup: 1, folder: 2, record: 4 };
+const singleScopeRank = (scope: SearchScope, own: string | null): number =>
+  scope.id === own ? 0 : (SINGLE_SCOPE_RANK[scope.nodeType] ?? 3);
+
+/**
+ * The requests for one query: the apps in one request per `SCOPED_SEARCH_APPS_PER_REQUEST` (the root search narrowed
+ * with `connectorIds`), and every other scope in a request of its own, at most `SCOPED_SEARCH_MAX_SINGLE` of them:
+ * `own` (the project's files) first, then record groups, folders and records, each kind in the order given. `own` is a
+ * hidden collection the root search leaves out, so it is always searched on its own.
+ */
+function planScopedSearch(scopes: readonly SearchScope[], own: string | null): ScopedSearchPlan {
+  const together = scopes.filter((scope) => scope.nodeType === 'app' && scope.id !== own);
+  const alone = scopes.filter((scope) => !(scope.nodeType === 'app' && scope.id !== own));
+  // A stable sort: each kind keeps the order given.
+  const aloneAsked = [...alone].sort((a, b) => singleScopeRank(a, own) - singleScopeRank(b, own)).slice(0, SCOPED_SEARCH_MAX_SINGLE);
+  const position = new Map(scopes.map((scope, i) => [scopeKey(scope), i]));
+  const at = (scope: SearchScope) => position.get(scopeKey(scope)) ?? 0;
+  const ranked: Array<{ unit: SearchUnit; at: number }> = [];
+  for (let i = 0; i < together.length; i += SCOPED_SEARCH_APPS_PER_REQUEST) {
+    const chunk = together.slice(i, i + SCOPED_SEARCH_APPS_PER_REQUEST);
+    ranked.push({ unit: { key: `apps:${i}`, connectorIds: chunk.map((scope) => scope.id) }, at: at(chunk[0]) });
+  }
+  const single = aloneAsked.map((scope) => ({ unit: { key: scopeKey(scope), parent: scope }, at: at(scope) }));
+  const units = [...ranked, ...single].sort((a, b) => a.at - b.at).map((entry) => entry.unit);
+  const asked = [
+    ...single.filter((entry) => entry.unit.parent?.id === own).map((entry) => entry.unit),
+    ...ranked.map((entry) => entry.unit),
+    ...single.filter((entry) => entry.unit.parent?.id !== own).map((entry) => entry.unit),
+  ];
+  return { units, asked, skipped: alone.length - aloneAsked.length };
+}
+
+function searchUnit(unit: SearchUnit, query: string, signal: AbortSignal, cursor?: string): Promise<KnowledgeHubApiResponse> {
+  return KnowledgeHubApi.searchNodes({
+    q: query,
+    ...(unit.parent ? { parent: unit.parent } : { connectorIds: unit.connectorIds }),
+    limit: SEARCH_LIMIT,
+    ...(cursor ? { cursor } : {}),
+    signal,
+    flattened: true,
+  });
+}
+
+/** Runs `task` over `items` in order, at most `limit` at a time; once `signal` aborts, none is started. */
+async function eachBounded<T>(items: readonly T[], limit: number, signal: AbortSignal, task: (item: T) => Promise<void>): Promise<void> {
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length && !signal.aborted) {
+      const item = items[next];
+      next += 1;
+      await task(item);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+}
+
+/** A refused search under one scope: the user may not open it, so nothing under it is theirs to find. */
+const isRefusal = (err: unknown): boolean => {
+  const status = (err as { statusCode?: number } | null)?.statusCode ?? 0;
+  return status === 403 || status === 404;
+};
+
+/**
+ * What `query` matches under `scopes`, and never outside them; `scopes` null: no search. A few requests run at once,
+ * and a new query cancels what the last one still had running. Results keep the order of `scopes`. `own` (a scope id)
+ * is the project's own collection: asked first, and on its own. `unsearched` counts the scopes left out of the search.
+ * `leftOut` names scopes not to ask, read when a search starts: a change to it never restarts one. `excluded` says
+ * whether the running search left a scope out.
+ */
+function useScopedSearch(query: string, scopes: readonly SearchScope[] | null, own: string | null, leftOut: (id: string) => boolean) {
+  const [state, setState] = useState<SearchState & { unsearched: number }>({ ...IDLE_SEARCH, unsearched: 0 });
+  const [attempt, setAttempt] = useState(0);
+  const key = scopes ? scopesKey(scopes) : null;
+  const leftOutNow = useRef(leftOut);
+  useLayoutEffect(() => {
+    leftOutNow.current = leftOut;
+  });
+  // Each request's next page; a page in flight for an earlier query or scope set must not land in this one.
+  const cursors = useRef<Record<string, string>>({});
+  const units = useRef<SearchUnit[]>([]);
+  const generation = useRef(0);
+  const moreRequest = useRef<AbortController | null>(null);
+  const excludedIds = useRef<ReadonlySet<string>>(new Set());
+
+  useEffect(() => {
+    generation.current += 1;
+    cursors.current = {};
+    units.current = [];
+    excludedIds.current = new Set();
+    if (key === null || query.length < MENTION_SEARCH_MIN_CHARS) {
+      setState({ ...IDLE_SEARCH, unsearched: 0 });
+      return;
+    }
+    const scopes = scopesOfKey(key);
+    excludedIds.current = new Set(scopes.filter((scope) => leftOutNow.current(scope.id)).map((scope) => scope.id));
+    const plan = planScopedSearch(
+      scopes.filter((scope) => !excludedIds.current.has(scope.id)),
+      own
+    );
+    if (plan.units.length === 0) {
+      setState({ ...IDLE_SEARCH, status: 'ready', unsearched: plan.skipped });
+      return;
+    }
+    units.current = plan.units;
+    const pageOf = generation.current;
+    const controller = new AbortController();
+    // Each request's answer: its items, or null when it failed.
+    const found = new Map<string, KnowledgeHubNode[] | null>();
+    const publish = () => {
+      if (controller.signal.aborted || pageOf !== generation.current) return;
+      const done = found.size === plan.units.length;
+      // One request failing still shows what the others found; only all failing is an error.
+      if (done && [...found.values()].every((items) => items === null)) {
+        setState({ ...IDLE_SEARCH, status: 'error', unsearched: plan.skipped });
+        return;
+      }
+      const items = plan.units.reduce<KnowledgeHubNode[]>((kept, unit) => appendNamed(kept, found.get(unit.key) ?? []), []);
+      const more = done && Object.keys(cursors.current).length > 0;
+      setState({ items, status: done ? 'ready' : 'loading', nextCursor: more ? 'more' : null, loadingMore: false, unsearched: plan.skipped });
+    };
+    setState((s) => ({ items: s.items, status: 'loading', nextCursor: null, loadingMore: false, unsearched: plan.skipped }));
+    const timer = window.setTimeout(() => {
+      void eachBounded(plan.asked, SCOPED_SEARCH_CONCURRENCY, controller.signal, async (unit) => {
+        try {
+          const res = await searchUnit(unit, query, controller.signal);
+          if (controller.signal.aborted) return;
+          found.set(unit.key, res.items ?? []);
+          const cursor = res.pagination?.nextCursor;
+          if (cursor) cursors.current[unit.key] = cursor;
+        } catch (err) {
+          if (controller.signal.aborted) return;
+          // Under a scope it may not open the server answers like a missing node: nothing found there, not a failure.
+          found.set(unit.key, unit.parent && isRefusal(err) ? [] : null);
+        }
+        publish();
+      });
+    }, SCOPED_SEARCH_DEBOUNCE_MS);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+      moreRequest.current?.abort();
+    };
+  }, [query, key, own, attempt]);
+
+  const { nextCursor, loadingMore, status } = state;
+  const loadMore = useCallback(() => {
+    if (!nextCursor || loadingMore || status !== 'ready' || key === null) return;
+    const pageOf = generation.current;
+    const order = units.current.map((unit) => unit.key);
+    const byKey = new Map(units.current.map((unit) => [unit.key, unit]));
+    const pending = Object.entries(cursors.current)
+      .filter(([entry]) => byKey.has(entry))
+      .sort(([a], [b]) => order.indexOf(a) - order.indexOf(b));
+    const controller = new AbortController();
+    moreRequest.current = controller;
+    const pages = new Map<string, KnowledgeHubApiResponse | null>();
+    setState((s) => ({ ...s, loadingMore: true }));
+    void eachBounded(pending, SCOPED_SEARCH_CONCURRENCY, controller.signal, async ([entry, cursor]) => {
+      const unit = byKey.get(entry);
+      if (!unit) return;
+      try {
+        pages.set(entry, await searchUnit(unit, query, controller.signal, cursor));
+      } catch {
+        pages.set(entry, null);
+      }
+    }).then(() => {
+      if (controller.signal.aborted || pageOf !== generation.current) return;
+      const next: Record<string, string> = {};
+      for (const [entry] of pending) {
+        const res = pages.get(entry);
+        // A page that failed keeps its cursor, so the next "more" asks it again.
+        const cursor = res ? res.pagination?.nextCursor : cursors.current[entry];
+        if (cursor) next[entry] = cursor;
+      }
+      cursors.current = next;
+      setState((s) => ({
+        ...s,
+        items: pending.reduce((kept, [entry]) => appendNamed(kept, pages.get(entry)?.items ?? []), s.items),
+        nextCursor: Object.keys(next).length > 0 ? 'more' : null,
+        loadingMore: false,
+      }));
+    });
+  }, [nextCursor, loadingMore, status, query, key]);
+
+  const retry = useCallback(() => setAttempt((n) => n + 1), []);
+  const excluded = useCallback((id: string) => excludedIds.current.has(id), []);
+  return { ...state, loadMore, retry, excluded };
+}
+
 // ── Rows ──
+
+function ariaCheckedOf(filters: ChatKnowledgeFilters, node: KnowledgeTreeNode, metaCache: Record<string, { ancestorIds?: string[] }>): boolean | 'mixed' {
+  const state = checkStateOf(filters, node, (id) => metaCache[id]?.ancestorIds);
+  return state === 'indeterminate' ? 'mixed' : state !== 'unchecked';
+}
 
 function RowCheckbox({
   node,
@@ -397,7 +648,7 @@ function RowCheckbox({
       tickKey.current = null;
     };
   }, [tickKey, toggle]);
-  return <NodeCheckbox name={node.name} description={node.subtitle} selection={selection} />;
+  return <NodeCheckbox name={node.name} description={node.subtitle} selection={selection} inOption />;
 }
 
 function NodeIcon({ row, size }: { row: Row; size: number }) {
@@ -439,6 +690,7 @@ function ItemRow({
   onPick,
   onOpen,
   checkbox,
+  checked,
 }: {
   id: string;
   item: MentionMenuItem;
@@ -448,8 +700,9 @@ function ItemRow({
   onPick: () => void;
   onOpen: () => void;
   checkbox?: React.ReactNode;
+  /** The row's tick, said on the option: the box in it is inert, out of the accessibility tree. */
+  checked?: boolean | 'mixed';
 }) {
-  const { t } = useTranslation();
   const wraps = Boolean(item.wrapDescription && item.description);
   return (
     <Flex
@@ -461,6 +714,7 @@ function ItemRow({
       // scrollable-region-focusable). The composer keeps focus and takes Tab to pick, so focus never moves here.
       tabIndex={active ? 0 : -1}
       aria-selected={active}
+      aria-checked={checked}
       aria-disabled={item.disabled || undefined}
       aria-label={item.ariaLabel}
       data-mention-active={active ? '' : undefined}
@@ -524,10 +778,11 @@ function ItemRow({
       </Flex>
       {item.trailing}
       {item.canOpen ? (
-        <button
-          type="button"
-          tabIndex={-1}
-          aria-label={t('chat.treeExpand', { name: item.label })}
+        // Not a button: an option may hold no control (axe nested-interactive), and focus stays in the composer.
+        // The keyboard opens a level with ArrowRight; this is the mouse's way in.
+        <span
+          aria-hidden
+          data-mention-open=""
           onMouseDown={(event) => event.preventDefault()}
           onClick={(event) => {
             event.stopPropagation();
@@ -549,7 +804,7 @@ function ItemRow({
           }}
         >
           <MaterialIcon name="chevron_right" size={18} />
-        </button>
+        </span>
       ) : null}
     </Flex>
   );
@@ -612,17 +867,95 @@ function Note({ children, tone = 'muted', action }: { children: React.ReactNode;
   );
 }
 
-function RetryButton({ onClick }: { onClick: () => void }) {
+/** A line about the whole group, under its label: compact, so the rows and "N more" still fit above the fold. */
+function GroupNote({ children }: { children: React.ReactNode }) {
+  return (
+    <Text as="div" size="1" role="status" style={{ color: 'var(--text-secondary)', padding: '0 10px 6px', flexShrink: 0 }}>
+      {children}
+    </Text>
+  );
+}
+
+/** The smallest pointer target on a desktop (WCAG 2.2, 2.5.8); a phone gets a finger-sized one (`minSize`). */
+const RETRY_MIN_HEIGHT = 24;
+
+function RetryButton({
+  onClick,
+  minSize,
+  id,
+  active,
+  describedBy,
+}: {
+  onClick: () => void;
+  minSize?: number;
+  id?: string;
+  /** The active place of the menu's keys (the composer keeps the focus): ringed as a focused button is. */
+  active?: boolean;
+  describedBy?: string;
+}) {
   const { t } = useTranslation();
   return (
     <button
       type="button"
+      id={id}
+      aria-describedby={describedBy}
       onMouseDown={(event) => event.preventDefault()}
       onClick={onClick}
-      style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: 'var(--accent-11)', fontSize: 13 }}
+      style={{
+        background: 'none',
+        border: 'none',
+        padding: minSize ? '0 var(--space-2)' : '0 2px',
+        // A button does not take the page's font by itself.
+        fontFamily: 'inherit',
+        fontSize: 14,
+        cursor: 'pointer',
+        color: 'var(--accent-11)',
+        flexShrink: 0,
+        borderRadius: 'var(--radius-1)',
+        minHeight: minSize ?? RETRY_MIN_HEIGHT,
+        ...(minSize ? { minWidth: minSize } : {}),
+        ...(active ? { outline: '2px solid var(--focus-8)', outlineOffset: -2 } : {}),
+      }}
     >
       {t('chat.treeRetry')}
     </button>
+  );
+}
+
+/**
+ * Some of a group's sources failed to load: a compact line with Retry, shown where it is seen without scrolling (under
+ * its group's label, or above the list when other groups come first).
+ */
+function GroupNotice({
+  text,
+  onRetry,
+  retrySize,
+  pinned,
+  retryId,
+  retryActive,
+}: {
+  text: string;
+  onRetry?: () => void;
+  retrySize?: number;
+  pinned?: boolean;
+  /** Id of Try again, the menu's keys' active place when `retryActive`. */
+  retryId?: string;
+  retryActive?: boolean;
+}) {
+  const textId = retryId ? `${retryId}-text` : undefined;
+  return (
+    <Flex
+      align="center"
+      gap="2"
+      role="alert"
+      data-testid="mention-group-notice"
+      style={{ padding: pinned ? '6px 10px 0' : '0 10px 6px', flexShrink: 0, minWidth: 0 }}
+    >
+      <Text id={textId} size="1" style={{ color: 'var(--text-secondary)', minWidth: 0 }}>
+        {text}
+      </Text>
+      {onRetry ? <RetryButton onClick={onRetry} minSize={retrySize} id={retryId} active={retryActive} describedBy={textId} /> : null}
+    </Flex>
   );
 }
 
@@ -657,9 +990,15 @@ function markKeysHintSeen(): void {
   }
 }
 
-function searchRow(item: KnowledgeHubNode, metaCache: Record<string, { name: string; ancestorIds?: string[] }>): Row {
+/** `projectFiles`: the project's own collection and the name to show for it; its stored name is an internal id. */
+function searchRow(
+  item: KnowledgeHubNode,
+  metaCache: Record<string, { name: string; ancestorIds?: string[] }>,
+  projectFiles: { id: string; label: string } | null
+): Row {
   const ancestorIds = item.nodeType === 'app' ? [] : metaCache[item.id]?.ancestorIds;
-  const path = (ancestorIds ?? []).map((id) => metaCache[id]?.name).filter(Boolean);
+  const placeName = (id: string | undefined, name: string | undefined) => (id && id === projectFiles?.id ? projectFiles.label : name);
+  const path = (ancestorIds ?? []).map((id) => placeName(id, metaCache[id]?.name)).filter(Boolean);
   const connector = item.connector || (item.origin === 'COLLECTION' ? 'KB' : '');
   return {
     node: {
@@ -672,7 +1011,7 @@ function searchRow(item: KnowledgeHubNode, metaCache: Record<string, { name: str
       placeUnknown: !ancestorIds,
       mimeType: item.mimeType,
       extension: item.extension,
-      subtitle: path.length > 0 ? path.join(' / ') : item.parent?.name || undefined,
+      subtitle: path.length > 0 ? path.join(' / ') : placeName(item.parent?.id, item.parent?.name) || undefined,
     },
     subType: item.subType,
     isPlaceholder: item.isPlaceholder,
@@ -721,6 +1060,8 @@ export const MentionMenu = forwardRef<MentionMenuHandle, MentionMenuProps>(funct
   const [activeIndex, setActiveIndex] = useState(0);
   // With `manualHighlight`, no row is active until the user moves to one; typing on takes it away again.
   const [idle, setIdle] = useState(manualHighlight);
+  // The keys' active place is the line's Try again instead of a row (see `retryStop`).
+  const [retryActive, setRetryActive] = useState(false);
   const [atEnd, setAtEnd] = useState(true);
   const [recentTick, setRecentTick] = useState(0);
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -744,11 +1085,62 @@ export const MentionMenu = forwardRef<MentionMenuHandle, MentionMenuProps>(funct
 
   const filter = query.trim();
   const searching = filter.length >= MENTION_SEARCH_MIN_CHARS;
-  const preferred = sources.preferred && sources.preferred.length > 0 && top === null ? sources.preferred : null;
+  // A project's chat: its sources are the only roots, and nothing outside them is listed or searched.
+  const scoped = sources.onlyUnder != null;
+  const preferred = !scoped && sources.preferred && sources.preferred.length > 0 && top === null ? sources.preferred : null;
   const sourcesShown = !sources.hidden || (top !== null && top.kind !== 'group');
-  const roots = useHubRoots(sourcesShown && level === null && (preferred === null || top?.kind === 'browse'));
+  const roots = useHubRoots(!scoped && sourcesShown && level === null && (preferred === null || top?.kind === 'browse'));
   const children = useNodeChildren(sourcesShown ? (level?.nodeType ?? '') : '', sourcesShown ? (level?.id ?? '') : '');
-  const search = useMentionSearch(sourcesShown && searching ? filter : '', level);
+  const projectFilesId = scoped && sourcesShown ? (sources.projectFiles ?? null) : null;
+  // Projects keep their collections as apps of the Knowledge Hub.
+  const files = useNodeChildren(projectFilesId ? 'app' : '', projectFilesId ?? '');
+  const scopeRoots: readonly MentionNode[] = scoped && sourcesShown ? (sources.onlyUnder ?? NO_ROOTS) : NO_ROOTS;
+  // Whether each root can be opened is learnt from its place: a refused lookup marks it unavailable.
+  const rootPlaces = useNodePlaces(scopeRoots.map(({ id, nodeType }) => ({ id, nodeType })));
+  const failedRoots = rootPlaces.failed;
+  const readableRoots = scopeRoots.filter((node) => metaCache[node.id]?.ancestorIds !== undefined && !metaCache[node.id]?.unavailable);
+  // A root whose lookup failed is not waited for, also while it is asked again and in a menu opened after it failed:
+  // the group says so and offers to ask again until it loads.
+  const rootsPending = scopeRoots.some(
+    (node) => metaCache[node.id]?.ancestorIds === undefined && !metaCache[node.id]?.unavailable && !rootPlaces.failing.includes(node.id)
+  );
+  // Every project source is searched, placed or not: the server answers nothing under one the user cannot open, so a
+  // lookup that settles never restarts a search. Those already known refused, or whose lookup gave up, are left out
+  // when a search starts. The project's files are searched with them, and asked first. The search keys on the ids, so
+  // a new array each render starts nothing.
+  const searchScopes: SearchScope[] = [
+    ...scopeRoots.map(({ id, nodeType }) => ({ id, nodeType })),
+    ...(projectFilesId ? [{ id: projectFilesId, nodeType: 'app' }] : []),
+  ];
+  const rootLeftOut = useCallback(
+    (id: string) => id !== projectFilesId && (Boolean(useChatStore.getState().collectionMetaCache[id]?.unavailable) || failedRoots.includes(id)),
+    [projectFilesId, failedRoots]
+  );
+  const scopedSearch = useScopedSearch(
+    sourcesShown && searching && scoped && level === null ? filter : '',
+    scoped && level === null ? searchScopes : null,
+    projectFilesId,
+    rootLeftOut
+  );
+  const rootsNotice =
+    scoped && rootPlaces.failing.length > 0
+      ? {
+          text: t('chat.atMenu.projectSourcesFailed', { defaultValue: "Some project sources couldn't be loaded." }),
+          onRetry: () => {
+            // A source the running search left out (its lookup had given up) is searched again once asked again; one the
+            // search already covers is not.
+            const searchAgain = failedRoots.some(scopedSearch.excluded);
+            rootPlaces.retry();
+            if (searchAgain) scopedSearch.retry();
+          },
+        }
+      : undefined;
+  const hubSearch = useMentionSearch(sourcesShown && searching && !(scoped && level === null) ? filter : '', level);
+  const search = scoped && level === null ? scopedSearch : hubSearch;
+  const searchNote =
+    scoped && level === null && scopedSearch.unsearched > 0
+      ? t('chat.atMenu.someSourcesNotSearched', { defaultValue: "Some sources weren't searched. Open a source to search inside it." })
+      : undefined;
 
   const checkable = Boolean(selection && onSelectionChange);
   // A tick in Browse all sources, or anywhere opened from it, says so.
@@ -807,7 +1199,52 @@ export const MentionMenu = forwardRef<MentionMenuHandle, MentionMenuProps>(funct
       subType: item.subType,
       isPlaceholder: item.isPlaceholder,
     }));
-  const searchItems = search.items.map((item) => sourceItem(searchRow(item, metaCache)));
+  const scopeRootRows: Row[] = readableRoots.map((node) => {
+    const meta = metaCache[node.id];
+    return {
+      node: {
+        id: node.id,
+        name: meta?.name || node.name,
+        nodeType: node.nodeType,
+        connector: node.connector || meta?.connector || '',
+        hasChildren: node.nodeType !== 'record',
+        ancestorIds: meta?.ancestorIds ?? [],
+        extension: node.extension ?? meta?.extension,
+        mimeType: node.mimeType ?? meta?.mimeType,
+      },
+    };
+  });
+  const scopeRootItems = scopeRootRows.map(sourceItem);
+  const fileRows: Row[] = (projectFilesId && files.loadedFor === projectFilesId ? files.items : [])
+    .filter((item) => item.name)
+    .map((item) => ({
+      node: {
+        id: item.id,
+        name: item.name,
+        nodeType: item.nodeType,
+        connector: item.connector || 'KB',
+        hasChildren: item.hasChildren,
+        ancestorIds: [projectFilesId ?? ''],
+        mimeType: item.mimeType,
+        extension: item.extension,
+      },
+      subType: item.subType,
+      isPlaceholder: item.isPlaceholder,
+    }));
+  const filesStatus: MentionGroupStatus =
+    projectFilesId && (files.loadedFor === projectFilesId || files.status === 'error') ? files.status : 'loading';
+  const projectFilesLabel = t('chat.atMenu.projectFiles', { defaultValue: 'Project files' });
+  const remoteSearchItems = search.items.map((item) =>
+    sourceItem(searchRow(item, metaCache, projectFilesId ? { id: projectFilesId, label: projectFilesLabel } : null))
+  );
+  // A root's own name: the search under it returns what it holds, not the root.
+  const searchItems =
+    scoped && level === null
+      ? [
+          ...filterMentionItems(scopeRootItems, filter),
+          ...remoteSearchItems.filter((item) => !readableRoots.some((node) => `source:${node.id}` === item.key)),
+        ]
+      : remoteSearchItems;
   const rootItems = roots.items.filter((root) => root.name);
   const appItems = rootItems.filter((root) => !isCollectionRoot(root)).map((root) => sourceItem(rootRow(root)));
   const collectionItems = rootItems.filter(isCollectionRoot).map((root) => sourceItem(rootRow(root)));
@@ -822,6 +1259,8 @@ export const MentionMenu = forwardRef<MentionMenuHandle, MentionMenuProps>(funct
     onRetry: search.retry,
     hasMore: Boolean(search.nextCursor),
     loadMore: search.loadMore,
+    notice: scoped && level === null ? rootsNotice : undefined,
+    note: searchNote,
   });
 
   // The Sources group as the groups show it: a few rows, and the way to every source.
@@ -829,7 +1268,8 @@ export const MentionMenu = forwardRef<MentionMenuHandle, MentionMenuProps>(funct
   if (sources.hidden) {
     sourceGroups = [];
   } else if (searching) {
-    sourceGroups = [searchGroup(MENTION_SEARCH_GROUP_ROWS)];
+    // The note under the label takes a row's room, so "N more" still shows above the fold on a phone.
+    sourceGroups = [searchGroup(searchNote ? MENTION_SEARCH_GROUP_ROWS - 1 : MENTION_SEARCH_GROUP_ROWS)];
   } else if (parentLevel) {
     sourceGroups = [
       {
@@ -842,6 +1282,31 @@ export const MentionMenu = forwardRef<MentionMenuHandle, MentionMenuProps>(funct
         noMore: true,
       },
       { key: 'browse', items: [], limit: 0, status: 'ready', browse },
+    ];
+  } else if (scoped) {
+    sourceGroups = [
+      {
+        key: 'sources',
+        label: sourcesLabel,
+        items: filterMentionItems(scopeRootItems, filter),
+        limit: MENTION_SOURCE_ROWS,
+        status: readableRoots.length === 0 && rootsPending ? 'loading' : 'ready',
+        notice: rootsNotice,
+      },
+      ...(projectFilesId
+        ? [
+            {
+              key: 'projectFiles',
+              label: projectFilesLabel,
+              items: filterMentionItems(fileRows.map(sourceItem), filter),
+              limit: MENTION_SOURCE_ROWS,
+              status: filesStatus,
+              onRetry: files.retry,
+              hasMore: Boolean(files.nextCursor),
+              loadMore: files.loadMore,
+            },
+          ]
+        : []),
     ];
   } else if (preferred) {
     const rows = preferred.map((node) => sourceItem({ node: { ...node, ancestorIds: [], hasChildren: false } }));
@@ -934,12 +1399,24 @@ export const MentionMenu = forwardRef<MentionMenuHandle, MentionMenuProps>(funct
 
   useEffect(() => {
     setActiveIndex(0);
+    setRetryActive(false);
     listRef.current?.scrollTo?.({ top: 0 });
   }, [viewKey]);
 
-  const { fromPointer } = useActiveOptionInView(listRef, '[data-mention-active]', idle ? undefined : clampedIndex);
+  // The "couldn't be loaded" line's Try again is a place of the keys, as the rows are, so it is reached without the
+  // pointer: above the first row and past the last (it shows above them), or alone when no row shows. The composer
+  // keeps the focus, so Tab and Enter still pick a row; on Try again, Enter, Space or Tab press it.
+  const retryNotice = sections.find((section) => section.group.notice?.onRetry)?.group.notice;
+  const retryStop = retryNotice?.onRetry;
+  const onRetryStop = retryActive && retryStop !== undefined;
+  const retryId = `${listId}-retry`;
+  useEffect(() => {
+    if (!retryStop) setRetryActive(false);
+  }, [retryStop]);
 
-  const activeId = rows.length > 0 && !idle ? `${listId}-${clampedIndex}` : undefined;
+  const { fromPointer } = useActiveOptionInView(listRef, '[data-mention-active]', idle || onRetryStop ? undefined : clampedIndex);
+
+  const activeId = onRetryStop ? retryId : rows.length > 0 && !idle ? `${listId}-${clampedIndex}` : undefined;
   useEffect(() => {
     onActiveChange(activeId);
   }, [activeId, onActiveChange]);
@@ -1044,17 +1521,57 @@ export const MentionMenu = forwardRef<MentionMenuHandle, MentionMenuProps>(funct
         // Selection, word and line moves, and IME input belong to the text.
         if (composing || (event.altKey && !ticking) || event.ctrlKey || event.metaKey) return false;
         if (event.shiftKey && event.key !== 'Enter') return false;
+        if (onRetryStop) {
+          switch (event.key) {
+            case 'Enter':
+            case 'Tab':
+            case ' ':
+              event.preventDefault();
+              retryStop();
+              return true;
+            case 'ArrowDown':
+            case 'ArrowUp':
+              event.preventDefault();
+              if (rows.length > 0) {
+                setRetryActive(false);
+                setIdle(false);
+                setActiveIndex(event.key === 'ArrowDown' ? 0 : rows.length - 1);
+              }
+              return true;
+            default:
+              setRetryActive(false);
+              return false;
+          }
+        }
         switch (event.key) {
           case 'ArrowDown':
-            if (rows.length === 0) return false;
+            if (rows.length === 0) {
+              if (!retryStop) return false;
+              event.preventDefault();
+              setRetryActive(true);
+              return true;
+            }
             event.preventDefault();
+            if (retryStop && !idle && clampedIndex === rows.length - 1 && !hasMore) {
+              setRetryActive(true);
+              return true;
+            }
             setIdle(false);
             setActiveIndex(idle ? 0 : (clampedIndex + 1) % rows.length);
             if (clampedIndex + 1 >= rows.length - 1 && hasMore) loadMore();
             return true;
           case 'ArrowUp':
-            if (rows.length === 0) return false;
+            if (rows.length === 0) {
+              if (!retryStop) return false;
+              event.preventDefault();
+              setRetryActive(true);
+              return true;
+            }
             event.preventDefault();
+            if (retryStop && !idle && clampedIndex === 0) {
+              setRetryActive(true);
+              return true;
+            }
             setIdle(false);
             setActiveIndex(idle ? rows.length - 1 : (clampedIndex - 1 + rows.length) % rows.length);
             return true;
@@ -1086,7 +1603,13 @@ export const MentionMenu = forwardRef<MentionMenuHandle, MentionMenuProps>(funct
               else activate(row);
               return true;
             }
-            // Nothing to pick, even while a search still runs: the key does what it does in the text (Enter sends).
+            // Nothing to pick: Tab goes to Try again when the line shows one, as the arrows do, and keeps the menu open.
+            if (event.key === 'Tab' && retryStop) {
+              event.preventDefault();
+              setRetryActive(true);
+              return true;
+            }
+            // Otherwise, even while a search still runs, the key does what it does in the text (Enter sends).
             return false;
           }
           default:
@@ -1094,7 +1617,7 @@ export const MentionMenu = forwardRef<MentionMenuHandle, MentionMenuProps>(funct
         }
       },
     }),
-    [rows, clampedIndex, idle, hasMore, loadMore, open, back, stack.length, query, sections, searching, activate, checkable]
+    [rows, clampedIndex, idle, hasMore, loadMore, open, back, stack.length, query, sections, searching, activate, checkable, onRetryStop, retryStop]
   );
 
   const empty =
@@ -1103,7 +1626,8 @@ export const MentionMenu = forwardRef<MentionMenuHandle, MentionMenuProps>(funct
       : opened
         ? t('chat.treeEmpty')
         : t('chat.noCollectionsAvailable');
-  const nothingShown = rows.length === 0 && !loading && !sections.some((section) => section.group.status === 'error');
+  const nothingShown =
+    rows.length === 0 && !loading && !sections.some((section) => section.group.status === 'error' || section.group.notice || section.group.note);
   const showShortHint = nothingShown && !searching && filter.length > 0;
   const drilled = top !== null;
   const boxHeight = drilled ? Math.min(DRILLED_HEIGHT, maxHeight) : undefined;
@@ -1116,6 +1640,10 @@ export const MentionMenu = forwardRef<MentionMenuHandle, MentionMenuProps>(funct
         : null
       : footer;
   const backLabel = t('chat.mentionBack', { defaultValue: 'Back' });
+  // A group's "couldn't be loaded" line goes under its label when the group comes first; below other groups it would
+  // sit past the fold, so it shows above the list instead.
+  const pinnedNotice = nothingShown ? undefined : sections.find((section, i) => i > 0 && section.group.notice)?.group.notice;
+  const retrySize = isMobile ? ROW_HEIGHT_PHONE : undefined;
   let rowIndex = 0;
 
   return (
@@ -1157,6 +1685,16 @@ export const MentionMenu = forwardRef<MentionMenuHandle, MentionMenuProps>(funct
           </Text>
         </Flex>
       ) : null}
+      {pinnedNotice ? (
+        <GroupNotice
+          text={pinnedNotice.text}
+          onRetry={pinnedNotice.onRetry}
+          retrySize={retrySize}
+          pinned
+          retryId={pinnedNotice === retryNotice ? retryId : undefined}
+          retryActive={pinnedNotice === retryNotice && onRetryStop}
+        />
+      ) : null}
       <Box
         ref={listRef}
         id={listId}
@@ -1180,7 +1718,7 @@ export const MentionMenu = forwardRef<MentionMenuHandle, MentionMenuProps>(funct
         ) : nothingShown ? (
           <Note>{empty}</Note>
         ) : (
-          sections.map((section) => {
+          sections.map((section, sectionIndex) => {
             const { group } = section;
             const labelId = `${listId}-g-${group.key}`;
             const label = drilled ? undefined : group.label;
@@ -1197,6 +1735,17 @@ export const MentionMenu = forwardRef<MentionMenuHandle, MentionMenuProps>(funct
                     {label}
                   </SectionLabel>
                 ) : null}
+                {/* Under the label, so they show without scrolling: below "N more" they sat past the menu's fold. */}
+                {group.notice && sectionIndex === 0 ? (
+                  <GroupNotice
+                    text={group.notice.text}
+                    onRetry={group.notice.onRetry}
+                    retrySize={retrySize}
+                    retryId={group.notice === retryNotice ? retryId : undefined}
+                    retryActive={group.notice === retryNotice && onRetryStop}
+                  />
+                ) : null}
+                {group.note ? <GroupNote>{group.note}</GroupNote> : null}
                 {section.rows.length === 0 && group.status === 'loading' ? (
                   <Box style={{ padding: '4px 10px' }} data-testid={`mention-group-loading-${group.key}`}>
                     <TreeLoadShimmer />
@@ -1205,17 +1754,18 @@ export const MentionMenu = forwardRef<MentionMenuHandle, MentionMenuProps>(funct
                   <Note tone="error" action={group.onRetry ? <RetryButton onClick={group.onRetry} /> : null}>
                     {searching ? t('chat.treeSearchFailed') : t('chat.treeLoadFailed')}
                   </Note>
-                ) : section.rows.length === 0 && drilled ? (
+                ) : section.rows.length === 0 && (group.notice ? searching : drilled || Boolean(group.note)) ? (
                   <Note>{empty}</Note>
                 ) : (
                   section.rows.map((row) => {
                     const index = rowIndex++;
                     const id = `${listId}-${index}`;
-                    const active = index === clampedIndex && !idle;
+                    const active = index === clampedIndex && !idle && !onRetryStop;
                     const hover = () => {
-                      if (index === clampedIndex && !idle) return;
+                      if (active) return;
                       fromPointer();
                       setIdle(false);
+                      setRetryActive(false);
                       setActiveIndex(index);
                     };
                     if (row.type === 'more') {
@@ -1257,6 +1807,7 @@ export const MentionMenu = forwardRef<MentionMenuHandle, MentionMenuProps>(funct
                             />
                           ) : undefined
                         }
+                        checked={source && selection && onSelectionChange ? ariaCheckedOf(selection, source.node, metaCache) : undefined}
                       />
                     );
                   })

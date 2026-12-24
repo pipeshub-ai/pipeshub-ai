@@ -91,10 +91,7 @@ export interface SearchSharing {
   sharedWith: Array<{ userId: string; accessLevel: 'read' | 'write' }>;
 }
 
-/**
- * Methods that change a search return the row as it was BEFORE the change
- * (today's `findByIdAndUpdate` without `new`); the callers' responses rely on that.
- */
+/** Methods that change a search return the row as it is after the change: what the callers' responses report. */
 export interface SemanticSearchRepository {
   /** Saves the hits (one ordered insert), then the search pointing at them. */
   create(input: NewSemanticSearch, tx?: Tx): Promise<SemanticSearchDto>;
@@ -134,8 +131,7 @@ export interface SemanticSearchRepository {
   /**
    * Replaces the recipients of a search after some were removed. When none
    * remain the search stops being shared and loses its link; otherwise
-   * the sharing flag and the link stay. Unlike the other changes it returns the
-   * row AFTER the change, which is what the unshare response reports.
+   * the sharing flag and the link stay.
    */
   unshare(
     id: string,
