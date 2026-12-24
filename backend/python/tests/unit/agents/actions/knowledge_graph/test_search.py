@@ -993,7 +993,9 @@ class TestSearchThatDidNotCoverEverything:
         """The search page was complete, but storage failed while its records were read for the answer: the model's
         tool result says the results are incomplete, so the answer cannot claim completeness."""
         from app.modules.retrieval import degraded_notice
-        from app.modules.retrieval.retrieval_service import SEARCH_STORAGE_UNAVAILABLE_MESSAGE
+        from app.modules.retrieval.retrieval_service import (
+            SEARCH_STORAGE_UNAVAILABLE_MESSAGE,
+        )
 
         loaded = _flatten_into({"vr1": {"id": "r1"}}, [{"virtual_record_id": "vr1", "block_index": 0}])
 

@@ -71,8 +71,8 @@ from app.modules.agents.qna.chat_state import (
     remember_record_ids,
     remember_shown_results,
 )
-from app.modules.retrieval.allowed_scope import ScopeFlights
 from app.modules.retrieval import degraded_notice
+from app.modules.retrieval.allowed_scope import ScopeFlights
 from app.modules.retrieval.context.builder import KnowledgeContextBuilder
 from app.modules.retrieval.context.ordering import relevance_ordered_context
 from app.modules.retrieval.context.ranking import code_first

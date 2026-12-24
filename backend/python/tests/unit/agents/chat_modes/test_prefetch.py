@@ -406,7 +406,9 @@ class TestStorageFailures:
     async def test_a_search_storage_could_read_nothing_of_is_a_failure_notice(self) -> None:
         """``storage_unavailable`` (503) is a failed search: the model is told the search did not complete, never that
         nothing matched. Fails if the status leaves prefetch's list of failed searches."""
-        from app.modules.retrieval.retrieval_service import SEARCH_STORAGE_OUTAGE_MESSAGE
+        from app.modules.retrieval.retrieval_service import (
+            SEARCH_STORAGE_OUTAGE_MESSAGE,
+        )
 
         retrieval_service = AsyncMock()
         retrieval_service.search_with_filters.return_value = {
@@ -421,7 +423,9 @@ class TestStorageFailures:
 
     async def test_a_record_storage_could_not_read_while_the_context_was_built_marks_the_results_incomplete(self) -> None:
         from app.modules.retrieval import degraded_notice
-        from app.modules.retrieval.retrieval_service import SEARCH_STORAGE_UNAVAILABLE_MESSAGE
+        from app.modules.retrieval.retrieval_service import (
+            SEARCH_STORAGE_UNAVAILABLE_MESSAGE,
+        )
 
         retrieval_service = AsyncMock()
         retrieval_service.search_with_filters.return_value = {

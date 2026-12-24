@@ -1276,7 +1276,7 @@ class TestSearchWithFilters:
         kwargs = mock_graph_provider.get_accessible_virtual_record_ids.await_args.kwargs
         assert kwargs.get("raise_on_error") is True
 
-    def test_the_gateway_lets_the_storage_outage_message_through(self):
+    def test_the_gateway_lets_the_storage_outage_message_through(self) -> None:
         """A full storage outage answers 503 with a sentence written for the reader. Node repeats it only when its
         allowlist holds it word for word; without it the caller is told something generic and the outage is lost."""
         gateway = Path(__file__).resolve().parents[6] / "backend/nodejs/apps/src/libs/errors/reader-friendly.ts"
