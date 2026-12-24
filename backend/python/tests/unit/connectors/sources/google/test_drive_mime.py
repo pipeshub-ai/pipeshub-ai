@@ -96,3 +96,12 @@ def test_an_indexed_google_doc_is_unchanged_until_its_version_moves() -> None:
 
     assert drive_content_changed(IndexedDoc(), {"version": "7"}) is False
     assert drive_content_changed(IndexedDoc(), {"version": "8"}) is True
+
+
+def test_an_empty_file_with_no_stored_checksum_is_unchanged_until_its_revision_moves() -> None:
+    class IndexedEmptyFile:
+        external_revision_id = "rev-1"
+        md5_hash = None
+
+    assert drive_content_changed(IndexedEmptyFile(), {"headRevisionId": "rev-1", "md5Checksum": "aaa"}) is False
+    assert drive_content_changed(IndexedEmptyFile(), {"headRevisionId": "rev-2", "md5Checksum": "aaa"}) is True
