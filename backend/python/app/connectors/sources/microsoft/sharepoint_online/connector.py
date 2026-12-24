@@ -4832,6 +4832,18 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 PERMISSION_MODEL_SYNC_POINT_KEY, sync_point_data={"version": 0}
             )
         if missing:
+            # Saved before the notice: a stop, a crash or a store failure while it goes out still leaves the permission
+            # recorded as missing, so a later grant reads as a change. Told only once the notice was SENT.
+            try:
+                await self.drive_delta_sync_point.update_sync_point(
+                    GRAPH_PERMISSION_SYNC_POINT_KEY, sync_point_data={"missing": True, "told": False}
+                )
+            except Exception:
+                # Not recorded: a grant before the next run would not read as a change, so that run reads every item.
+                await self.drive_delta_sync_point.update_sync_point(
+                    PERMISSION_MODEL_SYNC_POINT_KEY, sync_point_data={"version": 0}
+                )
+                raise
             # A supported setup for a read-only app: the admin is told how changes are kept, not alerted.
             interval = permission_rescan_interval_text()
             self.logger.info(f"The app has no Microsoft Graph {GRAPH_PERMISSION}; permissions are re-read every {interval}")
@@ -4851,11 +4863,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 suppress_repeats=False,
             )
             if outcome is not NotificationOutcome.SENT:
-                # The next run tells the admin again.
-                await self.drive_delta_sync_point.update_sync_point(
-                    GRAPH_PERMISSION_SYNC_POINT_KEY, sync_point_data={"missing": True, "told": False}
-                )
-                return missing
+                return missing  # kept as not told: the next run tells the admin again
         await self.drive_delta_sync_point.update_sync_point(
             GRAPH_PERMISSION_SYNC_POINT_KEY, sync_point_data={"missing": missing, "told": True}
         )

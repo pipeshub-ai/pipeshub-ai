@@ -710,6 +710,55 @@ class TestPermissionRescan:
 
         assert await connector._full_read_due(graph_missing=False) is True
 
+    @pytest.mark.parametrize("before", ["none", "granted-before"])
+    async def test_a_run_stopped_during_the_notice_then_a_grant_still_reads_everything_once(self, before: str) -> None:
+        """The run is cancelled (a stop, a run timeout) while the notice waits for the broker: the permission is already
+        recorded as missing, so a grant before the next run still reads as a change."""
+        connector = self._connector(10)
+        connector.logger = MagicMock()
+        connector.created_by = "admin"
+        connector.credential = _credential(GRANTED)
+        if before == "granted-before":
+            assert await connector._report_missing_graph_permission() is False
+        await connector._record_permissions_confirmed(1, full_read=True)
+        connector.credential = _credential(NOT_GRANTED)
+        connector.notify_and_wait = AsyncMock(side_effect=asyncio.CancelledError())
+        with pytest.raises(asyncio.CancelledError):
+            await connector._report_missing_graph_permission()
+
+        connector.credential = _credential(GRANTED)
+        assert await connector._report_missing_graph_permission() is False
+
+        assert await connector._full_read_due(graph_missing=False) is True
+
+    async def test_a_missing_permission_that_cannot_be_recorded_reads_everything_next_run(self) -> None:
+        """The marker cannot be saved (the store refuses that write): no notice goes out, and the next run reads every
+        item, so a grant before it cannot leave a sharing change unread."""
+        connector = self._connector(10)
+        connector.logger = MagicMock()
+        connector.created_by = "admin"
+        connector.credential = _credential(NOT_GRANTED)
+        await connector._record_permissions_confirmed(1, full_read=True)
+        store = connector.drive_delta_sync_point
+        real = store.update_sync_point
+
+        async def refuse_the_marker(key: str, sync_point_data: dict) -> None:
+            if key == GRAPH_PERMISSION_SYNC_POINT_KEY:
+                raise RuntimeError("store down")
+            await real(key, sync_point_data)
+
+        store.update_sync_point = refuse_the_marker
+        connector.notify_and_wait = AsyncMock(return_value=NotificationOutcome.FAILED)
+        with pytest.raises(RuntimeError):
+            await connector._report_missing_graph_permission()  # run_sync takes it as "not told"
+        connector.notify_and_wait.assert_not_awaited()
+        store.update_sync_point = real
+
+        connector.credential = _credential(GRANTED)
+        assert await connector._report_missing_graph_permission() is False
+
+        assert await connector._full_read_due(graph_missing=False) is True
+
     async def test_a_permission_granted_all_along_reads_nothing_again(self) -> None:
         connector = self._connector(10)
         connector.credential = _credential(GRANTED)
