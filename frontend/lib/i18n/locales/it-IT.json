@@ -5282,6 +5282,7 @@
           "found": "Trovati",
           "changed": "Nuovi o modificati",
           "unchanged": "Invariati",
+          "removed": "Rimossi",
           "filtered": "Esclusi dai filtri",
           "failed": "Non indicizzabili"
         },
@@ -5344,7 +5345,8 @@
           "full": "Sincronizzazione completa",
           "quick": "Sincronizzazione",
           "line": "{{kind}} · {{trigger}} · {{time}}",
-          "counts": "{{found, number}} trovati · {{changed, number}} nuovi o modificati"
+          "counts": "{{found, number}} trovati · {{changed, number}} nuovi o modificati",
+          "removed": "{{removed, number}} rimossi"
         },
         "trigger": {
           "manual": "avviata manualmente",

@@ -9,6 +9,7 @@ from logging import Logger
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from app.config.constants.arangodb import (
+    FOLDER_MIME_TYPES,
     CollectionNames,
     Connectors,
     OriginTypes,
@@ -1030,6 +1031,18 @@ def restore_items(
     return items, reclaims
 
 
+def counted_in_stats(record: dict[str, Any]) -> bool:
+    """Whether the connector's record counts take in this stored record: the filter of ``get_connector_stats``.
+
+    The delete methods say it of every record they remove, so a sync can count what left those counts. A removal
+    also reaches folders, internal records (a table's columns) and records already in the trash, which the counts
+    never held."""
+    return not (
+        record.get("isInternal") or record.get("isPlaceholder") or record.get("isDeleted")
+        or (record.get("mimeType") or "") in FOLDER_MIME_TYPES
+    )
+
+
 def empty_soft_delete_result(batch_id: str) -> dict[str, Any]:
     return soft_delete_result([], [], [], batch_id)
 
@@ -1052,7 +1065,8 @@ def soft_delete_result(
     return {
         "success": True,
         "soft_deleted_records": [
-            {"record_id": m["id"], "name": m.get("name") or "Unknown", "virtual_record_id": m.get("vrid")}
+            {"record_id": m["id"], "name": m.get("name") or "Unknown", "virtual_record_id": m.get("vrid"),
+             "counted": counted_in_stats(m)}
             for m in marked
         ],
         "failed_records": failed,
