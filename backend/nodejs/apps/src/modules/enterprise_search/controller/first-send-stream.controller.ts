@@ -37,6 +37,7 @@ import { buildAiChatRequest, ChatTarget } from '../utils/ai-chat-payload';
 import { userFacingChatError } from '../utils/chat-error-messages';
 import { emitTurnStarted } from '../utils/compare-turn';
 import { createFirstTurn } from '../utils/first-turn';
+import { requireUsableAgent } from '../utils/agent-turn-access';
 import {
   aiRequestBody,
   FollowUpBody,
@@ -102,6 +103,14 @@ export const firstSendStream = (
       kind === 'agent'
         ? { kind: 'agent', agentKey: agentKey as string }
         : { kind: 'assistant' };
+    // Before anything is stored: an agent the caller cannot run gets no conversation.
+    await requireUsableAgent(
+      req,
+      target,
+      { userId: String(userId), orgId: String(orgId) },
+      appConfig,
+      deps.agentAccess,
+    );
 
     // The heartbeat and the client's close can fire before the pump exists, so they reach it through this holder.
     const live: { pump?: TurnStreamPump; lost: boolean } = { lost: false };

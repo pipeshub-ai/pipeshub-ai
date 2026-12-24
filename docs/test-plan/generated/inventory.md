@@ -1722,6 +1722,8 @@ Globs in the component map that match nothing. A test glob here names a planned 
 
 ### MEM Governed memory
 
+- `backend/nodejs/apps/tests/modules/agent-harness/chat-records.boundary.test.ts` unit
+- `backend/nodejs/apps/tests/modules/agent-harness/chat-records.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/mem04-forget-route-limits.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/memory-admission.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/memory-check-unavailable.test.ts` unit
@@ -3076,6 +3078,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/agent_loop_lib/hooks/middleware/builtin/test_skill_preloading.py` unit
 - `backend/python/tests/unit/agent_loop_lib/hooks/middleware/builtin/test_supervisor_gate.py` unit
 - `backend/python/tests/unit/agent_loop_lib/hooks/middleware/builtin/test_tool_preloading.py` unit
+- `backend/python/tests/unit/agent_loop_lib/hooks/middleware/builtin/test_tool_preloading_rendered_pointers.py` unit
 - `backend/python/tests/unit/agent_loop_lib/hooks/middleware/builtin/test_tool_result_clearing.py` unit
 - `backend/python/tests/unit/agent_loop_lib/hooks/middleware/builtin/test_turn_guards.py` unit
 - `backend/python/tests/unit/agent_loop_lib/hooks/middleware/test_pipeline_errors.py` unit
@@ -3935,6 +3938,10 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/api/routes/test_record_access_reader.py` unit
 - `backend/python/tests/unit/api/routes/test_record_access_route.py` unit
 - `backend/python/tests/unit/api/routes/test_record_block_position.py` unit
+- `backend/python/tests/unit/api/routes/test_record_rows_controls.py` unit
+- `backend/python/tests/unit/api/routes/test_record_rows_cursor.py` unit
+- `backend/python/tests/unit/api/routes/test_record_rows_oracle.py` unit
+- `backend/python/tests/unit/api/routes/test_record_rows_route.py` unit
 - `backend/python/tests/unit/api/routes/test_records_read.py` unit
 - `backend/python/tests/unit/api/routes/test_retrieve.py` unit
 - `backend/python/tests/unit/api/routes/test_review_s5_probes.py` unit
@@ -3949,6 +3956,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/api/routes/test_search_people_hidden_counts.py` unit
 - `backend/python/tests/unit/api/routes/test_search_people_members.py` unit
 - `backend/python/tests/unit/api/routes/test_search_people_recent.py` unit
+- `backend/python/tests/unit/api/routes/test_search_rerank.py` unit
 - `backend/python/tests/unit/api/routes/test_search_same_answer.py` unit
 - `backend/python/tests/unit/api/routes/test_search_timeline.py` unit
 - `backend/python/tests/unit/api/routes/test_search_unindexed_matches.py` unit
@@ -5419,6 +5427,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `deployment/helm/tests/purge_bucket_test.sh` deployment
 - `deployment/helm/tests/test_app_drain.py` deployment
 - `deployment/helm/tests/test_app_probes.py` deployment
+- `deployment/helm/tests/test_app_rollout.py` deployment
 - `deployment/helm/tests/test_arango_memory.py` deployment
 - `deployment/helm/tests/test_broker_defaults.py` deployment
 - `deployment/helm/tests/test_check_values_refs.py` deployment
@@ -5449,9 +5458,12 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `deployment/helm/tests/test_qdrant_seccomp_oci.py` deployment
 - `deployment/helm/tests/test_qdrant_vector_storage.py` deployment
 - `deployment/helm/tests/test_replica_range.py` deployment
+- `deployment/helm/tests/test_rollout_availability.py` deployment
+- `deployment/helm/tests/test_rollout_gap.py` deployment
 - `deployment/helm/tests/test_secret_key_ring.py` deployment
 - `deployment/helm/tests/test_security_profile.py` deployment
 - `deployment/helm/tests/test_store_auth.py` deployment
+- `deployment/helm/tests/test_store_readonly_root.py` deployment
 - `integration-tests/harness/e2e/test_assist1_assistant_agent.py` fault
 - `integration-tests/harness/e2e/test_knowledge_e2e.py` fault `mcp_hub`
 - `integration-tests/harness/e2e/test_mcp_changes.py` fault `mcp_hub,slow`

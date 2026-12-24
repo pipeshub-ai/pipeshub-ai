@@ -55,6 +55,7 @@ PLATFORM_FLAG_DEFAULTS: dict[str, bool] = {
     CONFIG.ENABLE_API_TOOLSETS: False,
     CONFIG.ENABLE_CLASSIFY_ON_FIRST_USE: False,
     CONFIG.ENABLE_ARTIFACT_WRITE: False,
+    CONFIG.ENABLE_SEARCH_RERANK: False,
 }
 
 # Flags read here that the Labs page does not list (set in the platform settings directly), so Node's registry
@@ -705,6 +706,16 @@ async def is_kh_scope_listing_enabled(config_service: Optional["ConfigurationSer
     if config_service is None:
         return False
     return await read_platform_feature_flag(CONFIG.ENABLE_KH_SCOPE_LISTING, config_service, use_cache=True)
+
+
+async def is_search_rerank_enabled(config_service: ConfigurationService | None = None) -> bool:
+    """Whether chat and agent searches outside a Private mode rerank with the deployment's
+    rerank service (``ENABLE_SEARCH_RERANK``). Read on every such search, through the config
+    cache; a save in Labs invalidates it everywhere. Defaults to DISABLED, and settings that
+    cannot be read answer disabled too: nothing is sent."""
+    if config_service is None:
+        return False
+    return await read_platform_feature_flag(CONFIG.ENABLE_SEARCH_RERANK, config_service, use_cache=True)
 
 
 PARSE_NOW_DEFAULT_WAIT_SECONDS = 55

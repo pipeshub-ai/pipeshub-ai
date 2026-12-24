@@ -8221,6 +8221,16 @@
    "unmatchedSourceGlobs": [],
    "testFiles": [
     {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/chat-records.boundary.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/chat-records.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/mem04-forget-route-limits.test.ts",
      "level": "unit",
      "markers": []
@@ -15222,6 +15232,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/agent_loop_lib/hooks/middleware/builtin/test_tool_preloading_rendered_pointers.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/agent_loop_lib/hooks/middleware/builtin/test_tool_result_clearing.py",
      "level": "unit",
      "markers": []
@@ -19526,6 +19541,26 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/api/routes/test_record_rows_controls.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/api/routes/test_record_rows_cursor.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/api/routes/test_record_rows_oracle.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/api/routes/test_record_rows_route.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/api/routes/test_records_read.py",
      "level": "unit",
      "markers": []
@@ -19592,6 +19627,11 @@
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_search_people_recent.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/api/routes/test_search_rerank.py",
      "level": "unit",
      "markers": []
     },
@@ -26950,6 +26990,11 @@
      "markers": []
     },
     {
+     "path": "deployment/helm/tests/test_app_rollout.py",
+     "level": "deployment",
+     "markers": []
+    },
+    {
      "path": "deployment/helm/tests/test_arango_memory.py",
      "level": "deployment",
      "markers": []
@@ -27100,6 +27145,16 @@
      "markers": []
     },
     {
+     "path": "deployment/helm/tests/test_rollout_availability.py",
+     "level": "deployment",
+     "markers": []
+    },
+    {
+     "path": "deployment/helm/tests/test_rollout_gap.py",
+     "level": "deployment",
+     "markers": []
+    },
+    {
      "path": "deployment/helm/tests/test_secret_key_ring.py",
      "level": "deployment",
      "markers": []
@@ -27111,6 +27166,11 @@
     },
     {
      "path": "deployment/helm/tests/test_store_auth.py",
+     "level": "deployment",
+     "markers": []
+    },
+    {
+     "path": "deployment/helm/tests/test_store_readonly_root.py",
      "level": "deployment",
      "markers": []
     },
