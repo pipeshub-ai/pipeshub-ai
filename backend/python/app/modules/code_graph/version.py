@@ -5,7 +5,9 @@ Three versions, because the kinds of change cost differently:
 - PARSER_VERSION: what parsing and projection put in blocks and blobs (a new
   fact, a renamed symbol, a new field). Blocks carry it as ``parserVersion``
   and blobs as ``code_facts_version``; blocks of another version are
-  re-indexed by the upgrade backfill.
+  re-indexed by the upgrade backfill. A change to one language's parse bumps
+  that language in LANGUAGE_PARSER_VERSIONS instead, so only its blocks go
+  stale: a block's version is ``parser_version_for(its language)``.
 - EDGE_RULES_VERSION: how stored facts resolve to edges. A repo whose last
   full edge build ran under another one gets a full edge rebuild from its
   stored blocks and blobs -- no re-index, no LLM.
@@ -18,7 +20,8 @@ plain strings compared for equality, so nothing old fails to load.
 """
 from __future__ import annotations
 
-__all__ = ["EDGE_RULES_VERSION", "EMBED_UNITS_VERSION", "PARSER_VERSION"]
+__all__ = ["EDGE_RULES_VERSION", "EMBED_UNITS_VERSION", "LANGUAGE_PARSER_VERSIONS", "PARSER_VERSION",
+           "parse_version", "parser_version_for"]
 
 # 2026.10.17: owner-qualified Go/C++ methods, name-matched calls for more
 # languages, JSX/require/decorator/annotation facts, nameFolded.
@@ -51,6 +54,25 @@ __all__ = ["EDGE_RULES_VERSION", "EMBED_UNITS_VERSION", "PARSER_VERSION"]
 # A chained receiver (`self.engine.power`) is typed as a call on it is; a property decorator imported under an
 # alias (`cached_property as fcp`) makes an accessor.
 PARSER_VERSION = "2026.12.13"
+
+# One language's own parser version, keyed by its lang_config name: a date like PARSER_VERSION, since readers
+# compare stamps as three integers (symbol_index._version). A language's effective version is the later of this
+# and PARSER_VERSION, so a global bump still re-stamps every language and an old entry is simply outgrown.
+# test_parser_versions.py pins each language's config and handler modules to its version.
+# ruby 2026.12.24: `class A < Base` and `class A < M::Base` are INHERITS facts.
+LANGUAGE_PARSER_VERSIONS: dict[str, str] = {"ruby": "2026.12.24"}
+
+
+def parse_version(value: str) -> tuple[int, int, int]:
+    """A version as its three integers; anything else raises ValueError."""
+    year, month, day = (int(part) for part in value.split("."))
+    return year, month, day
+
+
+def parser_version_for(language: str | None) -> str:
+    """The parser version a block or blob of ``language`` is stamped with."""
+    own = LANGUAGE_PARSER_VERSIONS.get(language or "")
+    return own if own and parse_version(own) > parse_version(PARSER_VERSION) else PARSER_VERSION
 
 # 2026.10.20: EXTENDS merged into INHERITS (an interface extending one stays
 # INHERITS); the full rebuild this forces replaces stored EXTENDS edges.

@@ -24,7 +24,7 @@ from app.config.constants.arangodb import CollectionNames, RecordRelations
 from app.modules.code_graph.family_rules import rules_for
 from app.modules.code_graph.guards import lang_family
 from app.modules.code_graph.module_refs import includes_changed_ref, module_ref
-from app.modules.code_graph.version import PARSER_VERSION
+from app.modules.code_graph.version import parser_version_for
 from app.modules.parsers.code_parser.languages.csharp import GLOBAL_USING
 from app.modules.parsers.code_parser.models import (
     DECLARATION,
@@ -158,7 +158,7 @@ def serialize_block_for_graph(
         # which the backfill uses.
         "nameFolded": item.name.lower() if item.name else None,
         # The parser and projection this block was made by (O-10).
-        "parserVersion": PARSER_VERSION,
+        "parserVersion": parser_version_for((meta.language or ctx.language) if meta else ctx.language),
         "index": item.index,
         "isBlockGroup": is_block_group,
         "isExternal": False,

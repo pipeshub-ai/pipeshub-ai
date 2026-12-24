@@ -96,6 +96,12 @@ def test_coverage_keeps_both_gaps_when_languages_mix() -> None:
     assert gap["name_matched_calls"] == ["ruby"] and gap["no_heritage_edges"] == ["go"]
 
 
+def test_coverage_says_which_name_matched_languages_have_heritage() -> None:
+    note = coverage_for([{"language": "ruby"}, {"language": "kotlin"}])["note"]
+    assert "ruby has INHERITS edges from class declarations only, and kotlin no heritage edges." in note
+    assert "no IMPORTS or heritage edges" in coverage_for([{"language": "kotlin"}])["note"]
+
+
 def test_a_language_without_methods_has_no_heritage_to_miss() -> None:
     """C resolves calls and includes and has no types with methods: no caveat to add."""
     assert coverage_for([{"language": "c"}]) is None

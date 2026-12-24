@@ -6,6 +6,7 @@ import pytest
 from app.migrations import code_graph_backfill
 from app.migrations.code_graph_backfill import (
     MIGRATION_FLAG_PREFIX,
+    backfill_version,
     find_stale_repos,
     run_code_graph_backfill,
 )
@@ -67,7 +68,7 @@ async def test_each_stale_repo_is_asked_to_reindex_once_per_version() -> None:
     assert event["eventType"] == "githubteams.reindex"
     assert event["payload"] == {"orgId": "org", "connectorId": "c-never", "connector": "githubteams",
                                 "recordGroupId": "never", "depth": -1}
-    config.set_config.assert_awaited_once_with(f"{MIGRATION_FLAG_PREFIX}{PARSER_VERSION}",
+    config.set_config.assert_awaited_once_with(f"{MIGRATION_FLAG_PREFIX}{backfill_version()}",
                                                {"done": True, "repos": 1})
 
     config.get_config = AsyncMock(return_value={"done": True})
@@ -78,12 +79,14 @@ async def test_each_stale_repo_is_asked_to_reindex_once_per_version() -> None:
 
 
 def _blocks_at(parser_version: str) -> MagicMock:
-    """One repo whose blocks all carry ``parser_version``; counts honour the filter."""
+    """One repo whose blocks all carry ``parser_version`` and no bumped language; counts honour the filter."""
     graph = MagicMock()
     graph.get_all_orgs = AsyncMock(return_value=[{"_key": "org"}])
     graph.get_documents_paginated = AsyncMock(return_value=[_record("r1", "repo")])
 
     async def count(collection, filters) -> int:
+        if "language" in filters:
+            return 0
         wanted = filters.get("parserVersion")
         return 0 if wanted is not None and wanted != parser_version else 10
 
@@ -100,6 +103,35 @@ async def test_a_parser_bump_marks_the_repo_stale(monkeypatch) -> None:
     graph = _blocks_at(PARSER_VERSION)
     monkeypatch.setattr(code_graph_backfill, "PARSER_VERSION", "2099.01.01")
     assert [s.record_group_id for s in await find_stale_repos(graph, "org")] == ["repo"]
+
+
+def _repo_blocks(blocks: list[tuple[str, str]]) -> MagicMock:
+    """One repo whose blocks are (language, parserVersion) pairs; counts honour every filter."""
+    graph = MagicMock()
+    graph.get_documents_paginated = AsyncMock(return_value=[_record("r1", "repo")])
+    rows = [{"language": lang, "parserVersion": v} for lang, v in blocks]
+
+    async def count(collection, filters) -> int:
+        return sum(all(row[k] == v for k, v in filters.items() if k in row) for row in rows)
+
+    graph.count_nodes_by_filters = AsyncMock(side_effect=count)
+    return graph
+
+
+async def test_a_language_bump_marks_only_repos_with_that_languages_old_blocks(monkeypatch) -> None:
+    monkeypatch.setitem(version.LANGUAGE_PARSER_VERSIONS, "lua", "2099.01.01")
+    others = [("python", PARSER_VERSION), ("ruby", version.parser_version_for("ruby"))]
+    assert await find_stale_repos(_repo_blocks(others), "org") == [], "a bump leaves other languages alone"
+    assert len(await find_stale_repos(_repo_blocks([*others, ("lua", PARSER_VERSION)]), "org")) == 1
+    assert await find_stale_repos(_repo_blocks([*others, ("lua", "2099.01.01")]), "org") == []
+
+
+async def test_a_language_bump_gets_its_own_completion_flag(monkeypatch) -> None:
+    before = backfill_version()
+    monkeypatch.setitem(version.LANGUAGE_PARSER_VERSIONS, "lua", "2099.01.01")
+    assert backfill_version() != before and "+lua.2099.01.01" in backfill_version()
+    monkeypatch.setitem(version.LANGUAGE_PARSER_VERSIONS, "lua", "2001.01.01")
+    assert backfill_version() == before, "an outgrown bump changes nothing"
 
 
 async def test_without_the_flag_nothing_is_reindexed(monkeypatch) -> None:

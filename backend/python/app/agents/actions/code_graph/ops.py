@@ -119,7 +119,7 @@ EDGE_LANGUAGES = frozenset(
     name for name, cfg in LANGUAGES.items() if cfg.call_types and cfg.import_handler_name
 )
 # Calls only, matched by name -- same file first, then a repo-unique name --
-# and always INFERRED; no import or heritage edges (P-3).
+# and always INFERRED; no import edges, and heritage only with a heritage handler (P-3).
 NAME_ONLY_LANGUAGES = frozenset(
     name for name, cfg in LANGUAGES.items() if cfg.call_types and not cfg.import_handler_name
 )
@@ -151,9 +151,14 @@ def coverage_for(blocks: "Iterable[dict[str, Any]]") -> dict[str, Any] | None:
             "interface as uncalled."
         )
     if name_only:
+        with_heritage = [n for n in name_only if LANGUAGES[n].heritage_handler_name]
+        without = [n for n in name_only if n not in with_heritage]
         parts.append(
             f"For {', '.join(name_only)}, CALLS edges are matched by name only "
-            "(confidence INFERRED) and there are no IMPORTS or heritage edges."
+            + ("(confidence INFERRED) and there are no IMPORTS or heritage edges." if not with_heritage else
+               f"(confidence INFERRED) and there are no IMPORTS edges; {', '.join(with_heritage)} "
+               "has INHERITS edges from class declarations only"
+               + (f", and {', '.join(without)} no heritage edges." if without else "."))
         )
     if missing:
         parts.append(

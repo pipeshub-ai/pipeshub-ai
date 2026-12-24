@@ -497,6 +497,7 @@ _RUBY = LanguageConfig(
     body_fallback_child_types=("body_statement",),
     docstring_style=_LINE_DOC,
     doc_line_prefixes=("#",),
+    heritage_handler_name="ruby",
 )
 
 _PHP = LanguageConfig(

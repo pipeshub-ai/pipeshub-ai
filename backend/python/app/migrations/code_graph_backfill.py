@@ -9,7 +9,8 @@ sends -- and the build that follows the drain does the rest.
 
 Off by default: it runs only with CODE_GRAPH_BACKFILL=true (and
 CODE_GRAPH_ENABLED not false), since it re-indexes every such repo at once on
-deploy. Then it runs once per PARSER_VERSION (the flag carries it), in the
+deploy. Then it runs once per PARSER_VERSION and set of language bumps (the
+flag carries them; `backfill_version`), in the
 connectors service's post-startup task, one repo at a time a few seconds apart
 so an install with many repos does not flood indexing at once.
 
@@ -29,7 +30,11 @@ from app.config.constants.arangodb import CollectionNames, ProgressStatus, Recor
 from app.connectors.services.reindex_events import build_reindex_event
 from app.core.org_jobs import for_each_org
 from app.modules.code_graph import enabled as code_graph_switch
-from app.modules.code_graph.version import PARSER_VERSION
+from app.modules.code_graph.version import (
+    LANGUAGE_PARSER_VERSIONS,
+    PARSER_VERSION,
+    parse_version,
+)
 from app.utils.env_utils import env_bool
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -39,7 +44,7 @@ if TYPE_CHECKING:
     from app.config.configuration_service import ConfigurationService
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
-__all__ = ["MIGRATION_FLAG_PREFIX", "StaleRepo", "find_stale_repos", "run_code_graph_backfill"]
+__all__ = ["MIGRATION_FLAG_PREFIX", "StaleRepo", "backfill_version", "find_stale_repos", "run_code_graph_backfill"]
 
 MIGRATION_FLAG_PREFIX = "/migrations/code_graph_backfill/"
 _PAGE = 2000
@@ -53,6 +58,17 @@ class StaleRepo(NamedTuple):
     record_group_id: str
     blocks: int
     current_blocks: int
+
+
+def _bumped_languages() -> list[tuple[str, str]]:
+    """Languages whose own parser version is later than PARSER_VERSION, with that version."""
+    return sorted((language, own) for language, own in LANGUAGE_PARSER_VERSIONS.items()
+                  if parse_version(own) > parse_version(PARSER_VERSION))
+
+
+def backfill_version() -> str:
+    """What the completion flag is for: a new language bump runs the backfill again; none keeps the old key."""
+    return PARSER_VERSION + "".join(f"+{language}.{own}" for language, own in _bumped_languages())
 
 
 async def find_stale_repos(graph_provider: IGraphDBProvider, org_id: str) -> list[StaleRepo]:
@@ -82,6 +98,13 @@ async def find_stale_repos(graph_provider: IGraphDBProvider, org_id: str) -> lis
         current = await graph_provider.count_nodes_by_filters(
             CollectionNames.BLOCKS.value, {**scope, "parserVersion": PARSER_VERSION},
         )
+        # A bumped language's blocks are current at its own version only, so a bump leaves other languages' repos alone.
+        for language, own in _bumped_languages():
+            lang_scope = {**scope, "language": language}
+            current += await graph_provider.count_nodes_by_filters(
+                CollectionNames.BLOCKS.value, {**lang_scope, "parserVersion": own})
+            current -= await graph_provider.count_nodes_by_filters(
+                CollectionNames.BLOCKS.value, {**lang_scope, "parserVersion": PARSER_VERSION})
         if blocks == 0 or current < blocks:
             stale.append(StaleRepo(group_org, connector_id, connector_name, group, blocks, current))
     return stale
@@ -107,7 +130,8 @@ async def run_code_graph_backfill(
         logger.info("Code graph backfill skipped: set CODE_GRAPH_BACKFILL=true or reindex "
                     "a connector to build its code graph")
         return 0
-    flag_key = f"{MIGRATION_FLAG_PREFIX}{PARSER_VERSION}"
+    target = backfill_version()
+    flag_key = f"{MIGRATION_FLAG_PREFIX}{target}"
     try:
         flag = await config_service.get_config(flag_key, use_cache=False)
     except Exception as e:
@@ -136,7 +160,7 @@ async def run_code_graph_backfill(
             })
             asked += 1
             logger.info("Code graph backfill: re-indexing %s (%d of %d blocks at %s)",
-                        repo.record_group_id, repo.current_blocks, repo.blocks, PARSER_VERSION)
+                        repo.record_group_id, repo.current_blocks, repo.blocks, target)
 
     if await for_each_org(graph_provider, "code_graph_backfill", backfill_org, logger, raise_on_error=True):
         logger.warning("Code graph backfill did not finish for every org; it will look again on the next start")
@@ -146,5 +170,5 @@ async def run_code_graph_backfill(
     except Exception:
         logger.warning("Code graph backfill finished but its flag was not saved; "
                        "it will look again on the next start", exc_info=True)
-    logger.info("Code graph backfill for %s: %d repo(s) re-indexed", PARSER_VERSION, asked)
+    logger.info("Code graph backfill for %s: %d repo(s) re-indexed", target, asked)
     return asked

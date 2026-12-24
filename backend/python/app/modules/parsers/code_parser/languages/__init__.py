@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from app.modules.parsers.code_parser.languages import c_family, csharp, php, rust
+from app.modules.parsers.code_parser.languages import c_family, csharp, php, ruby, rust
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -20,7 +20,7 @@ __all__ = ["CALLEE_HANDLERS", "HERITAGE_HANDLERS", "IMPORT_HANDLERS", "MACRO_ARG
 IMPORT_HANDLERS: dict[str, Callable] = {"csharp": csharp.imports, "php": php.imports, "rust": rust.imports,
                                         "c_family": c_family.imports}
 HERITAGE_HANDLERS: dict[str, Callable] = {"csharp": csharp.heritage, "php": php.heritage, "rust": rust.heritage,
-                                          "cpp": c_family.heritage}
+                                          "cpp": c_family.heritage, "ruby": ruby.heritage}
 TYPE_TABLE_HANDLERS: dict[str, Callable] = {"csharp": csharp.type_table, "php": php.type_table,
                                             "rust": rust.type_table, "cpp": c_family.type_table}
 # Keyed by language name: (call node, source, config) -> (name, is_member, receiver, qualifier), in place of
