@@ -33,6 +33,7 @@ const query = (value: unknown) => {
     batchSize: () => chain,
     select: () => chain,
     read: () => chain,
+    session: () => chain,
     lean: () => Promise.resolve(value),
   };
   return chain as never;
@@ -54,10 +55,12 @@ const service = (
   sessions = { enqueue: sinon.stub().resolves(true), enqueueMany: sinon.stub().resolvesArg(0), find: sinon.stub().resolves(null) },
 ) => {
   const transaction = sinon.spy(<T>(work: (tx: never) => Promise<T>) => work(TX));
+  const workspaces = { retireRoots: sinon.stub().resolves(1) };
   return {
     sessions,
     transaction,
-    svc: new PrincipalDeletionService(jobs as never, sessions as never, transaction as never),
+    workspaces,
+    svc: new PrincipalDeletionService(jobs as never, sessions as never, transaction as never, workspaces),
   };
 };
 
@@ -82,12 +85,16 @@ describe('CLEANUP-G2 PrincipalDeletionService', () => {
       const mine = owned(false);
       const sharedOne = owned(true);
       const sharedFlagOnly = { _id: new Types.ObjectId(), isShared: true, sharedWith: [] };
-      const find = sinon.stub(ChatSession, 'find').returns(query([mine, sharedOne, sharedFlagOnly]));
+      const find = sinon.stub(ChatSession, 'find');
+      find.onFirstCall().returns(query([mine, sharedOne, sharedFlagOnly]));
+      find.onSecondCall().returns(query([{ _id: sharedOne._id }]));
+      // `markDeletedForErasure` reads the ones not deleted yet, for their change rows.
+      find.onThirdCall().returns(query([{ _id: mine._id }, { _id: sharedFlagOnly._id }]));
       const findAdmin = sinon.stub(Users, 'findOne').returns(query({ _id: new Types.ObjectId(ADMIN) }));
       const updates = sinon.stub(ChatSession, 'updateMany').resolves({} as never);
       const stamped = sinon.stub(ChatSessionMessage.collection, 'updateMany').resolves({} as never);
       const jobs = jobsStub();
-      const { svc, sessions } = service(jobs);
+      const { svc, sessions, workspaces } = service(jobs);
 
       expect(await svc.handOverUser(ORG, USER, BY, REMOVAL)).to.equal(GONE);
       expect(remove.firstCall.args).to.deep.equal([ORG, USER, REMOVAL, TX]);
@@ -95,12 +102,18 @@ describe('CLEANUP-G2 PrincipalDeletionService', () => {
       expect(find.firstCall.args[2]).to.deep.equal({ session: TX });
       expect(findAdmin.firstCall.args[2]).to.deep.equal({ session: TX });
       expect(remove.calledBefore(updates), 'the account first').to.equal(true);
+      expect(workspaces.retireRoots.firstCall.args, "the moved conversation's workspace is retired in the same transaction").to.deep.equal([
+        ORG,
+        [String(sharedOne._id)],
+        ADMIN,
+        NOW,
+        TX,
+      ]);
       // The moved conversation's turns that name no author keep the user as their author, for the memory parts registry.
       expect(stamped.callCount).to.equal(1);
       expect(remove.calledBefore(stamped), 'the account first').to.equal(true);
       const [which, stamp, stampOptions] = stamped.firstCall.args as unknown as [Record<string, unknown>, unknown, unknown];
-      // (the stubbed `find` answers every query with all three, so the moved one is among them)
-      expect((which['sessionId'] as { $in: unknown[] }).$in.map(String)).to.include(String(sharedOne._id));
+      expect((which['sessionId'] as { $in: unknown[] }).$in.map(String)).to.deep.equal([String(sharedOne._id)]);
       expect(JSON.stringify(stamp)).to.contain(`"partAuthorId":"${USER}"`);
       expect(stampOptions).to.deep.equal({ session: TX });
 
@@ -133,16 +146,35 @@ describe('CLEANUP-G2 PrincipalDeletionService', () => {
       ]);
     });
 
+    it('a shared conversation another deletion moved first is neither retired nor journaled again', async () => {
+      const sharedOne = owned(true);
+      const find = sinon.stub(ChatSession, 'find');
+      find.onFirstCall().returns(query([sharedOne]));
+      // In the transaction it is no longer the user's: the other deletion's transfer committed first.
+      find.onSecondCall().returns(query([]));
+      sinon.stub(Users, 'findOne').returns(query({ _id: new Types.ObjectId(ADMIN) }));
+      const updates = sinon.stub(ChatSession, 'updateMany').resolves({} as never);
+      const jobs = jobsStub();
+      const { svc, workspaces } = service(jobs);
+      expect(await svc.handOverUser(ORG, USER, BY, REMOVAL)).to.equal(GONE);
+      const [filter] = find.secondCall.args as unknown as [Record<string, unknown>];
+      expect(String(filter['userId'])).to.equal(USER);
+      expect(updates.called).to.equal(false);
+      expect(workspaces.retireRoots.called).to.equal(false);
+      expect(jobs.requestUser.firstCall.args[0]).to.deep.include({ transfers: [] });
+    });
+
     it('a user with only private conversations needs no admin', async () => {
       sinon.stub(ChatSession, 'find').returns(query([owned(false)]));
       const findAdmin = sinon.stub(Users, 'findOne');
       sinon.stub(ChatSession, 'updateMany').resolves({} as never);
       const jobs = jobsStub();
-      const { svc, sessions } = service(jobs);
+      const { svc, sessions, workspaces } = service(jobs);
       expect(await svc.handOverUser(ORG, USER, BY, REMOVAL)).to.equal(GONE);
       expect(sessions.enqueueMany.firstCall.args[0]).to.have.length(1);
       expect(jobs.requestUser.firstCall.args[0].transfers).to.deep.equal([]);
       expect(findAdmin.called).to.equal(false);
+      expect(workspaces.retireRoots.called).to.equal(false);
     });
 
     it('an account that is not removed (made an admin, or removed already): null, and no chat is written', async () => {
@@ -150,9 +182,9 @@ describe('CLEANUP-G2 PrincipalDeletionService', () => {
       const updates = sinon.stub(ChatSession, 'updateMany');
       remove.resolves(null);
       const jobs = jobsStub();
-      const { svc, sessions } = service(jobs);
+      const { svc, sessions, workspaces } = service(jobs);
       expect(await svc.handOverUser(ORG, USER, BY, REMOVAL)).to.equal(null);
-      expect(updates.called || sessions.enqueueMany.called || jobs.requestUser.called).to.equal(false);
+      expect(updates.called || sessions.enqueueMany.called || jobs.requestUser.called || workspaces.retireRoots.called).to.equal(false);
     });
 
     it('shared conversations and no other active admin: refused with its reason code in the transaction, no chat written', async () => {

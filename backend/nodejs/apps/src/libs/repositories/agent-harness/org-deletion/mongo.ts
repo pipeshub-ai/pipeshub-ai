@@ -90,7 +90,8 @@ const chunksOf = (ids: readonly string[]): string[][] =>
 
 /**
  * The user's conversations among `sessionIds` become `to`'s (owner and initiator), and `to` no longer holds a share of
- * them, in `tx`: through the repository, as on PostgreSQL, so each hand-over's change row is written with it.
+ * them, in `tx`, through the repository, as on PostgreSQL, so each hand-over's change row is written with it; the
+ * ids moved. A transfer of one of them that commits first fails this transaction's write, and its retry reads again.
  */
 export async function transferConversations(
   orgId: string,
@@ -98,17 +99,21 @@ export async function transferConversations(
   sessionIds: readonly string[],
   toUserId: string,
   txHandle: StoreSession,
-): Promise<void> {
+): Promise<string[]> {
   const tx = asMongoTx(txHandle);
+  const moved: string[] = [];
   for (const ids of chunksOf(sessionIds)) {
-    await getConversationRepository().transferOwners(
-      orgId,
-      ids,
-      fromUserId,
-      toUserId,
-      tx,
+    moved.push(
+      ...(await getConversationRepository().transferOwners(
+        orgId,
+        ids,
+        fromUserId,
+        toUserId,
+        tx,
+      )),
     );
   }
+  return moved;
 }
 
 /** The conversations are marked deleted, their erasure asked for at `now` unless already asked, in `tx`. */

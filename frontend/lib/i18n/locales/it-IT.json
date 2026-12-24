@@ -4622,6 +4622,8 @@
         "confirming": "Disattivazione..."
       },
       "disabledSearchNotice": "I record di questo connettore restano ricercabili, con gli accessi che avevano quando l'hai disattivato. Le modifiche alla condivisione in {{source}} non raggiungeranno PipesHub finché non lo riattivi. Per rimuovere i record, elimina il connettore.",
+      "disabledHiddenNotice": "I record di questo connettore saranno nascosti da ricerca, chat, Knowledge Hub e API finché non lo riattivi. Non viene eliminato nulla.",
+      "disabledForSaveHiddenNotice": "I record di questo connettore restano ricercabili per 30 minuti mentre salvi. Se dopo è ancora disattivato, vengono nascosti da ricerca, chat, Knowledge Hub e API finché non lo riattivi. Non viene eliminato nulla.",
       "fullSync": {
         "disabledTooltip": "Interrompi la sincronizzazione in corso prima di avviare una sincronizzazione completa"
       },
@@ -4875,7 +4877,22 @@
         "syncInterval": "Intervallo di sincronizzazione",
         "syncIntervalHelper": "Imposta la frequenza di aggiornamento dei dati di {{name}}",
         "removeInstance": "Rimuovi istanza del connettore",
-        "removeInstanceDescription": "Rimuovi definitivamente questa istanza del connettore e interrompi la sincronizzazione dei suoi dati. L'operazione non può essere annullata."
+        "removeInstanceDescription": "Rimuovi definitivamente questa istanza del connettore e interrompi la sincronizzazione dei suoi dati. L'operazione non può essere annullata.",
+        "recordsWhenOff": {
+          "title": "Quando questo connettore è disattivato",
+          "label": "Cosa succede ai record di questo connettore mentre è disattivato",
+          "intro": "Scegli cosa si può ancora trovare da questo connettore mentre è disattivato.",
+          "keep": {
+            "label": "Mantieni i record ricercabili",
+            "description": "I record restano in ricerca, chat e Knowledge Hub con l'accesso che avevano quando il connettore è stato disattivato. Le modifiche alla condivisione in {{source}} non raggiungono PipesHub finché non lo riattivi."
+          },
+          "hide": {
+            "label": "Nascondi i record",
+            "description": "Disattivando il connettore, i suoi record vengono nascosti subito. Se {{source}} smette di accettare l'accesso del connettore, i record restano ricercabili per 24 ore, poi vengono nascosti finché qualcuno non accede di nuovo. Disattivarlo solo per salvare modifiche alla configurazione li nasconde solo dopo 30 minuti. Non viene eliminato nulla e, riattivandolo, tornano visibili."
+          },
+          "adminOnly": "Solo un amministratore può modificarlo per un connettore del team.",
+          "saveError": "Impossibile salvare questa impostazione. Riprova."
+        }
       },
       "instanceCard": {
         "recordsSelected": "Record selezionati",
@@ -10709,7 +10726,8 @@
         "notAttachment": "Questi file sono nella cartella della sandbox per l'uso da parte del codice. Non sono allegati al prossimo messaggio.",
         "tooLarge": "Troppo grande: fino a 100 MiB per file, 512 MiB per caricamento e 2 GiB nell'area di lavoro.",
         "refusedPath": "Questi file non possono andare lì: un nome che alcuni computer non possono usare (come CON o uno che termina con un punto), la cartella delle impostazioni di un motore o un percorso che esce dall'area di lavoro.",
-        "failed": "Impossibile aggiungere i file all'area di lavoro. Riprova."
+        "failed": "Impossibile aggiungere i file all'area di lavoro. Riprova.",
+        "ownerChanging": "L'area di lavoro di questa chat è in preparazione per te come nuovo proprietario; i file del proprietario precedente non saranno presenti. Attendi qualche minuto, poi riprova. Se dopo un'ora non funziona ancora, chiedi a chi gestisce PipesHub per la tua organizzazione di controllare."
       },
       "engine": {
         "heading": "Motore di programmazione per questa chat",

@@ -47,7 +47,7 @@ export const transferConversations = (
   sessionIds: readonly string[],
   toUserId: string,
   tx: StoreSession,
-): Promise<void> =>
+): Promise<string[]> =>
   orgDeletionData().transferConversations(
     orgId,
     fromUserId,

@@ -4,7 +4,8 @@ Search keeps the record-scoped path unless ``SEARCH_CONTAINER_FILTER`` is on, re
 route that never turns the switch on still passes, on the other route, and stops testing what it names; and the shapes such a world
 takes (a planner built in a helper, the membership flag set through a constant, served containers mocked, a search through the HTTP
 route) are too many to read from the source. So this watches the scope resolver itself while integration tests run: when a test that
-requests neither ``container_filter_on`` nor ``container_filter_off`` runs a search whose store serves containers, the test fails.
+requests neither ``container_filter_on`` nor ``container_filter_off`` runs a search whose store serves containers, in its body or in a
+fixture's setup or teardown, the test fails.
 
 With the switch off the resolver never asks the store, so for an undeclared test it asks once more, with the same arguments, after
 the search has its answer. Registered by ``tests/conftest.py`` (``pytest_plugins``); tested by
@@ -60,8 +61,7 @@ def install() -> None:
     retrieval_service.RetrievalService._resolve_search_scope = watched
 
 
-@pytest.hookimpl(hookwrapper=True)
-def pytest_runtest_call(item: pytest.Item) -> Generator[None, Any, None]:
+def _watch_phase(item: pytest.Item) -> Generator[None, Any, None]:
     watching = item.get_closest_marker("integration") is not None and not DECLARING_FIXTURES.intersection(item.fixturenames)
     if watching:
         install()  # on the first watched test, so a run without integration tests never imports retrieval for it
@@ -71,7 +71,23 @@ def pytest_runtest_call(item: pytest.Item) -> Generator[None, Any, None]:
     _state.update(watching=False, served=False)
     if served and outcome.excinfo is None:
         outcome.force_exception(pytest.fail.Exception(
-            "a search in this test ran where the store serves the container filter, but the test requests neither "
-            "container_filter_on (the container route) nor container_filter_off (the record-id route, the shipped default)",
+            "a search in this test or its fixtures ran where the store serves the container filter, but the test requests "
+            "neither container_filter_on (the container route) nor container_filter_off (the record-id route, the shipped default)",
             pytrace=False,
         ))
+
+
+# Every phase: a fixture that searches during setup or teardown is as undeclared as the test body.
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_setup(item: pytest.Item) -> Generator[None, Any, None]:
+    yield from _watch_phase(item)
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_call(item: pytest.Item) -> Generator[None, Any, None]:
+    yield from _watch_phase(item)
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_teardown(item: pytest.Item) -> Generator[None, Any, None]:
+    yield from _watch_phase(item)

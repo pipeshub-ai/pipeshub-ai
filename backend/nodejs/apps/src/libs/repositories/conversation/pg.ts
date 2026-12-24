@@ -5008,13 +5008,13 @@ export class PgConversationRepository
     fromUserId: string,
     toUserId: string,
     tx?: Tx,
-  ): Promise<number> {
+  ): Promise<string[]> {
     const [want, from, to] = [
       oidsOf([...ids]),
       oidOf(fromUserId),
       oidOf(toUserId),
     ];
-    if (!oidOf(orgId) || want.length === 0 || !from || !to) return 0;
+    if (!oidOf(orgId) || want.length === 0 || !from || !to) return [];
     return inUnit(tx, { write: true }, async (k) => {
       assertOrg(k, orgId);
       const { rows } = await k.query<{ id: string }>(
@@ -5023,7 +5023,7 @@ export class PgConversationRepository
           WHERE s.org_id = $1 AND s.id = ANY($2::text[]) AND s.user_id = $5::text RETURNING s.id`,
         [k.orgId, want, to, new Date(), from],
       );
-      if (rows.length === 0) return 0;
+      if (rows.length === 0) return [];
       // Who wrote the turns that name no author, kept for the memory parts registry only: once the owner changes, nothing
       // else says it (their text, revision and readers do not change).
       await k.query(
@@ -5045,7 +5045,7 @@ export class PgConversationRepository
         'session.owner',
         rows.map((r) => r.id),
       );
-      return rows.length;
+      return rows.map((r) => r.id);
     });
   }
 

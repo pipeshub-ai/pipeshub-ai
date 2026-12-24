@@ -4427,6 +4427,8 @@
         "confirming": "Disabling..."
       },
       "disabledSearchNotice": "Records from this connector stay searchable, with the access they had when you disabled it. Changes to sharing in {{source}} won't reach PipesHub until you enable it again. To remove the records, delete the connector.",
+      "disabledHiddenNotice": "Records from this connector will be hidden from search, chat, the Knowledge Hub and the API until you enable it again. Nothing is deleted.",
+      "disabledForSaveHiddenNotice": "Records from this connector stay searchable for 30 minutes while you save. If it is still off after that, they are hidden from search, chat, the Knowledge Hub and the API until you enable it again. Nothing is deleted.",
       "fullSync": {
         "disabledTooltip": "Stop the running sync before starting a full sync"
       },
@@ -4679,7 +4681,22 @@
         "syncInterval": "Sync interval",
         "syncIntervalHelper": "Set how often {{name}} data is refreshed",
         "removeInstance": "Remove connector instance",
-        "removeInstanceDescription": "Permanently remove this connector instance and stop syncing its data. This cannot be undone."
+        "removeInstanceDescription": "Permanently remove this connector instance and stop syncing its data. This cannot be undone.",
+        "recordsWhenOff": {
+          "title": "When this connector is off",
+          "label": "What happens to this connector's records while it is off",
+          "intro": "Choose what people can still find from this connector while it is turned off.",
+          "keep": {
+            "label": "Keep records searchable",
+            "description": "Records stay in search, chat and the Knowledge Hub with the access they had when the connector was turned off. Sharing changes in {{source}} don't reach PipesHub until you turn it on again."
+          },
+          "hide": {
+            "label": "Hide records",
+            "description": "Turning the connector off hides its records at once. If {{source}} stops accepting the connector's sign-in, its records stay searchable for 24 hours, then are hidden until someone signs in again. Turning it off only to save configuration changes hides them only after 30 minutes. Nothing is deleted, and turning it on shows them again."
+          },
+          "adminOnly": "Only an admin can change this for a team connector.",
+          "saveError": "Couldn't save this setting. Try again."
+        }
       },
       "instanceCard": {
         "recordsSelected": "Records selected",
@@ -10506,7 +10523,8 @@
         "notAttachment": "These files are in the sandbox's folder for code to use. They are not attached to your next message.",
         "tooLarge": "Too large: up to 100 MiB a file, 512 MiB an upload and 2 GiB in the workspace.",
         "refusedPath": "These files can't go there: a name some computers can't use (such as CON, or one that ends in a dot), an engine's settings folder, or a path that leaves the workspace.",
-        "failed": "Could not add the files to the workspace. Try again."
+        "failed": "Could not add the files to the workspace. Try again.",
+        "ownerChanging": "This chat's workspace is being set up for you as its new owner; the previous owner's files will not be in it. Wait a few minutes, then try again. If it still fails after an hour, ask whoever runs PipesHub for your organisation to check it."
       },
       "engine": {
         "heading": "Coding engine for this chat",
