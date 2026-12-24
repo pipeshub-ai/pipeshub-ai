@@ -79,6 +79,8 @@ export interface ShareUser {
   email?: string;
   avatarUrl?: string;
   isInOrg: boolean;
+  /** False for a deactivated user (set where the list comes from the users API). */
+  isActive?: boolean;
 }
 
 /** For the SharedAvatarStack component */
@@ -118,6 +120,8 @@ export interface ShareAdapter {
 
   /** Shown under the search box, for what sharing this entity implies. */
   notice?: string;
+  /** Said after sharing when it may not be enough to open the item; "Access shared" is not claimed then. */
+  sharedHint?: string;
   /** False when the user may not share: only the people with access are listed, to remove (default: true). */
   canAdd?: boolean;
 

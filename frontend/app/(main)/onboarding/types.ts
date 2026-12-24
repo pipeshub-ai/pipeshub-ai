@@ -101,27 +101,6 @@ export interface EmbeddingModelFormData {
   isMultimodal: boolean;
 }
 
-// gcs is not supported by the backend — only local, s3, azureBlob
-export type StorageProviderType = 'local' | 's3' | 'azureBlob' | '';
-
-export interface StorageFormData {
-  providerType: StorageProviderType;
-  // Amazon S3
-  s3AccessKeyId?: string;
-  s3SecretAccessKey?: string;
-  s3Region?: string;
-  s3BucketName?: string;
-  // Azure Blob
-  accountName?: string;
-  accountKey?: string;
-  containerName?: string;
-  endpointProtocol?: 'https' | 'http';
-  endpointSuffix?: string;
-  // Local
-  mountName?: string;
-  baseUrl?: string;
-}
-
 export interface SmtpFormData {
   host: string;
   port: number;
@@ -186,22 +165,6 @@ export interface EmbeddingModelConfig {
 export interface EmbeddingConfigResponse {
   status: string;
   models: EmbeddingModelConfig[];
-}
-
-// Storage config from GET /api/v1/configurationManager/storageConfig
-export interface StorageConfigResponse {
-  storageType: StorageProviderType;
-  s3AccessKeyId?: string;
-  s3SecretAccessKey?: string;
-  s3Region?: string;
-  s3BucketName?: string;
-  accountName?: string;
-  accountKey?: string;
-  containerName?: string;
-  endpointProtocol?: 'https' | 'http';
-  endpointSuffix?: string;
-  mountName?: string;
-  baseUrl?: string;
 }
 
 // SMTP config from GET /api/v1/configurationManager/smtpConfig

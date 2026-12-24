@@ -22,8 +22,13 @@ from typing import Any
 
 import engines
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "integration-tests", "harness", "e2e"))
+# Removed after the import: the runner's directory holds a ``scripts.py``, which would win over
+# ``backend/python/scripts`` for every later ``scripts.<name>`` import of a test process that imports this module.
+_RUNNER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "integration-tests", "harness", "e2e")
+sys.path.insert(0, _RUNNER)
 from stack_signin import org_access_token
+
+sys.path.remove(_RUNNER)
 
 API = os.environ["E2E_API"].rstrip("/")
 EMAIL = os.environ["E2E_ADMIN_EMAIL"]
@@ -112,6 +117,22 @@ def add_model(token: str, model_type: str, model: str) -> str:
     if not key:
         raise SeedError(f"adding the {model_type} model returned no model key")
     return str(key)
+
+
+def add_builtin_embedding(token: str) -> None:
+    # Uploads are refused until an embedding model is saved; the built-in one needs no key.
+    if has_default(token, "embedding"):
+        return
+    registry, _ = call("GET", "/api/v1/configurationManager/ai-models/registry?capability=embedding", token=token)
+    name = next((p.get("modelName") for p in (registry or {}).get("providers") or [] if p.get("providerId") == "default"), None)
+    if not name:
+        raise SeedError("the registry names no built-in embedding model")
+    call("POST", "/api/v1/configurationManager/ai-models/providers", {
+        "modelType": "embedding",
+        "provider": "default",
+        "configuration": {"model": name},
+        "isDefault": True,
+    }, token=token, timeout=600)
 
 
 def set_flags(token: str, wanted: dict[str, bool]) -> None:
@@ -336,6 +357,8 @@ def seed() -> None:
     if not state.get("embeddingKey") and os.environ.get("E2E_SEED_EMBEDDING", "1") == "1":
         state["embeddingKey"] = add_model(token, "embedding", "e2e-embedding")
         save_state(state)
+    elif not state.get("embeddingKey"):
+        add_builtin_embedding(token)
     if not state.get("agentKey"):
         answer = create_agent(token)
         agent = (answer or {}).get("agent") or answer or {}

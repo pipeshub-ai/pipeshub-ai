@@ -263,6 +263,21 @@ function newIdempotencyKey(): string {
 }
 
 /**
+ * What a run is told of an attached file. The upload's answer says more (how the file was parsed), which the run route
+ * refuses, as it does a null.
+ */
+const RUN_ATTACHMENT_FIELDS = ['recordId', 'recordName', 'mimeType', 'extension', 'virtualRecordId', 'source'] as const;
+
+function runAttachments(attachments: AttachmentRef[]): NonNullable<AgentRunAdmissionInput['attachments']> {
+  return attachments.map(
+    (file) =>
+      Object.fromEntries(
+        RUN_ATTACHMENT_FIELDS.filter((field) => file[field] != null).map((field) => [field, file[field]]),
+      ) as unknown as NonNullable<AgentRunAdmissionInput['attachments']>[number],
+  );
+}
+
+/**
  * The durable admission body for a turn, from the request its stream would
  * send: an agent's filters always carry both lists (none means "no knowledge
  * scope"), a plain chat's only when set, as the legacy bodies do.
@@ -282,7 +297,7 @@ function durableAdmissionInput(
       : {}),
     ...(request.agentStreamTools !== undefined ? { tools: request.agentStreamTools } : {}),
     ...(request.agentCapabilities ? { agentCapabilities: request.agentCapabilities } : {}),
-    ...(request.attachments?.length ? { attachments: request.attachments } : {}),
+    ...(request.attachments?.length ? { attachments: runAttachments(request.attachments) } : {}),
     modelKey: request.modelKey,
     modelName: request.modelName,
     modelFriendlyName: request.modelFriendlyName || request.modelName,
@@ -290,8 +305,13 @@ function durableAdmissionInput(
     chatMode: request.agentId ? streamChatModeToAgentApiChatMode(request.chatMode) : request.chatMode,
     timezone: getClientTimezone(),
     currentTime: getClientCurrentTime(),
-    ...requestExtrasOf(),
+    ...requestExtrasFor(request),
   };
+}
+
+/** The fields the build adds to the body: those fixed with the question, else what the composer shows now. */
+function requestExtrasFor(request: StreamChatRequest): Record<string, unknown> {
+  return request.requestExtras ?? requestExtrasOf();
 }
 
 /** Where a durable turn is admitted: a new session, or the session it continues. */
@@ -1194,7 +1214,7 @@ export const ChatApi = {
         ...(request.gates ? { gates: request.gates } : {}),
         ...(request.toolApproval ? { toolApproval: request.toolApproval } : {}),
         ...chatExtension.agentStreamBodyFields(request),
-        ...requestExtrasOf(),
+        ...requestExtrasFor(request),
       };
     } else {
       endpoint = request.conversationId
@@ -1210,6 +1230,7 @@ export const ChatApi = {
         modelKey: _modelKey,
         modelName: _modelName,
         modelFriendlyName: _modelFriendlyName,
+        requestExtras: _requestExtras,
         ...rest
       } = request;
       payload = {
@@ -1220,7 +1241,7 @@ export const ChatApi = {
         ...(agentStreamTools !== undefined ? { tools: agentStreamTools } : {}),
         ...buildFiltersPayload(reqFilters),
         ...(reqAttachments?.length ? { attachments: reqAttachments } : {}),
-        ...requestExtrasOf(),
+        ...requestExtrasFor(request),
       };
     }
 
@@ -1248,6 +1269,7 @@ export const ChatApi = {
       modelFriendlyName: string;
       chatMode: StreamChatRequest['chatMode'];
       filters: StreamChatRequest['filters'];
+      noSources?: boolean;
       /** Universal agent mode: explicit tool subset (null = all, [] = none). */
       agentStreamTools?: string[];
       agentCapabilities?: StreamChatRequest['agentCapabilities'];
@@ -1294,6 +1316,9 @@ export const ChatApi = {
     }
     if (request.answers) {
       body.answers = request.answers;
+    }
+    if (request.noSources) {
+      body.noSources = true;
     }
     // Last, so a field a build adds is not replaced by an optional one above (as in `streamMessage`).
     Object.assign(body, requestExtrasOf());

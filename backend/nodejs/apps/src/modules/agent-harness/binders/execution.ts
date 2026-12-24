@@ -8,14 +8,14 @@ import type { ApproverNoticeOutbox } from '../ports/approval-links';
 import type { Tx } from '../../../libs/repositories/uow';
 import { createMemoryStore } from '../../../libs/repositories/agent-harness/memory';
 import { createWorkerFeatureSightings } from '../../../libs/repositories/agent-harness/worker-feature-sightings';
-import { prometheusChatPathMetrics } from '../adapters/telemetry/chat-path-metrics';
+import { prometheusChatPathMetrics } from '../adapters/observability/chat-path-metrics';
 import { createRunState } from '../../../libs/repositories/agent-harness/run-state';
 import {
   HarnessLocalMetrics,
   LocalMetrics,
 } from '../application/harness-local-metrics';
-import { metricsBackend } from '../../../libs/services/telemetry/telemetry-impl';
-import { prometheusWorkerFeatureMetrics } from '../adapters/telemetry/worker-feature-metrics';
+import { opsMetrics } from '../../../libs/metrics';
+import { prometheusWorkerFeatureMetrics } from '../adapters/observability/worker-feature-metrics';
 import { HarnessCapabilityService } from '../application/capability-service';
 import {
   childEngineAuthority,
@@ -39,15 +39,14 @@ import { WorkspaceService } from '../application/workspace-service';
 import { profileExecutor, runSpecResolver } from '../domain/run-spec';
 import { EngineProfileCeilings } from '../ports/engine-profiles';
 import type { ExecutionStore } from '../ports/execution-store';
-import {
-  AGENT_HARNESS_MEMORY_SETTINGS,
-  MemoryEraser,
-  MemorySettings,
-  MemoryStore,
-} from '../ports/memory-store';
-import { PERSONAL_MEMORY } from '../domain/memory';
+import { MemoryEraser, MemoryStore } from '../ports/memory-store';
 import { Logger } from '../../../libs/services/logger.service';
-import { boundOrNull, HarnessBinder, HarnessBindingContext } from './context';
+import {
+  boundOrNull,
+  HarnessBinder,
+  HarnessBindingContext,
+  memorySettingsOf,
+} from './context';
 import { harnessLogMeta } from '../application/harness-log';
 import { AGENT_HARNESS_CHILD_PINNING } from './control-plane-pin';
 import type { ChildPinning } from '../application/admission/child-pinning';
@@ -103,7 +102,7 @@ export const bindExecutionStore: HarnessBinder = ({
     // C9.04: the merged metrics route's own part: Node's harness families and the run store read at scrape time.
     container.bind<LocalMetrics>(AGENT_HARNESS_LOCAL_METRICS).toConstantValue(
       new HarnessLocalMetrics({
-        registry: () => metricsBackend.serialize(),
+        registry: () => opsMetrics.serialize(),
         runs: createRunState(),
         // Resolved at each scrape: the operator controls are bound by a later binder.
         controls: () =>
@@ -321,10 +320,7 @@ function bindMemories(
     ) ?? ((options) => new MemoryService(options));
   const memories = make({
     store: container.get<MemoryStore>(AGENT_HARNESS_MEMORY_STORE),
-    settings: boundOrNull<MemorySettings>(
-      container,
-      AGENT_HARNESS_MEMORY_SETTINGS,
-    ) ?? { read: () => Promise.resolve(PERSONAL_MEMORY) },
+    settings: memorySettingsOf(container),
     access: container.get<SharedCitationService>(
       AGENT_HARNESS_SHARED_CITATIONS,
     ),

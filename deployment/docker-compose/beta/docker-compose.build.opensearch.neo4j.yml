@@ -193,6 +193,7 @@ services:
       - MAX_CONCURRENT_INDEXING=${MAX_CONCURRENT_INDEXING:-}
       - MAX_PENDING_INDEXING_TASKS=${MAX_PENDING_INDEXING_TASKS:-}
       - QUERY_UVICORN_WORKERS=${QUERY_UVICORN_WORKERS:-}
+      - QUERY_MAX_TURNS_PER_WORKER=${QUERY_MAX_TURNS_PER_WORKER:-}
       # Query-service runtime tuning. Defaults reproduce current behaviour:
       # langchain transport, accessible-records cache on, signed-URL cache off.
       - PIPESHUB_AGENT_TRANSPORT=${PIPESHUB_AGENT_TRANSPORT:-langchain}
@@ -204,6 +205,8 @@ services:
       - PIPESHUB_RECORD_CACHE_BYTES=${PIPESHUB_RECORD_CACHE_BYTES:-}
       # ripgrep threads per search; blank = half the container's CPUs (also the cap).
       - GREP_THREADS=${GREP_THREADS:-}
+      # on: filter searches by connector and collection; blank keeps the record-scoped path.
+      - SEARCH_CONTAINER_FILTER=${SEARCH_CONTAINER_FILTER:-}
       # Most characters one agent turn may stream before it is stopped as a
       # runaway. Blank keeps the built-in 1000000; 0 removes the limit.
       - PIPESHUB_AGENT_MAX_TURN_OUTPUT_CHARS=${PIPESHUB_AGENT_MAX_TURN_OUTPUT_CHARS:-}
@@ -256,6 +259,11 @@ services:
 
       - OPIK_API_KEY=${OPIK_API_KEY:-}
       - OPIK_WORKSPACE=${OPIK_WORKSPACE:-}
+      # A self-hosted Opik's address, and the Opik project traces go to (unset: Opik's "Default Project").
+      # Bare names: passed only when set in .env, so the container never gets an empty one (the Opik SDK
+      # reads these itself).
+      - OPIK_URL_OVERRIDE
+      - OPIK_PROJECT_NAME
 
       # AWS credentials (for Bedrock IAM role access from inside the container)
       - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-}
@@ -651,7 +659,7 @@ services:
       - KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR=1
       - KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS=0
       - KAFKA_CREATE_TOPICS=record-events:32:1,entity-events:1:1,sync-events:1:1
-      - KAFKA_LOG_RETENTION_HOURS=24
+      - KAFKA_LOG_RETENTION_HOURS=168
       - KAFKA_NUM_NETWORK_THREADS=3
       - KAFKA_NUM_IO_THREADS=8
     healthcheck:

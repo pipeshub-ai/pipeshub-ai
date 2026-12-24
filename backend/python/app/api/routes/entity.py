@@ -25,6 +25,8 @@ from app.core.org_context import (
     SystemContextNotAllowed,
     current_org_id,
 )
+from app.harness.memory_graph import MAX_PAGE as CHAT_NODE_PAGE
+from app.harness.memory_graph import ChatNode, MemoryGraph
 from app.services.cache.invalidation_hooks import (
     notify_connector_sync_completed,
     notify_principals_changed,
@@ -34,6 +36,7 @@ from app.services.personal_instance_erasure import (
     PersonalDataRemainsError,
     erase_personal_instances,
 )
+from app.utils.error_class import error_text, log_failure
 from app.utils.logger import create_logger
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_lookup import caller_node_ensurer, get_user_or_503
@@ -110,7 +113,7 @@ async def _refuse_taken_team_name(
             org_id=org_id, name=name, exclude_team_id=exclude_team_id,
         )
     except Exception as exc:
-        logger.warning("Could not check whether team name is taken: %s", exc)
+        logger.warning("Could not check whether team name is taken: %s", error_text(exc))
         return
     if clash:
         raise HTTPException(status_code=409, detail=TEAM_NAME_TAKEN)
@@ -401,7 +404,7 @@ async def create_team(request: Request) -> JSONResponse:
             )
         except ValueError as exc:
             # the provider names the missing ids; people only need to know who to remove
-            logger.error("Team member lookup failed: %s", exc, exc_info=True)
+            logger.warning("Team member lookup failed: %s", error_text(exc))
             raise HTTPException(status_code=400, detail=PEOPLE_GONE) from exc
 
     for user_role in user_roles:
@@ -434,7 +437,7 @@ async def create_team(request: Request) -> JSONResponse:
     try:
         await GraphDataStore(logger, graph_provider).execute_idempotent_in_transaction(write_team, explicit=True)
     except Exception as e:
-        logger.error(f"Error in create_team: {str(e)}", exc_info=True)
+        logger.error(f"Error in create_team: {error_text(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail=action_failed("create this team")) from e
     finally:
         # Membership edges decide what people can read; the viewer-scope cache version moves with them.
@@ -449,7 +452,7 @@ async def create_team(request: Request) -> JSONResponse:
             team_id=team_key, org_id=user_info.get("orgId"), user_key=user['_key'],
         )
     except Exception as e:
-        logger.error(f"Team {team_key} was created but could not be read back: {str(e)}", exc_info=True)
+        logger.error(f"Team {team_key} was created but could not be read back: {error_text(e)}", exc_info=True)
         team_with_users = None
     if not team_with_users:
         logger.warning(f"Team {team_key} was created but could not be read back; answering with what was written")
@@ -526,7 +529,7 @@ async def get_team(request: Request, team_id: str) -> JSONResponse:
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error in get_team: {str(e)}", exc_info=True)
+        logger.error(f"Error in get_team: {error_text(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to fetch team")
 
 @router.put("/team/{team_id}", dependencies=[Depends(require_scopes(OAuthScopes.TEAM_WRITE))])
@@ -609,7 +612,7 @@ async def update_team(request: Request, team_id: str) -> JSONResponse:
                     chunk_size=MONGO_USER_GRAPH_KEY_LOOKUP_CHUNK_SIZE,
                 )
             except ValueError as exc:
-                logger.error("Team member lookup failed: %s", exc, exc_info=True)
+                logger.warning("Team member lookup failed: %s", error_text(exc))
                 raise HTTPException(status_code=400, detail=PEOPLE_GONE) from exc
 
         # Every check runs before the first write, so a refused request changes nothing.
@@ -725,7 +728,7 @@ async def update_team(request: Request, team_id: str) -> JSONResponse:
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error in update_team: {str(e)}", exc_info=True)
+        logger.error(f"Error in update_team: {error_text(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to update team")
     finally:
         # Members may have been added, removed or re-roled before an error: move the version either way.
@@ -784,7 +787,7 @@ async def delete_team(request: Request, team_id: str) -> JSONResponse:
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error in delete_team: {str(e)}", exc_info=True)
+        logger.error(f"Error in delete_team: {error_text(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to delete team")
     finally:
         await _principals_changed(members)
@@ -903,7 +906,7 @@ async def get_user_teams(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error in get_user_teams: {str(e)}", exc_info=True)
+        logger.error(f"Error in get_user_teams: {error_text(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to fetch user teams")
 
 async def _caller_is_an_administrator(request: Request) -> bool:
@@ -1019,7 +1022,7 @@ async def get_users(
             }
         )
     except Exception as e:
-        logger.error(f"Error in get_users: {str(e)}", exc_info=True)
+        logger.error(f"Error in get_users: {error_text(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to fetch users")
 
 @router.get("/team/{team_id}/users", dependencies=[Depends(require_scopes(OAuthScopes.TEAM_READ))])
@@ -1083,7 +1086,7 @@ async def get_team_users(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Error in get_team_users: {str(e)}", exc_info=True)
+        logger.error(f"Error in get_team_users: {error_text(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to fetch team users")
 
 
@@ -1146,14 +1149,14 @@ async def update_user_email(
         logger.warning(
             "Graph email conflict for userId %s: %s",
             user_id,
-            e,
+            error_text(e),
         )
         raise HTTPException(
             status_code=409,
             detail="Email already belongs to another login user in the graph",
         ) from e
     except Exception as e:
-        logger.error(f"Error updating graph user email: {str(e)}", exc_info=True)
+        logger.error(f"Error updating graph user email: {error_text(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to update user email")
 
 
@@ -1190,3 +1193,78 @@ async def erase_personal_instances_route(request: Request, body: PersonalInstanc
         # The control plane drops the user's installations now; a deleted org's go with its stores.
         await sync_capabilities(config_service, org_id)
     return JSONResponse(status_code=200, content=erased)
+
+
+_CHAT_RECORD_ID = r"^chat:[A-Za-z0-9_-]{1,128}$"
+_CHAT_NODES_MAX = 500
+
+
+class MemoryChatNodeIn(BaseModel):
+    """A chat record's node: its id and dates, nothing of its content."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    recordId: str = Field(pattern=_CHAT_RECORD_ID)
+    createdAt: int | None = None
+    lastActivityAt: int | None = None
+
+
+class MemoryChatNodesSync(BaseModel):
+    """What Node's memory reconciliation brings in line: nodes to write and chat record ids to remove. No org."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    put: list[MemoryChatNodeIn] = Field(default_factory=list, max_length=_CHAT_NODES_MAX)
+    remove: list[str] = Field(default_factory=list, max_length=_CHAT_NODES_MAX)
+
+    @field_validator("remove")
+    @classmethod
+    def _chat_ids(cls, ids: list[str]) -> list[str]:
+        if any(re.fullmatch(_CHAT_RECORD_ID, i) is None for i in ids):
+            raise ValueError("remove names chat record ids only")
+        return ids
+
+
+_CHAT_NODES_UNAVAILABLE = "The memory graph could not be reached; try again"
+
+
+@router.get(
+    "/internal/memory/chat-nodes",
+    dependencies=[Depends(require_service_token(TokenScopes.MEMORY_GRAPH))],
+)
+async def memory_chat_node_ids_route(
+    request: Request,
+    after: str | None = Query(default=None, pattern=_CHAT_RECORD_ID),
+    limit: int = Query(default=CHAT_NODE_PAGE, ge=1, le=CHAT_NODE_PAGE),
+) -> JSONResponse:
+    """The token's org's chat-record node ids in key order, a page after ``after`` (memory v2 CHAT-3)."""
+    org_id = service_token_org(request.state.user)
+    try:
+        ids = await MemoryGraph(request.app.state.graph_provider).chat_node_ids(org_id, after, limit)
+    except Exception as e:
+        # A failed read is never an empty page: the caller removes what it does not see listed.
+        log_failure(_log, "memory_graph.chat_nodes_failed", e, include_error_text=False, org_id=org_id)
+        raise HTTPException(status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value, detail=_CHAT_NODES_UNAVAILABLE) from e
+    return JSONResponse(status_code=200, content={"ids": ids})
+
+
+@router.post(
+    "/internal/memory/chat-nodes",
+    dependencies=[Depends(require_service_token(TokenScopes.MEMORY_GRAPH))],
+)
+async def sync_memory_chat_nodes_route(request: Request, body: MemoryChatNodesSync) -> JSONResponse:
+    """Writes and removes the token's org's chat-record nodes in memory's own graph collection (memory v2 CHAT-3).
+
+    Node's reconciliation decides which exist, from the conversation store; the org is the token's, never the body's.
+    """
+    org_id = service_token_org(request.state.user)
+    graph = MemoryGraph(request.app.state.graph_provider)
+    try:
+        put = await graph.put_chat_nodes(
+            org_id, [ChatNode(n.recordId, n.createdAt, n.lastActivityAt) for n in body.put]
+        )
+        removed = await graph.remove_chat_nodes(org_id, body.remove)
+    except Exception as e:
+        log_failure(_log, "memory_graph.chat_nodes_failed", e, include_error_text=False, org_id=org_id)
+        raise HTTPException(status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value, detail=_CHAT_NODES_UNAVAILABLE) from e
+    return JSONResponse(status_code=200, content={"put": put, "removed": removed})

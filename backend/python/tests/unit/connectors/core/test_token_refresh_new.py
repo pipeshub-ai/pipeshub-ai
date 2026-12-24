@@ -184,7 +184,7 @@ class TestMarkConnectorUnauthenticated:
     @pytest.mark.asyncio
     async def test_cancels_existing_task_and_updates_node(self):
         gp = AsyncMock()
-        gp.update_node = AsyncMock(return_value=True)
+        gp.update_node_fields_if = AsyncMock(return_value=True)
         svc = _make_service(graph_provider=gp)
         svc._send_app_disabled_event = AsyncMock(return_value=True)
 
@@ -195,8 +195,8 @@ class TestMarkConnectorUnauthenticated:
         await svc._mark_connector_unauthenticated("conn1")
 
         mock_task.cancel.assert_called_once()
-        gp.update_node.assert_awaited_once()
-        call_args = gp.update_node.call_args
+        gp.update_node_fields_if.assert_awaited_once()
+        call_args = gp.update_node_fields_if.call_args
         updates = call_args[0][2]
         assert updates["isAuthenticated"] is False
         assert "isActive" not in updates
@@ -204,35 +204,35 @@ class TestMarkConnectorUnauthenticated:
     @pytest.mark.asyncio
     async def test_app_disabled_fails_sets_is_active_false(self):
         gp = AsyncMock()
-        gp.update_node = AsyncMock(return_value=True)
+        gp.update_node_fields_if = AsyncMock(return_value=True)
         svc = _make_service(graph_provider=gp)
         svc._send_app_disabled_event = AsyncMock(return_value=False)
 
         await svc._mark_connector_unauthenticated("conn1")
 
-        call_args = gp.update_node.call_args
+        call_args = gp.update_node_fields_if.call_args
         updates = call_args[0][2]
         assert updates["isActive"] is False
 
     @pytest.mark.asyncio
     async def test_update_node_returns_falsy_does_not_raise(self):
         gp = AsyncMock()
-        gp.update_node = AsyncMock(return_value=None)
+        gp.update_node_fields_if = AsyncMock(return_value=None)
         svc = _make_service(graph_provider=gp)
         svc._send_app_disabled_event = AsyncMock(return_value=True)
 
         await svc._mark_connector_unauthenticated("conn1")
-        gp.update_node.assert_awaited_once()
+        gp.update_node_fields_if.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_update_node_exception_does_not_raise(self):
         gp = AsyncMock()
-        gp.update_node = AsyncMock(side_effect=RuntimeError("db fail"))
+        gp.update_node_fields_if = AsyncMock(side_effect=RuntimeError("db fail"))
         svc = _make_service(graph_provider=gp)
         svc._send_app_disabled_event = AsyncMock(return_value=True)
 
         await svc._mark_connector_unauthenticated("conn1")
-        gp.update_node.assert_awaited_once()
+        gp.update_node_fields_if.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_no_existing_task_does_not_cancel(self):
@@ -284,7 +284,7 @@ class TestHandleRefreshTokenInvalid:
         for _ in range(MAX_REFRESH_TOKEN_INVALID_FAILURES):
             await svc._handle_refresh_token_invalid("conn1", error)
 
-        svc._mark_connector_unauthenticated.assert_awaited_once_with("conn1")
+        svc._mark_connector_unauthenticated.assert_awaited_once_with("conn1", rejected=None)  # no token known to bind it to
         assert "conn1" not in svc._invalid_refresh_failures
 
 
@@ -478,3 +478,102 @@ class TestBuildOAuthFlowFromAuthConfig:
         assert result[AuthFieldKeys.TOKEN_URL] == ""
         assert result[AuthFieldKeys.REDIRECT_URI] == ""
         assert result[OAuthConfigKeys.SCOPES] == []
+
+
+# ---------------------------------------------------------------------------
+# A scheduled refresh rescheduling itself
+# ---------------------------------------------------------------------------
+
+
+class TestSelfReschedule:
+    @pytest.mark.asyncio
+    async def test_timer_rescheduling_itself_is_not_cancelled_mid_graph_read(self) -> None:
+        """The timer task reschedules after its refresh; cancelling itself tore down the graph read that follows."""
+        tracked_during_read = []
+
+        async def get_document(*_a: object, **_kw: object) -> dict:
+            # Still tracked while it reads, so stop() or another schedule could cancel it.
+            tracked_during_read.append(svc._refresh_tasks.get("c1") is task)
+            await asyncio.sleep(0)
+            return {"status": "ACTIVE"}
+
+        gp = MagicMock()
+        gp.get_document = AsyncMock(side_effect=get_document)
+        svc = _make_service(graph_provider=gp)
+
+        async def timer_body() -> None:
+            await svc._schedule_token_refresh("c1", "GITLAB", _make_token(expires_in=3600))
+
+        task = asyncio.create_task(timer_body())
+        svc._refresh_tasks["c1"] = task
+        await task  # raised CancelledError before the fix
+
+        assert gp.get_document.await_count == 1
+        assert tracked_during_read == [True]
+        new_task = svc._refresh_tasks["c1"]
+        assert new_task is not task and not new_task.done()
+        new_task.cancel()
+
+    @pytest.mark.asyncio
+    async def test_two_schedules_racing_through_the_graph_read_leave_one_live_timer(self) -> None:
+        async def get_document(*_a: object, **_kw: object) -> dict:
+            await asyncio.sleep(0)
+            return {"status": "ACTIVE"}
+
+        gp = MagicMock()
+        gp.get_document = AsyncMock(side_effect=get_document)
+        svc = _make_service(graph_provider=gp)
+        await asyncio.gather(
+            svc._schedule_token_refresh("c1", "GITLAB", _make_token(expires_in=3600)),
+            svc._schedule_token_refresh("c1", "GITLAB", _make_token(expires_in=3600)),
+        )
+        await asyncio.sleep(0)
+        live = [t for t in asyncio.all_tasks() if t.get_coro().__qualname__.endswith("_delayed_refresh") and not t.done()]
+        assert live == [svc._refresh_tasks["c1"]]
+        svc._refresh_tasks["c1"].cancel()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("first,second", [(7200, 3600), (3600, 7200)])
+    async def test_of_two_racing_schedules_the_earlier_deadline_wins(self, first: int, second: int) -> None:
+        async def get_document(*_a: object, **_kw: object) -> dict:
+            await asyncio.sleep(0)
+            return {"status": "ACTIVE"}
+
+        svc = _make_service(graph_provider=MagicMock(get_document=AsyncMock(side_effect=get_document)))
+        early = svc._calculate_refresh_delay(_make_token(expires_in=3600))[1]
+        await asyncio.gather(
+            svc._schedule_token_refresh("c1", "GITLAB", _make_token(expires_in=first)),
+            svc._schedule_token_refresh("c1", "GITLAB", _make_token(expires_in=second)),
+        )
+        await asyncio.sleep(0)
+        live = [t for t in asyncio.all_tasks() if t.get_coro().__qualname__.endswith("_delayed_refresh") and not t.done()]
+        assert live == [svc._refresh_tasks["c1"]]
+        assert abs((svc._scheduled_at["c1"] - early).total_seconds()) < 5
+        live[0].cancel()
+
+    @pytest.mark.asyncio
+    async def test_a_schedule_overtaken_by_stop_during_the_graph_read_arms_nothing(self) -> None:
+        svc = _make_service()
+        svc._running = True
+
+        async def get_document(*_a: object, **_kw: object) -> dict:
+            await svc.stop()
+            return {"status": "ACTIVE"}
+
+        svc.graph_provider = MagicMock(get_document=AsyncMock(side_effect=get_document))
+        await svc._schedule_token_refresh("c1", "GITLAB", _make_token(expires_in=3600))
+        assert "c1" not in svc._refresh_tasks
+
+    @pytest.mark.asyncio
+    async def test_a_schedule_overtaken_by_stop_during_the_immediate_refresh_arms_nothing(self) -> None:
+        svc = _make_service(graph_provider=MagicMock(get_document=AsyncMock(return_value={"status": "ACTIVE"})))
+        svc._running = True
+
+        async def refresh_now(*_a: object, **_kw: object) -> tuple:
+            await svc.stop()
+            return _make_token(expires_in=3600), True
+
+        svc._refresh_token_immediately = AsyncMock(side_effect=refresh_now)
+        await svc._schedule_token_refresh("c1", "GITLAB", _make_token(expires_in=60))
+        svc._refresh_token_immediately.assert_awaited_once()
+        assert "c1" not in svc._refresh_tasks

@@ -3,6 +3,8 @@ oauth_apps_router = None
 knowledge_hub_service_factory = None
 sharing_router = None 
 agent_sharing_router = None
+# Who a connector is shared with, for the notice of its removal. None: connectors are not shared by name.
+connector_share_user_ids = None
 # Routes mounted ahead of the shared query routers / beside the entity router.
 query_extension_router = None
 entity_extension_router = None
@@ -33,8 +35,9 @@ layer_ask_answers = None
 # (``app.modules.retrieval.record_query.extensions``). The default adds
 # ``inside``, the records within a folder or page.
 record_query_extensions: tuple[str, ...] = ("app.modules.retrieval.record_query.inside:INSIDE",)
-# A service account agent's own credentials: any editor of the agent sets them.
-agent_credentials_admin_only = False
+# A service account agent's own credentials and its tool list: only an org admin sets them, since everyone who
+# uses the agent acts with them. An edition may set False to let any editor of the agent set them.
+agent_credentials_admin_only = True
 from app.config.redaction import can_reveal_secrets, hide_secrets_by_default
 from app.api.routes.search_llm_resolver import resolve_llm_for_search
 from app.api.routes.toolset_resolvers import (
@@ -86,6 +89,7 @@ from app.connectors.api.connector_resolvers import (
     oauth_create_extra_fields,
     prepare_oauth_app_delete,  # noqa: F401  (re-exported for the router)
     resolve_config_service,
+    resolve_job_config_service,  # noqa: F401  (re-exported for the router)
     resolve_oauth_config,
     resolve_oauth_configs,
     resolve_shared_oauth_config_for_flow,

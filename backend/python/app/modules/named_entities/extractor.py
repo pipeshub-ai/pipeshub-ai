@@ -8,6 +8,7 @@ import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from app import platform_events
 from app.modules.named_entities.domain.config import NamedEntityBudgets
 from app.modules.named_entities.domain.kinds import (
     EntityKind,
@@ -39,7 +40,6 @@ from app.modules.named_entities.strategies.single_call import (
     SingleCallExtractionStrategy,
 )
 from app.modules.named_entities.text import TextUnit, text_units_from_blocks
-from app.telemetry.modules.named_entity_metrics import record_fallback
 
 if TYPE_CHECKING:
     from langchain_core.language_models.chat_models import BaseChatModel
@@ -156,7 +156,7 @@ class NamedEntityExtractor:
                 gave_up = model.termination_reason
                 model = await self._single.extract(doc, seed, ctx)
                 strategy, reason = _single_outcome(model)
-                record_fallback(strategy, gave_up)
+                platform_events.emit("named_entity.extraction.fell_back", to_strategy=strategy, reason=gave_up)
             else:
                 strategy = "agent"
                 reason = model.termination_reason
@@ -227,7 +227,10 @@ async def indexing_llm(
     configuration = (config or {}).get("configuration") or {}
     model = str(configuration.get("model") or (config or {}).get("modelKey") or "indexing")
     # The transport records a refused cache parameter under this same name.
-    cache = family_cache_strategy(llm, family=PROMPT_FAMILY, org_id=org_id, shard_key=shard_key, model_name=model)
+    # tail: each turn of the agent over one record reads the previous turn's request back from the cache.
+    cache = family_cache_strategy(
+        llm, family=PROMPT_FAMILY, org_id=org_id, shard_key=shard_key, model_name=model, tail=True,
+    )
     transport = LangChainTransport(llm, model_name=model, cache_strategy=cache)
     return llm, SlottedTransport(transport), provider, model
 

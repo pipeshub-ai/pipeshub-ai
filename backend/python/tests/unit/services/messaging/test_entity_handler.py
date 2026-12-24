@@ -836,10 +836,11 @@ class TestUserDeleted:
         graph_provider.batch_upsert_nodes.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_a_failed_skill_erasure_still_removes_the_credentials_and_then_raises(self) -> None:
+    async def test_a_failed_skill_erasure_still_removes_the_credentials_and_then_raises(self, caplog) -> None:
         graph_provider = AsyncMock()
         graph_provider.get_user_by_user_id = AsyncMock(return_value={"id": "key-1", "orgId": "org-1", "email": "a@b.com"})
-        svc = _make_entity_service(graph_provider=graph_provider)
+        caplog.set_level(logging.DEBUG, logger="test.entity.skills")
+        svc = _make_entity_service(graph_provider=graph_provider, logger=logging.getLogger("test.entity.skills"))
         steps = ("_remove_mcp_data", "_remove_personal_toolsets", "_remove_api_toolset_data", "_remove_personal_oauth_apps")
         cleanup = {name: AsyncMock() for name in steps}
         for name, step in cleanup.items():
@@ -847,11 +848,15 @@ class TestUserDeleted:
         down = RuntimeError("skill file storage unreachable")
         with (
             patch("app.services.messaging.kafka.handlers.entity.erase_skill_author", AsyncMock(side_effect=down)),
+            patch("app.services.messaging.kafka.handlers.entity.stop_user_runs", AsyncMock()),
             pytest.raises(RuntimeError, match="unreachable"),
         ):
             await svc.process_event("userDeleted", {"orgId": "org-1", "userId": "u-1", "email": "a@b.com"})
         for step in cleanup.values():
             step.assert_awaited_once()
+        # A redelivery finds the skill records gone and cannot purge the files: this line keeps its class's level.
+        (line,) = [r for r in caplog.records if r.getMessage() == "entity_event.step_failed"]
+        assert (line.step, line.levelno) == ("erase_skill_author", logging.ERROR)
 
     @pytest.mark.asyncio
     async def test_user_not_found_returns_false(self):

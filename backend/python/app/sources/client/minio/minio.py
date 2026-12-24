@@ -23,6 +23,8 @@ from app.sources.client.http.address_guard import (
 )
 from app.sources.client.iclient import IClient
 from app.sources.client.s3.s3 import create_aio_session
+from app.utils.error_class import error_text
+from app.utils.http_client_events import aiohttp_tracing
 from app.utils.url_fetcher import private_addresses_blocked
 from app.utils.web_fetch_proxy import env_proxy_hosts
 
@@ -48,6 +50,7 @@ class _GuardedAIOHTTPSession(AIOHTTPSession):
                     connector = await self._create_connector(proxy_url)
                     self._sessions[proxy_url] = session = await self._exit_stack.enter_async_context(
                         aiohttp.ClientSession(
+                            **aiohttp_tracing("connector_source"),
                             connector=connector,
                             timeout=self._timeout,
                             skip_auto_headers={"CONTENT-TYPE"},
@@ -388,7 +391,7 @@ class MinIOClient(IClient):
             return cls(client)
 
         except Exception as e:
-            logger.error(f"Failed to build MinIO client from services: {str(e)}")
+            logger.error(f"Failed to build MinIO client from services: {error_text(e)}")
             raise
 
     @staticmethod
@@ -404,5 +407,5 @@ class MinIOClient(IClient):
                 raise ValueError(f"Failed to get MinIO connector configuration for instance {connector_instance_id}")
             return config
         except Exception as e:
-            logger.error(f"Failed to get MinIO connector config: {e}")
+            logger.error(f"Failed to get MinIO connector config: {error_text(e)}")
             raise ValueError(f"Failed to get MinIO connector configuration for instance {connector_instance_id}")

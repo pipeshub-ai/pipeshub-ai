@@ -2,7 +2,7 @@ import asyncio
 import contextlib
 import functools
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime, timezone
 from enum import Enum
 from inspect import isawaitable, isclass
@@ -12,14 +12,14 @@ from uuid import uuid4
 import anyio
 from fastapi import HTTPException
 
+from app import platform_events
 from app.config.constants.arangodb import (
     CollectionNames,
     Connectors,
     PermissionModel,
     ProgressStatus,
 )
-from app.telemetry.event_buffer import record_event
-from app.telemetry.identity import domain_from_email
+from app.utils.email_domain import domain_from_email
 from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.base.data_processor.permission_sync_gate import (
     PERSONAL_CAP_CHECK_FAILED,
@@ -35,10 +35,16 @@ from app.containers.connector import ConnectorAppContainer
 from app.core.db.errors import ConnectionLost
 from app.core.org_jobs import for_each_org, of_org
 from app.models.entities import RecordType
+from app.services.graph_db.common.app_visibility import (
+    HIDE_WHEN_OFF,
+    RECORDS_WHEN_OFF,
+    records_when_off,
+)
 from app.services.graph_db.common.utils import (
     ROOT_SCOPED_CONNECTOR_TYPES,
     org_id_from_app_edge,
 )
+from app.services.graph_db.conditions import Cond
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.messaging.lanes.lifecycle import (
     assign_lane_to_new_connector,
@@ -58,6 +64,8 @@ _KB_REGISTRY_KEY = "Collections"
 
 # Long enough for the writes of one create; a crashed create frees the lock when it runs out.
 _CAP_LOCK_SECONDS = 60
+# Past any list there can be.
+_LAST_PAGE = 1_000_000
 _CAP_LOCK_TRIES = 25
 _CAP_LOCK_WAIT_SECONDS = 0.2
 
@@ -732,6 +740,8 @@ class ConnectorRegistry:
                 'isAgentActive': False,
                 'isConfigured': True,
                 'isAuthenticated': False,
+                # A new connector's records are hidden while an admin has it off (one made before the setting has none: kept).
+                RECORDS_WHEN_OFF: HIDE_WHEN_OFF,
                 'vectorMembershipBackfilled': True,
                 **(
                     {ConnectorStateKeys.ROOT_MEMBERSHIP_REQUESTED: True}
@@ -944,7 +954,7 @@ class ConnectorRegistry:
                 return
             facts = install_affected(apps_by_org)
             facts["checkedAt"] = datetime.now(timezone.utc).isoformat()
-            if await self.container.config_service().set_config(INSTALL_AFFECTED_KEY, facts):
+            if await self.container.config_service().update_config(INSTALL_AFFECTED_KEY, lambda _current: facts):
                 return
             self.logger.warning("Could not report whether this install uses licensed features: the store refused it")
         except Exception as e:
@@ -1202,6 +1212,7 @@ class ConnectorRegistry:
                 'isLocked': instance_data.get('isLocked', False),
                 # Set: only whom the limit admits may open it (see AccessLimit); an admin's list marks it.
                 'accessLimit': instance_data.get('accessLimit'),
+                RECORDS_WHEN_OFF: records_when_off(instance_data),
                 'ownerDeviceId': instance_data.get('ownerDeviceId'),
                 'ownerDeviceName': instance_data.get('ownerDeviceName'),
             })
@@ -1428,6 +1439,9 @@ class ConnectorRegistry:
             Dictionary with connector instances and pagination info
         """
         graph_provider = await await_or_503(self._get_graph_provider())
+        # Neither can be sent to the database: a number past its integers, a text with the zero character.
+        page = min(page, _LAST_PAGE)
+        search = search.replace("\x00", "") if search else search
 
         # Use graph provider method for filtered query with pagination
         documents, total_count = await await_or_503(graph_provider.get_filtered_connector_instances(
@@ -1867,22 +1881,24 @@ class ConnectorRegistry:
             selected_auth_type=selected_auth_type,
             raise_on_error=raise_on_error,
         )
-        if instance is not None:
+        # The creator's address is read only to announce the connector: skipped when nothing listens.
+        if instance is not None and platform_events.has_listeners("connector.added"):
             email = None
             try:
                 graph_provider = await self._get_graph_provider()
                 user_doc = await graph_provider.get_document(created_by, CollectionNames.USERS.value)
                 email = (user_doc or {}).get("email")
             except Exception as e:
-                self.logger.debug(f"telemetry: could not resolve connector creator email: {e}")
-            record_event("connector_added", {
-                "orgId": org_id,
-                "userId": created_by,
-                "email": email,
-                "domain": domain_from_email(email),
-                "connector": connector_type,
-                "scope": scope,
-            })
+                self.logger.debug(f"connector.added: could not resolve the creator's email: {e}")
+            platform_events.emit(
+                "connector.added",
+                org_id=org_id,
+                user_id=created_by,
+                user_email=email,
+                email_domain=domain_from_email(email),
+                connector=connector_type,
+                scope=scope,
+            )
         return instance
 
     async def update_connector_instance(
@@ -1895,6 +1911,7 @@ class ConnectorRegistry:
         is_admin: bool,
         transaction: str | None = None,
         raise_on_error: bool = False,
+        conditions: Sequence[Cond] = (),
     ) -> dict[str, Any] | None:
         """
         Update a connector instance in the database with access control.
@@ -1908,6 +1925,8 @@ class ConnectorRegistry:
             transaction: Read and write the instance inside this graph transaction
             raise_on_error: Raise a store failure (the read or the write) unlogged instead of answering
                 None, for a route that answers it. Not found and no access are still None.
+            conditions: Write only while these hold on the stored instance, in the write's own statement
+                (``update_node_fields_if``); None when they no longer hold.
         Returns:
             Updated connector instance document or None if failed
         Raises:
@@ -1982,18 +2001,19 @@ class ConnectorRegistry:
                 if k not in ('_key', '_id', '_rev', 'id')
             }
 
-            await graph_provider.update_node(
+            if conditions:
+                if not await graph_provider.update_node_fields_if(
+                    connector_id, CollectionNames.APPS.value, node_updates, conditions, transaction=transaction,
+                ):
+                    return None
+            elif not await graph_provider.update_node(
                 connector_id,
                 self._collection_name,
                 node_updates,
                 transaction=transaction,
-            )
-
-            result = [updated_document]
-            if not result:
-                self.logger.warning(
-                    f"Failed to update connector instance {connector_id}: not found"
-                )
+            ):
+                # Every store answers False when the node is gone: removed after the read above, so nothing was saved.
+                self.logger.warning("connector.update.not_found connector_id=%s", connector_id)
                 return None
 
             self.logger.debug(f"Updated connector instance {connector_id}")

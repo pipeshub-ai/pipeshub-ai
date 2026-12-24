@@ -39,6 +39,7 @@ from app.services.graph_db.common.utils import (
 )
 from app.utils import error_class, graph_call_metrics
 from app.utils.db_query_log import query_ended, query_logged
+from app.utils.error_class import error_text as _error_text
 from harness_core.deadline import CONNECT_TIMEOUT_S, bounded_read
 
 # ArangoDB Error Code Constants
@@ -59,6 +60,7 @@ DEFAULT_POOL_LIMIT = 100
 # ArangoDB errorNum values a caller may treat as "another writer won" rather than as an outage.
 ARANGO_CONFLICT = 1200
 ARANGO_UNIQUE_CONSTRAINT_VIOLATED = 1210
+ARANGO_DATABASE_NOT_FOUND = 1228
 
 
 class ArangoQueryError(Exception):
@@ -393,11 +395,18 @@ class ArangoHTTPClient:
         try:
             session = await self._get_session()
 
-            # Test connection
-            async with session.get(f"{self.base_url}/_api/version") as resp:
+            # Asked through the application's database, not _system: a login of its own has no access to _system.
+            # 404: the server answered as an administrator and the database is not created yet (the provider creates it).
+            async with session.get(f"{self.base_url}/_db/{self.database}/_api/version") as resp:
                 if resp.status == HttpStatusCode.OK.value:
                     version_info = await resp.json()
                     self.logger.info(f"Connected to ArangoDB {version_info.get('version')}")
+                    return True
+                # Only ArangoDB's own "database not found" body counts: a proxy's empty or HTML 404 is no server.
+                if resp.status == HttpStatusCode.NOT_FOUND.value and ArangoQueryError(
+                    "Connect", resp.status, await resp.text()
+                ).error_num == ARANGO_DATABASE_NOT_FOUND:
+                    self.logger.info("Connected to ArangoDB; database '%s' does not exist yet", self.database)
                     return True
                 else:
                     self.logger.error(f"Connection test failed: {resp.status}")
@@ -422,7 +431,7 @@ class ArangoHTTPClient:
                         future = asyncio.run_coroutine_threadsafe(session.close(), loop)
                         await asyncio.wait_for(asyncio.wrap_future(future), timeout=5)
                 except Exception as error:
-                    self.logger.warning("Error closing an ArangoDB HTTP session: %s", error)
+                    self.logger.warning("Error closing an ArangoDB HTTP session: %s", _error_text(error))
             self.logger.info("Disconnected from ArangoDB")
 
     # ==================== Error Checking Helpers ====================
@@ -463,15 +472,14 @@ class ArangoHTTPClient:
     # ==================== Database Management ====================
 
     async def database_exists(self, db_name: str) -> bool:
-        """Check if database exists"""
-        url = f"{self.base_url}/_api/database"
+        """Whether the database exists and this login may use it (``GET /_db/{name}/_api/database/current``).
+
+        Listing every database needs access to _system, which the application's own login does not have."""
+        url = f"{self.base_url}/_db/{db_name}/_api/database/current"
         session = await self._get_session()
 
         async with session.get(url) as resp:
-            if resp.status == HttpStatusCode.OK.value:
-                result = await resp.json()
-                return db_name in result.get("result", [])
-            return False
+            return resp.status == HttpStatusCode.OK.value
 
     async def create_database(self, db_name: str) -> bool:
         """Create database"""
@@ -616,7 +624,7 @@ class ArangoHTTPClient:
                 else:
                     self.logger.warning("could not abort transaction %s: %s", txn_id, await resp.text())
         except Exception as exc:  # the caller gets RecordSchemaNarrowError; its owner's clean-up sends the abort again
-            self.logger.warning("could not abort transaction %s: %s", txn_id, exc)
+            self.logger.warning("could not abort transaction %s: %s", txn_id, _error_text(exc))
 
     def _widen_records_schema_in_background(self) -> None:
         """Widen the schema in a task of its own, never inside the transaction that was refused."""
@@ -626,16 +634,39 @@ class ArangoHTTPClient:
         task.add_done_callback(lambda t: t.cancelled() or t.exception())
 
     async def physical_memory_bytes(self) -> int | None:
-        """The server's memory as it reports it (``GET /_admin/statistics``, ``server.physicalMemory``; it honours
+        """The server's memory as it reports it (``GET /_db/{database}/_admin/statistics``, ``server.physicalMemory``; it honours
         ``ARANGODB_OVERRIDE_DETECTED_TOTAL_MEMORY``); None when the server does not say."""
         session = await self._get_session()
-        async with session.get(f"{self.base_url}/_admin/statistics", timeout=aiohttp.ClientTimeout(total=5)) as resp:
+        async with session.get(f"{self.base_url}/_db/{self.database}/_admin/statistics", timeout=aiohttp.ClientTimeout(total=5)) as resp:
             if resp.status != HttpStatusCode.OK.value:
                 # e.g. 403 for a user that may not read the statistics: the caller falls back to its fixed chunk; say so once per call.
                 self.logger.warning("graph.provider.step_failed op=physical_memory_bytes http_status=%s", resp.status)
                 return None
             value = ((await resp.json()).get("server") or {}).get("physicalMemory")
             return int(value) if isinstance(value, int) and value > 0 else None
+
+    async def server_mode(self) -> str:
+        """``readonly`` or ``default`` (``GET /_db/{db}/_admin/server/mode``: read access to this database is enough); raises when the
+        server does not answer it."""
+        session = await self._get_session()
+        async with session.get(f"{self.base_url}/_db/{self.database}/_admin/server/mode", timeout=aiohttp.ClientTimeout(total=10)) as resp:
+            if resp.status != HttpStatusCode.OK.value:
+                raise RuntimeError(f"could not read the server mode (HTTP {resp.status})")
+            return str((await resp.json()).get("mode"))
+
+    async def server_uptime(self) -> float:
+        """Seconds since the server started: ``arangodb_server_statistics_server_uptime_total`` from ``GET /_db/{db}/_admin/metrics``
+        (Prometheus text); raises when the server does not say (the metrics API off, or no monitoring permission)."""
+        session = await self._get_session()
+        async with session.get(f"{self.base_url}/_db/{self.database}/_admin/metrics", timeout=aiohttp.ClientTimeout(total=10)) as resp:
+            if resp.status != HttpStatusCode.OK.value:
+                raise RuntimeError(f"could not read the server metrics (HTTP {resp.status})")
+            text = await resp.text()
+        for line in text.splitlines():
+            name, _, value = line.partition(" ")
+            if name.partition("{")[0] == "arangodb_server_statistics_server_uptime_total":
+                return float(value.split()[0])
+        raise RuntimeError("the server metrics hold no arangodb_server_statistics_server_uptime_total")
 
     async def list_running_transactions(self) -> list[dict[str, Any]]:
         """The stream transactions running now (``GET /_api/transaction``; per database)."""

@@ -28,6 +28,7 @@ _ROUTERS = {
     "toolsets": ("app.api.routes.toolsets", "router"),
     "health": ("app.api.routes.health", "router"),
     "record_access": ("app.api.routes.record_access", "router"),
+    "record_rows": ("app.api.routes.record_rows", "router"),
     "control_plane_drivers": ("app.api.routes.control_plane_drivers", "router"),
     "ai_models_registry": ("app.api.routes.ai_models_registry", "router"),
     "code_graph": ("app.api.routes.code_graph", "router"),
@@ -68,6 +69,8 @@ _SERVICE_TOKEN_ROUTES = {
     ("chatbot", "DELETE", "/chat/artifacts/permissions"): {"conversation:permissions"},
     # Node's erasure job (E7): a deleted conversation's artifacts, discarded drafts.
     ("chatbot", "POST", "/chat/artifacts/erase"): {"conversation:erase"},
+    # ...and a record delete's artifacts: those made from the record, or by a run that read it, lose their content.
+    ("chatbot", "POST", "/chat/artifacts/redact"): {"conversation:erase"},
     # ...and the chat attachments its messages carried (QA15-F4).
     ("chatbot", "POST", "/chat/attachments/erase"): {"conversation:erase"},
     # Node's unsent-upload collector (CLEANUP-G5): the token's org's uploads waiting for a message, and marking
@@ -101,6 +104,9 @@ _SERVICE_TOKEN_ROUTES = {
     # Node user and org deletion (C-14): a deleted principal's personal toolset and MCP instances.
     ("entity", "POST", "/api/v1/entity/internal/personal-instances/erase"): {"principal:erase"},
     ("entity", "POST", "/api/v1/entity/internal/user-node"): {"entity:user:ensure"},
+    # Node's memory reconciliation (memory v2 CHAT-3): the org's chat-record nodes in memory's own graph collection.
+    ("entity", "GET", "/api/v1/entity/internal/memory/chat-nodes"): {"memory:graph"},
+    ("entity", "POST", "/api/v1/entity/internal/memory/chat-nodes"): {"memory:graph"},
     ("extraction", "POST", "/api/v1/extract/entities"): {"document:classify"},
 }
 # The knowledge hub's two browse routes admit the edition's browse scopes; none here (app/edition.py).

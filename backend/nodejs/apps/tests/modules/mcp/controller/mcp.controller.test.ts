@@ -4,9 +4,16 @@ import sinon from 'sinon'
 import { createMockRequest, createMockResponse, createMockNext, createAuthenticatedRequest } from '../../../helpers/mock-request'
 import { createMockAppConfig } from '../../../helpers/fixtures/config.fixture'
 import { Logger } from '../../../../src/libs/services/logger.service'
-import { eventBuffer } from '../../../../src/libs/services/telemetry/event-buffer'
+import { useTelemetryPlugin } from '../../../helpers/telemetry-plugin'
+import { eventBuffer } from '../../../../src/plugins/telemetry/event-buffer'
 import { requestContextMiddleware } from '../../../../src/libs/middlewares/request.context'
 import { isMcpRelay, MCP_RELAY_HEADER, relayKey } from '../../../../src/libs/middlewares/mcp-relay'
+import {
+  HEADER_CHANNEL,
+  currentChannel,
+  runWithRequestContext,
+} from '../../../../src/libs/context/request-context'
+import { classifyCaller } from '../../../../src/libs/utils/request-client.utils'
 import { makeOrgContext, runWithOrgContext } from '../../../../src/libs/context/orgContext'
 
 // The controller is imported AFTER mock-mcp-global.ts has patched require.cache
@@ -19,6 +26,7 @@ delete require.cache[CONTROLLER_PATH]
 const { handleMCPRequest } = require(CONTROLLER_PATH) as typeof import('../../../../src/modules/mcp/controller/mcp.controller')
 import { CODE_GRAPH_INSTRUCTIONS, CODE_GRAPH_TOOL_NAMES } from '../../../../src/modules/mcp/code-graph.tools'
 import { McpToolCatalog } from '../../../../src/modules/mcp/tool-catalog'
+import * as entityTools from '../../../../src/modules/mcp/entity.tools'
 import * as agentCallRecorder from '../../../../src/libs/middlewares/agent-call-hooks'
 import path from 'path'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
@@ -109,6 +117,8 @@ describe('MCP Controller — handleMCPRequest', () => {
   // Activation events
   // =========================================================================
   describe('activation events', () => {
+    useTelemetryPlugin()
+
     // `clientInfo` is what the server reports once it has accepted initialize.
     const arm = (clientInfo?: { name: string; version: string }) => {
       mcpServerExports.createMCPServer = sinon.stub().returns({
@@ -732,6 +742,50 @@ describe('MCP Controller — handleMCPRequest', () => {
       const key = relayKey(appConfig.scopedJwtSecret)
       expect(isMcpRelay(relayed as any, key)).to.be.true
       expect(isMcpRelay({ headers: { ...relayed.headers, authorization: 'Bearer other' } } as any, key)).to.be.false
+    })
+
+    it("sends the tools' API calls under this request's id, still classified as MCP", async () => {
+      let capturedOpts: any
+      mcpCoreExports.PipeshubCore = function (opts: any) { capturedOpts = opts }
+      mcpServerExports.createMCPServer = sinon.stub().callsFake((opts: any) => {
+        opts.getSDK()
+        return { server: { registerTool: () => undefined, connect: sinon.stub().resolves() } }
+      })
+      const req = createMockRequest({ headers: { authorization: 'Bearer tok-1' }, body: {} })
+
+      await runWithRequestContext({ rootId: 'web-outer', client: { channel: 'api' } }, () =>
+        handleMCPRequest(appConfig)(req, createMockResponse() as any, createMockNext()),
+      )
+
+      const outgoing = new Request('http://localhost:3000/api/v1/search', {
+        headers: { authorization: 'Bearer tok-1', 'x-request-id': 'mcp-u1-fresh' },
+      })
+      await runWithRequestContext({ rootId: 'web-outer', client: { channel: 'api' } }, async () => {
+        for (const hook of capturedOpts.httpClient.hooks) hook(outgoing)
+      })
+      expect(outgoing.headers.get('x-request-id')).to.equal('web-outer')
+      const headers = Object.fromEntries(outgoing.headers.entries())
+      expect(classifyCaller(headers).channel).to.equal('mcp')
+    })
+
+    it('logs a browser-sent /mcp request, and its tool calls, as channel mcp', async () => {
+      let capturedOpts: any
+      mcpCoreExports.PipeshubCore = function (opts: any) { capturedOpts = opts }
+      mcpServerExports.createMCPServer = sinon.stub().callsFake((opts: any) => {
+        opts.getSDK()
+        return { server: { registerTool: () => undefined, connect: sinon.stub().resolves() } }
+      })
+      const req = createMockRequest({ headers: { authorization: 'Bearer tok-1' }, body: {} })
+      const outgoing = new Request('http://localhost:3000/api/v1/search', {
+        headers: { authorization: 'Bearer tok-1' },
+      })
+
+      await runWithRequestContext({ rootId: 'web-outer', client: { channel: 'web' } }, async () => {
+        await handleMCPRequest(appConfig)(req, createMockResponse() as any, createMockNext())
+        expect(currentChannel()).to.equal('mcp')
+        for (const hook of capturedOpts.httpClient.hooks) hook(outgoing)
+      })
+      expect(outgoing.headers.get(HEADER_CHANNEL)).to.equal('mcp')
     })
 
     it('closes the server when the client hangs up, which aborts the running tool call', async () => {
@@ -1773,6 +1827,36 @@ describe('MCP Controller — handleMCPRequest', () => {
       expect(res.json.firstCall.args[0].error.message).to.contain('pipeshub_search tool is turned off')
       expect(res.set.called).to.equal(false)
       expect(createOpts).to.equal(undefined)
+    })
+
+    it("hides this app's write tools while write tools are off, and keeps its read tools", async () => {
+      const tools: Record<string, any> = {}
+      mcpServerExports.createMCPServer = sinon.stub().callsFake(() => ({
+        server: {
+          _registeredTools: tools,
+          registerTool: (name: string, config: any) => {
+            tools[name] = { ...config, remove: () => { removed.push(name); delete tools[name] } }
+          },
+          connect: sinon.stub().resolves(),
+          server: {},
+        },
+      }))
+      sinon.stub(entityTools, 'callerEntityCapabilities').resolves({ ...entityTools.ALL_ENTITY_CAPABILITIES })
+      sinon.stub(entityTools, 'registerEntityTools').callsFake((server) => {
+        server.registerTool('pipeshub_entity_merge', { description: 'Merge.' }, async () => ({ content: [] }))
+        server.registerTool('pipeshub_entity_peek', { description: 'Peek.', annotations: { readOnlyHint: true } }, async () => ({ content: [] }))
+        return ['pipeshub_entity_merge', 'pipeshub_entity_peek']
+      })
+      const list = { jsonrpc: '2.0', id: 1, method: 'tools/list' }
+      // Not in the catalog (a mount someone forgot to add there): the listing filter still hides it.
+      expect((await McpToolCatalog.isWriteTool())('pipeshub_entity_merge'), 'unknown to the catalog').to.equal(false)
+      await handleMCPRequest(appConfig)(createMockRequest({ user: { userId: 'w-off', orgId: 'o1' }, body: list }), policyRes({ allowWriteTools: false }), createMockNext())
+      expect(removed).to.deep.equal(['pipeshub_entity_merge'])
+      expect(Object.keys(tools)).to.include('pipeshub_entity_peek').and.not.include('pipeshub_entity_merge')
+
+      removed = []
+      await handleMCPRequest(appConfig)(createMockRequest({ user: { userId: 'w-on', orgId: 'o1' }, body: list }), policyRes(), createMockNext())
+      expect(removed, 'write tools on: nothing hidden').to.deep.equal([])
     })
 
     it('builds the server without chat when an admin turned pipeshub_chat off', async () => {

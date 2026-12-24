@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 from app.config.constants.arangodb import CollectionNames, Connectors, PermissionModel
 from app.core.org_context import spawn_in_request
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
-from app.models.entities import facet_value
+from app.models.entities import facet_value, remember_app_types
 from app.modules.indexing.entity_facets import (
     EntityFacetsState,
     facets_complete,
@@ -141,6 +141,8 @@ class EntitySearchTimedOut(EntityAccessError):
     """The deadline passed before any match was confirmed reachable. Not an
     empty result: reported as "no entities matched", it reads as a fact."""
 
+    log_error_class = "timeout"  # the search answers without this lookup
+
 
 @dataclass(frozen=True)
 class EntityAccessContext:
@@ -156,6 +158,9 @@ class EntityAccessContext:
     # project's sources): a record is used only when every scope admits it.
     # Empty when the turn reaches whole apps.
     row_scopes: tuple[RowScope, ...] = ()
+    # The turn's dates (a search's ``time_range``) when a tool is held to them: every candidate query
+    # bounds its records by them in the store, so lists, counts, offsets and probes are the dated ones.
+    time_range: Mapping[str, Any] | None = None
     # The user's grants as the access check resolves them, read once for the
     # request this context lives in and reused by every check of it.
     _resolved_access: dict[str, Any] = field(default_factory=dict, compare=False, repr=False)
@@ -370,6 +375,8 @@ async def _load_access_context(
             app_level.add(app_id)
         else:
             record_level.add(app_id)
+    # Read from the store with the apps: the link rule decides each listed record's link by its app.
+    remember_app_types({app_id: t for app_id, t in app_types.items() if t})
 
     return EntityAccessContext(
         org_id=org_id,
@@ -457,6 +464,7 @@ async def _candidate_windows(
             **({"any_order": True} if any_order else {}),
             **({"by_key": True} if by_key else {}),
             **({"listed": True} if listed else {}),
+            **({"time_range": dict(context.time_range)} if context.time_range else {}),
         )
     except Exception as exc:
         raise EntityAccessError("Entity record lookup failed") from exc

@@ -315,6 +315,9 @@ class TestAbstractMethodInventory:
         "get_entity_index_candidate",
         "page_entity_index_source",
         "page_records_for_vector_membership_backfill",
+        "page_records_for_version_time",
+        "get_version_time_pending_page",
+        "count_version_time_pending",
         "reindex_single_record",
         "reindex_record_group_records",
         "update_indexing_status_for_record_ids",
@@ -539,6 +542,7 @@ class TestAbstractMethodInventory:
         "check_toolset_instance_in_use",
         "check_api_toolset_in_use",
         "check_mcp_instance_in_use",
+        "get_agents_using_mcp_instance",
         "check_connector_in_use",
         # Knowledge hub operations. The three inventory tests below fail if one
         # of these is removed or renamed, and one of them fails on additions too.

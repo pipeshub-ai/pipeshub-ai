@@ -6,13 +6,15 @@ from typing import TYPE_CHECKING, Any
 
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import Connectors
-from app.connectors.sources.atlassian.jira.enrichment.field_discovery import discover_custom_field_ids
-from app.connectors.sources.atlassian.jira.enrichment.record_identifiers import (
-    is_jira_connector,
+from app.connectors.sources.atlassian.jira.enrichment.field_discovery import (
+    discover_custom_field_ids,
 )
 from app.connectors.sources.atlassian.jira.enrichment.issue_fetcher import (
     batch_fetch_issues,
     resolve_is_cloud_api,
+)
+from app.connectors.sources.atlassian.jira.enrichment.record_identifiers import (
+    is_jira_connector,
 )
 from app.connectors.sources.atlassian.jira.enrichment.value_formatter import (
     enrich_from_issue,
@@ -23,6 +25,7 @@ from app.connectors.sources.atlassian.jira.enrichment.value_formatter import (
 from app.models.entities import RecordType, TicketRecord
 from app.sources.client.jira.jira import JiraClient, JiraConfigUnavailableError
 from app.sources.external.jira.jira import JiraDataSource
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.logger import create_logger
 
 if TYPE_CHECKING:
@@ -40,7 +43,7 @@ _auth_types: dict[str, str] = {}
 _unavailable_until: dict[str, float] = {}
 _RETRY_UNAVAILABLE_AFTER_S = 600.0
 
-_PARENT_ID_LINE = re.compile(r"^External Parent ID: .*$", re.MULTILINE)
+_CONNECTOR_ID_LINE = re.compile(r"^Connector ID: .*$", re.MULTILINE)
 _CONNECTOR_CONFIG_PATH = "/services/connectors/{connector_id}/config"
 
 
@@ -64,6 +67,8 @@ async def _sync_oauth_token_if_needed(
             return
         if inner.get_token() != fresh_token:
             inner.set_token(fresh_token)
+    except SecretUnavailable:
+        raise
     except Exception as exc:
         logger.warning(
             "Could not sync OAuth token for connector %s: %s",
@@ -126,6 +131,8 @@ async def _get_data_source(
         _is_cloud[connector_id] = resolve_is_cloud_api(connector_name, str(base_url))
         _unavailable_until.pop(connector_id, None)
         return ds
+    except SecretUnavailable:
+        raise
     except Exception as exc:
         logger.warning("Failed to set up the Jira client for connector %s: %s", connector_id, exc)
         return None
@@ -149,6 +156,15 @@ async def _discover_custom_fields(
     )
 
 
+def _with_parent_line(context: str, parent_id: str) -> str:
+    """``context`` with the parent issue's id on the line after the connector's, where the record header kept it."""
+    line = f"External Parent ID: {' '.join(parent_id.split())}"
+    match = _CONNECTOR_ID_LINE.search(context)
+    if not match:
+        return f"{context}\n{line}"
+    return f"{context[:match.end()]}\n{line}{context[match.end():]}"
+
+
 async def enrich_ticket_llm_context(
     base_context: str,
     ticket: TicketRecord,
@@ -166,11 +182,9 @@ async def enrich_ticket_llm_context(
     """
     if not is_jira_connector(ticket.connector_name):
         return base_context
-    # The base context names the parent by id; show it only if the viewer can read it.
+    # The record header names no parent; the parent issue is named here, only when the viewer can read it.
     parent_id = str(ticket.parent_external_record_id or "")
-    full_base = base_context
-    if parent_id:
-        base_context = _PARENT_ID_LINE.sub("External Parent ID: N/A", base_context)
+    full_base = _with_parent_line(base_context, parent_id) if parent_id else base_context
     if not ticket.connector_id or not ticket.external_record_id:
         return base_context
 

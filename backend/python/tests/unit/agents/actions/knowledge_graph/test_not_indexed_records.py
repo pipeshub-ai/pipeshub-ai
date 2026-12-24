@@ -41,6 +41,7 @@ from app.connectors.api import router as connector_router
 from app.models.entities import PullRequestRecord, RecordType
 from app.utils.fetch_full_record import (
     NOT_INDEXED_YET,
+    STORAGE_ERROR,
     UNAVAILABLE,
     _fetch_multiple_records_impl,
 )
@@ -97,7 +98,13 @@ def _graph(*, access: bool = True, status: str = OFF, typed: Any = None) -> Magi
     graph.config_service = None
     records = InMemoryRecordAccess().user("user-1", "org-1")
     (records.readable("user-1", "org-1", PR_ID) if access else records).serve(graph)
-    graph.get_document = AsyncMock(return_value=_doc(status))
+    # The record, and its app (the link rule reads the app's type from the store).
+    def _document(*a: Any, **k: Any) -> dict | None:  # noqa: ANN401
+        if k.get("collection", a[1] if len(a) > 1 else None) != "apps":
+            return _doc(status)
+        # Only the record's own app answers.
+        return {"_key": "gh-1", "type": "GitHub"} if k.get("document_key", a[0] if a else None) == "gh-1" else None
+    graph.get_document = AsyncMock(side_effect=_document)
     graph.get_record_by_id = AsyncMock(return_value=typed)
     return graph
 
@@ -190,6 +197,23 @@ class TestHttpRecordContent:
         assert f"Web URL: {PR_URL}" in content
         assert "Created At:" in content
         assert "exists, but its content is not indexed yet (status: AUTO_INDEX_OFF)" in content
+
+    async def test_a_store_that_failed_is_a_500_not_no_record_found(self) -> None:
+        """The reader answers a failed graph or blob read with a reason, not an exception: it is still a read failure."""
+        fetch = AsyncMock(return_value={
+            "ok": False, "records": [], "not_indexed_records": {}, "unavailable_reasons": {PR_ID: STORAGE_ERROR},
+        })
+        with patch.object(connector_router, "_fetch_multiple_records_impl", fetch), pytest.raises(HTTPException) as err:
+            await self._content(_graph(status=ProgressStatus.COMPLETED.value))
+        assert (err.value.status_code, err.value.detail) == (500, "Failed to fetch record content")
+
+    async def test_a_record_that_is_not_there_still_reads_no_record_found(self) -> None:
+        fetch = AsyncMock(return_value={
+            "ok": False, "records": [], "not_indexed_records": {}, "unavailable_reasons": {PR_ID: UNAVAILABLE},
+        })
+        with patch.object(connector_router, "_fetch_multiple_records_impl", fetch):
+            body = await self._content(_graph(status=ProgressStatus.COMPLETED.value))
+        assert body == {"content": "No record found"}
 
     async def test_a_huge_record_is_cut_with_a_marker_that_says_how_to_read_on(self) -> None:
         from app.utils.render_budget import FETCH_MAX_CHARS
@@ -341,8 +365,9 @@ class TestFetchRecordToolParsesOnDemand:
         stack.enter_context(patch("app.utils.fetch_full_record.BlobStorage", MagicMock()))
         return stack
 
-    async def test_a_record_that_is_not_ready_in_time_says_it_is_being_prepared(self) -> None:
-        graph = _graph(status=ProgressStatus.QUEUED.value, typed=None)
+    @pytest.mark.parametrize("status", [ProgressStatus.QUEUED.value, ProgressStatus.AUTO_INDEX_OFF.value])
+    async def test_a_record_that_is_not_ready_in_time_says_it_is_being_prepared(self, status: str) -> None:
+        graph = _graph(status=status, typed=None)
         context, sender = self._asking(graph)
 
         with self._quick(0.05), patch("app.modules.pipeline.parse_now._get_producer", AsyncMock(return_value=sender)):
@@ -351,10 +376,13 @@ class TestFetchRecordToolParsesOnDemand:
             )
 
         sender.send_message.assert_awaited_once()
-        assert output.success is False
-        assert "being prepared" in output.error and "Content being prepared" in output.error
-        assert f"Name: {PR_NAME}" in output.error
-        assert "stays unindexed" not in output.error
+        # Not a failure: a parse can outlast many reads, and three failures in a row block the tool for the turn.
+        assert output.success is True
+        body = json.loads(output.data)
+        assert body["status"] == "index_not_ready" and body["records"][0]["recordId"] == PR_ID
+        assert body["records"][0]["waitedSeconds"] >= 0
+        assert "Content being prepared" in body["message"] and f"Name: {PR_NAME}" in body["message"]
+        assert "stays unindexed" not in body["message"] and "cannot be read" not in body["message"]
 
     async def test_a_record_that_becomes_ready_is_read_with_citations(self) -> None:
         queued = _doc(ProgressStatus.QUEUED.value) | {"contentRev": "rev-1"}

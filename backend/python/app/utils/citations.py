@@ -4,8 +4,10 @@ from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
+from urllib.parse import urlsplit
 
 from app.models.blocks import BlockType, GroupType
+from app.models.entities import answered_link
 from app.utils.chat_helpers import (
     as_blob_record,
     generate_text_fragment_url,
@@ -14,6 +16,7 @@ from app.utils.chat_helpers import (
     is_base64_image,
     valid_group_labels,
 )
+from app.utils.error_class import error_text
 from app.utils.logger import create_logger
 from app.utils.logging_fields import log_event
 from app.utils.text_fragments import SourceFormat, split_fragment_directive
@@ -78,13 +81,18 @@ _MULTI_REF_IN_LINK_RE = re.compile(
 # nested link.
 _ANY_MD_LINK = rf'\[{_LINK_TEXT}\]\([^)\n\[]*(?:\[[^)\n\[]*){{0,8}}\)'
 
+# The host of a tiny web-ref URL, ``https://refN.xyz``.
+_TINY_URL = r'ref\d+\.xyz'
+# What may not follow one: more of a host or a path (``ref5.xyz.example.com``, ``ref5.xyz/path``).
+_TINY_URL_END = r'(?![\w/-]|\.[\w-])'
+
 # Matches [refN] — a bracketed bare ref without a link target — which LLMs
 # commonly emit instead of proper [source](refN).  Must run BEFORE
 # _BARE_CITATION_NORMALIZE_RE to prevent double-bracket malformation
 # (e.g. [ref3] → [[source](ref3)] when _wrap_bare_refs acts on the inner token).
 _BRACKET_REF_RE = re.compile(
     rf'({_ANY_MD_LINK})'                            # Grp 1: existing md link — skip
-    r'|\[(ref\d+)\](?!\()'                          # Grp 2: [refN] not followed by (
+    rf'|\[(ref\d+|https?://{_TINY_URL}/?)\](?!\()'   # Grp 2: [refN] or [https://refN.xyz], not followed by (
 )
 
 # Link target that looks like a citation ref: ``ref`` followed by hex digits and
@@ -103,8 +111,9 @@ _ANY_REF_TARGET = r'ref(?=[0-9A-Fa-f-]*\d)[0-9A-Fa-f-]+'
 # Alternative 3 (Grp 3) matches a bare refN word token.
 _BARE_CITATION_NORMALIZE_RE = re.compile(
     rf'({_ANY_MD_LINK})'                            # Grp 1: existing md link — skip
-    r'|(https?://ref\d+\.xyz/?)'                    # Grp 2: bare tiny URL
-    r'|\b(ref\d+)\b'                               # Grp 3: bare refN token
+    rf'|(https?://{_TINY_URL}/?){_TINY_URL_END}'     # Grp 2: bare tiny URL, not the start of a longer one
+    # Not the name of a tiny URL: a standalone one has its scheme by now, so one left is part of a longer host or path.
+    r'|\b(ref\d+)\b(?!\.xyz)'                       # Grp 3: bare refN token
 )
 
 # Includes dead ids like ref444d5fad-… so a wrapped one is unwrapped and then
@@ -354,6 +363,69 @@ def _wrap_bare_refs(text: str) -> str:
     return _BARE_CITATION_NORMALIZE_RE.sub(_replacer, text)
 
 
+# A citation link whose target is a ref written loosely: ``[x](REF1)``, ``[x](ref 1)``, ``[x](#ref1)``, ``[x](ref_1)``,
+# ``[x](ref1.xyz)``, ``[x](Citation ID: ref1)``. No later pass reads these as citations, so
+# the answer showed the link's text and the claim lost its source.
+_LOOSE_REF_LINK_RE = re.compile(
+    rf'\[({_LINK_TEXT})\]\([ \t]*<?(?:citation[ \t]*id[ \t]*(?::[ \t]*)?)?#?ref[ _:#-]?(\d+)'
+    r'(?:\.xyz)?/?>?[ \t]*\)',
+    re.IGNORECASE,
+)
+
+
+def canonicalize_loose_ref_links(text: str) -> str:
+    return _LOOSE_REF_LINK_RE.sub(lambda m: f'[{m.group(1)}](ref{m.group(2).lower()})', text)
+
+
+# A tiny web-ref URL written without its scheme, ``ref5.xyz`` or ``//ref5.xyz``: models often drop ``https://`` from
+# the Citation ID they copy. Every pass below reads only the full form, so the bare one stayed in the answer as a
+# link to nowhere. Only a whole token: not inside a longer host, path or URL (``docs.ref5.xyz``, ``/a/ref5.xyz``,
+# ``https://ref5.xyz``) or a list in a query (``?ids=a,ref5.xyz``; a list of refs is one), nor followed by more of one.
+_REF_ITEM = (
+    rf'(?:(?:(?:https?:)?//)?{_TINY_URL}(?:/(?![\w-]))?{_TINY_URL_END}(?![?#&=%@][\w:-])'
+    rf'|ref\d+(?![\w/-]|[.?#&=%@]\w))'
+)
+# A list is matched from its first ref, so what comes before a comma tells a list from a query's values.
+_REF_LIST = rf'(?<![\w/.:@%=?&#+-])(?<![\w/%=&+.-][,;])(?P<refs>{_REF_ITEM}(?:[,;]{_REF_ITEM})*)'
+_ITEM_WITHOUT_SCHEME_RE = re.compile(rf'(^|[,;])(?://)?(?={_TINY_URL})')
+# An ordinary URL. Its query or path may name a tiny one, which is then part of it.
+_OTHER_URL = rf'https?://(?!{_TINY_URL}/?{_TINY_URL_END})[^\s<>"\[\]]+'
+_LINK_HEAD = rf'\[{_LINK_TEXT}\]\('
+_ADD_SCHEME_RE = re.compile(
+    rf'(?P<head>{_LINK_HEAD})(?:(?P<target>[^)\n\[]*(?:\[[^)\n\[]*){{0,8}})(?=\)))?'
+    rf'|{_OTHER_URL}|{_REF_LIST}'
+)
+# What the target of a citation link is made of: refs, a page listed beside them, and a link nested in the target.
+_CITATION_TARGET_PART_RE = re.compile(
+    rf'{_REF_LIST}|(?<![\w/.:@%=?&#+-]){_ANY_REF_TARGET}(?![\w/.?#&=%@-])|{_OTHER_URL}|{_LINK_HEAD}'
+)
+_CITATION_TARGET_REST = ' \t.,;:()[]<>`"\''
+# ``[terms](https://example.com "ref5.xyz")``, or the title in ``'…'`` or ``(…)``: an ordinary link.
+_TITLED_URL_RE = re.compile(rf'[ \t]*<?{_OTHER_URL}>?[ \t]+["\'(]')
+
+
+def _is_citation_target(target: str) -> bool:
+    rest = _CITATION_TARGET_PART_RE.sub('', target)
+    return not rest.strip(_CITATION_TARGET_REST) and not _TITLED_URL_RE.match(target)
+
+
+def _add_tiny_url_scheme(text: str) -> str:
+    """Give every scheme-less tiny web-ref URL its ``https://``, so it resolves as a citation or goes as a dead one.
+
+    A link's words are never changed, and its target only when it is a citation: ``[terms](/list?ids=a,ref5.xyz)``
+    is somebody's page, and with a scheme added it would name another one.
+    """
+    def _replacer(m: re.Match[str]) -> str:
+        if m.group("refs"):
+            return _ITEM_WITHOUT_SCHEME_RE.sub(r'\1https://', m.group("refs"))
+        target = m.group("target")
+        if target and _is_citation_target(target):
+            return m.group("head") + _ADD_SCHEME_RE.sub(_replacer, target)
+        return m.group(0)
+
+    return _ADD_SCHEME_RE.sub(_replacer, text)
+
+
 def normalize_malformed_citations(text: str) -> str:
     """Coerce malformed LLM citation formats into standard ``[label](refN)`` links.
 
@@ -362,12 +434,16 @@ def normalize_malformed_citations(text: str) -> str:
 
     Handled patterns (non-exhaustive):
 
+    * Loosely written ref        ``[source](REF 3)``        →  ``[source](ref3)``
     * Wrapped ref in a link      ``[source]([ref3])``       →  ``[source](ref3)``
     * Bracketed bare ref         ``[ref3]``                 →  ``[source](ref3)``
     * Multiple refs in one link  ``[source](ref1, ref2)``  →  ``[source](ref1) [source](ref2)``
     * Bare refN token            ``ref5``                   →  ``[source](ref5)``
     * Bare tiny web-ref URL      ``https://ref5.xyz``       →  ``[source](https://ref5.xyz)``
+    * Tiny web-ref URL, no scheme ``//ref5.xyz``, ``ref5.xyz``  →  ``https://ref5.xyz``
     """
+    text = canonicalize_loose_ref_links(text)
+    text = _add_tiny_url_scheme(text)
     text = _normalize_context_label_refs(text)
     text = _unwrap_ref_link_targets(text)
     text = _expand_multi_ref_links(text)
@@ -560,30 +636,38 @@ _UNRESOLVED_REF_LINK_RE = re.compile(rf'\[({_LINK_TEXT})\]\(' + _REF_TOKEN + r'\
 # Matched against stripped text, and no two whitespace runs here can reach the same spaces:
 # overlapping runs make a failed match cubic in the length of the text.
 # Also the harness's generic forms (P4.11 CR-2): "src", "cite", "reference" and a footnote-style "[^3]".
+# "Source" in the product's other languages too: a model answering in Italian writes [fonte](ref1).
 _CITATION_LABEL_RE = re.compile(
-    r'(?:(?:sources?|src|refs?|references?|links?|citations?|cite)(?:\s*#)?(?:\s*\d+)?'
+    r'(?:(?:sources?|src|refs?|references?|links?|citations?|cite'
+    r'|fonte|fonti|fuentes?|quellen?|zdroje?|स्रोत|출처|来源|來源|出处|出處)(?:\s*#)?(?:\s*\d+)?'
     r'|\[?\^?\d+\]?(?:\s*[,;]\s*\d+)*)?',
     re.IGNORECASE,
 )
 # Link text that only names the target: a ref token or a record id.  Meaningless to a reader,
 # so it goes even when the link is dead and no badge replaces it.
 _LINK_ID_TEXT_RE = re.compile(
-    rf'^(?:{_REF_TOKEN}'
+    rf'^(?:{_REF_TOKEN}|(?://)?{_TINY_URL}/?'
     r'|[0-9A-Fa-f]{8}(?:-?[0-9A-Fa-f]{4}){3}-?[0-9A-Fa-f]{12}'
     r'|[0-9A-Fa-f]{24})$'
 )
 # Link text that is a URL: redundant next to a badge that links there, but a dead link's only trace.
 _LINK_URL_TEXT_RE = re.compile(r'^<?(?:https?://|www\.)\S*>?$')
 _LINK_TEXT_WRAPPERS = ' \t\n`\'"[]()<>'
-_CITATION_BADGE = r'\[\d+\]\([^)]*\)'
+# A badge, or the label-only link that becomes one.
+_CITATION_BADGE = rf'\[{_CITATION_LABEL_RE.pattern}\]\([^)]*\)'
 # How far back an already-written copy of the link text is looked for.
 _LINK_TEXT_ECHO_WINDOW = 2000
 # The closing bracket right after a link, which goes when the link leaves nothing in them.
 _CLOSING_BRACKET_RE = re.compile(r'[ \t]*\)')
 
 
+def is_citation_label(link_text: str) -> bool:
+    """Link words that only say "source" (in any of the product's languages) or give a citation number."""
+    return bool(_CITATION_LABEL_RE.fullmatch(link_text.strip()))
+
+
 def _is_label_or_id(link_text: str) -> bool:
-    return bool(_CITATION_LABEL_RE.fullmatch(link_text.strip()) or _LINK_ID_TEXT_RE.match(link_text.strip(_LINK_TEXT_WRAPPERS)))
+    return bool(is_citation_label(link_text) or _LINK_ID_TEXT_RE.match(link_text.strip(_LINK_TEXT_WRAPPERS)))
 
 
 def _is_url_text(link_text: str) -> bool:
@@ -621,6 +705,120 @@ def kept_citation_link_text(link_text: str, preceding: str) -> str:
     return '' if _already_written(kept, preceding) else kept
 
 
+# Words that do not say which source is meant, and the words a sentence leads into a document's name with
+# ("see the [Travel policy](ref1)"), after which the name belongs to the sentence.
+_FILLER_WORDS = frozenset("a an and at by for from in of on or the to with".split())
+_LEADS_INTO_NAME = _FILLER_WORDS | frozenset(
+    "about according also as is are was were be called named titled see read per via under than that this these "
+    "those its their our your my his her which who while where when if not both either into like over between "
+    "owns own owned uses use used covers says said shows states defines requires follows cites updates replaces "
+    # Verbs whose object is the document itself: "Please review [Travel policy](ref1)."
+    "review reviewed consult consulted check checked open opened refer download downloaded attach attached "
+    "visit visited find found follow signed sign".split()
+)
+# What a document is, singular as `_name_words` gives it: "FDA guidance" names fda.gov whatever the page's title.
+_DOCUMENT_WORDS = frozenset(
+    "article book database doc document file fact faq guidance guide guideline information label manual note notice "
+    "overview page policy record regulation report review rule sheet site sop source standard summary update website".split()
+)
+_SITE_SUFFIXES = frozenset("www com org net gov edu int eu co uk io".split())
+_WORD_RE = re.compile(r'\w+')
+# "NW-118", "report-q3.pdf": the answer itself rather than a label for where it came from.
+_IDENTIFIER_TEXT_RE = re.compile(r'\S*\d\S*|\S(?:.*\S)?\.[A-Za-z][A-Za-z0-9]{0,4}')
+_TRAILING_BADGES_RE = re.compile(rf'(?:\s*{_CITATION_BADGE})+\s*$', re.IGNORECASE)
+_LIST_MARKER_RE = re.compile(r'[\s#>*+-]*\w{1,3}[.)]')
+_ABBREVIATION_END_RE = re.compile(
+    r'\b(?:e\.g|i\.e|etc|vs|cf|no|nos|sec|art|fig|dr|mr|mrs|ms|st|inc|ltd|corp|co|llc|plc|u\.s|u\.k|approx|est'
+    r'|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\.$',
+    re.IGNORECASE,
+)
+_SENTENCE_END = ('.', '!', '?', '。', '！', '？')
+# What follows a link that closes its sentence, line or table cell, or that another link follows.
+_AFTER_LABEL_RE = re.compile(r'[ \t]*(?:$|[\n.,;)|\[])')
+# The same after a finished sentence, without the comma: "[Travel policy](ref1), however, …" opens the next one.
+_ENDS_AFTER_SENTENCE_RE = re.compile(r'[ \t]*(?:$|[\n.;)|\[])')
+_NEXT_SENTENCE_RE = re.compile(r'[ \t]+[A-Z]')
+# A capitalised word that only opens a sentence, so the label before it cannot be that sentence's subject.
+_SENTENCE_OPENER_RE = re.compile(
+    r'[ \t]+(?:The|A|An|This|That|These|Those|It|They|There|You|Your|We|In|On|At|For|From|If|When|While|After|Before|As|To|And'
+    r'|But|Also|However|Each|All|Any|No)\b'
+)
+
+
+def _name_words(text: str) -> list[str]:
+    """The words of a name, lower-cased and singular, without fillers."""
+    words = (w for w in _WORD_RE.findall(text.lower().replace('_', ' ')) if w not in _FILLER_WORDS)
+    return [w[:-1] if len(w) > 3 and w.endswith('s') else w for w in words]
+
+
+def _source_words(citation: dict[str, Any]) -> frozenset[str]:
+    """The words a reader could name a citation's source with: its title and, for a web page, its site."""
+    metadata = citation.get("metadata") or {}
+    words = set(_name_words(str(metadata.get("recordName") or "")))
+    if str(citation.get("citationType") or "").startswith("web"):
+        host = display_domain(str(metadata.get("webUrl") or ""))
+        words.update(_name_words(" ".join(part for part in host.split(".") if part not in _SITE_SUFFIXES)))
+    return frozenset(words)
+
+
+def _names_only_source(kept: str, source_words: Collection[str]) -> bool:
+    """Whether ``kept`` is the source's name and nothing the answer says: every word is the source's own (its title or
+    site) or a kind of document ("FDA guidance"). One word more ("Travel policy, reimbursement denied") may be the
+    answer, so the label stays."""
+    words = set(_name_words(kept))
+    return bool(words) and set(source_words) >= words - _DOCUMENT_WORDS
+
+
+def _is_file_name(kept: str, name: str) -> bool:
+    """Whether ``kept`` names a file rather than labelling where a fact came from: an id or ``name.ext``, or one token
+    written as code (``[`Dockerfile`](ref1)``), a dotfile (``.gitignore``) or the record's own name."""
+    bare = kept.strip('`*_')
+    if _IDENTIFIER_TEXT_RE.fullmatch(bare):
+        return True
+    if not bare or any(ch.isspace() for ch in bare):
+        return False
+    return kept.startswith('`') or bare.startswith('.') or bare == name.strip()
+
+
+def _source_label_as_shown(
+    kept: str, written: str, following: str, source_words: Collection[str], name: str = ''
+) -> str:
+    """``kept`` as the sentence can carry it when it only names the cited source.
+
+    Models write the source's name where the prompt asks for "source". Beside its badge that name is a loose
+    fragment: "… are enforceable requirements. FDA guidance [1]". After a finished sentence it goes, as the badge
+    already names the source; run on from the sentence it is put in brackets, as nothing says the sentence does not
+    need it. Text that is part of the sentence, or does not name the source, stays as written.
+    """
+    words = _name_words(kept)
+    if (
+        not words
+        or words[0] not in source_words
+        or not _names_only_source(kept, source_words)
+        or _is_file_name(kept, name)
+    ):
+        return kept
+    before_badges = _TRAILING_BADGES_RE.sub('', written)
+    line = before_badges.rsplit('\n', 1)[-1].rstrip(' \t*_"”’\'')
+    if not line or _LIST_MARKER_RE.fullmatch(line) or _ABBREVIATION_END_RE.search(line):
+        return kept
+    closes = _AFTER_LABEL_RE.match(following)
+    if line.endswith(_SENTENCE_END):
+        if _ENDS_AFTER_SENTENCE_RE.match(following) or _SENTENCE_OPENER_RE.match(following):
+            return ''
+        return f"({kept})" if _NEXT_SENTENCE_RE.match(following) else kept
+    last_word = re.search(r'\w+[)%]?$', line)
+    if (
+        closes
+        and last_word
+        and before_badges == written
+        and written[-1:].isspace()
+        and last_word.group().lower() not in _LEADS_INTO_NAME
+    ):
+        return f"({kept})"
+    return kept
+
+
 def _spaced(kept: str, written: str) -> str:
     """``kept`` set apart from the word it would otherwise run into: two link texts side by side
     (``[NW-112](ref3)[NW-114](ref4)``) stay two words (P4.11 CR-1)."""
@@ -652,6 +850,7 @@ def _renumber_citation_links(
     url_to_citation_num: dict[str, int],
     ref_to_url: dict[str, str] | None = None,
     uncited: Collection[str] = (),
+    citations: Collection[dict[str, Any]] = (),
 ) -> str:
     """
     Replace citation markdown links with sequential ``[N](url)`` badges.
@@ -660,11 +859,15 @@ def _renumber_citation_links(
     A generic label ("source", "3") is replaced by the badge.  Descriptive text
     ("the Velora renewal", a ticket id such as ``NW-118``) is part of the sentence,
     so it stays as plain text in front of the badge: ``the Velora renewal [1](url)``.
+    A name of the source itself (looked up in ``citations``) that is no part of the
+    sentence does not stay loose in it (``_source_label_as_shown``).
 
     A link to a record page no citation could be made for (``uncited``) is not one the
     answer can show: its URL goes and its descriptive text stays, as for a dead ref.
     Left as a link, a reader draws it as a badge with some other citation's number.
     """
+    source_words = {c.get("chunkIndex"): _source_words(c) for c in citations}
+    source_names = {c.get("chunkIndex"): str((c.get("metadata") or {}).get("recordName") or "") for c in citations}
     out = ''
     pos = 0
     for match in md_matches:
@@ -694,9 +897,22 @@ def _renumber_citation_links(
             # the window the echo check reads, so their kept text counts as written.
             written = _strip_unresolved_ref_citations(out[-(len(match.group(1)) + _LINK_TEXT_ECHO_WINDOW):])
             kept = kept_citation_link_text(match.group(1), written)
+            if kept:
+                kept = _source_label_as_shown(
+                    kept, written, text[pos:], source_words.get(new_num, ()), source_names.get(new_num, '')
+                )
             out += f"{_spaced(kept, out)} [{new_num}]({full_url})" if kept else f"[{new_num}]({full_url})"
     out += text[pos:]
     return _strip_unresolved_ref_citations(out)
+
+
+def dead_link_text(link_text: str, written: str) -> str:
+    """What a citation link that resolves to nothing leaves after ``written``: its words, or nothing for a label, an
+    id or words the answer already wrote just before it."""
+    if _is_label_or_id(link_text):
+        return ''
+    kept = link_text.strip()
+    return '' if _already_written(kept, written) else _spaced(kept, written)
 
 
 def _strip_unresolved_ref_citations(text: str) -> str:
@@ -709,13 +925,7 @@ def _strip_unresolved_ref_citations(text: str) -> str:
     ``[source](ref209)`` links in the UI.  The link goes; descriptive text
     ("India – Wikipedia") stays in the sentence, a label goes with it.
     """
-    def _keep_text(m: re.Match[str], written: str) -> str:
-        if _is_label_or_id(m.group(1)):
-            return ''
-        kept = m.group(1).strip()
-        return '' if _already_written(kept, written) else _spaced(kept, written)
-
-    return sub_in_order(_UNRESOLVED_REF_LINK_RE, text, _keep_text)
+    return sub_in_order(_UNRESOLVED_REF_LINK_RE, text, lambda m, written: dead_link_text(m.group(1), written))
 
 
 def _extract_block_index_from_url(url: str) -> int | None:
@@ -927,6 +1137,8 @@ def _try_append_web_citation(
             "connector": "REPOSITORY" if repository else "WEB",
             "recordType": "WEBPAGE",
             **({"sourceKind": "web"} if repository else {}),
+            # Cited by its link alone, from no text the run read: the verify gate must not take it as a passage.
+            **({"linkOnly": True} if web_rec.get("linkOnly") else {}),
         },
         "citationType": "web|repository" if repository else "web|url",
     })
@@ -934,12 +1146,73 @@ def _try_append_web_citation(
     return True, citation_num + 1
 
 
+# A block preview link, as `build_block_web_url` writes it: the fragment says it is the app's own.
+_BLOCK_PREVIEW_RE = re.compile(r"/record/[^/?#]+/preview#blockIndex=\d")
+
+
+def _minted_web_pages(
+    ref_to_url: Mapping[str, str] | None, virtual_record_id_to_result: Mapping[str, Any] | None = None,
+) -> set[str]:
+    """The web pages a tool gave the model a ref for: an http(s) URL that is not a record's page."""
+    urls = [url for url in (ref_to_url or {}).values() if url.startswith(("https://", "http://"))]
+    # A record's page is on the app's origin, the one the turn's record links were built with (a record's
+    # `frontend_url`, a block preview link's): `/record/42` on another site is a web page. With no origin known,
+    # every `/record/` link stays a record's.
+    app_origins = {_origin(url) for url in urls if _BLOCK_PREVIEW_RE.search(url)}
+    app_origins |= {
+        _origin(rec["frontend_url"]) for rec in (virtual_record_id_to_result or {}).values()
+        if isinstance(rec, dict) and isinstance(rec.get("frontend_url"), str) and rec["frontend_url"]
+    }
+    return {
+        url for url in urls
+        if _extract_record_id_from_url(url) is None
+        or (app_origins and _origin(url) not in app_origins and not _BLOCK_PREVIEW_RE.search(url))
+    }
+
+
+def _origin(url: str) -> tuple[str, str, int | None]:
+    """Scheme, host and effective port: `https://a.example` and `https://a.example:443` are one origin."""
+    parts = urlsplit(url)
+    scheme = parts.scheme.lower()
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    return scheme, parts.hostname or "", port or {"http": 80, "https": 443}.get(scheme)
+
+
+def _names_a_held_record(
+    url: str, records: list[dict[str, Any]], virtual_record_id_to_result: dict[str, dict[str, Any]] | None,
+) -> bool:
+    """A `/record/{id}` link to a record this turn holds: cited as that record, never as a page of its link."""
+    record_id = _extract_record_id_from_url(url)
+    return record_id is not None and _find_record_by_id(record_id, records or [], virtual_record_id_to_result) is not None
+
+
+def _cite_minted_web_page(
+    url: str,
+    minted_web_pages: set[str],
+    new_citations: list[dict[str, Any]],
+    url_to_citation_num: dict[str, int],
+    citation_num: int,
+) -> int:
+    """A web page cited by its ref that no web record covers gets a citation of its link alone: its record can
+    be missing (an earlier request's result, a sub-agent's, a fetched block with no text) or cut down, and without it
+    the citation was dropped, leaving its text as a placeholder with no link."""
+    if url in url_to_citation_num or url not in minted_web_pages:
+        return citation_num
+    page = _page_of(url)
+    return _try_append_web_citation(
+        url, [{"url": url, "content": page, "linkOnly": True}], {}, new_citations, url_to_citation_num, citation_num,
+    )[1]
+
+
 def _safe_stringify_content(value: Any) -> str:
     """Convert citation content to string without raising."""
     try:
         return str(value)
     except Exception as exc:
-        logger.warning("Failed to cast citation content to string: %s", exc)
+        logger.warning("Failed to cast citation content to string: %s", error_text(exc))
         return ""
 
 
@@ -1013,7 +1286,10 @@ def _enrich_metadata_from_fragment(
     record_type = metadata.get("recordType") or record.get("record_type") or ""
     if origin == "UPLOAD" or record_type == "MAIL":
         return
-    base_url = record.get("weburl") or ""
+    base_url = answered_link(
+        record.get("weburl"), False, metadata.get("connector") or record.get("connector_name"), None,
+        connector_id=metadata.get("connectorId") or record.get("connector_id"),
+    )
     if not base_url:
         return
     metadata["webUrl"] = generate_text_fragment_url(base_url, fragment_text, source_format)
@@ -1180,6 +1456,7 @@ def _normalize_markdown_link_citations(
     new_citations = []
     new_citation_num = 1
     web_page_index = _build_web_record_page_index(web_records)
+    minted_web_pages = _minted_web_pages(ref_to_url, virtual_record_id_to_result)
 
     def _append_citation_from_record(
         record: dict[str, Any],
@@ -1202,7 +1479,7 @@ def _normalize_markdown_link_citations(
         
         if data is None:
             logger.warning(
-                "🔎 [KB-CITE] normalize(chat): %s | record_id=%s block_index=%s block_type=%s",
+                "[KB-CITE] normalize(chat): %s | record_id=%s block_index=%s block_type=%s",
                 empty_data_log_prefix, record_id, block_index, block_type,
             )
             return False
@@ -1216,7 +1493,7 @@ def _normalize_markdown_link_citations(
             display, fragment_text = _resolve_fragment_content(blocks, block_index)
             if not display:
                 logger.warning(
-                    "🔎 [KB-CITE] normalize(chat): %s | record_id=%s block_index=%s block_type=%s",
+                    "[KB-CITE] normalize(chat): %s | record_id=%s block_index=%s block_type=%s",
                     empty_data_log_prefix, record_id, block_index, block_type,
                 )
                 return False
@@ -1244,7 +1521,13 @@ def _normalize_markdown_link_citations(
         handled, new_citation_num = _try_append_web_citation(
             url, web_records, web_page_index, new_citations, url_to_citation_num, new_citation_num,
         )
-        if handled:
+        if url not in url_to_doc_index and not _names_a_held_record(
+            url, records, virtual_record_id_to_result,
+        ):
+            new_citation_num = _cite_minted_web_page(
+                url, minted_web_pages, new_citations, url_to_citation_num, new_citation_num,
+            )
+        if handled or url in url_to_citation_num:
             continue
 
         if url in url_to_doc_index:
@@ -1283,7 +1566,7 @@ def _normalize_markdown_link_citations(
                 elif not rec:
                     uncited.add(url)
                     logger.warning(
-                        "🔎 [KB-CITE] normalize(chat): DROPPED record-page citation | url=%s record_id=%s records_len=%d vrid_map_len=%d",
+                        "[KB-CITE] normalize(chat): DROPPED record-page citation | url=%s record_id=%s records_len=%d vrid_map_len=%d",
                         url, record_id,
                         len(records) if records else 0,
                         len(virtual_record_id_to_result) if virtual_record_id_to_result else 0,
@@ -1315,7 +1598,7 @@ def _normalize_markdown_link_citations(
 
                 if not _matched:
                     logger.warning(
-                        "🔎 [KB-CITE] normalize(chat): DROPPED citation | url=%s record_id=%s block_index=%s records_len=%d vrid_map_len=%d",
+                        "[KB-CITE] normalize(chat): DROPPED citation | url=%s record_id=%s block_index=%s records_len=%d vrid_map_len=%d",
                         url, record_id, block_index,
                         len(records) if records else 0,
                         len(virtual_record_id_to_result) if virtual_record_id_to_result else 0,
@@ -1324,6 +1607,7 @@ def _normalize_markdown_link_citations(
 
     answer_text = _renumber_citation_links(
         answer_text, md_matches, url_to_citation_num, ref_to_url=ref_to_url, uncited=uncited,
+        citations=new_citations,
     )
 
     return answer_text, new_citations
@@ -1422,6 +1706,7 @@ def _normalize_markdown_link_citations_for_agent(
     new_citations = []
     new_citation_num = 1
     web_page_index = _build_web_record_page_index(web_records)
+    minted_web_pages = _minted_web_pages(ref_to_url, virtual_record_id_to_result)
     # Links to a record page no citation could be made for: their URLs go from the text.
     uncited: set[str] = set()
 
@@ -1429,7 +1714,13 @@ def _normalize_markdown_link_citations_for_agent(
         handled, new_citation_num = _try_append_web_citation(
             url, web_records, web_page_index, new_citations, url_to_citation_num, new_citation_num,
         )
-        if handled:
+        if url not in url_to_doc_index and not _names_a_held_record(
+            url, records, virtual_record_id_to_result,
+        ):
+            new_citation_num = _cite_minted_web_page(
+                url, minted_web_pages, new_citations, url_to_citation_num, new_citation_num,
+            )
+        if handled or url in url_to_citation_num:
             continue
 
         if url in url_to_doc_index:
@@ -1488,7 +1779,7 @@ def _normalize_markdown_link_citations_for_agent(
                 elif not rec:
                     uncited.add(url)
                     logger.warning(
-                        "🔎 [KB-CITE] normalize(agent): DROPPED record-page citation | url=%s record_id=%s records_len=%d vrid_map_len=%d",
+                        "[KB-CITE] normalize(agent): DROPPED record-page citation | url=%s record_id=%s records_len=%d vrid_map_len=%d",
                         url, record_id,
                         len(records) if records else 0,
                         len(virtual_record_id_to_result) if virtual_record_id_to_result else 0,
@@ -1586,7 +1877,7 @@ def _normalize_markdown_link_citations_for_agent(
                             break
                 if url not in url_to_citation_num:
                     logger.warning(
-                        "🔎 [KB-CITE] normalize(agent): DROPPED citation | url=%s record_id=%s block_index=%s records_len=%d vrid_map_len=%d",
+                        "[KB-CITE] normalize(agent): DROPPED citation | url=%s record_id=%s block_index=%s records_len=%d vrid_map_len=%d",
                         url, record_id, block_index,
                         len(records) if records else 0,
                         len(virtual_record_id_to_result) if virtual_record_id_to_result else 0,
@@ -1598,6 +1889,7 @@ def _normalize_markdown_link_citations_for_agent(
 
     answer_text = _renumber_citation_links(
         answer_text, md_matches, url_to_citation_num, ref_to_url=ref_to_url, uncited=uncited,
+        citations=new_citations,
     )
 
     return answer_text, new_citations

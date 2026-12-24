@@ -24,6 +24,7 @@ from app.config.configuration_service import ConfigurationService
 from app.core.org_context import spawn_in_request
 from app.sources.client.http.send_ambiguity import note_dbapi_failure
 from app.sources.client.iclient import IClient
+from app.utils.error_class import error_text
 from app.utils.temp_sweep import owner_marker, remove_owned
 from app.utils.url_fetcher import (
     HostCheckError,
@@ -168,7 +169,7 @@ class MariaDBClient:
             raise ValueError("pool_acquire_timeout must be > 0")
 
         logger.debug(
-            f"🔧 [MariaDBClient] Initializing with host={host}, port={port}, "
+            f"[MariaDBClient] Initializing with host={host}, port={port}, "
             f"database={database}, user={user}"
         )
 
@@ -190,25 +191,25 @@ class MariaDBClient:
 
         db_part = f"/{database}" if database else ""
         logger.info(
-            f"🔧 [MariaDBClient] Initialized successfully for "
+            f"[MariaDBClient] Initialized successfully for "
             f"{user}@{host}:{port}{db_part}"
         )
 
     async def connect(self) -> "MariaDBClient":
         """Initialize the MariaDB async connection pool."""
         if self.is_connected():
-            logger.debug("🔧 [MariaDBClient] Pool already initialized")
+            logger.debug("[MariaDBClient] Pool already initialized")
             return self
 
         async with self._connect_lock:
             if self.is_connected():
-                logger.debug("🔧 [MariaDBClient] Pool already initialized")
+                logger.debug("[MariaDBClient] Pool already initialized")
                 return self
 
             try:
                 db_part = f"/{self.database}" if self.database else ""
                 logger.debug(
-                    f"🔧 [MariaDBClient] Initializing async pool to "
+                    f"[MariaDBClient] Initializing async pool to "
                     f"{self.host}:{self.port}{db_part} (max_size={self._max_pool_size})"
                 )
 
@@ -232,7 +233,7 @@ class MariaDBClient:
                 if hasattr(self._pool, "connection_factory"):
                     self._pool.connection_factory = _fail_fast(_off_loop_connect(self.timeout))
 
-                logger.info("🔧 [MariaDBClient] MariaDB async connection pool ready")
+                logger.info("[MariaDBClient] MariaDB async connection pool ready")
                 return self
 
             except HostCheckError as e:
@@ -241,7 +242,7 @@ class MariaDBClient:
                 raise ConnectionError(str(e)) from e
             except Exception as e:
                 self._remove_ca_file()
-                logger.error(f"🔧 [MariaDBClient] Pool initialization failed: {e}")
+                logger.error(f"[MariaDBClient] Pool initialization failed: {error_text(e)}")
                 raise ConnectionError(f"Failed to connect to MariaDB: {e}") from e
 
     async def _connect_kwargs(self) -> dict[str, Any]:
@@ -309,10 +310,10 @@ class MariaDBClient:
         self._pool = None
         try:
             await pool.close()
-            logger.info("🔧 [MariaDBClient] Connection pool closed")
+            logger.info("[MariaDBClient] Connection pool closed")
         except Exception as e:
             logger.warning(
-                f"🔧 [MariaDBClient] Failed to close pool gracefully: {e}"
+                f"[MariaDBClient] Failed to close pool gracefully: {error_text(e)}"
             )
         finally:
             self._remove_ca_file()
@@ -406,7 +407,7 @@ class MariaDBClient:
         except Exception as e:
             # Re-raised as-is: the driver's errno/sqlstate is what the streaming
             # path maps to a status, and a RuntimeError wrapper destroys it.
-            logger.error(f"🔧 [MariaDBClient] Query execution failed: {e}")
+            logger.error(f"[MariaDBClient] Query execution failed: {error_text(e)}")
             raise
 
     async def execute_query_raw(
@@ -421,7 +422,7 @@ class MariaDBClient:
 
         ``timeout_s`` and ``max_rows`` bound the statement's time and the rows read (see ``execute_query``)."""
         # The statement's text can hold anything the user typed, so only its length is logged.
-        logger.debug(f"🔧 [MariaDBClient.execute_query_raw] Executing query (len={len(query)})")
+        logger.debug(f"[MariaDBClient.execute_query_raw] Executing query (len={len(query)})")
 
         if not self.is_connected():
             await self.connect()
@@ -442,14 +443,14 @@ class MariaDBClient:
                             rows = await (cursor.fetchmany(max_rows) if max_rows else cursor.fetchall())
                             await cursor.close()
                             logger.debug(
-                                f"🔧 [MariaDBClient.execute_query_raw] Fetched {len(rows)} rows "
+                                f"[MariaDBClient.execute_query_raw] Fetched {len(rows)} rows "
                                 f"and {len(columns)} columns"
                             )
                         else:
                             columns = []
                             rows = []
                             logger.warning(
-                                "🔧 [MariaDBClient.execute_query_raw] cursor.description is None "
+                                "[MariaDBClient.execute_query_raw] cursor.description is None "
                                 "- no result set"
                             )
 
@@ -469,7 +470,7 @@ class MariaDBClient:
                         except Exception:
                             pass
         except Exception as e:
-            logger.error(f"🔧 [MariaDBClient] Query execution failed: {e}")
+            logger.error(f"[MariaDBClient] Query execution failed: {error_text(e)}")
             raise
 
     @contextlib.asynccontextmanager
@@ -487,11 +488,11 @@ class MariaDBClient:
         async def kill_when_late() -> None:
             await asyncio.sleep(timeout_s + READ_TIMEOUT_MARGIN_S)
             killing.set()
-            logger.warning(f"🔧 [MariaDBClient] Statement on connection {thread_id} outlived {timeout_s:g}s; killing it")
+            logger.warning(f"[MariaDBClient] Statement on connection {thread_id} outlived {timeout_s:g}s; killing it")
             try:
                 await asyncio.to_thread(_kill_query, await self._connect_kwargs(), thread_id)
             except Exception as e:
-                logger.error(f"🔧 [MariaDBClient] KILL QUERY {thread_id} failed: {e}")
+                logger.error(f"[MariaDBClient] KILL QUERY {thread_id} failed: {error_text(e)}")
 
         killer = spawn_in_request(kill_when_late())
         try:
@@ -667,7 +668,7 @@ class MariaDBClient:
             return config.create_client()
 
         except Exception as e:
-            logger.error(f"Failed to build MariaDB client from toolset config: {str(e)}")
+            logger.error(f"Failed to build MariaDB client from toolset config: {error_text(e)}")
             raise
 
 
@@ -825,7 +826,7 @@ class MariaDBClientBuilder(IClient):
         """
         try:
             logger.debug(
-                f"🔧 [MariaDBClientBuilder] build_from_services called with "
+                f"[MariaDBClientBuilder] build_from_services called with "
                 f"connector_instance_id: {connector_instance_id}"
             )
 
@@ -835,7 +836,7 @@ class MariaDBClientBuilder(IClient):
 
             config = MariaDBConnectorConfig.model_validate(config_dict)
             logger.debug(
-                f"🔧 [MariaDBClientBuilder] Validated config - "
+                f"[MariaDBClientBuilder] Validated config - "
                 f"host: '{config.auth.host}', port: {config.auth.port}, "
                 f"database: '{config.auth.database or '(all)'}'"
             )
@@ -854,17 +855,17 @@ class MariaDBClientBuilder(IClient):
 
             db_part = f"/{config.auth.database}" if config.auth.database else ""
             logger.info(
-                f"🔧 [MariaDBClientBuilder] Successfully built client for "
+                f"[MariaDBClientBuilder] Successfully built client for "
                 f"{config.auth.user}@{config.auth.host}:{config.auth.port}"
                 f"{db_part}"
             )
             return cls(client=client)
 
         except ValidationError as e:
-            logger.error(f"Invalid MariaDB connector configuration: {e}")
+            logger.error(f"Invalid MariaDB connector configuration: {error_text(e)}")
             raise ValueError("Invalid MariaDB connector configuration") from e
         except Exception as e:
-            logger.error(f"Failed to build MariaDB client from services: {str(e)}")
+            logger.error(f"Failed to build MariaDB client from services: {error_text(e)}")
             raise
 
     @staticmethod
@@ -898,7 +899,7 @@ class MariaDBClientBuilder(IClient):
                 )
             return config
         except Exception as e:
-            logger.error(f"Failed to get MariaDB connector config: {e}")
+            logger.error(f"Failed to get MariaDB connector config: {error_text(e)}")
             instance_msg = (
                 f" for instance {connector_instance_id}"
                 if connector_instance_id

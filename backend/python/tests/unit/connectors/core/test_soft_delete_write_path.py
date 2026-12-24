@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from tests.support.platform_event_capture import event_calls
 from app.config.constants.arangodb import (
     Connectors,
     DeleteSource,
@@ -113,6 +114,9 @@ class _AutoCommitGraph:
     async def batch_update_nodes(self, nodes: list[dict], collection: str, transaction: str | None = None) -> bool:
         return True  # the scope-generation bump of the connector the delete touched
 
+    async def increment_node_field(self, key: str, collection: str, field: str, transaction: str | None = None) -> int:
+        return 1  # the same bump, as the store writes it
+
     def _statement(self) -> None:
         self.writes += 1
         if self.writes > 1:
@@ -200,6 +204,31 @@ class TestFlagOff:
         assert graph.explicit is True, "without an explicit transaction Neo4j commits each statement on its own"
         assert graph.record is None, "the record stayed live, and searchable, after its parent edge was gone"
         assert graph.parent_edge is False
+
+    async def test_a_record_already_in_the_trash_stays_for_the_purge(self) -> None:
+        proc = _processor()
+        store = _with_store(proc, AsyncMock())
+        store.get_record_by_key = AsyncMock(return_value={"_key": "r1", "connectorId": "c1", "isDeleted": True})
+        with flag(False):
+            assert await proc.on_record_deleted("r1") is True, "its stored file must be kept too"
+        store.delete_single_record.assert_not_called()
+        store.delete_records_recursive.assert_not_called()
+
+    async def test_a_sync_removal_deletes_live_roots_and_leaves_trashed_ones_for_the_purge(self) -> None:
+        proc = _processor()
+        store = _with_store(proc, AsyncMock())
+        store.get_nodes_by_field_in = AsyncMock(return_value=[{"id": "live"}, {"id": "old", "isDeleted": True}])
+        store.soft_delete_records = AsyncMock(return_value=_soft_result([]))
+        store.delete_records_recursive = AsyncMock(return_value={
+            "success": True, "deleted_records": [{"record_id": "live"}], "successfully_deleted": 1,
+        })
+        with flag(False):
+            result = await proc.on_records_deleted_cascade(["live", "old"], "c1", include_trashed_roots=True)
+
+        assert store.soft_delete_records.await_args.args[0] == ["old"]
+        assert store.delete_records_recursive.await_args.args[0] == ["live"]
+        assert result["success"] is True
+        assert [r["record_id"] for r in result["deleted_records"]] == ["live"]
 
     async def test_a_cascade_removes_the_subtree(self) -> None:
         proc = _processor()
@@ -311,7 +340,7 @@ class TestFlagOn:
         _with_store(proc, AsyncMock()).soft_delete_records = AsyncMock(
             return_value=_soft_result([("a", "va"), ("b", None)])
         )
-        with flag(True), patch(f"{MODULE}.record_soft_deleted") as counted:
+        with flag(True), event_calls("record.soft_deleted", "source", "count") as counted:
             await proc.on_records_deleted_cascade(["a"], "kb1", delete_source=DeleteSource.USER)
         counted.assert_called_once_with("USER", 2)
 
@@ -345,7 +374,7 @@ class TestDeleteByExternalId:
         store = _with_store(proc, AsyncMock())
         store.get_record_by_external_id = AsyncMock(return_value=_stored("m1"))
         store.soft_delete_records = AsyncMock(return_value=_soft_result([("m1", "vm"), ("a1", "va")]))
-        with flag(True), patch(f"{MODULE}.record_soft_deleted") as counted:
+        with flag(True), event_calls("record.soft_deleted", "source", "count") as counted:
             await proc.delete_record_by_external_id("c1", "msg-1", "u1")
 
         call = store.soft_delete_records.await_args

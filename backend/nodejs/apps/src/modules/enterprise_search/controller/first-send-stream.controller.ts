@@ -18,7 +18,10 @@ import {
 } from '../../agent-harness/transport/scheduled-turn-mark';
 import { expandedChatCommand } from '../utils/chat-command';
 import { RunLostError } from '../services/conversation/domain/errors';
-import { extendedTurnFor } from '../services/conversation/http/conversation-context';
+import {
+  extendedTurnFor,
+  readSessionOf,
+} from '../services/conversation/http/conversation-context';
 import { LeaseLostError } from '../services/conversation/turn/run-lease';
 import { ConversationTurnDeps } from '../services/conversation/turn/turn-deps';
 import { conversationExtensions } from '../services/conversation/conversation-extensions';
@@ -34,6 +37,7 @@ import { buildAiChatRequest, ChatTarget } from '../utils/ai-chat-payload';
 import { userFacingChatError } from '../utils/chat-error-messages';
 import { emitTurnStarted } from '../utils/compare-turn';
 import { createFirstTurn } from '../utils/first-turn';
+import { requireUsableAgent } from '../utils/agent-turn-access';
 import {
   aiRequestBody,
   FollowUpBody,
@@ -54,7 +58,15 @@ import {
   writeConversationCreated,
   writeSseHead,
 } from '../utils/turn-stream';
-import { extractModelInfo, keepRunAlive, streamFrameOf } from '../utils/utils';
+import {
+  conversationForViewer,
+  extractModelInfo,
+  aliveDuring,
+  keepRunAlive,
+  streamFrameOf,
+} from '../utils/utils';
+import { connectionLimitOf, viewerOf } from '../utils/viewer-redaction';
+import { callerIdentityOf } from '../../../libs/types/caller-identity';
 
 const logger = Logger.getInstance({ service: 'First-send stream' });
 
@@ -90,6 +102,14 @@ export const firstSendStream = (
       kind === 'agent'
         ? { kind: 'agent', agentKey: agentKey as string }
         : { kind: 'assistant' };
+    // Before anything is stored: an agent the caller cannot run gets no conversation.
+    await requireUsableAgent(
+      req,
+      target,
+      { userId: String(userId), orgId: String(orgId) },
+      appConfig,
+      deps.agentAccess,
+    );
 
     // The heartbeat and the client's close can fire before the pump exists, so they reach it through this holder.
     const live: { pump?: TurnStreamPump; lost: boolean } = { lost: false };
@@ -119,6 +139,7 @@ export const firstSendStream = (
       // Before the stream opens, so a project the caller cannot use is refused
       // with its own status rather than a 200 stream that ends in RUN_ERROR.
       const link = await resolveProjectLink(
+        target,
         String(orgId),
         String(userId),
         body,
@@ -200,6 +221,23 @@ export const firstSendStream = (
         extension: turns.streamFor(req, deps),
         question: turn.userRow,
         frame: streamFrameOf(req),
+        // Provenance (Author, Last modified by) is never stored, so the first answer's citations get the caller's as a
+        // fetch and a follow-up's final frame give them.
+        finalView: (saved, answerId) =>
+          conversationForViewer(
+            appConfig,
+            viewerOf(
+              userId,
+              orgId,
+              'user' in req ? connectionLimitOf(req.user) : undefined,
+            ),
+            saved,
+            {
+              freshIds: [answerId],
+              ...('user' in req && { identity: callerIdentityOf(req) }),
+              session: readSessionOf(req),
+            },
+          ),
       });
       live.pump = pump;
       if (live.lost) {
@@ -241,8 +279,8 @@ export const firstSendStream = (
       };
 
       // Opening failed: no stream will ever close the detached cap, so it is ended here (a scheduled turn's).
-      const stream = await streamRun
-        .open(() =>
+      const stream = await aliveDuring(
+        streamRun.open(() =>
           startAIStream(
             aiCommandOptions,
             responder.target.kind === 'agent'
@@ -250,11 +288,14 @@ export const firstSendStream = (
               : 'Chat Stream',
             upstreamAbort.signal,
           ),
-        )
-        .catch((error: unknown) => {
-          upstreamAbort.dispose();
-          throw error;
-        });
+        ),
+        conversation._id,
+        undefined,
+        gate.lease,
+      ).catch((error: unknown) => {
+        upstreamAbort.dispose();
+        throw error;
+      });
       if (!stream) {
         upstreamAbort.dispose();
         // The lost-lease or abandon path already ended the turn.

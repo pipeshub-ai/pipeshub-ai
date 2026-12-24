@@ -26,6 +26,7 @@ import {
   updateConnectorInstanceFiltersSyncConfig,
   deleteConnectorInstance,
   updateConnectorInstanceName,
+  updateConnectorRecordsWhenOff,
   getOAuthAuthorizationUrl,
   handleOAuthCallback,
   getConnectorInstanceFilterOptions,
@@ -741,6 +742,40 @@ describe('tokens_manager/controllers/connector.controllers', () => {
   })
 
   // =========================================================================
+  // updateConnectorRecordsWhenOff
+  // =========================================================================
+  describe('updateConnectorRecordsWhenOff', () => {
+    it('sends the setting to the connector service', async () => {
+      const handler = updateConnectorRecordsWhenOff(mockAppConfig)
+      req.params = { connectorId: 'c1' }
+      req.body = { recordsWhenOff: 'hide' }
+      const exec = sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({
+        statusCode: 200,
+        data: { success: true, connector: { _key: 'c1', recordsWhenOff: 'hide' } },
+      })
+
+      await handler(req, res, next)
+
+      expect(res.status.calledWith(200)).to.be.true
+      expect(exec.firstCall.args[0]).to.equal('http://connector-backend:8088/api/v1/connectors/c1/records-when-off')
+      expect(exec.firstCall.args[1]).to.equal(HttpMethod.PUT)
+      expect(exec.firstCall.args[3]).to.deep.equal({ recordsWhenOff: 'hide' })
+    })
+
+    it('refuses a value the gate does not know', async () => {
+      const handler = updateConnectorRecordsWhenOff(mockAppConfig)
+      req.params = { connectorId: 'c1' }
+      req.body = { recordsWhenOff: 'HIDE' }
+      const exec = sinon.stub(connectorUtils, 'executeConnectorCommand')
+
+      await handler(req, res, next)
+
+      expect(next.calledOnce).to.be.true
+      expect(exec.called).to.be.false
+    })
+  })
+
+  // =========================================================================
   // getOAuthAuthorizationUrl
   // =========================================================================
   describe('getOAuthAuthorizationUrl', () => {
@@ -1059,6 +1094,17 @@ describe('tokens_manager/controllers/connector.controllers', () => {
       await handler(req, res, next)
 
       expect(res.status.calledWith(200)).to.be.true
+    })
+
+    it('passes an off for a configuration save on, so the service writes no admin-off marker', async () => {
+      const handler = toggleConnectorInstance(mockAppConfig)
+      req.params = { connectorId: 'c1' }
+      req.body = { type: 'agent', enabled: false, forConfigSave: true }
+      const exec = sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({ statusCode: 200, data: { success: true } })
+
+      await handler(req, res, next)
+
+      expect(exec.firstCall.args[3]).to.deep.include({ type: 'agent', enabled: false, forConfigSave: true })
     })
 
     it('refuses a sync toggle on a connector being deleted, without sending it on', async () => {

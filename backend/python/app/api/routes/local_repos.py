@@ -317,16 +317,24 @@ async def _guarded(fn: Any, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
         raise
 
 
-async def _kick(request: Request, repo: store.Repo, connector_id: str) -> None:
-    await _kick_org(_caller(request)[0], repo, connector_id)
+async def _kick(request: Request, repo: store.Repo, connector_id: str, incarnation: str | None = None) -> None:
+    await _kick_org(_caller(request)[0], repo, connector_id, incarnation)
 
 
-async def _kick_org(org_id: str, repo: store.Repo, connector_id: str) -> None:
+async def _kick_org(org_id: str, repo: store.Repo, connector_id: str, incarnation: str | None = None) -> None:
+    """Start a sync of ``connector_id`` and stamp the kick; with ``incarnation``, the stamp lands only on that repository, never on one
+    registered again under the key."""
     dispatcher = get_dispatcher()
     if dispatcher is None:
         return  # the connector's own schedule will still pick the files up
     await dispatcher.submit(SyncSpec(connector_id=connector_id, connector_name=LOCAL_REPO_CONNECTOR_NAME, org_id=org_id))
-    await asyncio.to_thread(repo.update_meta, kickedAt=get_epoch_timestamp_in_ms())  # not save_meta: a repository deleted meanwhile stays deleted
+    # The sync is started whatever happens to the stamp, which only spaces out the status poll's restarts: a stamp that fails costs at most an
+    # early restart, and must not report the started sync as refused.
+    try:
+        # not save_meta: a repository deleted meanwhile stays deleted
+        await asyncio.to_thread(repo.update_meta, incarnation=incarnation, kickedAt=get_epoch_timestamp_in_ms())
+    except Exception as exc:
+        log_failure(logger, "local_repo.kick_stamp_failed", exc, include_error_text=False, level=logging.WARNING, connector_id=connector_id)
 
 
 class _Kick:
@@ -343,25 +351,28 @@ class _Kick:
             return not taken
 
 
-def _kick_when_published(org_id: str, repo: store.Repo, loop: asyncio.AbstractEventLoop, once: _Kick) -> Callable[[], None]:
+def _kick_when_published(org_id: str, repo: store.Repo, loop: asyncio.AbstractEventLoop, once: _Kick,
+                         incarnation: str | None = None) -> Callable[[], None]:
     """What the build's thread runs once it has published: the sync is started from here, so a push that was answered before its build finished (a large
     repository) does not wait for a status poll or the schedule. The thread hands the work to the service's own loop."""
     def kick() -> None:
-        connector_id = repo.meta().get("connectorId")
+        # The connector of the repository that published: one registered under the key since then is not kicked by this push.
+        connector_id = (repo.meta_of(incarnation) or {}).get("connectorId")
         if not connector_id or loop.is_closed() or not once.claim():
             return
-        asyncio.run_coroutine_threadsafe(_kick_org(org_id, repo, connector_id), loop).result(timeout=60)
+        asyncio.run_coroutine_threadsafe(_kick_org(org_id, repo, connector_id, incarnation), loop).result(timeout=60)
 
     return kick
 
 
-async def _status(request: Request, repo: store.Repo, *, with_limits: bool = False, failed_files: bool = False) -> dict[str, Any]:
-    """The repository's status. ``commit`` is the state of the build that publishes the pushed files; while one is pending or has failed the
+async def _status(request: Request, repo: store.Repo, *, with_limits: bool = False, failed_files: bool = False,
+                  incarnation: str | None = None) -> dict[str, Any]:
+    """The repository's status; with ``incarnation``, of that repository only (404 once another stands under the key, which is not kicked). ``commit`` is the state of the build that publishes the pushed files; while one is pending or has failed the
     legacy ``state`` says so (``syncing``, ``failed``), never ``ready`` or ``stuck``, so a client that polls ``state`` keeps polling."""
     # The build's progress is read first: a build that publishes while the sync's state is being computed leaves the commit still pending here,
     # so the answer is never "ready" for the generation before the one just published.
-    commit = await _guarded(repo.commit_status)
-    out = await _status_of_sync(request, repo, with_limits=with_limits, failed_files=failed_files)
+    commit = await _guarded(repo.commit_status) if incarnation is None else await _guarded(repo.commit_status_of, incarnation)
+    out = await _status_of_sync(request, repo, with_limits=with_limits, failed_files=failed_files, incarnation=incarnation)
     out["commit"] = commit
     if commit["epoch"] > commit["committedEpoch"]:
         if commit["state"] == "failed":
@@ -372,9 +383,12 @@ async def _status(request: Request, repo: store.Repo, *, with_limits: bool = Fal
     return out
 
 
-async def _status_of_sync(request: Request, repo: store.Repo, *, with_limits: bool = False, failed_files: bool = False) -> dict[str, Any]:
+async def _status_of_sync(request: Request, repo: store.Repo, *, with_limits: bool = False, failed_files: bool = False,
+                          incarnation: str | None = None) -> dict[str, Any]:
     org_id, user_id = _caller(request)
-    meta = await _guarded(repo.meta)
+    meta = await _guarded(repo.meta) if incarnation is None else await _guarded(repo.meta_of, incarnation)
+    if meta is None:
+        raise HTTPException(status_code=404, detail="Repository not found")
     file_count = await _guarded(repo.file_count)
     generation, committed_at = int(meta.get("generation", 0)), int(meta.get("committedAt", 0))
     out: dict[str, Any] = {
@@ -394,19 +408,20 @@ async def _status_of_sync(request: Request, repo: store.Repo, *, with_limits: bo
     # lastSyncOutcome is the last run that *ended*: while this commit's run is going, it is still the previous run's.
     # So the run counts only once it has both started after the commit and finished after it started.
     covers_commit = committed_at > 0 and started >= committed_at and finished >= started
-    out["syncedGeneration"] = generation if covers_commit and outcome == "succeeded" else int(meta.get("syncedGeneration", 0))
+    synced = covers_commit and outcome in ("succeeded", "partial")
+    out["syncedGeneration"] = generation if synced else int(meta.get("syncedGeneration", 0))
     if generation == 0:
         out["state"] = "empty"
     elif covers_commit and outcome == "failed":
         out["state"] = "failed"
         out["error"] = "the last sync of this repository failed"
-    elif not (covers_commit and outcome == "succeeded"):
+    elif not synced:
         out["state"] = "syncing"
         dispatcher = get_dispatcher()
         running = dispatcher is not None and await dispatcher.is_running(meta["connectorId"])
         now = get_epoch_timestamp_in_ms()
         if now - int(meta.get("kickedAt", 0)) > REKICK_AFTER_MS and not running:
-            await _kick(request, repo, meta["connectorId"])
+            await _kick(request, repo, meta["connectorId"], incarnation)
         if not running and now - committed_at > STUCK_AFTER_MS:
             out["state"] = "stuck"
             out["error"] = "the sync of this repository did not start; the files are stored. Check that the connectors service is running, then commit again."
@@ -452,7 +467,10 @@ async def _indexing(request: Request, org_id: str, user_id: str, connector_id: s
         elif graph_state == "ready" and code_changed_at > (built_at or 0):
             # built_at is when the last build STARTED (the code graph's lastEdgeBuildAt): a build that began before the last upload cannot have
             # seen it, however late it finished.
-            # Every record is done, but the last build predates the files pushed since: the build has not been asked for yet.
+            # Every record is done, but the last build predates the files pushed since. A build is asked for only when a record of the repository
+            # finishes indexing, so a commit that changed code the sync then wrote no record for (bytes it already held) is owed one nobody asks
+            # for: ask here. The mark makes the graph pending, so the next poll does not ask again, and the reconciler starts the build.
+            await _ask_for_owed_build(graph, org_id, user_id, connector_id)
             out["codeGraph"], state = "stale", "indexing"
     if state == "ready" and files_pushed and not total:
         state = "indexing"  # records of the synced files are not visible yet: never "ready" with nothing to read
@@ -504,10 +522,26 @@ async def _graph_status(graph: Any, org_id: str, user_id: str, connector_id: str
         if not repos:
             return "no_code", None  # no readable code file: nothing for a graph to be built from
         state = await BuildStateStore(graph).read(org_id, repos[0].group_id)
-        return graph_status(state).value, (state.last_build if state else None)
+        # A build that found nothing new keeps the watermark (last_build) but has still seen the code pushed before it began.
+        seen = max((t for t in (state.last_build, state.last_check) if t is not None), default=None) if state else None
+        return graph_status(state).value, seen
     except Exception as exc:
         log_failure(logger, "local_repo.graph_status_unreadable", exc, include_error_text=False, level=logging.WARNING, connector_id=connector_id)
         return "unknown", None
+
+
+async def _ask_for_owed_build(graph: Any, org_id: str, user_id: str, connector_id: str) -> None:  # noqa: ANN401
+    """Mark this connector's code graph as owed a build. A failure is logged and left to the next status read."""
+    from app.agents.actions.code_graph.repos import list_code_repos
+    from app.modules.code_graph.build_state import BuildStateStore
+
+    try:
+        for code_repo in await list_code_repos(graph, org_id, user_id):
+            if code_repo.connector_id == connector_id:
+                await BuildStateStore(graph).mark_requested(org_id, connector_id, code_repo.group_id, get_epoch_timestamp_in_ms())
+                return
+    except Exception as exc:
+        log_failure(logger, "local_repo.graph_build_request_failed", exc, include_error_text=False, level=logging.WARNING, connector_id=connector_id)
 
 
 # --------------------------------------------------------------------------------------------- calls
@@ -590,20 +624,33 @@ async def commit(request: Request, repo_key: str, body: CommitBody | None = None
     repo = _existing(request, repo_key)
     org_id, _ = _caller(request)
     once = _Kick()
-    status = await _guarded(repo.request_commit, _kick_when_published(org_id, repo, asyncio.get_running_loop(), once))
+    # The repository this call commits: one removed and registered again under the key meanwhile is another, and this call answers 404 rather
+    # than queue a commit on it, write its counts on it, take its epochs for this push's publication, kick its connector or report its status.
+    incarnation = await _guarded(repo.ensure_incarnation)
+    status = await _guarded(repo.request_commit, _kick_when_published(org_id, repo, asyncio.get_running_loop(), once, incarnation),
+                            incarnation=incarnation)
     # A small repository is published before this call returns; a large one is not waited for (the proxy times out at 120 s): the reply carries
     # the epoch and the client polls ``commit`` in the status until ``committedEpoch`` reaches it.
     try:
-        await asyncio.to_thread(repo.wait_commit, status["requestedEpoch"], COMMIT_WAIT_SECONDS)  # this call's own epoch, not a later one another commit queued
+        await asyncio.to_thread(repo.wait_commit, status["requestedEpoch"], COMMIT_WAIT_SECONDS, incarnation)  # this call's own epoch, not a later one another commit queued
     except Exception:  # the failure is in the status; this reply says the commit was accepted (the build has logged it once, with its trace)
         logger.info("local repo: the commit of %s did not finish while this call waited; the status says why", repo.key)
     reasons = {k[:40]: min(v, 10_000_000) for k, v in (body.excluded if body else {}).items() if v > 0}
-    if not await asyncio.to_thread(repo.update_meta, clientExcluded=reasons):  # not save_meta: a repository deleted while the commit waited stays deleted
+    # not save_meta: a repository deleted while the commit waited stays deleted
+    # Every store call from here goes through _guarded: a repository another process holds is the retryable 503 and one removed meanwhile the 404,
+    # never a 500 for a commit whose build was already queued.
+    if not await _guarded(repo.update_meta, incarnation=incarnation, clientExcluded=reasons):
         raise HTTPException(status_code=404, detail="Repository not found")
-    meta = await asyncio.to_thread(repo.meta)
-    if meta.get("connectorId") and (await asyncio.to_thread(repo.commit_status))["committedEpoch"] >= status["requestedEpoch"] and once.claim():
-        await _kick(request, repo, meta["connectorId"])  # a build still running is picked up by the status poll once it has published
-    return JSONResponse(status_code=202, content=await _status(request, repo))
+    meta = await _guarded(repo.meta_of, incarnation)
+    if meta is None:
+        raise HTTPException(status_code=404, detail="Repository not found")
+    published = (await _guarded(repo.commit_status_of, incarnation))["committedEpoch"] >= status["requestedEpoch"]
+    if meta.get("connectorId") and published and once.claim():
+        await _kick(request, repo, meta["connectorId"], incarnation)  # a build still running is picked up by the status poll once it has published
+    reply = await _status(request, repo, incarnation=incarnation)
+    if not await _guarded(repo.is_incarnation, incarnation):  # read after the status: a status read before a replacement is this repository's
+        raise HTTPException(status_code=404, detail="Repository not found")
+    return JSONResponse(status_code=202, content=reply)
 
 
 async def _connectors_in_limit(request: Request) -> frozenset[str] | None:

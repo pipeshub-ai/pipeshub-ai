@@ -83,8 +83,8 @@ async def test_the_page_lists_the_records_of_an_app_in_key_order_and_a_failed_re
             first = await view.record_page(ns.org, ns.id(app), None, 2)
             rest = await view.record_page(ns.org, ns.id(app), first[-1], 100)
         assert [ns.local(i) for i in (*first, *rest)] == want and len(first) == min(2, len(want)), layer.name
-        with for_org("no-such-org", job="permission-conformance"):      # the job of another org reads none of this one's records
-            assert await view.record_page("no-such-org", ns.id(app), None, 10) == []
+        with for_org("ef" * 12, job="permission-conformance"):      # the job of another org reads none of this one's records
+            assert await view.record_page("ef" * 12, ns.id(app), None, 10) == []
         if layer.name == "neo4j":  # the page seeks in the (connectorId, id) index and sorts nothing
             from app.services.graph_db.neo4j.permission_stamps import PAGE
 
@@ -106,6 +106,6 @@ async def test_the_page_lists_the_records_of_an_app_in_key_order_and_a_failed_re
             assert await store.load(ns.id(app)) == Progress("running", first[-1], 5, 3, 2, 1, None), layer.name
         await layer.release([world])
     broken = graph_layers[0]._provider.permission_stamp_graph()
-    broken._get_client = lambda: None  # type: ignore[attr-defined]
+    broken._get_client = broken._run = lambda *_: None  # type: ignore[attr-defined]
     with for_org("o", job="permission-conformance"), pytest.raises(ViewerScopesUnavailable):
         await broken.record_page("o", "a", None, 1)

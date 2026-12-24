@@ -23,12 +23,14 @@ from pydantic import (
     model_validator,
 )
 
+from app import platform_events
 from app.agents.agent_loop.cancellation.policy import CancelRequester
 from app.agents.agent_loop.cancellation.registry import (
     RunCancellationRegistry,
 )
 from app.agents.agent_loop.cancellation.validation import validate_run_id
 from app.agents.agent_loop.error_classification import classify_exception
+from app.agents.agent_loop.prompt_cache.principal import cache_principal
 from app.agents.agent_loop.protocol import AGUIEventType, frame, resolve_protocol
 from app.agents.agent_loop.protocol.stream_collector import collect_stream_outcome
 from app.agents.agent_loop.skills.graph_store import (
@@ -154,7 +156,10 @@ from app.services.chat_attachments.uploads import (
     uploads_tracked,
     write_attachment_graph,
 )
-from app.services.featureflag.platform_settings import is_user_context_enabled
+from app.services.featureflag.platform_settings import (
+    PLATFORM_SETTINGS_KEY,
+    is_user_context_enabled,
+)
 from app.services.graph_db.interface.graph_db_provider import (
     ACCESS_CHECK_READ_TIMEOUT_SECONDS,
     IGraphDBProvider,
@@ -171,12 +176,11 @@ from app.services.opik_traces import erase_conversation_traces, opik_trace_store
 from app.services.org_erasure import ORG_ERASE_PAGE, erase_org_page
 from app.services.parsing.interface import ParseError
 from app.services.resource_governor.kinds import ParseKind
+from app.services.storage_documents import parse_upload_limit
 from app.services.vector_db.symbol_unit_kind import (
     NOT_READY_MESSAGE as SCOPE_NOT_READY_MESSAGE,
 )
 from app.services.vector_db.symbol_unit_kind import is_backfilled as symbol_units_marked
-from app.telemetry.event_buffer import record_event
-from app.telemetry.identity import domain_from_email
 from app.utils.attachment_mime_types import (
     DELIMITED_MIME_TYPES,
     DOCX_MIME_TYPES,
@@ -187,11 +191,13 @@ from app.utils.attachment_mime_types import (
 )
 from app.utils.attachment_utils import is_chat_attachment, keep_accessible_attachments
 from app.utils.concurrency import gather_with_concurrency
+from app.utils.email_domain import domain_from_email
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.entity_vector_store import (  # noqa: F401 - warm_up is imported from here by query_main
     load_entity_vector_store,
     warm_up_entity_vector_store,
 )
-from app.utils.error_class import log_failure, mark_error
+from app.utils.error_class import error_text, log_failure, mark_error
 from app.utils.image_utils import downscale_to_limits
 from app.utils.llm import (
     LLM_MISSING_FOR_CHAT,
@@ -247,6 +253,9 @@ class ChatQuery(BaseModel):
     timezone: UserTimeZone = None  # IANA timezone id from the client (e.g., "America/New_York")
     currentTime: str | None = None  # ISO 8601 datetime string from the client
     conversationId: str | None = None  # Passed by Node.js layer for background task tracking
+    # The person a service caller relays (a chat bot's user). Only keeps that person's provider prompt cache apart
+    # from the others it relays (``cache_principal``); never the run's identity or its access.
+    callerEmail: str | None = None
     # Author-set instructions from the Project this conversation is linked
     # to (Node `ProjectService.buildContext`). Additive — rendered as its
     # own prompt section, never merged into system_prompt/instructions.
@@ -591,9 +600,9 @@ async def get_model_config(config_service: ConfigurationService, model_key: str 
         """Find config by modelKey"""
         return next((config for config in configs if config.get("modelKey") == key), None)
 
-    # Get initial config
+    # Get initial config. A store that cannot be reached raises (503): it is not "no model configured".
     ai_models = await config_service.get_config(
-        config_node_constants.AI_MODELS.value, use_cache=True,
+        config_node_constants.AI_MODELS.value, use_cache=True, raise_on_error=True,
     ) or {}
     llm_configs = ai_models.get("llm") or []
 
@@ -615,7 +624,7 @@ async def get_model_config(config_service: ConfigurationService, model_key: str 
     if model_key is not None:
         new_ai_models = await config_service.get_config(
             config_node_constants.AI_MODELS.value,
-            use_cache=False
+            use_cache=False, raise_on_error=True,
         ) or {}
         llm_configs = new_ai_models.get("llm") or []
         if key_config := _find_config_by_key(llm_configs, model_key):
@@ -777,6 +786,13 @@ def _attachment_too_large(file_name: str, max_bytes: int) -> str:
     return (
         f"{file_name} is larger than the {max_bytes // (1024 * 1024)} MB a file attached to a message can be. "
         "Attach a smaller file, or add it to a knowledge base."
+    )
+
+
+def _attachment_over_upload_limit(file_name: str, limit_bytes: int) -> str:
+    return (
+        f"{file_name} is larger than the {limit_bytes / (1024 * 1024):.4g} MB upload limit. "
+        "Make it smaller or split it, then attach it again."
     )
 
 
@@ -1139,6 +1155,7 @@ async def _upload_chat_attachments(
 
     now = get_epoch_timestamp_in_ms()
     tracked = await uploads_tracked(config_service)
+    upload_limit = parse_upload_limit(await config_service.get_config(PLATFORM_SETTINGS_KEY, default={}))
     uploaded_refs: list[dict[str, Any]] = []
     record_docs: list[dict[str, Any]] = []
     file_docs: list[dict[str, Any]] = []
@@ -1195,6 +1212,8 @@ async def _upload_chat_attachments(
                 raise HTTPException(status_code=400, detail=f"{item.fileName} is empty. Attach a file that has content.")
             if len(file_binary) > max_bytes:
                 raise HTTPException(status_code=413, detail=_attachment_too_large(item.fileName, max_bytes))
+            if len(file_binary) > upload_limit:
+                raise HTTPException(status_code=413, detail=_attachment_over_upload_limit(item.fileName, upload_limit))
             request_bytes += len(file_binary)
             if request_bytes > CHAT_ATTACHMENT_MAX_REQUEST_BYTES:
                 raise HTTPException(
@@ -1270,7 +1289,7 @@ async def _upload_chat_attachments(
                     parsed_blocks_by_record[record_id] = block_containers
                     parse_mode = "image_direct"
                 except Exception as e:
-                    logger.warning("Chat attachment %s could not be read: %s", item.fileName, e)
+                    logger.warning("Chat attachment %s could not be read: %s", item.fileName, error_text(e))
                     raise HTTPException(status_code=400, detail=_attachment_unreadable(item.fileName, "image"))
             elif is_text:
                 try:
@@ -1278,7 +1297,7 @@ async def _upload_chat_attachments(
                     parsed_blocks_by_record[record_id] = block_containers
                     parse_mode = "text"
                 except Exception as e:
-                    logger.warning("Chat attachment %s could not be read: %s", item.fileName, e)
+                    logger.warning("Chat attachment %s could not be read: %s", item.fileName, error_text(e))
                     raise HTTPException(status_code=400, detail=_attachment_unreadable(item.fileName, "text"))
             elif is_docx:
                 try:
@@ -1303,14 +1322,14 @@ async def _upload_chat_attachments(
                     logger.warning("Chat attachment %s could not be read in time: %r", item.fileName, e)
                     raise HTTPException(status_code=422, detail=_attachment_too_heavy(item.fileName)) from e
                 except ParseError as e:
-                    logger.warning("Chat attachment %s could not be read: %s", item.fileName, e)
+                    logger.warning("Chat attachment %s could not be read: %s", item.fileName, error_text(e))
                     if e.message == EXCEL_TOO_LARGE:
                         raise HTTPException(status_code=400, detail=EXCEL_TOO_LARGE) from e
                     raise HTTPException(
                         status_code=400, detail=_attachment_unreadable(item.fileName, "spreadsheet"),
                     ) from e
                 except Exception as e:
-                    logger.warning("Chat attachment %s could not be read: %s", item.fileName, e)
+                    logger.warning("Chat attachment %s could not be read: %s", item.fileName, error_text(e))
                     raise HTTPException(status_code=400, detail=_attachment_unreadable(item.fileName, "spreadsheet"))
             elif is_presentation:
                 try:
@@ -1330,7 +1349,7 @@ async def _upload_chat_attachments(
                     parsed_blocks_by_record[record_id] = block_containers
                     parse_mode = "csv_lightweight"
                 except Exception as e:
-                    logger.warning("Chat attachment %s could not be read: %s", item.fileName, e)
+                    logger.warning("Chat attachment %s could not be read: %s", item.fileName, error_text(e))
                     raise HTTPException(status_code=400, detail=_attachment_unreadable(item.fileName, "csv"))
             else:
                 try:
@@ -1386,7 +1405,7 @@ async def _upload_chat_attachments(
                     logger.warning("Chat attachment %s could not be read in time: %r", item.fileName, e)
                     raise HTTPException(status_code=422, detail=_attachment_too_heavy(item.fileName)) from e
                 except Exception as e:
-                    logger.warning("Chat attachment %s could not be read: %s", item.fileName, e)
+                    logger.warning("Chat attachment %s could not be read: %s", item.fileName, error_text(e))
                     raise HTTPException(status_code=400, detail=_attachment_unreadable(item.fileName, "pdf"))
             record_doc["isVLMOcrProcessed"] = needs_ocr
             record_docs.append(record_doc)
@@ -1833,6 +1852,7 @@ _RECORDS_PER_URL_LIMIT = 50
 # The access route answers within this, or says the check is unavailable. A statement limit stops
 # work a slow graph is still doing; this also ends the wait on one that stopped answering at all
 # (a paused server, a dead connection), so abandoned checks don't pile up behind the readers.
+# Node's read waits a little longer than this (`DEFAULT_CHECK_TIMEOUT_MS`), so either answer reaches it.
 RECORD_ACCESS_BUDGET_SECONDS = 5.0
 # The longest provenance may add to an answer when the caller sets no answer time: well inside the caller's own
 # read deadline, so display data never decides whether the answer arrives.
@@ -2356,6 +2376,46 @@ async def erase_artifacts(
         raise HTTPException(status_code=500, detail=action_failed("erase these artifacts")) from e
 
 
+class ArtifactRedactRequest(BaseModel):
+    """Records deleted from the org, and the runs that read them: their artifacts lose their content. Never the org."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    recordIds: list[Annotated[str, Field(min_length=1, max_length=128)]] = Field(min_length=1, max_length=200)
+    runIds: list[Annotated[str, Field(min_length=1, max_length=128)]] = Field(default_factory=list, max_length=5000)
+    # The last artifact key the previous page looked at.
+    after: str | None = Field(default=None, min_length=1, max_length=256)
+
+
+@router.post("/chat/artifacts/redact")
+@inject
+async def redact_artifacts(
+    request: Request,
+    graph_provider: IGraphDBProvider = Depends(get_graph_provider),
+    config_service: ConfigurationService = Depends(get_config_service),
+    claims: Mapping[str, Any] = Depends(require_service_token(TokenScopes.CONVERSATION_ERASE)),
+) -> dict[str, Any]:
+    """One page of a record delete's artifacts: each made from a deleted record, or by a run that read one, keeps a
+    tombstone and loses its content (every version's bytes). Node calls again from ``next`` until it is null; a
+    failure answers 500 and nothing of that artifact is marked, so the retry finds it again."""
+    org_id = bound_org_id()
+    if not org_id:
+        raise HTTPException(status_code=400, detail="Service token must carry orgId")
+    payload = await _parse_body(request, ArtifactRedactRequest, "Invalid request payload")
+    try:
+        container: QueryAppContainer = request.app.container
+        report = await ArtifactEraser(
+            graph_provider,
+            BlobStorage(logger=container.logger(), config_service=config_service, graph_provider=graph_provider),
+        ).redact_records(org_id, payload.recordIds, payload.runIds, after=payload.after)
+        logger.info("artifacts.redacted artifacts=%d blobs=%d more=%s", report.artifacts, report.blobs, report.next is not None)
+        return {"artifacts": report.artifacts, "blobs": report.blobs, "next": report.next}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=action_failed("remove these artifacts' content")) from e
+
+
 class OrgEraseRequest(BaseModel):
     """One page of a deleted org's erasure (CLEANUP-G1). Never the org: that is the token's."""
 
@@ -2376,7 +2436,7 @@ async def erase_org(
 
     Node calls it when the org is deleted and from the org's erasure job once every session's erasure completed, again while
     `remaining` and after a crash: artifacts, then chat attachments (sent or not), then skill candidates,
-    then agent versions.
+    then agent versions, then memory's chat nodes.
     """
     org_id = bound_org_id()
     if not org_id:
@@ -2391,9 +2451,9 @@ async def erase_org(
             page=payload.pageLimit,
         )
         logger.info(
-            "org.erased_page artifacts=%d attachments=%d blobs=%d skillCandidates=%d agentVersions=%d remaining=%s",
+            "org.erased_page artifacts=%d attachments=%d blobs=%d skillCandidates=%d agentVersions=%d chatNodes=%d remaining=%s",
             report.artifacts, report.attachments, report.blobs, report.skill_candidates, report.agent_versions,
-            report.remaining,
+            report.chat_nodes, report.remaining,
         )
         return {
             "attachments": report.attachments,
@@ -2754,6 +2814,10 @@ async def load_system_prompts(
                 for k in ("customSystemPrompt", "customSystemPromptWebSearch", "customSystemPromptAgent")
                 if k in ai_raw
             }
+    except SecretUnavailable as e:
+        # An optional customization, read for every chat: unreadable is answered with the built-in prompts, never a
+        # broken stream. Nothing here is written back.
+        logger_.warning("The custom system prompts cannot be read (%s); using the built-in prompts", e.reason)
     except Exception:
         logger_.debug("Could not load system prompts config", exc_info=True)
     return {}
@@ -2807,7 +2871,10 @@ async def _generate_chat_stream_via_agent_loop(
         except Exception as exc:
             # A turn that failed outside the agent loop (attachment check, prompts, the
             # bridge's own setup) still gets its end line; the error propagates as before.
-            log_turn_end(logger, "error", exc=exc, code=classify_exception(exc)[0], run_id=query_info.runId)
+            log_turn_end(
+                logger, "error", exc=exc, code=classify_exception(exc)[0], run_id=query_info.runId,
+                kind="chat", user=getattr(request.state, "user", None),
+            )
             raise
 
 
@@ -2894,7 +2961,9 @@ async def _stream_chat_via_agent_loop(
         for pending in background_tasks:
             pending.cancel()
         await asyncio.gather(*background_tasks, return_exceptions=True)
-        log_turn_end(logger_, "error", exc=exc, code="llm_initialization_failed", run_id=query_info.runId)
+        log_turn_end(
+            logger_, "error", exc=exc, code="llm_initialization_failed", run_id=query_info.runId, kind="chat", user=user,
+        )
         error_code, user_message = classify_exception(exc)
         if error_code == "unknown":
             user_message = CHAT_MODEL_START_FAILED
@@ -2978,6 +3047,8 @@ async def _stream_chat_via_agent_loop(
         "runId": query_info.runId,
         "aclVersion": query_info.aclVersion,
         "is_service_account": bool(user.get("isServiceAccount")),
+        # The request's authenticated caller, never the identity the agent runs as.
+        "cache_principal_id": cache_principal(user, query_info.callerEmail),
         "resolvedFlowRules": resolved.flow if resolved is not None else None,
         "scheduleFiring": scheduled_turn(request.headers),
         "nodeAuthorization": request.headers.get("authorization"),
@@ -3069,15 +3140,16 @@ async def _parse_chat_query(
     require_live_person(await get_user_or_503(graph_provider, _chat_user.get("userId"), org_id=bound_org_id()))
     _chat_email = _chat_user.get("email")
     _search_type = "web_search" if query_info.chatMode == "web_search" else "internal_search"
-    record_event("chat_session_started", {
-        "orgId": _chat_user.get("orgId"),
-        "userId": _chat_user.get("userId"),
-        "email": _chat_email,
-        "domain": domain_from_email(_chat_email),
-        "mode": query_info.chatMode,
-        "search_type": _search_type,
-        "streaming": streaming,
-    })
+    platform_events.emit(
+        "chat.session.started",
+        org_id=_chat_user.get("orgId"),
+        user_id=_chat_user.get("userId"),
+        user_email=_chat_email,
+        email_domain=domain_from_email(_chat_email),
+        chat_mode=query_info.chatMode,
+        search_type=_search_type,
+        streaming=streaming,
+    )
     return query_info, resolved
 
 

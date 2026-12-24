@@ -65,6 +65,13 @@ class FlakyKV(InMemoryKeyValueStore):
             raise ConnectionError("kv down")
         return await super().create_key(key, copy.deepcopy(value), overwrite, ttl)
 
+    async def compare_and_set(self, key: str, expected_raw: bytes | None, new_value: Any, **kwargs: Any) -> bool:  # noqa: ANN401
+        """The read-modify-write's write (update_config): fails as create_key does."""
+        saves_new = isinstance(new_value, dict) and (new_value.get("credentials") or {}).get("access_token") == NEW["access_token"]
+        if self.fail_credentials_save and saves_new:
+            raise ConnectionError("kv down")
+        return await super().compare_and_set(key, expected_raw, copy.deepcopy(new_value), **kwargs)
+
     def saved(self) -> dict[str, Any]:
         return self.store[CONFIG_PATH].value
 
@@ -81,11 +88,12 @@ class RecordingGraph:
     ) -> dict[str, Any] | None:
         return dict(self.doc) if key == self.doc["_key"] else None
 
-    async def update_node(self, key: str, _collection: str, updates: dict[str, Any], transaction: object = None) -> None:
+    async def update_node(self, key: str, _collection: str, updates: dict[str, Any], transaction: object = None) -> bool:
         if self.fail_writes:
             raise ConnectionError("graph down")
         self.flags.append(updates["isAuthenticated"])
         self.doc.update(updates)
+        return True  # as every store answers for a node it found
 
 
 class _Container:
@@ -320,3 +328,31 @@ async def test_two_callbacks_with_one_code_whose_exchange_is_refused_sign_out_on
     assert [b["success"] for b in bodies] == [False, False]
     assert world.graph.flags == [False]
     assert world.kv.saved()["credentials"] == OLD
+
+
+async def test_a_sign_in_clears_the_revoked_time_and_then_drops_the_connectors_caches(
+    world: World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A hide-when-off connector whose credentials were revoked serves again once signed in: the caches keyed on it go,
+    after the cleared revoked time is written, never before (a read between would cache the old answer again)."""
+    _exchange(monkeypatch, _new_token)
+    world.graph.doc["credentialsRevokedAt"] = 5
+    seen: list[dict[str, Any]] = []
+
+    async def notify(connector_id: str, org_id: str | None = None) -> None:
+        seen.append({"args": (connector_id, org_id), "revoked": world.graph.doc.get("credentialsRevokedAt", "absent")})
+
+    monkeypatch.setattr(routes, "notify_connector_permissions_changed", notify)
+
+    assert (await world.callback())["success"] is True
+    assert seen == [{"args": (CONNECTOR_ID, "o1"), "revoked": None}]
+
+
+async def test_a_sign_in_whose_write_fails_drops_no_caches(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    _exchange(monkeypatch, _new_token)
+    world.graph.fail_writes = True
+    notify = AsyncMock()
+    monkeypatch.setattr(routes, "notify_connector_permissions_changed", notify)
+
+    assert (await world.callback())["error"] == "temporarily_unavailable"
+    notify.assert_not_awaited()

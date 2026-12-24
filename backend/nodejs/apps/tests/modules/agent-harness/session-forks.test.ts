@@ -1,4 +1,5 @@
 import { expect } from 'chai';
+import { PART_AUTHOR_FIELD, registrationOf } from '../../../src/modules/agent-harness/domain/memory-parts';
 import { randomUUID } from 'crypto';
 import { Types } from 'mongoose';
 import { InMemoryJournalStore } from '../../../src/modules/agent-harness/adapters/in-memory-journal-store';
@@ -74,11 +75,61 @@ describe('SS3 fork transcript (FK-1) and artifact markers (FK-2)', () => {
     expect(projected[0]!.fields).to.deep.equal({});
   });
 
+  it('a stub pair stands at the times of the turns it hides, so a transcript read in time order keeps its order', () => {
+    const at = (m: ForkSourceMessage, createdAt: number): ForkSourceMessage => ({ ...m, fields: { ...m.fields, createdAt } });
+    const projected = forkTranscript(
+      [
+        at(message('user_query', BOB, 'bob q1'), 1000),
+        at(message('bot_response', BOB, 'bob a1'), 1100),
+        at(message('user_query', null, 'owner q2'), 2000),
+        at(message('bot_response', null, 'owner a2'), 2100),
+        at(message('user_query', 'carol', 'carol q3'), 2500),
+        at(message('bot_response', 'carol', 'carol a3'), 2600),
+        at(message('user_query', BOB, 'bob q4'), 3000),
+        at(message('bot_response', BOB, 'bob a4'), 3100),
+      ],
+      BOB,
+      OWNER,
+    );
+    const times = projected.map((m) => m.fields.createdAt);
+    expect(times).to.deep.equal([1000, 1100, 2000, 2600, 3000, 3100]);
+    expect([...projected].sort((a, b) => a.fields.createdAt! - b.fields.createdAt!)).to.deep.equal(projected);
+  });
+
   it('FK-1: a message without a sender is the owner\'s', () => {
     const asOwner = forkTranscript([message('user_query', null, 'mine'), message('bot_response', null, 'mine too')], OWNER, OWNER);
     expect(asOwner.map((m) => m.foreignTurn)).to.deep.equal([false, false]);
     const asBob = forkTranscript([message('user_query', null, 'theirs')], BOB, OWNER);
     expect(asBob.map((m) => m.content)).to.deep.equal([FOREIGN_TURN_STUB, FOREIGN_TURN_STUB]);
+  });
+
+  it('review #8109: a copied turn of another member stays theirs in the parts registry, so erasing them reaches the copy', () => {
+    const CAROL = 'carol';
+    const state = { contentRev: 0, suspended: false, projectId: null, agentKey: null };
+    for (const sender of [CAROL, null]) {
+      const source = [message('user_query', sender, 'q'), message('bot_response', sender, 'a')];
+      const copy = forkTranscript(source, BOB, OWNER, new Set(['1']));
+      source.forEach((original, i) => {
+        // The source registers with its owner as the fallback author; the fork with its own owner, bob.
+        const said = { messageId: 'm', messageType: original.messageType, createdAt: 1 };
+        const before = registrationOf('src', OWNER, { ...said, content: original.content, ...(original.senderId ? { senderId: original.senderId } : {}) }, state)!;
+        const after = registrationOf('fork', BOB, { ...said, content: copy[i]!.content, ...copy[i]!.fields }, state)!;
+        expect(after.part.authorId, String(sender)).to.equal(sender ?? OWNER);
+        expect(after.part.contentKey).to.equal(before.part.contentKey);
+        expect(copy[i]!.fields, 'nothing a reader is judged by is set').to.not.have.any.keys('senderId', 'authorUserId', 'requestedBy');
+        expect(copy[i]!.fields.confidence, 'the copied fields stay').to.equal('High');
+      });
+    }
+    // A turn whose author a hand-over recorded keeps that author through a fork (review of #8109).
+    const handedOver = [
+      { ...message('user_query', null, 'q'), fields: { metadata: { [PART_AUTHOR_FIELD]: CAROL } } },
+      { ...message('bot_response', null, 'a'), fields: { metadata: { [PART_AUTHOR_FIELD]: CAROL } } },
+    ];
+    for (const m of forkTranscript(handedOver, BOB, OWNER, new Set(['1'])))
+      expect(m.fields.metadata?.[PART_AUTHOR_FIELD]).to.equal(CAROL);
+    // The forker's own turn needs no author: the fork's owner is its author.
+    const own = forkTranscript([message('user_query', BOB, 'mine'), message('bot_response', BOB, 'ok')], BOB, OWNER);
+    for (const m of own) expect(m.fields).to.deep.equal({ confidence: 'High' });
   });
 
   describe('the people a turn was filtered to', () => {
@@ -184,6 +235,7 @@ function memoryBackend(): ForkBackend<InMemoryForkTx> {
         title: conversation.title,
         modelInfo: { modelName: 'm' },
         ...(conversation.durable === true ? { durable: true } : {}),
+        ...(conversation.memoryOff === true ? { memoryOff: true as const } : {}),
         deleted: false,
         messages: conversation.messages.map((m) => ({
           messageType: m.messageType,
@@ -197,6 +249,7 @@ function memoryBackend(): ForkBackend<InMemoryForkTx> {
       });
       return Promise.resolve(sessionId);
     },
+    memoryOff: (sessionId) => Promise.resolve(store.conversations.get(sessionId)?.memoryOff === true),
     unshare: (sessionId, userId) => {
       const conversation = store.conversations.get(sessionId)!;
       conversation.participants = {

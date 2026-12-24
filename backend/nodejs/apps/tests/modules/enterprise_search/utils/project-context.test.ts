@@ -9,9 +9,13 @@ import {
   accessibleProjectIdsFor,
   applyProjectScope,
   loadProjectForSession,
+  projectSearchFilters,
   resolveProjectLink,
   newChatProjectVisibility,
+  movedChatProjectVisibility,
+  resolveMovedChatProjectVisibility,
   PROJECT_ID_UNASSIGNED,
+  AGENT_CHAT_NOT_IN_PROJECT_MESSAGE,
 } from '../../../../src/modules/enterprise_search/utils/project-context'
 import {
   ConflictError,
@@ -19,8 +23,14 @@ import {
   NotFoundError,
 } from '../../../../src/libs/errors/http.errors'
 import { ProjectsFeature } from '../../../../src/modules/projects/utils/projects-feature'
+import { getProjectRepository } from '../../../../src/libs/repositories/project'
 import { itAsOrg } from '../../../helpers/request-org-context'
-import { registerScopeFiltersView, type ScopeFiltersView } from '../../../../src/modules/enterprise_search/utils/stored-scope'
+import {
+  registerProjectSearchCarriedIds,
+  registerScopeFiltersView,
+  type ProjectSearchCarriedIds,
+  type ScopeFiltersView,
+} from '../../../../src/modules/enterprise_search/utils/stored-scope'
 
 const NO_TEAMS = { resolveTeamIds: async () => [] as string[] }
 
@@ -29,6 +39,8 @@ const ORG_ID = new mongoose.Types.ObjectId().toString()
 const it = itAsOrg(ORG_ID)
 const USER_ID = new mongoose.Types.ObjectId().toString()
 const PROJECT_ID = new mongoose.Types.ObjectId().toString()
+const ASSISTANT = { kind: 'assistant' } as const
+const AGENT = { kind: 'agent', agentKey: 'agent-1' } as const
 
 function makeProject(overrides: Record<string, any> = {}): any {
   return {
@@ -157,6 +169,20 @@ describe('project-context', () => {
         }),
       )
       expect(payload.filters).to.deep.equal({ apps: [], kb: ['hidden-kb-1'] })
+    })
+
+    it('keeps a deselected dimension empty once the request names another source', () => {
+      const project = makeProject({
+        knowledgeScope: { apps: ['app-1'], kb: ['kb-1'] },
+        linkedKnowledgeBaseId: 'hidden-kb-1',
+      })
+      const collectionsOnly: Record<string, unknown> = { filters: { apps: [], kb: ['kb-1'] } }
+      applyProjectScope(collectionsOnly, project)
+      expect(collectionsOnly.filters).to.deep.equal({ apps: [], kb: ['kb-1', 'hidden-kb-1'] })
+
+      const connectorsOnly: Record<string, unknown> = { filters: { apps: ['app-1'], kb: [] } }
+      applyProjectScope(connectorsOnly, project)
+      expect(connectorsOnly.filters).to.deep.equal({ apps: ['app-1'], kb: ['hidden-kb-1'] })
     })
 
     it('keeps apps/kb empty when the request selects below app level (never the whole project)', () => {
@@ -322,6 +348,39 @@ describe('project-context', () => {
       })
     })
 
+    // A source named with @ from outside the project (pasted, or written before the chat joined it): the menu cannot
+    // offer it, and the server keeps it out whatever the request carries.
+    it('bounds a source named from outside the project', () => {
+      const payload: Record<string, unknown> = {
+        filters: { apps: ['outside-app'], kb: ['outside-kb'], records: ['outside-record'] },
+      }
+      applyProjectScope(
+        payload,
+        makeProject({ knowledgeScope: { apps: ['app-1'], kb: ['kb-1'] }, linkedKnowledgeBaseId: 'kb-linked' }),
+      )
+      const filters = payload.filters as Record<string, string[]>
+      // The outside record is still the turn's selection, so the bound below decides it.
+      expect(filters.records).to.deep.equal(['outside-record'])
+      expect(filters.apps).to.deep.equal([])
+      expect(filters.kb).to.deep.equal(['kb-linked'])
+      expect(payload.allowedFilters).to.deep.equal({
+        apps: ['app-1', 'kb-1', 'kb-linked'],
+        recordGroups: [],
+        records: [],
+      })
+      expect(payload.strictScope).to.equal(true)
+    })
+
+    it('keeps a project file named in the question', () => {
+      const payload: Record<string, unknown> = { filters: { apps: [], kb: [], records: ['brief'] } }
+      applyProjectScope(
+        payload,
+        makeProject({ knowledgeScope: { apps: ['app-1'] }, linkedKnowledgeBaseId: 'kb-linked' }),
+      )
+      expect(payload.filters).to.deep.equal({ records: ['brief'], apps: [], kb: ['kb-linked'] })
+      expect((payload.allowedFilters as Record<string, string[]>).apps).to.include('kb-linked')
+    })
+
     it('bounds a selection to nothing in a project that lists no source', () => {
       const payload: Record<string, unknown> = { filters: { records: ['picked'] } }
       applyProjectScope(payload, makeProject())
@@ -449,6 +508,180 @@ describe('project-context', () => {
   })
 
   // -----------------------------------------------------------------------
+  // projectSearchFilters (a search inside a project must not reach the whole org)
+  // -----------------------------------------------------------------------
+  describe('projectSearchFilters', () => {
+    const scoped = () =>
+      makeProject({
+        knowledgeScope: { apps: ['app-1'], kb: ['kb-1'], recordGroups: ['rg-1'], records: ['rec-1'] },
+        linkedKnowledgeBaseId: 'linked-kb',
+      })
+
+    it('an empty request searches the whole project, its own files included, strictly', () => {
+      expect(projectSearchFilters({ apps: [], kb: [] }, scoped())).to.deep.equal({
+        apps: ['app-1'],
+        kb: ['kb-1', 'linked-kb'],
+        recordGroups: ['rg-1'],
+        records: ['rec-1'],
+        strictScope: true,
+      })
+    })
+
+    it('no filters at all reads the same as empty ones', () => {
+      expect(projectSearchFilters(undefined, scoped())).to.deep.equal(
+        projectSearchFilters({ apps: [], kb: [] }, scoped()),
+      )
+    })
+
+    it('narrows apps and collections to the project, never adds to them', () => {
+      const out = projectSearchFilters({ apps: ['app-1', 'org-wide-app'], kb: ['other-project-kb'] }, scoped())
+      expect(out.apps).to.deep.equal(['app-1'])
+      expect(out.kb).to.deep.equal(['linked-kb'])
+      expect(out.strictScope).to.equal(true)
+    })
+
+    it('keeps a record group, folder or record only when the project lists it', () => {
+      const out = projectSearchFilters(
+        { apps: [], kb: [], recordGroups: ['rg-1', 'rg-elsewhere'], records: ['folder-elsewhere'], recordsExact: ['rec-1'] },
+        scoped(),
+      )
+      expect(out.recordGroups).to.deep.equal(['rg-1'])
+      expect(out).to.not.have.property('records')
+      expect(out.recordsExact).to.deep.equal(['rec-1'])
+      expect(out.apps).to.deep.equal([])
+      expect(out.kb).to.deep.equal(['linked-kb'])
+    })
+
+    it('keeps the other filters, which only narrow', () => {
+      const people = [{ roles: ['author'], ids: ['u-1'] }]
+      expect(projectSearchFilters({ apps: [], kb: [], people }, scoped()).people).to.deep.equal(people)
+    })
+
+    it('does not change the filters it was given', () => {
+      const filters = { apps: ['org-wide-app'], kb: [], records: ['folder-elsewhere'] }
+      projectSearchFilters(filters, scoped())
+      expect(filters).to.deep.equal({ apps: ['org-wide-app'], kb: [], records: ['folder-elsewhere'] })
+    })
+
+    // A chat that deselects one kind of source sends that list empty: it must not come back as the whole project.
+    it('a Collection-only narrowing does not bring back the deselected connectors', () => {
+      const out = projectSearchFilters({ apps: [], kb: ['kb-1'] }, scoped())
+      expect(out.apps).to.deep.equal([])
+      expect(out.kb).to.deep.equal(['kb-1', 'linked-kb'])
+      expect(out).to.not.have.property('recordGroups')
+    })
+
+    it('a connector-only narrowing does not bring back the deselected Collections, but keeps the linked one', () => {
+      const out = projectSearchFilters({ apps: ['app-1'], kb: [] }, scoped())
+      expect(out.apps).to.deep.equal(['app-1'])
+      expect(out.kb).to.deep.equal(['linked-kb'])
+      expect(out).to.not.have.property('records')
+    })
+
+    it('a people refinement with no source named still searches the whole project', () => {
+      const people = [{ roles: ['author'], ids: ['u-1'] }]
+      const out = projectSearchFilters({ apps: [], kb: [], people }, scoped())
+      expect(out).to.deep.equal({
+        people,
+        apps: ['app-1'],
+        kb: ['kb-1', 'linked-kb'],
+        recordGroups: ['rg-1'],
+        records: ['rec-1'],
+        strictScope: true,
+      })
+    })
+
+    // Turning every source off is not resetting to the defaults: only the project's own files are searched.
+    it('a request with every source turned off searches only the project\'s own files', () => {
+      const people = [{ roles: ['author'], ids: ['u-1'] }]
+      expect(projectSearchFilters({ apps: [], kb: [], people }, scoped(), true)).to.deep.equal({
+        people,
+        apps: [],
+        kb: ['linked-kb'],
+        strictScope: true,
+      })
+    })
+
+    it('a project with no sources and no files searches nothing', () => {
+      expect(projectSearchFilters({ apps: ['org-wide-app'], kb: [] }, makeProject())).to.deep.equal({
+        apps: [],
+        kb: [],
+        strictScope: true,
+      })
+    })
+
+    describe('ids an edition carries for its own search', () => {
+      const ADDED = 'added-id'
+      let previous: ProjectSearchCarriedIds
+      beforeEach(() => {
+        previous = registerProjectSearchCarriedIds((filters) => {
+          const exact = filters.recordsExact
+          return Array.isArray(exact) && exact.includes(ADDED) ? { recordsExact: [ADDED] } : {}
+        })
+      })
+      afterEach(() => {
+        registerProjectSearchCarriedIds(previous)
+      })
+
+      // Dropping them would leave the edition's search without its list, so it would answer from the whole project.
+      it('are kept as sent, though the project does not list them', () => {
+        const out = projectSearchFilters({ apps: [], kb: [], recordsExact: [ADDED] }, scoped())
+        expect(out.recordsExact).to.deep.equal([ADDED])
+        expect(out.strictScope).to.equal(true)
+      })
+
+      // They are not a selection: a search whose only ids are carried still covers the whole project.
+      it('are not a selection: alone, the search still covers the whole project', () => {
+        expect(projectSearchFilters({ apps: [], kb: [], recordsExact: [ADDED] }, scoped())).to.deep.equal({
+          recordsExact: [ADDED],
+          apps: ['app-1'],
+          kb: ['kb-1', 'linked-kb'],
+          recordGroups: ['rg-1'],
+          records: ['rec-1'],
+          strictScope: true,
+        })
+      })
+
+      it('keep the caller\'s own ids on the same key narrowed to the project', () => {
+        const out = projectSearchFilters({ apps: [], kb: [], recordsExact: [ADDED, 'rec-1', 'rec-elsewhere'] }, scoped())
+        expect(out.recordsExact).to.deep.equal([ADDED, 'rec-1'])
+      })
+
+      it('leave a selection under another key narrowed to the project', () => {
+        const out = projectSearchFilters(
+          { apps: [], kb: [], recordsExact: [ADDED], records: ['folder-elsewhere'], recordGroups: ['rg-1', 'rg-elsewhere'] },
+          scoped(),
+        )
+        expect(out.recordsExact).to.deep.equal([ADDED])
+        expect(out).to.not.have.property('records')
+        expect(out.recordGroups).to.deep.equal(['rg-1'])
+      })
+
+      it('are dropped like any unlisted id when nothing is registered', () => {
+        registerProjectSearchCarriedIds(previous)
+        const out = projectSearchFilters({ apps: [], kb: [], recordsExact: [ADDED, 'rec-1'] }, scoped())
+        expect(out.recordsExact).to.deep.equal(['rec-1'])
+      })
+
+      // The stored-scope view is about what a chat replays, not about what a search may reach: it never widens a search.
+      it('are dropped when only a scope view leaves them out', () => {
+        registerProjectSearchCarriedIds(previous)
+        const view = registerScopeFiltersView((filters) => {
+          const chosen = { ...filters }
+          delete chosen.recordsExact
+          return chosen
+        })
+        try {
+          const out = projectSearchFilters({ apps: [], kb: [], recordsExact: [ADDED] }, scoped())
+          expect(out).to.not.have.property('recordsExact')
+        } finally {
+          registerScopeFiltersView(view)
+        }
+      })
+    })
+  })
+
+  // -----------------------------------------------------------------------
   // resolveProjectLink
   // -----------------------------------------------------------------------
   describe('resolveProjectLink', () => {
@@ -456,7 +689,7 @@ describe('project-context', () => {
       projectsEnabled.resolves(false)
       const accessStub = sinon.stub(ProjectService, 'assertAccess')
       try {
-        await resolveProjectLink(ORG_ID, USER_ID, { projectId: PROJECT_ID })
+        await resolveProjectLink(ASSISTANT, ORG_ID, USER_ID, { projectId: PROJECT_ID })
         expect.fail('expected ForbiddenError')
       } catch (error) {
         expect(error).to.be.instanceOf(ForbiddenError)
@@ -464,15 +697,35 @@ describe('project-context', () => {
       expect(accessStub.called).to.equal(false)
     })
 
+    it("refuses an agent's first send into a project, before the Projects flag or any project access check", async () => {
+      const accessStub = sinon.stub(ProjectService, 'assertAccess')
+      const body = { projectId: PROJECT_ID }
+      // The send is an agent's and names a project.
+      expect(AGENT.kind).to.equal('agent')
+      expect(body.projectId).to.equal(PROJECT_ID)
+      const refused = await resolveProjectLink(AGENT, ORG_ID, USER_ID, body).then(
+        () => undefined,
+        (error: unknown) => error,
+      )
+      expect(refused).to.be.instanceOf(ForbiddenError)
+      expect((refused as ForbiddenError).message).to.equal(AGENT_CHAT_NOT_IN_PROJECT_MESSAGE)
+      expect(projectsEnabled.called).to.equal(false)
+      expect(accessStub.called).to.equal(false)
+    })
+
+    it("leaves an agent's first send outside any project alone", async () => {
+      expect(await resolveProjectLink(AGENT, ORG_ID, USER_ID, { projectVisibility: 'project' })).to.deep.equal({})
+    })
+
     it('returns {} when the body has no projectId', async () => {
-      const result = await resolveProjectLink(ORG_ID, USER_ID, {})
+      const result = await resolveProjectLink(ASSISTANT, ORG_ID, USER_ID, {})
       expect(result).to.deep.equal({})
     })
 
     it('resolves projectVisibility "private" by default when project.chatSharing is private', async () => {
       const project = makeProject({ chatSharing: 'private' })
       sinon.stub(ProjectService, 'assertAccess').resolves({ role: 'owner', project })
-      const result = await resolveProjectLink(ORG_ID, USER_ID, { projectId: PROJECT_ID })
+      const result = await resolveProjectLink(ASSISTANT, ORG_ID, USER_ID, { projectId: PROJECT_ID })
       expect(result.projectId).to.equal(PROJECT_ID)
       expect(result.projectVisibility).to.equal('private')
       expect(result.project).to.equal(project)
@@ -481,14 +734,14 @@ describe('project-context', () => {
     it('defaults projectVisibility to "project" when project.chatSharing is "members"', async () => {
       const project = makeProject({ chatSharing: 'members' })
       sinon.stub(ProjectService, 'assertAccess').resolves({ role: 'editor', project })
-      const result = await resolveProjectLink(ORG_ID, USER_ID, { projectId: PROJECT_ID })
+      const result = await resolveProjectLink(ASSISTANT, ORG_ID, USER_ID, { projectId: PROJECT_ID })
       expect(result.projectVisibility).to.equal('project')
     })
 
     it('an explicit body.projectVisibility overrides the chatSharing-derived default', async () => {
       const project = makeProject({ chatSharing: 'members' })
       sinon.stub(ProjectService, 'assertAccess').resolves({ role: 'editor', project })
-      const result = await resolveProjectLink(ORG_ID, USER_ID, {
+      const result = await resolveProjectLink(ASSISTANT, ORG_ID, USER_ID, {
         projectId: PROJECT_ID,
         projectVisibility: 'private',
       })
@@ -498,7 +751,7 @@ describe('project-context', () => {
     it('propagates assertAccess rejection (e.g. NotFoundError for no-access project)', async () => {
       sinon.stub(ProjectService, 'assertAccess').rejects(new NotFoundError('Project not found'))
       try {
-        await resolveProjectLink(ORG_ID, USER_ID, { projectId: PROJECT_ID })
+        await resolveProjectLink(ASSISTANT, ORG_ID, USER_ID, { projectId: PROJECT_ID })
         expect.fail('Expected rejection')
       } catch (error) {
         expect(error).to.be.instanceOf(NotFoundError)
@@ -509,7 +762,7 @@ describe('project-context', () => {
       const accessStub = sinon.stub(ProjectService, 'assertAccess')
       const onScopeDenied = sinon.spy()
       try {
-        await resolveProjectLink(ORG_ID, USER_ID, { projectId: PROJECT_ID }, {
+        await resolveProjectLink(ASSISTANT, ORG_ID, USER_ID, { projectId: PROJECT_ID }, {
           ...NO_TEAMS,
           oauthScopes: ['conversation:chat'],
           onScopeDenied,
@@ -524,7 +777,7 @@ describe('project-context', () => {
 
     it('accepts a token that carries project:read', async () => {
       sinon.stub(ProjectService, 'assertAccess').resolves({ role: 'viewer', project: makeProject() })
-      const result = await resolveProjectLink(ORG_ID, USER_ID, { projectId: PROJECT_ID }, {
+      const result = await resolveProjectLink(ASSISTANT, ORG_ID, USER_ID, { projectId: PROJECT_ID }, {
         ...NO_TEAMS,
         oauthScopes: ['conversation:chat', 'project:read'],
       })
@@ -535,7 +788,7 @@ describe('project-context', () => {
       const stub = sinon
         .stub(ProjectService, 'assertAccess')
         .resolves({ role: 'viewer', project: makeProject() })
-      await resolveProjectLink(ORG_ID, USER_ID, { projectId: PROJECT_ID }, {
+      await resolveProjectLink(ASSISTANT, ORG_ID, USER_ID, { projectId: PROJECT_ID }, {
         resolveTeamIds: async () => ['team-1'],
       })
       expect(stub.firstCall.args[4]).to.deep.equal(['team-1'])
@@ -546,7 +799,7 @@ describe('project-context', () => {
         .stub(ProjectService, 'assertAccess')
         .resolves({ role: 'owner', project: makeProject({ isArchived: true }) })
       try {
-        await resolveProjectLink(ORG_ID, USER_ID, { projectId: PROJECT_ID })
+        await resolveProjectLink(ASSISTANT, ORG_ID, USER_ID, { projectId: PROJECT_ID })
         expect.fail('Expected rejection')
       } catch (error) {
         expect(error).to.be.instanceOf(ConflictError)
@@ -554,7 +807,7 @@ describe('project-context', () => {
     })
 
     it('ignores a non-string projectId in the body', async () => {
-      const result = await resolveProjectLink(ORG_ID, USER_ID, { projectId: 123 })
+      const result = await resolveProjectLink(ASSISTANT, ORG_ID, USER_ID, { projectId: 123 })
       expect(result).to.deep.equal({})
     })
   })
@@ -688,6 +941,87 @@ describe('project-context', () => {
       expect(newChatProjectVisibility(undefined, 'private')).to.equal('private')
       expect(newChatProjectVisibility(undefined, undefined)).to.equal('private')
       expect(newChatProjectVisibility(42, 'other')).to.equal('private')
+    })
+  })
+
+  describe('movedChatProjectVisibility', () => {
+    const PROJECT = new mongoose.Types.ObjectId()
+
+    it('keeps a chat visible to its live project visible after the move', () => {
+      expect(movedChatProjectVisibility({ projectId: PROJECT, projectVisibility: 'project' }, true)).to.equal('project')
+      expect(movedChatProjectVisibility({ projectId: String(PROJECT), projectVisibility: 'project' }, true)).to.equal('project')
+    })
+
+    it('moves a chat visible to a project that is gone in as private', () => {
+      expect(movedChatProjectVisibility({ projectId: PROJECT, projectVisibility: 'project' }, false)).to.equal('private')
+    })
+
+    it('keeps a private chat private', () => {
+      expect(movedChatProjectVisibility({ projectId: PROJECT, projectVisibility: 'private' }, true)).to.equal('private')
+    })
+
+    it('keeps a chat in no project private', () => {
+      expect(movedChatProjectVisibility({}, true)).to.equal('private')
+      expect(movedChatProjectVisibility({ projectId: null }, true)).to.equal('private')
+    })
+
+    it('reads a chat with no stored visibility as private, as the access checks do', () => {
+      expect(movedChatProjectVisibility({ projectId: PROJECT }, true)).to.equal('private')
+    })
+
+    it('reads a visibility left on a chat in no project as private', () => {
+      expect(movedChatProjectVisibility({ projectVisibility: 'project' }, true)).to.equal('private')
+      expect(movedChatProjectVisibility({ projectId: null, projectVisibility: 'project' }, true)).to.equal('private')
+    })
+  })
+
+  describe('resolveMovedChatProjectVisibility', () => {
+    const projectVisibleChat = { projectId: new mongoose.Types.ObjectId(PROJECT_ID), projectVisibility: 'project' }
+
+    it('keeps a chat visible to a live project of the org visible', async () => {
+      const getLive = sinon.stub(getProjectRepository(), 'getLive').resolves(makeProject({ orgId: ORG_ID }))
+      expect(await resolveMovedChatProjectVisibility(ORG_ID, projectVisibleChat)).to.equal('project')
+      expect(getLive.calledOnceWithExactly(PROJECT_ID)).to.equal(true)
+    })
+
+    it('keeps it visible when its project is archived, whose members still read its chats', async () => {
+      sinon.stub(getProjectRepository(), 'getLive').resolves(makeProject({ orgId: ORG_ID, isArchived: true }))
+      expect(await resolveMovedChatProjectVisibility(ORG_ID, projectVisibleChat)).to.equal('project')
+    })
+
+    it('moves it in private when its project is deleted or missing', async () => {
+      sinon.stub(getProjectRepository(), 'getLive').resolves(null)
+      expect(await resolveMovedChatProjectVisibility(ORG_ID, projectVisibleChat)).to.equal('private')
+    })
+
+    it('moves it in private when its project belongs to another org', async () => {
+      const OTHER_ORG = new mongoose.Types.ObjectId().toString()
+      sinon.stub(getProjectRepository(), 'getLive').resolves(makeProject({ orgId: OTHER_ORG }))
+      expect(await resolveMovedChatProjectVisibility(ORG_ID, projectVisibleChat)).to.equal('private')
+    })
+
+    it('moves it in private when its stored project id is not an id, without a lookup', async () => {
+      const getLive = sinon.stub(getProjectRepository(), 'getLive').resolves(makeProject({ orgId: ORG_ID }))
+      expect(await resolveMovedChatProjectVisibility(ORG_ID, { projectId: 'not-an-id', projectVisibility: 'project' })).to.equal('private')
+      expect(getLive.called).to.equal(false)
+    })
+
+    it('does not look up the project of a chat that is not visible to it', async () => {
+      const getLive = sinon.stub(getProjectRepository(), 'getLive').resolves(makeProject({ orgId: ORG_ID }))
+      expect(await resolveMovedChatProjectVisibility(ORG_ID, { projectId: new mongoose.Types.ObjectId(PROJECT_ID), projectVisibility: 'private' })).to.equal('private')
+      expect(await resolveMovedChatProjectVisibility(ORG_ID, { projectVisibility: 'project' })).to.equal('private')
+      expect(getLive.called).to.equal(false)
+    })
+
+    it('passes a failed project read on, rather than reading it as a gone project', async () => {
+      sinon.stub(getProjectRepository(), 'getLive').rejects(new Error('store down'))
+      let failed: unknown
+      try {
+        await resolveMovedChatProjectVisibility(ORG_ID, projectVisibleChat)
+      } catch (error) {
+        failed = error
+      }
+      expect((failed as Error)?.message).to.equal('store down')
     })
   })
 })

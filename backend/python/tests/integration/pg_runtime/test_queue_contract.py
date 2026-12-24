@@ -8,6 +8,7 @@ crashed consumer, concurrent claimers, and the indexing consumer's event stream.
 import asyncio
 import json
 import os
+import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from logging import getLogger
@@ -471,6 +472,59 @@ async def test_pg_record_events_are_ordered_by_key_by_default(pg) -> None:
     await until(lambda: done == [("r", 1), ("r", 2)])
 
 
+async def test_pg_the_claim_takes_orgs_in_turn_then_their_connectors(pg) -> None:
+    """A bulk sync queued first does not hold back the others: each claim hands out every org's oldest in turn, and within an
+    org every connector's; a message with no org is a lane of its own."""
+    for group in ("plain", "ordered"):
+        await pg.queue.ensure_group(pg.topic, group, from_start=False)
+    prod = PgMessagingProducer(LOG, queue=pg.queue)
+    await prod.send_messages(pg.topic, [(f"a1-{i}", {"payload": {"orgId": "A", "connectorId": "1", "i": f"a1-{i}"}}) for i in range(50)])
+    await prod.send_messages(pg.topic, [(f"a2-{i}", {"payload": {"orgId": "A", "connectorId": "2", "i": f"a2-{i}"}}) for i in range(3)])
+    await prod.send_messages(pg.topic, [(f"b-{i}", {"payload": {"orgId": "B", "connectorId": "3", "i": f"b-{i}"}}) for i in range(3)])
+    await prod.send_event(pg.topic, "e", {"i": "none"})
+    for group in ("plain", "ordered"):
+        got = await pg.queue.claim(group, [pg.topic], "c", 8, 600.0, ordered=group == "ordered")
+        keys = [json.loads(d.value)["payload"]["i"] for d in got]
+        # A's two connectors share A's turns; B and the no-org lane take a turn each per round: A 4 (2 + 2), B 3, none 1
+        assert len(keys) == 8, keys
+        assert sum(k.startswith("a1-") for k in keys) == 2, keys
+        assert sum(k.startswith("a2-") for k in keys) == 2, keys
+        assert sum(k.startswith("b-") for k in keys) == 3, keys
+        assert "none" in keys, keys
+
+
+async def test_pg_one_row_claims_reach_every_connector_of_every_org(pg) -> None:
+    """A worker with one free slot claims one row at a time: across orgs A and B with two connectors each, four claims in a row
+    take one message from each of the four connectors (the org and connector rotations must not move in step)."""
+    await pg.queue.ensure_group(pg.topic, "one", from_start=False)
+    prod = PgMessagingProducer(LOG, queue=pg.queue)
+    for org, conn in (("A", "1"), ("A", "2"), ("B", "1"), ("B", "2")):
+        await prod.send_messages(pg.topic, [(f"{org}{conn}-{i}", {"payload": {"orgId": org, "connectorId": conn, "i": f"{org}/{conn}"}})
+                                            for i in range(5)])
+    seen = []
+    for _ in range(4):
+        got = await pg.queue.claim("one", [pg.topic], "c", 1, 600.0)
+        seen += [json.loads(d.value)["payload"]["i"] for d in got]
+    assert sorted(seen) == ["A/1", "A/2", "B/1", "B/2"], seen
+
+
+async def test_pg_one_row_claims_over_two_topics_reach_every_org_in_each(pg) -> None:
+    """Two backlogged topics claimed one row at a time: the topic rotation alternates them, and each topic's own org
+    rotation still reaches both orgs (a rotation shared by the topics would serve one org per topic)."""
+    other = f"{pg.topic}-b"
+    prod = PgMessagingProducer(LOG, queue=pg.queue)
+    for topic in (pg.topic, other):
+        await pg.queue.ensure_group(topic, "one", from_start=False)
+        for org in ("A", "B"):
+            await prod.send_messages(topic, [(f"{org}-{i}", {"payload": {"orgId": org, "connectorId": "1", "i": f"{topic}/{org}"}})
+                                             for i in range(5)])
+    seen = []
+    for _ in range(4):
+        got = await pg.queue.claim("one", [pg.topic, other], "c", 1, 600.0)
+        seen += [json.loads(d.value)["payload"]["i"] for d in got]
+    assert sorted(seen) == sorted(f"{topic}/{org}" for topic in (pg.topic, other) for org in ("A", "B")), seen
+
+
 async def test_pg_two_indexing_workers_share_one_cluster_wide_cap(
     pg, monkeypatch
 ) -> None:
@@ -523,7 +577,7 @@ async def _claim_buffers(pg) -> int:
         async with (await pg.runtime.db()).runtime_uow(write=True) as tx:
             raw = await tx.fetchval(
                 "/* pipeshub:test.explain */ EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)" + statement,
-                "g", [pg.topic], 7, 600.0, "c",
+                "g", [pg.topic], 7, 600.0, "c", 0,
             )
             plan = json.loads(raw)[0]["Plan"]
             raise_after = plan["Shared Hit Blocks"] + plan["Shared Read Blocks"]
@@ -585,9 +639,9 @@ async def test_pg_a_key_is_exclusive_even_when_its_ids_do_not_follow_commit_orde
     tx1 = t1.transaction()
     await tx1.start()
     await t1.execute(
-        qmod._INSERT, pg.topic, ["K"], ['{"n":1}'], ["g"]
+        qmod._INSERT, pg.topic, ["K"], ['{"n":1}'], ["g"], [None]
     )  # m1: uncommitted, the lower id
-    await t2.execute(qmod._INSERT, pg.topic, ["K"], ['{"n":2}'], ["g"])  # m2: committed
+    await t2.execute(qmod._INSERT, pg.topic, ["K"], ['{"n":2}'], ["g"], [None])  # m2: committed
     a = await pg.queue.claim("g", [pg.topic], "A", 10, 60.0, ordered=True)
     assert [json.loads(d.value)["n"] for d in a] == [2]
     await tx1.commit()
@@ -694,7 +748,7 @@ async def test_pg_ordered_claim_probes_the_key_index_on_a_cold_table(analysed) -
         tx = con.transaction()
         await tx.start()
         try:
-            plan = [r[0] for r in await con.fetch("EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) " + sql, "go", ["t"], 7, 60.0, "x")]
+            plan = [r[0] for r in await con.fetch("EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) " + sql, "go", ["t"], 7, 60.0, "x", 0)]
         finally:
             await tx.rollback()
         text = "\n".join(plan)
@@ -862,6 +916,75 @@ async def test_pg_a_forged_row_is_not_admitted(pg, monkeypatch) -> None:
         assert copied.admission_mac == genuine.admission_mac and not await admitted(copied, "h")
     finally:
         envelope.configure(None)
+
+
+async def test_pg_a_claim_says_when_the_row_was_inserted_not_when_its_transaction_began_or_when_it_was_claimed(pg) -> None:
+    db = await pg.runtime.db()
+
+    async def past(tx, moment: float) -> float:
+        """The database's clock once it is a tenth of a second past ``moment``."""
+        await tx.execute("SELECT pg_sleep(greatest(0, $1::double precision + 0.1 - extract(epoch FROM clock_timestamp())))", moment)
+        return await tx.fetchval("SELECT extract(epoch FROM clock_timestamp())::double precision")
+
+    await pg.queue.ensure_group(pg.topic, "g", from_start=True)
+    async with db.runtime_uow(write=True) as tx:
+        began = await tx.fetchval("SELECT extract(epoch FROM now())::double precision")
+        before = await past(tx, began)
+        await PgQueue.publish_in(tx, pg.topic, [(None, "{}")])
+        after = await tx.fetchval("SELECT extract(epoch FROM clock_timestamp())::double precision")
+    async with db.runtime_uow() as tx:
+        claimed_from = await past(tx, after)
+    (plain,) = await pg.queue.claim("g", [pg.topic], "c", 1, 0.0)
+    (ordered,) = await pg.queue.claim("g", [pg.topic], "c", 1, 30.0, ordered=True)
+    assert began < before <= plain.accepted_at <= after < claimed_from
+    assert ordered.accepted_at == plain.accepted_at
+
+
+async def test_pg_a_message_that_only_waited_runs_and_a_copy_written_later_or_a_delete_is_dead_lettered(pg, monkeypatch) -> None:
+    """The indexing consumer, a signature age of two seconds and messages left unread for four."""
+    from app.core import envelope
+    from app.core.org_context import OrgContext
+
+    key = _admission_keys()
+
+    async def keys():  # noqa: ANN202
+        return (key,)
+
+    def signed(record: str, event_type: str = "newRecord") -> str:
+        payload = {"orgId": "org-a", "recordId": record}
+        return json.dumps(envelope.sign(key, pg.topic, payload, OrgContext("org-a", None, "service", "it", "req"), event_type=event_type))
+
+    ran: list[str] = []
+    given_up: list[tuple[str, str]] = []
+
+    class Sink:
+        async def on_message_abandoned(self, message, *, reason, attempts) -> None:
+            given_up.append((message.payload["recordId"], reason))
+
+    async def handler(m: StreamMessage) -> AsyncIterator[PipelineEvent]:
+        ran.append(m.payload["recordId"])
+        yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE)
+
+    monkeypatch.setenv("ORG_CONTEXT_MODE", "enforce")
+    monkeypatch.setenv("ENVELOPE_MAX_AGE_SECONDS", "2")
+    envelope.configure(keys, key)
+    try:
+        await pg.queue.ensure_group(pg.topic, "idx", from_start=True)
+        waited, copied, deleted = signed("waited"), signed("copied"), signed("deleted", "deleteRecord")
+        await _publish_raw(pg, waited)
+        await _publish_raw(pg, deleted)
+        signed_at = max(json.loads(m)["ctx"]["issuedAt"] for m in (waited, copied, deleted))
+        await until(lambda: time.time() - signed_at > envelope.max_age_seconds() + 1)  # issuedAt is in whole seconds
+        await _publish_raw(pg, copied)
+        consumer = PgMessagingConsumer(LOG, pg.config("idx"), indexing=True, disposition_sink=Sink())
+        consumer.queue = pg.queue
+        pg.consumers.append(consumer)
+        await consumer.start(handler)
+        await until(lambda: len(ran) + len(given_up) >= 3)
+    finally:
+        envelope.configure(None)
+    assert ran == ["waited"]
+    assert sorted(given_up) == [("copied", "envelope rejected: stale"), ("deleted", "envelope rejected: stale")]
 
 
 async def test_pg_the_statements_per_delivery_are_counted(pg) -> None:

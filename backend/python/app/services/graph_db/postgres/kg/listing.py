@@ -11,8 +11,13 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from app.services.graph_db.common.name_match import _REPLACEMENTS, name_query_key
+from app.services.graph_db.common.name_match import (
+    _REPLACEMENTS,
+    file_name_query,
+    name_query_key,
+)
 from app.services.graph_db.common.utils import (
+    KH_DATES_RECORDS_ONLY,
     kh_author_edges,
     kh_author_ids,
     kh_modifier_edges,
@@ -187,10 +192,13 @@ NAME_NODES = "/* pipeshub:kg.listing_name_nodes */ SELECT coll, node_id FROM gra
 # the connector spread evenly over its keys (one seek of records_app each: the first rows by key are its oldest, often its folders), and how many of them the search keeps
 # by its own condition (``filters_sql``). Each row counts once: probes that fall in a gap of the keys (keys are shared by every node of the org) all land on the row
 # after it, so a connector whose keys hold a wide gap returns fewer rows than probes.
+# The positions are computed first (OFFSET 0): arithmetic is not leakproof, so compared with the key directly it is no index condition under row security, and every probe
+# read the org's rows from the first one.
 def name_sample_sql(query: str, p: Params) -> str:
     return (f"/* pipeshub:kg.listing_name_sample */ SELECT count(DISTINCT r.sk) AS seen, count(DISTINCT r.sk) FILTER (WHERE {LIVE}{filters_sql({'search_query': query}, p)}) AS hits "
-            "FROM (SELECT min(sk) AS lo, max(sk) AS hi FROM kg.records WHERE org_id = $1 AND app_sk = $2) b CROSS JOIN generate_series(0, $3 - 1) AS g(i) "
-            "CROSS JOIN LATERAL (SELECT r.sk, r.name_key, r.kind, r.deleted, r.placeholder, r.alien FROM kg.records r WHERE r.org_id = $1 AND r.app_sk = $2 AND r.sk >= b.lo + (b.hi - b.lo) * g.i / $3 "
+            "FROM (SELECT b.lo + (b.hi - b.lo) * g.i / $3 AS at FROM (SELECT min(sk) AS lo, max(sk) AS hi FROM kg.records WHERE org_id = $1 AND app_sk = $2) b "
+            "CROSS JOIN generate_series(0, $3 - 1) AS g(i) OFFSET 0) q "
+            "CROSS JOIN LATERAL (SELECT r.sk, r.id, r.name_key, r.kind, r.deleted, r.placeholder, r.alien FROM kg.records r WHERE r.org_id = $1 AND r.app_sk = $2 AND r.sk >= q.at "
             "ORDER BY r.sk LIMIT 1) r")
 
 
@@ -199,7 +207,7 @@ def name_sample_sql(query: str, p: Params) -> str:
 # so the listing would walk anyway.
 def name_proof_sql(query: str, p: Params) -> str:
     return (f"/* pipeshub:kg.listing_name_proof */ SELECT count(*) FILTER (WHERE {LIVE}{filters_sql({'search_query': query}, p)}) AS hits "
-            "FROM (SELECT r.name_key, r.kind, r.deleted, r.placeholder, r.alien FROM kg.records r WHERE r.org_id = $1 AND r.app_sk = $2 ORDER BY r.sk LIMIT $3) r")
+            "FROM (SELECT r.id, r.name_key, r.kind, r.deleted, r.placeholder, r.alien FROM kg.records r WHERE r.org_id = $1 AND r.app_sk = $2 ORDER BY r.sk LIMIT $3) r")
 
 
 # The keys ('code:id') of the connector's nodes whose changes the projection has not taken yet (the capture logs a node under its connector, and under the
@@ -210,6 +218,10 @@ NAME_PENDING = ("/* pipeshub:kg.listing_name_pending */ SELECT e AS key FROM kg.
 # hashed the organisation's rows.
 NAME_ROWS = ("/* pipeshub:kg.listing_name_rows */ SELECT r.sk FROM unnest($2::smallint[], $3::text[]) AS g(coll, id) "
              "CROSS JOIN LATERAL (SELECT r.sk FROM kg.records r WHERE r.org_id = $1 AND r.coll = g.coll AND r.id = g.id OFFSET 0) r")
+# The rows named exactly ``$3`` among the connector's first ``$4`` rows by key (as :func:`name_proof_sql` reads them): the files a search by a whole file name can mean when
+# the name without its ending is too short or too common for the trigram index. The name index is no help: under row security a condition on its prefix is no index condition.
+NAME_FILES = ("/* pipeshub:kg.listing_name_files */ SELECT r.sk FROM (SELECT r.sk, r.name_key FROM kg.records r WHERE r.org_id = $1 AND r.app_sk = $2 ORDER BY r.sk LIMIT $4) r "
+              "WHERE r.name_key = $3")
 # The characters a pattern is made of: those that only themselves and their ASCII capital lowercase to (in Python, which writes name_key, and in any
 # PostgreSQL locale but a Turkish one): a capital I with a dot and the Kelvin sign lowercase to "i" and "k" in Python, so those two are left out.
 _PIECE = re.compile("[0-9a-hjl-z]+")
@@ -228,7 +240,9 @@ def name_pattern(query: str | None) -> str | None:
 
 def filters_sql(filters: dict[str, Any], p: Params, *, browse: bool = False) -> str:
     """The content filters of a listing as conditions on a row ``r``. ``connector_ids`` and ``origins`` are the connector's, decided by the caller. ``browse``: a browse's, whose
-    sidebar (``only_containers``) also reads the records that have a hierarchy child, for the browse to keep those whose arrow is on (``_kh_browse``)."""
+    sidebar (``only_containers``) also reads the records that have a hierarchy child, for the browse to keep those whose arrow is on (``_kh_browse``).
+    ``$1`` is the organisation in every statement these go into. The probes of graph.nodes and graph.edges name it, not ``r.org_id``: from a constant the planner reads
+    one hash partition, else it plans all 16 for each probe (about 30 ms, against 2, to plan a statement that runs in 1 ms)."""
     out: list[str] = []
     if q := filters.get("search_query"):
         name = "r.name_key"
@@ -236,7 +250,11 @@ def filters_sql(filters: dict[str, Any], p: Params, *, browse: bool = False) -> 
         if " " in key or "σ" in key:       # the listing reads the separators of the name as spaces too, as it does of the query
             for old, new in _REPLACEMENTS:
                 name = f"replace({name}, '{old}', '{new}')"
-        out.append(f"strpos({name}, {p.add(key)}) > 0")
+        named = f"strpos({name}, {p.add(key)}) > 0"
+        if file := file_name_query(q):      # a file's ending is on its node, not in its name: probed by key, for the rows of exactly that name only
+            named = (f"({named} OR (r.name_key = {p.add(file[0])} AND EXISTS (SELECT 1 FROM graph.nodes f WHERE f.org_id = $1 AND f.coll = 'files' AND f.id = r.id "
+                     f"AND starts_with(replace(lower(f.doc->>'extension'), '.', ''), {p.add(file[1])}) OFFSET 0)))")
+        out.append(named)
     if nt := filters.get("node_types"):
         n = p.add(list(nt))
         out.append(f"((r.kind = 2 AND 'recordGroup' = ANY({n}::text[])) OR (r.kind = 3 AND r.folder AND 'folder' = ANY({n}::text[])) OR (r.kind = 3 AND NOT r.folder AND 'record' = ANY({n}::text[])))")
@@ -244,14 +262,21 @@ def filters_sql(filters: dict[str, Any], p: Params, *, browse: bool = False) -> 
         out.append(f"(r.kind = 3 AND r.record_type = ANY({p.add(list(rt))}::text[]))")
     if st := filters.get("indexing_status"):
         # OFFSET 0: a probe of each row's node by its key, in the window's order; as a join the plan read every node of the organisation to keep one window
-        out.append("(r.kind = 3 AND EXISTS (SELECT 1 FROM graph.nodes n WHERE n.org_id = r.org_id AND n.coll = 'records' AND n.id = r.id "
+        out.append("(r.kind = 3 AND EXISTS (SELECT 1 FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = r.id "
                    f"AND n.doc->>'indexingStatus' = ANY({p.add(list(st))}::text[]) OFFSET 0))")
     for label, col in (("created_at", "created_ms"), ("updated_at", "updated_ms")):
         w = filters.get(label) or {}
+        bounds = []
         if w.get("gte") is not None:
-            out.append(f"r.{col} >= {p.add(int(w['gte']))}::bigint")
+            bounds.append(f"r.{col} >= {p.add(int(w['gte']))}::bigint")
         if w.get("lte") is not None:
-            out.append(f"r.{col} <= {p.add(int(w['lte']))}::bigint")
+            bounds.append(f"r.{col} <= {p.add(int(w['lte']))}::bigint")
+        if bounds and w.get(KH_DATES_RECORDS_ONLY):       # a group or a folder is listed whatever its own dates
+            # joined as at the end of this function: a bare " AND " string reads as a statement fragment to the copied-columns scan
+            held = bounds[0] + "".join(f" AND {b}" for b in bounds[1:])
+            out.append(f"(r.kind <> 3 OR r.folder OR ({held}))")
+        else:
+            out.extend(bounds)
     sz = filters.get("size") or {}
     if sz.get("gte") is not None or sz.get("lte") is not None:      # a record with no recorded size is out of a size window: unknown is not empty
         out.append("r.kind = 3")
@@ -267,11 +292,11 @@ def filters_sql(filters: dict[str, Any], p: Params, *, browse: bool = False) -> 
         # node of the row's org: each probe reads the edges' primary key (org, coll, from_id, ...) and the node's, per row, in the window's order (OFFSET 0
         # keeps it a probe). A flat listing reads its rows from ``AUTHOR_ROWS`` admitted first; this keeps every other read (browse, count) to the same rows.
         out.append("(r.kind = 3 AND NOT r.folder AND NOT r.placeholder "
-                   "AND NOT EXISTS (SELECT 1 FROM graph.nodes d WHERE d.org_id = r.org_id AND d.coll = 'records' AND d.id = r.id AND d.doc->'isInternal' = 'true'::jsonb OFFSET 0) "
-                   "AND EXISTS (SELECT 1 FROM graph.edges e WHERE e.org_id = r.org_id AND e.coll = 'entityRelations' "
+                   "AND NOT EXISTS (SELECT 1 FROM graph.nodes d WHERE d.org_id = $1 AND d.coll = 'records' AND d.id = r.id AND d.doc->'isInternal' = 'true'::jsonb OFFSET 0) "
+                   "AND EXISTS (SELECT 1 FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'entityRelations' "
                    f"AND e.from_id = r.id AND e.from_coll = 'records' AND e.to_id = ANY({p.add(people_ids)}::text[]) AND e.to_coll IN ('users', 'person') "
                    f"AND e.ekey = ANY({p.add(people_edges())}::text[]) "
-                   "AND EXISTS (SELECT 1 FROM graph.nodes n WHERE n.org_id = e.org_id AND n.coll = e.to_coll AND n.id = e.to_id) OFFSET 0))")
+                   "AND EXISTS (SELECT 1 FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = e.to_coll AND n.id = e.to_id) OFFSET 0))")
     if filters.get("only_containers"):      # a flat listing gives a record no arrow, so its sidebar is the groups and the folders
         out.append(WITH_CHILDREN if browse else "(r.kind = 2 OR r.folder)")
     return "".join(f" AND {c}" for c in out)

@@ -7,6 +7,7 @@ import type { AddressInfo } from 'net'
 import type { NextFunction, Request, RequestHandler, Response } from 'express'
 import { Container } from 'inversify'
 import { createConfigurationManagerRouter } from '../../../src/modules/configuration_manager/routes/cm_routes'
+import { createDataCollectionRouter } from '../../../src/plugins/telemetry/settings/data-collection.routes'
 import { auditedConfigStore, configSection } from '../../../src/modules/configuration_manager/utils/config-audit'
 import { configPaths } from '../../../src/modules/configuration_manager/paths/paths'
 import { loadConfigurationManagerConfig } from '../../../src/modules/configuration_manager/config/config'
@@ -23,6 +24,7 @@ import * as userAdminService from '../../../src/modules/user_management/services
 import * as orgUtils from '../../../src/modules/user_management/utils/org.utils'
 import * as smtpTransport from '../../../src/modules/mail/utils/smtp-transport'
 import * as s3HealthCheck from '../../../src/modules/storage/utils/s3-health-check.util'
+import * as azureHealthCheck from '../../../src/modules/storage/utils/azure-health-check.util'
 import { registerAppUpstreams } from '../../../src/modules/tokens_manager/config/config'
 import { registerUpstreams } from '../../../src/libs/http/upstream-call'
 import { captureLogRecords, inRequestContext, newRequestId, recordsOf, type LogRecord } from '../../helpers/log-capture'
@@ -97,6 +99,8 @@ async function serve(kv: unknown, backendUrl: string): Promise<Served> {
   app.use(requestContextMiddleware)
   app.use(accessLog())
   app.use(express.json())
+  // As the app mounts them: the usage telemetry plug-in's Data Collection routes in front of the configuration routes.
+  app.use('/api/v1/configurationManager', createDataCollectionRouter(container))
   app.use('/api/v1/configurationManager', createConfigurationManagerRouter(container))
   app.use(ErrorMiddleware.handleError())
   const server = await new Promise<http.Server>((resolve) => {
@@ -273,7 +277,9 @@ describe('Configuration audit events', function () {
       expect(real.isConnected()).to.equal(false)
       expect(await wrapped.get('k')).to.equal('from-second')
       expect(real.isConnected()).to.equal(true)
-      expect((real as any).store).to.equal(second)
+      // The service wraps the store it connected to in the outage guard, so the second store is seen through its reads.
+      sinon.assert.notCalled(first.getKey)
+      sinon.assert.calledOnceWithExactly(second.getKey, 'k')
       expect(await real.get('k')).to.equal('from-second')
     })
   })
@@ -459,6 +465,7 @@ describe('Configuration audit events', function () {
       for (const [name, body] of STORAGE_SAVES) {
         it(`${name} save is one storage audit line and no controller INFO line`, async () => {
           sinon.stub(s3HealthCheck, 'validateS3Capabilities').resolves({ success: true, checks: [] })
+          sinon.stub(azureHealthCheck, 'checkAzureBlobAccess').resolves('accepted')
           const r = await send('POST', '/storageConfig', body)
           expect(r.status, r.text).to.be.oneOf([200, 201])
           expect(audits(r.lines).map((x) => x.message)).to.deep.equal([update('storage')])
@@ -498,14 +505,14 @@ describe('Configuration audit events', function () {
     it('a refused write (400) and a failed write (500) write no audit line', async () => {
       const refused = await send('POST', '/authConfig/google', {})
       expect(refused.status).to.equal(400)
-      sinon.stub(kv, 'set').rejects(new Error('etcd down'))
+      sinon.stub(kv, 'compareAndSet').rejects(new Error('etcd down'))
       const failed = await send('POST', '/authConfig/google', { clientId: 'google-client' })
       expect(failed.status).to.equal(500)
       expect(audits([...refused.lines, ...failed.lines])).to.deep.equal([])
     })
 
     it('an MCP access policy the store did not save writes no audit line', async () => {
-      sinon.stub(mcpStore, 'set').rejects(new Error('etcd down'))
+      sinon.stub(mcpStore, 'compareAndSet').rejects(new Error('etcd down'))
       const r = await send('PUT', '/mcp/access', { enabled: true, allowWriteTools: false, disabledTools: [] })
       expect(r.status).to.equal(500)
       expect(audits(r.lines)).to.deep.equal([])

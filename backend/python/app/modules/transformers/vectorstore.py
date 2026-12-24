@@ -24,6 +24,7 @@ import json
 import logging
 import math
 import os
+import re
 import time
 import unicodedata
 import uuid
@@ -46,8 +47,9 @@ import openai
 from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
 
+from app import platform_events
 from app.config.constants.ai_models import TOKENIZE_MAX_CHARS, TOKENIZE_MAX_ITEMS
-from app.config.constants.arangodb import CollectionNames
+from app.config.constants.arangodb import CollectionNames, EventTypes
 from app.connectors.core.constants import ConnectorStateKeys
 from app.core.org_context import (
     MissingOrgContext,
@@ -79,7 +81,7 @@ from app.modules.code_graph.connectors import (
     is_repo_doc_file,
     is_repo_file_without_points,
 )
-from app.modules.indexing import keep_old_copy, rekey_metrics
+from app.modules.indexing import keep_old_copy
 from app.modules.indexing.deleted_org import org_deleted
 from app.modules.indexing.embed_resume import (
     EMBED_DELIVERY_ID,
@@ -142,7 +144,7 @@ from app.services.llm_gateway.embedding_gateway import (
 from app.services.llm_gateway.limiter import Reservation, ReservationHold
 from app.services.llm_gateway.rate_bucket import RepackNeeded
 from app.services.messaging.backpressure import get_default_backpressure_coordinator
-from app.services.messaging.config import messaging_env
+from app.services.messaging.config import Topic, messaging_env
 from app.services.messaging.consumer_concurrency import RecordLeaseHeld
 from app.services.messaging.error_classifier import format_exception_chain
 from app.services.messaging.precision_flip import FenceMoved, PrecisionFlip
@@ -186,11 +188,6 @@ from app.services.vector_db.precision_guard import (
 from app.services.vector_db.search_retry import store_unavailable
 from app.services.vector_db.sparse_embeddings import SparseEmbedder
 from app.services.vector_db.strategy import RecordContext
-from app.telemetry.modules.vector_write_metrics import (
-    VECTOR_WRITE_RESENT_POINTS,
-    VECTOR_WRITE_VERIFY_DEGRADED,
-    VECTOR_WRITE_VERIFY_MISSING,
-)
 from app.utils.aimodels import (
     AMBIENT_MULTIMODAL_PROVIDERS,
     INDEXING_SDK_RETRIES,
@@ -208,7 +205,7 @@ from app.utils.embedding_retry import (
     signal_backpressure_if_rate_limited,
 )
 from app.utils.embedding_server_client import EmbeddingServerEmbeddings
-from app.utils.error_class import innermost_type, log_failure, mark_error
+from app.utils.error_class import error_text, innermost_type, log_failure, mark_error
 from app.utils.image_utils import normalize_image_to_base64
 from app.utils.indexing_timing import note, note_embed_started, stage
 from app.utils.llm import (
@@ -219,6 +216,7 @@ from app.utils.llm import (
     load_ai_models,
     require_embeddings_placement,
 )
+from app.utils.model_call_events import embedding_call
 from app.utils.openai_hosts import is_openai_api_url
 from app.utils.precision_witness import get_precision_witness
 from app.utils.threaded import to_thread_in, to_thread_timed_from_start
@@ -228,8 +226,11 @@ _REKEY_BLOCKS_PER_READ = 100
 _REKEY_PAGE = 500
 # Records whose stray sweep stopped at its bound, with where to resume (per process; losing it only restarts that record's sweep).
 _SWEEP_RESUME_RECORDS = 2048
+# Bound on the graph read that names the connector of a queued membership sync.
+_CONNECTOR_READ_TIMEOUT_S = 5.0
 if TYPE_CHECKING:
     from app.modules.pipeline.leases import LeaseHandle, RecordLeases
+    from app.modules.pipeline.publisher import DeferredPublisher
 
 RECORD_SUMMARY_BLOCK_ID_SUFFIX = "_summary"
 CODE_RESIDUE_BLOCK_ID_SUFFIX = "_code_residue"
@@ -530,7 +531,7 @@ def _server_counts(
             else:
                 _module_logger.warning(
                     "Embedding server could not count tokens (%s); this call uses cl100k x %s",
-                    exc, _WORST_CASE_TOKEN_RATIO,
+                    error_text(exc), _WORST_CASE_TOKEN_RATIO,
                 )
     return [math.ceil(_token_len(t) * _WORST_CASE_TOKEN_RATIO) + overhead for t in texts]
 
@@ -1308,15 +1309,18 @@ def _build_text_documents(
             )
             continue
 
-        if _word_count(block_text) > _min_words_for_sentence_embeddings():
-            sentences = split_into_sentences(block_text, language=language)
+        table = _table_parts(block_text)
+        # A table's rows are not sentences: only the text before the table is split into them.
+        sentence_text = table[0] if table else block_text
+        if _word_count(sentence_text) > _min_words_for_sentence_embeddings():
+            sentences = split_into_sentences(sentence_text, language=language)
             cap = _sentence_points_per_block() if policy == "W" else _sentence_points_cap()
             if len(sentences) > cap:
                 sentences = _sentence_windows(sentences, cap)
                 if packed is not None:
                     packed["sentences"] += 1
-            # One window is the whole block again: the block point below already holds it.
-            if len(sentences) > 1:
+            # One window is the whole block again: the block point below already holds it. Not so before a table.
+            if len(sentences) > 1 or table:
                 ceiling = _embed_token_ceiling()
                 min_alnum = _min_alnum_for_sentence_point()
                 documents.extend(
@@ -1325,6 +1329,13 @@ def _build_text_documents(
                     for piece in _split_to_token_ceiling(sentence, ceiling)
                     if _has_alnum(piece, min_alnum)
                 )
+        if table and not _fits_window(block_text, window):
+            # The model reads only the start of an over-long block point (bge: 512 tokens), so the rows past it get
+            # points of their own, each led by the header so a row keeps its column names.
+            documents.extend(
+                Document(page_content=piece, metadata={**metadata, "isBlock": False})
+                for piece in _table_pieces(table[1], table[2], window)
+            )
         documents.append(
             Document(
                 page_content=block_text,
@@ -1332,6 +1343,55 @@ def _build_text_documents(
             )
         )
     return documents
+
+
+_TABLE_SEPARATOR = re.compile(r"^\|(?:\s*:?-{3,}:?\s*\|)+$", re.MULTILINE)
+
+
+def _is_table_text(text: str) -> bool:
+    """Text that ends in a markdown table, as a slide chart's blocks do."""
+    return _table_parts(text) is not None
+
+
+def _table_parts(text: str) -> tuple[str, str, str] | None:
+    """(text before the table, its header and separator rows, its other rows) when *text* ends in a markdown table;
+    None otherwise."""
+    separator = _TABLE_SEPARATOR.search(text)
+    if separator is None:
+        return None
+    lines = text[separator.end():].split("\n")
+    # A blank line ends the table: whatever follows it is prose, even when it starts with a pipe ("|x| is ...").
+    rows = next((i for i, line in enumerate(lines) if i and not line.strip()), len(lines))
+    if not all(line.startswith("|") for line in lines[1:rows]) or any(line.strip() for line in lines[rows:]):
+        return None
+    before = text[:separator.start()].rstrip("\n")
+    lead, _, header = before.rpartition("\n")
+    if not header.startswith("|"):
+        lead, header = before, ""
+    head = f"{header}\n{separator.group()}" if header else separator.group()
+    return lead, head, "\n".join(lines[1:rows])
+
+
+def _fits_window(text: str, window: _Window | None) -> bool:
+    if window is None:
+        return not _exceeds_token_ceiling(text, _embed_token_ceiling())
+    if window.count is None:
+        return not _exceeds_token_ceiling(text, window.limit)
+    return window.count([text])[0] <= window.limit
+
+
+def _table_pieces(head: str, rows: str, window: _Window | None) -> list[str]:
+    """*rows* packed whole into pieces that fit *window*, each led by *head*. No row is left out."""
+    limit = window.limit if window is not None else _embed_token_ceiling()
+    # Packed in cl100k; the local model may read the same text in up to this many times the tokens.
+    ratio = _WORST_CASE_TOKEN_RATIO if window is not None and window.count is not None else 1
+    room = int(limit / ratio) - _token_len(head) - 1
+    if room < _MIN_CODE_PIECE_TOKENS or not rows.strip():
+        # A header this long leaves rows no room: plain windows, still covering every row.
+        return _window_pieces(f"{head}\n{rows}", window)
+    pieces = _pieces(rows, room, _token_len, _split_to_token_ceiling)
+    # Verified with the model's own count: a piece still over the window is cut again rather than read in part.
+    return [part for piece in pieces for part in _window_pieces(f"{head}\n{piece}", window)]
 
 
 def _is_code_text(block: object) -> bool:
@@ -1956,6 +2016,10 @@ class VectorStore(Transformer):
     #: without a lease manager) nothing is held.
     vrid_leases: ClassVar["RecordLeases | None"] = None
 
+    #: Bound by the indexing service before its record consumer starts: where a resync that a store outage stopped is queued again.
+    #: Unbound (another service, tests) nothing is queued, and the ``membership.resync_deferred`` line is all that is left.
+    membership_sync_publisher: ClassVar["DeferredPublisher | None"] = None
+
     def _vrid_lease(self, owner: str, org_id: str | None, virtual_record_id: str | None) -> AbstractAsyncContextManager[None]:
         return hold_virtual_record(owner, org_id, virtual_record_id)
 
@@ -2063,13 +2127,13 @@ class VectorStore(Transformer):
                     # Written from payloads read moments earlier: membership is re-applied from the graph, as after any write of
                     # points, and also after a write that failed part way (a store may have taken some of its points).
                     await self._resync_membership_after_write(vrid, record.id)
-            self.logger.info(f"Record {record.id}: refreshed the position or revision of {written} kept point(s)")
+            self.logger.debug(f"Record {record.id}: refreshed the position or revision of {written} kept point(s)")
         except VectorsNotFetchable:
-            self.logger.info(f"Record {record.id}: the vector store cannot return stored vectors; kept points keep their stored position")
+            self.logger.debug(f"Record {record.id}: the vector store cannot return stored vectors; kept points keep their stored position")
         except LeaseLost:
             raise  # the delivery is handed back, as for every other write under the lease
         except Exception as e:
-            self.logger.warning(f"Record {record.id}: could not refresh the kept points' position and revision: {e}")
+            self.logger.warning(f"Record {record.id}: could not refresh the kept points' position and revision: {error_text(e)}")
 
     def _record_pointed_blocks(self, ctx: TransformContext) -> None:
         """Write the ids of the blocks that have a point into the metadata saved with the record, so a later verification expects exactly
@@ -2133,7 +2197,7 @@ class VectorStore(Transformer):
                 log.recordable = recorded is not None
 
             if not blocks_to_index_ids and not block_ids_to_delete and not rekey_ids:
-                self.logger.info(
+                self.logger.debug(
                     f"Reconciliation: No changes detected for record {record_id}"
                 )
                 all_ids = {b.id for b in block_containers.blocks} | {g.id for g in block_containers.block_groups}
@@ -2159,7 +2223,7 @@ class VectorStore(Transformer):
                     recorded=ctx.reconciliation_context.recorded_points,
                 )
                 if not blocks_to_index_ids and not block_ids_to_delete:
-                    self.logger.info(f"Re-key: every block of record {record_id} moved, nothing to embed")
+                    self.logger.debug(f"Re-key: every block of record {record_id} moved, nothing to embed")
                     # The moved points were written from payloads read moments earlier: membership is re-applied from the graph, and
                     # a record deleted meanwhile is released, as after any other write of points.
                     with stage("vector.cleanup"):
@@ -2239,7 +2303,7 @@ class VectorStore(Transformer):
 
         def embed_whole_record(reason: str) -> tuple[set[str], set[str]]:
             for old in old_ids:
-                rekey_metrics.REKEY_FALLBACK.inc(reason)
+                platform_events.emit("vector.rekey.fell_back", reason=reason)
                 blocks_to_index_ids.add(new_by_old[old])
                 block_ids_to_delete.add(old)
             return blocks_to_index_ids, block_ids_to_delete
@@ -2323,11 +2387,11 @@ class VectorStore(Transformer):
         except VectorsNotFetchable:
             return embed_whole_record("unsupported")
         except Exception as e:  # a read that failed or does not verify: embedding the record is always correct
-            self.logger.warning(f"Re-key of {vrid} could not be verified, embedding the record instead: {e}")
+            self.logger.warning(f"Re-key of {vrid} could not be verified, embedding the record instead: {error_text(e)}")
             return embed_whole_record("error")
         for start in range(0, len(old_ids), _REKEY_PAGE):
             await self.delete_blocks_by_ids(set(old_ids[start:start + _REKEY_PAGE]), vrid, collection_name, org_id=org_id)
-        rekey_metrics.REKEYED.inc(self.vector_db_service.get_service_name(), value=float(len(old_ids)))
+        platform_events.emit("vector.blocks.rekeyed", store=self.vector_db_service.get_service_name(), count=float(len(old_ids)))
         log = _POINTED.get()
         if log is not None:  # the points now under their new ids are the ones this move wrote (or an earlier try of it did)
             log.wrote.update(new_by_old[o] for o in anchors)
@@ -2605,7 +2669,9 @@ class VectorStore(Transformer):
         # Written outside ``apply``, so its bump is sent here, before the first write, for the whole of the write and its resync.
         with org_scope:
             async with _bump_unless_fresh(virtual_record_id):
-                tokens = await self._bind_membership(virtual_record_id, org_id=org_id)
+                # The record in hand is the fallback, as in ``apply``: a graph read that finds no record for the id
+                # (a lagging read, a replay) must not leave the summary point without its connector.
+                tokens = await self._bind_membership(virtual_record_id, record, org_id=org_id)
                 # Written outside ``apply``, so it collects the epochs it wrote under itself and is checked once it is written.
                 own = _PointLog()
                 handle = _POINTED.set(own)
@@ -2834,7 +2900,7 @@ class VectorStore(Transformer):
             self.logger.warning(
                 "Storage-layout reconcile skipped for %s: %s",
                 collection_name,
-                e,
+                error_text(e),
             )
 
     async def _resync_membership_after_write(
@@ -2919,9 +2985,11 @@ class VectorStore(Transformer):
             await mark_scope_stale(
                 self.vector_db_service, self.collection_locator, virtual_record_id, None if unavailable else self.logger,
             )
-            if not unavailable:
+            if unavailable:
                 # A store outage is not a membership problem: a walk now would only fail every VRID of the connector on
-                # the same slow store, and spend the backfill's attempts. The stale marker is what is redone afterwards.
+                # the same slow store, and spend the backfill's attempts. This one VRID is synced again from the broker.
+                await self._queue_membership_sync(record_id, virtual_record_id)
+            else:
                 await self._request_membership_repair(record_id, virtual_record_id)
 
     @staticmethod
@@ -2934,6 +3002,50 @@ class VectorStore(Transformer):
         if bound is None or bound.sync_token is None or not (coverage.vrid == virtual_record_id == bound.vrid):
             return None
         return bound
+
+    async def _queue_membership_sync(self, record_id: str | None, virtual_record_id: str) -> None:
+        """Queue one ``syncVectorMembership`` for a VRID whose resync a store outage stopped: the indexing consumer recomputes
+        the membership from the graph and retries it with its own backoff. The consumer does not come through here, so a sync
+        that fails again queues nothing more. Never raises: the points are written, and the index must not fail for this."""
+        publisher = self.membership_sync_publisher
+        if publisher is None:
+            return
+        try:
+            org_id = org_for_filter()
+            sent = await publisher.send_event(
+                Topic.RECORD_EVENTS.value,
+                EventTypes.SYNC_VECTOR_MEMBERSHIP.value,
+                {
+                    "virtualRecordId": virtual_record_id,
+                    "orgId": org_id,
+                    "connectorId": await self._connector_of(record_id),
+                },
+                key=virtual_record_id,
+            )
+            if not sent:
+                raise VectorStoreError("The broker did not accept the membership sync")
+        except Exception as exc:
+            log_failure(
+                self.logger, "membership.sync_queue_failed", exc,
+                level=logging.ERROR, include_error_text=False,
+                virtual_record_id=virtual_record_id, record_id=record_id,
+            )
+
+    async def _connector_of(self, record_id: str | None) -> str | None:
+        """The record's connector, which only picks the queued sync's scheduling lane. The graph may be the store that is out,
+        so the read is short, and None (the shared lane) is a good enough answer."""
+        if not record_id:
+            return None
+        try:
+            async with asyncio.timeout(_CONNECTOR_READ_TIMEOUT_S):
+                doc = await self.graph_provider.get_document(record_id, CollectionNames.RECORDS.value)
+        except Exception as exc:
+            log_failure(
+                self.logger, "membership.connector_read_failed", exc,
+                level=logging.DEBUG, include_error_text=False, record_id=record_id,
+            )
+            return None
+        return (doc or {}).get("connectorId")
 
     async def _request_membership_repair(self, record_id: str | None, virtual_record_id: str) -> None:
         """Have the record's connector walked again by the vector membership backfill, which recomputes every VRID it
@@ -2957,9 +3069,9 @@ class VectorStore(Transformer):
                 connector_id, CollectionNames.APPS.value, {ConnectorStateKeys.VECTOR_MEMBERSHIP_BACKFILLED: False},
             )
         except Exception as exc:
+            # At its class's level: the stale marker the caller wrote is redone anyway, so an outage is a WARNING.
             log_failure(
-                self.logger, "membership.repair_request_failed", exc,
-                level=logging.ERROR, include_error_text=False,
+                self.logger, "membership.repair_request_failed", exc, include_error_text=False,
                 virtual_record_id=virtual_record_id, record_id=record_id,
             )
 
@@ -3013,7 +3125,7 @@ class VectorStore(Transformer):
                 "vector filters until backfilled",
                 virtual_record_id,
             )
-        # Scope fields (permission model): written only while ACL_SCOPE_FIELDS is on. A failure never fails indexing; the
+        # Scope fields (permission model): written while `scope_fields_enabled`. A failure never fails indexing; the
         # point is marked stale and the post-index resync or the back-fill recomputes it.
         scope = None
         bound_org = getattr(record, "org_id", None) or org_id
@@ -3326,7 +3438,7 @@ class VectorStore(Transformer):
             )
             async with _fenced("a delete of replaced blocks"):
                 await self.vector_db_service.delete_points(collection_name, filter_dict)
-            self.logger.info(
+            self.logger.debug(
                 f"Deleted {len(block_ids)} blocks from vector store "
                 f"for virtual_record_id {virtual_record_id}"
             )
@@ -3467,18 +3579,24 @@ class VectorStore(Transformer):
             return []
 
         limiter = embed_admission.limiter_for(self.dense_embeddings)
-        if limiter is not None:
-            results = await embed_admission.embed_images_admitted(limiter, provider, image_base64s)
-        else:
-            note_embed_started()
-            results = await provider.embed_images(image_base64s)
+        # Unless the provider announces its own calls: its SDK or endpoint is called past the client the factory wraps.
+        announced = (
+            contextlib.nullcontext() if provider.announces_model_calls
+            else embedding_call(self.embedding_provider or "unknown", self.model_name or "other", len(image_base64s))
+        )
+        with announced:
+            if limiter is not None:
+                results = await embed_admission.embed_images_admitted(limiter, provider, image_base64s)
+            else:
+                note_embed_started()
+                results = await provider.embed_images(image_base64s)
         return self._build_image_points(image_chunks, results)
 
     async def _store_image_points(
         self, points: List[VectorPoint], collection_name: str
     ) -> None:
         if not points:
-            self.logger.info("No image embeddings to upsert.")
+            self.logger.debug("No image embeddings to upsert.")
             return
         start = time.perf_counter()
         # Batch image upserts to avoid holding all VectorPoints in one call
@@ -3488,7 +3606,7 @@ class VectorStore(Transformer):
                 collection_name=collection_name, points=points[i:i + batch_size]
             )
             _note_points(points[i:i + batch_size])
-        self.logger.info(
+        self.logger.debug(
             f"Stored {len(points)} image points in {time.perf_counter() - start:.2f}s"
         )
 
@@ -3717,6 +3835,8 @@ class VectorStore(Transformer):
             except asyncio.CancelledError:
                 raise
             except Exception as e:
+                if wire.refused_by_allowance(e):
+                    raise  # the job's send allowance is spent: not this text's failure
                 if gateway is not None:
                     limited = gateway.hand_back_throttle(e)
                     if limited is not None:
@@ -3794,6 +3914,11 @@ class VectorStore(Transformer):
             except asyncio.TimeoutError as e:
                 last_error = e
             except Exception as e:
+                if wire.refused_by_allowance(e):
+                    # The stage job has used its sends: the request never left, and every further one of this run is
+                    # refused the same way. Not a provider failure to retry (an SDK reports it as a connection error):
+                    # it goes to the job, which waits for its next run.
+                    raise
                 # A remote provider's failure is classified by the gateway (a 500 is transient there); the local
                 # server keeps the narrower filter.
                 retriable = (
@@ -4210,7 +4335,7 @@ class VectorStore(Transformer):
             with self.vector_db_service.strong_reads():
                 return await self._existing_ids(collection_name, ids)
         except Exception as e:
-            VECTOR_WRITE_VERIFY_DEGRADED.inc()
+            platform_events.emit("vector.write.check_degraded")
             log_failure(self.logger, "vector_write.verify_degraded", e, level=logging.WARNING, include_error_text=False)
         return await self._existing_ids(collection_name, ids)
 
@@ -4261,7 +4386,7 @@ class VectorStore(Transformer):
         if not await presence.check():
             return set()  # the record is gone (or its org): the write path writes nothing more for it
         if record is None or _HELD_LEASE.get() is None:
-            VECTOR_WRITE_VERIFY_MISSING.inc("unowned", value=float(len(missing)))
+            platform_events.emit("vector.write.points_missing", stage="unowned", count=len(missing))
             self.logger.warning("vector_write.verify_missing_unowned", extra={"missing": len(missing), "wanted": len(wanted)})
             if strict:
                 raise IndexingError(
@@ -4269,19 +4394,19 @@ class VectorStore(Transformer):
                     details={"record_id": record_id},
                 )
             return missing
-        VECTOR_WRITE_VERIFY_MISSING.inc("after_poll", value=float(len(missing)))
+        platform_events.emit("vector.write.points_missing", stage="after_poll", count=len(missing))
         if await self._run_superseded(record, own_pending=True):
             return set()
         await _require_lease("the completion re-send")
         resend = [wanted[i] for i in ids if i in missing]
         await self._process_document_chunks(resend, record_id, collection_name, fence)
-        VECTOR_WRITE_RESENT_POINTS.inc(value=float(len(resend)))
+        platform_events.emit("vector.write.points_resent", count=len(resend))
         still = await self._poll_until_stored(collection_name, ids)
         if not still:
             return set()
         if not await presence.check():
             return set()
-        VECTOR_WRITE_VERIFY_MISSING.inc("after_resend", value=float(len(still)))
+        platform_events.emit("vector.write.points_missing", stage="after_resend", count=len(still))
         raise IndexingError(
             f"Embedding of record {record_id} is incomplete: {len(still)} of {len(wanted)} points are missing after a re-send",
             details={"record_id": record_id},
@@ -4415,7 +4540,7 @@ class VectorStore(Transformer):
             with stage("vector.exists"):
                 present = await self._existing_ids(collection_name, list(dict.fromkeys(point_ids)))
             todo = [d for d, pid in zip(documents, point_ids) if pid not in present]
-            self.logger.info(
+            self.logger.debug(
                 "Record %s: resuming embedding, %d of %d points exist, %d to embed",
                 record_id, len(present), len(set(point_ids)), len(todo),
             )
@@ -4793,16 +4918,20 @@ class VectorStore(Transformer):
                         _record_context_line(record), member_blocks=member_blocks,
                     )
                 )
-                self.logger.info("Added code documents for embedding")
+                self.logger.debug("Added code documents for embedding")
 
             # ── Text blocks ──
             repo_record = (getattr(record, "connector_name", None), getattr(record, "record_type", None))
+            # True when the no-point rule below is the whole reason nothing is embedded: every block is text it drops.
+            only_unpointed_repo_text = False
             if text_blocks and is_repo_file_without_points(
                     *repo_record, getattr(record, "record_name", None), getattr(record, "external_record_id", None)):
                 if is_reconciliation or not is_fresh_vrid(virtual_record_id):
                     # Points an earlier index wrote for them go too.
                     await self.delete_blocks_by_ids(
                         {b.id for b in text_blocks}, virtual_record_id, collection_name, org_id=org_id)
+                only_unpointed_repo_text = len(text_blocks) == len(blocks) and not class_groups and not any(
+                    str(getattr(g.type, "value", g.type)).lower() in ("table", "view") for g in block_groups)
                 text_blocks = []
             if text_blocks:
                 try:
@@ -4926,7 +5055,7 @@ class VectorStore(Transformer):
                             documents_to_embed.extend(_bounded_documents(
                                 "\n\n".join(parts), sql_base_metadata,
                             ))
-                            self.logger.info(
+                            self.logger.debug(
                                 f"Added SQL TABLE DDL+Summary for embedding: {fqn}"
                             )
 
@@ -4963,7 +5092,7 @@ class VectorStore(Transformer):
                             documents_to_embed.extend(_bounded_documents(
                                 view_context, sql_base_metadata,
                             ))
-                            self.logger.info(
+                            self.logger.debug(
                                 f"Added SQL VIEW for embedding: {fqn}"
                             )
                         else:
@@ -5073,7 +5202,10 @@ class VectorStore(Transformer):
                 )
 
             if not documents_to_embed:
-                self.logger.warning("No documents to embed after filtering by block type")
+                # A repo catalog or font-metrics file gets no points on purpose: routine. Any other record that ends
+                # here lost content (an image without a description, a table without a summary) and keeps the warning.
+                log_no_documents = self.logger.info if only_unpointed_repo_text else self.logger.warning
+                log_no_documents("No documents to embed after filtering by block type")
                 if block_ids_to_delete:
                     await self.delete_blocks_by_ids(block_ids_to_delete, virtual_record_id, collection_name, org_id=org_id)
                 await self._cleanup_orphaned_embeddings_if_needed(

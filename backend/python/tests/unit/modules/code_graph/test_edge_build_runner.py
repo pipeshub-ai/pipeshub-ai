@@ -389,7 +389,7 @@ async def test_a_repo_whose_facts_stay_unreadable_backs_off_and_says_so() -> Non
 
 @pytest.mark.asyncio
 async def test_a_build_state_deleted_by_a_full_sync_restarts_above_the_generation_of_the_edges() -> None:
-    """``delete_sync_points_by_connector_id`` takes the build state with it and the edges stay. The counter
+    """An earlier release's full sync took the build state with it and the edges stay. The counter
     must start above what the edges say; a counter that restarts at 1 leaves every older edge outranking the next builds."""
     _, graph = _runner({})
     store = BuildStateStore(graph)
@@ -450,9 +450,9 @@ async def test_waiting_and_left_out_files_keep_separate_counts() -> None:
 async def test_a_partial_build_is_counted_as_partial_and_a_complete_one_as_ready() -> None:
     for result, want in ((EdgeBuildResult(skipped_files=["rec-big"]), "partial"), (EdgeBuildResult(), "ready")):
         runner, _ = _runner(OWED)
-        with patch("app.modules.code_graph.edge_build_runner.code_graph_metrics.record_build") as record:
+        with patch("app.modules.code_graph.edge_build_runner.platform_events.emit") as emit:
             await _run(runner, AsyncMock(return_value=result))
-        assert record.call_args.args[0] == want
+        assert emit.call_args.args[0] == "code_graph.build.settled" and emit.call_args.kwargs["outcome"] == want
 
 
 @pytest.mark.asyncio

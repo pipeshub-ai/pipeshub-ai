@@ -302,7 +302,7 @@ class TestPostgresConsumerFailureRecord:
     are kept in the delivery row (``last_error``) and handed to the disposition sink."""
 
     @staticmethod
-    async def _settle(handler, caplog) -> MagicMock:
+    async def _settle(handler, caplog, attempts: int = 1) -> MagicMock:
         import json
 
         from app.services.messaging.postgres.consumer import PgMessagingConsumer
@@ -312,7 +312,9 @@ class TestPostgresConsumerFailureRecord:
         consumer.message_handler = handler
         consumer.queue = MagicMock(dead=AsyncMock(), ack=AsyncMock(), nack=AsyncMock())
         with caplog.at_level(logging.DEBUG, logger="test.f17"):
-            await consumer._settle(Delivery(topic="t", message_id=1, attempts=1, value=json.dumps(ORG_UPDATED), key=None))
+            await consumer._settle(
+                Delivery(topic="t", message_id=1, attempts=attempts, value=json.dumps(ORG_UPDATED), key=None)
+            )
         return consumer.queue
 
     async def test_a_validation_error_is_dead_lettered_with_its_class_only(self, caplog) -> None:
@@ -338,16 +340,29 @@ class TestPostgresConsumerFailureRecord:
         assert all("10.0.0.7" not in str(log_record_fields(r)) for r in caplog.records)
 
     async def test_one_stack_for_an_internal_failure(self, caplog) -> None:
+        from app.services.messaging.config import messaging_env
+
         leak = "payload said " + "Ada Lovelace"  # not on the raise line: the stack keeps source lines
 
         async def handler(_m: StreamMessage) -> bool:
             raise RuntimeError(leak)
 
-        await self._settle(handler, caplog)
+        await self._settle(handler, caplog, attempts=messaging_env.max_delivery_attempts)  # the last attempt
         assert sum(1 for r in caplog.records if r.exc_info or getattr(r, "exc_text", None)) == 1
         [line] = [r for r in caplog.records if r.levelno >= logging.ERROR]
         assert line.getMessage() == "message.handler_failed"
         assert "Ada Lovelace" not in caplog.text  # the stack keeps its frames, not the message
+
+
+    async def test_an_internal_failure_that_will_be_retried_is_a_warning(self, caplog) -> None:
+        async def handler(_m: StreamMessage) -> bool:
+            raise RuntimeError("boom")
+
+        queue = await self._settle(handler, caplog)
+        queue.nack.assert_awaited_once()
+        assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+        [line] = [r for r in caplog.records if r.getMessage() == "message.handler_failed"]
+        assert line.levelno == logging.WARNING
 
 
 class _RetryTracker(IRetryTracker):

@@ -14,11 +14,20 @@ from app.config.constants.arangodb import (
     OriginTypes,
     RecordRelations,
 )
+from app.models.source_dates import (
+    DATE_ONLY_FIELDS,
+    SOURCE_VERSION_TIME_FIELD,
+    date_only_api_name,
+    iso_day,
+    served_version_time,
+    stated_day_ms,
+)
 from app.modules.retrieval.record_fields import (
     PERSON_EDGES_FROM_PERSON,
     PERSON_EDGES_TO_PERSON,
 )
 from app.services.graph_db.taxonomy import TAXONOMY_ENTITY_TYPE_BY_COLLECTION
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
@@ -77,6 +86,9 @@ KB_ROLE_PRIORITY: dict[str, int] = {
 # against a cycle, not a product limit: a cascade that stopped at 20 left
 # anything deeper behind.
 CONTAINMENT_MAX_DEPTH = 1000
+# A Knowledge listing's date window (``created_at``/``updated_at``, ``{"gte", "lte"}``) holding this key true bounds records only:
+# apps, record groups and folders are listed whatever their own dates, so an old folder with new files in it can still be opened.
+KH_DATES_RECORDS_ONLY = "recordsOnly"
 
 # Folders ``list_user_knowledge_bases`` returns per collection, the first by id;
 # ``foldersTruncated`` says more exist; browsing the collection pages through
@@ -611,6 +623,18 @@ def dedupe_agents_by_id(rows: Optional[List[Dict[str, Any]]]) -> List[str]:
     return names
 
 
+def agent_refs_by_id(rows: list[dict[str, Any]] | None) -> list[dict[str, str]]:
+    """``{agentId, agentName}`` rows as ``{"id", "name"}`` references, one per agent id, first occurrence first."""
+    seen: set[str] = set()
+    refs: list[dict[str, str]] = []
+    for r in rows or []:
+        aid = r.get("agentId") if isinstance(r, dict) else None
+        if aid and aid not in seen:
+            seen.add(aid)
+            refs.append({"id": str(aid), "name": str(r.get("agentName") or "")})
+    return refs
+
+
 # Record-node status fields a query may select on (interpolated, so only these names).
 RECORD_STATUS_FIELDS = frozenset({"indexingStatus", "parsingStatus", "extractionStatus"})
 
@@ -862,6 +886,7 @@ INTERNAL_RECORD_FIELDS = frozenset({
     "propsSrc",
     "propsVer",
     "pendingVirtualRecordId",
+    "indexedRevisionId",
     "indexedParser",
     "indexedParserAt",
     "indexedParserVrid",
@@ -876,6 +901,11 @@ INTERNAL_RECORD_FIELDS = frozenset({
     "embedSeconds",
     "embedUncounted",
     "embedDone",
+    "pendingVersionRunId",
+    "sourceVersionRevisionId",   # the revision a version time was read for, and the marker of a read still owed
+    "sourceVersionPendingAt",
+    "statedDocumentDateBy",      # who stated a knowledge-base document date: kept for the record, never answered to readers
+    "statedDocumentTimestamp",   # a stored date-only value: answered as its YYYY-MM-DD day instead (DATE_ONLY_FIELDS)
 })
 
 #: A projected property value on a Neo4j record node (``p_<name>``); never part of a record the API returns.
@@ -888,10 +918,22 @@ def api_record(record: dict[str, Any], *, keep: Collection[str] = ()) -> dict[st
     ``keep`` names fields a response documents although they are internal elsewhere (the trash
     fields on the record update response); only those are left in.
     """
-    return {
+    out = {
         key: value for key, value in record.items()
         if (key not in INTERNAL_RECORD_FIELDS or key in keep) and not _PROJECTED_PROPERTY_KEY.match(key)
     }
+    # A date-only value is answered as its day, formatted in UTC here at the edge, never as the stored epoch ms.
+    for field in DATE_ONLY_FIELDS:
+        if (ms := stated_day_ms(record.get(field))) is not None:
+            out[date_only_api_name(field)] = iso_day(ms)
+    # A version time is answered only while it is valid for the content held: never one read for another revision.
+    if SOURCE_VERSION_TIME_FIELD in out:
+        served = served_version_time(record)
+        if served is None:
+            del out[SOURCE_VERSION_TIME_FIELD]
+        else:
+            out[SOURCE_VERSION_TIME_FIELD] = served
+    return out
 
 
 def api_records(records: list[object] | dict[str, object]) -> list[object] | dict[str, object]:
@@ -1090,7 +1132,7 @@ def taxonomy_refs_from_links(links: Iterable[dict[str, Any]]) -> dict[str, list[
 
 
 async def record_taxonomy_refs(
-    graph: "IGraphDBProvider", record_keys: Iterable[str], logger: Logger,
+    graph: "IGraphDBProvider", record_keys: Iterable[str], logger: Logger, *, transaction: str | None = None,
 ) -> dict[str, list[dict[str, str]]]:
     """The taxonomy entities each record links to, as ``{record key: [{"id",
     "type"}]}``, read before a delete removes the edges so the indexing service
@@ -1098,24 +1140,26 @@ async def record_taxonomy_refs(
     (``EntityVectorStore.delete_unreached_entities``).
 
     A failed read returns ``{}``: the delete must not fail over a cleanup, and
-    without refs the points stay as they always did.
+    without refs the points stay as they always did. ``transaction``: the
+    caller's open one, read in it instead of on a second connection.
     """
     keys = list(dict.fromkeys(str(key) for key in record_keys if key))
     if not keys:
         return {}
     try:
-        links = await graph.get_record_taxonomy_links(keys, include_departments=True)
+        scope = {"transaction": transaction} if transaction else {}
+        links = await graph.get_record_taxonomy_links(keys, include_departments=True, **scope)
     except Exception as exc:
         logger.warning(
             "Could not read the taxonomy links of %d deleted record(s); their entity points stay: %s",
-            len(keys), exc,
+            len(keys), error_text(exc),
         )
         return {}
     return taxonomy_refs_from_links(links)
 
 
 async def deleted_record_taxonomy_refs(
-    graph: "IGraphDBProvider", records: Iterable[dict[str, Any]], logger: Logger,
+    graph: "IGraphDBProvider", records: Iterable[dict[str, Any]], logger: Logger, *, transaction: str | None = None,
 ) -> dict[str, list[dict[str, str]]]:
     """``record_taxonomy_refs`` for the records in ``records`` that
     ``cleans_taxonomy_points``, keyed by ``_key`` (ArangoDB) or ``id`` (Neo4j)."""
@@ -1123,6 +1167,7 @@ async def deleted_record_taxonomy_refs(
         graph,
         [record.get("_key") or record.get("id") for record in records if cleans_taxonomy_points(record)],
         logger,
+        transaction=transaction,
     )
 
 

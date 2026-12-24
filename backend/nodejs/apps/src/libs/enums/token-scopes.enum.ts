@@ -42,6 +42,9 @@ export const TokenScopes = Object.freeze({
   // Node user and org deletion -> connectors: erase the principal's personal
   // toolset and MCP instances (C-14); the org is the token's.
   PRINCIPAL_ERASE: 'principal:erase',
+  // Node's memory reconciliation -> connectors: the org's chat-record nodes in
+  // memory's own graph collection (memory v2 CHAT-3); the org is the token's.
+  MEMORY_GRAPH: 'memory:graph',
   // Connectors' abandoned-upload sweep -> Node: which of the org's chat
   // attachments a message carries. Never accepted by the Python services.
   CONVERSATION_ATTACHMENT_REFS: 'conversation:attachment-refs',
@@ -52,6 +55,8 @@ export const TokenScopes = Object.freeze({
   // Connectors' project purge -> Node: remove the token's org's projects
   // deleted longer ago than the grace window. Never accepted by the Python services.
   PROJECT_PURGE: 'project:purge',
+  // A short-lived link to one record's file, held by the browser that asked for it (knowledge-base download).
+  RECORD_DOWNLOAD: 'record:download',
 } as const);
 
 // Create a type for the TokenScopes keys
@@ -66,6 +71,7 @@ export const USER_ACTION_TOKEN_SCOPES: ReadonlySet<TokenScopes> =
     TokenScopes.TOKEN_REFRESH,
     TokenScopes.ORG_EMAIL_VERIFY,
     TokenScopes.EMAIL_VERIFIED,
+    TokenScopes.RECORD_DOWNLOAD,
   ]);
 
 export const isUserActionScope = (scope: string): boolean =>

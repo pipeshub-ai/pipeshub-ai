@@ -214,6 +214,25 @@ upgrade's notes name the HorizontalPodAutoscaler it deletes (read from the clust
 a `replicaRange` of your own, the Deployment keeps the pod count it has at the time of the upgrade, so handing the
 count to your controller does not reset it.
 
+**The app Deployment's selector also matches the store and broker pods.** It selects `app.kubernetes.io/name` and
+`app.kubernetes.io/instance` only, which the release's MongoDB, Neo4j, Qdrant, Redis, etcd and sandbox-broker pods
+carry too. So:
+
+- Do not point a HorizontalPodAutoscaler at it with a `Resource` or `Pods` metric. The autoscaler reads those per pod
+  through the Deployment's selector, which it cannot narrow. CPU or memory averages the store pods in, and a per-pod
+  metric only the app pods emit is no safer: on a scale-up the autoscaler counts each selected pod without the metric
+  (every store pod) as zero, so it can keep fewer app replicas than the load needs. An `External` or `Object` metric
+  with a `Value` target counts ready pods through the selector too. Use an `External` or `Object` metric with an
+  `AverageValue` target (for example the queue depth): the autoscaler divides it by the Deployment's own replica count
+  and reads no pods.
+- Do not run `kubectl exec deploy/<release fullname>` or `kubectl logs deploy/<release fullname>`: kubectl picks any
+  pod the selector matches, which can be a store pod. Use the Service, which selects the app pods only
+  (`kubectl exec svc/<release fullname> -c pipeshub-ai -- …`), or, when your role may not read Services, the labels
+  (`kubectl get pods -l app.kubernetes.io/instance=<release>,app.kubernetes.io/component=main`).
+
+The Service, the disruption budget and the network policy already select `app.kubernetes.io/component: main`. A
+Deployment's selector cannot be changed in place, so moving it is left to a future major release, as an opt-in step.
+
 ## Message broker
 
 Every preset uses Redis Streams (`messageBroker.type: redis`) on the release's Redis, so there are no Kafka or
@@ -409,7 +428,7 @@ openssl rand -hex 32
 ```
 
 On a later `helm upgrade` against the cluster you may leave `qdrant.apiKey`
-unset: the chart reuses the key already in `<release>-pipeshub-ai-secrets`
+unset: the chart reuses the key already in `<release fullname>-secrets`
 (or `pipeshub-ai-secrets` for the release name used above). `helm template`,
 `--dry-run=client`, Argo CD and Flux cannot read the cluster, so they need the
 key in values every time.
@@ -474,6 +493,48 @@ both sides yourself:
 
 ```bash
 kubectl rollout restart statefulset/pipeshub-ai-qdrant deployment/pipeshub-ai -n <namespace>
+```
+
+## Rolling updates of the app
+
+An upgrade that changes the app pod template starts the new pod first and removes the old one only when the new one is Ready:
+`maxUnavailable` is always 0 and `maxSurge` at least 1 (`rollingUpdate.maxSurge`, default 1; 0, 0.0, -0.0, +0 and `0%` become 1, and
+`rollingUpdate.maxUnavailable` is not used). With a surge of 0 and `maxUnavailable: 1`, an app that runs one pod loses its only
+Ready pod first, and its address answers 503 until the new pod has started (about 3 minutes on a node that must pull the image).
+
+The cost is room for one more app pod while the rollout runs: an app pod requests about 6 CPU (app 2, Docker-in-Docker 4), so the
+node group must be able to add a node. Without room the new pod stays Pending and the rollout waits while the old pods keep
+serving. A pod count held by an autoscaler (`replicaRange`) is unaffected: the autoscaler adds pods to the Deployment, and the
+surge pod is on top of its count.
+
+While the old and the new pod both run, a sync may still be running in the old one. The chart sets `PIPESHUB_APP_MAX_PODS` (the
+most app pods plus the surge pods) so the new pod's start-up check leaves alone a sync whose progress is still moving, and marks
+failed only one with no progress for the stale window (`CONNECTOR_SYNC_STALE_AFTER_SEC`, 30 minutes), as it does with several pods.
+A sync started in the same pod is the exception: when the app container restarts after a crash, its one connectors process is gone,
+so the sync it left is marked failed and resumed at once. On a release of one app pod (`PIPESHUB_APP_MAX_REPLICAS` 1), a sync another
+pod started whose progress has not moved for 5 minutes is marked failed and resumed then: a running sync moves its progress every
+minute, so that pod has been replaced and is gone.
+
+When the app pod mounts a disk of its own, the values are used as given: a ReadWriteOnce app volume (`persistence.enabled` without
+`ReadWriteMany` in `persistence.accessModes`), `sandbox.dind.storage.existingClaim` while the DinD sidecar runs in the app pod
+(not broker mode), or a `persistentVolumeClaim` in `volumes` or `extraVolumes` (any claim counts, as the chart cannot read its
+access mode). A new pod on another node cannot attach the disk while the old pod holds it, so a forced surge would wait forever.
+They are also used as given when a release of at most one app pod keeps a data volume, even a ReadWriteMany one: that is how one
+pod keeps local blob storage, which the app allows only while one pod serves, so a forced surge would have two pods serve the same
+files. To release the disk (or the files) first, set `rollingUpdate.maxSurge: 0` and `rollingUpdate.maxUnavailable: 1`; the app
+is then down until the new pod is Ready. To roll without downtime, leave the defaults (one pod, a ReadWriteMany volume), use a
+ReadWriteMany class with more than one pod, or turn `persistence` off.
+
+On EKS behind the AWS Load Balancer Controller (`values-eks.yaml`, `ingress.albHealthCheck: true`), the load balancer checks every
+target group, the connector's 8088 included, on the pod's port 3001 (with `target-type: ip`; instance targets keep the
+controller's port) at the app's readiness path: the one the kubelet uses for the
+image (`/api/v1/health/ready` when `image.capabilities` lists `ready-probes`, otherwise `/api/v1/health`). It marks a target
+healthy after two checks 10 seconds apart. An `alb.ingress.kubernetes.io/healthcheck-path` or `-port` in `ingress.annotations` wins.
+Label the namespace so a new pod is Ready only when the load balancer also finds it healthy, before the rollout, because the
+label is read when a pod is created:
+
+```bash
+kubectl label namespace <namespace> elbv2.k8s.aws/pod-readiness-gate-inject=enabled
 ```
 
 ## Upgrading Qdrant
@@ -710,9 +771,14 @@ helm upgrade --install pipeshub-ai ./deployment/helm/pipeshub-ai \
 
 `config.sandboxMode` picks where `run_code` executes: `broker` (the default with `hardened=true`), `docker` (the default
 otherwise),
-`e2b` (off-cluster), or `local` (no isolation, development only, needs
-`config.sandboxAllowLocal=true`). `docker` needs a daemon, and the chart
-refuses to install without one:
+`e2b` (off-cluster), `local` (no isolation, development only, needs
+`config.sandboxAllowLocal=true`), or `off` (no code execution: no code tools,
+and no Docker daemon, docker-proxy or sandbox broker even with
+`sandbox.dind.enabled=true`, so the release runs no privileged container).
+In `docker` and `broker` modes, package installs in a sandbox go to
+`config.sandboxPipIndexUrl` and `config.sandboxNpmRegistry` when set (a mirror
+in your network), else to PyPI and npm. `e2b` ignores both settings and
+installs from its own default sources. `docker` needs a daemon, and the chart refuses to install without one:
 
 - `sandbox.dind.enabled=true` (the `values-eks.yaml` default) adds two sidecars.
   `dind` is a **privileged** Docker daemon that listens only on a unix socket
@@ -886,6 +952,21 @@ Docker proxy, or later). On an older `image.tag` the sidecar crash-loops and
 `run_code` fails. Upgrade `image.tag`, or set `sandbox.proxy.image` to a newer
 image.
 
+## Rolling updates of the app
+
+A starting app pod runs about nine processes at once and holds its node's CPU at the limit for up to ~135 s. The
+chart keeps the app available through that:
+
+| Value | Default | Meaning |
+| --- | --- | --- |
+| `spreadAcrossNodes` | `true` | prefer one app pod per node: a soft anti-affinity plus a soft topology spread (`ScheduleAnyway`, never leaves a pod Pending). Setting `affinity` replaces both rules, so an `affinity` with only a `nodeAffinity` also drops the spread; to keep it, leave `affinity` empty and use `nodeSelector` or `tolerations`. Off while the app pod holds a claim (a ReadWriteOnce data volume, `sandbox.dind.storage.existingClaim` with the DinD sidecar in the app pod, or any `persistentVolumeClaim` in `volumes` or `extraVolumes`, ReadWriteMany included, since the chart cannot see that claim's access mode): a replacement steered to another node could wait for a disk only one node can attach, so with a shared extra claim the replacement may also land beside the serving pod |
+| `healthCheck.livenessProbe.timeoutSeconds`, `.failureThreshold` | `10`, `10` | a starved answer is not a restart: ~145 s of failure at a 15 s period before a restart (was 5 s x 3). A hung pod stays in the Service until readiness fails (~120 s) |
+| `rollingUpdate` | `maxSurge: 1`, `maxUnavailable: 0` | add a pod before removing one. `values-eks.yaml` keeps 0 / 1 (one app pod per node) |
+
+Upgrading from a release that defaulted `spreadAcrossNodes: false` rolls the app once (the pod template changes).
+That upgrade can still restart the pod that is serving: its probes are fixed when it was created, so it keeps the old liveness budget (about 35 s) while its replacement starts; the longer budget covers the rollouts after it.
+Set `spreadAcrossNodes: false` to keep the old placement.
+
 ## Parsing in its own pods
 
 Off by default (the chart renders as without it). `parsing.enabled=true` adds a
@@ -1035,6 +1116,7 @@ not waited for. An image without the ready route answers it 404 and never turns 
 - Optional service account creation
 - Optional PDB, NetworkPolicy
 - Product telemetry switch: `telemetry.collection.enabled: false` sets `TELEMETRY_COLLECTION_FLAG=false`
+- Update check switch: `updateCheck.enabled: "off"` sets `UPDATE_CHECK=off` (the daily check for a newer release; on by default)
 
 ## Security profile: `hardened`
 
@@ -1050,10 +1132,11 @@ tell), so:
 |---|---|---|
 | `networkPolicy.enabled`, `networkPolicy.namespaceDefaultDeny` | no NetworkPolicy, as before ADR-OPS-04 | default-deny plus one allow per component pair |
 | `securityContext.readOnlyRootFilesystem` (app, sandbox broker) | `false` | `true` |
+| `storeSecurity.readOnlyRootFilesystem` (Neo4j, Qdrant, ArangoDB, etcd, builtin MongoDB and Redis) | writable root, as before | read-only root; an emptyDir at each path the store writes outside its data volume (values.yaml `storeSecurity`). The `securityContext.readOnlyRootFilesystem` of Neo4j, Qdrant, ArangoDB or etcd wins for that store; builtin MongoDB and Redis follow `storeSecurity` alone. Kafka and ZooKeeper keep their own `securityContext`. The Bitnami subcharts are read-only on both profiles |
 | `config.sandboxMode` | `docker` (app-pod DinD behind the policy proxy) | `broker` (a separate sandbox-broker pod) |
 | `kafka.auth.enabled` | PLAINTEXT listeners, no login in the app | SCRAM-SHA-512 on both listeners (SEC-D-06) |
 | `mongodb.builtin.nonRoot` | the entrypoint starts as root and drops to `mongodb` | `mongodb` (999) from the start, restricted container |
-| `qdrant.podSecurityContext` / `securityContext` (empty) | the `-unprivileged` image run as root, so files an earlier root-running image wrote stay writable | uid 1000, non-root, restricted container |
+| `qdrant.podSecurityContext` / `securityContext` (empty) | the `-unprivileged` image run as root, so files an earlier root-running image wrote stay writable | uid 1000, non-root, restricted container; a key you set in `qdrant.securityContext` replaces only that key of the restricted container |
 | `PIPESHUB_HARDENED` in the app | `false`: the services' compatibility profile | `true`: the hardened profile |
 
 An explicit value for any row wins over `hardened`. Before you turn on `hardened` for an existing release: Qdrant's

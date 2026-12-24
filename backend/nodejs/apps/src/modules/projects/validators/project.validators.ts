@@ -136,6 +136,24 @@ const appliedFiltersSchema = z
   .optional();
 
 /**
+ * An edit sends back the sources it was given. A source the editor can't open came without its name, so an empty
+ * name is accepted here; the save keeps the name already saved for that id, and refuses a new source without one
+ * (`keepSavedSourceNames`).
+ */
+const updatedAppliedFilterNodeSchema = appliedFilterNodeSchema.extend({
+  name: z.string(),
+});
+
+const updatedAppliedFiltersSchema = z
+  .object({
+    apps: z.array(updatedAppliedFilterNodeSchema).optional(),
+    kb: z.array(updatedAppliedFilterNodeSchema).optional(),
+    recordGroups: z.array(updatedAppliedFilterNodeSchema).optional(),
+    records: z.array(updatedAppliedFilterNodeSchema).optional(),
+  })
+  .optional();
+
+/**
  * Zod's `max` counts code points, but the Mongo schema's `maxlength` (and the
  * browser's `maxLength`) count UTF-16 units, so text with emoji near the limit
  * passed here and then failed the save with a 500. Count the way the schema does.
@@ -193,6 +211,7 @@ export const updateProjectSchema = z.object({
   body: z
     .object({
       ...projectBodyFieldsSchema,
+      appliedFilters: updatedAppliedFiltersSchema,
       visibility: z.enum(PROJECT_VISIBILITY_VALUES).optional(),
       chatSharing: z.enum(PROJECT_CHAT_SHARING_VALUES).optional(),
     })
@@ -237,6 +256,8 @@ export const listProjectConversationsQuerySchema = z.object({
   query: z.object({
     page: pageSchema,
     limit: limitSchema,
+    /** One section of the project's sidebar; unset lists both. */
+    section: z.enum(['shared', 'own']).optional(),
   }),
 });
 

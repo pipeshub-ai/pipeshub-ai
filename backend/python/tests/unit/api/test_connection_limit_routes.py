@@ -41,11 +41,20 @@ from app.connectors.sources.localKB.api.knowledge_hub_router import _handle_get_
 from app.modules.retrieval.selection_scope import (
     CONNECTION_LIMIT_TOO_LARGE_MESSAGE,
     CONNECTION_OUTSIDE_MESSAGE,
+    NamedNode,
     SelectionScope,
 )
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
 from app.utils.attachment_utils import keep_accessible_attachments
 from tests.support.record_access import InMemoryRecordAccess
+
+
+@pytest.fixture(autouse=True)
+def _apps() -> None:
+    """The apps the records here belong to, as the store holds them (the link rule reads each record's app)."""
+    from app.models.entities import remember_app_types
+
+    remember_app_types({"app-in": "KB"})
 
 ROUTER = "app.connectors.api.router"
 DEMO_CHECK = "app.modules.demo_data.access.is_hidden_demo_record"  # looked up there by refuse_hidden_demo_record
@@ -401,6 +410,40 @@ class TestBrowsing:
             )
         assert exc.value.status_code == 403
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("connector", "hide", "expected"), [
+        ("ONEDRIVE", False, "/record/rec-od"),
+        ("DROPBOX", False, "/record/rec-od"),
+        ("CONFLUENCE", True, None),
+        ("CONFLUENCE", False, "https://x.example/Secret%20Folder/a.docx"),
+    ])
+    async def test_the_limited_root_answers_a_named_files_link_as_the_reader_may_see_it(
+        self, connector: str, hide: bool, expected: str | None,
+    ) -> None:
+        """A stored OneDrive or Dropbox link spells the folders above the file, which the limit does not open: the
+        limited root gives the record's own page, and a hidden link stays hidden."""
+        stored = "https://x.example/Secret%20Folder/a.docx"
+        node = NamedNode(key="records", id="rec-od", doc={
+            "recordName": "a.docx", "recordType": "FILE", "connectorName": connector, "webUrl": stored,
+            "hideWeburl": hide, "connectorId": "app-named",
+        })
+        graph = _graph()
+        # The record's app, of the type its name names: the link rule reads the app from the store.
+        graph.get_document = AsyncMock(side_effect=lambda key, coll, *a, **k: {"_key": key, "type": connector}
+                                       if (key, coll) == ("app-named", "apps") else None)
+        limit = {"apps": [], "recordGroups": [], "records": ["rec-od"]}
+        catalog = MagicMock(connector_ids=MagicMock(return_value=[]), connectors=[])
+        with patch(f"{ROUTER}.ConnectorCatalog.build", AsyncMock(return_value=catalog)), \
+             patch(f"{ROUTER}.named_inside_connection", AsyncMock(return_value=[node])):
+            result = await knowledge_graph_navigate(
+                request=_request(limit), graph_provider=graph, node_id=None, page=1, limit=50, depth=1,
+                node_types=None, created_after=None, created_before=None,
+                modified_after=None, modified_before=None, cursor=None,
+            )
+        assert [row["web_url"] for row in result["rows"]] == [expected]
+        if expected != stored:
+            assert "Secret" not in result["text"] and "x.example" not in result["text"]
+
 
 class TestSearchRoute:
     @staticmethod
@@ -587,25 +630,49 @@ class TestChatTurns:
         assert filters == {"prepared": True}
         assert prepare.call_args.kwargs["connection_sources"]["records"] == ["rec-in"]
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("strict", "apps"), [(True, []), (False, ["app-in"])])
+    async def test_a_project_turn_left_with_no_source_keeps_its_empty_pick_under_the_limit(
+        self, strict: bool, apps: list[str],
+    ) -> None:
+        # A project chat whose scope came to nothing: the app's limit only bounds the pick, it never fills it.
+        filters = await _resolve_turn_filters(
+            agent_id="agentIdPlaceholder", agent_knowledge=[], requested_filters={"apps": [], "kb": []},
+            graph_provider=_graph(), caller_user_id="user-1", org_id="org-1", logger=MagicMock(),
+            connection_sources={"apps": ["app-in"], "recordGroups": [], "records": []}, strict=strict,
+        )
+        assert filters["apps"] == apps
+        assert filters["connectionApps"] == ["app-in"]
+
 
 #: A file in a folder of app-in; a limit naming only the file leaves the folder out.
 FILE_LIMIT = {"apps": [], "recordGroups": [], "records": ["rec-in"]}
 FOLDER_LIMIT = {"apps": [], "recordGroups": [], "records": ["folder-in"]}
 
 
-def _graph_under(limit: dict) -> AsyncMock:
+def _graph_under(limit: dict, *, folder_source_id: str = "ext-folder") -> AsyncMock:
     graph = _graph()
     ROWS.setdefault("folder-in", {"id": "folder-in", "connectorId": "app-in", "groupIds": []})
     below = {"rec-in": ["rec-in"], "folder-in": ["folder-in", "rec-in"]}
     graph.get_selection_nodes = AsyncMock(return_value={"groups": [], "records": [
         {"id": i, "vrid": "", "connectorId": "app-in"} for named in limit["records"] for i in below.get(named, [])
     ]})
+    # Above the file, for the reader's own check (app.api.record_parents): its folder, then its app. user-1 reads both.
+    graph.get_record_parent_adjacency = AsyncMock(return_value={
+        "nodes": {"rec-in": {"id": "rec-in", "type": "record", "name": "budget.xlsx"},
+                  "folder-in": {"id": "folder-in", "type": "record", "name": "Q3"},
+                  "app-in": {"id": "app-in", "type": "app", "name": "Finance"}},
+        "parents": {"rec-in": [{"parent_id": "folder-in", "parent_type": "record", "via": "nodeRelations"}],
+                    "folder-in": [{"parent_id": "app-in", "parent_type": "app", "via": "belongsTo"}]},
+    })
+    # The parent's source id, read from the folder record itself (a collection folder's is its own id).
+    graph.get_records_by_record_ids = AsyncMock(return_value=[{"_key": "folder-in", "externalRecordId": folder_source_id}])
     return graph
 
 
 def _file_doc() -> dict:
     return {
-        "_key": "rec-in", "recordName": "budget.xlsx", "connectorId": "app-in",
+        "_key": "rec-in", "recordName": "budget.xlsx", "connectorId": "app-in", "connectorName": "KB",
         "recordGroupId": "app-in", "externalGroupId": "ext-collection",
         "parentNodeId": "folder-in", "externalParentId": "ext-folder", "rootRecordGroupId": None,
     }
@@ -706,7 +773,8 @@ class TestParentsOutsideTheLimit:
         body, graph = await self._search(None)
 
         assert body["records"] == [_file_doc()]
-        graph.check_access.assert_not_awaited()
+        # Only the reader's own check runs, which this reader passes: no limit's scope is asked.
+        assert all(not c.kwargs.get("scopes") for c in graph.check_access.await_args_list)
 
     @staticmethod
     async def _details(limit: dict | None) -> dict:
@@ -752,13 +820,19 @@ class TestSourcePathsUnderALimit:
     covers the file's whole app keeps it; any narrower limit does not."""
 
     @staticmethod
-    async def _details(limit: dict | None, record: dict | None = None) -> dict:
+    async def _details(limit: dict | None, record: dict | None = None, *, under_app: bool = False) -> dict:
         graph = _readable(
             _graph_under(limit if limit and limit.get("records") else FILE_LIMIT),
             record or {**_file_doc(), "fileRecord": {
                 "path": SOURCE_PATH, "webUrl": "https://files.example/budget.xlsx", "extension": "xlsx",
             }},
         )
+        if under_app:
+            graph.get_record_parent_adjacency = AsyncMock(return_value={
+                "nodes": {"rec-in": {"id": "rec-in", "type": "record", "name": "budget.xlsx"},
+                          "app-in": {"id": "app-in", "type": "app", "name": "Finance"}},
+                "parents": {"rec-in": [{"parent_id": "app-in", "parent_type": "app", "via": "belongsTo"}]},
+            })
         graph.get_document = AsyncMock(return_value={"connectorId": "app-in", "_key": "rec-in"})
         request = _request(limit)
         request.app.container.config_service.return_value = AsyncMock()
@@ -782,15 +856,14 @@ class TestSourcePathsUnderALimit:
         assert details["record"]["fileRecord"]["path"] == SOURCE_PATH
 
     @pytest.mark.asyncio
-    async def test_a_source_parent_with_no_parent_node_is_hidden_unless_the_whole_app_is_shared(self) -> None:
+    async def test_a_source_parent_with_no_parent_node_is_hidden_whatever_the_limit(self) -> None:
+        # The stored source parent names no node on the reader's trail (the file sits right under its app): the
+        # parent fields come from that trail, so it is never named.
         record = {"_key": "rec-in", "connectorId": "app-in", "externalParentId": "ext-folder", "parentNodeId": None}
 
-        named_alone = await self._details(FILE_LIMIT, dict(record))
-        whole_app = await self._details(LIMIT, dict(record))
-        unlimited = await self._details(None, dict(record))
-
-        assert named_alone["record"]["externalParentId"] is None
-        assert whole_app["record"]["externalParentId"] == unlimited["record"]["externalParentId"] == "ext-folder"
+        for limit in (FILE_LIMIT, LIMIT, None):
+            details = await self._details(limit, dict(record), under_app=True)
+            assert details["record"]["externalParentId"] is None, limit
 
     @staticmethod
     async def _folder_children(limit: dict | None) -> dict:
@@ -840,7 +913,7 @@ STORES = ["neo4j", "arango"]
 class TestCollectionFilesWithNoParentNode:
     @staticmethod
     async def _search(limit: dict | None, store: str) -> dict:
-        graph = _graph_under(limit if limit and limit.get("records") else FILE_LIMIT)
+        graph = _graph_under(limit if limit and limit.get("records") else FILE_LIMIT, folder_source_id="folder-in")
         doc = _collection_file(store)
         retrieval = MagicMock()
         retrieval.search_with_filters = AsyncMock(return_value={
@@ -859,7 +932,8 @@ class TestCollectionFilesWithNoParentNode:
     @staticmethod
     async def _details(limit: dict | None, store: str) -> dict:
         graph = _readable(
-            _graph_under(limit if limit and limit.get("records") else FILE_LIMIT), _collection_file(store),
+            _graph_under(limit if limit and limit.get("records") else FILE_LIMIT, folder_source_id="folder-in"),
+            _collection_file(store),
         )
         graph.get_document = AsyncMock(return_value={"connectorId": "app-in", "_key": "rec-in"})
         request = _request(limit)
@@ -1098,7 +1172,7 @@ class TestReviewFindingsOnTheRelatedStack:
 
     @pytest.mark.asyncio
     async def test_an_unlimited_update_whose_enrichment_fails_is_unchanged(self) -> None:
-        graph = _graph()
+        graph = _graph_under(FILE_LIMIT)     # the reader's trail: the file's folder, then its app
         graph._get_kb_context_for_record = AsyncMock(side_effect=RuntimeError("graph down"))
 
         response = await self._update(None, graph)
@@ -1397,3 +1471,43 @@ class TestGrepUnderALimitBelowAppLevel:
         found, ran = await self._grep(None)
         assert found == {"rec-in", "rec-sib", "rec-out"}
         assert ran == [["app-in", "app-out"]]
+
+
+class TestTheUpdateAnswerUnderALimit:
+    """PUT /knowledgeBase/record/:id: the reader's own answer is worked out before the limit on the enriched path and
+    on both fallbacks, so a file-only limit names no folder it leaves out; with no limit, a reader of the folder keeps
+    it."""
+
+    @staticmethod
+    async def _update(limit: dict | None, path: str) -> dict:
+        from app.connectors.sources.localKB.api.kb_router import update_record
+
+        graph = _graph_under(FILE_LIMIT)
+        if path == "enriched":
+            graph._get_kb_context_for_record = AsyncMock(return_value={"kb_id": "app-in", "kb_name": "Finance"})
+            graph.get_user_kb_permission = AsyncMock(return_value="OWNER")
+            graph.get_knowledge_base = AsyncMock(return_value={"id": "app-in", "name": "Finance", "folders": []})
+            graph.get_knowledge_hub_parent_node = AsyncMock(return_value=None)
+        elif path == "no-kb-context":
+            graph._get_kb_context_for_record = AsyncMock(return_value=None)
+        else:
+            graph._get_kb_context_for_record = AsyncMock(side_effect=RuntimeError("graph down"))
+        request = _request(limit, graph=graph)
+        request.json = AsyncMock(return_value={"updates": {"recordName": "budget.xlsx"}})
+        request.app.container.logger.return_value = MagicMock()
+        service = MagicMock()
+        service.update_record = AsyncMock(return_value={"success": True, "updatedRecord": _file_doc()})
+        return await update_record("rec-in", request, kb_service=service, kafka_service=MagicMock())
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("path", ["enriched", "no-kb-context", "enrichment-fails"])
+    async def test_a_file_only_limit_names_no_folder_in_the_update_answer(self, path: str) -> None:
+        response = await self._update(FILE_LIMIT, path)
+        text = json.dumps(response, default=str)
+        assert "folder-in" not in text and "ext-folder" not in text, (path, response["updatedRecord"])
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("path", ["enriched", "no-kb-context", "enrichment-fails"])
+    async def test_without_a_limit_the_reader_keeps_the_folder_they_read(self, path: str) -> None:
+        response = await self._update(None, path)
+        assert response["updatedRecord"]["parentNodeId"] == "folder-in", (path, response["updatedRecord"])

@@ -9,7 +9,10 @@ import {
 import { orgLifecycle } from '../org-lifecycle';
 import { Logger } from '../services/logger.service';
 import { AuthenticatedServiceRequest, AuthenticatedUserRequest } from './types';
-import { AuthTokenService } from '../services/authtoken.service';
+import {
+  AuthTokenService,
+  unverifiedClaims,
+} from '../services/authtoken.service';
 import { inject, injectable } from 'inversify';
 import {
   getActivityRepository,
@@ -40,10 +43,10 @@ import {
   stripTokenDisplayPrefix,
 } from '../../modules/oauth_provider/constants/constants';
 import {
-  AuthAttemptMethod,
-  recordAuthAttempt,
+  type AuthAttemptMethod,
   refusalOutcome,
-} from '../services/telemetry/telemetry-impl';
+} from '../utils/auth-attempt.utils';
+import { emitPlatformEvent } from '../platform-events';
 import { oauthPrincipalKind } from '../../modules/oauth_provider/utils/principal-kind';
 import { makeOrgContext, runWithOrgContext } from '../context/orgContext';
 import {
@@ -130,7 +133,7 @@ export class AuthMiddleware {
       }
 
       // peek at the token payload to determine token type
-      const rawDecoded = jwt.decode(token) as Record<string, any> | null;
+      const rawDecoded = unverifiedClaims(token);
 
       if (!this.isOAuthToken(rawDecoded)) {
         // authenticate regular token
@@ -147,7 +150,7 @@ export class AuthMiddleware {
       }
 
       accepted = true;
-      recordAuthAttempt(method, 'success');
+      emitPlatformEvent('auth.attempted', { method, outcome: 'success' });
       recordAgentCall(req, res);
 
       // A build may refuse the request here, after its token is accepted and before it runs.
@@ -172,7 +175,10 @@ export class AuthMiddleware {
     } catch (error) {
       // A request with no credential is not an attempt; a handler's error after acceptance is not a refusal.
       if (presented && !accepted)
-        recordAuthAttempt(method, refusalOutcome(error));
+        emitPlatformEvent('auth.attempted', {
+          method,
+          outcome: refusalOutcome(error),
+        });
       next(error);
     }
   }
@@ -531,7 +537,9 @@ export class AuthMiddleware {
             if (activityTimestamp > tokenIssuedAt) {
               throw authRefusal(
                 new UnauthorizedError(
-                  'Password reset link expired, please request for a new link',
+                  scope === TokenScopes.VALIDATE_EMAIL
+                    ? 'This email link was already used or has expired. Sign in, and if your email address has not changed, ask for the change again from your profile.'
+                    : 'Password reset link expired, please request for a new link',
                 ),
                 'link_used',
               );

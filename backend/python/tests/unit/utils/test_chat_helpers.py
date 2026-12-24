@@ -69,6 +69,15 @@ from app.utils.chat_helpers import (
 )
 from tests.support.record_access import InMemoryRecordAccess
 
+
+@pytest.fixture(autouse=True)
+def _record_apps() -> None:
+    """The apps of the records here, as the store holds them: the link rule keeps a link only for a record of its own
+    app."""
+    from app.models.entities import remember_app_types
+
+    remember_app_types({"conn-1": "Drive", "conf-1": "Confluence"})
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -1172,7 +1181,7 @@ class TestGetEnhancedMetadata:
         result = get_enhanced_metadata(record, block, meta)
         assert result["blockNum"] == [2]  # row_number - 1
 
-    def test_blocknum_derived_for_xlsx_with_non_dict_data(self):
+    def test_xlsx_row_without_a_row_number_names_no_row(self):
         record = _make_record_blob()
         block = {
             "type": BlockType.TABLE_ROW.value,
@@ -1182,9 +1191,9 @@ class TestGetEnhancedMetadata:
         }
         meta = {"extension": "xlsx"}
         result = get_enhanced_metadata(record, block, meta)
-        assert result["blockNum"] == [1]
+        assert result["blockNum"] is None
 
-    def test_blocknum_derived_for_csv_with_non_dict_data(self):
+    def test_csv_row_without_a_row_number_names_no_row(self):
         record = _make_record_blob()
         block = {
             "type": BlockType.TABLE_ROW.value,
@@ -1194,7 +1203,7 @@ class TestGetEnhancedMetadata:
         }
         meta = {"extension": "csv"}
         result = get_enhanced_metadata(record, block, meta)
-        assert result["blockNum"] == [0]
+        assert result["blockNum"] is None
 
     def test_blocknum_default_is_block_index_plus_one(self):
         record = _make_record_blob()
@@ -8059,7 +8068,7 @@ class TestLinkedContextNamesTheGraphRecord:
 
         merged = _merge_graph_into_blob_record(
             {"id": "x", "weburl": "https://x/1", "hide_weburl": True},
-            {"_key": "y", "webUrl": "https://y/9", "hideWeburl": False},
+            {"_key": "y", "webUrl": "https://y/9", "hideWeburl": False, "connectorName": "CONFLUENCE", "connectorId": "conf-1"},
         )
         assert merged["weburl"] == "https://y/9" and merged["hide_weburl"] is False
 

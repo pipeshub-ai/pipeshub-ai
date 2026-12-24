@@ -23,8 +23,9 @@ from urllib.parse import parse_qs, urlencode, urlparse
 
 from dependency_injector.wiring import Provide, inject
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
+from app.agents import agent_tool_confirmation
 from app.agents import toolset_store
 from app.agents.agent_loop import tool_approvals
 from app.agents.actions.github import repository_picker
@@ -44,10 +45,16 @@ from app.api.middlewares.request_log import (
     path_log_fields,
 )
 from app.api.request_body import json_object, text_field
-from app.config.configuration_service import ConfigurationService
+from app.config.configuration_service import (
+    NO_CHANGE,
+    ConfigConflict,
+    ConfigStoreUnavailable,
+    ConfigurationService,
+)
 from app.config.constants.http_status_code import HttpStatusCode
 from app.config.constants.service import OAuthScopes
 from app.config.redaction import OAUTH_CLIENT_SECRET_FIELDS
+from app.config.replace_unreadable import read_for_save, without_flag
 from app.core.org_context import current_org_id, org_of
 from app.connectors.core.base.token_service.oauth_service import (
     OAuthConfig,
@@ -61,20 +68,22 @@ from app.connectors.sources.atlassian.core.auth_fields import (
     apply_confluence_jira_scope,
     apply_confluence_upload_scope,
 )
-from app.edition_containers import ConnectorAppContainer
 from app.harness.credentials.legacy_records import legacy_records
 from app.edition_config import (
     REDACTED_PLACEHOLDER,
     can_reveal_secrets,
-    hide_secrets_by_default,
     check_user_is_admin,
     get_oauth_credentials_for_toolset,
     get_toolset_by_id,
+    hide_secrets_by_default,
     is_redacted_placeholder,
-    load_instances_for_mutation as edition_load_instances_for_mutation,
     mask_oauth_secrets,
     resolve_inherited_from_org_id,
 )
+from app.edition_config import (
+    load_instances_for_mutation as edition_load_instances_for_mutation,
+)
+from app.edition_containers import ConnectorAppContainer
 from app.harness.tool_identity.settings import instance_tool_ids_enabled
 from app.services.featureflag.config.config import CONFIG
 from app.services.featureflag.platform_settings import (
@@ -87,10 +96,14 @@ from app.services.notification.types import (
     NotificationSeverity,
     NotificationType,
 )
+from app.utils.desktop_state import mark_desktop_state, strip_desktop_state
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.oauth_config import (
     CREDENTIAL_REENTRY_MESSAGE,
     address_moved,
     apply_tenant_to_microsoft_oauth_url as _apply_tenant_to_microsoft_oauth_url,
+)
+from app.utils.oauth_config import (
     check_salesforce_login_url_setting,
     extract_oauth_error_message,
     get_oauth_config,
@@ -101,7 +114,7 @@ from app.utils.oauth_config import (
 )
 from app.utils import error_class
 from app.utils.credential_refresh_log import token_endpoint_error_class
-from app.utils.desktop_state import mark_desktop_state, strip_desktop_state
+from app.utils.logging_fields import log_event
 from app.utils.oauth_errors import authorization_error_class, authorization_error_code
 from app.utils.oauth_redirect import resolve_oauth_base_url
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -123,9 +136,23 @@ __all__ = [
 ]
 
 logger = logging.getLogger(__name__)
+
+
+@inject
+async def _require_actions_enabled(
+    config_service: ConfigurationService = Depends(Provide[ConnectorAppContainer.config_service]),
+) -> None:
+    """Every toolset route answers 403 while the ``ENABLE_ACTIONS`` platform flag is off, and 503 when the settings
+    cannot be read or reached, as the MCP and API toolset routes do. Agents read toolsets in process, not here."""
+    if not await is_actions_enabled(config_service, on_unreadable="raise"):
+        raise HTTPException(status_code=HttpStatusCode.FORBIDDEN.value, detail="Actions are disabled for this organization.")
+
+
 router = APIRouter(
     prefix="/api/v1/toolsets", tags=["toolsets"],
-    dependencies=[Depends(path_log_fields(instance_id="toolset_id", agent_key="agent_id"))],
+    dependencies=[
+        Depends(_require_actions_enabled), Depends(path_log_fields(instance_id="toolset_id", agent_key="agent_id")),
+    ],
 )
 
 # What a token may send when it creates or renames a toolset instance. Everything else the
@@ -460,9 +487,6 @@ async def _load_instances_for_mutation(
     return await edition_load_instances_for_mutation(org_id, config_service)
 
 
-_INSTANCE_WRITES = asyncio.Lock()
-
-
 async def _save_org_instances(
     org_id: str,
     loaded: list[dict[str, Any]],
@@ -473,32 +497,41 @@ async def _save_org_instances(
 
     The list is one document for every org, and a request holds only its own org's rows, loaded earlier.
     Writing those back as the whole list erased other orgs' instances and any instance a concurrent request
-    added (R2 F21). Instead the change (``loaded`` -> ``updated``) is replayed onto a fresh read. The lock
-    closes the window within this process; across replicas it stays open until the control plane's
-    installation store, which has compare-and-set, is the store of record (CPD-7). A failed re-read raises: read as
-    empty, it would erase every org's rows.
+    added (R2 F21). Instead the change (``loaded`` -> ``updated``) is replayed onto the stored list as a
+    compare-and-set. An instance deleted since it was loaded is a ``ConfigConflict`` (409), never put back.
     """
+    path = _get_instances_path(org_id)
     before = {i.get("_id"): i for i in loaded}
     after = {i.get("_id"): i for i in updated}
     removed = before.keys() - after.keys()
     changed = [i for key, i in after.items() if before.get(key) != i]
-    async with _INSTANCE_WRITES:
-        current = await config_service.get_config(_get_instances_path(org_id), default=[], raise_on_error=True)
+
+    tried: list[list[dict[str, Any]]] = []
+
+    def replay(current: Any) -> list[dict[str, Any]]:  # noqa: ANN401
         rows = [i for i in _validate_list(value=current, field_name="toolset instances")
                 if not (org_of(i) == org_id and i.get("_id") in removed)]
         positions = {i.get("_id"): n for n, i in enumerate(rows)}
         for instance in changed:
             at = positions.get(instance.get("_id"))
-            if at is None:
-                rows.append(instance)
-            else:
+            if at is not None:
                 rows[at] = instance
-        path = _get_instances_path(org_id)
-        # A False may be a write whose answer was lost (like delete_config_confirmed): a fresh read decides
-        if not await config_service.set_config(path, rows) and await config_service.get_config(
-            path, use_cache=False, keep_in_cache=False, raise_on_error=True
-        ) != rows:
-            raise RuntimeError(f"The config store did not save {path}")
+            elif instance.get("_id") in before:
+                raise ConfigConflict(path)
+            else:
+                rows.append(instance)
+        tried.append(rows)
+        return rows
+
+    try:
+        await config_service.update_config(path, replay, default=[])
+    except ConfigStoreUnavailable:
+        if not tried:
+            raise  # the read failed: nothing was written
+        # A write whose answer was lost may still have landed: a fresh read decides (it raises when the store is down).
+        stored = await config_service.get_config(path, use_cache=False, keep_in_cache=False, raise_on_error=True)
+        if stored != tried[-1]:
+            raise
 
 
 def _get_oauth_config_resolver(request: Request) -> Any | None:
@@ -745,17 +778,11 @@ def _get_instances_path(org_id: str) -> str:
     return DEFAULT_TOOLSET_INSTANCES_PATH
 
 
-async def _save_config(config_service: ConfigurationService, key: str, value: dict | list) -> None:
-    """``set_config`` reports a failed store write as False, never as an exception."""
-    if not await config_service.set_config(key, value):
-        raise RuntimeError(f"The config store did not save {key}")
-
-
 async def _save_auth_record(
     config_service: ConfigurationService, org_id: str, instance_id: str, owner_id: str, record: dict[str, Any],
     *, user_id: str | None,
 ) -> None:
-    """``_save_config`` for an owner's credential record, written through the credential bindings (CPD-8)."""
+    """Saves an owner's credential record, written through the credential bindings (CPD-8)."""
     if not await legacy_records(config_service).save("toolset", org_id, instance_id, owner_id, record, user_id=user_id):
         raise RuntimeError(f"The config store did not save the credentials of toolset instance {instance_id}")
 
@@ -766,6 +793,7 @@ async def _load_toolset_instances(
 ) -> list[dict[str, Any]]:
     """
     Load toolset instances from etcd with proper validation and error handling.
+    A store that cannot be reached raises (503), never reads as no instances.
 
     Args:
         org_id: Organization ID
@@ -1035,6 +1063,10 @@ def _format_toolset_data(toolset_name: str, metadata: dict[str, Any], *, include
     return data
 
 
+def _parse_request_json(data: bytes) -> dict[str, Any]:
+    """The body as a JSON object (400 otherwise), without ``replaceUnreadable``: the flag steers the save (see
+    app.config.replace_unreadable) and is never part of a stored record."""
+    return without_flag(json_object(data))
 # ============================================================================
 # OAuth Config Management (for toolset types)
 # ============================================================================
@@ -1043,18 +1075,40 @@ async def _get_oauth_configs_for_type(
     toolset_type: str,
     config_service: ConfigurationService,
     *,
-    raise_on_error: bool = False,
+    for_save: bool = False,
 ) -> list[dict[str, Any]]:
     """Get the list of OAuth configs stored for a toolset type.
 
-    Unset or undecodable reads as []; a store that could not answer is a 503. ``raise_on_error``, for a read
-    that is written back, raises any failure as it is: the list is shared by every org, so an unreadable one
-    saved back as empty would delete every OAuth app of the type."""
+    ``for_save`` is for a route that is about to write the list: under an explicit replacement of an unreadable list
+    (``replaceUnreadable``) it answers "none stored", so the new value is built from the request alone.
+    """
     path = _get_toolset_oauth_config_path(toolset_type)
-    if not raise_on_error:
-        return await await_or_503(read_oauth_app_list(config_service, path))
-    configs = await config_service.get_config(path, default=[], use_cache=False, raise_on_error=True)
-    return configs if isinstance(configs, list) else []
+    try:
+        if for_save:
+            configs = await read_for_save(config_service, path, default=[], use_cache=False)
+        else:
+            # A store that can't be reached is a 503, never "no apps"; one that cannot be decrypted too (SecretUnavailable).
+            configs = await await_or_503(read_oauth_app_list(config_service, path))
+        return configs if isinstance(configs, list) else []
+    except SecretUnavailable:
+        raise
+
+
+def _as_list(value: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+    return value if isinstance(value, list) else []
+
+
+def _replace_by_id(path: str, record_id: str, record: dict[str, Any]) -> Any:  # noqa: ANN401
+    """A mutator for ``update_config``: the stored list with the record of this id replaced. A record deleted since it
+    was read is a ``ConfigConflict`` (409), never put back."""
+
+    def mutate(current: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+        items = _as_list(current)
+        if any(i.get("_id") == record_id for i in items):
+            return [record if i.get("_id") == record_id else i for i in items]
+        raise ConfigConflict(path)
+
+    return mutate
 
 
 async def _create_or_update_toolset_oauth_config(
@@ -1080,14 +1134,14 @@ async def _create_or_update_toolset_oauth_config(
         raise InvalidAuthConfigError(str(e)) from e
 
     try:
-        oauth_configs = await _get_oauth_configs_for_type(toolset_type, config_service, raise_on_error=True)
+        oauth_configs = await _get_oauth_configs_for_type(toolset_type, config_service, for_save=True)
         # A copy: the uncached read still leaves the list it returns in the store's cache, and an update
         # refused below (a stored http destination) must not change what later cached reads return.
         oauth_configs = copy.deepcopy(oauth_configs)
 
         if oauth_config_id:
             # Try to update existing
-            for idx, cfg in enumerate(oauth_configs):
+            for cfg in oauth_configs:
                 if cfg.get("_id") == oauth_config_id and cfg.get("orgId") == org_id:
                     if "config" not in cfg:
                         cfg["config"] = {}
@@ -1126,9 +1180,8 @@ async def _create_or_update_toolset_oauth_config(
                         raise InvalidAuthConfigError(str(e)) from e
                     cfg["updatedAtTimestamp"] = get_epoch_timestamp_in_ms()
                     cfg["updatedBy"] = user_id
-                    oauth_configs[idx] = cfg
                     path = _get_toolset_oauth_config_path(toolset_type)
-                    await _save_config(config_service, path, oauth_configs)
+                    await config_service.update_config(path, _replace_by_id(path, oauth_config_id, cfg), default=[])
                     return oauth_config_id
             # Not found - fall through to create
             logger.debug("OAuth config not found, creating new one")
@@ -1158,12 +1211,11 @@ async def _create_or_update_toolset_oauth_config(
             "updatedBy": user_id,
             **oauth_create_extra_fields(connector_scope=None, oauth_instance_name=instance_name),
         }
-        oauth_configs.append(new_cfg)
         path = _get_toolset_oauth_config_path(toolset_type)
-        await _save_config(config_service, path, oauth_configs)
+        await config_service.update_config(path, lambda current: [*_as_list(current), new_cfg], default=[])
         return new_cfg["_id"]
 
-    except InvalidAuthConfigError:
+    except (InvalidAuthConfigError, SecretUnavailable, ConfigConflict, ConfigStoreUnavailable):
         raise
     except Exception as e:
         # Saving the instance anyway would leave its client secret inline in the shared instance list.
@@ -1575,7 +1627,7 @@ async def create_toolset_instance(
     user_context = _get_user_context(request)
 
     body_data = await request.body()
-    body = json_object(body_data)
+    body = _parse_request_json(body_data)
 
     # Validate required fields explicitly
     instance_name = _validate_non_empty_string(body.get("instanceName"), "instanceName")
@@ -1653,7 +1705,7 @@ async def create_toolset_instance(
             oauth_app_name = oauth_instance_name or instance_name
 
             # Check OAuth config name uniqueness
-            oauth_configs = await _get_oauth_configs_for_type(toolset_type, config_service)
+            oauth_configs = await _get_oauth_configs_for_type(toolset_type, config_service, for_save=True)
             if _check_oauth_name_conflict(oauth_configs, oauth_app_name, org_id):
                 raise HTTPException(
                     status_code=HttpStatusCode.CONFLICT.value,
@@ -1717,6 +1769,8 @@ async def create_toolset_instance(
         new_instance["auth"] = auth_config
     try:
         await _save_org_instances(org_id, instances, [*instances, new_instance], config_service)
+    except (SecretUnavailable, ConfigConflict, ConfigStoreUnavailable):
+        raise
     except Exception as e:
         raise_if_unavailable(e)
         raise HTTPException(
@@ -1917,15 +1971,14 @@ async def _deauth_all_instance_users(
     now = get_epoch_timestamp_in_ms()
 
     async def _deauth_one(key: str) -> None:
-        try:
-            auth = await config_service.get_config(key, default=None, use_cache=False)
+        def deauth(auth: Any) -> Any:  # noqa: ANN401
             if not auth or not isinstance(auth, dict):
-                return
-            auth["isAuthenticated"] = False
-            auth["deauthReason"] = "admin_oauth_config_updated"
-            auth["deauthAt"] = now
-            await legacy_records(config_service).save(
-                "toolset", org_id or (org_of(auth) or ""), instance_id, key.rsplit("/", 1)[-1], auth, narrowing=True
+                return NO_CHANGE
+            return {**auth, "isAuthenticated": False, "deauthReason": "admin_oauth_config_updated", "deauthAt": now}
+
+        try:
+            await legacy_records(config_service).update(
+                "toolset", org_id, instance_id, key.rsplit("/", 1)[-1], deauth, narrowing=True
             )
         except Exception as e:
             error_class.log_failure(logger, "toolset.route.failed", e, op="deauth_user")
@@ -1939,7 +1992,8 @@ async def _update_personal_instance(
 ) -> dict[str, Any]:
     """The owner renames their personal instance or changes its settings. A new OAuth client
     signs them out of it, as a new org OAuth app does everyone. Its scope never changes."""
-    body = json_object(await request.body())
+    body = _parse_request_json(await request.body())
+    loaded = instance
     instance = dict(instance)
     toolset_type, auth_type = instance.get("toolsetType", ""), (instance.get("authType") or "").upper()
 
@@ -1968,9 +2022,9 @@ async def _update_personal_instance(
         instance["auth"] = settings
 
     instance["updatedAtTimestamp"] = get_epoch_timestamp_in_ms()
-    if not await toolset_store.save_personal_instance(config_service, instance):
+    if not await toolset_store.save_personal_instance(config_service, instance, replaces=loaded):
         raise HTTPException(status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail="Failed to update the action. Please try again.")
-    deauthed = await _deauth_all_instance_users(instance["_id"], config_service) if oauth_client_changed else 0
+    deauthed = await _deauth_all_instance_users(instance["_id"], config_service, org_of(instance)) if oauth_client_changed else 0
     await sync_capabilities(config_service, org_of(instance))
     return {
         "status": "success",
@@ -1996,9 +2050,10 @@ async def update_toolset_instance(
       - For non-OAuth types (e.g. BASIC_AUTH), replacing instance auth with body authConfig
         (same pattern as create_toolset_instance assigning validated authConfig to instance auth)
 
-    When OAuth credentials are updated OR oauthConfigId changes, ALL authenticated
-    users for this instance will be deauthenticated in parallel so they must
-    re-authenticate with the new credentials.
+    When OAuth credentials are updated, oauthConfigId changes, or the instance is moved
+    to another server address, ALL authenticated users for this instance will be
+    deauthenticated in parallel so they must re-authenticate: a saved token is never
+    sent to a server its owner did not give it to.
 
     A personal instance is updated by its owner only (`_update_personal_instance`).
     """
@@ -2018,7 +2073,7 @@ async def update_toolset_instance(
     user_id = user_context["user_id"]
 
     body_data = await request.body()
-    body = json_object(body_data)
+    body = _parse_request_json(body_data)
 
     instances = await _load_instances_for_mutation(org_id, config_service)
 
@@ -2045,6 +2100,7 @@ async def update_toolset_instance(
     # --- OAuth config switch (link to existing config by ID) ---
     new_oauth_config_id_from_body = text_field(body, "oauthConfigId") if auth_type == "OAUTH" else ""
     oauth_credentials_changed = False
+    server_changed = False
 
     if auth_type == "OAUTH":
         base_url = await resolve_oauth_base_url(config_service, text_field(body, "baseUrl"))
@@ -2102,9 +2158,12 @@ async def update_toolset_instance(
         auth_config = _validate_dict(
             value=body.get("authConfig"), field_name="authConfig", allow_empty=True
         )
-        instance["auth"] = _keep_stored_secrets(
-            auth_config, instance.get("auth"), _declared_destination_fields(request, toolset_type, auth_type),
-            _declared_field_defaults(request, toolset_type, auth_type),
+        stored_auth = instance.get("auth") or {}
+        address_fields = _declared_destination_fields(request, toolset_type, auth_type)
+        defaults = _declared_field_defaults(request, toolset_type, auth_type)
+        instance["auth"] = _keep_stored_secrets(auth_config, stored_auth, address_fields, defaults)
+        server_changed = any(
+            address_moved(instance["auth"].get(key), stored_auth.get(key), defaults.get(key)) for key in address_fields
         )
         _refuse_unusable_settings(toolset_type, auth_type, instance["auth"])
         _refuse_unreachable_addresses(request, toolset_type, auth_type, instance["auth"])
@@ -2128,16 +2187,18 @@ async def update_toolset_instance(
 
     try:
         await _save_org_instances(org_id, loaded, updated, config_service)
+    except (SecretUnavailable, ConfigConflict, ConfigStoreUnavailable):
+        raise
     except Exception as e:
         raise_if_unavailable(e)
         raise HTTPException(status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail="Failed to update toolset instance. Please try again.") from e
 
-    # Deauthenticate all users in parallel if credentials changed
+    # Deauthenticate all users in parallel if credentials changed, or the server their saved tokens are sent to
     deauthed_count = 0
-    if oauth_credentials_changed:
+    if oauth_credentials_changed or server_changed:
         deauthed_count = await _deauth_all_instance_users(instance_id, config_service, org_id)
         if deauthed_count > 0:
-            logger.info("Deauthenticated users after an OAuth config update", extra={"users": deauthed_count})
+            logger.info("Deauthenticated users after an update of the instance", extra={"users": deauthed_count})
 
     msg = "Toolset instance updated successfully."
     if deauthed_count > 0:
@@ -2211,6 +2272,9 @@ async def delete_toolset_instance(
             config_service, instance, user_id=user_context["user_id"]
         )
         await _save_org_instances(org_id, instances, updated, config_service)
+        logger.info("Toolset instance deleted successfully.")
+    except (SecretUnavailable, ConfigConflict, ConfigStoreUnavailable):
+        raise
     except Exception as e:
         raise_if_unavailable(e)
         raise HTTPException(status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail="Failed to delete toolset instance. Please try again.") from e
@@ -2273,7 +2337,8 @@ async def _assert_instance_not_in_use(request: Request, instance: dict[str, Any]
 # ============================================================================
 
 class ToolsetToolRulesBody(BaseModel):
-    tools: dict[str, tool_approvals.Rule] = Field(default_factory=dict)
+    # Required: a save replaces every rule, so a body that names none by mistake must not clear them. `{}` does.
+    tools: dict[str, tool_approvals.Rule]
 
 
 def _require_tool_rules(instance: dict[str, Any]) -> None:
@@ -2437,6 +2502,8 @@ async def get_authenticated_toolsets(
     # Load admin-created instances
     try:
         instances = await _load_toolset_instances(org_id, config_service)
+    except (SecretUnavailable, ConfigStoreUnavailable):
+        raise  # an unreadable or unreachable store is not "no toolsets"
     except Exception as e:
         error_class.log_failure(logger, "toolset.route.failed", e, op="load_instances")
         instances = []
@@ -2453,8 +2520,10 @@ async def get_authenticated_toolsets(
         iid = inst.get("_id", "")
         try:
             path = _get_user_auth_path(iid, user_id)
-            auth = await config_service.get_config(path, default=None)
+            auth = await config_service.get_config(path, default=None, raise_on_error=True)
             return inst, auth
+        except (SecretUnavailable, ConfigStoreUnavailable):
+            raise
         except Exception:
             return inst, None
 
@@ -2536,7 +2605,7 @@ async def authenticate_toolset_instance(
         )
 
     body_data = await request.body()
-    body = json_object(body_data)
+    body = _parse_request_json(body_data)
     auth = body.get("auth", {})
 
     if not auth:
@@ -2574,6 +2643,8 @@ async def authenticate_toolset_instance(
 
     try:
         await _save_auth_record(config_service, org_id, instance_id, user_id, user_auth, user_id=user_id)
+    except (SecretUnavailable, ConfigConflict, ConfigStoreUnavailable):
+        raise
     except Exception as e:
         raise HTTPException(status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail="Failed to save credentials.") from e
 
@@ -2595,7 +2666,7 @@ async def update_toolset_credentials(
     user_id = user_context["user_id"]
 
     body_data = await request.body()
-    body = json_object(body_data)
+    body = _parse_request_json(body_data)
     auth = body.get("auth", {})
 
     if not auth:
@@ -2607,27 +2678,25 @@ async def update_toolset_credentials(
     org_id = current_org_id()
     records = legacy_records(config_service)
 
-    try:
-        existing_auth = await records.load("toolset", org_id, instance_id, user_id, raise_on_error=True)
+    def apply(existing_auth: Any) -> Any:  # noqa: ANN401
         if not existing_auth or not isinstance(existing_auth, dict):
             raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="No existing credentials found for this instance. Please authenticate first.")
 
-        auth = _with_omitted_fields_kept(request, instance, auth, existing_auth.get("auth"))
-        kept = auth
+        sent = _with_omitted_fields_kept(request, instance, auth, existing_auth.get("auth"))
+        kept = sent
         # GET /my-toolsets lists the user's secrets masked, and the edit form sends the mask back.
-        if any(is_redacted_placeholder(v) for v in auth.values()):
+        if any(is_redacted_placeholder(v) for v in sent.values()):
             kept = _keep_stored_secrets(
-                auth,
+                sent,
                 existing_auth.get("auth"),
                 _declared_destination_fields(request, instance.get("toolsetType", ""), instance.get("authType", "")),
                 _declared_field_defaults(request, instance.get("toolsetType", ""), instance.get("authType", "")),
             )
-        existing_auth["auth"] = kept
-        existing_auth["updatedAt"] = get_epoch_timestamp_in_ms()
-        existing_auth["updatedBy"] = user_id
+        return {**existing_auth, "auth": kept, "updatedAt": get_epoch_timestamp_in_ms(), "updatedBy": user_id}
 
-        await _save_auth_record(config_service, org_id, instance_id, user_id, existing_auth, user_id=user_id)
-    except HTTPException:
+    try:
+        await records.update("toolset", org_id, instance_id, user_id, apply, user_id=user_id)
+    except (HTTPException, SecretUnavailable, ConfigConflict):
         raise
     except Exception as e:
         raise HTTPException(status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail="Failed to update credentials.") from e
@@ -3015,14 +3084,26 @@ async def handle_toolset_oauth_callback(
             # state_user_id carries the agentKey for agent OAuth flows
             agent_key_from_state = state_user_id
             auth_storage_path = _get_agent_auth_path(instance_id, agent_key_from_state)
+            # Read before the code is spent and the tokens are written: a role that cannot be read then
+            # fails the callback without leaving new tokens under the previous setByAdmin.
+            setter_is_admin = await credential_setter_is_admin(request)
+            await retire_tool_confirmation(config_service, agent_key_from_state, by_admin=setter_is_admin)
+            # Stored with the tokens, in the provider's one write: the gate reads these fields to decide whether a
+            # confirmation covers the tokens beside them.
+            sign_in_fields = {
+                "setByAdmin": setter_is_admin,
+                agent_tool_confirmation.CREDENTIAL_VERSION: agent_tool_confirmation.new_credential_version(),
+            }
         else:
             auth_storage_path = _get_user_auth_path(instance_id, user_id)
+            sign_in_fields = None
 
         oauth_config_obj = get_oauth_config(oauth_flow_config)
         oauth_provider = OAuthProvider(
             config=oauth_config_obj,
             configuration_service=config_service,
-            credentials_path=auth_storage_path
+            credentials_path=auth_storage_path,
+            sign_in_fields=sign_in_fields,
         )
 
         try:
@@ -3033,6 +3114,12 @@ async def handle_toolset_oauth_callback(
         if not token or not token.access_token:
             failure_class = "upstream_5xx"  # the provider answered without an access token
             raise OAuthConfigError("Failed to exchange authorization code for access token")
+        replayed = oauth_provider.replayed_sign_in if is_agent_flow else None
+        if isinstance(replayed, dict):
+            # The same callback again (its route write failed after the tokens were saved): this one's fields were
+            # never stored, so it completes the sign-in that spent the code, under that sign-in's setter and version.
+            sign_in_fields = replayed
+            setter_is_admin = replayed.get("setByAdmin") is True
 
         # Optional setup validation: reject an unusable, just-authenticated setup (e.g.
         # a multi-site OAuth app) with an actionable error + notification, instead of a
@@ -3055,38 +3142,61 @@ async def handle_toolset_oauth_callback(
 
         # Update auth record (user or agent depending on flow). A failed read or write reaches
         # the outer except: a record without isAuthenticated must not be reported as connected.
-        updated_auth = await config_service.get_config(auth_storage_path, use_cache=False, raise_on_error=True) or {}
-        if not isinstance(updated_auth, dict):
-            updated_auth = {}
-        updated_auth["isAuthenticated"] = True
-        updated_auth["authType"] = "OAUTH"
-        updated_auth["instanceId"] = instance_id
-        updated_auth["toolsetType"] = toolset_type
-        updated_auth["orgId"] = org_id
-        # Store current instance's oauthConfigId (from callback flow, not stale data)
-        # This ensures we always have the CURRENT config, handling admin config switches.
-        # A personal instance has none: token refresh then reads the client on the instance.
-        if personal:
-            updated_auth.pop("oauthConfigId", None)
-            updated_auth["scope"] = toolset_store.SCOPE_PERSONAL
-        else:
-            updated_auth["oauthConfigId"] = oauth_config_id
-        instance_inherited = instance.get("inheritedFromOrgId")
-        if instance_inherited:
-            updated_auth["inheritedFromOrgId"] = instance_inherited
-        elif "inheritedFromOrgId" in updated_auth:
-            del updated_auth["inheritedFromOrgId"]
-        updated_auth["updatedAt"] = get_epoch_timestamp_in_ms()
-        if is_agent_flow:
-            updated_auth["agentKey"] = agent_key_from_state
-            # Saved through the agent guard above, admin-only where agent credentials are.
-            updated_auth["setByAdmin"] = agent_credentials_admin_only()
-        else:
-            updated_auth["updatedBy"] = user_id
-        await _save_auth_record(
-            config_service, org_id, instance_id, agent_key_from_state if is_agent_flow else user_id, updated_auth,
+        superseded = False
+
+        def apply_callback(current: Any) -> Any:  # noqa: ANN401
+            nonlocal superseded
+            if is_agent_flow and agent_tool_confirmation.credential_account(current).version != str(
+                (sign_in_fields or {}).get(agent_tool_confirmation.CREDENTIAL_VERSION) or ""
+            ):
+                # Another sign-in (or a disconnect) replaced the record since this one's tokens were written: its
+                # setter and version describe the tokens beside them, and this callback's must not be put over them.
+                superseded = True
+                return NO_CHANGE
+            superseded = False
+            updated_auth = dict(current) if isinstance(current, dict) else {}
+            updated_auth["isAuthenticated"] = True
+            updated_auth["authType"] = "OAUTH"
+            updated_auth["instanceId"] = instance_id
+            updated_auth["toolsetType"] = toolset_type
+            updated_auth["orgId"] = org_id
+            # Store current instance's oauthConfigId (from callback flow, not stale data)
+            # This ensures we always have the CURRENT config, handling admin config switches.
+            # A personal instance has none: token refresh then reads the client on the instance.
+            if personal:
+                updated_auth.pop("oauthConfigId", None)
+                updated_auth["scope"] = toolset_store.SCOPE_PERSONAL
+            else:
+                updated_auth["oauthConfigId"] = oauth_config_id
+            instance_inherited = instance.get("inheritedFromOrgId")
+            if instance_inherited:
+                updated_auth["inheritedFromOrgId"] = instance_inherited
+            elif "inheritedFromOrgId" in updated_auth:
+                del updated_auth["inheritedFromOrgId"]
+            updated_auth["updatedAt"] = get_epoch_timestamp_in_ms()
+            if is_agent_flow:
+                updated_auth["agentKey"] = agent_key_from_state
+                updated_auth.update(sign_in_fields or {})
+            else:
+                updated_auth["updatedBy"] = user_id
+            return updated_auth
+
+        await legacy_records(config_service).update(
+            "toolset", org_id, instance_id, agent_key_from_state if is_agent_flow else user_id, apply_callback,
             user_id=user_id,
         )
+        if superseded:
+            log_event(logger, "toolset.oauth_callback_superseded", toolset_id=instance_id, agent_key=agent_key_from_state)
+            return {
+                "success": True,
+                "redirect_url": f"{base_url}/tools?oauth_success=true&instance_id={instance_id}"
+            }
+        if is_agent_flow:
+            await retire_stale_tool_confirmation(
+                config_service, agent_key_from_state, instance_id,
+                str((sign_in_fields or {}).get(agent_tool_confirmation.CREDENTIAL_VERSION) or ""),
+                by_admin=setter_is_admin,
+            )
 
         # Schedule token refresh
         try:
@@ -3114,6 +3224,15 @@ async def handle_toolset_oauth_callback(
             "error": type(e).__name__,
             "error_message": error_detail or "OAuth configuration error. Please contact your administrator.",
             "redirect_url": f"{base_url}/tools?oauth_error={type(e).__name__}"
+        }
+    except ConfigStoreUnavailable as e:
+        # An HTTPException too, but the store being down is no refusal of the caller: they may simply try again.
+        mark_request_failure(request, e, reason="server_error", include_error_text=False)
+        return {
+            "success": False,
+            "error": "server_error",
+            "error_message": "Your sign-in couldn't be saved. Please try connecting again.",
+            "redirect_url": f"{base_url}/tools?oauth_error=server_error"
         }
     except HTTPException as e:
         mark_request_failure(request, e, reason="auth_failed", include_error_text=False)
@@ -3167,6 +3286,8 @@ async def list_toolset_oauth_configs(
                 inheritance_flag="toolsets",
             )
             configs_from_resolver = True
+        except (SecretUnavailable, ConfigStoreUnavailable):
+            raise
         except Exception as e:
             error_class.log_failure(logger, "toolset.route.failed", e, op="resolve_inherited_oauth_configs")
             configs = await _get_oauth_configs_for_type(toolset_type, config_service)
@@ -3219,7 +3340,7 @@ async def update_toolset_oauth_config(
     user_id = user_context["user_id"]
 
     body_data = await request.body()
-    body = json_object(body_data)
+    body = _parse_request_json(body_data)
 
     cfg = await _get_oauth_config_by_id(toolset_type, oauth_config_id, org_id, config_service)
     if not cfg:
@@ -3313,9 +3434,11 @@ async def delete_toolset_oauth_config(
     # Remove from the list
     path = _get_toolset_oauth_config_path(toolset_type)
     try:
-        all_configs = await _get_oauth_configs_for_type(toolset_type, config_service, raise_on_error=True)
-        updated_configs = [c for c in all_configs if c.get("_id") != oauth_config_id]
-        await _save_config(config_service, path, updated_configs)
+        await config_service.update_config(
+            path, lambda current: [c for c in _as_list(current) if c.get("_id") != oauth_config_id], default=[]
+        )
+    except (SecretUnavailable, ConfigConflict, ConfigStoreUnavailable):
+        raise
     except Exception as e:
         raise HTTPException(status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail="Failed to delete OAuth configuration.") from e
 
@@ -3554,14 +3677,7 @@ async def _build_toolsets_list_response(
             "supportedAuthTypes": meta.get("supported_auth_types", []) if meta else [],
             "documentationLinks": doc_links,
             "toolCount": len(meta.get("tools", [])) if meta else 0,
-            "tools": [
-                {
-                    "name": t.get("name", ""),
-                    "fullName": f"{toolset_type}.{t.get('name', '')}",
-                    "description": t.get("description", ""),
-                }
-                for t in (meta.get("tools", []) if meta else [])
-            ],
+            "tools": [_tool_row(toolset_type, t) for t in (meta.get("tools", []) if meta else [])],
             "isConfigured": True,
             "isAuthenticated": is_authenticated,
             # WP-64: why a sign-in is no longer there and since when (the harness withdrew one its vendor rejected),
@@ -3651,14 +3767,7 @@ async def _build_toolsets_list_response(
                 "supportedAuthTypes": supported_auth_types,
                 "documentationLinks": syn_doc_links,
                 "toolCount": len(raw_tools),
-                "tools": [
-                    {
-                        "name": t.get("name", ""),
-                        "fullName": f"{toolset_type}.{t.get('name', '')}",
-                        "description": t.get("description", ""),
-                    }
-                    for t in raw_tools
-                ],
+                "tools": [_tool_row(toolset_type, t) for t in raw_tools],
                 "isConfigured": False,
                 "isAuthenticated": False,
                 "isFromRegistry": True,
@@ -3778,16 +3887,74 @@ async def _require_agent_edit_access(
             detail=f"Per-agent {feature_name} credentials only apply to service account agents. "
                    f"For regular agents, configure credentials in {settings_path}.",
         )
-    if agent_credentials_admin_only():
-        # Everyone who uses the agent acts with these credentials, so no single editor may choose them.
-        config_service = getattr(request.app.state, "config_service", None)
-        user_id = _get_user_context(request)["user_id"]
-        if config_service is None or not await _check_user_is_admin(user_id, request, config_service):
-            raise HTTPException(
-                status_code=HttpStatusCode.FORBIDDEN.value,
-                detail=f"Only an organization admin can manage {feature_name} credentials for a service account agent.",
-            )
+    # Everyone who uses the agent acts with these credentials, so no single editor may choose them. A role that
+    # cannot be read raises (503): an outage never lets the change through.
+    if agent_credentials_admin_only() and not await credential_setter_is_admin(request):
+        raise HTTPException(
+            status_code=HttpStatusCode.FORBIDDEN.value,
+            detail=f"Only an organization admin can manage {feature_name} credentials for a service account agent.",
+        )
     return agent
+
+
+_SETTER_IS_ADMIN = "agent_credential_setter_is_admin"
+
+
+async def credential_setter_is_admin(
+    request: Request, check: Callable[[str, Request, ConfigurationService], Awaitable[bool]] | None = None,
+) -> bool:
+    """Whether the caller saving a service account agent's credential administers the org: the live role, read
+    once per request. Stored on the credential as ``setByAdmin``, so a record says who set it, not which build
+    saved it. A role that cannot be read raises (``check_user_is_admin``). ``check`` is the calling route
+    module's own admin check."""
+    known = getattr(request.state, _SETTER_IS_ADMIN, None)
+    if isinstance(known, bool):
+        return known
+    config_service = getattr(request.app.state, "config_service", None)
+    if config_service is None:
+        return False
+    is_admin = bool(await (check or _check_user_is_admin)(_get_user_context(request)["user_id"], request, config_service))
+    setattr(request.state, _SETTER_IS_ADMIN, is_admin)
+    return is_admin
+
+
+async def retire_tool_confirmation(config_service: ConfigurationService, agent_key: str, *, by_admin: bool) -> None:
+    """A service account agent's toolset credential is about to change: unless an org admin sets the new one,
+    its tool confirmation goes, since the admin confirmed what the old account could list. Removing a credential
+    always retires it. Run before the change, so a mark that cannot be dropped (503) leaves the credential as it
+    was. A route that sets a credential runs it again once the credential is written, so a confirmation recorded
+    between the two does not leave the agent off the admin's waiting list. Neither run is what keeps such a
+    confirmation from covering the new account: the record's new ``credentialVersion`` does, which the gate checks
+    against the record the run uses."""
+    if by_admin:
+        return
+    try:
+        await agent_tool_confirmation.forget(config_service, current_org_id(), agent_key)
+    except Exception as e:
+        raise HTTPException(
+            status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value, detail=action_failed("change this agent's credentials"),
+        ) from e
+
+
+async def retire_stale_tool_confirmation(
+    config_service: ConfigurationService, agent_key: str, instance_id: str, version: str, *, by_admin: bool,
+) -> None:
+    """The second retirement, once a sign-in's credential is written: drops a confirmation recorded since the first
+    one unless it already covers this credential version, so an admin's confirmation of the new account survives.
+    The credential is stored by then and the gate checks its version, so a failure here is logged, not answered as a
+    failed sign-in."""
+    if by_admin:
+        return
+    org_id = current_org_id()
+    try:
+        await agent_tool_confirmation.forget_unless_it_admits(
+            config_service, org_id, agent_key, instance_id, agent_tool_confirmation.CredentialAccount(version, False),
+        )
+    except Exception as e:
+        error_class.log_failure(
+            logger, "toolset.route.failed", e, op="retire_tool_confirmation", agent_key=agent_key,
+            include_error_text=False,
+        )
 
 
 @router.get("/agents/{agent_key}", dependencies=[Depends(require_scopes(OAuthScopes.AGENT_READ))])
@@ -3848,6 +4015,154 @@ async def get_agent_toolsets(
     )
 
 
+def _tool_row(toolset_type: str, tool: dict[str, Any]) -> dict[str, Any]:
+    """A tool as the toolset lists show it. Its tags go with it: the agent builder reads the ``people`` class
+    from them to leave listing tools out when a whole toolset is dropped on a service account agent."""
+    tags: list[dict[str, str]] = []
+    for tag in tool.get("tags") or []:
+        key = tag.get("key") if isinstance(tag, dict) else getattr(tag, "key", None)
+        value = tag.get("value") if isinstance(tag, dict) else getattr(tag, "value", None)
+        if isinstance(key, str) and isinstance(value, str):
+            tags.append({"key": key, "value": value})
+    return {
+        "name": tool.get("name", ""),
+        "fullName": f"{toolset_type}.{tool.get('name', '')}",
+        "description": tool.get("description", ""),
+        "tags": tags,
+    }
+
+
+# Bounds the per-agent reads of the admin's waiting list, so a large org does not flood the stores.
+_CONFIRMATION_CHECKS_AT_ONCE = 8
+
+
+def _agent_tool_confirmation_answer(
+    agent: dict[str, Any], confirmation: dict[str, Any] | None, *, credentials_covered: bool = True,
+) -> dict[str, Any]:
+    service_agent = bool(agent.get("isServiceAccount", False))
+    return {
+        "serviceAccount": service_agent,
+        # Only a service agent's tools run with a shared credential; any other agent has nothing to confirm.
+        # A confirmation covers the tools selected when it was given, with the credentials held then; a tool this
+        # agent added since, or a credential someone who is not an admin set since, is unconfirmed.
+        "confirmed": (not service_agent) or (
+            credentials_covered and agent_tool_confirmation.covers(confirmation, agent.get("toolsets"))
+        ),
+        "confirmedAt": (confirmation or {}).get("confirmedAt"),
+        "adminOnly": agent_credentials_admin_only(),
+    }
+
+
+@router.get("/agents/{agent_key}/tool-confirmation", dependencies=[Depends(require_scopes(OAuthScopes.AGENT_READ))])
+async def get_agent_tool_confirmation(agent_key: str, request: Request) -> dict[str, Any]:
+    """Whether an org admin has confirmed a service account agent's tools. Until then its tools that list
+    people, members, groups, sharees, roles or access requests are held. A failed read is a 503."""
+    agent = await _resolve_agent_with_permission(agent_key, request)
+    config_service = request.app.state.config_service
+    try:
+        confirmation = (
+            await agent_tool_confirmation.read_confirmation(config_service, current_org_id(), agent_key)
+            if agent.get("isServiceAccount") else None
+        )
+        credentials_covered = confirmation is None or await agent_tool_confirmation.covers_stored_credentials(
+            config_service, current_org_id(), agent_key, confirmation, agent.get("toolsets"),
+        )
+    except Exception as e:
+        raise HTTPException(
+            status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value, detail=action_failed("read this agent's confirmation"),
+        ) from e
+    return _agent_tool_confirmation_answer(agent, confirmation, credentials_covered=credentials_covered)
+
+
+@router.post("/agents/{agent_key}/tool-confirmation", dependencies=[Depends(require_scopes(OAuthScopes.AGENT_WRITE))])
+async def confirm_agent_tools(agent_key: str, request: Request) -> dict[str, Any]:
+    """An org admin confirms a service account agent's tools: its tools that list people run from then on with
+    the agent's credentials, for everyone who uses it. The caller's live role decides; a role that cannot be read
+    is a 503, never a confirmation."""
+    agent = await _resolve_agent_with_permission(agent_key, request)
+    if not agent.get("isServiceAccount", False):
+        raise HTTPException(
+            status_code=HttpStatusCode.BAD_REQUEST.value,
+            detail="Only a service account agent's tools need an admin's confirmation.",
+        )
+    if not await credential_setter_is_admin(request):
+        raise HTTPException(
+            status_code=HttpStatusCode.FORBIDDEN.value,
+            detail="Only an organization admin can confirm a service account agent's tools.",
+        )
+    user_context = _get_user_context(request)
+    try:
+        confirmation = await agent_tool_confirmation.confirm(
+            request.app.state.config_service, current_org_id(), agent_key, user_context["user_id"],
+            toolsets=agent.get("toolsets"), reason="confirm",
+        )
+    except Exception as e:
+        raise HTTPException(
+            status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value, detail=action_failed("confirm this agent's tools"),
+        ) from e
+    return _agent_tool_confirmation_answer(agent, confirmation)
+
+
+@router.get("/agents-awaiting-confirmation", dependencies=[Depends(require_scopes(OAuthScopes.AGENT_READ))])
+async def list_agents_awaiting_confirmation(request: Request) -> dict[str, Any]:
+    """For an org admin: the service account agents whose tools no admin has confirmed yet."""
+    if not await credential_setter_is_admin(request):
+        raise HTTPException(
+            status_code=HttpStatusCode.FORBIDDEN.value,
+            detail="Only an organization admin can list the agents waiting for confirmation.",
+        )
+    user_context = _get_user_context(request)
+    org_id = current_org_id()
+    graph_provider = _get_graph_provider(request)
+    try:
+        user = await get_user_or_503(graph_provider, user_context["user_id"])
+        user_key = (user or {}).get("_key") or (user or {}).get("id")
+        if not user_key:
+            raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="User not found.")
+        agents = await graph_provider.get_all_agents(user_key, org_id, raise_on_error=True)
+        rows = agents.get("agents", []) if isinstance(agents, dict) else agents or []
+        service_agents = {
+            key: agent for agent in rows
+            if isinstance(agent, dict) and agent.get("isServiceAccount")
+            and (key := str(agent.get("_key") or agent.get("id") or ""))
+        }
+        config_service = request.app.state.config_service
+        with_confirmation = await agent_tool_confirmation.confirmed_agent_keys(config_service, org_id)
+        limit = asyncio.Semaphore(_CONFIRMATION_CHECKS_AT_ONCE)
+
+        async def covered(key: str) -> bool:
+            # A confirmation covers the tools selected when it was given: one that predates a tool added since
+            # (an editor's change, or an admin's change whose confirmation was not saved) leaves the agent waiting.
+            async with limit:
+                confirmation = await agent_tool_confirmation.read_confirmation(config_service, org_id, key)
+                if confirmation is None:
+                    return False
+                agent = await get_agent_or_503(graph_provider, key, org_id)
+                if agent is None:
+                    return True
+                # And the credentials held then: one someone who is not an admin set since leaves it waiting, as the
+                # gate holds its listing tools.
+                return agent_tool_confirmation.covers(
+                    confirmation, agent.get("toolsets"),
+                ) and await agent_tool_confirmation.covers_stored_credentials(
+                    config_service, org_id, key, confirmation, agent.get("toolsets"),
+                )
+
+        checked = [key for key in service_agents if key in with_confirmation]
+        done = {key for key, ok in zip(checked, await asyncio.gather(*(covered(k) for k in checked))) if ok}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(
+            status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value, detail=action_failed("list the agents waiting"),
+        ) from e
+    waiting = [
+        {"agentKey": key, "name": agent.get("name") or ""}
+        for key, agent in service_agents.items() if key not in done
+    ]
+    return {"agents": waiting}
+
+
 @router.post("/agents/{agent_key}/instances/{instance_id}/authenticate", dependencies=[Depends(require_scopes(OAuthScopes.AGENT_WRITE))])
 @inject
 async def authenticate_agent_toolset(
@@ -3877,7 +4192,7 @@ async def authenticate_agent_toolset(
         )
 
     body_data = await request.body()
-    body = json_object(body_data)
+    body = _parse_request_json(body_data)
     auth = body.get("auth", {})
 
     if not auth:
@@ -3896,6 +4211,8 @@ async def authenticate_agent_toolset(
     ):
         raise InvalidAuthConfigError("username and password are required for BASIC_AUTH auth type")
 
+    setter_is_admin = await credential_setter_is_admin(request)
+    await retire_tool_confirmation(config_service, agent_key, by_admin=setter_is_admin)
     now = get_epoch_timestamp_in_ms()
     agent_auth = {
         "isAuthenticated": True,
@@ -3906,14 +4223,17 @@ async def authenticate_agent_toolset(
         "credentials": {},
         "updatedAt": now,
         "agentKey": agent_key,
-        # Set through the admin-only guard: an agent's users act with credentials an admin chose.
-        "setByAdmin": agent_credentials_admin_only(),
+        "setByAdmin": setter_is_admin,
+        agent_tool_confirmation.CREDENTIAL_VERSION: agent_tool_confirmation.new_credential_version(),
     }
 
     try:
         await _save_auth_record(config_service, org_id, instance_id, agent_key, agent_auth, user_id=user_context["user_id"])
+    except (SecretUnavailable, ConfigConflict, ConfigStoreUnavailable):
+        raise
     except Exception as e:
         raise HTTPException(status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail="Failed to save agent credentials.") from e
+    await retire_tool_confirmation(config_service, agent_key, by_admin=setter_is_admin)
 
     return {"status": "success", "message": "Agent toolset authenticated successfully.", "isAuthenticated": True}
 
@@ -3930,7 +4250,7 @@ async def update_agent_toolset_credentials(
     await _require_agent_edit_access(agent_key, request)
 
     body_data = await request.body()
-    body = json_object(body_data)
+    body = _parse_request_json(body_data)
     auth = body.get("auth", {})
 
     if not auth:
@@ -3943,30 +4263,37 @@ async def update_agent_toolset_credentials(
 
     org_id = current_org_id()
     records = legacy_records(config_service)
-    try:
-        existing_auth = await records.load("toolset", org_id, instance_id, agent_key, raise_on_error=True)
+    setter_is_admin = await credential_setter_is_admin(request)
+    await retire_tool_confirmation(config_service, agent_key, by_admin=setter_is_admin)
+
+    def apply(existing_auth: Any) -> Any:  # noqa: ANN401
         if not existing_auth or not isinstance(existing_auth, dict):
             raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="No existing credentials found for this instance. Please authenticate first.")
-
         # GET /agents/{agent_key}/toolsets lists the saved values masked, and the edit form sends the mask back.
+        new_auth = auth
         if any(is_redacted_placeholder(v) for v in auth.values()):
-            auth = _keep_stored_secrets(
+            new_auth = _keep_stored_secrets(
                 auth,
                 existing_auth.get("auth"),
                 _declared_destination_fields(request, instance.get("toolsetType", ""), instance.get("authType", "")),
                 _declared_field_defaults(request, instance.get("toolsetType", ""), instance.get("authType", "")),
             )
-        existing_auth["auth"] = auth
-        existing_auth["updatedAt"] = get_epoch_timestamp_in_ms()
-        existing_auth["agentKey"] = agent_key  # track which agent these creds belong to
-        existing_auth["setByAdmin"] = agent_credentials_admin_only()
-        await _save_auth_record(
-            config_service, org_id, instance_id, agent_key, existing_auth, user_id=_get_user_context(request)["user_id"]
+        # agentKey tracks which agent these creds belong to
+        return {
+            **existing_auth, "auth": new_auth, "updatedAt": get_epoch_timestamp_in_ms(), "agentKey": agent_key,
+            "setByAdmin": setter_is_admin,
+            agent_tool_confirmation.CREDENTIAL_VERSION: agent_tool_confirmation.new_credential_version(),
+        }
+
+    try:
+        await records.update(
+            "toolset", org_id, instance_id, agent_key, apply, user_id=_get_user_context(request)["user_id"]
         )
-    except HTTPException:
+    except (HTTPException, SecretUnavailable, ConfigConflict):
         raise
     except Exception as e:
         raise HTTPException(status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail="Failed to update agent credentials.") from e
+    await retire_tool_confirmation(config_service, agent_key, by_admin=setter_is_admin)
 
     return {"status": "success", "message": "Agent credentials updated successfully."}
 
@@ -3994,6 +4321,7 @@ async def remove_agent_toolset_credentials(
     except Exception as e:
         error_class.log_failure(logger, "toolset.route.failed", e, op="cancel_refresh")
 
+    await retire_tool_confirmation(config_service, agent_key, by_admin=False)
     await _remove_credentials(
         config_service, instance_id, agent_key, _get_user_context(request)["user_id"], "Failed to remove agent credentials.",
     )
@@ -4033,6 +4361,7 @@ async def reauthenticate_agent_toolset(
     except Exception as e:
         error_class.log_failure(logger, "toolset.route.failed", e, op="cancel_refresh")
 
+    await retire_tool_confirmation(config_service, agent_key, by_admin=False)
     await _remove_credentials(
         config_service, instance_id, agent_key, _get_user_context(request)["user_id"], "Failed to clear agent credentials.",
     )

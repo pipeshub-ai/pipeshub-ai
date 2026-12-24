@@ -22,6 +22,7 @@ MUTATORS = frozenset({"append", "add", "update", "setdefault", "extend", "insert
 # Reviewed: what the attribute holds is configuration, not data of a call.
 EXEMPT: dict[str, str] = {
     "LangChainTransport._bound_by_tools": "the model bound per tool-name set; built per request, holds no content",
+    "SpendCallbacksTransport._tools": "the tool schemas converted per tool-name set, as _bound_by_tools; holds no content",
 }
 
 

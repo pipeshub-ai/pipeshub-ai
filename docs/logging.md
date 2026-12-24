@@ -1,7 +1,8 @@
 # Logging
 
 Goal: from the logs alone, tell **what** happened, **why**, and **with whom**. This page is the contract every logging change
-follows. The Python side is `backend/python/app/utils/logger.py`; Node mirrors the line shape and field names.
+follows. The Python side is `backend/python/app/utils/logger.py`; Node mirrors the line shape and field names, except
+the order of the fields after ` | ` (see "Text" below).
 
 ## Configuration (Python)
 
@@ -11,6 +12,10 @@ follows. The Python side is `backend/python/app/utils/logger.py`; Node mirrors t
 | `LOG_LEVELS` | `name=LEVEL,name=LEVEL` | empty | Per-logger levels, applied last. Any logger can be named, `root` included. `LOG_LEVELS=app.services.graph_db=DEBUG,aiokafka=WARNING`. `LOG_LEVELS=root=DEBUG` opens third-party debug output on purpose. |
 | `LOG_FORMAT` | `text`, `json` | `text` | Both runtimes: Node reads it at start-up (`Logger.applyEnv`) with the same line shape. |
 | `DB_SLOW_QUERY_MS` | milliseconds, `0` = off | `500` | A database client call (ArangoDB, Neo4j) or Postgres statement that succeeds after at least this long writes `db.query.slow` at WARNING. An unusable value means `500`. |
+| `DB_SLOW_QUERY_LEVEL` | `INFO`, `WARNING` | unset | The level of every `db.query.slow` record. Unset: WARNING for the graph and Postgres clients, INFO for the vector store's. Set `INFO` once slow calls are counted by statement (`fingerprint`) and no longer read one by one. |
+| `DB_SLOW_QUERY_STATEMENT` | `template`, `off` | `template` | `off` leaves `statement` out of `db.query.slow` and `db.query.failed` and keeps `fingerprint`. |
+| `DB_SLOW_QUERY_PARAMETERS` | `true`, `false` | `false` | `true` adds `parameters`, the bound values of the statement (each cut to 200 characters). They are the deployment's data: leave it off unless a statement cannot be understood without them. |
+| `VECTOR_SLOW_SEARCH_MS`, `VECTOR_SLOW_WRITE_MS` | milliseconds, `0` = off | `1000`, `2000` | A vector store call that takes at least this long writes `db.query.slow`: the first for reads, the second for writes (an upsert is allowed it once per 500 points). |
 
 A bad value never stops a service: an unknown `LOG_LEVEL` (or `notset`) means `info`, a malformed `LOG_LEVELS` entry is skipped,
 an unknown `LOG_FORMAT` means `text`; each logs one warning. Values are read at import and again whenever they change before a
@@ -45,8 +50,10 @@ Text (default):
 ```
 
 The `[req:…]` part appears only while a request, message or job context is bound. Fields come after ` | ` as `key=value`,
-separated by single spaces, in the order they were passed. A field whose value is `None` is left out. A traceback follows on
-the next lines.
+separated by single spaces: first the line's own fields in the order they were passed, then the bound context (org, user,
+topic, message and record ids), so a reader, and an alert preview cut at a few hundred characters, sees what happened first.
+That order is Python's; Node still prints the bound identity first. A field whose value is `None` is left out. A traceback
+follows on the next lines.
 
 JSON (`LOG_FORMAT=json`): one object per line.
 
@@ -329,6 +336,9 @@ the auth middleware bound.
   is still cancelled before it reads.
 - Node writes the same event and fields (`HttpAccess`, `access-log.middleware.ts`). Node also logs the error on its own
   `http.request.error` line; Python logs it on this one.
+- Node: `http.request.error` has `error_message`, the error's message on one line, redacted and cut at 160 characters, so
+  the first line says why (a Slack preview shows little more). It is the one free-text field in Node's ` | k=v` suffix; the
+  full error stays in `metadata.error` in text format, and in the top-level `error` field with `LOG_FORMAT=json`.
 - Node: a request a route's schema refuses (`ValidationMiddleware`: the zod schema, the array/key/depth guard, the
   stack-overflow net, and a value a schema callback can't read, which gets a fixed message and no field) writes no line
   of its own. `http.request.error` (WARNING, `bad_request`) names each issue in
@@ -351,6 +361,11 @@ the auth middleware bound.
 - Node: a 401 for a credential the request submitted (a sign-in code, a password, a CAPTCHA, an identity-provider token) that
   is wrong, expired or already used is a `WrongCredentialError`, logged `error_class=bad_request`; the request's own session or
   token refused stays `auth_expired`. `status=401 error_class=bad_request` on `http.request.end` selects credential guessing.
+- Node: a 401 `auth_expired` for a request that sent neither `Authorization`, `x-session-token` nor the SAML sign-in
+  handoff cookie (an anonymous caller, such as the probe an MCP client sends before it starts OAuth) writes its
+  `http.request.error` at INFO, with the same class. A token, session or handoff cookie that was sent and refused stays
+  WARNING, and so does a refusal an audit event names (a sign-in step sent without its session, a scoped link with no
+  token).
 - `connector.route.failed` (`log_failure`, no text), `op=rollback`: a connector create (`connectors/api/router.py`) that fails
   after its instance write takes back its config and then the instance (an OAuth app it created or updated is left as it is).
   `step` is the one it could not undo, `config` or `instance` (also when the instance's own org edge was not written), with
@@ -359,10 +374,13 @@ the auth middleware bound.
   instance is missing from the connector list but still holds its name: `DELETE /api/v1/connectors/<connector_id>` with the
   logged id starts its removal. The request's failure is on its own line.
   The same event, without `step`, is a connector or OAuth app route's catch-all (`op=create`, `auth_config`, `filters_sync`,
-  `config`, `rename`, `toggle`, `oauth_app_create`, `oauth_app_update`, `oauth_app_delete`, with `connector_id` or
-  `connector_type`/`config_id`): `unavailable` (or `timeout` for a store that timed out) at WARNING for a store outage, and
+  `config`, `rename`, `toggle`, `toggle_handoff`, `toggle_unhide`, `oauth_app_create`, `oauth_app_update`, `oauth_app_delete`, with `connector_id` or
+  `connector_type`/`config_id`; `download_link`, the record download link, with `record_id`): `unavailable` (or `timeout` for a store that timed out) at WARNING for a store outage, and
   the request answers 503, except an `op=config` save that signs the connector out or tried to write an OAuth app, which answers
-  500 (a retry would skip the sign-out); `internal` at ERROR for a bug; never the store's error text.
+  500 (a retry would skip the sign-out); `internal` at ERROR for a bug; never the store's error text. `op=toggle_handoff`: a turn on whose `appEnabled` was published but whose record of it (`handedOffSeq`) could not be written. The same request still clears the off markers and answers success when that lands; when the clear fails too (`op=toggle_unhide` follows), a retried on cannot tell it from one still being published, so it answers 500 even for a store outage, and turning the connector off and on again shows the records. `op=toggle_unhide`: a turn on whose `appEnabled` was published and recorded but whose off markers could not be cleared, so the connector syncs with its records still hidden; it answers 503 with `Retry-After` when the store could not answer and 500 otherwise, and turning the connector on again clears them (a retried on clears only after a recorded handoff of the connector's last toggle, so one that lands while another on is still publishing leaves the markers; an off whose publish failed and was reverted keeps the handoff of the on it restores).
+- `storage.download_link.refused` (WARNING, `BlobStorage.get_download_url`): storage would not sign a named S3/Azure link for
+  the record download link, so the download falls back to the stream. Fields `org_id`, `document_id` and storage's `status`;
+  never the URL or a token. A file gone from storage (404) is not logged here: the link route answers 404.
 
 ## Connector sync runs
 
@@ -374,7 +392,7 @@ consumer's or the boot job's OrgContext. So every line of a run, the connector's
 | Event | Level | Fields |
 | --- | --- | --- |
 | `sync_run.start` | INFO | `sync_type` (`full`, `incremental`) |
-| `sync_run.end` | INFO; WARNING for `partial` or a lost lease; a failure at its class's level | `sync_type`, `duration_ms`, `outcome`, `reason`, `full_sync_cut_short=true` when the next sync runs in full, the run's counts and `backoff_wait_ms` (below); on failure the `log_failure` fields |
+| `sync_run.end` | INFO; WARNING for `partial`, for `parts_failed` or a lost lease; a failure at its class's level, except an incomplete sync (below) | `sync_type`, `duration_ms`, `outcome`, `reason`, `full_sync_cut_short=true` when the next sync runs in full, the run's counts and `backoff_wait_ms` (below); on failure the `log_failure` fields |
 | `sync_run.refused` | INFO | `reason` (the admission) |
 | `sync_run.superseded` | WARNING | `outcome=failure`: the run's heartbeat found the connector no longer its own (another run started, or another process marked this one failed after it showed no progress for the stale window). The run stops and writes no status |
 | `sync_run.start_failed` | the failure's level | the `log_failure` fields |
@@ -384,6 +402,19 @@ consumer's or the boot job's OrgContext. So every line of a run, the connector's
 `skipped` with `reason=<code>` (the connector declined, e.g. `DESKTOP_OFFLINE`); `failure` with `error_class=cancelled` and
 `reason` = `requested`, `shutdown`, `cancelled` or `lease_lost` for a stop; `failure` with the exception's class otherwise. A
 failed run's exception is logged once there; `SyncTaskManager` then logs it at DEBUG (`task.failed`).
+A run that went on past parts of the source it could not read fails with the class of what it skipped: the source's
+(a Graph 403 is `forbidden`; a part given only a reason, such as "unreadable", takes the class of the error behind it
+when the call site passes it, and is `unavailable` when the call site says the source's answer failed or came back cut),
+or `internal` once a part failed in our own code or was given a reason with neither. Only
+`internal` is an ERROR. SharePoint's `SyncHealth` does this.
+The line for one skipped part (a folder, a user, an item) is written with `log_skipped_part` (`log_skipped_failure` for an event line): a WARNING, or an ERROR with
+its stack when the cause is a bug in our own code. The run's `sync_run.end` counts them in `parts_failed`, and is a WARNING
+when there are any, so a connector that skips the same part on every run shows it there.
+A connector's own "incomplete" error (a type whose name contains `Incomplete`, such as `IncompleteSyncError`), when it
+did not stamp a class and its class would otherwise be an ERROR, is a WARNING until the third failed run in a row
+(`MAIL_AFTER_FAILED_SYNCS`, when the owner is mailed), then an ERROR. If the count cannot be read, it is an ERROR. One
+whose class is already below ERROR (an unstamped timeout, say) keeps that level however many runs fail. `task.failed`
+for the same exception is DEBUG at either level.
 
 Counts on `sync_run.end`, each left out when 0. Unlike `agent_turn.end`, which prints its zero counts, a sync line stays
 short: a count that is absent is 0.
@@ -467,12 +498,20 @@ carries them: the handler's own, and the ack, retry or dead-letter decision. Bef
 
 | Event | Level | Fields |
 | --- | --- | --- |
-| `message.end` | INFO for `success` and `skipped`; WARNING when the message will be retried; ERROR when it is dead-lettered (acknowledged or committed and dropped: nothing else records it); a retried `internal` or `misconfigured` failure is ERROR; a cancelled delivery INFO | `outcome`, `disposition` (`ack`, `retry`, `dead_letter`), `reason`, `code`, `attempt`, `duration_ms`, `size_bytes`; when an exception ended it, `error_class` and `error_type`, and `error_message` except for an unparseable message or a failure the handler already logged |
+| `message.end` | INFO for `success` and `skipped`; WARNING when the message will be retried; ERROR when it is dead-lettered (acknowledged or committed and dropped: nothing else records it), whatever the class: a retried failure is a WARNING until the last attempt fails; a cancelled delivery INFO | `outcome`, `disposition` (`ack`, `retry`, `dead_letter`), `reason`, `code`, `attempt`, `duration_ms`, `size_bytes`; when an exception ended it, `error_class` and `error_type`, and `error_message` except for an unparseable message or a failure the handler already logged |
 
-- Exactly one `message.end` per delivery, written after the broker call (XACK, commit, seek) that carries out the decision. A
-  delivery that ends any other way (an error in the ack, a stop mid-handler) is `failure` with `disposition=retry`: the entry stays
-  pending, the offset is read again. A redelivery is a new delivery with its own line. One exception: a stop in the short
-  window after the XACK or commit, while the retry count is cleared, also says `retry` for a message already settled.
+- A consume loop (Kafka, Redis Streams and its broadcast reader, PostgreSQL) that fails outside a delivery (a read, a drain,
+  a claim, the broker or store down) sleeps briefly and reads again. Each
+  failure is `consumer.loop_failed` at WARNING with `consecutive` and `retry_in_s`, and every 30th in a row (half a minute
+  of a broker that stays down) is ERROR; a pause of 10 s without a failure starts the count again
+  (`message_log.LoopFailures`). A loop that ends on an error writes `consumer.loop_stopped` at ERROR. An entry the Redis
+  indexing loop could not start stays pending and is recovered later: `consumer.message_failed` at WARNING.
+- Exactly one `message.end` per delivery, written after the broker call (XACK, commit, seek) that carries out the decision,
+  except a dead-letter: Kafka writes it before the commit (a failed commit counts as settled there), Redis Streams right after
+  the XACK and before the retry count is cleared, so a stop while settling never leaves a dropped message without its ERROR.
+  A delivery that ends any other way (an error in the ack, a stop mid-handler) is `failure` with `disposition=retry`: the entry
+  stays pending, the offset is read again. A redelivery is a new delivery with its own line. One exception: a stop in the short
+  window after an ack's XACK or commit, while the retry count is cleared, also says `retry` for a message already settled.
 - `attempt` is the number of this delivery: 1 for a new message; after failures, the failure count with a retry tracker, or Redis's
   delivery count (`times_delivered`) without one.
 - Kafka with no retry tracker commits a failed message: `disposition=dead_letter`. Redis with none leaves it pending: `retry`.
@@ -481,8 +520,13 @@ carries them: the handler's own, and the ack, retry or dead-letter decision. Bef
   message), `envelope_rejected` with `code` (`bad_signature`, `stale`, `malformed`, `org_mismatch`, `no_key`, …),
   `attempts_exhausted` (dead-lettered before running again), `no_handler`, `cancelled`. A rejected envelope is ERROR with no stack:
   most codes are our own configuration (a key rotation, a backlog older than the age limit), and each drops every message on the topic.
-- A handler logs its own failure once (`entity_event.failed`, `entity_event.step_failed` with `step`, `message.handler_failed`,
-  `ai_config.refresh_failed`) and raises; `message.end` does not repeat its text. A handler returns true when done or when the
+- A handler logs its own failure once (`entity_event.failed`, `message.handler_failed`, `ai_config.refresh_failed`, and
+  `entity_event.step_failed` with `step` for a step whose failure the handler raises and a redelivery redoes) at WARNING,
+  as the message will be read again; `message.end` does not repeat its text, except on the dead-letter line, which is the ERROR and carries it. A
+  step the handler logs and gets past (the message is acknowledged, as `send_sync_event` is under `appEnabled`), or that a
+  redelivery cannot finish (`erase_skill_author`: the records go before the files), keeps its class's level: no later line
+  records it. PostgreSQL's `message.handler_failed` keeps its
+  class's level on the last attempt and for a failure that is never retried. A handler returns true when done or when the
   message is not for it (skipped at DEBUG), false only to ask for it again, and raises on failure, so the consumer's classifier
   decides: a terminal error (4xx, validation, `NonRetryableError` for a malformed message) is dead-lettered on its first delivery,
   a transient one is retried. The sync handler's connector build (an init event, or the lazy init that start, resync and
@@ -497,6 +541,28 @@ carries them: the handler's own, and the ack, retry or dead-letter decision. Bef
   delivery ends, not when that work does. The connector link passes started by `userAdded` run as an org job instead
   (`ctx_kind=job ctx_source=job:connector_link`), with only `connector_id`.
 
+### Node consumers, stores and reconnects
+
+- **Redis Streams.** A delivery that fails stays pending, so `Error processing Redis stream message` (a new entry, `attempt=1`)
+  and `Error recovering pending message` (a claimed one, `attempt` its delivery count) are WARNING, with `stream` and `entryId`.
+  The give-up is the one ERROR: `Set aside a message after its last delivery failed`, after `maxDeliveries` (3). The broadcast
+  subscriber's `Error processing Redis stream message` stays ERROR: it passes the message, and no other process gets that copy.
+  A pending entry the stream's retention trimmed before it was handled (XAUTOCLAIM reports it deleted) is lost: one ERROR
+  `Pending messages were trimmed before they were handled` per claim, with `stream`, `group` and `count`. XPENDING and XACK
+  failures each add up on their own (a successful read, or the other command, says nothing about them): one ERROR
+  `Redis stream acknowledgements keep failing`, with `group`, `command` and `down_ms`, once one has failed for 30 seconds.
+- **Kafka.** `Error processing message` is WARNING when the offset is left uncommitted, so the message comes again (a frozen or
+  absent store, whatever the commit mode, or a handler failure under manual commit), and ERROR when it is skipped (an
+  unreadable or refused message, or any other failure under auto-commit). It has `topic`, `partition` and `offset`. KafkaJS retries a message with no give-up, so a partition
+  stuck on failures for 30 seconds writes one ERROR, with `stuck_ms`; a message that gets through on the partition ends it.
+- **Something that retries by itself** (the Redis client's reconnects, the Redis Streams read and broadcast loops and their
+  XAUTOCLAIM, and the Mongo,
+  Kafka and Redis Streams health checks) is WARNING on each failure, and one ERROR once it has been failing for 30 seconds
+  (`OUTAGE_ERROR_AFTER_MS`, about as long as a Python consume loop takes to escalate), with `down_ms`. A success ends the
+  outage; the next one alerts again (`libs/utils/outage-level.ts`). The Redis client's `ready` event ends its outage at once;
+  when no `ready` came, 30 seconds without a failure also ends it. The checks and loops see each success, so a check run only
+  every 30 seconds or more still adds its failures up to one outage.
+
 ## Indexing
 
 The indexing consumers (Redis Streams and Kafka, `app/services/messaging/*/indexing_consumer.py`, and the PostgreSQL broker's
@@ -507,7 +573,7 @@ or the one minted for an envelope without one), binds its org and notes `record_
 
 | Event | Level | Fields |
 | --- | --- | --- |
-| `index.end` | see below | `outcome` (`success`, `skipped`, `failure`), `disposition` (`ack`, `retry`, `dead_letter`), `reason`, `attempt`, `tier`, `duration_ms`, `record_id`, `event_type`; timings `wait_slot_ms`, `held_ms`, `pre_parse_ms`, `parse_wait_ms`, `parse_ms`, `post_parse_ms`, `stages` (busy time per step, largest first, steps under 50 ms left out), `slow_steps`, graph totals (when the record made a graph call) `graph_calls`, `graph_ms`, `graph_server_ms`, `graph_pool_ms`, `graph_loop_late_ms`, `graph_client_ms`, `record_reads` (milliseconds to 0.01; `GRAPH_CALL_METRICS=off` omits them); what was learned on the way: `extension`, `mime_type` (as the file-type registry knows them, else `unknown`: never the text of a name or a MIME parameter), `size_bytes`, `blocks`, `chunks`, `failed_batches`, `page` (an OCR page), `block_group` (the block group a failure was in), `duplicate_of` (the shared virtual record id; absent while the twin is still being indexed), `timeout_s`, `phase` (`enrichment`, `after_indexing_complete`), `code` (a hand-back's type), `pool` (the slot a parse-slot wait ran out on), and for a stage job `stage`, `job`, `stage_outcome` (`completed`, `retry`, `paused`, `failed`), `stage_attempt` and, for a superseded run, `owner_attempt` (the attempt that owns the state now), and for a state a newer release owns, `foreign_status` (the status it wrote); for an exception, the `log_failure` fields and `cause_type` |
+| `index.end` | see below | `outcome` (`success`, `skipped`, `failure`), `disposition` (`ack`, `retry`, `dead_letter`), `reason`, `attempt`, `tier`, `duration_ms`, `record_id`, `event_type`; timings `wait_slot_ms`, `held_ms`, `pre_parse_ms`, `parse_wait_ms`, `parse_ms`, `post_parse_ms`, `stages` (busy time per step, largest first, steps under 50 ms left out), `slow_steps`, graph totals (when the record made a graph call) `graph_calls`, `graph_ms`, `graph_server_ms`, `graph_pool_ms`, `graph_loop_late_ms`, `graph_client_ms`, `record_reads` (milliseconds to 0.01; `GRAPH_CALL_METRICS=off` omits them); what was learned on the way: `extension`, `mime_type` (as the file-type registry knows them, else `unknown`: never the text of a name or a MIME parameter), `size_bytes`, `blocks`, `chunks`, `failed_batches`, `page` (an OCR page), `block_group` (the block group a failure was in), `duplicate_of` (the shared virtual record id; absent while the twin is still being indexed), `timeout_s`, `phase` (`enrichment`, `after_indexing_complete`), `code` (a hand-back's type), `late_seconds` (the message's age when it ran past the envelope's signature age: it had only waited in the broker, was opened in time before, or shadow mode let it run, see `docs/org-context.md`), `pool` (the slot a parse-slot wait ran out on), and for a stage job `stage`, `job`, `stage_outcome` (`completed`, `retry`, `paused`, `failed`), `stage_attempt` and, for a superseded run, `owner_attempt` (the attempt that owns the state now), and for a state a newer release owns, `foreign_status` (the status it wrote); for an exception, the `log_failure` fields and `cause_type` |
 
 Levels and outcome:
 - `ack`: `success`, or `skipped` when the handler noted a skip (`reason`: `duplicate`, `already_indexed`, `replayed` (an exact
@@ -523,7 +589,7 @@ Levels and outcome:
 - Put back in line until its source's rate limit resets (a content fetch answered 429 with `Retry-After`): `skipped`, `ack`,
   `reason=rate_limited`, INFO; DEBUG for a record of a connector its source paused, which is not fetched at all (the pause itself
   is one INFO line when it starts, and one with the count once the worker next sees it has ended).
-- A failure that will be retried: `failure`, `retry`, at WARNING, or ERROR for `internal`/`misconfigured`.
+- A failure that will be retried: `failure`, `retry`, at WARNING whatever its class. The dead-letter line is the ERROR.
 - Dead-lettered: `reason=terminal` (the content: a corrupt, password-protected or unsupported file) at the class's level, WARNING for
   a user's file; `attempts_exhausted`, `backstop` (handed back too many times) and `unfinished_attempts` (a crash loop) are ERROR:
   a human reindexes the record. Kafka with no retry tracker commits the failure: `dead_letter`, `reason=no_retry_tracker`.
@@ -603,6 +669,7 @@ Other lines on the path, each once:
 | `index.task_failed` | per class | a processing task ended with an exception nobody handled; DEBUG for one already written (by `index.end`, `index.requeue_failed` or `index.commit_failed`) |
 | `stage.abandon_failed` | WARNING | a dead-lettered stage job could not be marked FAILED (no text when it quotes content) |
 | `stage.follow_up_failed` | WARNING | a failed stage's follow-up hook (releasing queued copies) could not run |
+| `stage.force_answer_failed` | WARNING | a forced stage run ended, but the note that its request is answered could not be written: another copy of its job may run the stage again |
 | `stage.run_failed` | WARNING | a stage failed after another worker took its job over (`reason=superseded`): the failure's only trace |
 
 On Redis and Kafka, deliveries that end before the timeline opens write no `index.end`: an unparseable message (a WARNING, the
@@ -610,8 +677,36 @@ sink's `Discarded an unparseable message` ERROR, and on Kafka also `Dead-lettere
 entry that is no longer ours, a record already claimed in this process (DEBUG). PostgreSQL opens the timeline before it decodes the
 message, so an unparseable message there is one `index.end` (`dead_letter`, `reason=unparseable`); the sink's line is DEBUG.
 
-Known limitation: failures raised inside `blob_storage.py`, the parsers and `docling_processor` can still log their own lines
-before `index.end` (P6b). docling's own loggers can print the file name.
+`blob_storage.py`, the Excel parser, the parse pool and VLM OCR are on that list too: they raise without logging, and log only on a
+branch that carries on (a retry attempt, a fallback, a `None` for a caller that can do without). The guard reads both `except`
+blocks and `if` branches, so a status check that logs the answer and then raises it is caught too. A storage answer's body is
+carried on the raised error (`StorageRequestRejectedError.detail`) or written at DEBUG, never logged at ERROR before the raise.
+Still written before the raise, as the parse pool's own events at INFO and WARNING, not the record's: a worker replaced for its
+memory or time limit (INFO), and one that died or used up its CPU time (WARNING). VLM OCR notes a document none of whose pages it
+could read at INFO. Known limitation: the other parsers and `docling_processor` can still log their own lines before `index.end`.
+docling's own loggers can print the file name.
+
+The background passes below write their failure through `log_failure`, at its class's level: an outage of the graph, the vector
+store or storage is a WARNING on each pass, our own bug an ERROR with its stack. Other background loops keep their own lines.
+The connector sweeps write one line per failed org (`connector_sweep.org_failed`, bound to the org, no text); the tick's own
+line is then DEBUG, as it is raised from that org's error.
+
+| Event | Level | When |
+| --- | --- | --- |
+| `named_entity_sweep.pass_failed`, `named_entity_completion.pass_failed`, `entity_index_rebuild.tick_failed`, `vector_membership_backfill.tick_failed`, `property_projection_sweep.pass_failed`, `code_edge_reconcile.sweep_failed`, `connector_sweep.tick_failed` (`sweep`), `connector_sweep.org_failed` (`sweep`), `janitor.tick_failed` (`janitor_task`), `janitor.batch_failed` (`janitor_task`, `consecutive`; it resumes from its cursor after a backoff), `record_title.flush_failed` | its class's | a pass failed; the next one runs as planned (no text: a driver's message can carry a host, a query or content) |
+| `index.abandoned_release_failed` | its class's | a copy this run no longer needs could not be released; its mapping row stays for the orphan sweep (no text) |
+| `membership.repair_request_failed` | its class's | a connector walk could not be asked for after a membership write failed; the stale marker is redone anyway (no text) |
+| `blob.metadata_read_failed` | its class's | reconciliation metadata could not be read, and the caller goes on without it (no text: it can carry the signed URL) |
+| `excel.header_generation_failed` | its class's; a refused model key ERROR once per org and hour (`model_key_level`) | generic column names stand in for the table's headers (`fallback`, `columns`; no text: the prompt holds cell values) |
+
+A record a repair gave up on is one WARNING, not an alert: it is healed when the record is next indexed.
+`points_repair.given_up` (still no vector points after its re-index; reported once per content revision, remembered with the
+repair's state so a restart does not report it again, and kept in the process until that state write lands; the marker is
+kept as long as the record's revision is among the last 5,000 the repair tried (`TRIED_CAP`), so a record dropped from
+that list and later found without points again is reported again), and
+`giving up on record` from `named_entity_completion`, `named_entity_persist_retry` and `duplicate_reconcile`. A points repair
+pass that newly gives up on `POINTS_REPAIR_ALERT_GIVEN_UP` (20) records or more writes one ERROR,
+`points_repair.given_up_surge` (org and count): that is a loss of vector data, not one record's content.
 
 ## Agent loop events (Python)
 
@@ -635,7 +730,20 @@ One chat turn is reconstructable from these lines; each carries the bound `org_i
 - `llm_calls` and the token totals sum the request's usage ledger: every model call through the request's transports plus tool-made
   calls that report usage (grep generation, entity linking). Failed calls report no usage, so `llm_calls` need not equal the number
   of `llm_call.end` lines.
-- A provider 401/403 on a model call is `misconfigured` (the deployment's key was refused), not `auth_expired`.
+- A provider 401/403 on a model call is `misconfigured` (the key was refused), not `auth_expired`. In SaaS the key is mostly the
+  customer's own, so every `log_failure` line whose exception chain holds a provider's refusal of the key (an OpenAI- or
+  Anthropic-style 401/403, LiteLLM's included, or the agent transport's `TransportError` 401/403) and that passes no
+  `level` is ERROR the first time for the org within an hour and WARNING after (`error_class.model_key_level`), whichever
+  call site writes it: `llm_call.failed`, `structured_llm.failed`, the parser, OCR, extraction and search lines alike. That is
+  one alert per org and hour in each process (the gate is `log_once`'s, process-local; each service worker and replica keeps
+  its own), which still catches a key of ours. A `misconfigured` failure that is not a model key (a refused service token)
+  keeps its ERROR every time.
+- A model failure the transport named without an HTTP status takes the class its status would have given
+  (`llm_error_class`): a content filter, a context that does not fit, or a model that cannot take tools `bad_request`; a
+  used-up balance (`insufficient_quota`) `rate_limited`; a model the endpoint does not have `not_found`. Each is WARNING:
+  the customer's model or account, which only the workspace admin can change. A used-up balance is not sent again within the
+  call, although it answers 429: waiting a few seconds never refills it. The caller still gets the outage it got before, so
+  indexing pauses the record without spending an attempt (one WARNING per pause) and finishes it once the balance is topped up.
 - `duration_ms` on a bridge's `agent_turn.end` counts from the bridge start; on a route exit (agent route) it counts from the request.
 
 ## Tool calls and MCP (Python)
@@ -773,6 +881,7 @@ are not written: the handler above logs it once. An answer that does not fit the
 | Event | Level | Fields |
 |---|---|---|
 | `structured_llm.failed` | `log_failure` policy; a reply that does not fit the schema `bad_request` | `schema`, `attempt` (0 = the first call, n = reflection n) |
+| `All N reflection attempts for <schema> failed` | WARNING | the summary after the reflections: each attempt's own `structured_llm.failed` line carries its class's level, and most callers fall back. The first reply's parse failure is a WARNING naming the schema and the error's type, never its text (it quotes the reply) |
 | `llm_stream.failed` | `log_failure` policy | the no-tools chat answer; the SSE error event is still sent |
 | `table_summary.failed` | `log_failure` policy | `parser` (`csv`, `excel`); a plain summary is used |
 | `document_extraction.failed` | `log_failure` policy; a failure with no cause: `bad_request` (no usable answer) or `unavailable` (open circuit) | `record_id` |
@@ -787,7 +896,7 @@ are not written: the handler above logs it once. An answer that does not fit the
 | `search.failed` | `log_failure` policy | the search's catch-all (a refused query embedding lands here) |
 | `parse.drain_answered` | WARNING for a parse cut at the deadline, INFO for one refused because the service was already stopping | the parsing service answered `/api/v1/parse` with the marked 503 (`X-Parsing-Draining: 1`, code `PARSE_DRAINING`) because it is stopping; `outcome` (`drained`, `refused_while_stopping`), `answer_seconds` (`PARSING_DRAIN_ANSWER_SECONDS`, on a cut parse). The indexing service sends the file again once and spends no attempt for it |
 | `parse.failed` | `log_failure` policy | `provider`, `parse_ms`; the parsing service's catch-all. An error VLM OCR already logged (no page read) keeps this line at its level, without a second stack |
-| `parse.refused_memory` | WARNING for `full` (at most one per 30 s), ERROR for `never_fits` (at most one per 10 min; throttled apart from the warning, so a warning never hides the terminal error) | `reason` (`full`, `never_fits`, or `make_way` for a request that gives way to one that has waited longer), `footprint_bytes` or `limit_bytes`, `min_limit_bytes`; the parsing service's memory guard refused a parse (429 or terminal 422). No file name, content or org id |
+| `parse.refused_memory` | WARNING for `full` (at most one per 30 s), ERROR for `never_fits` (at most one per 10 min; throttled apart from the warning, so a warning never hides the terminal error) | `reason` (`full`, `never_fits`, `host_short` when only the host's memory shortfall keeps a quiet pod from holding it, or `make_way` for a request that gives way to one that has waited longer), `footprint_bytes` or `limit_bytes`, `min_limit_bytes`; the parsing service's memory guard refused a parse (429 or terminal 422). No file name, content or org id |
 | `parse.would_refuse_memory` | WARNING, at most one per 30 s | `reason`, `footprint_bytes`; the guard in `observe` mode would have refused |
 | `parse.memory_persistently_full` | ERROR, once per 10 min | `limit_bytes`, `used_bytes`, `price_bytes`; nothing runs and a measured price has been refused for 5 minutes on a pod that a fresh one of this size would hold: the file is admitted and `/health` carries `persistently_full` |
 | `parse.memory_reclaim_slow` | WARNING, at most one per 30 s | `seconds`; the guard's reclaim of idle workers did not finish in time under the admission lock: the decision went on as if nothing was given back, so a pod that runs nothing answers 429 (no admission alone, no declined fallback) until a reclaim finishes (the slow reclaim is not cancelled; the next decision waits for that same one, since a new one would find the stopped worker's handle gone and return at once) |
@@ -800,7 +909,10 @@ are not written: the handler above logs it once. An answer that does not fit the
 | `docling.parse_failed` | `log_failure` policy, no text; WARNING with `reason=abandoned` for a conversion that failed after its caller left | the Docling service's `/parse-pdf` catch-all. No record name and no error text: Docling's errors quote the file and the document. A lane wait answered 429 is not a failure line |
 | `docling.health_check_failed` | `log_failure` policy | `DoclingService.health_check` raised (docling_main's `/health` then answers unhealthy) |
 | `docling.start_failed` | `log_failure` policy, with the masked text | DoclingService could not start (docling_main's lifespan); uvicorn then prints its own startup-failure traceback and the process exits |
-| `title_lookup.failed` | `log_failure` policy | the lookup of records by name beside a search (route and knowledge-graph tool); the search answers without it |
+| `title_lookup.failed` | `log_failure` policy (`EntitySearchTimedOut` is `timeout`, a WARNING) | the lookup of records by name beside a search (route and knowledge-graph tool); the search answers without it |
+| `search.records_gone` | WARNING | `records`; the vector store matched records the graph no longer has (deleted since they were indexed) |
+| `search.vector_db_empty` | INFO | nothing is indexed yet for the org; the answer tells the user |
+| `assistant_agent.part_unread` | `log_failure` policy | `part` (`toolsets`, `mcp_servers`, `knowledge_bases`, `connectors`, `knowledge`); the assistant agent is built without that part |
 
 ## Credential refresh
 
@@ -815,7 +927,7 @@ refresh of one credential reads the same everywhere:
 | `credential_refresh.check_failed` | the failure's level; DEBUG when the attempt's `end` already logged it | as a failed `end` |
 | `credential_refresh.strike` | INFO | `strike` (`2/3`), `counted` (false: the rejected token was already rotated; MCP adds `reason`: `rotated`, `within_window`, `not_saved`), the cause's `error_class` and `oauth_error` |
 | `credential_refresh.deauthenticated` | WARNING | `reason` (`refresh_token_invalid`; MCP also `oauth_client_rejected`), `strikes`, `app_disabled_event` (connectors: `sent`, `direct_write`) |
-| `credential_refresh.not_scheduled`, `.deauthenticate_failed`, `.app_disabled_event_failed` | WARNING, ERROR, by class | `reason` / failure fields; `deauthenticate_failed` has `reason=not_updated` when the write changed nothing, `not_found` when the record is gone; MCP adds `strike` |
+| `credential_refresh.not_scheduled`, `.deauthenticate_failed`, `.app_disabled_event_failed`, `.revoked_mark_failed` | WARNING, ERROR, by class | `reason` / failure fields; `deauthenticate_failed` has `reason=not_updated` when the write changed nothing, `not_found` when the record is gone, and is a WARNING with `outcome=skipped reason=signed_in_again` when a sign-in replaced the rejected credential before the switch-off (the strike was for the old token), or `reason=mark_removed` when the revoked mark was removed between the strike's mark and its switch-off (a sign-in, or a take-back); a refused switch-off sends no `appDisabled` and tells no one; with the bus down, the direct `isActive` write is also made under the mark, and a refused one logs `reason=mark_removed` and tells no one; a switch-off whose process stopped after its statement and before its publish (signed out under the mark, still on) is finished by the next refresh scan, which logs `credential_refresh.deauthenticated` with `reason=unfinished_switch_off` and tells the owner; `revoked_mark_failed` has two causes: when writing the strike's mark fails, the connector is left signed in, so the next refresh scan strikes again; when taking back the strike's own mark fails (a sign-in had replaced the rejected credential, also `deauthenticate_failed` `reason=signed_in_again`), no strike follows and a refresh never clears a mark, so each refresh scan of that process retries the take-back, only while the stored mark is still the one it wrote, and stops once a later strike switches the connector off under the mark (the take-back is refused once the connector is switched off, in any process); a restart before one succeeds leaves the mark, and with `recordsWhenOff=hide` the records hide a day after it until a sign-in or a connection test clears it; MCP adds `strike` |
 | `credential_refresh.skipped` | WARNING | `outcome=skipped`, `reason` (`lock_wait_timeout`: another refresh of the same credential holds its lock) |
 | `oauth_token.field_ignored` | WARNING, at most once an hour per process | `field` (`refresh_token_expires_in`): a value that is not a number of seconds was dropped to none. Nothing reads it, so the token still works |
 
@@ -866,8 +978,8 @@ which every Postgres graph provider runs through) write one record per call that
 
 | Event | Level | Fields |
 | --- | --- | --- |
-| `db.query.failed` | `level_for(error_class)`: WARNING, except `internal` and `misconfigured` (ERROR), and DEBUG for a code the caller declared expected with `db_query_log.expecting` (claiming an existing stage state: unique-constraint violation) | `backend` (`arango`, `neo4j`, `postgres`), `op` (the client method, or `fetch`/`execute`/... and `begin`, `prologue`, `check_alive`, `commit`, `copy`, `rollback_to` on Postgres), `site` (Postgres `/* pipeshub:<site> */` tag), `caller`, `code` (ArangoDB errorNum, Neo4j code, SQLSTATE), `status` (ArangoDB HTTP status), `error_class`, `error_type`, `duration_ms`, `outcome`; Neo4j memory limit adds `bulk`, `size`; Postgres adds `db_request_id` |
-| `db.query.slow` | WARNING | `backend`, `op`, `site`, `caller`, `duration_ms`, `threshold_ms`; Postgres `db_request_id` |
+| `db.query.failed` | `level_for(error_class)`: WARNING, except `internal` and `misconfigured` (ERROR), and DEBUG for a code the caller declared expected with `db_query_log.expecting` (claiming an existing stage state: unique-constraint violation; Neo4j's wait for the replacement indexes at start, `_await_indexes_online`: a failed procedure call, an index still populating) | `backend` (`arango`, `neo4j`, `postgres`), `op` (the client method, or `fetch`/`execute`/... and `begin`, `prologue`, `check_alive`, `commit`, `copy`, `rollback_to` on Postgres), `site` (Postgres `/* pipeshub:<site> */` tag), `caller`, `code` (ArangoDB errorNum, Neo4j code, SQLSTATE), `status` (ArangoDB HTTP status), `error_class`, `error_type`, `duration_ms`, `outcome`; Neo4j memory limit adds `bulk`, `size`; Postgres adds `db_request_id` |
+| `db.query.slow` | WARNING, or `DB_SLOW_QUERY_LEVEL` | `backend`, `db_system` (the store as every slow record names it: `neo4j`, `arangodb`, `postgresql`, `qdrant`), `op`, `site`, `caller`, `duration_ms`, `threshold_ms`; Postgres `db_request_id`; Neo4j `server_ms` and the statement fields below |
 | `db.query.retry` | WARNING | `backend=neo4j`, `op`, `reason=connection_lost`, `error_type` |
 | `db.connect.failed`, `db.disconnect.failed`, `db.schema.failed`, `db.edge.failed` | `log_failure` | `backend`, `op` (schema or edge) |
 | `db.schema.read_timed_out`, `db.schema.no_time_left` | WARNING | `collection`, `timeout_s`: an ArangoDB schema update whose live-schema read did not finish within its timeout, or left no time for the write; no write was sent |
@@ -875,6 +987,28 @@ which every Postgres graph provider runs through) write one record per call that
 | `graph.provider.failed` | `log_failure` with `include_error_text=False`; DEBUG for Neo4j's edition read (`op=_supports_existence_constraints`: an edition that cannot be read is tried as Enterprise) | `op` (the provider method that answered its default instead of raising), and the id fields its old message named (`connector_id`, `record_id`, `agent_id`, `kb_id`, `collection`); `service_type` on ArangoDB `update_user_sync_state` |
 | `graph.provider.duplicates_removed` | WARNING | `op=ensure_pipeline_schema`, `removed` (stage states removed so their unique constraint could be created) |
 
+- **A graph record names its statement, never a value.** `fingerprint` is sixteen hex characters of the SHA-256 of the
+  statement's template and `statement` is the template, cut to 2000 characters: the Cypher as the code wrote it, `$name`
+  parameters as written, every quoted string and number replaced by `?`, a bracketed list of them by `[?..]`, white space
+  single (`db_query_log.statement_template`). One statement has one fingerprint whatever it was run with, in every service, so
+  slow calls are counted by statement. With them: `rows` (returned), `query_type` (`r`, `w`, `rw`, `s`), `database`,
+  `available_ms` (the server's time to the first row: planning and the work before it); after a retry inside the call they
+  are those of the run the server spent longest on. `server_ms`
+  against `duration_ms` tells a heavy statement from a wait for a pooled connection or the event loop. `db.query.failed`
+  carries `fingerprint` and `statement` too, and so does an ArangoDB record (its AQL, `@name` bind variables as written). Comments are left out of the template, a name in backticks is kept as written, and
+  only the first 20,000 characters of a statement are read (a quote still open there takes the rest with it). It is a text rule, not a parser: a value the code writes into
+  a label or property name is not a literal and stays. `DB_SLOW_QUERY_STATEMENT=off` keeps the fingerprint
+  alone; `DB_SLOW_QUERY_PARAMETERS=true` adds the bound values as `parameters` and is off by default. Neo4j Community
+  writes no query log and has no metrics endpoint, so this record is the statement-level view of it: lock wait, CPU,
+  page hits and the plan are not in it, and are read with `PROFILE` when a statement is analysed.
+- **A slow vector store call writes the same record.** `app/services/vector_db/slow_log.py`, from the traffic lanes
+  (`traffic.py`), for every governed call whose duration says something about the store (not index builds): `backend` and
+  `db_system` are the provider (`qdrant`), `op` the provider method, `collection`, `caller`, `duration_ms` (the store call,
+  without the wait for a lane permit), `loop_held_ms`, `threshold_ms`, `outcome` (`success`, `failure`, `cancelled`), and
+  `statement`: the op and the fields its filter names, such as `scroll scroll_filter=must(metadata.orgId)
+  should(connectorIds[])` (`[]` marks a field matched against a list), with its `fingerprint`. Flags and sizes are
+  `arg_<name>`: `arg_limit`, `arg_with_payload`, `arg_points` (how many points an upsert carried), `arg_requests` (searches
+  in a batch). No filter value, id, payload or vector is written. INFO unless `DB_SLOW_QUERY_LEVEL` says otherwise.
 - **A graph provider that re-raises writes nothing.** A Neo4j, ArangoDB or PostgreSQL provider method whose handler re-raises
   (as is, or `raise … from e`) has no log line of its own: `db.query.failed` (with `caller`, the provider method) and the handler
   that catches the exception are the record of that failure. A Neo4j knowledge-hub listing that ran out of transaction memory
@@ -896,7 +1030,9 @@ which every Postgres graph provider runs through) write one record per call that
   split cannot decide writes `kh.browse.shadow_skipped` (INFO, `reason=split_undecided`).
 
 - **One record per call, outside the client's own retries.** A write conflict the ArangoDB or Neo4j client retries and wins
-  writes nothing; one it gives up on writes one record. Retries above the client (`KernelDB.run`, the KB push, a provider
+  writes nothing; one it gives up on writes one record. A Neo4j leader election (`NotALeader`,
+  `ForbiddenOnReadOnlyDatabase`: the member refused the statement before running it) is `unavailable`, like a lost
+  connection. Retries above the client (`KernelDB.run`, the KB push, a provider
   transaction its owner re-runs) write one record per lost attempt. `duration_ms` is the whole client call, including the
   client's own back-off and every cursor page; a Postgres record is one statement.
 - **An operation record that uses its class's level.** Unlike `mcp.connect.end` and `llm_call.end`, which stay below ERROR and
@@ -931,11 +1067,14 @@ which every Postgres graph provider runs through) write one record per call that
   Neo4j transaction timeouts and Postgres 57014/55P03 are `timeout`; Postgres 22xxx, 54xxx, 23502 and 23514, and Neo4j data
   exceptions (GQL status 22xxx), are `bad_request` (a value or a size a caller handles), even when our own parameter caused them.
 - **`caller` and `[file:line]`** are the first frame past the client and the provider forwarders (`db_query_log.FORWARDERS`: the
-  app-lock head, the write-conflict retry loops, `execute_query`): a provider method such as `batch_create_edges`, never
-  `_run_under_app_lock`, or the service code that called `execute_query`. The per-statement graph metrics use the same name, so a
+  app-lock head, the write-conflict retry loops, the knowledge hub's `_kh_query` and the wrappers under it, `execute_query`): a
+  provider method such as `batch_create_edges`, never `_run_under_app_lock`, or the service code that called `execute_query`. A
+  knowledge-hub statement whose plan this process has not made yet is planned (`EXPLAIN`) in a task of its own, with `caller=unknown` unless its
+  context carries a caller. The per-statement graph metrics use the same name, so a
   wait for the app lock has no name of its own: it shows in the server time of the method that took it. In a Postgres provider
   transaction the statement runs in another task, so `_Txn.run` finds the caller while its stack is live and hands it over; the
-  unit's own `begin` and `prologue` there have `caller=unknown`.
+  unit's own `begin` and `prologue` there have `caller=unknown`. The planning of a Knowledge Hub listing statement on Neo4j is
+  a task too, and `_kh_run` hands its caller over the same way.
 
 ## Search access reads (Python)
 
@@ -957,6 +1096,7 @@ is always text-hidden, so an `exc_info` record of it prints each exception as `T
 | `container_search.verification_unavailable` | marks the attempt degraded | `vrid_count` |
 | `search.notice_gate_failed`, `search.demo_setting_failed`, `demo_data.list_failed`, `record_open.demo_setting_failed` | no access notices / excludes no demo connector / opens the record by id (a record route) | the `log_failure` fields |
 | `search.batch_fetch_failed` | fetches the records one by one | `collection` (`files`, `mails`) |
+| `search.record_storage_unavailable` (ERROR) | leaves that record out (storage could not say whether its stored text exists: unknown, not gone) and sets `searchIncomplete` and `searchDegraded` | the `log_failure` fields, `record_id` |
 | `search.diversity_read_failed`, `search.connector_types_unreadable` | keeps the plain result / searches every collection | the `log_failure` fields |
 | `search.location_access_failed`, `search.location_failed` | shows an App-only Location when permitted and available; otherwise omits it | the `log_failure` fields |
 
@@ -973,8 +1113,8 @@ access line has `client_ip` and the same `request_id`.
 | `auth.sign_in` | `success`, `partial` (a step passed, more required), `failure` | `unknown_user`, `bad_password`, `no_password`, `bad_otp`, `no_otp`, `otp_expired`, `otp_already_used`, `locked`, `account_disabled`, `service_account`, `account_changed`, `method_not_allowed`, `captcha_failed`, `no_session`, `session_expired`, `sso_token_invalid`, `sso_token_expired`, `sso_wrong_tenant`, `sso_no_email`, `sso_email_mismatch`, `no_account`, `account_removed` | yes |
 | `auth.account.lock` | `success`, `reason=too_many_attempts` | | `password`, `otp` |
 | `auth.account.unlock` | `success`, `reason=block_expired` or `admin`; `target` = the account | | |
-| `auth.otp.send` | `success`, `failure` | `unknown_user`, `locked` | `otp` |
-| `auth.password_reset.request` | `success`, `failure` | `unknown_user`, `captcha_failed` | |
+| `auth.otp.send` | `success`, `failure` | `unknown_user`, `locked`, `account_disabled` | `otp` |
+| `auth.password_reset.request` | `success`, `failure` | `unknown_user`, `captcha_failed`, `account_disabled` | |
 | `auth.password_setup.request` | `success` | | |
 | `auth.password_reset.complete` | `success`, `failure` | `no_token`, `token_invalid`, `token_expired`, `link_used`, `locked`, `unknown_user` | |
 | `auth.password.change` | `success`, `failure` | `bad_current_password`, `captcha_failed`, `locked` | |
@@ -1108,6 +1248,7 @@ Node cannot tell personal from org-wide, and `actor` says who.
 | `config.connector.update` | `PUT /:connectorId/name` | `rename` | the connector |
 | `config.connector.update` | `POST /:connectorId/toggle` | `sync_enable`, `sync_disable`, `agent_enable`, `agent_disable`; `toggle` when the request flips the current state (no `enabled`), which Node does not know | the connector |
 | `config.connector.update` | `PATCH /:connectorId/permissions/filter` | `permission_filter` | the connector |
+| `config.connector.update` | `PUT /:connectorId/records-when-off` | `records_when_off` | the connector |
 | `config.connector.delete` | `DELETE /:connectorId` | | the connector |
 | `config.connector_oauth_app.create` | `POST /api/v1/oauth/:connectorType` | | the new OAuth app's id, from the service's answer |
 | `config.connector_oauth_app.update` | `PUT /api/v1/oauth/:connectorType/:configId` | | the OAuth app |
@@ -1267,7 +1408,7 @@ run. Each says why it failed on the request's lines:
   A saved change whose reload event the broker refused is the ERROR `broker.event.publish_failed`, marks the access line
   `unavailable`, and ends the stream with `AI_MODE_PUBLISH_FAILED`.
 - **The OAuth provider** (`/oauth2/token`, `/device_authorization`, `/revoke`, `/introspect`, `/register`, the `/authorize`
-  redirect, and the OIDC bearer check) answers in RFC 6749 shape (`modules/oauth_provider/utils/oauth-failure.ts`). A refusal (an OAuth
+  redirect, the OIDC bearer check, and `/userinfo`) answers in RFC 6749 shape (`modules/oauth_provider/utils/oauth-failure.ts`). A refusal (an OAuth
   error, or a deliberate `BadRequestError`, `NotFoundError`, `UnauthorizedError` or `ForbiddenError`) keeps its 4xx and its
   RFC code: a dead, rotated or unknown refresh token is `invalid_grant`. It writes one DEBUG `oauth.request.refused` with
   `code` (a request its schema refuses adds `errors`, each issue's `field` and `code`, never a value), and a wrong
@@ -1275,7 +1416,7 @@ run. Each says why it failed on the request's lines:
   temporarily_unavailable` with Retry-After and the limiter's `Rate limit exceeded` line. Anything else is ours, whatever its status (a
   stored secret that no longer decrypts, a lock timeout's 409, a driver error): one `oauth.request.failed` at
   `levelFor(classifyRequestError(error, 500))` with the error, the access line marked with that class, and the answer
-  `500 server_error` (`/revoke`, `/introspect` and the bearer check: `503 temporarily_unavailable`, so the client keeps
+  `500 server_error` (`/revoke`, `/introspect`, the bearer check and `/userinfo`'s account read: `503 temporarily_unavailable`, so the client keeps
   the token and retries; a `ServiceUnavailableError`, such as an identity being restored, also `503`, with its own sentence; `/authorize`: a
   `server_error` redirect) with a fixed description.
   `server_error` is never a refusal's code. A change that succeeds (an OAuth app, a personal access token, a code or token
@@ -1311,6 +1452,10 @@ outcome is its own event on the upload's stream, not a line; a file's failure is
 
 ## Chat streams (Node)
 
+The other conversation, search-history and agent routes (`es_controller.ts`) write no line of their own for a failure they
+pass on: the error middleware's `http.request.error` is the one failure line, at its class's level, so a 404 the query service
+answered is a WARNING, not an ERROR.
+
 Each enterprise-search chat stream (`streamChat`, `addMessageStream`, `streamAgentConversation`,
 `addMessageStreamToAgentConversation`, the two regenerate routes, and the `*Internal` routes that call them) writes exactly one
 `chat_stream.end` line, from `backend/nodejs/apps/src/modules/enterprise_search/utils/chat-stream-run.ts`. Once the conversation
@@ -1321,7 +1466,7 @@ exists, `conversation_id` (and `agent_id`, the agent key) is bound to the reques
 | --- | --- |
 | `reason` | how the **client** stream ended: `completed`, `cancelled` (Stop), `upstream_error`, `rejected` (our own deliberate 4xx inside the stream, such as regenerating a message that is not the last), `internal_error`, `client_disconnect` (the browser left before the response ended; `outcome`, `error_class` and `code` still say how the detached run ended) |
 | `outcome` | `success`, `failure` or `partial` (a Stop, or the detached-run cap) |
-| `error_class` | `upstream_5xx` for an error the AI service reported in the stream; the error's class otherwise |
+| `error_class` | for an error the AI service reported in the stream, the class of the HTTP status its `code` maps to (`CODE_STATUS` in `chat-stream-run.ts`, the AI service's own table): `bad_request` for a configuration the user must fix (`mcp_server_config_missing`), `rate_limited`, `timeout`, `upstream_5xx` for `server_error` or an unknown code; the error's class otherwise. A failed stream also records its class on the request context (`markRequestFailed`), for a tracing plug-in to end the request's server span in error |
 | `code` | the AI service's error code (`RUN_ERROR.code`, a failure answer's `errorCode`), `unknown_error` when it is not a snake_case token, `no_response` when the stream ended with neither an answer nor an error, `detached_cap` for the cap |
 | `events`, `bytes`, `ttfb_ms` | SSE frames (`\n\n`) and bytes received from the AI service; the handler's start to its first byte (absent when none came) |
 | `duration_ms`, `route` | the handler's start to the end line; the route template |
@@ -1453,7 +1598,12 @@ carry it.
   check's `capability` and `passed`; a passed check is DEBUG, and a failed one WARNING (the admin's settings) with `status` and
   `code` when the failure has them (the vendor's for an S3 call, the HTTP status for the signed GET), never its text. A save
   the check refuses is answered 400 by `createStorageConfig` itself, its message quoting the vendor for the admin's dialog,
-  so it has no `http.request.error` line; the access line is `bad_request`.
+  so it has no `http.request.error` line; the access line is `bad_request`. When the save kept a stored key pair, the
+  message names the failed capabilities only, never the vendor's text.
+- The Azure Blob settings check (`checkAzureBlobAccess`, run when an admin saves Azure Blob settings) writes one WARNING
+  `Azure Blob Storage settings check failed` with `outcome` (`refused` or `unavailable`) and the vendor's `status` and
+  `code`, never its text. `createStorageConfig` answers the save itself, 400 for `refused` and 503 for `unavailable`, with a
+  fixed message, so the WARNING is the failure's one line; the access line is `bad_request` or `unavailable`.
 - A document whose blob moved but whose record did not is ERROR (`moveTree: blob relocated but the record update failed`): it
   needs a human. Ids go in fields (`document_id`, `connector_id`), never in the message.
 - `POST /internal/move-tree` onto its own path (body strings arrive trimmed, so a path ending in a space can equal its
@@ -1519,6 +1669,14 @@ line has `status` (the check's HTTP status), `error_class` and `reason` (`timeou
 services have not written yet is DEBUG (the answer says `pending`). An unexpected failure of the probe goes to the error
 middleware: one `http.request.error` and a 500.
 
+The Node process asks `query`, `connector`, `indexing` and `docling` for their health itself every 30 seconds
+(`watchServiceOutages`; no route has to be called, so it works under Helm with no dashboard open), and writes one ERROR
+`health.service.down` with `service`, `state` and `down_s` when one has not been serving for 5 minutes, the container's
+start period, so a normal start never alerts. It asks the way readiness does (`probeServiceHealth`: no proxy, no redirect,
+no retry), and serving is what readiness counts: a 2xx that says `healthy` or `degraded` (a connector service still syncing). It is the alert for a Python service that is down entirely, whose own lines are
+warnings. One per outage: a serving answer ends it. `embedding`, `parsing` and `extraction` are not watched (embedding may be
+absent, or download its model for minutes).
+
 `GET /api/v1/health/ready` (the Helm readiness probe, for an image that lists `ready-probes`) writes
 `health.ready.service_up` (INFO) once per local service, the first time it answers `healthy` or `degraded` with a 2xx, and
 `health.ready.open` (INFO) once, when the last one has; both carry `waited_ms` (since the route was set up, after the
@@ -1535,6 +1693,18 @@ At start-up the Node services read their broker, cache and database settings fro
 cannot be read or decrypted, the environment's defaults are used, as before, and one WARNING `Stored config unreadable; using
 the environment defaults` names the `path`. An unreadable deployment record is rewritten with the Node-owned keys only, with one
 WARNING. Neither line logs the error's message for a parse failure: it would quote the decrypted value.
+
+## Configuration store and graph transactions (Python)
+
+- A config read that fails writes one `config.read_failed` (`log_failure` with `config_path`, no error text): WARNING when
+  the store could not answer, ERROR otherwise. An encrypted store that answers `None` writes it; with `raise_on_error=True`
+  the store raises without logging and `ConfigurationService.get_config` writes it before raising, so a caller that logs the
+  raised error again with `log_failure` gets DEBUG.
+- A feature-flag read that fails answers the flags' defaults and writes `feature_flags.read_failed` with `flags` and
+  `fallback`: `log_failure`, or, when the store already wrote `config.read_failed` for the same error, a WARNING
+  `log_event` with the class and type and no text.
+- A connector graph transaction that fails is rolled back with one line naming the error's type and store code, never its
+  text: WARNING for a write conflict or an outage (the caller retries or reports it), ERROR for anything else.
 
 ## Redaction
 
@@ -1589,7 +1759,10 @@ none of them. A line about one user's result logged after `gather` passes the id
 
 If an exception's text can quote an email (a driver error, `Email already in use: <address>`), keep its class only: in Python
 pass `include_error_text=False` to `log_failure` (it logs the text by default, and the redactor masks secrets, not emails); in
-Node, drop the address from the thrown message.
+Node, drop the address from the thrown message. A Node refusal whose sentence must name people or things for the reader ("Carol
+isn't in Launch Plan") keeps that sentence as its message and gives the log a fixed one with `withLogMessage(error, text)`
+(`libs/errors/base.error.ts`): the logger prints that text as the error's message, in the stack's first line too, and the
+client is still answered with the message.
 
 **Finding a user's lines (support).** Get the PipesHub id from the admin console (Users, open the user: the profile URL has
 `userId=<id>`) or `GET /api/v1/users?search=<email>` (`_id`), then filter on `user_id=<id>` (requests made by that user) or
@@ -1624,16 +1797,30 @@ with `TS_MODULE=backend/nodejs/apps/node_modules/typescript python3 -m unittest 
   `mcp_server_id`, `toolset_id`, `job`, `template_id`, `workload`, `target_user_id`, `source_user_id`, `duration_ms`, `status`, `error_class`,
   `error_type`, `outcome`, `method`, `route`, `client_ip`, `reason`, `topic`, `message_id`, `event_type`, `disposition`. Node
   audit lines also have `actor`, `target`, `group_id` and `auth_method`. Python also has `ctx_kind`, `ctx_source`, `target_org_id` (the org a cross-org job acted on, outside its bound context), `error_message`
-  and `cause_type`, plus `upstream` (on `service.health_check_failed` and `service.call_failed`) and `operation` (on `service.call_failed`); Node's `error` is an object (`error.message`). Node also has `smtp_code` and `email_template_type` (on `mail.send.end`), `upstream` and `network_code` (on
+  and `cause_type`, plus `upstream` (on `service.health_check_failed` and `service.call_failed`) and `operation` (on `service.call_failed`); Node's `error` is an object (`error.message`), and Node has `error_message` on `http.request.error` only. Node also has `caused_by_request_id` (see below), `smtp_code` and `email_template_type` (on `mail.send.end`), `upstream` and `network_code` (on
   `upstream.call.end`), and `code`, `events`, `bytes`, `ttfb_ms` and `frame` (on `chat_stream.*`). A Node name that is not a
   typed field (`target_user_id` and `admitted` on the connector explain line; `files`, `succeeded` and `failed` on
   `kb.upload.batch.end`) is kept in the JSON `metadata`, not the ` | k=v`
   suffix; `outcome` is a field only as `success`, `failure`, `partial` or `skipped`.
+- **`caused_by_request_id`** (Node only) is the id of the request that scheduled the work, such as a crawl a person set up. The
+  scheduled run keeps its own root in `request_id`, so its lines stay one chain. Searching for this field finds the runs one request
+  caused, with limits: agent schedule firings do not keep the request that created the schedule, and crawl jobs stored before this
+  field existed have no `requestId`, so their runs carry no `caused_by_request_id`.
 - **Fields are scalars**: ids, sizes, counts, enums. Never pass a config, a request, a response or a document as a field.
 - **Log an error once**, at the layer that handles it, with `error_class.log_failure` (see "Failures"). Lower layers raise
   (`raise … from e`), they do not log and re-raise.
 - **Levels**: ERROR = our fault, needs a human. WARNING = degraded, retried, or an upstream 4xx. INFO = lifecycle, about one line
   per unit of work. DEBUG = per item.
+  In a sync, the run's own steps (users, groups, the list of containers) keep their lifecycle lines. A container the run syncs
+  as a whole (a project, a space, a mailbox, a channel, a bucket, a site, one user's drive) gets one INFO line: its finish line
+  with counts where there is one, otherwise its start line. Everything else about a container is DEBUG: an item inside it (a
+  record, file, message, folder, attachment), its start line when it has a finish line, a line for one type or one batch of it,
+  its filters, sync mode, checkpoint or query, what the run removed from it or read again, a container with nothing to do, a
+  container that was removed, and one handled change event. A run step that looks for what is gone keeps its start and finish
+  lines; a second count of the same removals, and a line saying nothing was removed, are DEBUG (`sync_run.end` carries
+  `records_deleted`). Two kinds of line about a container stay INFO because they are rare and explain a run that does more
+  or less than usual: why this run reads the container in full (its branch, path or filter changed, a one-time migration),
+  and that part of it was held back (a listing that did not cover everything, a share of the run that is spent).
 - **Never log** secrets, tokens, request or response bodies, prompts, document content, emails or names. Log ids, sizes, counts and
   enums. Org and user ids are opaque ids and may be logged; the provider can hash or hide them. Emails and names: see "Personal
   data", which CI checks.
@@ -1641,4 +1828,11 @@ with `TS_MODULE=backend/nodejs/apps/node_modules/typescript python3 -m unittest 
   `scripts/log_emoji.py`) fails a pull request that adds an emoji log call to a file under `backend/python/app`; ones already on
   main do not fail, and moving one to another file counts as new. It reads the direct arguments of any method named after a
   level, so `warnings.warn("✅")` counts too.
+- **No blank error text**: `str()` of a timeout and of many other errors is empty, so `f"Fetch failed: {e}"` ends in a colon.
+  A message built by hand writes `error_text(e)` (`app.utils.error_class`): `Type: message`, or the type alone where the
+  message is empty, masked and capped like `error_message`. It leaves the causes out, so it logs no text `{e}` did not. A
+  failure line still uses `log_failure`.
+- `scripts/log_readable.py <file or directory>...`, run from the repository root, removes emoji from log text and rewrites
+  `{e}`, `{str(e)}` and `%s`-argument `e` in log calls to `error_text(e)`; then run `ruff check --select I --fix` on the
+  files it changed.
 - Don't change behaviour to add logging.

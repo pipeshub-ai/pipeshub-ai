@@ -6,15 +6,18 @@ from __future__ import annotations
 import asyncio
 import logging
 from typing import TYPE_CHECKING
+from unittest.mock import patch
 
 import pytest
 
+from app.services.permissions import mode
 from app.services.permissions.generation import (
     ENABLED_KEY,
     current_generation,
-    init_scope_generation,
 )
-from app.services.permissions.mode import ENV_SCOPE_FIELDS
+from app.services.permissions.generation import (
+    init_scope_generation as _init,
+)
 from app.services.permissions.scope_fields import (
     ENV_SCOPE_GENERATION,
     UNAVAILABLE_GENERATION,
@@ -28,7 +31,14 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
 log = logging.getLogger("t")
-ON, OFF = {ENV_SCOPE_FIELDS: "on"}, {}
+#: A process of a release with the fields on, and one of an older release, where they were off unless asked for: both still meet one shared
+#: state during an upgrade or a roll-back.
+ON, OFF = {"fields": "on"}, {}
+
+
+async def init_scope_generation(config: object, logger: logging.Logger, env: dict[str, str]) -> int | None:
+    with patch.object(mode, "SCOPE_FIELDS_ON", env.get("fields") == "on"):
+        return await _init(config, logger, env)  # type: ignore[arg-type]
 
 
 @pytest.fixture(autouse=True)
@@ -100,17 +110,17 @@ async def test_a_process_that_starts_after_another_created_the_generation_but_be
     a = config_service()
     b = another_process(a)
     at_gate, release = asyncio.Event(), asyncio.Event()
-    real_set = a.set_config
+    real_update = a.update_config
 
-    async def gated(key: str, value: object, *args: object, **kwargs: object) -> bool:
-        if key == ENABLED_KEY and value is True:
+    async def gated(key: str, *args: object, **kwargs: object) -> object:
+        if key == ENABLED_KEY:
             at_gate.set()
             await release.wait()
-        return await real_set(key, value, *args, **kwargs)
+        return await real_update(key, *args, **kwargs)  # type: ignore[arg-type]
 
-    a.set_config = gated  # type: ignore[method-assign]
+    a.update_config = gated  # type: ignore[method-assign]
     first = asyncio.create_task(init_scope_generation(a, log, ON))
-    await at_gate.wait()
+    await asyncio.wait_for(at_gate.wait(), 5)
     assert await current_generation(b) == 1 and await b.get_config(ENABLED_KEY, use_cache=False) is not True
     second = await init_scope_generation(b, log, ON)
     release.set()

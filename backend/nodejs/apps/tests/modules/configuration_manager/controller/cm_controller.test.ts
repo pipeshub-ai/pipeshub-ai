@@ -1,3 +1,5 @@
+import { bridgeCas } from '../../../helpers/mock-kv-store'
+import { LEGACY_REENCRYPT_FLAG } from '../../../../src/libs/secrets/updateConfig'
 import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
@@ -8,12 +10,14 @@ import { envGuard } from '../../../helpers/env-guard'
 import * as cmConfig from '../../../../src/modules/configuration_manager/config/config'
 import * as encryptorModule from '../../../../src/libs/encryptor/encryptor'
 import { CONFIG_SECRET_PLACEHOLDER } from '../../../../src/modules/configuration_manager/utils/maskConfigSecrets'
+import { BadRequestError } from '../../../../src/libs/errors/http.errors'
 import { AIServiceCommand, type AICommandOptions } from '../../../../src/libs/commands/ai_service/ai.service.command'
 import type { AIServiceResponse } from '../../../../src/modules/enterprise_search/types/conversation.interfaces'
 import type { AIModelConfiguration } from '../../../../src/modules/configuration_manager/types/ai-models.types'
 import type { AppConfig } from '../../../../src/modules/tokens_manager/config/config'
 import * as generateAuthTokenModule from '../../../../src/modules/auth/utils/generateAuthToken'
 import * as s3HealthCheckModule from '../../../../src/modules/storage/utils/s3-health-check.util'
+import * as azureHealthCheckModule from '../../../../src/modules/storage/utils/azure-health-check.util'
 import * as accessLogModule from '../../../../src/libs/middlewares/access-log.middleware'
 import {
   createStorageConfig,
@@ -26,6 +30,7 @@ import {
   getSlackBotConfigs,
   getInternalSlackBotConfigs,
   createSlackBotConfig,
+  requireSlackBotAgent,
   updateSlackBotConfig,
   deleteSlackBotConfig,
   setPlatformSettings,
@@ -44,10 +49,6 @@ import {
   setFrontendUrl,
   getConnectorPublicUrl,
   setConnectorPublicUrl,
-  toggleMetricsCollection,
-  getMetricsCollection,
-  setMetricsCollectionPushInterval,
-  setMetricsCollectionRemoteServer,
   getAIModelsConfig,
   getAIModelsProviders,
   getWebSearchProviders,
@@ -90,17 +91,41 @@ import {
   updateModelRoles,
   getAIModelProviderSchema,
 } from '../../../../src/modules/configuration_manager/controller/cm_controller'
+import {
+  AZURE_ACCOUNT_KEY_NOT_STORED_MESSAGE,
+  AZURE_CREDENTIAL_KEPT_ONLY_FOR_SAME_CONTAINER_MESSAGE,
+  AZURE_KEY_KEPT_ONLY_FOR_SAME_ENDPOINT_MESSAGE,
+  S3_DESTINATION_FIELDS,
+  S3_KEYS_KEPT_ONLY_FOR_SAME_BUCKET_MESSAGE,
+  S3_KEYS_NOT_STORED_MESSAGE,
+  S3_SECRET_NOT_STORED_MESSAGE,
+  STORAGE_PLACEHOLDER_NOT_A_VALUE_MESSAGE,
+} from '../../../../src/modules/configuration_manager/utils/storageSettings'
+import { AZURE_CHECK_FAILED_MESSAGE, AZURE_CHECK_UNAVAILABLE_MESSAGE } from '../../../../src/modules/storage/utils/azure-health-check.util'
+import { s3ConfigSchema } from '../../../../src/modules/configuration_manager/validator/validators'
+import { SESSION_ONLY_MESSAGE } from '../../../../src/libs/middlewares/require-session-auth.middleware'
+// The Data Collection handlers live in the usage telemetry plug-in.
+import {
+  toggleMetricsCollection,
+  getMetricsCollection,
+  setMetricsCollectionPushInterval,
+  setMetricsCollectionRemoteServer,
+} from '../../../../src/plugins/telemetry/settings/controller'
 import { AGENT_HARNESS_LABS_FLAGS } from '../../../../src/modules/configuration_manager/constants/constants'
 import { Org } from '../../../../src/modules/user_management/schema/org.schema'
 import { testControlPlane } from '../../control-plane/support/in-memory'
 import { startFakeSmtpServer, FakeSmtpServer } from '../../../helpers/fake-smtp-server'
 import * as smtpTransportModule from '../../../../src/modules/mail/utils/smtp-transport'
 import { Logger } from '../../../../src/libs/services/logger.service'
+import { useTelemetryPlugin } from '../../../helpers/telemetry-plugin'
+import { loadPlugins, resetPlugins } from '../../../../src/libs/plugins'
+import { onPlatformEvent } from '../../../../src/libs/platform-events'
 import { inRequestOrg } from '../../../helpers/request-org-context'
-import { TelemetryService } from '../../../../src/libs/services/telemetry/telemetry.service'
-import { metricsBackend } from '../../../../src/libs/services/telemetry/metrics-backend'
-import { eventBuffer, recordEvent } from '../../../../src/libs/services/telemetry/event-buffer'
-import * as telemetryFlag from '../../../../src/libs/services/telemetry/flag'
+import telemetryPlugin from '../../../../src/plugins/telemetry'
+import { TelemetryService } from '../../../../src/plugins/telemetry-push/telemetry.service'
+import { metricsBackend } from '../../../../src/plugins/telemetry/metrics-backend'
+import { eventBuffer, recordEvent } from '../../../../src/plugins/telemetry/event-buffer'
+import * as telemetryFlag from '../../../../src/plugins/telemetry/flag'
 import { COLLECTION_NEEDS_CONSENT } from '../../../../src/edition'
 import axios from 'axios'
 import { readFileSync } from 'fs'
@@ -151,13 +176,23 @@ function createMockNext(): sinon.SinonStub {
 }
 
 function createMockKeyValueStore(overrides: Record<string, any> = {}): any {
-  return {
+  const kv = {
     get: sinon.stub().resolves(null),
     set: sinon.stub().resolves(),
     delete: sinon.stub().resolves(),
-    compareAndSet: sinon.stub().resolves(true),
     ...overrides,
   }
+  if (overrides.get) {
+    // The startup re-encryption has not run in these tests: its marker is absent, whatever else get() answers.
+    const answer = overrides.get
+    kv.get = sinon
+      .stub()
+      .callsFake((key: string, ...rest: unknown[]) =>
+        key === LEGACY_REENCRYPT_FLAG ? Promise.resolve(null) : answer(key, ...rest),
+      )
+  }
+  // Writes go through updateConfig (a compare-and-set); an override that models its own compareAndSet is kept.
+  return 'compareAndSet' in overrides ? kv : bridgeCas(kv)
 }
 
 function createMockEncryptionService(): any {
@@ -217,8 +252,10 @@ describe('ConfigurationManager Controller', () => {
   // -----------------------------------------------------------------------
   describe('createStorageConfig', () => {
     let validateS3Stub: sinon.SinonStub
+    let azureCheckStub: sinon.SinonStub
 
     beforeEach(() => {
+      azureCheckStub = sinon.stub(azureHealthCheckModule, 'checkAzureBlobAccess').resolves('accepted')
       validateS3Stub = sinon.stub(s3HealthCheckModule, 'validateS3Capabilities').resolves({
         success: true,
         checks: [
@@ -261,6 +298,301 @@ describe('ConfigurationManager Controller', () => {
       expect(res.json.calledOnce).to.be.true
       expect(next.called).to.be.false
     })
+
+    describe('a secret sent back as the placeholder', () => {
+      const STORED_PAIR = { accessKeyId: 'AKIAOLD', secretAccessKey: 'old-secret', region: 'us-east-1', bucketName: 'acme-files' }
+      const rawS3 = (s3: Record<string, string>) => JSON.stringify({ storageType: 's3', s3: `encrypted:${JSON.stringify(s3)}` })
+      const storedS3 = (s3: Record<string, string>) => createMockKeyValueStore({ get: sinon.stub().resolves(rawS3(s3)) })
+      const s3Body = (overrides: Record<string, string> = {}) => ({
+        storageType: 's3',
+        s3AccessKeyId: CONFIG_SECRET_PLACEHOLDER,
+        s3SecretAccessKey: CONFIG_SECRET_PLACEHOLDER,
+        s3Region: 'us-east-1',
+        s3BucketName: 'acme-files',
+        ...overrides,
+      })
+      const save = async (kvs: any, body: Record<string, unknown>) => {
+        const res = createMockResponse()
+        const next = createMockNext()
+        await createStorageConfig(kvs, { endpoint: 'http://localhost:3003' } as any)(createMockRequest({ body }), res, next)
+        return { res, next }
+      }
+      const storedValue = (kvs: any) => JSON.parse(JSON.parse(kvs.compareAndSet.firstCall.args[2]).s3.replace('encrypted:', ''))
+
+      it('keeps the stored key pair for the same bucket and region, swapping only the value it was read from', async () => {
+        const kvs = storedS3(STORED_PAIR)
+
+        const { next } = await save(kvs, s3Body())
+
+        expect(next.called).to.be.false
+        expect(validateS3Stub.firstCall.args[0]).to.include({ accessKeyId: 'AKIAOLD', secretAccessKey: 'old-secret', bucketName: 'acme-files' })
+        expect(kvs.compareAndSet.firstCall.args[1]).to.equal(rawS3(STORED_PAIR))
+        expect(storedValue(kvs)).to.deep.equal({ region: 'us-east-1', bucketName: 'acme-files', accessKeyId: 'AKIAOLD', secretAccessKey: 'old-secret' })
+        expect(kvs.compareAndSet.firstCall.args[2]).to.not.include(CONFIG_SECRET_PLACEHOLDER)
+      })
+
+      it('keeps the stored secret alone for the same access key ID', async () => {
+        const kvs = storedS3(STORED_PAIR)
+
+        const { next } = await save(kvs, s3Body({ s3AccessKeyId: 'AKIAOLD' }))
+
+        expect(next.called).to.be.false
+        expect(storedValue(kvs)).to.include({ accessKeyId: 'AKIAOLD', secretAccessKey: 'old-secret' })
+      })
+
+      it('answers 409 and leaves the newer save when the settings changed during the check', async () => {
+        const kvs = storedS3(STORED_PAIR)
+        kvs.compareAndSet = sinon.stub().resolves(false)
+
+        const { next } = await save(kvs, s3Body())
+
+        expect(next.firstCall.args[0].statusCode).to.equal(409)
+        expect(kvs.set.called).to.be.false
+      })
+
+      for (const [what, overrides] of [
+        ['another bucket', { s3BucketName: 'attacker-bucket' }],
+        ['another region', { s3Region: 'eu-west-1' }],
+      ] as const) {
+        it(`refuses a kept key pair for ${what}, before any call to S3`, async () => {
+          const kvs = storedS3(STORED_PAIR)
+
+          const { next } = await save(kvs, s3Body(overrides))
+
+          expect(next.firstCall.args[0].message).to.equal(S3_KEYS_KEPT_ONLY_FOR_SAME_BUCKET_MESSAGE)
+          expect(validateS3Stub.called).to.be.false
+          expect(kvs.set.called || kvs.compareAndSet.called).to.be.false
+        })
+      }
+
+      it('answers a failed check with a kept pair without the vendor text, which names the principal', async () => {
+        const kvs = storedS3(STORED_PAIR)
+        validateS3Stub.resolves({
+          success: false,
+          checks: [{ capability: 'upload', passed: false, error: 'User: arn:aws:iam::123:user/storage is not authorized' }],
+        })
+
+        const { res } = await save(kvs, s3Body())
+
+        expect(res.status.calledWith(400)).to.be.true
+        const message: string = res.json.firstCall.args[0].error.message
+        expect(message).to.include('upload: failed')
+        expect(message).to.not.include('arn:aws')
+      })
+
+      it('refuses the placeholder with a new access key ID, so an old secret is never paired with another key', async () => {
+        const { next } = await save(storedS3(STORED_PAIR), s3Body({ s3AccessKeyId: 'AKIANEW' }))
+
+        expect(next.firstCall.args[0]).to.be.instanceOf(BadRequestError)
+        expect(next.firstCall.args[0].message).to.equal(S3_SECRET_NOT_STORED_MESSAGE)
+        expect(validateS3Stub.called).to.be.false
+      })
+
+      it('refuses a kept access key ID with a new secret', async () => {
+        const { next } = await save(storedS3(STORED_PAIR), s3Body({ s3SecretAccessKey: 'new-secret' }))
+
+        expect(next.firstCall.args[0]).to.be.instanceOf(BadRequestError)
+        expect(validateS3Stub.called).to.be.false
+      })
+
+      it('refuses the key pair placeholder when no pair is stored', async () => {
+        const kvs = storedS3({ region: 'us-east-1', bucketName: 'acme-files' })
+
+        const { next } = await save(kvs, s3Body())
+
+        expect(next.firstCall.args[0].message).to.equal(S3_KEYS_NOT_STORED_MESSAGE)
+        expect(kvs.set.called || kvs.compareAndSet.called).to.be.false
+      })
+
+      it('refuses the S3 placeholder when the stored storage is not S3', async () => {
+        const kvs = createMockKeyValueStore({ get: sinon.stub().resolves(JSON.stringify({ storageType: 'local', local: '{}' })) })
+
+        const { next } = await save(kvs, s3Body({ s3AccessKeyId: 'AKIAOLD' }))
+
+        expect(next.firstCall.args[0].message).to.equal(S3_SECRET_NOT_STORED_MESSAGE)
+      })
+
+      it('refuses the placeholder in a field that is not a credential', async () => {
+        const { next } = await save(storedS3(STORED_PAIR), s3Body({ s3BucketName: CONFIG_SECRET_PLACEHOLDER }))
+
+        expect(next.firstCall.args[0].message).to.equal(STORAGE_PLACEHOLDER_NOT_A_VALUE_MESSAGE)
+        expect(validateS3Stub.called).to.be.false
+      })
+
+      it('uses a typed pair as it is, with a plain write', async () => {
+        const kvs = storedS3(STORED_PAIR)
+
+        await save(kvs, s3Body({ s3AccessKeyId: 'AKIANEW', s3SecretAccessKey: 'typed-secret' }))
+
+        expect(validateS3Stub.firstCall.args[0]).to.include({ accessKeyId: 'AKIANEW', secretAccessKey: 'typed-secret' })
+        expect(kvs.set.calledOnce).to.be.true
+      })
+
+      const storedAzure = (azure: Record<string, string>) =>
+        createMockKeyValueStore({
+          get: sinon.stub().resolves(JSON.stringify({ storageType: 'azureBlob', azureBlob: `encrypted:${JSON.stringify(azure)}` })),
+        })
+      const AZURE = { accountName: 'acct', accountKey: 'AZKEY', containerName: 'old', endpointSuffix: 'core.windows.net', endpointProtocol: 'https' }
+
+      it('keeps the stored Azure account key for the same account, endpoint and container', async () => {
+        const kvs = storedAzure(AZURE)
+
+        const { next } = await save(kvs, { storageType: 'azureBlob', accountName: 'acct', accountKey: CONFIG_SECRET_PLACEHOLDER, containerName: 'old' })
+
+        expect(next.called).to.be.false
+        expect(azureCheckStub.firstCall.args[0]).to.include({ accountName: 'acct', accountKey: 'AZKEY', containerName: 'old' })
+        const saved = JSON.parse(kvs.compareAndSet.firstCall.args[2])
+        expect(JSON.parse(saved.azureBlob.replace('encrypted:', ''))).to.include({ accountName: 'acct', accountKey: 'AZKEY', containerName: 'old' })
+      })
+
+      it('refuses a kept Azure account key for another container of the same account', async () => {
+        const kvs = storedAzure(AZURE)
+
+        const { next } = await save(kvs, { storageType: 'azureBlob', accountName: 'acct', accountKey: CONFIG_SECRET_PLACEHOLDER, containerName: 'other' })
+
+        expect(next.firstCall.args[0].message).to.equal(AZURE_CREDENTIAL_KEPT_ONLY_FOR_SAME_CONTAINER_MESSAGE)
+        expect(azureCheckStub.called).to.be.false
+        expect(kvs.set.called || kvs.compareAndSet.called).to.be.false
+      })
+
+      const CONNECTION = { azureBlobConnectionString: 'DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=AZKEY', containerName: 'old' }
+
+      it('keeps a stored connection string for the same container', async () => {
+        const kvs = storedAzure(CONNECTION)
+
+        const { next } = await save(kvs, { storageType: 'azureBlob', azureBlobConnectionString: CONFIG_SECRET_PLACEHOLDER, containerName: 'old' })
+
+        expect(next.called).to.be.false
+        expect(azureCheckStub.firstCall.args[0]).to.deep.equal(CONNECTION)
+        const saved = JSON.parse(kvs.compareAndSet.firstCall.args[2])
+        expect(JSON.parse(saved.azureBlob.replace('encrypted:', ''))).to.deep.equal(CONNECTION)
+      })
+
+      it('refuses a kept connection string for another container', async () => {
+        const kvs = storedAzure(CONNECTION)
+
+        const { next } = await save(kvs, { storageType: 'azureBlob', azureBlobConnectionString: CONFIG_SECRET_PLACEHOLDER, containerName: 'other' })
+
+        expect(next.firstCall.args[0].message).to.equal(AZURE_CREDENTIAL_KEPT_ONLY_FOR_SAME_CONTAINER_MESSAGE)
+        expect(azureCheckStub.called).to.be.false
+        expect(kvs.set.called || kvs.compareAndSet.called).to.be.false
+      })
+
+      it('binds a kept S3 pair to every field of the S3 save schema that moves the files', () => {
+        // A field added to the schema (a custom endpoint, say) must join S3_DESTINATION_FIELDS in the same change.
+        const credentialOrType = ['storageType', 's3AccessKeyId', 's3SecretAccessKey']
+        const fields = Object.keys(s3ConfigSchema.shape).filter((field) => !credentialOrType.includes(field))
+        expect(fields.sort()).to.deep.equal([...S3_DESTINATION_FIELDS].sort())
+      })
+
+      for (const [what, overrides] of [
+        ['another endpoint suffix', { endpointSuffix: 'attacker.example' }],
+        ['plain http', { endpointProtocol: 'http' }],
+      ] as const) {
+        it(`refuses a kept Azure key for ${what}`, async () => {
+          const kvs = storedAzure(AZURE)
+
+          const { next } = await save(kvs, { storageType: 'azureBlob', accountName: 'acct', accountKey: CONFIG_SECRET_PLACEHOLDER, containerName: 'old', ...overrides })
+
+          expect(next.firstCall.args[0].message).to.equal(AZURE_KEY_KEPT_ONLY_FOR_SAME_ENDPOINT_MESSAGE)
+          expect(azureCheckStub.called).to.be.false
+        })
+      }
+
+      it('refuses the Azure placeholder for another account', async () => {
+        const kvs = storedAzure(AZURE)
+
+        const { next } = await save(kvs, { storageType: 'azureBlob', accountName: 'other', accountKey: CONFIG_SECRET_PLACEHOLDER, containerName: 'new' })
+
+        expect(next.firstCall.args[0].message).to.equal(AZURE_ACCOUNT_KEY_NOT_STORED_MESSAGE)
+        expect(kvs.set.called || kvs.compareAndSet.called).to.be.false
+      })
+
+      it('reads an empty connection string as the account key mode, and keeps the stored key', async () => {
+        const kvs = storedAzure(AZURE)
+
+        const { next } = await save(kvs, { storageType: 'azureBlob', azureBlobConnectionString: '', accountName: 'acct', accountKey: CONFIG_SECRET_PLACEHOLDER, containerName: 'old' })
+
+        expect(next.called).to.be.false
+        expect(azureCheckStub.firstCall.args[0]).to.include({ accountKey: 'AZKEY' })
+      })
+
+      it('with both placeholders and a stored connection string, keeps the connection string only', async () => {
+        const kvs = storedAzure(CONNECTION)
+
+        const { next } = await save(kvs, {
+          storageType: 'azureBlob',
+          azureBlobConnectionString: CONFIG_SECRET_PLACEHOLDER,
+          accountKey: CONFIG_SECRET_PLACEHOLDER,
+          containerName: 'old',
+        })
+
+        expect(next.called).to.be.false
+        expect(azureCheckStub.firstCall.args[0]).to.deep.equal(CONNECTION)
+      })
+
+      it('ignores an account key placeholder next to a new connection string', async () => {
+        const kvs = createMockKeyValueStore()
+
+        const { next } = await save(kvs, {
+          storageType: 'azureBlob',
+          azureBlobConnectionString: 'DefaultEndpointsProtocol=https;AccountName=a;AccountKey=k',
+          accountKey: CONFIG_SECRET_PLACEHOLDER,
+          containerName: 'files',
+        })
+
+        expect(next.called).to.be.false
+        expect(azureCheckStub.firstCall.args[0]).to.not.have.property('accountKey')
+        const saved = JSON.parse(kvs.set.firstCall.args[1])
+        expect(JSON.parse(saved.azureBlob.replace('encrypted:', ''))).to.deep.equal({
+          azureBlobConnectionString: 'DefaultEndpointsProtocol=https;AccountName=a;AccountKey=k',
+          containerName: 'files',
+        })
+      })
+    })
+
+    it('documents each status the Azure check can answer the save with', () => {
+      const spec = yaml.load(readFileSync(join(__dirname, '../../../../src/modules/api-docs/pipeshub-openapi.yaml'), 'utf8')) as any
+      const responses = spec.paths['/configurationManager/storageConfig'].post.responses
+      const oneLine = (text: string) => text.replace(/\s+/g, ' ')
+      // Each status pinned to the outcome the tests above and azure-health-check.util.test.ts give it.
+      expect(responses['400'].description).to.include(AZURE_CHECK_FAILED_MESSAGE)
+      expect(responses['503'].description).to.include(AZURE_CHECK_UNAVAILABLE_MESSAGE)
+      const save = oneLine(spec.paths['/configurationManager/storageConfig'].post.description)
+      expect(save).to.include('`ContainerNotFound`) is saved')
+      expect(save).to.include('any other `404`')
+      expect(save).to.not.match(/container path it does not serve\) are refused/)
+    })
+
+    it('documents the read as session-only: tokens get the session refusal, whatever their scopes', () => {
+      const spec = yaml.load(readFileSync(join(__dirname, '../../../../src/modules/api-docs/pipeshub-openapi.yaml'), 'utf8')) as any
+      const forbidden: string = spec.paths['/configurationManager/storageConfig'].get.responses['403'].description
+      expect(forbidden).to.include(SESSION_ONLY_MESSAGE)
+      expect(forbidden).to.not.include('Insufficient scope')
+    })
+
+    for (const [outcome, status, message] of [
+      ['refused', 400, AZURE_CHECK_FAILED_MESSAGE],
+      ['unavailable', 503, AZURE_CHECK_UNAVAILABLE_MESSAGE],
+    ] as const) {
+      it(`answers Azure settings the check finds ${outcome} with ${status} itself, and keeps the stored ones`, async () => {
+        azureCheckStub.resolves(outcome)
+        const kvs = createMockKeyValueStore()
+        const res = createMockResponse()
+        const next = createMockNext()
+
+        await createStorageConfig(kvs, { endpoint: 'http://localhost:3003' } as any)(
+          createMockRequest({ body: { storageType: 'azureBlob', accountName: 'acct', accountKey: 'wrong', containerName: 'files' } }),
+          res,
+          next,
+        )
+
+        expect(next.called).to.be.false
+        expect(res.status.calledWith(status)).to.be.true
+        expect(res.json.firstCall.args[0].error.message).to.equal(message)
+        expect(kvs.set.called).to.be.false
+      })
+    }
 
     it('should save Azure Blob storage config with connection string', async () => {
       const kvs = createMockKeyValueStore()
@@ -579,21 +911,152 @@ describe('ConfigurationManager Controller', () => {
       })
     })
 
-    it('should omit storage credentials when the caller is an authenticated user', async () => {
+    it('gives an admin the S3 settings with the access key pair masked, even when secrets are not hidden', async () => {
       const s3Data = JSON.stringify({ accessKeyId: 'AK', secretAccessKey: 'SK', region: 'us-east-1', bucketName: 'b' })
       mockEncService.decrypt.returns(s3Data)
       const kvs = createMockKeyValueStore({
         get: sinon.stub().resolves(JSON.stringify({ storageType: 's3', s3: 'encrypted:data' })),
       })
-      const handler = getStorageConfig(kvs)
-      const req = createMockRequest()
+      const res = createMockResponse()
+
+      await getStorageConfig(kvs)(createMockRequest(), res, createMockNext())
+
+      expect(res.status.calledWith(200)).to.be.true
+      expect(res.json.firstCall.args[0]).to.deep.equal({
+        storageType: 's3',
+        s3Region: 'us-east-1',
+        s3BucketName: 'b',
+        useIamRole: false,
+        s3AccessKeyId: CONFIG_SECRET_PLACEHOLDER,
+        s3SecretAccessKey: CONFIG_SECRET_PLACEHOLDER,
+      })
+      expect(JSON.stringify(res.json.firstCall.args[0])).to.not.include('SK')
+      expect(JSON.stringify(res.json.firstCall.args[0])).to.not.include('AK')
+    })
+
+    it('gives an admin an S3 setting on the IAM role with no key fields', async () => {
+      mockEncService.decrypt.returns(JSON.stringify({ region: 'eu-west-1', bucketName: 'b' }))
+      const kvs = createMockKeyValueStore({
+        get: sinon.stub().resolves(JSON.stringify({ storageType: 's3', s3: 'encrypted:data' })),
+      })
+      const res = createMockResponse()
+
+      await getStorageConfig(kvs)(createMockRequest(), res, createMockNext())
+
+      expect(res.json.firstCall.args[0]).to.deep.equal({
+        storageType: 's3',
+        s3Region: 'eu-west-1',
+        s3BucketName: 'b',
+        useIamRole: true,
+      })
+    })
+
+    it('gives an admin the Azure settings with the account key masked', async () => {
+      mockEncService.decrypt.returns(JSON.stringify({
+        endpointProtocol: 'https', accountName: 'acct', accountKey: 'AZKEY', endpointSuffix: 'core.windows.net', containerName: 'files',
+      }))
+      const kvs = createMockKeyValueStore({
+        get: sinon.stub().resolves(JSON.stringify({ storageType: 'azureBlob', azureBlob: 'encrypted:data' })),
+      })
+      const res = createMockResponse()
+
+      await getStorageConfig(kvs)(createMockRequest(), res, createMockNext())
+
+      expect(res.json.firstCall.args[0]).to.deep.equal({
+        storageType: 'azureBlob',
+        endpointProtocol: 'https',
+        accountName: 'acct',
+        endpointSuffix: 'core.windows.net',
+        containerName: 'files',
+        accountKey: CONFIG_SECRET_PLACEHOLDER,
+      })
+    })
+
+    it('gives the storage service a stored connection string with its container, without parsing it', async () => {
+      mockEncService.decrypt.returns(JSON.stringify({ azureBlobConnectionString: 'DefaultEndpointsProtocol=https;AccountKey=AZKEY', containerName: 'files' }))
+      const kvs = createMockKeyValueStore({
+        get: sinon.stub().resolves(JSON.stringify({ storageType: 'azureBlob', azureBlob: 'encrypted:data' })),
+      })
       const res = createMockResponse()
       const next = createMockNext()
 
-      await handler(req, res, next)
+      await getStorageConfig(kvs)(createMockRequest({ user: undefined }), res, next)
 
-      expect(res.status.calledWith(200)).to.be.true
-      expect(res.json.firstCall.args[0]).to.deep.equal({})
+      expect(next.called).to.be.false
+      expect(res.json.firstCall.args[0]).to.deep.equal({
+        storageType: 'azureBlob',
+        azureBlobConnectionString: 'DefaultEndpointsProtocol=https;AccountKey=AZKEY',
+        containerName: 'files',
+      })
+    })
+
+    it('reads a connection string saved before its container was stored, instead of throwing on it', async () => {
+      mockEncService.decrypt.returns('DefaultEndpointsProtocol=https;AccountKey=AZKEY')
+      const kvs = createMockKeyValueStore({
+        get: sinon.stub().resolves(JSON.stringify({ storageType: 'azureBlob', azureBlob: 'encrypted:data' })),
+      })
+      const res = createMockResponse()
+      const next = createMockNext()
+
+      await getStorageConfig(kvs)(createMockRequest({ user: undefined }), res, next)
+
+      expect(next.called).to.be.false
+      expect(res.json.firstCall.args[0]).to.deep.equal({
+        storageType: 'azureBlob',
+        azureBlobConnectionString: 'DefaultEndpointsProtocol=https;AccountKey=AZKEY',
+        containerName: undefined,
+      })
+    })
+
+    it('gives an admin a stored Azure connection string as the placeholder only', async () => {
+      mockEncService.decrypt.returns('DefaultEndpointsProtocol=https;AccountKey=AZKEY')
+      const kvs = createMockKeyValueStore({
+        get: sinon.stub().resolves(JSON.stringify({ storageType: 'azureBlob', azureBlob: 'encrypted:data' })),
+      })
+      const res = createMockResponse()
+
+      await getStorageConfig(kvs)(createMockRequest(), res, createMockNext())
+
+      expect(res.json.firstCall.args[0]).to.deep.equal({
+        storageType: 'azureBlob',
+        azureBlobConnectionString: CONFIG_SECRET_PLACEHOLDER,
+        containerName: undefined,
+      })
+    })
+
+    it('gives an admin the local settings with the storage type', async () => {
+      const kvs = createMockKeyValueStore({
+        get: sinon.stub().resolves(JSON.stringify({
+          storageType: 'local', local: JSON.stringify({ mountName: 'PipesHub', baseUrl: 'http://localhost:3000' }),
+        })),
+      })
+      const res = createMockResponse()
+
+      await getStorageConfig(kvs)(createMockRequest(), res, createMockNext())
+
+      expect(res.json.firstCall.args[0]).to.deep.equal({
+        storageType: 'local',
+        mountName: 'PipesHub',
+        baseUrl: 'http://localhost:3000',
+      })
+    })
+
+    it('tells an admin the storage is not chosen yet while only the boot default is stored', async () => {
+      const kvs = createMockKeyValueStore({
+        get: sinon.stub().resolves(JSON.stringify({ storageType: 'local' })),
+      })
+      const res = createMockResponse()
+
+      await getStorageConfig(kvs)(
+        createMockRequest({ user: { userId: 'user-1' } }),
+        res,
+        createMockNext(),
+      )
+
+      expect(res.json.firstCall.args[0]).to.include({
+        storageType: 'local',
+        confirmPending: true,
+      })
     })
 
     it('should call next with error when storageType is missing', async () => {
@@ -803,9 +1266,9 @@ describe('ConfigurationManager Controller', () => {
       await handler(req, res, next)
 
       // UX2: a compare-and-set against what was read (nothing stored yet), never a blind set.
+      // (The double's compareAndSet records through its own set, so only that one call is expected of it.)
       expect(kvs.compareAndSet.calledOnce).to.be.true
       expect(kvs.compareAndSet.firstCall.args[1]).to.equal(null)
-      expect(kvs.set.called).to.be.false
       expect(res.status.calledWith(200)).to.be.true
       expect(res.json.firstCall.args[0].message).to.equal('Platform settings saved')
     })
@@ -954,6 +1417,36 @@ describe('ConfigurationManager Controller', () => {
       for (const key of ['ENABLE_AGENT_HARNESS', 'ENABLE_KNOWLEDGE_PUBLICATIONS']) {
         expect(keys).to.not.include(key)
       }
+    })
+
+    it('on PostgreSQL, Compare models is listed with the reason, reported off and cannot be turned on', async () => {
+      const reason = 'Not available yet when PipesHub stores its data in PostgreSQL.'
+      const compareOf = async (env: NodeJS.ProcessEnv) => {
+        const res = createMockResponse()
+        await getAvailablePlatformFeatureFlags(env)(createMockRequest(), res, createMockNext())
+        return res.json.firstCall.args[0].flags.find((f: any) => f.key === 'ENABLE_CHAT_COMPARE')
+      }
+      expect(await compareOf({ DOC_STORE: 'postgres' })).to.include({ unavailableReason: reason })
+      expect(await compareOf({ DOC_STORE: 'mongo' })).to.not.have.any.keys('unavailableReason', 'unavailableOnPostgres')
+
+      const stored = `encrypted:${JSON.stringify({ featureFlags: { ENABLE_CHAT_COMPARE: true } })}`
+      const effectiveOn = async (store: string) => {
+        const res = createMockResponse()
+        await getEffectivePlatformFeatureFlags(
+          createMockKeyValueStore({ get: sinon.stub().resolves(stored) }),
+          undefined,
+          { ...HARNESS_OFF, DOC_STORE: store },
+        )(createMockRequest(), res, createMockNext())
+        return res.json.firstCall.args[0].featureFlags.ENABLE_CHAT_COMPARE
+      }
+      expect(await effectiveOn('mongo')).to.equal(true)
+      expect(await effectiveOn('postgres')).to.equal(false)
+
+      const next = createMockNext()
+      await inRequestOrg(
+        setPlatformSettings(createMockKeyValueStore(), testControlPlane(), { DOC_STORE: 'postgres' }),
+      )(createMockRequest({ body: { featureFlags: { ENABLE_CHAT_COMPARE: true } } }), createMockResponse(), next)
+      expect(next.firstCall.args[0]).to.include({ statusCode: 400, message: reason })
     })
 
     it('marks each harness flag for the Labs Beta badge, and every one defaults off (BETA)', async () => {
@@ -1214,6 +1707,22 @@ describe('ConfigurationManager Controller', () => {
       expect(flag).to.exist
       expect(flag.defaultEnabled).to.equal(false)
       expect(flag.advanced).to.equal(true)
+    })
+
+    it('should include ENABLE_SEARCH_RERANK as an advanced flag, defaulting to disabled', async () => {
+      const handler = getAvailablePlatformFeatureFlags()
+      const req = createMockRequest()
+      const res = createMockResponse()
+      const next = createMockNext()
+
+      await handler(req, res, next)
+
+      const flags = res.json.firstCall.args[0].flags
+      const flag = flags.find((f: any) => f.key === 'ENABLE_SEARCH_RERANK')
+      expect(flag).to.exist
+      expect(flag.defaultEnabled).to.equal(false)
+      expect(flag.advanced).to.equal(true)
+      expect(flag.description).to.include('leave PipesHub')
     })
 
     it('should include ENABLE_ARTIFACT_WRITE as an advanced flag, defaulting to disabled', async () => {
@@ -1755,7 +2264,7 @@ describe('ConfigurationManager Controller', () => {
 
       await handler(req, res, next)
 
-      expect(kvs.set.calledOnce).to.be.true
+      expect(kvs.compareAndSet.calledOnce).to.be.true
       expect(res.status.calledWith(200)).to.be.true
     })
 
@@ -1770,12 +2279,15 @@ describe('ConfigurationManager Controller', () => {
 
       await handler(req, res, next)
 
-      expect(kvs.set.called).to.be.false
+      expect(kvs.compareAndSet.called).to.be.false
       expect(res.status.calledWith(200)).to.be.true
     })
   })
 
   describe('toggleMetricsCollection consent handling', () => {
+    // The switch is announced; the usage telemetry plug-in records it.
+    useTelemetryPlugin()
+
     // The event buffer is process-wide: each case starts with it empty, whatever earlier tests left in it.
     beforeEach(() => {
       eventBuffer.drain()
@@ -1802,7 +2314,7 @@ describe('ConfigurationManager Controller', () => {
       })
       const res = createMockResponse()
 
-      await toggleMetricsCollection(kvs)(
+      await inRequestOrg(toggleMetricsCollection(kvs))(
         createMockRequest({ body: { enableMetricCollection: false } }), res, createMockNext())
 
       expect(post.called, 'opt-out must not send anything').to.be.false
@@ -1826,7 +2338,7 @@ describe('ConfigurationManager Controller', () => {
       })
       const res = createMockResponse()
 
-      await toggleMetricsCollection(kvs)(
+      await inRequestOrg(toggleMetricsCollection(kvs))(
         createMockRequest({ body: { enableMetricCollection: false } }), res, createMockNext())
 
       expect(flush.calledOnce).to.be.true
@@ -1844,7 +2356,7 @@ describe('ConfigurationManager Controller', () => {
         get: sinon.stub().resolves(JSON.stringify({ enableMetricCollection: false })),
       })
       const toggle = (enableMetricCollection: boolean) =>
-        toggleMetricsCollection(kvs)(
+        inRequestOrg(toggleMetricsCollection(kvs))(
           createMockRequest({ body: { enableMetricCollection } }), createMockResponse(), createMockNext())
 
       await toggle(true)
@@ -1865,7 +2377,7 @@ describe('ConfigurationManager Controller', () => {
           get: sinon.stub().resolves(JSON.stringify({ enableMetricCollection: false })),
         })
 
-        await toggleMetricsCollection(kvs)(
+        await inRequestOrg(toggleMetricsCollection(kvs))(
           createMockRequest({ body: { enableMetricCollection: true } }),
           createMockResponse(), createMockNext())
 
@@ -1887,6 +2399,9 @@ describe('ConfigurationManager Controller', () => {
       const saved = process.env.TELEMETRY_COLLECTION_FLAG
       process.env.TELEMETRY_COLLECTION_FLAG = flagValue
       try {
+        // The plug-in reads the deployment flag when it registers.
+        resetPlugins()
+        await loadPlugins([telemetryPlugin])
         const kvs = createMockKeyValueStore({
           get: sinon.stub().resolves(JSON.stringify({ enableMetricCollection: 'true' })),
         })
@@ -1894,6 +2409,7 @@ describe('ConfigurationManager Controller', () => {
         await getMetricsCollection(kvs)(createMockRequest(), res, createMockNext())
         return res.json.firstCall.args[0]
       } finally {
+        resetPlugins()
         if (saved === undefined) delete process.env.TELEMETRY_COLLECTION_FLAG
         else process.env.TELEMETRY_COLLECTION_FLAG = saved
       }
@@ -1919,12 +2435,15 @@ describe('ConfigurationManager Controller', () => {
           ['false', { enableMetricCollection: 'false', telemetryEnabled: false }],
         ] as const) {
           process.env.TELEMETRY_COLLECTION_FLAG = flagValue
+          resetPlugins()
+          await loadPlugins([telemetryPlugin])
           const res = createMockResponse()
           await getMetricsCollection(createMockKeyValueStore({ get: sinon.stub().resolves(null) }))(
             createMockRequest(), res, createMockNext())
           expect(res.json.firstCall.args[0], `flag=${flagValue}`).to.deep.equal(expected)
         }
       } finally {
+        resetPlugins()
         if (saved === undefined) delete process.env.TELEMETRY_COLLECTION_FLAG
         else process.env.TELEMETRY_COLLECTION_FLAG = saved
       }
@@ -1936,34 +2455,44 @@ describe('ConfigurationManager Controller', () => {
       sinon.restore()
     })
 
-    ;(COLLECTION_NEEDS_CONSENT ? it.skip : it)('returns the settings as stored, whatever the deployment flag', async () => {
+    ;(COLLECTION_NEEDS_CONSENT ? it.skip : it)('returns the settings as stored while the deployment can collect, and the switch off while it cannot', async () => {
       const saved = process.env.TELEMETRY_COLLECTION_FLAG
       const stored = { enableMetricCollection: 'true', pushIntervalMs: '60000' }
       try {
         for (const flagValue of ['true', 'false']) {
           process.env.TELEMETRY_COLLECTION_FLAG = flagValue
+          resetPlugins()
+          await loadPlugins([telemetryPlugin])
           const res = createMockResponse()
           await getMetricsCollection(createMockKeyValueStore({ get: sinon.stub().resolves(JSON.stringify(stored)) }))(
             createMockRequest(), res, createMockNext())
-          expect(res.json.firstCall.args[0], `flag=${flagValue}`).to.deep.equal(stored)
+          expect(res.json.firstCall.args[0], `flag=${flagValue}`).to.deep.equal(
+            flagValue === 'true' ? stored : { ...stored, enableMetricCollection: 'false' })
         }
       } finally {
+        resetPlugins()
         if (saved === undefined) delete process.env.TELEMETRY_COLLECTION_FLAG
         else process.env.TELEMETRY_COLLECTION_FLAG = saved
       }
     })
 
     ;(COLLECTION_NEEDS_CONSENT ? it.skip : it)('returns {} with nothing stored', async () => {
-      const res = createMockResponse()
-      await getMetricsCollection(createMockKeyValueStore({ get: sinon.stub().resolves(null) }))(
-        createMockRequest(), res, createMockNext())
-      expect(res.json.firstCall.args[0]).to.deep.equal({})
+      resetPlugins()
+      await loadPlugins([telemetryPlugin])
+      try {
+        const res = createMockResponse()
+        await getMetricsCollection(createMockKeyValueStore({ get: sinon.stub().resolves(null) }))(
+          createMockRequest(), res, createMockNext())
+        expect(res.json.firstCall.args[0]).to.deep.equal({})
+      } finally {
+        resetPlugins()
+      }
     })
 
     // A build whose recording waits for consent documents `telemetryEnabled` in its own spec files.
-    it('the base spec documents the settings as stored: no telemetryEnabled, and {} with nothing stored', () => {
+    it("the plug-in's spec documents the settings as stored: no telemetryEnabled, and {} with nothing stored", () => {
       const spec = yaml.load(readFileSync(
-        join(__dirname, '..', '..', '..', '..', 'src', 'modules', 'api-docs', 'pipeshub-openapi.yaml'), 'utf8')) as any
+        join(__dirname, '..', '..', '..', '..', 'src', 'plugins', 'telemetry', 'settings', 'openapi-overlay.yaml'), 'utf8')) as any
       const get = spec.paths['/configurationManager/metricsCollection'].get
       expect(get.responses['200'].content['application/json'].schema.$ref)
         .to.equal('#/components/schemas/MetricsCollectionConfig')
@@ -1974,6 +2503,8 @@ describe('ConfigurationManager Controller', () => {
   })
 
   describe('getMetricsCollection', () => {
+    useTelemetryPlugin()
+
     it('should return empty object when no config exists', async () => {
       const kvs = createMockKeyValueStore()
       const handler = getMetricsCollection(kvs)
@@ -2018,7 +2549,7 @@ describe('ConfigurationManager Controller', () => {
 
       await handler(req, res, next)
 
-      expect(kvs.set.calledOnce).to.be.true
+      expect(kvs.compareAndSet.calledOnce).to.be.true
       expect(res.status.calledWith(200)).to.be.true
     })
   })
@@ -2035,7 +2566,7 @@ describe('ConfigurationManager Controller', () => {
 
       await handler(req, res, next)
 
-      expect(kvs.set.calledOnce).to.be.true
+      expect(kvs.compareAndSet.calledOnce).to.be.true
       expect(res.status.calledWith(200)).to.be.true
     })
   })
@@ -2397,12 +2928,12 @@ describe('ConfigurationManager Controller', () => {
 
       await handler(req, res, next)
 
-      expect(compareAndSetStub.calledOnce).to.be.true
+      // Every attempt compares against the bytes it just read, and every one loses: the save is a 409 (nothing written).
+      expect(compareAndSetStub.callCount).to.be.greaterThan(1)
       expect(compareAndSetStub.firstCall.args[1]).to.equal(encryptedInitial)
-      expect(res.status.calledWith(409)).to.be.true
-      const response = res.json.firstCall.args[0]
-      expect(response.status).to.equal('error')
-      expect(response.message).to.equal('Unable to save changes. Please retry.')
+      expect(next.calledOnce).to.be.true
+      expect(next.firstCall.args[0]).to.have.property('statusCode', 409)
+      expect(next.firstCall.args[0]).to.have.property('code', 'CONFIG_CONFLICT')
       // The concurrent writer's data must survive untouched -- this is the
       // lost-update bug the CAS check exists to prevent.
       expect(storeValue).to.equal(encryptedAfterConcurrentWrite)
@@ -3817,7 +4348,69 @@ describe('ConfigurationManager Controller', () => {
     })
   })
 
+  describe('Data Collection setting without a collector', () => {
+    const stored = JSON.stringify({ enableMetricCollection: 'true', pushIntervalMs: '5000' })
+    const read = async (): Promise<{ body: any; kvs: any }> => {
+      const kvs = createMockKeyValueStore({ get: sinon.stub().resolves(stored) })
+      const res = createMockResponse()
+      await getMetricsCollection(kvs)(createMockRequest(), res, createMockNext())
+      expect(res.status.calledWith(200)).to.be.true
+      return { body: res.json.firstCall.args[0], kvs }
+    }
+    beforeEach(() => {
+      resetPlugins()
+      mockEncService.decrypt.throws(new Error('stored as plain JSON'))
+    })
+    afterEach(() => resetPlugins())
+
+    it('reports that nothing is collected when the build has no data-collection plug-in', async () => {
+      await loadPlugins([])
+      const { body, kvs } = await read()
+      expect(body).to.deep.equal({ enableMetricCollection: 'false', pushIntervalMs: '5000' })
+      expect(kvs.set.called, 'the stored setting is left as it was').to.be.false
+    })
+
+    it('reports that nothing is collected when collection is switched off for the deployment', async () => {
+      await loadPlugins([
+        { name: 'off', register: (ctx) => ctx.provideCapability('data-collection', { isActive: () => false, isCollecting: () => false }) },
+      ])
+      expect((await read()).body.enableMetricCollection).to.equal('false')
+    })
+
+    it('reports the stored setting when a plug-in can collect', async () => {
+      await loadPlugins([
+        { name: 'on', register: (ctx) => ctx.provideCapability('data-collection', { isActive: () => true, isCollecting: () => true }) },
+      ])
+      expect((await read()).body).to.deep.equal({ enableMetricCollection: 'true', pushIntervalMs: '5000' })
+    })
+
+    it('announces a change of the setting before storing it, and works with nobody listening', async () => {
+      await loadPlugins([])
+      const order: string[] = []
+      const kvs = createMockKeyValueStore({
+        get: sinon.stub().resolves(stored),
+        set: sinon.stub().callsFake(async () => { order.push('stored') }),
+      })
+      const stop = onPlatformEvent('org.data_collection_setting.changed', (e) => {
+        order.push(`announced ${String(e.orgId)} ${String(e.enabled)}`)
+      })
+      const req = createMockRequest({ body: { enableMetricCollection: 'false' }, user: { orgId: 'org-9', userId: 'u' } })
+      const res = createMockResponse()
+      // Run as the auth middleware runs it: in the org context of req.user, where the handler reads the org.
+      await inRequestOrg(toggleMetricsCollection(kvs))(req, res, createMockNext())
+      stop()
+      expect(order).to.deep.equal(['announced org-9 false', 'stored'])
+      expect(res.status.calledWith(200)).to.be.true
+
+      const quiet = createMockResponse()
+      await toggleMetricsCollection(kvs)(req, quiet, createMockNext())
+      expect(quiet.status.calledWith(200)).to.be.true
+    })
+  })
+
   describe('getMetricsCollection (additional)', () => {
+    useTelemetryPlugin()
+
     it('should return stored config', async () => {
       sinon.stub(telemetryFlag, 'isTelemetryEnabled').returns(true)
       const kvs = createMockKeyValueStore({
@@ -4296,9 +4889,8 @@ describe('ConfigurationManager Controller', () => {
       return createMockKeyValueStore({ get: sinon.stub().resolves('encrypted:data') })
     }
 
-    // AI model writes go through compare-and-set; count both so a refusal proves nothing was saved.
-    const storeWrites = (kvs: ReturnType<typeof storedModels>): number =>
-      kvs.set.callCount + kvs.compareAndSet.callCount
+    // Every save is a compare-and-set (the double's set() only records what it wrote), so this counts saves.
+    const storeWrites = (kvs: ReturnType<typeof storedModels>): number => kvs.compareAndSet.callCount
 
     const openai: StoredModel = { modelKey: 'k1', isDefault: true, provider: 'openai', configuration: { model: 'text-embedding-3-small' } }
     const local: StoredModel = { modelKey: 'k2', isDefault: false, provider: 'sentenceTransformers', configuration: { model: 'BAAI/bge-small-en-v1.5' } }
@@ -4485,6 +5077,34 @@ describe('ConfigurationManager Controller', () => {
       )
       return { kvs, res }
     }
+
+    it('an edit keeps the flags and context length it does not send, and changes those it does', async () => {
+      stubAiService()
+      const edit = async (sent: Record<string, unknown>) => {
+        const kvs = storedModels([
+          { ...openai, isMultimodal: true, isReasoning: true, contextLength: 8000 } as StoredModel,
+          local,
+        ])
+        const res = createMockResponse()
+        await updateAIModelProvider(kvs, createMockEventService(), appConfig)(
+          createMockRequest({
+            params: { modelType: 'embedding', modelKey: 'k1' },
+            body: { provider: openai.provider, configuration: openai.configuration, ...sent },
+          }),
+          res,
+          createMockNext(),
+        )
+        expect(res.status.calledWith(200)).to.be.true
+        return JSON.parse(mockEncService.encrypt.lastCall.args[0] as string).embedding[0]
+      }
+      const kept = { isDefault: true, isMultimodal: true, isReasoning: true, contextLength: 8000 }
+      expect(await edit({})).to.deep.include(kept)
+      expect(await edit({ isReasoning: false, contextLength: null })).to.deep.include({
+        ...kept,
+        isReasoning: false,
+        contextLength: null,
+      })
+    })
 
     it('gives the plain refusal when the default model being added meets stored vectors', async () => {
       const { kvs, res } = await addAnswering(collectionRefusal)
@@ -5600,7 +6220,7 @@ describe('ConfigurationManager Controller', () => {
       })
     })
 
-    it('stores the body as sent when it has no placeholders', async () => {
+    it('reads the stored settings even with no placeholders (an unreadable value is never saved over), and merges nothing', async () => {
       const kvs = createMockKeyValueStore()
       nock('http://comm-backend:3002').post('/api/v1/mail/updateSmtpConfig').reply(200, {})
 
@@ -5613,6 +6233,7 @@ describe('ConfigurationManager Controller', () => {
 
       await handler(req, res, next)
 
+      expect(kvs.get.calledOnce).to.be.true
       expect(res.status.calledWith(200)).to.be.true
       const stored = JSON.parse(mockEncService.encrypt.firstCall.args[0])
       expect(stored).to.deep.equal({
@@ -5680,7 +6301,7 @@ describe('ConfigurationManager Controller', () => {
       expect(saved).to.include({ host: 'smtp.new.com', enabled: false })
     })
 
-    it('saves a complete new config even when the stored one cannot be read', async () => {
+    it('does not save over a stored config that cannot be read: 503, nothing written (the replacement is the explicit, audited recovery)', async () => {
       const kvs = createMockKeyValueStore({
         get: sinon.stub().resolves('encrypted:not-json'),
       })
@@ -5693,9 +6314,9 @@ describe('ConfigurationManager Controller', () => {
 
       await handler(req, res, next)
 
-      expect(next.called).to.be.false
-      expect(res.status.calledWith(200)).to.be.true
-      expect(JSON.parse(mockEncService.encrypt.firstCall.args[0])).to.deep.equal(stored)
+      expect(next.calledOnce).to.be.true
+      expect(next.firstCall.args[0]?.code).to.equal('CONFIG_UNREADABLE')
+      expect(kvs.set.called).to.be.false
     })
 
     it('turns email off without dropping the settings, and reloads the mail service', async () => {
@@ -5815,6 +6436,39 @@ describe('ConfigurationManager Controller', () => {
       if (!next.called) {
         expect(res.status.calledWith(200)).to.be.true
       }
+    })
+  })
+
+  describe('requireSlackBotAgent', () => {
+    const check = async (body: object, params: object = {}) => {
+      const configs = [{ id: 'b', name: 'B', botToken: 't', signingSecret: 's', agentId: 'linked' }]
+      const kvs = createMockKeyValueStore({
+        get: sinon.stub().resolves(mockEncService.encrypt(JSON.stringify({ configs }))),
+      })
+      const next = createMockNext()
+      await requireSlackBotAgent(kvs, { aiBackend: 'http://ai' } as any)(
+        createMockRequest({ body, params, headers: { authorization: 'Bearer t' } }), createMockResponse(), next,
+      )
+      expect(next.calledOnce).to.be.true
+      return next.firstCall.args[0]
+    }
+
+    it('refuses an agent the caller cannot open, on its field', async () => {
+      const execute = sinon.stub(AIServiceCommand.prototype, 'execute').resolves({ statusCode: 404, data: {} } as any)
+      const error = await check({ agentId: 'gone' })
+      expect(error.statusCode).to.equal(400)
+      expect(error.errors[0].field).to.equal('body.agentId')
+      expect((await check({ agentId: 'gone' }, { configId: 'b' })).statusCode).to.equal(400)
+      execute.resolves({ statusCode: 200, data: {} } as any)
+      expect(await check({ agentId: 'there' })).to.equal(undefined)
+    })
+
+    it('asks nothing for no agent or the one already linked, and says so when it cannot ask', async () => {
+      const execute = sinon.stub(AIServiceCommand.prototype, 'execute').rejects(new Error('down'))
+      expect(await check({ agentId: '' })).to.equal(undefined)
+      expect(await check({ agentId: 'linked' }, { configId: 'b' })).to.equal(undefined)
+      expect(execute.called).to.be.false
+      expect((await check({ agentId: 'other' }, { configId: 'b' })).statusCode).to.equal(503)
     })
   })
 
@@ -9000,6 +9654,28 @@ describe('ConfigurationManager Controller', () => {
     })
   })
 
+  describe('getStorageConfig (Azure connection string)', () => {
+    it('gives a signed-in person the placeholder, never the string', async () => {
+      const kvs = createMockKeyValueStore()
+      kvs.get = sinon.stub().resolves(JSON.stringify({
+        storageType: 'azureBlob',
+        azureBlob: mockEncService.encrypt('DefaultEndpointsProtocol=https;AccountName=a;AccountKey=k'),
+      }))
+      const req = createMockRequest({ user: { userId: 'u1', orgId: 'o1' } })
+      const res = createMockResponse()
+      const next = createMockNext()
+
+      await getStorageConfig(kvs)(req, res, next)
+
+      expect(next.called).to.be.false
+      expect(res.json.firstCall.args[0]).to.include({
+        storageType: 'azureBlob',
+        azureBlobConnectionString: CONFIG_SECRET_PLACEHOLDER,
+      })
+      expect(JSON.stringify(res.json.firstCall.args[0])).to.not.include('AccountKey')
+    })
+  })
+
   // -----------------------------------------------------------------------
   // getStorageConfig - unsupported type path
   // -----------------------------------------------------------------------
@@ -9260,6 +9936,19 @@ describe('ConfigurationManager Controller', () => {
       const written = res.write.firstCall.args[0] as string
       expect(written).to.include('event: progress')
       expect(written).to.include('"status":"ready"')
+      expect(res.end.calledOnce).to.be.true
+    })
+
+    it('ends the stream after one event for a model nothing prepared', async () => {
+      nock('http://localhost:8002')
+        .get('/download-progress/BAAI%2Fbge-m3')
+        .reply(200, { model: 'BAAI/bge-m3', status: 'not_found', progress: 0 })
+      const res = createMockSSEResponse()
+
+      await streamEmbeddingDownloadProgress()(createMockSSERequest(), res, createMockNext())
+
+      expect(res.write.calledOnce).to.be.true
+      expect(res.write.firstCall.args[0]).to.include('"status":"not_found"')
       expect(res.end.calledOnce).to.be.true
     })
 

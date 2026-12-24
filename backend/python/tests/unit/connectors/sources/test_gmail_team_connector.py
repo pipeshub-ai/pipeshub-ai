@@ -41,6 +41,7 @@ from app.models.entities import (
     User,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from tests.unit.connectors.sources.microsoft.source_accounts_stub import stub_source_accounts
 
 
 # ---------------------------------------------------------------------------
@@ -248,6 +249,7 @@ def connector():
             scope="personal",
             created_by="test-user-id",
         )
+        stub_source_accounts(conn)
         conn.sync_filters = FilterCollection()
         conn.indexing_filters = FilterCollection()
         conn.admin_client = MagicMock()
@@ -901,7 +903,7 @@ class TestProcessUsersInBatches:
 
         with patch.object(connector, "_run_sync_with_yield", new_callable=AsyncMock):
             await connector._process_users_in_batches([user1, user2])
-            connector._run_sync_with_yield.assert_called_once_with("active@example.com")
+            connector._run_sync_with_yield.assert_called_once_with("active@example.com", "guser-1")
 
     @pytest.mark.asyncio
     async def test_no_active_users(self, connector):

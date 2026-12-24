@@ -51,6 +51,26 @@ export const MAX_PROPOSALS_PER_RUN = 10;
 /** A user's list answers at most this many. */
 export const MAX_MEMORY_LIST = 200;
 
+/**
+ * A citation a memory rests on: the same object an answer's citation is (the shared citation schema, design 3.12),
+ * embedded in the memory row. Memory finds its citations of a record through its own index (`MemoryStore.citing`);
+ * whether each still holds is its verification row, never a field here.
+ */
+export interface MemoryCitation {
+  citationId: string;
+  recordId: string;
+  [field: string]: unknown;
+}
+
+/** Memories one `citing` read answers at most. */
+export const MAX_CITING_MEMORIES = 500;
+
+/** How many memories a `citing` page answers: none below 1, at most `MAX_CITING_MEMORIES`. */
+export const citingLimit = (limit: number): number =>
+  Number.isNaN(limit)
+    ? 0
+    : Math.max(0, Math.min(Math.floor(limit), MAX_CITING_MEMORIES));
+
 export interface MemoryEntry {
   memoryId: string;
   orgId: string;
@@ -84,6 +104,8 @@ export interface MemoryEntry {
    * recalled or listed as current.
    */
   supersededBy?: string | null;
+  /** What the memory rests on; absent on memories stored before citations existed. */
+  citations?: MemoryCitation[];
 }
 
 /** Whether `entry` is the current version of what it says: not replaced by an accepted correction. */
@@ -222,7 +244,7 @@ export function recallCandidates(
     currentRecallable(entries, subject, policy),
     query,
   );
-  // The admission store decides whether the audience is shared, and memoryPin then drops every `user` memory: the
+  // The admission store decides whether the audience is shared, and the shared pin drops every `user` memory: the
   // window also keeps the best that a shared pin can hold, or personal memories crowd the conversation's out.
   let shareable = 0;
   return ranked.filter((entry, rank) => {
@@ -301,7 +323,18 @@ export interface MemoryAdmission {
 export interface MemoryPin {
   recalled: string[];
   writeScopes: MemoryScope[];
+  /** The policy or the person's switch could not be read at admission: memory is unavailable for the run. */
+  unavailable?: true;
 }
+
+/** What a worker must support to take a run whose memory could not be checked (it tells the model, and its tools). */
+export const MEMORY_UNAVAILABLE_FEATURE = 'memory_unavailable' as const;
+
+/** Both pins of a run admitted while memory could not be checked: nothing recalled, nothing written, and it says so. */
+export const unavailableMemoryPins = (): MemoryPins => ({
+  personal: { recalled: [], writeScopes: [], unavailable: true },
+  shared: { recalled: [], writeScopes: [], unavailable: true },
+});
 
 /**
  * The pin for the run's context. `shared`: a shared context (SS2), or a chat anyone besides its owner reads now (shared
@@ -325,6 +358,26 @@ export function memoryPin(
   const write = MEMORY_SCOPES.filter((scope) => scopes.has(scope));
   if (recalled.length === 0 && write.length === 0) return null;
   return { recalled, writeScopes: write };
+}
+
+/**
+ * The run's pin for each audience its context may turn out to have. Whether a context is shared is read inside the
+ * admission store's transaction (it can change up to the commit), so the memory module decides both pins and the
+ * store keeps the one for the audience it reads; it never computes one.
+ */
+export interface MemoryPins {
+  personal: MemoryPin | null;
+  shared: MemoryPin | null;
+}
+
+export function memoryPins(
+  admission: MemoryAdmission | undefined,
+): MemoryPins | undefined {
+  if (admission === undefined) return undefined;
+  return {
+    personal: memoryPin(admission, false),
+    shared: memoryPin(admission, true),
+  };
 }
 
 export const newestFirst = (a: MemoryEntry, b: MemoryEntry): number => {

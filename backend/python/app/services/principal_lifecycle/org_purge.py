@@ -11,8 +11,9 @@ import asyncio
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from app.config.configuration_service import delete_config_or_raise
+from app.config.configuration_service import NO_CHANGE, delete_config_or_raise
 from app.config.constants.arangodb import CollectionNames, Connectors, ProgressStatus
+from app.connectors.core.base.version_time import drop_version_time_demand
 from app.connectors.services import late_write_sweep, storage_release
 from app.connectors.services.connector_intents import ConnectorIntentStore
 from app.connectors.sources.local_repo import store as local_repo_store
@@ -138,7 +139,7 @@ async def _indexing_gate(deps: OrgPurgeDeps, org_id: str, now: int) -> dict[str,
     state = state if isinstance(state, dict) else {}
     since = state.get("since")
     if not isinstance(since, (int, float)):
-        await deps.config_service.set_config(key, {"since": now}, keep_in_cache=False)
+        await deps.config_service.update_config(key, lambda _current: {"since": now}, keep_in_cache=False)
         return {"state": "busy", "at": now, "reason": "indexing", "waitingSince": now}
     wait_ms = env_seconds("ORG_PURGE_INDEXING_WAIT_SECONDS", DEFAULT_INDEXING_WAIT_SECONDS) * 1000
     if now - since < wait_ms:
@@ -149,7 +150,7 @@ async def _indexing_gate(deps: OrgPurgeDeps, org_id: str, now: int) -> dict[str,
         org_id, int((now - since) / 1000), stuck,
     )
     if not state.get("skipped"):
-        await deps.config_service.set_config(key, {"since": since, "skipped": stuck}, keep_in_cache=False)
+        await deps.config_service.update_config(key, lambda _current: {"since": since, "skipped": stuck}, keep_in_cache=False)
     return None
 
 
@@ -160,10 +161,23 @@ async def _settle(deps: OrgPurgeDeps, org_id: str, now: int) -> dict[str, Any] |
     state = await deps.config_service.get_config(key, use_cache=False)
     if not isinstance(state, dict) or not state.get("skipped"):
         return None
-    settle_from = state.get("settleFrom")
-    if not isinstance(settle_from, (int, float)):
-        await deps.config_service.set_config(key, {**state, "settleFrom": now}, keep_in_cache=False)
-        settle_from = now
+    if not isinstance(state.get("settleFrom"), (int, float)):
+        stored: dict[str, Any] | None = None
+
+        def mark(current: Any) -> Any:  # noqa: ANN401
+            # Computed from the record as stored: another pass may have erased it or started the settle meanwhile.
+            nonlocal stored
+            stored = current if isinstance(current, dict) and current.get("skipped") else None
+            if stored is None or isinstance(stored.get("settleFrom"), (int, float)):
+                return NO_CHANGE
+            stored = {**stored, "settleFrom": now}
+            return stored
+
+        await deps.config_service.update_config(key, mark, keep_in_cache=False)
+        if stored is None:
+            return None
+        state = stored
+    settle_from = state["settleFrom"]
     if now - settle_from < sweep_window_seconds() * 1000:
         return {"state": "busy", "at": now, "reason": "indexingSettle", "indexingSkipped": state["skipped"]}
     return None
@@ -211,19 +225,22 @@ def org_keyed_directories() -> tuple[str, ...]:
     )
     from app.connectors.services.flat_storage_migration import PROGRESS_DIRECTORY
     from app.harness.credentials.vault import VAULT_ROOT
+    from app.modules.attributes.catalog_store import V2_ROOT as ATTRIBUTE_CATALOG_ROOT
     from app.modules.demo_data.access import DEMO_DATA_DIRECTORY
     from app.modules.indexing.points_repair import STATE_DIRECTORY
+    from app.modules.memory_index.watermarks import WATERMARK_DIRECTORY
     from app.modules.record_index.stores import CATALOG_ROOT, CHECKPOINT_ROOT
     from app.services.principal_lifecycle.user_handover import HANDOVER_DIRECTORY
 
     return (STATE_DIRECTORY, PROGRESS_DIRECTORY, DEMO_DATA_DIRECTORY, f"{VAULT_ROOT}/", HANDOVER_DIRECTORY,
-            f"{CATALOG_ROOT}/", f"{CHECKPOINT_ROOT}/", REDACTION_INTENTS)
+            f"{CATALOG_ROOT}/", f"{CHECKPOINT_ROOT}/", REDACTION_INTENTS, WATERMARK_DIRECTORY, f"{ATTRIBUTE_CATALOG_ROOT}/")
 
 
 async def delete_org_global_keys(config_service: ConfigurationService, org_id: str) -> None:
     """Keys outside the org's own prefix that are named by it: those of ``org_keyed_directories`` (points repair and
     storage migration state, demo data choices, harness credentials, the record index's attribute catalog
-    and backfill checkpoints, the conversation redaction intents of deleted connectors), and the epoch state and precision pins of the
+    and backfill checkpoints, the conversation redaction intents of deleted connectors, the memory index's projection watermarks,
+    the attribute catalog), and the epoch state and precision pins of the
     org's collections and its pins in shared collections (``<collection>/<org>``). Org ids are unique tokens, so a
     collection whose name carries the id is the org's."""
     for directory in org_keyed_directories():
@@ -293,6 +310,8 @@ async def purge_org(
         if (waiting := await _indexing_gate(deps, org_id, now)) is not None:
             return waiting
         connectors, kbs = await _apps(deps.graph, org_id, has_org_node=org is not None)
+        # Before the connectors go (their ids go with them): the ids of the org's records waiting for a version-time read.
+        await drop_version_time_demand([_id(a) for a in connectors])
 
         if not connectors_in_graph and connectors:
             for app in connectors:
