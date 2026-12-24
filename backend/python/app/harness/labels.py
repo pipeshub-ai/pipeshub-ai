@@ -842,6 +842,19 @@ def spec_pins_history(spec: RunSpec) -> bool:
     return _pins_history({"extensions": spec.extensions or {}})
 
 
+MEMORY_SOURCE_PREFIX: Final = "memory:"
+
+
+def _gave_memory(entries: JsonValue | None, *, key: str | None = None) -> bool:
+    """A recall slot or a tool call that handed the model at least one memory; with ``key``, only entries naming one
+    (a call's ``skillLabels`` also carries skills). Anything unreadable counts as given: the safe side."""
+    if entries is None:
+        return False
+    if not isinstance(entries, list):
+        return True
+    return any(not isinstance(e, dict) or key is None or key in e for e in entries)
+
+
 class SessionSourceLedger:
     """``SourceLedger`` for PipesHub runs: P3.5's conservative rule over the session's journal.
 
@@ -887,6 +900,9 @@ class SessionSourceLedger:
         self._pinned: set[str] = {pinned_run} if pinned_run is not None else set()
         self._ended: set[str] = set()
         self._titled: dict[LabelSource, AskSource] = {}
+        # The flow rule's memory facts (memory v2 I12): a session any of whose runs was given memory reads as private.
+        self._principals: dict[str, str] = {}
+        self._memory: set[str] = set()
 
     def apply(self, events: Sequence[JournalEvent]) -> None:
         self.provenance.apply(events)
@@ -900,6 +916,12 @@ class SessionSourceLedger:
             if event.type == "run.admitted":
                 parent = event.data.get("parentRunId")
                 self._parents[run] = parent if isinstance(parent, str) else None
+                principal = event.data.get("principalRef")
+                if isinstance(principal, str):
+                    self._principals[run] = principal
+            elif event.type == MEMORY_RECALLED_EVENT:
+                if _gave_memory(event.data.get("entries")):
+                    self._memory.add(self._memory_source(run))
             elif event.type == "run.spec_pinned":
                 if _pins_history(event.data.get("spec")):
                     self._pinned.add(run)
@@ -910,6 +932,8 @@ class SessionSourceLedger:
             elif event.type == CITATIONS_EVENT:
                 for source, described in described_sources(event.data):
                     _ = self._titled.setdefault(source, described)
+                if _gave_memory(event.data.get("skillLabels"), key="memory"):
+                    self._memory.add(self._memory_source(run))
 
     def label_for(self, run_id: str) -> TurnLabel:
         """The run's context: what its model may hold, which the flow rule, a classification and a child it asks for
@@ -992,10 +1016,18 @@ class SessionSourceLedger:
         return self.provenance.untrusted()
 
     def source_records(self, run_id: str) -> frozenset[str] | None:
+        """The run's sources for the flow rule's sensitivity, with a ``memory:`` fact once the session was given memory
+        (memory v2 I12): a memory may hold what no record names, so a run that saw one is private, not public. The
+        facts are never part of a label (``label_for``, ``answer_label``), so an answer written after a memory serve
+        stays readable by everyone its own sources allow, and no reader check is ever asked about them."""
         label = self.label_for(run_id)
         if not label.complete or any(s.kind == LIVE_SOURCE_KIND for s in label.sources):
             return None
-        return frozenset(s.record_id for s in label.sources)
+        return frozenset(s.record_id for s in label.sources) | self._memory
+
+    def _memory_source(self, run_id: str) -> str:
+        principal = self._principals.get(run_id)
+        return f"{MEMORY_SOURCE_PREFIX}{principal}" if principal is not None else f"{MEMORY_SOURCE_PREFIX}run:{run_id}"
 
     def unnamed_reads(self, run_id: str) -> bool:
         """``MissesReads``: whether a run of this session asked for a child, whose reads are in its own stream, or the
@@ -1114,6 +1146,7 @@ class SessionSourceLedger:
 
 
 __all__ = [
+    "MEMORY_SOURCE_PREFIX",
     "LabelSource",
     "SessionSourceLedger",
     "TurnLabel",

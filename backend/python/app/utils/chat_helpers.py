@@ -20,6 +20,11 @@ from app.config import file_types
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import CollectionNames, RecordRelations
 from app.config.constants.service import config_node_constants
+from app.connectors.core.base.source_metadata import (
+    prepare_shown_fields,
+    shown_edition_fields,
+    source_metadata,
+)
 from app.connectors.core.base.version_time import note_version_time_demand
 from app.connectors.sources.atlassian.jira.enrichment.record_identifiers import (
     is_jira_ticket_record,
@@ -34,6 +39,7 @@ from app.models.blocks import (
 )
 from app.models.citation_source import is_live_record_id, live_citation_metadata
 from app.models.entities import (
+    EDITION_FIELDS_KEY,
     CodeFileRecord,
     Connectors,
     DealRecord,
@@ -987,6 +993,8 @@ _GRAPH_TO_RECORD_FIELDS: dict[str, str] = {
     "origin": "origin",
     "sourceCreatedAtTimestamp": "source_created_at",
     "sourceLastModifiedTimestamp": "source_updated_at",
+    # The org a record's source metadata is shown for (``SourceMetadataReader.shown_fields``) is the record's own.
+    "orgId": "org_id",
 }
 
 
@@ -1139,6 +1147,7 @@ def create_record_instance_from_dict(record_dict: dict[str, Any], graph_doc: dic
         try:
             return Record(
                 id=record_dict.get("id", ""),
+                org_id=record_dict.get("org_id") or "",
                 record_name=record_dict.get("record_name", ""),
                 record_type=RecordType(record_dict.get("record_type")),
                 connector_name=parsed_connector(record_dict.get("connector_name")),
@@ -1416,7 +1425,6 @@ def as_blob_record(record: dict[str, Any]) -> dict[str, Any]:
         return record
     converted = _build_record_dict_from_graph_base(record)
     converted["virtual_record_id"] = record.get("virtualRecordId", "")
-    converted["org_id"] = record.get("orgId", "")
     # What the record already holds in the blob's shape wins over the conversion.
     return {**converted, **{key: value for key, value in record.items() if value is not None}}
 
@@ -1589,6 +1597,7 @@ async def _build_linked_record_context_metadata(
     base_doc = doc_index.get(record_id)
     if not base_doc or not isinstance(base_doc, dict):
         return None
+    await prepare_shown_fields([base_doc])
     try:
         blob_record = None
         if vrid and blob_store and org_id:
@@ -2524,10 +2533,12 @@ async def describe_search_records(
     and what it links to, so an API caller sees what the assistant sees.
 
     Sets ``statusSummary`` on a ticket, pull request or project ("Merged
-    2026-09-25 by alice"), and ``linkedRecords`` on a record that names, or
+    2026-09-25 by alice"), ``linkedRecords`` on a record that names, or
     is named by, records the user may read: each ``{relation, recordId,
-    recordName, recordType, connector, status?}``. Both keys are left out
-    when there is nothing to say.
+    recordName, recordType, connector, status?}``, and ``headerDetails`` on
+    one whose source metadata gives header lines (``Record.to_llm_context``),
+    each from the record's own fields. Every key is left out when there is
+    nothing to say.
     """
     docs: dict[str, dict[str, Any]] = {}
     for record in records:
@@ -2535,9 +2546,25 @@ async def describe_search_records(
             continue
         record.pop("statusSummary", None)
         record.pop("linkedRecords", None)
+        record.pop("headerDetails", None)
         rid = record.get("_key") or record.get("id")
         if rid:
             docs[rid] = record
+    from app.core.org_context import org_of
+
+    await prepare_shown_fields(docs.values())
+    for doc in docs.values():
+        fields = edition_fields_of(doc)
+        if not fields:
+            continue
+        shown = shown_edition_fields(fields, org_of(doc))
+        if shown != fields:
+            doc[EDITION_FIELDS_KEY] = shown
+        lines = source_metadata().context_lines(shown)
+        # As the header shows them: a value cannot start a line of its own.
+        details = [one_line(line).replace("\x85", "\\x85") for line in lines]
+        if details:
+            doc["headerDetails"] = details
     if not docs or not graph_provider:
         return
     for rid, summary in (await status_summaries_by_id(graph_provider, docs)).items():
@@ -4368,10 +4395,14 @@ async def get_record(virtual_record_id: str,virtual_record_id_to_result: dict[st
                 record["preview_renderable"] = graphDb_record.get("previewRenderable", True)
                 record["hide_weburl"] = graphDb_record.get("hideWeburl", False)
                 record["mime_type"] = graphDb_record.get("mimeType")
+                await prepare_shown_fields([graphDb_record])
                 edition_fields = edition_fields_of(graphDb_record)
                 if edition_fields:
-                    # Journaled with the read, for an edition that decides by what the source said of the item.
-                    record["edition_fields"] = edition_fields
+                    # Journaled with the read, for an edition that decides by what the source said of the item: only
+                    # what a reader of the record is shown (the result reaches the run's journal and its tools).
+                    from app.core.org_context import org_of
+
+                    record["edition_fields"] = shown_edition_fields(edition_fields, org_of(graphDb_record))
                 record["source_created_at"] = graphDb_record.get("sourceCreatedAtTimestamp")
                 record["source_updated_at"] = graphDb_record.get("sourceLastModifiedTimestamp")
                 _put_graph_dates(record, graphDb_record, copy_of_another=copy_of_another)

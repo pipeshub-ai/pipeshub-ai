@@ -47,9 +47,10 @@ describe('FG2: the history label today\'s loop decides from', () => {
         previousConversations: [{ role: 'user_query', content: 'q1' }],
         historyLabel: PUBLIC,
         isNewConversation: false,
+        measurementFrames: false,
       });
       expect(withLabel.payload['historyLabel']).to.deep.equal(PUBLIC);
-      const without = buildAiChatRequest(target, { query: 'q' }, { previousConversations: [], isNewConversation: true });
+      const without = buildAiChatRequest(target, { query: 'q' }, { previousConversations: [], isNewConversation: true, measurementFrames: false });
       expect(without.payload).not.to.have.property('historyLabel');
     }
   });
