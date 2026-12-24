@@ -18152,6 +18152,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/agents/agent_loop/test_people_list_gate.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/agents/agent_loop/test_period_summary.py",
      "level": "unit",
      "markers": []
@@ -18632,6 +18637,16 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/agents/test_agent_tool_confirmation_forget.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/agents/test_agent_tool_confirmation_store.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/agents/test_assist1_assistant_definition.py",
      "level": "unit",
      "markers": []
@@ -18873,6 +18888,11 @@
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_agent_create_update_characterization.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/api/routes/test_agent_credentials_admin_only.py",
      "level": "unit",
      "markers": []
     },
@@ -19910,6 +19930,11 @@
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_toolsets_instance_flag.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/api/routes/test_toolsets_list_tags.py",
      "level": "unit",
      "markers": []
     },
@@ -24460,6 +24485,11 @@
      "markers": []
     },
     {
+     "path": "frontend/app/(main)/agents/agent-builder/__tests__/people-list-tools.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/app/(main)/agents/agent-builder/__tests__/personal-toolsets-palette.test.tsx",
      "level": "unit",
      "markers": []
@@ -25350,7 +25380,17 @@
      "markers": []
     },
     {
+     "path": "frontend/app/(main)/workspace/connectors/components/instance-panel/__tests__/records-when-off-section.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/app/(main)/workspace/connectors/components/instance-panel/__tests__/remove-keeps-the-card.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/workspace/connectors/components/instance-panel/__tests__/settings-tab-records-when-off.test.tsx",
      "level": "unit",
      "markers": []
     },
@@ -28302,6 +28342,7 @@
   "backend/python/tests/cohesion/test_r41opsfu10_seckey_mints_as_the_proxy.py",
   "backend/python/tests/cohesion/test_r46_lane_scripts.py",
   "backend/python/tests/cohesion/test_r47_lane_seed.py",
+  "backend/python/tests/cohesion/test_search_scope_switch_declared.py",
   "backend/python/tests/cohesion/test_v2_agents_md_harness_services.py",
   "backend/python/tests/cohesion/test_v2_guides.py",
   "backend/python/tests/cohesion/test_v2_spec_trackers.py",
