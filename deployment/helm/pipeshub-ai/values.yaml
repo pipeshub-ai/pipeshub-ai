@@ -14,6 +14,14 @@ preset: default
 replicaRange:
   min: ""
   max: ""
+# A rollout starts the new app pod first and removes the old one only when the new one is Ready, so it needs room for one more app
+# pod. maxUnavailable is always 0 and maxSurge at least 1 whatever is set here (templates pipeshub-ai.appRollout): a one-pod app
+# that could remove its only Ready pod first is down for about 3 minutes. Except when the app pod mounts a disk of its own (a
+# ReadWriteOnce data volume: persistence on, no ReadWriteMany; or sandbox.dind.storage.existingClaim with the DinD sidecar in the
+# app pod, whatever its access mode; or a persistentVolumeClaim in volumes / extraVolumes): a new pod on another node cannot attach
+# the disk the old pod holds, so these values are used as given, and maxSurge 0 with maxUnavailable 1 releases the disk first (the
+# app is down until the new pod is Ready). The same when at most one app pod keeps a data volume, even ReadWriteMany (local blob
+# storage, which the app allows only while one pod serves). 0, 0.0, -0.0 and 0% are zero.
 rollingUpdate:
   maxSurge: 1
   maxUnavailable: 0
@@ -29,9 +37,9 @@ preStopSleepSeconds: 20
 # store identity, root filesystem or wire protocol, and the services keep their earlier behaviour (the table in
 # docs/agent-harness-v2/guides/HARNESS-OFF.md, "Security profile"). true adopts the hardened set: set it on a new
 # install (--set hardened=true), or on an existing one once you have read what flips. Each item that follows it
-# (networkPolicy.enabled and namespaceDefaultDeny, securityContext.readOnlyRootFilesystem, config.sandboxMode,
-# kafka.auth.enabled, mongodb.builtin.nonRoot, qdrant.podSecurityContext/securityContext) is left empty here; a value
-# you give it wins.
+# (networkPolicy.enabled and namespaceDefaultDeny, securityContext.readOnlyRootFilesystem,
+# storeSecurity.readOnlyRootFilesystem, config.sandboxMode, kafka.auth.enabled, mongodb.builtin.nonRoot,
+# qdrant.podSecurityContext/securityContext) is left empty here; a value you give it wins.
 hardened: false
 
 # Global configuration
@@ -60,7 +68,7 @@ secretManagement:
   externalSecrets:
     enabled: false
     apiVersion: "v1"  # Use "v1" for ESO v0.17+ (recommended), "v1beta1" for older versions
-    targetSecretName: ""  # Defaults to <release>-pipeshub-ai-secrets
+    targetSecretName: ""  # Defaults to <release fullname>-secrets
     secretStoreRef:
       name: ""
       kind: "ClusterSecretStore"  # Or "SecretStore" for namespaced
@@ -154,6 +162,19 @@ securityContext:
   capabilities:
     drop:
       - ALL
+
+# The data stores the chart runs itself (Neo4j, Qdrant, ArangoDB, etcd, and the chart-owned MongoDB and Redis of
+# mongodb.builtin / redis.builtin). With a read-only root filesystem, every path a store writes outside its data volume
+# is an emptyDir: Neo4j's conf (seeded from the image on every start), plugins, run and /tmp; Qdrant's snapshots and
+# /tmp (its start marker goes there, unless qdrant.env.QDRANT_INIT_FILE_PATH names a path under /tmp/,
+# /qdrant/storage/ or /qdrant/snapshots/; any other path is refused); ArangoDB's /tmp and Foxx apps; MongoDB's /tmp
+# (its socket) and /data/configdb.
+# Redis and etcd write only to their data volumes. readOnlyRootFilesystem unset (null) follows `hardened`; a store's
+# own securityContext.readOnlyRootFilesystem (neo4j, qdrant, arango, etcd) wins over it. The Bitnami MongoDB and Redis
+# subcharts already run read-only with their own emptyDirs (their containerSecurityContext.readOnlyRootFilesystem,
+# true by default) on either profile; this switch does not reach them.
+storeSecurity:
+  readOnlyRootFilesystem: null
 
 service:
   type: ClusterIP
@@ -257,6 +278,10 @@ ingress:
   enabled: false
   className: "" # Fill
   annotations: {} # Fill
+  # true (AWS Load Balancer Controller): add healthcheck-path (the app's readiness path for this image, as the kubelet uses)
+  # and, with target-type ip, healthcheck-port 3001 to the annotations, so every target group, the connector's 8088 too, is
+  # checked against the app's own readiness on the same pod. An annotation set above wins. Empty: the controller's defaults.
+  albHealthCheck: null
   # Each path supports `path`, `pathType`, and optionally `port` (defaults to
   # 3001) and `serviceName` (defaults to the chart's rendered fullname Service).
   hosts: [] # Fill
@@ -341,9 +366,15 @@ tolerations: []
 
 affinity: {}
 
-# Prefer one app replica per node, matching this release's own pods. Ignored
-# when affinity is set.
-spreadAcrossNodes: false
+# Prefer one app replica per node, matching this release's own pods (soft: a
+# pod is never left Pending for it). On by default because an app pod starting
+# beside a serving one can take the node's CPU for about two minutes. Ignored
+# when affinity is set, and when the app pod holds a claim (a ReadWriteOnce data
+# volume, a DinD existingClaim in the app pod, or any persistentVolumeClaim in
+# volumes or extraVolumes, ReadWriteMany included: the chart cannot see that
+# claim's access mode): a replacement steered to another node could wait for a
+# disk only one node can attach.
+spreadAcrossNodes: true
 
 # Pod Disruption Budget for High Availability
 podDisruptionBudget:
@@ -472,8 +503,10 @@ healthCheck:
     path: null
     initialDelaySeconds: 120
     periodSeconds: 15
-    timeoutSeconds: 5
-    failureThreshold: 3
+    # A pod starting next to this one can hold its node's CPU at the limit for up to ~135 s (measured), and a restart
+    # costs the same burst again, so a starved answer must not be a restart: 10 s x 10 failures at 15 s = ~2.5 min.
+    timeoutSeconds: 10
+    failureThreshold: 10
 
 # Also holds the mirrors of pushed local repositories (/data/pipeshub/local-repos).
 # With persistence off they live in the pod's emptyDir and are lost on restart.
@@ -592,6 +625,12 @@ config:
   # "true" through extraEnv. With it on, no one connector type holds more than
   # 4 of the first 10 records of a search API result; the records it pushes
   # down come back after the first page.
+  # SEARCH_CONTAINER_FILTER is not part of this mode: searches take the
+  # record-scoped path unless it is set to "on" through extraEnv. Quote it
+  # (value: "on"): a bare on is a YAML boolean. Read at start-up, so a change
+  # needs the pods restarted. The record-scoped path keeps result ranking
+  # independent of records the user cannot open; the container filter is
+  # faster at very large scale (around 100,000 records a user can open).
   highAccuracyMode: false
   # Custom (non-catalog) MCP servers with the STDIO transport run the command an
   # org admin enters as a process in this pod, with the app's identity, network
@@ -624,6 +663,10 @@ config:
   # no isolation; single-tenant development clusters only, and refused unless
   # `sandboxAllowLocal` is also true.
   # Either Docker-backed mode needs a daemon or the install is refused.
+  # "off": no code execution. SANDBOX_MODE reaches the app empty, so the code
+  # tools are not offered, and no Docker daemon, docker-proxy or sandbox broker
+  # is rendered, even with sandbox.dind.enabled. For a cluster that should run
+  # no privileged container or cannot pull the sandbox image.
   # Empty follows `hardened`: "broker" when hardened, else "docker", the mode
   # the chart before the sandbox broker defaulted to.
   sandboxMode: ""
@@ -651,6 +694,16 @@ config:
   # gateway and Docker's configured upstreams are already allowed).
   sandboxEgressDnsServers: ""
   sandboxEgressNetwork: "pipeshub_sandbox_egress"
+  # Where allowlisted package installs go in docker and broker modes
+  # (SANDBOX_PIP_INDEX_URL, SANDBOX_NPM_REGISTRY), e.g. a mirror inside the
+  # cluster's network; e2b ignores both. Empty leaves the app's defaults,
+  # https://pypi.org/simple and https://registry.npmjs.org. A URL with a login
+  # in it is a secret: pass it through extraEnvFrom instead. Without a
+  # reachable index, a run that asks for a package not in the sandbox image
+  # fails with an install error and its code does not run; runs that need no
+  # new package still work with what the image already has.
+  sandboxPipIndexUrl: ""
+  sandboxNpmRegistry: ""
   # Writable-layer cap for EACH docker-mode sandbox container (default 10g;
   # 0/off disables), so one run cannot fill the daemon's storage. This is a
   # per-container limit, not an aggregate cap: many containers and image layers
@@ -973,8 +1026,11 @@ sandbox:
   # so many pods on a small daemon together can admit more runs than it fits.
   # Set maxTotal to cap each pod exactly.
   capacity:
-    # Replaces the computed cap per pod (up to 1024). Empty or 0: sized
-    # automatically (and split between pods sharing config.dockerHost).
+    # Replaces the computed cap (up to 1024). Empty or 0: sized automatically
+    # from the daemon that runs the sandboxes. With config.sandboxMode=docker
+    # it is per pod, and an empty one is split between pods sharing
+    # config.dockerHost. With the sandbox broker it is the broker's ceiling on
+    # every sandbox of its daemon, and the app pods split it (ADR-CAP-02).
     maxTotal: ""
     # The most sandboxes one org may hold at once in a pod (empty: no cap).
     maxPerOrg: ""
@@ -983,7 +1039,8 @@ sandbox:
     maxPerRequest: ""
     minTotal: ""
     # Share of the dind sidecar's memory limit sandboxes may claim. Only used
-    # with the dind sidecar, which runs nothing else.
+    # with the dind sidecar (the app pod's, or the sandbox broker's), which
+    # runs nothing else.
     memoryShare: "0.9"
     # Share of the CPUs sandboxes may claim (default 0.75).
     cpuFactor: ""
@@ -1564,8 +1621,13 @@ qdrant:
   # runs the -unprivileged image as uid 1000 (SEC-D-10), non-root from the start,
   # so use it on a new volume; compatibility runs it as root, as the chart's
   # earlier root-running image did, so files that image wrote stay writable.
-  # A non-empty map is yours and is used as given. For io_uring set qdrant.ioUring.localhostProfile
-  # rather than a seccompProfile here: it keeps the settings above.
+  # A non-empty podSecurityContext is yours and is used as given. On hardened, each
+  # key you set in securityContext replaces only that key of the restricted
+  # defaults (no privilege escalation, non-root, all capabilities dropped), so
+  # readOnlyRootFilesystem=false keeps the rest; runAsNonRoot is not added when
+  # this or podSecurityContext sets runAsUser: 0. On compatibility it is used as
+  # given. For io_uring set qdrant.ioUring.localhostProfile rather than a
+  # seccompProfile here: it keeps the settings above.
   podSecurityContext: {}
   securityContext: {}
   nodeSelector: {}
@@ -1699,6 +1761,10 @@ parsing:
     limits:
       cpu: "4"
       memory: 8Gi
+  # The parsing Deployment's rollingUpdate ({maxSurge, maxUnavailable}). Empty, or a key left out: the top-level rollingUpdate values as given
+  # (the app's surge-first rule, pipeshub-ai.appRollout, is not applied here). A pool sized to its node group's ceiling
+  # cannot place a surge pod, so such a profile rolls parsing in place.
+  rollingUpdate: null
   # A parse in flight when a pod is stopped gets this long to finish.
   terminationGracePeriodSeconds: 120
   # How a pod hands off at shutdown, in this order. The Service keeps routing to a pod for a few seconds after it is told to
@@ -1769,7 +1835,9 @@ parsing:
 postgresExporter:
   enabled: false
   image:
-    repository: quay.io/prometheuscommunity/postgres-exporter
+    # Used when global.imageRegistry is empty.
+    registry: quay.io
+    repository: prometheuscommunity/postgres-exporter
     tag: v0.20.1
     digest: "sha256:ac5ec343104fae0e2d84a27bb8d69b38430a11910c5382cad85d478d2bab713e"
   dataSource: ""

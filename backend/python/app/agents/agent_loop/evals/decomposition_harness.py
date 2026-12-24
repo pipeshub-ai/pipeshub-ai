@@ -85,7 +85,7 @@ def default_domain_block() -> str:
     and descriptions a real request's `_domain_overview()` would show,
     minus the per-request residual-tool listing that needs a live
     `ToolRegistry` this standalone harness has no reason to build."""
-    lines = [f"- {d.name}: {d.description}" for d in DOMAIN_AGENT_DEFINITIONS]
+    lines = [f"- **{d.name}** (domain agent): {d.description}" for d in DOMAIN_AGENT_DEFINITIONS]
     return "## Available Domains\n" + "\n".join(lines)
 
 
