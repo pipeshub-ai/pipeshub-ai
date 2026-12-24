@@ -3,6 +3,7 @@ import { configureEnvelope, configureInbox, deriveKey, sign } from '../../../src
 import { MemInbox } from '../../helpers/memory-inbox';
 import { currentOrgContext, makeOrgContext, orgContextStorage, runWithOrgContext } from '../../../src/libs/context/orgContext';
 import { expect } from 'chai';
+import { deliveryHeartbeat } from '../../../src/libs/services/delivery-heartbeat';
 import sinon from 'sinon';
 import { EventEmitter } from 'events';
 import { MessageBrokerError } from '../../../src/libs/errors/messaging.errors';
@@ -26,6 +27,8 @@ class MockRedisClient extends EventEmitter {
   xadd = sinon.stub().resolves('1234567890-0');
   xreadgroup = sinon.stub().resolves(null);
   xack = sinon.stub().resolves(1);
+  xclaim = sinon.stub().resolves([]);
+  eval = sinon.stub().resolves(1);
   xgroup = sinon.stub().resolves();
   xautoclaim = sinon.stub().resolves(['0-0', [], []]);
   xpending = sinon.stub().resolves([]);
@@ -865,6 +868,22 @@ describe('Redis Streams Service', () => {
         await drain(sign(KEY, 'test-stream', { orgId: 'org_a' }, ctx), handler);
         expect(org).to.equal('org_a');
         expect(mockRedis.xack.called).to.be.true;
+      });
+
+      it('a handler can heartbeat its delivery: claimed again by this consumer only while it owns it, its delivery count unchanged', async () => {
+        const handler = sinon.stub().callsFake(async () => {
+          await deliveryHeartbeat()?.();
+        });
+        const ctx = makeOrgContext({ orgId: 'org_a', userId: 'u', kind: 'user', source: 'jwt' });
+        await drain(sign(KEY, 'test-stream', { orgId: 'org_a' }, ctx), handler);
+        expect(mockRedis.xclaim.called).to.be.false;
+        expect(mockRedis.eval.calledOnce).to.be.true;
+        const [script, keys, stream, group, owner, entry] = mockRedis.eval.firstCall.args;
+        expect([keys, stream, group, entry]).to.deep.equal([1, 'test-stream', consumer['groupId'], '1-0']);
+        expect(owner).to.equal(consumer['consumerId']);
+        // The owner check and the claim run as one script: the claim names the owner the check read.
+        expect(script).to.match(/XPENDING', KEYS\[1\], ARGV\[1\], ARGV\[3\], ARGV\[3\], 1, ARGV\[2\]\) == 0 then return 0/);
+        expect(script).to.match(/XCLAIM', KEYS\[1\], ARGV\[1\], ARGV\[2\], 0, ARGV\[3\], 'JUSTID'/);
       });
 
       it('a forged ctx is dropped (acked) and never reaches the handler', async () => {

@@ -57,6 +57,7 @@
       "emptyDescriptionCanCreate": "Gli agenti che crei o che puoi usare compaiono qui. Per crearne uno, seleziona Nuovo agente.",
       "searchPlaceholder": "Cerca agenti…",
       "searchLabel": "Cerca agenti",
+      "awaitingConfirmation": "Agenti con account di servizio i cui strumenti devono essere confermati da un amministratore:",
       "closeSearch": "Chiudi ricerca",
       "noSearchMatchesTitle": "Nessun agente corrisponde alla ricerca",
       "noSearchMatchesDescription": "Prova una ricerca diversa."
@@ -353,7 +354,7 @@
       "accessKeyPlaceholder": "Inserisci la chiave di accesso",
       "secretKeyLabel": "Chiave segreta (facoltativa)",
       "secretKeyPlaceholder": "Inserisci la chiave segreta",
-      "credentialsHint": "Lascia vuote entrambe le chiavi per autenticarti con il ruolo IAM dell'istanza EC2/ECS.",
+      "credentialsHint": "Lascia vuote entrambe le chiavi per usare il ruolo IAM del pod o dell'istanza su cui gira PipesHub (EKS, ECS o EC2).",
       "credentialsPartialError": "Inserisci sia la chiave di accesso sia la chiave segreta, oppure lasciale vuote entrambe per usare il ruolo IAM dell'istanza.",
       "bucketLabel": "Bucket*",
       "bucketPlaceholder": "Inserisci il bucket",
@@ -370,7 +371,17 @@
       "baseUrlLabel": "URL di base (facoltativo)",
       "baseUrlPlaceholder": "es.: http://localhost:3000/files",
       "saveSuccessFallback": "Configurazione di archiviazione salvata.",
-      "saveErrorFallback": "Impossibile salvare la configurazione di archiviazione."
+      "saveErrorFallback": "Impossibile salvare la configurazione di archiviazione.",
+      "providerAzure": "Azure Blob Storage",
+      "storedSecretPlaceholder": "Salvata. Lascia vuoto per mantenerla",
+      "credentialsLabel": "Credenziali",
+      "credentialsKeepStored": "Mantieni la coppia di chiavi di accesso salvata",
+      "credentialsEnterNew": "Inserisci una nuova coppia di chiavi di accesso",
+      "credentialsUseIamRole": "Usa il ruolo IAM del pod o dell'istanza su cui gira PipesHub (EKS, ECS o EC2)",
+      "credentialsNewPairPartialError": "Inserisci l'ID della chiave di accesso e la chiave di accesso segreta, oppure scegli il ruolo IAM qui sopra.",
+      "credentialsKeptOnlyForSameBucket": "La coppia di chiavi salvata resta valida solo per il bucket e la regione con cui è stata salvata. Inserisci di nuovo le chiavi o scegli il ruolo IAM.",
+      "regionPlaceholder": "ad es. us-east-1",
+      "reloadFailed": "Non è stato possibile leggere le impostazioni salvate dopo il salvataggio. Ricarica la pagina prima di salvare di nuovo."
     },
     "stepSmtp": {
       "stepName": "SMTP",
@@ -3885,7 +3896,8 @@
         "memories": "Memorie",
         "aiSettings": "Impostazioni AI",
         "agentActivity": "Attività degli agenti",
-        "license": "Licenza"
+        "license": "Licenza",
+        "storage": "Archiviazione"
       }
     },
     "actions": {
@@ -4606,6 +4618,8 @@
         "confirming": "Disattivazione..."
       },
       "disabledSearchNotice": "I record di questo connettore restano ricercabili, con gli accessi che avevano quando l'hai disattivato. Le modifiche alla condivisione in {{source}} non raggiungeranno PipesHub finché non lo riattivi. Per rimuovere i record, elimina il connettore.",
+      "disabledHiddenNotice": "I record di questo connettore saranno nascosti da ricerca, chat, Knowledge Hub e API finché non lo riattivi. Non viene eliminato nulla.",
+      "disabledForSaveHiddenNotice": "I record di questo connettore restano ricercabili per 30 minuti mentre salvi. Se dopo è ancora disattivato, vengono nascosti da ricerca, chat, Knowledge Hub e API finché non lo riattivi. Non viene eliminato nulla.",
       "fullSync": {
         "disabledTooltip": "Interrompi la sincronizzazione in corso prima di avviare una sincronizzazione completa"
       },
@@ -4836,6 +4850,8 @@
           "pruned": "{{count}} rimosse, non più presenti sul sito",
           "sitemapUrls": "{{count}} trovate nelle sitemap",
           "resumed": "Ripresa da una sincronizzazione non terminata",
+          "versionTimesPending": "Date versione: {{count, number}} in attesa",
+          "versionTimesEta": "Date versione: {{count, number}} in attesa, mancano circa {{days, number(style: unit; unit: day; unitDisplay: long)}}",
           "lastSyncedWithOutcome": "{{time}} ({{outcome}})"
         }
       },
@@ -4857,7 +4873,22 @@
         "syncInterval": "Intervallo di sincronizzazione",
         "syncIntervalHelper": "Imposta la frequenza di aggiornamento dei dati di {{name}}",
         "removeInstance": "Rimuovi istanza del connettore",
-        "removeInstanceDescription": "Rimuovi definitivamente questa istanza del connettore e interrompi la sincronizzazione dei suoi dati. L'operazione non può essere annullata."
+        "removeInstanceDescription": "Rimuovi definitivamente questa istanza del connettore e interrompi la sincronizzazione dei suoi dati. L'operazione non può essere annullata.",
+        "recordsWhenOff": {
+          "title": "Quando questo connettore è disattivato",
+          "label": "Cosa succede ai record di questo connettore mentre è disattivato",
+          "intro": "Scegli cosa si può ancora trovare da questo connettore mentre è disattivato.",
+          "keep": {
+            "label": "Mantieni i record ricercabili",
+            "description": "I record restano in ricerca, chat e Knowledge Hub con l'accesso che avevano quando il connettore è stato disattivato. Le modifiche alla condivisione in {{source}} non raggiungono PipesHub finché non lo riattivi."
+          },
+          "hide": {
+            "label": "Nascondi i record",
+            "description": "Disattivando il connettore, i suoi record vengono nascosti subito. Se {{source}} smette di accettare l'accesso del connettore, i record restano ricercabili per 24 ore, poi vengono nascosti finché qualcuno non accede di nuovo. Disattivarlo solo per salvare modifiche alla configurazione li nasconde solo dopo 30 minuti. Non viene eliminato nulla e, riattivandolo, tornano visibili."
+          },
+          "adminOnly": "Solo un amministratore può modificarlo per un connettore del team.",
+          "saveError": "Impossibile salvare questa impostazione. Riprova."
+        }
       },
       "instanceCard": {
         "recordsSelected": "Record selezionati",
@@ -5585,6 +5616,7 @@
           "personal": "Ognuno usa le proprie",
           "personalHint": "Le persone accedono con le proprie credenziali e ottengono solo l'accesso che queste consentono.",
           "shared": "Una credenziale condivisa per tutti",
+          "sharedPeopleNotice": "Chiunque usi questo server, tramite qualsiasi agente, vede ciò che può vedere l'account di questa credenziale, inclusi i suoi elenchi di persone e gruppi.",
           "sharedHint": "La aggiungi una volta, qui sotto. Tutti agiscono con il suo accesso."
         },
         "advanced": "Avanzate",
@@ -7249,6 +7281,39 @@
           "generic": "Si è verificato un errore. Riprova."
         }
       }
+    },
+    "storage": {
+      "title": "Archiviazione",
+      "subtitle": "Dove PipesHub conserva i file caricati e le loro versioni.",
+      "loading": "Caricamento delle impostazioni di archiviazione",
+      "loadFailed": "Impossibile caricare le impostazioni di archiviazione.",
+      "retry": "Riprova",
+      "currentTitle": "Archiviazione attuale",
+      "noneSaved": "Nessuna archiviazione salvata. I file vanno nell'archiviazione locale finché non ne salvi una.",
+      "notSet": "Non impostato",
+      "editTitle": "Cambia archiviazione",
+      "editDescription": "Le impostazioni di Amazon S3 vengono verificate sul bucket prima di essere salvate. Le chiavi segrete non vengono mai mostrate; lascia vuoto un segreto per mantenere quello salvato.",
+      "save": "Salva",
+      "saving": "Salvataggio…",
+      "saved": "Impostazioni di archiviazione salvate",
+      "summary": {
+        "provider": "Provider",
+        "bucket": "Bucket",
+        "region": "Regione",
+        "credentials": "Credenziali",
+        "iamRole": "Ruolo IAM del pod o dell'istanza",
+        "account": "Account",
+        "connectionString": "Stringa di connessione (salvata)",
+        "container": "Container",
+        "mountName": "Nome del mount",
+        "baseUrl": "URL di base",
+        "accessKeyPair": "Coppia di chiavi di accesso (salvata)"
+      },
+      "switchDialog": {
+        "title": "Cambiare dove vengono archiviati i file?",
+        "message": "I file già caricati restano dove sono: non vengono spostati né copiati. I nuovi file vanno nella nuova archiviazione, e i file nell'archiviazione attuale non si possono aprire né scaricare da PipesHub finché non torni a essa.",
+        "confirm": "Cambia archiviazione"
+      }
     }
   },
   "filePreview": {
@@ -7543,6 +7608,13 @@
     "reconnectOAuth": "Riconnetti",
     "reauthenticateCta": "Autentica di nuovo",
     "agentCredentialScopeCallout": "Queste credenziali sono memorizzate per l'agente, non per i singoli utenti. Chiunque usi questo agente le condivide quando viene eseguito questo set di strumenti.",
+    "agentCredentialPersonalSignInWarning": "Se accedi con l'account personale di una persona, chiunque usi questo agente potrà leggere ciò che quell'account può leggere, inclusi canali privati e messaggi diretti. Usa una credenziale di app o bot quando il servizio la offre.",
+    "agentPeopleListsNotice": "Gli strumenti che elencano persone, membri, gruppi o richieste di accesso non vengono aggiunti con un'azione. Chiunque usi questo agente vede quegli elenchi come l'account collegato; aggiungili uno alla volta solo se è voluto.",
+    "agentToolsConfirmWaitingAdmin": "Nessun amministratore ha ancora confermato gli strumenti di questo agente, quindi i suoi strumenti che elencano persone sono sospesi. Controlla strumenti e credenziali, poi conferma.",
+    "agentToolsConfirmWaitingMember": "Nessun amministratore ha ancora confermato gli strumenti di questo agente, quindi i suoi strumenti che elencano persone sono sospesi finché un amministratore non lo fa.",
+    "agentToolsConfirmButton": "Conferma strumenti",
+    "agentToolsConfirmed": "Strumenti confermati",
+    "agentToolsConfirmFailed": "Impossibile confermare gli strumenti",
     "agentCredentialsFieldsHeading": "Credenziali dell'agente",
     "credentialUpdateHint": "L'agente è autenticato. Inserisci nuovi valori e salva per aggiornare le credenziali memorizzate.",
     "availableToolsHeading": "Strumenti disponibili ({{count}})",
@@ -7895,6 +7967,10 @@
       "version": "Versione",
       "createdAt": "Creato il",
       "updatedAt": "Aggiornato il",
+      "versionDate": "Data versione",
+      "documentDate": "Data documento",
+      "statedByUser": "indicata da un utente",
+      "statedByApp": "indicata da un'app",
       "collection": "Raccolta",
       "permissions": "Permessi",
       "noPermissions": "Nessun permesso assegnato",
@@ -9428,7 +9504,7 @@
         "unknown": "Impossibile verificare al momento. Ricontrolla per riprovare.",
         "reason": {
           "code_execution_off": "L'esecuzione del codice è disattivata su questo server, quindi i motori di programmazione non hanno una sandbox. Segui la correzione qui sotto per attivarla o chiedi a chi gestisce il tuo server.",
-          "no_sandbox_broker": "Questo server esegue il codice senza il sandbox broker, che è necessario ai motori di programmazione.",
+          "no_sandbox_broker": "Il sandbox broker non è configurato su questo server, ed è necessario ai motori di programmazione.",
           "needs_engine_sandbox": "Richiede prima la sandbox del motore.",
           "broker_unreachable": "Impossibile raggiungere il sandbox broker. Ricontrolla per riprovare. Se i motori di programmazione non sono mai stati configurati su questo server, chi lo gestisce li attiva con ./install.sh --enable-engines.",
           "broker_unreachable_short": "Impossibile raggiungere il sandbox broker. Ricontrolla per riprovare."
@@ -10646,7 +10722,8 @@
         "notAttachment": "Questi file sono nella cartella della sandbox per l'uso da parte del codice. Non sono allegati al prossimo messaggio.",
         "tooLarge": "Troppo grande: fino a 100 MiB per file, 512 MiB per caricamento e 2 GiB nell'area di lavoro.",
         "refusedPath": "Questi file non possono andare lì: un nome che alcuni computer non possono usare (come CON o uno che termina con un punto), la cartella delle impostazioni di un motore o un percorso che esce dall'area di lavoro.",
-        "failed": "Impossibile aggiungere i file all'area di lavoro. Riprova."
+        "failed": "Impossibile aggiungere i file all'area di lavoro. Riprova.",
+        "ownerChanging": "L'area di lavoro di questa chat è in preparazione per te come nuovo proprietario; i file del proprietario precedente non saranno presenti. Attendi qualche minuto, poi riprova. Se dopo un'ora non funziona ancora, chiedi a chi gestisce PipesHub per la tua organizzazione di controllare."
       },
       "engine": {
         "heading": "Motore di programmazione per questa chat",

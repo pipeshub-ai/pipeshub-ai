@@ -31,6 +31,13 @@ import {
   forgetMissingIndexWarnings,
 } from '../../src/libs/repositories/conversation/list/mongo-hints';
 import { describeConversationChangeContract } from './contract/conversation-changes.contract';
+import { describeChatRecordsContract } from './contract/chat-records.contract';
+import { describePartRegistryContract } from '../modules/agent-harness/support/part-registry-contract';
+import { describeMemoryPartsContract, type MemoryPartsFixture } from './contract/memory-parts.contract';
+import { MongoPartRegistry } from '../../src/libs/repositories/agent-harness/memory-parts/mongo';
+import { AgentMemoryPartHolderModel } from '../../src/libs/repositories/agent-harness/memory-parts/schema/memory-parts.schema';
+import { registrationOf } from '../../src/modules/agent-harness/domain/memory-parts';
+import { makeOrgContext, runWithOrgContext } from '../../src/libs/context/orgContext';
 import { OutboxEvent } from '../../src/libs/repositories/outbox/schema/outbox.schema';
 import { copySessionUpToMessage } from '../../src/modules/enterprise_search/utils/fork-conversation';
 import { setMessageFields } from '../../src/libs/repositories/conversation/row-writer/mongo';
@@ -75,6 +82,10 @@ describe('MongoConversationRepository against a real MongoDB', function () {
 
   // Each call runs as a request of its org does, as on PostgreSQL: methods that name no org act for the bound one.
   const ledger = new OrgLedger();
+  describeChatRecordsContract({
+    repo: scoped(new MongoConversationRepository(), ledger, CONVERSATION_ORG_ARGS),
+    newId: () => new mongoose.Types.ObjectId().toHexString(),
+  });
   describeConversationContract({
     repo: scoped(new MongoConversationRepository(), ledger, CONVERSATION_ORG_ARGS),
     unbound: new MongoConversationRepository(),
@@ -206,6 +217,74 @@ describe('MongoConversationRepository against a real MongoDB', function () {
         mongoose.set('debug', false);
       }
     },
+  });
+
+  const partsFixture: MemoryPartsFixture = {
+    repo: new MongoConversationRepository(),
+    registry: new MongoPartRegistry(),
+    docStore: 'mongo',
+    newId: () => new mongoose.Types.ObjectId().toHexString(),
+    rewritePartsLikeOldCode: async (orgId, messageId, parts) => {
+      const { modifiedCount } = await ChatSessionMessage.collection.updateOne(
+        { _id: new mongoose.Types.ObjectId(messageId), orgId: new mongoose.Types.ObjectId(orgId) },
+        { $set: { parts } },
+      );
+      expect(modifiedCount).to.equal(1);
+    },
+    dropContentRow: async (orgId, contentKey) => {
+      const { deletedCount } = await mongoose.connection
+        .collection<{ _id: string }>('agentMemoryParts')
+        .deleteOne({ _id: `${orgId}:${contentKey}` });
+      expect(deletedCount).to.equal(1);
+    },
+    standalone: () => process.env.REPLICA_SET_AVAILABLE !== 'true',
+    dropHolderRow: async (orgId, sessionId, messageId) => {
+      const { deletedCount } = await mongoose.connection
+        .collection<{ _id: string }>('agentMemoryPartHolders')
+        .deleteOne({ _id: `${orgId}:${sessionId}:${messageId}` });
+      expect(deletedCount).to.equal(1);
+    },
+    rewriteLikeOldCode: async (orgId, messageId, text) => {
+      const { modifiedCount } = await ChatSessionMessage.collection.updateOne(
+        { _id: new mongoose.Types.ObjectId(messageId), orgId: new mongoose.Types.ObjectId(orgId) },
+        { $set: { content: text } },
+      );
+      expect(modifiedCount).to.equal(1);
+    },
+  };
+  describeMemoryPartsContract(partsFixture);
+  describePartRegistryContract(partsFixture);
+
+  it('without transactions, a put that writes back a lost holder\'s content between the repair\'s check and its delete keeps the holder', async () => {
+    const registry = new MongoPartRegistry();
+    const org = new mongoose.Types.ObjectId().toHexString();
+    const registration = registrationOf(
+      's1',
+      'author',
+      { messageId: 'm1', messageType: 'user_query', content: 'restored meanwhile', createdAt: 1_000 },
+      { contentRev: 0, suspended: false, projectId: null, agentKey: null },
+    )!;
+    const before = process.env.REPLICA_SET_AVAILABLE;
+    process.env.REPLICA_SET_AVAILABLE = 'false';
+    try {
+      await runWithOrgContext(makeOrgContext({ orgId: org, userId: org, kind: 'user', source: 'jwt' }), async () => {
+        await registry.putHolders(org, [registration]);
+        await partsFixture.dropContentRow!(org, registration.part.contentKey);
+        // The put runs just before the repair's delete: after the repair found the content gone.
+        const deleteMany = AgentMemoryPartHolderModel.deleteMany.bind(AgentMemoryPartHolderModel);
+        const raced = sinon.stub(AgentMemoryPartHolderModel, 'deleteMany').callsFake(((filter: never) => {
+          raced.restore();
+          return registry.putHolders(org, [registration]).then(() => deleteMany(filter));
+        }) as never);
+        await registry.repairOrphans(org);
+        expect(await registry.counts(org)).to.deep.equal({ parts: 1, holders: 1 });
+        expect(await registry.holdersOfSession(org, 's1')).to.have.length(1);
+      });
+    } finally {
+      sinon.restore();
+      if (before === undefined) delete process.env.REPLICA_SET_AVAILABLE;
+      else process.env.REPLICA_SET_AVAILABLE = before;
+    }
   });
 
   it("the audience descriptor names an edition's team share rows, and a row with neither a person nor a team names nobody", async () => {

@@ -1325,17 +1325,17 @@ class MariaDBConnector(SqlSyncLifecycleMixin, BaseConnector):
     async def reindex_records(self, records: list[Record]) -> None:
         try:
             if not records:
-                self.logger.info("No records to reindex")
+                self.logger.debug("No records to reindex")
                 return
 
-            self.logger.info(f"Starting reindex for {len(records)} MariaDB records")
+            self.logger.debug(f"Starting reindex for {len(records)} MariaDB records")
 
             if not self.data_source:
                 self.logger.error("Data source not initialized. Call init() first.")
                 raise Exception("MariaDB data source not initialized")
 
             await self.data_entities_processor.reindex_existing_records(records)
-            self.logger.info(f"Published reindex events for {len(records)} records")
+            self.logger.debug(f"Published reindex events for {len(records)} records")
 
         except Exception as e:
             self.logger.error(f"Error during MariaDB reindex: {e}", exc_info=True)
