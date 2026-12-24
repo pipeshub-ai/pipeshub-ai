@@ -2,14 +2,14 @@ import builtins
 import json
 import logging
 import os
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Dict, List, Literal, Optional, TypeVar
 from urllib.parse import quote
 from uuid import uuid4
 
-from pydantic import BaseModel, Field, PrivateAttr
+from pydantic import BaseModel, Field, PrivateAttr, StrictInt, field_validator
 
 from app.config.constants.arangodb import (
     AccessRule,
@@ -28,7 +28,22 @@ from app.models.blocks import (
     BlocksContainer,
     SemanticMetadata,
 )
-from app.models.source_dates import SOURCE_TIMESTAMP_ORIGIN_FIELD, RecordDates
+from app.models.source_dates import (
+    SOURCE_TIMESTAMP_ORIGIN_FIELD,
+    SOURCE_VERSION_FIELDS,
+    SOURCE_VERSION_PENDING_FIELD,
+    SOURCE_VERSION_REVISION_FIELD,
+    SOURCE_VERSION_TIME_FIELD,
+    STATED_DOCUMENT_DATE_BY_FIELD,
+    STATED_DOCUMENT_DATE_FIELDS,
+    STATED_DOCUMENT_DATE_VIA_FIELD,
+    STATED_DOCUMENT_TIMESTAMP_FIELD,
+    RecordDates,
+    VersionTimeState,
+    served_version_time,
+    stated_day_ms,
+    version_time_state,
+)
 from app.models.stamps import StampedOnce
 from app.models.work_state import StateCategory, state_category_of
 from app.modules.indexing.record_diagnostics import STORED_RUN_FIELDS
@@ -67,6 +82,11 @@ def read_access_rule(doc: dict) -> AccessRule:
             doc.get("_key") or doc.get("id"),
         )
         return AccessRule.RESTRICTED
+
+
+def shown_weburl(doc: Mapping[str, Any]) -> str | None:
+    """A stored record or group document's ``webUrl``; None unless ``hideWeburl`` is absent or false (any other value hides it)."""
+    return None if bool(doc.get("hideWeburl")) else doc.get("webUrl")
 
 
 def resolve_weburl(weburl: str | None, frontend_url: str | None) -> str | None:
@@ -409,6 +429,12 @@ class Record(StampedOnce):
     source_created_at: int | None = Field(default=None, description="Epoch timestamp in milliseconds of the record creation in the source system")
     source_updated_at: int | None = Field(default=None, description="Epoch timestamp in milliseconds of the record update in the source system")
     source_timestamp_origin: str | None = Field(default=None, description="Knowledge-base uploads only: what set the source timestamps (app.models.source_dates.SourceTimestampOrigin)")
+    source_version_at: int | None = Field(default=None, description="Epoch ms the source system saved the content version this record holds (a file version, a revision, a commit, an object's content write). Valid only while source_version_revision equals external_revision_id")
+    source_version_revision: str | None = Field(default=None, description="The external_revision_id source_version_at was read for. Internal: never returned by the API")
+    source_version_pending_at: int | None = Field(default=None, description="Set while a read of the version time is owed for the current revision; orders the reads. Internal: never returned by the API")
+    stated_document_at: StrictInt | None = Field(default=None, description="Knowledge-base uploads only: a day the uploader stated for the document, epoch ms at 00:00 UTC of that day (date-only; the API answers it as statedDocumentDate, YYYY-MM-DD in UTC). Internal as stored. Never a version time")
+    stated_document_date_by: str | None = Field(default=None, description="The user who stated stated_document_at, or None when an app stated it. Internal: never returned by the API")
+    stated_document_date_via: Literal["user", "app"] | None = Field(default=None, description="How stated_document_at was stated: a person's session or token (user), or an app or service token (app)")
     processing_started_at: int | None = Field(default=None, description="Epoch ms when parse/index processing began for the current attempt; null when idle")
     queued_at: int | None = Field(default=None, description="Epoch ms the platform last put this record in line for indexing. Platform-owned, unlike updated_at, which connectors may fill with source-system time; the stranded-record sweep ages on it")
     strand_republish: bool | None = Field(default=None, description="True on an upload the stranded-record sweep may re-send (a pushed record). Internal: never returned by the API; the sweep seeks uploads by it")
@@ -420,6 +446,16 @@ class Record(StampedOnce):
     # Write hints from the processor, never stored. ``_known_new``: the vertex is known not to exist, so the ArangoDB
     # store inserts first. ``_promotes_stub``: the stored row is a placeholder this record replaces, so its date is the earlier.
     _known_new: bool = PrivateAttr(default=False)
+    # Set by the processor when this write decides the version time: its three keys are then written even as null, so a
+    # stale stored pair or marker is removed (the upserts merge). Otherwise they are written only once set.
+    _version_time_written: bool = PrivateAttr(default=False)
+
+    @field_validator("stated_document_at")
+    @classmethod
+    def _a_stated_day(cls, value: int | None) -> int | None:
+        if value is not None and stated_day_ms(value) is None:
+            raise ValueError("stated_document_at must be epoch ms at 00:00 UTC of a day from 1900-01-01 on")
+        return value
     _promotes_stub: bool = PrivateAttr(default=False)
     # Set after the write's commit when a record change listener asked that the indexing outcome of this write be
     # reported: its indexing request then carries ``recordEvents``. Never stored.
@@ -516,7 +552,23 @@ class Record(StampedOnce):
             # A record built without its stored createdAtTimestamp has the
             # time it was built there, which is no upload time.
             uploaded_ms=self.created_at if "created_at" in self.model_fields_set else None,
+            version_ms=served_version_time(self._version_time_doc()),
+            stated_document_at=self.stated_document_at,
         )
+
+    def version_time_state(self) -> VersionTimeState:
+        return version_time_state(self._version_time_doc())
+
+    def _version_time_doc(self) -> dict[str, Any]:
+        return {
+            "externalRevisionId": self.external_revision_id,
+            SOURCE_VERSION_TIME_FIELD: self.source_version_at,
+            SOURCE_VERSION_REVISION_FIELD: self.source_version_revision,
+            SOURCE_VERSION_PENDING_FIELD: self.source_version_pending_at,
+        }
+
+    def mark_version_time_written(self) -> None:
+        self._version_time_written = True
 
     def _format_person(self, name: str | None, email: str | None) -> str:
         """Helper to format a person with name and/or email"""
@@ -650,6 +702,14 @@ class Record(StampedOnce):
             base[EDITION_FIELDS_KEY] = dict(self.edition_fields)
         if self.source_timestamp_origin:
             base[SOURCE_TIMESTAMP_ORIGIN_FIELD] = self.source_timestamp_origin
+        # Written once set, or when the processor decided them for this write (``_version_time_written``): a pod on the
+        # old strict schema rejects the keys.
+        version = self._version_time_doc()
+        if self._version_time_written or any(version[k] is not None for k in SOURCE_VERSION_FIELDS):
+            base.update({k: version[k] for k in SOURCE_VERSION_FIELDS})
+        stated = dict(zip(STATED_DOCUMENT_DATE_FIELDS, (self.stated_document_at, self.stated_document_date_by, self.stated_document_date_via), strict=True))
+        if any(v is not None for v in stated.values()):
+            base.update(stated)
         # Written only when set: an older Arango schema rejects the key, even as false.
         if self.push_origin:
             base[PUSH_ORIGIN_FIELD] = True
@@ -687,6 +747,19 @@ class Record(StampedOnce):
             "purge_last_error": record_doc.get("purgeLastError"),
             "purge_last_failed_at": record_doc.get("purgeLastFailedAt"),
             "trashed_external_record_id": record_doc.get("trashedExternalRecordId"),
+        }
+
+    @staticmethod
+    def dates_from_arango(record_doc: dict) -> dict[str, Any]:
+        """Constructor kwargs for the version time and the stated document date of a stored record."""
+        via = record_doc.get(STATED_DOCUMENT_DATE_VIA_FIELD)
+        return {
+            "source_version_at": record_doc.get(SOURCE_VERSION_TIME_FIELD),
+            "source_version_revision": record_doc.get(SOURCE_VERSION_REVISION_FIELD),
+            "source_version_pending_at": record_doc.get(SOURCE_VERSION_PENDING_FIELD),
+            "stated_document_at": stated_day_ms(record_doc.get(STATED_DOCUMENT_TIMESTAMP_FIELD)),
+            "stated_document_date_by": record_doc.get(STATED_DOCUMENT_DATE_BY_FIELD),
+            "stated_document_date_via": via if via in ("user", "app") else None,
         }
 
     @staticmethod
@@ -752,6 +825,7 @@ class Record(StampedOnce):
             source_timestamp_origin=arango_base_record.get(SOURCE_TIMESTAMP_ORIGIN_FIELD),
             push_origin=arango_base_record.get(PUSH_ORIGIN_FIELD) is True,
             **Record.delete_state_from_arango(arango_base_record),
+            **Record.dates_from_arango(arango_base_record),
         )
         parsed._stored_run = {
             name: arango_base_record.get(name) for name in STORED_RUN_FIELDS if name in arango_base_record
@@ -863,6 +937,7 @@ class FileRecord(Record):
             source_timestamp_origin=arango_base_record.get(SOURCE_TIMESTAMP_ORIGIN_FIELD),
             push_origin=arango_base_record.get(PUSH_ORIGIN_FIELD) is True,
             **Record.delete_state_from_arango(arango_base_record),
+            **Record.dates_from_arango(arango_base_record),
             **Record.progress_state_from_arango(arango_base_record),
         )
 
@@ -1022,6 +1097,7 @@ class MessageRecord(Record):
             involved_user_source_ids=message_doc.get("involvedUserSourceIds", []),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
+            **Record.dates_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )
 
@@ -1154,6 +1230,7 @@ class MailRecord(Record):
             label_ids=mail_doc.get("labelIds", []),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
+            **Record.dates_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )
 
@@ -1221,6 +1298,7 @@ class WebpageRecord(Record):
             access_rule=read_access_rule(record_doc),
             edition_fields=edition_fields_of(record_doc),
             **Record.delete_state_from_arango(record_doc),
+            **Record.dates_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )
 
@@ -1334,6 +1412,7 @@ class LinkRecord(Record):
             parent_node_id=record_doc.get("parentNodeId"),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
+            **Record.dates_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )
 
@@ -1429,6 +1508,7 @@ class CommentRecord(Record):
             comment_selection=comment_doc.get("commentSelection"),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
+            **Record.dates_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )
 
@@ -1761,6 +1841,7 @@ class TicketRecord(Record):
             **TicketRecord.fields_from_arango(ticket_doc),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
+            **Record.dates_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )
 
@@ -1932,6 +2013,7 @@ class ProjectRecord(Record):
             **ProjectRecord.fields_from_arango(project_doc),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
+            **Record.dates_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )
 
@@ -2018,6 +2100,7 @@ class ProductRecord(Record):
             list_price=product_doc.get("listPrice"),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
+            **Record.dates_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )
 
@@ -2346,6 +2429,7 @@ class DealRecord(Record):
             close_date=deal_doc.get("closeDate"),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
+            **Record.dates_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )
 
@@ -2547,6 +2631,7 @@ class SQLViewRecord(Record):
             access_rule=read_access_rule(record_doc),
             ddl=view_doc.get("ddl"),
             **Record.delete_state_from_arango(record_doc),
+            **Record.dates_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )
 
@@ -2657,6 +2742,7 @@ class SQLTableRecord(Record):
             comment=table_doc.get("comment"),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
+            **Record.dates_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )
 
@@ -2796,6 +2882,7 @@ class SQLColumnRecord(Record):
             profiled_at=column_doc.get("profiledAt"),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
+            **Record.dates_from_arango(record_doc),
         )
 
     def to_kafka_record(self) -> dict:
@@ -3030,6 +3117,7 @@ class PullRequestRecord(Record):
             state_category=pr_doc.get("stateCategory"),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
+            **Record.dates_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )
 
@@ -3271,6 +3359,7 @@ class ArtifactRecord(Record):
             versions=deserialize_artifact_versions(artifact_doc.get("versions")),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
+            **Record.dates_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )
 
@@ -3524,6 +3613,7 @@ class CodeFileRecord(Record):
             source_over_size_limit=arango_base_code_file_record.get("sourceOverSizeLimit"),
             access_rule=read_access_rule(arango_base_record),
             **Record.delete_state_from_arango(arango_base_record),
+            **Record.dates_from_arango(arango_base_record),
         )
 
 
@@ -4087,6 +4177,7 @@ class MeetingRecord(Record):
             recording_url=meeting_doc.get("recordingUrl"),
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
+            **Record.dates_from_arango(record_doc),
             **Record.progress_state_from_arango(record_doc),
         )
 

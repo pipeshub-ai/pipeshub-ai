@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 import inspect
+import json
 import logging
 import os
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -155,7 +156,7 @@ IMPLEMENTED = sorted(n for n, _ in inspect.getmembers(IGraphDBProvider, inspect.
 
 @pytest.mark.parametrize("name", IMPLEMENTED)
 def test_an_implemented_method_accepts_what_the_interface_declares(name: str) -> None:
-    assert inspect.iscoroutinefunction(getattr(PostgresGraphProvider, name))
+    assert inspect.iscoroutinefunction(getattr(PostgresGraphProvider, name)) == inspect.iscoroutinefunction(getattr(IGraphDBProvider, name))
     assert not _mismatches(name)
 
 
@@ -228,8 +229,8 @@ RAISING_DEFAULTS_NOT_ON_POSTGRES = {
     # only the Neo4j and ArangoDB browse paths call these (_with_readable_children and _kh_v3_scoped_start_access); PostgreSQL browses in kh_browse.py
     "_kh_v3_child_ids", "_kh_v3_declared_scope", "_kh_v3_start_lineage",
     # only with ACL_SCOPE_FIELDS on or ACL_FILTER_MODE shadow/scopes (off by default); there a search fails at start and a vector point stays on the
-    # legacy filter (marked stale). shortcut: the scope filter is not served on PostgreSQL, implement both views before it is
-    "permission_hierarchy_view", "permission_stamp_graph",
+    # legacy filter. shortcut: the scope filter is not served on PostgreSQL, implement this view before it is
+    "permission_hierarchy_view",
 }
 
 
@@ -324,9 +325,30 @@ class TestReplaceRecordEntityRelations:
         edge = {"_from": "records/r1", "_to": "organizations/o1", "edgeType": "MENTIONS", "origin": "EXTRACTED", "createdAtTimestamp": 1}
         sql, args = await self._run([edge], ["organizations", "users"])
         assert sql.count("INSERT INTO") == 1 and sql.count("DELETE FROM") == 1
-        assert "d.org_id = $1" in sql and "d.from_id = $3" in sql and "d.to_coll = ANY($4::text[])" in sql
+        assert "d.org_id = $1" in sql and "d.from_id = ANY($3::text[])" in sql and "d.to_coll = ANY($4::text[])" in sql
         assert "coalesce(d.doc->>'origin', $5) = $6" in sql and "NOT EXISTS (SELECT 1 FROM ins" in sql
-        assert (args[0], args[2], args[3], args[4], args[5]) == ("org-1", "r1", ["organizations", "users"], "INFERRED", "EXTRACTED")
+        assert (args[0], args[2], args[3], args[4], args[5]) == ("org-1", ["r1"], ["organizations", "users"], "INFERRED", "EXTRACTED")
+
+    @pytest.mark.asyncio
+    async def test_the_records_of_a_batch_are_replaced_in_one_statement_with_each_edge_once(self) -> None:
+        from app.core.org_context import OrgContext, bind
+
+        provider = PostgresGraphProvider.__new__(PostgresGraphProvider)
+        provider.logger = logging.getLogger("t")
+        calls: list = []
+
+        async def q(fn, transaction, write=False):  # noqa: ANN202
+            tx = MagicMock()
+            tx.execute = AsyncMock(side_effect=lambda sql, *args: calls.append(args))
+            await fn(tx)
+
+        provider._q = q
+        edge = {"_from": "records/r1", "_to": "users/u1", "edgeType": "OWNED_BY", "origin": "INFERRED", "createdAtTimestamp": 1}
+        with bind(OrgContext("org-1", None, "job", "job:test", "t")):
+            await provider.replace_records_entity_relations({"r1": [edge, {**edge, "createdAtTimestamp": 2}], "r2": []}, ["users"], "INFERRED")
+        assert len(calls) == 1
+        rows = json.loads(calls[0][1])
+        assert [r["doc"]["createdAtTimestamp"] for r in rows] == [2] and calls[0][2] == ["r1", "r2"]
 
     @pytest.mark.asyncio
     async def test_no_edges_still_clears_the_origin(self) -> None:
@@ -395,3 +417,45 @@ def test_an_edge_field_named_for_its_collection_keys_an_edge_of_its_own(monkeypa
     assert _ekey("userAppRelation", {"pinned": "yes", "starred": True}) == "pinned"        # the first one named
     assert _ekey("belongsTo", {"pinned": "yes"}) == ""                                     # only in the collection that names it
     assert _ekey("permission", {"type": "USER", "pinned": "yes"}) == "USER"                # the collections with keys of their own keep them
+
+
+@pytest.mark.asyncio
+async def test_a_group_listing_reads_the_groups_pages_until_it_has_kept_the_limit() -> None:
+    from app.core.org_context import OrgContext, bind
+
+    provider = PostgresGraphProvider.__new__(PostgresGraphProvider)
+    pages = [
+        [{"id": f"a{i:03}", "rec": {}, "typ": None, "keep": i % 2 == 0} for i in range(100)],      # half kept: 50
+        [{"id": f"b{i:03}", "rec": {}, "typ": None, "keep": True} for i in range(100)],
+    ]
+    calls: list[tuple] = []
+
+    async def lrows(sql: str, *args: object, transaction: str | None = None) -> list:
+        calls.append(args)
+        assert sql.startswith("/* pipeshub:graph.get_records_by_status_in_group */") and "graph.records_page_by_group($1, $2, $3)" in sql
+        return pages[len(calls) - 1]
+
+    provider._lrows = lrows
+    with bind(OrgContext("o", None, "job", "job:test", "t")), patch("app.services.graph_db.postgres.lookups._typed", side_effect=lambda rec, typ: rec):
+        got = await provider.get_records_by_status("o", "c", None, limit=80, record_group_id="g1", after_key="a")
+    assert len(got) == 80
+    assert [c[:3] for c in calls] == [("g1", "a", 100), ("g1", "a099", 100)]      # the next page starts after the last row read, kept or not
+
+
+@pytest.mark.asyncio
+async def test_a_group_page_ending_at_an_id_too_long_for_a_cursor_is_read_by_the_plain_statement() -> None:
+    from app.core.org_context import OrgContext, bind
+
+    provider = PostgresGraphProvider.__new__(PostgresGraphProvider)
+    group_page = [{"id": f"a{i:03}", "rec": {}, "typ": None, "keep": False} for i in range(99)] + [{"id": "b" * 201, "rec": {}, "typ": None, "keep": False}]
+    calls: list[tuple] = []
+
+    async def lrows(sql: str, *args: object, transaction: str | None = None) -> list:
+        calls.append((sql.split("pipeshub:graph.")[1].split(" ")[0], args))
+        return group_page if len(calls) == 1 else [{"rec": {"id": "c"}, "typ": None}]
+
+    provider._lrows = lrows
+    with bind(OrgContext("o", None, "job", "job:test", "t")), patch("app.services.graph_db.postgres.lookups._typed", side_effect=lambda rec, typ: rec):
+        assert await provider.get_records_by_status("o", "c", None, limit=5, record_group_id="g1", after_key="a") == [{"id": "c"}]
+    assert [name for name, _ in calls] == ["get_records_by_status_in_group", "get_records_by_status"]
+    assert "a" in calls[1][1]      # from the caller's own cursor, so nothing read so far is lost

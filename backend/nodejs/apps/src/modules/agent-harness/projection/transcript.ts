@@ -691,6 +691,9 @@ const FAILURE_MESSAGES: Readonly<Record<string, string>> = {
   // refused its next call and the engine ended the run with this code.
   egress_volume_exceeded:
     'This task moved more data than one task may on this server, so it stopped. Send a smaller request, or ask your admin about the limit.',
+  // SLASH3: a person's `/run` in a chat whose run may not run code (the agent has no code tool, or no sandbox is proved).
+  tool_not_granted:
+    "This chat can't run code: this agent, or this server, has no code sandbox. Ask your admin if you need it.",
   // WP-103: a model call PipesHub blocked as carrying what looked like a secret, before the task had gathered.
   secret_blocked:
     'PipesHub blocked a request from this task because it looked like it contained a secret (an API key or access token), so the task stopped. Remove the secret from your message or files and send it again.',

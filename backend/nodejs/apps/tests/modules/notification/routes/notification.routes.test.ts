@@ -7,6 +7,10 @@ import sinon from 'sinon';
 import { Container } from 'inversify';
 import mongoose from 'mongoose';
 import { createNotificationRouter } from '../../../../src/modules/notification/routes/notification.routes';
+import {
+  INotificationContextResolver,
+  NOTIFICATION_CONTEXT_RESOLVER,
+} from '../../../../src/modules/notification/controllers/notification.controller';
 import { AuthMiddleware } from '../../../../src/libs/middlewares/auth.middleware';
 import { Notifications } from '../../../../src/modules/notification/schema/notification.schema';
 import { encodeCursor } from '../../../../src/modules/notification/utils/notification-api.utils';
@@ -318,6 +322,32 @@ describe('notification/routes/notification.routes', () => {
     expect(body.notification).to.deep.equal(doc);
   });
 
+  it('GET / and every PATCH of one notification answer through the bound context resolver', async () => {
+    const notifId = new mongoose.Types.ObjectId().toString();
+    const doc = { _id: notifId, type: 't', status: 'read', payload: { hidden: 'words' } };
+    const lean = sinon.stub().resolves(doc);
+    sinon.stub(Notifications, 'findOneAndUpdate').returns({ lean } as any);
+    sinon.stub(Notifications, 'find').returns({
+      sort: sinon.stub().returnsThis(),
+      limit: sinon.stub().returnsThis(),
+      lean: sinon.stub().resolves([doc]),
+    } as any);
+    container.bind<INotificationContextResolver>(NOTIFICATION_CONTEXT_RESOLVER).toConstantValue({
+      resolve: async () => new Map(),
+      shown: async (_req, rows) => rows.map((r) => ({ ...r, payload: {} })),
+    });
+    app = express();
+    app.use('/api/v1/notifications', createNotificationRouter(container));
+
+    const base = `http://127.0.0.1:${await listen()}/api/v1/notifications`;
+    const shown = { ...doc, payload: {} };
+    expect((await (await fetch(base)).json()).notifications).to.deep.equal([shown]);
+    for (const change of ['read', 'unread', 'archive', 'unarchive']) {
+      const res = await fetch(`${base}/${notifId}/${change}`, { method: 'PATCH' });
+      expect(await res.json(), change).to.deep.equal({ notification: shown });
+    }
+  });
+
   it('PATCH /:id/unread marks notification unread', async () => {
     const notifId = new mongoose.Types.ObjectId().toString();
     const doc = { _id: notifId, status: 'unread' };
@@ -507,8 +537,8 @@ describe('notification/routes/notification.routes', () => {
     );
   });
   describe('chat notices and token scopes', () => {
-    const KB_ONLY = { isOAuth: true, oauthScopes: ['kb:read'] };
-    const CONVERSATION_READ = { isOAuth: true, oauthScopes: ['kb:read', 'conversation:read'] };
+    const KB_ONLY = { isOAuth: true, oauthScopes: ['kb:read', 'notification:read', 'notification:write'] };
+    const CONVERSATION_READ = { isOAuth: true, oauthScopes: ['notification:read', 'conversation:read'] };
     let rows: Record<string, unknown>[];
 
     beforeEach(() => {
@@ -589,6 +619,32 @@ describe('notification/routes/notification.routes', () => {
       });
       expect(res.status).to.equal(404);
       expect(update.calledOnce).to.equal(true);
+    });
+
+    it('refuses a token without the notification scope the route needs', async () => {
+      const id = String(rows[0]!._id);
+      const ask = async (port: number, method: string, path: string) =>
+        (await fetch(`http://127.0.0.1:${port}/api/v1/notifications${path}`, { method })).status;
+
+      token = { isOAuth: true, oauthScopes: ['kb:read', 'conversation:read'] };
+      let port = await listen();
+      expect(await ask(port, 'GET', '/')).to.equal(403);
+      expect(await ask(port, 'GET', '/stats')).to.equal(403);
+
+      server?.close();
+      server = undefined;
+      token = { isOAuth: true, oauthScopes: ['notification:read'] };
+      port = await listen();
+      for (const [method, path] of [
+        ['PATCH', '/read-all'],
+        ['PATCH', `/${id}/read`],
+        ['PATCH', `/${id}/unread`],
+        ['PATCH', `/${id}/archive`],
+        ['PATCH', `/${id}/unarchive`],
+        ['DELETE', `/${id}`],
+      ] as const) {
+        expect(await ask(port, method, path), `${method} ${path}`).to.equal(403);
+      }
     });
 
     it('mark all read leaves chat notices alone for a token without conversation:read', async () => {

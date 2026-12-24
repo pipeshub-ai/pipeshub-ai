@@ -42,7 +42,12 @@ for (const view of [
   { tag: 'dark', width: 1280, height: 900, dark: true },
 ] as const) {
   test.describe(`Chat — the 7-wonders run, one card per batch (UXINT-2, ${view.tag})`, () => {
-    test.use({ viewport: { width: view.width, height: view.height }, colorScheme: view.dark ? 'dark' : 'light' });
+    test.use({
+      viewport: { width: view.width, height: view.height },
+      colorScheme: view.dark ? 'dark' : 'light',
+      // The card's buttons are 44 px on a touch screen, not in a narrow window.
+      ...(view.tag === 'phone' ? { isMobile: true, hasTouch: true } : {}),
+    });
 
     test(`14 asks in 5 batches take 5 clicks; each batch is one card, then one receipt (${view.tag})`, async ({ page }) => {
       test.setTimeout(180_000);

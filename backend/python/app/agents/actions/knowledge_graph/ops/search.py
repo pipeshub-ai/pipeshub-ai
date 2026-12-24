@@ -124,7 +124,7 @@ from app.utils.chat_helpers import (
     keep_record_text_inside_connection,
     merge_into_records_map,
 )
-from app.utils.error_class import log_failure
+from app.utils.error_class import error_text, log_failure
 from app.utils.image_admission import admission_from_state
 from app.utils.pattern_match import (
     PatternMatchCoverage,
@@ -1098,6 +1098,8 @@ async def _execute_search(
                 **({"scope_flights": scope_flights} if scope_flights is not None else {}),
                 **({"code_vector_scope": scope} if (scope := state.get("code_vector_scope")) else {}),
                 evidence_for=query,
+                # A hosted rerank keeps one search's count and a fan-out has one per source: no such plan is asked for.
+                **({"hosted_rerank": False} if fan_out_sources else {}),
             )
             if isinstance(result, dict) and result.get("evidencePlan") is not None:
                 evidence_plan = result["evidencePlan"]
@@ -1183,9 +1185,10 @@ async def _execute_search(
                         continue
                     any_success = True
                     incomplete = incomplete or raw.get("searchIncomplete") or None
+                    hits = raw.get("searchResults", [])
                     per_source.append(CollectionResults(
                         collection_name=f"source-{len(per_source)}",
-                        results=raw.get("searchResults", []),
+                        results=hits,
                     ))
                     attempt_map.update(raw.get("virtual_to_record_map", {}))
 
@@ -1367,7 +1370,7 @@ async def _execute_search(
                     await attach_connector_instance_names(graph_provider, graph_docs, limit_sources)
             except Exception as exc:
                 logger_instance.warning(
-                    "Pattern match merge failed, continuing with semantic results only: %s", exc,
+                    "Pattern match merge failed, continuing with semantic results only: %s", error_text(exc),
                 )
 
         # Grep hits can all be dropped by the merge (permissions, time range);
@@ -1427,7 +1430,7 @@ async def _execute_search(
                 )
             except Exception as exc:
                 # The semantic answer above is complete without the hint.
-                logger_instance.warning("Pattern match hint failed, omitting it: %s", exc)
+                logger_instance.warning("Pattern match hint failed, omitting it: %s", error_text(exc))
                 return [], coverage_note
             return ([*entries, *grep_only_brief] if hint else []), hint + coverage_note
 
@@ -1586,7 +1589,7 @@ async def _execute_search(
         raise RunAborted("The settings the search needs can't be read") from exc
     except Exception as exc:
         logger_instance = state.get("logger", logger) if state else logger
-        logger_instance.error("knowledgegraph__search error: %s", exc, exc_info=True)
+        logger_instance.error("knowledgegraph__search error: %s", error_text(exc), exc_info=True)
         return json.dumps({"status": "error", "message": f"Search error: {exc}"})
     finally:
         # No-op once awaited; stops the grep + LLM call when semantic search fails.

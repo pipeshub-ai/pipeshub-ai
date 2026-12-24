@@ -14,7 +14,6 @@ counted per field, never silently dropped.
 
 from __future__ import annotations
 
-import datetime as dt
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -50,6 +49,7 @@ from app.services.graph_db.common.record_query_rows import (
     classification_failed,
     classification_pending,
 )
+from app.utils.time_conversion import utc_day
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -141,7 +141,7 @@ def field_value(row: Row, name: str) -> Any:  # noqa: ANN401 - a field is a valu
 
 
 def _iso(epoch_ms: int) -> str:
-    return dt.datetime.fromtimestamp(epoch_ms / 1000, tz=dt.UTC).date().isoformat()
+    return utc_day(epoch_ms) or "N/A"
 
 
 @dataclass

@@ -49,6 +49,7 @@ from msgraph.generated.sites.sites_request_builder import (  # type: ignore
 )
 
 from app.sources.client.microsoft.microsoft import MSGraphClient
+from app.utils.error_class import error_text
 
 
 # SharePoint-specific response wrapper.
@@ -217,7 +218,7 @@ class SharePointDataSource:
                 error=error_msg,
             )
         except Exception as e:
-            logger.error(f"Error handling SharePoint response: {e}")
+            logger.error(f"Error handling SharePoint response: {error_text(e)}")
             return failure_response(e)
 
     def get_data_source(self) -> 'SharePointDataSource':
@@ -273,7 +274,7 @@ class SharePointDataSource:
                 # Default: search for all site collections and webs
                 kql_query = "(contentclass:STS_Site OR contentclass:STS_Web)"
 
-            logger.info(f"📍 Using Graph Search API (KQL: {kql_query!r}, size: {page_size}, from: {from_index})")
+            logger.info(f"Using Graph Search API (KQL: {kql_query!r}, size: {page_size}, from: {from_index})")
 
             # Build search request using SDK
             request_body = QueryPostRequestBody()
@@ -319,12 +320,12 @@ class SharePointDataSource:
                                         if web_url and web_url not in all_sites_dict:
                                             all_sites_dict[web_url] = site_dict
 
-                logger.info(f"✅ Graph Search API returned {len(all_sites_dict)} unique sites")
+                logger.info(f"Graph Search API returned {len(all_sites_dict)} unique sites")
             else:
-                logger.warning("⚠️ No search results returned")
+                logger.warning("No search results returned")
 
             all_sites = list(all_sites_dict.values())
-            logger.info(f"✅ Total sites accessible to user: {len(all_sites)}")
+            logger.info(f"Total sites accessible to user: {len(all_sites)}")
 
             return SharePointResponse(
                 success=True,
@@ -338,7 +339,7 @@ class SharePointDataSource:
             )
 
         except Exception as e:
-            logger.error(f"❌ Graph Search API failed: {e}")
+            logger.error(f"Graph Search API failed: {error_text(e)}")
             error_msg = "Failed to list sites"
             if hasattr(e, 'error') and hasattr(e.error, 'message'):
                 error_msg = e.error.message
@@ -381,7 +382,7 @@ class SharePointDataSource:
                 else "contentclass:STS_ListItem_WebPageLibrary"
             )
 
-            logger.info(f"📍 Searching pages via Graph Search API (KQL: {kql_query!r}, size: {page_size}, from: {from_index})")
+            logger.info(f"Searching pages via Graph Search API (KQL: {kql_query!r}, size: {page_size}, from: {from_index})")
 
             request_body = QueryPostRequestBody()
             search_request = SearchRequest()
@@ -416,7 +417,7 @@ class SharePointDataSource:
                                         if page_dict.get("web_url"):
                                             pages.append(page_dict)
 
-            logger.info(f"✅ Page search returned {len(pages)} results")
+            logger.info(f"Page search returned {len(pages)} results")
             return SharePointResponse(
                 success=True,
                 data={
@@ -429,7 +430,7 @@ class SharePointDataSource:
             )
 
         except Exception as e:
-            logger.error(f"❌ Page search failed: {e}")
+            logger.error(f"Page search failed: {error_text(e)}")
             error_msg = str(e)
             if hasattr(e, "error") and hasattr(e.error, "message"):
                 error_msg = e.error.message
@@ -661,14 +662,14 @@ class SharePointDataSource:
                 raw = response.get("value") or []
                 drives = [self._serialize_drive(d) for d in raw]
 
-            logger.info(f"✅ list_drives_for_site: {len(drives)} drives for site {site_id}")
+            logger.info(f"list_drives_for_site: {len(drives)} drives for site {site_id}")
             return SharePointResponse(
                 success=True,
                 data={"drives": drives, "count": len(drives)},
                 message=f"Found {len(drives)} document libraries",
             )
         except Exception as e:
-            logger.error(f"❌ list_drives_for_site failed: {e}")
+            logger.error(f"list_drives_for_site failed: {error_text(e)}")
             return failure_response(e)
 
     async def list_drive_children(
@@ -752,7 +753,7 @@ class SharePointDataSource:
                         folder_queue.append((child_folder_id, current_depth + 1))
 
             logger.info(
-                f"✅ list_drive_children: {len(items)} items "
+                f"list_drive_children: {len(items)} items "
                 f"(drive={drive_id}, folder={folder_id}, depth={capped_depth})"
             )
             return SharePointResponse(
@@ -767,7 +768,7 @@ class SharePointDataSource:
                 message=f"Found {len(items)} items",
             )
         except Exception as e:
-            logger.error(f"❌ list_drive_children failed: {e}")
+            logger.error(f"list_drive_children failed: {error_text(e)}")
             return failure_response(e)
 
     async def search_files_with_search_api(
@@ -797,7 +798,7 @@ class SharePointDataSource:
             # Build KQL query — scope to site if provided
             kql = query.strip() if query and query.strip() else "*"
 
-            logger.info(f"📍 search_files_with_search_api: KQL={kql!r}, size={page_size}, from={from_index}")
+            logger.info(f"search_files_with_search_api: KQL={kql!r}, size={page_size}, from={from_index}")
 
             request_body = QueryPostRequestBody()
             search_request = SearchRequest()
@@ -831,14 +832,14 @@ class SharePointDataSource:
                                                 continue
                                         files.append(file_dict)
 
-            logger.info(f"✅ search_files_with_search_api: {len(files)} files for query={query!r}")
+            logger.info(f"search_files_with_search_api: {len(files)} files for query={query!r}")
             return SharePointResponse(
                 success=True,
                 data={"files": files, "count": len(files)},
                 message=f"Found {len(files)} files matching '{query}'",
             )
         except Exception as e:
-            logger.error(f"❌ search_files_with_search_api failed: {e}")
+            logger.error(f"search_files_with_search_api failed: {error_text(e)}")
             error_msg = str(e)
             if hasattr(e, "error") and hasattr(e.error, "message"):
                 error_msg = e.error.message
@@ -974,14 +975,14 @@ class SharePointDataSource:
                 return SharePointResponse(success=False, error="Failed to create folder — no response")
 
             item_dict = self._serialize_drive_item(response)
-            logger.info(f"✅ create_folder: '{name}' in drive {drive_id} (parent={parent_folder_id})")
+            logger.info(f"create_folder: '{name}' in drive {drive_id} (parent={parent_folder_id})")
             return SharePointResponse(
                 success=True,
                 data=item_dict,
                 message=f"Folder '{name}' created successfully",
             )
         except Exception as e:
-            logger.error(f"❌ create_folder failed: {e}")
+            logger.error(f"create_folder failed: {error_text(e)}")
             return failure_response(e)
 
     async def create_word_document(
@@ -1091,14 +1092,14 @@ class SharePointDataSource:
                 return SharePointResponse(success=False, error="Failed to create Word document — no response")
 
             item_dict = self._serialize_drive_item(response)
-            logger.info(f"✅ create_word_document: '{file_name}' in drive {drive_id} (parent={parent_folder_id})")
+            logger.info(f"create_word_document: '{file_name}' in drive {drive_id} (parent={parent_folder_id})")
             return SharePointResponse(
                 success=True,
                 data=item_dict,
                 message=f"Word document '{file_name}' created successfully",
             )
         except Exception as e:
-            logger.error(f"❌ create_word_document failed: {e}")
+            logger.error(f"create_word_document failed: {error_text(e)}")
             return failure_response(e)
 
     async def move_drive_item(
@@ -1135,7 +1136,7 @@ class SharePointDataSource:
             item_dict = self._serialize_drive_item(response)
 
             logger.info(
-                f"✅ move_drive_item: item {item_id} moved in drive {drive_id} "
+                f"move_drive_item: item {item_id} moved in drive {drive_id} "
                 f"to parent {destination_folder_id}"
             )
             return SharePointResponse(
@@ -1144,7 +1145,7 @@ class SharePointDataSource:
                 message="Item moved successfully",
             )
         except Exception as e:
-            logger.error(f"❌ move_drive_item failed: {e}")
+            logger.error(f"move_drive_item failed: {error_text(e)}")
             return failure_response(e)
 
     async def create_onenote_notebook(
@@ -1199,7 +1200,7 @@ class SharePointDataSource:
                 "notebook_name": name,
                 "notebook_web_url": notebook_web_url,
             }
-            logger.info(f"✅ create_onenote_notebook: '{name}' (id={notebook_id}) in site {site_id}")
+            logger.info(f"create_onenote_notebook: '{name}' (id={notebook_id}) in site {site_id}")
 
             # ── Step 2: Create section (optional) ────────────────────────────
             section_id: Optional[str] = None
@@ -1215,7 +1216,7 @@ class SharePointDataSource:
                 section_id = sec_response.id if sec_response else None
                 result["section_id"] = section_id
                 result["section_name"] = section_name
-                logger.info(f"✅ created section '{section_name}' (id={section_id})")
+                logger.info(f"created section '{section_name}' (id={section_id})")
 
             # ── Step 3: Create page (optional) ───────────────────────────────
             # The pages endpoint requires a multipart/form-data or text/html body,
@@ -1261,7 +1262,7 @@ class SharePointDataSource:
                 result["page_id"] = page_id
                 result["page_title"] = title
                 result["page_web_url"] = page_web_url
-                logger.info(f"✅ created page '{title}' (id={page_id})")
+                logger.info(f"created page '{title}' (id={page_id})")
 
             return SharePointResponse(
                 success=True,
@@ -1270,10 +1271,10 @@ class SharePointDataSource:
             )
         except ODataError as e:
             error_msg = getattr(getattr(e, "error", None), "message", str(e))
-            logger.error(f"❌ create_onenote_notebook Graph API error: {error_msg}")
+            logger.error(f"create_onenote_notebook Graph API error: {error_msg}")
             return failure_response(e, error_msg)
         except Exception as e:
-            logger.error(f"❌ create_onenote_notebook failed: {e}")
+            logger.error(f"create_onenote_notebook failed: {error_text(e)}")
             return failure_response(e)
 
     def _onenote_web_url_from_links(self, links: object) -> Optional[str]:
@@ -1382,7 +1383,7 @@ class SharePointDataSource:
             notebooks: list[dict[str, Any]] = [
                 self._serialize_onenote_notebook(nb, site_id) for nb in value
             ]
-            logger.info(f"✅ list_onenote_notebooks: {len(notebooks)} for site {site_id}")
+            logger.info(f"list_onenote_notebooks: {len(notebooks)} for site {site_id}")
             return SharePointResponse(
                 success=True,
                 data={
@@ -1395,7 +1396,7 @@ class SharePointDataSource:
                 message=f"Found {len(notebooks)} notebooks",
             )
         except Exception as e:
-            logger.error(f"❌ list_onenote_notebooks failed: {e}")
+            logger.error(f"list_onenote_notebooks failed: {error_text(e)}")
             return failure_response(e)
 
     async def list_onenote_sections(
@@ -1430,7 +1431,7 @@ class SharePointDataSource:
                     self._serialize_onenote_section(sec, notebook_id)
                     for sec in response.value
                 )
-            logger.info(f"✅ list_onenote_sections: {len(sections)} for notebook {notebook_id}")
+            logger.info(f"list_onenote_sections: {len(sections)} for notebook {notebook_id}")
             return SharePointResponse(
                 success=True,
                 data={
@@ -1443,7 +1444,7 @@ class SharePointDataSource:
                 message=f"Found {len(sections)} sections",
             )
         except Exception as e:
-            logger.error(f"❌ list_onenote_sections failed: {e}")
+            logger.error(f"list_onenote_sections failed: {error_text(e)}")
             return failure_response(e)
 
     async def list_onenote_pages(
@@ -1477,7 +1478,7 @@ class SharePointDataSource:
                 pages.extend(
                     self._serialize_onenote_page(pg, section_id) for pg in response.value
                 )
-            logger.info(f"✅ list_onenote_pages: {len(pages)} for section {section_id}")
+            logger.info(f"list_onenote_pages: {len(pages)} for section {section_id}")
             return SharePointResponse(
                 success=True,
                 data={
@@ -1490,7 +1491,7 @@ class SharePointDataSource:
                 message=f"Found {len(pages)} pages",
             )
         except Exception as e:
-            logger.error(f"❌ list_onenote_pages failed: {e}")
+            logger.error(f"list_onenote_pages failed: {error_text(e)}")
             return failure_response(e)
 
     def _html_to_plain_text(self, html: str) -> str:
@@ -1533,7 +1534,7 @@ class SharePointDataSource:
                 content_text = content_text[:max_chars]
             if len(html_content) > max_chars:
                 html_content = html_content[:max_chars]
-            logger.info(f"✅ get_onenote_page_content: {page_id}")
+            logger.info(f"get_onenote_page_content: {page_id}")
             return SharePointResponse(
                 success=True,
                 data={
@@ -1546,7 +1547,7 @@ class SharePointDataSource:
                 message="Page content retrieved",
             )
         except Exception as e:
-            logger.error(f"❌ get_onenote_page_content failed: {e}")
+            logger.error(f"get_onenote_page_content failed: {error_text(e)}")
             return failure_response(e)
 
     async def get_drive_item_metadata(
@@ -1583,10 +1584,10 @@ class SharePointDataSource:
                 return SharePointResponse(success=False, error="Item not found")
 
             item_dict = self._serialize_drive_item(response)
-            logger.info(f"✅ get_drive_item_metadata: {item_id}")
+            logger.info(f"get_drive_item_metadata: {item_id}")
             return SharePointResponse(success=True, data=item_dict)
         except Exception as e:
-            logger.error(f"❌ get_drive_item_metadata failed: {e}")
+            logger.error(f"get_drive_item_metadata failed: {error_text(e)}")
             return failure_response(e)
 
     async def get_drive_item_content(
@@ -1622,10 +1623,10 @@ class SharePointDataSource:
             if not raw:
                 return SharePointResponse(success=True, data=b"", message="Empty file")
 
-            logger.info(f"✅ get_drive_item_content: {item_id}, {len(raw)} bytes downloaded")
+            logger.info(f"get_drive_item_content: {item_id}, {len(raw)} bytes downloaded")
             return SharePointResponse(success=True, data=raw)
         except Exception as e:
-            logger.error(f"❌ get_drive_item_content failed: {e}")
+            logger.error(f"get_drive_item_content failed: {error_text(e)}")
             return failure_response(e)
 
     def _serialize_site(self, site: object) -> dict[str, Any]:
@@ -1700,14 +1701,14 @@ class SharePointDataSource:
 
             if response:
                 site_dict = self._serialize_site(response)
-                logger.info(f"✅ Retrieved site: {site_id}")
+                logger.info(f"Retrieved site: {site_id}")
                 return SharePointResponse(success=True, data=site_dict)
             else:
-                logger.warning(f"⚠️ No site returned for ID: {site_id}")
+                logger.warning(f"No site returned for ID: {site_id}")
                 return SharePointResponse(success=False, error="Site not found")
 
         except Exception as e:
-            logger.error(f"❌ Error getting site by ID: {e}")
+            logger.error(f"Error getting site by ID: {error_text(e)}")
             error_msg = "Failed to get site"
             if hasattr(e, 'error') and hasattr(e.error, 'message'):
                 error_msg = e.error.message
@@ -1750,10 +1751,10 @@ class SharePointDataSource:
             response = await self.client.request_adapter.send_async(ri, SitePage, _GRAPH_ERRORS)
             if response is None:
                 return SharePointResponse(success=False, error="Page not found")
-            logger.info(f"✅ get_site_page_with_canvas: {page_id}")
+            logger.info(f"get_site_page_with_canvas: {page_id}")
             return SharePointResponse(success=True, data=response)
         except Exception as e:
-            logger.error(f"❌ get_site_page_with_canvas failed: {e}")
+            logger.error(f"get_site_page_with_canvas failed: {error_text(e)}")
             return failure_response(e)
 
     def _site_page_post_response_to_dict(self, response: object) -> dict[str, Any]:
@@ -1843,7 +1844,7 @@ class SharePointDataSource:
                 },
             }
 
-            logger.info(f"📍 create_site_page: '{title}' in site {site_id}")
+            logger.info(f"create_site_page: '{title}' in site {site_id}")
             response = await self.client.sites.by_site_id(site_id).pages.post(body)
             page_data = self._site_page_post_response_to_dict(response)
             page_id = page_data.get("id")
@@ -1853,16 +1854,16 @@ class SharePointDataSource:
             if publish and page_id:
                 published, publish_error = await self._publish_site_page(site_id, page_id)
                 if published:
-                    logger.info(f"✅ create_site_page published (id={page_id})")
+                    logger.info(f"create_site_page published (id={page_id})")
                 else:
-                    logger.warning(f"⚠️ create_site_page publish failed: {publish_error}")
+                    logger.warning(f"create_site_page publish failed: {publish_error}")
 
             page_data["published"] = published
             if publish_error:
                 page_data["publish_error"] = publish_error
             return SharePointResponse(success=True, data=page_data, message=f"Page '{title}' created")
         except Exception as e:
-            logger.error(f"❌ create_site_page failed: {e}")
+            logger.error(f"create_site_page failed: {error_text(e)}")
             return failure_response(e)
 
     async def update_site_page(
@@ -1911,7 +1912,7 @@ class SharePointDataSource:
                 }
 
             encoded_site_id = quote(site_id, safe="")
-            logger.info(f"📍 update_site_page: {page_id} in site {site_id}")
+            logger.info(f"update_site_page: {page_id} in site {site_id}")
             patch_ri = RequestInformation()
             patch_ri.http_method = Method.PATCH
             patch_ri.url_template = (
@@ -1928,9 +1929,9 @@ class SharePointDataSource:
             if publish:
                 published, publish_error = await self._publish_site_page(site_id, page_id)
                 if published:
-                    logger.info(f"✅ update_site_page published (id={page_id})")
+                    logger.info(f"update_site_page published (id={page_id})")
                 else:
-                    logger.warning(f"⚠️ update_site_page publish failed: {publish_error}")
+                    logger.warning(f"update_site_page publish failed: {publish_error}")
 
             data: dict[str, Any] = {
                 "page_id": page_id,
@@ -1942,7 +1943,7 @@ class SharePointDataSource:
                 data["publish_error"] = publish_error
             return SharePointResponse(success=True, data=data, message="Page updated")
         except Exception as e:
-            logger.error(f"❌ update_site_page failed: {e}")
+            logger.error(f"update_site_page failed: {error_text(e)}")
             return failure_response(e)
 
     # ========== SITES OPERATIONS (17 methods) ==========

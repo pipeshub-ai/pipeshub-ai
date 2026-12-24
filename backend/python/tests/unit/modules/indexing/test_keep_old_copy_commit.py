@@ -676,6 +676,31 @@ async def test_the_release_waits_for_the_latest_retirement_mark_of_the_copy(monk
 
 
 @pytest.mark.asyncio
+async def test_the_detached_release_reads_the_mapping_as_the_org_of_the_record(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The release runs detached, so it starts without an org; a store that asks for one must still answer its first read."""
+    from unittest.mock import AsyncMock
+
+    from app.core.org_context import current_org_id, spawn_detached
+
+    monkeypatch.setattr(keep_old_copy, "grace_seconds", lambda: 0.0)
+    g = FakeGraph({"A": rec("Y", "COMPLETED")})
+    swap, _ = committer(g)
+    swap.release_old_copy = AsyncMock()  # type: ignore[method-assign]
+    orgs: list[str] = []
+    read = g.get_document
+
+    async def org_bound(*a: object, **k: object) -> dict | None:
+        orgs.append(current_org_id())  # raises without an org, as the PostgreSQL store does
+        return await read(*a, **k)
+
+    g.get_document = org_bound  # type: ignore[method-assign]
+    the_run = run()
+    await spawn_detached(swap._release_after_grace(the_run, ctx_for("A", "Y").record))
+    swap.release_old_copy.assert_awaited_once()
+    assert set(orgs) == {the_run.org_id}
+
+
+@pytest.mark.asyncio
 async def test_the_release_does_nothing_when_the_mark_cannot_be_read_or_keeps_being_renewed(monkeypatch: pytest.MonkeyPatch) -> None:
     from unittest.mock import AsyncMock
 
