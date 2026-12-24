@@ -16,6 +16,7 @@ import asyncio
 import logging
 import random
 import socket
+import ssl
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from typing import TYPE_CHECKING, Any
@@ -110,6 +111,22 @@ def _is_refused(exc: BaseException) -> bool:
     return isinstance(exc, httpx.HTTPError)
 
 
+def _describe(exc: BaseException | None) -> str:
+    """What to say about a failed attempt: the exception's class, and for a TLS failure what the handshake found wrong
+    (an expired or mismatched certificate, an unknown authority). Without it every certificate fault reads as a refused
+    connection and the operator cannot tell why every record fell back to the legacy path."""
+    if exc is None:
+        return "at capacity"
+    seen: BaseException | None = exc
+    for _ in range(6):
+        if isinstance(seen, ssl.SSLCertVerificationError):
+            return f"{type(exc).__name__}: certificate verification failed: {seen.verify_message}"
+        if isinstance(seen, ssl.SSLError):
+            return f"{type(exc).__name__}: tls error: {seen.reason or 'handshake failed'}"
+        seen = seen.__cause__ or seen.__context__ if seen is not None else None
+    return type(exc).__name__
+
+
 class RemotePaidCalls:
     kind = "remote"
 
@@ -197,7 +214,7 @@ class RemotePaidCalls:
                     # The deadline holds however many addresses are silent: checked before each attempt, and each request
                     # may block for the time left only (the client's own timeout is the ceiling).
                     raise PaidCallsUnavailable(
-                        f"paid-call endpoint unavailable ({type(last).__name__})", retry_after=BACKOFF_CAP_S,
+                        f"paid-call endpoint unavailable ({_describe(last)})", retry_after=BACKOFF_CAP_S,
                     )
                 try:
                     response = await self._client.post(
@@ -228,7 +245,7 @@ class RemotePaidCalls:
             pause = pause * (0.5 + self._rng.random())
             if self._clock() - started + pause > deadline_s:
                 raise PaidCallsUnavailable(
-                    f"paid-call endpoint unavailable ({type(last).__name__ if last else 'at capacity'})",
+                    f"paid-call endpoint unavailable ({_describe(last)})",
                     retry_after=pause,
                 )
             await self._sleep(pause)

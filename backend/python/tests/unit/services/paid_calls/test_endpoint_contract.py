@@ -101,7 +101,7 @@ async def test_the_endpoint_refuses_a_bad_grant(name) -> None:
     assert world.reader.calls == []
 
 
-async def test_core_refuses_when_its_own_plan_is_stricter_than_the_grants() -> None:
+async def test_core_refuses_when_its_own_plan_is_tighter_than_the_grants() -> None:
     """The org turned Private after the grant was minted: core's recomputed plan wins, nothing is sent."""
     world = make_world()
     paid, run, _ = await open_remote(world)

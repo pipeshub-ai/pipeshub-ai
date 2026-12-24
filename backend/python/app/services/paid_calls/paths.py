@@ -134,7 +134,7 @@ async def open_remote_record(
         # Nothing was opened: the whole record is legacy, none of it split.
         await paid.aclose()
         _note(PathKind.LEGACY, "no_endpoints" if isinstance(exc, NoEndpoints) else "endpoint_unavailable")
-        logger.warning("paid_calls.fallback", extra={"reason": type(exc).__name__})
+        logger.warning("paid_calls.fallback", extra={"reason": type(exc).__name__, "detail": str(exc)[:200]})
         return None
     _note(PathKind.REMOTE, "ok")
     return RemoteRecord(paid, run)

@@ -2,7 +2,7 @@
 
 v1 is the existing HS256 token **with no ``aud`` claim** (older verifiers reject ``aud``) and no ``kid``. The claims
 added for the paid-call grant are ``rec`` and ``rev`` (the record and its content revision), ``jti`` (the grant id, for the spend
-ceiling), ``caps`` (the plan, ``caps.py``) and, where an edition adds them, a payer claim. Old parsers ignore claims
+ceiling), ``caps`` (the plan, ``caps.py``) and any further claims an edition's ``paid_call_scope`` reads. Old parsers ignore claims
 they do not know.
 
 Verifier rule: a token with **no ``kid``** is v1 and is verified as HS256; a token **with a ``kid``** is verified with
