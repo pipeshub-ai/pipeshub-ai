@@ -458,15 +458,19 @@ class _GuardedProvider:
 class StructuralMarks(set):
     """The connectors a transaction changed structurally. ``add(connector, root)`` says the change reaches only the subtree of one record
     (its own place, inheritance, group, rule or first/last grant); ``add(connector)`` says it reaches the connector as a whole (a delete, a
-    group, a writer that names no node). One whole-connector change makes the connector's change a whole one, whatever else was added."""
+    group, a writer that names no node). One whole-connector change makes the connector's change a whole one, whatever else was added.
+    ``removes`` says the change removed records or groups for good and nothing else."""
 
     def __init__(self) -> None:
         super().__init__()
         self.roots: dict[str, set[str]] = {}
         self.whole: set[str] = set()
+        self.kept: set[str] = set()
 
-    def add(self, connector: str, root: str | None = None) -> None:  # type: ignore[override]
+    def add(self, connector: str, root: str | None = None, *, removes: bool = False) -> None:  # type: ignore[override]
         super().add(connector)
+        if not removes:
+            self.kept.add(connector)
         if root is None:
             self.whole.add(connector)
         else:
@@ -481,6 +485,11 @@ class StructuralMarks(set):
         super().clear()
         self.roots.clear()
         self.whole.clear()
+        self.kept.clear()
+
+    def only_removed(self, connector: str) -> bool:
+        """Whether everything this transaction changed under the connector is gone with it."""
+        return connector in self and connector not in self.kept
 
     def subtree_roots(self, connector: str) -> set[str] | None:
         """The roots whose subtrees were changed; None when the change reaches more than subtrees."""
@@ -541,11 +550,11 @@ class GraphTransactionStore(TransactionStore):
                 self._connector_of[(collection, node_id)] = by_id.get(node_id)
         return {t: str(c) for t in targets if t[1] and (c := self._connector_of.get((t[0], t[1])))}
 
-    async def _touch(self, targets: list[tuple[str, str | None]], *, subtrees: bool = False) -> None:
+    async def _touch(self, targets: list[tuple[str, str | None]], *, subtrees: bool = False, removes: bool = False) -> None:
         """This transaction is about to change the structure under these nodes (collection, id); remember their connectors.
         Resolved now, before a delete removes the node. With ``subtrees`` a record is registered as a root, not its connector as a whole."""
         for (collection, node_id), connector in (await self._connectors_of(targets)).items():
-            self.structural_connectors.add(connector, node_id if subtrees and collection == _R else None)
+            self.structural_connectors.add(connector, node_id if subtrees and collection == _R else None, removes=removes)
 
     async def _stored(self, collection: str, ids: list[str]) -> dict[str, dict]:
         """The stored documents of these nodes (the ones that exist), one query; a failed read fails the block."""
@@ -571,13 +580,24 @@ class GraphTransactionStore(TransactionStore):
     async def flush_scope_generation(self) -> None:
         """Bump the scope generation of every connector touched, once each, inside this transaction (called before the commit,
         so the change and the bump commit together or neither does). Raises when a bump cannot be written, which rolls the
-        transaction back. The bump is a classified write of its own (it is the bookkeeping itself)."""
-        from app.services.permissions.structure_generation import bump_generation_in
+        transaction back. The bump is a classified write of its own (it is the bookkeeping itself).
+
+        A connector that no longer exists has no stamps, so a transaction that only removed what was left under it (records a sync wrote
+        late) goes through without a bump. Anything else written under such a connector still fails."""
+        from app.services.permissions.structure_generation import (
+            ScopeConnectorGone,
+            bump_generation_in,
+        )
 
         token = _CLASSIFIED_SCOPE.set("flush_scope_generation")
         try:
             for connector_id in sorted(self.structural_connectors):
-                await bump_generation_in(self, connector_id, self.structural_connectors.subtree_roots(connector_id))
+                try:
+                    await bump_generation_in(self, connector_id, self.structural_connectors.subtree_roots(connector_id))
+                except ScopeConnectorGone:
+                    if not self.structural_connectors.only_removed(connector_id) or await self.graph_provider.get_document(
+                            connector_id, CollectionNames.APPS.value, transaction=self.txn, raise_on_error=True):
+                        raise
         finally:
             _CLASSIFIED_SCOPE.reset(token)
         self.structural_connectors.clear()
@@ -2323,7 +2343,7 @@ def _wrap_structural(name: str, targets: Callable[[dict], list[tuple[str, str | 
         arguments = dict(bound.arguments)
         nodes = [(c, n) for c, n in targets(arguments) if n]
         if name in _REMOVES_NODE:
-            await self._touch(nodes)
+            await self._touch(nodes, removes=True)
             return await original(self, *args, **kwargs)
         if name in _NAMED_END:
             end, collection_arg = _NAMED_END[name]
@@ -2368,7 +2388,7 @@ def _wrap_connector_writer(name: str, connector_of: Callable[[dict], str | None]
         bound.apply_defaults()
         connector_id = connector_of(dict(bound.arguments))
         if connector_id:
-            self.structural_connectors.add(str(connector_id))
+            self.structural_connectors.add(str(connector_id), removes=name == "delete_records_recursive")
         return await original(self, *args, **kwargs)
 
     setattr(GraphTransactionStore, name, wrapper)

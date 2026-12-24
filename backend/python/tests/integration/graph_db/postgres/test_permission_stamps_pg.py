@@ -53,9 +53,7 @@ class StampLayer(PgLayer):
 
 
 @pytest.fixture
-async def stamp_layer(pg_provider, pg_db, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[StampLayer]:
-    # The shared checks ask for the stamp graph, which this store refuses; `explain` reads the same view through its own method.
-    monkeypatch.setattr(pg_provider, "permission_stamp_graph", pg_provider.explain_graph)
+async def stamp_layer(pg_provider, pg_db) -> AsyncIterator[StampLayer]:
     layer = StampLayer(pg_provider, pg_db)
     yield layer
     await layer.release(list(layer._prefix))
@@ -67,6 +65,8 @@ SHARED = [f for m in (test_stamp_graph_stores, test_explain, test_subtree_query_
 
 @pytest.mark.parametrize("check", SHARED, ids=lambda f: f.__name__)
 async def test_postgres_meets_what_the_other_stores_are_held_to(check: Callable[..., Any], stamp_layer: StampLayer, monkeypatch: pytest.MonkeyPatch) -> None:
+    if check not in vars(test_explain).values():      # `explain` has to work with the stamp graph refused, as in production
+        monkeypatch.setattr(stamp_layer._provider, "permission_stamp_graph", stamp_layer._provider.explain_graph)
     more = {"monkeypatch": monkeypatch} if "monkeypatch" in inspect.signature(check).parameters else {}
     await check([stamp_layer], **more)
 

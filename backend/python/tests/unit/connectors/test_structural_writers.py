@@ -280,6 +280,50 @@ async def test_a_failed_bump_rolls_back_and_a_conflict_is_transient(monkeypatch)
     assert store.is_transient_error(err.value) is True  # so retry_on_deadlock runs the block again
 
 
+def _gone_connector_store() -> tuple[GraphDataStore, MagicMock]:
+    """A store whose connector c1 is gone (no document, nothing to bump) while a sync of it still writes."""
+    provider = _block_provider(explicit=True)
+    provider.get_nodes_by_field_in = _stored_as(accessRule="OPEN")
+    provider.increment_node_field = AsyncMock(return_value=None)
+    provider.get_document = AsyncMock(return_value=None)
+    provider.is_write_conflict = provider.is_transient_error = MagicMock(return_value=False)
+    for name in ("delete_records_recursive", "delete_single_record", "batch_upsert_nodes", "begin_transaction", "commit_transaction", "rollback_transaction"):
+        setattr(provider, name, AsyncMock())
+    return GraphDataStore(MagicMock(), provider), provider
+
+
+@pytest.mark.parametrize("delete", [lambda tx: tx.delete_records_recursive(["r1"], "c1"), lambda tx: tx.delete_single_record("r1")])
+async def test_what_was_written_late_for_a_connector_that_is_gone_can_be_removed(delete) -> None:
+    store, provider = _gone_connector_store()
+    async with store.transaction() as tx:
+        await delete(tx)
+    provider.commit_transaction.assert_awaited_once()
+
+
+@pytest.mark.parametrize("also_removes", [False, True])
+async def test_any_other_write_under_a_connector_that_is_gone_still_fails(also_removes: bool) -> None:
+    from app.services.permissions.structure_generation import ScopeGenerationError
+
+    store, provider = _gone_connector_store()
+    with pytest.raises(ScopeGenerationError):
+        async with store.transaction() as tx:
+            if also_removes:
+                await tx.delete_records_recursive(["r1"], "c1")
+            await tx.batch_upsert_nodes([{"_key": "r2", "accessRule": "RESTRICTED"}], "records")
+    provider.commit_transaction.assert_not_awaited()
+
+
+async def test_a_removal_whose_connector_exists_after_all_fails_when_nothing_was_bumped() -> None:
+    from app.services.permissions.structure_generation import ScopeGenerationError
+
+    store, provider = _gone_connector_store()
+    provider.get_document = AsyncMock(return_value={"_key": "c1"})
+    with pytest.raises(ScopeGenerationError):
+        async with store.transaction() as tx:
+            await tx.delete_records_recursive(["r1"], "c1")
+    provider.commit_transaction.assert_not_awaited()
+
+
 async def test_without_explicit_transactions_a_failed_bump_marks_the_connector_unsafe(monkeypatch) -> None:
     provider = MagicMock()
     provider.logger = MagicMock()
