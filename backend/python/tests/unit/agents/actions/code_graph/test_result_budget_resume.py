@@ -257,3 +257,79 @@ def test_a_clipped_block_says_its_own_last_line() -> None:
     (block,) = out["blocks"]
     assert block["end_line"] == block["start_line"] + len(block["code"].split("\n")) - 1
     assert f"lines='{block['end_line'] + 1}-600'" in out["next"]
+
+
+# Implementation-review probes (each kills a mutant the tests above let survive).
+
+def _size(value: dict) -> int:
+    return len(json.dumps(value, default=str))
+
+
+def test_a_text_read_asked_past_the_end_continues_to_the_last_line_of_the_file() -> None:  # review R02
+    text = TextLines(lines={n: f"{LINE} {n}" for n in range(1, 1001)}, exact=True)
+    out = routes.fit_to_budget(read._text_code(text, "a.txt", "c", (1, 5000), read.DEFAULT_MAX_LINES))
+    assert re.search(r"lines='\d+-1000'", out["next"]), out["next"]
+
+
+def test_a_skipped_neighbour_row_keeps_the_cap_notes() -> None:  # review R04
+    page = {"neighbors": [{"line": 0, "signature": "x" * 40_000}, {"line": 1}], "total": 2, "truncated": True,
+            "incomplete": True, "next": "The walk stopped scanning a node's edges before the end."}
+    out = routes.fit_to_budget(page)
+    assert out["neighbors"] == [] and "offset=1" in out["next"] and "stopped scanning" in out["next"]
+
+
+def test_the_last_neighbour_row_too_large_has_no_next() -> None:  # review R10
+    page = {"neighbors": [{"line": 4, "signature": "x" * 40_000}], "offset": 4, "total": 5, "truncated": True}
+    out = routes.fit_to_budget(page)
+    assert out["neighbors"] == [] and out["truncated"] is True and "next" not in out
+
+
+def test_a_giant_non_ascii_line_shows_as_many_characters_as_the_note_says() -> None:  # review R05
+    record = {"block_containers": {"blocks": [{"code_metadata": {"start_line": 1, "end_line": 1}, "data": {
+        "text": "é" * 20_000 + "\n"}}]}}
+    out = routes.fit_to_budget(read._file_code(record, "a.py", "c", None, read.DEFAULT_MAX_LINES))
+    shown = out["blocks"][0]["code"]
+    count = int(re.search(r"first (\d+) of", out["note"]).group(1))
+    assert shown == "é" * count and _size(out) <= CAP
+
+
+def test_a_one_line_gap_splits_the_range_into_two_blocks() -> None:  # review R09
+    record = _record([(1, 10), (12, 20)])
+    out = read._file_code(record, "a.py", "c", (1, 20), read.DEFAULT_MAX_LINES)
+    assert [(b["start_line"], b["end_line"]) for b in out["blocks"]] == [(1, 10), (12, 20)]
+
+
+def test_a_prefix_that_fits_exactly_is_kept() -> None:  # review R11
+    rows = [{"path": f"f{i}.py", "pad": "y" * 300} for i in range(200)]
+    first = routes.fit_to_budget({"impacted_files": rows}, max_chars=20_000)
+    kept = len(first["impacted_files"])
+    again = routes.fit_to_budget({"impacted_files": rows}, max_chars=_size(first))
+    assert len(again["impacted_files"]) == kept
+
+
+def test_the_blocks_after_a_first_block_cut_to_lines_are_counted() -> None:  # review R13
+    record = _record([(1, 600), (601, 610), (611, 620)])
+    out = routes.fit_to_budget(read._file_code(record, "a.py", "c", None, 1000))
+    assert len(out["blocks"]) == 1 and out["omitted_for_size"] == {"blocks": 2}
+
+
+def test_a_char_cut_keeps_the_tools_own_note() -> None:  # review R15
+    text = TextLines(lines={1: "x" * 50_000}, exact=True)
+    raw = read._text_code(text, "a.txt", "c", None, read.DEFAULT_MAX_LINES)
+    out = routes.fit_to_budget(raw)
+    assert raw["note"] and out["note"].startswith(raw["note"]) and "longer than the result size" in out["note"]
+
+
+def test_a_page_two_neighbour_skip_keeps_no_stale_page_note() -> None:
+    rows = [{"line": 200, "signature": "x" * 40_000}, {"line": 201}]
+    page = {"neighbors": rows, "offset": 200, "total": 400, "truncated": True,
+            "next": page_note(200, 202, 400)}
+    out = routes.fit_to_budget(page)
+    assert out["next"].count("offset=") == 1 and "offset=201" in out["next"]
+
+
+def test_symbol_cut_shows_whole_lines_ending_where_next_starts() -> None:
+    code = "\n".join(f"{LINE} {n}" for n in range(10, 1010))
+    out = routes.fit_to_budget({"qualified_name": "q", "start_line": 10, "end_line": 1009, "code": code})
+    assert out["end_line"] == _lines_shown(out)[-1]
+    assert f"lines='{out['end_line'] + 1}-1009' and no qualified_name" in out["next"]
