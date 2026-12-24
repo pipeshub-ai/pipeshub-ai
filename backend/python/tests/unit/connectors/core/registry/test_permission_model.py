@@ -236,6 +236,8 @@ class TestPersistAndBackfill:
         assert doc["permissionModel"] == PermissionModel.APP_LEVEL.value
         upserted = graph.batch_upsert_nodes.await_args.args[0][0]
         assert upserted["permissionModel"] == PermissionModel.APP_LEVEL.value
+        # A new connector hides its records while an admin has it off (app_visibility; one made before the setting has none).
+        assert upserted["recordsWhenOff"] == "hide"
 
     @pytest.mark.asyncio
     async def test_backfills_missing_and_stale_flags(self) -> None:

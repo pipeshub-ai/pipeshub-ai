@@ -4437,6 +4437,8 @@
         "confirming": "Wird deaktiviert..."
       },
       "disabledSearchNotice": "Datensätze aus diesem Konnektor bleiben durchsuchbar, mit den Zugriffsrechten, die sie beim Deaktivieren hatten. Änderungen an der Freigabe in {{source}} erreichen PipesHub erst, wenn Sie ihn wieder aktivieren. Um die Datensätze zu entfernen, löschen Sie den Konnektor.",
+      "disabledHiddenNotice": "Datensätze dieses Connectors werden in Suche, Chat, Knowledge Hub und API ausgeblendet, bis Sie ihn wieder aktivieren. Es wird nichts gelöscht.",
+      "disabledForSaveHiddenNotice": "Datensätze dieses Connectors bleiben 30 Minuten lang durchsuchbar, während Sie speichern. Ist er danach noch deaktiviert, werden sie in Suche, Chat, Knowledge Hub und API ausgeblendet, bis Sie ihn wieder aktivieren. Es wird nichts gelöscht.",
       "fullSync": {
         "disabledTooltip": "Stoppen Sie die laufende Synchronisierung, bevor Sie eine vollständige Synchronisierung starten"
       },
@@ -4689,7 +4691,22 @@
         "syncInterval": "Synchronisierungsintervall",
         "syncIntervalHelper": "Legen Sie fest, wie oft {{name}}-Daten aktualisiert werden",
         "removeInstance": "Konnektorinstanz entfernen",
-        "removeInstanceDescription": "Entfernen Sie diese Konnektorinstanz dauerhaft und beenden Sie die Synchronisierung ihrer Daten. Dies kann nicht rückgängig gemacht werden."
+        "removeInstanceDescription": "Entfernen Sie diese Konnektorinstanz dauerhaft und beenden Sie die Synchronisierung ihrer Daten. Dies kann nicht rückgängig gemacht werden.",
+        "recordsWhenOff": {
+          "title": "Wenn dieser Connector aus ist",
+          "label": "Was mit den Datensätzen dieses Connectors passiert, während er aus ist",
+          "intro": "Legen Sie fest, was aus diesem Connector noch auffindbar ist, während er ausgeschaltet ist.",
+          "keep": {
+            "label": "Datensätze durchsuchbar lassen",
+            "description": "Datensätze bleiben in Suche, Chat und Knowledge Hub mit den Zugriffsrechten, die sie beim Ausschalten hatten. Änderungen an Freigaben in {{source}} erreichen PipesHub erst, wenn Sie ihn wieder einschalten."
+          },
+          "hide": {
+            "label": "Datensätze ausblenden",
+            "description": "Beim Ausschalten werden die Datensätze sofort ausgeblendet. Akzeptiert {{source}} die Anmeldung des Connectors nicht mehr, bleiben die Datensätze 24 Stunden durchsuchbar und werden dann ausgeblendet, bis sich jemand erneut anmeldet. Ausschalten nur zum Speichern von Konfigurationsänderungen blendet sie erst nach 30 Minuten aus. Es wird nichts gelöscht; Einschalten zeigt sie wieder an."
+          },
+          "adminOnly": "Bei einem Team-Connector kann nur ein Admin dies ändern.",
+          "saveError": "Die Einstellung konnte nicht gespeichert werden. Versuchen Sie es erneut."
+        }
       },
       "instanceCard": {
         "recordsSelected": "Ausgewählte Datensätze",
