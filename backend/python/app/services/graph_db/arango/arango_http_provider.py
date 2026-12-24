@@ -3055,12 +3055,27 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             raise RuntimeError("the record values index could not be created")
         self.__dict__["_record_values_ready"] = True
 
+    async def _ensure_link_collections(self) -> None:
+        """The link collections, created once per process when missing: every transaction that writes records names
+        them, and ArangoDB refuses to begin one that names a missing collection, so a process that reaches a store whose
+        schema step has not run yet would refuse every record write. The schema step adds their indexes."""
+        if self.__dict__.get("_link_collections_ready"):
+            return
+        for name in _LINK_COLLECTIONS:
+            if not await self.http_client.collection_exists(name, raise_on_error=True):
+                await self.http_client.create_collection(name, edge=name == CollectionNames.LINK_REFS.value)
+                # another process may have created it first
+                if not await self.http_client.collection_exists(name, raise_on_error=True):
+                    raise RuntimeError("a link collection could not be created")
+        self.__dict__["_link_collections_ready"] = True
+
     async def _with_added(self, read: list[str], write: list[str]) -> tuple[list[str], list[str]]:
         """``read`` and ``write`` with the added edge collections that exist (a cleanup in the transaction names them all),
         and the link collections wherever records are written: a soft delete, restore or hard delete of a record moves its
         key edges in the same transaction."""
         added = await self._existing_added_edge_collections()
         if CollectionNames.RECORDS.value in write:
+            await self._ensure_link_collections()
             added = [*added, *_LINK_COLLECTIONS]
         return [*read, *(c for c in added if c not in read)], [*write, *(c for c in added if c not in write)]
 

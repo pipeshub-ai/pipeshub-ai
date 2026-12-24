@@ -3271,7 +3271,6 @@ class TestDeleteAllEdgesForNodes:
     @pytest.mark.asyncio
     async def test_partial_failure(self, connected_provider):
         connected_provider.http_client.execute_aql.side_effect = [
-            [],  # the record's link key edges, and a token on each key it lived at
             [1],  # first collection
             Exception("fail"),  # second collection
         ]
@@ -19927,3 +19926,26 @@ class TestMaterialiseBoundsItsTargetLookups:
         lookups = plan.split("FOR l IN linkRefs")[1:]
         assert len(lookups) == 3
         assert all("LIMIT" in lookup.split("RETURN", 1)[0] for lookup in lookups)
+
+
+class TestRecordTransactionsFindTheLinkCollections:
+    @pytest.mark.asyncio
+    async def test_missing_link_collections_are_created_once_before_a_records_transaction(self, connected_provider, monkeypatch) -> None:
+        """A record transaction names the link collections; ArangoDB refuses to begin one naming a missing collection,
+        so a process that starts before the schema step must create them rather than refuse every record write."""
+        import app.services.graph_db.arango.arango_http_provider as module
+
+        monkeypatch.setattr(module, "ADDED_EDGE_COLLECTIONS", {})
+        connected_provider.__dict__["_deletion_log_ready"] = True
+        client = connected_provider.http_client
+        existing: set[str] = set()
+        client.collection_exists = AsyncMock(side_effect=lambda name, **_: name in existing)
+        client.create_collection = AsyncMock(side_effect=lambda name, edge=False: existing.add(name) or True)
+        client.begin_transaction = AsyncMock(return_value="txn-1")
+
+        await connected_provider.begin_transaction(["records"], ["records"])
+        await connected_provider.begin_transaction(["records"], ["records"])
+
+        assert [(c.args[0], c.kwargs.get("edge")) for c in client.create_collection.await_args_list] == [
+            ("linkRefs", True), ("linkKeys", False), ("linkStates", False),
+        ]
