@@ -164,7 +164,7 @@ describe('SLASH3 SB0: the session workspace as its owner reads it (service)', ()
     expect((await w.owner.versions(scope, {})).versions).to.deep.equal([]);
     expect(await workspaceCode(w.owner.file(scope, { path: 'before.txt' }))).to.equal('WORKSPACE_PATH_NOT_FOUND');
     expect(JSON.stringify(await w.owner.diff(scope, 'chat'))).to.not.include('before.txt');
-    expect(await workspaceCode(w.owner.restore(scope, { revision: 1, baseRevision: 0, idempotencyKey: 'k1' }))).to.not.equal(undefined);
+    expect(await workspaceCode(w.owner.restore(scope, { revision: 1, baseRevision: 0, idempotencyKey: 'k1' }))).to.equal('WORKSPACE_REVISION_NOT_FOUND');
     w.takenOver.value = false;
     expect((await w.owner.files(scope, {})).revision, "the chat's own is as it was").to.equal(2);
   });

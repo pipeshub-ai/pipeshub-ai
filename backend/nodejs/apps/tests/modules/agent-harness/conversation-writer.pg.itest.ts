@@ -689,7 +689,7 @@ for (const bin of pgBins()) {
         // Handed over: its owner was not its first, so its workspace and earlier turns are told apart from theirs.
         expect(
           await conversations.transferOwners(org, [sessionId], owner, stranger),
-        ).to.equal(1);
+        ).to.deep.equal([sessionId]);
         expect(await bind(stranger, 'owner')).to.deep.include({
           ownerId: stranger,
           shared: true,
