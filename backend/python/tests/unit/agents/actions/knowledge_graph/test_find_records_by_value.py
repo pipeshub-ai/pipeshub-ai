@@ -73,11 +73,20 @@ def _graph(
     rows: list[dict[str, Any]], readable: set[str] | None = None, *, seed: Sequence[str] = (),
 ) -> AsyncMock:
     """``rows``: hits ``{recordId, recordType, sortTs}``; every hit (and each id in ``seed``, for a test that
-    swaps the hits) is a record u1 reads unless ``readable`` says. ``graph.access`` is the shared fake."""
+    swaps the hits) is a record u1 reads unless ``readable`` says. ``graph.access`` is the shared fake. A lookup
+    ``within`` record ids keeps only those, as the store's does; the readable set is the records u1 reads, each
+    copy kept (``get_accessible_virtual_record_copies``)."""
     graph = AsyncMock()
-    graph.get_records_for_named_entities = AsyncMock(return_value={
-        "hits": [{"virtualRecordId": f"v-{r['recordId']}", "connectorId": APP, **r} for r in rows],
-        "truncated": False,
+    hits = [{"virtualRecordId": f"v-{r['recordId']}", "connectorId": APP, **r} for r in rows]
+    graph.get_records_for_named_entities = AsyncMock(side_effect=lambda *_, within=None, **__: {
+        "hits": [hit for hit in hits if within is None or hit["recordId"] in within], "truncated": False,
+    })
+    graph.get_accessible_virtual_record_copies = AsyncMock(side_effect=lambda *_, **__: {
+        f"v-{record_id}": (record_id,)
+        for record_id in (r["recordId"] for r in rows) if readable is None or record_id in readable
+    })
+    graph.get_accessible_virtual_record_ids = AsyncMock(side_effect=lambda *_, **__: {
+        virtual: ids[0] for virtual, ids in graph.get_accessible_virtual_record_copies.side_effect().items()
     })
     access = _Readable().user("u1", "org")
     for record_id in [*(r["recordId"] for r in rows), *seed]:
@@ -100,8 +109,15 @@ def _rows(count: int, record_type: str = "FILE") -> list[dict[str, Any]]:
     return [{"recordId": f"r{i:03}", "recordType": record_type, "sortTs": 10_000 - i} for i in range(count)]
 
 
+class _Config:
+    """The configuration a run's state carries: only the secret a continuation is sealed under is read here."""
+
+    async def get_config(self, key: str, *args: object, **kwargs: object) -> Any:  # noqa: ANN401
+        return {"scopedJwtSecret": "test-scoped-secret"} if key.endswith("secretKeys") else None
+
+
 def _state(graph: AsyncMock) -> dict[str, Any]:
-    return {"graph_provider": graph, "org_id": "org", "user_id": "u1", "config_service": object()}
+    return {"graph_provider": graph, "org_id": "org", "user_id": "u1", "config_service": _Config()}
 
 
 def _listed(body: str) -> list[str]:
@@ -239,6 +255,7 @@ async def test_a_too_broad_filter_counted_over_readable_records_lists_up_to_the_
         {"hits": [], "truncated": True},
         {"hits": [{"recordId": "r1", "virtualRecordId": "v1", "connectorId": APP}], "truncated": False},
     ])
+    graph.get_accessible_virtual_record_copies = AsyncMock(return_value={"v1": ("r1",)})
     graph.get_accessible_virtual_record_ids = AsyncMock(return_value={"v1": "r1"})
 
     ok, body = await values.execute_find_records_by_value(_state(graph), kinds=["date"])
@@ -321,7 +338,8 @@ async def test_a_page_stops_at_the_scan_budget_past_its_first_readable_record(
     ok, body = await values.execute_find_records_by_value(_state(graph), kinds=["date"])
 
     assert ok and _listed(body) == ["r050"] and "More records may match: " in body
-    assert _cursor(body) == "9931:r069" and len(graph.access.batches) == 7
+    # Seven batches checked (to r069), and the cursor follows r050, the last listed: r069 is a record u1 cannot read.
+    assert _cursor(body) == "9950:r050" and len(graph.access.batches) == 7
     ok, body = await values.execute_find_records_by_value(_state(graph), kinds=["date"], cursor=_cursor(body))
     assert (ok, body) == (True, values.NO_FURTHER_RECORDS_MSG)
 
