@@ -762,6 +762,36 @@ def test_no_upgrade_attempt_starts_after_the_ddl_deadline(monkeypatch):
     assert excinfo.value.code == migrate.EXIT_DDL_LOCK and "pid 1 " in str(excinfo.value)
     assert starts == [0.0, 5.0], starts                                 # 0, then 5 after a 4 s backoff; the next would start at 10
 
+
+def test_no_upgrade_attempt_starts_when_the_ddl_deadline_passed_before_the_first(monkeypatch):
+    """Setting up the blocker report can take its connect timeout: a deadline already past then starts no attempt at all."""
+    import types
+    clock, starts = [0.0], []
+
+    class Blockers:
+        def __init__(self, cfg) -> None:
+            self.attempt = 0
+
+        def __enter__(self) -> "Blockers":
+            clock[0] += 2.0                                             # a slow start, past the 1 s deadline
+            return self
+
+        def __exit__(self, *exc) -> None:
+            return None
+
+        def describe(self) -> str:
+            return "sessions that could not be named"
+
+    monkeypatch.setattr(migrate.command, "upgrade", lambda cfg, target: starts.append(clock[0]))
+    monkeypatch.setattr(migrate, "_Blockers", Blockers)
+    monkeypatch.setattr(migrate, "time", types.SimpleNamespace(monotonic=lambda: clock[0],
+                                                               sleep=lambda s: clock.__setitem__(0, clock[0] + s)))
+    cfg = migrate.alembic_config("postgresql+psycopg://nobody@127.0.0.1:1/none")
+    cfg.attributes["ddl_wait_s"] = 1.0
+    with pytest.raises(migrate.RunnerError) as excinfo:
+        migrate._upgrade_with_retries(cfg, "heads")
+    assert excinfo.value.code == migrate.EXIT_DDL_LOCK and starts == [], starts
+
 def test_the_migration_session_waits_for_a_lock_as_long_as_every_other_ddl_step():
     from db.lib import ddl
     env = (Path(lint.__file__).parent / "env.py").read_text()

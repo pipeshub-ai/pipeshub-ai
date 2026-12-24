@@ -588,6 +588,81 @@ def test_no_attempt_starts_after_the_deadline_even_when_the_lock_is_freed_in_the
     with connect(cluster, name) as c:
         assert c.execute("SELECT count(*) FROM information_schema.columns WHERE table_schema = 'probe' AND column_name = 'c'").fetchone()[0] == 0
 
+
+def test_a_blocker_report_whose_session_hangs_still_ends_the_upgrade_at_its_deadline(db, tmp_path, monkeypatch, capsys):
+    """The report of who blocks is read on a session of its own. When that session's reads hang, the run still stops close to its deadline,
+    names what it saw without claiming it still holds the lock, and lets go of the migrate lock."""
+    from db import migrate
+    cluster, name = db
+    env = _probe_then(tmp_path, cluster, name, "ALTER TABLE probe.t1 ADD COLUMN c int")
+    with connect(cluster, name) as c:                                  # the 11th sample on, each read of the report hangs for a minute
+        c.execute("CREATE SEQUENCE probe.samples; GRANT USAGE ON SCHEMA probe TO PUBLIC; GRANT USAGE ON SEQUENCE probe.samples TO PUBLIC")
+    monkeypatch.setattr(migrate, "BLOCKERS_SQL", "SELECT q.* FROM (SELECT nextval('probe.samples') AS n) s CROSS JOIN LATERAL "
+                        "(SELECT pg_sleep(CASE WHEN s.n > 10 THEN 60 ELSE 0 END)) z CROSS JOIN LATERAL (" + migrate.BLOCKERS_SQL + ") q")
+    for k, v in {**env, "PG_MIGRATE_URL": cluster.url(name, MIGRATE), "PG_MIGRATE_DDL_WAIT_S": "4", "PG_MIGRATE_RETRY_BASE_S": "0.5"}.items():
+        monkeypatch.setenv(k, v)
+    with _holder(cluster, name) as h:
+        t0 = time.monotonic()
+        code = migrate.main(["upgrade"])
+        took = time.monotonic() - t0
+        pid = h.info.backend_pid
+    out = capsys.readouterr().out
+    assert code == 7, out
+    assert took < 4 + 12, (took, out)                                  # not the minute a hung read takes
+    current, _, earlier = out.split("held after", 1)[-1].partition("seen blocking earlier")
+    assert f"pid {pid} " not in current and f"pid {pid} " in earlier, out
+    with connect(cluster, name) as c:
+        assert c.execute("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory'").fetchone()[0] == 0
+
+
+def _prepared(cluster, name, gid):
+    """A prepared transaction that read probe.t1: it keeps that lock with no session at all, until COMMIT or ROLLBACK PREPARED."""
+    with psycopg.connect(host="127.0.0.1", port=cluster.port, user="postgres", dbname=name) as c:
+        if c.execute("SHOW max_prepared_transactions").fetchone()[0] == "0":
+            pytest.skip("the server allows no prepared transactions (max_prepared_transactions)")
+        c.execute("SELECT count(*) FROM probe.t1")
+        c.execute(f"PREPARE TRANSACTION '{gid}'")
+
+
+def _end_prepared(cluster, name, gid, how="ROLLBACK"):
+    with psycopg.connect(host="127.0.0.1", port=cluster.port, user="postgres", dbname=name, autocommit=True) as c:
+        if c.execute("SELECT 1 FROM pg_prepared_xacts WHERE gid = %s", (gid,)).fetchone():
+            c.execute(f"{how} PREPARED '{gid}'")
+
+
+def test_a_prepared_transaction_that_holds_the_lock_is_named_by_its_gid(db, tmp_path):
+    cluster, name = db
+    env = _probe_then(tmp_path, cluster, name, "ALTER TABLE probe.t1 ADD COLUMN c int")
+    _prepared(cluster, name, "pg14-held")
+    try:
+        r = run_migrate(cluster.url(name, MIGRATE), PG_MIGRATE_DDL_WAIT_S="4", PG_MIGRATE_RETRY_BASE_S="0.5", **env)
+    finally:
+        _end_prepared(cluster, name, "pg14-held")
+    current, _, _ = r.stdout.split("held after", 1)[-1].partition("seen blocking earlier")
+    assert r.returncode == 7 and "prepared transaction 'pg14-held'" in current, r.stdout
+
+
+def test_a_prepared_transaction_that_ended_before_the_deadline_is_only_seen_earlier(db, tmp_path):
+    cluster, name = db
+    env = _probe_then(tmp_path, cluster, name, "ALTER TABLE probe.t1 ADD COLUMN c int")
+    _prepared(cluster, name, "pg14-gone")
+    try:
+        with _holder(cluster, name, app="late-holder") as late:
+            p = start_migrate(cluster.url(name, MIGRATE), PG_MIGRATE_DDL_WAIT_S="8", PG_MIGRATE_RETRY_BASE_S="0.5", **env)
+            try:
+                _upgrade_waits_on(cluster, name, 0)                    # pg_blocking_pids gives 0 for a prepared transaction
+                time.sleep(0.6)
+                _end_prepared(cluster, name, "pg14-gone", "COMMIT")
+                out, _ = p.communicate(timeout=120)
+            finally:
+                p.kill()
+            late_pid = late.info.backend_pid
+    finally:
+        _end_prepared(cluster, name, "pg14-gone")
+    current, _, earlier = out.split("held after", 1)[-1].partition("seen blocking earlier")
+    assert p.returncode == 7 and f"pid {late_pid} " in current, out
+    assert "prepared" not in current and "prepared transaction 'pg14-gone'" in earlier, out
+
 def test_a_held_lock_is_retried_and_readers_queued_behind_the_wait_get_their_rows(db, tmp_path):
     """The table's lock is the last step of the revision, so what readers wait behind is the upgrade's lock wait, not its hold (that one lasts
     to its commit)."""
