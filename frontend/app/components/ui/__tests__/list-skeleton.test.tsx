@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { render, cleanup, screen, act } from '@testing-library/react';
+import { render, cleanup, screen } from '@testing-library/react';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import '@/lib/__tests__/test-i18n';
@@ -53,15 +53,11 @@ describe('ListSkeleton', () => {
     expect(screen.getAllByRole('status')).toHaveLength(1);
   });
 
-  it('keeps its space but paints no bar during the show delay', () => {
-    vi.useFakeTimers();
+  it('keeps its space but paints no bar during the show delay, then fades the bars in', () => {
     const { container } = render(<ListSkeleton variant="menu-row" />);
     const layer = container.querySelector('[aria-hidden="true"]') as HTMLElement;
-    expect(layer.style.visibility).toBe('hidden');
-    act(() => {
-      vi.advanceTimersByTime(150);
-    });
-    expect(layer.style.visibility).toBe('visible');
+    expect(layer.style.animation).toContain('150ms backwards');
+    expect(layer.style.visibility).toBe('');
   });
 
   it('fades out on the control motion role when exiting, and stops announcing', () => {

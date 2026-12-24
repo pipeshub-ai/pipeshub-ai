@@ -193,6 +193,13 @@ describe('what this module writes reaches the client', () => {
     expect(sendThroughMiddleware(mapped).message).to.equal(detail)
   })
 
+  it('passes the sentence for a reindex the queue refused', () => {
+    const detail = "We couldn't start reindexing this file. Please try again; if it keeps failing, contact your admin."
+    const mapped = handleBackendError({ statusCode: 503, data: { detail } }, 'reindex record')
+
+    expect(sendThroughMiddleware(mapped).message).to.equal(detail)
+  })
+
   it("passes search's sentence for a permission read that failed", () => {
     // Without it the reader sees "briefly unavailable" and no reason why
     // search came back empty.

@@ -27,6 +27,9 @@ const logger = Logger.getInstance({ service: 'FileProcessorService' });
 // parsing cannot clobber it.
 const REJECTED_FILES_KEY = '__fpRejectedFiles';
 
+// 31 December 9999: a later number is not in milliseconds.
+const LATEST_FILE_DATE = 253402300799999;
+
 // Leading bytes of types with a well-known signature, keyed by MIME type.
 // Types without one (txt, csv, md, html, svg, ...) are not checked.
 const startsWith =
@@ -35,6 +38,10 @@ const startsWith =
     sigs.some((s) => b.subarray(0, s.length / 2).equals(Buffer.from(s, 'hex')));
 const ZIP = startsWith('504b0304');
 const OLE = startsWith('d0cf11e0a1b11ae1');
+const ENCRYPTED_PACKAGE = Buffer.from('EncryptedPackage', 'utf16le');
+// With an open password, Office wraps the ZIP in an OLE file that names this stream. Indexing says it needs the password.
+const OOXML = (b: Buffer): boolean =>
+  ZIP(b) || (OLE(b) && b.includes(ENCRYPTED_PACKAGE));
 export const CONTENT_MISMATCH_MESSAGE =
   "This file's content doesn't match its type. Upload the original file.";
 const CONTENT_SIGNATURES: Record<string, (b: Buffer) => boolean> = {
@@ -47,10 +54,10 @@ const CONTENT_SIGNATURES: Record<string, (b: Buffer) => boolean> = {
   // Readers accept a header anywhere in the first 1 KB.
   'application/pdf': (b) => b.subarray(0, 1024).includes('%PDF-'),
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document':
-    ZIP,
-  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ZIP,
+    OOXML,
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': OOXML,
   'application/vnd.openxmlformats-officedocument.presentationml.presentation':
-    ZIP,
+    OOXML,
   'application/msword': OLE,
   'application/vnd.ms-excel': OLE,
   'application/vnd.ms-powerpoint': OLE,
@@ -510,7 +517,9 @@ export class FileProcessorService implements IFileUploadService {
       if (metadata?.last_modified) {
         const timestamp = Number(metadata.last_modified);
         customFile.lastModified =
-          !isNaN(timestamp) && timestamp > 0 ? timestamp : Date.now();
+          timestamp > 0 && timestamp <= LATEST_FILE_DATE
+            ? timestamp
+            : Date.now();
       } else {
         customFile.lastModified = Date.now();
       }

@@ -307,6 +307,8 @@ class TestRevisionRoundTrip:
 
         created = await store.create_skill("deploy-service", _SKILL_MD)
         assert created.version == "1.0.0"
+        saved = await store.get_skill("deploy-service")
+        assert saved is not None
 
         updated_md = _SKILL_MD.replace("Step 2. Push it.", "Step 2. Push it.\nStep 3. Verify health.")
         updated = await store.update_skill("deploy-service", updated_md)
@@ -315,6 +317,9 @@ class TestRevisionRoundTrip:
         versions = await store.list_versions("deploy-service")
         assert len(versions) == 1
         assert versions[0].version == "1.0.0"
+        # Dated by its own save, not by the save that replaced it.
+        assert versions[0].created_at == saved.metadata.updated_at
+        assert versions[0].created_at != updated.updated_at
 
         archived_skill = await store.get_version("deploy-service", "1.0.0")
         assert archived_skill is not None

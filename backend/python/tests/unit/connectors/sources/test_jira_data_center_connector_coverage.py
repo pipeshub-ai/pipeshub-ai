@@ -67,6 +67,7 @@ def _make_connector() -> JiraDataCenterConnector:
     dep.reindex_existing_records = AsyncMock()
     dep.get_all_active_users = AsyncMock(return_value=[])
     dep.get_all_app_users = AsyncMock(return_value=[])
+    dep.get_app_user_links = AsyncMock(return_value=[])
     dep.get_records_by_parent = AsyncMock(return_value=[])  # no comment records stored
     # Read when the field list is unknown, to keep the sprints and points stored: a stored ticket reads back
     # (an untyped stand-in, so nothing is kept). None would mean a stored ticket that cannot be built.
@@ -946,7 +947,7 @@ async def test_fetch_project_permission_scheme_dc_branches():
     types = {(p.entity_type, p.email, p.external_id) for p in perms}
     assert (EntityType.GROUP, None, "gid1") in types
     assert (EntityType.GROUP, None, "expanded-g") in types
-    assert (EntityType.USER, "u@example.com", None) in types
+    assert (EntityType.USER, "u@example.com", "acc") in types   # the user key names the account
     assert (EntityType.ORG, None, "anyone_authenticated") in types
     assert (EntityType.ROLE, None, "PROJ_10400") in types
     assert (EntityType.ROLE, None, "PROJ_projectLead") in types
@@ -4767,12 +4768,14 @@ class TestFetchProjectPermissionScheme401403DC:
         conn = _make_connector()
         conn.data_source = MagicMock()
         conn.creator_email = "admin@example.com"
+        conn._own_key = "JIRAUSER10000"
         ds = MagicMock()
         ds.get_assigned_permission_scheme_v2 = AsyncMock(return_value=_err_resp(403, '{"errorMessages":["You cannot edit..."]}'))
         with patch.object(conn, "_get_fresh_datasource", new_callable=AsyncMock, return_value=ds):
             perms = await conn._fetch_project_permission_scheme("PROJ", {})
         assert len(perms) == 1
         assert perms[0].email == "admin@example.com"
+        assert perms[0].external_id == "JIRAUSER10000"     # the authenticated account's user key
 
     @pytest.mark.asyncio
     async def test_scheme_401_no_email_returns_none(self):

@@ -138,6 +138,7 @@ from app.services.skills.package_importer import (
     SkillPackageImporter,
 )
 from app.utils.email_domain import domain_from_email
+from app.utils.error_class import error_text
 from app.utils.user_lookup import get_document_or_503, get_user_or_503, is_live_identity
 from app.utils.user_messages import DATABASE_UNREACHABLE
 from harness_core.logs import HarnessLog
@@ -860,7 +861,7 @@ async def _get_user_key(user_id: str, graph_provider: IGraphDBProvider, logger: 
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"skills: failed to resolve user {user_id}: {e}")
+        logger.error(f"skills: failed to resolve user {user_id}: {error_text(e)}")
         raise HTTPException(status_code=500, detail="Failed to retrieve user information") from e
 
 

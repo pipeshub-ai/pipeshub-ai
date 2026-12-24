@@ -28,6 +28,7 @@ import pytest
 
 from tests.support.config_double import bridge_cas
 from tests.support.edition_defaults import route_config_updates_to_set_config
+from tests.support.log_capture import warnings_of
 
 if TYPE_CHECKING:
     from app.connectors.sources.slack.team.connector import (
@@ -1681,7 +1682,8 @@ class TestChannelGroupMap:
 
         m = await c._channel_group_map(["CX"])
         assert "CX" not in m
-        c.logger.error.assert_called()
+        assert warnings_of(c.logger)
+        c.logger.error.assert_not_called()
 
 
 class TestWarmUserCacheForMessages:
@@ -1925,7 +1927,8 @@ class TestRunSyncOrchestration:
             patch.object(SlackConnector, "_sync_thread_growth", new_callable=AsyncMock),
         ):
             await c.run_sync()
-        c.logger.error.assert_called()
+        assert warnings_of(c.logger)
+        c.logger.error.assert_not_called()
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("full_sync_running", [False, None], ids=["not-running", "mock-processor"])
@@ -2865,7 +2868,8 @@ class TestSyncUsersAndCaches:
         with patch.object(SlackConnector, "_fresh_datasource", new_callable=AsyncMock, return_value=ds):
             await c._sync_users()
         c._build_user_id_caches.assert_awaited_once()
-        assert any("tried again next sync" in str(call) for call in c.logger.error.call_args_list)
+        assert any("tried again next sync" in str(call) for call in warnings_of(c.logger))
+        c.logger.error.assert_not_called()
         assert [u.source_user_id for u in c._non_guest_app_users] == ["UOK"]
 
     @pytest.mark.asyncio
@@ -5511,7 +5515,8 @@ class TestSlackTeamConnectorCoverageBoost:
             ),
         ):
             await c._sync_channels()
-        c.logger.error.assert_called()
+        assert warnings_of(c.logger)
+        c.logger.error.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_channel_permissions_im_missing_email_returns_empty(self):
@@ -5604,7 +5609,8 @@ class TestSlackTeamConnectorCoverageBoost:
                 },
             )
         assert out is None
-        c.logger.error.assert_called()
+        assert warnings_of(c.logger)
+        c.logger.error.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_sync_channel_messages_join_fails_then_breaks(self):
@@ -5671,7 +5677,8 @@ class TestSlackTeamConnectorCoverageBoost:
         )
         with patch.object(SlackConnector, "_fresh_datasource", new_callable=AsyncMock, return_value=ds):
             await c.sync_channel_messages(cid)
-        c.logger.error.assert_called()
+        assert warnings_of(c.logger)
+        c.logger.error.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_sync_channel_messages_indexing_disables_file_and_link(self):
@@ -6485,7 +6492,8 @@ class TestSlackTeamConnectorCoverageBoost:
         ds.conversations_history = AsyncMock(side_effect=RuntimeError("net"))
         with patch.object(SlackConnector, "_fresh_datasource", new_callable=AsyncMock, return_value=ds):
             await c._scan_channel_thread_growth("C1", "1.0")
-        c.logger.error.assert_called()
+        assert warnings_of(c.logger)
+        c.logger.error.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_scan_channel_thread_growth_calls_handle_new_thread(self):
@@ -6569,7 +6577,8 @@ class TestSlackTeamConnectorCoverageBoost:
             ),
         ):
             await c._scan_channel_thread_growth("C1", None)
-        c.logger.error.assert_called()
+        assert warnings_of(c.logger)
+        c.logger.error.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_sync_thread_growth_formats_checkpoint_ts(self):
@@ -6606,7 +6615,8 @@ class TestSlackTeamConnectorCoverageBoost:
             ),
         ):
             await c._sync_thread_growth()
-        c.logger.error.assert_called()
+        assert warnings_of(c.logger)
+        c.logger.error.assert_not_called()
 
 
 class TestSlackConnectorMiscFixups:
@@ -7006,7 +7016,8 @@ class TestSyncChannelsBranches:
         assert rgs == []
         c.data_entities_processor.on_new_record_groups.assert_not_awaited()
         assert c.full_sync_coverage().complete is False
-        c.logger.error.assert_called()
+        assert warnings_of(c.logger)
+        c.logger.error.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_ext_id_none_skips_cache(self):
@@ -7400,7 +7411,8 @@ class TestRefreshUserCachesBranches:
         c = _connector_pipeline_ready()
         c.data_entities_processor.get_all_app_users = AsyncMock(side_effect=RuntimeError("db"))
         await c._refresh_user_caches()
-        c.logger.error.assert_called()
+        assert warnings_of(c.logger)
+        c.logger.error.assert_not_called()
 
 
 class TestScanChannelThreadGrowthBranches:
@@ -7527,7 +7539,8 @@ class TestScanChannelThreadGrowthBranches:
             patch.object(SlackConnector, "_handle_new_thread", new_callable=AsyncMock, side_effect=RuntimeError("boom")),
         ):
             await c._scan_channel_thread_growth("C1", "1.0")
-        c.logger.error.assert_called()
+        assert warnings_of(c.logger)
+        c.logger.error.assert_not_called()
 
 
 class TestSyncMessageChangesBranches:
@@ -7692,7 +7705,8 @@ class TestCheckChannelChangesBranches:
         ):
             count = await c._check_channel_changes("C1", "1.0")
         assert count == 0
-        c.logger.error.assert_called()
+        assert warnings_of(c.logger)
+        c.logger.error.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_oldest_ts_not_passed_when_none(self):
@@ -10664,6 +10678,32 @@ class TestHasRepliesOnBurstRecords:
         assert recs[0][0].has_replies is True
         recs, _ = await c._process_single({"ts": "21.0", "user": "U1", "text": "quiet"}, self._ctx())
         assert recs[0][0].has_replies is False
+
+
+class TestChannelGrantsFollowTheAddressHolder:
+    """After an address passes to a new Slack account, that account keeps the channels it is in."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("channel", [
+        {"id": "D1", "is_im": True, "user": "Unew"},
+        {"id": "Gpriv", "is_private": True, "is_mpim": False, "is_im": False},
+        {"id": "Cpub", "is_private": False, "is_mpim": False, "is_im": False},      # Unew is a guest there
+    ])
+    async def test_after_a_handoff_the_new_holder_keeps_its_channels(self, channel: dict) -> None:
+        from app.connectors.sources.slack.team.connector import SlackConnector
+        from app.models.permission import EntityType
+        from tests.support.address_handoff import handed_over
+
+        c = _connector_pipeline_ready()
+        c.user_id_to_email_cache["Unew"] = "ana@example.com"
+        c._guest_user_ids = {"Unew"}
+        accounts = await handed_over(c.connector_id, "ana@example.com", "Uold", "Unew")
+
+        with patch.object(SlackConnector, "_fetch_channel_members", new_callable=AsyncMock, return_value=["Unew"]):
+            perms = await c._channel_permissions(channel)
+
+        users = [p for p in perms if p.entity_type == EntityType.USER]
+        assert [accounts.holds(p.email, p.external_id) for p in users] == [True]
 
 
 class TestTheTokenOwnersLink:

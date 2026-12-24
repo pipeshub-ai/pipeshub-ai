@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { render, screen, fireEvent, cleanup, waitFor, act, within } from '@testing-library/react';
-import { Theme } from '@radix-ui/themes';
+import { Dialog, Theme } from '@radix-ui/themes';
 
 import '@/lib/__tests__/test-i18n';
 import type { ConversationMessage } from '../types';
@@ -217,7 +217,7 @@ import { chatExtension } from '@/config';
 import { AxiosError, AxiosHeaders } from 'axios';
 import { processError } from '@/lib/api/api-error';
 import { showErrorToast } from '@/lib/api/error-toast';
-import { useChatStore } from '../store';
+import { ASSISTANT_CTX, useChatStore } from '../store';
 import { useUserStore } from '@/lib/store/user-store';
 import { usePendingChatStore } from '@/lib/store/pending-chat-store';
 import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
@@ -418,6 +418,38 @@ describe('Chat page — new chat', () => {
     expect(window.localStorage.getItem('pipeshub:member-welcome:seen:admin-1')).toBeNull();
   });
 
+  it('does not promise a member their own access in the chat of a service agent, and keeps the line for a chat where it holds', async () => {
+    const member = (text: string) => text.startsWith('Ask about your team\'s docs, tickets and conversations.');
+    const seen = 'pipeshub:member-welcome:seen:member-1';
+    window.localStorage.removeItem(seen);
+    useUserStore.setState({
+      profile: {
+        userId: 'member-1', firstName: 'Sam', lastName: null, fullName: 'Sam', email: 'sam@acme.test',
+        isAdmin: false, avatarUrl: null, hasLoggedIn: true,
+      },
+    });
+    getAgent.mockResolvedValue({
+      agent: { _key: 'agent-s', name: 'Service bot', startMessage: 'I am a service agent.', isServiceAccount: true, toolsets: [] },
+      toolFullNames: [],
+    });
+    renderPage('agentId=agent-s');
+    // Nor while the page does not know yet what kind of agent it is.
+    expect(screen.queryByText(member)).toBeNull();
+    await screen.findByText('I am a service agent.');
+    expect(screen.queryByText(member)).toBeNull();
+    expect(window.localStorage.getItem(seen)).toBeNull();
+    cleanup();
+
+    getAgent.mockResolvedValue({
+      agent: { _key: 'agent-o', name: 'Own bot', startMessage: 'I search as you.', toolsets: [] },
+      toolFullNames: [],
+    });
+    renderPage('agentId=agent-o');
+    await screen.findByText('I search as you.');
+    expect(await screen.findByText(member)).toBeTruthy();
+    expect(window.localStorage.getItem(seen)).toBe('1');
+  });
+
   it('falls back to the email name, then to a neutral greeting', () => {
     useUserStore.setState({
       profile: {
@@ -559,7 +591,7 @@ describe('Chat page — opening a conversation', () => {
 
     renderPage('conversationId=conv-1');
 
-    expect(screen.getByRole('status').textContent).toBe('Loading');
+    expect(screen.getByRole('status').textContent).toBe('Loading…');
     await waitFor(() => expect(fetchConversation).toHaveBeenCalledWith('conv-1', undefined, undefined, expect.anything()));
 
     await act(async () => resolve(conversationDetail()));
@@ -738,6 +770,43 @@ describe('Chat page — opening a conversation', () => {
     expect(fetchConversation).toHaveBeenCalledTimes(5);
   });
 
+  describe('the reasoning effort of the last question', () => {
+    const askedWith = (reasoningEffort?: string, isOwner = true) => {
+      fetchConversation.mockResolvedValue(conversationDetail({
+        isOwner,
+        messages: [
+          apiMessage({ _id: 'u1', content: 'Why?', modelInfo: { chatMode: 'standard', reasoningEffort } as ConversationMessage['modelInfo'] }),
+          apiMessage({ _id: 'b1', messageType: 'bot_response', content: 'Because.' }),
+        ],
+      }));
+    };
+    const effortAfterLoad = async () => {
+      renderPage('conversationId=conv-1');
+      await screen.findByText('Because.');
+      return useChatStore.getState().settings.reasoningEffort[ASSISTANT_CTX];
+    };
+
+    it('is chosen again after a reload', async () => {
+      askedWith('high');
+      expect(await effortAfterLoad()).toBe('high');
+    });
+
+    it('does not replace one chosen since the page opened', async () => {
+      askedWith('high');
+      act(() => useChatStore.getState().setReasoningEffortForCtx(ASSISTANT_CTX, 'low'));
+      expect(await effortAfterLoad()).toBe('low');
+    });
+
+    it('stays unset for a question sent without one, and for a reader of a shared chat', async () => {
+      askedWith(undefined);
+      expect(await effortAfterLoad()).toBeUndefined();
+      cleanup();
+      act(() => useChatStore.getState().reset());
+      askedWith('high', false);
+      expect(await effortAfterLoad()).toBeUndefined();
+    });
+  });
+
   it('restores what the last question was scoped to, at every level of the hierarchy', async () => {
     fetchConversation.mockResolvedValue(
       conversationDetail({
@@ -891,9 +960,12 @@ describe('Chat page — opening a conversation', () => {
 
     await waitFor(() => expect(fetchConversation).toHaveBeenCalled());
     expect(screen.queryByRole('textbox', { name: 'Message composer' })).toBeNull();
+    // Its empty box holds the place, so nothing moves when the chat arrives.
+    expect(screen.getByTestId('composer-skeleton')).toBeTruthy();
 
     await act(async () => finishLoading(conversationDetail({ isOwner: false })));
     await screen.findByText('You get 25 days a year.');
+    expect(screen.queryByTestId('composer-skeleton')).toBeNull();
     expect(screen.queryByRole('textbox', { name: 'Message composer' })).toBeNull();
   });
 
@@ -904,9 +976,12 @@ describe('Chat page — opening a conversation', () => {
 
     await waitFor(() => expect(fetchConversation).toHaveBeenCalled());
     expect(screen.queryByRole('textbox', { name: 'Message composer' })).toBeNull();
+    // Its empty box holds the place, so nothing moves when the chat arrives.
+    expect(screen.getByTestId('composer-skeleton')).toBeTruthy();
 
     await act(async () => finishLoading(conversationDetail({ isOwner: true })));
     expect(await screen.findByRole('textbox', { name: 'Message composer' })).toBeTruthy();
+    expect(screen.queryByTestId('composer-skeleton')).toBeNull();
   });
 
   describe('access views from the server', () => {
@@ -1310,6 +1385,28 @@ describe('Chat page — keyboard shortcuts and the address bar', () => {
     expect(screen.queryByRole('dialog', { name: 'Search chats' })).toBeNull();
   });
 
+  it('leaves the shortcuts alone while another dialog is open', () => {
+    renderPage();
+    const dialog = render(
+      <Theme>
+        <Dialog.Root open>
+          <Dialog.Content aria-describedby={undefined}>
+            <Dialog.Title>Send feedback</Dialog.Title>
+          </Dialog.Content>
+        </Dialog.Root>
+      </Theme>,
+    );
+    ctrl('k');
+    expect(screen.queryByRole('dialog', { name: 'Search chats' })).toBeNull();
+    ctrl('K', true);
+    ctrl('n');
+    expect(routerReplace).not.toHaveBeenCalled();
+
+    dialog.unmount();
+    ctrl('k');
+    expect(screen.getByRole('dialog', { name: 'Search chats' })).toBeTruthy();
+  });
+
   it('opens the chat search when another part of the app asks for it', () => {
     renderPage();
     act(() => useCommandStore.getState().dispatch('openCommandPalette'));
@@ -1426,6 +1523,17 @@ describe('Chat page — agent chats', () => {
     expect(getAgent).toHaveBeenCalledWith('agent-7', { quiet: true });
     // The composer (`ChatInputWrapper`) loads the agent's models; the page no longer forces a second fetch.
     expect(fetchModelsForContext).not.toHaveBeenCalled();
+  });
+
+  it("greets with the agent's own starting message, line breaks kept", async () => {
+    const startMessage = 'Hi, I know our leave policy.\nAsk me about days off.';
+    getAgent.mockResolvedValue({ agent: { _key: 'agent-7', name: 'Leave helper', startMessage, toolsets: [] }, toolFullNames: [] });
+    renderPage('agentId=agent-7');
+
+    const greeting = await screen.findByText(/I know our leave policy/);
+    expect(greeting.textContent).toBe(startMessage);
+    expect(greeting.style.whiteSpace).toBe('pre-wrap');
+    expect(screen.queryByText('What do you want to explore today?')).toBeNull();
   });
 
   it('reuses the loaded agent when the user comes back within 60 s', async () => {
@@ -1904,6 +2012,28 @@ describe('Chat page — projects and previews', () => {
     // It slides out before it goes.
     expect(screen.getByRole('complementary', { name: 'Preview panel' }).textContent).toContain('handbook.pdf');
     await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Preview panel' })).toBeNull());
+  });
+
+  it.each(['sidebar', 'fullscreen'] as const)('Escape closes the %s preview, unless something on top used the key', async (previewMode) => {
+    renderPage();
+    act(() =>
+      useChatStore.setState({
+        previewFile: { id: 'f1', name: 'handbook.pdf', url: '', type: 'application/pdf', size: 1 },
+        previewMode,
+      } as Partial<ReturnType<typeof useChatStore.getState>>),
+    );
+    const settle = () => act(() => new Promise<void>((resolve) => { setTimeout(resolve, 5); }));
+
+    const onTop = (e: KeyboardEvent) => e.preventDefault();
+    window.addEventListener('keydown', onTop);
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    await settle();
+    window.removeEventListener('keydown', onTop);
+    expect(useChatStore.getState().previewFile).not.toBeNull();
+
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    await settle();
+    expect(useChatStore.getState().previewFile).toBeNull();
   });
 
   it('a Close in fullscreen right after leaving the docked pane does not mount the docked viewer again', () => {
