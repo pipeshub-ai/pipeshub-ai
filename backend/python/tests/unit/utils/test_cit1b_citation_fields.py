@@ -498,6 +498,23 @@ class TestReadTimes:
         )
         assert TIME.match(vrmap["vr-att-1"]["fetched_at"])
 
+    async def test_a_history_image(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.agents.agent_loop.hooks.attachment_resolver import (
+            resolve_history_attachments,
+        )
+        from app.modules.artifacts import reader
+        from app.utils import record_access
+        from app.utils.chat_helpers import CitationRefMapper
+
+        self._reader(monkeypatch, reader)
+        monkeypatch.setattr(record_access, "caller_can_read_virtual_record", self._readable)
+        vrmap: dict[str, Any] = {}
+        await resolve_history_attachments(
+            [{"virtualRecordId": "vr-att-1", "mimeType": "image/png", "recordName": "a.png"}],
+            object(), "org-1", CitationRefMapper(), vrmap, is_multimodal_llm=True, user_id="u", graph_provider=object(),
+        )
+        assert TIME.match(vrmap["vr-att-1"]["fetched_at"])
+
 
 class TestHashes:
     def test_block_hash_is_the_reconciliation_hash_sha256(self) -> None:
