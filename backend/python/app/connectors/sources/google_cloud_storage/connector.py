@@ -1296,7 +1296,9 @@ class GCSConnector(BaseConnector):
     def _keep_stored_record(self, recorded: Mapping[str, str], bucket_name: str, key: str) -> None:
         """Keep the stored record of an object that failed to process, so the unlink after a
         full sync leaves it alone; an object never stored leaves nothing to keep."""
-        record_id = recorded.get(f"{bucket_name}/{key.lstrip('/')}")
+        # A marker's record is the folder its key stands for.
+        stored_as = marker_folder_path(key) if key.endswith("/") else key.lstrip("/")
+        record_id = recorded.get(f"{bucket_name}/{stored_as}")
         if record_id:
             self.data_entities_processor.note_kept_records(self.connector_id, [record_id])
 
@@ -1457,6 +1459,9 @@ class GCSConnector(BaseConnector):
                 existing_record = await self.data_entities_processor.get_record_by_external_revision_id(
                     self.connector_id, current_revision_id
                 )
+                if existing_record and existing_record.mime_type == MimeTypes.FOLDER.value:
+                    # A folder holds no content, so a file cannot have moved from one.
+                    existing_record = None
                 if existing_record and (
                     existing_record.id in self._moved_record_ids or await self._still_in_bucket(existing_record)
                 ):

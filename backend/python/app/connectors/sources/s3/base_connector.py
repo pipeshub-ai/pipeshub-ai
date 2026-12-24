@@ -1553,6 +1553,9 @@ class S3CompatibleBaseConnector(BaseConnector):
                 existing_record = await self.data_entities_processor.get_record_by_external_revision_id(
                     self.connector_id, composite_revision
                 )
+                if existing_record and existing_record.mime_type == MimeTypes.FOLDER.value:
+                    # A folder holds no content, so a file cannot have moved from one.
+                    existing_record = None
                 if existing_record and (
                     existing_record.id in self._moved_record_ids.get(bucket_name, {}) or await self._still_in_bucket(existing_record)
                 ):

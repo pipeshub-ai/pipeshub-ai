@@ -536,6 +536,19 @@ class TestGCSFullSyncCoverage:
         assert gcs_connector._sync_incomplete is False
         gcs_connector.data_entities_processor.note_kept_records.assert_called_once_with("gcs-conn-1", ["rec-1"])
 
+    @pytest.mark.parametrize("failure", [(None, []), RuntimeError("boom")], ids=["fails", "raises"])
+    async def test_a_folder_marker_that_fails_keeps_the_record_of_its_folder(self, gcs_connector, failure) -> None:
+        # The marker "d/" is stored as the folder "b/d", not under its raw key.
+        self._list_one_object(gcs_connector, "d/")
+        if isinstance(failure, Exception):
+            gcs_connector._process_gcs_object = AsyncMock(side_effect=failure)
+        else:
+            gcs_connector._process_gcs_object = AsyncMock(return_value=failure)
+        gcs_connector.data_entities_processor.note_kept_records = MagicMock()
+
+        await self._sync_prefix(gcs_connector, {"b/d": "rec-1"})
+        gcs_connector.data_entities_processor.note_kept_records.assert_called_once_with("gcs-conn-1", ["rec-1"])
+
     async def test_a_new_object_that_fails_leaves_the_sync_complete(self, gcs_connector) -> None:
         self._list_one_object(gcs_connector, "k.txt")
         gcs_connector._process_gcs_object = AsyncMock(return_value=(None, []))
@@ -2225,3 +2238,17 @@ class TestGCSEmptyPathSegments:
 
         connector.data_entities_processor.get_record_by_external_revision_id.assert_not_awaited()
         assert record.id != "other"
+
+    async def test_a_file_never_takes_over_a_folder_record_with_the_same_content(self, connector) -> None:
+        # An empty file has the MD5 every marker has; the folder record it matches is not its source.
+        connector.scope = ConnectorScope.TEAM.value
+        connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
+        connector.data_entities_processor.get_record_by_external_revision_id = AsyncMock(return_value=MagicMock(
+            id="folder", external_record_id="bucket/a", mime_type=MimeTypes.FOLDER.value))
+        connector._still_in_bucket = AsyncMock(return_value=False)
+
+        record, _ = await connector._process_gcs_object(
+            {"Key": "c.txt", "Size": 0, "Md5Hash": "m", "LastModified": "2025-06-01T00:00:00Z"}, "bucket")
+
+        assert record.id != "folder"
+        assert "folder" not in connector._moved_record_ids
