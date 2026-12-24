@@ -300,7 +300,7 @@ Durable runs are given the facts and preferences their actor (or agent) kept, la
 | Needs | On when | Otherwise | Reason |
 |---|---|---|---|
 | feature `durable_chat` | true | absent | the legacy route has no memory |
-| flag `/services/agentHarness/memory` | mode user or agent for the org | absent | absent: off (today's behaviour); unreadable or malformed: off (fail closed) |
+| flag `/services/agentHarness/memory` | mode user or agent for the org | absent | absent: off (today's behaviour); malformed: off; unreadable (the store cannot be read): memory is unavailable for the run, never off: the run is pinned `unavailable` and says so, and nothing settles until it can be read |
 | condition `worker_feature_governed_memory` | true | waits | a run whose spec pins memory is routed only to workers advertising governed_memory |
 
 ### `collaborator_turns`
@@ -756,6 +756,7 @@ so C-16 can tell "not a flag" from "forgotten".
 | `AGENT_HARNESS_INTERNAL_HEADERS_TIMEOUT_MS` | env | tuning (C6.40, SEC-DOS-04): milliseconds a client of Node's internal listener has to send a request head (default 15000) |
 | `AGENT_HARNESS_INTERNAL_REQUEST_TIMEOUT_MS` | env | tuning (C6.40, SEC-DOS-04): milliseconds a client of Node's internal listener has to send a whole request; a response is never timed (default 60000) |
 | `AGENT_HARNESS_INTERNAL_MAX_CONNECTIONS` | env | tuning (C6.40, SEC-DOS-04): connections Node's internal listener holds at once (default 1024) |
+| `MEMORY_PARTS_CONSUMERS` | env | tuning (MEM-V2 V1.1): conversation-change consumers per Node process for the memory parts registry (1-64, default 32) |
 | `/services/agentHarness/roleCredentials/scrape` | config | key material: the scraper's credential (SEC-C-10, ADR-CRED-01) |
 | `/services/agentHarness/roleCredentials/egressProxy` | config | key material: the egress proxy's credential (SEC-C-10, ADR-CRED-01) |
 | `/services/agentHarness/roleCredentials/sandboxBroker` | config | key material: the sandbox broker's credential (SEC-C-10, ADR-CRED-01) |
@@ -765,6 +766,7 @@ so C-16 can tell "not a flag" from "forgotten".
 | `SANDBOX_BROKER_COMPONENT_KEY` | env | key material: the sandbox broker's own key, held by Node and the broker (ADR-KEY-02); install.sh generates it |
 | `EGRESS_PROXY_COMPONENT_KEY_PREVIOUS` | env | key material: the egress proxy's key before a rotation, held by Node alone and only while the key is rotated (ADR-KEY-02) |
 | `SANDBOX_BROKER_COMPONENT_KEY_PREVIOUS` | env | key material: the sandbox broker's key before a rotation, held by Node alone and only while the key is rotated (ADR-KEY-02) |
+| `PG_CORE_CONNECTORS_URL` | env | deployment: the connector service's PostgreSQL login, which the sync point step of a SECRET_KEY rotation uses (ADR-KEY-01); unset, the process's own login |
 
 ## Deep-run defaults (WP-62, not flags)
 

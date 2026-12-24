@@ -76,6 +76,12 @@ class recording_reads:
 # Pub/Sub state lock before giving up and cancelling anyway.
 _PUBSUB_LOCK_TIMEOUT_SECONDS = 5.0
 _UNREADABLE_LOG_INTERVAL_SECONDS = 60.0
+# How long a remembered absent key is trusted where the cache never expires; the TTL cache (PostgreSQL) bounds it itself.
+_ABSENT_MAX_AGE_SECONDS = 60.0
+# The Labs settings, which the chat path reads from the cache: a save invalidates the key at once, and a cache that never
+# expires (Redis, etcd) trusts a cached copy only this long, in case that notification was lost. Any org's copy of the key.
+_PLATFORM_SETTINGS_KEY_SUFFIX = "/services/platform/settings"
+_PLATFORM_SETTINGS_MAX_AGE_SECONDS = 60.0
 _DEFAULT_KV_OPERATION_TIMEOUT_MS = 5000  # Node's DEFAULT_KV_OPERATION_TIMEOUT_MS (libs/keyValueStore/outageGuard.ts)
 _KV_LIST_TIMEOUT_FACTOR = 6  # Node's KV_LIST_TIMEOUT_FACTOR: a listing walks the whole store, or a directory of it
 
@@ -443,6 +449,8 @@ class ConfigurationService:
         a key that is acted on (the artifact flags).
         """
         check_key_name(key)
+        if max_age_seconds is None and key.endswith(_PLATFORM_SETTINGS_KEY_SUFFIX):
+            max_age_seconds = _PLATFORM_SETTINGS_MAX_AGE_SECONDS
         if (recorded := _recorded_reads.get()) is not None:
             recorded.add(key)
         sealed_in = getattr(self, "_sealed_endpoints_in", None)
@@ -466,15 +474,25 @@ class ConfigurationService:
                         time.monotonic() - self._cached_at.get(key, float("-inf")) <= max_age_seconds
                     )
                     if key in self.cache and fresh:
-                        # Not the key: cached entries hold credentials, and nothing derived
-                        # from them belongs in a log line.
-                        self.logger.debug("Config cache hit")
-                        return self.cache[key]
+                        cached = self.cache[key]
+                        if cached is not None:
+                            # Not the key: cached entries hold credentials, and nothing derived
+                            # from them belongs in a log line.
+                            self.logger.debug("Config cache hit")
+                            return cached
+                        # A remembered absence. A cache that never expires (Redis, etcd) trusts it only so long, in
+                        # case the change notification for a write was lost.
+                        if isinstance(self.cache, TTLCache) or (
+                            time.monotonic() - self._cached_at.get(key, float("-inf")) <= _ABSENT_MAX_AGE_SECONDS
+                        ):
+                            return default
 
             # Only passed when set, so the default call is unchanged for every
             # store and test double; the encrypted stores swallow a failed read
-            # into None unless asked, which reads here as a missing key.
-            if raise_on_error:
+            # into None unless asked, which reads here as a missing key. A cached
+            # read always asks: the absence it remembers must be a key no one set,
+            # never a read that failed.
+            if raise_on_error or use_cache:
                 value = await _bounded_read(self.store.get_key(key, raise_on_error=True))
             else:
                 value = await _bounded_read(self.store.get_key(key))
@@ -490,6 +508,12 @@ class ConfigurationService:
                     return env_fallback
 
                 self.logger.debug("Config cache miss")
+                # Remembered like a value, so a key no one set (an org's own copy of a setting it inherits) is not a
+                # store read on every cached lookup; a write's invalidation drops it the same way.
+                # Only after a read that would have raised: an encrypted store answers None for a failed plain read.
+                if keep_in_cache and (raise_on_error or use_cache):
+                    with self._cache_lock:
+                        self._remember_unless_changed(key, None, read_from, read_started)
                 return default
             if keep_in_cache:
                 with self._cache_lock:
@@ -1012,6 +1036,24 @@ class ConfigurationService:
             else:
                 self._bump(key)
                 self.cache.pop(key, None)
+        await self._publish_cache_invalidation(key)
+
+    async def delete_config_if_unchanged(self, key: str, snapshot: ConfigSnapshot) -> None:
+        """Delete ``key`` only if it still holds the bytes ``snapshot`` read (:meth:`read_config_for_update`); otherwise
+        raise ``ConfigConflict``, having deleted nothing. A snapshot of an absent key deletes nothing: a value stored
+        since was never read. A store that can't be reached raises ``ConfigStoreUnavailable`` (503)."""
+        check_key_name(key)
+        if not snapshot.raw:
+            return
+        try:
+            deleted = await self.store.compare_and_delete(key, bytes(snapshot.raw))
+        except ConfigStoreUnavailable:
+            raise
+        except ConnectionError as e:
+            raise ConfigStoreUnavailable.caused_by(key, e) from e
+        self._evict(key)
+        if not deleted:
+            raise ConfigConflict(key)
         await self._publish_cache_invalidation(key)
 
     async def update_config(

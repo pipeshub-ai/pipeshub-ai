@@ -16,6 +16,7 @@ A method added to the interface fails `test_every_provider_method_is_classified`
 """
 
 READS = frozenset("""
+    count_version_time_pending get_version_time_pending_page page_records_for_version_time
     explorer_collection_counts explorer_edge_counts explorer_find_nodes explorer_neighbours
     kh_pages_read_grants kh_refresh_plans kh_warm_classes kh_warm_flat_reads
     get_records_without_grants get_unseen_records_to_keep plan_nodes_missed_by_full_sync
@@ -40,7 +41,7 @@ READS = frozenset("""
     get_all_agent_templates get_all_agents
     get_agents_by_model_key get_agents_by_web_search_provider get_agents_using_mcp_instance get_all_documents get_all_orgs get_app_creator_user
     get_app_needing_vector_membership_backfill get_app_role_by_external_id get_app_user_by_email get_app_user_links get_app_users
-    get_artifact_detail get_child_record_ids_by_relation_type get_connector_instances_with_filters get_connector_stats
+    get_artifact_detail get_child_record_ids_by_relation_type get_code_file_ids get_connector_instances_with_filters get_connector_stats
     get_departments get_descendant_virtual_record_ids get_document get_linked_document_ids get_documents_by_status get_documents_paginated
     get_drive_sync_state get_due_named_entity_persist_retries get_edge get_edge_rollup_by_file_prefix get_edges_by_target_keys
     get_edges_from_node get_edges_from_node_with_target_name get_edges_to_node get_entity_access_context
@@ -102,7 +103,7 @@ HARMLESS = frozenset("""
     write_attempt_start update_node_if_unchanged compare_and_set_indexing_status transition_unsupported connect copy_document_relationships copy_named_entity_mentions create_kb_permissions
     create_named_entities_if_absent create_node_if_absent create_organization_if_absent create_taxonomy_node_if_absent delete_all_team_permissions
     delete_blocks_for_records delete_dangling_named_entity_mentions delete_dangling_named_entity_values
-    delete_orphan_named_entities delete_record_entity_relations replace_record_entity_relations delete_sync_points_by_connector_id delete_team_member_edges disconnect
+    delete_orphan_named_entities delete_record_entity_relations replace_record_entity_relations replace_records_entity_relations delete_sync_points_by_connector_id delete_team_member_edges disconnect
     ensure_all_team_with_users ensure_app_membership ensure_nodes ensure_pipeline_schema ensure_record_change_index ensure_schema
     ensure_taxonomy_hierarchy_edge ensure_team_app_edge increment_node_field kb_exists kh_scope_enabled
     kh_scope_forget kh_scope_mark_changed kh_scope_mark_stale kh_scope_reset_syncing kh_scope_restamp_stale kh_scope_stamp

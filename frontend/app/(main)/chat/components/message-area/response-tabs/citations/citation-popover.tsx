@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { Link } from '@/lib/navigation';
 import { safeRecordUrl } from '@/lib/utils/safe-record-url';
 import { Flex, Box, Text, Badge, Button } from '@radix-ui/themes';
-import { ConnectorIcon } from '@/app/components/ui/ConnectorIcon';
+import { CitationSourceIcon } from './citation-source-icon';
 import { isLocalFsConnectorType } from '@/app/(main)/workspace/connectors/utils/local-fs-helpers';
 import { openRecordSource } from '@/chat/utils/open-record-source';
 import { getConnectorConfig } from './utils';
@@ -64,7 +64,7 @@ function CitationPopoverContentInner({
       {/* ── Header: source + action buttons ── */}
       <Flex align="center" justify="between" width="100%" gap="2">
         <Flex align="center" gap="2" style={{ minWidth: 0 }}>
-          <ConnectorIcon type={citation.connector} size={16} />
+          <CitationSourceIcon citation={citation} size={16} />
           <Text
             size="1"
             title={config.sourceLabel}

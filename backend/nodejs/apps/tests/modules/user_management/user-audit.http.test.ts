@@ -115,6 +115,8 @@ describe('user and group audit lines (HTTP)', function () {
   let clearPasswordFails: boolean;
   let promotedDuringDelete: boolean;
   let publishFails: boolean;
+  let credentialOutcome: 'created' | 'existing';
+  let credentialDiscards: number;
   let mailQueueFails: boolean;
   let published: number;
   let mailsQueued: number;
@@ -180,6 +182,8 @@ describe('user and group audit lines (HTTP)', function () {
     clearPasswordFails = false;
     promotedDuringDelete = false;
     publishFails = false;
+    credentialOutcome = 'created';
+    credentialDiscards = 0;
     mailQueueFails = false;
     published = 0;
     mailsQueued = 0;
@@ -269,8 +273,8 @@ describe('user and group audit lines (HTTP)', function () {
         const u = promotedDuringDelete ? users.find((x) => x._id === id) : undefined;
         if (u) u.role = 'admin';
       },
-      createWithPassword: async () => undefined,
-      discardForUser: async () => undefined,
+      createWithPassword: async () => credentialOutcome,
+      discardForUser: async () => { credentialDiscards++; },
       deleteForUser: async () => undefined,
     }));
     sinon.stub(activityRepo, 'getActivityRepository').returns(fake('activity', {
@@ -573,6 +577,19 @@ describe('user and group audit lines (HTTP)', function () {
       expectNoPrivateData();
     });
 
+    it('T3c [guard] a failed create after a credential this request wrote discards it; after an existing one, never', async () => {
+      publishFails = true;
+      expect((await call('POST', U, ada, { fullName: 'Dora Demo', email: DEMO, password: PASSWORD })).status).to.equal(500);
+      expect(credentialDiscards).to.equal(1);
+      // An existing row for a brand-new account means the starting password was not stored: the create fails
+      // rather than answering 201 for an account that cannot sign in, and discards nothing it did not write.
+      publishFails = false;
+      credentialOutcome = 'existing';
+      expect((await call('POST', U, ada, { fullName: 'Dora Demo', email: DEMO, password: PASSWORD })).status).to.equal(500);
+      expect(credentialDiscards).to.equal(1);
+      expect(users.some((u) => u.email === DEMO)).to.equal(false);
+    });
+
     it('T4 invite two new addresses → one user.invite per invitee', async () => {
       expect((await call('POST', `${U}/bulk/invite`, ada, { emails: [NEW1, NEW2] })).status).to.equal(200);
       expect(audits()).to.deep.equal([
@@ -687,7 +704,7 @@ describe('user and group audit lines (HTTP)', function () {
       const newId = calls.find((c) => c.createMany)!.createMany[0];
       const fillerIds = users.filter((u) => u.email.startsWith('filler')).map((u) => u._id);
       expect(calls.filter((c) => !fillerIds.includes(c.deleteById))).to.deep.equal([
-        { restoreByEmails: [dan.email] }, { createMany: [newId] }, { deleteById: newId },
+        { createMany: [newId] }, { restoreByEmails: [dan.email] }, { deleteById: newId },
       ]);
       expect([dan.isDeleted, dan.role]).to.deep.equal([true, 'member']);
       expect(mia.role).to.equal('member');
@@ -726,7 +743,7 @@ describe('user and group audit lines (HTTP)', function () {
       fillAdminsTo(MAX_ORG_ADMINS - 2);
       wrapUserRepo('createMany', (real) => async (o: string, rows: Row[]) => {
         await real(o, rows.slice(0, 1));
-        throw new UniqueConstraintError('duplicate', { key: 'email' });
+        throw new Error('connection lost');
       });
       expect((await call('POST', `${U}/bulk/invite`, ada, { emails: [NEW1, NEW2], role: 'admin' })).status).to.not.equal(200);
       expect(adminCount()).to.equal(MAX_ORG_ADMINS - 2);

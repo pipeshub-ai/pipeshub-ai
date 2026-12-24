@@ -25,11 +25,12 @@ import logging
 import os
 import sys
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
+import pytest_asyncio
 
 _ROOT = Path(__file__).resolve().parents[2]
 if str(_ROOT) not in sys.path:
@@ -50,6 +51,7 @@ from connectors.google_drive_workspace.drive_workspace_test_utils import (  # no
     create_folder_filter_fixtures,
     delete_drive_folder,
     delete_drive_item_permanently,
+    ensure_pipeshub_user_exists,
     ensure_pipeshub_user_inactive,
     record_absent,
     record_present,
@@ -143,29 +145,43 @@ async def _assert_state(
         raise AssertionError(f"{description}: {detail}") from None
 
 
-async def _second_user_drive(users_client: UsersClient, graph_provider: GraphProviderProtocol) -> tuple[str, GoogleDriveDataSource]:
+@pytest_asyncio.fixture(scope="module", loop_scope="session")
+async def second_user_drive(
+    drive_workspace_datasource: GoogleDriveDataSource,
+    users_client: UsersClient,
+    graph_provider: GraphProviderProtocol,
+) -> AsyncGenerator[GoogleDriveDataSource, None]:
     """User B's Drive, with B inactive in PipesHub so only the test user's access counts.
 
     The Workspace connector syncs every active user; if B were active, B's own view of
-    a folder B owns would keep it in the graph whatever the test user can see.
+    a folder B owns would keep it in the graph whatever the test user can see. B comes
+    back after these tests: the suites that run next share with B and expect them to be there.
     """
     second = os.getenv(ENV_SECOND_USER, "").strip()
     if not second:
         pytest.skip(f"{ENV_SECOND_USER} not set")
-    ensure_pipeshub_user_inactive(users_client, second)
 
-    async def _inactive() -> bool | None:
-        user = await graph_provider.graph_find_user_by_email(second)
-        return True if user is None or user.get("isActive") is False else None
+    async def _wait_until(*, active: bool) -> None:
+        async def _reached() -> bool | None:
+            user = await graph_provider.graph_find_user_by_email(second)
+            is_active = user is not None and user.get("isActive") is not False
+            return True if is_active is active else None
 
-    await async_poll_until(
-        _inactive, timeout=_USER_GRAPH_TIMEOUT_SEC, interval=2,
-        description=f"{second} inactive in graph",
-    )
-    drive = await build_drive_datasource(
-        os.environ[ENV_SA_JSON].strip(), os.environ[ENV_ADMIN_EMAIL].strip(), second
-    )
-    return second, drive
+        await async_poll_until(
+            _reached, timeout=_USER_GRAPH_TIMEOUT_SEC, interval=2,
+            description=f"{second} {'active' if active else 'inactive'} in graph",
+        )
+
+    removed = ensure_pipeshub_user_inactive(users_client, second)
+    try:
+        await _wait_until(active=False)
+        yield await build_drive_datasource(
+            os.environ[ENV_SA_JSON].strip(), os.environ[ENV_ADMIN_EMAIL].strip(), second
+        )
+    finally:
+        if removed:
+            ensure_pipeshub_user_exists(users_client, second)
+            await _wait_until(active=True)
 
 
 class TestDriveWorkspaceFolderFilterEdges:
@@ -299,13 +315,12 @@ class TestDriveWorkspaceFolderFilterEdges:
     async def test_tc_drv_ffe_004_access_to_seed_removed(
         self,
         drive_workspace_connector_factory: ConnectorFactory,
-        users_client: UsersClient,
-        drive_workspace_datasource: GoogleDriveDataSource,
+        second_user_drive: GoogleDriveDataSource,
         pipeshub_client: PipeshubClient,
         graph_provider: GraphProviderProtocol,
     ) -> None:
         """TC-DRV-FFE-004 (GD FF20): once no synced user can open the seed, its subtree leaves the graph."""
-        second, b_drive = await _second_user_drive(users_client, graph_provider)
+        b_drive = second_user_drive
         a_email = os.environ["GOOGLE_DRIVE_WORKSPACE_TEST_USER_EMAIL"].strip()
         seed = await create_drive_folder(b_drive, f"pipeshub-it-ffe-access-{uuid.uuid4().hex[:6]}")
         try:
@@ -364,7 +379,7 @@ class TestDriveWorkspaceFolderFilterEdges:
     async def test_tc_drv_ffe_006_ancestor_appears_once_shared(
         self,
         drive_workspace_connector_factory: ConnectorFactory,
-        users_client: UsersClient,
+        second_user_drive: GoogleDriveDataSource,
         pipeshub_client: PipeshubClient,
         graph_provider: GraphProviderProtocol,
     ) -> None:
@@ -375,9 +390,9 @@ class TestDriveWorkspaceFolderFilterEdges:
         parent is shared; from then on the parent is the seed's ancestor.
         """
         tree = await _seed_with_late_shared_parent(
-            drive_workspace_connector_factory, users_client, pipeshub_client, graph_provider
+            drive_workspace_connector_factory, second_user_drive, pipeshub_client, graph_provider
         )
-        await delete_drive_folder(tree["b_drive"], tree["parent"])
+        await delete_drive_folder(second_user_drive, tree["parent"])
 
     @pytest.mark.xfail(
         strict=True,
@@ -387,16 +402,16 @@ class TestDriveWorkspaceFolderFilterEdges:
     async def test_tc_drv_ffe_007_ancestor_leaves_with_the_seed(
         self,
         drive_workspace_connector_factory: ConnectorFactory,
-        users_client: UsersClient,
+        second_user_drive: GoogleDriveDataSource,
         pipeshub_client: PipeshubClient,
         graph_provider: GraphProviderProtocol,
     ) -> None:
         """TC-DRV-FFE-007 (GD FF22): once the seed is deleted, the ancestor kept only for it leaves too."""
         tree = await _seed_with_late_shared_parent(
-            drive_workspace_connector_factory, users_client, pipeshub_client, graph_provider
+            drive_workspace_connector_factory, second_user_drive, pipeshub_client, graph_provider
         )
         try:
-            await delete_drive_item_permanently(tree["b_drive"], tree["seed"])
+            await delete_drive_item_permanently(second_user_drive, tree["seed"])
             await _assert_state(
                 pipeshub_client, graph_provider, tree["connector_id"],
                 present={},
@@ -404,12 +419,12 @@ class TestDriveWorkspaceFolderFilterEdges:
                 description="seed deleted: the ancestor kept only for it leaves too",
             )
         finally:
-            await delete_drive_folder(tree["b_drive"], tree["parent"])
+            await delete_drive_folder(second_user_drive, tree["parent"])
 
 
 async def _seed_with_late_shared_parent(
     connector_factory: ConnectorFactory,
-    users_client: UsersClient,
+    b_drive: GoogleDriveDataSource,
     pipeshub_client: PipeshubClient,
     graph_provider: GraphProviderProtocol,
 ) -> dict[str, Any]:
@@ -417,7 +432,6 @@ async def _seed_with_late_shared_parent(
 
     Returns the connector and Drive ids; the caller deletes ``parent`` from B's Drive.
     """
-    second, b_drive = await _second_user_drive(users_client, graph_provider)
     a_email = os.environ["GOOGLE_DRIVE_WORKSPACE_TEST_USER_EMAIL"].strip()
     parent_name = f"pipeshub-it-ffe-parent-{uuid.uuid4().hex[:6]}"
     parent = await create_drive_folder(b_drive, parent_name)
@@ -460,4 +474,4 @@ async def _seed_with_late_shared_parent(
     except BaseException:
         await delete_drive_folder(b_drive, parent)
         raise
-    return {"connector_id": connector_id, "b_drive": b_drive, "parent": parent, "seed": seed, "child": child}
+    return {"connector_id": connector_id, "parent": parent, "seed": seed, "child": child}

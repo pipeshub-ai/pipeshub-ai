@@ -68,6 +68,8 @@ from app.models.entities import (
 from app.models.permission import EntityType, Permission, PermissionType
 from app.modules.transformers.block_container_validator import BlockContainerValidator
 from app.utils.api_call import ApiCallError
+from app.utils.logger import log_record_fields
+from tests.support.log_capture import logged_line
 
 # ===========================================================================
 # Helpers
@@ -373,7 +375,8 @@ class TestSyncFolders:
             ):
                 await c._sync_folders("TEST")
 
-        mock_fetch_permissions.assert_called_once_with("folder1")
+        # The listed item goes along, so restrictions the listing carried need no read of their own.
+        mock_fetch_permissions.assert_called_once_with("folder1", listed=_folder_data("folder1", "Folder 1"))
 
         saved_records = c.data_entities_processor.on_new_records.call_args[0][0]
         assert len(saved_records) == 1
@@ -3006,6 +3009,20 @@ class TestReindexRecords:
         c.data_entities_processor.on_record_content_update.assert_awaited_once()
         c.data_entities_processor.on_updated_record_permissions.assert_awaited_once()
         c.data_entities_processor.reindex_existing_records.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_records_gone_from_confluence_get_one_count_line(self, caplog) -> None:
+        c = _conn()
+        c.logger = logging.getLogger("test.confluence.reindex_gone")
+        caplog.set_level(logging.DEBUG, logger="test.confluence.reindex_gone")
+        c.external_client = MagicMock()
+        c.data_source = MagicMock()
+        c._check_and_fetch_updated_record = AsyncMock(side_effect=GoneAtSource())
+        await c.reindex_records([MagicMock(external_record_id="p1"), MagicMock(external_record_id="p2")])
+        line = logged_line(caplog.records, logging.DEBUG, "Confluence no longer has")
+        assert log_record_fields(line)["records_gone"] == 2
+        logged_line(caplog.records, logging.DEBUG, "Not re-indexing p1")
+        c.data_entities_processor.reindex_existing_records.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_check_exception_skips(self):
@@ -10243,4 +10260,3 @@ class TestAnAccountWhoseAddressChanged:
         relinked = [u.source_user_id for call_ in site.calls.link.await_args_list for u in call_.args[0]]
         assert relinked == ["acc-new"]
         assert site.links["node-g"] == ["acc-new", "g@partner.com"]
-

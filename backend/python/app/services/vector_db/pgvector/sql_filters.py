@@ -8,10 +8,11 @@ this module compiles everything else, and reports which joins the fragment needs
 | metadata.orgId                                   | ``p.org_id`` (the caller already pins it; ANDed again)       |
 | metadata.virtualRecordId / blockId               | ``p.vrid`` / ``p.block_id``                                  |
 | metadata.entityType / entityId / kind / level    | ``p.ent_type`` / ``ent_id`` / ``ent_kind`` / ``ent_level``   |
+| metadata.partitionKey / ownerId / itemId / status (memory points) | ``p.partition_key`` / ``owner_id`` / ``item_id`` / ``item_status`` |
 | connectorIds / recordGroupIds / rootRecordGroupIds / pathIds / aclScope | an EXISTS on ``group_members`` (PK-prefix probe) |
 | scopeStamp / scopeFieldsVersion / scopeGeneration | an EXISTS on ``point_groups`` (PK probe)                    |
 | values_count_lte on a membership array           | ``cardinality(coalesce(g.<array>, '{}')) <= n`` (absent = holds) |
-| metadata.blockType, metadata.unitKind (a search may require or exclude them) | an ``EXISTS`` probe of ``point_text`` by primary key |
+| metadata.blockType, metadata.unitKind, metadata.scope, metadata.itemKind (a search may require or exclude them) | an ``EXISTS`` probe of ``point_text`` by primary key |
 | any other payload key                            | ``pt.payload #>> '{a,b}'`` on ``point_text``                 |
 """
 
@@ -33,10 +34,16 @@ PROMOTED = {
     "metadata.entityId": "p.ent_id",
     "metadata.kind": "p.ent_kind",
     "metadata.level": "p.ent_level",
+    "metadata.ownerId": "p.owner_id",
+    "metadata.itemId": "p.item_id",
+    "metadata.partitionKey": "p.partition_key",
+    "metadata.status": "p.item_status",
 }
 # Payload keys a search may require, as a primary-key probe of ``point_text`` (the search statements read ``points`` alone, so a
 # join would change every statement's shape; the probe exists only where the condition does).
-PROBED = frozenset({"metadata.blockType", "metadata.unitKind"})
+# ``metadata.scope`` and ``metadata.itemKind`` are a memory point's: the scope is rewritten by a payload merge when a conversation
+# moves, so it stays in the payload; the kind narrows a memory search to parts, claims or kept memories.
+PROBED = frozenset({"metadata.blockType", "metadata.unitKind", "metadata.scope", "metadata.itemKind"})
 # group_members.kind and the point_groups column of each membership array
 MEMBERSHIP = {
     "connectorIds": (1, "connector_ids"),

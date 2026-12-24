@@ -213,6 +213,7 @@ from app.sources.external.common.atlassian import (
 )
 from app.sources.external.jira.jira import JiraDataSource
 from app.utils.api_call import ApiCallError
+from app.utils.error_class import log_skipped_part
 from app.utils.filename_utils import sanitize_filename_for_content_disposition
 from app.utils.logging_fields import log_event
 from app.utils.streaming import create_stream_record_response
@@ -897,7 +898,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         why = await self._rejected_sign_in()
         if why is None:
             return
-        self.logger.error(
+        self.logger.debug(
             "Jira rejected the connector's credentials (HTTP 401) and they cannot be renewed (%s). The token was "
             "revoked, expired or is wrong, or its app was removed. The sync stops until the connector is reconnected.",
             why,
@@ -1348,7 +1349,6 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             )
 
         except Exception as e:
-            self.logger.error(f"❌ Error during Jira sync: {e}", exc_info=True)
             # Skip if init/multi-site already notified for this failure
             if await self._notify_if_signed_out(e):
                 pass
@@ -1457,7 +1457,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         self._ancestor_read_failed = False
         while frontier:
             depth += 1
-            self.logger.info(f"🧹 Placeholder sweep: backfilling {len(frontier)} ancestor stub(s)")
+            self.logger.debug(f"🧹 Placeholder sweep: backfilling {len(frontier)} ancestor stub(s)")
             issues = await self._bulk_fetch_ancestor_level(frontier)
             fetched = [issue for issue in issues if issue]
             self._remember_parent_levels(fetched)
@@ -1978,7 +1978,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         preview = ", ".join(removed[:10])
         if len(removed) > 10:
             preview = f"{preview}, and {len(removed) - 10} more"
-        self.logger.info("🧹 Removed %d project(s) this sync no longer covers: %s", len(removed), preview)
+        self.logger.debug("🧹 Removed %d project(s) this sync no longer covers: %s", len(removed), preview)
         await self.notify(
             type=NotificationType.CONNECTOR_WARNING,
             severity=NotificationSeverity.INFO,
@@ -2038,7 +2038,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             if len(page) < RECORD_SCAN_PAGE_SIZE:
                 break
             after_key = page[-1].id
-        self.logger.info(
+        self.logger.debug(
             "Removing project %s and its %d record(s): this sync no longer covers it", project_key, len(record_ids)
         )
         deleted: set[str] = set()
@@ -2087,7 +2087,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             for external_role_id in stale:
                 await self.data_entities_processor.on_app_role_deleted(external_role_id, self.connector_id)
             if stale:
-                self.logger.info("🧹 Removed %d project role(s) of projects this sync does not cover", len(stale))
+                self.logger.debug("🧹 Removed %d project role(s) of projects this sync does not cover", len(stale))
         except Exception as e:
             self.logger.warning("Could not remove roles of projects that left the sync: %s", e)
 
@@ -2120,7 +2120,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 return checkpoint_ms, False
 
             if not deleted_issue_keys:
-                self.logger.info("ℹ️ No deleted issues found in audit log")
+                self.logger.debug("ℹ️ No deleted issues found in audit log")
                 return checkpoint_ms, True
 
             all_handled = True
@@ -2143,7 +2143,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             return checkpoint_ms, all_handled
 
         except Exception as e:
-            self.logger.error(f"❌ Error detecting deletions: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"❌ Error detecting deletions: {e}")
             return checkpoint_ms, False
 
     async def _fetch_deleted_issues_from_audit(
@@ -2228,7 +2228,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 offset += limit
 
             except Exception as e:
-                self.logger.error(f"❌ Error fetching audit records at offset {offset}: {e}")
+                log_skipped_part(self.logger, e, f"❌ Error fetching audit records at offset {offset}: {e}")
                 ok = False
                 break
 
@@ -2779,7 +2779,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
 
             users_batch = self._safe_json_parse(response, "users fetch")
             if users_batch is None:
-                self.logger.error("Failed to parse users response, stopping user fetch")
+                self.logger.warning("Failed to parse users response, stopping user fetch")
                 self._user_read_unfinished = True
                 break
 
@@ -2789,7 +2789,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 batch_users = users_batch["values"]
             else:
                 # Not a page of users: it says nothing about whether more follow.
-                self.logger.error("Users response is not a page of users, stopping user fetch")
+                self.logger.warning("Users response is not a page of users, stopping user fetch")
                 self._user_read_unfinished = True
                 break
 
@@ -3026,7 +3026,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             self.logger.info(f"🔐 Fetched {len(mapping)} application roles with group mappings")
 
         except Exception as e:
-            self.logger.error(f"❌ Error fetching application roles: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"❌ Error fetching application roles: {e}")
             # A network error or an unparseable body: the mapping is unknown, not empty.
             self._app_roles_unread = True
             return {}
@@ -3388,7 +3388,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 start_at += len(batch_members)
 
             except Exception as e:
-                self.logger.error(f"❌ Error fetching members for group {group_name}: {e}")
+                log_skipped_part(self.logger, e, f"❌ Error fetching members for group {group_name}: {e}")
                 if note:
                     self._note_unread(None)
                 ok = False
@@ -3620,13 +3620,13 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             # replaces the stored ACL, which would hide the project from everyone until a later
             # sync succeeds. run_sync keeps the stored ACL and still syncs the project's issues.
             if project_permissions:
-                self.logger.info(f"🔐 Project {project_key}: {len(project_permissions)} permission grants from scheme")
+                self.logger.debug(f"🔐 Project {project_key}: {len(project_permissions)} permission grants from scheme")
 
             return (record_group, project_permissions)
 
         except Exception as e:
-            self.logger.error(
-                f"❌ Failed to build record group for project {project.get('key')}: {e}", exc_info=True
+            log_skipped_part(
+                self.logger, e, f"❌ Failed to build record group for project {project.get('key')}: {e}"
             )
             return None
 
@@ -3777,7 +3777,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 # success, so the next sync resumes it. run_sync notifies with the keys.
                 failed_project_keys.append(project.short_name)
                 failed_project_statuses[project.short_name] = getattr(e, "status", None)
-                self.logger.error(f"❌ Error processing issues for project {project.short_name}: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"❌ Error processing issues for project {project.short_name}: {e}")
             await self._sync_project_work_periods(project)
 
         await self._warn_unreadable_security()
@@ -3932,9 +3932,9 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         project_last_sync_time = project_sync_data.get("last_sync_time") or global_last_sync_time if not is_new_project else None
 
         if is_new_project:
-            self.logger.info(f"🆕 New project detected: {project_key}. Fetching ALL issues (no timestamp filter).")
+            self.logger.debug(f"🆕 New project detected: {project_key}. Fetching ALL issues (no timestamp filter).")
         elif resume_from_timestamp:
-            self.logger.info(f"🔄 Starting sync for project {project_key} from timestamp {resume_from_timestamp}")
+            self.logger.debug(f"🔄 Starting sync for project {project_key} from timestamp {resume_from_timestamp}")
 
         # Fetch and process issues in batches
         total_issues_processed = 0
@@ -4012,7 +4012,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                     )
                 continue
 
-            self.logger.info(f"📦 Processing batch {batch_number} for project {project_key}: {batch_size} records")
+            self.logger.debug(f"📦 Processing batch {batch_number} for project {project_key}: {batch_size} records")
             # An issue read again may have a new level, which Jira copies onto its sub-tasks and
             # which decides whether its stories stay filed under it. A full read reaches every
             # child itself. Only the issue that is not itself a sub-task names its children.
@@ -4120,7 +4120,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             unsettled_parents = await self._save_parents_to_retry(project_key, unsettled_parents)
 
         if total_issues_processed == 0:
-            self.logger.info(f"ℹ️ No new/updated issues for project {project_key}")
+            self.logger.debug(f"ℹ️ No new/updated issues for project {project_key}")
         else:
             self.logger.info(f"✅ Synced {total_issues_processed} records for project {project_key}")
 
@@ -4426,7 +4426,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             # Use checkpoint timestamp (works for both resume and incremental sync), reading a
             # little before it for issues the search index returned late (INCREMENTAL_OVERLAP_MS).
             modified_after = max(resume_from_timestamp - INCREMENTAL_OVERLAP_MS, 1)
-            self.logger.info(f"🔄 Starting from timestamp: {resume_from_timestamp}")
+            self.logger.debug(f"🔄 Starting from timestamp: {resume_from_timestamp}")
         elif modified_after:
             if last_sync_time:
                 modified_after = max(modified_after, last_sync_time)
@@ -4456,7 +4456,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         # Build final JQL (ORDER BY required for consistent pagination)
         # Add id ASC as secondary sort for stable ordering when timestamps are equal
         jql = " AND ".join(jql_conditions) + " ORDER BY updated ASC, id ASC"
-        self.logger.info("JQL query for %s: %d characters", project_key, len(jql))
+        self.logger.debug("JQL query for %s: %d characters", project_key, len(jql))
 
         page_count = 0
         next_page_token = None
@@ -4500,7 +4500,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                     raise Exception(f"Failed to parse issues response for project {project_key}")
 
             except Exception as e:
-                self.logger.error(f"❌ Failed to fetch issues for project {project_key}: {e}")
+                self.logger.debug(f"❌ Failed to fetch issues for project {project_key}: {e}")
                 raise
 
             if isinstance(issues_batch_response.get("warnings"), list) and issues_batch_response["warnings"]:
@@ -4673,7 +4673,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
 
     def _note_work_field_ids(self, fields_list: list[Any]) -> None:
         self._work_field_ids = work_field_ids(fields_list)
-        self.logger.info(
+        self.logger.debug(
             "Jira work fields: sprint %s, story points %s",
             list(self._work_field_ids.sprint) or "none", list(self._work_field_ids.story_points) or "none",
         )
@@ -4766,7 +4766,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
 
             issues_count = sum(1 for r, _, _ in batch if isinstance(r, TicketRecord))
             files_count = sum(1 for r, _, _ in batch if isinstance(r, FileRecord))
-            self.logger.info(
+            self.logger.debug(
                 f"📦 Batch {batch_number}: {issues_count} issues, "
                 f"{files_count} attachments ({new_count} new, "
                 f"{len(changed_records)} updated, {edge_rebuild_count} edge-rebuild)"
@@ -5188,9 +5188,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                     stored_only=stored_only,
                 )
             except Exception as e:
-                self.logger.error(
-                    f"❌ Skipping issue {issue.get('key') or issue.get('id')} — failed to build record: {e}",
-                    exc_info=True,
+                log_skipped_part(
+                    self.logger, e, f"❌ Skipping issue {issue.get('key') or issue.get('id')} — failed to build record: {e}",
                 )
                 self._issue_build_failures += 1
                 if str(issue.get("id") or "").isdigit():      # the cursor moves past it: the next sync reads it first
@@ -5483,7 +5482,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             if attachment_records:
                 records.extend(attachment_records)
         except Exception as e:
-            self.logger.error(f"❌ Failed to fetch attachments for issue {issue_key}: {e}")
+            log_skipped_part(self.logger, e, f"❌ Failed to fetch attachments for issue {issue_key}: {e}")
             self._leave_changed(issue_record, existing_record, retry=True)
 
         if len(records) > 1 and issue_record.source_updated_at == updated_at:
@@ -5826,9 +5825,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                         (attachment_record, attachment_permissions, content_changed)
                     )
                 except Exception as e:
-                    self.logger.error(
-                        f"❌ Skipping attachment {attachment_id} on issue {issue_key} — failed to build record: {e}",
-                        exc_info=True,
+                    log_skipped_part(
+                        self.logger, e, f"❌ Skipping attachment {attachment_id} on issue {issue_key} — failed to build record: {e}",
                     )
                     if failed is not None:
                         failed.append(str(attachment_id))
@@ -5838,7 +5836,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             return attachment_records
 
         except Exception as e:
-            self.logger.error(f"Failed to fetch attachments for issue {issue_key}: {e}", exc_info=True)
+            self.logger.debug(f"Failed to fetch attachments for issue {issue_key}: {e}", exc_info=True)
             raise
 
     def _extract_attachment_filenames_from_wiki(self, text: str) -> set[str]:
@@ -5966,7 +5964,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             # Early return if no unmatched filenames / description reconciliation needed
             if not unmatched_removed_filenames and not has_description_change and not changelog_truncated:
                 if deleted_count > 0:
-                    self.logger.info(
+                    self.logger.debug(
                         f"🗑️ Deleting {deleted_count} attachment(s) for issue {issue_key} based on changelog events"
                     )
                 return delete_ids
@@ -6008,12 +6006,12 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
 
             if deleted_count > 0:
                 if deleted_by_filename > 0:
-                    self.logger.info(
+                    self.logger.debug(
                         f"🗑️ Deleting {deleted_count} attachment(s) for issue {issue_key} "
                         f"({deleted_by_filename} by filename match, {deleted_count - deleted_by_filename} by ID diff)"
                     )
                 else:
-                    self.logger.info(
+                    self.logger.debug(
                         f"🗑️ Deleting {deleted_count} attachment(s) for issue {issue_key} that were removed from Jira"
                     )
 
@@ -6021,9 +6019,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
 
         except Exception as e:
             issue_key = issue.get("key", "unknown")
-            self.logger.error(
-                f"❌ Error handling attachment deletions from changelog for issue {issue_key}: {e}",
-                exc_info=True,
+            log_skipped_part(
+                self.logger, e, f"❌ Error handling attachment deletions from changelog for issue {issue_key}: {e}",
             )
             return delete_ids
 
@@ -6113,7 +6110,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 attachment_images_not_inlined(raw_description_html, desc_inlined, attachments_by_id),
             )
             if fallback is not None:
-                self.logger.info(
+                self.logger.debug(
                     "Jira issue %s: rendered description lost text to an unknown-macro "
                     "placeholder; indexing the raw description instead",
                     issue_key or issue_id,
@@ -6197,7 +6194,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                         attachment_images_not_inlined(raw_comment_html, comment_inlined, attachments_by_id),
                     )
                     if fallback is not None:
-                        self.logger.info(
+                        self.logger.debug(
                             "Jira issue %s: rendered comment %s lost text to an unknown-macro "
                             "placeholder; indexing the raw comment instead",
                             issue_key or issue_id, comment_id,
@@ -6444,13 +6441,13 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
 
             except Exception as e:
                 attachment_id = attachment.get("id", "unknown")
-                self.logger.error(f"❌ Error processing issue attachment {attachment_id} for children_records: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"❌ Error processing issue attachment {attachment_id} for children_records: {e}")
                 continue
 
         # Save any new FileRecords
         if new_file_records:
             await self.data_entities_processor.on_new_records(new_file_records)
-            self.logger.info(f"📎 Created {len(new_file_records)} new FileRecords for attachments added after sync")
+            self.logger.debug(f"📎 Created {len(new_file_records)} new FileRecords for attachments added after sync")
 
         return attachment_children_map
 
@@ -6953,7 +6950,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         try:
             return response.json()
         except Exception as e:
-            self.logger.error(f"❌ Failed to parse JSON from {context}: {e}")
+            log_skipped_part(self.logger, e, f"❌ Failed to parse JSON from {context}: {e}")
             return None
 
     async def handle_webhook_notification(self, notification: dict) -> None:
@@ -7158,7 +7155,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             if not record_results:
                 return
 
-            self.logger.info(f"Starting reindex for {len(record_results)} Jira records")
+            self.logger.debug(f"Starting reindex for {len(record_results)} Jira records")
 
             # Ensure external clients are initialized
             if not self.data_source:
@@ -7191,13 +7188,13 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                     else:
                         non_updated_records.append(record)
                 except Exception as e:
-                    self.logger.error(f"Error checking record {record.id} at source: {e}")
+                    log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
                     continue
 
             # Update DB only for records that changed at source
             if updated_records:
                 await self.data_entities_processor.on_new_records(updated_records)
-                self.logger.info(f"Updated {len(updated_records)} records in DB that changed at source")
+                self.logger.debug(f"Updated {len(updated_records)} records in DB that changed at source")
 
             # Publish reindex events for non updated records
             if non_updated_records:
@@ -7220,7 +7217,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 if reindexable_records:
                     try:
                         await self.data_entities_processor.reindex_existing_records(reindexable_records)
-                        self.logger.info(f"Published reindex events for {len(reindexable_records)} records")
+                        self.logger.debug(f"Published reindex events for {len(reindexable_records)} records")
                     except NotImplementedError as e:
                         self.logger.warning(
                             f"Cannot reindex records - to_kafka_record not implemented: {e}"
@@ -7262,7 +7259,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 return None
 
         except Exception as e:
-            self.logger.error(f"Error checking record {record.id} at source: {e}")
+            log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
             return None
 
     async def _check_and_fetch_updated_issue(
@@ -7311,7 +7308,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             current_project_id = self._issue_project_id(issue)
             stored_project_id = str(getattr(record, "external_record_group_id", None) or "")
             if current_project_id and stored_project_id and current_project_id != stored_project_id:
-                self.logger.info(
+                self.logger.debug(
                     "Issue %s moved to project %s since it was synced; left for the next sync", issue_id, current_project_id
                 )
                 return None
@@ -7324,7 +7321,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 self.logger.debug(f"Issue {issue_id} has not changed at source")
                 return None
 
-            self.logger.info(f"Issue {issue_id} has changed at source (timestamp: {record.source_updated_at if hasattr(record, 'source_updated_at') else 'N/A'} -> {current_updated_at})")
+            self.logger.debug(f"Issue {issue_id} has changed at source (timestamp: {record.source_updated_at if hasattr(record, 'source_updated_at') else 'N/A'} -> {current_updated_at})")
 
             # A reindex does not rebuild comment records (it has not read the roles, groups and product
             # access a sync reads): an issue that has or had a restricted comment leaves them to the next
@@ -7469,7 +7466,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 # did not resolve (application roles are read by the sync): writing would
                 # replace the stored audience with a partial one. A level read in full that
                 # grants nobody is settled and is written. The stored record stays as it is.
-                self.logger.info(
+                self.logger.debug(
                     f"Issue {issue_id}: its security level cannot be applied outside a sync; "
                     "leaving the stored record for the next sync"
                 )
@@ -7479,14 +7476,14 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 # Its `updated` and the level digests do not move, so only the project's retry list brings it back.
                 await self._retry_in_next_sync(project.get("key") or project_ref, str(issue_id))
             if comments_wait or members_pending:
-                self.logger.info(
+                self.logger.debug(
                     f"Issue {issue_id}: its access is written now and its restricted comments or level members by the next sync"
                 )
                 issue_record.source_updated_at = getattr(record, "source_updated_at", None) or 0
             return (issue_record, permissions)
 
         except Exception as e:
-            self.logger.error(f"Error fetching issue {record.external_record_id}: {e}")
+            log_skipped_part(self.logger, e, f"Error fetching issue {record.external_record_id}: {e}")
             return None
 
     async def _check_and_fetch_updated_attachment(
@@ -7566,7 +7563,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 self.logger.debug(f"Attachment {attachment_id} has not changed at source")
                 return None
 
-            self.logger.info(f"🔄 Attachment {attachment_id} has changed at source")
+            self.logger.debug(f"🔄 Attachment {attachment_id} has changed at source")
 
             # Increment version
             version = record.version + 1 if hasattr(record, 'version') else 1
@@ -7603,7 +7600,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             return (attachment_record, permissions)
 
         except Exception as e:
-            self.logger.error(f"Error fetching attachment {record.external_record_id}: {e}")
+            log_skipped_part(self.logger, e, f"Error fetching attachment {record.external_record_id}: {e}")
             return None
 
     # ============================================================================

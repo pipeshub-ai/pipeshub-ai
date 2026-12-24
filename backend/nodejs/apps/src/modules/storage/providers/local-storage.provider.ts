@@ -588,6 +588,12 @@ class LocalStorageAdapter implements StorageServiceInterface {
       if (error instanceof StorageError) {
         throw error;
       }
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        // Gone for good: a 404 is answered at once, where a 500 is tried again.
+        throw new StorageNotFoundError('Stored file not found', {
+          ...vendorFailure(error),
+        });
+      }
       throw new StorageDownloadError(
         'Failed to get document from local storage',
         {

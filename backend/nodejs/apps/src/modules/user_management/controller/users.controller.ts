@@ -53,6 +53,7 @@ import { getActivityRepository } from '../../../libs/repositories/activity';
 import { getPictureRepository } from '../../../libs/repositories/picture';
 import {
   assertRasterImage,
+  decodeUploadedImage,
   readImageUpload,
   sharp,
 } from '../../../libs/utils/image.utils';
@@ -132,11 +133,11 @@ import { safeParsePagination } from '../../../utils/safe-integer';
 import { buildPaginationMetadata } from '../../enterprise_search/utils/utils';
 import { AuthService } from '../services/auth.service';
 import { getOrgRepository } from '../../../libs/repositories/org';
-import { passwordValidator } from '../../auth/utils/passwordValidator';
-import { SALT_ROUNDS } from '../../auth/controller/userAccount.controller';
-import bcrypt from 'bcryptjs';
 import {
-  DEMO_ACCOUNT_DOMAIN,
+  prepareStartingPassword,
+  saveStartingCredential,
+} from '../services/starting-password.service';
+import {
   clearRemovedSampleAccount,
   isDemoAccountEmail,
 } from '../services/demo-accounts.service';
@@ -192,7 +193,8 @@ import { notifyConfigChanged } from '../../notification/registry/config-events';
 
 // What the auth service reads from an email lookup: the session and refresh
 // tokens it issues, the sign-in checks, and the first-login update.
-export const USER_LOOKUP_FIELDS = '_id orgId email fullName role hasLoggedIn';
+export const USER_LOOKUP_FIELDS =
+  '_id orgId email fullName role hasLoggedIn isDisabled';
 
 export { withoutHiddenEmail };
 
@@ -389,6 +391,7 @@ export class UserController {
       search,
       hasLoggedIn,
       isBlocked,
+      isDisabled,
       groupIds,
       includeServiceAccounts,
       joinedFrom,
@@ -446,13 +449,16 @@ export class UserController {
       query.search = String(search);
     }
 
-    // Status filters: hasLoggedIn and isBlocked
-    // When both are present, either condition matches.
+    // Status filters: hasLoggedIn, isBlocked and isDisabled
+    // With isBlocked=true or isDisabled=true, either condition matches.
     if (hasLoggedIn !== undefined && hasLoggedIn !== '') {
       query.hasLoggedIn = String(hasLoggedIn) === 'true';
     }
     if (isBlocked !== undefined && isBlocked !== '') {
       query.blocked = String(isBlocked) === 'true';
+    }
+    if (isDisabled !== undefined && isDisabled !== '') {
+      query.disabled = isDisabled === 'true';
     }
 
     // groupIds filter: restrict to users belonging to any of the specified groups
@@ -466,23 +472,27 @@ export class UserController {
     // Date filters narrow the query itself, so the total and the pages agree.
     const createdAt = timeRange(joinedFrom, joinedTo);
     if (createdAt) query.createdAt = createdAt;
-    const updatedAt = timeRange(lastActiveFrom, lastActiveTo);
-    if (updatedAt) query.updatedAt = updatedAt;
+    const lastActive = timeRange(lastActiveFrom, lastActiveTo);
+    if (lastActive) query.lastActive = lastActive;
 
     const { rows: mongoUsers, total: totalCount } =
       await getUserRepository().listDirectory(orgId, query);
 
     const userIds = mongoUsers.map((u) => u._id);
 
-    // Enrich with profile pictures, groups, and blocked status
-    const [dpDocs, groupDocs, blockedIds] =
+    // Enrich with profile pictures, groups, blocked status and last activity
+    const [dpDocs, groupDocs, blockedIds, activeTimes] =
       userIds.length > 0
         ? await Promise.all([
             getPictureRepository().listSet(orgId, userIds),
             getGroupRepository().summariesForUsers(orgId, userIds),
             getCredentialRepository().blockedUserIds(orgId, userIds),
+            getActivityRepository().lastActive(orgId, userIds),
           ])
-        : [[], [], []];
+        : [[], [], [], []];
+    const lastActiveAt = new Map(
+      activeTimes.map((a) => [a.userId, a.at.getTime()]),
+    );
 
     const dpMap = new Map<string, string>();
     for (const dp of dpDocs) {
@@ -536,6 +546,7 @@ export class UserController {
         updatedAtTimestamp: timestamps.updatedAt
           ? new Date(timestamps.updatedAt).getTime()
           : undefined,
+        lastActiveTimestamp: lastActiveAt.get(uid),
         profilePicture: dpMap.get(uid),
         role: toDisplayUserRole(u.role),
         groupCount: groups.filter((g) => g.type !== 'everyone').length,
@@ -1003,39 +1014,9 @@ export class UserController {
     next: NextFunction,
   ): Promise<void> {
     try {
-      // A starting password creates a sign-in-ready account without SMTP.
-      // It is allowed only for the bundled demo personas: connector
-      // permissions attach to an email address, so an admin who could set a
-      // password for a real colleague's address would inherit everything
-      // that colleague is allowed to see. The demo domain is IANA-reserved
-      // and can never belong to a real person.
-      const { password, ...userFields } = req.body as {
-        password?: string;
-        email?: string;
-        [field: string]: unknown;
-      };
-      if (password !== undefined) {
-        if (!isDemoAccountEmail(userFields.email)) {
-          throw userRefusal(
-            new BadRequestError(
-              `A starting password can only be set for demo accounts (@${DEMO_ACCOUNT_DOMAIN}); invite real users so they choose their own`,
-            ),
-            'password_not_allowed',
-          );
-        }
-        if (!passwordValidator(password)) {
-          throw new BadRequestError(
-            'Password must be at least 8 characters with an uppercase letter, a lowercase letter, a number and a special character, and no longer than 72 bytes',
-          );
-        }
-      }
-      // Hashed before anything is written: a hash that fails here costs
-      // nothing, whereas one that failed after the user was saved would leave
-      // an account with no way to sign in and no way to retry creating it.
-      const hashedPassword =
-        password !== undefined
-          ? await bcrypt.hash(password, SALT_ROUNDS)
-          : undefined;
+      const { userFields, hashedPassword } = await prepareStartingPassword(
+        req.body as { email?: string; password?: string },
+      );
       const fields = {
         ...userFields,
         role: resolveOptionalUserRole(req.body.role),
@@ -1073,6 +1054,8 @@ export class UserController {
       // still have applied, so the undo takes the membership back either way;
       // before it, there is nothing to take back.
       let groupWriteAttempted = false;
+      // True once this request is known to have written the account's credential: the undo discards only that.
+      let credentialWritten = false;
       let newUser!: UserDto;
       const rsAvailable = this.config.rsAvailable === 'true';
       // The undo could not safely remove a live account, so it stays: a create
@@ -1192,7 +1175,7 @@ export class UserController {
           );
         }
         try {
-          if (hashedPassword !== undefined) {
+          if (credentialWritten) {
             await getCredentialRepository().discardForUser(
               newUser._id,
               newUser.email,
@@ -1228,12 +1211,17 @@ export class UserController {
       }
       if (hashedPassword !== undefined) {
         try {
-          await getCredentialRepository().createWithPassword({
-            userId: newUser._id,
-            orgId: newUser.orgId,
-            hashedPassword,
-            ipAddress: req.ip,
-          });
+          // Only the store's own answer sets it: after a throw nothing is discarded that is not known to be ours.
+          credentialWritten =
+            (await saveStartingCredential(newUser, hashedPassword, req.ip)) ===
+            'created';
+          // The account was saved just now, so a password already there is not one this admin chose: answering 201
+          // would leave an account that cannot sign in with the password sent.
+          if (!credentialWritten) {
+            throw new InternalServerError(
+              'The starting password could not be stored',
+            );
+          }
         } catch (credentialError) {
           await undoSavedAccount('its credential was not');
           throw credentialError;
@@ -2265,15 +2253,20 @@ export class UserController {
         ['png', 'jpeg', 'webp', 'gif'],
         'Profile photo must be a PNG, JPEG, WebP or GIF image',
       );
+      // Turned as the camera says, and on white: JPEG has no transparency and would make it black.
+      const encode = (quality: number): Promise<Buffer> =>
+        decodeUploadedImage(() =>
+          sharp(dpBuffer)
+            .rotate()
+            .flatten({ background: '#fff' })
+            .jpeg({ quality })
+            .toBuffer(),
+        );
       let quality = 100;
-      let compressedImageBuffer = await sharp(dpBuffer)
-        .jpeg({ quality })
-        .toBuffer();
+      let compressedImageBuffer = await encode(quality);
       while (compressedImageBuffer.length > 100 * 1024 && quality > 10) {
         quality -= 10;
-        compressedImageBuffer = await sharp(dpBuffer)
-          .jpeg({ quality })
-          .toBuffer();
+        compressedImageBuffer = await encode(quality);
       }
 
       if (compressedImageBuffer.length > 100 * 1024) {
@@ -2374,8 +2367,17 @@ export class UserController {
       if (user?.hasLoggedIn) {
         throw new BadRequestError('User has already accepted the invite');
       }
+      if (user.kind === 'service') {
+        throw new BadRequestError('A service account cannot be invited');
+      }
+      if (user.isDisabled) {
+        throw new BadRequestError(
+          'This account is deactivated. Reactivate it before you send the invite again.',
+        );
+      }
 
       const email = user?.email;
+      const inviter = req.user?.fullName as string | undefined;
       const userId = req.user?.userId;
       const orgId = req.user?.orgId;
       const authToken = fetchConfigJwtGenerator(
@@ -2406,7 +2408,7 @@ export class UserController {
           usersMails: [email],
           subject: `You are invited to join ${org?.registeredName} `,
           templateData: {
-            invitee: user?.fullName,
+            invitee: inviter,
             orgName: org?.shortName || org?.registeredName,
             link: `${this.config.frontendUrl}/reset-password#token=${passwordResetToken}`,
           },
@@ -2424,7 +2426,7 @@ export class UserController {
           usersMails: [email],
           subject: `You are invited to join ${org?.registeredName} `,
           templateData: {
-            invitee: user?.fullName,
+            invitee: inviter,
             orgName: org?.shortName || org?.registeredName,
             link: `${this.config.frontendUrl}/sign-in`,
           },
@@ -2821,6 +2823,33 @@ export class UserController {
     org: { registeredName?: string; shortName?: string } | null,
     inviteRole: 'admin' | 'member' = 'member',
   ): Promise<InviteResult> {
+    for (let retries = 3; ; retries--) {
+      try {
+        return await this.inviteOnce(
+          emails,
+          groupIds,
+          orgId,
+          inviterName,
+          org,
+          inviteRole,
+        );
+      } catch (error) {
+        // Somebody else invited one of these addresses meanwhile: read the list again, it is a pending account now.
+        if (retries === 0 || !(error instanceof UniqueConstraintError)) {
+          throw error;
+        }
+      }
+    }
+  }
+
+  private async inviteOnce(
+    emails: string[],
+    groupIds: string[] | undefined,
+    orgId: string,
+    inviterName: string | undefined,
+    org: { registeredName?: string; shortName?: string } | null,
+    inviteRole: 'admin' | 'member',
+  ): Promise<InviteResult> {
     // Service-account addresses are not invitable, and are dropped before
     // anything is derived from the list. They belong to machine identities
     // managed on their own screen: inviting one would try to send mail to a
@@ -2919,10 +2948,7 @@ export class UserController {
     // statement: without a replica set, a batch that fails partway has made
     // nobody an admin.
     const grant = async (tx?: Tx): Promise<InviteGrant> => {
-      const restored =
-        deletedUsers.length > 0
-          ? await users.restoreByEmails(orgId, deletedEmails, tx)
-          : [];
+      // First, as the only write another invite can refuse: nothing else is done then.
       const created =
         emailsForNewAccounts.length > 0
           ? await users.createMany(
@@ -2935,6 +2961,10 @@ export class UserController {
               })),
               tx,
             )
+          : [];
+      const restored =
+        deletedUsers.length > 0
+          ? await users.restoreByEmails(orgId, deletedEmails, tx)
           : [];
       if (inviteRole === 'admin') {
         const ids = [...restored, ...created, ...pendingToPromote]

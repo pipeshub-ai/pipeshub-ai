@@ -9,6 +9,7 @@ strings. Every statement is a literal with bound parameters; a collection name i
 """
 from __future__ import annotations
 
+import contextlib
 import logging
 from typing import TYPE_CHECKING, Any
 
@@ -99,11 +100,16 @@ class TaxonomyMixin(PgBase):
         keys = sorted({str(k) for k in record_keys or [] if k})
         if not keys:
             return []
+        org = current_org_id()
         edges, colls = set(TAXONOMY_EDGE_COLLECTIONS.values()), set(TAXONOMY_COLLECTIONS)
         if include_departments:
             edges.add(_DEPT_EDGE)
             colls.add(_DEPTS)
-        rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.get_record_taxonomy_links */ SELECT e.from_id, n.coll, n.id,
+
+        async def read(tx: Tx) -> list:
+            # in a savepoint of the caller's transaction: a failed read must not abort it, a delete goes on without the links
+            async with tx.savepoint("taxonomy_links") if transaction else contextlib.nullcontext():
+                return await tx.fetch("""/* pipeshub:graph.get_record_taxonomy_links */ SELECT e.from_id, n.coll, n.id,
               n.doc->>'normalizedName' IS NOT NULL AS canonical, e.doc->>'migratedFrom' IS NOT NULL AS migrated,
               jsonb_build_object('name', n.doc->'name', 'departmentName', n.doc->'departmentName', 'extractedName', e.doc->'extractedName',
                                  'extractedNames', e.doc->'extractedNames') AS v
@@ -111,7 +117,8 @@ class TaxonomyMixin(PgBase):
             JOIN graph.nodes r ON r.org_id = e.org_id AND r.coll = 'records' AND r.id = e.from_id
             JOIN graph.nodes n ON n.org_id = e.org_id AND n.coll = e.to_coll AND n.id = e.to_id
             WHERE e.org_id = $1 AND e.coll = ANY($3::text[]) AND e.from_coll = 'records' AND e.from_id = ANY($2::text[]) AND e.to_coll = ANY($4::text[])
-            ORDER BY e.from_id, n.coll, n.id, e.coll, e.ekey""", current_org_id(), keys, sorted(edges), sorted(colls)), transaction)
+            ORDER BY e.from_id, n.coll, n.id, e.coll, e.ekey""", org, keys, sorted(edges), sorted(colls))
+        rows = await self._q(read, transaction)
         out = []
         for r in rows:
             v = _doc(r["v"])
