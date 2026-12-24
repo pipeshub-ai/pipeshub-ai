@@ -26,6 +26,7 @@ from fastapi.responses import StreamingResponse
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import (
     CollectionNames,
+    Connectors,
     MimeTypes,
     OriginTypes,
     ProgressStatus,
@@ -427,7 +428,7 @@ class S3CompatibleBaseConnector(BaseConnector):
         connector_id: str,
         scope: str,
         created_by: str,
-        connector_name: str,
+        connector_name: Connectors,
         filter_key: str,
         base_console_url: str = "https://s3.console.aws.amazon.com",
     ) -> None:
