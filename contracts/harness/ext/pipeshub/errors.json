@@ -1044,7 +1044,7 @@
       "meaning": "The conversation changed owner; its workspace is held until the previous owner's manifests, fork and skill heads and write leases are deleted. Sealed objects and the session key stay (ADR-OWD-16).",
       "nextAction": {
         "kind": "wait_then_retry",
-        "text": "The conversation's workspace is being set up for you; the previous owner's files will not be in it. Wait a few minutes, then try again; if it lasts over an hour, ask whoever runs PipesHub."
+        "text": "Your workspace is being set up; the previous owner's files will not be in it. Wait a few minutes and retry. After an hour, ask whoever runs PipesHub."
       }
     },
     {

@@ -7108,7 +7108,9 @@
         "pastDue": "上次付款失敗。請在「管理訂閱」中更新信用卡以保留授權。",
         "revoked": "此訂閱已被撤銷。這裡的金鑰在到期前仍可使用，之後在其寬限期內仍可使用。",
         "changeSeats": "變更席位",
-        "seatsChanged": "席位已變更。新金鑰已安裝。",
+        "seatsChanged": "席位已變更。",
+        "seatsGoDown": "將於 {{date}} 減少到 {{seats}} 位使用者。在此之前，您已付費的席位維持不變。",
+        "seatsHint": "增加使用者：立即收取剩餘週期的差額。減少使用者：從下次續訂起生效，不退款，也不折抵後續帳單。",
         "manageSubscription": "管理訂閱",
         "subscriptionLoadFailed": "無法讀取訂閱。這裡的金鑰仍可使用；請稍後再試。",
         "errors": {

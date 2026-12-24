@@ -7250,7 +7250,9 @@
         "pastDue": "L'ultimo pagamento non è riuscito. Aggiorna la carta in Gestisci abbonamento per mantenere la licenza.",
         "revoked": "Questo abbonamento è stato revocato. La chiave qui continua a funzionare fino alla scadenza, poi per il suo periodo di tolleranza.",
         "changeSeats": "Modifica postazioni",
-        "seatsChanged": "Postazioni modificate. La nuova chiave è installata.",
+        "seatsChanged": "Postazioni modificate.",
+        "seatsGoDown": "Dal {{date}} il numero di utenti scenderà a {{seats}}. Fino ad allora mantieni le postazioni già pagate.",
+        "seatsHint": "Più utenti: la differenza per il resto del periodo viene addebitata subito. Meno utenti: vale dal prossimo rinnovo, senza accredito.",
         "manageSubscription": "Gestisci abbonamento",
         "subscriptionLoadFailed": "Impossibile leggere l'abbonamento. La chiave qui continua a funzionare; riprova più tardi.",
         "errors": {

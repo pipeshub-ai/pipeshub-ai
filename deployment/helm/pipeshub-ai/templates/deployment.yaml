@@ -2,6 +2,7 @@
 {{- include "pipeshub-ai.validateRequiredSecrets" . }}
 {{- include "pipeshub-ai.validateSandbox" . }}
 {{- include "pipeshub-ai.validateStores" . }}
+{{- include "pipeshub-ai.validateStoreTls" . }}
 {{- include "pipeshub-ai.validateMessageBroker" . }}
 {{- include "pipeshub-ai.validateRedisBroker" . }}
 {{- include "pipeshub-ai.brokerUpgradeCheck" . }}
@@ -272,6 +273,7 @@ spec:
             - name: tmp
               mountPath: /tmp
             {{- include "pipeshub-ai.etcdTlsMount" . | nindent 12 }}
+            {{- include "pipeshub-ai.storeTlsMount" . | nindent 12 }}
             {{- include "pipeshub-ai.secretKeyMount" . | nindent 12 }}
             - name: cache
               mountPath: /root/.cache/huggingface
@@ -433,6 +435,7 @@ spec:
       {{- end }}
       volumes:
         {{- include "pipeshub-ai.etcdTlsVolume" (dict "root" . "client" "pipeshub-ai") | nindent 8 }}
+        {{- include "pipeshub-ai.storeTlsVolume" . | nindent 8 }}
         {{- include "pipeshub-ai.secretKeyVolume" . | nindent 8 }}
         {{- if and .Values.sandbox.dind.enabled (not (has (include "pipeshub-ai.sandboxMode" .) (list "broker" "off"))) }}
         {{- include "pipeshub-ai.dindVolume" . | nindent 8 }}

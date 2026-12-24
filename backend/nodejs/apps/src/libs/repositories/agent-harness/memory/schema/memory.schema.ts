@@ -18,6 +18,7 @@ export const MEMORIES_BY_SESSION_INDEX = 'org_session';
 export const MEMORIES_BY_RUN_INDEX = 'org_run';
 export const PENDING_MEMORIES_INDEX = 'pending_created';
 export const SUPERSEDED_MEMORIES_INDEX = 'org_superseded_by';
+export const MEMORIES_BY_CITED_RECORD_INDEX = 'org_cited_record';
 
 const memorySchema = new Schema<MemoryDocument>(
   {
@@ -44,6 +45,8 @@ const memorySchema = new Schema<MemoryDocument>(
     settleReason: { type: String },
     currentHead: { type: String },
     retiringSince: { type: Number },
+    // The shared citation object (design 3.12), as written: a memory's citations may hold the quote it rests on.
+    citations: { type: [Schema.Types.Mixed], default: undefined },
   },
   { collection: 'agentMemories', versionKey: false, autoIndex: false },
 );
@@ -79,6 +82,15 @@ memorySchema.index(
   {
     name: SUPERSEDED_MEMORIES_INDEX,
     partialFilterExpression: { supersededBy: { $type: 'string' } },
+  },
+);
+
+// Memory's own reverse index: the memories whose citations name a record (CIT-2).
+memorySchema.index(
+  { orgId: 1, 'citations.recordId': 1, memoryId: 1 },
+  {
+    name: MEMORIES_BY_CITED_RECORD_INDEX,
+    partialFilterExpression: { citations: { $exists: true } },
   },
 );
 

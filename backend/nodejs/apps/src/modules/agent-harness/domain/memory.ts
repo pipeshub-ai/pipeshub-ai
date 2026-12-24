@@ -56,6 +56,26 @@ export const MAX_PROPOSALS_PER_RUN = 10;
 /** A user's list answers at most this many. */
 export const MAX_MEMORY_LIST = 200;
 
+/**
+ * A citation a memory rests on: the same object an answer's citation is (the shared citation schema, design 3.12),
+ * embedded in the memory row. Memory finds its citations of a record through its own index (`MemoryStore.citing`);
+ * whether each still holds is its verification row, never a field here.
+ */
+export interface MemoryCitation {
+  citationId: string;
+  recordId: string;
+  [field: string]: unknown;
+}
+
+/** Memories one `citing` read answers at most. */
+export const MAX_CITING_MEMORIES = 500;
+
+/** How many memories a `citing` page answers: none below 1, at most `MAX_CITING_MEMORIES`. */
+export const citingLimit = (limit: number): number =>
+  Number.isNaN(limit)
+    ? 0
+    : Math.max(0, Math.min(Math.floor(limit), MAX_CITING_MEMORIES));
+
 export interface MemoryEntry {
   memoryId: string;
   orgId: string;
@@ -96,6 +116,8 @@ export interface MemoryEntry {
   settleReason?: MemorySettleReason | null;
   /** With `target_changed`: the version current when it settled; null when the memory it corrected is gone. */
   currentHead?: string | null;
+  /** What the memory rests on; absent on memories stored before citations existed. */
+  citations?: MemoryCitation[];
 }
 
 export type MemorySettleReason = 'target_changed';
