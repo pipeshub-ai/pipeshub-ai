@@ -589,6 +589,7 @@ async def test_kg_answers_for_a_connector_only_in_enforce_at_this_code_verified_
 
 async def test_what_the_fault_tests_print_of_a_row_that_differs_says_whether_readers_answered_from_it(pg_db) -> None:
     p, org = await shadowed(pg_db)
+    assert (await bf.backfill(pg_db, org, "app2", page=4)).flipped      # the whole organisation is compared, so its other connector is copied too
     await bf.promote(pg_db, org, "app1")
     assert await verify_as_read(pg_db, org, "app1") == [] and await difference_lines(p, org) == []
     sk = await sk_of(pg_db, org, ("records", "f2"))
