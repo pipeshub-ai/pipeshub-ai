@@ -110,6 +110,9 @@ describe('ProjectKnowledgeBaseService', () => {
 
   afterEach(() => {
     sinon.restore();
+    const waiting: Map<string, NodeJS.Timeout> = (ProjectKnowledgeBaseService as any).waitingToClose;
+    waiting.forEach((timer) => clearTimeout(timer));
+    waiting.clear();
   });
 
   describe('ensureLinkedKb', () => {
@@ -953,6 +956,117 @@ describe('ProjectKnowledgeBaseService', () => {
       expect(state().users).to.deep.equal({ [OWNER_ID]: 'OWNER', 'first-opener': 'OWNER' });
       await sync();
       expect(state().users).to.deep.equal({ [OWNER_ID]: 'OWNER' });
+    });
+
+    describe('after a failure, in the background', () => {
+      let clock: sinon.SinonFakeTimers;
+      const waiting = (): Map<string, unknown> => (ProjectKnowledgeBaseService as any).waitingToClose;
+      const pass = async (ms: number) => {
+        await clock.tickAsync(ms);
+        for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
+      };
+      /** The next `times` removals are answered with `status`. */
+      const refuseRemovals = (status: number, times: number) =>
+        exec.withArgs(permissionsUrl(KB), HttpMethod.DELETE).callsFake(async (_uri, _method, _headers, body: any) => {
+          if (times-- > 0) return respond(status);
+          body.userIds.forEach((id: string) => users.delete(id));
+          body.teamIds.forEach((id: string) => teams.delete(id));
+          return respond(200);
+        });
+      /** A save for the organization gives its access; the project is private meanwhile, and nothing can be taken back. */
+      const leaveOpen = async (status = 503, times = 1) => {
+        stored = project({ visibility: 'org' });
+        (Project.findOne as unknown as sinon.SinonStub).onCall(1).rejects(new Error('store down'));
+        after = { method: HttpMethod.POST, run: () => { stored = project(); } };
+        refuseRemovals(status, times);
+        await expectRejection(sync(), ServiceUnavailableError);
+        expect([...teams], 'left open').to.deep.equal([ALL]);
+      };
+
+      beforeEach(() => {
+        clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      });
+
+      it('takes back later what it could not take back', async () => {
+        await leaveOpen();
+        await pass(5_000);
+        expect([...teams]).to.deep.equal([]);
+        expect(waiting().size).to.equal(0);
+      });
+
+      it('takes nothing away from a project shared with the organization again meanwhile', async () => {
+        await leaveOpen();
+        stored = project({ visibility: 'org' });
+        const before = writes().length;
+        await pass(5_000);
+        expect([...teams]).to.deep.equal([ALL]);
+        expect(writes()).to.have.length(before);
+        expect(waiting().size).to.equal(0);
+      });
+
+      it('waits longer after each failure, and has one repeat per project', async () => {
+        await leaveOpen(503, 3);
+        await expectRejection(sync(undefined, 'nothing'), ServiceUnavailableError);
+        expect(waiting().size).to.equal(1);
+        await pass(5_000);
+        await pass(29_999);
+        expect([...teams]).to.deep.equal([ALL]);
+        await pass(1);
+        expect([...teams]).to.deep.equal([]);
+      });
+
+      it('ends when the project is deleted', async () => {
+        await leaveOpen();
+        stored = null;
+        const asked = exec.callCount;
+        await pass(24 * 60 * 60_000);
+        expect(exec.callCount).to.equal(asked);
+        expect(waiting().size).to.equal(0);
+      });
+
+      it("ends when the sign-in is refused, and the owner's next list closes it", async () => {
+        sinon.stub(getProjectRepository(), 'list').callsFake(async () => ({ rows: [stored], total: 1 }));
+        const list = () => ProjectKnowledgeBaseService.reconcileOwnedOnce(appConfig, HEADERS, ORG_ID, OWNER_ID);
+        stored = project();
+        await list();
+        (Project.findOne as unknown as sinon.SinonStub).resetHistory();
+        await leaveOpen();
+        refuseRemovals(401, 1);
+        await pass(24 * 60 * 60_000);
+        expect([...teams]).to.deep.equal([ALL]);
+        expect(waiting().size).to.equal(0);
+        await list();
+        expect([...teams]).to.deep.equal([]);
+      });
+
+      it('has a limit on how many projects wait', async () => {
+        for (let i = 0; i < 1_000; i++) waiting().set(`other-${i}`, undefined);
+        await leaveOpen();
+        expect(waiting().size).to.equal(1_000);
+        expect(waiting().has(PROJECT_ID)).to.equal(false);
+      });
+
+      it('closes the files to a removed member later', async () => {
+        stored = project({ userId: 'restored' });
+        users.set('viewer', 'READER').set('restored', 'OWNER');
+        refuseRemovals(503, 1);
+        await expectRejection(
+          ProjectKnowledgeBaseService.closeToRemovedMember(appConfig, HEADERS, stored, OWNER_ID, 'viewer', 'user'),
+          ServiceUnavailableError,
+        );
+        await pass(5_000);
+        expect(users.has('viewer')).to.equal(false);
+      });
+
+      it('closes the files later when that fails while a file is added', async () => {
+        teams.add(ALL);
+        refuseRemovals(503, 1);
+        exec.withArgs(`${KB_URL}/${KB}`, HttpMethod.GET).resolves(respond(200, { id: KB, userRole: 'OWNER' }));
+        expect(await ProjectKnowledgeBaseService.ensureLinkedKb(appConfig, HEADERS, ORG_ID, PROJECT_ID)).to.equal(KB);
+        expect([...teams]).to.deep.equal([ALL]);
+        await pass(5_000);
+        expect([...teams]).to.deep.equal([]);
+      });
     });
 
     describe('reconcileOwnedOnce', () => {

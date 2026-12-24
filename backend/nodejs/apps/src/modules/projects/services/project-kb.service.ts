@@ -255,6 +255,7 @@ export class ProjectKnowledgeBaseService {
             project,
             'all',
             callerUserId,
+            // The file goes in all the same; the failure is logged and tried again there.
           ).catch(() => undefined);
         }
         return previousKbId;
@@ -393,6 +394,9 @@ export class ProjectKnowledgeBaseService {
    * away is not given again by a call that has nothing to do with it: the
    * organization's only when its sharing is saved, and nothing at all in the
    * background or after a removal.
+   *
+   * When it fails, what the project doesn't give is taken away in the
+   * background, see `closeLater`.
    */
   static async syncMemberPermissions(
     appConfig: AppConfig,
@@ -400,6 +404,31 @@ export class ProjectKnowledgeBaseService {
     project: ProjectDto,
     gives: 'all' | 'members' | 'nothing' = 'all',
     callerUserId: string = project.userId,
+  ): Promise<void> {
+    const owners = new Set([project.userId]);
+    try {
+      await this.bringAccessUpToDate(
+        appConfig,
+        headers,
+        project,
+        gives,
+        callerUserId,
+        owners,
+      );
+    } catch (error) {
+      this.closeLater(appConfig, headers, project, callerUserId, owners, error);
+      throw error;
+    }
+  }
+
+  /** `syncMemberPermissions` once. Adds the owners the stored project had meanwhile to `owners`. */
+  private static async bringAccessUpToDate(
+    appConfig: AppConfig,
+    headers: Record<string, string>,
+    project: ProjectDto,
+    gives: 'all' | 'members' | 'nothing',
+    callerUserId: string,
+    owners: Set<string>,
   ): Promise<void> {
     let kbId: string | undefined;
     const taken = { users: 0, teams: 0, lowered: 0 };
@@ -438,6 +467,7 @@ export class ProjectKnowledgeBaseService {
         // Deleted, none yet, or another one since: nothing here is its own.
         if (!stored || !linked || (kbId && linked !== kbId)) return;
         kbId = linked;
+        owners.add(stored.userId);
         const has = await this.listGrants(appConfig, headers, linked);
 
         const { editorUserIds, viewerUserIds, teamIds } =
@@ -632,6 +662,96 @@ export class ProjectKnowledgeBaseService {
     }
   }
 
+  /** The pauses before each repeat of `closeLater`. */
+  private static readonly CLOSE_PAUSES_MS = [
+    5_000,
+    30_000,
+    2 * 60_000,
+    10 * 60_000,
+    30 * 60_000,
+    ...Array<number>(6).fill(60 * 60_000),
+  ];
+
+  /** How many projects may wait for a repeat at once. */
+  private static readonly MAX_WAITING_TO_CLOSE = 1_000;
+
+  /** The next repeat of each project whose access may be more than it gives. */
+  private static readonly waitingToClose = new Map<string, NodeJS.Timeout>();
+
+  /**
+   * After a failure that may have left more access than the project gives:
+   * takes it away in the background, with growing pauses, until one pass
+   * succeeds. It never gives any, so a project shared again meanwhile keeps
+   * its access.
+   *
+   * Only somebody with access to the collection may change it, and the
+   * connector service takes no service token there, so this has the caller's
+   * own sign-in and ends when that is refused. What is left then, and after a
+   * restart of this server, waits for the owner's next list of projects
+   * (`reconcileOwnedOnce`), or for them to open the project.
+   */
+  private static closeLater(
+    appConfig: AppConfig,
+    headers: Record<string, string>,
+    project: ProjectDto,
+    callerUserId: string,
+    owners: Set<string>,
+    error: unknown,
+    repeats = 0,
+  ): void {
+    for (const id of owners) {
+      this.reconciledOwners.delete(`${project.orgId}:${id}`);
+    }
+    const { cause } = error as { cause?: unknown };
+    const refused =
+      cause instanceof BaseError && [401, 403, 404].includes(cause.statusCode);
+    const pause = this.CLOSE_PAUSES_MS[repeats];
+    const waiting = this.waitingToClose.get(project._id);
+    if (
+      refused ||
+      pause === undefined ||
+      (!waiting && this.waitingToClose.size >= this.MAX_WAITING_TO_CLOSE)
+    ) {
+      logger.error(
+        "Access to project files is not tried again before the owner's next list of projects",
+        { projectId: project._id, repeats, refused },
+      );
+      return;
+    }
+    clearTimeout(waiting);
+    const timer = setTimeout(() => {
+      void this.bringAccessUpToDate(
+        appConfig,
+        headers,
+        project,
+        'nothing',
+        callerUserId,
+        owners,
+      )
+        .then(
+          () => undefined,
+          (again: unknown) => again,
+        )
+        .then((again) => {
+          // A later failure of the same project has its own repeat.
+          if (this.waitingToClose.get(project._id) !== timer) return;
+          this.waitingToClose.delete(project._id);
+          if (again === undefined) return;
+          this.closeLater(
+            appConfig,
+            headers,
+            project,
+            callerUserId,
+            owners,
+            again,
+            repeats + 1,
+          );
+        });
+    }, pause);
+    timer.unref();
+    this.waitingToClose.set(project._id, timer);
+  }
+
   /**
    * After a removal is stored, since a sync that was under way may have given
    * the access back. A caller who is not the project's owner, as they left or
@@ -652,8 +772,10 @@ export class ProjectKnowledgeBaseService {
       await this.syncMemberPermissions(appConfig, headers, project, 'nothing');
       return;
     }
+    const owners = new Set([project.userId]);
     try {
       const stored = await getProjectRepository().getLive(project._id);
+      if (stored) owners.add(stored.userId);
       const isMember = stored?.members.some(
         (m) =>
           (m.principalType === 'team') === (memberType === 'team') &&
@@ -672,7 +794,21 @@ export class ProjectKnowledgeBaseService {
       if (leaving) await this.revokeGrants(appConfig, headers, kbId, body);
       else await this.closeTo(appConfig, headers, kbId, body);
     } catch (error) {
-      throw filesNotUpToDate(project, error, undefined, [401, 403, 404]);
+      const failure = filesNotUpToDate(
+        project,
+        error,
+        undefined,
+        [401, 403, 404],
+      );
+      this.closeLater(
+        appConfig,
+        headers,
+        project,
+        callerUserId,
+        owners,
+        failure,
+      );
+      throw failure;
     }
   }
 
@@ -708,11 +844,13 @@ export class ProjectKnowledgeBaseService {
         for (const project of page.rows) {
           if (!project.linkedKnowledgeBaseId) continue;
           checked =
-            (await this.syncMemberPermissions(
+            (await this.bringAccessUpToDate(
               appConfig,
               headers,
               project,
               'nothing',
+              ownerId,
+              new Set(),
             ).then(
               () => true,
               () => false,
