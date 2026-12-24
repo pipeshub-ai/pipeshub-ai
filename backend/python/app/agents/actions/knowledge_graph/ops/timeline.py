@@ -112,9 +112,9 @@ from app.modules.agents.qna.chat_state import (
     remember_record_ids,
     remember_shown_results,
 )
-from app.modules.retrieval.degraded_notice import STORAGE_INCOMPLETE_MESSAGE
+from app.modules.retrieval.degraded_notice import STORAGE_INCOMPLETE_FLAG, STORAGE_INCOMPLETE_MESSAGE
 from app.modules.retrieval.entity_permissions import EntityAccessError
-from app.modules.retrieval.narrowing_chunks import lost_to_storage
+from app.modules.retrieval.narrowing_chunks import lost_to_storage, storage_outage
 from app.modules.retrieval.provenance import note_retrieved_by
 from app.modules.retrieval.source_diversity import plain_ranking
 from app.modules.retrieval.turn_filters import (
@@ -959,6 +959,11 @@ def _api_response(
         payload["omittedPassages"] = omitted
     if incomplete:
         payload["searchIncomplete"] = incomplete
+    if any(lost_to_storage(r) for r in responses):
+        payload[STORAGE_INCOMPLETE_FLAG] = True
+        if not search_results:
+            # Nothing readable in any period, and storage lost some of it: an outage, not "no results" (SEC-184).
+            return storage_outage(payload)
     return payload
 
 

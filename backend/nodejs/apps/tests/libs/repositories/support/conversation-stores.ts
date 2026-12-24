@@ -277,6 +277,7 @@ const CORE_SEAM_WRITE_DUTIES: Readonly<Record<string, SeamWriteDuty>> = {
   [`${MONGO}::deleteMessages`]: { emits: true },
   [`${MONGO}::saveAnswerClosures`]: { none: "the reader check's stored closures of answers: derived, not a message's text" },
   [`${MONGO}::createCitations`]: CITATIONS,
+  [`${MONGO}::fillCitationBlocks`]: CITATIONS,
   [`${MONGO}::deleteCitations`]: CITATIONS,
   [`${MONGO}::setMemoryOn`]: { emits: true },
   [`${MONGO}::setHarnessFields`]: RUN,
@@ -310,6 +311,7 @@ const CORE_SEAM_WRITE_DUTIES: Readonly<Record<string, SeamWriteDuty>> = {
   // PostgreSQL
   [`${R}answer-shares/pg.ts::writeAnswer`]: SHARE_ASK,
   [`${PG}::insertCitation`]: CITATIONS,
+  [`${PG}::fillCitationBlocks`]: CITATIONS,
   [`${PG}::takeChangeRevs`]: COUNTERS,
   [`${PG}::insertSession`]: { none: "a new session holds no row yet; the appends of its rows write their change rows" },
   [`${PG}::renameSession`]: TITLE,
