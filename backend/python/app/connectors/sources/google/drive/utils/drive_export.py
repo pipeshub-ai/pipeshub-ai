@@ -221,10 +221,6 @@ async def _stream_authorized_get(
     async with aiohttp.ClientSession(**aiohttp_tracing("google_drive"), timeout=timeout) as session:
         for _ in range(_MAX_REDIRECTS + 1):
             if not is_allowed_export_url(current):
-                logger.error(
-                    "Refusing Drive export URL for %s: host is not an allowed Google host",
-                    connector_name,
-                )
                 raise HTTPException(
                     status_code=HttpStatusCode.BAD_REQUEST.value,
                     detail="Refusing to fetch a Google Drive export from this host",

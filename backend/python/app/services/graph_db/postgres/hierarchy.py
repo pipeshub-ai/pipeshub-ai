@@ -549,7 +549,7 @@ class HierarchyMixin(PgBase):
                       AND NOT s.id = ANY($4::text[])""", org, connector_id, peids, keys, transaction=txn)
                 reparented = [{"record_id": r["record_id"], "record_group_id": r["gid"], "inherits": bool(r["inherits"]), "parent_external_id": r["peid"]}
                               for r in rows if r["gid"]]
-            refs = await deleted_record_taxonomy_refs(self, [r for r, _ in recs], self.logger)
+            refs = await deleted_record_taxonomy_refs(self, [r for r, _ in recs], self.logger, transaction=txn)
 
             async def go(tx: Tx) -> None:
                 if reparented:
@@ -582,7 +582,7 @@ class HierarchyMixin(PgBase):
         try:
             roots, recs = await self._inventory([record_id], None, [], None, include_trashed=False, live_only=True, transaction=txn)
             keys = [r["id"] for r, _ in recs]
-            refs = await deleted_record_taxonomy_refs(self, [r for r, _ in recs], self.logger)
+            refs = await deleted_record_taxonomy_refs(self, [r for r, _ in recs], self.logger, transaction=txn)
             await self._q(lambda tx: _remove_records(tx, org, keys), txn, write=True)
             if transaction is None:
                 await self.commit_transaction(txn)
@@ -860,7 +860,7 @@ class HubMixin(PgBase):
                              "origin": "COLLECTION" if kb else "CONNECTOR", "connector": a.get("type"), "connectorId": a["id"], "recordType": None, "recordGroupType": None,
                              "indexingStatus": None, "reason": None, "uploadedBy": None, "createdAt": _kh_date(a, "sourceCreatedAtTimestamp", "createdAtTimestamp"),
                              "updatedAt": _kh_date(a, "sourceLastModifiedTimestamp", "updatedAtTimestamp"), "sizeInBytes": None, "mimeType": None, "extension": None,
-                             "webUrl": f"/app/{a['id']}", "sharingStatus": "personal" if mine else "shared" if kb else a.get("scope") or "personal",
+                             "webUrl": f"/app/{a['id']}", "hideWeburl": None, "sharingStatus": "personal" if mine else "shared" if kb else a.get("scope") or "personal",
                              "isInternal": bool(a.get("isInternal")), "isPlaceholder": False,
                              "hasChildren": a["id"] in filled if kb else (a.get("type") is not None and not names_only), "userRole": None})
             return rows

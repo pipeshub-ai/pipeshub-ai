@@ -221,6 +221,63 @@ async def test_a_repo_without_a_recent_full_build_is_owed_one() -> None:
 
 
 
+class _Repos(FakeSyncPoints):
+    """Sync points plus the connectors, record groups and records ``request_missing_builds`` looks at."""
+
+    def __init__(self, apps: list[dict], groups: list[dict], statuses: dict[str, list[str]]) -> None:
+        super().__init__()
+        self.apps, self.groups, self.statuses = apps, groups, statuses
+
+    async def get_all_orgs(self, **_) -> list[dict]:
+        return [{"_key": "org-1"}]
+
+    async def get_nodes_by_filters(self, collection, filters, **kw) -> list[dict]:
+        assert filters["orgId"] == org_context.current_org_id()
+        if collection == CollectionNames.APPS.value:
+            return [a for a in self.apps if a["orgId"] == filters["orgId"]]
+        return await super().get_nodes_by_filters(collection, filters, **kw)
+
+    async def get_nodes_by_field_in(self, collection, field_name, field_values, **_) -> list[dict]:
+        assert (collection, field_name) == (CollectionNames.RECORD_GROUPS.value, "connectorId")
+        return [g for g in self.groups if g["connectorId"] in field_values]
+
+    async def count_nodes_by_filters(self, collection, filters, in_filters) -> int:
+        assert (collection, filters["orgId"]) == (CollectionNames.RECORDS.value, "org-1")
+        return sum(s in in_filters["indexingStatus"] for s in self.statuses.get(filters["recordGroupId"], []))
+
+    async def has_nodes_by_filters(self, collection, filters, in_filters) -> bool:
+        return bool(await self.count_nodes_by_filters(collection, filters, in_filters))
+
+
+def _group(key: str, connector_id: str = "c-1", org_id: str = "org-1", kind: str = "code-repository") -> dict:
+    return {"_key": key, "orgId": org_id, "connectorId": connector_id, "externalGroupId": f"{key}-{kind}"}
+
+
+@pytest.mark.asyncio
+async def test_an_indexed_repo_without_a_build_state_is_owed_one_once() -> None:
+    done = ["COMPLETED", "FAILED"]
+    graph = _Repos(
+        apps=[{"_key": "c-1", "orgId": "org-1", "type": "Local Repository"},
+              {"_key": "c-gone", "orgId": "org-1", "type": "GitLab", "status": "DELETING"},
+              {"_key": "c-chat", "orgId": "org-1", "type": "Slack"}],
+        groups=[_group("lost"), _group("built"), _group("indexing"), _group("empty"), _group("issues", kind="work-items"),
+                _group("other-org", org_id="org-2"), _group("leaving", "c-gone"), _group("channel", "c-chat")],
+        statuses={**dict.fromkeys(["lost", "built", "issues", "other-org", "leaving", "channel"], done),
+                  "indexing": ["COMPLETED", "QUEUED"]},
+    )
+    graph.points[sync_point_key_for("built")] = {
+        "syncPointKey": sync_point_key_for("built"), "orgId": "org-1", "connectorId": "c-1",
+        "syncDataPointType": "codeEdgeBuild", "lastEdgeBuildAt": 5}
+
+    assert await edge_build_reconciler.request_missing_builds(graph, MagicMock(), now_ms=STALE_MS) == 1
+    assert set(graph.points) == {sync_point_key_for("built"), sync_point_key_for("lost")}
+    assert await edge_build_reconciler.request_missing_builds(graph, MagicMock(), now_ms=STALE_MS) == 0
+
+    service = _event_service()
+    await edge_build_reconciler.reconcile_once(graph, service, MagicMock(), now_ms=NOW_MS)
+    service.start_build.assert_awaited_once_with("org-1", "c-1", "lost")
+
+
 @pytest.mark.asyncio
 async def test_the_sweep_loop_survives_a_failed_sweep_and_stops_when_cancelled(monkeypatch, caplog) -> None:
     """reconcile_forever: a jittered first delay, a failing sweep logged not fatal, then
@@ -238,12 +295,14 @@ async def test_the_sweep_loop_survives_a_failed_sweep_and_stops_when_cancelled(m
     monkeypatch.setattr(edge_build_reconciler.asyncio, "sleep", fake_sleep)
     monkeypatch.setattr(edge_build_reconciler, "reconcile_once", sweeps)
     monkeypatch.setattr(edge_build_reconciler, "request_due_full_rebuilds", AsyncMock(return_value=0))
+    missing = AsyncMock(return_value=0)
+    monkeypatch.setattr(edge_build_reconciler, "request_missing_builds", missing)
     log = logging.getLogger("edge-reconcile-test")
 
     with caplog.at_level(logging.WARNING, logger=log.name), pytest.raises(asyncio.CancelledError):
         await edge_build_reconciler.reconcile_forever(MagicMock(), MagicMock(), log, interval_s=100)
 
-    assert sweeps.await_count == 2
+    assert sweeps.await_count == missing.await_count == 2
     # Our own bug (a RuntimeError): one ERROR; a graph outage would be a WARNING.
     assert logged_line(caplog.records, logging.ERROR, "code_edge_reconcile.sweep_failed").error_class == "internal"
     assert_text_free(caplog.records)

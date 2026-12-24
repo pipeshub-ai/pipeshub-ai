@@ -89,10 +89,22 @@ const LOCAL_REPO_PUSH_PATH =
   /^\/api\/v1\/local-repos\/[^/]+\/(files|manifest)\/?$/i;
 // The license install route matches the same way.
 const LICENSE_INSTALL_PATH = /^\/api\/v1\/license\/?$/i;
+const AGENTS_LIST_PATH = /^\/api\/v1\/agents\/?$/i;
 
 // Field paths are built from the request's own keys, so only plain names are
 // repeated back; anything else (a key that is itself markup) is not echoed.
 const SAFE_FIELD_PATH = /^[A-Za-z0-9_.[\]-]{1,200}$/;
+
+// The two routes that ask a question in OpenAI's format. The router matches the same way.
+const OPENAI_CHAT_PATH =
+  /^\/api\/v1\/openai\/(chat\/completions|responses)\/?$/i;
+
+/**
+ * Everything this server answers itself. A GET for any other address loads a page of the web app (`app.ts`, the static
+ * files and the shell): no handler reads its query, and the page shows it only as text, so refusing it here would put
+ * a raw JSON error where a page belongs. A new route outside `/api` belongs in this list.
+ */
+const SERVER_PATH = /^\/(?:api|v1|mcp|slack|\.well-known|auth\.md)(?:\/|$)/i;
 
 const MCP_LOGO_PATH = /^\/api\/v1\/mcp-servers\/instances\/[^/]+\/logo$/;
 
@@ -164,13 +176,20 @@ interface QuestionField {
   holders: ReadonlyMap<object, readonly string[]>;
 }
 
-/** MCP tools with a free-text argument typed for chat or search, and its name.
- *  `pipeshub_grep`'s pattern is exact text to find, such as `List<String>`. */
-const MCP_QUESTION_TOOLS = new Map([
-  ['pipeshub_chat', 'query'],
-  ['pipeshub_search', 'query'],
-  ['pipeshub_search_entities', 'query'],
-  ['pipeshub_grep', 'pattern'],
+/** MCP tools with free-text arguments typed for chat or search, and their names.
+ *  `pipeshub_grep`'s pattern is exact text to find, such as `List<String>`. The
+ *  code tools take the same fields as their routes in SEARCH_QUESTION_ROUTES:
+ *  checked here, `<module>` in a traceback or `on_delete=` in Django code was
+ *  refused on /mcp before the exempt route was ever called. */
+const MCP_QUESTION_TOOLS = new Map<string, readonly string[]>([
+  ['pipeshub_chat', ['query']],
+  ['pipeshub_search', ['query']],
+  ['pipeshub_search_entities', ['query']],
+  ['pipeshub_grep', ['pattern']],
+  ['pipeshub_code_search', ['pattern', 'path']],
+  ['pipeshub_code_semantic_search', ['query']],
+  ['pipeshub_code_read', ['qualified_name', 'file_path']],
+  ['pipeshub_code_outline', ['file_path']],
 ]);
 
 /**
@@ -299,12 +318,9 @@ function findQuestionField(req: Request): QuestionField | undefined {
       );
       return holders.size > 0 ? { holders } : undefined;
     }
-    if (!MCP_QUESTION_TOOLS.has(params.name)) {
-      return undefined;
-    }
-    const field = MCP_QUESTION_TOOLS.get(params.name) as string;
-    return isPlainObject(args) && typeof args[field] === 'string'
-      ? { holders: new Map([[args, [field]]]) }
+    const fields = MCP_QUESTION_TOOLS.get(params.name);
+    return fields !== undefined && isPlainObject(args)
+      ? { holders: new Map([[args, fields]]) }
       : undefined;
   }
 
@@ -537,6 +553,21 @@ export const xssSanitizationMiddleware = (
       return;
     }
 
+    // The same free text as the conversation routes, which each of these calls with it: that route holds the length
+    // limit. Checked here, code in a message was refused, and `5 > 3` reached the model as `5 &gt; 3`.
+    if (req.method === 'POST' && OPENAI_CHAT_PATH.test(req.path)) {
+      next();
+      return;
+    }
+
+    if (
+      (req.method === 'GET' || req.method === 'HEAD') &&
+      !SERVER_PATH.test(req.path)
+    ) {
+      next();
+      return;
+    }
+
     // A pushed repository's files and manifest are source text (markup in it is not markup here: it is stored as a file and shown as text).
     // Python validates every path and checks each file's sha256. The repository's name is not exempt: it is sanitised like any other name.
     if (
@@ -617,13 +648,18 @@ export const xssSanitizationMiddleware = (
 
     // Validate query parameters
     if (req.query && typeof req.query === 'object' && !Array.isArray(req.query)) {
-      validateNoXSS(req.query, 'query');
+      // The agents list only compares `search` with names, descriptions and tags: `<b>` or `onboarding=2026`
+      // is a word that finds nothing, not a bad request.
+      const { search, ...others } = req.query;
+      const freeSearch =
+        search !== undefined && AGENTS_LIST_PATH.test(req.path);
+      const checked = freeSearch ? others : req.query;
+      validateNoXSS(checked, 'query');
       // After validation passes, sanitize to ensure clean data
-      req.query = sanitizeValue(
-        req.query,
-        undefined,
-        budget,
-      ) as typeof req.query;
+      req.query = {
+        ...(sanitizeValue(checked, undefined, budget) as typeof req.query),
+        ...(freeSearch && { search }),
+      };
     }
 
     // Validate route parameters

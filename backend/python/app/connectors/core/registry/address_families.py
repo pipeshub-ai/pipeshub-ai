@@ -55,6 +55,7 @@ NO_ADDRESS_FAMILY: frozenset[str] = frozenset(c.value for c in (
     Connectors.NOTION_PERSONAL,
     Connectors.KNOWLEDGE_BASE,
     Connectors.BOX,
+    Connectors.BOX_PERSONAL,
     Connectors.NEXTCLOUD,
     Connectors.DROPBOX,
     Connectors.DROPBOX_PERSONAL,

@@ -1,12 +1,14 @@
 /* eslint-disable @typescript-eslint/require-await -- This deterministic adapter implements the asynchronous store port without I/O. */
-import { MemoryEntry, newestFirst } from '../domain/memory';
+import { MemoryEntry, citingLimit, newestFirst } from '../domain/memory';
 import type { MemoryTombstone } from '../domain/memory-tombstones';
 import {
+  CitingPage,
   MemoryChange,
   MemoryEraser,
   MemoryFilter,
   MemoryStore,
   PendingRun,
+  PendingRunsOptions,
 } from '../ports/memory-store';
 
 const key = (orgId: string, memoryId: string): string =>
@@ -89,6 +91,25 @@ export class InMemoryMemoryStore implements MemoryStore, MemoryEraser {
     });
   }
 
+  async citing(
+    orgId: string,
+    recordId: string,
+    page: CitingPage,
+  ): Promise<MemoryEntry[]> {
+    return [...this.entries.values()]
+      .filter(
+        (entry) =>
+          entry.orgId === orgId &&
+          (page.after === undefined || entry.memoryId > page.after) &&
+          (entry.citations ?? []).some((c) => c.recordId === recordId),
+      )
+      .sort((a, b) =>
+        a.memoryId < b.memoryId ? -1 : a.memoryId > b.memoryId ? 1 : 0,
+      )
+      .slice(0, citingLimit(page.limit))
+      .map(copy);
+  }
+
   async list(orgId: string, filter: MemoryFilter): Promise<MemoryEntry[]> {
     return [...this.entries.values()]
       .filter(
@@ -153,13 +174,27 @@ export class InMemoryMemoryStore implements MemoryStore, MemoryEraser {
     );
   }
 
-  async pendingRuns(before: number, limit: number): Promise<PendingRun[]> {
+  async pendingRuns(
+    before: number,
+    limit: number,
+    options: PendingRunsOptions = {},
+  ): Promise<PendingRun[]> {
+    const skip = new Set(options.skipOrgs ?? []);
+    const skipRuns = new Set(
+      (options.skipRuns ?? []).map((run) => key(run.orgId, run.runId)),
+    );
+    const skipOwners = new Set(
+      (options.skipOwners ?? []).map((who) => key(who.orgId, who.ownerId)),
+    );
     const first = new Map<string, { run: PendingRun; createdAt: number }>();
     for (const entry of this.entries.values()) {
       if (
         entry.status !== 'pending' ||
         entry.runId === null ||
-        entry.createdAt >= before
+        entry.createdAt >= before ||
+        skip.has(entry.orgId) ||
+        skipRuns.has(key(entry.orgId, entry.runId)) ||
+        skipOwners.has(key(entry.orgId, entry.ownerId))
       ) {
         continue;
       }
@@ -172,6 +207,7 @@ export class InMemoryMemoryStore implements MemoryStore, MemoryEraser {
         });
       }
     }
+    const perOrg = new Map<string, number>();
     return [...first.values()]
       .sort((a, b) =>
         a.createdAt !== b.createdAt
@@ -180,6 +216,12 @@ export class InMemoryMemoryStore implements MemoryStore, MemoryEraser {
               `${b.run.orgId}\u0000${b.run.runId}`,
             ),
       )
+      .filter(({ run }) => {
+        if (options.perOrg === undefined) return true;
+        const taken = perOrg.get(run.orgId) ?? 0;
+        perOrg.set(run.orgId, taken + 1);
+        return taken < (options.perOrg ?? 0);
+      })
       .slice(0, limit)
       .map(({ run }) => run);
   }

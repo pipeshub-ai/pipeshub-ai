@@ -22,16 +22,34 @@ SECURITY DEFINER is looked for in function definitions):
 Pure-Python revisions (no .sql) are not parsed by these rules. ``lint_revision`` reads every unreleased revision's .py for its index rules:
 a blocking index build on a table the revision does not create, and a DROP INDEX or any SQL not constant text without ``min_code_epoch``.
 Not covered: PG18-only syntax (guard with kernel.pg_major()).
+
+Portable subset (``portable_ratchet``, every .sql and every revision's upgrade() SQL, DO and function bodies included): what a managed
+PostgreSQL without a superuser refuses (ALTER SYSTEM, LOAD, tablespaces, COPY with a server file or PROGRAM, LEAKPROOF, event triggers,
+untrusted languages, SUPERUSER/REPLICATION roles, superuser-only settings, privileges ON PARAMETER, CREATE EXTENSION other than
+``IF NOT EXISTS`` of ``REVISION_EXTENSIONS``), what breaks behind a transaction pooler (session advisory locks), turning the runner's
+lock_timeout or statement_timeout off, Squawk's rules (less ``SQUAWK_EXCLUDED``), and SQL that a revision's .py (``downgrade()`` too)
+builds by formatting (``formatted-sql``: code scanners report it as injection). Findings already on main are counted in
+``<location root>/portable-baseline.json``; a file with more findings of a rule than its count fails, and ``--update-baseline`` only lowers it.
 """
 import ast
 import json
+import os
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
+from collections.abc import Callable
 from pathlib import Path
 
 from db.locations import version_locations
 
 _DOLLAR = re.compile(r"\$([A-Za-z_]*)\$")
+
+
+def _dollar_at(sql: str, i: int) -> re.Match | None:
+    """The dollar-quote tag that starts at ``sql[i]``, unless ``$`` there is part of an identifier (``foo$tag$`` is a name)."""
+    return None if i and (sql[i - 1].isalnum() or sql[i - 1] in "_$") else _DOLLAR.match(sql, i)
 
 
 def _string_end(sql: str, i: int) -> int:
@@ -67,7 +85,7 @@ def statements(sql: str) -> list[str]:
             j = _string_end(sql, i)
             buf.append(sql[i:j])
             i = j
-        elif c == "$" and (m := _DOLLAR.match(sql, i)):
+        elif c == "$" and (m := _dollar_at(sql, i)):
             end = sql.find(m.group(0), m.end())
             end = n if end < 0 else end + len(m.group(0))
             buf.append(sql[i:end])
@@ -84,7 +102,7 @@ def statements(sql: str) -> list[str]:
 
 
 def _strip_bodies(stmt: str) -> str:
-    return re.sub(r"\$([A-Za-z_]*)\$.*?\$\1\$", "$$", stmt, flags=re.S)
+    return re.sub(r"(?<![\w$])\$([A-Za-z_]*)\$.*?\$\1\$", "$$", stmt, flags=re.S)
 
 
 def _strip_literals(stmt: str) -> str:
@@ -344,7 +362,7 @@ def _mask(stmt: str) -> tuple[str, list[str]]:
         if c == "'":
             out.append("''")
             i = _string_end(stmt, i)
-        elif c == "$" and (m := _DOLLAR.match(stmt, i)):
+        elif c == "$" and (m := _dollar_at(stmt, i)):
             end = stmt.find(m.group(0), m.end())
             end = n if end < 0 else end
             bodies.append(stmt[m.end():end])
@@ -557,6 +575,13 @@ def _online_indexes(text: str) -> set[tuple[str, str]]:
     return {(_key(e["table"]), e["name"]) for e in entries if e.get("table") and e.get("name")}
 
 
+def _shipped(py_text: str, released: dict[str, int]) -> bool:
+    """A revision a release shipped (epoch up to ``released``), or one without a readable ``<branch>_<epoch>`` id: neither is read."""
+    rev = _module_assign(py_text, "revision")
+    branch, _, epoch = rev.value.rpartition("_") if isinstance(rev, ast.Constant) and isinstance(rev.value, str) else ("", "", "")
+    return not epoch.isdigit() or int(epoch) <= released.get(branch, 0)
+
+
 def lint_revision(py: Path, released: dict[str, int]) -> list[str]:
     """Index rules for a revision's .py, with or without a .sql. A revision a release shipped (epoch up to ``released``) is not read:
     it cannot change, and a database that ran it keeps what it built.
@@ -567,10 +592,9 @@ def lint_revision(py: Path, released: dict[str, int]) -> list[str]:
         ``%``, ``.format``, a call, a name other than a module constant): a drop inside the upgrade's transaction keeps every reader of the
         table waiting until the commit, and SQL built at run time may be one."""
     text = py.read_text(encoding="utf-8")
-    rev = _module_assign(text, "revision")
-    branch, _, epoch = rev.value.rpartition("_") if isinstance(rev, ast.Constant) and isinstance(rev.value, str) else ("", "", "")
-    if not epoch.isdigit() or int(epoch) <= released.get(branch, 0):
+    if _shipped(text, released):
         return []
+    epoch = _module_assign(text, "revision").value.rpartition("_")[2]
     sql_file = py.with_suffix(".sql")
     runtime: list[str] = []
     const_sql, _ = _upgrade_sql(text, runtime)
@@ -623,7 +647,248 @@ def retiring_violations() -> list[str]:
             if _module_assign(t := f.read_text(encoding="utf-8"), "ONLINE_DROPS") is not None and not _marked(t)]
 
 
+# ---- Portable subset: what every managed PostgreSQL (CloudNativePG, Aurora/RDS, Cloud SQL, AlloyDB, Azure Flexible Server) runs ----
+# None of them gives a superuser, and Cloud SQL and AlloyDB let only their administrator role run CREATE EXTENSION. So a revision names
+# an extension only with IF NOT EXISTS (a no-op where the administrator installed it), and only one that every one of them offers.
+REVISION_EXTENSIONS = frozenset({"vector", "pg_trgm", "btree_gin"})
+# pg_settings.context = 'superuser' on PostgreSQL 17 and 18; tests/test_managed_admin.py fails when the server lists one that is missing here.
+SUPERUSER_SETTINGS = frozenset("""
+    allow_in_place_tablespaces allow_system_table_mods backtrace_functions commit_delay composite_type_mismatch compute_query_id deadlock_timeout
+    debug_discard_caches dynamic_library_path event_triggers extension_control_path extension_destdir ignore_checksum_failure jit_dump_bitcode
+    lc_messages lo_compat_privileges log_duration log_error_verbosity log_executor_stats log_lock_failures log_lock_waits log_min_duration_sample
+    log_min_duration_statement log_min_error_statement log_min_messages log_parameter_max_length log_parser_stats log_planner_stats
+    log_replication_commands log_statement log_statement_sample_rate log_statement_stats log_temp_files log_transaction_sample_rate max_stack_depth
+    output_plugin_libraries session_preload_libraries session_replication_role temp_file_limit track_activities track_cost_delay_timing track_counts
+    track_functions track_io_timing track_wal_io_timing update_process_title wal_compression wal_consistency_checking wal_init_zero wal_recycle
+    zero_damaged_pages""".split())
+_SUPERUSER_PREFIXES = ("auto_explain.", "pg_stat_statements.")      # the settings of these libraries are superuser-only too
+# rule: (pattern, message). Statement rules match the start of a statement (top level, or inside a DO or routine body); the others match
+# anywhere in it (a function's body runs through the pooler, so each of its statements is checked as well). Comments, string data and
+# dollar-quoted strings that are not a DO or routine body are never searched; quoted identifiers are read as names.
+_PORTABLE_STATEMENT = {
+    "portable-alter-system": (r"ALTER SYSTEM\b", "ALTER SYSTEM (managed services set server parameters through their own API)"),
+    "portable-load": (r"LOAD\b", "LOAD of a library (superuser-only)"),
+    "portable-server-file": (r"COPY\b.*\b(?:FROM|TO) (?:PROGRAM\b|'')", "COPY from or to a server file or PROGRAM (superuser-only)"),
+    "portable-event-trigger": (r"CREATE (?:OR REPLACE )?EVENT TRIGGER\b", "event trigger (superuser-only)"),
+    "portable-superuser-role": (r"(?:CREATE|ALTER) (?:ROLE|USER|GROUP)\b.*\b(?:SUPERUSER|REPLICATION)\b", "role with SUPERUSER or REPLICATION"),
+    "portable-language": (r"CREATE (?:OR REPLACE )?(?:TRUSTED )?(?:PROCEDURAL )?LANGUAGE\b", "CREATE LANGUAGE (superuser-only)"),
+}
+_PORTABLE_ANYWHERE = {
+    "portable-tablespace": (r"\bTABLESPACE\b", "tablespace (managed services have none to offer; Azure refuses them)"),
+    "portable-leakproof": (r"(?<!\bNOT )\bLEAKPROOF\b", "LEAKPROOF (superuser-only)"),
+    "portable-untrusted-language": (r"\bLANGUAGE\s+\"?(?:c|internal|plpython3u|plperlu|pltclu)\b\"?", "function in an untrusted language (superuser-only)"),
+    "portable-parameter-privilege": (r"\bON\s+PARAMETER\b", "GRANT/REVOKE ON PARAMETER (managed services keep server parameters)"),
+    "portable-session-advisory-lock": (r"\bpg_(?:try_)?advisory_(?:lock|unlock)(?:_shared|_all)?\s*\(",
+                                       "session advisory lock (a pooler hands the session to others; use pg_advisory_xact_lock)"),
+    "portable-timeout-off": (r"\bSET\s+(?:SESSION\s+|LOCAL\s+)?(?:lock|statement)_timeout\s*(?:=|TO)\s*'?0+(?:us|ms|s|min|h|d)?'?(?![\w.])"
+                             r"|\bset_config\s*\(\s*'(?:lock|statement)_timeout'\s*,\s*'0+(?:us|ms|s|min|h|d)?'",
+                             "turns off lock_timeout or statement_timeout (db.migrate sets both so DDL never queues behind a long query)"),
+}
+
+
+def _portable_text(stmt: str, *, values: bool) -> str:
+    """``stmt`` as the portable rules read it: comments dropped, each quoted string ``''`` (with ``values``, a string that is one word,
+    such as ``'0'`` or ``'lock_timeout'``, keeps its text: a setting's name or value, never a statement), each dollar-quoted string ``$$``
+    (a DO or routine body, and what a dynamic EXECUTE is given, are read as statements of their own: _portable_units), quoted identifiers unquoted, whitespace one space."""
+    out, i, n = [], 0, len(stmt)
+    while i < n:
+        c = stmt[i]
+        if stmt.startswith("--", i):
+            i = n if (j := stmt.find("\n", i)) < 0 else j
+        elif stmt.startswith("/*", i):
+            i = n if (j := stmt.find("*/", i + 2)) < 0 else j + 2
+            out.append(" ")
+        elif c == "'":
+            j = _string_end(stmt, i)
+            out.append(stmt[i:j] if values and re.fullmatch(r"'[\w.]*'", stmt[i:j]) else "''")
+            i = j
+        elif c == '"':
+            j = stmt.find('"', i + 1)
+            while j >= 0 and stmt[j + 1:j + 2] == '"':
+                j = stmt.find('"', j + 2)
+            out.append(stmt[i + 1:j if j >= 0 else n].replace('""', '"'))
+            i = n if j < 0 else j + 1
+        elif c == "$" and (m := _dollar_at(stmt, i)):
+            i = n if (j := stmt.find(m.group(0), m.end())) < 0 else j + len(m.group(0))
+            out.append("$$")
+        else:
+            out.append(c)
+            i += 1
+    return re.sub(r"\s+", " ", "".join(out)).strip()
+
+
+_QUOTED = re.compile(r"(?<![\w$])[Ee]'((?:[^'\\]|\\.|'')*)'|'((?:[^']|'')*)'", re.S)
+_DYNAMIC = re.compile(r"\bEXECUTE\b(?!\s+(?:ON|FUNCTION|PROCEDURE)\b)", re.I)     # not GRANT EXECUTE ON, nor a trigger's EXECUTE FUNCTION
+
+
+def _string_texts(stmt: str) -> list[str]:
+    """The text of every dollar-quoted and quoted string of ``stmt``."""
+    return _mask(stmt)[1] + [(a or b).replace("''", "'") for a, b in _QUOTED.findall(_strip_bodies(stmt))]
+
+
+def _portable_units(stmt: str) -> list[str]:
+    """The statement and, nested, every statement of its DO or routine body, both as written (control expressions such as an IF's
+    condition or a FOR's query included) and without its control words (for the statement rules). A body that is not exactly one
+    dollar-quoted string (a quoted one, or more than one candidate: _code_body) is read from every string of the statement, and so are
+    the strings of a dynamic EXECUTE: nothing they may run goes unchecked."""
+    is_code, body = _code_body(stmt)
+    if is_code and body:
+        texts = [body]
+    elif is_code or _DYNAMIC.search(_mask(stmt)[0]):
+        texts = _string_texts(stmt)
+    else:
+        return [stmt]
+    return [stmt, *(u for x in texts for q in {*_body_statements(x), *statements(x)} for u in _portable_units(q))]
+
+
+def _portable_statement(raw: str) -> dict[str, str]:
+    """{rule: message} for one top-level statement of a revision."""
+    units = _portable_units(raw)
+    heads = [_portable_text(u, values=False) for u in units]
+    valued = [_portable_text(u, values=True) for u in units]
+    found = {rule: msg for rule, (rx, msg) in _PORTABLE_STATEMENT.items() if any(re.match(rx, h, re.I) for h in heads)}
+    found |= {rule: msg for rule, (rx, msg) in _PORTABLE_ANYWHERE.items()
+              if any(re.search(rx, x, re.I) for x in (valued if rule == "portable-timeout-off" else heads))}
+    for h in heads:
+        m = re.match(r"CREATE EXTENSION (IF NOT EXISTS )?([\w-]+)", h, re.I)
+        if m and not (m.group(1) and m.group(2).lower() in REVISION_EXTENSIONS):
+            found["portable-extension"] = (f"CREATE EXTENSION {m.group(2)}: only {', '.join(sorted(REVISION_EXTENSIONS))}, with IF NOT EXISTS "
+                                           "(every managed service offers these; Cloud SQL and AlloyDB let only their administrator create one)")
+    names = [m.group(1) for v in valued for m in re.finditer(r"\b(?:SET (?:SESSION |LOCAL )?|RESET )([a-z_][\w.]*) ?(?:=|\bTO\b|$)", v, re.I)]
+    names += [n for v in valued for n in re.findall(r"\bset_config ?\( ?'([\w.]+)'", v, re.I)]
+    if bad := sorted({n.lower() for n in names if n.lower() in SUPERUSER_SETTINGS or n.lower().startswith(_SUPERUSER_PREFIXES)}):
+        found["portable-superuser-setting"] = f"sets superuser-only {', '.join(bad)}"
+    return found
+
+
+def revision_sql(path: Path) -> str:
+    """The SQL a revision file runs: a .sql file's text, or the constant SQL of a .py revision's upgrade() (as lint_file reads it)."""
+    text = path.read_text(encoding="utf-8")
+    return text if path.suffix == ".sql" else ";\n".join(_upgrade_sql(text)[0])
+
+
+def portable_findings(sql: str) -> list[tuple[str, str]]:
+    """(rule, message) per statement outside the portable subset, one per rule and statement."""
+    return [(rule, f"{msg}: {re.sub(r'\s+', ' ', s)[:60]!r}") for s in statements(sql) for rule, msg in _portable_statement(s).items()]
+
+
+def _literal(node: ast.expr) -> bool:
+    return (isinstance(node, ast.Constant) and isinstance(node.value, str)) or (
+        isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add) and _literal(node.left) and _literal(node.right))
+
+
+def _formatted(node: ast.expr, module: dict[str, ast.expr], seen: frozenset[str] = frozenset()) -> bool:
+    if isinstance(node, ast.JoinedStr):
+        return any(isinstance(v, ast.FormattedValue) for v in node.values)
+    if isinstance(node, ast.BinOp):
+        return isinstance(node.op, ast.Mod) or (isinstance(node.op, ast.Add) and not _literal(node))
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "format":
+        return True
+    if isinstance(node, ast.Name) and node.id in module and node.id not in seen:
+        return _formatted(module[node.id], module, seen | {node.id})
+    return False
+
+
+def formatted_sql(py_text: str) -> list[tuple[str, str]]:
+    """("formatted-sql", message) for each SQL argument of an execute / exec_driver_sql / text call anywhere in a revision (``downgrade()``
+    too) that is built by formatting: an f-string with a placeholder, ``%``, ``.format``, ``+`` with anything but literals, or a module name
+    bound to one. Code scanners (Semgrep's formatted-sql-query and sqlalchemy-execute-raw-query) report each as possible SQL injection
+    whatever the values are, so a revision writes its statements out in full. A call or a name bound in a function is not followed.
+    The ratchet reads it for revisions no release has shipped only: a shipped one cannot change."""
+    tree = ast.parse(py_text)
+    module = {n.targets[0].id: n.value for n in tree.body if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name)}
+    seen: set[int] = set()
+    found = []
+    for call in (n for n in ast.walk(tree) if isinstance(n, ast.Call) and _call_name(n.func) in _EXEC_CALLS):
+        arg = _sql_arg(call)
+        if arg is call or id(arg) in seen:
+            continue
+        seen.add(id(arg))
+        if _formatted(arg, module):
+            found.append(("formatted-sql", f"line {arg.lineno}: SQL built by formatting, write the statement out: {ast.unparse(arg)[:60]!r}"))
+    return found
+
+
+# Squawk (https://squawkhq.com) checks the expand/contract rules. The rules left out are enforced here more precisely, or by the runner:
+SQUAWK_VERSION = "2.76.0"          # requirements-test.lock pins the same (tests/test_unit.py)
+SQUAWK_EXCLUDED = {
+    "require-lock-timeout": "db.migrate sets lock_timeout on every migration session (env.py), and portable-timeout-off refuses turning it off",
+    "require-statement-timeout": "db.migrate sets statement_timeout on every migration session (env.py)",
+    "require-concurrent-index-creation": "an index on a table the revision did not create goes through lib.ddl.ensure_index / ONLINE_INDEXES (lint_file, lint_revision)",
+    "require-concurrent-index-deletion": "a DROP INDEX needs min_code_epoch, and ONLINE_DROPS drops it after the commit (lint_file, retiring_violations)",
+    "prefer-robust-stmts": "an upgrade is one transaction: a failed revision leaves nothing half done to re-run",
+}
+BASELINE = "portable-baseline.json"
+
+
+def _squawk() -> str:
+    exe = shutil.which("squawk", path=os.pathsep.join([str(Path(sys.executable).parent), os.environ.get("PATH", "")]))
+    if not exe:
+        raise SystemExit("db.lint: squawk is not installed (pip install --require-hashes --no-deps -r backend/db/requirements-test.lock)")
+    version = subprocess.run([exe, "--version"], capture_output=True, text=True, check=True).stdout.split()[-1]
+    if version != SQUAWK_VERSION:
+        raise SystemExit(f"db.lint: squawk {version} is installed, the baseline is for {SQUAWK_VERSION}")
+    return exe
+
+
+def squawk_findings(sql_by_file: dict[Path, str]) -> list[tuple[Path, str, str]]:
+    """(file, rule, message) for each Squawk finding, with the SQL of each file as ``revision_sql`` gives it."""
+    if not sql_by_file:
+        return []
+    with tempfile.TemporaryDirectory() as tmp:
+        names = {}
+        for i, (f, sql) in enumerate(sql_by_file.items()):
+            names[str(p := Path(tmp) / f"{i}.sql")] = f
+            p.write_text(sql, encoding="utf-8")
+        r = subprocess.run([_squawk(), "--reporter", "json", "--pg-version", "17.0", "--assume-in-transaction",
+                            "--exclude", ",".join(SQUAWK_EXCLUDED), *names], capture_output=True, text=True)
+        if r.returncode not in (0, 1) or not r.stdout.strip():
+            raise SystemExit(f"db.lint: squawk failed ({r.returncode}): {r.stderr[:2000]}")
+        return [(names[x["file"]], x["rule_name"], f"line {x['line'] + 1}: {x['message']}") for x in json.loads(r.stdout)]
+
+
+def _baseline_root(path: Path) -> Path | None:
+    """The directory whose ``portable-baseline.json`` holds this file's findings: the parent of its module location."""
+    for loc in map(Path, version_locations()):
+        if loc.resolve() in path.resolve().parents:
+            return loc.resolve().parent
+    return None
+
+
+def portable_ratchet(files: list[Path], *, update: bool = False, root_of: Callable[[Path], Path | None] | None = None) -> list[str]:
+    """The portable-subset rules, Squawk and ``formatted_sql`` over ``files`` (.sql, and .py revisions), against the baseline of each file's location root
+    (``<root>/portable-baseline.json``: {file relative to the root: {rule: count}}). More findings of a rule in a file than its baseline fails;
+    ``update`` (a run over every file) writes the counts found, and never raises one. ``root_of(file)`` gives the root (``_baseline_root``)."""
+    root_of = root_of or _baseline_root
+    roots = {f: (r.resolve() if (r := root_of(f)) else None) for f in files}
+    keys = {f: str(f.resolve().relative_to(r)) if r else str(f) for f, r in roots.items()}
+    sql = {f: s for f in files if (s := revision_sql(f)).strip()}
+    counts: dict = {}
+    found = [(f, rule, msg) for f, s in sql.items() for rule, msg in portable_findings(s)] + squawk_findings(sql)
+    released = _released()
+    found += [(f, rule, msg) for f in files if f.suffix == ".py" and not _shipped(text := f.read_text(encoding="utf-8"), released)
+              for rule, msg in formatted_sql(text)]
+    for f, rule, msg in found:
+        counts.setdefault(roots[f], {}).setdefault(keys[f], {}).setdefault(rule, []).append(msg)
+    bad = []
+    for root in set(roots.values()):
+        base_file = root / BASELINE if root else None
+        base = json.loads(base_file.read_text(encoding="utf-8")) if base_file and base_file.is_file() else {}
+        scope = {k for f, k in keys.items() if roots[f] == root}
+        now = {k: {r: len(m) for r, m in sorted(v.items())} for k, v in sorted(counts.get(root, {}).items())}
+        bad += [f"{k}: {r}: {n} found, baseline {base.get(k, {}).get(r, 0)}: " + "; ".join(counts[root][k][r])
+                for k, rules in now.items() for r, n in rules.items() if n > base.get(k, {}).get(r, 0)]
+        if base_file and update and not bad and now != base:
+            base_file.write_text(json.dumps(now, indent=1) + "\n", encoding="utf-8")
+            print(f"{base_file}: written ({sum(map(sum, (v.values() for v in now.values())))} findings)")
+        elif any(now.get(k, {}).get(r, 0) < n for k, v in base.items() if k in scope for r, n in v.items()):
+            print(f"{base_file}: fewer findings than the baseline: lower it with python -m db.lint --update-baseline")
+    return bad
+
+
 def main(argv: list[str]) -> int:
+    update = "--update-baseline" in argv
+    argv = [a for a in argv if a != "--update-baseline"]
     files = [Path(a) for a in argv] or sorted(f for d in version_locations() for g in ("*.sql", "vetted/*.sql") for f in Path(d).glob(g))
     sql_files = [f for f in files if f.suffix != ".py"]
     sql_files += [s for f in files if f.suffix == ".py" and (s := f.with_suffix(".sql")).is_file() and s not in sql_files]   # its upgrade()'s constant SQL
@@ -635,6 +900,10 @@ def main(argv: list[str]) -> int:
         bad += retiring_violations()
         from db.lib import vetted
         bad += vetted.callers_violations(vetted.load_all(vetted.manifest_files()), Path(__file__).resolve().parents[1])
+    if update and argv:
+        print("db.lint: --update-baseline reads every revision; give no files")
+        return 2
+    bad += portable_ratchet(sorted({*sql_files, *revisions}), update=update)
     print("\n".join(bad) or "migration lint: OK")
     return 1 if bad else 0
 

@@ -153,7 +153,7 @@ class ArtifactEraser:
             collection, _, key = to.partition("/")
             if edge.get("role") != "OWNER" or collection != CollectionNames.RECORDS.value or not key:
                 continue
-            record = await self._graph.get_document(key, CollectionNames.RECORDS.value)
+            record = await self._graph.get_document(key, CollectionNames.RECORDS.value, raise_on_error=True)
             if record is not None and record.get("recordType") == RecordType.ARTIFACT.value:
                 owned.append(key)
                 if len(owned) > self._page:
@@ -211,7 +211,10 @@ class ArtifactEraser:
     async def _erase(self, org_id: str, keys: list[str]) -> tuple[int, int]:
         artifacts = blobs = 0
         for key in keys:
-            record: dict[str, Any] | None = await self._graph.get_document(key, CollectionNames.RECORDS.value)
+            # A failed read raises, as in `redact_records`: the stored bytes are found only through the record.
+            record: dict[str, Any] | None = await self._graph.get_document(
+                key, CollectionNames.RECORDS.value, raise_on_error=True,
+            )
             if record is not None and org_of(record) != org_id:
                 logger.warning("artifacts.erase_refused reason=foreign_org artifact=%s", key)
                 continue

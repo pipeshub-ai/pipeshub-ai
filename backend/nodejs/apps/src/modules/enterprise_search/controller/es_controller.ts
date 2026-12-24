@@ -84,6 +84,10 @@ import { upstreamFetch } from '../../../libs/http/upstream-call';
 import { injectRequestHeaders } from '../../../libs/context/request-context';
 import { mapAgentHandleError } from '../utils/agent-handle-error';
 import {
+  announceProjectMove,
+  announceToReaders,
+} from '../utils/chat-section-change';
+import {
   AIServiceResponse,
   AiSearchResponse,
   IAgentConversation,
@@ -122,6 +126,7 @@ import {
   withoutErrorStacks,
   withoutErasureMarker,
   savePartialConversation,
+  aliveDuring,
   keepRunAlive,
   reserveRun,
   type RunReservation,
@@ -219,13 +224,14 @@ import {
   IConversationSharing,
 } from '../services/conversation/sharing/conversation-sharing';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
-import { validateNoFormatSpecifiers } from '../../../utils/xss-sanitization';
 import {
+  agentChatNotInProjectError,
   applyProjectScope,
   loadProjectForSession,
   projectCallerFromRequest,
   projectSearchFilters,
   resolveProjectLink,
+  resolveMovedChatProjectVisibility,
 } from '../utils/project-context';
 import { buildFilterLogMetadata } from '../utils/ai-request-log';
 import { ownerProjectOptions } from '../utils/follow-up-turn';
@@ -713,6 +719,7 @@ import {
   SEARCH_UNSHARED,
   notifyAccess,
 } from '../../notification/registry/access-events';
+import { minuteBucket } from '../../notification/registry/audiences';
 import { tellSharedUsersOfArchive } from '../services/conversation/sharing/shared-chat-archive-notice';
 
 export { startAIStream };
@@ -1959,16 +1966,14 @@ export const purgeTemporaryConversation =
       if (!isTemporarySession(existing)) {
         throw new BadRequestError('Not a temporary chat');
       }
-      // Artifacts first (strict); then this chat's attachment recordIds only
-      // (best-effort). A normal chat that uploaded the same file has a different
-      // recordId, so that copy is not touched.
+      // Its files first: if they cannot be deleted the chat stays, since its
+      // messages are what the expiry sweep finds them by.
       await purgeTemporaryChatSideEffects(appConfig, conversationId, {
         authorization:
           typeof req.headers.authorization === 'string'
             ? req.headers.authorization
             : '',
-        orgId: orgId ?? '',
-        userId: userId ?? '',
+        ...actor,
       });
       const result = await unitOfWork.run((tx) =>
         convRepo().hardDeleteTemporary(conversationId, actor, tx),
@@ -2250,7 +2255,8 @@ export const unshareAgentConversation = unshareConversationById;
  * PUT /api/v1/agents/:agentKey/conversations/:conversationId/project
  * @desc Link or unlink a chat/agent session to a project. Authorized by the
  * route's `linkProject` guard (owner only; a shared recipient cannot move
- * someone else's conversation between projects). `projectId: null` unlinks. `ProjectService.assertAccess`
+ * someone else's conversation between projects). `projectId: null` unlinks.
+ * An agent chat can only be unlinked: linking one is refused (403). `ProjectService.assertAccess`
  * enforces the caller has at least viewer access to the target project
  * (cross-org / no-access -> 404, never a leak of the project's existence).
  */
@@ -2266,6 +2272,10 @@ export const setConversationProject = async (
     const orgId = req.user?.orgId;
     const { agentKey } = req.params;
     const { projectId } = req.body as { projectId: string | null };
+    // An agent chat can leave a project (unlink), never go in one.
+    if (agentKey && projectId !== null) {
+      throw agentChatNotInProjectError();
+    }
 
     const scope: SessionScope = agentKey
       ? { kind: 'agent', agentKey }
@@ -2302,12 +2312,12 @@ export const setConversationProject = async (
         appConfig ? await resolveCallerTeamIds(req, appConfig) : [],
       );
       ProjectService.assertNotArchived(project);
-      const projectVisibility =
-        conversation.projectVisibility === 'project'
-          ? 'project'
-          : project.chatSharing === 'members'
-            ? 'project'
-            : 'private';
+      // A move keeps the chat's visibility setting (project readers become the target's members); the target's
+      // default applies to new chats only.
+      const projectVisibility = await resolveMovedChatProjectVisibility(
+        String(orgId),
+        conversation,
+      );
       const placed = placementChange(placementOf(conversation), {
         projectId,
         visibility: projectVisibility,
@@ -2342,6 +2352,16 @@ export const setConversationProject = async (
         'Failed to update conversation project link',
       );
     }
+    await announceProjectMove({
+      chat: {
+        orgId: String(orgId),
+        conversationId: String(conversationGrantOf(req).session._id),
+        ...(agentKey && { agentKey }),
+      },
+      ownerId: conversation.userId,
+      before: conversation,
+      after: updated,
+    });
 
     // Explicit nulls: an unlinked session has no projectId, and JSON would drop the key.
     res.status(200).json({
@@ -2361,6 +2381,7 @@ export const setConversationProject = async (
  * members of its project ('project') or stays visible only to its owner
  * ('private', the default — see plan's "Chats in shared projects are
  * private by default"). Requires the session already be linked to a project.
+ * Refused (403) on the agent route: agent chats are never in a project.
  */
 export const setConversationProjectVisibility = async (
   req: AuthenticatedUserRequest,
@@ -2371,6 +2392,10 @@ export const setConversationProjectVisibility = async (
     const orgId = req.user?.orgId;
     const { agentKey } = req.params;
     const { visibility } = req.body as { visibility: 'private' | 'project' };
+    // An agent chat is never in a project, so it has no visibility to one to set.
+    if (agentKey) {
+      throw agentChatNotInProjectError();
+    }
 
     const scope: SessionScope = agentKey
       ? { kind: 'agent', agentKey }
@@ -2407,6 +2432,21 @@ export const setConversationProjectVisibility = async (
       : await convRepo().setProjectVisibility(scope, grantedId, visibility);
     if (!updated) {
       throw new InternalServerError('Failed to update conversation visibility');
+    }
+    // Readable by the project or not decides which section of its owner's project sidebar the chat is in.
+    if (
+      (conversation.projectVisibility === 'project') !==
+      (visibility === 'project')
+    ) {
+      await announceToReaders(
+        {
+          orgId: String(orgId),
+          conversationId: String(conversationGrantOf(req).session._id),
+          ...(agentKey && { agentKey }),
+        },
+        conversation.projectId,
+        [conversation.userId],
+      );
     }
 
     res.status(200).json({
@@ -3392,12 +3432,17 @@ async function regenerateAnswersInternal(
     /** True when the AI backend already sent a terminal error we forwarded and saved */
     let upstreamAiErrorEventForwarded = false;
 
-    const stream = await streamRun.open(() =>
-      startAIStream(
-        aiCommandOptions,
-        'Regenerate Answers Stream',
-        upstreamAbort.signal,
+    const stream = await aliveDuring(
+      streamRun.open(() =>
+        startAIStream(
+          aiCommandOptions,
+          'Regenerate Answers Stream',
+          upstreamAbort.signal,
+        ),
       ),
+      existingConversation._id,
+      reservation?.runId,
+      gate.lease,
     );
 
     if (!stream) {
@@ -4081,7 +4126,12 @@ const runFork = async (
 
     const fields: ForkSessionFields = {
       ...target.fields,
-      projectId: await resolveForkProjectId(source, orgId, userId),
+      // The route names the kind: an agent chat's fork stays out of every project.
+      projectId: await resolveForkProjectId(
+        { projectId: source.projectId, sessionType: target.fields.sessionType },
+        orgId,
+        userId,
+      ),
     };
     // A room's notes are its people's conversation with each other, not the chat being forked; and no row the forker is
     // given none of is in it, the fork point included.
@@ -4813,13 +4863,14 @@ export const listAllArchivesConversation =
           userId,
           { asStored: true },
         );
-        const conversationWithComputedFields = addComputedFields(
-          listViews().redactRecipients(
-            ctx,
-            conversationWithMessages,
-          ) as IConversation,
-          userId,
-          views.get(String(conversation._id)),
+        // Redacted last: the computed fields read the caller's own access level from `sharedWith`.
+        const conversationWithComputedFields = listViews().redactRecipients(
+          ctx,
+          addComputedFields(
+            conversationWithMessages as IConversation,
+            userId,
+            views.get(String(conversation._id)),
+          ),
         );
 
         return {
@@ -4964,10 +5015,13 @@ export const searchArchivedConversations =
       // ── Tag and apply computed fields (bounded to `limit` docs) ──────
       const views = await listViews().accessViews(ctx, aggregateResult);
       const paginatedResults = aggregateResult.map((c: any) => ({
-        ...addComputedFields(
-          listViews().redactRecipients(ctx, c) as IConversation,
-          userId,
-          views.get(String(c._id)),
+        ...listViews().redactRecipients(
+          ctx,
+          addComputedFields(
+            c as IConversation,
+            userId,
+            views.get(String(c._id)),
+          ),
         ),
         archivedAt: c.updatedAt,
         archivedBy: c.archivedBy,
@@ -5032,20 +5086,19 @@ export const search =
         if (typeof value === 'string') dateBounds[key] = value;
       }
 
-      // The query is free text, like a chat question, so text in angle
-      // brackets such as "<id>" is allowed here as it is in chat. It is not
-      // rendered as HTML; see findQuestionField in
-      // libs/middlewares/xss-sanitization.middleware.ts.
-      if (query && typeof query === 'string') {
-        validateNoFormatSpecifiers(query, 'search query');
-      }
+      // The query is free text, like a chat question: "<id>" and "%s" are
+      // allowed here as they are in chat. It is not rendered as HTML (see
+      // findQuestionField in libs/middlewares/xss-sanitization.middleware.ts)
+      // and never used as a format string.
 
       // A search run inside a project reaches only the project's sources, as a
       // chat in the project does: the same access check (and the same errors)
       // as starting a chat there, then the project's scope, which the request's
       // filters can only narrow. Without a projectId the search is unchanged.
       if (typeof body.projectId === 'string') {
+        // A search is never an agent's chat, so the agent refusal never applies here.
         const { project } = await resolveProjectLink(
+          { kind: 'assistant' },
           String(orgId),
           String(userId),
           { projectId: body.projectId },
@@ -5154,9 +5207,10 @@ export const search =
           // `linkedRecords` was filtered for the user who ran this search. A
           // saved search can be shared, and its records are returned as
           // stored, so the links are kept out of what is saved.
-          const stored: Record<string, unknown> = apiRecord({
-            ...(record as Record<string, unknown>),
-          });
+          // Provenance (the searcher's own trail among it) is worked out per reader; a saved copy never stores it.
+          const stored: Record<string, unknown> = withoutProvenance(
+            apiRecord({ ...(record as Record<string, unknown>) }),
+          );
           delete stored.linkedRecords;
           // Convert the record object to a string since your schema expects Map<string, string>
           recordsMap.set(key, JSON.stringify(stored));
@@ -5253,9 +5307,6 @@ export const retrieve =
     const requestId = req.context?.requestId;
     try {
       const body = req.body as Record<string, unknown>;
-      if (typeof body.query === 'string') {
-        validateNoFormatSpecifiers(body.query, 'retrieve query');
-      }
       // Only the fields the caller set, so the AI service's defaults apply.
       const forwarded: Record<string, unknown> = {};
       for (const key of [
@@ -6328,6 +6379,7 @@ export const deleteAgent =
       const told = {
         subjectId: agentKey,
         name: typeof name === 'string' ? name : undefined,
+        bucket: minuteBucket(),
       };
       notifyAccess(AGENT_DELETED, getCurrentOrgId(), notifyUsers, userId, told);
       void resolveTeamUserIds(req, appConfig, notifyTeams).then((members) => {
@@ -7523,10 +7575,13 @@ export const listAllArchivesAgentConversation =
       const views = await listViews().accessViews(ctx, conversations);
       // A shared agent chat lists here for its members too: who else is in it is its owner's to see, as on every list.
       const processedConversations = conversations.map((conversation: any) => ({
-        ...addComputedFields(
-          listViews().redactRecipients(ctx, conversation) as IAgentConversation,
-          userId,
-          views.get(String(conversation._id)),
+        ...listViews().redactRecipients(
+          ctx,
+          addComputedFields(
+            conversation as IAgentConversation,
+            userId,
+            views.get(String(conversation._id)),
+          ),
         ),
         archivedAt: conversation.updatedAt,
         archivedBy: conversation.archivedBy,

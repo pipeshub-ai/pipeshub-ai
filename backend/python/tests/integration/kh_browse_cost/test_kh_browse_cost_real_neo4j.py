@@ -17,6 +17,7 @@ Runs in permission-conformance.yml (job kh-browse-cost). Environment: NEO4J_IT_U
 from __future__ import annotations
 
 import math
+import re
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -86,6 +87,10 @@ KINDS = {
 }
 
 
+# The EXPLAIN that plans a cold statement before its read (`_kh_explain`): it reads nothing, and PROFILE cannot wrap it.
+_PLAN_ONLY = re.compile(r"^\s*(?:CYPHER replan=\w+\s+)?EXPLAIN\s")
+
+
 class _Sent:
     """Every statement and batch check a request sends, for the cost of one request."""
 
@@ -95,7 +100,8 @@ class _Sent:
         execute, check = hub.graph.client.execute_query, hub.graph.check_access
 
         async def keep(query: str, parameters: dict | None = None, *a: Any, **k: Any) -> Any:  # noqa: ANN401
-            self.statements.append((query, parameters or {}))
+            if not _PLAN_ONLY.match(query):
+                self.statements.append((query, parameters or {}))
             return await execute(query, parameters, *a, **k)
 
         async def count(*a: Any, **k: Any) -> Any:  # noqa: ANN401

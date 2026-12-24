@@ -20,6 +20,7 @@ from app.connectors.core.registry.tool_builder import (
 )
 from app.sources.client.discord.discord import DiscordClient, DiscordResponse
 from app.sources.external.discord.discord import DiscordDataSource
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -175,7 +176,7 @@ class Discord:
             if getattr(self, "_bg_loop", None) is not None:
                 self._bg_loop.close()
         except Exception as exc:
-            logger.warning(f"Discord shutdown encountered an issue: {exc}")
+            logger.warning(f"Discord shutdown encountered an issue: {error_text(exc)}")
 
     def _handle_response(
         self,
@@ -217,7 +218,7 @@ class Discord:
             )
             return self._handle_response(response, "Message sent successfully")
         except Exception as e:
-            logger.error(f"Error sending message: {e}")
+            logger.error(f"Error sending message: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -238,7 +239,7 @@ class Discord:
             response = self._run_async(self.client.get_channel(channel_id=channel_id))
             return self._handle_response(response, "Channel information retrieved successfully")
         except Exception as e:
-            logger.error(f"Error getting channel: {e}")
+            logger.error(f"Error getting channel: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -281,7 +282,7 @@ class Discord:
             )
             return self._handle_response(response, "Channel created successfully")
         except Exception as e:
-            logger.error(f"Error creating channel: {e}")
+            logger.error(f"Error creating channel: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -302,7 +303,7 @@ class Discord:
             response = self._run_async(self.client.delete_channel(channel_id=channel_id))
             return self._handle_response(response, "Channel deleted successfully")
         except Exception as e:
-            logger.error(f"Error deleting channel: {e}")
+            logger.error(f"Error deleting channel: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -354,7 +355,7 @@ class Discord:
             )
             return self._handle_response(response, "Messages retrieved successfully")
         except Exception as e:
-            logger.error(f"Error getting messages: {e}")
+            logger.error(f"Error getting messages: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -369,7 +370,7 @@ class Discord:
             response = self._run_async(self.client.get_guilds())
             return self._handle_response(response, "Guilds retrieved successfully")
         except Exception as e:
-            logger.error(f"Error getting guilds: {e}")
+            logger.error(f"Error getting guilds: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -405,7 +406,7 @@ class Discord:
             )
             return self._handle_response(response, "Guild channels retrieved successfully")
         except Exception as e:
-            logger.error(f"Error getting guild channels: {e}")
+            logger.error(f"Error getting guild channels: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -433,7 +434,7 @@ class Discord:
             )
             return self._handle_response(response, "Direct message sent successfully")
         except Exception as e:
-            logger.error(f"Error sending direct message: {e}")
+            logger.error(f"Error sending direct message: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -453,7 +454,7 @@ class Discord:
                 required=False,
             ),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="enumerate")],
     )
     async def get_guild_members(
         self,
@@ -466,7 +467,7 @@ class Discord:
             )
             return self._handle_response(response, "Guild members retrieved successfully")
         except Exception as e:
-            logger.error(f"Error getting guild members: {e}")
+            logger.error(f"Error getting guild members: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -494,5 +495,5 @@ class Discord:
             )
             return self._handle_response(response, "Role created successfully")
         except Exception as e:
-            logger.error(f"Error creating role: {e}")
+            logger.error(f"Error creating role: {error_text(e)}")
             return False, json.dumps({"error": str(e)})

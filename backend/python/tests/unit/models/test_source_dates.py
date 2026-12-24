@@ -273,3 +273,116 @@ class TestContentDates:
         )
         del doc["_key"]
         jsonschema.validate(doc, record_schema["rule"])
+
+
+SAVED = 1_780_000_000_000  # 2026-05-28 20:26:40 UTC
+
+
+def _stated_lines(context: str) -> list[str]:
+    return [line for line in context.splitlines() if line.startswith(("Version Date", "Document Date"))]
+
+
+class TestVersionAndStatedDateLines:
+    """The header names the source's version time only while it is valid for the content held, and a date an
+    uploader stated only as stated; the existing date lines are unchanged."""
+
+    def _connector_record(self, **overrides: object) -> Record:
+        return _kb_record(
+            origin=OriginTypes.CONNECTOR, connector_name=Connectors.GOOGLE_DRIVE, external_revision_id="rev-2", **overrides,
+        )
+
+    def test_a_valid_version_time_has_its_line_after_the_source_dates(self) -> None:
+        context = self._connector_record(source_version_at=SAVED, source_version_revision="rev-2").to_llm_context()
+        lines = [line for line in context.splitlines() if line.startswith(("Created At", "Last Updated At", "Version Date"))]
+        assert [line.split(":")[0] for line in lines] == ["Created At", "Last Updated At", "Version Date"]
+        assert lines[2].startswith("Version Date: 2026-05-28 20:26:40 UTC")
+        assert lines[2].endswith("(when the source saved this version)")
+
+    @pytest.mark.parametrize(
+        "pair",
+        [
+            {"source_version_at": SAVED, "source_version_revision": "rev-1"},  # read for older content
+            {"source_version_at": SAVED},  # no revision bound
+            {"source_version_at": SAVED, "source_version_revision": "rev-2", "source_version_pending_at": SAVED},
+            {"source_version_revision": "rev-2"},  # the source keeps none
+        ],
+    )
+    def test_no_line_without_a_valid_version_time(self, pair: dict) -> None:
+        assert _stated_lines(self._connector_record(**pair).to_llm_context()) == []
+
+    def test_an_empty_revision_never_has_a_line(self) -> None:
+        record = self._connector_record(source_version_at=SAVED, source_version_revision="")
+        record.external_revision_id = ""
+        assert _stated_lines(record.to_llm_context()) == []
+
+    def test_a_stated_date_is_named_as_stated(self) -> None:
+        record = _kb_record(stated_document_at=1_779_926_400_000, stated_document_date_via="user", stated_document_date_by="u1")
+        assert _stated_lines(record.to_llm_context()) == ["Document Date: 2026-05-28 (stated by the uploader)"]
+        # The upload lines stay as they were.
+        assert _date_lines(record.to_llm_context())[0].startswith("Uploaded At: 2026-10-15")
+
+    def test_the_graph_document_gives_the_same_lines(self) -> None:
+        doc = _kb_doc(origin="CONNECTOR", connectorName="DRIVE", externalRevisionId="rev-2",
+                      sourceVersionTimestamp=SAVED, sourceVersionRevisionId="rev-2")
+        assert RecordDates.from_graph(doc).version_ms == SAVED
+        assert RecordDates.from_graph({**doc, "externalRevisionId": "rev-3"}).version_ms is None
+
+    def test_search_results_take_the_version_time_from_the_graph(self) -> None:
+        record = create_record_instance_from_dict({
+            "id": "rec-1", "record_name": "a.pdf", "record_type": "FILE", "origin": "CONNECTOR",
+            "connector_name": "DRIVE", "external_record_id": "doc-1", "external_revision_id": "rev-2",
+            "source_created_at": FILE_MTIME, "source_updated_at": FILE_MTIME,
+            "source_version_at": SAVED, "source_version_revision": "rev-2",
+        })
+        assert _stated_lines(record.to_llm_context())[0].startswith("Version Date: 2026-05-28")
+
+    @pytest.mark.asyncio
+    async def test_a_stored_copy_lends_no_version_time(self) -> None:
+        """The copy's revision and pair are another record's; this record's graph document has none of its own."""
+        copy = {
+            "id": "rec-other", "virtual_record_id": "vr-1", "org_id": "org-1", "record_name": "other.pdf",
+            "record_type": "FILE", "version": 1, "origin": "CONNECTOR", "connector_name": "DRIVE",
+            "connector_id": "c-1", "mime_type": "application/pdf", "external_revision_id": "rev-2",
+            "source_version_at": SAVED, "source_version_revision": "rev-2", "semantic_metadata": {},
+            "block_containers": {"blocks": [], "block_groups": []},
+        }
+        store = SimpleNamespace(get_record_from_storage=AsyncMock(return_value=copy))
+        results: dict = {}
+        graph_doc = _kb_doc(origin="CONNECTOR", connectorName="DRIVE", virtualRecordId="vr-1", externalRevisionId="rev-9")
+        await get_record("vr-1", results, store, "org-1", {"vr-1": graph_doc})
+        assert _stated_lines(results["vr-1"]["context_metadata"]) == []
+
+    @pytest.mark.asyncio
+    async def test_a_record_put_in_front_of_the_model_while_owed_is_noted(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import fakeredis.aioredis
+
+        redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+        monkeypatch.setattr("app.connectors.core.base.version_time._note_redis", lambda: (redis, ""))
+        monkeypatch.setattr("app.connectors.core.base.version_time._note_outage", [])
+        copy = {
+            "id": "rec-1", "virtual_record_id": "vr-1", "org_id": "org-1", "record_name": "a.pdf", "record_type": "FILE",
+            "version": 1, "origin": "CONNECTOR", "connector_name": "DRIVE", "connector_id": "c-1",
+            "mime_type": "application/pdf", "semantic_metadata": {}, "block_containers": {"blocks": [], "block_groups": []},
+        }
+        store = SimpleNamespace(get_record_from_storage=AsyncMock(return_value=copy))
+        owed = _kb_doc(_key="rec-1", origin="CONNECTOR", connectorName="DRIVE", connectorId="c-1", virtualRecordId="vr-1",
+                       externalRevisionId="rev-2", sourceVersionPendingAt=SAVED)
+        await get_record("vr-1", {}, store, "org-1", {"vr-1": owed})
+        assert await redis.smembers("version_time:hot:c-1") == {"rec-1"}
+
+
+class TestGraphOwnedVersionFields:
+    """The graph owns the version-time fields and the stated day; a blob keeps what the record had when it was indexed."""
+
+    def test_a_blob_written_while_a_read_was_owed_takes_the_graphs_settled_time(self) -> None:
+        from app.utils.chat_helpers import _put_graph_dates
+
+        blob = {"id": "rec-1", "external_revision_id": "r1", "source_version_pending_at": 5, "stated_document_at": 0}
+        graph_doc = {"externalRevisionId": "r1", "sourceVersionTimestamp": 1_780_000_000_000, "sourceVersionRevisionId": "r1"}
+        _put_graph_dates(blob, graph_doc, copy_of_another=False)
+        assert "source_version_pending_at" not in blob and "stated_document_at" not in blob
+        assert blob["source_version_at"] == 1_780_000_000_000 and blob["source_version_revision"] == "r1"
+
+    def test_a_stated_day_of_1970_01_01_is_shown(self) -> None:
+        lines = _kb_record(stated_document_at=0, stated_document_date_via="user").to_llm_context().splitlines()
+        assert "Document Date: 1970-01-01 (stated by the uploader)" in lines

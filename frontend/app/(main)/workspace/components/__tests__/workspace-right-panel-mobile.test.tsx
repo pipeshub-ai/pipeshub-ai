@@ -34,6 +34,52 @@ describe('WorkspaceRightPanel stacked', () => {
   });
 });
 
+describe('WorkspaceRightPanel and the keyboard', () => {
+  const panelWith = (open: boolean) => (
+    <Theme>
+      <button type="button">behind</button>
+      <WorkspaceRightPanel open={open} onOpenChange={vi.fn()} title="Panel" hideFooter>
+        <button type="button">inside</button>
+      </WorkspaceRightPanel>
+    </Theme>
+  );
+  const tab = (shiftKey = false) => fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Tab', shiftKey });
+
+  it('keeps Tab in the panel, brings a focus behind it back in, and returns it on close', () => {
+    const view = render(panelWith(false));
+    const behind = screen.getByText('behind');
+    behind.focus();
+    view.rerender(panelWith(true));
+    const close = screen.getByRole('button', { name: en.common.close });
+    const inside = screen.getByText('inside');
+
+    inside.focus();
+    tab();
+    expect(document.activeElement).toBe(close);
+    tab(true);
+    expect(document.activeElement).toBe(inside);
+    behind.focus();
+    tab();
+    expect(document.activeElement).toBe(close);
+
+    view.rerender(panelWith(false));
+    expect(document.activeElement).toBe(behind);
+  });
+
+  it('leaves Tab alone in a dialog or menu opened over the panel', () => {
+    render(panelWith(true));
+    const over = document.createElement('div');
+    over.setAttribute('role', 'alertdialog');
+    over.innerHTML = '<button type="button">over</button>';
+    document.body.appendChild(over);
+    const button = over.querySelector('button')!;
+    button.focus();
+    tab();
+    expect(document.activeElement).toBe(button);
+    over.remove();
+  });
+});
+
 describe('WorkspaceRightPanel on mobile', () => {
   it('covers the whole screen and labels its close button', () => {
     render(
