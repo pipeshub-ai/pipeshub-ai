@@ -6,7 +6,12 @@ from typing import Any, Dict, List, Optional
 
 from docx import Document  # type: ignore
 
-from app.agents.actions.util.live_record import LiveCitations, live_file_record, toolset_instance_of
+from app.agents.actions.util.live_record import (
+    LiveCitations,
+    downloaded_revision,
+    live_file_record,
+    toolset_instance_of,
+)
 from app.agents.actions.util.parse_file import (
     FileContentParser,
 )
@@ -1752,6 +1757,19 @@ class OneDrive:
 
                 ext = (file_extension or "").strip().lower().lstrip(".")
 
+                async def etag_now() -> object:
+                    again = await self.client.drives_get_items(
+                        drive_id=drive_id, driveItem_id=item_id, select="eTag",
+                    )
+                    if not again.success:
+                        return None
+                    return json.loads(_response_json(again)).get("data", {}).get("eTag")
+
+                # What the OneDrive connector stores as the record's revision.
+                revision = await downloaded_revision(
+                    data_dict.get("data", {}).get("eTag"), etag_now, tool="onedrive.get_file_content",
+                )
+
                 record_name = data_dict.get("data", {}).get("name", f"document.{ext}")
                 file_record = live_file_record(
                     self.state,
@@ -1762,8 +1780,7 @@ class OneDrive:
                     record_name=record_name,
                     mime_type=mime_type,
                     extension=ext,
-                    # What the OneDrive connector stores as the record's revision.
-                    revision=data_dict.get("data", {}).get("eTag"),
+                    revision=revision,
                 )
 
                 parser = FileContentParser(logger=logger, config_service=configuration_service)

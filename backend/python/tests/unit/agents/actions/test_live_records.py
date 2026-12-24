@@ -247,7 +247,7 @@ class TestLiveRevision:
             with patch("app.agents.actions.google.drive.drive.FileContentParser", return_value=_parser_capturing(captured)):
                 await drive.get_file_content("file-1")
             assert captured[0].external_revision_id == revision
-            fields = drive.client.files_get.await_args.kwargs["fields"].split(",")
+            fields = drive.client.files_get.await_args_list[0].kwargs["fields"].split(",")
             assert {"headRevisionId", "version"} <= set(fields)
 
     @pytest.mark.asyncio
@@ -282,4 +282,78 @@ class TestLiveRevision:
         ):
             await onedrive.get_file_content(drive_id="d", item_id="i")
         assert captured[0].external_revision_id == '"{e},4"'
-        assert "eTag" in onedrive.client.drives_get_items.await_args.kwargs["select"].split(",")
+        assert "eTag" in onedrive.client.drives_get_items.await_args_list[0].kwargs["select"].split(",")
+
+
+class TestLiveRevisionOfTheDownload:
+    """The download is not bound to the revision read with the metadata: a revision that moved while the file was
+    downloaded, or that cannot be read again, is left out rather than attached to content it may not describe."""
+
+    @staticmethod
+    async def _drive(again: object) -> FileRecord:
+        drive = GoogleDrive.__new__(GoogleDrive)
+        drive.client = AsyncMock()
+        listed = {"id": "f", "name": "n.txt", "mimeType": "text/plain", "size": "5", "fileExtension": "txt",
+                  "headRevisionId": "h-1"}
+        drive.client.files_get = AsyncMock(side_effect=[listed, again])
+        drive._files_get_media_bytes = AsyncMock(return_value=b"hello")
+        drive.state = {"config_service": MagicMock(), "tool_to_toolset_map": {"drive.get_file_content": "t"}}
+        captured: list[FileRecord] = []
+        with patch("app.agents.actions.google.drive.drive.FileContentParser", return_value=_parser_capturing(captured)):
+            ok, _ = await drive.get_file_content("f")
+        assert ok is True
+        return captured[0]
+
+    @staticmethod
+    async def _sharepoint(again: object) -> FileRecord:
+        sharepoint = SharePoint.__new__(SharePoint)
+        client = MagicMock()
+        listed = _response({"name": "doc.txt", "size": 5, "file": {"mimeType": "text/plain"}, "eTag": '"{e},3"'})
+        client.get_drive_item_metadata = AsyncMock(side_effect=[listed, again])
+        client.get_drive_item_content = AsyncMock(return_value=_response(b"hello"))
+        sharepoint.client = client
+        sharepoint.state = {"config_service": MagicMock(), "tool_to_toolset_map": {"sharepoint.get_file_content": "t"}}
+        captured: list[FileRecord] = []
+        with patch(
+            "app.agents.actions.microsoft.sharepoint.sharepoint.FileContentParser", return_value=_parser_capturing(captured),
+        ):
+            await sharepoint.get_file_content(site_id="s", drive_id="d", item_id="i")
+        return captured[0]
+
+    @staticmethod
+    async def _onedrive(again: object) -> FileRecord:
+        onedrive = OneDrive.__new__(OneDrive)
+        onedrive.client = AsyncMock()
+        listed = _response(
+            {"name": "a.txt", "size": 5, "file": {"mimeType": "text/plain", "fileExtension": "txt"}, "eTag": '"{e},4"'}
+        )
+        onedrive.client.drives_get_items = AsyncMock(side_effect=[listed, again])
+        onedrive.client.drives_items_get_content = AsyncMock(return_value=_response(b"hello"))
+        onedrive.state = {"config_service": MagicMock(), "tool_to_toolset_map": {"onedrive.get_file_content": "t"}}
+        captured: list[FileRecord] = []
+        with patch(
+            "app.agents.actions.microsoft.one_drive.one_drive.FileContentParser", return_value=_parser_capturing(captured),
+        ):
+            await onedrive.get_file_content(drive_id="d", item_id="i")
+        return captured[0]
+
+    @pytest.mark.asyncio
+    async def test_drive(self) -> None:
+        assert (await self._drive({"headRevisionId": "h-1"})).external_revision_id == "h-1"
+        assert (await self._drive({"headRevisionId": "h-2"})).external_revision_id is None
+        assert (await self._drive(RuntimeError("read failed"))).external_revision_id is None
+
+    @pytest.mark.asyncio
+    async def test_sharepoint(self) -> None:
+        assert (await self._sharepoint(_response({"eTag": '"{e},3"'}))).external_revision_id == '"{e},3"'
+        assert (await self._sharepoint(_response({"eTag": '"{e},5"'}))).external_revision_id is None
+        failed = _response(None)
+        failed.success = False
+        assert (await self._sharepoint(failed)).external_revision_id is None
+        assert (await self._sharepoint(RuntimeError("read failed"))).external_revision_id is None
+
+    @pytest.mark.asyncio
+    async def test_onedrive(self) -> None:
+        assert (await self._onedrive(_response({"eTag": '"{e},4"'}))).external_revision_id == '"{e},4"'
+        assert (await self._onedrive(_response({"eTag": '"{e},6"'}))).external_revision_id is None
+        assert (await self._onedrive(RuntimeError("read failed"))).external_revision_id is None

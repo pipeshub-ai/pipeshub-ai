@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 
 from app.agents.actions.util.live_record import (
     LiveCitations,
+    downloaded_revision,
     live_connector_id,
     live_file_record,
     toolset_instance_of,
@@ -880,6 +881,19 @@ class GoogleDrive:
                     "detail": str(raw)[:500],
                 })
 
+            async def revision_now() -> object:
+                info = await self.client.files_get(
+                    fileId=file_id, fields="headRevisionId,version", supportsAllDrives=True,
+                )
+                return info.get("headRevisionId") or info.get("version")
+
+            # What the Drive connector stores as the record's revision.
+            revision = await downloaded_revision(
+                file_info.get("headRevisionId") or file_info.get("version"),
+                revision_now,
+                tool="drive.get_file_content",
+            )
+
             instance_id = toolset_instance_of(self)
             if not live_connector_id(state, "drive.get_file_content", instance_id):
                 return False, json.dumps({
@@ -895,8 +909,7 @@ class GoogleDrive:
                 record_name=file_name if file_name else f"document.{ext}",
                 mime_type=effective_mime,
                 extension=ext,
-                # What the Drive connector stores as the record's revision.
-                revision=file_info.get("headRevisionId") or file_info.get("version"),
+                revision=revision,
             )
 
             parser = FileContentParser(logger=logger, config_service=configuration_service)

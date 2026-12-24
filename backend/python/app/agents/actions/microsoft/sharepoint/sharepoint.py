@@ -17,6 +17,7 @@ from app.agent_loop_lib.tools.base import ParameterType, Tag, ToolParameter
 from app.agent_loop_lib.tools.decorators import tool
 from app.agents.actions.util.live_record import (
     LiveCitations,
+    downloaded_revision,
     live_file_record,
     toolset_instance_of,
 )
@@ -1194,6 +1195,17 @@ class SharePoint:
             if not isinstance(raw, (bytes, bytearray)) or not raw:
                 return True, json.dumps({"content": "", "size_bytes": 0, "note": "Empty file"})
 
+            async def etag_now() -> object:
+                again = await self.client.get_drive_item_metadata(
+                    site_id=site_id, drive_id=drive_id, item_id=item_id,
+                )
+                return (again.data or {}).get("eTag") if again.success else None
+
+            # What the SharePoint connector stores as the record's revision.
+            revision = await downloaded_revision(
+                raw_meta.get("eTag"), etag_now, tool="sharepoint.get_file_content",
+            )
+
             # 5. Resolve state-bound parser dependencies.
             state = self.state or {}
             model_name = state.get("model_name")
@@ -1217,8 +1229,7 @@ class SharePoint:
                 record_name=file_name,
                 mime_type=mime_type,
                 extension=ext,
-                # What the SharePoint connector stores as the record's revision.
-                revision=raw_meta.get("eTag"),
+                revision=revision,
             )
 
             # 7. Parse via shared async parser.

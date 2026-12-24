@@ -11,9 +11,10 @@ from app.harness.tool_identity.settings import instance_tool_ids_enabled
 from app.models.citation_source import live_record_id
 from app.models.entities import FileRecord, LlmTextContent, RecordType
 from app.utils.citation_fields import mark_fetched
+from app.utils.error_class import log_failure
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, MutableMapping
+    from collections.abc import Awaitable, Callable, Mapping, MutableMapping
 
 logger = logging.getLogger(__name__)
 
@@ -77,6 +78,29 @@ def live_file_record(
         is_file=True,
         preview_renderable=False,
     )
+
+
+async def downloaded_revision(
+    before: object,
+    read_again: Callable[[], Awaitable[object]],
+    *,
+    tool: str,
+) -> str | None:
+    """The revision token of content a tool downloaded: ``before`` (read with the metadata) only when ``read_again``,
+    run after the download, finds the same token. The download is not bound to a revision, so a change between the
+    two would attach the old token to new content; then, or when the second read fails, the revision is left out."""
+    if not before:
+        return None
+    try:
+        after = await read_again()
+    except Exception as exc:  # the revision is optional: the read still answers, without it
+        log_failure(logger, "live_record.revision_recheck_failed", exc, level=logging.INFO,
+                    include_error_text=False, tool=tool)
+        return None
+    if not after or str(after) != str(before):
+        logger.info("live_record.revision_moved", extra={"tool": tool})
+        return None
+    return str(before)
 
 
 def _tool_record(record: FileRecord) -> dict[str, Any]:
