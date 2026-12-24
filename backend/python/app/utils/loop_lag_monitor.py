@@ -107,11 +107,10 @@ class LoopLagMonitor:
         self._stop = threading.Event()
 
         # Written by the loop task, read by the watchdog and /health. Plain
-        # float/int attribute writes are atomic under the GIL.
-        self._last_tick: float | None = None
-        # Process CPU time at the last tick. Written after _last_tick and read before it, so a
-        # tick that lands during a check cannot pair its CPU time with the previous tick's time.
-        self._cpu_at_tick = cpu_clock()
+        # attribute writes are atomic under the GIL.
+        # The last tick as (clock time, process CPU time): one tuple, so the watchdog never
+        # pairs one tick's time with another's CPU time.
+        self._last_tick: tuple[float, float] | None = None
         self.samples = 0
         self.last_lag = 0.0
         self.max_lag = 0.0
@@ -138,8 +137,7 @@ class LoopLagMonitor:
         self._loop = asyncio.get_running_loop()
         self._loop_thread_id = threading.get_ident()
         self._stop.clear()
-        self._last_tick = self._clock()
-        self._cpu_at_tick = self._cpu_clock()
+        self._last_tick = (self._clock(), self._cpu_clock())
         self._due = None
         self._holds.clear()
         self._generation += 1
@@ -186,8 +184,7 @@ class LoopLagMonitor:
                 while self._holds and self._holds[0][1] < now - _HOLDS_HORIZON_SECONDS:
                     self._holds.popleft()
                 self._due = None
-                self._last_tick = now
-                self._cpu_at_tick = self._cpu_clock()
+                self._last_tick = (now, self._cpu_clock())
                 # The loop ran again, so the next stall gets its own stack.
                 self._stall_reported = False
                 self.observe(lag, now)
@@ -279,11 +276,11 @@ class LoopLagMonitor:
 
         Returns True when a stack was logged. Called by the watchdog thread.
         """
-        cpu_at_tick = self._cpu_at_tick
-        last_tick = self._last_tick
-        if self.stack_after is None or last_tick is None:
+        tick = self._last_tick
+        if self.stack_after is None or tick is None:
             return False
-        now = self._clock() if now is None else now
+        last_tick, cpu_at_tick = tick
+        now =self._clock() if now is None else now
         silent_for = now - last_tick - self.interval
         if silent_for < self.stack_after or self._stall_reported:
             return False

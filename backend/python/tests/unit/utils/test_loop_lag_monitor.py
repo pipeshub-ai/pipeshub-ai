@@ -99,7 +99,7 @@ def test_a_stalled_loop_logs_what_its_thread_is_executing_once(logger, caplog) -
     try:
         assert blocked.wait(5)
         monitor._loop_thread_id = thread.ident
-        monitor._last_tick = clock.now
+        monitor._last_tick = (clock.now, 0.0)
         with caplog.at_level(logging.WARNING, logger=logger.name):
             clock.now += 1.0
             assert monitor.check_stalled() is False
@@ -141,6 +141,39 @@ async def test_a_stall_reports_the_process_cpu_time_since_the_last_tick(logger, 
 
     (line,) = _warnings(caplog)
     assert f"(process CPU time: {shown} in the 3.0s since its last tick); it is executing:\n" in line
+
+
+@pytest.mark.asyncio
+async def test_a_check_during_a_tick_reads_both_times_from_the_same_tick(logger, caplog) -> None:
+    clock = _Clock()
+    cpu = _Clock(10.0)
+    check_on_next_read = False
+
+    def read_cpu() -> float:
+        nonlocal check_on_next_read
+        if check_on_next_read:
+            # The loop thread is held here, in the middle of its tick, while the watchdog checks.
+            check_on_next_read = False
+            clock.now += 3.0
+            monitor.check_stalled()
+        return cpu.now
+
+    monitor = LoopLagMonitor(logger, "worker", interval=0.02, stack_after=None, clock=clock, cpu_clock=read_cpu)
+    with caplog.at_level(logging.WARNING, logger=logger.name):
+        monitor.start()
+        try:
+            # Set only now, so no watchdog thread runs beside this test's own check.
+            monitor.stack_after = 2.0
+            clock.now += 1.0
+            cpu.now += 5.0
+            check_on_next_read = True
+            assert await until(lambda: monitor.samples > 0)
+        finally:
+            monitor.stop()
+
+    (line,) = _warnings(caplog)
+    # Both since start(): not the interrupted tick's 3.0s beside the CPU time of the longer span.
+    assert "(process CPU time: 5.0s in the 4.0s since its last tick)" in line
 
 
 @pytest.mark.asyncio
