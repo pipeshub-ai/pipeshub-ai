@@ -240,6 +240,6 @@ describe('the import login warning of status', () => {
     const surface = readFileSync(join(__dirname, '../../../../../db/surface.py'), 'utf8')
     const line = /^MIGRATION_JOBS = \(([^)]*)\)/m.exec(surface)
     expect(line, 'MIGRATION_JOBS in backend/db/surface.py').to.not.equal(null)
-    expect([...line![1].matchAll(/"([a-z_]+)"/g)].map((m) => m[1])).to.deep.equal([...MIGRATION_JOB_KINDS])
+    expect([...line![1]!.matchAll(/"([a-z_]+)"/g)].map((m) => m[1])).to.deep.equal([...MIGRATION_JOB_KINDS])
   })
 })

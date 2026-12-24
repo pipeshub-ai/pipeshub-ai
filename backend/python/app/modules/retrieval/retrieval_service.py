@@ -667,9 +667,7 @@ SEARCH_PARTIAL_MESSAGE = (
 SEARCH_STORAGE_UNAVAILABLE_MESSAGE = degraded_notice.STORAGE_INCOMPLETE_MESSAGE
 # Every matching document was left out for that reason: nothing could be read, which is an outage, not "nothing matched". Like the
 # other 503 messages, the Node gateway allowlists it (READER_WRITTEN_MESSAGES in backend/nodejs/apps/src/libs/errors/reader-friendly.ts).
-SEARCH_STORAGE_OUTAGE_MESSAGE = (
-    "The matching documents couldn't be read from storage just now, so no results are shown. Please try again in a minute."
-)
+SEARCH_STORAGE_OUTAGE_MESSAGE = degraded_notice.STORAGE_OUTAGE_MESSAGE
 _STORAGE_UNAVAILABLE = degraded_notice.STORAGE_UNAVAILABLE
 _OUT_OF_TIME_REASONS = frozenset({"timeout", "admission", "overload"})
 # Flagged but complete: with the bit index off pgvector reads exactly (or the index with a deeper rerank), and misses nothing a full search finds.
@@ -2012,6 +2010,8 @@ class RetrievalService:
                     # as nothing matching.
                     response["message"] = f"{incomplete} {message}"
                     response["searchIncomplete"] = incomplete
+                if _STORAGE_UNAVAILABLE in plan.degraded_reasons:
+                    response[degraded_notice.STORAGE_INCOMPLETE_FLAG] = True
                 if plan.degraded:
                     response["searchDegraded"] = True
                 if plan.narrowing_incomplete:
@@ -2780,7 +2780,7 @@ class RetrievalService:
                 # Nothing readable is left and storage could not say about some of it: an outage, never "nothing matched".
                 # The flags let a merge of chunked answers keep the other chunks' results (narrowing_chunks).
                 outage = self._create_empty_response(SEARCH_STORAGE_OUTAGE_MESSAGE, Status.STORAGE_UNAVAILABLE)
-                outage.update(searchIncomplete=SEARCH_STORAGE_UNAVAILABLE_MESSAGE, searchDegraded=True)
+                outage.update(searchIncomplete=SEARCH_STORAGE_UNAVAILABLE_MESSAGE, searchDegraded=True, storageIncomplete=True)
                 return outage
             if search_results or records:
                 response_data = {
@@ -2803,6 +2803,8 @@ class RetrievalService:
                 incomplete = plan.incomplete_notice()
                 if incomplete:
                     response_data["searchIncomplete"] = incomplete
+                if _STORAGE_UNAVAILABLE in plan.degraded_reasons:
+                    response_data[degraded_notice.STORAGE_INCOMPLETE_FLAG] = True
                 if plan.degraded:
                     response_data["searchDegraded"] = True
                 if plan.narrowing_incomplete:
