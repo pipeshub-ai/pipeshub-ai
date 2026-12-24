@@ -44,7 +44,10 @@ from app.connectors.core.sync.resume_claim import (
     redeem_licence,
     release_licence,
 )
-from app.connectors.core.sync.run_context import permission_skip_scope
+from app.connectors.core.sync.run_context import (
+    permission_skip_scope,
+    reindex_withhold_scope,
+)
 from app.connectors.core.sync.sync_coordinator import (
     Admission,
     SyncCoordinator,
@@ -323,6 +326,14 @@ class ConnectorCacheMarks(Protocol):
     async def write_delete_marks(self, org_id: str, connector_id: str) -> None: ...
 
     async def clear_delete_marks(self, org_id: str, connector_id: str) -> None: ...
+
+
+def _same_source_version(read: object, stored: object) -> bool:
+    """Whether ``stored`` is still the version of the record a batch read: only a connector's write changes these."""
+    return all(
+        getattr(read, field, None) == getattr(stored, field, None)
+        for field in ("version", "external_revision_id", "source_updated_at")
+    )
 
 
 class EventService:
@@ -1812,6 +1823,7 @@ class EventService:
             await EventService._clear_status_before_publish(self, records, intent_id)
 
             batch_error: Exception | None = None
+            withheld: set[str] = set()
             # A small selection a user asked for (a record, a folder or a record group whose whole selection came in
             # one fetch) goes ahead of the backlog, on the priority topic; a connector-wide reindex never does.
             small_selection = (record_id is not None or record_group_id is not None) and fetches == 1 and fetched_count < batch_size
@@ -1819,31 +1831,36 @@ class EventService:
                 try:
                     # A permission read the licence gate skipped is never written as read, even if the licence
                     # returns partway through the batch.
-                    with permission_skip_scope(), (priority_reindex() if small_selection else contextlib.nullcontext()):
+                    with permission_skip_scope(), reindex_withhold_scope() as withheld, (
+                            priority_reindex() if small_selection else contextlib.nullcontext()):
                         await connector.reindex_records(records)
                 except Exception as error:
                     if not stamp.tripped:
                         batch_error = error
             if stamp.tripped:
                 self.logger.debug(f"A sync of {connector_id} ran during this reindex batch; its newer writes stand over the batch's")
-                # A refused write can stop the connector before it publishes the rest of the batch: what is still
-                # NOT_STARTED is reindexed as stored, which is the sync's newer state.
-                with priority_reindex() if small_selection else contextlib.nullcontext():
-                    await EventService._requeue_not_started(self, connector, records)
             elif batch_error is not None:
                 # One batch that fails (a source call, a lookup the connector makes) must not leave every later batch
                 # unvisited. Its records still NOT_STARTED are reindexed as stored, and the run still ends as failed.
                 failed_batches += 1
                 first_error = first_error or batch_error
+            if stamp.tripped or batch_error is not None:
+                # A refused write can stop the connector before it publishes the rest of the batch: what is still
+                # NOT_STARTED is reindexed as stored, which after a sync is the sync's newer state.
                 requeued: int | None = None
                 try:
                     with priority_reindex() if small_selection else contextlib.nullcontext():
-                        requeued = await EventService._requeue_not_started(self, connector, records)
+                        requeued = await EventService._requeue_not_started(self, connector, records, withheld)
                 except Exception as requeue_error:
+                    if batch_error is None:
+                        # Records left NOT_STARTED with no event: the run must not end as complete.
+                        failed_batches += 1
+                        first_error = first_error or requeue_error
                     error_class.log_failure(
                         self.logger, "reindex.batch_requeue_failed", requeue_error, include_error_text=False,
                         connector_id=connector_id, records=len(records),
                     )
+            if batch_error is not None:
                 error_class.log_failure(
                     self.logger, "reindex.batch_failed", batch_error, include_error_text=False,
                     connector_id=connector_id, records=len(records), requeued=requeued,
@@ -1858,14 +1875,23 @@ class EventService:
             raise ReindexBatchesFailed(failed_batches) from first_error
         self.logger.info(f"Completed reindex for {connector_name} {connector_id} connector. Total records processed: {total_processed}")
 
-    async def _requeue_not_started(self, connector: BaseConnector, records: list[Record]) -> int:
-        """Reindex, as stored, the batch's records that are still NOT_STARTED (the connector stopped before publishing them).
-        Returns how many were handed on."""
+    async def _requeue_not_started(
+        self, connector: BaseConnector, records: list[Record], withheld: set[str],
+    ) -> int:
+        """Reindex, as stored, the batch's records that are still NOT_STARTED (the connector stopped before publishing
+        them), except those the connector withheld on purpose and still stored as the batch read them: a sync that
+        wrote a newer version of a withheld record since is pending work of its own. Returns how many events reached
+        the broker."""
+        snapshot = {r.id: r for r in records}
         stored = await self.graph_provider.get_typed_records_batch([r.id for r in records], raise_on_error=True)
-        left = [r for r in stored.values() if r is not None and r.indexing_status == ProgressStatus.NOT_STARTED.value]
-        if left:
-            await connector.data_entities_processor.reindex_existing_records(left)
-        return len(left)
+        left = [
+            r for r in stored.values()
+            if r is not None and r.indexing_status == ProgressStatus.NOT_STARTED.value
+            and not (r.id in withheld and _same_source_version(snapshot.get(r.id), r))
+        ]
+        if not left:
+            return 0
+        return len(await connector.data_entities_processor.reindex_existing_records(left))
 
     async def _clear_status_before_publish(self, records: list[Record], intent_id: str | None) -> None:
         """Set the batch's records NOT_STARTED (a folder COMPLETED) before the connector publishes them.
