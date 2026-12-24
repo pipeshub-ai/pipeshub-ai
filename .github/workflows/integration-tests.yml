@@ -406,7 +406,8 @@ jobs:
       # connector calls Microsoft's fixed host names over HTTPS, so integration/docker-compose.integration.sharepoint-sim.yml
       # answers them through a TLS front under those names and has the app trust its CA. The "Use the SharePoint
       # simulator" step adds that file to every compose call through SHAREPOINT_SIM_COMPOSE, so no suite on that
-      # shard may reach the real Microsoft 365: the live sharepoint suite (shard 1) and outlook (shard 2) stay off it.
+      # shard may reach the real Microsoft 365: outlook (shard 2) stays off it, and the live sharepoint suite runs on
+      # dispatch only.
       # Its own pin and image: CONNSIM_SHAREPOINT_REF is connectors-simulator's main with the SharePoint
       # simulator (#7) plus $count on GET /users (#116) and the deleted users, which the connector reads, while
       # CONNSIM_REF is still the integration/notion-gmail branch, which has Confluence changes main lacks.
@@ -457,8 +458,8 @@ jobs:
       # The linear_sim suite runs against the Linear simulator on shard 6. The connector calls Linear's fixed host names
       # over HTTPS, so docker-compose.integration.linear-sim.yml answers them through a TLS front and has the app trust
       # its CA (sim-tls/make-certs.sh). Every call to those names from that stack goes to the simulator, so the live
-      # linear suite (shard 4) stays off its shard; so does sharepoint_sim (shard 3), whose front's CA bundle takes the
-      # same place in the app container. CONNSIM_LINEAR_REF is a connectors-simulator commit with connsim/sources/linear
+      # linear suite (dispatch only) never shares a stack with it; nor does sharepoint_sim (shard 3), whose front's CA
+      # bundle takes the same place in the app container. CONNSIM_LINEAR_REF is a connectors-simulator commit with connsim/sources/linear
       # and faults for named GraphQL operations (pipeshub-ai/connectors-simulator#112), plus cycles, issue due dates and
       # project milestones (pipeshub-ai/connectors-simulator#135), and each issue's project.
       CONNSIM_LINEAR_REF: 3f47b81ca38fd62bfcfc637197f224c39d7bbefc
@@ -477,7 +478,7 @@ jobs:
       # The github_teams_sim suite runs against the GitHub simulator on shard 5. The GitHub Teams and GitHub connectors
       # call GitHub's fixed host names over HTTPS, so docker-compose.integration.github-teams-sim.yml answers them through
       # a TLS front and has the app trust its CA (sim-tls/make-certs.sh). Every call to those names from that stack goes
-      # to the simulator, so the live github (shard 1) and github_teams (shard 4) suites stay off its shard; so does
+      # to the simulator, so the live github and github_teams suites (dispatch only) never share a stack with it; nor does
       # sharepoint_sim (shard 3), whose front's CA bundle takes the same place in the app container.
       # CONNSIM_GITHUB_REF is connectors-simulator's main with connsim/sources/github and the milestones the connector lists.
       CONNSIM_GITHUB_REF: f8b63a78e0f94689a8e7fb4a49a52b04f0b23349
@@ -636,13 +637,14 @@ jobs:
       # Balanced on measured minutes across both graph legs. The nightly runs
       # each leg as its own job; a dispatch of "both" runs them in one, whose
       # wall clock is the sum of the two plus ~15 min of stack build and
-      # start-up. A job times out at 300 min. Shard 1 ~238 min, shard 2
-      # ~187 min, shard 3 ~230 min, shard 4 ~208 min, shard 5 ~256 min. servicenow_sim's 25 min (shard 4) and zammad_sim's
+      # start-up. A job times out at 300 min. Shard 1 ~227 min, shard 2
+      # ~187 min, shard 3 ~230 min, shard 4 ~139 min, shard 5 ~262 min. servicenow_sim's 25 min (shard 4) and zammad_sim's
       # 30 min (shard 2) are still estimates.
-      # linear_sim's 27 min, zoom_sim's 42 min and zendesk_sim's 32 min (shard 6), github_teams_sim's
-      # 18 min (shard 5) and gitlab_sim's 14 min (shard 4)
-      # are one Neo4j leg each, measured locally, doubled.
-      # drupal_wiki_sim's 88 min (shard 6, ~189 min with all four) is still
+      # linear_sim's 33 min, zoom_sim's 42 min and zendesk_sim's 32 min (shard 6), github_teams_sim's
+      # 24 min (shard 5) and gitlab_sim's 14 min (shard 4)
+      # are one Neo4j leg each, measured locally, doubled; the scenario matrix of linear_sim and
+      # github_teams_sim runs on Neo4j only and counts once.
+      # drupal_wiki_sim's 88 min (shard 6, ~195 min with all four) is still
       # an estimate.
       # Shard 1 keeps nextcloud and bookstack, the only suites needing
       # selfhosted-sources, and the bookstack_sim and local_fs_sim suites,
@@ -653,31 +655,31 @@ jobs:
       # would pass the job's 300 min with it). Shard 3 keeps zammad
       # (zammad-source), notion (notion-sim) and sharepoint_sim, whose
       # simulator answers Microsoft's host names for the whole stack, so the
-      # live sharepoint and outlook suites must stay off shard 3. Jira and
+      # live outlook suite must stay off shard 3. Jira and
       # Confluence need the Atlassian simulators, which start on shards 2
       # and 3 only. Shard 4 starts the ServiceNow, GitLab and Salesforce simulators
       # (the last two must stay off shard 3, see NEEDS_GITLAB_SIM and NEEDS_SALESFORCE_SIM). Shard 5 starts the GitHub
-      # simulator, which must stay off the github, github_teams and
-      # sharepoint_sim shards (see NEEDS_GITHUB_SIM): google_drive_workspace
+      # simulator, which must stay off the sharepoint_sim shard (see
+      # NEEDS_GITHUB_SIM): google_drive_workspace
       # alone is ~184 min, so it shares shard 5 with s3 and github_teams_sim
       # only.
       # Shard 6 starts the Linear, Zoom and Zendesk simulators for linear_sim,
       # zoom_sim and zendesk_sim; each answers its vendor's host names for the
-      # whole stack, so the live linear suite stays off shard 6 and
-      # zoom_sim stays off shard 3 (see NEEDS_ZOOM_SIM and NEEDS_ZENDESK_SIM).
+      # whole stack, and zoom_sim stays off shard 3 (see NEEDS_ZOOM_SIM and NEEDS_ZENDESK_SIM).
       # Shard 6 also starts the Drupal Wiki simulator for drupal_wiki_sim.
       # box_sim, jira_sim, google_drive_workspace_sim and slack_sim do not fit
       # any shard and run on dispatch only. So do the live servicenow, gitlab,
-      # zendesk and google_drive_individual suites: they need a vendor account
+      # zendesk, github, github_teams, linear, sharepoint and
+      # google_drive_individual suites: they need a vendor account
       # that is up and signed in, and a lapsed one failed ~400 tests a night.
-      # The *_sim suites cover the first three on the nightly;
-      # google_drive_individual has no simulator suite yet.
+      # The *_sim suites cover them on the nightly (github_teams_sim both
+      # GitHub connectors); google_drive_individual has no simulator suite yet.
       # Rebalance with scripts/shard_balance.py when a suite grows, and keep
       # CONNECTOR_SHARDS in scripts/pr_changes.py the same as these lines.
-      CONN_SHARD_1: "nextcloud or bookstack or bookstack_sim or mariadb or minio or web or local_fs or local_fs_sim or github or sharepoint"
+      CONN_SHARD_1: "nextcloud or bookstack or bookstack_sim or mariadb or minio or web or local_fs or local_fs_sim"
       CONN_SHARD_2: "jira or azure_files or smb or outlook or gmail_workspace or gmail_individual or zammad_sim"
       CONN_SHARD_3: "notion or confluence or gcs or zammad or sharepoint_sim or postgres"
-      CONN_SHARD_4: "azure_blob or rss or github_teams or linear or servicenow_sim or gitlab_sim or salesforce"
+      CONN_SHARD_4: "azure_blob or rss or servicenow_sim or gitlab_sim or salesforce"
       CONN_SHARD_5: "google_drive_workspace or s3 or github_teams_sim"
       CONN_SHARD_6: "linear_sim or drupal_wiki_sim or zoom_sim or zendesk_sim"
       # Routed through env (never interpolated into the shell) so untrusted
@@ -1334,7 +1336,7 @@ jobs:
             connectors-4) MARKERS="$CONN_SHARD_4" ;;
             connectors-5) MARKERS="$CONN_SHARD_5" ;;
             connectors-6) MARKERS="$CONN_SHARD_6" ;;
-            core)         MARKERS="integration and not ($CONN_SHARD_1) and not ($CONN_SHARD_2) and not ($CONN_SHARD_3) and not ($CONN_SHARD_4) and not ($CONN_SHARD_5) and not ($CONN_SHARD_6) and not zendesk and not servicenow and not gitlab and not google_drive_individual and not storage and not cifs and not snowflake and not box_sim and not jira_sim and not google_drive_workspace_sim and not slack_sim and not demo and not ai_agents and not parsing_page_ocr" ;;
+            core)         MARKERS="integration and not ($CONN_SHARD_1) and not ($CONN_SHARD_2) and not ($CONN_SHARD_3) and not ($CONN_SHARD_4) and not ($CONN_SHARD_5) and not ($CONN_SHARD_6) and not zendesk and not servicenow and not gitlab and not github and not github_teams and not linear and not sharepoint and not google_drive_individual and not storage and not cifs and not snowflake and not box_sim and not jira_sim and not google_drive_workspace_sim and not slack_sim and not demo and not ai_agents and not parsing_page_ocr" ;;
             demo)         MARKERS="demo" ;;
             parsing_page_ocr) MARKERS="parsing_page_ocr" ;;
             parsing_page_ocr_container) MARKERS="parsing_page_ocr" ;;
@@ -1546,7 +1548,7 @@ jobs:
             connectors-4) MARKERS="$CONN_SHARD_4" ;;
             connectors-5) MARKERS="$CONN_SHARD_5" ;;
             connectors-6) MARKERS="$CONN_SHARD_6" ;;
-            core)         MARKERS="integration and not ($CONN_SHARD_1) and not ($CONN_SHARD_2) and not ($CONN_SHARD_3) and not ($CONN_SHARD_4) and not ($CONN_SHARD_5) and not ($CONN_SHARD_6) and not zendesk and not servicenow and not gitlab and not google_drive_individual and not storage and not cifs and not snowflake and not box_sim and not jira_sim and not google_drive_workspace_sim and not slack_sim and not demo and not ai_agents and not parsing_page_ocr" ;;
+            core)         MARKERS="integration and not ($CONN_SHARD_1) and not ($CONN_SHARD_2) and not ($CONN_SHARD_3) and not ($CONN_SHARD_4) and not ($CONN_SHARD_5) and not ($CONN_SHARD_6) and not zendesk and not servicenow and not gitlab and not github and not github_teams and not linear and not sharepoint and not google_drive_individual and not storage and not cifs and not snowflake and not box_sim and not jira_sim and not google_drive_workspace_sim and not slack_sim and not demo and not ai_agents and not parsing_page_ocr" ;;
             demo)         MARKERS="demo" ;;
             parsing_page_ocr) MARKERS="parsing_page_ocr" ;;
             parsing_page_ocr_container) MARKERS="parsing_page_ocr" ;;

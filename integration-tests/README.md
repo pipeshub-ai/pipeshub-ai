@@ -314,10 +314,13 @@ live in `scripts/shard_durations.json`; refresh them from a recent nightly's
 check runs in CI through `python3 -m unittest discover -s scripts`.
 
 Some suites are in no shard and run only when you pick their marker in *Run workflow*
-(`HELD_OUT_CONNECTORS` in `scripts/shard_balance.py`, left out of `core` by name). Four of them, `servicenow`,
-`gitlab`, `zendesk` and `google_drive_individual`, test against a live vendor account, and one that lapses fails
-every test of the suite with no change of ours. The nightly covers the first three against simulators instead
-(`servicenow_sim`, `gitlab_sim`, `zendesk_sim`); run the live ones by hand when you change how we call the vendor.
+(`HELD_OUT_CONNECTORS` in `scripts/shard_balance.py`, left out of `core` by name). Eight of them, `servicenow`,
+`gitlab`, `zendesk`, `github`, `github_teams`, `linear`, `sharepoint` and `google_drive_individual`, test against a
+live vendor account, and one that lapses fails every test of the suite with no change of ours. The nightly covers all
+but the last against simulators instead (`servicenow_sim`, `gitlab_sim`, `zendesk_sim`, `linear_sim`,
+`sharepoint_sim`, and `github_teams_sim` for both GitHub connectors); run the live ones by hand when you change how we
+call the vendor. Only they notice what the vendor changes on its side: a retired endpoint, a renamed scope, a sign-in
+rule.
 A connector whose only suite is held out counts as uncovered in `scripts/connector_coverage.py`, today Google
 Drive personal.
 

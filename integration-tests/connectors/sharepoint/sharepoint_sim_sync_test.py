@@ -9,7 +9,8 @@ every person in the tenant can open in PipesHub with what the simulator's oracle
 (sim_world.py). Unlike the live suite next to it, these tests change the source. Findings in brackets fail
 on upstream main and pass with the audit's fixes; the rest guard behaviour found sound.
 
-  TC-SPSIM-SYNC-001  First sync matches the source; no page is stored twice [F-PAGES-AS-FILES]
+  TC-SPSIM-SYNC-001  First sync matches the source; no page is stored twice [F-PAGES-AS-FILES]; each site is a
+                     group of its own, a OneDrive is none, and every record hangs in one
   TC-SPSIM-SYNC-002  An unchanged incremental sync changes nothing
   TC-SPSIM-SYNC-003  Incremental sync picks up added, edited, renamed and moved files, and the folder
                      tree is the source's [F-ROOT-PARENT]
@@ -32,6 +33,8 @@ from connectors.sharepoint.sim_world import (
     succeeded,
 )
 
+from app.models.entities import RecordGroupType
+
 logger = logging.getLogger("sharepoint-sim-sync-test")
 
 
@@ -51,6 +54,10 @@ class TestSharePointSimSync:
         outcome = await w.start(base_tenant(), behaviours={"drives_include_site_pages": True})
         assert succeeded(outcome), f"first sync reported {outcome}"
         await w.assert_matches_source("after the first sync")
+        sites = await w.graph.fetch_record_group_names(w.connector_id, group_type=RecordGroupType.SHAREPOINT_SITE.value)
+        assert sorted(sites) == sorted(s["title"] for s in w.expected["sites"] if not s["personal"])
+        await w.graph.assert_app_record_group_edges(w.connector_id, min_edges=1)
+        await w.graph.assert_no_orphan_records(w.connector_id, max_orphans=0)
 
     async def test_tc_spsim_sync_002_unchanged_sync_changes_nothing(self, sharepoint_world: SharePointWorld) -> None:
         w = sharepoint_world

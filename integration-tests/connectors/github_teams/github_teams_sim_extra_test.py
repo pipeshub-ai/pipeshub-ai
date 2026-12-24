@@ -4,8 +4,8 @@
 GitHub Teams on the simulator: attachments indexing, code timestamps, simulator switches, long lists
 ===================================================================================================
 
-  TC-GHSIM-CNT-007  An upload in an issue body becomes a file record under that issue, in its record group, and indexes
-                    to COMPLETED (twin of the live attachment cases) [J, K]
+  TC-GHSIM-CNT-007  An upload in the body of an issue, and one in a pull request's, becomes a file record under it, in its
+                    record group, and indexes to COMPLETED (twin of the live attachment cases) [J, K]
   TC-GHSIM-CNT-008  Code files and folders get source timestamps, filled after the run ends; a folder's dates cover its
                     files (twin of the live code timestamp case) [J]
   TC-GHSIM-SWT-001  `secondary_limit_status` 429: a secondary rate limit answered 429 with Retry-After is waited out [I, M]
@@ -16,9 +16,6 @@ GitHub Teams on the simulator: attachments indexing, code timestamps, simulator 
   TC-GHSIM-SWT-004  `compare_detects_renames` off: a moved file arrives as a removal and an addition; the end state equals the
                     source and the old path is gone [D, M]
   TC-GHSIM-SYNC-011 More than 100 pull requests and more than 100 comments on one issue: every one is read (second page) [H]
-  Matrix (`scenario_matrix.py`): not run on the simulator; its scenarios are covered by CHG-001..003 and CHG-005 (add, edit,
-  rename, delete), SYNC-004 (full sync), FILT-007 (filter change) and FILT-002 (indexing settings). What only the matrix adds
-  (vectors hold the text, search finds the record, the stored copy follows) needs the live stack's probes.
 """
 
 import asyncio
@@ -46,27 +43,29 @@ async def wait_for(check, timeout: int = 180):
 @pytest.mark.asyncio(loop_scope="session")
 class TestGithubSimExtra:
 
-    async def test_tc_ghsim_cnt_007_attachment_is_a_file_record_and_indexes(self, github_world: GithubWorld) -> None:
+    @pytest.mark.parametrize("kind", ["issue", "pull"])
+    async def test_tc_ghsim_cnt_007_attachment_is_a_file_record_and_indexes(self, github_world: GithubWorld, kind: str) -> None:
         w = github_world
         spec = acme()
         spec["repos"][0]["visibility"] = "public"
         await w.start(spec, enable=False, behaviours={"attachment_token_accepted": False})
         doc = w.ops({"op": "upload", "repo": "widgets", "name": "notes.txt", "text": PNG_NOTE})[0]["url"]
-        w.ops({"op": "add_issue", "repo": "widgets", "title": "With a file", "body": f"See [notes.txt]({doc})"})
+        w.ops({"op": f"add_{kind}", "repo": "widgets", "title": "With a file", "body": f"See [notes.txt]({doc})"})
         assert succeeded(await w.enable())
         records = await indexed(w)
-        issue_ext = f"{w.repo_id()}/issues/1"
+        parent_ext = f"{w.repo_id()}/{'issues' if kind == 'issue' else 'pull'}/1"
         attachment = next((r for r in records if str(r["externalRecordId"]).startswith("https://")), None)
         assert attachment, f"no attachment record among {[r['externalRecordId'] for r in records]}"
-        parent = next(r for r in records if r["externalRecordId"] == issue_ext)
+        parent = next(r for r in records if r["externalRecordId"] == parent_ext)
         typed = await w.graph.get_typed_record_by_external_id(w.connector_id, attachment["externalRecordId"])
         assert typed is not None and typed.is_file is True and typed.record_type.value == "FILE"
-        assert typed.parent_external_record_id == issue_ext
-        assert typed.external_record_group_id == parent["externalGroupId"], "the attachment is not in its issue's group"
-        assert str(typed.parent_node_id) == str(parent["id"]), "the attachment's parent id is not its issue's record id"
+        assert typed.parent_external_record_id == parent_ext
+        assert typed.external_record_group_id == parent["externalGroupId"], "the attachment is not in its parent's group"
+        assert str(typed.parent_node_id) == str(parent["id"]), "the attachment's parent id is not its parent's record id"
+        assert typed.weburl == parent["webUrl"] and typed.extension == "txt" and typed.is_dependent_node is True, typed
         assert attachment["indexingStatus"] == "COMPLETED", attachment["indexingStatus"]
         assert await w.stream(attachment["externalRecordId"]) == PNG_NOTE.encode()
-        await w.assert_matches_source("an issue with an attachment")
+        await w.assert_matches_source(f"an attachment ({kind})")
 
     async def test_tc_ghsim_cnt_008_code_files_and_folders_get_timestamps(self, github_world: GithubWorld) -> None:
         w = github_world
