@@ -16,7 +16,8 @@ frame that is holding the loop. That is one sample, and a loop that just got goi
 again shows a harmless frame, so the line also gives the CPU time the loop thread
 used since its last tick. Close to the elapsed time: the thread was busy (code on
 the loop, or a garbage collection it ran). Close to zero: it was waiting, in a
-blocking call, for the GIL or for a CPU.
+blocking call, for the GIL or for a CPU. The figure is a lower bound: CPU time used while
+the reading thread is itself paused between its CPU and wall clock reads is left out.
 
 Overhead: one wake-up per interval on the loop and one on the thread, each with
 one CPU clock read.
@@ -301,10 +302,15 @@ class LoopLagMonitor:
         Returns True when a stack was logged. Called by the watchdog thread.
         """
         # This thread can be paused between any two reads. CPU time before the wall clock: none used after
-        # *now* is counted. The tick last: one made during the check reads as a loop that runs.
-        cpu_now = _cpu_seconds(self._cpu_clock)
-        now = self._clock() if now is None else now
-        tick = self._tick
+        # the wall read is counted. A tick made meanwhile: both are read again, so they belong to the tick
+        # they are measured from. Ticks are an interval apart, so this ends.
+        given_now = now
+        while True:
+            tick = self._tick
+            cpu_now = _cpu_seconds(self._cpu_clock)
+            now = self._clock() if given_now is None else given_now
+            if self._tick is tick:
+                break
         if self.stack_after is None or tick is None:
             return False
         last_tick, cpu_at_tick = tick

@@ -205,6 +205,32 @@ def test_cpu_used_after_the_wall_clock_was_read_is_not_counted(logger, caplog, m
     assert "used 1.0s of CPU in the 6.0s since its last tick" in line
 
 
+def test_a_tick_made_during_the_check_is_not_paired_with_an_older_cpu_reading(logger, caplog, monkeypatch) -> None:
+    wall = _Clock()
+    cpu = _Clock(20.0)
+    pause_next_read = False
+
+    def read_wall() -> float:
+        nonlocal pause_next_read
+        if pause_next_read:
+            # The watchdog is paused after its CPU read: the loop ticks, then stalls for 6 s.
+            pause_next_read = False
+            monitor._tick = (1001.0, 21.0)
+            wall.now = 1007.0
+            cpu.now = 23.0
+        return wall.now
+
+    monkeypatch.setattr(loop_lag_monitor, "_cpu_seconds", lambda _cpu_clock: cpu.now)
+    monitor = LoopLagMonitor(logger, "worker", interval=0.5, stack_after=5.0, clock=read_wall)
+    monitor._tick = (wall.now, cpu.now)
+    pause_next_read = True
+    with caplog.at_level(logging.WARNING, logger=logger.name):
+        assert monitor.check_stalled() is True
+
+    [line] = _warnings(caplog)
+    assert "used 2.0s of CPU in the 6.0s since its last tick" in line
+
+
 @pytest.mark.skipif(not hasattr(time, "pthread_getcpuclockid"), reason="no per-thread CPU clock on this platform")
 def test_a_threads_cpu_clock_is_read_from_another_thread() -> None:
     clocks: list[int | None] = []
