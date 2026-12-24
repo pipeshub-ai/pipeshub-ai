@@ -248,6 +248,8 @@ export interface SessionWorkspaceFork {
   fromSessionId: string;
   toSessionId: string;
   actorId: string;
+  /** Set, it is this person's own workspace beside the session's that is copied (`ownersWorkspaceId`). */
+  own?: string;
 }
 
 export interface ForkedSessionWorkspace {
@@ -1166,7 +1168,10 @@ export class WorkspaceService {
     request: SessionWorkspaceFork,
     reseal: () => Promise<ObjectReseal>,
   ): Promise<ForkedSessionWorkspace | null> {
-    const from = sessionWorkspaceId(request.fromSessionId);
+    const from = ownersWorkspaceId({
+      sessionId: request.fromSessionId,
+      ...(request.own !== undefined && { own: request.own }),
+    });
     const into = sessionWorkspaceId(request.toSessionId);
     const holder = `${SESSION_FORK_HOLDER_PREFIX}${request.toSessionId}`;
     const existing = await this.repository.head(request.orgId, into);
@@ -1181,10 +1186,11 @@ export class WorkspaceService {
     }
     // Files written under a previous owner's access never move into the new conversation.
     if (
-      (await this.rootAccess({
+      (await this.viewAccess({
         orgId: request.orgId,
         sessionId: request.fromSessionId,
         actorId: request.actorId,
+        ...(request.own !== undefined && { own: request.own }),
       })) !== 'reachable'
     ) {
       return null;
