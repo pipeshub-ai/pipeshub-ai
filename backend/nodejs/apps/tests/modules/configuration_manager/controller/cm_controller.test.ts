@@ -1636,6 +1636,24 @@ describe('ConfigurationManager Controller', () => {
       expect(decideForOrg.called).to.equal(false)
     })
 
+    it('with the harness switched off still answers knowledge publications where the org turned them on, to list and revoke', async () => {
+      const stored = `encrypted:${JSON.stringify({ featureFlags: { ENABLE_KNOWLEDGE_PUBLICATIONS: true, ENABLE_AGENT_HARNESS: true } })}`
+      const handler = getEffectivePlatformFeatureFlags(
+        createMockKeyValueStore({ get: sinon.stub().resolves(stored) }),
+        { decide: sinon.stub(), decideForOrg: sinon.stub() } as never,
+        HARNESS_OFF,
+        async () => false,
+      )
+      const res = createMockResponse()
+
+      await handler(createMockRequest(), res, createMockNext())
+
+      const { featureFlags, agentHarness } = res.json.firstCall.args[0]
+      expect(featureFlags).to.have.property('ENABLE_KNOWLEDGE_PUBLICATIONS', true)
+      expect(featureFlags).to.not.have.property('ENABLE_AGENT_HARNESS')
+      expect(agentHarness).to.equal(null)
+    })
+
     it('does not advertise the harness without an org identity', async () => {
       const rollout = { decide: sinon.stub(), decideForOrg: sinon.stub() }
       const handler = getEffectivePlatformFeatureFlags(

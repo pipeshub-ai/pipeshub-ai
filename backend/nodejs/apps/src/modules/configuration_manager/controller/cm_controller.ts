@@ -1764,7 +1764,13 @@ export const getEffectivePlatformFeatureFlags =
         res
           .status(200)
           .json({
-            featureFlags: withoutHarnessFlags(featureFlags),
+            featureFlags: {
+              ...withoutHarnessFlags(featureFlags),
+              // Publications that exist can be listed and revoked whatever the switch says; the page needs to know.
+              ...(featureFlags.ENABLE_KNOWLEDGE_PUBLICATIONS === true
+                ? { ENABLE_KNOWLEDGE_PUBLICATIONS: true }
+                : {}),
+            },
             agentHarness: null,
             harnessReconcile: false,
             continuePrivately: false,

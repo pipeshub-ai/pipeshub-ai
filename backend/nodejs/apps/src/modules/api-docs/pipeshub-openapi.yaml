@@ -92553,7 +92553,10 @@ paths:
                     type: object
                     additionalProperties:
                       type: boolean
-                    description: Key-value map of every known feature flag to its resolved boolean value.
+                    description: |
+                      Key-value map of every known feature flag to its resolved boolean value. While the install's
+                      agent harness is switched off its flags are left out, except `ENABLE_KNOWLEDGE_PUBLICATIONS`
+                      where it is on: publications can still be listed and revoked.
                     example:
                       ENABLE_BETA_CONNECTORS: false
                       ENABLE_MCP: true
