@@ -11,7 +11,7 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.exc import DBAPIError
 
-from db import epoch_lint, locations, surface
+from db import epoch_lint, locations, restore_window, surface
 from db.lib import ddl
 from db.locations import version_locations
 
@@ -697,6 +697,31 @@ def test_global_backup_reads_follow_the_setting_not_who_asks_the_row_rule(db):
         assert reapply_globals(c) == {False}
         c.execute("UPDATE kernel.settings SET backup_reads_global = true")
         assert reapply_globals(c) == {True}
+
+
+def test_sole_org_refuses_while_the_backup_read_rule_may_hide_rows(db):
+    """db.restore_window export without --org takes the only org whose rows the backup login sees. That is the install's org only
+    while the backup read rule admits every org; under a narrowed rule an org it hides would look absent, so sole_org refuses and
+    asks for --org."""
+    cluster, name = db
+    assert run_migrate(cluster.url(name, MIGRATE)).returncode == 0
+    mine = "a" * 24
+    with connect(cluster, name) as su, connect(cluster, name, MIGRATE) as migrate, connect(cluster, name, "pipeshub_backup") as backup:
+        def backup_body(body: str) -> None:
+            su.execute("SET ROLE pipeshub_owner")
+            su.execute(f"CREATE OR REPLACE FUNCTION kernel.backup_allows(p_org text) RETURNS boolean LANGUAGE sql STABLE AS $fn$ {body} $fn$")
+            su.execute("RESET ROLE")
+
+        su.execute("INSERT INTO graph.nodes (org_id, coll, id, doc) VALUES (%s, 'records', 'r1', '{}')", (mine,))
+        assert restore_window.sole_org(migrate, backup) == mine
+        backup_body("SELECT false")                     # the install's own org, hidden
+        with pytest.raises(restore_window.Refused, match="backup read rule"):
+            restore_window.sole_org(migrate, backup)
+        backup_body(f"SELECT p_org = '{mine}'")         # narrowed, though it still admits the org: discovery is still not complete
+        with pytest.raises(restore_window.Refused, match="backup read rule"):
+            restore_window.sole_org(migrate, backup)
+        backup_body("SELECT true")
+        assert restore_window.sole_org(migrate, backup) == mine
 
 
 def test_the_backup_read_rule_downgrades_to_the_open_policy_and_back(db):

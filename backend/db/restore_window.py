@@ -200,7 +200,12 @@ def export_org(migrate: psycopg.Connection, backup: psycopg.Connection, org: str
 
 
 def sole_org(migrate: psycopg.Connection, backup: psycopg.Connection) -> str:
-    """The one org that has rows in any registered org-scoped table. Refuses when there is none or more than one."""
+    """The one org that has rows in any registered org-scoped table. Refuses when there is none or more than one, and while the
+    backup read rule is not its default (kernel_0026's body, which admits every org): an org a narrowed rule hides would look
+    absent, so what the backup login sees is not every org that has rows."""
+    body = backup.execute("SELECT prosrc FROM pg_proc WHERE oid = 'kernel.backup_allows(text)'::regprocedure").fetchone()[0]
+    if body.strip() != "SELECT true":
+        raise Refused("the backup read rule (kernel.backup_allows) is not the default, so an org it hides would look absent; pass --org")
     found: set[str] = set()
     for (rel,) in migrate.execute("SELECT rel::text FROM kernel.rls_registry WHERE class NOT IN ('global', 'internal') ORDER BY 1").fetchall():
         found |= {r[0] for r in backup.execute(sql.SQL("SELECT DISTINCT org_id FROM {} LIMIT 2").format(sql.SQL(rel))).fetchall()}
