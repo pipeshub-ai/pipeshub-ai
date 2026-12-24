@@ -57,6 +57,7 @@
       "emptyDescriptionCanCreate": "직접 만들었거나 사용할 수 있는 에이전트가 여기에 표시됩니다. 새로 만들려면 새 에이전트를 선택하세요.",
       "searchPlaceholder": "에이전트 검색…",
       "searchLabel": "에이전트 검색",
+      "awaitingConfirmation": "관리자가 도구를 확인해야 하는 서비스 계정 에이전트:",
       "closeSearch": "검색 닫기",
       "noSearchMatchesTitle": "검색과 일치하는 에이전트가 없습니다",
       "noSearchMatchesDescription": "다른 검색어를 입력해 보세요."
@@ -344,7 +345,7 @@
       "accessKeyPlaceholder": "액세스 키 입력",
       "secretKeyLabel": "시크릿 키 (선택 사항)",
       "secretKeyPlaceholder": "시크릿 키 입력",
-      "credentialsHint": "EC2/ECS 인스턴스 IAM 역할로 인증하려면 두 키를 모두 비워 두세요.",
+      "credentialsHint": "PipesHub가 실행되는 파드 또는 인스턴스(EKS, ECS 또는 EC2)의 IAM 역할을 사용하려면 두 키를 모두 비워 두세요.",
       "credentialsPartialError": "액세스 키와 시크릿 키를 함께 입력하거나, 인스턴스 IAM 역할을 사용하려면 두 값을 모두 비워 두세요.",
       "bucketLabel": "버킷*",
       "bucketPlaceholder": "버킷 입력",
@@ -361,7 +362,17 @@
       "baseUrlLabel": "기본 URL (선택 사항)",
       "baseUrlPlaceholder": "예: http://localhost:3000/files",
       "saveSuccessFallback": "스토리지 구성이 저장되었습니다.",
-      "saveErrorFallback": "스토리지 구성을 저장할 수 없습니다."
+      "saveErrorFallback": "스토리지 구성을 저장할 수 없습니다.",
+      "providerAzure": "Azure Blob Storage",
+      "storedSecretPlaceholder": "저장됨. 유지하려면 비워 두세요",
+      "credentialsLabel": "자격 증명",
+      "credentialsKeepStored": "저장된 액세스 키 쌍 유지",
+      "credentialsEnterNew": "새 액세스 키 쌍 입력",
+      "credentialsUseIamRole": "PipesHub가 실행되는 파드 또는 인스턴스(EKS, ECS 또는 EC2)의 IAM 역할 사용",
+      "credentialsNewPairPartialError": "액세스 키 ID와 비밀 액세스 키를 모두 입력하거나 위에서 IAM 역할을 선택하세요.",
+      "credentialsKeptOnlyForSameBucket": "저장된 키 쌍은 저장할 때의 버킷과 리전에서만 유지됩니다. 키를 다시 입력하거나 IAM 역할을 선택하세요.",
+      "regionPlaceholder": "예: us-east-1",
+      "reloadFailed": "저장한 뒤 저장된 설정을 읽지 못했습니다. 다시 저장하기 전에 페이지를 새로 고치세요."
     },
     "stepSmtp": {
       "stepName": "SMTP",
@@ -469,7 +480,8 @@
       "shared": "공유됨"
     },
     "share": {
-      "title": "아티팩트 공유"
+      "title": "아티팩트 공유",
+      "sharedHint": "이 파일을 만드는 데 사용된 모든 자료에 대한 접근 권한이 확인되는 경우에만 열 수 있습니다."
     },
     "emptyShared": "아직 공유받은 항목이 없습니다",
     "emptySharedHint": "팀원이 공유한 아티팩트가 여기에 표시됩니다.",
@@ -3782,7 +3794,8 @@
         "memories": "메모리",
         "aiSettings": "AI 설정",
         "agentActivity": "에이전트 활동",
-        "license": "라이선스"
+        "license": "라이선스",
+        "storage": "스토리지"
       }
     },
     "actions": {
@@ -4501,6 +4514,8 @@
         "confirming": "비활성화 중..."
       },
       "disabledSearchNotice": "이 커넥터의 레코드는 비활성화한 시점의 접근 권한 그대로 계속 검색됩니다. {{source}}에서 변경한 공유 설정은 다시 활성화할 때까지 PipesHub에 반영되지 않습니다. 레코드를 제거하려면 커넥터를 삭제하세요.",
+      "disabledHiddenNotice": "다시 켤 때까지 이 커넥터의 레코드가 검색, 채팅, Knowledge Hub 및 API에서 숨겨집니다. 삭제되는 것은 없습니다.",
+      "disabledForSaveHiddenNotice": "저장하는 동안 30분 동안은 이 커넥터의 레코드를 계속 검색할 수 있습니다. 그 후에도 꺼져 있으면 다시 켤 때까지 검색, 채팅, Knowledge Hub 및 API에서 숨겨집니다. 삭제되는 것은 없습니다.",
       "fullSync": {
         "disabledTooltip": "전체 동기화를 시작하기 전에 진행 중인 동기화를 중지하세요"
       },
@@ -4730,6 +4745,8 @@
           "pruned": "사이트에서 사라져 {{count}}개 삭제됨",
           "sitemapUrls": "사이트맵에서 {{count}}개 발견",
           "resumed": "완료되지 않은 동기화를 이어서 진행함",
+          "versionTimesPending": "버전 날짜: {{count, number}}개 대기 중",
+          "versionTimesEta": "버전 날짜: {{count, number}}개 대기 중, 약 {{days, number(style: unit; unit: day; unitDisplay: long)}} 남음",
           "lastSyncedWithOutcome": "{{time}} ({{outcome}})"
         }
       },
@@ -4751,7 +4768,22 @@
         "syncInterval": "동기화 주기",
         "syncIntervalHelper": "{{name}} 데이터를 새로 고칠 주기를 설정하세요",
         "removeInstance": "커넥터 인스턴스 제거",
-        "removeInstanceDescription": "이 커넥터 인스턴스를 영구적으로 제거하고 데이터 동기화를 중지합니다. 되돌릴 수 없습니다."
+        "removeInstanceDescription": "이 커넥터 인스턴스를 영구적으로 제거하고 데이터 동기화를 중지합니다. 되돌릴 수 없습니다.",
+        "recordsWhenOff": {
+          "title": "이 커넥터가 꺼져 있을 때",
+          "label": "꺼져 있는 동안 이 커넥터의 레코드 처리 방식",
+          "intro": "이 커넥터가 꺼져 있는 동안 사용자가 무엇을 찾을 수 있는지 선택하세요.",
+          "keep": {
+            "label": "레코드를 검색 가능하게 유지",
+            "description": "레코드는 커넥터를 끌 때의 접근 권한 그대로 검색, 채팅, Knowledge Hub에 남습니다. {{source}}의 공유 변경 사항은 다시 켤 때까지 PipesHub에 반영되지 않습니다."
+          },
+          "hide": {
+            "label": "레코드 숨기기",
+            "description": "커넥터를 끄면 레코드가 즉시 숨겨집니다. {{source}}가 커넥터의 로그인을 더 이상 받아들이지 않으면 레코드는 24시간 동안 검색 가능하게 유지된 뒤, 누군가 다시 로그인할 때까지 숨겨집니다. 구성 변경을 저장하기 위해서만 끈 경우에는 30분이 지난 뒤에야 숨겨집니다. 삭제되는 것은 없으며 다시 켜면 다시 표시됩니다."
+          },
+          "adminOnly": "팀 커넥터에서는 관리자만 변경할 수 있습니다.",
+          "saveError": "이 설정을 저장하지 못했습니다. 다시 시도하세요."
+        }
       },
       "instanceCard": {
         "recordsSelected": "선택된 레코드",
@@ -5468,6 +5500,7 @@
           "personal": "각자 자신의 자격 증명 사용",
           "personalHint": "각자 자신의 자격 증명으로 로그인하며, 그 자격 증명이 가진 권한만 얻습니다.",
           "shared": "모두가 쓰는 공유 자격 증명 하나",
+          "sharedPeopleNotice": "어떤 에이전트를 통해서든 이 서버를 사용하는 모든 사람은 사람 및 그룹 목록을 포함해 이 자격 증명의 계정이 볼 수 있는 내용을 보게 됩니다.",
           "sharedHint": "아래에서 한 번만 추가합니다. 모두가 이 자격 증명의 권한으로 작업합니다."
         },
         "advanced": "고급",
@@ -7108,6 +7141,39 @@
           "generic": "문제가 발생했습니다. 다시 시도하세요."
         }
       }
+    },
+    "storage": {
+      "title": "스토리지",
+      "subtitle": "PipesHub가 업로드된 파일과 그 버전을 보관하는 위치입니다.",
+      "loading": "스토리지 설정을 불러오는 중",
+      "loadFailed": "스토리지 설정을 불러오지 못했습니다.",
+      "retry": "다시 시도",
+      "currentTitle": "현재 스토리지",
+      "noneSaved": "아직 저장된 스토리지가 없습니다. 저장하기 전까지 파일은 로컬 스토리지에 저장됩니다.",
+      "notSet": "설정 안 됨",
+      "editTitle": "스토리지 변경",
+      "editDescription": "Amazon S3 설정은 저장하기 전에 버킷에 대해 확인됩니다. 비밀 키는 표시되지 않으며, 저장된 비밀을 유지하려면 비워 두세요.",
+      "save": "저장",
+      "saving": "저장 중…",
+      "saved": "스토리지 설정이 저장되었습니다",
+      "summary": {
+        "provider": "제공자",
+        "bucket": "버킷",
+        "region": "리전",
+        "credentials": "자격 증명",
+        "iamRole": "파드 또는 인스턴스의 IAM 역할",
+        "account": "계정",
+        "connectionString": "연결 문자열(저장됨)",
+        "container": "컨테이너",
+        "mountName": "마운트 이름",
+        "baseUrl": "기본 URL",
+        "accessKeyPair": "액세스 키 쌍(저장됨)"
+      },
+      "switchDialog": {
+        "title": "파일 저장 위치를 변경할까요?",
+        "message": "이미 업로드된 파일은 현재 위치에 그대로 남으며 이동하거나 복사되지 않습니다. 새 파일은 새 스토리지로 가고, 현재 스토리지의 파일은 다시 그 스토리지로 전환할 때까지 PipesHub에서 열거나 다운로드할 수 없습니다.",
+        "confirm": "스토리지 변경"
+      }
     }
   },
   "filePreview": {
@@ -7402,6 +7468,13 @@
     "reconnectOAuth": "재연결",
     "reauthenticateCta": "재인증",
     "agentCredentialScopeCallout": "이 자격 증명은 개별 사용자가 아니라 에이전트에 저장됩니다. 이 툴셋이 실행될 때 에이전트를 사용하는 모든 사람이 이를 공유합니다.",
+    "agentCredentialPersonalSignInWarning": "개인 계정으로 로그인하면 이 에이전트를 사용하는 모든 사람이 비공개 채널과 다이렉트 메시지를 포함해 그 계정이 읽을 수 있는 내용을 읽을 수 있습니다. 서비스가 제공하는 경우 앱 또는 봇 자격 증명을 사용하세요.",
+    "agentPeopleListsNotice": "사람, 멤버, 그룹 또는 액세스 요청을 나열하는 도구는 작업과 함께 추가되지 않습니다. 이 에이전트를 사용하는 모든 사람이 연결된 계정으로 그 목록을 보게 되므로, 의도한 경우에만 하나씩 추가하세요.",
+    "agentToolsConfirmWaitingAdmin": "아직 관리자가 이 에이전트의 도구를 확인하지 않아 사람을 나열하는 도구가 보류되어 있습니다. 도구와 자격 증명을 검토한 후 확인하세요.",
+    "agentToolsConfirmWaitingMember": "아직 관리자가 이 에이전트의 도구를 확인하지 않아 관리자가 확인할 때까지 사람을 나열하는 도구가 보류됩니다.",
+    "agentToolsConfirmButton": "도구 확인",
+    "agentToolsConfirmed": "도구가 확인되었습니다",
+    "agentToolsConfirmFailed": "도구를 확인하지 못했습니다",
     "agentCredentialsFieldsHeading": "에이전트 자격 증명",
     "credentialUpdateHint": "에이전트가 인증되어 있습니다. 새 값을 입력하고 저장하면 저장된 자격 증명이 업데이트됩니다.",
     "availableToolsHeading": "사용 가능한 도구({{count}}개)",
@@ -7750,6 +7823,10 @@
       "version": "버전",
       "createdAt": "생성 일시",
       "updatedAt": "업데이트 일시",
+      "versionDate": "버전 날짜",
+      "documentDate": "문서 날짜",
+      "statedByUser": "사용자가 지정",
+      "statedByApp": "앱에서 지정",
       "collection": "컬렉션",
       "permissions": "권한",
       "noPermissions": "할당된 권한 없음",
@@ -9192,7 +9269,7 @@
         "unknown": "지금은 확인할 수 없습니다. 다시 확인을 눌러 재시도하세요.",
         "reason": {
           "code_execution_off": "이 서버에서 코드 실행이 꺼져 있어 코딩 엔진에 샌드박스가 없습니다. 아래 해결 방법에 따라 켜거나 서버 운영자에게 요청하세요.",
-          "no_sandbox_broker": "이 서버는 샌드박스 브로커 없이 코드를 실행하며, 코딩 엔진에는 브로커가 필요합니다.",
+          "no_sandbox_broker": "이 서버에는 샌드박스 브로커가 설정되어 있지 않으며, 코딩 엔진에는 브로커가 필요합니다.",
           "needs_engine_sandbox": "먼저 엔진 샌드박스가 필요합니다.",
           "broker_unreachable": "샌드박스 브로커에 연결할 수 없습니다. 다시 확인을 눌러 재시도하세요. 이 서버에 코딩 엔진을 설정한 적이 없다면 서버 운영자가 ./install.sh --enable-engines로 켭니다.",
           "broker_unreachable_short": "샌드박스 브로커에 연결할 수 없습니다. 다시 확인을 눌러 재시도하세요."
@@ -10379,7 +10456,8 @@
         "notAttachment": "이 파일은 코드가 쓸 수 있도록 샌드박스 폴더에 있습니다. 다음 메시지에 첨부되지 않습니다.",
         "tooLarge": "너무 큽니다: 파일당 100 MiB, 업로드당 512 MiB, 작업 공간 2 GiB까지입니다.",
         "refusedPath": "이 파일은 그곳에 둘 수 없습니다: 일부 컴퓨터에서 쓸 수 없는 이름(예: CON 또는 마침표로 끝나는 이름)이거나, 엔진 설정 폴더이거나, 작업 공간 밖의 경로입니다.",
-        "failed": "파일을 작업 공간에 추가하지 못했습니다. 다시 시도하세요."
+        "failed": "파일을 작업 공간에 추가하지 못했습니다. 다시 시도하세요.",
+        "ownerChanging": "새 소유자인 회원님을 위해 이 채팅의 작업 공간을 준비하고 있습니다. 이전 소유자의 파일은 포함되지 않습니다. 몇 분 기다린 후 다시 시도하세요. 한 시간이 지나도 계속 실패하면 조직의 PipesHub 운영 담당자에게 확인을 요청하세요."
       },
       "engine": {
         "heading": "이 채팅의 코딩 엔진",

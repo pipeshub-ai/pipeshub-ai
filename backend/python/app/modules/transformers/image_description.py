@@ -213,7 +213,7 @@ class ImageDescriber:
             pending = pending[:cap]
 
         written = await self._describe_all(pending, vlm, budget_s)
-        self.logger.info(
+        self.logger.debug(
             "Described %d image(s), reused %d from the previous version", written, reused,
         )
         return written + reused

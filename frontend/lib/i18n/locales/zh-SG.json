@@ -57,6 +57,7 @@
       "emptyDescriptionCanCreate": "您创建或可以使用的智能体会显示在这里。要新建一个，请选择“新建智能体”。",
       "searchPlaceholder": "搜索智能体…",
       "searchLabel": "搜索智能体",
+      "awaitingConfirmation": "等待管理员确认其工具的服务账号智能体：",
       "closeSearch": "关闭搜索",
       "noSearchMatchesTitle": "没有符合搜索条件的智能体",
       "noSearchMatchesDescription": "请尝试其他搜索词。"
@@ -344,7 +345,7 @@
       "accessKeyPlaceholder": "输入 Access Key",
       "secretKeyLabel": "Secret Key（可选）",
       "secretKeyPlaceholder": "输入 Secret Key",
-      "credentialsHint": "两个密钥均留空即可使用 EC2/ECS 实例 IAM 角色进行认证。",
+      "credentialsHint": "两个密钥均留空，即使用 PipesHub 所在 Pod 或实例（EKS、ECS 或 EC2）的 IAM 角色。",
       "credentialsPartialError": "请同时填写 Access Key 和 Secret Key，或将两者均留空以使用实例 IAM 角色。",
       "bucketLabel": "存储桶*",
       "bucketPlaceholder": "输入存储桶名称",
@@ -361,7 +362,17 @@
       "baseUrlLabel": "基础 URL（可选）",
       "baseUrlPlaceholder": "例如：http://localhost:3000/files",
       "saveSuccessFallback": "存储配置已保存。",
-      "saveErrorFallback": "无法保存存储配置。"
+      "saveErrorFallback": "无法保存存储配置。",
+      "providerAzure": "Azure Blob 存储",
+      "storedSecretPlaceholder": "已保存。留空即保留",
+      "credentialsLabel": "凭据",
+      "credentialsKeepStored": "保留已保存的访问密钥对",
+      "credentialsEnterNew": "输入新的访问密钥对",
+      "credentialsUseIamRole": "使用 PipesHub 所在 Pod 或实例（EKS、ECS 或 EC2）的 IAM 角色",
+      "credentialsNewPairPartialError": "请同时输入访问密钥 ID 和私密访问密钥，或在上方选择 IAM 角色。",
+      "credentialsKeptOnlyForSameBucket": "已保存的密钥对仅对保存时的存储桶和区域有效。请重新输入密钥，或选择 IAM 角色。",
+      "regionPlaceholder": "例如 us-east-1",
+      "reloadFailed": "保存后无法读取已保存的设置。请先重新加载页面，再次保存。"
     },
     "stepSmtp": {
       "stepName": "SMTP",
@@ -469,7 +480,8 @@
       "shared": "共享"
     },
     "share": {
-      "title": "分享产物"
+      "title": "分享产物",
+      "sharedHint": "只有在我们能确认对方有权访问生成此文件所用的全部内容时，对方才能打开它。"
     },
     "emptyShared": "暂无与你共享的内容",
     "emptySharedHint": "队友与你共享的产物会显示在这里。",
@@ -3782,7 +3794,8 @@
         "memories": "记忆",
         "aiSettings": "AI 设置",
         "agentActivity": "智能体活动",
-        "license": "许可证"
+        "license": "许可证",
+        "storage": "存储"
       }
     },
     "actions": {
@@ -4501,6 +4514,8 @@
         "confirming": "正在禁用..."
       },
       "disabledSearchNotice": "此连接器中的记录仍可搜索，访问权限保持禁用时的状态。在 {{source}} 中对共享设置所做的更改，在重新启用之前不会同步到 PipesHub。若要移除这些记录，请删除该连接器。",
+      "disabledHiddenNotice": "在您重新启用此连接器之前，其记录将从搜索、聊天、Knowledge Hub 和 API 中隐藏。不会删除任何内容。",
+      "disabledForSaveHiddenNotice": "保存期间，此连接器的记录在 30 分钟内仍可搜索。如果之后仍处于关闭状态，在您重新启用之前，其记录将从搜索、聊天、Knowledge Hub 和 API 中隐藏。不会删除任何内容。",
       "fullSync": {
         "disabledTooltip": "请先停止正在进行的同步，再开始完整同步"
       },
@@ -4730,6 +4745,8 @@
           "pruned": "已移除 {{count}} 个已不在网站上的页面",
           "sitemapUrls": "在站点地图中找到 {{count}} 个",
           "resumed": "已继续未完成的同步",
+          "versionTimesPending": "版本日期：{{count, number}} 个待读取",
+          "versionTimesEta": "版本日期：{{count, number}} 个待读取，预计还需约 {{days, number(style: unit; unit: day; unitDisplay: long)}}",
           "lastSyncedWithOutcome": "{{time}}（{{outcome}}）"
         }
       },
@@ -4751,7 +4768,22 @@
         "syncInterval": "同步间隔",
         "syncIntervalHelper": "设置 {{name}} 数据的刷新频率",
         "removeInstance": "移除连接器实例",
-        "removeInstanceDescription": "永久移除此连接器实例并停止同步其数据。此操作无法撤销。"
+        "removeInstanceDescription": "永久移除此连接器实例并停止同步其数据。此操作无法撤销。",
+        "recordsWhenOff": {
+          "title": "此连接器关闭时",
+          "label": "此连接器关闭期间其记录的处理方式",
+          "intro": "选择此连接器关闭期间，用户仍能从中找到哪些内容。",
+          "keep": {
+            "label": "保持记录可搜索",
+            "description": "记录仍保留在搜索、聊天和 Knowledge Hub 中，访问权限与关闭连接器时相同。在您重新启用之前，{{source}} 中的共享更改不会同步到 PipesHub。"
+          },
+          "hide": {
+            "label": "隐藏记录",
+            "description": "关闭连接器后，其记录会立即隐藏。如果 {{source}} 不再接受连接器的登录，记录会在 24 小时内保持可搜索，之后隐藏，直到有人重新登录。仅为保存配置更改而关闭时，记录在 30 分钟后才会隐藏。不会删除任何内容，重新启用后记录会再次显示。"
+          },
+          "adminOnly": "团队连接器只有管理员可以更改此设置。",
+          "saveError": "无法保存此设置。请重试。"
+        }
       },
       "instanceCard": {
         "recordsSelected": "已选记录",
@@ -5468,6 +5500,7 @@
           "personal": "每人使用自己的凭据",
           "personalHint": "每个人用自己的凭据登录，只获得这些凭据拥有的权限。",
           "shared": "所有人共用一个凭据",
+          "sharedPeopleNotice": "通过任何智能体使用此服务器的每个人，都能看到此凭据所属账号可见的内容，包括其人员和群组列表。",
           "sharedHint": "你在下方添加一次。所有人都以它的权限操作。"
         },
         "advanced": "高级",
@@ -7108,6 +7141,39 @@
           "generic": "出了点问题。请重试。"
         }
       }
+    },
+    "storage": {
+      "title": "存储",
+      "subtitle": "PipesHub 存放上传文件及其版本的位置。",
+      "loading": "正在加载存储设置",
+      "loadFailed": "无法加载存储设置。",
+      "retry": "重试",
+      "currentTitle": "当前存储",
+      "noneSaved": "尚未保存存储。保存之前，文件存放在本地存储中。",
+      "notSet": "未设置",
+      "editTitle": "更改存储",
+      "editDescription": "Amazon S3 设置在保存前会针对存储桶进行检查。私密密钥从不显示；留空即保留已保存的密钥。",
+      "save": "保存",
+      "saving": "正在保存…",
+      "saved": "存储设置已保存",
+      "summary": {
+        "provider": "提供方",
+        "bucket": "存储桶",
+        "region": "区域",
+        "credentials": "凭据",
+        "iamRole": "Pod 或实例的 IAM 角色",
+        "account": "账户",
+        "connectionString": "连接字符串（已保存）",
+        "container": "容器",
+        "mountName": "挂载名称",
+        "baseUrl": "基础 URL",
+        "accessKeyPair": "访问密钥对（已保存）"
+      },
+      "switchDialog": {
+        "title": "更改文件的存储位置？",
+        "message": "已上传的文件保留在原处，不会被移动或复制。新文件将存入新的存储；在切换回当前存储之前，当前存储中的文件无法在 PipesHub 中打开或下载。",
+        "confirm": "更改存储"
+      }
     }
   },
   "filePreview": {
@@ -7402,6 +7468,13 @@
     "reconnectOAuth": "重新连接",
     "reauthenticateCta": "重新验证",
     "agentCredentialScopeCallout": "这些凭据是为该智能体存储的，而非针对个别用户。任何使用此智能体的人在此工具集运行时都会共享这些凭据。",
+    "agentCredentialPersonalSignInWarning": "如果使用某个人自己的账号登录，所有使用此智能体的人都能读取该账号可读取的内容，包括私有频道和私信。在服务提供时，请使用应用或机器人凭据。",
+    "agentPeopleListsNotice": "列出人员、成员、群组或访问请求的工具不会随操作一起添加。所有使用此智能体的人都会以所连接账号的身份看到这些列表，因此仅在确有需要时逐个添加。",
+    "agentToolsConfirmWaitingAdmin": "尚无管理员确认此智能体的工具，因此其列出人员的工具已被暂停。请检查其工具和凭据，然后确认。",
+    "agentToolsConfirmWaitingMember": "尚无管理员确认此智能体的工具，因此其列出人员的工具将暂停，直到管理员确认。",
+    "agentToolsConfirmButton": "确认工具",
+    "agentToolsConfirmed": "工具已确认",
+    "agentToolsConfirmFailed": "无法确认工具",
     "agentCredentialsFieldsHeading": "智能体凭据",
     "credentialUpdateHint": "该智能体已通过身份验证。输入新值并保存即可更新已存储的凭据。",
     "availableToolsHeading": "可用工具（{{count}}）",
@@ -7750,6 +7823,10 @@
       "version": "版本",
       "createdAt": "创建时间",
       "updatedAt": "更新时间",
+      "versionDate": "版本日期",
+      "documentDate": "文档日期",
+      "statedByUser": "由用户指定",
+      "statedByApp": "由应用指定",
       "collection": "集合",
       "permissions": "权限",
       "noPermissions": "未分配任何权限",
@@ -9192,7 +9269,7 @@
         "unknown": "暂时无法检查。点击重新检查再试一次。",
         "reason": {
           "code_execution_off": "此服务器已关闭代码执行，因此编程引擎没有沙箱。请按下方的解决方法开启，或联系服务器管理员。",
-          "no_sandbox_broker": "此服务器不通过沙箱 broker 运行代码，而编程引擎需要它。",
+          "no_sandbox_broker": "此服务器尚未设置沙箱 broker，而编程引擎需要它。",
           "needs_engine_sandbox": "需要先有引擎沙箱。",
           "broker_unreachable": "无法连接沙箱 broker。点击重新检查再试一次。如果此服务器从未设置过编程引擎，由服务器管理员通过 ./install.sh --enable-engines 开启。",
           "broker_unreachable_short": "无法连接沙箱 broker。点击重新检查再试一次。"
@@ -10379,7 +10456,8 @@
         "notAttachment": "这些文件位于沙盒文件夹中供代码使用，不会附加到你的下一条消息。",
         "tooLarge": "太大：每个文件最多 100 MiB，每次上传 512 MiB，工作区 2 GiB。",
         "refusedPath": "这些文件不能放在那里：某些电脑无法使用的名称（如 CON 或以句点结尾的名称）、引擎的设置文件夹，或位于工作区之外的路径。",
-        "failed": "无法将文件添加到工作区。请重试。"
+        "failed": "无法将文件添加到工作区。请重试。",
+        "ownerChanging": "正在为作为新所有者的你准备此聊天的工作区；其中不会包含前一位所有者的文件。请等待几分钟，然后重试。如果一小时后仍然失败，请让贵组织负责运行 PipesHub 的人员检查。"
       },
       "engine": {
         "heading": "本聊天的编码引擎",

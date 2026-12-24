@@ -87,6 +87,7 @@ const MEMORY_ORG_ARGS = {
 };
 import { PgHarnessSessionRoles } from '../../../src/libs/repositories/agent-harness/session-roles/pg';
 import { newObjectId } from '../../../src/libs/repositories/ids';
+import { SHARE_ROW_TABLE, shareRowPut } from '../../support/edition-stores';
 import { describePendingReapsContract } from './support/pending-reaps-contract';
 import { position, turnStarted, workerEvent } from './support/journal-fixtures';
 import { PgJournalTail } from '../../../src/libs/repositories/agent-harness/journal-tail/pg';
@@ -324,13 +325,7 @@ for (const bin of pgBins()) {
           // The share route's write, on main's rows: the participant row and the conversation's shared flag.
           share: async (orgId, sessionId, userId, accessLevel) => {
             await stack.admin(async (c) => {
-              await c.query(
-                `INSERT INTO conversation.chat_session_members (org_id, session_id, user_id, access_level, pos, entry_id)
-                SELECT $1::text, $2::conversation.oid24, $3::conversation.oid24, $4::text, count(*)::int,
-                       $5::conversation.oid24
-                  FROM conversation.chat_session_members WHERE org_id = $1::text AND session_id = $2::conversation.oid24`,
-                [orgId, sessionId, userId, accessLevel, newObjectId()],
-              );
+              await c.query(...shareRowPut(orgId, sessionId, userId, accessLevel));
               await c.query(
                 `UPDATE conversation.chat_sessions SET is_shared = true WHERE org_id = $1 AND id = $2`,
                 [orgId, sessionId],
@@ -340,7 +335,7 @@ for (const bin of pgBins()) {
           unshare: async (orgId, sessionId, userId) => {
             await stack.admin((c) =>
               c.query(
-                `DELETE FROM conversation.chat_session_members WHERE org_id = $1 AND session_id = $2 AND user_id = $3`,
+                `DELETE FROM ${SHARE_ROW_TABLE} WHERE org_id = $1 AND session_id = $2 AND user_id = $3`,
                 [orgId, sessionId, userId],
               ),
             );

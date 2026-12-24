@@ -29,6 +29,7 @@ from app.config.constants.arangodb import (
     FILE_MIME_TYPES,
     AppGroups,
     Connectors,
+    DeleteSource,
     ExtensionTypes,
     MimeTypes,
     OriginTypes,
@@ -131,6 +132,7 @@ from app.models.entities import (
 )
 from app.models.permission import Permission
 from app.modules.parsers.image_parser.image_parser import ImageParser
+from app.services.graph_db.common.record_visibility import is_live_record
 from app.services.notification.types import NotificationSeverity, NotificationType
 from app.utils.api_call import make_api_call
 from app.utils.error_class import log_skipped_part
@@ -164,6 +166,8 @@ class RecordUpdate:
     new_permissions: Optional[List[Permission]] = None
     external_record_id: Optional[str] = None
     html_bytes: Optional[bytes] = None
+    # The stored page is one a person deleted: no write brings it back, so it isn't a page saved.
+    stays_in_trash: bool = False
 
 @dataclass
 class CrawlFetchResult:
@@ -1312,7 +1316,7 @@ class WebConnector(BaseConnector):
             return sorted(unreached_last_sync)
         missed_again = [r for r in unreached if r.external_record_id in unreached_last_sync]
         for record in missed_again:
-            self.logger.info("Removing %s: no longer reached by two complete crawls in a row", record.weburl)
+            self.logger.debug("Removing %s: no longer reached by two complete crawls in a row", record.weburl)
             await self._remove_record(record, record.weburl or record.external_record_id)
         report.pruned = len(missed_again)
         removed = {r.external_record_id for r in missed_again}
@@ -1421,13 +1425,13 @@ class WebConnector(BaseConnector):
                     record_update.is_new and record_update.record is not None and record_update.new_permissions is not None
                 ):
                     # A new page Max Pages has no room for is not written at all, not even its permissions.
-                    if self._admit_new_record(record_update.record):
+                    if not record_update.stays_in_trash and self._admit_new_record(record_update.record):
                         pair: Tuple[Record, List[Permission]] = (record_update.record, record_update.new_permissions)
                         await self._write_new_records([pair])
                         self.processed_urls += 1
                 elif self.full_sync and record_update.record is not None:
                     await self.data_entities_processor.on_updated_record_permissions(record_update.record, record_update.new_permissions)
-                    self.processed_urls += 1
+                    self.processed_urls += not record_update.stays_in_trash
 
         except BrowserUnavailableError:
             raise
@@ -1652,8 +1656,10 @@ class WebConnector(BaseConnector):
 
         if record_update.is_updated:
             await self._handle_record_updates(record_update)
-            self.processed_urls += 1
+            self.processed_urls += not record_update.stays_in_trash
         elif record_update.is_new and record_update.record is not None and record_update.new_permissions is not None:
+            if record_update.stays_in_trash:
+                return False
             if not self._admit_new_record(record_update.record):
                 # Kept by the fetching side before the store filled up: it no longer uses up the crawl.
                 self._kept_urls.discard(self._normalize_url(crawl_result.fetch_response.final_url or crawl_result.url))
@@ -1662,7 +1668,7 @@ class WebConnector(BaseConnector):
             return True
         elif self.full_sync and record_update.record is not None:
             await self.data_entities_processor.on_updated_record_permissions(record_update.record, record_update.new_permissions)
-            self.processed_urls += 1
+            self.processed_urls += not record_update.stays_in_trash
         return False
 
     async def _write_new_records(self, batch: list[tuple[Record, list[Permission]]]) -> None:
@@ -1849,7 +1855,7 @@ class WebConnector(BaseConnector):
                 earliest = min(self._domain_next_retry_at[d] for d in domain_map)
                 sleep_secs = max(0.0, earliest - now)
                 if sleep_secs > 0:
-                    self.logger.info("Sleeping %.0fs before next domain retry", sleep_secs)
+                    self.logger.debug("Sleeping %.0fs before next domain retry", sleep_secs)
                     await asyncio.sleep(sleep_secs)
 
                 now = asyncio.get_event_loop().time()
@@ -1998,7 +2004,7 @@ class WebConnector(BaseConnector):
                 )
                 shared_host_gate.observe(host, raw_result.status_code if raw_result else None, now=self._monotonic())
                 if self._should_try_crawl4ai_fallback(raw_result, url) and await self._ensure_crawl4ai_fetcher():
-                    self.logger.info(
+                    self.logger.debug(
                         "🌐 [crawl4ai fallback] Non-headless strategies failed for %s (status=%s) — trying headless",
                         url, raw_result.status_code if raw_result else "connection error",
                     )
@@ -2079,8 +2085,9 @@ class WebConnector(BaseConnector):
             return False
         stored = await self._stored_record(url)
         # A folder placeholder is rewritten every sync, so its time says nothing about the page.
+        # A page the connector put in the trash comes back only when it is fetched and written.
         if (
-            stored is None or stored.is_internal or stored.indexing_status == ProgressStatus.FAILED.value
+            stored is None or stored.is_internal or self._in_connector_trash(stored) or stored.indexing_status == ProgressStatus.FAILED.value
             or (stored.updated_at or 0) < lastmod
         ):
             return False
@@ -2497,7 +2504,7 @@ class WebConnector(BaseConnector):
             analysis = analyze_rendering(pre_len, post_len)
 
             if analysis.is_csr:
-                self.logger.info(
+                self.logger.debug(
                     "🔍 CSR detected for %s (verdict=%s, confidence=%s, "
                     "pre_text=%d, post_text=%d, text_ratio=%.2f) "
                     "— auto-enabling headless browser",
@@ -2674,14 +2681,15 @@ class WebConnector(BaseConnector):
 
         Not for a page whose links the crawl still needs, since a 304 carries no body to read them from.
         Not on a full sync either: a page the site answers 304 for is not written, and the sync then
-        unlinks it, and the pages under it, when it ends.
+        unlinks it, and the pages under it, when it ends. Nor for a page the connector put in the
+        trash, which comes back only when it is written.
         """
         if self.full_sync or (links_needed and not self._is_document_url(url)):
             return None
         record = await self.data_entities_processor.get_record_by_external_id(
             connector_id=self.connector_id, external_record_id=self._ensure_trailing_slash(url)
         )
-        if record is None or not record.storage_document_id:
+        if record is None or not record.storage_document_id or self._in_connector_trash(record):
             return None
         etag, last_modified = await self._stored_validators(record)
         headers = {}
@@ -2690,6 +2698,12 @@ class WebConnector(BaseConnector):
         if last_modified:
             headers["If-Modified-Since"] = last_modified
         return headers or None
+
+    @staticmethod
+    def _in_connector_trash(record: Record | None) -> bool:
+        """Whether a stored page is in the trash because the connector put it there (a filter left it out,
+        or the site dropped it): writing it as new restores it. One a person deleted stays there."""
+        return record is not None and not is_live_record(record) and record.delete_source == DeleteSource.CONNECTOR
 
     async def _stored_validators(self, record: Record) -> tuple[str | None, str | None]:
         """The ETag and Last-Modified stored for ``record``.
@@ -3105,7 +3119,7 @@ class WebConnector(BaseConnector):
                     if self._should_try_crawl4ai_fallback(raw, url):
                         fetcher = await self._ensure_crawl4ai_fetcher()
                         if fetcher:
-                            self.logger.info(
+                            self.logger.debug(
                                 "🌐 [crawl4ai fallback] Non-headless strategies failed for %s (status=%s) — trying headless",
                                 url,
                                 raw.status_code if raw else "connection error",
@@ -3193,8 +3207,14 @@ class WebConnector(BaseConnector):
                     connector_id=self.connector_id, external_record_id=legacy_external_id
                 )
                 legacy_lookup = existing_record is not None
+            # Only the write of a new page restores one from the trash and has it indexed, however little
+            # it changed meanwhile.
+            restoring = self._in_connector_trash(existing_record)
+            if restoring and legacy_lookup:
+                # A record is brought back under the id it is stored under; the next sync moves it to the current form.
+                external_id = existing_record.external_record_id
             # A folder placeholder that turns out to be a page is a new page, so it counts toward Max Pages.
-            write_as_new = legacy_lookup or bool(existing_record and existing_record.is_internal)
+            write_as_new = legacy_lookup or restoring or bool(existing_record and existing_record.is_internal)
 
             record_id = existing_record.id if existing_record else str(uuid.uuid4())
             stored_etag, stored_last_modified = (
@@ -3309,7 +3329,7 @@ class WebConnector(BaseConnector):
                 version=(
                     0
                     if not existing_record
-                    else (existing_record.version or 0) + (1 if is_updated else 0)
+                    else (existing_record.version or 0) + (1 if is_updated or (restoring and content_changed) else 0)
                 ),
                 origin=OriginTypes.CONNECTOR,
                 connector_name=self.connector_name,
@@ -3344,7 +3364,10 @@ class WebConnector(BaseConnector):
             ):
                 metadata_changed = is_updated = True
 
-            if existing_record and not content_changed:
+            if restoring:
+                # Any grant stored before the page left is replaced by what this crawl gives it.
+                file_record.rewrite_permissions = True
+            elif existing_record and not content_changed:
                 file_record.parsing_status = existing_record.parsing_status
                 file_record.indexing_status = existing_record.indexing_status
                 file_record.extraction_status = existing_record.extraction_status
@@ -3361,6 +3384,7 @@ class WebConnector(BaseConnector):
                 permissions_changed=False,
                 new_permissions=permissions,
                 html_bytes=html_bytes,
+                stays_in_trash=existing_record is not None and not is_live_record(existing_record) and not restoring,
             )
 
             return record_update
@@ -3641,7 +3665,7 @@ class WebConnector(BaseConnector):
         if external_id not in self._gone_last_sync:
             self._gone_this_sync.add(external_id)
             return
-        self.logger.info("Removing %s: gone, or moved to another stored page, on two syncs in a row", url)
+        self.logger.debug("Removing %s: gone, or moved to another stored page, on two syncs in a row", url)
         await self._remove_record(record, url)
 
     async def _remove_failed_placeholder(self, url: str) -> None:
@@ -3662,7 +3686,7 @@ class WebConnector(BaseConnector):
         """
         record = await self._stored_record(result.final_url)
         if record is not None and not record.is_internal:
-            self.logger.info("Removing %s: the file-type filter now leaves it out", result.final_url)
+            self.logger.debug("Removing %s: the file-type filter now leaves it out", result.final_url)
             await self._remove_record(record, result.final_url)
         if self._normalize_url(requested_url) == self._normalize_url(result.final_url):
             return
@@ -3671,13 +3695,13 @@ class WebConnector(BaseConnector):
             return
         _, old_extension = self._determine_mime_type(requested_url, (old.mime_type or "").lower())
         if not self._pass_extension_filter(old_extension):
-            self.logger.info("Removing %s: the file-type filter now leaves it out", requested_url)
+            self.logger.debug("Removing %s: the file-type filter now leaves it out", requested_url)
             await self._remove_record(old, requested_url)
 
     async def _remove_stored_page(self, url: str, reason: str) -> None:
         stored = await self._stored_record(url)
         if stored is not None and not stored.is_internal:
-            self.logger.info("Removing %s: %s", redact_url(url), reason)
+            self.logger.debug("Removing %s: %s", redact_url(url), reason)
             await self._remove_record(stored, url)
 
     async def _remove_record(self, record: Record, url: str) -> None:
