@@ -58,6 +58,7 @@ NODE_PORTS: dict[str, str] = {
     "ErasuresKeepingRunText": "describeErasureJobStoreContract",
     "JournalTail": "describeJournalTailContract",
     "LiveBus": "describeLiveBusContract",
+    "LiveSink": "describeLiveBusContract",
     "OrgCatalogRows": "describeCatalogStoreContract",
     "LiveBusEraser": "describeLiveBusContract",
     "PayloadReferences": "describePayloadReferencesContract",

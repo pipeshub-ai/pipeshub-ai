@@ -135,6 +135,10 @@ on:
       - 'backend/python/tests/integration/messaging/**'
       - 'backend/python/tests/integration/paid_results/**'
       - 'backend/python/tests/integration/vector_db/**'
+      # the memory index (MEM-V2 V1.3): its scenarios run on each vector store in tests/integration/vector_db
+      - 'backend/python/app/modules/memory_index/**'
+      - 'backend/python/tests/support/memory_index_contract.py'
+      - 'backend/python/tests/support/memory_authority.py'
       # test_people_lookup_real_backends.py (GET /search/people on Neo4j and ArangoDB)
       - 'backend/python/tests/integration/graph_db/people_lookup_support.py'
       - 'backend/python/tests/integration/graph_db/test_people_lookup_real_backends.py'

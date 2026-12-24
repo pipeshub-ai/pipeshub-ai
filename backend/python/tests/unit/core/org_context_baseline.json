@@ -217,6 +217,7 @@
   "app/modules/indexing/run.py": 2,
   "app/modules/indexing/stored_content_cleanup.py": 1,
   "app/modules/indexing/vector_membership_backfill.py": 1,
+  "app/modules/memory_index/wakeup.py": 1,
   "app/modules/named_entities/graph_ops.py": 4,
   "app/modules/named_entities/resolution.py": 1,
   "app/modules/pipeline/duplicates.py": 2,

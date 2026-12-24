@@ -9478,7 +9478,7 @@
         "unknown": "Impossibile verificare al momento. Ricontrolla per riprovare.",
         "reason": {
           "code_execution_off": "L'esecuzione del codice è disattivata su questo server, quindi i motori di programmazione non hanno una sandbox. Segui la correzione qui sotto per attivarla o chiedi a chi gestisce il tuo server.",
-          "no_sandbox_broker": "Questo server esegue il codice senza il sandbox broker, che è necessario ai motori di programmazione.",
+          "no_sandbox_broker": "Il sandbox broker non è configurato su questo server, ed è necessario ai motori di programmazione.",
           "needs_engine_sandbox": "Richiede prima la sandbox del motore.",
           "broker_unreachable": "Impossibile raggiungere il sandbox broker. Ricontrolla per riprovare. Se i motori di programmazione non sono mai stati configurati su questo server, chi lo gestisce li attiva con ./install.sh --enable-engines.",
           "broker_unreachable_short": "Impossibile raggiungere il sandbox broker. Ricontrolla per riprovare."

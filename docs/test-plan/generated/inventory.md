@@ -73,12 +73,13 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - **RTE**: tests ['backend/nodejs/apps/tests/modules/agent-harness/surface-route.http.test.ts', 'backend/nodejs/apps/tests/modules/agent-harness/support/cross-tenant-*.ts', 'backend/nodejs/apps/tests/modules/agent-harness/support/rig-secret-key.ts']; source ['backend/nodejs/apps/src/modules/agent-harness/transport/surface-route.ts', 'backend/nodejs/apps/src/modules/agent-harness/application/surface-runs.ts']
 - **ADM**: tests ['backend/nodejs/apps/tests/modules/agent-harness/support/memory-policy-analysis.ts', 'backend/nodejs/apps/tests/modules/agent-harness/support/memory-policy-analysis.cli.ts', 'backend/nodejs/apps/tests/modules/agent-harness/support/journal-history.ts', 'backend/nodejs/apps/tests/modules/agent-harness/support/race-assertions.ts', 'backend/nodejs/apps/tests/modules/agent-harness/support/store-race.ts', 'backend/nodejs/apps/tests/modules/agent-harness/grp-*.test.ts']; source []
 - **JRN**: tests ['backend/nodejs/apps/tests/modules/agent-harness/support/execution-store-contract/*.ts', 'backend/python/tests/unit/harness/node_commits.py', 'backend/nodejs/apps/tests/modules/agent-harness/support/collected.ts', 'backend/python/tests/unit/harness/node_request_goldens.json', 'backend/nodejs/apps/tests/modules/agent-harness/support/harness-pg.ts', 'backend/nodejs/apps/tests/modules/agent-harness/support/audit-orgs.ts', 'backend/nodejs/apps/tests/modules/agent-harness/support/harness-pg-identity.ts', 'backend/nodejs/apps/tests/modules/agent-harness/support/in-memory-collaborators.ts']; source ['backend/db/versions/harness/0001_create_schema.py', 'backend/db/versions/harness/0001_create_schema.sql', 'backend/db/versions/harness/0002_journal.py', 'backend/db/versions/harness/0002_journal.sql', 'backend/db/versions/harness/0003_execution.py', 'backend/db/versions/harness/0003_execution.sql', 'backend/db/versions/harness/0004_ledgers_audit.py', 'backend/db/versions/harness/0004_ledgers_audit.sql', 'backend/db/versions/harness/0005_approvals_workspaces.py', 'backend/db/versions/harness/0005_approvals_workspaces.sql', 'backend/db/versions/harness/0006_control_plane.py', 'backend/db/versions/harness/0006_control_plane.sql', 'backend/db/versions/harness/0007_conversations.py', 'backend/db/versions/harness/0007_conversations.sql', 'backend/db/versions/harness/0008_erasure.py', 'backend/db/versions/harness/0008_erasure.sql', 'backend/db/versions/harness/0009_run_admission_order.py', 'backend/db/versions/harness/0009_run_admission_order.sql', 'backend/db/versions/conversation/0003_harness_fields.py', 'backend/db/versions/conversation/0003_harness_fields.sql', 'docs/agent-harness-v2/adr/ADR-SEC-02-org-binding.md', 'docs/agent-harness-v2/adr/ADR-KEY-01-secret-key-rotation.md']
+- **PRJ**: tests ['backend/nodejs/apps/tests/modules/agent-harness/support/live-frames-http.ts']; source []
 - **WRK**: tests ['backend/nodejs/apps/tests/contracts/support/fold-*.ts']; source []
 - **CHD**: tests ['backend/nodejs/apps/tests/modules/agent-harness/support/engine-child.ts']; source []
 - **TGW**: tests ['backend/python/tests/unit/sources/client/saferetry_fakes.py', 'backend/python/tests/unit/harness/recs_audit/__init__.py']; source ['backend/nodejs/apps/src/modules/control-plane/domain/write-identity.ts']
 - **MCP**: tests ['backend/python/tests/unit/api/routes/sec5_mcp_world.py']; source []
 - **TSC**: tests ['backend/nodejs/apps/tests/modules/control-plane/support/binding-world.ts', 'backend/nodejs/apps/tests/modules/control-plane/support/binding-vault-cli.ts', 'backend/nodejs/apps/src/modules/agent-harness/domain/run-token-standing.ts', 'backend/python/tests/support/regex_linearity.py', 'backend/python/harness_core/archive_reader.py', 'backend/nodejs/apps/src/modules/agent-harness/adapters/etcd/etcd-component-roles.ts']; source []
-- **MEM**: tests ['backend/python/tests/integration/graph_db/memory_chat_nodes_contract.py', 'backend/python/tests/fixtures/memory/chat_nodes_sync_request.json', 'backend/nodejs/apps/tests/modules/agent-harness/fixtures/memory-recall-golden.json', 'backend/nodejs/apps/tests/modules/agent-harness/fixtures/memory-recall-slices.v1.json', 'backend/nodejs/apps/tests/modules/agent-harness/support/memory-recall-*.ts', 'backend/nodejs/apps/tests/modules/agent-harness/support/memory-parts-e2e.ts']; source []
+- **MEM**: tests ['backend/python/tests/integration/graph_db/memory_chat_nodes_contract.py', 'backend/python/tests/fixtures/memory/chat_nodes_sync_request.json', 'backend/nodejs/apps/tests/modules/agent-harness/fixtures/memory-recall-golden.json', 'backend/nodejs/apps/tests/modules/agent-harness/fixtures/memory-recall-slices.v1.json', 'backend/nodejs/apps/tests/modules/agent-harness/support/memory-recall-*.ts', 'backend/python/tests/support/memory_index_contract.py', 'backend/python/tests/support/memory_authority.py', 'backend/nodejs/apps/tests/modules/agent-harness/support/memory-parts-e2e.ts']; source []
 - **APR**: tests ['frontend/app/(main)/workspace/approvals/**/*.test.ts*', 'backend/python/tests/unit/harness/security/acl_canary.py']; source []
 - **EGR**: tests ['backend/nodejs/apps/tests/modules/control-plane/r38egress-relay-sites.test.ts']; source []
 - **WSP**: tests ['backend/nodejs/apps/tests/modules/agent-harness/support/slash2-workspace-world.ts']; source []
@@ -742,6 +743,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/nodejs/apps/tests/modules/agent-harness/in-memory-live-bus.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/live-bus.contract.test.ts` contract
 - `backend/nodejs/apps/tests/modules/agent-harness/live-bus.redis.itest.ts` integration
+- `backend/nodejs/apps/tests/modules/agent-harness/live-frames.http.test.ts` component
 - `backend/nodejs/apps/tests/modules/agent-harness/projection/active-run.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/projection/actresults-activity-results.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/projection/artifact-access.test.ts` unit
@@ -828,6 +830,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/harness/test_errux_presentation.py` unit
 - `backend/python/tests/unit/harness/test_live_citations.py` unit
 - `backend/python/tests/unit/harness/test_livebus.py` integration `integration`
+- `backend/python/tests/unit/harness/test_livebus_node.py` unit
 - `backend/python/tests/unit/harness/test_presentation.py` unit
 - `backend/python/tests/unit/harness/test_presentation_stages.py` unit
 - `backend/python/tests/unit/harness/test_presentation_sync2_f1_telemetry.py` unit
@@ -1753,6 +1756,8 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/integration/graph_db/postgres/test_memory_chat_nodes.py` integration `integration`
 - `backend/python/tests/integration/graph_db/postgres/test_memory_chat_nodes_route_pg.py` integration `integration`
 - `backend/python/tests/integration/graph_db/test_memory_chat_nodes_real_backends.py` integration `integration`
+- `backend/python/tests/integration/vector_db/test_memory_index_real_stores.py` integration `integration`
+- `backend/python/tests/integration/vector_db/test_pgvector_memory_columns.py` integration `integration`
 - `backend/python/tests/unit/harness/test_mem02_incidental_facts.py` unit `memory_extraction`
 - `backend/python/tests/unit/harness/test_mem03_recall_memories.py` unit
 - `backend/python/tests/unit/harness/test_mem04_forget_memory.py` unit
@@ -1762,6 +1767,13 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/harness_core/memories/test_compiler_band.py` unit
 - `backend/python/tests/unit/harness_core/memories/test_recall.py` unit
 - `backend/python/tests/unit/harness_core/memories/test_render.py` unit
+- `backend/python/tests/unit/modules/memory_index/test_memory_index_contract.py` contract
+- `backend/python/tests/unit/modules/memory_index/test_model_change.py` unit
+- `backend/python/tests/unit/modules/memory_index/test_org_erasure.py` unit
+- `backend/python/tests/unit/modules/memory_index/test_t13d_no_call_without_partition.py` unit
+- `backend/python/tests/unit/modules/memory_index/test_wakeup_and_items.py` unit
+- `backend/python/tests/unit/modules/memory_index/test_watermarks.py` unit
+- `backend/python/tests/unit/services/vector_db/test_memory_collection_type.py` unit
 - `frontend/app/(main)/workspace/memories/__tests__/memories.test.tsx` unit
 
 ### APR Approvals, interactions, flow guard and unknown effects
@@ -1945,6 +1957,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/nodejs/apps/tests/modules/agent-harness/budget-ledger.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/budgetend-cut-short.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/cost-ledger-domain.test.ts` unit
+- `backend/nodejs/apps/tests/modules/agent-harness/mcp-picked-tools.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/mcplazy-first-use.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/r31hot-child-mcp.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/r31hot2-carried-pins.test.ts` unit
