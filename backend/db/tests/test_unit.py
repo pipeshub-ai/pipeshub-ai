@@ -858,23 +858,107 @@ def test_the_report_never_samples_a_finished_attempts_pid_and_a_lost_commit_keep
     assert 'cfg.attributes["sampling_pid"] = ' in env                             # set where the attempt connects
 
 
-def test_each_prepared_blocker_is_counted_once_per_sample():
-    """pg_blocking_pids gives one 0 per prepared transaction in the way; each is resolved and counted once a sample all the same."""
+_T_A = ("relation", 1, 2, None, None, None, None, None, None, None)      # a lock target (pg_locks' columns), table A
+_T_B = ("relation", 1, 3, None, None, None, None, None, None, None)      # table B
+
+
+def _fake_locks(blocking: list, prepared: list, wanted: tuple):
+    """A session that answers the report's reads: ``blocking`` for pg_blocking_pids, ``prepared`` (gid, xid, held mode, target, wanted mode)
+    for the prepared transactions, ``wanted`` (target, mode) for the lock the upgrade waits for."""
     import types
 
     def rows(sql):
         if "pg_blocking_pids" in sql:
-            return [(0, None, None, None), (0, None, None, None)]
+            return blocking
         if "pg_prepared_xacts" in sql:
-            return [("g1", "11", "RowExclusiveLock"), ("g2", "12", "RowExclusiveLock")] if "h.mode" in sql else [("g1", "11"), ("g2", "12")]
-        return [("relation", 1, 2, None, None, None, None, None, None, None, "ShareLock")]      # the lock the upgrade waits for
+            return prepared if "w.mode" in sql else [r[:3] for r in prepared] if "h.mode" in sql else [r[:2] for r in prepared]
+        return [wanted]
+    return types.SimpleNamespace(execute=lambda sql, params=(): types.SimpleNamespace(fetchall=lambda: rows(sql)))
 
-    conn = types.SimpleNamespace(execute=lambda sql, params=(): types.SimpleNamespace(fetchall=lambda: rows(sql)))
+
+def test_each_prepared_blocker_is_counted_once_per_sample():
+    """pg_blocking_pids gives one 0 per prepared transaction in the way; each is resolved and counted once a sample all the same."""
+    zero = (0, None, None, None, *_T_A, "ShareLock")
+    conn = _fake_locks([zero, zero], [("g1", "11", "RowExclusiveLock", *_T_A, "ShareLock"), ("g2", "12", "RowExclusiveLock", *_T_A, "ShareLock")],
+                       (*_T_A, "ShareLock"))
     blockers = migrate._Blockers(migrate.alembic_config("postgresql+psycopg://nobody@127.0.0.1:1/none"))
     for _ in range(2):
         blockers._sample(conn, 42, set())
     assert sorted((w[0], round(w[1], 3)) for w in blockers.seen.values()) == [
         ("prepared transaction 'g1' (xid 11)", 0.4), ("prepared transaction 'g2' (xid 12)", 0.4)]
+
+
+def test_a_prepared_blocker_is_judged_by_the_lock_wanted_in_the_same_read():
+    """Between two reads the upgrade can move on to its next statement and wait for another table in another mode: a prepared transaction
+    is judged against the wait it was read with, never the mode of an earlier one."""
+    earlier = (*_T_A, "AccessShareLock")                                        # what a separate read of the wait would still say
+    conn = _fake_locks([(0, None, None, None, *_T_B, "ShareLock")], [("g1", "11", "RowExclusiveLock", *_T_B, "ShareLock")], earlier)
+    blockers = migrate._Blockers(migrate.alembic_config("postgresql+psycopg://nobody@127.0.0.1:1/none"))
+    blockers._sample(conn, 42, set())
+    assert [(k, w[0], w[3], w[4]) for k, w in blockers.seen.items()] == [
+        ((0, "p11"), "prepared transaction 'g1' (xid 11)", _T_B, "ShareLock")], blockers.seen
+
+
+def _fake_clock_run(monkeypatch, attempts, wait_s):
+    """Run _upgrade_with_retries with ``attempts`` (each a function of cfg) as the successive command.upgrade calls, on a fake clock."""
+    import types
+    clock = [0.0]
+    cfg = migrate.alembic_config("postgresql+psycopg://nobody@127.0.0.1:1/none")
+    cfg.attributes["ddl_wait_s"] = wait_s
+    calls = iter(attempts)
+
+    class Blockers:
+        def __init__(self, cfg) -> None:
+            self.attempt = 0
+
+        def __enter__(self) -> "Blockers":
+            return self
+
+        def __exit__(self, *exc) -> None:
+            return None
+
+        def describe(self) -> str:
+            return "sessions that could not be named"
+
+    def upgrade(c, target):
+        clock[0] += 1.0
+        next(calls)(c)
+
+    monkeypatch.setattr(migrate.command, "upgrade", upgrade)
+    monkeypatch.setattr(migrate, "_Blockers", Blockers)
+    monkeypatch.setattr(migrate, "time", types.SimpleNamespace(monotonic=lambda: clock[0], sleep=lambda s: clock.__setitem__(0, clock[0] + s)))
+    monkeypatch.setenv("PG_MIGRATE_RETRY_BASE_S", "4")
+    return cfg
+
+
+def _connects_then_waits(pid):
+    import psycopg
+
+    def attempt(c):
+        c.attributes["upgrade_pid"] = c.attributes["sampling_pid"] = pid       # what env.py does when the attempt connects
+        raise psycopg.errors.LockNotAvailable("canceling statement due to lock timeout")
+    return attempt
+
+
+def test_the_commit_check_gets_no_pid_of_an_attempt_that_timed_out_on_a_lock(monkeypatch):
+    """An attempt that ended on a lock timeout rolled back: after the deadline, the commit check has no session to wait for."""
+    cfg = _fake_clock_run(monkeypatch, [_connects_then_waits(101)], wait_s=3.0)
+    with pytest.raises(migrate.RunnerError) as excinfo:
+        migrate._upgrade_with_retries(cfg, "heads")
+    assert excinfo.value.code == migrate.EXIT_DDL_LOCK and cfg.attributes.get("upgrade_pid") is None
+
+
+def test_the_commit_check_gets_no_pid_when_the_last_attempt_never_connected(monkeypatch):
+    import psycopg
+    from sqlalchemy.exc import OperationalError
+
+    def refused(c):
+        raise OperationalError("connect", {}, psycopg.OperationalError("connection refused"))
+    cfg = _fake_clock_run(monkeypatch, [_connects_then_waits(101), refused], wait_s=30.0)
+    with pytest.raises(OperationalError):
+        migrate._upgrade_with_retries(cfg, "heads")
+    assert cfg.attributes.get("upgrade_pid") is None
+
 
 def test_the_migration_session_waits_for_a_lock_as_long_as_every_other_ddl_step():
     from db.lib import ddl

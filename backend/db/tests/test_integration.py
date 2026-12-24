@@ -703,6 +703,21 @@ def test_a_holder_that_rolled_back_to_a_savepoint_before_the_deadline_is_only_se
     assert p.returncode == 7, out
     assert f"pid {pid} " not in current and f"pid {pid} " in earlier, out
 
+
+def test_a_lock_held_past_the_online_steps_fixed_retries_ends_at_the_deadline_and_names_the_holder(db, tmp_path):
+    """An ONLINE_COLUMNS entry is added before the upgrade's transaction, one statement at a time: its lock waits count against the same
+    PG_MIGRATE_DDL_WAIT_S, which here outlasts the ~12.5 s that five 1 s waits and their backoff take."""
+    cluster, name = db
+    env = _probe_then(tmp_path, cluster, name, "ALTER TABLE probe.t1 ADD COLUMN IF NOT EXISTS c2 int",
+                      extra='ONLINE_COLUMNS = [{"table": "probe.t1", "name": "c2", "type": "int"}]')
+    with _holder(cluster, name) as h:
+        r = run_migrate(cluster.url(name, MIGRATE), PG_MIGRATE_DDL_WAIT_S="15", PG_MIGRATE_RETRY_BASE_S="0.5", **env)
+        pid = h.info.backend_pid
+    current, _, _ = r.stdout.split("held after", 1)[-1].partition("seen blocking earlier")
+    assert r.returncode == 7 and f"pid {pid} " in current and "application lock-holder" in current, r.stdout
+    with connect(cluster, name) as c:
+        assert c.execute("SELECT count(*) FROM information_schema.columns WHERE table_schema = 'probe' AND column_name = 'c2'").fetchone()[0] == 0
+
 def test_a_held_lock_is_retried_and_readers_queued_behind_the_wait_get_their_rows(db, tmp_path):
     """The table's lock is the last step of the revision, so what readers wait behind is the upgrade's lock wait, not its hold (that one lasts
     to its commit)."""
