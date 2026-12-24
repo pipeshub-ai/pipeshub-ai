@@ -42,3 +42,13 @@ async def test_async_client_keeps_trailing_dots(config: object) -> None:
         assert file_client.allow_trailing_dot is True
     finally:
         await client.close()
+
+
+@pytest.mark.parametrize("allow_trailing_dot", [True, False])
+@pytest.mark.parametrize("config", CONFIGS, ids=lambda c: type(c).__name__)
+async def test_async_client_accepts_the_option_from_the_caller(config: object, allow_trailing_dot: bool) -> None:
+    client = await config.create_async_share_service_client(allow_trailing_dot=allow_trailing_dot)
+    try:
+        assert client.allow_trailing_dot is True
+    finally:
+        await client.close()

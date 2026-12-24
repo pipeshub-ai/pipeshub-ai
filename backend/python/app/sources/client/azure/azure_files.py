@@ -36,6 +36,12 @@ from app.utils.error_class import error_text
 RETRY_AFTER_CAP_SECONDS = 60.0
 
 
+def _keep_trailing_dots(sdk_kwargs: dict[str, object]) -> dict[str, object]:
+    """``sdk_kwargs`` with ``allow_trailing_dot`` forced on, without passing the keyword twice."""
+    # Without it Azure trims a trailing dot from every name in a request.
+    return {**sdk_kwargs, "allow_trailing_dot": True}
+
+
 class RetryAfterExponentialRetry(ExponentialRetry):
     """The SDK's default retry (the async clients build this class themselves when
     given none), except that a Retry-After sent with a 5xx or 408 sets the wait."""
@@ -133,8 +139,7 @@ class AzureFilesConnectionStringConfig:
             return AsyncShareServiceClient.from_connection_string(
                 conn_str=self.connectionString,
                 retry_policy=RetryAfterExponentialRetry(),
-                allow_trailing_dot=True,
-                **sdk_kwargs,
+                **_keep_trailing_dots(sdk_kwargs),
             )
         except (ValueError, AzureError) as e:
             raise AzureFilesConfigurationError(
@@ -235,8 +240,7 @@ class AzureFilesAccountKeyConfig:
                 account_url=account_url,
                 credential=self.accountKey,
                 retry_policy=RetryAfterExponentialRetry(),
-                allow_trailing_dot=True,
-                **sdk_kwargs,
+                **_keep_trailing_dots(sdk_kwargs),
             )
         except Exception as e:
             raise AzureFilesConfigurationError(
@@ -321,8 +325,7 @@ class AzureFilesEntraIdConfig:
             credential=ClientSecretCredential(self.tenantId, self.clientId, self.clientSecret),
             token_intent="backup",
             retry_policy=RetryAfterExponentialRetry(),
-            allow_trailing_dot=True,
-            **sdk_kwargs,
+            **_keep_trailing_dots(sdk_kwargs),
         )
 
     def get_account_name(self) -> str | None:
