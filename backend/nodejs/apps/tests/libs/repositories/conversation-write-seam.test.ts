@@ -234,7 +234,8 @@ describe('conversation write seam', function () {
     const run = spawnSync(process.execPath, ['-r', 'ts-node/register', join(__dirname, 'support', 'conversation-write-analysis.cli.ts')], {
       cwd: APPS,
       input: JSON.stringify({ src: SRC, tsconfig: join(APPS, 'tsconfig.json'), extra: fixtures() }),
-      env: { ...process.env, TS_NODE_PROJECT: join(APPS, 'tsconfig.test.json'), TS_NODE_TRANSPILE_ONLY: 'true' },
+      // No coverage in the child: it only reads `src/`, and recording it made this take over twice as long.
+      env: { ...process.env, NODE_V8_COVERAGE: '', TS_NODE_PROJECT: join(APPS, 'tsconfig.test.json'), TS_NODE_TRANSPILE_ONLY: 'true' },
       maxBuffer: 64 * 1024 * 1024,
       encoding: 'utf8',
     });
