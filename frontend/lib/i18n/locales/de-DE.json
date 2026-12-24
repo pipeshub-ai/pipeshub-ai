@@ -7168,6 +7168,7 @@
           "seats_in_use": "Mehr Personen haben bereits einen Platz. Wählen Sie eine größere Zahl oder entfernen Sie zuerst Personen.",
           "payment_failed": "Die Karte wurde abgelehnt, daher hat sich nichts geändert. Aktualisieren Sie sie unter Abonnement verwalten.",
           "subscription_not_active": "Das Abonnement ist nicht aktiv. Klären Sie das zuerst unter Abonnement verwalten.",
+          "subscription_cancelled": "Dieses Abonnement ist gekündigt, daher gibt es keine Verlängerung, ab der eine niedrigere Zahl gelten könnte.",
           "license_expired": "Der Schlüssel hier ist abgelaufen. Er wird bei der nächsten täglichen Aktualisierung ersetzt, oder öffnen Sie Abonnement verwalten.",
           "license_revoked": "Dieses Abonnement wurde widerrufen.",
           "rate_limited": "Zu viele Anfragen. Warten Sie eine Minute und versuchen Sie es erneut.",

@@ -7258,6 +7258,7 @@
           "seats_in_use": "Ya hay más personas con plaza. Elige un número mayor o quita personas primero.",
           "payment_failed": "La tarjeta fue rechazada, así que no cambió nada. Actualízala en Gestionar suscripción.",
           "subscription_not_active": "La suscripción no está activa. Resuélvelo primero en Gestionar suscripción.",
+          "subscription_cancelled": "Esta suscripción está cancelada, así que no hay una renovación en la que aplicar un número menor.",
           "license_expired": "La clave de aquí ha terminado. Se sustituye en la próxima actualización diaria, o abre Gestionar suscripción.",
           "license_revoked": "Esta suscripción se revocó.",
           "rate_limited": "Demasiadas solicitudes. Espera un minuto y vuelve a intentarlo.",

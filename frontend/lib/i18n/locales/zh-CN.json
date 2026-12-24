@@ -7138,6 +7138,7 @@
           "seats_in_use": "已占用席位的人数超过该数量。请选择更大的数字，或先移除部分人员。",
           "payment_failed": "银行卡被拒，因此没有任何更改。请在“管理订阅”中更新银行卡。",
           "subscription_not_active": "订阅未处于有效状态。请先在“管理订阅”中处理。",
+          "subscription_cancelled": "此订阅已取消，因此没有可让较少用户数生效的续订。",
           "license_expired": "这里的密钥已到期。它会在下次每日刷新时被替换，或打开“管理订阅”。",
           "license_revoked": "此订阅已被撤销。",
           "rate_limited": "请求过多。请等待一分钟后重试。",

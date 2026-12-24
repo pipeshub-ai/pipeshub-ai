@@ -7190,6 +7190,7 @@
           "seats_in_use": "More people already hold a seat than that. Choose a larger number, or remove people first.",
           "payment_failed": "The card was declined, so nothing changed. Update it in Manage subscription.",
           "subscription_not_active": "The subscription isn't active. Settle it in Manage subscription first.",
+          "subscription_cancelled": "This subscription is cancelled, so there is no renewal for a lower number to start at.",
           "license_expired": "The key here has ended. It is replaced at the next daily refresh, or open Manage subscription.",
           "license_revoked": "This subscription was revoked.",
           "rate_limited": "Too many requests. Wait a minute and try again.",

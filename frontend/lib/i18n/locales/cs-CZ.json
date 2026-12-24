@@ -7370,6 +7370,7 @@
           "seats_in_use": "Místo už má více lidí. Zvolte vyšší číslo, nebo nejprve odeberte lidi.",
           "payment_failed": "Karta byla zamítnuta, takže se nic nezměnilo. Aktualizujte ji ve Správě předplatného.",
           "subscription_not_active": "Předplatné není aktivní. Nejprve to vyřešte ve Správě předplatného.",
+          "subscription_cancelled": "Toto předplatné je zrušené, takže nenastane obnovení, od kterého by nižší počet platil.",
           "license_expired": "Klíč zde skončil. Při příští denní aktualizaci se nahradí, nebo otevřete Správu předplatného.",
           "license_revoked": "Toto předplatné bylo odvoláno.",
           "rate_limited": "Příliš mnoho požadavků. Počkejte minutu a zkuste to znovu.",

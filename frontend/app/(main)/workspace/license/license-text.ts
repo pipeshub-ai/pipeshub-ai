@@ -64,6 +64,7 @@ const PROCUREMENT_REASONS = new Set([
   'seats_in_use',
   'payment_failed',
   'subscription_not_active',
+  'subscription_cancelled',
   'license_expired',
   'license_revoked',
   'rate_limited',

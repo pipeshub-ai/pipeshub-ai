@@ -7280,6 +7280,7 @@
           "seats_in_use": "Ci sono già più persone con una postazione. Scegli un numero maggiore o rimuovi prima alcune persone.",
           "payment_failed": "La carta è stata rifiutata, quindi non è cambiato nulla. Aggiornala in Gestisci abbonamento.",
           "subscription_not_active": "L'abbonamento non è attivo. Prima regolarizzalo in Gestisci abbonamento.",
+          "subscription_cancelled": "Questo abbonamento è stato annullato, quindi non c'è un rinnovo da cui far valere un numero più basso.",
           "license_expired": "La chiave qui è scaduta. Verrà sostituita al prossimo aggiornamento giornaliero, oppure apri Gestisci abbonamento.",
           "license_revoked": "Questo abbonamento è stato revocato.",
           "rate_limited": "Troppe richieste. Attendi un minuto e riprova.",
