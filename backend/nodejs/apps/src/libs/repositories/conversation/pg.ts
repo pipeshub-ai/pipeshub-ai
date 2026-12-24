@@ -1231,7 +1231,7 @@ export class PgConversationRepository
       // Only the newest stored failure, whose run `failReason` is from: cut before the read leaves out another person's.
       const newest = {
         ...row,
-        conversation_errors: row.conversation_errors?.slice(-1),
+        conversation_errors: row.conversation_errors.slice(-1),
       };
       const d = sessionDto(newest, k.orgId, LEAN_SHAPE);
       const out: Record<string, unknown> = { rev: row.rev };
