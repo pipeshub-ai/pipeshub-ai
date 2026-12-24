@@ -297,7 +297,7 @@ export async function giveBackProjects(
           left.length > 0 ? { ...rest, heirProjectRoles: left } : rest,
         );
     };
-    if (missing.length === 0) await keep([]);
+    if (missing.length < heirProjectRoles.length) await keep(missing);
     for (const [i, { projectId, role }] of missing.entries()) {
       await projects.upsertMembers(
         projectId,
