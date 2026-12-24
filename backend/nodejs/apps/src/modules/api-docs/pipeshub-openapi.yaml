@@ -64607,8 +64607,8 @@ paths:
             shown. ..."): an outage, not "nothing matched". A search run in parts
             (a filter naming more records than one query takes) answers this only
             when storage could read nothing in every part; when the other parts
-            found nothing, the answer is empty and its `searchIncomplete` and
-            `message` say it is incomplete.
+            found nothing, the answer is a `200` with no `chunks`,
+            `incomplete: true`, and a `message` that says it is incomplete.
           headers:
             Retry-After:
               description: Seconds to wait before trying again. 60 when the embedding model's provider is limiting requests; other 503s may also carry it.
