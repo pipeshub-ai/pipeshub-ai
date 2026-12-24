@@ -29,23 +29,27 @@ export class MongoMemoryIndexFeed implements MemoryIndexFeed {
     session: ClientSession | undefined,
     reset: boolean,
   ): Promise<number> {
+    // One write moves the sequence and, for a reset, the floor with it: on a standalone server (no transaction) a reader
+    // must never see the reset's sequence with the old floor, or it would read the erased partition as caught up.
+    const next = { $add: [{ $ifNull: ['$seq', 0] }, 1] };
     const row = await AgentMemoryIndexFeedModel.findOneAndUpdate(
       { _id: rowId(orgId, partitionKey) },
-      {
-        $inc: { seq: 1 },
-        $setOnInsert: { orgId, partitionKey, contentKey: '', floor: 0 },
-      },
-      { upsert: true, returnDocument: 'after', session },
+      [
+        {
+          $set: {
+            // Literals: an id that starts with `$` is stored, never read as a field path.
+            orgId: { $literal: orgId },
+            partitionKey: { $literal: partitionKey },
+            contentKey: '',
+            seq: next,
+            floor: reset ? next : { $ifNull: ['$floor', 0] },
+          },
+        },
+      ],
+      { upsert: true, returnDocument: 'after', session, updatePipeline: true },
     ).lean();
     // An upsert answered 'after' always returns the row.
-    const seq = row.seq;
-    if (reset)
-      await AgentMemoryIndexFeedModel.updateOne(
-        { _id: rowId(orgId, partitionKey) },
-        { $set: { floor: seq } },
-        { session },
-      );
-    return seq;
+    return row.seq;
   }
 
   mark(

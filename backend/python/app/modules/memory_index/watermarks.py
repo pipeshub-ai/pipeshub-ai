@@ -107,6 +107,18 @@ class ProjectionWatermarks:
                 return True
         raise RuntimeError("the projection watermark could not be written")
 
+    @staticmethod
+    def _deleting_key(collection: str, org_id: str, partition: PartitionKey) -> str:
+        return f"{WATERMARK_DIRECTORY}{org_id}/{collection}/deleting/{partition.kind}/{partition.owner_id}"
+
+    async def deleting(self, collection: str, org_id: str, partition: PartitionKey) -> None:
+        """A partition whose points are being deleted: it vouches for nothing, and keeps the org listed (``orgs``) until
+        ``deleted``, so a delete that fails after the watermark went is retried by a later round."""
+        await self._config.create_config_if_absent(self._deleting_key(collection, org_id, partition), {"deleting": True})
+
+    async def deleted(self, collection: str, org_id: str, partition: PartitionKey) -> None:
+        await delete_config_or_raise(self._config, self._deleting_key(collection, org_id, partition))
+
     async def forget(self, collection: str, org_id: str, partition: PartitionKey) -> None:
         # Raises when the key may still be stored: a watermark left behind would vouch for points that are gone.
         await delete_config_or_raise(self._config, self.key(collection, org_id, partition))

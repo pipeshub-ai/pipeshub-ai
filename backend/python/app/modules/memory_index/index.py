@@ -255,8 +255,10 @@ class MemoryIndex:
     async def delete_partition(self, org_id: str, partition: PartitionKey) -> None:
         # The watermark first: one left over a partition whose points are gone would vouch for them; a failed delete raises
         # before any point goes, so a retry still finds the partition.
+        await self._watermarks.deleting(self.collection, org_id, partition)  # keeps the org found by later rounds until the points are gone
         await self._watermarks.forget(self.collection, org_id, partition)
         await self._delete(_pin(org_id, partition))
+        await self._watermarks.deleted(self.collection, org_id, partition)
 
     async def set_scope(self, org_id: str, partition: PartitionKey, record_id: str, scope: str) -> None:
         """A conversation moved: every point of its chat record takes the new scope, by filter (no key changes)."""
