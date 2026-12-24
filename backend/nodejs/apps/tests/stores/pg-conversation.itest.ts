@@ -248,7 +248,10 @@ const shareAsEdition = (orgId: string, sessionId: string, share: { userId: strin
         await shareAsEdition(org, s._id, { userId: seamSharee, teamId: `team-${newId()}` });
         await shareAsEdition(org, s._id, { userId: owner, teamId: `team-${newId()}` }); // the owner is never one of its people
         await repo.softDelete(s._id, { orgId: org, userId: owner });
-        const people = 'conversation.chat_session_members, conversation.session_members, conversation.test_edition_principals';
+        // Every table a chat's people are kept in, as this build installed the seam, that the jobs role may read.
+        const tables = [...new Set(['conversation.chat_session_members', 'conversation.session_members', 'conversation.test_edition_principals', ...installed.tables])];
+        const people = (await stack.admin((c) => c.query<{ t: string }>(`SELECT t FROM unnest($1::text[]) t WHERE has_table_privilege('pipeshub_jobs', t, 'SELECT')`, [tables])))
+          .rows.map((r) => r.t).join(', ');
         await stack.admin((c) => c.query(`REVOKE SELECT ON ${people} FROM pipeshub_jobs`));
         try {
           const sweep = new PgConversationRepository(); // as the janitor calls it: no organisation bound
