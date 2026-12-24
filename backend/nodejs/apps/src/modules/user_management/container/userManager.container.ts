@@ -1,5 +1,6 @@
 import { createPartRegistry } from '../../../libs/repositories/agent-harness/memory-parts';
 import { withMemoryParts } from '../../agent-harness/application/memory-parts/part-erasure';
+import { createMemoryIndexMarks } from '../../agent-harness/binders/memory-parts';
 import { createInboxStore } from '../../../libs/repositories/agent-harness/inbox';
 import {
   INBOX_ERASER,
@@ -116,7 +117,6 @@ export class UserManagerContainer {
     appConfig: AppConfig,
   ): Promise<void> {
     try {
-
       const authService = new AuthService(appConfig);
       container
         .bind<AuthService>('AuthService')
@@ -154,7 +154,8 @@ export class UserManagerContainer {
         );
 
       // Create broker-agnostic message producer
-      const brokerConfig = messageBrokerFactory.resolveMessageBrokerConfig(appConfig);
+      const brokerConfig =
+        messageBrokerFactory.resolveMessageBrokerConfig(appConfig);
       const messageProducer = messageBrokerFactory.createMessageProducer(
         brokerConfig,
         container.get('Logger'),
@@ -166,7 +167,10 @@ export class UserManagerContainer {
         .toConstantValue(messageProducer);
 
       // MailService publishes to the mail topic instead of sending inline.
-      const mailProducer = new MailProducer(messageProducer, container.get('Logger'));
+      const mailProducer = new MailProducer(
+        messageProducer,
+        container.get('Logger'),
+      );
       container.bind<MailProducer>(MailProducer).toConstantValue(mailProducer);
       const mailService = new MailService(
         appConfig,
@@ -208,6 +212,7 @@ export class UserManagerContainer {
       const memories = withMemoryParts(
         createMemoryStore(),
         createPartRegistry(),
+        createMemoryIndexMarks(),
       );
       container.bind<MemoryEraser>(MEMORY_ERASER).toConstantValue(memories);
       // Stores this build does not know of, if a binding before this container's adds one; none here.
@@ -300,7 +305,7 @@ export class UserManagerContainer {
       container
         .bind<OrgController>('OrgController')
         .toDynamicValue(() => orgControllerFor(appConfig));
-      
+
       container.bind<TeamsController>('TeamsController').toDynamicValue(() => {
         return new TeamsController(appConfig, container.get('Logger'));
       });
