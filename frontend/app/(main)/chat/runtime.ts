@@ -37,7 +37,7 @@ import {
   type StreamChatRequest,
   type ToolApprovalAnswer,
 } from './types';
-import { hasAnyFilter } from './utils/tree-selection';
+import { hasAnyFilter, openSources } from './utils/tree-selection';
 import { withMentionedIds } from './utils/node-mentions';
 import {
   composerFiltersOffered,
@@ -321,11 +321,13 @@ export function buildStreamChatRequestForSlot(
     isAgent && knowledgeScope === null ? knowledgeDefaults : knowledgeScope;
 
   const isWebSearch = currentState.settings.queryMode === 'web-search' && !isUniversalAgentMode;
-  const resolvedScopedKnowledge = isAgent
+  const scopedKnowledge = isAgent
     ? resolvedAgentKnowledge
     : projectScope && !isWebSearch
       ? (currentState.projectKnowledgeScope ?? projectScope.knowledgeDefaults)
       : null;
+  // The composer lists the project's sources the person can't open; a question never carries their stand-ins.
+  const resolvedScopedKnowledge = scopedKnowledge && openSources(scopedKnowledge);
 
   const chatFilters: ChatKnowledgeFilters = resolvedScopedKnowledge
     ? {
@@ -393,7 +395,7 @@ export function buildStreamChatRequestForSlot(
     Boolean(projectScope) &&
     !isWebSearch &&
     mentionIds.size === 0 &&
-    (resent ? !hasAnyFilter(resent) : Boolean(projectPick && !hasAnyFilter(projectPick)));
+    (resent ? !hasAnyFilter(resent) : Boolean(projectPick && !hasAnyFilter(openSources(projectPick))));
   const buildAppliedFilterNodes = (ids: string[]): AppliedFilterNode[] =>
     ids
       .filter((id) => id.trim().length > 0)
@@ -1297,7 +1299,7 @@ export function loadHistoricalMessages(
       metadata: {
         custom: {
           createdAt: msg.createdAt,
-          ...(msg.appliedFilters ? { appliedFilters: msg.appliedFilters } : {}),
+          ...(msg.appliedFilters ? { appliedFilters: openSources(msg.appliedFilters) } : {}),
           ...(msg.withheldSources?.length ? { withheldSources: msg.withheldSources } : {}),
           ...(msg.attachments?.length ? { attachments: msg.attachments } : {}),
           ...(sentCommand ? { command: sentCommand } : {}),

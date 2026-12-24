@@ -117,6 +117,12 @@ describe('project-context', () => {
       expect(payload.filters).to.deep.equal({ apps: ['app-1'], kb: ['kb-1'] })
     })
 
+    it('a stand-in for a source the caller cannot open counts as picked and is not sent on', () => {
+      const payload: Record<string, unknown> = { filters: { apps: [], kb: [], records: ['hidden-0123'] } }
+      applyProjectScope(payload, makeProject({ knowledgeScope: { apps: ['app-1'], kb: ['kb-1'] } }))
+      expect(payload.filters).to.deep.equal({ apps: [], kb: [], records: [] })
+    })
+
     it('intersects a non-empty request filter with the project scope (narrow only)', () => {
       const payload: Record<string, unknown> = { filters: { apps: ['app-1', 'outside-app'] } }
       applyProjectScope(
@@ -550,6 +556,19 @@ describe('project-context', () => {
       expect(out.recordsExact).to.deep.equal(['rec-1'])
       expect(out.apps).to.deep.equal([])
       expect(out.kb).to.deep.equal(['linked-kb'])
+    })
+
+    it('refuses a request that picks only sources the caller cannot open, and never searches the whole project for it', () => {
+      const standIn = `hidden-${'0'.repeat(32)}`
+      for (const records of [[standIn], [standIn, 'folder-elsewhere']]) {
+        expect(() => projectSearchFilters({ apps: [], kb: [], records }, scoped())).to.throw(
+          'Nothing in your selection is available to search',
+        )
+      }
+      // Picked next to one that can be searched, it adds nothing.
+      const out = projectSearchFilters({ apps: ['app-1'], kb: [], records: [standIn] }, scoped())
+      expect(out.apps).to.deep.equal(['app-1'])
+      expect(out).to.not.have.property('records')
     })
 
     it('keeps the other filters, which only narrow', () => {

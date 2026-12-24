@@ -2158,6 +2158,29 @@ describe('ChatInput — @ in agent and project chats', () => {
       for (const old of ['Old app name', 'Secret plan', 'Old group']) expect(everything, old).not.toContain(old);
       for (const id of IDS) expect(everything, id).not.toContain(id);
     });
+
+    for (const phone of [false, true]) {
+      it(`takes one off on a ${phone ? 'phone' : 'desktop'} and still lists the one that cannot be opened, never its id`, () => {
+        device.isMobile = phone;
+        const hidden = 'hidden-0123456789abcdef';
+        useChatStore.setState({
+          projectScope: projectScope({ apps: ['app-1'], kb: ['kb-1'], records: [hidden] }),
+          projectKnowledgeScope: null,
+          collectionMetaCache: {
+            'app-1': { name: 'Jira', nodeType: 'app', connector: 'JIRA', ancestorIds: [] },
+            'kb-1': { name: 'Specs', nodeType: 'app', connector: 'KB', ancestorIds: [] },
+            [hidden]: { name: '', nodeType: 'hidden', connector: '', unavailable: true },
+          },
+          collectionNamesCache: { 'app-1': 'Jira', 'kb-1': 'Specs' },
+        });
+        renderInput();
+        fireEvent.click(screen.getByRole('button', { name: /remove.*specs/i }));
+        expect(useChatStore.getState().projectKnowledgeScope).toMatchObject({ apps: ['app-1'], kb: [] });
+        expect(screen.queryByText('Specs')).toBeNull();
+        expect(screen.getByText("A source you can't open")).toBeTruthy();
+        expect(shown()).not.toContain('hidden-');
+      });
+    }
   });
 });
 

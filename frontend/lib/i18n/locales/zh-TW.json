@@ -1623,6 +1623,7 @@
         "visibilityPrivateOwner": "僅擁有者可見",
         "toolsStatusNone": "未啟用",
         "toolsSubtitle": "此專案中的對話只能使用您在此勾選的工具。",
+        "toolUnavailable": "你無法使用的工具",
         "toolKind": {
           "read": "讀取資料",
           "write": "進行變更",

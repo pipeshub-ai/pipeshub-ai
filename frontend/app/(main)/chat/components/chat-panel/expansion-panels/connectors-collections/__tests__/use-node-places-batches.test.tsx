@@ -44,6 +44,21 @@ function Host({ nodes, bailOut }: { nodes: Array<{ id: string; nodeType: string 
 }
 
 let run = 0;
+describe('useNodePlaces with a source the person cannot open', () => {
+  it('looks up only the others, whatever type the caller gives it', async () => {
+    useChatStore.setState({ collectionMetaCache: { 'hidden-1': { name: '', nodeType: 'hidden', connector: '' } } });
+    hub.getNodeChildren.mockResolvedValue({ items: [], pagination: {}, breadcrumbs: [{ id: 'rg-1', name: 'Plans', nodeType: 'recordGroup' }] });
+    const nodes = [
+      { id: 'hidden-1', nodeType: 'record' },
+      { id: 'hidden-2', nodeType: 'hidden' },
+      { id: 'rg-1', nodeType: 'recordGroup' },
+    ];
+    render(<Host nodes={nodes} bailOut={false} />);
+    await waitFor(() => expect(useChatStore.getState().collectionMetaCache['rg-1']?.ancestorIds).toEqual([]));
+    expect(hub.getNodeChildren.mock.calls.map((call) => call[1])).toEqual(['rg-1']);
+  });
+});
+
 describe('useNodePlaces with many nodes', () => {
   for (const count of [41, 100, 200]) {
     for (const bailOut of [false, true]) {

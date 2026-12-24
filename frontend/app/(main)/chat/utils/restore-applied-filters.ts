@@ -1,4 +1,5 @@
 import { useChatStore } from '@/chat/store';
+import { isHiddenSource } from '@/chat/project-types';
 import type { AppliedFilterNode, AppliedFilters, ChatKnowledgeFilters, CollectionMeta } from '@/chat/types';
 import { BELOW_APP_KEYS, bucketFor, SELECTION_KEYS } from '@/chat/utils/tree-selection';
 import { useComposerFiltersStore } from '@/chat/stores/composer-filters-store';
@@ -17,7 +18,9 @@ const selectable = (node: AppliedFilterNode | null | undefined): node is Applied
   typeof node?.id === 'string' && node.id !== '' && node.deleted !== true;
 
 // A source the question named with @ scoped that question only: it was never part of the chat's selection.
-const selected = (nodes: AppliedFilterNode[]): AppliedFilterNode[] => nodes.filter((node) => node.mentioned !== true);
+const selected = (nodes: AppliedFilterNode[]): AppliedFilterNode[] =>
+  // Nor is there anything to select in the stand-in of a source the person can't open.
+  nodes.filter((node) => node.mentioned !== true && !isHiddenSource(node.id));
 
 function restorable(applied: AppliedFilters): AppliedFilters {
   const kept = { ...applied };

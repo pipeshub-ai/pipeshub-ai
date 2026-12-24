@@ -2403,11 +2403,14 @@ def _connection_error_text(
 
 class _ListingDiscovery:
     """One listing's tool discovery: `LISTING_DISCOVERY_CONCURRENCY` servers at a time, each for
-    at most `LISTING_DISCOVERY_BUDGET_SECONDS`, all within `LISTING_DISCOVERY_DEADLINE_SECONDS`."""
+    at most `LISTING_DISCOVERY_BUDGET_SECONDS`, all within `LISTING_DISCOVERY_DEADLINE_SECONDS`, or
+    within `deadline_seconds` when the caller waits for less."""
 
-    def __init__(self) -> None:
+    def __init__(self, deadline_seconds: Optional[float] = None) -> None:
         self._slots = asyncio.Semaphore(LISTING_DISCOVERY_CONCURRENCY)
-        self._deadline = asyncio.get_running_loop().time() + LISTING_DISCOVERY_DEADLINE_SECONDS
+        self._deadline = asyncio.get_running_loop().time() + (deadline_seconds or LISTING_DISCOVERY_DEADLINE_SECONDS)
+        # Half of a short wait is enough to start a server: at 1 s, the whole second would never be left.
+        self._min_seconds = min(LISTING_DISCOVERY_MIN_SECONDS, deadline_seconds / 2) if deadline_seconds else LISTING_DISCOVERY_MIN_SECONDS
 
     @asynccontextmanager
     async def slot(self) -> AsyncIterator[float]:
@@ -2415,7 +2418,7 @@ class _ListingDiscovery:
         is left before the deadline."""
         async with self._slots:
             remaining = self._deadline - asyncio.get_running_loop().time()
-            yield min(LISTING_DISCOVERY_BUDGET_SECONDS, remaining) if remaining >= LISTING_DISCOVERY_MIN_SECONDS else 0
+            yield min(LISTING_DISCOVERY_BUDGET_SECONDS, remaining) if remaining >= self._min_seconds else 0
 
 
 def _discovery_error(error: BaseException) -> str:
@@ -2596,7 +2599,9 @@ async def _build_mcp_instance_entry(
 async def get_my_mcp_servers(
     request: Request,
     include_tools: bool = Query(default=True, alias="includeTools"),
+    tools_within: Annotated[Optional[float], Query(alias="toolsWithin", ge=1, le=LISTING_DISCOVERY_DEADLINE_SECONDS)] = None,
 ) -> dict[str, Any]:
+    """`toolsWithin`: seconds the whole listing may spend on servers whose tools aren't cached, for a caller that can't wait for all."""
     config_service = _get_config_service(request)
     user_context = _get_user_context(request)
     user_id = user_context["user_id"]
@@ -2606,7 +2611,7 @@ async def get_my_mcp_servers(
     # The names chat uses for these same instances (see `get_authenticated_mcp_servers`), so a
     # tool picked here names exactly one instance.
     namespaces = assign_namespaces(instances)
-    discovery = _ListingDiscovery()
+    discovery = _ListingDiscovery(tools_within)
     entries = await asyncio.gather(*[
         _build_mcp_instance_entry(
             i, user_id, config_service, include_tools, is_admin=is_admin, namespace=namespaces[i["_id"]],
