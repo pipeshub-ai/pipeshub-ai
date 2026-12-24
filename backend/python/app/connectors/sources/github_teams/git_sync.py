@@ -34,7 +34,7 @@ import re
 import tempfile
 import time
 import uuid
-from collections import deque
+from collections import Counter, deque
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass
 from pathlib import Path
@@ -1113,7 +1113,7 @@ class GitSync:
             self.rates.observe("paths_total", counts.kept + counts.folders)
             self._settle_listing(key, counts.kept + counts.folders)
             self._top_folders[key] = sum(1 for path in folders if "/" not in path)
-            logger.info(
+            logger.debug(
                 "github.git_sync.listed folders=%d kept=%d excluded=%d gitlinks=%d",
                 counts.folders, counts.kept, counts.excluded, counts.gitlinks,
             )
@@ -1124,6 +1124,8 @@ class GitSync:
                 await r._refuse(repo, head_sha, why)
                 return False  # nothing is written for files nor pruned, and the checkpoint stays
             self._note_kept(index, kept_only=True)  # every stored record the listing still has is covered, whatever happens next
+            for ids in index.unchanged_record_ids():  # most of them are not written, and the page would say they were not found
+                self.c.progress.note_unchanged(ids)
             await self._evict_terminal(key, index)
             classified_at = time.monotonic()
             ok = await self._classify_and_persist(repo, head_sha, key, index, run, watchdog, code_on=code_on, tests_on=tests_on)
@@ -1250,7 +1252,7 @@ class GitSync:
             n_need, n_known, known_bytes = index.held_stats()
         source = await self._choose(repo, key, index, n_need, n_known, known_bytes)
         self.stats.source = source
-        logger.info("github.git_sync.content_source source=%s held=%d", source, n_need)
+        logger.debug("github.git_sync.content_source source=%s held=%d", source, n_need)
         if source == "api":
             for batch in index.iter_held_paths():
                 await self._gate(run, watchdog)
@@ -1283,6 +1285,7 @@ class GitSync:
         oversize_bytes = 0
         call_blobs: set[str] = set()
         deferred_any = False
+        deferred: Counter[str] = Counter()
         steps = content_steps(
             self.content, key, index.held(), measure=lambda: self._measure(sample=True),
             blob_cap=chunk_floor(None, all_measured=False), oversize_above=CODE_FILE_MAX_SIZE_BYTES, stop=run,
@@ -1293,9 +1296,10 @@ class GitSync:
             async for step in steps:
                 await self._gate(run, watchdog)
                 self.stats.chunks += 1
-                logger.info("github.git_sync.chunk kind=%s reason=%s failure=%s blobs=%d", step.kind.value, step.reason, step.failure, len(step.shas))
+                logger.debug("github.git_sync.chunk kind=%s reason=%s failure=%s blobs=%d", step.kind.value, step.reason, step.failure, len(step.shas))
                 if step.kind is StepKind.DEFERRED:
                     self.stats.deferred += len(step.shas)
+                    deferred[f"{step.reason}/{step.failure}" if step.failure else step.reason] += len(step.shas)
                     complete = False
                     deferred_any = True
                     continue
@@ -1321,6 +1325,11 @@ class GitSync:
                     if not await r._process_records(records):
                         complete = False
                     self.stats.persisted += len(part)
+        if deferred:
+            logger.info(
+                "github.git_sync.deferred blobs=%d reasons=%s", sum(deferred.values()),
+                ",".join(f"{reason}:{n}" for reason, n in sorted(deferred.items())),
+            )
         elapsed = max(time.monotonic() - started, 1e-3)
         self.rates.observe("sync_s", elapsed)
         if call_blobs:  # the distinct blobs of this call, not the records persisted over every call so far
@@ -1349,7 +1358,7 @@ class GitSync:
 
     async def _choose(self, repo: GhObject, key: RepoKey, index: RepoIndex, n_need: int, n_known: int, known: int) -> str:
         decision = await self._price(n_need, n_known, known)
-        logger.info(
+        logger.debug(
             "github.git_sync.decision source=%s reason=%s t_git_s=%.1f t_api_s=%.1f chunks=%d",
             decision.source.value, decision.reason.value, decision.t_git_s, decision.t_api_s, decision.chunks,
         )
@@ -1370,7 +1379,7 @@ class GitSync:
         saved = max(0, math.ceil(n_unknown * self._blob_p99() / cap) - math.ceil(n_unknown * mean / cap)) if cap > 0 else 0
         oversize = int(self.rates.estimate("oversize_per_blob_bytes", 0.0) * n_unknown)
         walk = use_size_walk(max(1, top_folders), self._account_window().price, oversize, rates, saved)
-        logger.info("github.git_sync.size_walk walk=%s unknown=%d chunks_saved=%d calls=%d", walk, n_unknown, saved, max(1, top_folders))
+        logger.debug("github.git_sync.size_walk walk=%s unknown=%d chunks_saved=%d calls=%d", walk, n_unknown, saved, max(1, top_folders))
         return walk
 
     async def _size_walk(self, repo: GhObject, head_sha: str, index: RepoIndex, run: _Run, watchdog: lifecycle.Watchdog) -> None:
@@ -1499,7 +1508,7 @@ class GitSync:
         ordered = [*blob_ids, *deepest_first]
         if not ordered:
             return True
-        logger.info("github.git_sync.pruning records=%d", len(ordered))
+        logger.debug("github.git_sync.pruning records=%d", len(ordered))
         for start in range(0, len(ordered), PRUNE_BATCH):
             if gate is not None:
                 await gate()
@@ -1786,7 +1795,7 @@ class GitSync:
         self._own = (self._own[0] + result.disk_bytes, self._own[1] + result.disk_files)
         failure = result.failure
         shown = "none" if failure is None else f"{failure.kind}:{failure.detail}" if failure.detail else failure.kind
-        logger.info("github.git_sync.read_fetch failure=%s blobs=%d", shown, len(shas))
+        logger.debug("github.git_sync.read_fetch failure=%s blobs=%d", shown, len(shas))
         if failure is None:
             self._read_backoff.pop(key, None)
         elif failure.kind in _HOST_FAILURES:

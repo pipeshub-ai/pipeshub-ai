@@ -2545,14 +2545,15 @@ class TestHandleRecordGroupKeptForTheTrash:
 class TestDeleteGroupOrganizationEdges:
     @pytest.mark.asyncio
     async def test_edge_deleted_successfully(self):
-        """Logs info when edge deleted."""
+        """A deleted edge is a per-item line: DEBUG."""
         proc = _make_processor()
         tx_store = _make_tx_store()
         tx_store.delete_edge.return_value = True
 
         await proc._delete_group_organization_edges(tx_store, "grp-1")
 
-        proc.logger.info.assert_called()
+        proc.logger.debug.assert_called()
+        proc.logger.info.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_edge_not_found(self):
@@ -2646,7 +2647,7 @@ class TestDeletePermissionFromRecord:
             collection="permission",
         )
         tx_store.delete_edge.assert_not_awaited()
-        proc.logger.info.assert_called()
+        proc.logger.debug.assert_called()
 
     @pytest.mark.asyncio
     async def test_a_failed_delete_is_raised(self) -> None:
@@ -3225,7 +3226,8 @@ class TestOnUpdatedRecordPermissionsAdditional:
         await proc.on_updated_record_permissions(record, [])
 
         # _process_record was called (it calls batch_upsert_records)
-        proc.logger.info.assert_called()
+        proc.logger.debug.assert_called()
+        tx_store.batch_upsert_records.assert_awaited()
 
 
 # ===========================================================================

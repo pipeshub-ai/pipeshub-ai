@@ -423,7 +423,11 @@ export function InstanceCard({
           title={t('workspace.connectors.disableSyncConfirm.title', {
             name: instance.name?.trim() || instance.type,
           })}
-          message={t('workspace.connectors.disabledSearchNotice', { source: instance.type })}
+          message={
+            instance.recordsWhenOff === 'hide'
+              ? t('workspace.connectors.disabledHiddenNotice')
+              : t('workspace.connectors.disabledSearchNotice', { source: instance.type })
+          }
           confirmLabel={t('workspace.connectors.disableSyncConfirm.confirm')}
           confirmLoadingLabel={t('workspace.connectors.disableSyncConfirm.confirming')}
           confirmVariant="primary"

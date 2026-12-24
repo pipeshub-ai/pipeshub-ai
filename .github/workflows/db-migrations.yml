@@ -60,7 +60,7 @@ jobs:
           - shard: graph
             files: tests/test_graph.py tests/test_graph_sync_lookups.py tests/test_graph_chain_order.py tests/test_retrieval.py tests/test_graph_waiting_page.py tests/test_graph_waiting_split.py tests/test_graph_stage_unheld.py tests/test_online_columns.py
           - shard: vetted
-            files: tests/test_vetted.py tests/test_vetted_kernel.py tests/test_change_log.py
+            files: tests/test_vetted.py tests/test_vetted_kernel.py tests/test_change_log.py tests/test_graph_capture.py
           - shard: pins
             files: tests/test_vetted_pins.py tests/test_vetted_pins_k2.py tests/test_vetted_pins_k3.py tests/test_vetted_org_policy.py
           - shard: placement
@@ -99,13 +99,14 @@ jobs:
         # container's layered filesystem is slower still: the cluster lives on a tmpfs and is started without the flushes, because it is
         # thrown away after the job. JIT is off: the planted-defect tests query a catalog view that PostgreSQL compiles with JIT on every call,
         # 14 s with JIT against 0.17 s without in the same image. (The image's data directory differs between majors, so PGDATA is set.)
+        # Prepared transactions are allowed (max_prepared_transactions) so the lock-wait tests can hold a lock with one.
         # The images are pinned by digest, the same ones as deployment/docker-compose/postgres/Dockerfile, so a new PostgreSQL minor
         # release reaches this job only through a pull request that bumps both and reviews the built-in functions (backend/db/README.md).
         env:
           IMAGE: ${{ matrix.pg == '17' && 'pgvector/pgvector:0.8.7-pg17-bookworm@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd' || 'pgvector/pgvector:0.8.7-pg18-bookworm@sha256:38681dc6eaf55308e2a4c6de392d131652dcfac70e1263e35cd9b5ea3fe39782' }}
         run: |
           docker run -d --name pg --network host --tmpfs /pgdata:rw,mode=0700 -e PGDATA=/pgdata -e POSTGRES_HOST_AUTH_METHOD=trust \
-            "$IMAGE" -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c jit=off
+            "$IMAGE" -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c jit=off -c max_prepared_transactions=8
           for _ in $(seq 1 60); do pg_isready -h 127.0.0.1 -U postgres && break; sleep 1; done
           psql -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1 -tA -c 'SELECT version()' -c 'SHOW fsync' -c 'SHOW synchronous_commit' -c "SHOW jit" -c 'SHOW data_directory'
 
@@ -229,7 +230,7 @@ jobs:
           IMAGE: ${{ matrix.pg == '17' && 'pgvector/pgvector:0.8.7-pg17-bookworm@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd' || 'pgvector/pgvector:0.8.7-pg18-bookworm@sha256:38681dc6eaf55308e2a4c6de392d131652dcfac70e1263e35cd9b5ea3fe39782' }}
         run: |
           docker run -d --name pg --network host --tmpfs /pgdata:rw,mode=0700 -e PGDATA=/pgdata -e POSTGRES_HOST_AUTH_METHOD=trust \
-            "$IMAGE" -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c jit=off
+            "$IMAGE" -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c jit=off -c max_prepared_transactions=8
           for _ in $(seq 1 60); do pg_isready -h 127.0.0.1 -U postgres && break; sleep 1; done
 
       - name: The administrator a managed service hands out
@@ -252,6 +253,8 @@ jobs:
             -c 'CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA ext' -c 'CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA ext' \
             -c 'CREATE EXTENSION IF NOT EXISTS btree_gin WITH SCHEMA ext'
           python -m db.migrate
+          # the read-only health check, the services' login check SQL included, runs without a superuser too
+          python -m db.doctor
           psql -h 127.0.0.1 -U postgres -d ci_managed -v ON_ERROR_STOP=1 -tA -c 'SELECT count(*) FROM kernel.rls_violations' | grep -qx 0
           # nothing but the server's own superuser holds an attribute that reaches around row security
           psql -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1 -tA -c "SELECT count(*) FROM pg_roles WHERE (rolsuper OR rolbypassrls) AND rolname <> 'postgres'" | grep -qx 0

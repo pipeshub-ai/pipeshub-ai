@@ -1635,7 +1635,7 @@ class LocalFsConnector(BaseConnector):
         # the desktop's ordering while still batching runs of the same kind.
         prev_kind: Optional[str] = None
 
-        self.logger.info("Local FS: applying batch of %d event(s)", len(events))
+        self.logger.debug("Local FS: applying batch of %d event(s)", len(events))
         for event in events:
             event_type = event.type.strip().upper()
             rel_path = self._normalize_event_rel_path(event.path)
@@ -2682,9 +2682,9 @@ class LocalFsConnector(BaseConnector):
         publishes ``reindexRecord`` events like other connectors.
         """
         if not record_results:
-            self.logger.info("Local FS: reindex called with no records")
+            self.logger.debug("Local FS: reindex called with no records")
             return
-        self.logger.info(
+        self.logger.debug(
             "Local FS: publishing reindex for %d record(s)",
             len(record_results),
         )

@@ -1368,7 +1368,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 self.logger.warning(f"⚠️ Invalid site ID format, skipping: '{site.id}' ({site.display_name or site.name})")
                 continue
             if not self._pass_site_ids_filters(site.id):
-                self.logger.info(f"⏭️ Skipping excluded site: '{site.display_name or site.name}' (ID: {site.id})")
+                self.logger.debug(f"⏭️ Skipping excluded site: '{site.display_name or site.name}' (ID: {site.id})")
                 self._filtered_out_site_ids.add(site.id)
                 self._filtered_out_sites.append(site)
                 continue
@@ -1421,7 +1421,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         for site_id in known - self._discovered_site_ids:
             gone, site = await self._graph_probe(lambda s=site_id: self.client.sites.by_site_id(s).get())
             if gone:
-                self.logger.info(f"🗑️ Site {site_id} is gone at the source; removing it")
+                self.logger.debug(f"🗑️ Site {site_id} is gone at the source; removing it")
                 await self.data_entities_processor.on_record_group_deleted(site_id, self.connector_id)
                 continue
             keep.add(site_id)
@@ -1475,7 +1475,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         """
         site_id = site_record_group.external_group_id
         site_name = site_record_group.name
-        self.logger.info(f"Starting sync for site: '{site_name}' (ID: {site_id})")
+        self.logger.debug(f"Starting sync for site: '{site_name}' (ID: {site_id})")
         batch_records: list[tuple[Record, list[Permission]]] = []
         total_processed = 0
 
@@ -1627,7 +1627,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         for group_id in sorted(excluded_ids - removed):
             await self.data_entities_processor.on_record_group_deleted(group_id, self.connector_id)
             await forget(group_id)
-            self.logger.info(f"🗑️ Removed {group_id}: the sync filters exclude it")
+            self.logger.debug(f"🗑️ Removed {group_id}: the sync filters exclude it")
             removed.add(group_id)
         await tracker.remember(removed)
 
@@ -1703,7 +1703,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         keep = set(listed_drive_ids)
         for drive_id in known - listed_drive_ids:
             if await self._graph_says_gone(lambda d=drive_id: self.client.drives.by_drive_id(d).get()):
-                self.logger.info(f"🗑️ Library {drive_id} of site {site_id} is gone at the source; removing it")
+                self.logger.debug(f"🗑️ Library {drive_id} of site {site_id} is gone at the source; removing it")
                 await self.data_entities_processor.on_record_group_deleted(drive_id, self.connector_id)
             else:
                 keep.add(drive_id)
@@ -1764,7 +1764,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             filtered_out_drive_ids,
             lambda drive_id: self._forget_library(site_id, drive_id),
         )
-        self.logger.info(f"Found {len(drive_record_groups_with_permissions)} drive record groups to process.")
+        self.logger.debug(f"Found {len(drive_record_groups_with_permissions)} drive record groups to process.")
         if drive_record_groups_with_permissions:
             await self.data_entities_processor.on_new_record_groups(drive_record_groups_with_permissions)
 
@@ -3298,7 +3298,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 return
 
             lists = lists_response.value
-            self.logger.info(f"Found {len(lists)} lists in site")
+            self.logger.debug(f"Found {len(lists)} lists in site")
 
             for list_obj in lists:
                 try:
@@ -3638,7 +3638,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 lambda p=record.external_record_id: pages.by_base_site_page_id(p).get()
             )
             if gone:
-                self.logger.info(f"🗑️ Page {record.record_name} is gone at the source; removing it")
+                self.logger.debug(f"🗑️ Page {record.record_name} is gone at the source; removing it")
                 await self.data_entities_processor.on_record_deleted(record_id=record.id)
             elif source_page is None or self._page_in_scope(source_page, site_url):
                 self.data_entities_processor.note_kept_records(self.connector_id, [record.id])
@@ -3778,7 +3778,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
 
         yield DRIVE_CHECKPOINT
         await self._remove_deleted_pages(site_id, listed, site_url)
-        self.logger.info(f"✅ Processed {pages_processed_count} pages for site {site_name}")
+        self.logger.debug(f"✅ Processed {pages_processed_count} pages for site {site_name}")
 
     async def _create_page_record(self, page: SitePage, site_id: str, site_name: str, existing_record: Optional[SharePointPageRecord] = None) -> Optional[SharePointPageRecord]:
         """
@@ -4011,10 +4011,10 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             after_iso, before_iso = modified_date_filter.get_datetime_iso()
             if after_iso:
                 modified_after = datetime.fromisoformat(after_iso).replace(tzinfo=timezone.utc)
-                self.logger.info(f"Applying modified date filter: after {modified_after}")
+                self.logger.debug(f"Applying modified date filter: after {modified_after}")
             if before_iso:
                 modified_before = datetime.fromisoformat(before_iso).replace(tzinfo=timezone.utc)
-                self.logger.info(f"Applying modified date filter: before {modified_before}")
+                self.logger.debug(f"Applying modified date filter: before {modified_before}")
 
         # Get created date filter
         created_date_filter = self.sync_filters.get(SyncFilterKey.CREATED)
@@ -4022,10 +4022,10 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             after_iso, before_iso = created_date_filter.get_datetime_iso()
             if after_iso:
                 created_after = datetime.fromisoformat(after_iso).replace(tzinfo=timezone.utc)
-                self.logger.info(f"Applying created date filter: after {created_after}")
+                self.logger.debug(f"Applying created date filter: after {created_after}")
             if before_iso:
                 created_before = datetime.fromisoformat(before_iso).replace(tzinfo=timezone.utc)
-                self.logger.info(f"Applying created date filter: before {created_before}")
+                self.logger.debug(f"Applying created date filter: before {created_before}")
 
         return modified_after, modified_before, created_after, created_before
 
@@ -4279,7 +4279,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                     raise RuntimeError(f"deleting record {db_record.id} failed: {(result or {}).get('reason')}")
         elif record_update.is_updated:
             if record_update.metadata_changed:
-                self.logger.info(f"Metadata changed for record: {record_update.record.record_name}")
+                self.logger.debug(f"Metadata changed for record: {record_update.record.record_name}")
                 await self.data_entities_processor.on_record_metadata_update(record_update.record)
             if record_update.permissions_changed:
                 await self.data_entities_processor.on_updated_record_permissions(
@@ -4287,7 +4287,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                     record_update.new_permissions
                 )
             if record_update.content_changed:
-                self.logger.info(f"Content changed for record: {record_update.record.record_name}")
+                self.logger.debug(f"Content changed for record: {record_update.record.record_name}")
                 await self.data_entities_processor.on_record_content_update(record_update.record)
 
     async def _reinitialize_credential_if_needed(self) -> None:
@@ -4658,7 +4658,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 )
 
             elif record.record_type == RecordType.SHAREPOINT_PAGE:
-                self.logger.info("streaming sharepoint page")
+                self.logger.debug("streaming sharepoint page")
                 site_id = record.external_record_group_id
                 page_id = record.external_record_id
 
@@ -4709,7 +4709,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             # 3. Fetch Page Content
             api_url = f"{site_url}/_api/web/GetFileById('{page_id}')/ListItemAllFields"
 
-            self.logger.info(f"Fetching page content from: {api_url}")
+            self.logger.debug(f"Fetching page content from: {api_url}")
 
             params = {"$select": "CanvasContent1,Title"}
 
@@ -4898,10 +4898,10 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         """
         try:
             if not records:
-                self.logger.info("No records to reindex")
+                self.logger.debug("No records to reindex")
                 return
 
-            self.logger.info(f"Starting reindex for {len(records)} SharePoint records")
+            self.logger.debug(f"Starting reindex for {len(records)} SharePoint records")
             self._reset_permission_caches()
 
             if not self.msgraph_client:
@@ -4942,12 +4942,12 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 # judged while the batch was read; an account admitted meanwhile must not be handed them
                 updated_records = [(r, await self.source_accounts.recheck(p)) for r, p in updated_records]
                 await self.data_entities_processor.on_new_records(updated_records)
-                self.logger.info(f"Updated {len(updated_records)} records in DB that changed at source")
+                self.logger.debug(f"Updated {len(updated_records)} records in DB that changed at source")
 
             # Publish reindex events for non updated records
             if non_updated_records:
                 await self.data_entities_processor.reindex_existing_records(non_updated_records)
-                self.logger.info(f"Published reindex events for {len(non_updated_records)} non updated records")
+                self.logger.debug(f"Published reindex events for {len(non_updated_records)} non updated records")
 
         except Exception as e:
             self.logger.error(f"Error during SharePoint reindex: {e}", exc_info=True)
@@ -5019,7 +5019,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 # that succeeds is checked like the first.
                 gone, item = await self._graph_probe(read_item)
                 if gone:
-                    self.logger.info(f"File item {item_id} is gone at the source; removing it instead of reindexing")
+                    self.logger.debug(f"File item {item_id} is gone at the source; removing it instead of reindexing")
                     return await self._remove_reindexed_record(record)
                 if not item:
                     self.logger.warning(f"File item {item_id} could not be read at the source")
@@ -5027,7 +5027,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
 
             # Check if item is deleted
             if hasattr(item, 'deleted') and item.deleted is not None:
-                self.logger.info(f"File item {item_id} has been deleted at source")
+                self.logger.debug(f"File item {item_id} has been deleted at source")
                 return await self._remove_reindexed_record(record)
 
             saved = await within.get() if within is not None else None
@@ -5060,7 +5060,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
 
             # Only return data if there's an actual update
             if record_update.is_updated:
-                self.logger.info(f"File record {item_id} has changed at source. Updating.")
+                self.logger.debug(f"File record {item_id} has changed at source. Updating.")
                 # Ensure we keep the internal DB ID
                 record_update.record.id = record.id
                 return (record_update.record, record_update.new_permissions or [])
@@ -5161,7 +5161,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             if not is_updated:
                 return None
 
-            self.logger.info(f"Page record {page_id} has changed at source. Updating.")
+            self.logger.debug(f"Page record {page_id} has changed at source. Updating.")
 
             # Get site name for page record creation
             site_name = ""
@@ -5244,7 +5244,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             if not is_updated:
                 return None
 
-            self.logger.info(f"List item record {item_id} has changed at source. Updating.")
+            self.logger.debug(f"List item record {item_id} has changed at source. Updating.")
 
             # Create updated list item record
             list_item_record = await self._create_list_item_record(item, site_id, list_id)

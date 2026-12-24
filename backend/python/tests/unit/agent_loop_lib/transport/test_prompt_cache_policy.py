@@ -147,9 +147,11 @@ class TestAnthropicTopLevel:
 AZURE = "https://res.openai.azure.com/"
 KEYED = {"prompt_cache_key": "k"}
 RETAINED = {"prompt_cache_key": "k", "prompt_cache_retention": "24h"}
+# Extended retention is an operator opt-in; the default sends none.
+OPT_IN = PromptCacheSettings(openai_retention="24h")
 
 
-def _plan(model: str | None, base_url: str | None = None, settings: PromptCacheSettings = PromptCacheSettings(),
+def _plan(model: str | None, base_url: str | None = None, settings: PromptCacheSettings = OPT_IN,
           refused: frozenset[str] = frozenset(), conversation: str = "conv-1") -> OpenAICachePlan | None:
     return openai_cache_plan(model=model, base_url=base_url, settings=settings,
                              scope=CacheScope("org-1", conversation), refused=refused)

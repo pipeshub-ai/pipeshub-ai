@@ -29,6 +29,8 @@ from app.connectors.core.registry.filters import FilterCollection, FilterOperato
 from msgraph.generated.models.o_data_errors.main_error import MainError
 from msgraph.generated.models.o_data_errors.o_data_error import ODataError
 from tests.unit.connectors.sources.microsoft.source_accounts_stub import stub_source_accounts
+from tests.support.log_capture import logged_line
+from app.utils.logger import log_record_fields
 
 
 # ===========================================================================
@@ -1378,6 +1380,33 @@ class TestPerformDeltaSync:
         )
 
         connector.handle_delete_group.assert_awaited_once_with("g-del")
+
+    @pytest.mark.asyncio
+    async def test_the_completion_line_counts_every_page(self, caplog) -> None:
+        connector = _make_connector()
+        connector.logger = logging.getLogger("test.onedrive.group_delta")
+        caplog.set_level(logging.DEBUG, logger="test.onedrive.group_delta")
+        connector.msgraph_client = MagicMock()
+        connector.user_group_sync_point = MagicMock()
+        connector.user_group_sync_point.update_sync_point = AsyncMock()
+
+        def group(gid: str) -> MagicMock:
+            g = MagicMock()
+            g.id = gid
+            g.additional_data = {}
+            return g
+
+        connector.msgraph_client.get_groups_delta_response = AsyncMock(side_effect=[
+            {'groups': [group("g1"), group("g2")], 'next_link': 'https://graph.microsoft.com/v1.0/delta-2'},
+            {'groups': [group("g3")], 'next_link': None, 'delta_link': 'https://graph.microsoft.com/v1.0/delta-final'},
+        ])
+        connector.handle_group_create = AsyncMock(return_value=True)
+
+        await connector._perform_delta_sync("https://graph.microsoft.com/v1.0/groups/delta?token=xyz", "sync-key-1")
+
+        line = logged_line(caplog.records, logging.INFO, "Delta sync completed")
+        assert log_record_fields(line)["group_changes"] == 3
+        assert [r.levelno for r in caplog.records if "Fetched delta page" in r.getMessage()] == [logging.DEBUG] * 2
 
     @pytest.mark.asyncio
     async def test_handles_group_add_update(self):

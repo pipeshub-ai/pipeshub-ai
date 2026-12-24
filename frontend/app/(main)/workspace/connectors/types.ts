@@ -58,6 +58,8 @@ export interface Connector {
   updatedBy?: string;
   /** Set when only some people may open this connector (CREATOR or ORG); a member never gets one they cannot open. */
   accessLimit?: string | null;
+  /** While the connector is off: `keep` serves its records, `hide` hides them (see the settings tab). */
+  recordsWhenOff?: RecordsWhenOff;
   authType?: string;
   connectorInfo?: string | Record<string, unknown> | null;
   /**
@@ -522,6 +524,9 @@ export type InstanceSyncStatus =
   | 'auth_incomplete'
   | 'sync_disabled';
 
+/** What an off connector's records do: `keep` stays searchable, `hide` is hidden. */
+export type RecordsWhenOff = 'keep' | 'hide';
+
 /** Instance card data (enriched connector with sync info) */
 export interface ConnectorInstance extends Connector {
   /** Sync status */
@@ -680,6 +685,8 @@ export interface LastSyncSummary {
   sitemapUrls?: number;
   stopReason?: 'max_pages' | 'time_limit' | 'stalled' | 'rate_limited' | 'start_not_recorded' | 'graph_busy' | null;
   resumed?: boolean;
+  /** Records that still owe a read of their source version time, the reads in the last hour, and the estimated days until none are owed. */
+  versionTimes?: { pending: number; readsLastHour: number; /** ms until none is owed at the last hour's read rate */ etaMs: number | null } | null;
 }
 
 /** A container in an access explanation; a null name is one the admin asking cannot read. */
