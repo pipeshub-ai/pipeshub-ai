@@ -133,3 +133,23 @@ def test_a_run_and_its_counters_outlive_the_longest_grant() -> None:
         assert current_grant_ttl_s() == longest
     with bound_grant_claims({"rec": "r"}, record_budget_s=900.0):
         assert current_grant_ttl_s() == 900.0 + GRANT_SLACK_SECONDS
+
+
+async def test_a_claim_is_extended_and_released_only_by_its_own_token() -> None:
+    """A holder whose claim expired and was retaken must neither keep nor free the new holder's claim."""
+    redis = fakeredis.FakeAsyncRedis()
+    store = _store(redis)
+    first = await store.claim_inflight("run-1", "d")
+    assert first is not None
+    assert await store.claim_inflight("run-1", "d") is None, "the digest is held"
+    await redis.delete("t:pcrun:run-1:busy:d")                  # the first claim expires
+    second = await store.claim_inflight("run-1", "d")
+    assert second is not None and second != first
+    assert await store.extend_inflight("run-1", "d", first) is False
+    await store.release_inflight("run-1", "d", first)
+    assert await redis.get("t:pcrun:run-1:busy:d") == second.encode(), "the late release left the new claim alone"
+    await redis.expire("t:pcrun:run-1:busy:d", 5)
+    assert await store.extend_inflight("run-1", "d", second) is True
+    assert await redis.ttl("t:pcrun:run-1:busy:d") > 5, "the holder's renewal restarted the expiry"
+    await store.release_inflight("run-1", "d", second)
+    assert await redis.exists("t:pcrun:run-1:busy:d") == 0

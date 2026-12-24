@@ -12,6 +12,7 @@ manifest from the set.
 from __future__ import annotations
 
 import json
+import secrets
 import time
 from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -28,6 +29,14 @@ RUN_TTL_S = lock_limits.OPEN_MANIFEST_PROTECTS_S
 #: How long one request's claim on its digest holds when the replica serving it dies without releasing it: a caller's
 #: whole deadline for one call, so a retry after it may start the work again.
 INFLIGHT_TTL_S = 300
+#: How often a live request extends its claim. Provider work may outlast ``INFLIGHT_TTL_S`` (the model gateway allows
+#: 600 s, permit waits apart); without renewal a twin on another replica would take the digest and pay again.
+INFLIGHT_RENEW_S = INFLIGHT_TTL_S / 5
+
+# Compare-then-act in one step: a holder whose claim expired and was taken by another request must neither extend nor
+# delete that request's claim.
+_EXTEND_IF_OWNED = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('expire', KEYS[1], ARGV[2]) end return 0"
+_DELETE_IF_OWNED = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end return 0"
 
 
 @dataclass
@@ -120,13 +129,22 @@ class RunStore:
         raw = await self._client().get(self._k(run_id, f"memo:{digest}"))
         return None if raw is None else (raw.decode() if isinstance(raw, bytes) else str(raw))
 
-    async def claim_inflight(self, run_id: str, digest: str) -> bool:
-        """Takes this request's digest for the run, on every replica at once. False while another request with the same
-        digest is being served: the caller answers a wait, and the retry finds that request's memo."""
-        return bool(await self._client().set(self._k(run_id, f"busy:{digest}"), "1", nx=True, ex=INFLIGHT_TTL_S))
+    async def claim_inflight(self, run_id: str, digest: str) -> str | None:
+        """Takes this request's digest for the run, on every replica at once, and returns the claim's token. None while
+        another request with the same digest is being served: the caller answers a wait, and the retry finds that
+        request's memo. The holder keeps the claim with ``extend_inflight`` and frees it with ``release_inflight``."""
+        token = secrets.token_hex(16)
+        taken = await self._client().set(self._k(run_id, f"busy:{digest}"), token, nx=True, ex=INFLIGHT_TTL_S)
+        return token if taken else None
 
-    async def release_inflight(self, run_id: str, digest: str) -> None:
-        await self._client().delete(self._k(run_id, f"busy:{digest}"))
+    async def extend_inflight(self, run_id: str, digest: str, token: str) -> bool:
+        """Restarts the claim's expiry. False when the claim is no longer this token's (it expired, maybe retaken)."""
+        return bool(await self._client().eval(
+            _EXTEND_IF_OWNED, 1, self._k(run_id, f"busy:{digest}"), token, INFLIGHT_TTL_S,
+        ))
+
+    async def release_inflight(self, run_id: str, digest: str, token: str) -> None:
+        await self._client().eval(_DELETE_IF_OWNED, 1, self._k(run_id, f"busy:{digest}"), token)
 
     async def memo_set(self, run_id: str, digest: str, answer: str) -> None:
         redis = self._client()

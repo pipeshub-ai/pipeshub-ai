@@ -14,11 +14,13 @@ Core recomputes the record's plan on every call and refuses a grant that allows 
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -54,6 +56,7 @@ from app.services.paid_cache.orphan import (
     orphan_check_enabled,
 )
 from app.services.paid_cache.run import _run as _ambient_run
+from app.services.paid_calls import run_state
 from app.services.paid_calls.admission import RETRY_AFTER_SECONDS, BytesAdmission
 from app.services.paid_calls.caps import Caps, OcrRoute, TablesPlan, violation
 from app.services.paid_calls.grant import (
@@ -242,34 +245,59 @@ def _failure(exc: BaseException) -> JSONResponse:
     return error(500, "paid_call_failed", "The paid call failed", error_type=type(exc).__name__)
 
 
-async def _release(deps: EndpointDeps, run_id: str, digest: str) -> None:
+async def _release(deps: EndpointDeps, run_id: str, digest: str, token: str) -> None:
     """Frees the digest once the memo holds the answer (or the call failed, so a retry does the work again). A release
     that fails is left to the claim's expiry: it must not replace the call's own answer."""
     try:
-        await deps.run_store.release_inflight(run_id, digest)
+        await deps.run_store.release_inflight(run_id, digest, token)
     except RedisError:
         deps.log.warning("paid_calls.inflight_release_failed", exc_info=True)
 
 
-async def _memo_or_claim(deps: EndpointDeps, run_id: str, digest: str) -> tuple[str | None, bool]:
-    """The memo's answer for ``digest``, or the claim to compute it: ``(memo, False)``, ``(None, True)`` (claimed: the
-    caller must release it), or ``(None, False)`` (another request holds it). The memo is read again once the claim is
-    held: a request that finished between the first read and the claim has freed the digest, and without the second
-    read this one would pay the provider again for an answer the memo already holds."""
+async def _keep_claim(deps: EndpointDeps, run_id: str, digest: str, token: str) -> None:
+    while True:
+        await asyncio.sleep(run_state.INFLIGHT_RENEW_S)
+        try:
+            if not await deps.run_store.extend_inflight(run_id, digest, token):
+                deps.log.warning("paid_calls.inflight_claim_lost")
+                return
+        except RedisError:
+            # One missed renewal is not a lost claim: the next tick is still inside the claim's expiry.
+            deps.log.warning("paid_calls.inflight_extend_failed", exc_info=True)
+
+
+@asynccontextmanager
+async def _holding(deps: EndpointDeps, run_id: str, digest: str, token: str) -> AsyncIterator[None]:
+    """Keeps the claim alive while the call runs and its memo is written, then frees it."""
+    keeper = asyncio.create_task(_keep_claim(deps, run_id, digest, token))
+    try:
+        yield
+    finally:
+        keeper.cancel()
+        await asyncio.gather(keeper, return_exceptions=True)
+        await _release(deps, run_id, digest, token)
+
+
+async def _memo_or_claim(deps: EndpointDeps, run_id: str, digest: str) -> tuple[str | None, str | None]:
+    """The memo's answer for ``digest``, or the claim to compute it: ``(memo, None)``, ``(None, token)`` (claimed: the
+    caller must hold it with ``_holding``), or ``(None, None)`` (another request holds it). The memo is read again once
+    the claim is held: a request that finished between the first read and the claim has freed the digest, and without
+    the second read this one would pay the provider again for an answer the memo already holds."""
     memo = await deps.run_store.memo_get(run_id, digest)
     if memo is not None:
-        return memo, False
-    if not await deps.run_store.claim_inflight(run_id, digest):
-        return None, False
+        return memo, None
+    token = await deps.run_store.claim_inflight(run_id, digest)
+    if token is None:
+        return None, None
     try:
         memo = await deps.run_store.memo_get(run_id, digest)
     except BaseException:
-        await _release(deps, run_id, digest)
+        await _release(deps, run_id, digest, token)
         raise
     if memo is not None:
-        await _release(deps, run_id, digest)
-        return memo, False
-    return None, True
+        await _release(deps, run_id, digest, token)
+        return memo, None
+    return None, token
 
 
 router = APIRouter(prefix=API_PREFIX)
@@ -359,12 +387,12 @@ async def ocr_page(
         digest = hashlib.sha256(
             f"ocr:{page_number}:{attempt}:{media_type}:".encode() + hashlib.sha256(data).digest(),
         ).hexdigest()
-        memo, claimed = await _memo_or_claim(deps, _run_id, digest)
+        memo, token = await _memo_or_claim(deps, _run_id, digest)
         if memo is not None:
             return JSONResponse(json.loads(memo))
-        if not claimed:
+        if token is None:
             return _in_flight()
-        try:
+        async with _holding(deps, _run_id, digest, token):
             async with scope_from_claims(
                 _scope_claims(grant), Workload.PARSING, fallback_service="parsing", config_service=deps.config_service,
             ), edition_services.paid_call_scope(grant.raw):
@@ -379,8 +407,6 @@ async def ocr_page(
                 "truncated": result.truncated, "resend_possible": result.resend_possible, "sent": result.sent,
             }
             await deps.run_store.memo_set(_run_id, digest, json.dumps(answer))
-        finally:
-            await _release(deps, _run_id, digest)
     except Exception as exc:
         return _failure(exc)
     finally:
@@ -432,12 +458,12 @@ async def table_call(
         async def charge(_kind: str) -> None:
             await deps.ceilings.charge_table(grant.jti, purpose, rows=rows)
 
-        memo, claimed = await _memo_or_claim(deps, run_id, digest)
+        memo, token = await _memo_or_claim(deps, run_id, digest)
         if memo is not None:
             return JSONResponse({"success": True, "answer": json.loads(memo)})
-        if not claimed:
+        if token is None:
             return _in_flight()
-        try:
+        async with _holding(deps, run_id, digest, token):
             async with scope_from_claims(
                 _scope_claims(grant), Workload.PARSING, fallback_service="parsing", config_service=deps.config_service,
             ), edition_services.paid_call_scope(grant.raw):
@@ -448,8 +474,6 @@ async def table_call(
                     answer = await site.run(llm, variables, deps.config_service)
             encoded = None if answer is None else site.encode(answer)
             await deps.run_store.memo_set(run_id, digest, json.dumps(encoded))
-        finally:
-            await _release(deps, run_id, digest)
     except Exception as exc:
         return _failure(exc)
     return JSONResponse({"success": True, "answer": encoded})

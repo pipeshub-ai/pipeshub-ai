@@ -7,9 +7,11 @@ answer in Redis under the run, keyed by the purpose and the request, so a repeat
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
+import fakeredis
 import httpx
 import pytest
 
@@ -146,7 +148,7 @@ async def test_a_request_answered_while_it_waited_for_its_claim_is_not_paid_agai
     claim = store.claim_inflight
     twin = {"answer": None}
 
-    async def twin_finishes_first(run_id: str, digest: str) -> bool:
+    async def twin_finishes_first(run_id: str, digest: str) -> str | None:
         await store.memo_set(run_id, digest, json.dumps(twin["answer"]))
         return await claim(run_id, digest)
 
@@ -176,7 +178,7 @@ async def test_an_ocr_page_answered_while_it_waited_for_its_claim_is_not_paid_ag
         "resend_possible": False, "sent": 1,
     }
 
-    async def twin_finishes_first(run_id: str, digest: str) -> bool:
+    async def twin_finishes_first(run_id: str, digest: str) -> str | None:
         await store.memo_set(run_id, digest, json.dumps(stored))
         return await claim(run_id, digest)
 
@@ -187,6 +189,38 @@ async def test_an_ocr_page_answered_while_it_waited_for_its_claim_is_not_paid_ag
     assert core.provider_calls == 0
     assert answer.markdown == "from the twin"
     assert [k async for k in world.redis.scan_iter(match="*busy*")] == []
+
+
+class Slow(Core):
+    """A provider call that outlasts the claim's expiry, noting whether the claim was still held at its end."""
+
+    def __init__(self, world_redis: Any, seconds: float) -> None:  # noqa: ANN401
+        super().__init__(cacheable=False)
+        self.redis = world_redis
+        self.seconds = seconds
+        self.held_at_end: list[bool] = []
+
+    async def __call__(self, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        await asyncio.sleep(self.seconds)
+        self.held_at_end.append(bool([k async for k in self.redis.scan_iter(match="*busy*")]))
+        return await super().__call__(*args, **kwargs)
+
+
+async def test_a_call_longer_than_the_claim_keeps_its_claim_until_it_settles(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Provider work can outlast the claim's expiry. Unrenewed, the claim lapses mid-call and a twin request on another
+    replica takes the digest and pays the provider again; renewed, the twin is told to wait."""
+    from app.services.paid_calls import run_state
+
+    monkeypatch.setattr(run_state, "INFLIGHT_TTL_S", 1)
+    monkeypatch.setattr(run_state, "INFLIGHT_RENEW_S", 0.2)
+    redis = fakeredis.FakeAsyncRedis()
+    core = Slow(redis, seconds=1.6)
+    world = make_world(reader=core, redis=redis)
+    paid = remote_for(Fabric({"core": world.app}))
+    run = await paid.open_run(grant_context(jti="j-slow"), orphan={})
+    await paid.ocr_page(run, b"img", "image/png", PageRef(1, 0))
+    assert core.held_at_end == [True], "the claim outlived its own expiry while the call ran"
+    assert [k async for k in redis.scan_iter(match="*busy*")] == [], "and was freed when the call settled"
 
 
 async def test_a_closed_run_keeps_none_of_its_memo(monkeypatch: pytest.MonkeyPatch) -> None:
