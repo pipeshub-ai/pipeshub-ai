@@ -1,4 +1,4 @@
-/** A failure in the share panel says so, in the server's words when they were written for a reader. */
+/** What the share panel says after an action; a failure in the server's words when they were written for a reader. */
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
@@ -45,6 +45,7 @@ const adapter = (overrides: Partial<ShareAdapter>): ShareAdapter => ({
 beforeEach(() => {
   installBrowserShims();
   toastMock.error.mockReset();
+  toastMock.success.mockReset();
 });
 afterEach(cleanup);
 
@@ -143,5 +144,19 @@ describe('share panel: a failed action', () => {
 
     expect(await screen.findByText('Too many access checks. Wait a minute and try again.')).toBeTruthy();
     expect((screen.getByRole('button', { name: 'Share' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+});
+
+describe('share panel: a share that went through', () => {
+  it.each([
+    ['access given outright', undefined, 'Access shared', 'Shared with Walter Writer'],
+    ['access that can depend on more', 'They may not be able to open it.', 'Shared with Walter Writer', 'They may not be able to open it.'],
+  ])('toasts %s', async (_label, sharedHint, title, description) => {
+    renderInTheme(<ShareSidebar open onOpenChange={() => undefined} adapter={adapter({ sharedHint })} />);
+
+    fireEvent.click(await screen.findByText('Walter Writer'));
+    fireEvent.click(screen.getByRole('button', { name: 'Share' }));
+
+    await waitFor(() => expect(toastMock.success).toHaveBeenCalledWith(title, { description }));
   });
 });

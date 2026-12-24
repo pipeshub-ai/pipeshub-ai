@@ -138,9 +138,9 @@ published() {
   local body tag_re
   body="$(curl -fsS --max-time 20 -H 'Accept: application/vnd.github+json' "$RELEASES_API/v$1" 2>/dev/null)" || return 1
   tag_re="\"tag_name\": *\"v${1//./\\.}\""
-  printf '%s' "$body" | grep -Eq "$tag_re" \
-    && printf '%s' "$body" | grep -Eq '"draft": *false' \
-    && printf '%s' "$body" | grep -Eq '"prerelease": *false'
+  printf '%s' "$body" | grep -E "$tag_re" >/dev/null \
+    && printf '%s' "$body" | grep -E '"draft": *false' >/dev/null \
+    && printf '%s' "$body" | grep -E '"prerelease": *false' >/dev/null
 }
 
 # Moves the request out of the app's reach before reading it, so it cannot be swapped for a link or a pipe
@@ -156,7 +156,7 @@ take_request() {
     # The app creates the file, then writes it; a write that has not landed yet lands in the moved file.
     local n=0
     while [[ ! -s "$TAKEN" ]] && (( n++ < 5 )); do sleep 1; done
-    head -c 32 "$TAKEN" | head -n 1 | tr -d ' \t\r\n' || true
+    head -c 32 "$TAKEN" | sed -n 1p | tr -d ' \t\r\n' || true
   fi
   rm -rf "$TAKEN"
 }
@@ -272,11 +272,11 @@ save_settings() {
 # user can write (a sticky folder such as /tmp aside). The root helper runs files from here unattended.
 world_writable() {
   local d="$COMPOSE_DIR"
-  find "$COMPOSE_DIR" \( -path "$INBOX" -o -path "$OUTBOX" \) -prune -o -perm -0002 ! -type l -print 2>/dev/null | head -1
+  find "$COMPOSE_DIR" \( -path "$INBOX" -o -path "$OUTBOX" \) -prune -o -perm -0002 ! -type l -print 2>/dev/null | sed -n 1p
   while [[ "$d" != / ]]; do
     d="$(dirname "$d")"
     find "$d" -maxdepth 0 -perm -0002 ! -perm -1000 -print 2>/dev/null
-  done | head -1
+  done | sed -n 1p
 }
 
 skip() { # args: why -> no watcher (one set up earlier is removed); the app shows the upgrade command instead

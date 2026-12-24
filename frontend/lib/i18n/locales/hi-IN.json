@@ -327,7 +327,7 @@
       "accessKeyPlaceholder": "एक्सेस की दर्ज करें",
       "secretKeyLabel": "गुप्त की (वैकल्पिक)",
       "secretKeyPlaceholder": "गुप्त की दर्ज करें",
-      "credentialsHint": "EC2/ECS इंस्टेंस IAM रोल से प्रमाणीकरण के लिए दोनों की खाली छोड़ें।",
+      "credentialsHint": "PipesHub जिस पॉड या इंस्टेंस (EKS, ECS या EC2) पर चलता है, उसका IAM रोल इस्तेमाल करने के लिए दोनों की खाली छोड़ें।",
       "credentialsPartialError": "एक्सेस की और गुप्त की दोनों दर्ज करें, या इंस्टेंस IAM रोल उपयोग करने के लिए दोनों खाली छोड़ें।",
       "bucketLabel": "Bucket*",
       "bucketPlaceholder": "Bucket दर्ज करें",
@@ -344,7 +344,17 @@
       "baseUrlLabel": "बेस URL (वैकल्पिक)",
       "baseUrlPlaceholder": "जैसे: http://localhost:3000/files",
       "saveSuccessFallback": "स्टोरेज कॉन्फ़िगरेशन सहेजा गया।",
-      "saveErrorFallback": "स्टोरेज कॉन्फ़िगरेशन सहेजा नहीं जा सका।"
+      "saveErrorFallback": "स्टोरेज कॉन्फ़िगरेशन सहेजा नहीं जा सका।",
+      "providerAzure": "Azure Blob Storage",
+      "storedSecretPlaceholder": "सहेजा गया। रखने के लिए खाली छोड़ें",
+      "credentialsLabel": "क्रेडेंशियल",
+      "credentialsKeepStored": "सहेजी गई एक्सेस की जोड़ी रखें",
+      "credentialsEnterNew": "नई एक्सेस की जोड़ी दर्ज करें",
+      "credentialsUseIamRole": "PipesHub जिस पॉड या इंस्टेंस (EKS, ECS या EC2) पर चलता है, उसका IAM रोल इस्तेमाल करें",
+      "credentialsNewPairPartialError": "एक्सेस की ID और सीक्रेट एक्सेस की दोनों दर्ज करें, या ऊपर IAM रोल चुनें।",
+      "credentialsKeptOnlyForSameBucket": "सहेजी गई की जोड़ी केवल उसी बकेट और क्षेत्र के लिए रखी जाती है जिनके साथ वह सहेजी गई थी। की फिर से दर्ज करें, या IAM रोल चुनें।",
+      "regionPlaceholder": "जैसे us-east-1",
+      "reloadFailed": "सहेजने के बाद सहेजी गई सेटिंग्स पढ़ी नहीं जा सकीं। फिर से सहेजने से पहले पेज फिर से लोड करें।"
     },
     "stepSmtp": {
       "stepName": "SMTP",
@@ -453,7 +463,8 @@
       "shared": "साझा"
     },
     "share": {
-      "title": "आर्टिफैक्ट साझा करें"
+      "title": "आर्टिफैक्ट साझा करें",
+      "sharedHint": "वे इसे तभी खोल सकते हैं जब हम पुष्टि कर सकें कि उनके पास उन सभी स्रोतों की पहुँच है जिनसे यह बनाया गया है।"
     },
     "emptyShared": "अभी तक आपके साथ कुछ साझा नहीं किया गया",
     "emptySharedHint": "आपके साथी जो आर्टिफैक्ट आपके साथ साझा करेंगे, वे यहाँ दिखाई देंगे।",
@@ -3058,6 +3069,9 @@
         "deleteTypedConfirmBodyLine1": "क्या आप वाकई {{name}} को हटाना चाहते हैं? इस क्रिया को पूर्ववत नहीं किया जा सकता।",
         "deleteTypedConfirmBodyLine2": "इस अनुप्रयोग से जुड़ा सारा डेटा स्थायी रूप से हटा दिया जाएगा।",
         "deleteTypedConfirmBodyLine3": "इसमें क्लाइंट क्रेडेंशियल, टोकन और कोई भी प्राधिकरण रिकॉर्ड शामिल हैं।",
+        "regenerateTypedConfirmBodyLine1": "क्या आप वाकई {{name}} के लिए नया क्लाइंट सीक्रेट बनाना चाहते हैं? इस क्रिया को पूर्ववत नहीं किया जा सकता।",
+        "regenerateTypedConfirmBodyLine2": "मौजूदा सीक्रेट और इस अनुप्रयोग के लिए जारी सभी एक्सेस और रिफ्रेश टोकन तुरंत काम करना बंद कर देंगे। अपने अनुप्रयोग में नया सीक्रेट अपडेट करें। उपयोगकर्ताओं को इसे फिर से अधिकृत करना पड़ सकता है।",
+        "regenerateConfirmAction": "नया सीक्रेट बनाएँ",
         "revokeTypedConfirmTitle": "सभी टोकन रद्द करें",
         "revokeTypedConfirmBodyLine1": "क्या आप वाकई {{name}} के लिए सभी टोकन रद्द करना चाहते हैं? इस क्रिया को पूर्ववत नहीं किया जा सकता।",
         "revokeTypedConfirmBodyLine2": "इस अनुप्रयोग के लिए जारी सभी एक्सेस और रिफ्रेश टोकन तुरंत अमान्य हो जाएँगे। उपयोगकर्ताओं को नए टोकन पाने के लिए फिर से अधिकृत होना होगा।",
@@ -3693,7 +3707,8 @@
         "memories": "मेमोरी",
         "aiSettings": "AI सेटिंग्स",
         "agentActivity": "एजेंट गतिविधि",
-        "license": "लाइसेंस"
+        "license": "लाइसेंस",
+        "storage": "स्टोरेज"
       }
     },
     "actions": {
@@ -4642,6 +4657,8 @@
           "pruned": "{{count}} हटाए गए, अब साइट पर नहीं हैं",
           "sitemapUrls": "साइटमैप में {{count}} मिले",
           "resumed": "अधूरे सिंक को आगे बढ़ाया",
+          "versionTimesPending": "संस्करण तिथियाँ: {{count, number}} बाकी",
+          "versionTimesEta": "संस्करण तिथियाँ: {{count, number}} बाकी, लगभग {{days, number(style: unit; unit: day; unitDisplay: long)}} शेष",
           "lastSyncedWithOutcome": "{{time}} ({{outcome}})"
         }
       },
@@ -7135,6 +7152,39 @@
           "generic": "कुछ गलत हो गया। फिर से कोशिश करें।"
         }
       }
+    },
+    "storage": {
+      "title": "स्टोरेज",
+      "subtitle": "PipesHub अपलोड की गई फ़ाइलें और उनके संस्करण कहाँ रखता है।",
+      "loading": "स्टोरेज सेटिंग्स लोड हो रही हैं",
+      "loadFailed": "स्टोरेज सेटिंग्स लोड नहीं हो सकीं।",
+      "retry": "फिर से कोशिश करें",
+      "currentTitle": "मौजूदा स्टोरेज",
+      "noneSaved": "अभी कोई स्टोरेज सहेजा नहीं गया है। जब तक आप एक नहीं सहेजते, फ़ाइलें लोकल स्टोरेज में जाती हैं।",
+      "notSet": "सेट नहीं",
+      "editTitle": "स्टोरेज बदलें",
+      "editDescription": "Amazon S3 सेटिंग्स सहेजने से पहले बकेट पर जाँची जाती हैं। सीक्रेट की कभी नहीं दिखाई जातीं; सहेजी गई की रखने के लिए सीक्रेट खाली छोड़ें।",
+      "save": "सहेजें",
+      "saving": "सहेजा जा रहा है…",
+      "saved": "स्टोरेज सेटिंग्स सहेजी गईं",
+      "summary": {
+        "provider": "प्रदाता",
+        "bucket": "बकेट",
+        "region": "क्षेत्र",
+        "credentials": "क्रेडेंशियल",
+        "iamRole": "पॉड या इंस्टेंस का IAM रोल",
+        "account": "खाता",
+        "connectionString": "कनेक्शन स्ट्रिंग (सहेजी गई)",
+        "container": "कंटेनर",
+        "mountName": "माउंट नाम",
+        "baseUrl": "बेस URL",
+        "accessKeyPair": "एक्सेस की जोड़ी (सहेजी गई)"
+      },
+      "switchDialog": {
+        "title": "फ़ाइलें कहाँ रखी जाती हैं, यह बदलें?",
+        "message": "पहले से अपलोड की गई फ़ाइलें जहाँ हैं वहीं रहती हैं: वे न ले जाई जाती हैं, न कॉपी होती हैं। नई फ़ाइलें नए स्टोरेज में जाती हैं, और मौजूदा स्टोरेज की फ़ाइलें तब तक PipesHub से खोली या डाउनलोड नहीं की जा सकतीं जब तक आप वापस उस पर न लौटें।",
+        "confirm": "स्टोरेज बदलें"
+      }
     }
   },
   "filePreview": {
@@ -7779,6 +7829,10 @@
       "version": "संस्करण",
       "createdAt": "निर्माण तिथि",
       "updatedAt": "अद्यतन तिथि",
+      "versionDate": "संस्करण तिथि",
+      "documentDate": "दस्तावेज़ तिथि",
+      "statedByUser": "एक उपयोगकर्ता द्वारा बताई गई",
+      "statedByApp": "एक ऐप द्वारा बताई गई",
       "collection": "संग्रह",
       "permissions": "अनुमतियाँ",
       "noPermissions": "कोई अनुमति निर्धारित नहीं",

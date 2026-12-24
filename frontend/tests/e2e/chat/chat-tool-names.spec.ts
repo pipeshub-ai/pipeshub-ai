@@ -104,7 +104,7 @@ async function mockBackend(page: Page): Promise<void> {
         modelInfo: MODEL_INFO,
       });
       Object.assign(conversation.messages[1] as Record<string, unknown>, { parts: parts(), runId: RUN_ID });
-      return json(route, { conversation: { ...conversation, id: SESSION_ID, access: { isOwner: true, accessLevel: 'OWNER' }, activeRunId: null }, filters: {}, meta: {} });
+      return json(route, { conversation: { ...conversation, id: SESSION_ID, access: { isOwner: true, accessLevel: 'OWNER' }, durable: true, activeRunId: null }, filters: {}, meta: {} });
     },
   );
 }
