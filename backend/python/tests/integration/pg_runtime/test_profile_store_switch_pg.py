@@ -1,5 +1,5 @@
 """The deployment profile's graph store against a migrated PostgreSQL: the operator declares it (no epoch change) and switches it
-with the epoch (platform_0026), the services read it, a process configured for another store refuses to start, and a process
+with the epoch (platform_0027), the services read it, a process configured for another store refuses to start, and a process
 started before a switch cannot open a database after it.
 
 Needs ``PG_RUNTIME_TEST_URL`` (a service login) and ``PG_TEST_MIGRATE_URL`` (the migrate login), as ``scripts/prepare_pg_test_db.sh``

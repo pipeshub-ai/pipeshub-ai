@@ -291,9 +291,13 @@ services:
 
       # ArangoDB (active when DATA_STORE=arangodb)
       - ARANGO_URL=http://arango:8529
-      - ARANGO_DB_NAME=${ARANGO_DB_NAME:-es}
-      - ARANGO_USERNAME=${ARANGO_USERNAME:-root}
-      - ARANGO_PASSWORD=${ARANGO_PASSWORD:-}
+      # The app's database is es whatever .env says: the Node API stores that name in the app's config (ARANGO_DB_NAME in
+      # backend/nodejs/apps/src/libs/enums/db.enum.ts) and the services read it from there. arango-users grants the same one.
+      - ARANGO_DB_NAME=es
+      # The app's own login (arango-users creates it; no access to _system) once ARANGO_APP_USERNAME and ARANGO_APP_PASSWORD are
+      # set, as install.sh sets them on a new install; until then the administrator's, as before.
+      - ARANGO_USERNAME=${ARANGO_APP_USERNAME:-${ARANGO_USERNAME:-root}}
+      - ARANGO_PASSWORD=${ARANGO_APP_PASSWORD:-${ARANGO_PASSWORD:-}}
 
       # Neo4j (active when DATA_STORE=neo4j)
       - NEO4J_URI=bolt://neo4j:7687
@@ -406,7 +410,11 @@ services:
       # MongoDB. The bundled mongodb service is a single-node replica set, so
       # transactions are available. Pointing MONGO_URI at an external
       # standalone server requires REPLICA_SET_AVAILABLE=false as well.
-      - MONGO_URI=${MONGO_URI:-mongodb://${MONGO_USERNAME:-admin}:${MONGO_PASSWORD:-}@mongodb:27017/?authSource=admin&replicaSet=rs0&w=majority}
+      # The app's own login (mongodb-users creates it: readWrite on MONGO_DB_NAME only) once MONGO_APP_PASSWORD is set, as
+      # install.sh sets it on a new install; MONGO_APP_USERNAME defaults to pipeshub_app. Until then the administrator's, as
+      # before. (With the password set, ":+" gives "<user>:" and ":-" the password.) The migration tool gets the administrator's
+      # login per run from scripts/docstore-migrate.sh, never through this service.
+      - MONGO_URI=${MONGO_URI:-mongodb://${MONGO_APP_PASSWORD:+${MONGO_APP_USERNAME:-pipeshub_app}:}${MONGO_APP_PASSWORD:-${MONGO_USERNAME:-admin}:${MONGO_PASSWORD:-}}@mongodb:27017/?authSource=admin&replicaSet=rs0&w=majority}
       - MONGO_DB_NAME=${MONGO_DB_NAME:-es}
       - REPLICA_SET_AVAILABLE=${REPLICA_SET_AVAILABLE:-true}
 
@@ -565,6 +573,10 @@ services:
       - SEARCH_DIVERSITY_WINDOW=${SEARCH_DIVERSITY_WINDOW:-}
       - SEARCH_DIVERSITY_PER_SOURCE=${SEARCH_DIVERSITY_PER_SOURCE:-}
       - SEARCH_DIVERSITY_POOL=${SEARCH_DIVERSITY_POOL:-}
+      # on: filter searches by connector and collection (faster at very large scale);
+      # blank keeps the record-scoped path, whose ranking ignores records the user cannot open.
+      # Read at start-up: a change needs the container recreated.
+      - SEARCH_CONTAINER_FILTER=${SEARCH_CONTAINER_FILTER:-}
 
       # Storage config
       - BLOB_STORAGE_COMPRESSION=${BLOB_STORAGE_COMPRESSION:-false}
@@ -861,6 +873,15 @@ services:
         condition: service_healthy
       mongodb:
         condition: service_healthy
+      # The stores' own logins exist (and carry the passwords in .env) before the app signs in with them.
+      mongodb-users:
+        condition: service_completed_successfully
+      arango-users:
+        condition: service_completed_successfully
+        required: false
+      neo4j-users:
+        condition: service_completed_successfully
+        required: false
       # Profile-gated deps — required:false means the app starts even when the
       # corresponding profile is inactive. The app itself gates on DATA_STORE /
       # KV_STORE_TYPE / MESSAGE_BROKER at runtime.
@@ -1073,6 +1094,73 @@ services:
       retries: 6
       start_period: 60s
 
+  # The app's own MongoDB login, written on every start (rotating MONGO_APP_PASSWORD takes a restart): readWrite on MONGO_DB_NAME
+  # and collMod there (to change a TTL index's expiry), nothing on admin or any other database. The administrator (MONGO_USERNAME)
+  # stays the installer's and the document-store migration's. An existing user keeps its roles: a move to PostgreSQL takes its
+  # readWrite away, and a restart must not give it back. It only gains the collMod role, which writes no document (a login made
+  # by hand for the opt-in file of an earlier release has readWrite alone). Without MONGO_APP_PASSWORD (an .env from before it;
+  # ./install.sh --upgrade --store-users adds it) it changes nothing and the app signs in as the administrator.
+  # MONGO_APP_USERNAME defaults to pipeshub_app.
+  mongodb-users:
+    <<: *hardened
+    image: mongo:${MONGO_IMAGE_TAG:-8.0.17}
+    ulimits:
+      nofile:
+        soft: 64000
+        hard: 64000
+    restart: "no"
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    environment:
+      - PXH_ROOT_USER=${MONGO_USERNAME:-admin}
+      - PXH_ROOT_PW=${MONGO_PASSWORD:-}
+      - PXH_APP_USER=${MONGO_APP_USERNAME:-${MONGO_APP_PASSWORD:+pipeshub_app}}
+      - PXH_APP_PW=${MONGO_APP_PASSWORD:-}
+      - PXH_DB=${MONGO_DB_NAME:-es}
+    # Passwords are read from the environment, never put on a command line.
+    entrypoint: ["mongosh", "--quiet", "--norc", "--host", "mongodb", "--eval"]
+    command:
+      - |
+        const e = process.env, user = e.PXH_APP_USER, pwd = e.PXH_APP_PW, dbName = e.PXH_DB;
+        if (!user && !pwd) {
+          print("mongodb-users: MONGO_APP_USERNAME and MONGO_APP_PASSWORD are unset: the app signs in as the administrator, as before. ./install.sh --upgrade --store-users gives it a login of its own.");
+          quit(0);
+        }
+        if (!user || !pwd) { print("ERROR: set both MONGO_APP_USERNAME and MONGO_APP_PASSWORD in .env, or neither."); quit(1); }
+        if (!e.PXH_ROOT_PW) { print("ERROR: MONGO_APP_PASSWORD needs MONGO_PASSWORD: without it MongoDB checks no login."); quit(1); }
+        if (user === e.PXH_ROOT_USER) { print("ERROR: MONGO_APP_USERNAME must not be the administrator (MONGO_USERNAME)."); quit(1); }
+        // The app's MONGO_URI above carries both as written, so only characters a connection string reads as themselves (RFC 3986
+        // unreserved; the installer's are hex) are taken.
+        if (!/^[A-Za-z0-9._~-]+$$/.test(user) || !/^[A-Za-z0-9._~-]+$$/.test(pwd)) {
+          print("ERROR: MONGO_APP_USERNAME and MONGO_APP_PASSWORD may contain only letters, digits and . _ ~ -");
+          quit(1);
+        }
+        const admin = db.getSiblingDB("admin");
+        admin.auth(e.PXH_ROOT_USER, e.PXH_ROOT_PW);
+        const app = db.getSiblingDB(dbName);
+        if (!app.getRole("pipeshub_app_ttl"))
+          app.createRole({ role: "pipeshub_app_ttl", privileges: [{ resource: { db: dbName, collection: "" }, actions: ["collMod"] }], roles: [] });
+        const existing = admin.getUser(user);
+        // A role outside the app's database (admin included) means another login: refused before its password changes. Roles on
+        // the app's database stay as they are (see above).
+        if (existing && existing.roles.some((r) => r.db !== dbName)) {
+          print("ERROR: MongoDB user " + user + " holds a role outside " + dbName + ": it is not the app's own login; choose another MONGO_APP_USERNAME.");
+          quit(1);
+        }
+        if (existing) {
+          admin.updateUser(user, { pwd: pwd });
+          admin.grantRolesToUser(user, [{ role: "pipeshub_app_ttl", db: dbName }]);
+        } else admin.createUser({ user: user, pwd: pwd, roles: [{ role: "readWrite", db: dbName }, { role: "pipeshub_app_ttl", db: dbName }] });
+        print("mongodb-users: " + (existing ? "password of " : "created ") + user + " (" + dbName + ")");
+    networks:
+      - pipeshub
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          pids: 256
+
   redis:
     <<: [*hardened, *read-only-root]
     # The image entrypoint hands /data to the redis user (CHOWN, and DAC_READ_SEARCH
@@ -1132,7 +1220,7 @@ services:
   postgres:
     <<: *hardened
     profiles: ["postgres"]
-    image: ${PG_IMAGE:-pipeshubai/postgres}:${PG_MAJOR:-18}-${PG_IMAGE_REV:-7}
+    image: ${PG_IMAGE:-pipeshubai/postgres}:${PG_MAJOR:-18}-${PG_IMAGE_REV:-8}
     # The postmaster must not be PID 1: it reaps orphaned exec processes (the healthcheck's pg_isready), and any one that
     # exits non-zero, as pg_isready does when the server is slow to answer, makes it restart every backend.
     init: true
@@ -1200,7 +1288,7 @@ services:
   pgbouncer:
     <<: *hardened
     profiles: ["postgres"]
-    image: ${PG_IMAGE:-pipeshubai/postgres}:${PG_MAJOR:-18}-${PG_IMAGE_REV:-7}
+    image: ${PG_IMAGE:-pipeshubai/postgres}:${PG_MAJOR:-18}-${PG_IMAGE_REV:-8}
     user: postgres
     # One descriptor per client (max_client_conn 1000 in postgres/pgbouncer.ini) and per server connection: the runtime's
     # default soft limit of 1024 refuses clients before max_client_conn does.
@@ -1255,6 +1343,7 @@ services:
     environment:
       - PG_MIGRATE_URL=postgresql+psycopg://pipeshub_migrate:${PG_MIGRATE_PASSWORD:-}@postgres:5432/pipeshub
       - PG_MIGRATE_LOCK_TIMEOUT_S=${PG_MIGRATE_LOCK_TIMEOUT_S:-600}
+      - PG_MIGRATE_DDL_WAIT_S=${PG_MIGRATE_DDL_WAIT_S:-360}
       # key-value access by prefix per service role: enforce (the default since platform_0014) or shadow (logs what enforce would
       # refuse, warned on every run); empty keeps the stored mode
       - PG_KV_ACCESS=${PG_KV_ACCESS:-}
@@ -2041,6 +2130,106 @@ services:
       timeout: 5s
       retries: 5
       start_period: 30s
+
+  # Neo4j Community has no roles: every login may do everything. What can be kept apart is the login: a migrator user that is
+  # not the app's, so a move to PostgreSQL can end every connection the app holds (dbms.killConnections) and still sign in.
+  # Written on every start from NEO4J_MIGRATOR_PASSWORD (unset: nothing to do; ./install.sh --upgrade --store-users sets it).
+  neo4j-users:
+    <<: *hardened
+    profiles: ["graph-neo4j"]
+    image: neo4j:5.26.0
+    ulimits:
+      nofile:
+        soft: 40000
+        hard: 40000
+    restart: "no"
+    depends_on:
+      neo4j:
+        condition: service_healthy
+    environment:
+      # cypher-shell reads its login and address from these, so no password is on a command line.
+      - NEO4J_ADDRESS=bolt://neo4j:7687
+      - NEO4J_USERNAME=neo4j
+      - NEO4J_PASSWORD=${NEO4J_PASSWORD:-}
+      - PXH_MIGRATOR_PW=${NEO4J_MIGRATOR_PASSWORD:-}
+    entrypoint: ["bash", "-ec"]
+    command:
+      - |
+        if [ -z "$${PXH_MIGRATOR_PW}" ]; then
+          echo "neo4j-users: NEO4J_MIGRATOR_PASSWORD is unset: no migrator login. ./install.sh --upgrade --store-users adds one."
+          exit 0
+        fi
+        case "$${PXH_MIGRATOR_PW}" in
+          *[!A-Za-z0-9._~-]*) echo "ERROR: NEO4J_MIGRATOR_PASSWORD may contain only letters, digits and . _ ~ -" >&2; exit 1 ;;
+        esac
+        printf ':param {pw: "%s"}\nCREATE OR REPLACE USER pipeshub_migrator SET PLAINTEXT PASSWORD $$pw CHANGE NOT REQUIRED;\n' \
+          "$${PXH_MIGRATOR_PW}" | cypher-shell -d system --non-interactive
+        echo "neo4j-users: wrote the migrator login pipeshub_migrator"
+    networks:
+      - pipeshub
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          pids: 256
+
+  # The app's own ArangoDB login and a fencer, written on every start (rotating a password takes a restart). The app's
+  # (ARANGO_APP_USERNAME / ARANGO_APP_PASSWORD) may use the app's database, es (see ARANGO_DB_NAME above), which this creates
+  # when missing, and has no access to _system. pipeshub_fencer (ARANGO_FENCER_PASSWORD) has _system, so a move to PostgreSQL can put the server in read-only mode
+  # without the app's login or root. Grants refuse no write of a login with _system access, root included, so the fence is that
+  # mode, not grants. Unset: the app signs in as root, as before (./install.sh --upgrade --store-users sets them).
+  arango-users:
+    <<: *hardened
+    profiles: ["graph-arango"]
+    image: arangodb:3.12.4
+    ulimits:
+      nofile:
+        soft: 8192
+        hard: 8192
+    restart: "no"
+    depends_on:
+      arango:
+        condition: service_healthy
+    environment:
+      - PXH_ROOT_PW=${ARANGO_PASSWORD:-}
+      - PXH_APP_USER=${ARANGO_APP_USERNAME:-}
+      - PXH_APP_PW=${ARANGO_APP_PASSWORD:-}
+      - PXH_FENCER_PW=${ARANGO_FENCER_PASSWORD:-}
+      - PXH_DB=es
+    # arangosh reads @NAME@ in an option from the environment, so the password is not on the command line. The script below must
+    # therefore hold no other pair of @ signs.
+    entrypoint: ["arangosh", "--server.endpoint", "tcp://arango:8529", "--server.username", "root",
+                 "--server.password", "@PXH_ROOT_PW@", "--javascript.execute-string"]
+    command:
+      - |
+        const users = require("@arangodb/users"), e = require("internal").env;
+        const app = e.PXH_APP_USER, pw = e.PXH_APP_PW, dbName = e.PXH_DB;
+        const put = (u, p) => (users.exists(u) ? users.update(u, p, true) : users.save(u, p, true));
+        if (!app !== !pw) throw new Error("set both ARANGO_APP_USERNAME and ARANGO_APP_PASSWORD in .env, or neither");
+        if (app === "root" || app === "pipeshub_fencer") throw new Error("ARANGO_APP_USERNAME must not be root or pipeshub_fencer");
+        if (app) {
+          if (!db._databases().includes(dbName)) db._createDatabase(dbName);
+          put(app, pw);
+          users.grantDatabase(app, dbName, "rw");
+          users.grantCollection(app, dbName, "*", "rw");
+          users.revokeDatabase(app, "_system");
+          if (users.permission(app, "_system") !== "none") throw new Error(app + " still reaches _system");
+          print("arango-users: wrote " + app + " (" + dbName + ", no _system)");
+        } else {
+          print("arango-users: ARANGO_APP_USERNAME and ARANGO_APP_PASSWORD are unset: the app signs in as root, as before.");
+        }
+        if (e.PXH_FENCER_PW) {
+          put("pipeshub_fencer", e.PXH_FENCER_PW);
+          users.grantDatabase("pipeshub_fencer", "_system", "rw");
+          print("arango-users: wrote pipeshub_fencer (_system)");
+        }
+    networks:
+      - pipeshub
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          pids: 256
 
   # ---------------------------------------------------------------------------
   # KV store — profile: kv-etcd  (set KV_STORE_TYPE=etcd)

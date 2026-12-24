@@ -3,8 +3,8 @@ from alembic import op
 from db.lib.run_sql import run_sql
 from db.lib.vetted import run_vetted
 
-revision = "platform_0026"
-down_revision = "platform_0025"
+revision = "platform_0027"
+down_revision = "platform_0026"
 branch_labels = None
 depends_on = None
 

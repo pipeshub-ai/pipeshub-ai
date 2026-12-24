@@ -2689,7 +2689,7 @@ components:
               reasonCode:
                 type: string
                 enum: [code_execution_off, no_sandbox_broker, needs_engine_sandbox, broker_unreachable]
-                description: "Why, where the state alone does not say. code_execution_off (engine_sandbox): SANDBOX_MODE is blank or not a recognised mode, so code execution is off. no_sandbox_broker (engine_sandbox): SANDBOX_MODE runs code without the sandbox broker. needs_engine_sandbox (engine_runs, isolation, images): waits on engine_sandbox and carries no fix of its own. broker_unreachable (engine_sandbox, isolation, images; unknown): the sandbox broker could not be reached"
+                description: "Why, where the state alone does not say. code_execution_off (engine_sandbox): SANDBOX_MODE is blank or not a recognised mode, so code execution is off. no_sandbox_broker (engine_sandbox): SANDBOX_MODE runs code without the sandbox broker, or no address is set for one. needs_engine_sandbox (engine_runs, isolation, images): waits on engine_sandbox and carries no fix of its own. broker_unreachable (engine_sandbox, isolation, images; unknown): the sandbox broker could not be reached"
               engines:
                 type: array
                 maxItems: 32
@@ -6623,6 +6623,7 @@ components:
             tool (Pre-approved for allow, Deny for deny).
     McpToolRules:
       type: object
+      required: [tools]
       properties:
         tools:
           type: object
@@ -14518,8 +14519,10 @@ components:
         `query` starting with `/name`; text that names none of the caller's
         commands is sent as text. Errors (HTTP 400/404) carry `code`:
         `command_not_found`, `command_argument_missing`,
-        `command_argument_invalid` or `command_too_long`, and `names` for the
-        arguments at fault.
+        `command_argument_invalid`, `command_too_long` or
+        `command_not_approved` (the safety check held the skill back), and
+        `names` for the arguments at fault. HTTP 503 means the command can't
+        be expanded or its skill can't be checked right now; send it again.
       required:
         - name
       properties:
@@ -21644,6 +21647,13 @@ components:
           nullable: true
           allOf: [{ $ref: '#/components/schemas/AgentVersionSummary' }]
           description: The version this save published; null for a draft save or a failed publish
+        toolsConfirmed:
+          type: boolean
+          description: >-
+            Present when an org admin changed a service account agent's tools: whether that save also confirmed
+            them. `false`: the tools were saved but not confirmed. Any earlier confirmation stays, so the tools
+            that list people and that it covers still run; those it does not cover stay held until an admin
+            confirms the agent (`POST /toolsets/agents/{agentKey}/tool-confirmation`).
 
     AgentDeleteResponse:
       type: object
@@ -30228,6 +30238,17 @@ components:
                 type: string
               description:
                 type: string
+              tags:
+                type: array
+                description: The tool's tags; `people` (`resolve` or `enumerate`) says whether it finds or lists people.
+                items:
+                  type: object
+                  additionalProperties: false
+                  properties:
+                    key:
+                      type: string
+                    value:
+                      type: string
         isConfigured:
           type: boolean
         isAuthenticated:
@@ -33458,6 +33479,17 @@ components:
                             type: string
                           description:
                             type: string
+                          tags:
+                            type: array
+                            description: The tool's tags; `people` (`resolve` or `enumerate`) says whether it finds or lists people.
+                            items:
+                              type: object
+                              additionalProperties: false
+                              properties:
+                                key:
+                                  type: string
+                                value:
+                                  type: string
                     isConfigured:
                       type: boolean
                     isAuthenticated:
@@ -77254,6 +77286,221 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /toolsets/agents/{agentKey}/tool-confirmation:
+    get:
+      tags:
+        - Toolset Instances
+      summary: Get whether an admin confirmed an agent's tools
+      description: |-
+        Whether an org admin has confirmed a service account agent's tools. Agents saved before this rule, and agents
+        whose tools no admin has set, wait for one confirmation; until then their tools that list people, members,
+        groups, sharees, roles or access requests are held. Any caller who can see the agent may read it.
+      operationId: getAgentToolConfirmation
+      security:
+        - bearerAuth: []
+        - oauth2: [agent:read]
+      parameters:
+        - name: agentKey
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The agent's confirmation
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [serviceAccount, confirmed, adminOnly]
+                properties:
+                  serviceAccount:
+                    type: boolean
+                    description: Whether the agent is a service account agent, whose tools run with its own credentials.
+                  confirmed:
+                    type: boolean
+                    description: |-
+                      Whether an org admin has confirmed the tools the agent selects now. A confirmation covers the
+                      tools selected when it was given, so a tool added since makes this false again. Always true for
+                      an agent that is not a service account agent. Tools that list people, members, groups,
+                      sharees, roles or access requests run only once an admin confirmed them.
+                  confirmedAt:
+                    type: integer
+                    nullable: true
+                    description: When the agent was confirmed (epoch milliseconds), or null.
+                  adminOnly:
+                    type: boolean
+                    description: Whether only an org admin sets a service account agent's credentials and tool list.
+        '400':
+          description: |-
+            The path value contains `/`, `\`, `?`, `#`, `%` or a control character, or is `.` or `..`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: |-
+            Missing or invalid bearer token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |-
+            The caller's OAuth access token does not carry the `agent:read` scope.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: |-
+            No agent with this key that the caller can see (`Agent not found.`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |-
+            The confirmation could not be read; retry.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    post:
+      tags:
+        - Toolset Instances
+      summary: Confirm a service account agent's tools
+      description: |-
+        An org admin confirms a service account agent's tools: its tools that list people, members, groups, sharees,
+        roles or access requests then run, for everyone who uses the agent, with the agent's own credentials. The
+        caller's live role decides; a role that cannot be read is a 503, never a confirmation. A request body is not
+        read.
+      operationId: confirmAgentTools
+      security:
+        - bearerAuth: []
+        - oauth2: [agent:write]
+      parameters:
+        - name: agentKey
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The agent is confirmed
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [serviceAccount, confirmed, adminOnly]
+                properties:
+                  serviceAccount:
+                    type: boolean
+                    description: Whether the agent is a service account agent, whose tools run with its own credentials.
+                  confirmed:
+                    type: boolean
+                    description: |-
+                      Whether an org admin has confirmed the agent's tools. Always true for an agent that is not a
+                      service account agent. While false, the agent's tools that list people, members, groups, sharees,
+                      roles or access requests are not offered to its runs.
+                  confirmedAt:
+                    type: integer
+                    nullable: true
+                    description: When the agent was confirmed (epoch milliseconds), or null.
+                  adminOnly:
+                    type: boolean
+                    description: Whether only an org admin sets a service account agent's credentials and tool list.
+        '400':
+          description: |-
+            The agent is not a service account agent. The path value contains `/`, `\`, `?`, `#`, `%` or a control character, or is `.` or `..`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: |-
+            Missing or invalid bearer token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |-
+            The caller is not an org admin (`Only an organization admin can confirm a service account agent's tools.`), or the OAuth access token does not carry the `agent:write` scope.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: |-
+            No agent with this key that the caller can see (`Agent not found.`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |-
+            The caller's role could not be read, or the confirmation could not be saved; retry.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /toolsets/agents-awaiting-confirmation:
+    get:
+      tags:
+        - Toolset Instances
+      summary: List service account agents waiting for an admin's confirmation
+      description: |-
+        For an org admin: the service account agents whose tools no admin has confirmed yet (see
+        `POST /toolsets/agents/{agentKey}/tool-confirmation`).
+      operationId: listAgentsAwaitingConfirmation
+      security:
+        - bearerAuth: []
+        - oauth2: [agent:read]
+      responses:
+        '200':
+          description: The agents waiting
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [agents]
+                properties:
+                  agents:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [agentKey, name]
+                      properties:
+                        agentKey:
+                          type: string
+                        name:
+                          type: string
+        '401':
+          description: |-
+            Missing or invalid bearer token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |-
+            The caller is not an org admin, or the OAuth access token does not carry the `agent:read` scope.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |-
+            The caller's role, the agents or the confirmations could not be read; retry.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /toolsets/agents/{agentKey}/instances/{instanceId}/oauth/authorize:
     get:
       tags:
@@ -80261,7 +80508,14 @@ paths:
                   - tools
         '400':
           description: |
-            Bad request — a path id contains characters that are not allowed in an id (for example `/`, `?`, `#`, `%`). This check runs before authentication
+            Bad request, one of:
+            - The MCP server could not be reached (including a host name that doesn't resolve) or answered
+              with an error other than a sign-in request, or a sign-in couldn't be renewed because its
+              provider is down, rate-limiting or busy. `error.reasonCode` says why: `unreachable`, `timeout`
+              or `refused` (the MCP runner or hub refused it). Only the service's own fixed sentences are
+              passed on; any other text is replaced by a fixed sentence.
+            - A path id contains characters that are not allowed in an id (for example `/`, `?`, `#`, `%`).
+              This check runs before authentication.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -80316,18 +80570,13 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '502':
           description: |
-            An MCP server that could not be reached (including a host name that doesn't resolve) or answered
-            with an error other than a sign-in request, or a sign-in that couldn't be renewed because its
-            provider is down, rate-limiting or busy (`HTTP_BAD_GATEWAY`). Only the service's own fixed
-            sentences are passed on; any other text is replaced by a fixed sentence. `error.reasonCode` says why: `unreachable`, `timeout`
-            or `refused` (the MCP runner or hub refused it). A 502 without a `reasonCode` is a failure inside
-            PipesHub or, during a token refresh, at the server's sign-in provider.
+            The connectors service itself failed (`HTTP_BAD_GATEWAY`, no `error.reasonCode`).
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '504':
-          description: The MCP server or its sign-in provider didn't answer in time; the message says what to do.
+          description: The connectors service didn't answer in time; the message says what to do.
           content:
             application/json:
               schema:
@@ -80398,6 +80647,7 @@ paths:
       tags:
         - MCP Server Instances
       summary: Set my tool rules for an MCP server (my assistant chats)
+      description: Replaces every rule the caller saved for this server. An empty `tools` object clears them.
       operationId: updateMyMcpToolRules
       security:
         - bearerAuth: []
@@ -80451,7 +80701,7 @@ paths:
         '409':
           $ref: '#/components/responses/ConfigConflict'
         '422':
-          description: A rule or a tool name isn't valid, or more than 500 tools have one
+          description: '`tools` is missing, a rule or a tool name isn''t valid, or more than 500 tools have one'
           content:
             application/json:
               schema:
@@ -80891,6 +81141,11 @@ paths:
           description: |
             The instance doesn't use OAuth, or its OAuth endpoints are unknown
 
+            Dynamic client registration with the OAuth provider failed, the server's sign-in address is not
+            a web address, or its provider doesn't support PKCE with S256. `error.reasonCode` says which:
+            `dcr_failed`, `sign_in_address_invalid` or `pkce_unsupported`. Only the service's own fixed
+            sentences are passed on; any other text is replaced by a fixed sentence.
+
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
             application/json:
@@ -80942,9 +81197,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '502':
           description: |
-            Dynamic client registration with the OAuth provider failed, or the server's sign-in address is
-            not a web address or its provider doesn't support PKCE with S256 (`HTTP_BAD_GATEWAY`). Only
-            the service's own fixed sentences are passed on; any other text is replaced by a fixed sentence.
+            The connectors service itself failed (`HTTP_BAD_GATEWAY`, no `error.reasonCode`).
           content:
             application/json:
               schema:
@@ -80980,6 +81233,7 @@ paths:
             - the caller has no stored OAuth credentials for this instance. This includes an instance id that does not exist: the instance is never looked up, so an unknown id is this `400` (its message names the internal credential store path), not a `404`
             - the stored credentials have no refresh token or token URL
             - no OAuth client can be resolved for the instance
+            - the token endpoint could not be reached (including a host name that doesn't resolve) or answered with an error other than a rejected refresh token. `error.reasonCode` is then `unreachable`, or `auth_expired` when the provider refused the renewal. Only the service's own fixed sentences are passed on; any other text is replaced by a fixed sentence
             - a path id contains characters that are not allowed in an id (for example `/`, `?`, `#`, `%`). This check runs before authentication
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
@@ -81027,9 +81281,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '502':
           description: |
-            A token endpoint that could not be reached (including a host name that doesn't resolve) or that
-            answered with an error other than a rejected refresh token (`HTTP_BAD_GATEWAY`). Only the
-            service's own fixed sentences are passed on; any other text is replaced by a fixed sentence.
+            The connectors service itself failed (`HTTP_BAD_GATEWAY`, no `error.reasonCode`).
           content:
             application/json:
               schema:
@@ -81833,6 +82085,11 @@ paths:
             The instance doesn't use OAuth, or its OAuth endpoints are unknown, or the agent is not a
             service account (`Per-agent MCP servers credentials only apply to service account agents. ...`)
 
+            Dynamic client registration with the OAuth provider failed, the server's sign-in address is not
+            a web address, or its provider doesn't support PKCE with S256. `error.reasonCode` says which:
+            `dcr_failed`, `sign_in_address_invalid` or `pkce_unsupported`. Only the service's own fixed
+            sentences are passed on; any other text is replaced by a fixed sentence.
+
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
             application/json:
@@ -81886,9 +82143,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '502':
           description: |
-            Dynamic client registration with the OAuth provider failed, or the server's sign-in address is
-            not a web address or its provider doesn't support PKCE with S256 (`HTTP_BAD_GATEWAY`). Only
-            the service's own fixed sentences are passed on; any other text is replaced by a fixed sentence.
+            The connectors service itself failed (`HTTP_BAD_GATEWAY`, no `error.reasonCode`).
           content:
             application/json:
               schema:
