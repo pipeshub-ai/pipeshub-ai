@@ -385,7 +385,7 @@ async def test_a_connector_save_keeps_the_registry(backend) -> None:
 
 async def test_with_the_setting_off_the_app_document_is_not_touched(backend, monkeypatch) -> None:
     processor, conn, _, space2, _, child, _ = await _writers_world(backend)
-    monkeypatch.delenv("ACL_SCOPE_FIELDS")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", False)
     before = await app_of(backend, conn)
     moved = _record(child.external_record_id, connector_id=conn, group_external=space2)
     await processor.on_records_moved([(child.external_record_id, moved, [])])

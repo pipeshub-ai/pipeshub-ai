@@ -9,8 +9,6 @@ and the run records which list it used.
 from __future__ import annotations
 
 import asyncio
-import hashlib
-import json
 import random
 import time
 from dataclasses import dataclass
@@ -22,6 +20,7 @@ from app.migrations.graph_to_pg import oracle
 from app.migrations.graph_to_pg.model import EDGE, NODE, Row, digest
 from app.migrations.graph_to_pg.pg import JOB, PgGraphReader, PgGraphWriter
 from app.migrations.graph_to_pg.ports import Problem
+from harness_core.contracts.canonical_json import canonical_sha256
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -58,7 +57,7 @@ class Stores:
 
 
 def accept_digest(accept: Accept) -> str:
-    return hashlib.sha256(json.dumps(sorted(accept)).encode()).hexdigest()
+    return canonical_sha256([list(row) for row in sorted(accept)])
 
 
 def _as_entries(entries: list[tuple[str, str, str]]) -> list[dict[str, str]]:
