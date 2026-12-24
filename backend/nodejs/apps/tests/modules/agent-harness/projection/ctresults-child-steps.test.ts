@@ -35,7 +35,7 @@ const parentEvent = (seq: number, type: string, data: Record<string, unknown>): 
 });
 
 const golden = readJournal('agent_quick_tool_call');
-/** A loop child: its journal up to its call's arguments (13), then the call's outcome (14..16). */
+/** A loop child: its journal up to its call's arguments (13), then the call's outcome (14..17). */
 const loopChild = (until: number): JournalEvent[] =>
   golden.events
     .filter((e) => e.seq <= until)
@@ -148,7 +148,7 @@ describe('agent-harness stream: a code task child\'s steps on its parent\'s stre
     await settle();
     expect(sink.ofChild().map((f) => f.type)).to.deep.equal(['TOOL_CALL_START', 'TOOL_CALL_ARGS']);
     expect(sink.ofChild()[0]).to.include({ toolCallId: 'call-search', toolCallName: 'goldendocs__search_docs' });
-    world.commit(...loopChild(16).filter((e) => e.seq > 13));
+    world.commit(...loopChild(17).filter((e) => e.seq > 13));
     await settle();
     const result = sink.ofChild().find((f) => f.type === 'TOOL_CALL_RESULT');
     expect(result).to.include({ toolCallId: 'call-search', status: 'completed' });
