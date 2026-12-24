@@ -1448,6 +1448,9 @@ class GCSConnector(BaseConnector):
                 if legacy_id in self._legacy_markers_found:
                     listed.add(legacy_id)
                 records.append((record, permissions))
+                if len(records) >= self.batch_size:
+                    await self._process_records_with_retry(records)
+                    records = []
                 continue
             failed.add(cutoff_ts)
             self._keep_stored_record(recorded, bucket_name, key)

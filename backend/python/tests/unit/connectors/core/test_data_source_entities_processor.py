@@ -8362,6 +8362,32 @@ class TestOnRecordsMovedDuplicateGuard:
 
         tx_store.delete_record_by_key.assert_not_awaited()
 
+    async def test_a_failed_read_of_the_duplicates_inheritors_writes_no_edge(self) -> None:
+        """Both edge sets are read before any edge is written: a failed second read leaves no
+        child attached to the moving record whose move then does not happen."""
+        tx_store = _make_tx_store()
+        old_record = _make_old_record(record_id="rec-original")
+        interloper = _make_old_record(record_id="rec-duplicate")
+        new_record = _make_code_record(record_id="fresh-uuid")
+        proc = self._setup(tx_store, old_record, interloper)
+        tx_store.get_edges_from_node = AsyncMock(return_value=[{
+            "relationshipType": RecordRelations.PARENT_CHILD.value,
+            "_to": f"{CollectionNames.RECORDS.value}/child-1",
+        }])
+
+        async def edges_to(node_id, collection, *, raise_on_error=False) -> list[dict]:
+            if raise_on_error:
+                raise RuntimeError("read failed")
+            return []
+
+        tx_store.get_edges_to_node = AsyncMock(side_effect=edges_to)
+
+        with pytest.raises(RuntimeError, match="read failed"):
+            await proc.on_records_moved([("/ns/-/blob/HEAD/src/old.py", new_record, [])])
+
+        assert not any(c.args[:2] == ("rec-original", "child-1") for c in tx_store.create_record_relation.await_args_list)
+        tx_store.delete_record_by_key.assert_not_awaited()
+
     async def test_records_inheriting_from_the_duplicate_inherit_from_the_survivor(self) -> None:
         """Search reaches a record by walking INHERIT_PERMISSIONS up to its group.
         Children that inherited from the retired duplicate (a placeholder folder

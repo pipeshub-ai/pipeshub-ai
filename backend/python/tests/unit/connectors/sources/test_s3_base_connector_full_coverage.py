@@ -1538,6 +1538,19 @@ class TestFailedObjectCheckpoint:
         assert connector._skipped_part_of_a_bucket is (failing == "flush")
 
     @pytest.mark.asyncio
+    async def test_objects_set_aside_are_saved_a_batch_at_a_time(self, connector) -> None:
+        connector.batch_size = 2
+        connector._ensure_parent_folders_exist = AsyncMock()
+        connector._process_s3_object = AsyncMock(side_effect=lambda obj, _b: (MagicMock(id=obj["Key"]), []))
+        connector._save_records = AsyncMock()
+        parked = [({"Key": f"!d/{n}.txt"}, ["!d"], "", None) for n in range(5)]
+
+        records = await connector._process_parked("bucket", parked, FailedItems(), set())
+
+        assert connector._save_records.await_count == 2, "two full batches saved on the way"
+        assert [r.id for r, _ in records] == ["!d/4.txt"], "the rest is left for the caller's save"
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("failure", ["no-record", "raises"])
     async def test_an_object_set_aside_that_fails_keeps_the_full_sync_from_unlinking(self, connector, failure) -> None:
         # Its stored record is kept by the listing; an unlink after a full sync would strip its links.

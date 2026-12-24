@@ -5028,6 +5028,17 @@ class DataSourceEntitiesProcessor:
                             CollectionNames.NODE_RELATIONS.value,
                             raise_on_error=True,
                         )
+                        # Those children reach the user through the duplicate too:
+                        # search walks INHERIT_PERMISSIONS up to the group, so a
+                        # child left pointing at a deleted vertex is found by nobody.
+                        # Both reads come before any write: a failed one raises before
+                        # anything changes, so the children keep the edges they had and
+                        # none are left on a record whose move did not happen.
+                        inheriting = await tx_store.get_edges_to_node(
+                            f"{CollectionNames.RECORDS.value}/{duplicate.id}",
+                            CollectionNames.INHERIT_PERMISSIONS.value,
+                            raise_on_error=True,
+                        )
                         for edge in duplicate_children:
                             if edge.get("relationshipType") != RecordRelations.PARENT_CHILD.value:
                                 continue
@@ -5036,16 +5047,6 @@ class DataSourceEntitiesProcessor:
                                 await tx_store.create_record_relation(
                                     old_record.id, child_id, RecordRelations.PARENT_CHILD.value
                                 )
-                        # Those children reach the user through the duplicate too:
-                        # search walks INHERIT_PERMISSIONS up to the group, so a
-                        # child left pointing at a deleted vertex is found by nobody.
-                        # A failed read raises before the duplicate is deleted, so
-                        # the children keep the edge they had rather than losing it.
-                        inheriting = await tx_store.get_edges_to_node(
-                            f"{CollectionNames.RECORDS.value}/{duplicate.id}",
-                            CollectionNames.INHERIT_PERMISSIONS.value,
-                            raise_on_error=True,
-                        )
                         for edge in inheriting:
                             child_id = _edge_source_record_id(edge)
                             if child_id and child_id != old_record.id:

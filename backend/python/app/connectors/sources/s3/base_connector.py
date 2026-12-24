@@ -1564,6 +1564,9 @@ class S3CompatibleBaseConnector(BaseConnector):
                 if legacy_id in self._legacy_markers_found:
                     listed.add(legacy_id)
                 records.append((record, permissions))
+                if len(records) >= self.batch_size:
+                    await self._save_records(*self._split_moves(records, bucket_name))
+                    records = []
                 continue
             # Its stored record is kept by the listing, and must keep its links too.
             self._skipped_part_of_a_bucket = True
