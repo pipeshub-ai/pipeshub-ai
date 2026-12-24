@@ -9,6 +9,7 @@
 import { sourcesGivenToOthers, type SourcesGiven } from './sources-given';
 import { createHash } from 'node:crypto';
 import { appliedFiltersFor } from '../../../libs/utils/applied-filters';
+import { splitQuotedSelection } from '../../../libs/utils/quoted-selection';
 import { FOREIGN_TURN_STUB, projectTurns } from './session-audience';
 import type { SessionRole } from './session-roles';
 import type { LabelledTurn, TurnLabel } from './turn-labels';
@@ -197,7 +198,11 @@ export function forkTranscript(
     ({ message, answer }) => own(message) || passing.has(String(answer)),
     ({ message, index }) => ({
       messageType: message.messageType as ForkMessageType,
-      content: message.content,
+      // Another person's question goes without the excerpt it quotes: only its author reads that.
+      content:
+        own(message) || message.messageType !== 'user_query'
+          ? message.content
+          : splitQuotedSelection(message.content).question,
       citations: message.citations,
       fields: own(message)
         ? copiedFields(message, forkerId, ownerId)
