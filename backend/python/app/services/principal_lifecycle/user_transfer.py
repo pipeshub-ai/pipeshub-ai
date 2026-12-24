@@ -208,7 +208,7 @@ async def transfer_user_ownership(
     before anything does, so a restore can give it back.
 
     ``project_owners`` names, by collection, who owns its project: it goes to them, who may be an earlier heir. While the
-    project is still the user's own, it stays too. The heir takes it from an owner whose account was removed.
+    project is still the user's own, it stays too.
     """
     heir = await graph.get_user_by_user_id(heir_user_id, raise_on_error=True, org_id=org_id)
     heir_key = _key(heir or {})
@@ -256,10 +256,8 @@ async def transfer_user_ownership(
     for kb in of_projects:
         key = _key(kb)
         owner_id = project_owners[key]
-        owner = await graph.get_user_by_user_id(owner_id, raise_on_error=True, org_id=org_id) or {}
-        if owner.get("isActive") is False:
-            owner_id, owner = heir_user_id, heir
-        owner_key = _key(owner)
+        # Also when their account is switched off or removed: the project is still theirs, and moves with their own removal.
+        owner_key = _key(await graph.get_user_by_user_id(owner_id, raise_on_error=True, org_id=org_id) or {})
         if not owner_key:
             not_found.add(owner_id)
             continue

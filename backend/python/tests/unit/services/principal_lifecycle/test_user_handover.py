@@ -595,11 +595,13 @@ async def test_the_files_of_a_project_that_did_not_move_yet_wait_for_it(monkeypa
     assert g.docs["apps"]["kb-p"]["createdBy"] == "admin2"
 
 
-@pytest.mark.parametrize("before", [None, "WRITER"])
+@pytest.mark.parametrize("before", [None, "WRITER", "OWNER"])
 async def test_the_files_of_a_project_that_went_on_to_the_next_heir_go_with_it(monkeypatch: pytest.MonkeyPatch, before: str | None) -> None:
     g, kv = _with_two_heirs(), FakeKv({})
     if before is None:
         del g.edges["permission", "users", "hk", "apps", "kb-p"]
+    else:
+        g.link("permission", "users", "hk", "apps", "kb-p", role=before)
     await _delete_with(monkeypatch, g, kv, heirUserId="admin1", projectCollections=OF_ADMIN1)
     assert (g.docs["apps"]["kb-p"]["createdBy"], _role(g, "hk", "kb-p")) == ("admin1", "OWNER")
 
@@ -614,6 +616,30 @@ async def test_the_files_of_a_project_that_went_on_to_the_next_heir_go_with_it(m
     assert await svc.process_event("userAdded", restored) is True
     assert g.docs["apps"]["kb-p"]["createdBy"] == "u1"
     assert (_role(g, "uk", "kb-p"), _role(g, "jk", "kb-p"), _role(g, "hk", "kb-p")) == ("OWNER", None, before)
+    # What the first heir got and still holds comes back from them.
+    for coll, key, owner in (("apps", "kb-1", "u1"), ("apps", "kb-private", "u1"), ("agentInstances", "ag-1", "uk"), ("agentTemplates", "tp-1", "uk")):
+        assert g.docs[coll][key]["createdBy"] == owner
+        assert g.edge("permission", "users", "hk", coll, key) is None
+    assert KEY not in kv.keys
+
+
+async def test_a_team_given_to_two_heirs_in_turn_comes_back_from_both() -> None:
+    g, kv = _with_teams(), FakeKv({})
+    g.put("users", "jk", userId="admin2", email="a2@test.local", isActive=True)
+    await _delete(g, kv)
+    g.docs["users"]["hk"]["isActive"] = False  # removed as well: the team needs another owner
+
+    async def record(items: list[dict]) -> None:
+        await record_handover(g, kv, ORG, "u1", heir_user_id="admin2", heir_key="jk", items=items)
+
+    for _ in range(2):  # delivered twice
+        await transfer_user_ownership(g, ORG, user_key="uk", user_id="u1", heir_user_id="admin2", record=record)
+    assert g.edge("permission", "users", "jk", "teams", "alone")["role"] == "OWNER"
+    assert sorted(str(i.get("heirKey")) for i in kv.keys[KEY]["items"] if i["id"] == "alone") == ["None", "hk"]
+
+    await give_back_handover(g, kv, ORG, "u1", "uk")
+    assert g.edge("permission", "users", "uk", "teams", "alone")["role"] == "OWNER"
+    assert [g.edge("permission", "users", who, "teams", "alone") for who in ("hk", "jk")] == [None, None]
 
 
 async def test_only_recorded_files_of_the_organization_follow_a_project() -> None:
@@ -625,11 +651,16 @@ async def test_only_recorded_files_of_the_organization_follow_a_project() -> Non
     assert [g.docs["apps"][k]["createdBy"] for k in ("kb-elsewhere", "kb-own")] == ["admin1"] * 2
 
 
-async def test_the_files_of_a_project_whose_owner_was_removed_go_to_the_heir(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_the_files_of_a_project_stay_with_its_owner_whose_account_is_off_until_the_project_moves(monkeypatch: pytest.MonkeyPatch) -> None:
     g, kv = _with_two_heirs(), FakeKv({})
     g.docs["users"]["hk"]["isActive"] = False
     await _delete_with(monkeypatch, g, kv, projectCollections=OF_ADMIN1)
-    assert (g.docs["apps"]["kb-p"]["createdBy"], _role(g, "jk", "kb-p"), _role(g, "hk", "kb-p")) == ("admin2", "OWNER", "WRITER")
+    assert (g.docs["apps"]["kb-p"]["createdBy"], _role(g, "jk", "kb-p"), _role(g, "hk", "kb-p")) == ("admin1", None, "OWNER")
+    assert g.docs["apps"]["kb-1"]["createdBy"] == "admin2"
+
+    # Their own purge passes the project on, and its files with it.
+    await transfer_user_ownership(g, ORG, user_key="hk", user_id="admin1", heir_user_id="admin2", project_owners={"kb-p": "admin2"})
+    assert (g.docs["apps"]["kb-p"]["createdBy"], _role(g, "jk", "kb-p"), _role(g, "hk", "kb-p")) == ("admin2", "OWNER", None)
 
 
 async def test_an_older_sender_names_no_project_owner_and_all_goes_to_the_heir(monkeypatch: pytest.MonkeyPatch) -> None:

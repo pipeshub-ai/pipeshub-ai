@@ -62,9 +62,10 @@ async def _heir_before(graph: Any, heir_key: str, item: dict[str, Any]) -> dict[
 
 
 def _merged(item: dict[str, Any], first: dict[str, Any] | None) -> dict[str, Any]:
-    """``item`` as recorded again. The delivery that stored ``first`` may have moved it already: an heir who is its
-    owner by now is so by the hand-over, and ``first`` tells what they had. Any other role is what they have now."""
-    if first is None or item.get("heirRole") != "OWNER" or first.get("heirKey") != item.get("heirKey"):
+    """``item`` as recorded again, for the same heir as ``first``. The delivery that stored ``first`` may have moved it
+    already: an heir who is its owner by now is so by the hand-over, and ``first`` tells what they had. Any other role is
+    what they have now."""
+    if first is None or item.get("heirRole") != "OWNER":
         return item
     return {**{k: v for k, v in item.items() if k != "heirRole"}, **{k: v for k, v in first.items() if k == "heirRole"}}
 
@@ -80,22 +81,33 @@ async def record_handover(
     items: list[dict[str, Any]],
 ) -> None:
     """Adds ``items`` to the user's record, each with what the heir already holds on it. An item that goes to someone else
-    names them ("heirUserId", "heirKey"). Raises when a store refuses, so nothing moves unrecorded."""
+    names them ("heirUserId", "heirKey"), and so does, from then on, each item of an heir before this one: they still hold
+    it. Raises when a store refuses, so nothing moves unrecorded."""
     key = handover_key(org_id, user_id)
-    new_ids = {(i["c"], i["id"]) for i in items}
+
+    def of_heir(item: dict[str, Any]) -> tuple[Any, Any, str]:
+        return item.get("c"), item.get("id"), item.get("heirKey") or heir_key
+
+    # An item moves again only after it came back, so its new entry takes the place of the old one. The heirs of a team
+    # own it side by side: each gives it back.
+    replaced = {(i["c"], i["id"]) for i in items if i["c"] != _TEAMS}
 
     # A team's role is read under its own lock and comes with the item.
     items = [i if i["c"] == _TEAMS else {**i, **await _heir_before(graph, i.get("heirKey") or heir_key, i)} for i in items]
 
     def add(current: Any) -> dict[str, Any]:  # noqa: ANN401
         # Merged into the record as stored, so a hand-over recorded meanwhile keeps its items.
-        kept = current.get("items", []) if isinstance(current, dict) and current.get("heirKey") == heir_key else []
-        first = {(i.get("c"), i.get("id")): i for i in kept}
+        kept = current.get("items") or [] if isinstance(current, dict) else []
+        if kept and current.get("heirKey") != heir_key:
+            before = {f: current.get(f) for f in ("heirUserId", "heirKey")}
+            kept = [i if i.get("heirKey") else {**i, **before} for i in kept]
+        first = {of_heir(i): i for i in kept}
+        again = {of_heir(i) for i in items}
         return {
             "heirUserId": heir_user_id,
             "heirKey": heir_key,
-            "items": [i for i in kept if (i.get("c"), i.get("id")) not in new_ids]
-            + [_merged(i, first.get((i["c"], i["id"]))) for i in items],
+            "items": [i for i in kept if (i.get("c"), i.get("id")) not in replaced and of_heir(i) not in again]
+            + [_merged(i, first.get(of_heir(i))) for i in items],
         }
 
     try:
@@ -122,8 +134,7 @@ async def follow_projects(
         kb = await graph.get_document(key, _APPS, raise_on_error=True) or {}
         if kb.get("orgId") != org_id or kb.get("createdBy") != heir_user_id or kb.get("isDeleted"):
             continue
-        before = item.get("heirRole")
-        await give_back_item(graph, user_key, heir_key, kb, {**item, "heirRole": None if before == "OWNER" else before})
+        await give_back_item(graph, user_key, heir_key, kb, item)
         await notify_kb_records_changed(key, org_id)
         await notify_principals_changed(org_id, user_ids=[heir_user_id])
 
