@@ -119,6 +119,7 @@ from app.utils import clock
 from app.utils.chat_helpers import get_record_id_shortener_if_enabled
 from app.utils.exact_text_index import INDEX_CANDIDATE_CHUNKS
 from app.utils.logging_fields import log_event
+from app.utils.record_access import knowledge_user_id_of
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -360,7 +361,7 @@ async def execute_find_records(
         )
         try:
             result = await run_record_query(state["graph_provider"], context, query, apps=apps or None,
-                                            correlation_id=qid, user_id=state.get("user_id") or "",
+                                            correlation_id=qid, user_id=knowledge_user_id_of(state),
                                             people_and_companies=policy.people_and_companies,
                                             attributes=binding, anchor=anchor,
                                             deadline_seconds=max(0.0, deadline - clock.monotonic()))
@@ -457,13 +458,14 @@ async def _attribute_lines(
 
 
 class _TextSearcher:
-    """The text step's searches: the search tool's retrieval calls, within the turn's scope and the user's permissions."""
+    """The text step's searches: the search tool's retrieval calls, within the turn's scope and the knowledge reader's
+    permissions, the reader the access check admitted the matches under (``knowledge_user_id_of``)."""
 
     def __init__(self, state: ChatState, org_id: str) -> None:
         self.retrieval = state.get("retrieval_service")
         if self.retrieval is None:
             raise RuntimeError("retrieval service not available")
-        self.org_id, self.user_id = org_id, state.get("user_id") or ""
+        self.org_id, self.user_id = org_id, knowledge_user_id_of(state)
         self.groups = _search_groups(state)
 
     def exact_cap(self) -> int:
@@ -626,7 +628,7 @@ async def _caller_note(
         return CALLER_HOLDS_NONE_MSG
     try:
         held = await run_record_query(state["graph_provider"], context, anyone, apps=apps,
-                                      correlation_id=correlation_id, user_id=state.get("user_id") or "",
+                                      correlation_id=correlation_id, user_id=knowledge_user_id_of(state),
                                       people_and_companies=people_and_companies)
     except EntityAccessError:  # the note is advisory: it never turns a completed listing into a failed lookup
         logger.warning("record query %s caller note: did not run", correlation_id)
@@ -677,7 +679,7 @@ def _search(
         if retrieval is None:
             raise RuntimeError("retrieval service not available")
         found = await retrieval.search_with_filters(
-            queries=[text], org_id=context.org_id, user_id=state.get("user_id") or "",
+            queries=[text], org_id=context.org_id, user_id=knowledge_user_id_of(state),
             limit=RECALL_TOP_K, filter_groups=_search_groups(state), time_range=time_range,
         )
         if not isinstance(found, dict) or found.get("status_code", 200) >= 400:

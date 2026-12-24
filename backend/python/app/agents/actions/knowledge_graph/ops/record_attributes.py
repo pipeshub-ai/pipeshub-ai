@@ -43,6 +43,7 @@ from app.modules.retrieval.record_query.model import (
 )
 from app.utils import clock
 from app.utils.logging_fields import log_event
+from app.utils.record_access import knowledge_user_id_of
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
@@ -193,7 +194,7 @@ async def holders(
     # key or a person condition evaluated over rows stripped of people matches nothing, and the holders read as none.
     result = await run_record_query(
         state["graph_provider"], context, query, apps=apps, correlation_id=correlation_id,
-        user_id=state.get("user_id") or "", attributes=await catalog.binding(query.attribute_keys), anchor=anchor,
+        user_id=knowledge_user_id_of(state), attributes=await catalog.binding(query.attribute_keys), anchor=anchor,
         scan_cap=scan_cap, deadline_seconds=_left(deadline), until_deadline=until_deadline,
         people_and_companies=knowledge_graph_policy_in(state).people_and_companies,
     )
@@ -453,7 +454,7 @@ async def held_keys(
         })
         result = await run_record_query(
             state["graph_provider"], context, query, apps=apps, correlation_id=correlation_id,
-            user_id=state.get("user_id") or "", attributes=await catalog.binding(left), anchor=anchor,
+            user_id=knowledge_user_id_of(state), attributes=await catalog.binding(left), anchor=anchor,
             scan_cap=cap, deadline_seconds=_left(deadline), until_deadline=True,
         )
         scans += 1

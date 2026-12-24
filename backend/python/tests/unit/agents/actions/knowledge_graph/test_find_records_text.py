@@ -293,3 +293,63 @@ async def test_text_alone_lists_only_admitted_records_when_their_rows_cannot_be_
     _admit_only(monkeypatch, {"r9"})
     ok, _ = await op.execute_find_records(state, text={"about": "refund policy"})
     assert ok and remember.call_args.args[1] == ["r9"]
+
+
+# --- one reader for the whole question ----------------------------------------------------------------------------
+
+
+def _service_agent_state() -> dict[str, Any]:
+    """A service agent's run: its knowledge is read as the agent's own identity, not the person asking."""
+    state = _state_with_search()
+    state.update(service_agent=True, user_id="person", knowledge_user_id="agent")
+    retrieval = state["retrieval_service"]
+    retrieval.count_record_points = AsyncMock(return_value=2)
+    retrieval.search_with_filters = AsyncMock(return_value={"status": "success", "searchResults": []})
+    retrieval.search_lexical = AsyncMock(return_value=MagicMock())
+    return state
+
+
+def _readers(retrieval: MagicMock) -> list[str]:
+    """The user id every retrieval call read as."""
+    out = [c.args[1] for c in retrieval.count_record_points.await_args_list]
+    out += [c.kwargs["user_id"] for c in retrieval.search_with_filters.await_args_list]
+    out += [c.args[1] for c in retrieval.search_lexical.await_args_list]
+    return out
+
+
+async def _searched(world: dict[str, Any], state: dict[str, Any]) -> None:
+    async def step(text: Any, matches: Any, searcher: Any, **kw: Any) -> TextOutcome:  # noqa: ANN401
+        await searcher.count_points(["v1"])
+        await searcher.hybrid("checkout", ["v1"], exact=True, limit=5)
+        await searcher.lexical("checkout", ["v1"])
+        return world["outcome"]
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(op, "run_text_step", step)
+        await op.execute_find_records(state, where=WHERE, text={"about": "checkout", "phrases": ["ERR_502"]})
+
+
+async def test_the_text_step_reads_as_the_knowledge_reader_in_a_service_agent_run(world: dict[str, Any]) -> None:
+    state = _service_agent_state()
+    await _searched(world, state)
+    retrieval = state["retrieval_service"]
+    assert retrieval.count_record_points.await_count == 1 and retrieval.search_lexical.await_count == 1
+    assert set(_readers(retrieval)) == {"agent"}
+    # The engine's own permission reads (a mention too broad across the org) use the same reader.
+    assert {c.kwargs["user_id"] for c in world["engine"].await_args_list} == {"agent"}
+
+
+async def test_the_recall_search_reads_as_the_knowledge_reader(world: dict[str, Any]) -> None:
+    state = _service_agent_state()
+    search = op._search(state, MagicMock(org_id="org"))
+    await search("checkout", None)
+    assert _readers(state["retrieval_service"]) == ["agent"]
+
+
+async def test_an_ordinary_run_still_reads_as_its_user(world: dict[str, Any]) -> None:
+    state = _service_agent_state()
+    state.pop("knowledge_user_id")
+    state["service_agent"] = False
+    await _searched(world, state)
+    await op._search(state, MagicMock(org_id="org"))("checkout", None)
+    assert set(_readers(state["retrieval_service"])) == {"person"}
