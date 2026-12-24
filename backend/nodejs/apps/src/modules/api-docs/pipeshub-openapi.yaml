@@ -6623,6 +6623,7 @@ components:
             tool (Pre-approved for allow, Deny for deny).
     McpToolRules:
       type: object
+      required: [tools]
       properties:
         tools:
           type: object
@@ -14518,8 +14519,10 @@ components:
         `query` starting with `/name`; text that names none of the caller's
         commands is sent as text. Errors (HTTP 400/404) carry `code`:
         `command_not_found`, `command_argument_missing`,
-        `command_argument_invalid` or `command_too_long`, and `names` for the
-        arguments at fault.
+        `command_argument_invalid`, `command_too_long` or
+        `command_not_approved` (the safety check held the skill back), and
+        `names` for the arguments at fault. HTTP 503 means the command can't
+        be expanded or its skill can't be checked right now; send it again.
       required:
         - name
       properties:
@@ -23517,6 +23520,16 @@ components:
             Set when only some people may open the connector: CREATOR its creator,
             ORG the members of its organization. A member is never listed a limited
             connector its limit refuses; an admin sees every one with this field.
+        recordsWhenOff:
+          type: string
+          enum: [keep, hide]
+          description: |
+            What the connector's records do while it is off. `keep`: they stay searchable, with the
+            access they had when it went off. `hide`: an admin turning it off hides them at once;
+            credentials the source rejected keep them searchable for 24 hours, then hide them until
+            someone signs in again; a connector turned off only to save its configuration keeps them
+            searchable. Nothing is deleted either way. A new connector starts with `hide`; one created
+            before this setting existed reads as `keep`.
         status:
           type: string
           description: Lifecycle status, for example SYNCING or DELETING
@@ -24044,6 +24057,14 @@ components:
           type: boolean
           description: When turning sync on, start from scratch
           default: false
+        forConfigSave:
+          type: boolean
+          default: false
+          description: |
+            Turning sync off only so a configuration change can be saved. This off's own marker hides nothing
+            for 30 minutes, whatever `recordsWhenOff` says; after that, a connector still off is treated as
+            turned off, and `recordsWhenOff` applies. It does not override another reason to hide: with `hide`,
+            a connector an admin turned off, or whose sign-in was rejected more than a day ago, stays hidden.
         deviceId:
           type: string
           minLength: 1
@@ -74058,6 +74079,105 @@ paths:
         '503':
           $ref: '#/components/responses/StoreUnavailable'
 
+  /connectors/{connectorId}/records-when-off:
+    put:
+      tags:
+        - Connector Instances
+      summary: Set what a connector's records do while it is off
+      description: |
+        Choose whether the connector's records stay searchable (`keep`) or are hidden (`hide`) while the
+        connector is off. See `recordsWhenOff` on the connector instance for what each value does. The
+        change applies to the next search, chat, Knowledge Hub or API read. Who may turn the connector on
+        or off may change this: an admin for a team connector, the creator for a personal one.
+
+        `hide` hides a connector for a recorded reason: an admin turned it off, its sign-in was rejected,
+        or it was turned off for a configuration save. A connector that was already off with none of them
+        recorded (turned off before this setting existed, or by an older release during an upgrade) keeps
+        serving its records under `hide`; turning its sync off again records the admin's off and hides it.
+      operationId: updateConnectorRecordsWhenOff
+      security:
+        - bearerAuth: []
+        - oauth2: [connector:sync]
+      parameters:
+        - name: connectorId
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Unique connector instance ID. An ID that matches no instance is a `404`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [recordsWhenOff]
+              properties:
+                recordsWhenOff:
+                  type: string
+                  enum: [keep, hide]
+      responses:
+        '200':
+          description: Saved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  connector:
+                    type: object
+                    properties:
+                      _key:
+                        type: string
+                        description: Connector instance ID
+                      recordsWhenOff:
+                        type: string
+                        enum: [keep, hide]
+        '400':
+          description: '`recordsWhenOff` is missing or not `keep` or `hide`'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            The OAuth token lacks the `connector:sync` scope (the one the on/off toggle needs), or the
+            caller may not change this connector (a member and a team connector, or someone else's
+            personal connector).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Connector not found, or not visible to the caller
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: The connector is locked by a running operation (a sync starting, or a deletion)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: The setting could not be saved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
+
   # -------------------- Connector Configuration --------------------
   /connectors/{connectorId}/config:
     get:
@@ -80505,7 +80625,14 @@ paths:
                   - tools
         '400':
           description: |
-            Bad request — a path id contains characters that are not allowed in an id (for example `/`, `?`, `#`, `%`). This check runs before authentication
+            Bad request, one of:
+            - The MCP server could not be reached (including a host name that doesn't resolve) or answered
+              with an error other than a sign-in request, or a sign-in couldn't be renewed because its
+              provider is down, rate-limiting or busy. `error.reasonCode` says why: `unreachable`, `timeout`
+              or `refused` (the MCP runner or hub refused it). Only the service's own fixed sentences are
+              passed on; any other text is replaced by a fixed sentence.
+            - A path id contains characters that are not allowed in an id (for example `/`, `?`, `#`, `%`).
+              This check runs before authentication.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -80560,18 +80687,13 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '502':
           description: |
-            An MCP server that could not be reached (including a host name that doesn't resolve) or answered
-            with an error other than a sign-in request, or a sign-in that couldn't be renewed because its
-            provider is down, rate-limiting or busy (`HTTP_BAD_GATEWAY`). Only the service's own fixed
-            sentences are passed on; any other text is replaced by a fixed sentence. `error.reasonCode` says why: `unreachable`, `timeout`
-            or `refused` (the MCP runner or hub refused it). A 502 without a `reasonCode` is a failure inside
-            PipesHub or, during a token refresh, at the server's sign-in provider.
+            The connectors service itself failed (`HTTP_BAD_GATEWAY`, no `error.reasonCode`).
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '504':
-          description: The MCP server or its sign-in provider didn't answer in time; the message says what to do.
+          description: The connectors service didn't answer in time; the message says what to do.
           content:
             application/json:
               schema:
@@ -80642,6 +80764,7 @@ paths:
       tags:
         - MCP Server Instances
       summary: Set my tool rules for an MCP server (my assistant chats)
+      description: Replaces every rule the caller saved for this server. An empty `tools` object clears them.
       operationId: updateMyMcpToolRules
       security:
         - bearerAuth: []
@@ -80695,7 +80818,7 @@ paths:
         '409':
           $ref: '#/components/responses/ConfigConflict'
         '422':
-          description: A rule or a tool name isn't valid, or more than 500 tools have one
+          description: '`tools` is missing, a rule or a tool name isn''t valid, or more than 500 tools have one'
           content:
             application/json:
               schema:
@@ -81135,6 +81258,11 @@ paths:
           description: |
             The instance doesn't use OAuth, or its OAuth endpoints are unknown
 
+            Dynamic client registration with the OAuth provider failed, the server's sign-in address is not
+            a web address, or its provider doesn't support PKCE with S256. `error.reasonCode` says which:
+            `dcr_failed`, `sign_in_address_invalid` or `pkce_unsupported`. Only the service's own fixed
+            sentences are passed on; any other text is replaced by a fixed sentence.
+
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
             application/json:
@@ -81186,9 +81314,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '502':
           description: |
-            Dynamic client registration with the OAuth provider failed, or the server's sign-in address is
-            not a web address or its provider doesn't support PKCE with S256 (`HTTP_BAD_GATEWAY`). Only
-            the service's own fixed sentences are passed on; any other text is replaced by a fixed sentence.
+            The connectors service itself failed (`HTTP_BAD_GATEWAY`, no `error.reasonCode`).
           content:
             application/json:
               schema:
@@ -81224,6 +81350,7 @@ paths:
             - the caller has no stored OAuth credentials for this instance. This includes an instance id that does not exist: the instance is never looked up, so an unknown id is this `400` (its message names the internal credential store path), not a `404`
             - the stored credentials have no refresh token or token URL
             - no OAuth client can be resolved for the instance
+            - the token endpoint could not be reached (including a host name that doesn't resolve) or answered with an error other than a rejected refresh token. `error.reasonCode` is then `unreachable`, or `auth_expired` when the provider refused the renewal. Only the service's own fixed sentences are passed on; any other text is replaced by a fixed sentence
             - a path id contains characters that are not allowed in an id (for example `/`, `?`, `#`, `%`). This check runs before authentication
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
@@ -81271,9 +81398,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '502':
           description: |
-            A token endpoint that could not be reached (including a host name that doesn't resolve) or that
-            answered with an error other than a rejected refresh token (`HTTP_BAD_GATEWAY`). Only the
-            service's own fixed sentences are passed on; any other text is replaced by a fixed sentence.
+            The connectors service itself failed (`HTTP_BAD_GATEWAY`, no `error.reasonCode`).
           content:
             application/json:
               schema:
@@ -82077,6 +82202,11 @@ paths:
             The instance doesn't use OAuth, or its OAuth endpoints are unknown, or the agent is not a
             service account (`Per-agent MCP servers credentials only apply to service account agents. ...`)
 
+            Dynamic client registration with the OAuth provider failed, the server's sign-in address is not
+            a web address, or its provider doesn't support PKCE with S256. `error.reasonCode` says which:
+            `dcr_failed`, `sign_in_address_invalid` or `pkce_unsupported`. Only the service's own fixed
+            sentences are passed on; any other text is replaced by a fixed sentence.
+
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
             application/json:
@@ -82130,9 +82260,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '502':
           description: |
-            Dynamic client registration with the OAuth provider failed, or the server's sign-in address is
-            not a web address or its provider doesn't support PKCE with S256 (`HTTP_BAD_GATEWAY`). Only
-            the service's own fixed sentences are passed on; any other text is replaced by a fixed sentence.
+            The connectors service itself failed (`HTTP_BAD_GATEWAY`, no `error.reasonCode`).
           content:
             application/json:
               schema:
