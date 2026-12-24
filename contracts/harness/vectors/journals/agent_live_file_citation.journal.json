@@ -188,6 +188,33 @@
    "sessionId": "ses-1",
    "streamId": "ses-1",
    "seq": 7,
+   "type": "x.pipeshub.citations.recorded",
+   "schemaVersion": 1,
+   "critical": false,
+   "ts": "2026-01-01T00:00:00.000Z",
+   "writer": "worker",
+   "visibility": "owner",
+   "data": {
+    "skillLabels": [
+     {
+      "skill": "harness/marks_unnamed/run-golden.a1",
+      "label": {
+       "complete": true,
+       "sources": [],
+       "unnamedReads": false
+      }
+     }
+    ]
+   },
+   "runId": "run-golden",
+   "attemptId": "run-golden.a1",
+   "fence": 1
+  },
+  {
+   "orgId": "org-1",
+   "sessionId": "ses-1",
+   "streamId": "ses-1",
+   "seq": 8,
    "type": "message.completed",
    "schemaVersion": 1,
    "critical": true,
@@ -211,7 +238,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 8,
+   "seq": 9,
    "type": "turn.started",
    "schemaVersion": 1,
    "critical": true,
@@ -229,7 +256,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 9,
+   "seq": 10,
    "type": "loop.state_saved",
    "schemaVersion": 1,
    "critical": true,
@@ -242,10 +269,10 @@
       "react": {
        "ref": {
         "ref": "sealed:memory/1",
-        "hash": "sha256:23b3d7718bf3c104786745083ff14a1b6b76ceeb434f04120afc13e369e09841",
-        "size": 18782
+        "hash": "sha256:1cda19a0363ff10e25f39a711abfa57c42c2b51cd420b229b09f5f2a5cd08887",
+        "size": 19124
        },
-       "digest": "sha256:eaf771ae463df92f692adc9701f2e061a9cb09dd5ac99c8889c6f54568edbda2",
+       "digest": "sha256:a2439cce70a6fe39d1e89c3960767b62e05ba4e2725cad1131ec14ec1c460729",
        "count": 16
       }
      }
@@ -259,7 +286,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 10,
+   "seq": 11,
    "type": "loop.state_saved",
    "schemaVersion": 1,
    "critical": true,
@@ -288,7 +315,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 11,
+   "seq": 12,
    "type": "model.request",
    "schemaVersion": 1,
    "critical": true,
@@ -311,7 +338,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 12,
+   "seq": 13,
    "type": "model.response",
    "schemaVersion": 1,
    "critical": true,
@@ -353,7 +380,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 13,
+   "seq": 14,
    "type": "x.pipeshub.message.presented",
    "schemaVersion": 1,
    "critical": false,
@@ -371,7 +398,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 14,
+   "seq": 15,
    "type": "x.pipeshub.tool.call_presented",
    "schemaVersion": 1,
    "critical": false,
@@ -392,7 +419,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 15,
+   "seq": 16,
    "type": "tool.intent",
    "schemaVersion": 1,
    "critical": true,
@@ -417,7 +444,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 16,
+   "seq": 17,
    "type": "tool.outcome",
    "schemaVersion": 1,
    "critical": true,
@@ -428,9 +455,9 @@
     "invocationId": "t1.0",
     "status": "ok",
     "resultRef": {
-     "ref": "inline:eyJjb250ZW50IjoiW3tcInR5cGVcIjogXCJ0ZXh0XCIsIFwidGV4dFwiOiBcIjxyZWNvcmQ-XFxuUmVjb3JkIElEOiBsaXZlOjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxXFxuTmFtZTogUTMgcGxhbi50eHRcXG5Db25uZWN0b3I6IERSSVZFXFxuVHlwZTogRklMRVxcbkV4dGVybmFsIElEOiBmaWxlLXEzXFxuQ3JlYXRlZCBBdDogTi9BXFxuTGFzdCBVcGRhdGVkIEF0OiBOL0FcXG5Db25uZWN0b3IgSUQ6IE4vQVxcbkV4dGVybmFsIFBhcmVudCBJRDogTi9BXFxuTUlNRSBUeXBlOiB0ZXh0L3BsYWluXFxuRmlsZSBJbmZvcm1hdGlvbjpcXG4qIEV4dGVuc2lvbjogdHh0XFxuXFxuUmVjb3JkIGJsb2NrcyAoc29ydGVkKTpcXG5cXG5cIn0sIHtcInR5cGVcIjogXCJ0ZXh0XCIsIFwidGV4dFwiOiBcIltyZWYxXSBUaGUgUTMgbGF1bmNoIG1vdmVzIHRvIE1heS5cXG5cXG5cIn0sIHtcInR5cGVcIjogXCJ0ZXh0XCIsIFwidGV4dFwiOiBcIltyZWYyXSBUaGUgUTMgYnVkZ2V0IGlzIHVuY2hhbmdlZC5cXG5cXG5cIn0sIHtcInR5cGVcIjogXCJ0ZXh0XCIsIFwidGV4dFwiOiBcIlxcbjwvcmVjb3JkPlxcblwifSwge1widHlwZVwiOiBcInRleHRcIiwgXCJ0ZXh0XCI6IFwiXFxuXFxuQ2l0ZSBmYWN0cyBmcm9tIHRoZSBhYm92ZSB1c2luZyBlYWNoIGJsb2NrJ3MgYFtyZWZOXWAgaWQgYXMgYSBtYXJrZG93biBsaW5rLCBlLmcuIFtzb3VyY2VdKHJlZjIpLiBEbyBOT1QgdXNlIGV4dGVybmFsIFVSTHMgYXMgY2l0YXRpb25zLlwifV0iLCJpc0Vycm9yIjpmYWxzZX0=",
-     "hash": "sha256:d7d74edf71e2784669dd726bba428e523fe5a93ba62eb47ff8f09f8e52679532",
-     "size": 776
+     "ref": "inline:eyJjb250ZW50IjoiW3tcInR5cGVcIjogXCJ0ZXh0XCIsIFwidGV4dFwiOiBcIjxyZWNvcmQ-XFxuUmVjb3JkIElEOiBsaXZlOjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxXFxuTmFtZTogUTMgcGxhbi50eHRcXG5Db25uZWN0b3I6IERSSVZFXFxuVHlwZTogRklMRVxcbkV4dGVybmFsIElEOiBmaWxlLXEzXFxuQ3JlYXRlZCBBdDogTi9BXFxuTGFzdCBVcGRhdGVkIEF0OiBOL0FcXG5Db25uZWN0b3IgSUQ6IE4vQVxcbk1JTUUgVHlwZTogdGV4dC9wbGFpblxcbkZpbGUgSW5mb3JtYXRpb246XFxuKiBFeHRlbnNpb246IHR4dFxcblxcblJlY29yZCBibG9ja3MgKHNvcnRlZCk6XFxuXFxuXCJ9LCB7XCJ0eXBlXCI6IFwidGV4dFwiLCBcInRleHRcIjogXCJbcmVmMV0gVGhlIFEzIGxhdW5jaCBtb3ZlcyB0byBNYXkuXFxuXFxuXCJ9LCB7XCJ0eXBlXCI6IFwidGV4dFwiLCBcInRleHRcIjogXCJbcmVmMl0gVGhlIFEzIGJ1ZGdldCBpcyB1bmNoYW5nZWQuXFxuXFxuXCJ9LCB7XCJ0eXBlXCI6IFwidGV4dFwiLCBcInRleHRcIjogXCJcXG48L3JlY29yZD5cXG5cIn0sIHtcInR5cGVcIjogXCJ0ZXh0XCIsIFwidGV4dFwiOiBcIlxcblxcbkNpdGUgZmFjdHMgZnJvbSB0aGUgYWJvdmUgdXNpbmcgZWFjaCBibG9jaydzIGBbcmVmTl1gIGlkIGFzIGEgbWFya2Rvd24gbGluaywgZS5nLiBbc291cmNlXShyZWYyKS4gRG8gTk9UIHVzZSBleHRlcm5hbCBVUkxzIGFzIGNpdGF0aW9ucy5cIn1dIiwiaXNFcnJvciI6ZmFsc2V9",
+     "hash": "sha256:64ac751f1f0a29aa3abc32849213a9126cfd9ae729c3ce416c74da11f2842013",
+     "size": 750
     },
     "labels": {
      "integrity": "internal"
@@ -444,7 +471,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 17,
+   "seq": 18,
    "type": "x.pipeshub.tool.result_presented",
    "schemaVersion": 1,
    "critical": false,
@@ -454,8 +481,8 @@
    "data": {
     "callId": "call-read",
     "status": "completed",
-    "content": "[{\"type\": \"text\", \"text\": \"<record>\\nRecord ID: live:00000000000000000000000000000001\\nName: Q3 plan.txt\\nConnector: DRIVE\\nType: FILE\\nExternal ID: file-q3\\nCreated At: N/A\\nLast Updated At: N/A\\nConnector ID: N/A\\nExternal Parent ID: N/A\\nMIME Type: text/plain\\nFile Information:\\n* Extension: txt\\n\\nRecord blocks (sorted):\\n\\n\"}, {\"type\": \"text\", \"text\": \"[ref1] The Q3 launch moves to May.\\n\\n\"}, {\"type\": \"text\", \"text\": \"[ref2] The Q3 budget is unchanged.\\n\\n\"}, {\"type\": \"text\", \"text\": \"\\n</record>\\n\"}, {\"type\": \"text\", \"text\": \"\\n\\nCite facts from the above using each block's `[refN]` id as a markdown link, e.g. [source](ref2). Do NOT use external URLs as citations.\"}]",
-    "savedContent": "[{\"type\": \"text\", \"text\": \"<record>\\nRecord ID: live:00000000000000000000000000000001\\nName: Q3 plan.txt\\nConnector: DRIVE\\nType: FILE\\nExternal ID: file-q3\\nCreated At: N/A\\nLast Updated At: N/A\\nConnector ID: N/A\\nExternal Parent ID: N/A\\nMIME Type: text/plain\\nFile Information:\\n* Extension: txt\\n\\nRecord blocks (sorted):\\n\\n\"}, {\"type\": \"text\", \"text\": \"[/record/live:00000000000000000000000000000001/preview#blockIndex=0] The Q3 launch moves to May.\\n\\n\"}, {\"type\": \"text\", \"text\": \"[/record/live:00000000000000000000000000000001/preview#blockIndex=1] The Q3 budget is unchanged.\\n\\n\"}, {\"type\": \"text\", \"text\": \"\\n</record>\\n\"}, {\"type\": \"text\", \"text\": \"\\n\\nCite facts from the above using each block's `[refN]` id as a markdown link, e.g. [source](/record/live:00000000000000000000000000000001/preview#blockIndex=1). Do NOT use external URLs as citations.\"}]",
+    "content": "[{\"type\": \"text\", \"text\": \"<record>\\nRecord ID: live:00000000000000000000000000000001\\nName: Q3 plan.txt\\nConnector: DRIVE\\nType: FILE\\nExternal ID: file-q3\\nCreated At: N/A\\nLast Updated At: N/A\\nConnector ID: N/A\\nMIME Type: text/plain\\nFile Information:\\n* Extension: txt\\n\\nRecord blocks (sorted):\\n\\n\"}, {\"type\": \"text\", \"text\": \"[ref1] The Q3 launch moves to May.\\n\\n\"}, {\"type\": \"text\", \"text\": \"[ref2] The Q3 budget is unchanged.\\n\\n\"}, {\"type\": \"text\", \"text\": \"\\n</record>\\n\"}, {\"type\": \"text\", \"text\": \"\\n\\nCite facts from the above using each block's `[refN]` id as a markdown link, e.g. [source](ref2). Do NOT use external URLs as citations.\"}]",
+    "savedContent": "[{\"type\": \"text\", \"text\": \"<record>\\nRecord ID: live:00000000000000000000000000000001\\nName: Q3 plan.txt\\nConnector: DRIVE\\nType: FILE\\nExternal ID: file-q3\\nCreated At: N/A\\nLast Updated At: N/A\\nConnector ID: N/A\\nMIME Type: text/plain\\nFile Information:\\n* Extension: txt\\n\\nRecord blocks (sorted):\\n\\n\"}, {\"type\": \"text\", \"text\": \"[/record/live:00000000000000000000000000000001/preview#blockIndex=0] The Q3 launch moves to May.\\n\\n\"}, {\"type\": \"text\", \"text\": \"[/record/live:00000000000000000000000000000001/preview#blockIndex=1] The Q3 budget is unchanged.\\n\\n\"}, {\"type\": \"text\", \"text\": \"\\n</record>\\n\"}, {\"type\": \"text\", \"text\": \"\\n\\nCite facts from the above using each block's `[refN]` id as a markdown link, e.g. [source](/record/live:00000000000000000000000000000001/preview#blockIndex=1). Do NOT use external URLs as citations.\"}]",
     "resultSummary": "Completed successfully — 5 items"
    },
    "runId": "run-golden",
@@ -466,7 +493,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 18,
+   "seq": 19,
    "type": "x.pipeshub.citations.recorded",
    "schemaVersion": 1,
    "critical": false,
@@ -544,7 +571,7 @@
       "is_dependent_node": false,
       "is_file": true,
       "extension": "txt",
-      "context_metadata": "Record ID: live:00000000000000000000000000000001\nName: Q3 plan.txt\nConnector: DRIVE\nType: FILE\nExternal ID: file-q3\nCreated At: N/A\nLast Updated At: N/A\nConnector ID: N/A\nExternal Parent ID: N/A\nMIME Type: text/plain\nFile Information:\n* Extension: txt",
+      "context_metadata": "Record ID: live:00000000000000000000000000000001\nName: Q3 plan.txt\nConnector: DRIVE\nType: FILE\nExternal ID: file-q3\nCreated At: N/A\nLast Updated At: N/A\nConnector ID: N/A\nMIME Type: text/plain\nFile Information:\n* Extension: txt",
       "frontend_url": ""
      }
     ],
@@ -558,7 +585,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 19,
+   "seq": 20,
    "type": "x.pipeshub.provenance.recorded",
    "schemaVersion": 1,
    "critical": false,
@@ -589,7 +616,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 20,
+   "seq": 21,
    "type": "turn.completed",
    "schemaVersion": 1,
    "critical": true,
@@ -607,7 +634,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 21,
+   "seq": 22,
    "type": "turn.started",
    "schemaVersion": 1,
    "critical": true,
@@ -625,7 +652,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 22,
+   "seq": 23,
    "type": "model.request",
    "schemaVersion": 1,
    "critical": true,
@@ -633,7 +660,7 @@
    "writer": "worker",
    "visibility": "owner",
    "data": {
-    "contextDigest": "sha256:1ae48b1b6a251e5d710b98d7c9309f5ff68332824a9fd95c40f5c58f142a7893",
+    "contextDigest": "sha256:c61f08e79b19255cf333648c7da21ad9147848405caf97eeef7a06bf984caf36",
     "route": {
      "provider": "openai",
      "model": "scripted-model"
@@ -648,7 +675,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 23,
+   "seq": 24,
    "type": "model.response",
    "schemaVersion": 1,
    "critical": true,
@@ -684,7 +711,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 24,
+   "seq": 25,
    "type": "x.pipeshub.message.presented",
    "schemaVersion": 1,
    "critical": false,
@@ -702,7 +729,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 25,
+   "seq": 26,
    "type": "message.completed",
    "schemaVersion": 1,
    "critical": true,
@@ -726,7 +753,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 26,
+   "seq": 27,
    "type": "turn.completed",
    "schemaVersion": 1,
    "critical": true,
@@ -744,7 +771,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 27,
+   "seq": 28,
    "type": "x.pipeshub.answer.finalized",
    "schemaVersion": 1,
    "critical": false,
@@ -786,7 +813,7 @@
        ],
        "webUrl": "",
        "previewRenderable": false,
-       "hideWeburl": false,
+       "hideWeburl": true,
        "updatedAt": null,
        "sourceKind": "live",
        "externalRecordId": "file-q3"
@@ -820,7 +847,7 @@
        ],
        "webUrl": "",
        "previewRenderable": false,
-       "hideWeburl": false,
+       "hideWeburl": true,
        "updatedAt": null,
        "sourceKind": "live",
        "externalRecordId": "file-q3"
@@ -843,7 +870,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 28,
+   "seq": 29,
    "type": "x.pipeshub.outcome.recorded",
    "schemaVersion": 1,
    "critical": false,
@@ -871,7 +898,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 29,
+   "seq": 30,
    "type": "run.completed",
    "schemaVersion": 1,
    "critical": true,
@@ -888,7 +915,7 @@
  ],
  "live": [
   {
-   "afterSeq": 6,
+   "afterSeq": 7,
    "frameId": "d:run-golden:1:1:1",
    "frame": {
     "runId": "run-golden",
@@ -902,7 +929,7 @@
    }
   },
   {
-   "afterSeq": 19,
+   "afterSeq": 20,
    "frameId": "d:run-golden:1:2:1",
    "frame": {
     "runId": "run-golden",
@@ -941,7 +968,7 @@
         ],
         "webUrl": "",
         "previewRenderable": false,
-        "hideWeburl": false,
+        "hideWeburl": true,
         "updatedAt": null,
         "sourceKind": "live",
         "externalRecordId": "file-q3"
@@ -953,7 +980,7 @@
    }
   },
   {
-   "afterSeq": 19,
+   "afterSeq": 20,
    "frameId": "d:run-golden:1:2:2",
    "frame": {
     "runId": "run-golden",
@@ -992,7 +1019,7 @@
         ],
         "webUrl": "",
         "previewRenderable": false,
-        "hideWeburl": false,
+        "hideWeburl": true,
         "updatedAt": null,
         "sourceKind": "live",
         "externalRecordId": "file-q3"
@@ -1026,7 +1053,7 @@
         ],
         "webUrl": "",
         "previewRenderable": false,
-        "hideWeburl": false,
+        "hideWeburl": true,
         "updatedAt": null,
         "sourceKind": "live",
         "externalRecordId": "file-q3"

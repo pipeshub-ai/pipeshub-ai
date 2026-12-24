@@ -83,6 +83,12 @@ DURABLE_ONLY: dict[str, str] = {
         "OWD-18's write identity and AI disclosure apply to the harness's runs, pinned at admission (WP-23); turning "
         "them on in today's loop would change every customer's sends outside the harness rollout"
     ),
+    "mark_org_only_reads.<locals>.code (PRE_TOOL_USE)": (
+        "today's loop is stricter with run_code: any call already leaves the answer's list of sources incomplete"
+    ),
+    "mark_org_only_reads.<locals>.page (POST_TOOL_USE)": (
+        "the admin's list of organization-only addresses belongs to the harness; today's loop does not read it, as before"
+    ),
 }
 
 

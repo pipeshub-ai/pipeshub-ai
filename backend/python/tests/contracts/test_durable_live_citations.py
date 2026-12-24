@@ -19,7 +19,7 @@ import pytest
 from app.models.citation_source import is_live_record_id
 from tests.contracts.golden_support import GOLDEN_DIR, Scenario
 from tests.contracts.scenarios import SCENARIOS
-from tests.contracts.test_durable_goldens import run_durably
+from tests.contracts.test_durable_goldens import recorded_sources, run_durably
 
 if TYPE_CHECKING:
     from harness_core.journal import JournalEvent
@@ -57,7 +57,7 @@ def test_cl1_legacy_cites_the_live_file_as_live_without_a_record_page() -> None:
 async def test_cl2_a_durable_run_finalizes_legacys_citations() -> None:
     events, _ = await run_durably(GOLDEN)
     assert _finalized(events)["citations"] == _legacy_citations()
-    [recorded] = [e.data for e in events if e.type == "x.pipeshub.citations.recorded"]
+    [recorded] = recorded_sources(events)
     assert recorded["callId"] == "call-read"
     assert [r["id"] for r in recorded["toolRecords"]] == [_legacy_citations()[0]["metadata"]["recordId"]]
     assert [r["ref"] for r in recorded["refs"]] == ["ref1", "ref2"]
@@ -90,7 +90,7 @@ async def test_cl3_live_citations_survive_a_crash_and_a_reclaim(point: str, nth:
     assert [e.data["attempt"] for e in events if e.type == "run.claimed"] == [1, 2]
     assert types["run.completed"] == 1 and "run.failed" not in types
     assert types["tool.outcome"] == 1, "the file is not read again"
-    assert types["x.pipeshub.citations.recorded"] == 1
+    assert len(recorded_sources(events)) == 1
     expected, actual = _finalized(clean), _finalized(events)
     assert actual["citations"] == expected["citations"] == _legacy_citations()
     assert actual["answer"] == expected["answer"]

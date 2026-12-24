@@ -51,7 +51,8 @@ def test_a_scroll_offset_belongs_to_its_org() -> None:
 def row(**kw: object) -> dict:
     base = {"point_id": uuid.UUID(int=1), "payload": json.dumps({"metadata": {"orgId": A, "virtualRecordId": "r1", "x": 1}}),
             "page_content": "text", "connector_ids": ["c"], "record_group_ids": None, "root_record_group_ids": [], "vrid": "r1",
-            "block_id": "b", "ent_type": None, "ent_id": None, "ent_kind": None, "ent_level": None}
+            "block_id": "b", "ent_type": None, "ent_id": None, "ent_kind": None, "ent_level": None,
+            "owner_id": None, "item_id": None, "partition_key": None, "item_status": None}
     return {**base, **kw}
 
 
@@ -69,6 +70,11 @@ def test_only_the_requested_paths_are_returned_and_column_paths_need_no_payload(
     cols = reads.to_point(row(payload=None, page_content=None), ["metadata.virtualRecordId", "metadata.blockId", "connectorIds"], A)
     assert cols.payload == {"metadata": {"virtualRecordId": "r1", "blockId": "b"}, "connectorIds": ["c"]}
     assert reads._needs(["metadata.virtualRecordId", "connectorIds"]) == (False, False)
+    mem = reads.to_point(row(payload=None, page_content=None, vrid=None, block_id=None, owner_id="u1", item_id="i1",
+                             partition_key="person:u1", item_status="active"),
+                         ["metadata.ownerId", "metadata.itemId", "metadata.partitionKey", "metadata.status"], A)
+    assert mem.payload == {"metadata": {"ownerId": "u1", "itemId": "i1", "partitionKey": "person:u1", "status": "active"}}
+    assert reads._needs(["metadata.ownerId", "metadata.itemId", "metadata.partitionKey", "metadata.status"]) == (False, False)
     assert reads._needs(["metadata.x"]) == (True, False) and reads._needs(["page_content"]) == (False, True) and reads._needs(None) == (True, True)
 
 
@@ -270,3 +276,16 @@ async def test_the_existence_statement_pins_org_collection_space_and_tombstones_
     assert "p.org_id = $1" in statement and "p.collection_id = $2" in statement and "p.space_id = $3" in statement
     assert "point_tombstones t WHERE t.org_id = $1" in statement
     assert "point_text" not in statement and "payload" not in statement
+
+
+def test_a_memory_search_filter_is_admitted_by_the_search_path() -> None:
+    """partitionKey and status are columns; scope and itemKind are probed: none of them is refused in a vector search (QA-V13-6)."""
+    expr = FilterExpression(must=[cond("metadata.orgId", A), cond("metadata.partitionKey", "person:u1"), cond("metadata.status", "active"),
+                                  cond("metadata.scope", "project:p1"), cond("metadata.itemKind", values=["claim", "kept"])],
+                            must_not=[cond("metadata.itemKind", "part")])
+    from app.services.vector_db.pgvector.sql_filters import compile_filter
+
+    s = scope_of(expr)
+    assert s.extra is not None
+    where = compile_filter(s.extra, first_param=10).where
+    assert "p.partition_key" in where and "p.item_status" in where and where.count("retrieval.point_text px") == 3

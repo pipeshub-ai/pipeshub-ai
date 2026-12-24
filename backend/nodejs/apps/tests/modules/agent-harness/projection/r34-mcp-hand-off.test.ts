@@ -10,10 +10,10 @@ import {
   AWAITING_APPROVAL_TEXT,
   RunProjector,
 } from '../../../../src/modules/agent-harness/projection/run-projector';
-import { projectorContext, readJournal } from '../../../contracts/support/durable';
+import { eventsThrough, projectorContext, readJournal } from '../../../contracts/support/durable';
 
 const base = readJournal('agent_quick_tool_call');
-const asked = base.events.filter((e) => e.seq <= 12);
+const asked = eventsThrough(base, 'model.response');
 const last = asked[asked.length - 1] as JournalEvent;
 const IX = 'ix.approve.t1.0';
 const event = (seq: number, type: string, writer: 'worker' | 'node', data: Record<string, unknown>): JournalEvent => ({
@@ -36,9 +36,9 @@ describe('R34-FIX D-MCP-ASK: an MCP chat that needs an approval ends its stream 
     const p = projector();
     p.project(asked);
     expect(p.awaitingApproval).to.equal(false);
-    p.project([event(13, 'interaction.requested', 'worker', { interactionId: IX, kind: 'approval', bindingDigest: `sha256:${'1'.repeat(64)}` })]);
+    p.project([event(last.seq + 1, 'interaction.requested', 'worker', { interactionId: IX, kind: 'approval', bindingDigest: `sha256:${'1'.repeat(64)}` })]);
     expect(p.awaitingApproval).to.equal(true);
-    p.project([event(14, 'interaction.resolved', 'node', { interactionId: IX, decision: 'approved', by: 'p_user', channel: 'web' })]);
+    p.project([event(last.seq + 2, 'interaction.resolved', 'node', { interactionId: IX, decision: 'approved', by: 'p_user', channel: 'web' })]);
     expect(p.awaitingApproval).to.equal(false);
   });
 

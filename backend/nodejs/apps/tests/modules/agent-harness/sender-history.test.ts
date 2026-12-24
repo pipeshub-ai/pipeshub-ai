@@ -5,6 +5,7 @@
  * session (`pinned_history`), so neither the journal nor an engine's earlier conversation brings the rest back. A check
  * that fails admits nothing.
  */
+import { broughtWithQuestion } from '../../../src/modules/enterprise_search/utils/stored-scope';
 import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
@@ -50,6 +51,7 @@ describe("a turn whose sender can't open a source of an earlier answer now", () 
       rollout: fixedRollout(() => ({ ...HARNESS_ENABLED, harnessMajor: 2 })),
       agentAccess: grantingAccess((agentKey) => agentDefinition({ agentKey })),
       senderHistory: () => check,
+      questionSources: broughtWithQuestion,
     });
     const submit = async (query: string, over: Partial<SubmitDurableRun> = {}) => {
       const outcome = await service.submit({

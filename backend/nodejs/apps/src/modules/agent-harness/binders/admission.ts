@@ -216,6 +216,7 @@ export const bindRunAdmission: HarnessBinder = ({
           ...(dependencies.collaboratorTurns !== undefined
             ? { collaboratorTurns: dependencies.collaboratorTurns }
             : {}),
+          questionSources: dependencies.questionSources,
           // The one record authorization C-6 uses decides labels too (P2.5a).
           turnLabels: context.container.get<SharedCitationService>(
             AGENT_HARNESS_SHARED_CITATIONS,
