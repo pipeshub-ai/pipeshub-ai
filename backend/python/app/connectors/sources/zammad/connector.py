@@ -1183,7 +1183,7 @@ class ZammadConnector(ZammadPermissionsMixin, BaseConnector):
                     self.logger.warning(f"⚠️ Skipping group {group_name}: missing group_id")
                     continue
 
-                self.logger.info(f"📋 Starting ticket sync for group: {group_name}")
+                self.logger.debug(f"📋 Starting ticket sync for group: {group_name}")
 
                 self._written_attachments = {}
                 # Read group-level sync point (using group name as key)
@@ -1192,9 +1192,9 @@ class ZammadConnector(ZammadPermissionsMixin, BaseConnector):
                 failures = TicketReadFailures(earlier=await self._get_read_failures(group_name))
 
                 if last_sync_time:
-                    self.logger.info(f"🔄 Incremental sync for group {group_name} from {last_sync_time}")
+                    self.logger.debug(f"🔄 Incremental sync for group {group_name} from {last_sync_time}")
                 else:
-                    self.logger.info(f"🔄 Full sync for group {group_name} (first time)")
+                    self.logger.debug(f"🔄 Full sync for group {group_name} (first time)")
 
                 # Fetch and process tickets for this group only
                 total_tickets = 0
@@ -1844,7 +1844,7 @@ class ZammadConnector(ZammadPermissionsMixin, BaseConnector):
                 group_id, group_name, list(by_ticket), full_listing_recent=full_listing_recent,
             )
             if outcome is None:
-                self.logger.info(
+                self.logger.debug(
                     f"Zammad can't count tickets (before 6.5); group '{group_name}' was fully checked for "
                     "deleted tickets less than a day ago, so it is not listed again this sync"
                 )
@@ -1865,7 +1865,7 @@ class ZammadConnector(ZammadPermissionsMixin, BaseConnector):
                     settled_all = False
                     self.logger.warning(f"Could not settle ticket {ticket_id} of group '{group_name}': {e}")
             if removed:
-                self.logger.info(f"🗑️ Settled {removed} tickets no longer listed in group '{group_name}'")
+                self.logger.debug(f"🗑️ Settled {removed} tickets no longer listed in group '{group_name}'")
             if not (all_read and settled_all):
                 self._incomplete.append(f"the check for deleted tickets of group '{group_name}'")
             # Only a full listing that read everything and settled everything starts the next interval.
@@ -1936,7 +1936,7 @@ class ZammadConnector(ZammadPermissionsMixin, BaseConnector):
                 reason = "group excluded by filter" if group_id in excluded else "group is inactive in Zammad"
                 by_ticket = await self._records_by_ticket_in_group(external_group_id)
                 if by_ticket:
-                    self.logger.info(f"🗑️ Settling {len(by_ticket)} tickets of group {group_id} ({reason})")
+                    self.logger.debug(f"🗑️ Settling {len(by_ticket)} tickets of group {group_id} ({reason})")
                 for ticket_id, record_ids in by_ticket.items():
                     try:
                         if group_id in inactive and group_id not in excluded:
@@ -2813,7 +2813,7 @@ class ZammadConnector(ZammadPermissionsMixin, BaseConnector):
             else:
                 self._incomplete.append(f"the removal of knowledge base answer {answer_id}")
         if removed:
-            self.logger.info(f"🗑️ Removed {removed} KB answer(s) no longer in Zammad")
+            self.logger.debug(f"🗑️ Removed {removed} KB answer(s) no longer in Zammad")
 
     async def _note_kb_answer_kept(self, answer_id: str, noted_categories: set[str]) -> None:
         """Note a held answer, its attachments and its category kept for a full sync in progress.
@@ -4313,7 +4313,7 @@ class ZammadConnector(ZammadPermissionsMixin, BaseConnector):
             if not record_results:
                 return
 
-            self.logger.info(f"Starting reindex for {len(record_results)} Zammad records")
+            self.logger.debug(f"Starting reindex for {len(record_results)} Zammad records")
 
             # Ensure external clients are initialized
             if not self.data_source:
@@ -4340,7 +4340,7 @@ class ZammadConnector(ZammadPermissionsMixin, BaseConnector):
             # Update DB only for records that changed at source
             if updated_records:
                 await self.data_entities_processor.on_new_records(updated_records)
-                self.logger.info(f"Updated {len(updated_records)} records in DB that changed at source")
+                self.logger.debug(f"Updated {len(updated_records)} records in DB that changed at source")
 
             # Publish reindex events for non updated records
             if non_updated_records:
@@ -4362,7 +4362,7 @@ class ZammadConnector(ZammadPermissionsMixin, BaseConnector):
                 if reindexable_records:
                     try:
                         await self.data_entities_processor.reindex_existing_records(reindexable_records)
-                        self.logger.info(f"Published reindex events for {len(reindexable_records)} records")
+                        self.logger.debug(f"Published reindex events for {len(reindexable_records)} records")
                     except NotImplementedError as e:
                         self.logger.warning(
                             f"Cannot reindex records - to_kafka_record not implemented: {e}"
@@ -4436,7 +4436,7 @@ class ZammadConnector(ZammadPermissionsMixin, BaseConnector):
                     self.logger.debug(f"Ticket {ticket_id} has not changed at source")
                     return None
 
-            self.logger.info(f"Ticket {ticket_id} has changed at source")
+            self.logger.debug(f"Ticket {ticket_id} has changed at source")
 
             # Re-transform ticket
             updated_ticket = await self._transform_ticket_to_ticket_record(ticket_data)
@@ -4535,7 +4535,7 @@ class ZammadConnector(ZammadPermissionsMixin, BaseConnector):
                     self.logger.debug(f"KB answer {answer_id} has not changed at source")
                     return None
 
-            self.logger.info(f"KB answer {answer_id} has changed at source")
+            self.logger.debug(f"KB answer {answer_id} has changed at source")
 
             # Get category info and permissions
             category_id = answer_data.get("category_id")

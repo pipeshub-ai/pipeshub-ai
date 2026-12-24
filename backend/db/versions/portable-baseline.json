@@ -100,6 +100,9 @@
  "kernel/0024_bootstrap_admin.sql": {
   "ban-drop-view": 1
  },
+ "kernel/0025_planner_guard.sql": {
+  "constraint-missing-not-valid": 1
+ },
  "kg/0006_restamp_queue.sql": {
   "prefer-bigint-over-int": 1
  },
