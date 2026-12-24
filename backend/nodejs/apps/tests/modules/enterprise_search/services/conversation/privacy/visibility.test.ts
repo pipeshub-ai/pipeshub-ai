@@ -2440,6 +2440,8 @@ describe('the reader check: who may see an answer', () => {
         for (const labelRule of [true, false]) {
           const w = world(rows)
           w.deps.labelRule = async () => labelRule
+          // Nothing was said in the chat before these rows.
+          w.deps.rowsUpTo = async () => []
           for (const person of [DANA, CAROL, BOB]) {
             const view = await readerView(reader(person), session, rows, { deps: w.deps, member: true, perRecordView })
             const [failure, card] = view.rows.map((row) => JSON.stringify(row))
