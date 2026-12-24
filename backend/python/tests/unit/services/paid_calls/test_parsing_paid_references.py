@@ -63,13 +63,22 @@ def _allowed(ref: Reference, scopes: set[str], site_modules: set[str]) -> bool:
     return ref.is_import and ref.scope == MODULE_LEVEL and ref.module in site_modules
 
 
+#: A baseline entry for an import statement: ``import <name>``. An import runs nothing, so a module allowed to import a
+#: paid name is not thereby allowed to call it there; the two kinds are separate entries.
+IMPORT_PREFIX = "import "
+
+
+def entry(ref: Reference) -> str:
+    return f"{IMPORT_PREFIX}{ref.name}" if ref.is_import else ref.name
+
+
 def outside_registry() -> dict[str, list[str]]:
     scopes = site_scopes()
     site_modules = {scope.split(":")[0] for scope in scopes}
     found: dict[str, set[str]] = {}
     for ref in scan_closure():
         if not _allowed(ref, scopes, site_modules):
-            found.setdefault(ref.where, set()).add(ref.name)
+            found.setdefault(ref.where, set()).add(entry(ref))
     return {where: sorted(names) for where, names in sorted(found.items())}
 
 
@@ -84,11 +93,15 @@ def test_the_closure_reaches_the_modules_that_held_the_bypasses() -> None:
         assert module in modules, module
 
 
-def test_no_reference_to_a_paid_entry_point_gains_a_place_in_the_closure() -> None:
+def new_references() -> dict[str, list[str]]:
     known = baseline()
     current = outside_registry()
-    added = {where: sorted(set(names) - set(known.get(where, []))) for where, names in current.items()
-             if set(names) - set(known.get(where, []))}
+    return {where: sorted(set(names) - set(known.get(where, []))) for where, names in current.items()
+            if set(names) - set(known.get(where, []))}
+
+
+def test_no_reference_to_a_paid_entry_point_gains_a_place_in_the_closure() -> None:
+    added = new_references()
     assert not added, f"new references to paid entry points (route them through PaidCalls, or register the site): {added}"
 
 
@@ -217,3 +230,14 @@ def test_a_call_in_the_body_of_a_registered_site_is_allowed(monkeypatch: pytest.
     monkeypatch.setattr(f"{__name__}.scan_closure", lambda: [*_real_scan(), *planted])
     assert f"{SITE_MODULE}:first_site" not in outside_registry()
     assert f"{SITE_MODULE}:{MODULE_LEVEL}" not in outside_registry()
+
+
+def test_a_module_level_call_beside_a_baselined_import_is_new(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A module on the baseline for importing a paid name gains a module-level call of it: that call is a new reference,
+    though the module and the name are both on the baseline."""
+    module = "app.modules.named_entities.strategies.agent.transport"
+    where = f"{module}:{MODULE_LEVEL}"
+    assert baseline()[where] == [f"{IMPORT_PREFIX}get_llm_gateway"], "the module is baselined for its import only"
+    planted = references(_GATEWAY_IMPORT + "GATEWAY = get_llm_gateway()\n", module)
+    monkeypatch.setattr(f"{__name__}.scan_closure", lambda: [*_real_scan(), *planted])
+    assert new_references() == {where: ["get_llm_gateway"]}
