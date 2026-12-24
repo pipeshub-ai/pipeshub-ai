@@ -469,7 +469,7 @@ class SinkOrchestrator(Transformer):
                     record_id,
                 )
                 return
-            self.logger.info(
+            self.logger.debug(
                 "Sink-only mode completed for record %s (vector indexing skipped)",
                 record_id,
             )
@@ -1508,7 +1508,7 @@ class SinkOrchestrator(Transformer):
             )
             return
         if outcome in ("date", "redate", "revert"):
-            self.logger.info("Content dates for record %s: %s", ctx.record.id, outcome)
+            self.logger.debug("Content dates for record %s: %s", ctx.record.id, outcome)
 
     async def _schedule_named_entity_reextract(self, record: "Record", extraction: "NamedEntityExtraction") -> None:
         """After the write: the write itself drops any pending job for the record."""

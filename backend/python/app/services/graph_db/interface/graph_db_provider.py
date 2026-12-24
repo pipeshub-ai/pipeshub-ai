@@ -8,6 +8,7 @@ All methods support optional transaction parameter for atomic operations.
 """
 
 import asyncio
+import re
 import time
 import unicodedata
 from abc import ABC, abstractmethod
@@ -26,6 +27,7 @@ from app.config.constants.arangodb import (
     PermissionModel,
     ProgressStatus,
     RecordRelations,
+    RecordTypes,
 )
 from app.connectors.sources.localKB.handlers.kh_merge import key_for
 from app.core.org_context import instrument_org_methods
@@ -172,6 +174,21 @@ def refuse_key_field(field_name: str) -> None:
     if field_name in _NODE_KEY_FIELDS:
         raise ValueError(f"remove_nodes_by_field cannot match on the key field {field_name!r}; use delete_nodes")
 REF_LINKS_PER_CALL = 128
+#: The fields every store returns with a record whatever is asked: its key in each store's spelling.
+RECORD_KEY_FIELDS = frozenset({"_key", "_id", "id"})
+_FIELD_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def record_projection(fields: Iterable[str] | None) -> tuple[str, ...] | None:
+    """The record fields a projected ``get_records_by_record_ids`` reads, sorted, without the key fields (always returned);
+    None for every field. A name that is not a plain identifier is refused: it reaches the query text."""
+    if fields is None:
+        return None
+    out = tuple(sorted(set(fields) - RECORD_KEY_FIELDS))
+    bad = [f for f in out if not _FIELD_NAME.fullmatch(f)]
+    if bad:
+        raise ValueError(f"not a record field name: {bad[0][:40]!r}")
+    return out
 
 
 @dataclass(frozen=True)
@@ -2362,6 +2379,22 @@ class IGraphDBProvider(ABC):
     ) -> dict[str, CodeFileInfo]:
         """Return code-file info (path + referencedNames) for each requested record."""
         pass
+
+    async def get_code_file_ids(self, org_id: str, record_group_id: str) -> list[str]:
+        """The record ids of every code file of one repository (its record group), in no order; one with no blocks and one in the
+        trash are among them.
+
+        Read once per edge build, so it costs the repository's records, not the organisation's code files: every store reads it by
+        its index on the organisation and the record group. On Neo4j that index holds only records with an ``indexingStatus``, which
+        every write of a record sets. A failed read raises: an empty answer would unbind every import.
+        """
+        rows = await self.get_nodes_by_filters(
+            CollectionNames.RECORDS.value,
+            {"orgId": org_id, "recordGroupId": record_group_id, "recordType": RecordTypes.CODE_FILE.value},
+            return_fields=["_key"],
+            raise_on_error=True,
+        )
+        return [row["_key"] for row in rows if row.get("_key")]
 
     @abstractmethod
     async def find_blocks_by_external_ref_prefix(
@@ -6288,12 +6321,19 @@ class IGraphDBProvider(ABC):
         visibility: RecordVisibility = RecordVisibility.LIVE,
         *,
         raise_on_error: bool = False,
+        fields: Sequence[str] | None = None,
+        timeout: float | None = None,
     ) -> list[dict[str, Any]]:
         """
         Batch fetch full record documents by their record IDs (_key in Arango / id in Neo4j).
 
         A failed query answers an empty list, or raises with ``raise_on_error``: a caller that
         acts on "none of these records is there" must not read a failure as that answer.
+
+        With ``fields``, each document holds only those fields and its key (``RECORD_KEY_FIELDS``, as the
+        store spells it): the full document restricted to them, a field the record lacks still absent. The
+        records returned are the same as without it. A name that is not a plain identifier raises ValueError, also
+        with no ids. ``timeout`` (seconds) bounds the statement on the store; None keeps the store's own limit.
 
         This is used after Qdrant search to fetch the specific permission-verified records
         using the recordIds from the accessible virtual ID map, preventing cross-connector
@@ -9046,6 +9086,9 @@ class IGraphDBProvider(ABC):
     # (a dict it fills as ``{app_id: granted ids}``): the global listing then lets
     # every connector's page read its grants beside the others.
     kh_grants_per_connector = False
+    # Record rows (``app.modules.record_rows``) answer "too broad" past this many readable documents: the most this
+    # store checks within the rows deadline today.
+    record_rows_max = 25_000
 
     async def kh_pages_read_grants(self, user_key: str, org_id: str, gated_app_ids: list[str]) -> bool:
         """For a backend with ``kh_grants_per_connector``: whether this listing's pages read the grants themselves (True), or are given them, read once for all

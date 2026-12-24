@@ -327,7 +327,7 @@
       "accessKeyPlaceholder": "Zugriffsschlüssel eingeben",
       "secretKeyLabel": "Geheimer Schlüssel (optional)",
       "secretKeyPlaceholder": "Geheimen Schlüssel eingeben",
-      "credentialsHint": "Lassen Sie beide Schlüssel leer, um sich mit der IAM-Rolle der EC2-/ECS-Instanz zu authentifizieren.",
+      "credentialsHint": "Lassen Sie beide Schlüssel leer, um die IAM-Rolle des Pods oder der Instanz zu verwenden, auf der PipesHub läuft (EKS, ECS oder EC2).",
       "credentialsPartialError": "Geben Sie Zugriffsschlüssel und geheimen Schlüssel gemeinsam an oder lassen Sie beide leer, um die IAM-Rolle der Instanz zu verwenden.",
       "bucketLabel": "Bucket*",
       "bucketPlaceholder": "Bucket eingeben",
@@ -344,7 +344,17 @@
       "baseUrlLabel": "Basis-URL (optional)",
       "baseUrlPlaceholder": "z.B.: http://localhost:3000/files",
       "saveSuccessFallback": "Speicherkonfiguration gespeichert.",
-      "saveErrorFallback": "Speicherkonfiguration konnte nicht gespeichert werden."
+      "saveErrorFallback": "Speicherkonfiguration konnte nicht gespeichert werden.",
+      "providerAzure": "Azure Blob Storage",
+      "storedSecretPlaceholder": "Gespeichert. Leer lassen, um ihn zu behalten",
+      "credentialsLabel": "Anmeldedaten",
+      "credentialsKeepStored": "Gespeichertes Zugriffsschlüsselpaar behalten",
+      "credentialsEnterNew": "Neues Zugriffsschlüsselpaar eingeben",
+      "credentialsUseIamRole": "IAM-Rolle des Pods oder der Instanz verwenden, auf der PipesHub läuft (EKS, ECS oder EC2)",
+      "credentialsNewPairPartialError": "Geben Sie die Zugriffsschlüssel-ID und den geheimen Zugriffsschlüssel ein, oder wählen Sie oben die IAM-Rolle.",
+      "credentialsKeptOnlyForSameBucket": "Das gespeicherte Schlüsselpaar bleibt nur für den Bucket und die Region erhalten, mit denen es gespeichert wurde. Geben Sie die Schlüssel erneut ein oder wählen Sie die IAM-Rolle.",
+      "regionPlaceholder": "z. B. us-east-1",
+      "reloadFailed": "Die gespeicherten Einstellungen konnten nach dem Speichern nicht gelesen werden. Laden Sie die Seite neu, bevor Sie erneut speichern."
     },
     "stepSmtp": {
       "stepName": "SMTP",
@@ -453,7 +463,8 @@
       "shared": "Geteilt"
     },
     "share": {
-      "title": "Artefakt teilen"
+      "title": "Artefakt teilen",
+      "sharedHint": "Diese Personen können die Datei nur öffnen, wenn wir bestätigen können, dass sie Zugriff auf alles haben, was für die Datei verwendet wurde."
     },
     "emptyShared": "Noch nichts mit Ihnen geteilt",
     "emptySharedHint": "Artefakte, die Ihre Teammitglieder mit Ihnen teilen, erscheinen hier.",
@@ -3060,6 +3071,9 @@
         "deleteTypedConfirmBodyLine1": "Möchten Sie {{name}} wirklich löschen? Dies kann nicht rückgängig gemacht werden.",
         "deleteTypedConfirmBodyLine2": "Alle mit dieser Anwendung verknüpften Daten werden dauerhaft entfernt.",
         "deleteTypedConfirmBodyLine3": "Dazu gehören Client-Anmeldedaten, Tokens und alle Autorisierungsdatensätze.",
+        "regenerateTypedConfirmBodyLine1": "Möchten Sie wirklich ein neues Client-Geheimnis für {{name}} erzeugen? Dies kann nicht rückgängig gemacht werden.",
+        "regenerateTypedConfirmBodyLine2": "Das aktuelle Geheimnis und alle Access- und Refresh-Tokens für diese Anwendung werden sofort ungültig. Hinterlegen Sie das neue Geheimnis in Ihrer Anwendung. Nutzer müssen sie möglicherweise erneut autorisieren.",
+        "regenerateConfirmAction": "Neues Geheimnis erzeugen",
         "revokeTypedConfirmTitle": "Alle Tokens widerrufen",
         "revokeTypedConfirmBodyLine1": "Möchten Sie wirklich alle Tokens für {{name}} widerrufen? Dies kann nicht rückgängig gemacht werden.",
         "revokeTypedConfirmBodyLine2": "Alle Access- und Refresh-Tokens für diese Anwendung werden sofort ungültig. Nutzer müssen sich erneut autorisieren, um neue Tokens zu erhalten.",
@@ -3705,7 +3719,8 @@
         "memories": "Erinnerungen",
         "aiSettings": "KI-Einstellungen",
         "agentActivity": "Agentenaktivität",
-        "license": "Lizenz"
+        "license": "Lizenz",
+        "storage": "Speicher"
       }
     },
     "actions": {
@@ -7137,6 +7152,39 @@
           "generic": "Etwas ist schiefgelaufen. Versuchen Sie es erneut."
         }
       }
+    },
+    "storage": {
+      "title": "Speicher",
+      "subtitle": "Wo PipesHub hochgeladene Dateien und ihre Versionen ablegt.",
+      "loading": "Speichereinstellungen werden geladen",
+      "loadFailed": "Die Speichereinstellungen konnten nicht geladen werden.",
+      "retry": "Erneut versuchen",
+      "currentTitle": "Aktueller Speicher",
+      "noneSaved": "Es ist noch kein Speicher gespeichert. Dateien landen im lokalen Speicher, bis Sie einen speichern.",
+      "notSet": "Nicht festgelegt",
+      "editTitle": "Speicher ändern",
+      "editDescription": "Amazon-S3-Einstellungen werden vor dem Speichern am Bucket geprüft. Geheime Schlüssel werden nie angezeigt; lassen Sie ein Geheimnis leer, um das gespeicherte zu behalten.",
+      "save": "Speichern",
+      "saving": "Wird gespeichert…",
+      "saved": "Speichereinstellungen gespeichert",
+      "summary": {
+        "provider": "Anbieter",
+        "bucket": "Bucket",
+        "region": "Region",
+        "credentials": "Anmeldedaten",
+        "iamRole": "IAM-Rolle des Pods oder der Instanz",
+        "account": "Konto",
+        "connectionString": "Verbindungszeichenfolge (gespeichert)",
+        "container": "Container",
+        "mountName": "Mount-Name",
+        "baseUrl": "Basis-URL",
+        "accessKeyPair": "Zugriffsschlüsselpaar (gespeichert)"
+      },
+      "switchDialog": {
+        "title": "Speicherort für Dateien ändern?",
+        "message": "Bereits hochgeladene Dateien bleiben, wo sie sind: Sie werden weder verschoben noch kopiert. Neue Dateien gehen in den neuen Speicher, und Dateien im aktuellen Speicher können in PipesHub erst wieder geöffnet oder heruntergeladen werden, wenn Sie zu ihm zurückwechseln.",
+        "confirm": "Speicher ändern"
+      }
     }
   },
   "filePreview": {
@@ -9375,6 +9423,7 @@
       "title": "Dinge über mich merken",
       "description": "An: Agenten nutzen Ihre Erinnerungen in Ihren Chats und merken sich neue. Aus: keines von beidem. Die Erinnerungen unten bleiben, bis Sie sie löschen.",
       "unavailable": "Ihre Gedächtnis-Einstellung kann gerade nicht gelesen werden. Versuchen Sie es gleich noch einmal.",
+      "unknownState": "Derzeit nicht prüfbar",
       "failed": "Ihre Gedächtnis-Einstellung wurde nicht gespeichert. Versuchen Sie es gleich noch einmal."
     },
     "filterLabel": "Anzeigen",
@@ -9895,6 +9944,7 @@
       "credentialMissingMcp": "{{item}} ist für Ihr Konto nicht verbunden, daher konnte diese Antwort es nicht nutzen. Verbinden Sie es unter MCP-Server und fragen Sie dann erneut.",
       "connectItem": "{{item}} verbinden",
       "signinUnavailable": "Ihr Claude-Konto kann auf diesem Server noch nicht genutzt werden, daher lief diese Aufgabe mit dem Konto Ihrer Organisation.",
+      "memoryUnavailable": "Ihr Gedächtnis konnte zu Beginn dieser Antwort nicht geprüft werden, daher fehlt ihr möglicherweise, was Sie zuvor gesagt haben.",
       "resumed": "Diese Aufgabe wurde unterbrochen (ein Server wurde neu gestartet) und dort fortgesetzt, wo sie stehen geblieben war.",
       "dryRun": "Dies war ein Testlauf: Nichts in dieser Antwort wurde tatsächlich geändert, gesendet oder gelöscht.",
       "verified": "Geprüft: Diese Antwort hat ihre Prüfungen bestanden.",
@@ -12230,7 +12280,8 @@
       "createCollectionFirst": "Legen Sie zuerst über + eine Sammlung an und laden Sie dann Dateien hinein.",
       "createSchedule": "Klicken Sie auf Neuer Zeitplan, um einen anzulegen.",
       "runSchedule": "Klicken Sie auf Jetzt ausführen, um diesen Zeitplan zu testen.",
-      "createScheduleFirst": "Legen Sie zuerst über Neuer Zeitplan einen Zeitplan an."
+      "createScheduleFirst": "Legen Sie zuerst über Neuer Zeitplan einen Zeitplan an.",
+      "connectorPanel": "Füllen Sie die Felder aus und gehen Sie mit dieser Schaltfläche weiter."
     },
     "back": "Zurück",
     "goals": {

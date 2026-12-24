@@ -1552,7 +1552,7 @@ class BlobStorage(Transformer):
         if total_download_duration_ms > 0:
             effective_speed_mbps = total_size_mb / (total_download_duration_ms / 1000)
 
-        self.logger.info(
+        self.logger.debug(
             "Parallel download complete: %.2f MB in %.0fms (%.2f MB/s, %d chunks)",
             total_size_mb, total_download_duration_ms, effective_speed_mbps, num_chunks
         )
@@ -3467,6 +3467,8 @@ class BlobStorage(Transformer):
 
         None means the caller re-raises the original error: an S3 403 can also be
         an expired or skewed signature, and a 404 on the mapped document is real.
+        A lookup that failed after a 404 raises StorageLookupUnavailableError: the
+        document may have been replaced, so the 404 does not show it is gone.
         """
         try:
             fresh = await self.get_document_id_by_virtual_record_id(virtual_record_id)
@@ -3476,6 +3478,9 @@ class BlobStorage(Transformer):
                 virtual_record_id, _error_text(e),
             )
             platform_events.emit("record.reader.relooked_up", outcome="lookup_failed", trigger=trigger)
+            if trigger == "not_found":
+                # Every caller reads StorageDocumentNotFoundError as "no content"; an outage must not pass for that.
+                raise StorageLookupUnavailableError("the record's document mapping could not be re-read after a 404") from e
             return None
         fresh_id = (fresh or {}).get("record_doc_id")
         if not fresh_id:
@@ -3858,7 +3863,7 @@ class BlobStorage(Transformer):
             file_size_bytes = len(json_bytes)
 
             buffer_url = f"{nodejs_endpoint}{Routes.STORAGE_BUFFER.value.format(documentId=document_id)}"
-            self.logger.info("Overriding metadata buffer for document: %s", document_id)
+            self.logger.debug("Overriding metadata buffer for document: %s", document_id)
 
             session = get_shared_session()
             form_data = aiohttp.FormData()
@@ -3875,7 +3880,7 @@ class BlobStorage(Transformer):
                         resp.status, f"Failed to update metadata buffer: {resp.status} {error_text[:200]}"
                     )
 
-            self.logger.info("Successfully overrode metadata buffer for document: %s", document_id)
+            self.logger.debug("Successfully overrode metadata buffer for document: %s", document_id)
             return document_id, file_size_bytes
 
         except StorageDocumentNotFoundError:
@@ -4522,7 +4527,7 @@ class BlobStorage(Transformer):
                     virtual_record_id, collection_name
                 )
                 if not doc or not doc.get("record_metadata_doc_id"):
-                    self.logger.info("No metadata document found for virtual_record_id: %s", virtual_record_id)
+                    self.logger.debug("No metadata document found for virtual_record_id: %s", virtual_record_id)
                     return None
                 metadata_document_id = doc["record_metadata_doc_id"]
             except Exception as e:
