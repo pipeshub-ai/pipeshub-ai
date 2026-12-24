@@ -599,7 +599,7 @@ async def test_the_exact_name_index_exists(repo: _Repo) -> None:
         assert ("orgId", "connectorId", "nameFolded", "_key") in fields
     else:
         rows = await repo.graph.client.execute_query(
-            "SHOW INDEXES YIELD name WHERE name = 'block_org_connector_name_folded' RETURN name",
+            "SHOW INDEXES YIELD name WHERE name = 'block_connector_name_folded' RETURN name",
             {},
         )
         assert rows

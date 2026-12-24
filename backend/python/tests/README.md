@@ -16,9 +16,17 @@ parity tests, and parts of `tests/cohesion`. Put `node` on `PATH` and run `npm c
 `npm ci --ignore-scripts` in `frontend` for C-5) first. Without them those tests skip; CI sets
 `PXH_REQUIRE_NODE=1`, which turns the C-5 skip into a failure.
 
-The tests need no network and no data downloaded beforehand: `tests/support/no_network.py` refuses any dial
+The tests need no network and, apart from one git tag (below), no data downloaded beforehand: `tests/support/no_network.py` refuses any dial
 beyond loopback, and `tests/conftest.py` points tiktoken at the encodings LiteLLM ships. The nltk `punkt` download
 in CONTRIBUTING.md is for running the services, not for the tests.
+
+One test reads an older release from git: the legacy skew test in `unit/harness/legacy/test_legacy_from_resolved.py`
+loads the `v1.3.0` tag and fails, not skips, without it, so a checkout that never fetched tags (a shallow clone, a
+fork) needs the tag once before an offline run. The failure prints the command; it is:
+
+```bash
+git fetch --no-tags --depth=1 https://github.com/pipeshub-ai/pipeshub-ai.git +refs/tags/v1.3.0:refs/tags/v1.3.0
+```
 
 ## Running Tests
 

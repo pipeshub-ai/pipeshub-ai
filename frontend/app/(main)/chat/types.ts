@@ -13,6 +13,7 @@ import type {
   NotApprovableReason,
   RuleLayer,
 } from '@/lib/contracts/harness/generated/core/enums';
+import type { ChatStreamErrorInfo } from './stream-error';
 import { openSources } from './utils/tree-selection';
 import type { TurnGatesRequest } from './run-gates';
 import type { ResolvedRunConfig } from '@/lib/contracts/control-plane/generated/resolved-run-config';
@@ -421,6 +422,8 @@ export interface AppliedFilters {
   recordGroups?: AppliedFilterNode[];
   records?: AppliedFilterNode[];
   recordsExact?: AppliedFilterNode[];
+  /** In a project chat, whether its sources were narrowed when the question was asked. Absent on older messages. */
+  narrowed?: boolean;
   /**
    * The people clauses with the names the asker saw, for replay. The server leaves this out for
    * anyone but the message's sender.
@@ -2264,6 +2267,8 @@ export interface ChatSlot {
    * Not the same as `isTemp` (which only means the server has not assigned an id yet).
    */
   isTemporaryChat: boolean;
+  /** The person closed this temporary chat, which deletes it: nothing about it is announced any more. */
+  temporaryChatDeleted?: boolean;
   /** Title of the loaded conversation, for the pane header when the sidebar has not loaded its row. */
   conversationTitle?: string;
   /** True once messages have been loaded (or immediately for new chats). */
@@ -2277,6 +2282,8 @@ export interface ChatSlot {
   hasLoaded: boolean;
   /** Set while loading its history fails; a load that succeeds clears it. */
   failedLoad?: FailedLoad | null;
+  /** The server refused its history (gone, or not this person's), so it is not tried again. */
+  loadRefused?: boolean;
   /**
    * The loaded conversation was still `Inprogress` on the server — a run that kept going after this
    * tab's connection dropped (refresh, closed tab). Drives `startRemoteRunPoll`.
@@ -2329,6 +2336,8 @@ export interface ChatSlot {
    */
   activeExpandedMessageId: string | null;
   regenerateMessageId: string | null;
+  /** The last regenerate failed and the old answer is back: said under that answer, until the next run or another chat. */
+  regenerateFailure?: { messageId: string; text: string; streamError?: ChatStreamErrorInfo; retry: () => void } | null;
   /** Assistant row this run is writing into. A resume can be an older card. */
   streamingAssistantId: string | null;
   pendingCollections: ChatCollectionAttachment[];

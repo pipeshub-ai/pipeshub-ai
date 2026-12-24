@@ -95,6 +95,7 @@
   },
   "chatStream": {
     "thinkingFallback": "思考中…",
+    "takingLonger": "所需时间比平时长。你可以继续等待，也可以停止。",
     "refiningResponse": "正在优化回复…",
     "reconnecting": "正在重新连接…",
     "durableStreamLost": "连接已断开，但回答仍在生成中。请刷新页面查看。",
@@ -994,6 +995,7 @@
       "collectionExists": "你已有名为“{{name}}”的集合。请换一个名称。"
     },
     "sourcesNotReady": "部分来源仍在准备中，尚未列出（{{count}}）。请稍后再试。",
+    "fewerThanOverview": "此列表比连接器显示的数量少，因为有些记录位于您的账户无法打开的位置。",
     "sourcePreparing": "正在准备此来源… 其中的项目稍后将显示在这里。",
     "selectionActionsNotice": "优先索引",
     "selectionActionsNoticeEnterprise": "选择先为哪些已选项目建立索引属于企业版。",
@@ -1373,6 +1375,8 @@
     },
     "loadFailedTitle": "无法加载此聊天",
     "loadFailedDescription": "请检查网络连接后重试。",
+    "loadRefusedTitle": "此聊天不可用",
+    "loadRefusedDescription": "它可能已被删除，或者你没有访问权限。",
     "toasts": {
       "stopStreamTitle": "正在停止…",
       "stopStreamDescription": "响应即将停止，已生成的部分内容将被保留。",
@@ -2037,6 +2041,7 @@
       "downloadFile": "下载 {{name}}"
     },
     "deleteChatArtifactsNote": "助手在此聊天中创建的文件也将被删除。",
+    "sourcesSettingUp": "仍在设置中：{{sources}}。回答可能尚未包含这些来源中的全部内容。",
     "noResultsFor": "未找到“{{query}}”的结果",
     "matchedByName": "按名称匹配",
     "contentNotIndexedYet": "内容尚未索引",
@@ -2081,6 +2086,8 @@
       "keysHintTick": "↑ ↓ 移动 · Enter 选择 · Alt+Enter 勾选 · → 打开来源 · Esc 关闭",
       "tooManySources": "一条消息最多可指定 {{max}} 个来源。请移除一些后再发送。",
       "projectFiles": "项目文件",
+      "internalSearchOff": "内部搜索已关闭，因此不会搜索您选择的来源。",
+      "internalSearchTurnOn": "开启内部搜索",
       "notInProject": "不在此项目中，因此不会发送：{{names}}",
       "projectSourcesFailed": "部分项目来源无法加载。",
       "someSourcesNotSearched": "部分来源未被搜索。打开某个来源即可在其中搜索。"
@@ -2119,6 +2126,8 @@
       "description": "请检查链接，或询问分享给你的人。",
       "back": "返回聊天"
     },
+    "loadOlderMessages": "加载更早的消息",
+    "loadOlderMessagesFailed": "无法加载更早的消息。请重试。",
     "latestMessages": "最新消息",
     "questionRail": "此聊天中的问题",
     "sendFeedback": "发送反馈",
@@ -2577,6 +2586,8 @@
         "userCount_other": "{{count}} 位用户",
         "successDescriptionCount_other": "已邀请 {{count}} 位用户",
         "alreadyMembersSkipped_other": "{{count}} 个地址已属于成员，因此未向其发送邀请。",
+        "noSeatsTitle": "并非所有人都已受邀",
+        "noSeatsDescription": "仍在列表中的地址没有空闲席位。移除用户或增加席位后，请重新发送。",
         "alreadyMembersTitle": "已是成员 — 未发送邀请",
         "alreadyMembersDescription_other": "所有地址都已属于活跃成员。",
         "importUnsupportedType": "只能导入 .csv、.xlsx 和 .xls 文件。",
@@ -2808,13 +2819,13 @@
           "included": "包含",
           "notIncluded": "不包含",
           "communityHas": {
-            "permissionSync": "需要许可证密钥后，经过 21 天宽限期，仅限各连接器的创建者使用",
+            "permissionSync": "仅限各连接器的创建者使用",
             "samlSso": "密码、邮件一次性验证码、Google 和 Microsoft",
             "scim": "手动管理用户",
             "collaborativeChat": "共享聊天供阅读",
             "groups": "团队",
             "oidc": "Google 和 Microsoft",
-            "personalConnectors": "需要许可证密钥后，经过 21 天宽限期，每个应用最多 5 人"
+            "personalConnectors": "每个应用最多 5 人"
           }
         },
         "faq": {
@@ -3349,6 +3360,8 @@
         "indexingRoleDescription": "用于在索引过程中进行文档摘要、分类和数据提取的模型。分配一个更小、更经济的模型以降低成本。",
         "indexingRoleAssigned": "正在使用 {{model}} 进行索引",
         "indexingRoleFallback": "未设置——将回退到您的查询模型。",
+        "noImageReader": "没有已配置的模型能读取图像，因此不会有模型描述图片，也不会有模型读取扫描页面和图像文件。请添加一个开启多模态的模型，并将其设为索引模型。",
+        "imageReaderOther": "由于索引模型无法读取图像，图像和扫描页面由 {{model}} 读取。",
         "requiredHint": "请选择索引模型的行为方式以继续。",
         "useDefaultModel": "与查询模型相同",
         "selectModel": "选择模型",
@@ -4513,6 +4526,8 @@
         "confirming": "正在禁用..."
       },
       "disabledSearchNotice": "此连接器中的记录仍可搜索，访问权限保持禁用时的状态。在 {{source}} 中对共享设置所做的更改，在重新启用之前不会同步到 PipesHub。若要移除这些记录，请删除该连接器。",
+      "disabledHiddenNotice": "在您重新启用此连接器之前，其记录将从搜索、聊天、Knowledge Hub 和 API 中隐藏。不会删除任何内容。",
+      "disabledForSaveHiddenNotice": "保存期间，此连接器的记录在 30 分钟内仍可搜索。如果之后仍处于关闭状态，在您重新启用之前，其记录将从搜索、聊天、Knowledge Hub 和 API 中隐藏。不会删除任何内容。",
       "fullSync": {
         "disabledTooltip": "请先停止正在进行的同步，再开始完整同步"
       },
@@ -4765,7 +4780,22 @@
         "syncInterval": "同步间隔",
         "syncIntervalHelper": "设置 {{name}} 数据的刷新频率",
         "removeInstance": "移除连接器实例",
-        "removeInstanceDescription": "永久移除此连接器实例并停止同步其数据。此操作无法撤销。"
+        "removeInstanceDescription": "永久移除此连接器实例并停止同步其数据。此操作无法撤销。",
+        "recordsWhenOff": {
+          "title": "此连接器关闭时",
+          "label": "此连接器关闭期间其记录的处理方式",
+          "intro": "选择此连接器关闭期间，用户仍能从中找到哪些内容。",
+          "keep": {
+            "label": "保持记录可搜索",
+            "description": "记录仍保留在搜索、聊天和 Knowledge Hub 中，访问权限与关闭连接器时相同。在您重新启用之前，{{source}} 中的共享更改不会同步到 PipesHub。"
+          },
+          "hide": {
+            "label": "隐藏记录",
+            "description": "关闭连接器后，其记录会立即隐藏。如果 {{source}} 不再接受连接器的登录，记录会在 24 小时内保持可搜索，之后隐藏，直到有人重新登录。仅为保存配置更改而关闭时，记录在 30 分钟后才会隐藏。不会删除任何内容，重新启用后记录会再次显示。"
+          },
+          "adminOnly": "团队连接器只有管理员可以更改此设置。",
+          "saveError": "无法保存此设置。请重试。"
+        }
       },
       "instanceCard": {
         "recordsSelected": "已选记录",
@@ -5100,6 +5130,177 @@
             "message_exclude": "此连接器同步的文件夹中没有与 {{values}} 匹配的，因此它不会排除任何内容。请检查 Folders 筛选器中的拼写。",
             "title_several_exclude": "{{count}} 个文件夹模式未匹配任何内容",
             "message_several_exclude": "此连接器同步的文件夹中没有与 {{values}} 匹配的，因此它们不会排除任何内容。请检查 Folders 筛选器中的拼写。"
+          }
+        }
+      },
+      "progress": {
+        "label": "状态",
+        "removing": "正在移除此连接器…",
+        "off": "已关闭。不会同步任何内容。",
+        "queued": "正在等待空闲的同步名额",
+        "notSyncedYet": "尚未同步",
+        "noSyncRecorded": "可搜索 · 历史记录将从下次同步开始",
+        "upToDate": "已是最新",
+        "upToDateAgo": "已是最新 · 同步于 {{time}}",
+        "withFailures": "{{base}} · {{n, number}} 项无法索引",
+        "lastFailed": "上次同步失败：{{reason}}",
+        "skipped": "上次同步已跳过：桌面应用未连接",
+        "stopped": "上次同步在完成前已停止",
+        "partial": "上次同步已完成，但未涵盖全部内容",
+        "stoppedAfterFailure": "上次同步已停止。再上一次同步失败：{{reason}}",
+        "approximate": "此次同步规模过大，无法准确统计每个项目，因此不显示数量。",
+        "viewRecords": "查看记录",
+        "run": {
+          "starting": "开始从 {{source}} 读取",
+          "people": "正在从 {{source}} 读取人员和群组",
+          "containers": "正在查找 {{source}} 中要读取的内容 · 目前位置数：{{containers, number}}",
+          "content": "正在从 {{source}} 读取 · 已找到 {{found, number}} 项 · {{changed, number}} 项新增或更改",
+          "finishing": "即将完成：正在移除 {{source}} 中已不存在的内容",
+          "units": "正在从 {{source}} 读取 · {{unitName}}：{{done, number}} / {{total, number}} · 已找到 {{found, number}} 项",
+          "ofTotal": "正在从 {{source}} 读取 · {{found, number}} / {{total, number}}",
+          "throttled": "已暂停：{{source}} 要求我们放慢速度 · 预计 {{time}} 恢复",
+          "stalled": "已有 {{n, number}} 分钟没有进展。来源可能速度较慢或无法访问。"
+        },
+        "indexing": {
+          "left": "正在处理以供搜索 · 剩余 {{n, number}} 项",
+          "leftWithEta": "正在处理以供搜索 · 剩余 {{n, number}} 项 · {{eta}}",
+          "inLine": "{{n, number}} 项正在等待处理以供搜索。目前没有项目正在索引。",
+          "inLineHelp": "索引任务由多个连接器共享，因此这些项目可能正在等待其他任务完成。"
+        },
+        "eta": {
+          "underMinute": "不到一分钟",
+          "minutes": "约 {{n, number}} 分钟",
+          "hours": "约 {{n, number}} 小时",
+          "longer": "数小时",
+          "unknown": "暂无估算"
+        },
+        "duration": {
+          "underMinute": "不到一分钟",
+          "minutes": "{{n, number}} 分钟"
+        },
+        "stage": {
+          "reading": "从 {{source}} 读取"
+        },
+        "count": {
+          "found": "已找到",
+          "changed": "新增或更改",
+          "unchanged": "未更改",
+          "removed": "已移除",
+          "filtered": "被筛选器排除",
+          "failed": "无法索引"
+        },
+        "units": {
+          "user": "人员",
+          "mailbox": "邮箱",
+          "drive": "驱动器",
+          "site": "站点",
+          "bucket": "存储桶",
+          "share": "共享",
+          "channel": "频道",
+          "space": "空间",
+          "project": "项目",
+          "repository": "仓库",
+          "table": "表",
+          "feed": "订阅源",
+          "page": "页面",
+          "container": "容器",
+          "folder": "文件夹",
+          "item": "条目"
+        },
+        "attention": {
+          "title": "需要处理"
+        },
+        "records": {
+          "title": "记录",
+          "viewAll": "查看全部记录",
+          "searchable": "可搜索",
+          "ofTotal": "共 {{total, number}} 条记录",
+          "indexing": "正在索引",
+          "notIndexed": "未索引",
+          "byType": "按类型",
+          "showDetails": "显示详情",
+          "hideDetails": "隐藏详情"
+        },
+        "actions": {
+          "syncNow": "立即同步",
+          "reindexFailed": "重新索引失败的记录（{{n, number}}）",
+          "manualIndex": "手动索引（{{n, number}}）"
+        },
+        "list": {
+          "showAll": "显示全部 {{n, number}} 项",
+          "showFewer": "收起"
+        },
+        "notIndexed": {
+          "title": "未索引（因设置或内容本身）"
+        },
+        "status": {
+          "FAILED": "无法索引",
+          "ENABLE_MULTIMODAL_MODELS": "需要能读取图片的 AI 模型",
+          "AUTO_INDEX_OFF": "仅手动索引",
+          "FILE_TYPE_NOT_SUPPORTED": "不支持的文件类型",
+          "EMPTY": "空",
+          "SKIPPED": "已跳过",
+          "PAUSED": "已暂停",
+          "PASSWORD_PROTECTED": "受密码保护"
+        },
+        "history": {
+          "title": "最近同步",
+          "full": "完整同步",
+          "quick": "同步",
+          "line": "{{kind}} · {{trigger}} · {{time}}",
+          "counts": "已找到 {{found, number}} 项 · {{changed, number}} 项新增或更改",
+          "removed": "已移除 {{removed, number}} 项"
+        },
+        "trigger": {
+          "manual": "手动启动",
+          "schedule": "按计划",
+          "enable": "连接器已开启",
+          "startup": "重启后",
+          "resume": "重启后恢复",
+          "follow_up": "在另一次同步运行期间请求",
+          "unknown": "已启动"
+        },
+        "error": {
+          "detail": "详情：{{detail}}",
+          "auth": {
+            "title": "{{source}} 拒绝了登录",
+            "action": "请在此连接器的设置中重新连接账户。如果仍然失败，可能需要管理员批准该应用或其权限。"
+          },
+          "permission": {
+            "title": "PipesHub 无法访问 {{source}} 的部分内容",
+            "action": "请为已连接的账户授予访问权限，使其能访问此连接器需要读取的内容，然后重新同步。"
+          },
+          "rate_limit": {
+            "title": "{{source}} 限制了我们的读取速度",
+            "action": "现在无需操作：下次同步会继续进行。如果这种情况经常发生，请降低同步频率。"
+          },
+          "network": {
+            "title": "无法连接到 {{source}}",
+            "action": "请检查运行 PipesHub 的环境能否访问 {{source}}，然后重新同步。"
+          },
+          "source_unavailable": {
+            "title": "{{source}} 自身出现了问题",
+            "action": "这通常是暂时的。请过几分钟后重新同步。"
+          },
+          "not_found": {
+            "title": "此连接器读取的某些内容在 {{source}} 中已不存在",
+            "action": "请检查连接器的设置：所选的文件夹、站点或项目可能已被移除或重命名。"
+          },
+          "config": {
+            "title": "连接器的设置需要处理",
+            "action": "请打开连接器的设置，检查地址和选项，然后重新同步。"
+          },
+          "incomplete": {
+            "title": "{{source}} 的部分内容无法读取",
+            "action": "其余内容均已同步。下次同步会重新尝试缺失的部分。"
+          },
+          "interrupted": {
+            "title": "PipesHub 在同步期间重启了",
+            "action": "同步会自动重新运行：在下一次计划时间运行；如果是完整同步，则会立即运行。"
+          },
+          "unknown": {
+            "title": "出了点问题",
+            "action": "请重新同步。如果仍然失败，请检查连接器的设置或联系管理员。"
           }
         }
       },
@@ -6518,7 +6719,9 @@
         "title": "搜索索引超出了向量数据库的内存",
         "message": "搜索索引需要约 {{needed}} GB 内存才能保持快速；向量数据库只有约 {{available}} GB，因此搜索会从磁盘读取，多个搜索同时运行时会更慢。",
         "messageHost": "搜索索引需要约 {{needed}} GB 内存才能保持快速；运行向量数据库的服务器总共只有约 {{available}} GB，因此搜索会从磁盘读取，多个搜索同时运行时会更慢。",
-        "guide": "向量数据库容量规划指南"
+        "guide": "向量数据库容量规划指南",
+        "layoutColdTitle": "部分搜索索引从磁盘读取",
+        "layoutColdMessage": "每次搜索读取的部分数据保存在磁盘上，因此搜索比应有的速度慢。容量规划指南说明了如何将其保留在内存中。"
       }
     },
     "tenants": {
@@ -7012,6 +7215,7 @@
       },
       "notForProduction": "不可用于生产环境",
       "unlimitedSeats": "不限",
+      "seatsInUse": "已使用 {{used}} / {{seats}}",
       "fields": {
         "type": "方案",
         "licensee": "授权给",
@@ -7023,7 +7227,6 @@
       },
       "on": "开启",
       "off": "关闭",
-      "notEnforced": "此版本暂不要求许可证密钥，因此权限同步保持开启。SAML 登录需要包含该功能的密钥。",
       "installTitle": "安装许可证密钥",
       "installDescription": "粘贴许可证密钥文件的内容，或上传该文件。当前使用的密钥显示在本页的状态中。",
       "keyLabel": "许可证密钥",
@@ -7092,7 +7295,12 @@
         "pastDue": "上次付款失败。请在“管理订阅”中更新银行卡以保留许可证。",
         "revoked": "此订阅已被撤销。这里的密钥在到期前仍可使用，之后在其宽限期内仍可使用。",
         "changeSeats": "更改席位",
-        "seatsChanged": "席位已更改。新密钥已安装。",
+        "seatsChanged": "席位已更改。",
+        "seatsGoDown": "将于 {{date}} 减少到 {{seats}} 位用户。在此之前，您已付费的席位保持不变。",
+        "seatsHint": "增加用户：立即收取剩余周期的差额。减少用户：从下次续订起生效，不退款，也不抵扣后续账单。",
+        "seatsHintCancelled": "此订阅将于 {{date}} 结束，因此没有可让较少用户数生效的续订。增加用户：立即收取剩余周期的差额。",
+        "seatsRenewalShort": "目前有 {{used}} 人占用席位，但自 {{date}} 起仅涵盖 {{seats}} 人。请在此之前移除用户或选择更大的数量。否则将无法添加新用户，付费功能也会在 14 天后停止。",
+        "seatsTooMany": "如需超过 {{max}} 名用户，请发送邮件至 {{email}}。",
         "manageSubscription": "管理订阅",
         "subscriptionLoadFailed": "无法读取订阅。这里的密钥仍可使用；请稍后重试。",
         "errors": {
@@ -7115,6 +7323,7 @@
           "seats_in_use": "已占用席位的人数超过该数量。请选择更大的数字，或先移除部分人员。",
           "payment_failed": "银行卡被拒，因此没有任何更改。请在“管理订阅”中更新银行卡。",
           "subscription_not_active": "订阅未处于有效状态。请先在“管理订阅”中处理。",
+          "subscription_cancelled": "此订阅已取消，因此没有可让较少用户数生效的续订。",
           "license_expired": "这里的密钥已到期。它会在下次每日刷新时被替换，或打开“管理订阅”。",
           "license_revoked": "此订阅已被撤销。",
           "rate_limited": "请求过多。请等待一分钟后重试。",
@@ -9387,6 +9596,9 @@
     "editedByYou": "由您编辑",
     "unknownOrigin": "这来自来源不明的内容。只有您能看到它，在您接受之前不会被使用。",
     "followedOutsideContent": "这是助手读取了组织外部的内容（例如网页或外部邮件）后提出的。接受之前，请确认这是您想要的。",
+    "targetChanged": "此项要更正的记忆在提出后已被更改。接受后，它将替换当前版本。",
+    "targetChangedTo": "此项要更正的记忆在提出后已被更改。接受后，它将替换当前版本：“{{content}}”。",
+    "targetDeleted": "此项要更正的记忆在提出后已被删除。接受后，它将作为一条新记忆保存。",
     "status": {
       "pending": "尚未审核",
       "proposed": "等待审核",
@@ -9423,7 +9635,8 @@
       "notReviewable": "这条记忆已审核过。",
       "policyInvalid": "请检查记忆设置。",
       "replaceUnknown": "此处无法替换该记忆。",
-      "forgetNotApproved": "这条记忆没有被忘记：无法确认你对该请求的批准。你可以在这里删除它。"
+      "forgetNotApproved": "这条记忆没有被忘记：无法确认你对该请求的批准。你可以在这里删除它。",
+      "changed": "此记忆在此期间已更改。请重新加载以查看当前版本。"
     },
     "notSaving": "持久化代理聊天关闭期间，代理不会保存新的记忆。你仍可以在此查看、编辑和删除已保存的内容。"
   },
@@ -10438,7 +10651,8 @@
         "notAttachment": "这些文件位于沙盒文件夹中供代码使用，不会附加到你的下一条消息。",
         "tooLarge": "太大：每个文件最多 100 MiB，每次上传 512 MiB，工作区 2 GiB。",
         "refusedPath": "这些文件不能放在那里：某些电脑无法使用的名称（如 CON 或以句点结尾的名称）、引擎的设置文件夹，或位于工作区之外的路径。",
-        "failed": "无法将文件添加到工作区。请重试。"
+        "failed": "无法将文件添加到工作区。请重试。",
+        "ownerChanging": "正在为作为新所有者的你准备此聊天的工作区；其中不会包含前一位所有者的文件。请等待几分钟，然后重试。如果一小时后仍然失败，请让贵组织负责运行 PipesHub 的人员检查。"
       },
       "engine": {
         "heading": "本聊天的编码引擎",
@@ -11717,8 +11931,9 @@
     "graceKeyWithoutSync": "您的许可证密钥将于 {{start}} 生效，但不包含从数据源复制访问权限。升级宽限期会让全公司连接器继续从数据源复制访问权限，直至 {{date}}。之后，即使密钥生效，它们也将仅限其创建者使用。不会删除任何内容。",
     "graceKeyEnded": "您的许可证密钥已于 {{ended}} 到期。升级宽限期会让全公司连接器继续从数据源复制访问权限，直至 {{date}}。之后如果没有新密钥，它们将仅限其创建者使用。不会删除任何内容。",
     "openLicensePage": "打开许可证设置",
-    "seatsOver": "您的安装有 {{used}} 名活跃用户；您的许可证涵盖 {{seats}} 名。在 {{date}} 之前仍可添加新用户。",
-    "seatsRefusing": "您的安装用户数已超出许可证范围。在您移除用户或安装支持更多用户的密钥之前，无法添加新用户。",
+    "seatsFull": "您的许可证的 {{seats}} 个席位已全部占用（含已邀请和已停用的用户）。如需添加其他人，请增加席位或移除用户。",
+    "seatsOver": "您的安装有 {{used}} 名用户（含已邀请和已停用的用户）；您的许可证涵盖 {{seats}} 名。现在无法添加新用户，付费功能将于 {{date}} 停止。",
+    "seatsRefusing": "您的安装用户数已超出许可证范围。在您移除用户（停用用户不会释放席位）或安装支持更多用户的密钥之前，无法添加新用户，付费功能也会停用。",
     "syncEndingKeyEnded": "您的许可证密钥已于 {{ended}} 到期。其宽限期会让全公司连接器继续从数据源复制访问权限，直至 {{date}}。之后如果没有新密钥，它们将仅限其创建者使用。不会删除任何内容。",
     "syncEndingKeyEnds": "您的许可证密钥将于 {{ended}} 到期。加上其宽限期，全公司连接器会继续从数据源复制访问权限，直至 {{date}}。之后如果没有新密钥，它们将仅限其创建者使用。不会删除任何内容。"
   },

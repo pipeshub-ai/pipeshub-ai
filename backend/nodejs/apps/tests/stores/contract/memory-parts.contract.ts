@@ -202,7 +202,7 @@ export function describeMemoryPartsContract(fx: MemoryPartsFixture): void {
           await sync(w, s);
           const keys = await keysOf(w, s);
           const before = await registry.byContentKeys(w.org, keys);
-          expect(await repo.transferOwners(w.org, [s], w.user, heir)).to.equal(1);
+          expect(await repo.transferOwners(w.org, [s], w.user, heir)).to.deep.equal([s]);
           await sync(w, s);
           expect(await keysOf(w, s)).to.deep.equal(keys);
           // A regenerate after the hand-over: the new words are still the first owner's run, not the heir's.
@@ -301,7 +301,7 @@ export function describeMemoryPartsContract(fx: MemoryPartsFixture): void {
         const s = await open(w);
         await sync(w, s);
         const keys = await keysOf(w, s);
-        expect(await repo.transferOwners(w.org, [s], w.user, heir)).to.equal(1);
+        expect(await repo.transferOwners(w.org, [s], w.user, heir)).to.deep.equal([s]);
         // The person's erasure took their rows; nothing else remembers who wrote turns that name no author.
         await registry.eraseAuthor(w.org, w.user);
         expect(await registry.counts(w.org)).to.deep.equal({ parts: 0, holders: 0 });
