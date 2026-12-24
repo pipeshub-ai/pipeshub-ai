@@ -2095,6 +2095,8 @@
       "keysHintTick": "↑ ↓ to move · Enter to pick · Alt+Enter to tick · → to open a source · Esc to close",
       "tooManySources": "A message can name up to {{max}} sources. Remove some and send again.",
       "projectFiles": "Project files",
+      "internalSearchOff": "Internal search is off, so the sources you picked won't be searched.",
+      "internalSearchTurnOn": "Turn on internal search",
       "notInProject": "Not in this project, so not sent: {{names}}",
       "projectSourcesFailed": "Some project sources couldn't be loaded.",
       "someSourcesNotSearched": "Some sources weren't searched. Open a source to search inside it."
@@ -2133,6 +2135,8 @@
       "description": "Check the link, or ask the person who shared it with you.",
       "back": "Back to chats"
     },
+    "loadOlderMessages": "Load older messages",
+    "loadOlderMessagesFailed": "Couldn't load older messages. Try again.",
     "latestMessages": "Latest messages",
     "questionRail": "Questions in this chat",
     "sendFeedback": "Send feedback",

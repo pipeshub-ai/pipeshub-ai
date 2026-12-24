@@ -2088,6 +2088,8 @@
       "keysHintTick": "↑ ↓ 이동 · Enter 선택 · Alt+Enter 체크 · → 소스 열기 · Esc 닫기",
       "tooManySources": "메시지 하나에 소스를 최대 {{max}}개까지 지정할 수 있습니다. 일부를 제거하고 다시 보내세요.",
       "projectFiles": "프로젝트 파일",
+      "internalSearchOff": "내부 검색이 꺼져 있어 선택한 소스를 검색하지 않습니다.",
+      "internalSearchTurnOn": "내부 검색 켜기",
       "notInProject": "이 프로젝트에 없으므로 보내지 않음: {{names}}",
       "projectSourcesFailed": "일부 프로젝트 소스를 불러오지 못했습니다.",
       "someSourcesNotSearched": "일부 소스는 검색되지 않았습니다. 소스 안에서 검색하려면 해당 소스를 여세요."
@@ -2126,6 +2128,8 @@
       "description": "링크를 확인하거나 공유한 사람에게 문의하세요.",
       "back": "채팅으로 돌아가기"
     },
+    "loadOlderMessages": "이전 메시지 불러오기",
+    "loadOlderMessagesFailed": "이전 메시지를 불러오지 못했습니다. 다시 시도해 주세요.",
     "latestMessages": "최신 메시지",
     "questionRail": "이 채팅의 질문",
     "sendFeedback": "피드백 보내기",

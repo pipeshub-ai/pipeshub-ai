@@ -559,6 +559,28 @@ describe('Chat page — new chat', () => {
     expect(useChatStore.getState().collectionMetaCache.q3).toMatchObject({ name: 'Q3 Report', nodeType: 'record' });
   });
 
+  it('asks a question from a project page of the sources left on there, before the project has loaded here', async () => {
+    // The project page opens only with Projects on; with it off this page is a plain chat, whatever the address says.
+    useFeatureFlagsStore.setState({ flags: { ENABLE_PROJECTS: true } } as never);
+    usePendingChatStore.getState().setPending({
+      message: 'what changed?',
+      projectPick: { knowledge: { apps: ['app-1'], kb: [] }, tools: null },
+      pageContext: {},
+      referrerPage: '/projects',
+    });
+    // What the request would read at the moment the question is sent.
+    const atSend: unknown[] = [];
+    append.mockImplementationOnce(() => {
+      const s = useChatStore.getState();
+      atSend.push([s.projectScope, s.projectKnowledgeScope, s.projectKnowledgeScopeRestoredFor, s.slots[s.activeSlotId!]?.projectId]);
+    });
+
+    renderPage('projectId=p1');
+
+    await waitFor(() => expect(append).toHaveBeenCalledTimes(1));
+    expect(atSend).toEqual([[null, { apps: ['app-1'], kb: [] }, 'p1', 'p1']]);
+  });
+
   it('opens scoped to the rows handed over from All Records, replacing the selection and sending nothing', async () => {
     useChatStore.getState().setFilters({ apps: ['jira-1'], kb: [] });
     usePendingChatStore.getState().setPending({
@@ -2175,6 +2197,36 @@ describe('Chat page — a project chat opens in its project', () => {
     // The project's detail is read once: the view that follows uses the same read.
     expect(getProject).toHaveBeenCalledTimes(1);
     expect(routerReplace).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps every source off when an older latest question only names one, on a load and on coming back', async () => {
+    const named = { apps: [{ id: 'kb-1', name: 'Specs', nodeType: 'app', connector: 'KB', mentioned: true }], kb: [] };
+    fetchConversation.mockResolvedValue(
+      chatIn(
+        'p-1',
+        conversationDetail({
+          messages: [
+            apiMessage({ _id: 'u1', content: 'What changed?', appliedFilters: { apps: [], kb: [] } }),
+            apiMessage({ _id: 'b1', messageType: 'bot_response', content: 'One policy.' }),
+            apiMessage({ _id: 'u2', content: 'And in @Specs?', appliedFilters: named }),
+            apiMessage({ _id: 'b2', messageType: 'bot_response', content: 'Two policies.' }),
+          ],
+        }),
+      ),
+    );
+    getProject.mockResolvedValue(PROJECT);
+    const allOff = { apps: [], kb: [] };
+
+    const { rerender } = openAt('projectId=p-1&conversationId=conv-1');
+    await screen.findByText('Two policies.');
+    await waitFor(() => expect(useChatStore.getState().projectKnowledgeScope).toEqual(allOff));
+
+    follow(rerender, '/chat/?projectId=p-1');
+    await waitFor(() => expect(screen.queryByText('Two policies.')).toBeNull());
+    act(() => useChatStore.getState().setProjectKnowledgeScope(null));
+    follow(rerender, '/chat/?projectId=p-1&conversationId=conv-1');
+    await screen.findByText('Two policies.');
+    await waitFor(() => expect(useChatStore.getState().projectKnowledgeScope).toEqual(allOff));
   });
 
   it('stays in the plain view for someone the project refuses, showing nothing of it', async () => {
