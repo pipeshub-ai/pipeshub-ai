@@ -2904,13 +2904,13 @@
           "included": "Incluso",
           "notIncluded": "Non incluso",
           "communityHas": {
-            "permissionSync": "Limitato al creatore di ogni connettore dopo un periodo di tolleranza di 21 giorni, quando le chiavi di licenza diventano obbligatorie",
+            "permissionSync": "Limitato al creatore di ogni connettore",
             "samlSso": "Password, codice monouso via email, Google e Microsoft",
             "scim": "Gestione manuale degli utenti",
             "collaborativeChat": "Condivisione di una chat in sola lettura",
             "groups": "Team",
             "oidc": "Google e Microsoft",
-            "personalConnectors": "Fino a 5 persone per app dopo un periodo di tolleranza di 21 giorni, quando le chiavi di licenza diventano obbligatorie"
+            "personalConnectors": "Fino a 5 persone per app"
           }
         },
         "faq": {
@@ -4618,6 +4618,8 @@
         "confirming": "Disattivazione..."
       },
       "disabledSearchNotice": "I record di questo connettore restano ricercabili, con gli accessi che avevano quando l'hai disattivato. Le modifiche alla condivisione in {{source}} non raggiungeranno PipesHub finché non lo riattivi. Per rimuovere i record, elimina il connettore.",
+      "disabledHiddenNotice": "I record di questo connettore saranno nascosti da ricerca, chat, Knowledge Hub e API finché non lo riattivi. Non viene eliminato nulla.",
+      "disabledForSaveHiddenNotice": "I record di questo connettore restano ricercabili per 30 minuti mentre salvi. Se dopo è ancora disattivato, vengono nascosti da ricerca, chat, Knowledge Hub e API finché non lo riattivi. Non viene eliminato nulla.",
       "fullSync": {
         "disabledTooltip": "Interrompi la sincronizzazione in corso prima di avviare una sincronizzazione completa"
       },
@@ -4871,7 +4873,22 @@
         "syncInterval": "Intervallo di sincronizzazione",
         "syncIntervalHelper": "Imposta la frequenza di aggiornamento dei dati di {{name}}",
         "removeInstance": "Rimuovi istanza del connettore",
-        "removeInstanceDescription": "Rimuovi definitivamente questa istanza del connettore e interrompi la sincronizzazione dei suoi dati. L'operazione non può essere annullata."
+        "removeInstanceDescription": "Rimuovi definitivamente questa istanza del connettore e interrompi la sincronizzazione dei suoi dati. L'operazione non può essere annullata.",
+        "recordsWhenOff": {
+          "title": "Quando questo connettore è disattivato",
+          "label": "Cosa succede ai record di questo connettore mentre è disattivato",
+          "intro": "Scegli cosa si può ancora trovare da questo connettore mentre è disattivato.",
+          "keep": {
+            "label": "Mantieni i record ricercabili",
+            "description": "I record restano in ricerca, chat e Knowledge Hub con l'accesso che avevano quando il connettore è stato disattivato. Le modifiche alla condivisione in {{source}} non raggiungono PipesHub finché non lo riattivi."
+          },
+          "hide": {
+            "label": "Nascondi i record",
+            "description": "Disattivando il connettore, i suoi record vengono nascosti subito. Se {{source}} smette di accettare l'accesso del connettore, i record restano ricercabili per 24 ore, poi vengono nascosti finché qualcuno non accede di nuovo. Disattivarlo solo per salvare modifiche alla configurazione li nasconde solo dopo 30 minuti. Non viene eliminato nulla e, riattivandolo, tornano visibili."
+          },
+          "adminOnly": "Solo un amministratore può modificarlo per un connettore del team.",
+          "saveError": "Impossibile salvare questa impostazione. Riprova."
+        }
       },
       "instanceCard": {
         "recordsSelected": "Record selezionati",
@@ -7164,7 +7181,6 @@
       },
       "on": "Attiva",
       "off": "Disattivata",
-      "notEnforced": "Questa versione non richiede ancora una chiave di licenza, quindi la sincronizzazione dei permessi resta attiva. L'accesso SAML richiede una chiave che lo includa.",
       "installTitle": "Installa una chiave di licenza",
       "installDescription": "Incolla il contenuto del file della chiave di licenza oppure carica il file. Lo stato in questa pagina mostra quale chiave è in uso.",
       "keyLabel": "Chiave di licenza",
@@ -7233,7 +7249,9 @@
         "pastDue": "L'ultimo pagamento non è riuscito. Aggiorna la carta in Gestisci abbonamento per mantenere la licenza.",
         "revoked": "Questo abbonamento è stato revocato. La chiave qui continua a funzionare fino alla scadenza, poi per il suo periodo di tolleranza.",
         "changeSeats": "Modifica postazioni",
-        "seatsChanged": "Postazioni modificate. La nuova chiave è installata.",
+        "seatsChanged": "Postazioni modificate.",
+        "seatsGoDown": "Dal {{date}} il numero di utenti scenderà a {{seats}}. Fino ad allora mantieni le postazioni già pagate.",
+        "seatsHint": "Più utenti: la differenza per il resto del periodo viene addebitata subito. Meno utenti: vale dal prossimo rinnovo, senza accredito.",
         "manageSubscription": "Gestisci abbonamento",
         "subscriptionLoadFailed": "Impossibile leggere l'abbonamento. La chiave qui continua a funzionare; riprova più tardi.",
         "errors": {
@@ -10705,7 +10723,8 @@
         "notAttachment": "Questi file sono nella cartella della sandbox per l'uso da parte del codice. Non sono allegati al prossimo messaggio.",
         "tooLarge": "Troppo grande: fino a 100 MiB per file, 512 MiB per caricamento e 2 GiB nell'area di lavoro.",
         "refusedPath": "Questi file non possono andare lì: un nome che alcuni computer non possono usare (come CON o uno che termina con un punto), la cartella delle impostazioni di un motore o un percorso che esce dall'area di lavoro.",
-        "failed": "Impossibile aggiungere i file all'area di lavoro. Riprova."
+        "failed": "Impossibile aggiungere i file all'area di lavoro. Riprova.",
+        "ownerChanging": "L'area di lavoro di questa chat è in preparazione per te come nuovo proprietario; i file del proprietario precedente non saranno presenti. Attendi qualche minuto, poi riprova. Se dopo un'ora non funziona ancora, chiedi a chi gestisce PipesHub per la tua organizzazione di controllare."
       },
       "engine": {
         "heading": "Motore di programmazione per questa chat",
@@ -12044,8 +12063,8 @@
     "graceKeyWithoutSync": "La tua chiave di licenza inizia il {{start}}, ma non include la copia degli accessi dalle fonti. Il periodo di tolleranza dell'aggiornamento mantiene la copia degli accessi dalle fonti per i connettori aziendali fino al {{date}}. Dopo, saranno limitati alle persone che li hanno creati, anche dopo l'inizio della chiave. Non viene eliminato nulla.",
     "graceKeyEnded": "La tua chiave di licenza è scaduta il {{ended}}. Il periodo di tolleranza dell'aggiornamento mantiene la copia degli accessi dalle fonti per i connettori aziendali fino al {{date}}. Dopo, senza una nuova chiave, saranno limitati alle persone che li hanno creati. Non viene eliminato nulla.",
     "openLicensePage": "Apri le impostazioni della licenza",
-    "seatsOver": "La tua installazione ha {{used}} utenti attivi; la licenza ne copre {{seats}}. È possibile aggiungere nuovi utenti fino al {{date}}.",
-    "seatsRefusing": "La tua installazione supera gli utenti previsti dalla licenza. Non è possibile aggiungere nuovi utenti finché non ne rimuovi alcuni o installi una chiave con più utenti.",
+    "seatsOver": "La tua installazione ha {{used}} utenti attivi; la licenza ne copre {{seats}}. Dal {{date}} non sarà possibile aggiungere nuovi utenti e le funzionalità a pagamento smetteranno di funzionare.",
+    "seatsRefusing": "La tua installazione supera gli utenti previsti dalla licenza. Non è possibile aggiungere nuovi utenti e le funzionalità a pagamento sono disattivate finché non rimuovi alcuni utenti o installi una chiave con più utenti.",
     "syncEndingKeyEnded": "La tua chiave di licenza è scaduta il {{ended}}. Il periodo di tolleranza consente ai connettori a livello aziendale di continuare a copiare gli accessi dalle rispettive fonti fino al {{date}}. Dopo tale data, senza una nuova chiave, saranno limitati alle persone che li hanno creati. Nulla viene eliminato.",
     "syncEndingKeyEnds": "La tua chiave di licenza scade il {{ended}}. Con il periodo di tolleranza, i connettori a livello aziendale continuano a copiare gli accessi dalle rispettive fonti fino al {{date}}. Dopo tale data, senza una nuova chiave, saranno limitati alle persone che li hanno creati. Nulla viene eliminato."
   },

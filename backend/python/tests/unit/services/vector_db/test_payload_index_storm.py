@@ -18,6 +18,14 @@ from tests.unit.services.vector_db.test_payload_index_reads import (
     _Store,
 )
 
+
+@pytest.fixture(autouse=True)
+def _scope_fields_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Written for the membership arrays and the base index set alone; scope fields (on by default) add a scope write per sync and their
+    # own indexes, covered in tests/permissions and test_scope_fields_*.
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", False)
+
+
 WRITERS = 200
 
 
