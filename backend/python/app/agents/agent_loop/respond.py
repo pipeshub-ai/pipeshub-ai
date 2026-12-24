@@ -403,7 +403,7 @@ class AnswerFinalizer:
 
                 # The files this run made come with its question; no later run collects them.
                 answer = _append_task_markers(answer, await await_and_collect_results(self._context.conversation_id))
-            waiting_response: dict[str, Any] = {"answer": answer, "status": "waiting_input"}
+            waiting_response: dict[str, Any] = {"answer": answer, "citations": [], "status": "waiting_input"}
             waiting_response.update(_tool_names_from_state(state))
             waiting_response.update(self._sources_read())
             self._attach_parts(waiting_response, final_text=answer)
@@ -422,6 +422,7 @@ class AnswerFinalizer:
             answer_text = _EMPTY_ANSWER_FALLBACK
             fallback_response = {
                 "answer": answer_text,
+                "citations": [],
                 "confidence": "Low",
                 "answerMatchType": "Fallback Response",
             }
