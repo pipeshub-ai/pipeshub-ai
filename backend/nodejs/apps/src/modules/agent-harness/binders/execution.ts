@@ -39,15 +39,14 @@ import { WorkspaceService } from '../application/workspace-service';
 import { profileExecutor, runSpecResolver } from '../domain/run-spec';
 import { EngineProfileCeilings } from '../ports/engine-profiles';
 import type { ExecutionStore } from '../ports/execution-store';
-import {
-  AGENT_HARNESS_MEMORY_SETTINGS,
-  MemoryEraser,
-  MemorySettings,
-  MemoryStore,
-} from '../ports/memory-store';
-import { PERSONAL_MEMORY } from '../domain/memory';
+import { MemoryEraser, MemoryStore } from '../ports/memory-store';
 import { Logger } from '../../../libs/services/logger.service';
-import { boundOrNull, HarnessBinder, HarnessBindingContext } from './context';
+import {
+  boundOrNull,
+  HarnessBinder,
+  HarnessBindingContext,
+  memorySettingsOf,
+} from './context';
 import { harnessLogMeta } from '../application/harness-log';
 import { AGENT_HARNESS_CHILD_PINNING } from './control-plane-pin';
 import type { ChildPinning } from '../application/admission/child-pinning';
@@ -321,10 +320,7 @@ function bindMemories(
     ) ?? ((options) => new MemoryService(options));
   const memories = make({
     store: container.get<MemoryStore>(AGENT_HARNESS_MEMORY_STORE),
-    settings: boundOrNull<MemorySettings>(
-      container,
-      AGENT_HARNESS_MEMORY_SETTINGS,
-    ) ?? { read: () => Promise.resolve(PERSONAL_MEMORY) },
+    settings: memorySettingsOf(container),
     access: container.get<SharedCitationService>(
       AGENT_HARNESS_SHARED_CITATIONS,
     ),

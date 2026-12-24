@@ -40,7 +40,7 @@ SCOPE = ("scopeStamp", "pathIds", "aclScope", "scopeFieldsVersion", "scopeGenera
 
 @pytest.fixture(autouse=True)
 def _scope_fields_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("ACL_SCOPE_FIELDS", "on")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", True)
 
 
 async def seed(backend):

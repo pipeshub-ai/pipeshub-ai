@@ -31,7 +31,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import Connectors
-from app.models.entities import resolve_weburl
+from app.models.entities import learn_app_types, shown_web_url
 from app.modules.record_rows.ext import RecordRowsExt, RowsExtras
 from app.services.graph_db.common.record_visibility import is_searchable_record
 from app.utils.store_deadline import store_deadline
@@ -118,7 +118,7 @@ GROUP_KEYS: dict[str, Any] = {
 #: column, filter, group or sort reads.
 ROW_FIELDS = frozenset({
     "_key", "id", "virtualRecordId", "connectorId", "indexingStatus", "hasIndexedCopy",
-    *(f for fields, _ in _SCALARS.values() for f in fields), "webUrl", "hideWeburl",
+    *(f for fields, _ in _SCALARS.values() for f in fields), "webUrl", "hideWeburl", "connectorName",
 })
 _SHARED_FILTERS = frozenset({"apps", "kb", "recordTypes", "mimeTypes", "updatedAfterMs", "updatedBeforeMs"})
 _TOP_KEYS = frozenset({"columns", "filters", "groupBy", "distinct", "sort", "limit", "cursor"})
@@ -466,6 +466,8 @@ async def _compute_rows(
 
     names = await _connector_names(graph, org_id, [d for _, d in page_docs]) if "connector" in req.columns else {}
     frontend = await _frontend(config_service) if "webUrl" in req.columns and page_docs else None
+    if "webUrl" in req.columns:
+        await learn_app_types(graph, [d.get("connectorId") for _, d in page_docs])  # the link rule reads the record's app
     page = [_row(d, req, names, frontend, ext_values.get(_rid(d), {})) for _, d in page_docs]
     return _answer(req, page, admitted, pre.columns_unavailable, next_cursor, groups, groups_truncated=truncated)
 
@@ -517,7 +519,8 @@ def _row(doc: Mapping[str, Any], req: RowsRequest, names: Mapping[str, str], fro
             cid = _text(doc.get("connectorId"))
             row[column] = None if cid is None else {"id": cid, "name": names.get(cid)}
         elif column == "webUrl":
-            row[column] = None if doc.get("hideWeburl") else resolve_weburl(_text(doc.get("webUrl")), frontend)
+            row[column] = shown_web_url(doc.get("webUrl"), doc.get("hideWeburl"), doc.get("connectorName"), _rid(doc), frontend,
+                                        connector_id=doc.get("connectorId"))
         elif column in _SCALARS:
             row[column] = _SCALARS[column][1](doc)
         else:

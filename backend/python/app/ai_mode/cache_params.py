@@ -12,6 +12,9 @@
 - **llama.cpp's slot and cache fields:** ``id_slot`` from the slot lease, so the server never picks a slot by prompt
   similarity, and ``cache_prompt``.
 - **The output limit**, lowered to the call's budget, never raised.
+
+``cache_scope_line`` is the same kind of salt for a cloud provider's prompt cache (``app/agents/agent_loop/prompt_cache``),
+keyed to the person a request is for.
 """
 
 from __future__ import annotations
@@ -54,7 +57,25 @@ def random_salt() -> str:
 
 
 def stable_salt(org_id: str, conversation_id: str, asker_id: str) -> str:
-    fields = ("chat-v1", org_id, conversation_id, asker_id)
+    return _keyed_salt("chat-v1", org_id, conversation_id, asker_id)
+
+
+def cache_scope_line(org_id: str, principal_id: str) -> str:
+    """The line that opens a request's system prompt for a provider's prompt cache: keyed to one person of one org
+    (or to the org alone for a prompt with no person, such as indexing), so no other's request starts with the same
+    bytes and none can be served from this one's cache entry. Raises ``SaltSecretMissing`` without the deployment
+    secret."""
+    return f"<cache-scope id={_keyed_salt('provider-cache-v1', org_id, principal_id)}/>\n"
+
+
+def random_cache_scope_line() -> str:
+    """A ``cache_scope_line`` keyed to nothing: for a request whose scope line cannot be derived (no usable deployment
+    secret). No other request starts with the same bytes, so a provider that caches prefixes on its own serves it to
+    no one else; the call still runs, uncached."""
+    return f"<cache-scope id={random_salt()}/>\n"
+
+
+def _keyed_salt(*fields: str) -> str:
     message = "|".join(f"{len(f)}:{f}" for f in fields).encode()
     return hmac.new(_salt_key(), message, hashlib.sha256).hexdigest()[:SALT_HEX_CHARS]
 

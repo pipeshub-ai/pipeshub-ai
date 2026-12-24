@@ -2,6 +2,7 @@
 
 import asyncio
 import gc
+import ssl
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -95,6 +96,12 @@ class TestCreateClient:
     async def test_tls_pool_opens_ssl_connections(self) -> None:
         client = StandaloneRedisProvider(_config(tls=True)).create_client()
         assert isinstance(client.connection_pool.make_connection(), SSLConnection)
+        await client.aclose()
+
+    async def test_tls_connection_refuses_anything_below_tls_1_2(self) -> None:
+        client = StandaloneRedisProvider(_config(tls=True)).create_client()
+        connection = client.connection_pool.make_connection()
+        assert connection.ssl_context.min_version == ssl.TLSVersion.TLSv1_2
         await client.aclose()
 
     def test_blocking_pool_waits_as_long_as_asked(self, mock_redis_cls) -> None:
