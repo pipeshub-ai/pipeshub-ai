@@ -40694,7 +40694,8 @@ paths:
           This works only when both the saved policy and the new one have one step. Otherwise
           the save is refused with `400 HTTP_BAD_REQUEST` and nothing changes, so a saved policy
           of more than one step that names `samlSso` can be changed only once SAML is no
-          longer held back: a license key that covers SSO is entered, or users are removed
+          longer held back: a license key that covers SSO is in force, and the number of
+          users is within its seats
 
         The two rules that compare steps with each other (unique `order`, a method in only one
         step) are not expressed in the request schema below; the API refuses a request that
