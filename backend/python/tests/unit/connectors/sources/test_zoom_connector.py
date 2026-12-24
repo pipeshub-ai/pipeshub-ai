@@ -2407,6 +2407,47 @@ class TestOutsideParticipantsGoThroughTheAccountCheck:
         await accounts.ensure_loaded()
         assert accounts.holds("guest@example.org", "zu-guest-2") and not accounts.holds("guest@example.org", "zu-guest-1")
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("order", ["present_first", "past_first"])
+    async def test_a_past_meeting_read_after_a_later_one_does_not_hand_the_address_back(self, order: str) -> None:
+        """Past meetings of many hosts are read in no set order. The report names a participant's account as it was at
+        the meeting, so the account seen at the later meeting keeps the address: the earlier one's meeting is not
+        granted to the address, the later one's is, in either order."""
+        import logging
+
+        from app.connectors.core.base.data_processor.source_accounts import (
+            SourceAccounts,
+        )
+        from tests.support.in_memory_config import InMemoryConfigService
+
+        connector = _make_connector()
+        dep = connector.data_entities_processor
+        dep.get_app_user_links = AsyncMock(return_value=[])
+        dep.remove_user_access_to_connector = AsyncMock(return_value=1)
+        accounts = SourceAccounts(dep, "zoom-conn-1", InMemoryConfigService(), logging.getLogger("t"))
+        dep.source_accounts = MagicMock(return_value=accounts)
+        listing = SourceUserListing(includes_inactive=False)
+        listing.add_row("host@example.com", "zu-host")
+        listing.finish()
+        connector._user_listing = listing
+        connector._user_emails = {"zu-host": "host@example.com"}
+
+        async def meeting(participant_id: str, joined: str) -> None:
+            connector._list_meeting_participants = AsyncMock(  # type: ignore[method-assign]
+                return_value=[ZoomParticipant(user_email="guest@example.org", participant_user_id=participant_id,
+                                              join_time=joined)])
+            await connector._build_meeting_permissions(
+                meeting_detail=None, encoded_uuid="u", host_email="host@example.com", host_user_id="zu-host")
+
+        past, present = ("zu-guest-old", "2026-03-01T10:00:00Z"), ("zu-guest-new", "2026-06-01T10:00:00Z")
+        for participant_id, joined in ((present, past) if order == "present_first" else (past, present)):
+            await meeting(participant_id, joined)
+
+        dep.remove_user_access_to_connector.assert_awaited_once()
+        await accounts.ensure_loaded()
+        assert accounts.holds("guest@example.org", "zu-guest-new")
+        assert not accounts.holds("guest@example.org", "zu-guest-old")
+
 
 class TestMeetingHostIsOwner:
     """The host becomes the meeting's owner, so record_people writes OWNED_BY to them."""

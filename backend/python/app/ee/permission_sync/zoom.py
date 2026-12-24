@@ -13,6 +13,7 @@ The grant on each Zoom user's own record group (``ZoomConnector._build_record_gr
 from Zoom: it says whose meetings the group holds, so it stays in the free connector.
 """
 
+from datetime import datetime, timezone
 from typing import Optional
 
 from app.connectors.sources.zoom.models import (
@@ -22,6 +23,18 @@ from app.connectors.sources.zoom.models import (
 )
 from app.models.permission import EntityType, Permission, PermissionType
 from app.utils.error_class import error_text
+
+
+def _epoch_ms(value: str) -> int:
+    """A report time (ISO 8601) in epoch ms. shortcut: a time that cannot be read counts as the earliest, so that
+    participant never takes an address from an account shown with it at a known time; upgrade if Zoom drops join_time."""
+    try:
+        moment = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except (AttributeError, ValueError):
+        return 0
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return int(moment.timestamp() * 1000)
 
 
 class ZoomPermissionsMixin:
@@ -83,9 +96,11 @@ class ZoomPermissionsMixin:
             participants_read = False
             self.logger.warning("Zoom: failed to fetch participants: %s", error_text(exc))
         # A signed-in participant from another Zoom account is never listed; its participant_user_id names its account,
-        # so its address passing to another account is caught before these grants are written.
+        # so its address passing to another account is caught before these grants are written. The report names the
+        # account as it was at the meeting, so the join time goes with it: past meetings are read in no set order, and
+        # one held before the address passed on must not take it back from the account that holds it now.
         listed = set(self._user_emails.values())
-        outsiders = [(p.user_email.strip().lower(), p.participant_user_id) for p in participants
+        outsiders = [(p.user_email.strip().lower(), p.participant_user_id, _epoch_ms(p.join_time)) for p in participants
                      if p.participant_user_id and directory_whole and p.user_email.strip()
                      and p.user_email.strip().lower() not in listed]
         if outsiders and not await self.data_entities_processor.source_accounts(self.connector_id).before_grants(outsiders):

@@ -3760,6 +3760,8 @@
   "tests/integration/graph_db/postgres/test_worldgen_pg.py::test_the_spec_names_one_org": 0.01,
   "tests/integration/graph_db/postgres/test_zendesk_end_user_fields_pg.py::test_a_refreshed_ticket_holds_nothing_zendesk_hides_from_its_requester[member_agent]": 0.34,
   "tests/integration/graph_db/postgres/test_zendesk_end_user_fields_pg.py::test_a_refreshed_ticket_holds_nothing_zendesk_hides_from_its_requester[outside_agent_person_node]": 0.79,
-  "tests/integration/graph_db/postgres/test_zendesk_end_user_fields_pg.py::test_the_requester_finds_their_ticket_at_the_app_root_and_never_the_folder_name": 0.83
+  "tests/integration/graph_db/postgres/test_zendesk_end_user_fields_pg.py::test_the_requester_finds_their_ticket_at_the_app_root_and_never_the_folder_name": 0.83,
+  "tests/integration/graph_db/postgres/test_outside_account_read_order.py::test_the_account_seen_later_keeps_the_address_in_either_order[present_first]": 7.8,
+  "tests/integration/graph_db/postgres/test_outside_account_read_order.py::test_the_account_seen_later_keeps_the_address_in_either_order[past_first]": 2.13
  }
 }

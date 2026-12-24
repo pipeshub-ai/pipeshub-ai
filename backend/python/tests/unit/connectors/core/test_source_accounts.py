@@ -1819,3 +1819,51 @@ async def test_a_withdrawn_account_listed_again_under_its_id_is_admitted(world, 
     assert ("remove", "bob@x.com") not in directory.calls
     assert accounts.admits("bob@x.com", None)
     assert directory.links[node] == "3"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("order", ["present_first", "past_first"])
+async def test_an_account_seen_with_the_address_earlier_never_takes_it_from_the_one_seen_later(world, order) -> None:
+    """A source that names accounts as they were at a past time (a meeting report) passes that time with each pair.
+    Read in either order, the account seen with the address later holds it: the earlier one's grants are refused,
+    the later one's pass, and the earlier one is noted as retired, also for the next run."""
+    directory, accounts, config = world
+    past, present = ("guest@else.com", "ext-old", 1_000), ("guest@else.com", "ext-new", 2_000)
+    first, second = (present, past) if order == "present_first" else (past, present)
+    assert await accounts.before_grants([first])
+    assert await accounts.before_grants([second])
+    assert directory.calls == [("remove", "guest@else.com")]     # the address was read with two accounts: once
+    await accounts.ensure_loaded()
+    assert accounts.holds("guest@else.com", "ext-new") and not accounts.holds("guest@else.com", "ext-old")
+    assert _saved(config)["retired"] == {"guest@else.com": ["ext-old"]}
+    directory.calls.clear()
+
+    restarted = SourceAccounts(directory.processor, CONNECTOR, config, logging.getLogger("t"))
+    for pair in (past, present, ("guest@else.com", "ext-new", 3_000)):
+        assert await restarted.before_grants([pair])
+    await restarted.ensure_loaded()
+    assert directory.calls == []
+    assert restarted.holds("guest@else.com", "ext-new") and not restarted.holds("guest@else.com", "ext-old")
+
+
+@pytest.mark.asyncio
+async def test_a_past_account_read_after_the_present_one_in_the_same_page_is_refused(world) -> None:
+    directory, accounts, _ = world
+    assert await accounts.before_grants([("guest@else.com", "ext-new", 2_000), ("guest@else.com", "ext-old", 1_000)])
+    await accounts.ensure_loaded()
+    assert accounts.holds("guest@else.com", "ext-new") and not accounts.holds("guest@else.com", "ext-old")
+
+
+@pytest.mark.asyncio
+async def test_a_time_does_not_reach_another_address_or_another_connector(world) -> None:
+    """The time kept for one address is no reason to refuse an account at another address, nor at the same address on
+    another connector, whose state is its own."""
+    directory, accounts, config = world
+    assert await accounts.before_grants([("guest@else.com", "ext-new", 2_000)])
+    assert await accounts.before_grants([("other@else.com", "ext-old", 1_000)])
+    other = SourceAccounts(directory.processor, "c2", config, logging.getLogger("t"))
+    assert await other.before_grants([("guest@else.com", "ext-old", 1_000)])
+    await accounts.ensure_loaded()
+    await other.ensure_loaded()
+    assert accounts.holds("other@else.com", "ext-old") and other.holds("guest@else.com", "ext-old")
+    assert directory.calls == []

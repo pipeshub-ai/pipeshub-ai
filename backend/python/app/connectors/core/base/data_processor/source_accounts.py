@@ -269,6 +269,9 @@ class SourceAccounts:
         # address -> the accounts that lost it to a new one; only a listing that shows one with it again takes it back
         self._retired: dict[int, dict[str, list[str]]] = {}
         self._other: dict[int, dict[str, dict[str, str]]] = {}   # re-used address -> {holding account: other id}
+        # address -> {account: epoch ms}: when a source that names accounts as they were (``before_grants`` times) first
+        # showed the account with the address, so one shown with it earlier never takes it back.
+        self._seen: dict[int, dict[str, dict[str, int]]] = {}
         self._legacy: dict[str, str] = {}     # re-used addresses an earlier version saved in one value
         self._stored: dict[int, dict | None] = {}     # each bucket's value as read, for the compare-and-set
         self._deleted: dict[int, dict[str, str]] = {}  # deleted-account evidence no listing has reconciled yet
@@ -319,6 +322,7 @@ class SourceAccounts:
             self._retired[bucket] = _lower(stored.get("retired"))
             # Copied: ``note_other_ids`` changes them in place, and ``_stored`` must stay as read for the compare-and-set.
             self._other[bucket] = {e: dict(ids) for e, ids in _lower(stored.get("other")).items() if isinstance(ids, dict)}
+            self._seen[bucket] = {e: dict(at) for e, at in _lower(stored.get("seen")).items() if isinstance(at, dict)}
             deleted[bucket] = self._deleted[bucket] = _lower(stored.get("deleted"))
             if self._epoch == epoch:   # else read before a change this process has seen: read again when wanted
                 self._read.add(bucket)
@@ -387,6 +391,8 @@ class SourceAccounts:
                 value["retired"] = dict(self._retired[bucket])
             if self._other.get(bucket):
                 value["other"] = {e: dict(ids) for e, ids in self._other[bucket].items()}
+            if self._seen.get(bucket):
+                value["seen"] = {e: dict(at) for e, at in self._seen[bucket].items()}
             if not await self.config_service.compare_and_set_config(
                 source_accounts_key(self.connector_id, bucket), self._stored.get(bucket), value,
             ):
@@ -506,21 +512,27 @@ class SourceAccounts:
                 return
             raise RuntimeError(f"The account state of connector {self.connector_id} kept changing while it was saved")
 
-    async def before_grants(self, accounts: Iterable[tuple[str | None, str | None]]) -> bool:
+    async def before_grants(self, accounts: Iterable[tuple]) -> bool:
         """The check ``before_link`` makes, for accounts a connector grants but does not list (a collaborator outside the
         source's directory, an end user): ``(address, source id)`` pairs from the data the grants come from, passed before
-        those grants are written. A pair already known as it is (the account this connector remembers for the address,
-        or one of the live accounts holding it) costs nothing, so a page repeating known accounts reads nothing. False
-        as ``before_link``: the stored links could not be read."""
+        those grants are written. A source whose data names an account as it was at some time (a past meeting's
+        participants) passes ``(address, source id, epoch ms)``: an account shown with the address before the one that
+        holds it now was shown with it is an earlier holder, whatever order the items are read in. A pair without a time
+        is the source saying who holds the address now. A pair already known as it is (the account this connector
+        remembers for the address, or one of the live accounts holding it) costs nothing, so a page repeating known
+        accounts reads nothing. False as ``before_link``: the stored links could not be read."""
         fresh: dict[tuple[str, str], SimpleNamespace] = {}
-        for address, source_id in accounts:
+        for address, source_id, *at in accounts:
             if not address or not (account := _account_id(source_id)):
                 continue
             email = address.lower()
             if _bucket(email) in self._read and account in (
                     self._holders(email) | _holder_set(self._holder(email) or []) | self._retired_of(email)):
                 continue
-            fresh.setdefault((email, account), SimpleNamespace(email=email, source_user_id=account))
+            as_of = at[0] if at and isinstance(at[0], int) and not isinstance(at[0], bool) else None
+            known = fresh.setdefault((email, account), SimpleNamespace(email=email, source_user_id=account, as_of=as_of))
+            if as_of is not None and (known.as_of is None or as_of < known.as_of):
+                known.as_of = as_of     # the earliest: when the source first showed this account with the address
         return await self.before_link(list(fresh.values()), asserted=True) if fresh else True
 
     def _seen_this_run(self, listed: list[tuple[str, str]]) -> tuple[str | None, dict[str, set[str]]]:
@@ -649,8 +661,13 @@ class SourceAccounts:
                     self._pending.add(email)
                     seen.setdefault(email, set()).update(accounts)
                     grant_fence().unsettled.add(self)
+        shown_at: dict[tuple[str, str], int] = {}    # asserted pairs a source dated: (account, address) -> epoch ms
         if asserted:
             pairs: list[tuple[str | None, str]] = list(dict.fromkeys(listed))
+            for u in users:
+                if u.email and (account := _account_id(u.source_user_id)) and isinstance(getattr(u, "as_of", None), int):
+                    key = (account, u.email.lower())
+                    shown_at[key] = min(shown_at.get(key, u.as_of), u.as_of)
         else:
             pairs = [(None, email) for email in dict.fromkeys(email for _, email in listed)]
         for account, email in pairs:
@@ -658,6 +675,9 @@ class SourceAccounts:
                 continue
             live = {account} if account is not None else seen[email]
             bucket = _bucket(email)
+            at = shown_at.get((account, email)) if account is not None else None
+            if at is not None and await self._is_earlier(email, account, at, fenced=fenced, changed=changed):
+                continue
             old = deleted.get(bucket, {}).pop(email, None)       # the listing reconciles the deleted evidence
             if old is not None:
                 changed.add(bucket)
@@ -692,6 +712,8 @@ class SourceAccounts:
             if moved and not fenced:
                 raise _NeedsFence
             await self._judge(email, live, moved=moved, changed=changed)
+            if at is not None:
+                self._note_seen(email, account, at, changed)
             self._pending.discard(email)
         if changed:
             await self._update_marker(changed=True, deleted_checked=None, fresh=touched, saving=True)
@@ -701,6 +723,47 @@ class SourceAccounts:
             deleted_checked=None if self.deleted_users is None else read_deleted is not None,
             fresh=touched, open_touched=touched,
         )
+        return True
+
+    def _seen_of(self, email: str) -> dict[str, int]:
+        return self._seen.get(_bucket(email), {}).get(email) or {}
+
+    def _note_seen(self, email: str, account: str, at: int, changed: set[int]) -> None:
+        """Keep when ``account`` was first shown with ``email``, for the accounts that hold it now only."""
+        bucket = _bucket(email)
+        holders = self._holders(email) | _holder_set(self._reused.get(bucket, {}).get(email) or [])
+        kept = {a: t for a, t in self._seen_of(email).items() if a in holders}
+        if account in holders:
+            kept[account] = min(kept.get(account, at), at)
+        if kept != self._seen_of(email):
+            if kept:
+                self._seen.setdefault(bucket, {})[email] = kept
+            else:
+                self._seen.get(bucket, {}).pop(email, None)
+            changed.add(bucket)
+
+    async def _is_earlier(self, email: str, account: str, at: int, *, fenced: bool, changed: set[int]) -> bool:
+        """Whether ``account``, shown with ``email`` at ``at``, was shown with it before every account that holds it now
+        was: then it is an earlier holder, noted as retired, and its grants are refused. The first time the address is
+        seen with two accounts, the grants its PipesHub user holds go, as for any change of hands: one written by
+        address alone may have been the earlier account's. Not when a holder has no time (a listing admitted it):
+        then the pair is judged as any other."""
+        holders = self._holders(email)
+        times = self._seen_of(email)
+        if not holders or account in holders or not all(h in times for h in holders):
+            return False
+        if at >= min(times[h] for h in holders):
+            return False
+        bucket = _bucket(email)
+        if email not in self._reused.get(bucket, {}):
+            if not fenced:
+                raise _NeedsFence
+            await self._judge(email, holders, moved=True, changed=changed)
+        retired = self._retired.setdefault(bucket, {})
+        if account not in retired.get(email, []):
+            retired[email] = sorted({*retired.get(email, []), account})
+            changed.add(bucket)
+        self._pending.discard(email)
         return True
 
     def _retired_of(self, email: str) -> set[str]:
