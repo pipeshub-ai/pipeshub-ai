@@ -1,4 +1,5 @@
 import {
+  authorOfPartition,
   holderCurrent,
   type PartRegistration,
   type PartRow,
@@ -338,6 +339,40 @@ export class PgPartRegistry implements PartRegistry {
     });
   }
 
+  contentKeysOf(
+    orgId: string,
+    partitionKey: string,
+    after: string | null,
+    limit: number,
+  ): Promise<string[]> {
+    const authorId = authorOfPartition(partitionKey);
+    if (authorId === null) return Promise.resolve([]);
+    return this.unit(orgId, false, async (k) => {
+      // By author (`memory_parts_by_author`): a partition is its author's, so the key names the same rows.
+      // shortcut: each page reads and sorts the author's rows; add (org_id, author_id, content_key) past ~10^5 parts a person.
+      const { rows } = await k.query<{ content_key: string }>(
+        `/* pipeshub:harness.memory_parts_of_partition */ SELECT content_key FROM harness.memory_parts
+          WHERE org_id = $1 AND author_id = $2 AND partition_key = $3 AND ($4::text IS NULL OR content_key > $4)
+          ORDER BY content_key LIMIT $5`,
+        [orgId, authorId, partitionKey, after, Math.max(limit, 1)],
+      );
+      return rows.map((r) => r.content_key);
+    });
+  }
+  partitionsAfter(
+    orgId: string,
+    after: string | null,
+    limit: number,
+  ): Promise<string[]> {
+    return this.unit(orgId, false, async (k) => {
+      const { rows } = await k.query<{ partition_key: string }>(
+        `/* pipeshub:harness.memory_part_partitions_after */ SELECT DISTINCT partition_key FROM harness.memory_parts
+          WHERE org_id = $1 AND ($2::text IS NULL OR partition_key > $2) ORDER BY partition_key LIMIT $3`,
+        [orgId, after, Math.max(limit, 1)],
+      );
+      return rows.map((r) => r.partition_key);
+    });
+  }
   ping(): Promise<void> {
     return crossOrgUnit(REASON, { write: false }, async (k) => {
       await k.query(`/* pipeshub:harness.memory_parts_ping */ SELECT 1`);
