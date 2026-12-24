@@ -580,3 +580,23 @@ export function PromptsSkeleton({ label }: { label?: string }) {
     </Status>
   );
 }
+
+export function StorageSkeleton({ label }: { label?: string }) {
+  return (
+    <Status label={label}>
+      <SettingsPageContainer>
+        <PageHeaderSkeleton titleW={80} descW="36%" mb={32} />
+        <FormSection titleW={130}>
+          {[0, 1, 2].map((i) => (
+            <FormRow key={i} index={i} nameW={['14%', '18%', '16%'][i]} descW={['30%', '26%', '34%'][i]} />
+          ))}
+        </FormSection>
+        <FormSection titleW={150}>
+          {[0, 1, 2, 3].map((i) => (
+            <FormRow key={i} index={i} nameW={['20%', '16%', '22%', '18%'][i]} descW={['40%', '36%', '44%', '30%'][i]} />
+          ))}
+        </FormSection>
+      </SettingsPageContainer>
+    </Status>
+  );
+}

@@ -65,6 +65,11 @@ class WorldGraph:
         return {"_key": key, "orgId": ORG, "connectorId": n.connector_id, "recordGroupId": n.groups[0] if n.groups else None,
                 "virtualRecordId": n.vrid, "isDeleted": n.deleted}
 
+    async def get_records_by_record_ids(self, ids: list[str], org_id: str, *args: object, **kwargs: object) -> list[dict]:
+        """Live records only, as the providers' default visibility gives them."""
+        docs = [self.doc(i) for i in ids] if org_id == ORG else []
+        return [d for d in docs if d is not None and not d["isDeleted"] and self.stamps.node_map[d["_key"]].kind == "record"]
+
     async def get_records_by_virtual_record_id(self, vrid: str, *args: object, **kwargs: object) -> list[str]:
         return [d["_key"] for d in self.docs(vrid)]
 

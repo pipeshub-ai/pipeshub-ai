@@ -17,12 +17,24 @@ from app.services.vector_db.collections import CollectionType
 from app.services.vector_db.models import VectorDBCapabilities
 
 
+@pytest.fixture(autouse=True)
+def _memory_reset(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    """The memory projection's reset runs against real stores in test_memory_index_real_stores.py; here it is a recorded call."""
+    reset = AsyncMock()
+    monkeypatch.setattr("app.api.routes.health._reset_memory_projection", reset)
+    return reset
+
+
 def _service(spaces_per_org: bool = True, holds_points: bool = False, accepts: bool = False, entity_points_only: bool = False) -> MagicMock:
     svc = MagicMock()
+    svc.collection_registry.drop_memory_collections = AsyncMock(return_value=[])
+    svc.collection_registry.memory_collection_name.return_value = "memory"
     svc.vector_db_service.get_capabilities.return_value = VectorDBCapabilities(spaces_per_org=spaces_per_org)
 
-    async def org_holds_points(except_collection: str | None = None) -> bool:
-        return holds_points and not (entity_points_only and except_collection == CollectionType.ENTITIES.value)
+    async def org_holds_points(except_collection: str | tuple[str, ...] | None = None) -> bool:
+        skipped = {except_collection} if isinstance(except_collection, str) else set(except_collection or ())
+        projections = {CollectionType.ENTITIES.value, CollectionType.MEMORY.value}
+        return holds_points and not (entity_points_only and projections <= skipped)
 
     svc.vector_db_service.org_holds_points = AsyncMock(side_effect=org_holds_points)
     svc.vector_db_service.org_space_accepts = AsyncMock(return_value=accepts)
@@ -138,11 +150,14 @@ async def test_a_database_error_reading_the_org_space_fails_closed(failing: str)
 
 async def test_entity_points_alone_do_not_stop_a_model_change_and_nothing_is_written() -> None:
     """The entity index embedded at the org's creation (built-in model) pinned the space; the admin then picks a model of
-    another dimension. The entity index rebuild drops and re-embeds those points, so they must not refuse the change."""
+    another dimension. The entity index rebuild drops and re-embeds those points, so they must not refuse the change.
+    Memory points neither: the rebuild drops the memory projection and its reconciler refills it."""
     svc = _service(holds_points=True, entity_points_only=True)
     await handle_model_change(svc, "bge-large", "small-384", 0, 0, 384, MagicMock(),
                               current_identity=None, new_identity="openai:small-384")
-    svc.vector_db_service.org_holds_points.assert_awaited_once_with(except_collection=CollectionType.ENTITIES.value)
+    svc.vector_db_service.org_holds_points.assert_awaited_once_with(
+        except_collection=(CollectionType.ENTITIES.value, CollectionType.MEMORY.value),
+    )
     svc.vector_db_service.org_space_accepts.assert_not_awaited()
     assert not [c for c in svc.vector_db_service.method_calls if "replace" in c[0] or "create" in c[0] or "delete" in c[0]]
 

@@ -1015,7 +1015,7 @@ class TestProcessUsersInBatches:
 
         with patch.object(connector, "_run_sync_with_yield", new_callable=AsyncMock):
             await connector._process_users_in_batches([user1, user2])
-            connector._run_sync_with_yield.assert_called_once_with("active@example.com")
+            connector._run_sync_with_yield.assert_called_once_with("active@example.com", "guser-1")
 
     @pytest.mark.asyncio
     async def test_no_active_users(self, connector):
