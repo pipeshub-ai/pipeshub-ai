@@ -2330,8 +2330,16 @@ class NextcloudConnector(BaseConnector):
             unfinished, owe_subtree=owe_subtree,
         )
         if owe_subtree is not None:
+            write_error: Exception | None = None
             for subtree in sorted(unfinished):
-                await owe_subtree(subtree)
+                # Every one is owed before a failed write ends the check: the callback holds a
+                # folder whose write failed for the next write, and a later one may carry it.
+                try:
+                    await owe_subtree(subtree)
+                except Exception as e:
+                    write_error = write_error or e
+            if write_error is not None:
+                raise write_error
         if failures:
             return f"could not save it at {path}: {describe_failures(failures)}"
         self.logger.debug(f"Folder {file_id} is at {path} now; it and its contents were saved there")

@@ -1474,6 +1474,9 @@ class TestIncrementalSync:
         await sync(connector)
 
         assert outage and "minutes.txt" not in db.names()
+        assert db.by_name("Old").parent_external_record_id == server.nodes["Handover"].file_id, (
+            "not placed under Docs while Docs could not be read"
+        )
         outage[0].end()
         await sync(connector)
         await sync(connector)
@@ -1601,6 +1604,39 @@ class TestIncrementalSync:
         await sync(restarted)
 
         assert db.path_of("new.pdf") == "Elsewhere/Reports/new.pdf"
+
+    async def test_every_folder_a_deletion_check_left_unfinished_is_owed_when_a_write_fails(
+            self, server, db, store) -> None:
+        # A's write fails when it is handed on and again when it is owed; B's write carries both.
+        connector = await synced(server, db, store)
+        write = connector.activity_sync_point.update_sync_point
+        writes: list[dict] = []
+
+        async def first_two_writes_fail(key: str, data: dict, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            writes.append(data)
+            if len(writes) <= 2:
+                raise RuntimeError("database unavailable")
+            return await write(key, data, *args, **kwargs)
+
+        async def walk_leaves_two_unfinished(paths: list, *args: Any, owe_subtree: Any, **kwargs: Any) -> dict:  # noqa: ANN401
+            unfinished = args[5]
+            with pytest.raises(RuntimeError):
+                await owe_subtree(("/Elsewhere/A", "a1"))
+            unfinished |= {("/Elsewhere/A", "a1"), ("/Elsewhere/B", "b1")}
+            return {"/Elsewhere/A": "database unavailable"}
+
+        connector.activity_sync_point.update_sync_point = first_two_writes_fail
+        connector._process_modified_files = walk_leaves_two_unfinished
+        connector.data_entities_processor.get_records_by_parent = AsyncMock(return_value=[MagicMock()])
+        owed: set[tuple[str, str]] = set()
+        unwritten: set[tuple[str, str]] = set()
+
+        with pytest.raises(RuntimeError):
+            await connector._restore_moved_folder(
+                "101", server.webdav_url_path("Docs"), connector._subtree_owing("activity_cursor", owed, unwritten))
+
+        assert owed == {("/Elsewhere/A", "a1"), ("/Elsewhere/B", "b1")} and not unwritten
+        assert store.checkpoint()["pending_subtrees"] == ["/Elsewhere/A", "/Elsewhere/B"]
 
     async def test_a_change_to_a_stored_folder_does_not_list_its_contents(self, server, db, store) -> None:
         connector = await synced(server, db, store)
