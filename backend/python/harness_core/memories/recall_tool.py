@@ -17,6 +17,7 @@ from harness_core.tools.tags import TAG_EFFECT_READ
 
 if TYPE_CHECKING:
     from collections.abc import MutableSequence
+    from datetime import tzinfo
 
     from harness_core.memories.ports import MemorySource
 
@@ -32,11 +33,14 @@ CHECK_UNAVAILABLE_NOTE: Final = (
 
 class RecallMemoriesTool(Tool):
     """``labels``: the run's list of the labels of earlier-written content handed to the model; the host builds the
-    tool only where its journal records them."""
+    tool only where its journal records them. ``zone``: the person's, for the day each note was learned."""
 
-    def __init__(self, source: MemorySource, labels: MutableSequence[dict[str, Any]]) -> None:
+    def __init__(
+        self, source: MemorySource, labels: MutableSequence[dict[str, Any]], *, zone: tzinfo | None = None
+    ) -> None:
         self._source = source
         self._labels = labels
+        self._zone = zone
 
     @property
     @override
@@ -91,7 +95,7 @@ class RecallMemoriesTool(Tool):
             return ToolOutput(success=True, data=check_unavailable(CHECK_UNAVAILABLE_NOTE))
         if not found:
             return ToolOutput(success=True, data=NOTHING_FOUND)
-        rendered = render_memories(found)
+        rendered = render_memories(found, zone=self._zone)
         for memory in rendered.shown:
             entry = {"memory": memory.memory_id, "label": dict(memory.label)}
             if entry not in self._labels:
