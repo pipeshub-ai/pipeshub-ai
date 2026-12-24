@@ -130,6 +130,16 @@ def kv_key_org(key: str) -> str | None:
     return None
 
 
+def migration_scope(arg: str | None) -> object:
+    """The ``MigrationScope`` a store move (``app.migrations.store_migrate``) covers, from its ``--scope`` value (``None``: none
+    given). This build moves the whole install, so any value is refused. Typed ``object`` so this module stays import-free."""
+    from app.migrations.store_migrate.scope import INSTALL, ScopeNotSupported
+
+    if arg is not None:
+        raise ScopeNotSupported("this build moves the whole install: --scope takes no value here")
+    return INSTALL
+
+
 async def kv_list_keys(store: "PostgresKeyValueStore[bytes]", directory: str) -> list[str]:
     """Every key the PostgreSQL key-value store holds under ``directory``, for a tool that compares the whole store with another
     (``app.scripts.kv_redis_to_postgres``). This build's keys all show to one listing."""

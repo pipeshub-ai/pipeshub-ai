@@ -31,6 +31,8 @@ on:
       - 'backend/python/tests/integration/graph_db/test_kh_split_numbered_pages_real_neo4j.py'
       - 'backend/python/tests/unit/services/permissions/**'
       - 'backend/python/tests/support/in_memory_config.py'
+      # the record rows store test (graph shard 2) reads its worlds and checks from these
+      - 'backend/python/tests/support/record_rows_*.py'
       - 'backend/python/pyproject.toml'
       - 'backend/python/pytest.ini'
       - 'scripts/assert_no_skips.py'

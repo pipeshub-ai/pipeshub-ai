@@ -129,7 +129,10 @@ import {
 } from './chat-error-messages';
 import { stripModelAuthoredMarkers } from './answer-markers';
 import { toPlain } from '../../../libs/repositories/plain';
-import { storedCitationMetadata } from '../../../libs/repositories/conversation/stored-shapes';
+import {
+  storedCitationContent,
+  storedCitationMetadata,
+} from '../../../libs/repositories/conversation/stored-shapes';
 import { toDriverId } from '../../../libs/repositories/mongo';
 import { stripSignedUrlLinks } from './signed-url';
 import { sanitizeAnswerMessage } from './answer-sanitizer';
@@ -851,6 +854,27 @@ export const ownerIdOf = (session: unknown): string | undefined => {
  * `viewerId` is who the response goes to: each message passes through the message view extension for that viewer,
  * and the conversation through the conversation view unless `asStored` (a detail or list that shapes it itself).
  */
+/** The author the memory parts registry keeps for a copied turn is the registry's alone: never in a response. */
+const withoutPartAuthor = (
+  message: Record<string, unknown>,
+): Record<string, unknown> => {
+  const metadata = message.metadata;
+  if (
+    typeof metadata !== 'object' ||
+    metadata === null ||
+    !(PART_AUTHOR_FIELD in metadata)
+  )
+    return message;
+  const { [PART_AUTHOR_FIELD]: _author, ...kept } = metadata as Record<
+    string,
+    unknown
+  >;
+  const { metadata: _metadata, ...without } = message;
+  return Object.keys(kept).length > 0
+    ? { ...without, metadata: kept }
+    : without;
+};
+
 export const attachMessages = (
   session: any,
   messages: any[],
@@ -874,8 +898,9 @@ export const attachMessages = (
         orgId,
         seq,
         changeRev: _changeRev,
-        ...rest
+        ...stored
       } = message as Record<string, unknown>;
+      const rest = withoutPartAuthor(stored);
       const shaped =
         rest.parts === undefined
           ? rest
@@ -2586,16 +2611,18 @@ const savedCitationOf = (citation: ICitation, orgId: string): CitationDto => {
     chunkIndex: citation.chunkIndex ?? 0,
     citationType: citation.citationType,
   };
+  const withOrg = {
+    ...fields,
+    metadata: {
+      ...(citation.metadata as unknown as Record<string, unknown>),
+      orgId,
+    },
+  };
   return {
     _id: newObjectId(),
     ...fields,
-    metadata: storedCitationMetadata({
-      ...fields,
-      metadata: {
-        ...(citation.metadata as unknown as Record<string, unknown>),
-        orgId,
-      },
-    }),
+    content: storedCitationContent(withOrg),
+    metadata: storedCitationMetadata(withOrg),
   };
 };
 
@@ -3038,6 +3065,7 @@ export const addErrorToConversation = (
 export const RUN_HEARTBEAT_MS = 60 * 1000;
 
 import type { RunReservation } from '../../../libs/repositories/conversation';
+import { PART_AUTHOR_FIELD } from '../../agent-harness/domain/memory-parts';
 
 export type { RunReservation };
 

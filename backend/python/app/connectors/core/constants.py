@@ -138,6 +138,11 @@ class ConnectorStateKeys:
     VECTOR_MEMBERSHIP_BACKFILL_VRIDS = "vectorMembershipBackfillVrids"
     VECTOR_MEMBERSHIP_BACKFILL_EXHAUSTED = "vectorMembershipBackfillExhausted"
     ROOT_MEMBERSHIP_REQUESTED = "rootMembershipRequested"
+    # The version-time runner: how far its one-time scan for records from before version times got, that it finished,
+    # and that the connector has owed no version time since (a record written later is still read).
+    VERSION_TIME_MARK_AFTER_KEY = "versionTimeMarkAfterKey"
+    VERSION_TIME_MARK_DONE = "versionTimeMarkDone"
+    VERSION_TIME_BACKFILLED = "versionTimeBackfilled"
     PENDING_RESYNC = "pendingResync"
     LAST_SYNC_STARTED_AT = "lastSyncStartedAtTimestamp"
     LAST_SYNC_FINISHED_AT = "lastSyncFinishedAtTimestamp"
