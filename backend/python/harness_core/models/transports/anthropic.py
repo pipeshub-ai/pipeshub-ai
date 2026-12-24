@@ -27,6 +27,7 @@ from harness_core.kernel.core.streaming import (
     TextDeltaEvent,
 )
 from harness_core.kernel.core.tool_schema import ToolChoice, ToolSchema
+from harness_core.models.call_options import call_cache_salt
 from harness_core.models.output_bound import thinking_within, within
 from harness_core.models.provider_state import (
     ANTHROPIC_MESSAGES,
@@ -104,10 +105,12 @@ class AnthropicTransport(LLMTransport):
         on_cache_rejected: Callable[[], None] | None = None,
         http_client: Any | None = None,
         effort: str | None = None,
+        cache_salt: str = "",
     ) -> None:
         """``client``: an SDK client already built for another host of the Messages API
         (``AsyncAnthropicBedrock``, ``AsyncAnthropicVertex``; see ``anthropic_cloud``),
-        used instead of one built from ``api_key``."""
+        used instead of one built from ``api_key``. ``cache_salt``: the line the system
+        prompt starts with, keyed to whose cache this is (see ``OpenAICachePlan.salt``)."""
         super().__init__()
         try:
             import anthropic as _anthropic
@@ -140,6 +143,7 @@ class AnthropicTransport(LLMTransport):
         # request's last block; None sends no cache markers at all.
         self._breakpoint = anthropic_breakpoint(cache_ttl) if cache_ttl else None
         self._on_cache_rejected = on_cache_rejected
+        self._cache_salt = cache_salt
         # The client can be pointed elsewhere (ANTHROPIC_BASE_URL); only
         # Anthropic's own API is known to take the top-level marker. An injected client with no
         # base URL (a test double) gets the per-message marker, which every host takes.
@@ -173,6 +177,7 @@ class AnthropicTransport(LLMTransport):
         cls, llm: Any, model_name: str = "", model_key: str | None = None, cache_ttl: str | None = "5m",
         on_cache_rejected: Callable[[], None] | None = None,
         http_client: Any | None = None,
+        cache_salt: str = "",
     ) -> "AnthropicTransport":
         """Build from an already-configured `ChatAnthropic`.
 
@@ -232,6 +237,7 @@ class AnthropicTransport(LLMTransport):
             cache_ttl=cache_ttl,
             on_cache_rejected=on_cache_rejected,
             http_client=http_client,
+            cache_salt=cache_salt,
         )
 
     @staticmethod
@@ -572,8 +578,15 @@ class AnthropicTransport(LLMTransport):
 
         Returns ``None`` when there is no system content at all. With
         ``_message_cache`` and ``_apply_tool_cache`` a request carries three of
-        Anthropic's four breakpoints.
+        Anthropic's four breakpoints. The cache salt opens the first block, so
+        every marked prefix past the tools starts with it.
         """
+        salt = call_cache_salt(self._cache_salt)
+        if salt:
+            if system_blocks:
+                system_blocks = [salt + system_blocks[0], *system_blocks[1:]]
+            else:
+                system = salt + (system or "")
         if system_blocks:
             blocks: list[dict] = []
             for i, text in enumerate(system_blocks):

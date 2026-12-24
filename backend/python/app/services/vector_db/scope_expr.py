@@ -117,9 +117,40 @@ def admits(flt: ScopeFilter) -> Node:
     if not flt.defer:
         return by_stamp
     # a point a trusted stamp of a current connector decides is admitted or hidden by it; every other point is left to the request's own arms
-    decided = all_of(Is(SCOPE_VERSION_FIELD, flt.version), Is(SCOPE_GENERATION_FIELD, flt.generation),
-                     Within(CONNECTOR_IDS_FIELD, tuple(sorted(flt.current))), has(SCOPE_STAMP_FIELD, (*OWN_ID_STAMPS, *PATH_STAMPS)))
-    return some_of(by_stamp, not_(decided))
+    return some_of(by_stamp, not_(_trusted(flt)))
+
+
+def _trusted(flt: ScopeFilter) -> Node:
+    return all_of(Is(SCOPE_VERSION_FIELD, flt.version), Is(SCOPE_GENERATION_FIELD, flt.generation),
+                  Within(CONNECTOR_IDS_FIELD, tuple(sorted(flt.current))), has(SCOPE_STAMP_FIELD, (*OWN_ID_STAMPS, *PATH_STAMPS)))
+
+
+def _held(flt: ScopeFilter) -> Node:
+    """A trusted stamp the filter still does not read: a point under a pending root, or a container point of a blocked connector."""
+    return some_of(has(PATH_IDS_FIELD, flt.pending), all_of(has(SCOPE_STAMP_FIELD, ("container",)), has(CONNECTOR_IDS_FIELD, flt.blocked)))
+
+
+def stamp_admits(flt: ScopeFilter) -> Node:
+    """The points a trusted stamp admits: the first of three sets that partition every point (with `stamp_hides` and `undecided`)."""
+    return FALSE if flt.trusts_nothing else _by_stamp(flt)
+
+
+def stamp_hides(flt: ScopeFilter) -> Node:
+    """The points a trusted stamp hides."""
+    return FALSE if flt.trusts_nothing else all_of(_trusted(flt), not_(_held(flt)), not_(_by_stamp(flt)))
+
+
+def undecided(flt: ScopeFilter) -> Node:
+    """The points no stamp decides, which only the graph may admit: never stamped, ``legacy`` or unknown, another version or generation, a
+    connector outside ``current`` or none, under a ``pending`` root, or a container point of a ``blocked`` connector. Wider than the
+    ``defer`` set by the last two: those carry a trusted stamp the filter refuses to read, and refusing is not hiding."""
+    return TRUE if flt.trusts_nothing else not_(all_of(_trusted(flt), not_(_held(flt))))
+
+
+def candidates(flt: ScopeFilter) -> Node:
+    """``(decides AND admits) OR undecided``: one query for both tiers (exact from the stamps, or checked against the graph). Every point it returns is either admitted by its stamp or
+    undecided, and an undecided one is admitted only by the graph."""
+    return some_of(stamp_admits(flt), undecided(flt))
 
 
 def _by_stamp(flt: ScopeFilter) -> Node:
