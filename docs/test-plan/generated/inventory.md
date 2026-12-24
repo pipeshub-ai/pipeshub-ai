@@ -702,6 +702,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/harness/test_content_store_contract.py` contract
 - `backend/python/tests/unit/harness/test_errux_conversation_deleted.py` unit
 - `backend/python/tests/unit/harness/test_journal_commit_bytes.py` unit
+- `backend/python/tests/unit/harness/test_journal_item_bounds.py` unit
 - `backend/python/tests/unit/harness/test_keyring_rotation.py` unit
 - `backend/python/tests/unit/harness/test_node_journal_client.py` unit
 - `backend/python/tests/unit/harness/test_node_journal_contract.py` contract
@@ -5501,6 +5502,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/harness/engines/test_run01_research_scenario.py` unit
 - `backend/python/tests/unit/harness/engines/test_run01_research_scenario_docker.py` integration-docker `docker`
 - `backend/python/tests/unit/harness/test_citations.py` unit
+- `backend/python/tests/unit/harness/test_citations_failed_delta.py` unit
 - `backend/python/tests/unit/harness/test_citations_record_redacted.py` unit
 - `backend/python/tests/unit/harness_core/artifacts/test_memory_artifacts_contract.py` contract
 - `frontend/app/(main)/chat/components/message-area/__tests__/artifacts-panel-unavailable.test.tsx` unit

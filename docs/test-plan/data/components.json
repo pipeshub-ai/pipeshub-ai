@@ -1107,6 +1107,7 @@
         "backend/python/tests/unit/harness/test_perfa_wide_reads_node.py",
         "backend/python/tests/unit/harness/test_childref.py",
         "backend/python/tests/unit/harness_core/journal/**",
+        "backend/python/tests/unit/harness/test_journal_item_bounds.py",
         "backend/python/tests/unit/harness/test_wp62_journal_bounds.py",
         "backend/python/tests/unit/harness/test_journal_commit_bytes.py",
         "backend/python/tests/unit/harness/test_content_store*.py",
@@ -3658,6 +3659,7 @@
       "tests": [
         "backend/python/tests/unit/harness/artifacts/**",
         "backend/python/tests/unit/harness_core/artifacts/**",
+        "backend/python/tests/unit/harness/test_citations_failed_delta.py",
         "backend/python/tests/unit/harness/test_citations.py",
         "backend/python/tests/unit/harness/test_citations_record_redacted.py",
         "backend/python/tests/cohesion/test_c8_*.py",

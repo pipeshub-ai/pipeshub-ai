@@ -3072,6 +3072,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/harness/test_journal_item_bounds.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/harness/test_keyring_rotation.py",
      "level": "unit",
      "markers": []
@@ -27374,6 +27379,11 @@
     },
     {
      "path": "backend/python/tests/unit/harness/test_citations.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/harness/test_citations_failed_delta.py",
      "level": "unit",
      "markers": []
     },
