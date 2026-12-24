@@ -113,6 +113,10 @@ export const bindSessionForks: HarnessBinder = (binding) => {
               workspaceKeys(binding),
               forks.objects,
             ),
+            shown: (scope, revision) =>
+              context.container
+                .get<SessionWorkspaceService>(AGENT_HARNESS_SESSION_WORKSPACES)
+                .shownFiles(scope, revision),
           },
           transaction: inDurableTransaction,
           newSessionId: newObjectId,
