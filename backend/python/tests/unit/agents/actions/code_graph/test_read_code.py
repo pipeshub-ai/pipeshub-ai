@@ -125,7 +125,10 @@ class TestSourceLink:
         return graph
 
     async def test_a_shown_link_points_at_the_lines_read(self) -> None:
-        result = await _read(self._graph(webUrl="https://git.example.com/acme/shop/blob/main/src/b.py"), qualified_name="function:target")
+        # A source that keeps its links, of the record's own app (the link rule reads the app).
+        graph = self._graph(webUrl="https://git.example.com/acme/shop/blob/main/src/b.py", connectorName="GITHUB")
+        graph.app_types[CONN] = "GitHub"
+        result = await _read(graph, qualified_name="function:target")
         assert result["web_url"].startswith("https://git.example.com/acme/shop/blob/main/src/b.py")
 
     @pytest.mark.parametrize("hidden", [True, "yes"])

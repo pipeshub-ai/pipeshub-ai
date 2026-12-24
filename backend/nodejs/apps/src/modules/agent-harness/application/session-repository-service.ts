@@ -293,6 +293,7 @@ export class SessionRepositoryService {
       const head = await this.options.workspaces.sessionFiles({
         orgId: scope.orgId,
         sessionId: scope.sessionId,
+        actorId: scope.actorId,
         ...(access.takenOver === true ? { own: scope.actorId } : {}),
       });
       return head.files.some((file) => file.path === REPOSITORY_HEAD_PATH);

@@ -72,7 +72,7 @@ const FIXES: Readonly<
   labs: { admin: app(LABS_PAGE), member: app(LABS_PAGE) },
 };
 
-/** Why this server's own SANDBOX_MODE leaves engines no sandbox: code execution off, or code run without the broker. */
+/** Why this server leaves engines no sandbox: code execution off, or no sandbox broker (by SANDBOX_MODE, or no address for one). */
 export type SandboxModeGap = 'code_execution_off' | 'no_sandbox_broker';
 
 /**
@@ -96,7 +96,7 @@ export function sandboxModeGap(
 export interface SetupReadings {
   /** The broker's `engineSandbox`: true missing, false present. */
   sandboxMissing: boolean | null;
-  /** SANDBOX_MODE leaves engines no sandbox: the broker is not asked, and the checks that need it wait on it. */
+  /** This server leaves engines no sandbox: the broker is not asked, and the checks that need it wait on it. */
   sandboxGap?: SandboxModeGap | null;
   /** The broker could not be reached (no such host, refused, timed out): its unknown checks say so. */
   brokerUnreachable?: boolean;
@@ -215,7 +215,7 @@ function checkOf(
 }
 
 /**
- * SANDBOX_MODE leaves engines no sandbox: engine_sandbox needs action with the gap's own fix, and the checks that
+ * This server leaves engines no sandbox: engine_sandbox needs action with the gap's own fix, and the checks that
  * need a sandbox (engine runs, isolation, images) wait on it with no fix of their own, so the page shows one fix and
  * no dead one (`./install.sh --enable-engines` refuses such an install). Models and Labs read as ever.
  */

@@ -260,7 +260,7 @@ export function describeCollaboratorTurnsContract(
           },
         });
         await answerFrom(run);
-        expect(await as(alice, () => repo().transferOwners(orgId, [sessionId], alice, bob))).to.equal(1);
+        expect(await as(alice, () => repo().transferOwners(orgId, [sessionId], alice, bob))).to.deep.equal([sessionId]);
         const answer = (await rowsOf(sessionId)).find((row) => row.messageType === 'bot_response');
         return { sessionId, answerId: String(answer?._id) };
       };
