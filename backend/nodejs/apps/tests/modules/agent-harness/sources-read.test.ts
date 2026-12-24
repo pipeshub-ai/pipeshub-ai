@@ -14,6 +14,7 @@ import {
   parseSourcesRead,
   sourcesReadOfRun,
   readNothingOf,
+  type SourcesRead,
 } from '../../../src/modules/agent-harness/domain/sources-read';
 import { ExecutionStore } from '../../../src/modules/agent-harness/ports/execution-store';
 import { RunTranscript } from '../../../src/modules/agent-harness/ports/conversation-writer';
@@ -204,7 +205,7 @@ describe('sourcesRead: what a durable run read', () => {
       const run: HarnessRun = (await service.claim({ orgId: admitted.run.orgId, runId: RUN_ID, ...WORKER, leaseDurationMs: 60_000 })).run;
       if (child !== undefined) {
         const write = (streamId: string, runId: string, events: JournalEventInput[]) =>
-          backend.journal.append({ orgId: run.orgId, sessionId: run.sessionId, streamId, runId, writer: 'worker', events }, undefined);
+          backend.journal.append({ orgId: run.orgId, sessionId: run.sessionId, streamId, runId, writer: 'worker', events });
         await write(run.sessionId, RUN_ID, [workerEvent('child.spawned', { childRunId: 'child-1' })]);
         await write('child-1', 'child-1', child);
       }
@@ -274,7 +275,7 @@ describe('sourcesRead: what a durable run read', () => {
       const listOf = async (...events: Parameters<typeof ending>[0]) => {
         const transcript = await ending(events);
         if (transcript.kind !== 'answer') throw new Error('expected an answer');
-        return transcript.completion.sourcesRead;
+        return transcript.completion.sourcesRead as SourcesRead | undefined;
       };
 
       // Agent mode searches only by a call: with its searches off, or on and none called, its journal is the same.
