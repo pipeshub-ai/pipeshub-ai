@@ -1,5 +1,10 @@
 /* eslint-disable @typescript-eslint/require-await -- This deterministic adapter implements the asynchronous store port without I/O. */
-import { isCurrent, MemoryEntry, citingLimit, newestFirst } from '../domain/memory';
+import {
+  isCurrent,
+  MemoryEntry,
+  citingLimit,
+  newestFirst,
+} from '../domain/memory';
 import type { MemoryTombstone } from '../domain/memory-tombstones';
 import {
   CitingPage,
