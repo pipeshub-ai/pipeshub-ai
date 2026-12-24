@@ -1204,6 +1204,7 @@
     "regenerate": "Regenerar",
     "answerHidden": {
       "lost": "Esta respuesta está oculta porque usó una fuente a la que ya no tienes acceso, por ejemplo un conector o un archivo cuyo uso compartido cambió. Pide acceso a tu administrador si lo necesitas, o vuelve a preguntar para obtener una respuesta con lo que puedes abrir ahora.",
+      "sourceDeleted": "Esta respuesta está oculta porque el asistente leyó para ella una fuente que se eliminó después. Pregunta de nuevo para obtener una respuesta con lo que puedes abrir ahora.",
       "lostReader": "Esta respuesta está oculta porque usó una fuente a la que no tienes acceso, por ejemplo un conector o un archivo cuyo uso compartido cambió. Pide acceso a tu administrador si lo necesitas.",
       "notTheirs": {
         "personal": "Esta respuesta está oculta porque se creó con el acceso de la persona que preguntó, y tú no lo tienes.",

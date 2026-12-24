@@ -1242,6 +1242,7 @@
     "regenerate": "Vygenerovat znovu",
     "answerHidden": {
       "lost": "Tato odpověď je skrytá, protože použila zdroj, ke kterému už nemáte přístup, například konektor nebo soubor, jehož sdílení se změnilo. Pokud ho potřebujete, požádejte správce, nebo se zeptejte znovu a dostanete odpověď z toho, co můžete otevřít teď.",
+      "sourceDeleted": "Tato odpověď je skrytá, protože asistent pro ni přečetl zdroj, který byl mezitím smazán. Zeptejte se znovu a dostanete odpověď z toho, co můžete otevřít teď.",
       "lostReader": "Tato odpověď je skrytá, protože použila zdroj, ke kterému nemáte přístup, například konektor nebo soubor, jehož sdílení se změnilo. Pokud ho potřebujete, požádejte správce.",
       "notTheirs": {
         "personal": "Tato odpověď je skrytá, protože vznikla s přístupem osoby, která se ptala, a ten vy nemáte.",

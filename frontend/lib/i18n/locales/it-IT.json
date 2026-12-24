@@ -1225,6 +1225,7 @@
     "regenerate": "Rigenera",
     "answerHidden": {
       "lost": "Questa risposta è nascosta perché ha usato una fonte a cui non hai più accesso, ad esempio un connettore o un file la cui condivisione è cambiata. Chiedi al tuo amministratore se ti serve, oppure chiedi di nuovo per ottenere una risposta da ciò che puoi aprire ora.",
+      "sourceDeleted": "Questa risposta è nascosta perché l'assistente ha letto per darla una fonte che nel frattempo è stata eliminata. Chiedi di nuovo per ottenere una risposta da ciò che puoi aprire ora.",
       "lostReader": "Questa risposta è nascosta perché ha usato una fonte a cui non hai accesso, ad esempio un connettore o un file la cui condivisione è cambiata. Chiedi al tuo amministratore se ti serve.",
       "notTheirs": {
         "personal": "Questa risposta è nascosta perché è stata generata con l'accesso della persona che ha chiesto, che tu non hai.",

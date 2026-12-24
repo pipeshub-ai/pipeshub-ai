@@ -100,6 +100,13 @@ export const ANSWER_UNCONFIRMED = {
   redacted: true,
   reason: 'access_check_unavailable',
 } as const;
+/** Marker on the viewer's own answer hidden only because sources it used were deleted. */
+export const ANSWER_DELETED = {
+  redacted: true,
+  reason: 'deleted',
+} as const;
+const ANSWER_DELETED_TEXT =
+  'This answer is hidden because the assistant read a source for it that was deleted since. Ask again to get an answer from what you can open now.';
 const ANSWER_LOST_TEXT =
   "This answer is hidden because it used a source you don't have access to, for example a connector or file whose sharing was changed. Ask your admin if you need it.";
 const SEARCH_OUTSIDE_LIMIT_TEXT =
@@ -1098,7 +1105,8 @@ export const withShownProvenance = async <M extends object>(
 };
 
 // A classified failure is stored as the turn's answer with type `error`, and still carries what it said.
-type HiddenMarker = typeof ANSWER_LOST | typeof ANSWER_UNCONFIRMED;
+type HiddenMarker =
+  typeof ANSWER_LOST | typeof ANSWER_DELETED | typeof ANSWER_UNCONFIRMED;
 
 const isAnswer = (m: ViewerMessage): boolean =>
   m.messageType === 'bot_response' || m.messageType === 'error';
@@ -1147,10 +1155,15 @@ const withoutRunIds = (
 /** What the hidden answer keeps: who, when and which message, never what was said. */
 const hiddenAnswer = (
   m: object,
-  marker: typeof ANSWER_LOST | typeof ANSWER_UNCONFIRMED,
+  marker: HiddenMarker,
 ): Record<string, unknown> => ({
   ...m,
-  content: marker === ANSWER_LOST ? ANSWER_LOST_TEXT : ANSWER_UNCONFIRMED_TEXT,
+  content:
+    marker === ANSWER_LOST
+      ? ANSWER_LOST_TEXT
+      : marker === ANSWER_DELETED
+        ? ANSWER_DELETED_TEXT
+        : ANSWER_UNCONFIRMED_TEXT,
   citations: [],
   attachments: [],
   referenceData: [],
@@ -1556,6 +1569,15 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     (parseSourcesRead((m as { sourcesRead?: unknown }).sourcesRead)?.recordIds
       .length ?? 0) === 0 &&
     !(m.messageType === 'error' && (m.parts ?? []).length === 0);
+  // The sources the asker's own run opened for them: what the answer cites, and what it read as them. One that only a
+  // service agent, or an earlier answer, had read may never have been open to them, so its deletion is not told.
+  const openedForAsker = (m: M): ReadonlySet<string | undefined> => {
+    const told = recordsTold(m);
+    return new Set([
+      ...(m.citations ?? []).map(recordIdOf),
+      ...(readsAsAgent(m) ? [] : unshownOf(m).filter((id) => !told.has(id))),
+    ]);
+  };
   const verdictOf = (m: M, t: number): HiddenMarker | null => {
     // A service agent's run searches as the agent, and its users read what it found: the viewer's own answer of one is
     // judged without what its label, or its `sourcesRead`, says the run read as the agent. In an agent's chat
@@ -1586,25 +1608,36 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       mine && readable.published?.has(id) === true;
     const mayBePublished = (id: string): boolean =>
       mine && readable.publishedUnread?.has(id) === true;
-    // A settled denial hides the answer whatever else could not be checked.
-    if (
-      (beyondLimit(m) && namesNoSource(m) && fresh?.(m) !== true) ||
-      own.denied ||
-      deps?.denied === true ||
-      ids.some(
-        (id) =>
-          readable.asked.has(`i:${id}`) &&
-          !ok(id) &&
-          !isPublished(id) &&
-          !mayBePublished(id),
-      ) ||
-      urls.some((u) => readable.asked.has(`u:${u}`) && !okUrl(u))
-    )
-      return ANSWER_LOST;
+    const closed = ids.filter(
+      (id) =>
+        readable.asked.has(`i:${id}`) &&
+        !ok(id) &&
+        !isPublished(id) &&
+        !mayBePublished(id),
+    );
     const unverified =
       own.unknown ||
       ids.some((id) => !readable.asked.has(`i:${id}`) || mayBePublished(id)) ||
       urls.some((u) => !readable.asked.has(`u:${u}`));
+    // A settled denial hides the answer whatever else could not be checked.
+    const denied =
+      (beyondLimit(m) && namesNoSource(m) && fresh?.(m) !== true) ||
+      own.denied ||
+      deps?.denied === true ||
+      urls.some((u) => readable.asked.has(`u:${u}`) && !okUrl(u));
+    if (denied || closed.length > 0) {
+      const opened = openedForAsker(m);
+      // The asker is told of a deletion only when it alone hides their answer, and nothing is left unchecked.
+      return !denied &&
+        !unverified &&
+        mine &&
+        !judgedWhole(m) &&
+        closed.every(
+          (id) => opened.has(id) && readable.deleted?.has(id) === true,
+        )
+        ? ANSWER_DELETED
+        : ANSWER_LOST;
+    }
     return unverified && fresh?.(m) !== true ? ANSWER_UNCONFIRMED : null;
   };
   // A turn that runs past what could be read may hold records nobody saw: its answers are

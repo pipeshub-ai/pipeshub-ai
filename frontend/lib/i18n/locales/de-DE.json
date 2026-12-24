@@ -1186,6 +1186,7 @@
     "regenerate": "Neu generieren",
     "answerHidden": {
       "lost": "Diese Antwort ist ausgeblendet, weil sie eine Quelle verwendet hat, auf die Sie keinen Zugriff mehr haben, zum Beispiel einen Konnektor oder eine Datei, deren Freigabe geändert wurde. Bitten Sie Ihren Administrator darum, wenn Sie sie brauchen, oder fragen Sie erneut, um eine Antwort aus dem zu erhalten, was Sie jetzt öffnen können.",
+      "sourceDeleted": "Diese Antwort ist ausgeblendet, weil der Assistent dafür eine Quelle gelesen hat, die inzwischen gelöscht wurde. Fragen Sie erneut, um eine Antwort aus dem zu erhalten, was Sie jetzt öffnen können.",
       "lostReader": "Diese Antwort ist ausgeblendet, weil sie eine Quelle verwendet hat, auf die Sie keinen Zugriff haben, zum Beispiel einen Konnektor oder eine Datei, deren Freigabe geändert wurde. Bitten Sie Ihren Administrator darum, wenn Sie sie brauchen.",
       "notTheirs": {
         "personal": "Diese Antwort ist ausgeblendet, weil sie mit dem Zugriff der fragenden Person erstellt wurde, den Sie nicht haben.",

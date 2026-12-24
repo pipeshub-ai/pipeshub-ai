@@ -1208,6 +1208,7 @@
     "regenerate": "Regenerate",
     "answerHidden": {
       "lost": "This answer is hidden because it used a source you no longer have access to, for example a connector or file whose sharing was changed. Ask your admin if you need it, or ask again to get an answer from what you can open now.",
+      "sourceDeleted": "This answer is hidden because the assistant read a source for it that was deleted since. Ask again to get an answer from what you can open now.",
       "lostReader": "This answer is hidden because it used a source you don't have access to, for example a connector or file whose sharing was changed. Ask your admin if you need it.",
       "notTheirs": {
         "personal": "This answer is hidden because it was made with the access of the person who asked, which you don't have.",

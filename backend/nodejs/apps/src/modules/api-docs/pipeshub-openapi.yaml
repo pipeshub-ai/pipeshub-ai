@@ -16296,7 +16296,8 @@ components:
             reader can't open (also an earlier answer hidden from them, or a label
             that can't be relied on); `personal`, it was made with its asker's own
             access (a tool, server or skill on their sign-in); `agent`, it used an
-            agent the reader can't use; `deleted`, a source it used was deleted;
+            agent the reader can't use; `deleted`, a source it used was deleted (also
+            on the reader's own answer, when nothing else hides it);
             `stopped`, its asker stopped it before anything recorded what it used.
     RedactedSource:
       type: object

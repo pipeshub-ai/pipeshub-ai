@@ -155,13 +155,75 @@ describe('an answer whose source was deleted and redacted is not hidden as lost 
       expect(await read(true, CAROL)).to.deep.equal(LOST)
     })
 
-    it('hides an answer that cites a record of it', async () => {
-      expect(await read(true, DANA, answer({ content: 'Carol earns 185k [1].', citations: [cite('r-gone')] }))).to.deep.equal(LOST)
+    it('hides an answer that cites a record of it, and tells only the person who asked that it was deleted', async () => {
+      const cited = answer({ content: 'Carol earns 185k [1].', citations: [cite('r-gone')], attachments: [{ recordId: 'r-gone', recordName: 'Pay.pdf' }] })
+      const out = await redactMessagesFor(appConfig, viewerOf(DANA, ORG), [asked, cited], ownerOf, { known: settled(true) })
+      expect(hiddenOf(out[1])).to.deep.equal({ redacted: true, reason: 'deleted' })
+      expect(out[1]?.citations).to.deep.equal([])
+      expect(JSON.stringify(out[1])).to.not.match(/185k|r-gone|Pay\.pdf/)
+      // Another reader's reason stays as it was.
+      expect(await read(true, CAROL, cited)).to.deep.equal(LOST)
+      // Closed to the asker but still there: nothing says whether it exists.
+      expect(await read(false, DANA, cited)).to.deep.equal(LOST)
     })
 
     it('counts as a lost source for what a model is told', async () => {
       const told = await historyForModel(appConfig, viewerOf(DANA, ORG), [asked, reply], settled(true))
       expect(told[1]?.content).to.equal('')
+    })
+  })
+
+  describe("the asker's own answer hidden by deleted sources only", () => {
+    const DELETED = { redacted: true, reason: 'deleted' }
+    const LOST = { redacted: true, reason: 'no_longer_accessible' }
+    const settled = (over: (k: Readable) => void = () => undefined): Readable => {
+      const k = known(true)
+      k.deleted = new Set(['r-gone'])
+      over(k)
+      return k
+    }
+    const said = (...ids: string[]) => answer({ content: 'Carol earns 185k [1].', citations: ids.map((id) => cite(id)) })
+
+    it('says a source was deleted, and keeps nothing of what it said', async () => {
+      const out = await view(said('r-gone'), DANA, settled())
+      expect(hiddenOf(out[1])).to.deep.equal(DELETED)
+      expect(out[1]?.content).to.match(/was deleted since\. Ask again/)
+      expect(out[1]?.citations).to.deep.equal([])
+      expect(JSON.stringify(out[1])).to.not.include('185k')
+    })
+
+    it('says access was lost once one closed source is still there', async () => {
+      expect(hiddenOf((await view(said('r-gone', 'r-kept'), DANA, settled()))[1])).to.deep.equal(LOST)
+    })
+
+    it('says as before while another source could not be checked', async () => {
+      const k = settled((r) => r.asked.delete('i:r-kept'))
+      expect(hiddenOf((await view(said('r-gone', 'r-kept'), DANA, k))[1])).to.deep.equal(LOST)
+    })
+
+    it('keeps the file behind it hidden too, and says nothing of whether a closed source exists', async () => {
+      const filed = { ...said('r-gone'), attachments: [{ recordId: 'r-gone', recordName: 'Pay.pdf' }] }
+      const out = await view(filed, DANA, settled())
+      expect(hiddenOf(out[1])).to.deep.equal(DELETED)
+      expect(JSON.stringify(out[1])).to.not.match(/185k|r-gone|Pay\.pdf/)
+      // Closed to the asker and still there.
+      expect(hiddenOf((await view(filed, DANA, known(true)))[1])).to.deep.equal(LOST)
+      expect(hiddenOf((await view(filed, CAROL, settled()))[1])).to.deep.equal(LOST)
+    })
+
+    it('does not name a deletion for a source that may never have been open to the asker', async () => {
+      const only = (over: Record<string, unknown>) => view(answer({ content: 'Carol earns 185k.', ...over }), DANA, settled())
+      const read = { recordIds: ['r-gone'], complete: true }
+      // Read as the asker: they could open it then.
+      expect(hiddenOf((await only({ sourcesRead: read }))[1])).to.deep.equal(DELETED)
+      // Only an earlier answer the run was given, or something it was told, used it.
+      const given = { sources: [], recordIds: ['r-gone'], complete: true }
+      expect(hiddenOf((await only({ sourcesRead: { ...read, told: ['r-gone'] } }))[1])).to.deep.equal(LOST)
+      expect(hiddenOf((await only({ sourcesRead: { recordIds: [], complete: true }, sourcesGiven: given }))[1])).to.not.deep.equal(DELETED)
+    })
+
+    it('tells another reader as before', async () => {
+      expect(hiddenOf((await view(said('r-gone'), CAROL, settled()))[1])).to.deep.equal(LOST)
     })
   })
 

@@ -326,9 +326,10 @@ function hiddenNoticeKey(reason: HiddenReason, offersAskAgain: boolean): string 
       return 'chat.answerHidden.unconfirmed';
     case 'personal':
     case 'agent':
-    case 'deleted':
     case 'stopped':
       return `chat.answerHidden.notTheirs.${reason}`;
+    case 'deleted':
+      return offersAskAgain ? 'chat.answerHidden.sourceDeleted' : 'chat.answerHidden.notTheirs.deleted';
     case 'no_longer_accessible':
       return offersAskAgain ? 'chat.answerHidden.lost' : 'chat.answerHidden.lostReader';
     default:
@@ -1600,7 +1601,12 @@ export const ChatResponse = React.memo(function ChatResponse({
   );
   // Ask again re-asks the owner's own question with what they can open now: only where it can run, and only for
   // an answer hidden from its asker; someone else's answer, or a check that could not run, has nothing to re-ask.
-  const offersAskAgain = isChatOwner && !columnMode && answerHidden?.reason === 'no_longer_accessible';
+  // `deleted` comes on another person's answer too, so there it must be known to be the viewer's own.
+  const chatIsViewers = useChatStore((st) => (answerSlotId ? st.slots[answerSlotId]?.isOwner === true : false));
+  const offersAskAgain =
+    isChatOwner &&
+    !columnMode &&
+    (answerHidden?.reason === 'no_longer_accessible' || (answerHidden?.reason === 'deleted' && (ext.askedByViewer ?? chatIsViewers)));
   const canEditQuestion =
     (ext.allowEditQuery ?? isChatOwner) &&
     isLastMessage &&

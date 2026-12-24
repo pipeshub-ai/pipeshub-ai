@@ -145,6 +145,26 @@ describe('ChatResponse hidden answer', () => {
     expect(notice).not.toContain('ask again');
   });
 
+  it('says a source was deleted, not that access was lost, on the reader\'s own answer, and offers to ask again', () => {
+    useChatStore.setState({ activeSlotId: 'slot-1', slots: { 'slot-1': { isStreaming: false, isOwner: true, convId: 'conv-1' } } as never });
+    renderRow({ answerHidden: { redacted: true, reason: 'deleted' } });
+    const notice = screen.getByTestId('answer-hidden').textContent ?? '';
+    expect(notice).toContain('the assistant read a source for it that was deleted since. Ask again to get an answer');
+    expect(notice).not.toContain('access');
+    fireEvent.click(screen.getByRole('button', { name: 'Ask again' }));
+    expect(buildRequest).toHaveBeenCalledWith('slot-1', 'What was Q3 revenue?');
+  });
+
+  it.each([
+    ['to a reader the chat was shared with', { isOwner: false }, false],
+    ['inside a Compare column', { isOwner: true }, true],
+  ])('names the deletion without pointing at Ask again %s', (_where, slot, columnMode) => {
+    useChatStore.setState({ activeSlotId: 'slot-1', slots: { 'slot-1': { isStreaming: false, convId: 'conv-1', ...slot } } as never });
+    renderRow({ answerHidden: { redacted: true, reason: 'deleted' }, columnMode });
+    expect(screen.getByTestId('answer-hidden').textContent).toBe('This answer is hidden because a source it used was deleted.');
+    expect(screen.queryByRole('button', { name: 'Ask again' })).toBeNull();
+  });
+
   it('says access could not be confirmed when the check was unavailable', () => {
     renderRow({ answerHidden: { redacted: true, reason: 'access_check_unavailable' } });
     expect(screen.getByTestId('answer-hidden').textContent).toContain("We couldn't check your access to the sources this answer used, so it's hidden for now. Try again in a moment.");
