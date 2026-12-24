@@ -2882,13 +2882,13 @@
           "included": "Incluido",
           "notIncluded": "No incluido",
           "communityHas": {
-            "permissionSync": "Limitado a quien creó cada conector tras un periodo de gracia de 21 días, cuando las claves de licencia sean obligatorias",
+            "permissionSync": "Limitado a quien creó cada conector",
             "samlSso": "Contraseña, código de un solo uso por correo, Google y Microsoft",
             "scim": "Gestión manual de usuarios",
             "collaborativeChat": "Compartir un chat para leer",
             "groups": "Equipos",
             "oidc": "Google y Microsoft",
-            "personalConnectors": "Hasta 5 personas por aplicación tras un periodo de gracia de 21 días, cuando las claves de licencia sean obligatorias"
+            "personalConnectors": "Hasta 5 personas por aplicación"
           }
         },
         "faq": {
@@ -7159,7 +7159,6 @@
       },
       "on": "Activada",
       "off": "Desactivada",
-      "notEnforced": "Esta versión todavía no exige una clave de licencia, así que la sincronización de permisos sigue activa. El inicio de sesión con SAML necesita una clave que lo incluya.",
       "installTitle": "Instalar una clave de licencia",
       "installDescription": "Pega el contenido del archivo de tu clave de licencia o sube el archivo. El estado de esta página muestra qué clave se está usando.",
       "keyLabel": "Clave de licencia",
@@ -7228,7 +7227,9 @@
         "pastDue": "El último pago falló. Actualiza tu tarjeta en Gestionar suscripción para conservar tu licencia.",
         "revoked": "Esta suscripción se revocó. La clave de aquí sigue funcionando hasta que termine y después durante su periodo de gracia.",
         "changeSeats": "Cambiar plazas",
-        "seatsChanged": "Plazas cambiadas. La nueva clave está instalada.",
+        "seatsChanged": "Plazas cambiadas.",
+        "seatsGoDown": "El número de usuarios bajará a {{seats}} el {{date}}. Hasta entonces conservas las plazas que pagaste.",
+        "seatsHint": "Más usuarios: la diferencia por el resto del período se cobra ahora. Menos usuarios: se aplica en la próxima renovación, sin abono.",
         "manageSubscription": "Gestionar suscripción",
         "subscriptionLoadFailed": "No se pudo leer la suscripción. La clave de aquí sigue funcionando; inténtalo más tarde.",
         "errors": {
@@ -12062,8 +12063,8 @@
     "graceKeyWithoutSync": "Tu clave de licencia empieza el {{start}}, pero no incluye copiar los accesos de los orígenes. El periodo de gracia de la actualización mantiene a los conectores de toda la empresa copiando los accesos de sus orígenes hasta el {{date}}. Después, quedarán limitados a las personas que los crearon, también cuando empiece la clave. No se elimina nada.",
     "graceKeyEnded": "Tu clave de licencia terminó el {{ended}}. El periodo de gracia de la actualización mantiene a los conectores de toda la empresa copiando los accesos de sus orígenes hasta el {{date}}. Después, sin una clave nueva, quedarán limitados a las personas que los crearon. No se elimina nada.",
     "openLicensePage": "Abrir la configuración de la licencia",
-    "seatsOver": "Tu instalación tiene {{used}} usuarios activos; tu licencia cubre {{seats}}. Puedes añadir usuarios nuevos hasta el {{date}}.",
-    "seatsRefusing": "Tu instalación tiene más usuarios de los que cubre tu licencia. No puedes añadir usuarios nuevos hasta que elimines usuarios o instales una clave con más usuarios.",
+    "seatsOver": "Tu instalación tiene {{used}} usuarios activos; tu licencia cubre {{seats}}. A partir del {{date}} no podrás añadir usuarios nuevos y las funciones de pago dejarán de funcionar.",
+    "seatsRefusing": "Tu instalación tiene más usuarios de los que cubre tu licencia. No puedes añadir usuarios nuevos y las funciones de pago están desactivadas hasta que elimines usuarios o instales una clave con más usuarios.",
     "syncEndingKeyEnded": "Tu clave de licencia terminó el {{ended}}. Su periodo de gracia mantiene a los conectores de toda la empresa copiando los accesos de sus orígenes hasta el {{date}}. Después, sin una clave nueva, quedarán limitados a las personas que los crearon. No se elimina nada.",
     "syncEndingKeyEnds": "Tu clave de licencia termina el {{ended}}. Con su periodo de gracia, los conectores de toda la empresa siguen copiando los accesos de sus orígenes hasta el {{date}}. Después, sin una clave nueva, quedarán limitados a las personas que los crearon. No se elimina nada."
   },

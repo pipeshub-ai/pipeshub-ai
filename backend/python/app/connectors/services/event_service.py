@@ -24,6 +24,7 @@ from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     connector_sync_lock,
     dispose_connector,
+    init_connector,
 )
 from app.connectors.core.base.connector.instance_lock import connector_init_lock
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
@@ -766,7 +767,7 @@ class EventService:
                 self.logger.error(f"Failed to create {connector_name} connector")
                 return False
 
-            is_initialized = await connector.init()
+            is_initialized = await init_connector(connector)
 
             if not is_initialized:
                 # The connector logged why; a refused setup is the customer's to fix.
