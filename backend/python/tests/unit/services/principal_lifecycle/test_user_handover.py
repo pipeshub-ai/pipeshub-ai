@@ -554,6 +554,59 @@ async def test_a_project_collection_made_while_the_heir_owned_the_project_comes_
         assert g.docs["apps"]["kb-p"]["createdBy"] == ("u1" if creator == "admin1" else "editor")
 
 
+def _handler(monkeypatch: pytest.MonkeyPatch, g: FakeGraph, kv: FakeKv) -> entity.EntityEventService:
+    g.docs.setdefault("organizations", {})[ORG] = {"_key": ORG}
+    container = MagicMock()
+    container.config_service.return_value = kv
+    svc = entity.EntityEventService(logger=MagicMock(), graph_provider=g, app_container=container)  # type: ignore[arg-type]
+    for step in ("_allow_answers", "_relink_source_accounts", "_adopt_existing_person", "_get_or_create_knowledge_base", "_get_or_create_all_team_and_add_user"):
+        monkeypatch.setattr(svc, step, AsyncMock())
+    monkeypatch.setattr(svc, "_schedule_connector_link", MagicMock())
+    return svc
+
+
+# A restore as the API service of the version before this list announces it, key for key.
+EVENT_WITHOUT_A_LIST = {"orgId": ORG, "userId": "u1", "email": "u1@test.local", "syncAction": "immediate", "restored": True}
+
+
+@pytest.mark.parametrize(("event", "came"), [
+    ({}, ["kb-1", "kb-private"]),
+    ({"returnedCollections": []}, []),
+    ({"heirUserId": "admin1", "returnedCollections": [{"id": "kb-private", "heirRole": None}]}, ["kb-private"]),
+    ({"projectsToFollow": True}, []),
+], ids=["no list", "empty list", "one named", "to follow"])
+async def test_the_list_of_the_event_decides_which_project_collections_come_back(
+    monkeypatch: pytest.MonkeyPatch, event: dict[str, Any], came: list[str],
+) -> None:
+    """An event without the list says nothing about the projects: what is recorded comes back."""
+    g, kv = _world(), FakeKv({})
+    for kb in ("kb-1", "kb-private"):
+        g.docs["apps"][kb].update(isHidden=True, name=f"project:{kb}")
+    await _delete(g, kv)
+    svc = _handler(monkeypatch, g, kv)
+    for _ in range(2):  # delivered twice
+        assert await svc.process_event("userAdded", {**EVENT_WITHOUT_A_LIST, **event}) is True
+        assert [kb for kb in ("kb-1", "kb-private") if g.docs["apps"][kb]["createdBy"] == "u1"] == came
+        for kb in ("kb-1", "kb-private"):
+            back = kb in came
+            assert (_role(g, "uk", kb), _role(g, "hk", kb)) == (("OWNER", None) if back else (_role(g, "uk", kb), "OWNER"))
+            assert _member(g, "uk", kb) is back
+            assert not (back and _member(g, "hk", kb))
+    assert g.docs["agentInstances"]["ag-1"]["createdBy"] == "uk"  # everything else came back each time
+    assert (KEY in kv.keys) is ("projectsToFollow" in event)
+
+
+async def test_a_collection_the_heir_renamed_or_passed_on_stays_without_a_list_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    g, kv = _world(), FakeKv({})
+    for kb in ("kb-1", "kb-private"):
+        g.docs["apps"][kb].update(isHidden=True, name=f"project:{kb}")
+    await _delete(g, kv)
+    g.docs["apps"]["kb-1"]["name"] = "Mine now"
+    g.docs["apps"]["kb-private"]["createdBy"] = "u2"
+    assert await _handler(monkeypatch, g, kv).process_event("userAdded", EVENT_WITHOUT_A_LIST) is True
+    assert (g.docs["apps"]["kb-1"]["createdBy"], g.docs["apps"]["kb-private"]["createdBy"]) == ("admin1", "u2")
+
+
 async def test_a_project_opened_first_by_the_heir_comes_back_with_the_event_of_the_restore(monkeypatch: pytest.MonkeyPatch) -> None:
     """The person is removed while their project has no files, the heir opens them, the person is invited back. The API
     half of the same order: user-lifecycle.service.test.ts, "files of a project first opened by the heir"; on the real
@@ -562,17 +615,8 @@ async def test_a_project_opened_first_by_the_heir_comes_back_with_the_event_of_t
     await _delete(g, kv)
     assert "kb-p" not in {i["id"] for i in kv.keys[KEY]["items"]}
     _with_project(g, "admin1")
-    g.docs.setdefault("organizations", {})[ORG] = {"_key": ORG}
-    container = MagicMock()
-    container.config_service.return_value = kv
-    svc = entity.EntityEventService(logger=MagicMock(), graph_provider=g, app_container=container)  # type: ignore[arg-type]
-    for step in ("_allow_answers", "_relink_source_accounts", "_adopt_existing_person", "_get_or_create_knowledge_base", "_get_or_create_all_team_and_add_user"):
-        monkeypatch.setattr(svc, step, AsyncMock())
-    monkeypatch.setattr(svc, "_schedule_connector_link", MagicMock())
-    event = {
-        "orgId": ORG, "userId": "u1", "email": "u1@test.local", "syncAction": "immediate", "restored": True,
-        "heirUserId": "admin1", "returnedCollections": [{"id": "kb-p", "heirRole": None}],
-    }
+    svc = _handler(monkeypatch, g, kv)
+    event = {**EVENT_WITHOUT_A_LIST, "heirUserId": "admin1", "returnedCollections": [{"id": "kb-p", "heirRole": None}]}
     for _ in range(2):  # delivered twice
         assert await svc._handle_user_added(event) is True
         assert (g.docs["apps"]["kb-p"]["createdBy"], _role(g, "uk", "kb-p"), _member(g, "uk", "kb-p")) == ("u1", "OWNER", True)
@@ -599,11 +643,12 @@ async def test_an_event_gives_no_collection_the_heir_does_not_hold(event: str) -
     assert g.edges == before and g.docs["apps"]["kb-p"] == kb
 
 
-async def test_a_project_member_without_a_role_gets_the_projects_role_with_the_give_back() -> None:
+async def test_an_heir_without_a_permission_gets_none_with_the_give_back() -> None:
+    """It may have been taken away after the event named their role in the project."""
     g, kv = _with_project(_world(), "admin1"), FakeKv({})
     del g.edges[("permission", "users", "hk", "apps", "kb-p")]
     await give_back_handover(g, kv, ORG, "u1", "uk", heir_user_id="admin1", returned={"kb-p": "READER"})
-    assert _role(g, "hk", "kb-p") == "READER" and not _member(g, "hk", "kb-p")
+    assert _role(g, "hk", "kb-p") is None and not _member(g, "hk", "kb-p") and _role(g, "uk", "kb-p") == "OWNER"
 
 
 async def test_the_recorded_collection_of_a_returned_project_comes_back_whatever_it_is_called_now() -> None:

@@ -8,6 +8,7 @@ import {
   releaseRemovedSampleAddress,
   setSampleAccountsSignIn,
 } from '../../../../src/modules/user_management/services/demo-accounts.service';
+import * as docStore from '../../../../src/libs/repositories/doc-store';
 import * as outbox from '../../../../src/libs/repositories/outbox';
 import { setUserRepository } from '../../../../src/libs/repositories/user';
 
@@ -115,6 +116,23 @@ describe('sample accounts', () => {
       expect((failure as Error).message).to.equal('outbox down');
       expect(users.releaseRemovedAddress.secondCall.args).to.deep.equal(['org-1', 'old-1', removed.email, EMAIL]);
       expect(creds.called).to.equal(false);
+    });
+
+    it('puts no address back that this call did not write, or that a rollback took back', async () => {
+      const refused = world(removed);
+      refused.users.releaseRemovedAddress.onFirstCall().rejects(new Error('store down'));
+      let failure: unknown;
+      await releaseRemovedSampleAddress(EMAIL, 'org-1').catch((e: unknown) => { failure = e; });
+      expect((failure as Error).message).to.equal('store down');
+      expect(refused.users.releaseRemovedAddress.callCount).to.equal(1);
+
+      sinon.restore();
+      sinon.stub(docStore, 'unitsAreAtomic').returns(true);
+      const rolledBack = world(removed);
+      rolledBack.append.rejects(new Error('outbox down'));
+      await releaseRemovedSampleAddress(EMAIL, 'org-1').catch((e: unknown) => { failure = e; });
+      expect((failure as Error).message).to.equal('outbox down');
+      expect(rolledBack.users.releaseRemovedAddress.callCount).to.equal(1);
     });
 
     it('reports the first failure when the address cannot be put back either', async () => {

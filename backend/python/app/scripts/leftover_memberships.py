@@ -17,9 +17,10 @@ something else, such as a group's or the organization's permission, or a grant o
 
 ``--projects`` takes the file that ``node dist/scripts/project-collections.js ORG FILE`` writes, and first gives each
 project's collection to the project's owner (write the file just before; what changed since is only listed). A person who
-only created it, holds it as owner or is a member of it without a role gets the role the project gives them as a member,
-or none. A person without a role on a collection that is not in the file is listed and not changed: they may be a member
-of the project.
+holds it as owner gets the role the project gives them as a member, or none. One without a permission gets none from the
+file, which can be older than their removal from the project: a member is listed as ``member_without_a_role`` and gets
+the role once the project's owner opens its files; the summary counts them. A person without a role on a collection that is not in the file is
+listed and not changed: they may be a member of the project.
 
 Before that, a give-back that a restore did not finish is run again: a restored person whose hand-over record is still there
 gets back what the heir still holds unchanged, collections, agents, templates, skills and teams. They are listed under
@@ -56,6 +57,7 @@ from app.services.cache.invalidation_hooks import (
 from app.services.graph_db.conditions import EdgeSpec
 from app.services.principal_lifecycle.user_handover import (
     HANDOVER_DIRECTORY,
+    ItemChanged,
     give_back_handover,
     give_back_item,
 )
@@ -87,14 +89,20 @@ class ProjectsFileError(ValueError):
     """The file of ``--projects`` is not what the other command writes for this organization."""
 
 
-async def _user_of(graph: IGraphDBProvider, org_id: str, user_id: str | None) -> dict[str, Any] | None:
+async def _user_of(
+    graph: IGraphDBProvider, org_id: str, user_id: str | None, transaction: str | None = None,
+) -> dict[str, Any] | None:
     # Asked for by organization: a user of another one is not found.
-    return await graph.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id) if user_id else None
+    return await graph.get_user_by_user_id(
+        user_id, raise_on_error=True, org_id=org_id, transaction=transaction,
+    ) if user_id else None
 
 
-async def _user_at(graph: IGraphDBProvider, org_id: str, user_key: str) -> dict[str, Any] | None:
-    user_id = (await graph.get_document(user_key, _USERS, raise_on_error=True) or {}).get("userId")
-    user = await _user_of(graph, org_id, user_id)
+async def _user_at(
+    graph: IGraphDBProvider, org_id: str, user_key: str, transaction: str | None = None,
+) -> dict[str, Any] | None:
+    user_id = (await graph.get_document(user_key, _USERS, transaction, raise_on_error=True) or {}).get("userId")
+    user = await _user_of(graph, org_id, user_id, transaction)
     return user if user and _key(user) == user_key else None
 
 
@@ -133,7 +141,7 @@ async def kept_because(
         return "from_elsewhere"
     if not creator:
         return "no_creator"
-    user = await _user_at(graph, org_id, user_key)
+    user = await _user_at(graph, org_id, user_key, transaction)
     if not user:
         return "holder_not_found"
     if project_owner and user.get("userId") == project_owner:
@@ -142,7 +150,7 @@ async def kept_because(
     if creator in (user_key, user.get("userId")):
         if role or not kb.get("isHidden"):
             return "creator"
-    elif not await _user_of(graph, org_id, creator) and not await _user_at(graph, org_id, creator):
+    elif not await _user_of(graph, org_id, creator, transaction) and not await _user_at(graph, org_id, creator, transaction):
         return "creator_not_found"
     if not role and await _something_else_lets_in(graph, user_key, kb_id, transaction):
         return "something_else_lets_in"
@@ -282,14 +290,19 @@ async def remove_leftover_memberships(
             return None
         else:
             settled[kb_id] = project["owner"]
+        skipped = False
         for other in others:
             role = _own_role(project["members"], other)
             if role != "WRITER" and await _edits_through_a_team(graph, project["members"], other):
                 unclear.append({"collection": kb_id, "user": _key(other), "why": "may_edit_through_a_team"})
+                skipped = True
                 continue
             held = (await graph.get_edge(_key(other), _USERS, kb_id, _APPS, _PERMISSION, raise_on_error=True) or {}).get("role")
-            if held and held != "OWNER":
-                role = held  # a role given to them stays
+            if held != "OWNER":
+                # A role given to them stays, and without one the file gives none.
+                if role and not held:
+                    unclear.append({"collection": kb_id, "user": _key(other), "why": "member_without_a_role"})
+                role = held
             created = kb.get("createdBy") in (_key(other), other.get("userId"))
             if not apply:
                 kb = {**kb, "createdBy": project["owner"]} if created else kb
@@ -297,13 +310,19 @@ async def remove_leftover_memberships(
                 try:
                     kb = {**kb, **await give_back_item(
                         graph, _key(owner), _key(other), kb,
-                        {"c": _APPS, "id": kb_id, "heirRole": role, "ofProject": True,
+                        {"c": _APPS, "id": kb_id, "heirRole": role,
                          "set": {"createdBy": project["owner"]} if created else {}},
                     )}
+                except ItemChanged:
+                    unclear.append({"collection": kb_id, "user": _key(other), "why": "changed_since_the_file"})
+                    del settled[kb_id]  # refused as a whole: whose it is now is not known
+                    return kb
                 finally:
                     await notify_kb_records_changed(kb_id, org_id)
                     await notify_principals_changed(org_id, user_ids=[u for u in (project["owner"], other.get("userId")) if u])
             handed.append({"collection": kb_id, "from": _key(other), "to": _key(owner), "role": role})
+        if skipped:
+            refused.append(kb_id)
         return kb
 
     kbs = {_key(kb): kb for kb in await graph.get_nodes_by_filters(_APPS, {"orgId": org_id, "type": _KB}, raise_on_error=True)}
@@ -454,6 +473,12 @@ async def _main(argv: list[str]) -> int:
         if not result["finished"]:
             left.append("NOT FINISHED: stopped at the limit. Go on with --after and the printed \"after\", or a larger --limit.\n")
         sys.stderr.write("".join(left))
+        # Not something this command can finish, so it does not change the exit code.
+        if count := sum(entry["why"] == "member_without_a_role" for entry in result["unclear"]):
+            sys.stderr.write(
+                f"WITHOUT A ROLE: {count} member(s) of projects have no role on the project's collection. Each gets it once "
+                "the project's owner opens the project's files.\n",
+            )
         return EXIT_NOT_ALL_CHECKED if left else 0
     except Exception as exc:
         logger.exception("leftover_memberships.failed")

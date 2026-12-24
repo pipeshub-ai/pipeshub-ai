@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { forEnumeratedOrg } from '../../../libs/context/orgContext';
 import { withCause } from '../../../libs/errors/base.error';
 import { ServiceUnavailableError } from '../../../libs/errors/http.errors';
@@ -140,6 +141,7 @@ export async function transferProjects(
   onlyIds?: string[],
   signal?: AbortSignal,
   tx?: Tx,
+  onMemberDropped?: (projectId: string, role: HeirProjectRole['role']) => void,
 ): Promise<string[]> {
   if (onlyIds?.length === 0) return [];
   return getProjectRepository().transferOwner(
@@ -149,6 +151,7 @@ export async function transferProjects(
     onlyIds,
     signal,
     tx,
+    onMemberDropped,
   );
 }
 
@@ -173,7 +176,25 @@ export async function handOverProjects(
   const moved = await createUnitOfWork(rsAvailable).run(async (tx) => {
     if (!(await users.holdLiveAdmin(orgId, heirUserId, tx))) return 'no heir';
     if (!(await keepPurgeState(removed, purge, tx))) return 'not removed';
-    return transferProjects(orgId, userId, heirUserId, ids, undefined, tx);
+    const dropped: HeirProjectRole[] = [];
+    const now = await transferProjects(
+      orgId,
+      userId,
+      heirUserId,
+      ids,
+      undefined,
+      tx,
+      (projectId, role) => dropped.push({ projectId, role }),
+    );
+    // The roles of the move itself, not of the plan: a member who left in between is not put back by a restore.
+    const planned = purge.heirProjectRoles ?? [];
+    const roles = [
+      ...planned.filter((r) => !now.includes(r.projectId)),
+      ...dropped,
+    ];
+    if (!isDeepStrictEqual(new Set(roles), new Set(planned)))
+      await keepPurgeState(removed, { ...purge, heirProjectRoles: roles }, tx);
+    return now;
   });
   if (moved === 'not removed') throw new RemovedNoLongerError();
   if (moved === 'no heir')
@@ -311,19 +332,18 @@ async function removeAsOrg(
   const plan = await planHandOver(orgId, userId, opts);
   await handOverUserApps(orgId, userId, plan.heirUserId);
   if (plan.heirUserId === null) return plan;
+  // From the move itself: a member who left just before it is not put back by a restore.
+  const heirProjectRoles: HeirProjectRole[] = [];
   const handedOverProjects = await transferProjects(
     orgId,
     userId,
     plan.heirUserId,
     opts.deleteData ? plan.handedOverProjects : undefined,
+    undefined,
+    undefined,
+    (projectId, role) => heirProjectRoles.push({ projectId, role }),
   );
-  return {
-    ...plan,
-    handedOverProjects,
-    heirProjectRoles: plan.heirProjectRoles.filter((r) =>
-      handedOverProjects.includes(r.projectId),
-    ),
-  };
+  return { ...plan, handedOverProjects, heirProjectRoles };
 }
 
 /** What a delete will hand over and to whom, for `markDeleted` to keep. Only reads. */
@@ -493,29 +513,32 @@ export async function giveBackProjects(
     const owned = new Map(
       (await ownedProjects(orgId, userId)).map((p) => [p._id, p]),
     );
-    for (const { projectId, role } of heirProjectRoles) {
+    // What the heir is there by now stays.
+    const missing = heirProjectRoles.filter(({ projectId }) => {
       const project = owned.get(projectId);
-      // Put back once; what the heir is there by now stays.
-      if (
-        !project ||
-        !ids.includes(projectId) ||
-        memberKbRole(project, heirUserId)
-      )
-        continue;
+      return (
+        project && ids.includes(projectId) && !memberKbRole(project, heirUserId)
+      );
+    });
+    // Each is put back once: from here on a member the owner removes is not put back by another run.
+    const keep = async (left: HeirProjectRole[]): Promise<void> => {
+      if (purge.restoredAt !== undefined)
+        await getUserRepository().setOpenRestore(
+          orgId,
+          userId,
+          purge.restoredAt,
+          left.length > 0 ? { ...rest, heirProjectRoles: left } : rest,
+        );
+    };
+    if (missing.length < heirProjectRoles.length) await keep(missing);
+    for (const [i, { projectId, role }] of missing.entries()) {
       await projects.upsertMembers(
         projectId,
         [{ principalId: heirUserId, principalType: 'user', role }],
         userId,
       );
+      await keep(missing.slice(i + 1));
     }
-    // From here on a member the owner removes is not put back by another run.
-    if (purge.restoredAt !== undefined)
-      await getUserRepository().setOpenRestore(
-        orgId,
-        userId,
-        purge.restoredAt,
-        rest,
-      );
   }
   // Read after the members are back: their rows say what the heir still is there.
   const linked = await projects.listWithLinkedKb(orgId, ids);

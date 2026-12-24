@@ -3313,8 +3313,9 @@ export class UserController {
     let returned: Partial<UserAddedEvent> = {};
     try {
       const returnedCollections = await giveBackProjects(orgId, userId, purge);
+      returned = { returnedCollections };
       if (returnedCollections.length > 0 && purge?.heirUserId)
-        returned = { heirUserId: purge.heirUserId, returnedCollections };
+        returned.heirUserId = purge.heirUserId;
     } catch (error) {
       report('Projects not given back to the restored user', error);
       returned = { projectsToFollow: true };

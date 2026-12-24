@@ -19,6 +19,7 @@ from app.scripts.leftover_memberships import (
     remove_leftover_memberships,
 )
 from app.services.principal_lifecycle.user_handover import (
+    ItemChanged,
     handover_key,
     record_handover,
 )
@@ -146,12 +147,21 @@ async def test_the_creator_of_a_projects_collection_without_a_role_is_no_member(
 
 
 @pytest.mark.parametrize("creator", ["admin1", "u1"])
-@pytest.mark.parametrize(("member", "role"), [("viewer", "READER"), ("editor", "WRITER")])
-async def test_a_project_member_with_only_a_membership_gets_the_projects_role(creator: str, member: str, role: str) -> None:
-    g = _project_world(creator)
-    del g.edges[("permission", "users", "hk", "apps", "kb-1")]
-    await remove_leftover_memberships(g, ORG, apply=True, projects=_projects({"type": "user", "id": "admin1", "role": member}))  # type: ignore[arg-type]
-    assert (_role(g, "hk"), _is_member(g)) == (role, False) and _role(g, "uk") == "OWNER"
+@pytest.mark.parametrize("member", ["viewer", "editor"])
+async def test_a_person_without_a_permission_gets_none_from_the_file_and_is_listed(creator: str, member: str) -> None:
+    """They may have been removed from the project after the file was written: that does not change the collection."""
+    projects = _projects({"type": "user", "id": "admin1", "role": member})
+    lists = []
+    for apply in (False, True):
+        g = _project_world(creator)
+        del g.edges[("permission", "users", "hk", "apps", "kb-1")]
+        result = await remove_leftover_memberships(g, ORG, apply=apply, projects=projects)  # type: ignore[arg-type]
+        lists.append((result["given_to_project_owner"], result["unclear"]))
+    assert lists[0] == lists[1] == (
+        [{"collection": "kb-1", "from": "hk", "to": "uk", "role": None}],
+        [{"collection": "kb-1", "user": "hk", "why": "member_without_a_role"}],
+    )
+    assert (_role(g, "hk"), _is_member(g)) == (None, False) and _role(g, "uk") == "OWNER"
 
 
 async def test_a_viewer_who_edits_through_a_team_is_only_listed() -> None:
@@ -161,6 +171,30 @@ async def test_a_viewer_who_edits_through_a_team_is_only_listed() -> None:
     projects = _projects({"type": "user", "id": "admin1", "role": "viewer"}, {"type": "team", "id": "t", "role": "editor"})
     result = await remove_leftover_memberships(g, ORG, apply=True, projects=projects)  # type: ignore[arg-type]
     assert {"collection": "kb-1", "user": "hk", "why": "may_edit_through_a_team"} in result["unclear"] and g.edges == before
+    assert result["project_collections_refused"] == ["kb-1"]
+
+
+async def test_a_collection_that_changes_while_it_is_given_is_refused_and_the_others_go_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    g = _project_world()
+    g.put("apps", "kb-2", orgId=ORG, type="KB", createdBy="u1")
+    g.link("userAppRelation", "users", "hk", "apps", "kb-2", isExternalUser=False)
+    monkeypatch.setattr(leftover_memberships, "give_back_item", AsyncMock(side_effect=ItemChanged("kb-1")))
+    result = await remove_leftover_memberships(g, ORG, apply=True, projects=_projects())  # type: ignore[arg-type]
+    assert (result["project_collections_refused"], result["given_to_project_owner"], result["finished"]) == (["kb-1"], [], True)
+    assert {"collection": "kb-1", "user": "hk", "why": "changed_since_the_file"} in result["unclear"]
+    assert result["found"] == [{"collection": "kb-2", "user": "hk"}] and g.docs["apps"]["kb-1"]["createdBy"] == "admin1"
+
+
+async def test_inside_the_removal_everybody_is_read_in_its_transaction(monkeypatch: pytest.MonkeyPatch) -> None:
+    g, kb = _world(), {"id": "kb-1", "createdBy": "someone"}
+    reads: list[object] = []
+    for name in ("get_user_by_user_id", "get_document"):
+        async def read(*args: object, _of: Callable = getattr(g, name), **kwargs: object) -> dict | None:
+            reads.append(kwargs.get("transaction", args[2] if len(args) > 2 else None))
+            return await _of(*args, **kwargs)
+        monkeypatch.setattr(g, name, read)
+    assert await leftover_memberships.kept_because(g, ORG, kb, "hk", "txn") == "creator_not_found"  # type: ignore[arg-type]
+    assert len(reads) == 4 and set(reads) == {"txn"}
 
 
 async def test_collections_of_projects_that_were_not_looked_at_are_named() -> None:
@@ -223,6 +257,24 @@ async def test_a_listed_project_that_was_refused_does_not_end_as_a_settled_one(
     result = json.loads(out)
     assert result["project_collections_refused"] == (["kb-1"] if why else []) and err.startswith("REFUSED: 1 ") is bool(why)
     assert [u["why"] for u in result["unclear"]] == ([why] if why else [])
+
+
+async def test_the_summary_counts_the_members_without_a_role(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path,
+) -> None:
+    file = tmp_path / "projects.json"
+    file.write_text(json.dumps({"org": ORG, "at": 10, "projects": [
+        {"collection": "kb-1", "owner": "u1", "members": [{"type": "user", "id": "admin1", "role": "viewer"}]},
+    ]}))
+    for role, says in ((None, "WITHOUT A ROLE: 1 "), ("OWNER", "")):
+        g = _project_world()
+        g.put("organizations", ORG)
+        if role is None:
+            del g.edges[("permission", "users", "hk", "apps", "kb-1")]
+        _runs_on(g, monkeypatch)
+        assert await leftover_memberships._main(["--org", ORG, "--projects", str(file)]) == 0
+        err = capsys.readouterr().err
+        assert err.startswith(says) and bool(err) is bool(says)
 
 
 def _project_world(creator: str = "admin1") -> FakeGraph:

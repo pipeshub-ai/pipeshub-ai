@@ -54,6 +54,7 @@ from app.services.graph_db.user_email_identity import (
     classify_email_peer,
     connector_ids_of_users,
     graph_user_key,
+    reads_changed_peers_again,
     release_addresses,
     split_stub_peers,
 )
@@ -1305,6 +1306,7 @@ class IdentityMixin(PgBase):
                 return rows[0]["id"]
             return node["_key"] if await self.create_node_if_absent(node["_key"], "person", node, tid) else None
 
+    @reads_changed_peers_again
     async def apply_verified_user_email(self, user_id: str, org_id: str, email: str) -> dict | None:
         """Sets the login user's email and merges into them the connector stubs that hold it: their edges move over (the stronger permission role wins,
         edges between the two and ones the login has are left as they are) and the stubs go, all in one transaction. A second real login with the

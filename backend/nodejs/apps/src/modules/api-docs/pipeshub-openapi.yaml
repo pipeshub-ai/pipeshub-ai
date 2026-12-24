@@ -42667,6 +42667,7 @@ paths:
             No invitation was sent: every address already belongs to an active account
             (`All provided emails already have active accounts`), or one of them belongs to a removed account
             that is being permanently deleted (`This account is being permanently deleted; try again later.`).
+            An address that got no seat is listed in `refused` instead and does not cause this answer.
           content:
             application/json:
               schema:
@@ -42820,7 +42821,7 @@ paths:
                             `member` has signed in; `invited` has an invitation that is still pending.
                             The other two are for organization admins only. `removed` was removed: an invitation restores that account and the data still kept
                             for it. `erasing` was removed and is being permanently deleted: an invitation that
-                            includes it is refused with `409`.
+                            includes it is refused with `409`, or lists it in `refused` when the license has no seat left for it.
         '400':
           description: Invalid request (`emails` missing, not an array, or over 1000 entries)
           content:

@@ -15,7 +15,7 @@ import type {
 } from '../../../modules/projects/types/project.interfaces';
 import type { Tx } from '../uow';
 
-export type { ProjectDto };
+export type { ProjectDto, ProjectMemberRole };
 
 export interface NewProject {
   name: string;
@@ -152,7 +152,7 @@ export interface ProjectRepository {
   /**
    * Makes `toUserId` the owner of every live project `fromUserId` owns (dropping their own member row), or of those of
    * them in `onlyIds`; returns the ids. No write starts once `signal` has aborted (it rejects with its reason then).
-   * In `tx` when given.
+   * In `tx` when given. `onMemberDropped` gets each member row of the new owner that the move itself removed.
    */
   transferOwner(
     orgId: string,
@@ -161,6 +161,7 @@ export interface ProjectRepository {
     onlyIds?: string[],
     signal?: AbortSignal,
     tx?: Tx,
+    onMemberDropped?: (projectId: string, role: ProjectMemberRole) => void,
   ): Promise<string[]>;
   /**
    * Ids of live projects the person owns, belongs to (directly or through one of

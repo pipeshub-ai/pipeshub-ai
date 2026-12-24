@@ -6,6 +6,7 @@ import { setOAuthAppRepository } from '../../../../src/libs/repositories/oauth-a
 import { setOAuthTokenRepository } from '../../../../src/libs/repositories/oauth-token';
 import { setProjectRepository } from '../../../../src/libs/repositories/project';
 import { setSessionFamilyRepository } from '../../../../src/libs/repositories/session-family';
+import type { Tx } from '../../../../src/libs/repositories/uow';
 import { getUserRepository, setUserRepository, type UserDto, type UserPurgeState } from '../../../../src/libs/repositories/user';
 import { ProjectKnowledgeBaseService } from '../../../../src/modules/projects/services/project-kb.service';
 import * as connectorUtils from '../../../../src/modules/tokens_manager/utils/connector.utils';
@@ -165,6 +166,29 @@ describe('user lifecycle service', () => {
       expect((await withActiveHeir(removed)).purge?.heirUserId).to.equal(undefined);
       expect(store.called).to.equal(false);
     });
+  });
+
+  it('handOverProjects keeps the roles of the move itself: a member who left after the plan is not put back by a restore', async () => {
+    const purge = {
+      heirUserId: A1, handedOverProjects: ['p-moved-before', 'p-member', 'p-left'],
+      heirProjectRoles: ['p-moved-before', 'p-member', 'p-left'].map((projectId) => ({ projectId, role: 'viewer' as const })),
+    };
+    const setPurgeState = sinon.stub().resolves(true);
+    setUserRepository({ holdLiveAdmin: async () => true, setPurgeState } as never);
+    const txs: unknown[] = [];
+    setProjectRepository({
+      transferOwner: async (...args: unknown[]) => {
+        txs.push(args[5]);
+        (args[6] as (projectId: string, role: string) => void)('p-member', 'editor');
+        return ['p-member', 'p-left'];
+      },
+    } as never);
+    const removed = { _id: U, orgId: ORG, email: 'u@x', isDeleted: true, deletedAt: new Date(5), purge } as UserDto;
+    expect(await handOverProjects(removed, false)).to.deep.equal(['p-member', 'p-left']);
+    expect(setPurgeState.lastCall.args[3]).to.deep.equal({
+      ...purge, heirProjectRoles: [{ projectId: 'p-moved-before', role: 'viewer' }, { projectId: 'p-member', role: 'editor' }],
+    });
+    expect(txs[0]).to.be.an('object').and.equal(setPurgeState.lastCall.args[4]);
   });
 
   for (const still of [true, false]) {
@@ -366,16 +390,22 @@ describe('user lifecycle service', () => {
     const member = (principalId: string, role: string, principalType = 'user') => ({ principalId, principalType, role });
     const added: unknown[] = [];
     let given = false;
+    type Dropped = (projectId: string, role: string) => void;
     setProjectRepository({
       list: async () => ({
         rows: [
           { _id: 'p-member', visibility: 'private', members: [member(A2, 'editor'), ...(given ? [] : [member(A1, 'viewer')])] },
           { _id: 'p-stranger', visibility: 'private', members: [member(A1, 'editor', 'team')] },
           { _id: 'p-moved-by-another', visibility: 'private', members: [member(A1, 'editor')] },
+          // Still listed, but A1 left it before the move.
+          { _id: 'p-left', visibility: 'private', members: given ? [] : [member(A1, 'editor')] },
         ],
-        total: 3,
+        total: 4,
       }),
-      transferOwner: async (_o: string, _f: string, _t: string, onlyIds?: string[]) => onlyIds ?? ['p-member', 'p-stranger'],
+      transferOwner: async (_o: string, _f: string, _t: string, onlyIds?: string[], _s?: AbortSignal, _tx?: Tx, onMemberDropped?: Dropped) => {
+        onMemberDropped?.('p-member', 'viewer');
+        return onlyIds ?? ['p-member', 'p-stranger', 'p-left'];
+      },
       upsertMembers: async (...args: unknown[]) => void added.push(args),
       listWithLinkedKb: async () => [],
     } as never);
@@ -450,6 +480,65 @@ describe('user lifecycle service', () => {
         expect(projects).to.deep.equal(undisturbed.projects);
       });
     }
+
+    it('puts each membership back once: one the owner took away since stays away when another project failed', async () => {
+      const [p1, p2] = ['p1', 'p2'].map((id) => ({ _id: id, userId: U, members: [] as Array<ReturnType<typeof member>> }));
+      const projects = [p1!, p2!];
+      let open: UserPurgeState = {
+        heirUserId: A1, handedOverProjects: ['p1', 'p2'], restoredAt: 7,
+        heirProjectRoles: [{ projectId: 'p1', role: 'viewer' }, { projectId: 'p2', role: 'editor' }],
+      };
+      let down = true;
+      setProjectRepository({
+        transferOwner: async () => [],
+        list: async (_o: string, _w: string, q: { skip: number }) => ({ rows: q.skip === 0 ? projects : [], total: 2 }),
+        upsertMembers: async (id: string, rows: Array<ReturnType<typeof member>>) => {
+          if (id === 'p2' && down) throw new Error('store down');
+          projects.find((p) => p._id === id)!.members.push(...rows);
+        },
+        listWithLinkedKb: async () => [],
+      } as never);
+      setUserRepository({ setOpenRestore: async (_o: string, _u: string, _at: number, purge: UserPurgeState) => void (open = purge) } as never);
+
+      expect(await giveBackProjects(ORG, U, open).then(() => null, (e: Error) => e.message)).to.equal('store down');
+      expect(p1!.members).to.deep.equal([member(A1, 'viewer')]);
+      p1!.members = [];
+      down = false;
+      await giveBackProjects(ORG, U, open);
+
+      expect(p1!.members).to.deep.equal([]);
+      expect(p2!.members).to.deep.equal([member(A1, 'editor')]);
+      expect(open).to.deep.equal({ heirUserId: A1, handedOverProjects: ['p1', 'p2'], restoredAt: 7 });
+    });
+
+    it('takes a project where the heir already is a member off the list, before another one fails', async () => {
+      const [p1, p2] = ['p1', 'p2'].map((id) => ({ _id: id, userId: U, members: [] as Array<ReturnType<typeof member>> }));
+      p1!.members = [member(A1, 'viewer')];
+      let open: UserPurgeState = {
+        heirUserId: A1, handedOverProjects: ['p1', 'p2'], restoredAt: 7,
+        heirProjectRoles: [{ projectId: 'p1', role: 'viewer' }, { projectId: 'p2', role: 'editor' }],
+      };
+      let down = true;
+      setProjectRepository({
+        transferOwner: async () => [],
+        list: async (_o: string, _w: string, q: { skip: number }) => ({ rows: q.skip === 0 ? [p1, p2] : [], total: 2 }),
+        upsertMembers: async (id: string, rows: Array<ReturnType<typeof member>>) => {
+          if (down) throw new Error('store down');
+          (id === 'p1' ? p1 : p2)!.members.push(...rows);
+        },
+        listWithLinkedKb: async () => [],
+      } as never);
+      setUserRepository({ setOpenRestore: async (_o: string, _u: string, _at: number, purge: UserPurgeState) => void (open = purge) } as never);
+
+      expect(await giveBackProjects(ORG, U, open).then(() => null, (e: Error) => e.message)).to.equal('store down');
+      expect(open.heirProjectRoles).to.deep.equal([{ projectId: 'p2', role: 'editor' }]);
+      p1!.members = [];
+      down = false;
+      await giveBackProjects(ORG, U, open);
+
+      expect([p1!.members, p2!.members]).to.deep.equal([[], [member(A1, 'editor')]]);
+      expect(open).to.not.have.property('heirProjectRoles');
+    });
 
     it('leaves out a heir the owner removed, and keeps the role the owner gave them, in between', async () => {
       const removed = world();
