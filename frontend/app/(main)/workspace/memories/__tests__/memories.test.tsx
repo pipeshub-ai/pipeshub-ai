@@ -10,6 +10,7 @@ import { apiClient } from '@/lib/api';
 import { i18n } from '@/lib/i18n';
 import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 import { nodeRefusal } from '../../harness-ui/__tests__/fake-refusal';
+import { toast } from '@/lib/store/toast-store';
 import { MyMemories } from '../components/my-memories';
 import { useMemoriesStore } from '../store';
 
@@ -82,6 +83,8 @@ beforeEach(() => {
     const key = `GET ${url}`;
     if (fail[key]) throw fail[key];
     if (url === '/api/v1/agent-harness/memories/preference') return { data: { remember } };
+    const one = /\/memories\/([^/]+)$/.exec(url)?.[1];
+    if (one !== undefined) return { data: own.find((m) => m.memoryId === one) ?? null };
     const status = config?.params?.status;
     return { data: { memories: status ? own.filter((m) => m.status === status) : own } };
   });
@@ -202,6 +205,64 @@ describe('MyMemories', () => {
     expect(within(await rowWith('Prefers bullet points')).queryByRole('note')).toBeNull();
   });
 
+  it('a correction whose memory changed says so, naming the current version when the list holds it', async () => {
+    own = [
+      memory({ memoryId: 'm8', status: 'accepted', content: 'Fiscal year starts in July' }),
+      memory({ memoryId: 'm9', status: 'proposed', content: 'Fiscal year starts in June', targetChanged: { currentMemoryId: 'm8' } }),
+      memory({ memoryId: 'm10', status: 'proposed', content: 'Office: Lisbon', targetChanged: { currentMemoryId: null } }),
+      memory({ memoryId: 'm11', status: 'proposed', content: 'Office: Faro', targetChanged: { currentMemoryId: 'm-elsewhere' } }),
+    ];
+    renderMine();
+    expect(within(await rowWith('Fiscal year starts in June')).getByRole('note').textContent).toBe(
+      'The memory this corrects was changed after it was suggested. Accepting it replaces the current version: \u201cFiscal year starts in July\u201d.',
+    );
+    expect(within(await rowWith('Office: Lisbon')).getByRole('note').textContent).toMatch(/was deleted after it was suggested/);
+    expect(within(await rowWith('Office: Faro')).getByRole('note').textContent).toBe(
+      'The memory this corrects was changed after it was suggested. Accepting it replaces the current version.',
+    );
+    expect(within(await rowWith('Fiscal year starts in July')).queryByRole('note')).toBeNull();
+  });
+
+  it('under "Waiting for review" the note quotes the version to be replaced, read on its own', async () => {
+    own = [
+      memory({ memoryId: 'm8', status: 'accepted', content: 'Fiscal year starts in July' }),
+      memory({ memoryId: 'm9', status: 'proposed', content: 'Fiscal year starts in June', targetChanged: { currentMemoryId: 'm8' } }),
+    ];
+    renderMine();
+    await rowWith('Fiscal year starts in June');
+    await useMemoriesStore.getState().loadOwn('review');
+    const item = await rowWith('Fiscal year starts in June');
+    expect(screen.queryByText('Fiscal year starts in July')).toBeNull();
+    await waitFor(() => expect(within(item).getByRole('note').textContent).toMatch(/current version: \u201cFiscal year starts in July\u201d/));
+    expect(get).toHaveBeenCalledWith('/api/v1/agent-harness/memories/m8', { suppressErrorToast: true });
+  });
+
+  it('a refused accept reloads the list, so the card names the newest version before the next accept sends it', async () => {
+    own = [memory({ memoryId: 'm9', status: 'proposed', content: 'Fiscal year starts in June' })];
+    renderMine();
+    let item = await rowWith('Fiscal year starts in June');
+    fail['POST /api/v1/agent-harness/memories/m9/review'] = nodeRefusal(409, 'MEMORY_CHANGED');
+    // What the server holds after refusing: the correction waits, naming the version current now.
+    own = [
+      memory({ memoryId: 'm8', status: 'accepted', content: 'Fiscal year starts in May' }),
+      memory({ memoryId: 'm9', status: 'proposed', content: 'Fiscal year starts in June', targetChanged: { currentMemoryId: 'm8' } }),
+    ];
+    fireEvent.click(within(item).getByRole('button', { name: 'Accept' }));
+    item = await rowWith('Fiscal year starts in June');
+    expect((await within(item).findByRole('alert')).textContent).toMatch(/changed meanwhile/);
+    await waitFor(() => expect(within(item).getByRole('note').textContent).toMatch(/\u201cFiscal year starts in May\u201d/));
+
+    delete fail['POST /api/v1/agent-harness/memories/m9/review'];
+    fireEvent.click(within(item).getByRole('button', { name: 'Accept' }));
+    await waitFor(() =>
+      expect(post).toHaveBeenLastCalledWith(
+        '/api/v1/agent-harness/memories/m9/review',
+        { decision: 'accepted', expectedCurrentMemoryId: 'm8' },
+        { suppressErrorToast: true },
+      ),
+    );
+  });
+
   it('MM-4: edit sends the new content; a refusal shows its sentence; Cancel restores', async () => {
     renderMine();
     let item = await rowWith('Prefers short answers');
@@ -264,6 +325,123 @@ describe('MyMemories', () => {
     const item = await rowWith('Works on the billing team');
     fireEvent.click(within(item).getByRole('button', { name: 'Accept' }));
     expect((await within(item).findByRole('alert')).textContent).toMatch(shown);
+  });
+
+  it('a reject refused because it was accepted in another tab says so though its card left "Waiting for review"', async () => {
+    const said = vi.spyOn(toast, 'error');
+    own = [memory({ memoryId: 'm3', status: 'proposed', content: 'Lives in Lisbon' })];
+    renderMine();
+    await rowWith('Lives in Lisbon');
+    fireEvent.click(screen.getByRole('radio', { name: 'Waiting for review' }));
+    await waitFor(() => expect(get).toHaveBeenCalledWith('/api/v1/agent-harness/memories', expect.objectContaining({ params: { status: 'proposed' } })));
+    const item = await rowWith('Lives in Lisbon');
+    own = [memory({ memoryId: 'm3', status: 'accepted', content: 'Lives in Lisbon' })];
+    fail['POST /api/v1/agent-harness/memories/m3/review'] = nodeRefusal(409, 'MEMORY_NOT_REVIEWABLE');
+    fireEvent.click(within(item).getByRole('button', { name: 'Reject' }));
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Reject' }));
+    await waitFor(() => expect(said).toHaveBeenCalledWith('This memory was already reviewed.'));
+    expect(screen.queryByText('Lives in Lisbon')).toBeNull();
+  });
+
+  it('a refused accept whose reload fails still says why, though the list that held its card is gone', async () => {
+    const said = vi.spyOn(toast, 'error');
+    own = [memory({ memoryId: 'm9', status: 'proposed', content: 'Fiscal year starts in June' })];
+    renderMine();
+    const item = await rowWith('Fiscal year starts in June');
+    fail['POST /api/v1/agent-harness/memories/m9/review'] = nodeRefusal(409, 'MEMORY_CHANGED');
+    fail['GET /api/v1/agent-harness/memories'] = new Error('down');
+    fireEvent.click(within(item).getByRole('button', { name: 'Accept' }));
+    await waitFor(() => expect(said).toHaveBeenCalledTimes(1));
+    expect(said.mock.calls[0][0]).toMatch(/changed meanwhile/);
+    expect(screen.queryByText('Fiscal year starts in June')).toBeNull();
+  });
+
+  it('an older load answering last never puts back the words a newer load read', async () => {
+    own = [
+      memory({ memoryId: 'm8', status: 'accepted', content: 'Fiscal year starts in July' }),
+      memory({ memoryId: 'm9', status: 'proposed', content: 'Fiscal year starts in June', targetChanged: { currentMemoryId: 'm8' } }),
+    ];
+    const answer = get.getMockImplementation()!;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let hold = true;
+    get.mockImplementation(async (url: string, config?: unknown) => {
+      if (!(hold && url.endsWith('/m8'))) return answer(url, config as never);
+      hold = false;
+      const old = await answer(url, config as never);
+      await held;
+      return old;
+    });
+    const first = useMemoriesStore.getState().loadOwn('review');
+    await waitFor(() => expect(hold).toBe(false));
+    own = own.map((m) => (m.memoryId === 'm8' ? { ...m, content: 'Fiscal year starts in August' } : m));
+    await useMemoriesStore.getState().loadOwn('review');
+    release();
+    await first;
+    expect(useMemoriesStore.getState().quotes).toEqual({ m8: 'Fiscal year starts in August' });
+  });
+
+  it('a reload publishes its list without the words an earlier load quoted, while it reads them again', async () => {
+    own = [
+      memory({ memoryId: 'm8', status: 'accepted', content: 'Fiscal year starts in July' }),
+      memory({ memoryId: 'm9', status: 'proposed', content: 'Fiscal year starts in June', targetChanged: { currentMemoryId: 'm8' } }),
+    ];
+    await useMemoriesStore.getState().loadOwn('review');
+    expect(useMemoriesStore.getState().quotes).toEqual({ m8: 'Fiscal year starts in July' });
+    own = own.map((m) => (m.memoryId === 'm8' ? { ...m, content: 'Fiscal year starts in August' } : m));
+    const answer = get.getMockImplementation()!;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let reading = false;
+    get.mockImplementation(async (url: string, config?: unknown) => {
+      if (url.endsWith('/m8')) {
+        reading = true;
+        await held;
+      }
+      return answer(url, config as never);
+    });
+    const reload = useMemoriesStore.getState().loadOwn('review', true);
+    await waitFor(() => expect(reading).toBe(true));
+    expect(useMemoriesStore.getState().own.status).toBe('ready');
+    expect(useMemoriesStore.getState().quotes).toEqual({});
+    release();
+    await reload;
+    expect(useMemoriesStore.getState().quotes).toEqual({ m8: 'Fiscal year starts in August' });
+  });
+
+  it('a reload a newer one supersedes settles only with it, so its caller reads the list the newer one leaves', async () => {
+    own = [memory({ memoryId: 'm9', status: 'proposed', content: 'Fiscal year starts in June' })];
+    const answer = get.getMockImplementation()!;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let lists = 0;
+    get.mockImplementation(async (url: string, config?: unknown) => {
+      if (url !== '/api/v1/agent-harness/memories') return answer(url, config as never);
+      lists += 1;
+      if (lists === 2) await held;
+      return answer(url, config as never);
+    });
+    let settled = false;
+    const first = useMemoriesStore
+      .getState()
+      .loadOwn(undefined, true)
+      .then(() => {
+        settled = true;
+      });
+    const second = useMemoriesStore.getState().loadOwn(undefined, true);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(settled).toBe(false);
+    own = [];
+    release();
+    await first;
+    expect(useMemoriesStore.getState().own).toEqual({ status: 'ready', data: [] });
+    await second;
   });
 
   it('MEMSW: the person turns their own memory off and on at the top of the page; a failed save says so', async () => {

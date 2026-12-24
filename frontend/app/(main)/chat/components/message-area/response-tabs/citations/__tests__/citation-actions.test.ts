@@ -110,6 +110,22 @@ describe('small citation helpers', () => {
     expect(getCitationCopyHref(citation({ webUrl: '  ' }))).toBeUndefined();
   });
 
+  it('copies only the links the other source actions open', () => {
+    for (const webUrl of [
+      'javascript:alert(1)',
+      'data:text/html,x',
+      'vbscript:x',
+      'file:///etc/passwd',
+      'ht\ttps://x.example/doc',
+      'https://user:pw@x.example/doc',
+      '//x.example/doc',
+    ]) {
+      expect(getCitationCopyHref(citation({ webUrl })), webUrl).toBeUndefined();
+    }
+    expect(getCitationCopyHref(citation({ webUrl: 'http://wiki.example/page#s' }))).toBe('http://wiki.example/page#s');
+    expect(getCitationCopyHref(citation({ webUrl: '/record/r1?x=1' }))).toBe('/record/r1?x=1');
+  });
+
 });
 
 describe('clicking a citation', () => {

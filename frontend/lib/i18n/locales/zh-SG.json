@@ -95,6 +95,7 @@
   },
   "chatStream": {
     "thinkingFallback": "思考中…",
+    "takingLonger": "所需时间比平时长。你可以继续等待，也可以停止。",
     "refiningResponse": "正在优化回复…",
     "reconnecting": "正在重新连接…",
     "durableStreamLost": "连接已断开，但回答仍在生成中。请刷新页面查看。",
@@ -1374,6 +1375,8 @@
     },
     "loadFailedTitle": "无法加载此聊天",
     "loadFailedDescription": "请检查网络连接后重试。",
+    "loadRefusedTitle": "此聊天不可用",
+    "loadRefusedDescription": "它可能已被删除，或者你没有访问权限。",
     "toasts": {
       "stopStreamTitle": "正在停止…",
       "stopStreamDescription": "响应即将停止，已生成的部分内容将被保留。",
@@ -2082,6 +2085,8 @@
       "keysHintTick": "↑ ↓ 移动 · Enter 选择 · Alt+Enter 勾选 · → 打开来源 · Esc 关闭",
       "tooManySources": "一条消息最多可指定 {{max}} 个来源。请移除一些后再发送。",
       "projectFiles": "项目文件",
+      "internalSearchOff": "内部搜索已关闭，因此不会搜索您选择的来源。",
+      "internalSearchTurnOn": "开启内部搜索",
       "notInProject": "不在此项目中，因此不会发送：{{names}}",
       "projectSourcesFailed": "部分项目来源无法加载。",
       "someSourcesNotSearched": "部分来源未被搜索。打开某个来源即可在其中搜索。"
@@ -2120,6 +2125,8 @@
       "description": "请检查链接，或询问分享给你的人。",
       "back": "返回聊天"
     },
+    "loadOlderMessages": "加载更早的消息",
+    "loadOlderMessagesFailed": "无法加载更早的消息。请重试。",
     "latestMessages": "最新消息",
     "questionRail": "此聊天中的问题",
     "sendFeedback": "发送反馈",
@@ -6711,7 +6718,9 @@
         "title": "搜索索引超出了向量数据库的内存",
         "message": "搜索索引需要约 {{needed}} GB 内存才能保持快速；向量数据库只有约 {{available}} GB，因此搜索会从磁盘读取，多个搜索同时运行时会更慢。",
         "messageHost": "搜索索引需要约 {{needed}} GB 内存才能保持快速；运行向量数据库的服务器总共只有约 {{available}} GB，因此搜索会从磁盘读取，多个搜索同时运行时会更慢。",
-        "guide": "向量数据库容量规划指南"
+        "guide": "向量数据库容量规划指南",
+        "layoutColdTitle": "部分搜索索引从磁盘读取",
+        "layoutColdMessage": "每次搜索读取的部分数据保存在磁盘上，因此搜索比应有的速度慢。容量规划指南说明了如何将其保留在内存中。"
       }
     },
     "tenants": {
@@ -9586,6 +9595,9 @@
     "editedByYou": "由您编辑",
     "unknownOrigin": "这来自来源不明的内容。只有您能看到它，在您接受之前不会被使用。",
     "followedOutsideContent": "这是助手读取了组织外部的内容（例如网页或外部邮件）后提出的。接受之前，请确认这是您想要的。",
+    "targetChanged": "此项要更正的记忆在提出后已被更改。接受后，它将替换当前版本。",
+    "targetChangedTo": "此项要更正的记忆在提出后已被更改。接受后，它将替换当前版本：“{{content}}”。",
+    "targetDeleted": "此项要更正的记忆在提出后已被删除。接受后，它将作为一条新记忆保存。",
     "status": {
       "pending": "尚未审核",
       "proposed": "等待审核",
@@ -9622,7 +9634,8 @@
       "notReviewable": "这条记忆已审核过。",
       "policyInvalid": "请检查记忆设置。",
       "replaceUnknown": "此处无法替换该记忆。",
-      "forgetNotApproved": "这条记忆没有被忘记：无法确认你对该请求的批准。你可以在这里删除它。"
+      "forgetNotApproved": "这条记忆没有被忘记：无法确认你对该请求的批准。你可以在这里删除它。",
+      "changed": "此记忆在此期间已更改。请重新加载以查看当前版本。"
     },
     "notSaving": "持久化代理聊天关闭期间，代理不会保存新的记忆。你仍可以在此查看、编辑和删除已保存的内容。"
   },
