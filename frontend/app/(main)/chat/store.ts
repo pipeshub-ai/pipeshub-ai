@@ -1508,6 +1508,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
     for (const [slotId, slot] of Object.entries(slots)) {
       if (slot.convId !== convId) continue;
       if (chatExtension.slot.isRetired(slot)) continue;
+      // Closed: if its delete failed, opening the address again loads the chat into a slot of its own.
+      if (slot.temporaryChatDeleted) continue;
       if (opts === undefined) {
         return { slotId, slot };
       }

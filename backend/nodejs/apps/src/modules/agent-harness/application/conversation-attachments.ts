@@ -33,7 +33,7 @@ export type CarriedElsewhere = (
  * (QA15-F4). A page that fails throws: the conversation step is retried, and
  * the messages still name what is left. What a page reports gone is marked in
  * other conversations before the next page (QA-15G), and again on a rerun,
- * which reports it gone too.
+ * which reports it gone too. An aborted `signal` ends it before the next page.
  */
 export async function eraseConversationAttachments(
   eraser: AttachmentEraser,
@@ -41,6 +41,7 @@ export async function eraseConversationAttachments(
   attachments: readonly ConversationAttachment[],
   markRemoved: MarkAttachmentsRemoved,
   carriedElsewhere: CarriedElsewhere,
+  signal?: AbortSignal,
 ): Promise<AttachmentCounts> {
   const kept = new Set(
     attachments.length === 0
@@ -62,6 +63,7 @@ export async function eraseConversationAttachments(
   let unrecorded = 0;
   let marked = 0;
   for (let at = 0; at < unique.length; at += ATTACHMENT_ERASE_PAGE) {
+    signal?.throwIfAborted();
     const page = await eraser.eraseAttachments(
       orgId,
       unique.slice(at, at + ATTACHMENT_ERASE_PAGE),

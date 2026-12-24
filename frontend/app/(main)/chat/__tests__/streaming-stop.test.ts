@@ -286,7 +286,7 @@ describe('a temporary chat closed before the server has named it', () => {
     void streamMessageForSlot(SLOT_ID, 'first question', { query: 'first question' } as never);
     return { get callbacks() { return started.callbacks; }, purge };
   };
-  const close = () => useChatStore.getState().updateSlot(SLOT_ID, { temporaryChatDeleted: true });
+  const close = () => deleteTemporaryChat(SLOT_ID);
   afterEach(() => vi.restoreAllMocks());
 
   it('is deleted once, when its id arrives', async () => {
@@ -305,6 +305,26 @@ describe('a temporary chat closed before the server has named it', () => {
     run.callbacks.onConnected?.({ conversationId: 'conv-late' });
     await vi.advanceTimersByTimeAsync(0);
     expect(run.purge.mock.calls).toEqual([['conv-late']]);
+  });
+
+  it('is deleted although its slot was evicted before the id came', async () => {
+    const run = start();
+    cancelStreamForSlot(SLOT_ID);
+    await vi.advanceTimersByTimeAsync(6000);
+    close();
+    for (let i = 0; i < 20; i += 1) useChatStore.getState().createSlot(null);
+    expect(useChatStore.getState().slots[SLOT_ID]).toBeUndefined();
+    run.callbacks.onConnected?.({ conversationId: 'conv-late' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(run.purge.mock.calls).toEqual([['conv-late']]);
+  });
+
+  it('opens in a slot of its own again when its delete failed', () => {
+    seedSlot({ convId: 'conv-kept', isTemp: false, isTemporaryChat: true });
+    vi.spyOn(ChatApi, 'purgeTemporaryConversation').mockRejectedValue(new Error('storage down'));
+    expect(useChatStore.getState().getSlotByConvId('conv-kept')?.slotId).toBe(SLOT_ID);
+    close();
+    expect(useChatStore.getState().getSlotByConvId('conv-kept')).toBeNull();
   });
 
   it.each([['acknowledged', true], ['never acknowledged', false]])(

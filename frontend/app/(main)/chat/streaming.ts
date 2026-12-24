@@ -245,9 +245,14 @@ interface PendingStop {
  */
 const pendingStops = new Map<string, PendingStop>();
 
-/** The person closed this temporary chat before the server named it: deleted now that it has. */
+/** Slots of temporary chats closed before the server named them; kept here because a slot can be evicted meanwhile. */
+const closedUnnamed = new Set<string>();
+
+/** The person closed the temporary chat of `slotId`, which has no id yet: its stream deletes it once it is named. */
+export const deleteOnceNamed = (slotId: string): void => void closedUnnamed.add(slotId);
+
 function deleteIfClosed(slotId: string, convId: string): void {
-  if (!useChatStore.getState().slots[slotId]?.temporaryChatDeleted) return;
+  if (!closedUnnamed.delete(slotId)) return;
   void ChatApi.purgeTemporaryConversation(convId).catch(() => undefined);
 }
 

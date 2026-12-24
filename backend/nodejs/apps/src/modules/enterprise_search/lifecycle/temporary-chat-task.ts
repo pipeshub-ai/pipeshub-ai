@@ -66,6 +66,11 @@ export function createTemporaryChatSweepTask(
         TEMPORARY_CHAT_SWEEP_BATCH,
       );
       const stopAt = Date.now() + BATCH_BUDGET_MS;
+      // One chat with many files ends at the budget too, between two pages; a later pass goes on with what is left.
+      const budget = AbortSignal.timeout(BATCH_BUDGET_MS);
+      const signal = ctx.signal
+        ? AbortSignal.any([ctx.signal, budget])
+        : budget;
       let last: ExpiredTemporaryCursor | null = null;
       for (const row of expired) {
         if (last !== null && Date.now() >= stopAt) break;
@@ -86,11 +91,16 @@ export function createTemporaryChatSweepTask(
             row.orgId,
             `janitor.${name}`,
             async () => {
-              await deleteTemporaryChatAttachments(appConfig, row.id, row);
+              await deleteTemporaryChatAttachments(
+                appConfig,
+                row.id,
+                row,
+                signal,
+              );
               const outputsGone = await eraseStoredOutputs(
                 steps,
                 { orgId: row.orgId, ownerId: row.userId, id: row.id },
-                ctx.signal,
+                signal,
               );
               if (!outputsGone) throw new Error('artifacts left to erase');
               ctx.signal?.throwIfAborted();

@@ -59464,8 +59464,8 @@ paths:
                       isTemporary:
                         type: boolean
                         description: |
-                          `true` on a temporary chat: it is in no list and is deleted after a day at
-                          the latest. Absent on any other conversation.
+                          `true` on a temporary chat: it is in no list, expires after a day and is then
+                          deleted, later if its files could not be deleted yet. Absent on any other conversation.
                       forkedFrom:
                         $ref: '#/components/schemas/ConversationForkOrigin'
                       forks:

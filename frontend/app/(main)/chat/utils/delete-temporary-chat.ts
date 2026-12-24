@@ -3,7 +3,7 @@ import { useSetupRequiredStore } from '@/lib/store/setup-required-store';
 import { toast } from '@/lib/store/toast-store';
 import { ChatApi } from '../api';
 import { useChatStore } from '../store';
-import { cancelStreamForSlot } from '../streaming';
+import { cancelStreamForSlot, deleteOnceNamed } from '../streaming';
 import type { ChatSlot } from '../types';
 import { keepHeldSends } from './queued-send';
 import { clearTemporaryChatPurgePending, clearTemporaryChatSession } from './temporary-chat-session';
@@ -31,8 +31,8 @@ export function deleteTemporaryChat(slotId: string): void {
   updateSlot(slotId, { temporaryChatDeleted: true, queue: [] });
   // The delete stops the answer to the last question; a regenerate's run is stored nowhere, so only this tab can.
   if (slot.regenerateMessageId) cancelStreamForSlot(slotId);
-  // Without an id yet, the stream deletes the chat as soon as the server names it (`deleteIfClosed`).
-  if (slot.convId) {
+  if (!slot.convId) deleteOnceNamed(slotId);
+  else {
     clearTemporaryChatPurgePending(slot.convId);
     keepHeldSends(slot.convId, []);
     void ChatApi.purgeTemporaryConversation(slot.convId).catch(() => undefined);

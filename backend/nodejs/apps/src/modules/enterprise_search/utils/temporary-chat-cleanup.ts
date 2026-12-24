@@ -15,12 +15,14 @@ const MAX_UPLOAD_ID_LENGTH = 128;
  * Erases the uploads this temporary chat's messages carry, the way a deleted chat's erasure does: as the chat's org and
  * owner, leaving what another live chat carries. The person's own delete of an upload cannot serve here: it refuses
  * one a stored message carries, and the messages must outlive the files so that a retry still finds them. Throws when
- * the files could not be erased. A file the query service refuses (not this owner's upload) stays and is no failure.
+ * the files could not be erased. A file the query service refuses (not this owner's upload) stays and is no failure. An
+ * aborted `signal` ends it before the next page, also with a throw; what is left is found again.
  */
 export async function deleteTemporaryChatAttachments(
   appConfig: AppConfig,
   conversationId: string,
   owner: { orgId: string; userId: string },
+  signal?: AbortSignal,
 ): Promise<void> {
   const repo = getConversationRepository();
   const refs = (
@@ -44,9 +46,11 @@ export async function deleteTemporaryChatAttachments(
         );
         return kept;
       },
+      signal,
     );
     // An upload still marked as waiting for a message would go with the conversation's unsent uploads.
     for (let at = 0; at < kept.length; at += ATTACHMENT_ERASE_PAGE) {
+      signal?.throwIfAborted();
       await eraser.markSent(
         owner.orgId,
         conversationId,
