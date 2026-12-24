@@ -913,10 +913,11 @@ def api_record(record: dict[str, Any], *, keep: Collection[str] = ()) -> dict[st
     if out.get("editionFields"):
         # Imported here: every store imports this module early, before the record models and the readers they load.
         from app.connectors.core.base.source_metadata import source_metadata
+        from app.core.org_context import org_of
         from app.models.entities import EDITION_FIELDS_KEY, clean_edition_fields
 
         fields = clean_edition_fields(out[EDITION_FIELDS_KEY])
-        if (shown := source_metadata().shown_fields(fields, record.get("orgId"))) != fields:
+        if (shown := source_metadata().shown_fields(fields, org_of(record))) != fields:
             out[EDITION_FIELDS_KEY] = shown
     return out
 

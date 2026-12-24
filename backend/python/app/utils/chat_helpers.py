@@ -2446,11 +2446,13 @@ async def describe_search_records(
         rid = record.get("_key") or record.get("id")
         if rid:
             docs[rid] = record
+    from app.core.org_context import org_of
+
     reader = source_metadata()
     await reader.ready(org_id)
     for doc in docs.values():
         fields = clean_edition_fields(doc.get(EDITION_FIELDS_KEY))
-        shown = reader.shown_fields(fields, doc.get("orgId"))
+        shown = reader.shown_fields(fields, org_of(doc))
         if fields and shown != fields:
             doc[EDITION_FIELDS_KEY] = shown
         lines = reader.context_lines(shown)
@@ -4272,7 +4274,9 @@ async def get_record(virtual_record_id: str,virtual_record_id_to_result: dict[st
                 if edition_fields:
                     # Journaled with the read, for an edition that decides by what the source said of the item: only
                     # what a reader of the record is shown (the result reaches the run's journal and its tools).
-                    record["edition_fields"] = source_metadata().shown_fields(edition_fields, graphDb_record.get("orgId"))
+                    from app.core.org_context import org_of
+
+                    record["edition_fields"] = source_metadata().shown_fields(edition_fields, org_of(graphDb_record))
                 record["source_created_at"] = graphDb_record.get("sourceCreatedAtTimestamp")
                 record["source_updated_at"] = graphDb_record.get("sourceLastModifiedTimestamp")
                 _put_graph_dates(record, graphDb_record, copy_of_another=copy_of_another)
