@@ -95726,7 +95726,7 @@ paths:
         `principal:erase`; the org is taken from that token, never the body.
       operationId: limitProjectAccess
       security:
-        - bearerAuth: []
+        - scopedToken: []
       requestBody:
         required: true
         content:
