@@ -1,3 +1,5 @@
+import { DATE_ONLY_FIELDS, dateOnlyApiName, isoDay } from './date-only-fields';
+
 /**
  * Fields a stored record carries for the services' own use. The query service
  * leaves them out of the records it returns, and so does this API: a saved
@@ -67,6 +69,14 @@ export const INTERNAL_RECORD_FIELDS: ReadonlySet<string> = new Set([
   'embedSeconds',
   'embedUncounted',
   'embedDone',
+  'pendingVersionRunId',
+  // The revision a version time was read for, and the marker of a read still owed.
+  'sourceVersionRevisionId',
+  'sourceVersionPendingAt',
+  // Who stated a knowledge-base document date: never answered to readers.
+  'statedDocumentDateBy',
+  // A stored date-only value: answered as its day instead (date-only-fields.ts).
+  'statedDocumentTimestamp',
 ]);
 
 /** A projected property value on a Neo4j record node (`p_<name>`). */
@@ -77,12 +87,19 @@ export function apiRecord<T>(record: T): T {
   if (record === null || typeof record !== 'object' || Array.isArray(record)) {
     return record;
   }
-  return Object.fromEntries(
-    Object.entries(record as Record<string, unknown>).filter(
+  const stored = record as Record<string, unknown>;
+  const out = Object.fromEntries(
+    Object.entries(stored).filter(
       ([key]) =>
         !INTERNAL_RECORD_FIELDS.has(key) && !PROJECTED_PROPERTY_KEY.test(key),
     ),
-  ) as T;
+  );
+  // A date-only value is answered as its day, formatted in UTC here, never as the stored epoch ms.
+  for (const field of DATE_ONLY_FIELDS) {
+    const day = isoDay(stored[field]);
+    if (day !== undefined) out[dateOnlyApiName(field)] = day;
+  }
+  return out as T;
 }
 
 /**

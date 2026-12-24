@@ -61,6 +61,7 @@ DEFAULT_POOL_LIMIT = 100
 # ArangoDB errorNum values a caller may treat as "another writer won" rather than as an outage.
 ARANGO_CONFLICT = 1200
 ARANGO_UNIQUE_CONSTRAINT_VIOLATED = 1210
+ARANGO_DATABASE_NOT_FOUND = 1228
 
 
 class ArangoQueryError(Exception):
@@ -429,11 +430,18 @@ class ArangoHTTPClient:
         try:
             session = await self._get_session()
 
-            # Test connection
-            async with session.get(f"{self.base_url}/_api/version") as resp:
+            # Asked through the application's database, not _system: a login of its own has no access to _system.
+            # 404: the server answered as an administrator and the database is not created yet (the provider creates it).
+            async with session.get(f"{self.base_url}/_db/{self.database}/_api/version") as resp:
                 if resp.status == HttpStatusCode.OK.value:
                     version_info = await resp.json()
                     self.logger.info(f"Connected to ArangoDB {version_info.get('version')}")
+                    return True
+                # Only ArangoDB's own "database not found" body counts: a proxy's empty or HTML 404 is no server.
+                if resp.status == HttpStatusCode.NOT_FOUND.value and ArangoQueryError(
+                    "Connect", resp.status, await resp.text()
+                ).error_num == ARANGO_DATABASE_NOT_FOUND:
+                    self.logger.info("Connected to ArangoDB; database '%s' does not exist yet", self.database)
                     return True
                 else:
                     self.logger.error(f"Connection test failed: {resp.status}")
@@ -499,15 +507,14 @@ class ArangoHTTPClient:
     # ==================== Database Management ====================
 
     async def database_exists(self, db_name: str) -> bool:
-        """Check if database exists"""
-        url = f"{self.base_url}/_api/database"
+        """Whether the database exists and this login may use it (``GET /_db/{name}/_api/database/current``).
+
+        Listing every database needs access to _system, which the application's own login does not have."""
+        url = f"{self.base_url}/_db/{db_name}/_api/database/current"
         session = await self._get_session()
 
         async with session.get(url) as resp:
-            if resp.status == HttpStatusCode.OK.value:
-                result = await resp.json()
-                return db_name in result.get("result", [])
-            return False
+            return resp.status == HttpStatusCode.OK.value
 
     async def create_database(self, db_name: str) -> bool:
         """Create database"""
@@ -662,10 +669,10 @@ class ArangoHTTPClient:
         task.add_done_callback(lambda t: t.cancelled() or t.exception())
 
     async def physical_memory_bytes(self) -> int | None:
-        """The server's memory as it reports it (``GET /_admin/statistics``, ``server.physicalMemory``; it honours
+        """The server's memory as it reports it (``GET /_db/{database}/_admin/statistics``, ``server.physicalMemory``; it honours
         ``ARANGODB_OVERRIDE_DETECTED_TOTAL_MEMORY``); None when the server does not say."""
         session = await self._get_session()
-        async with session.get(f"{self.base_url}/_admin/statistics", timeout=aiohttp.ClientTimeout(total=5)) as resp:
+        async with session.get(f"{self.base_url}/_db/{self.database}/_admin/statistics", timeout=aiohttp.ClientTimeout(total=5)) as resp:
             if resp.status != HttpStatusCode.OK.value:
                 # e.g. 403 for a user that may not read the statistics: the caller falls back to its fixed chunk; say so once per call.
                 self.logger.warning("graph.provider.step_failed op=physical_memory_bytes http_status=%s", resp.status)

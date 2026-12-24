@@ -95,22 +95,46 @@ class _Stall:
     @property
     def pending(self) -> bool:
         self.inside.set()
-        self.go.wait(1.0)
+        if not self.go.wait(5):
+            raise AssertionError("the test never let the floor read go on")  # the reader appends no floor, so the test fails
         return True
 
 
+class _AskedLock:
+    """The ledger's lock, which tells when the writer thread asks for it."""
+
+    def __init__(self) -> None:
+        self._lock, self.asked = threading.Lock(), threading.Event()
+
+    def __enter__(self) -> None:
+        if threading.current_thread().name == "writer":
+            self.asked.set()
+        self._lock.acquire()
+
+    def __exit__(self, *_exc: object) -> None:
+        self._lock.release()
+
+
 def test_a_ticket_begun_on_another_thread_during_a_floor_read_is_kept() -> None:
-    ledger, stall, begun, floors = Ledger(T_WRITE), _Stall(), [], []
+    ledger, stall, lock, begun, floors = Ledger(T_WRITE), _Stall(), _AskedLock(), [], []
+    ledger._lock = lock  # type: ignore[assignment]
     ledger._tickets.add(stall)
     reader = threading.Thread(target=lambda: floors.append(ledger.floor()))
     reader.start()
     assert stall.inside.wait(5)
-    writer = threading.Thread(target=lambda: begun.append(ledger.begin(None)))
+    writer = threading.Thread(target=lambda: begun.append(ledger.begin(None)), name="writer")
     writer.start()
-    writer.join(0.2)  # without the lock it is done by now, inside the rebuild
+    # the writer is either waiting for the lock or, if begin took none, done inside the rebuild: only then may the reader go on
+    for _ in range(500):
+        if lock.asked.is_set() or not writer.is_alive():
+            break
+        writer.join(0.01)
+    else:
+        raise AssertionError("the writer neither asked for the lock nor finished")
     stall.go.set()
     reader.join(5)
     writer.join(5)
+    assert not reader.is_alive() and not writer.is_alive()
     assert floors == [0]  # unlocked, the rebuild fails ("set changed size during iteration") or drops the new ticket
     assert begun and begun[0] in ledger._tickets  # a lost ticket would stop holding the floor
 

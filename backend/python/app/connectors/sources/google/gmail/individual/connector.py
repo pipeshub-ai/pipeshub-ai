@@ -558,7 +558,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
                 if existing_external_group_id and current_external_group_id != existing_external_group_id:
                     metadata_changed = True
                     is_updated = True
-                    self.logger.info(f"Gmail message {message_id} external_record_group_id changed: {existing_external_group_id} -> {current_external_group_id}")
+                    self.logger.debug(f"Gmail message {message_id} external_record_group_id changed: {existing_external_group_id} -> {current_external_group_id}")
 
             record_id = existing_record.id if existing_record else str(uuid.uuid4())
 
@@ -878,14 +878,15 @@ class GoogleGmailIndividualConnector(BaseConnector):
                         filename = file_metadata.get("name", "unnamed_attachment")
                         mime_type = file_metadata.get("mimeType", "application/octet-stream")
                         size = int(file_metadata.get("size", 0))
-                        self.logger.info(
+                        self.logger.debug(
                             f"✅ Fetched Drive file metadata for {drive_file_id}: {filename} ({size} bytes, {mime_type})"
                         )
                 except Exception as e:
                     if is_missing_scope_error(e):
                         # A record here could never be downloaded, so it would only
                         # sit in the index as a failed file.
-                        self.logger.info(
+                        self.logger.log(
+                            self._sync_health.drive_skip_level(),
                             f"Skipping the Google Drive file {drive_file_id} linked from message "
                             f"{message_id}: this Gmail connection is allowed to read mail but "
                             "not Google Drive, so the file can't be opened. The email itself "
@@ -896,7 +897,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
                         # A 404, or a 403 whose every reason is a permission refusal of this file: the
                         # mailbox owner cannot open it, so it could never be downloaded or indexed. Any
                         # other refusal (a quota, domainPolicy, no reason) keeps the record below.
-                        self.logger.info(
+                        self.logger.debug(
                             f"Skipping the Google Drive file {drive_file_id} linked from message "
                             f"{message_id}: the mailbox owner cannot open it. The email itself is "
                             f"still indexed. ({http_error_summary(e)})"
@@ -1048,7 +1049,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
         async def build_records(message: Dict, thread_id: str) -> list[tuple[Record, list[Permission]]]:
             return await self._records_for_message(user_email, message, thread_id)
 
-        self.logger.info(f"Starting sync for user {user_email}")
+        self.logger.debug(f"Starting sync for user {user_email}")
         mailbox = GmailMailboxSync(
             mailbox=user_email,
             api=GmailMailboxApi(datasource, "me", self._call_policy),
@@ -1063,7 +1064,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
             batch_size=self.batch_size,
         )
         await mailbox.run()
-        self.logger.info(f"Finished sync for user {user_email}: {mailbox.stats}")
+        self.logger.info(f"Finished sync for the mailbox: {mailbox.stats}")
 
     async def _records_for_message(
         self, user_email: str, message: Dict, thread_id: str
@@ -1183,7 +1184,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
                     api_base_url=gmail_api_base_url(),
                 )
                 drive_service = user_drive_client.get_client()
-                self.logger.info("Using user OAuth credentials for Drive access")
+                self.logger.debug("Using user OAuth credentials for Drive access")
             # A personal connection has no service account to fall back on.
             except GoogleAuthError as e:
                 raise HTTPException(
@@ -1221,7 +1222,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
                             status, done = await drive_data_source.execute(
                                 downloader.next_chunk
                             )
-                            self.logger.info(
+                            self.logger.debug(
                                 f"Download {int(status.progress() * 100)}%."
                             )
 
@@ -1248,7 +1249,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
                     downloader = MediaIoBaseDownload(buffer, request, chunksize=_GMAIL_DOWNLOAD_CHUNK_SIZE)
                     done = False
 
-                    self.logger.info(f"Starting Drive file stream for {drive_file_id}")
+                    self.logger.debug(f"Starting Drive file stream for {drive_file_id}")
 
                     while not done:
                         try:
@@ -1259,7 +1260,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
                                 downloader.next_chunk
                             )
                             progress = int(status.progress() * 100)
-                            self.logger.info(
+                            self.logger.debug(
                                 f"Download {progress}%."
                             )
 
@@ -1292,7 +1293,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
                                 chunk_error, connector=self.display_name
                             ) from chunk_error
 
-                    self.logger.info(
+                    self.logger.debug(
                         f"Drive file stream completed: {chunk_count} chunks, {total_bytes} total bytes"
                     )
 
@@ -1414,7 +1415,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
 
         if is_drive_file:
             # This is a Drive file, use Drive API directly
-            self.logger.info(f"Detected Drive file ID: {file_id}, using Drive API")
+            self.logger.debug(f"Detected Drive file ID: {file_id}, using Drive API")
             return await self._stream_from_drive(file_id, record, file_name, mime_type, convertTo)
 
         # Get parent message record using parent_external_record_id
@@ -1425,7 +1426,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
             )
             if parent_record:
                 message_id = parent_record.external_record_id
-                self.logger.info(f"Found parent message ID: {message_id} from parent_external_record_id")
+                self.logger.debug(f"Found parent message ID: {message_id} from parent_external_record_id")
 
         if not message_id:
             raise HTTPException(
@@ -1478,7 +1479,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
                     "This attachment has no downloadable content in Gmail.",
                     connector=self.display_name,
                 )
-            self.logger.info(f"Found attachment ID: {actual_attachment_id}")
+            self.logger.debug(f"Found attachment ID: {actual_attachment_id}")
 
         # Try to get the attachment from Gmail
         try:
@@ -1559,7 +1560,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
                     detail="File ID not found in record"
                 )
 
-            self.logger.info(f"Streaming Gmail record: {file_id}, type: {record_type}, convertTo: {convertTo}")
+            self.logger.debug(f"Streaming Gmail record: {file_id}, type: {record_type}, convertTo: {convertTo}")
 
             # Check if gmail_data_source is initialized
             if not self.gmail_data_source:
@@ -1613,7 +1614,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
                 self.logger.debug("User email is required to create record groups")
                 raise ValueError("User email is required to create record groups")
 
-            self.logger.info(f"Creating record groups (INBOX, SENT, OTHERS) for user: {user_email}")
+            self.logger.debug("Creating record groups (INBOX, SENT, OTHERS) for the mailbox")
             total_record_groups_processed = 0
 
             # Create record groups for INBOX, SENT, and OTHERS
@@ -1655,10 +1656,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
                     )
                     continue
 
-            self.logger.info(
-                f"✅ Successfully created {total_record_groups_processed} record groups "
-                f"for user {user_email}"
-            )
+            self.logger.debug(f"✅ Successfully created {total_record_groups_processed} record groups for the mailbox")
 
         except Exception as e:
             self.logger.debug(f"❌ Error creating personal record groups: {e}", exc_info=True)
@@ -1814,10 +1812,10 @@ class GoogleGmailIndividualConnector(BaseConnector):
         """Reindex records for Google Gmail."""
         try:
             if not record_results:
-                self.logger.info("No records to reindex")
+                self.logger.debug("No records to reindex")
                 return
 
-            self.logger.info(f"Starting reindex for {len(record_results)} Google Gmail records")
+            self.logger.debug(f"Starting reindex for {len(record_results)} Google Gmail records")
 
             if not self.gmail_data_source:
                 self.logger.error("Gmail data source not initialized. Call init() first.")
@@ -1842,12 +1840,12 @@ class GoogleGmailIndividualConnector(BaseConnector):
             # Update DB only for records that changed at source
             if updated_records:
                 await self.data_entities_processor.on_new_records(updated_records, replace_permissions=True)
-                self.logger.info(f"Updated {len(updated_records)} records in DB that changed at source")
+                self.logger.debug(f"Updated {len(updated_records)} records in DB that changed at source")
 
             # Publish reindex events for non updated records
             if non_updated_records:
                 await self.data_entities_processor.reindex_existing_records(non_updated_records)
-                self.logger.info(f"Published reindex events for {len(non_updated_records)} non updated records")
+                self.logger.debug(f"Published reindex events for {len(non_updated_records)} non updated records")
         except Exception as e:
             self.logger.error(f"Error during Google Gmail reindex: {e}", exc_info=True)
             raise
@@ -1957,7 +1955,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
 
             # Only return data if there's an actual update (metadata, content, or permissions)
             if record_update.is_updated:
-                self.logger.info(f"Record {message_id} has changed at source. Updating.")
+                self.logger.debug(f"Record {message_id} has changed at source. Updating.")
                 # Ensure we keep the internal DB ID
                 record_update.record.id = record.id
                 return (record_update.record, record_update.new_permissions)
@@ -2066,7 +2064,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
                     return None
 
                 if record_update.is_updated:
-                    self.logger.info(f"Drive file record {stable_attachment_id} has changed at source. Updating.")
+                    self.logger.debug(f"Drive file record {stable_attachment_id} has changed at source. Updating.")
                     record_update.record.id = record.id
                     return (record_update.record, record_update.new_permissions)
 
@@ -2164,7 +2162,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
 
             # Only return data if there's an actual update (metadata, content, or permissions)
             if record_update.is_updated:
-                self.logger.info(f"Record {stable_attachment_id} has changed at source. Updating.")
+                self.logger.debug(f"Record {stable_attachment_id} has changed at source. Updating.")
                 # Ensure we keep the internal DB ID
                 record_update.record.id = record.id
                 return (record_update.record, record_update.new_permissions)
