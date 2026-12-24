@@ -92,6 +92,19 @@ the cluster, so they cannot see an existing HorizontalPodAutoscaler.)
 {{- end }}
 {{- end }}
 
+== FIRST ACCOUNT ==
+{{- $appName := include "pipeshub-ai.fullname" . }}
+
+On a new install, creating the first account asks for a one-time setup token.
+{{- if include "pipeshub-ai.createSecrets" . }} Read it with:
+
+  kubectl get secret {{ $appName }}-secrets --namespace {{ .Release.Namespace }} -o jsonpath='{.data.setup-token}' | base64 -d
+{{- else }} It is the setup-token key of the
+Secret {{ include "pipeshub-ai.secretName" . }}. Without that key, the app generates one and logs it once:
+
+  kubectl logs --namespace {{ .Release.Namespace }} -l app.kubernetes.io/instance={{ .Release.Name }},app.kubernetes.io/component=main -c pipeshub-ai --prefix --tail=-1 | grep "Setup token"
+{{- end }}
+
 == IMPORTANT SECURITY NOTE ==
 {{- if ne (include "pipeshub-ai.hardened" .) "true" }}
 

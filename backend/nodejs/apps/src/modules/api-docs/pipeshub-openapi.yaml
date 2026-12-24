@@ -46982,6 +46982,10 @@ paths:
         **Security:**
 
         - This endpoint only works if no organization exists
+        - It needs the one-time setup token in `setupToken`, which only the person running the server can
+          read: the installer shows it, the application log prints it when it is generated, or it is the
+          value of the `PIPESHUB_SETUP_TOKEN` environment variable
+        - Attempts are limited to 10 a minute per address
         - Password must meet complexity requirements (min 8 characters, uppercase, lowercase, number, and special character)
       operationId: createOrganization
       security: []
@@ -46997,6 +47001,12 @@ paths:
                 Fields outside this list (top level or inside `permanentAddress`) are dropped by the
                 validator without an error.
               properties:
+                setupToken:
+                  type: string
+                  description: |
+                    The one-time setup token of this install. Needed to create the organization: without it,
+                    or with a wrong one, the answer is `403`. It is not stored with the organization.
+                  example: "3f9c2a7e51d04b8ba6c1e0f4a9d27b16"
                 accountType:
                   type: string
                   enum: [individual, business]
@@ -47105,6 +47115,15 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            The setup token is missing (`reasonCode` `setup_token_required`) or wrong (`setup_token_invalid`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '500':
           description: |
             Internal server error. Possible reasons:

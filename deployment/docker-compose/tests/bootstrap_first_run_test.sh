@@ -25,6 +25,7 @@ make_env() {
   local path="$1"
   cat >"$path" <<EOF
 PIPESHUB_ORIGIN=http://localhost:3000
+PIPESHUB_SETUP_TOKEN=fixture-setup-token-0123456789
 PIPESHUB_ACCOUNT_EMAIL=demo@example.com
 PIPESHUB_ACCOUNT_PASSWORD='ChangeMe1!'
 PIPESHUB_ACCOUNT_FULL_NAME='Demo User'
@@ -236,6 +237,24 @@ else
   fi
 fi
 
+echo "== needs the setup token =="
+bindir="$TMP_ROOT/bin-no-token"
+CURL_LOG="$TMP_ROOT/no-token.log"; export CURL_LOG
+: >"$CURL_LOG"
+make_fake_curl "$bindir"
+envf="$TMP_ROOT/no-token.env"; make_env "$envf"
+grep -v '^PIPESHUB_SETUP_TOKEN=' "$envf" >"$envf.tmp" && mv "$envf.tmp" "$envf"
+out="$TMP_ROOT/no-token.out"
+if env -u PIPESHUB_SETUP_TOKEN PATH="$bindir:$PATH" \
+  "$BOOTSTRAP" --env-file "$envf" --token-file "$TMP_ROOT/nope-token" >"$out" 2>&1; then
+  fail "missing setup token should fail"
+elif grep -q "PIPESHUB_SETUP_TOKEN is required" "$out" && ! grep -q "METHOD=POST" "$CURL_LOG"; then
+  pass "missing setup token refused before anything is posted"
+else
+  fail "missing setup token error"
+  cat "$out"
+fi
+
 echo "== happy path writes PAT to a file =="
 bindir="$TMP_ROOT/bin-ok"
 CURL_LOG="$TMP_ROOT/ok.log"; export CURL_LOG
@@ -299,6 +318,16 @@ for needle in \
   fi
 done
 
+if grep -q 'BODY={"setupToken":"fixture-setup-token-0123456789"' "$CURL_LOG"; then
+  pass "org body carries the setup token"
+else
+  fail "org body carries the setup token"
+fi
+if grep '^ARGS=' "$CURL_LOG" | grep -q 'fixture-setup-token' || grep -q 'fixture-setup-token' "$out"; then
+  fail "setup token must not reach argv or the output"
+else
+  pass "setup token absent from argv and output"
+fi
 if grep -q '"accountType":"individual"' "$CURL_LOG"; then
   pass "org body includes accountType"
 else

@@ -7934,6 +7934,9 @@
     "signUp": {
       "title": "시작하기",
       "subtitle": "Pipeshub에 오신 것을 환영합니다 -- 시작해 볼까요!",
+      "setupTokenLabel": "설정 토큰*",
+      "setupTokenPlaceholder": "설정 토큰 붙여넣기",
+      "setupTokenHint": "이 서버를 운영하는 사람임을 확인합니다. 설치 프로그램이 끝날 때와 애플리케이션 로그(\"Setup token\" 검색)에 표시되며, PIPESHUB_SETUP_TOKEN을 설정한 경우 그 값입니다. Kubernetes에서는 앱 Secret의 setup-token 키입니다.",
       "firstNameLabel": "이름*",
       "lastNameLabel": "성*",
       "orgNameLabel": "조직 이름*",
@@ -7967,6 +7970,8 @@
       "emailFailedToast": "조직이 생성되었습니다",
       "emailFailedDescription": "인증 이메일을 보내지 못했습니다. 지원팀에 문의해 주세요.",
       "errors": {
+        "setupTokenRequired": "설정 토큰은 필수입니다.",
+        "setupTokenInvalid": "설정 토큰이 올바르지 않습니다.",
         "firstNameRequired": "이름은 필수입니다.",
         "lastNameRequired": "성은 필수입니다.",
         "orgNameRequired": "조직 이름은 필수입니다.",

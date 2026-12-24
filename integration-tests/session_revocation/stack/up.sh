@@ -10,6 +10,8 @@ umask 077
   URI="mongodb://admin:$M@mongodb:27017/?authSource=admin"; [ "$MONGO_RS" = 1 ] && URI="mongodb://mongodb:27017/?replicaSet=rs0"
   printf 'SECRET_KEY=%s\nMONGO_URI=%s\nNEO4J_PASSWORD=%s\nQDRANT_API_KEY=%s\nMONGO_PASSWORD=%s\n' "$K" "$URI" "$N" "$Q" "$M" > secrets-$S.env; }
 [ -n "$EXTRA_ENV" ] && printf '%s\n' $EXTRA_ENV > extra-$S.env
+# The token the first account needs; the harness reads it from this file.
+grep -q '^PIPESHUB_SETUP_TOKEN=' secrets-$S.env || printf 'PIPESHUB_SETUP_TOKEN=%s\n' "$(openssl rand -hex 16)" >> secrets-$S.env
 set -a; . ./secrets-$S.env; set +a
 export STACK=$S IMAGE SUB APORT=$AP A2PORT=$((AP+1)) PYPORT=$((AP+5)) MPPORT=$((AP+7))
 F="-f compose.yml"; [ "$MONGO_RS" = 1 ] && F="-f compose.yml -f rs.override.yml"

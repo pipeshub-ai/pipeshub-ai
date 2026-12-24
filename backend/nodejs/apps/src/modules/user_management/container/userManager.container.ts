@@ -30,6 +30,8 @@ import {
 import { Container } from 'inversify';
 import { Logger } from '../../../libs/services/logger.service';
 import { MailService } from '../services/mail.service';
+import { SetupTokenService } from '../services/setup-token.service';
+import { getOrgRepository } from '../../../libs/repositories/org';
 import { OrgController } from '../controller/org.controller';
 import { UserController } from '../controller/users.controller';
 import { ConfigurationManagerConfig } from '../../configuration_manager/config/config';
@@ -140,6 +142,16 @@ export class UserManagerContainer {
       container
         .bind<KeyValueStoreService>('KeyValueStoreService')
         .toConstantValue(keyValueStoreService);
+
+      container
+        .bind<SetupTokenService>('SetupTokenService')
+        .toConstantValue(
+          new SetupTokenService(
+            keyValueStoreService,
+            container.get('Logger'),
+            async () => (await getOrgRepository().countLive()) > 0,
+          ),
+        );
 
       // Create broker-agnostic message producer
       const brokerConfig = messageBrokerFactory.resolveMessageBrokerConfig(appConfig);

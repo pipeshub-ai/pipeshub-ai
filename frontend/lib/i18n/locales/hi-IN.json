@@ -7966,6 +7966,9 @@
     "signUp": {
       "title": "शुरू करें",
       "subtitle": "Pipeshub में आपका स्वागत है -- चलिए शुरू करते हैं!",
+      "setupTokenLabel": "सेटअप टोकन*",
+      "setupTokenPlaceholder": "सेटअप टोकन पेस्ट करें",
+      "setupTokenHint": "यह साबित करता है कि यह सर्वर आप चलाते हैं। यह इंस्टॉलर पूरा होने पर और एप्लिकेशन लॉग में दिखता है (\"Setup token\" खोजें), या PIPESHUB_SETUP_TOKEN का मान होता है। Kubernetes पर यह ऐप के Secret की setup-token कुंजी है।",
       "firstNameLabel": "पहला नाम*",
       "lastNameLabel": "अंतिम नाम*",
       "orgNameLabel": "संगठन का नाम*",
@@ -7999,6 +8002,8 @@
       "emailFailedToast": "संगठन बनाया गया",
       "emailFailedDescription": "हम सत्यापन ईमेल नहीं भेज सके। कृपया सहायता से संपर्क करें।",
       "errors": {
+        "setupTokenRequired": "सेटअप टोकन आवश्यक है।",
+        "setupTokenInvalid": "यह सेटअप टोकन सही नहीं है।",
         "firstNameRequired": "पहला नाम आवश्यक है।",
         "lastNameRequired": "अंतिम नाम आवश्यक है।",
         "orgNameRequired": "संगठन का नाम आवश्यक है।",

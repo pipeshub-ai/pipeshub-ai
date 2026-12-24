@@ -2,6 +2,7 @@
 import base64, json, os, re, subprocess, time, urllib.error, urllib.request
 
 STACK = os.environ.get('STACK', 'eeh')
+
 NODE = os.environ.get('NODE', 'http://127.0.0.1:3000')
 NODE2 = os.environ.get('NODE2', 'http://127.0.0.1:3001')
 PY = os.environ.get('PY', 'http://127.0.0.1:8000')
@@ -16,6 +17,18 @@ STATE_DIR = os.environ.get("STATE_DIR", ".session-revocation")
 OUT_DIR = os.environ.get("OUT_DIR", ".session-revocation/out")
 PROJECT = os.environ.get("PROJECT", STACK)
 SECRETS_FILE = os.environ.get("SECRETS_FILE", f"{STATE_DIR}/secrets-{STACK}.env")
+
+
+def _setup_token():
+    """What the first account of a new stack asks for: the environment's, else the one stack/up.sh saved."""
+    token = os.environ.get('PIPESHUB_SETUP_TOKEN')
+    if token or not os.path.exists(SECRETS_FILE):
+        return token or ''
+    with open(SECRETS_FILE, encoding='utf-8') as f:
+        return dict(line.split('=', 1) for line in f.read().split()).get('PIPESHUB_SETUP_TOKEN', '')
+
+
+SETUP_TOKEN = _setup_token()
 
 
 def log(s):

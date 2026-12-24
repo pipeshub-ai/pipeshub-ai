@@ -8,7 +8,7 @@
 # agent transcript (PAT create returns the token in JSON).
 #
 # Does:
-#   1. POST /api/v1/org                         (first org; first-claimer-wins)
+#   1. POST /api/v1/org                         (first org; needs the setup token)
 #   2. POST /api/v1/userAccount/initAuth        (x-session-token response header)
 #   3. POST /api/v1/userAccount/authenticate    (password; session JWT)
 #   4. POST /api/v1/configurationManager/ai-models/providers   (LLM)
@@ -58,6 +58,8 @@ Usage: bootstrap-first-run.sh --env-file PATH --token-file PATH
 
 Environment (also accepted in --env-file):
   PIPESHUB_ORIGIN              default http://localhost:3000
+  PIPESHUB_SETUP_TOKEN         required: the instance's one-time setup token (the
+                               installer prints it and saves it in .env)
   PIPESHUB_ACCOUNT_EMAIL
   PIPESHUB_ACCOUNT_PASSWORD    complexity: 8+ with upper, lower, digit, special
   PIPESHUB_ACCOUNT_FULL_NAME
@@ -110,6 +112,7 @@ load_env_file() {
 import os, sys
 allowed = {
     "PIPESHUB_ORIGIN",
+    "PIPESHUB_SETUP_TOKEN",
     "PIPESHUB_ACCOUNT_EMAIL",
     "PIPESHUB_ACCOUNT_PASSWORD",
     "PIPESHUB_ACCOUNT_FULL_NAME",
@@ -160,6 +163,7 @@ done < <(load_env_file "$ENV_FILE")
 
 ORIGIN="${ORIGIN:-${PIPESHUB_ORIGIN:-http://localhost:3000}}"
 ORIGIN="${ORIGIN%/}"
+SETUP_TOKEN="${PIPESHUB_SETUP_TOKEN:-}"
 ACCOUNT_EMAIL="${PIPESHUB_ACCOUNT_EMAIL:-}"
 ACCOUNT_PASSWORD="${PIPESHUB_ACCOUNT_PASSWORD:-}"
 ACCOUNT_NAME="${PIPESHUB_ACCOUNT_FULL_NAME:-}"
@@ -242,7 +246,7 @@ PY
 if [[ "$origin_rc" -eq 2 ]]; then
   die "non-local origin must use https"
 elif [[ "$origin_rc" -ne 0 ]]; then
-  die "origin is not loopback/private; set PIPESHUB_ALLOW_NONLOCAL=1 if you intend a remote empty instance (first-claimer-wins)"
+  die "origin is not loopback/private; set PIPESHUB_ALLOW_NONLOCAL=1 if you intend a remote empty instance"
 fi
 
 WORKDIR="$(mktemp -d "${TMPDIR:-/tmp}/pipeshub-bootstrap.XXXXXX")"
@@ -252,7 +256,7 @@ cleanup() {
     find "$WORKDIR" -type f -exec rm -f {} + 2>/dev/null || true
     rm -rf "$WORKDIR"
   fi
-  unset ACCOUNT_PASSWORD LLM_API_KEY SESSION_TOKEN ACCESS_TOKEN || true
+  unset SETUP_TOKEN PIPESHUB_SETUP_TOKEN ACCOUNT_PASSWORD LLM_API_KEY SESSION_TOKEN ACCESS_TOKEN || true
 }
 trap cleanup EXIT
 
@@ -351,10 +355,13 @@ ph_request() {
 ph_request GET "/api/v1/org/exists"
 exists="$(json_bool "$WORKDIR/last.body" "exists")"
 [[ "$exists" == "false" ]] || die "instance already has an org (GET /api/v1/org/exists is true). This script is first-run only. Use a fresh empty instance, not one that already has data."
+[[ -n "$SETUP_TOKEN" ]] \
+  || die "PIPESHUB_SETUP_TOKEN is required. The installer prints it and saves it in .env; otherwise the app logged it (docker compose logs pipeshub-ai | grep 'Setup token')."
 
 # --- 1. create org ---
 {
-  printf '{"accountType":%s,"contactEmail":%s,"adminFullName":%s,"password":%s' \
+  printf '{"setupToken":%s,"accountType":%s,"contactEmail":%s,"adminFullName":%s,"password":%s' \
+    "$(json_escape "$SETUP_TOKEN")" \
     "$(json_escape "$ACCOUNT_TYPE")" \
     "$(json_escape "$ACCOUNT_EMAIL")" \
     "$(json_escape "$ACCOUNT_NAME")" \

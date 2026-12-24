@@ -6,7 +6,7 @@ ADMIN = f'admin@{DOM}'
 import os
 SF=f'{STATE_DIR}/state-{STACK}.json'
 state = json.load(open(SF)) if os.path.exists(SF) else {'admin': ADMIN, 'people': {}}
-c, j, _, _ = req(NODE, 'POST', '/api/v1/org', {'accountType': 'business', 'registeredName': 'LqaOrg', 'shortName': 'lqaorg', 'contactEmail': ADMIN, 'adminFullName': 'Lqa Admin', 'password': PW, 'sendEmail': False})
+c, j, _, _ = req(NODE, 'POST', '/api/v1/org', {'accountType': 'business', 'registeredName': 'LqaOrg', 'shortName': 'lqaorg', 'contactEmail': ADMIN, 'adminFullName': 'Lqa Admin', 'password': PW, 'sendEmail': False, 'setupToken': SETUP_TOKEN})
 log(f'create org -> {c} {short(j)}')
 for _ in range(30):
     c, a = login(ADMIN)

@@ -252,6 +252,8 @@ services:
       # without them. install.sh writes it.
       - PIPESHUB_HARDENED=${PIPESHUB_HARDENED:-false}
       - SUPPORT_EMAIL=${SUPPORT_EMAIL:-}
+      # What creating the first organisation asks for. Blank: the app generates one and logs it once.
+      - PIPESHUB_SETUP_TOKEN=${PIPESHUB_SETUP_TOKEN:-}
       - SECRET_KEY=${SECRET_KEY:-}
       - SECRET_KEY_PREVIOUS=${SECRET_KEY_PREVIOUS:-}
       - SECRET_KEY_NEXT=${SECRET_KEY_NEXT:-}

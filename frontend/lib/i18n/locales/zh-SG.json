@@ -7934,6 +7934,9 @@
     "signUp": {
       "title": "开始使用",
       "subtitle": "欢迎使用 Pipeshub——让我们开始吧！",
+      "setupTokenLabel": "设置令牌*",
+      "setupTokenPlaceholder": "粘贴设置令牌",
+      "setupTokenHint": "用于证明此服务器由您管理。它显示在安装程序结束时和应用日志中（搜索 \"Setup token\"），或为 PIPESHUB_SETUP_TOKEN 的值。在 Kubernetes 上，它是应用 Secret 中的 setup-token 键。",
       "firstNameLabel": "名字*",
       "lastNameLabel": "姓氏*",
       "orgNameLabel": "组织名称*",
@@ -7967,6 +7970,8 @@
       "emailFailedToast": "组织已创建",
       "emailFailedDescription": "我们无法发送验证电子邮件。请联系支持团队。",
       "errors": {
+        "setupTokenRequired": "设置令牌为必填项。",
+        "setupTokenInvalid": "设置令牌不正确。",
         "firstNameRequired": "名字为必填项。",
         "lastNameRequired": "姓氏为必填项。",
         "orgNameRequired": "组织名称为必填项。",

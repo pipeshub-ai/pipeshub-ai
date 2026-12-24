@@ -35,6 +35,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  # A throwaway stack on this runner: creating its first organisation sends this token back.
+  PIPESHUB_SETUP_TOKEN: ci-setup-token-${{ github.run_id }}
   PIPESHUB_BASE_URL: http://localhost:3000
   # The open-api commit whose generation settings this job uses (gen.yaml, workflow.yaml, the
   # overlay, filter_sdk_spec.py and the Speakeasy CLI version in generate-sdks.yml), so the SDK

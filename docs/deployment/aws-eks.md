@@ -48,7 +48,7 @@ It shows a plan and asks once before creating anything; `--yes` skips the prompt
 9. Sets up daily EBS backups, kept 30 days (`--no-backups` to skip)
 10. Checks `https://<domain>/api/v1/health`
 
-When it finishes, it prints the S3 bucket name and region. Open the URL, create the admin account, and during onboarding, on the Storage step, choose S3 and enter that bucket and region. Leave the access keys empty. Do this before anyone uploads a file.
+When it finishes, it prints the S3 bucket name and region. Open the URL, create the admin account (it asks for the [setup token](#setup-token)), and during onboarding, on the Storage step, choose S3 and enter that bucket and region. Leave the access keys empty. Do this before anyone uploads a file.
 
 If a step fails, the script prints the command that failed. Fix the cause and run the same command again. Every step skips what already exists. Run it again later to update the chart.
 
@@ -390,7 +390,7 @@ Verify: after a few minutes, `aws acm describe-certificate ... --query Certifica
 
 ## 5. Secrets
 
-`deployment/helm/aws/install.sh` creates the Kubernetes Secret `pipeshub-ai-secrets` on the first run and never overwrites it. The cluster's KMS key encrypts it at rest. It holds `secret-key`, `mongodb-username`, `mongodb-password`, `redis-password`, `neo4j-password`, and `qdrant-api-key`.
+`deployment/helm/aws/install.sh` creates the Kubernetes Secret `pipeshub-ai-secrets` on the first run and never overwrites it. The cluster's KMS key encrypts it at rest. It holds `secret-key`, `mongodb-username`, `mongodb-password`, `redis-password`, `neo4j-password`, `qdrant-api-key`, and `setup-token` (added by a later run if an older Secret lacks it).
 
 To keep these in AWS Secrets Manager instead, install External Secrets Operator, create a Secret with the same name and keys through it, and then run the installer. The installer reuses a Secret that already exists.
 
@@ -433,7 +433,11 @@ curl -s -o /dev/null -w '%{http_code}\n' "http://${PIPESHUB_HOST}/"
 
 Expect `200` from the first call and `301` from the second (HTTP redirects to HTTPS).
 
-Open `FRONTEND_PUBLIC_URL` in a browser and create the first admin account. Do this now. Until an admin exists, anyone who reaches the URL can create it.
+<a id="setup-token"></a>Open `FRONTEND_PUBLIC_URL` in a browser and create the first admin account. It asks for the one-time setup token, so that reaching the URL is not enough to claim the install. Read it with:
+
+```bash
+kubectl get secret pipeshub-ai-secrets -n "$NAMESPACE" -o jsonpath='{.data.setup-token}' | base64 -d
+```
 
 ## 7. Check the databases
 
@@ -728,7 +732,7 @@ The KMS key `alias/<cluster>-eks` is kept. Disks that are still attached are lef
 ## Security checklist
 
 - HTTP redirects to HTTPS. The ALB terminates TLS with an ACM certificate under the TLS policy `ELBSecurityPolicy-TLS13-1-2-Res-2021-06` (`values-eks.yaml`): TLS 1.3 preferred, TLS 1.2 only with ECDHE + AES-GCM ciphers. Without a policy AWS would accept TLS 1.0 and 1.1. For TLS 1.3 only, set `ALB_SSL_POLICY=ELBSecurityPolicy-TLS13-1-3-2021-06` before `install.sh`, which refuses a policy below TLS 1.2. Clients that cannot do TLS 1.2 with those ciphers can no longer connect. Add a WAFv2 web ACL with the `alb.ingress.kubernetes.io/wafv2-acl-arn` annotation if you want managed rules.
-- Create the first admin account right after install.
+- Create the first admin account right after install, and keep the setup token to yourself until then.
 - Node groups are in private subnets. IMDSv1 is off and pods cannot reach instance metadata. AWS access is only through the Pod Identity and IRSA roles in this guide.
 - Node IAM roles have no extra policies. The EBS driver, the load balancer controller, and S3 each use their own role.
 - EBS volumes and Kubernetes Secrets are encrypted with KMS. The S3 bucket is private, encrypted, and versioned.

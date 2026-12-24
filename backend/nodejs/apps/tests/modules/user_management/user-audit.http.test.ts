@@ -56,9 +56,11 @@ import { setSessionFamilyRepository } from '../../../src/libs/repositories/sessi
 import { setProjectRepository } from '../../../src/libs/repositories/project';
 import { setSlackUserLinkRepository } from '../../../src/libs/repositories/slack-user-link';
 import { captureLogRecords } from '../../helpers/log-capture';
+import { SetupTokenService } from '../../../src/modules/user_management/services/setup-token.service';
 
 const JWT_SECRET = 'user-audit-jwt-secret';
 const SCOPED_SECRET = 'user-audit-scoped-secret';
+const SETUP_TOKEN = 'user-audit-setup-token';
 const CM = 'http://cm.user-audit.test';
 const COMM = 'http://comm.user-audit.test';
 const oid = () => new mongoose.Types.ObjectId().toHexString();
@@ -325,6 +327,14 @@ describe('user and group audit lines (HTTP)', function () {
     container.bind('NotificationProducer').toConstantValue(notifications);
     container.bind('UserController').toConstantValue(new UserController(...([config, mailService, authService, logger, events, notifications] as unknown as ConstructorParameters<typeof UserController>)));
     container.bind('UserGroupController').toConstantValue(new UserGroupController());
+    container.bind('SetupTokenService').toConstantValue(
+      new SetupTokenService(
+        { get: async () => null, compareAndSet: async () => true, delete: async () => undefined } as never,
+        logger as never,
+        async () => orgCount > 0,
+        { PIPESHUB_SETUP_TOKEN: SETUP_TOKEN },
+      ),
+    );
     container.bind('OrgController').toConstantValue(new OrgController(...([config, mailService, logger, events] as unknown as ConstructorParameters<typeof OrgController>)));
 
     const app = express();
@@ -1092,7 +1102,7 @@ describe('user and group audit lines (HTTP)', function () {
   describe('org signup and email verification', () => {
     it('T35 first org signup → org.create, actor = the new admin, org_id = the new org', async () => {
       orgCount = 0;
-      expect((await call('POST', '/api/v1/org', null, { accountType: 'business', registeredName: 'Founder Inc', contactEmail: SIGNUP, adminFullName: 'Sam Signup', password: PASSWORD })).status).to.equal(200);
+      expect((await call('POST', '/api/v1/org', null, { accountType: 'business', registeredName: 'Founder Inc', contactEmail: SIGNUP, adminFullName: 'Sam Signup', password: PASSWORD, setupToken: SETUP_TOKEN })).status).to.equal(200);
       expect(audits()).to.deep.equal([{ event: 'org.create', outcome: 'success', actor: allocated.adminUserId }]);
       expect(records.find((r) => r.service === 'audit')!.org_id).to.equal(allocated.orgId);
       expectNoPrivateData();

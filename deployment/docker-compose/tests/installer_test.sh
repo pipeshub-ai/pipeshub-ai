@@ -738,6 +738,53 @@ check "repairs stale 'kafka' to real profiles" "$(dp arangodb redis kafka)" "gra
 check "missing DATA_STORE yields no graph profile" "$(dp '' redis kafka)" "broker-kafka,sandbox"
 if [[ "$(dp '' redis kafka)" == *"graph-"* ]]; then fail "must not invent a graph profile"; else pass "no graph profile when DATA_STORE empty"; fi
 
+echo "== In-tree installer: the setup token for the first account (real function) =="
+eval "$(extract_fn gen_secret "$INNER_INSTALLER")"
+eval "$(grep '^env_value_storable()' "$INNER_INSTALLER")"
+eval "$(extract_fn setup_token "$INNER_INSTALLER")"
+(
+  unset PIPESHUB_SETUP_TOKEN
+  ENV_FILE="$TMP_ROOT/env_setup_token"; BOLD=""; RESET=""; DIM=""; ENV_STORABLE_HINT="not storable"
+  die() { echo "die: $*"; exit 1; }
+  saved() { sed -n 's/^PIPESHUB_SETUP_TOKEN=//p' "$ENV_FILE"; }
+  printf 'SECRET_KEY=abc\nPIPESHUB_SETUP_TOKEN=\n' >"$ENV_FILE"
+  setup_token ensure
+  first="$(saved)"
+  [[ "$first" =~ ^[0-9a-f]{32}$ ]] && pass "a blank token is filled with 128 random bits" || fail "a blank token is filled with 128 random bits"
+  setup_token ensure
+  check_exact "a saved token is kept" "$(saved)" "$first"
+  printf 'SECRET_KEY=abc\n' >"$ENV_FILE"
+  PIPESHUB_SETUP_TOKEN=chosen-by-the-operator setup_token ensure
+  check_exact "an exported token is the one saved" "$(saved)" "chosen-by-the-operator"
+  if ( PIPESHUB_SETUP_TOKEN='a$b' ENV_FILE="$TMP_ROOT/env_setup_bad" setup_token ensure ) >/dev/null; then
+    fail "a token .env cannot hold stops the install"
+  else
+    pass "a token .env cannot hold stops the install"
+  fi
+  refused() { ( "$@" ) >"$TMP_ROOT/refused.out" 2>&1 && return 1; grep -q 'shorter than 16' "$TMP_ROOT/refused.out"; }
+  printf 'SECRET_KEY=abc\n' >"$ENV_FILE"
+  if PIPESHUB_SETUP_TOKEN=abc refused setup_token ensure && [[ -z "$(saved)" ]]; then
+    pass "a short exported token stops the install and is not saved"
+  else
+    fail "a short exported token stops the install and is not saved"
+  fi
+  printf 'PIPESHUB_SETUP_TOKEN=abc\n' >"$ENV_FILE"
+  if PIPESHUB_SETUP_TOKEN=a-good-token-0123456789 refused setup_token ensure; then
+    pass "a short saved token stops the install"
+  else
+    fail "a short saved token stops the install"
+  fi
+  printf 'PIPESHUB_SETUP_TOKEN=chosen-by-the-operator\n' >"$ENV_FILE"
+  compose_app_exec() { printf '{"exists":false}'; }
+  check "shown while there is no organisation" "$(setup_token show)" "chosen-by-the-operator"
+  compose_app_exec() { return 1; }
+  check "shown when the app cannot be asked" "$(setup_token show)" "chosen-by-the-operator"
+  compose_app_exec() { printf '{"exists":true}'; }
+  check_exact "not shown once the organisation exists" "$(setup_token show)" ""
+)
+grep -qx 'setup_token ensure' "$INNER_INSTALLER" && grep -qx 'setup_token show' "$INNER_INSTALLER" \
+  && pass "the installer saves the token and shows it at the end" || fail "the installer saves the token and shows it at the end"
+
 echo "== In-tree installer: persist_env_var replaces in place =="
 (
   ENV_FILE="$TMP_ROOT/env_persist"

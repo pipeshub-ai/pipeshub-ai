@@ -7934,6 +7934,9 @@
     "signUp": {
       "title": "開始使用",
       "subtitle": "歡迎使用 Pipeshub — 讓我們開始吧！",
+      "setupTokenLabel": "設定權杖*",
+      "setupTokenPlaceholder": "貼上設定權杖",
+      "setupTokenHint": "用於證明此伺服器由您管理。它顯示在安裝程式結束時和應用程式記錄中（搜尋 \"Setup token\"），或為 PIPESHUB_SETUP_TOKEN 的值。在 Kubernetes 上，它是應用程式 Secret 中的 setup-token 鍵。",
       "firstNameLabel": "名字*",
       "lastNameLabel": "姓氏*",
       "orgNameLabel": "組織名稱*",
@@ -7967,6 +7970,8 @@
       "emailFailedToast": "組織已建立",
       "emailFailedDescription": "我們無法傳送驗證電子郵件。請聯絡支援團隊。",
       "errors": {
+        "setupTokenRequired": "設定權杖為必填。",
+        "setupTokenInvalid": "設定權杖不正確。",
         "firstNameRequired": "名字為必填。",
         "lastNameRequired": "姓氏為必填。",
         "orgNameRequired": "組織名稱為必填。",

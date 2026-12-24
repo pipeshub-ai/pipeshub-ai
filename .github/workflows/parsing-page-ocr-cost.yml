@@ -29,6 +29,10 @@ concurrency:
   group: parsing-page-ocr-cost-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # A throwaway stack on this runner: creating its first organisation sends this token back.
+  PIPESHUB_SETUP_TOKEN: ci-setup-token-${{ github.run_id }}
+
 jobs:
   cost:
     name: Page OCR on the parsing container
@@ -112,7 +116,7 @@ jobs:
             # The model settings are checked against the services behind the app, which start after it answers.
             timeout 600 bash -c 'until curl -sf http://localhost:3000/api/v1/health/services | grep -q "\"status\":\"healthy\""; do sleep 5; done'
             jq -n --arg name "Cost" --arg short "COST" '{
-                accountType: "business", adminFullName: "\($name) Admin", contactEmail: $ENV.PIPESHUB_TEST_USER_EMAIL,
+                accountType: "business", setupToken: $ENV.PIPESHUB_SETUP_TOKEN, adminFullName: "\($name) Admin", contactEmail: $ENV.PIPESHUB_TEST_USER_EMAIL,
                 password: $ENV.PIPESHUB_TEST_USER_PASSWORD, confirmPassword: $ENV.PIPESHUB_TEST_USER_PASSWORD,
                 registeredName: "\($name) Org", shortName: $short
               }' | curl -sf "$PIPESHUB_BASE_URL/api/v1/org" -H "Content-Type: application/json" --data-binary @- >/dev/null

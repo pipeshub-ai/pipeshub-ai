@@ -25,6 +25,9 @@ import { ORG_DELETE_QUERY_SERVICE_PAGES } from '../../../../src/modules/user_man
 import { installOrgLifecycle, resetOrgLifecycle } from '../../../../src/libs/org-lifecycle';
 import * as userAdminService from '../../../../src/modules/user_management/services/user-admin.service';
 
+/** The setup token has its own tests (org-setup-token.http.test.ts); these sign-ups hold the right one. */
+const acceptingSetupToken = { verify: async () => undefined, retire: async () => undefined };
+
 describe('OrgController', () => {
   useTelemetryPlugin();
 
@@ -181,7 +184,7 @@ describe('OrgController', () => {
       expect(res.json.calledWith(sinon.match({ exists: false }))).to.be.true;
 
       // An address with no domain stops the create right after the check.
-      req.container = { get: sinon.stub() };
+      req.container = { get: sinon.stub().returns(acceptingSetupToken) };
       req.body = { contactEmail: 'invalid-email', adminFullName: 'Admin User', password: 'ValidPass1!' };
       const created = await controller.createOrg(req, res).then(
         () => null,
@@ -203,7 +206,7 @@ describe('OrgController', () => {
       expect(res.json.firstCall.args[0].exists).to.equal(false);
 
       // An address with no domain stops the create right after the check.
-      req.container = { get: sinon.stub() };
+      req.container = { get: sinon.stub().returns(acceptingSetupToken) };
       req.body = { contactEmail: 'invalid-email', adminFullName: 'Admin User', password: 'ValidPass1!' };
       const created = await controller.createOrg(req, res).then(
         () => null,
@@ -853,7 +856,7 @@ describe('OrgController', () => {
   describe('createOrg', () => {
     beforeEach(() => {
       req.container = {
-        get: sinon.stub(),
+        get: sinon.stub().returns(acceptingSetupToken),
       };
     });
 

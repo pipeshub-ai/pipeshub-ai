@@ -219,7 +219,8 @@ E2E_ADMIN_PASSWORD=$admin_password
 EOF
 seed() {
   E2E_API="http://127.0.0.1:$PORT" E2E_ADMIN_EMAIL="$admin_email" E2E_ADMIN_PASSWORD="$admin_password" \
-    E2E_LLM_KEY="$LLM_KEY" E2E_STATE="$RUN_DIR/seed.json" python3 "$E2E_DIR/seed.py" "$1" >>"$OUT/seed.log" 2>&1 \
+    E2E_LLM_KEY="$LLM_KEY" E2E_STATE="$RUN_DIR/seed.json" \
+    PIPESHUB_SETUP_TOKEN="$(grep -E '^PIPESHUB_SETUP_TOKEN=' "$WORK/.env" | cut -d= -f2)" python3 "$E2E_DIR/seed.py" "$1" >>"$OUT/seed.log" 2>&1 \
     || die "seed.py $1 failed ($OUT/seed.log)"
 }
 seed seed

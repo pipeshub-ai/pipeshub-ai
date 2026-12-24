@@ -8237,6 +8237,9 @@
     "signUp": {
       "title": "Začínáme",
       "subtitle": "Vítejte v Pipeshub -- pojďme začít!",
+      "setupTokenLabel": "Instalační token*",
+      "setupTokenPlaceholder": "Vložte instalační token",
+      "setupTokenHint": "Prokazuje, že tento server provozujete vy. Zobrazí se po dokončení instalátoru a v protokolu aplikace (hledejte \"Setup token\"), nebo je to hodnota PIPESHUB_SETUP_TOKEN. V Kubernetes je to klíč setup-token v Secretu aplikace.",
       "firstNameLabel": "Jméno*",
       "lastNameLabel": "Příjmení*",
       "orgNameLabel": "Název pracovního prostoru*",
@@ -8270,6 +8273,8 @@
       "emailFailedToast": "Organizace vytvořena",
       "emailFailedDescription": "Ověřovací e-mail se nepodařilo odeslat. Kontaktujte prosím podporu.",
       "errors": {
+        "setupTokenRequired": "Instalační token je povinný.",
+        "setupTokenInvalid": "Tento instalační token není správný.",
         "firstNameRequired": "Jméno je povinné.",
         "lastNameRequired": "Příjmení je povinné.",
         "orgNameRequired": "Název pracovního prostoru je povinný.",

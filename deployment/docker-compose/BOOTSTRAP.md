@@ -18,7 +18,7 @@ The script writes the token to `--token-file` (mode `0600`) and never prints it.
 | Step | Method | Path | Notes |
 | --- | --- | --- | --- |
 | Empty check | `GET` | `/api/v1/org/exists` | Public. `{exists:true}` means an org already exists, not that search works. The script **exits** if true. |
-| First org | `POST` | `/api/v1/org` | Unauthenticated. Requires `accountType`. Whoever reaches a fresh instance first owns it. |
+| First org | `POST` | `/api/v1/org` | Unauthenticated. Requires `accountType` and `setupToken`, the one-time token only whoever runs the server can read: the installer prints it and saves it as `PIPESHUB_SETUP_TOKEN` in `.env`; otherwise the app logged it once. |
 | Login | `POST` | `/api/v1/userAccount/initAuth` | `x-session-token` is a **response header**. |
 | | `POST` | `/api/v1/userAccount/authenticate` | Needs that header. Body: `method` + `credentials`. Turnstile if `TURNSTILE_SECRET_KEY` is set. |
 | LLM | `POST` | `/api/v1/configurationManager/ai-models/providers` | Session JWT + admin. Provider-shaped `configuration`. |
@@ -52,11 +52,12 @@ The instance must already be up (`GET /api/v1/health/services` — that is the i
 ```bash
 cp bootstrap-first-run.env.example bootstrap-first-run.env
 # edit the env file in an editor — do not paste secrets into a chat
+# PIPESHUB_SETUP_TOKEN: copy it from the install's .env
 ./bootstrap-first-run.sh --env-file ./bootstrap-first-run.env \
   --token-file "$HOME/.config/pipeshub/token"
 ```
 
-The script refuses a public DNS origin unless `PIPESHUB_ALLOW_NONLOCAL=1`, and that override still requires `https://`. Keep first-run on localhost: `POST /api/v1/org` is whoever-reaches-it-first.
+The script refuses a public DNS origin unless `PIPESHUB_ALLOW_NONLOCAL=1`, and that override still requires `https://`. Keep first-run on localhost: the request carries the setup token and the admin password.
 
 ## Tests
 

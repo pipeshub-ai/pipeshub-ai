@@ -78,6 +78,7 @@ secretManagement:
       secretKey: ""  # Path in external store (e.g., "pipeshub/app/secret-key")
       secretKeyNext: ""  # Only while SECRET_KEY is rotated (see secretKeyNext below)
       secretKeyPrevious: ""
+      setupToken: ""  # Optional (see setupToken below)
       sandboxBrokerComponentKey: ""  # ADR-KEY-02: the sandbox broker's own key (config.sandboxMode=broker)
       sandboxBrokerComponentKeyPrevious: ""  # Only while that key is rotated (see sandboxBrokerComponentKeyPrevious below)
       dockerProxyBrokerToken: ""  # R38IDENT-FU-1: the broker's credential at the docker-proxy sidecar
@@ -1105,6 +1106,11 @@ sandbox:
 # random (SEC-D-05). Keep it stable: data encrypted under it cannot be read under another.
 # Example: --set secretKey="$(openssl rand -base64 32)"
 secretKey: "" # Fill
+# The one-time token creating the first organisation asks for, so nobody else can claim a new install. 16 or more
+# letters and digits (quoted). Empty, the chart derives one from secretKey; NOTES shows how to read it. With
+# existingSecrets or externalSecrets, put it in the app secret as setup-token, or leave it out and read the one the app
+# logs. Restart the app pods after changing only this. A token set here works again if the organisation is deleted.
+setupToken: ""
 # R38IDENT-FU-8 (ADR-KEY-02 D8): the app reads secretKey from a file in a Secret volume (SECRET_KEY_FILE), not from an
 # environment variable, so it does not show in the pod spec's environment or the process environment. The key and the
 # Secret are the same either way; false goes back to the variable. An image without secret-key-file in

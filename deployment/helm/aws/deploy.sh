@@ -1049,7 +1049,8 @@ cat <<EOF
   Do this before anyone uploads a file. App pods do not share a local disk.
 
   1. Open ${FRONTEND_PUBLIC_URL} now and create the admin account.
-     Until an admin exists, anyone who reaches the URL can create it.
+     It asks for the setup token. Read it with:
+     kubectl get secret pipeshub-ai-secrets -n ${NAMESPACE} -o jsonpath='{.data.setup-token}' | base64 -d
   2. secret-key is saved in Secrets Manager as ${CLUSTER}/secret-key.
 
   Re-run this command to update. Remove with:

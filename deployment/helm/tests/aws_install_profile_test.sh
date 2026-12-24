@@ -89,5 +89,32 @@ check "install.sh passes ALB_SSL_POLICY to the ingress annotation" 1 \
 check "values-eks.yaml sets the TLS 1.3-first policy" 1 \
   "$(grep -cE '^    alb\.ingress\.kubernetes\.io/ssl-policy: ELBSecurityPolicy-TLS13-1-2-Res-2021-06$' "$ROOT/deployment/helm/pipeshub-ai/values-eks.yaml")"
 
+# The setup token in the app Secret: added when missing, never replaced, and never on a command line.
+awk '$0 ~ /^ensure_setup_token\(\) \{/{g=1} g{print} g && $0 == "}"{exit}' "$INSTALL" >"$TMP/token.sh"
+# shellcheck disable=SC1091
+source "$TMP/token.sh"
+# shellcheck disable=SC2034
+SECRET_NAME=pipeshub-ai-secrets
+kubectl() {
+  printf '%s\n' "$*" >>"$TMP/kubectl.args"
+  case "$1" in
+    get) printf '%s' "${HELD:-}" ;;
+    patch) cat >"$TMP/kubectl.patch" ;;
+  esac
+}
+: >"$TMP/kubectl.patch"
+HELD="" ensure_setup_token 2>/dev/null
+check "a Secret without a setup token gets a 128-bit one" 1 \
+  "$(grep -cE '^\{"stringData":\{"setup-token":"[0-9a-f]{32}"\}\}$' "$TMP/kubectl.patch")"
+check "the token is not on a command line" 0 "$(grep -cE '[0-9a-f]{32}' "$TMP/kubectl.args")"
+: >"$TMP/kubectl.patch"
+HELD=aGVsZA== ensure_setup_token 2>/dev/null
+check "a saved setup token is kept" "" "$(cat "$TMP/kubectl.patch")"
+check "install.sh adds the token after the Secret step" 1 "$(grep -cx 'ensure_setup_token' "$INSTALL")"
+for script in install.sh deploy.sh; do
+  check "$script says how to read the token" 1 \
+    "$(grep -c "jsonpath='{.data.setup-token}'" "$ROOT/deployment/helm/aws/$script" | awk '{print ($1>0)}')"
+done
+
 echo "aws_install_profile_test: ${passed} passed, ${failed} failed"
 [[ "$failed" -eq 0 ]]

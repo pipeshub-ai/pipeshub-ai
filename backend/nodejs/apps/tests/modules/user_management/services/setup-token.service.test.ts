@@ -1,0 +1,200 @@
+import 'reflect-metadata';
+import crypto, { createHash } from 'node:crypto';
+import { expect } from 'chai';
+import sinon from 'sinon';
+import {
+  SETUP_TOKEN_KEY,
+  SetupTokenService,
+} from '../../../../src/modules/user_management/services/setup-token.service';
+import { InMemoryKeyValueStore } from '../../../../src/libs/keyValueStore/providers/InMemoryKeyValueStore';
+import { redactSecretsInText } from '../../../../src/libs/utils/log-redaction.utils';
+import { classify } from '../../../../src/libs/secrets/secretKeys';
+
+/** The three calls the service makes, on the in-memory store the KV service would sit on. */
+const storeOver = (kv: InMemoryKeyValueStore<string>) => ({
+  get: <T>(key: string) => kv.getKey(key) as Promise<T | null>,
+  compareAndSet: <T>(key: string, expected: T | null, next: T) =>
+    kv.compareAndSet(key, expected as string | null, next as string),
+  delete: (key: string) => kv.deleteKey(key),
+});
+
+describe('SetupTokenService', () => {
+  let kv: InMemoryKeyValueStore<string>;
+  let lines: string[];
+  let claimed: boolean;
+  const logger = {
+    warn: (message: string) => lines.push(message),
+    error: (message: string) => lines.push(message),
+  };
+  const replica = (env: NodeJS.ProcessEnv = {}) =>
+    new SetupTokenService(storeOver(kv), logger as never, async () => claimed, env);
+  const loggedTokens = () =>
+    lines.flatMap((line) => line.match(/\b[0-9a-f]{32}\b/g) ?? []);
+  const refusal = async (promise: Promise<unknown>) =>
+    promise.then(
+      () => expect.fail('the token was accepted'),
+      (error: any) => error,
+    );
+
+  beforeEach(() => {
+    kv = new InMemoryKeyValueStore<string>();
+    lines = [];
+    claimed = false;
+  });
+  afterEach(() => sinon.restore());
+
+  it('keeps its key out of the encrypted keys, so it holds a plain hash', () => {
+    expect(classify(SETUP_TOKEN_KEY)).to.equal('plain');
+  });
+
+  it('generates a 128-bit token once, stores only its hash and logs the token', async () => {
+    await replica().announce();
+
+    const [token] = loggedTokens();
+    expect(token).to.have.length(32);
+    const stored = await kv.getKey(SETUP_TOKEN_KEY);
+    expect(stored).to.equal(createHash('sha256').update(token!).digest('hex'));
+    expect(await kv.getAllKeys()).to.deep.equal([SETUP_TOKEN_KEY]);
+    expect(stored).to.not.include(token!);
+  });
+
+  it('logs the token in a form the log redactor leaves readable', async () => {
+    await replica().announce();
+    const line = lines.find((l) => loggedTokens().some((t) => l.includes(t)))!;
+    expect(redactSecretsInText(line)).to.equal(line);
+  });
+
+  it('gives two replicas starting together one token', async () => {
+    await Promise.all([replica().announce(), replica().announce()]);
+
+    expect(loggedTokens()).to.have.length(1);
+    await replica().verify(loggedTokens()[0]);
+  });
+
+  it('keeps the token across a restart and never logs it again', async () => {
+    await replica().announce();
+    const [token] = loggedTokens();
+    lines = [];
+
+    await replica().announce();
+
+    expect(loggedTokens()).to.deep.equal([]);
+    expect(lines.join('\n')).to.include('PIPESHUB_SETUP_TOKEN');
+    await replica().verify(token);
+  });
+
+  it('refuses a missing, empty, non-string or wrong token', async () => {
+    await replica().announce();
+    for (const given of [undefined, '', '   ', 42, ['x'], { a: 1 }]) {
+      const error = await refusal(replica().verify(given));
+      expect(error.statusCode).to.equal(403);
+      expect(error.metadata.reasonCode).to.equal('setup_token_required');
+    }
+    const stored = (await kv.getKey(SETUP_TOKEN_KEY))!;
+    for (const given of ['a'.repeat(32), stored, loggedTokens()[0]!.slice(0, 31)]) {
+      const error = await refusal(replica().verify(given));
+      expect(error.statusCode).to.equal(403);
+      expect(error.metadata.reasonCode).to.equal('setup_token_invalid');
+      expect(error.message).to.not.include(given);
+    }
+  });
+
+  it('generates and logs a token on the first check when none was made at start-up', async () => {
+    await refusal(replica().verify('a-guess-at-the-token'));
+
+    expect(loggedTokens()).to.have.length(1);
+    await replica().verify(loggedTokens()[0]);
+  });
+
+  it('replaces a stored value that is not a hash rather than accept it', async () => {
+    await kv.setWithExpiry(SETUP_TOKEN_KEY, 'garbage', 60);
+
+    await refusal(replica().verify('garbage'));
+
+    expect(await kv.getKey(SETUP_TOKEN_KEY)).to.match(/^[0-9a-f]{64}$/);
+  });
+
+  it('cannot be reused once retired', async () => {
+    await replica().announce();
+    const [token] = loggedTokens();
+
+    await replica().retire();
+
+    expect(await kv.getAllKeys()).to.deep.equal([]);
+    await refusal(replica().verify(token));
+  });
+
+  it('leaves no token behind when a late check finds the organisation already there', async () => {
+    claimed = true;
+
+    await refusal(replica().verify('a-guess-at-the-token'));
+
+    expect(await kv.getAllKeys()).to.deep.equal([]);
+    expect(loggedTokens()).to.deep.equal([]);
+  });
+
+  it('compares the digests in constant time', async () => {
+    await replica().announce();
+    const compare = sinon.spy(crypto, 'timingSafeEqual');
+
+    await replica().verify(loggedTokens()[0]);
+
+    expect(compare.calledOnce).to.equal(true);
+  });
+
+  it('tells the reader to search for the words the log line starts with', async () => {
+    await replica().announce();
+    const error = await refusal(replica().verify('wrong'));
+
+    const searched = /search for "([^"]+)"/.exec(error.message)![1]!;
+    expect(lines.some((line) => line.includes(searched))).to.equal(true);
+  });
+
+  describe('preset by PIPESHUB_SETUP_TOKEN', () => {
+    const env = { PIPESHUB_SETUP_TOKEN: '  preset-token-0123456789\n' };
+
+    it('accepts it on every replica, stores nothing and never logs it', async () => {
+      await replica(env).announce();
+      await replica(env).verify('preset-token-0123456789');
+
+      expect(await kv.getAllKeys()).to.deep.equal([]);
+      expect(lines.join('\n')).to.not.include('preset-token-0123456789');
+    });
+
+    it('replaces a generated token', async () => {
+      await replica().announce();
+      const [generated] = loggedTokens();
+
+      await refusal(replica(env).verify(generated));
+      await replica(env).verify('preset-token-0123456789');
+    });
+
+    it('refuses everything when it is too short, instead of generating another', async () => {
+      const short = { PIPESHUB_SETUP_TOKEN: 'short' };
+      await refusal(replica(short).verify('short'));
+      expect(await kv.getAllKeys()).to.deep.equal([]);
+    });
+
+    it('is refused at start-up when too short, and accepted otherwise', () => {
+      expect(() => replica({ PIPESHUB_SETUP_TOKEN: 'short' }).assertPresetUsable()).to.throw(
+        /PIPESHUB_SETUP_TOKEN is shorter than 16/,
+      );
+      expect(() => replica(env).assertPresetUsable()).to.not.throw();
+      expect(() => replica().assertPresetUsable()).to.not.throw();
+    });
+
+    it('reads a blank value as unset', async () => {
+      await replica({ PIPESHUB_SETUP_TOKEN: '  ' }).announce();
+      expect(loggedTokens()).to.have.length(1);
+    });
+  });
+
+  it('lets a store failure through rather than allow the sign-up', async () => {
+    const broken = storeOver(kv);
+    broken.get = sinon.stub().rejects(new Error('store down'));
+    const error = await refusal(
+      new SetupTokenService(broken, logger as never, async () => false, {}).verify('anything-at-all-here'),
+    );
+    expect(error.message).to.equal('store down');
+  });
+});

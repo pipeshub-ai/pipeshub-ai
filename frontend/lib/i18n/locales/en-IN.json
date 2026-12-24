@@ -7966,6 +7966,9 @@
     "signUp": {
       "title": "Get started",
       "subtitle": "Welcome to Pipeshub -- let's get started!",
+      "setupTokenLabel": "Setup token*",
+      "setupTokenPlaceholder": "Paste the setup token",
+      "setupTokenHint": "Proves you run this server. It is shown when the installer finishes and in the application log (search for \"Setup token\"), or is the value of PIPESHUB_SETUP_TOKEN. On Kubernetes it is the setup-token key of the app's Secret.",
       "firstNameLabel": "First name*",
       "lastNameLabel": "Last name*",
       "orgNameLabel": "Workspace name*",
@@ -7999,6 +8002,8 @@
       "emailFailedToast": "Organisation created",
       "emailFailedDescription": "We couldn't send the verification email. Please contact support.",
       "errors": {
+        "setupTokenRequired": "Setup token is required.",
+        "setupTokenInvalid": "This setup token is not correct.",
         "firstNameRequired": "First name is required.",
         "lastNameRequired": "Last name is required.",
         "orgNameRequired": "Workspace name is required.",

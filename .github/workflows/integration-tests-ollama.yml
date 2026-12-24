@@ -34,6 +34,10 @@ concurrency:
   group: integration-tests-ollama-${{ github.run_id }}
   cancel-in-progress: true
 
+env:
+  # A throwaway stack on this runner: creating its first organisation sends this token back.
+  PIPESHUB_SETUP_TOKEN: ci-setup-token-${{ github.run_id }}
+
 jobs:
   ollama-models:
     name: AI model tests on Ollama (neo4j)
@@ -158,7 +162,7 @@ jobs:
       - name: Create organization and admin user
         run: |
           jq -n --arg name "Integration Test" --arg short "INTTEST" '{
-              accountType: "business",
+              accountType: "business", setupToken: $ENV.PIPESHUB_SETUP_TOKEN,
               adminFullName: "\($name) Admin",
               contactEmail: $ENV.PIPESHUB_TEST_USER_EMAIL,
               password: $ENV.PIPESHUB_TEST_USER_PASSWORD,

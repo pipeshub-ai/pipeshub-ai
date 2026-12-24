@@ -93,6 +93,7 @@ async function signUpThroughTheForm(beforeContinue?: () => void) {
   const fill = (id: string, value: string) =>
     fireEvent.change(document.getElementById(id) as HTMLInputElement, { target: { value } });
   await waitFor(() => expect(document.getElementById('first-name')).not.toBeNull());
+  fill('signup-setup-token', '0123456789abcdef0123456789abcdef');
   fill('first-name', 'First');
   fill('last-name', 'Admin');
   fill('registered-name', 'Acme');

@@ -8141,6 +8141,9 @@
     "signUp": {
       "title": "Inizia",
       "subtitle": "Benvenuto in Pipeshub -- iniziamo!",
+      "setupTokenLabel": "Token di configurazione*",
+      "setupTokenPlaceholder": "Incolla il token di configurazione",
+      "setupTokenHint": "Dimostra che gestisci questo server. Viene mostrato al termine del programma di installazione e nel log dell'applicazione (cerca \"Setup token\"), oppure è il valore di PIPESHUB_SETUP_TOKEN. Su Kubernetes è la chiave setup-token del Secret dell'applicazione.",
       "firstNameLabel": "Nome*",
       "lastNameLabel": "Cognome*",
       "orgNameLabel": "Nome dell'area di lavoro*",
@@ -8174,6 +8177,8 @@
       "emailFailedToast": "Organizzazione creata",
       "emailFailedDescription": "Non siamo riusciti a inviare l'email di verifica. Contatta il supporto.",
       "errors": {
+        "setupTokenRequired": "Il token di configurazione è obbligatorio.",
+        "setupTokenInvalid": "Questo token di configurazione non è corretto.",
         "firstNameRequired": "Il nome è obbligatorio.",
         "lastNameRequired": "Il cognome è obbligatorio.",
         "orgNameRequired": "Il nome dell'area di lavoro è obbligatorio.",

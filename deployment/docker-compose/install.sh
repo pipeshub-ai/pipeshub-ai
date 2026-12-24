@@ -82,7 +82,8 @@ if [[ $EUID -ne 0 ]] && \
               PIPESHUB_PG_METRICS PG_BACKUP_EXPORTER_PORT PIPESHUB_AI_MODE HF_TOKEN LOCAL_LLM_SLOTS LOCAL_LLM_CTX \
               LOCAL_LLM_THREADS LOCAL_LLM_GID LOCAL_LLM_API_KEY_FILE LOCAL_LLM_MODEL_FILE LOCAL_LLM_MODELS_DIR \
               LOCAL_LLM_MEMORY_LIMIT EMBEDDING_SERVER_RUNTIME EMBEDDING_SERVER_MAX_SEQ_LENGTH EMBEDDING_SERVER_RERANK_THREADS \
-              EMBEDDING_SERVER_THREADS UPDATE_CHECK PIPESHUB_UPDATE_HELPER PIPESHUB_UPDATER_RUN PIPESHUB_REQUIRE_HEALTHY; do
+              EMBEDDING_SERVER_THREADS UPDATE_CHECK PIPESHUB_UPDATE_HELPER PIPESHUB_UPDATER_RUN PIPESHUB_REQUIRE_HEALTHY \
+              PIPESHUB_SETUP_TOKEN; do
       [[ -n "${!_v+x}" ]] && _keep="${_keep:+$_keep,}$_v"
     done
     # With nothing set the call stays plain sudo, which needs no permission to keep variables.
@@ -1167,6 +1168,32 @@ print(host)
 # inside single quotes, Bash cannot; Compose interpolates $ unquoted and in double quotes), so any other is refused.
 ENV_STORABLE_HINT="it holds a character that cannot be saved in .env as written (only letters, digits and . _ : / ? = % + , @ [ ] - are read the same by this installer and by Compose)"
 env_value_storable() { local re='^[][A-Za-z0-9._:/?=%+,@-]*$'; [[ "$1" =~ $re ]]; }
+
+# Creating the first organisation needs this token, so nobody else can claim a new instance. `ensure` saves one in
+# .env before the app starts (an exported PIPESHUB_SETUP_TOKEN wins over a new one) and refuses one the app would
+# refuse; `show` prints it at the end while there is no organisation yet.
+setup_token() { # args: ensure|show
+  local value saved
+  saved="$(env_unquoted PIPESHUB_SETUP_TOKEN)"
+  if [[ "$1" == ensure ]]; then
+    value="${saved:-${PIPESHUB_SETUP_TOKEN:-$(gen_secret 16)}}"
+    (( ${#value} >= 16 )) \
+      || die "PIPESHUB_SETUP_TOKEN${saved:+ in ${ENV_FILE}} is shorter than 16 characters. Set a longer one (openssl rand -hex 16), or unset it and leave the .env line empty to have one generated."
+    [[ -z "$saved" ]] || return 0
+    env_value_storable "$value" || die "PIPESHUB_SETUP_TOKEN: ${ENV_STORABLE_HINT}"
+    persist_env_var PIPESHUB_SETUP_TOKEN "$value"
+    return 0
+  fi
+  [[ -n "$saved" ]] || return 0
+  # Only an instance that answers that it has an organisation is known not to need it.
+  if compose_app_exec curl -sf http://localhost:3000/api/v1/org/exists 2>/dev/null | grep -q '"exists":true'; then
+    return 0
+  fi
+  printf "\n  ${BOLD}Setup token${RESET} (asked for when you create the first account)\n"
+  printf "  ${DIM}%s${RESET}\n" "$(printf '─%.0s' {1..53})"
+  printf "  %s\n" "$saved"
+  printf "  ${DIM}Also saved as PIPESHUB_SETUP_TOKEN in %s${RESET}\n" "$ENV_FILE"
+}
 
 # The bundled server's key file, as Compose mounts it: LOCAL_LLM_API_KEY_FILE, read from this directory (the project's)
 # when relative.
@@ -5182,6 +5209,7 @@ fi
 
 # Keep .env and -p in sync so later --stop / --uninstall only tear down this copy.
 persist_env_var "COMPOSE_PROJECT_NAME" "$PROJECT_NAME"
+setup_token ensure
 # A .env written before the metrics login existed (reused, or --upgrade) gets its password once: the exported one, if any, as
 # pg-roles.sh may have created the role with it; else a new one. A value already in .env is kept. Single-quoted, as in the writer
 # above: bash, which reads .env back, expands a leading ~ (an allowed character), and Compose reads quotes as literal.
@@ -7505,6 +7533,7 @@ if [[ -n "${FRONTEND_PUBLIC_URL:-}" ]]; then
     printf "  and that your reverse proxy (Nginx, Caddy, Cloudflare) is configured.\n"
   fi
 fi
+setup_token show
 # curl | bash leaves the user's shell wherever they started. Clone users can
 # re-run the repo-root wrapper; standalone users must use this directory.
 resolve_banner_dirs
