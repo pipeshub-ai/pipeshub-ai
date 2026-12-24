@@ -515,7 +515,7 @@ export class MemoryService {
     if (matched.length > 0) {
       const actor = await this.actors.authorize(orgId, run.actorId);
       if ('refused' in actor) return [];
-      const passed = await this.passing(
+      const passed = await this.passingOrFail(
         {
           orgId,
           userId: run.actorId,
@@ -1584,18 +1584,28 @@ export class MemoryService {
     if (entries.length === 0) return { check: 'checked', passed: new Set() };
     const actor = await this.actors.authorize(orgId, run.actorId);
     if ('refused' in actor) return { check: 'refused', passed: new Set() };
+    const passed = await this.passingOrFail(
+      { orgId, userId: run.actorId, authorization: actor.authorization },
+      entries,
+      run.sessionId,
+    );
+    return { check: 'checked', passed };
+  }
+
+  /** `passing` for a run's worker: a check that cannot be made is an error, never "none pass". */
+  private async passingOrFail(
+    viewer: MemoryViewer,
+    entries: readonly MemoryEntry[],
+    sessionId: string,
+  ): Promise<Set<string>> {
     const checked = await this.access.checkTurns(
-      ...this.labelCheck(
-        { orgId, userId: run.actorId, authorization: actor.authorization },
-        entries,
-        run.sessionId,
-      ),
+      ...this.labelCheck(viewer, entries, sessionId),
       'recall_unavailable',
     );
     if (!(checked instanceof Set)) {
       throw new HarnessUnavailableError('Memory access cannot be checked now');
     }
-    return { check: 'checked', passed: checked };
+    return checked;
   }
 
   /**

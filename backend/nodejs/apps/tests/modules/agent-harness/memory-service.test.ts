@@ -9,7 +9,7 @@ import { InMemoryRecordReadAccess } from '../../../src/modules/agent-harness/ada
 import { HarnessLogger } from '../../../src/modules/agent-harness/application/harness-log';
 import { MemoryService, MemoryViewer } from '../../../src/modules/agent-harness/application/memory-service';
 import { RunAdmissionService } from '../../../src/modules/agent-harness/application/run-admission-service';
-import { SharedCitationService } from '../../../src/modules/agent-harness/application/shared-citations';
+import { type CitationViewer, SharedCitationService } from '../../../src/modules/agent-harness/application/shared-citations';
 import {
   HarnessMemoryRefusedError,
   HarnessNotFoundError,
@@ -494,7 +494,13 @@ describe('P7.3 memory service (SV)', () => {
       expect((await searching().searchForRun(ORG, RUN.runId, 'CTO')).map((m) => m.memoryId)).to.deep.equal([
         both.memoryId,
       ]);
-      expect(logged.some((l) => l.event === 'memory.search_served')).to.equal(true);
+      const served = logged.filter((l) => l.event === 'memory.search_served').length;
+      expect(served).to.equal(2);
+      // A check that cannot be made is not "no such memory": the model would say so.
+      records.failWith = 'unavailable';
+      expect(await searching().searchForRun(ORG, RUN.runId, 'CTO').catch((e: unknown) => e)).to.be.instanceOf(HarnessUnavailableError);
+      expect(logged.filter((l) => l.event === 'turn_labels.access_check_failed').map((l) => l.meta['choice'])).to.deep.equal(['recall_unavailable']);
+      expect(logged.filter((l) => l.event === 'memory.search_served')).to.have.length(served);
       expect(JSON.stringify(logged)).to.not.include('co-founder');
     });
 
@@ -574,13 +580,26 @@ describe('P7.3 memory service (SV)', () => {
     });
 
     it('a memory the check does not pass is withheld; a check that cannot run is an error, never "no memories"', async () => {
-      const access = { passingTurns: async () => new Set<string>(), checkTurns: async () => new Set<string>() as Set<string> | { unavailable: string } };
+      const asked: Array<[CitationViewer, string]> = [];
+      let answer: Set<string> | { unavailable: string } = new Set<string>();
+      const access = {
+        passingTurns: async () => new Set<string>(),
+        checkTurns: async (viewer: CitationViewer, _turns: unknown, choice: string) => {
+          asked.push([viewer, choice]);
+          return answer;
+        },
+      };
       expect(await fetched(fetching(true, access))).to.deep.equal([]);
       expect(served().at(-1)).to.include({ served: 0, withheld: 1, check: 'checked' });
       const said = served().length;
-      access.checkTurns = async () => ({ unavailable: 'unreachable' });
+      answer = { unavailable: 'unreachable' };
       expect(await fetched(fetching(true, access)).catch((e: unknown) => e)).to.be.instanceOf(HarnessUnavailableError);
       expect(served()).to.have.length(said);
+      expect(asked).to.have.length(2);
+      for (const [viewer, choice] of asked) {
+        expect(viewer).to.include({ orgId: ORG, authorization: 'Bearer alice', sessionId: RUN.sessionId });
+        expect(choice).to.equal('recall_unavailable');
+      }
     });
 
     it('a credential service that cannot answer is an error, never the source-free set', async () => {

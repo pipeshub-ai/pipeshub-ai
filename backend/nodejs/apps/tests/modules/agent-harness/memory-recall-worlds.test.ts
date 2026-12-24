@@ -95,6 +95,14 @@ function generate(seed: number): GeneratedWorld {
     depths.push(room);
     i += room;
   }
+  // Too rare to wait for: an agent's memory from a file the person reads, that may leave a read out or doesn't say; theirs and somebody else's.
+  for (const agentKey of ['agent-1', 'agent-2'])
+    for (const ownerId of [ME, 'bob'])
+      for (const unnamedReads of [true, undefined]) {
+        const label = { complete: true, sources: [{ kind: 'indexed' as const, recordId: 'r1' }] };
+        rows.push({ ...base(i), scope: 'agent', agentKey, sessionId: null, ownerId, status: 'accepted', label, unnamedReads });
+        i += 1;
+      }
   return { rows, depths };
 }
 
