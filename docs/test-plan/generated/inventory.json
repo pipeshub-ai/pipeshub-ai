@@ -18028,6 +18028,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/agents/agent_loop/skills/test_assigned_skill_creation.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/agents/agent_loop/skills/test_builtin_reconcile.py",
      "level": "unit",
      "markers": []
