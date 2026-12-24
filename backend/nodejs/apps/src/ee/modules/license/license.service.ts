@@ -418,7 +418,7 @@ export function upgradeGraceEnd(upgrade: UpgradeRecord): Date | null {
 
 /**
  * The answer for the connectors: allowed while the license (null when none is
- * in force, or its paid features stopped) turns permission sync on, or while
+ * in force) turns permission sync on, or while
  * the upgrade grace runs, until the later of the two ends. So a license (a
  * trial, say) only ever extends the grace, never shortens it. `cutoff` ends the
  * license's part early (`seatCutoff`).
@@ -553,9 +553,10 @@ export async function licenseStatus(
       upgrade &&
       permissionSyncAnswer(
         evaluation.status,
-        await featureLicense(store, evaluation, now),
+        evaluation.effective,
         upgrade,
         now,
+        await seatCutoff(store, evaluation.effective),
       ),
     ignored: files.length - valid.length,
     hadDevelopmentKey: valid.some((l) => l.payload.type === 'development'),

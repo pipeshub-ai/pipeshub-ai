@@ -84,8 +84,9 @@ export async function checkSeats(
   const overSince = state?.overSince ?? null;
   if (overSince !== (storedOverSince(stored)?.toISOString() ?? null)) {
     await store.write(SEAT_LIMIT_KEY, { overSince });
-    // The connectors' answer ends at the seat cutoff, so it changes with it: now, not at the next periodic check.
-    await publishPermissionSync(store, () => clock);
+    // The connectors' answer ends at the seat cutoff, so it changes with it. A failure never stops what asked for the
+    // seats (adding a user, reading the license): the periodic check publishes it again, and logs what is wrong.
+    await publishPermissionSync(store, () => clock).catch(() => undefined);
   }
   return state;
 }

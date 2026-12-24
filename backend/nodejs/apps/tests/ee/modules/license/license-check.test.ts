@@ -1036,8 +1036,19 @@ describe('license check: features, install and the permission sync answer', () =
       expect(Date.parse((await publishAt(NOW)).until ?? '')).to.be.greaterThan(off.getTime());
       await checkSeats(store, async () => 101, NOW);
       expect(store.answer()).to.deep.include({ allowed: true, until: off.toISOString() });
+      expect((await licenseStatus(store, NOW)).permissionSync).to.deep.equal(store.answer());
       await checkSeats(store, async () => 100, NOW);
       expect(Date.parse((store.answer() as PermissionSyncAnswer).until ?? '')).to.be.greaterThan(off.getTime());
+    });
+
+    it('a failed publish never fails the seat check', async () => {
+      await installLicense(store, signed(payload()), NOW);
+      const read = store.read.bind(store);
+      store.read = async (key) => {
+        if (key === PERMISSION_SYNC_LICENCE_KEY) throw new Error('store down');
+        return read(key);
+      };
+      expect((await checkSeats(store, async () => 101, NOW))?.over).to.equal(1);
     });
 
     it('never touches a key with unlimited seats', async () => {

@@ -27,6 +27,7 @@ import {
   INSTALL_ID_KEY,
   LICENSE_FILES_KEY,
   licenseStatus,
+  SEAT_LIMIT_KEY,
   UPGRADE_KEY,
   type LicenseStore,
   type UpgradeRecord,
@@ -458,6 +459,14 @@ describe('license notice: what every signed-in user may read', () => {
       expect(
         (await licenseNotice(store, ADMIN, NOW)).syncEnding?.endsAt,
       ).to.equal(at(DEFAULT_GRACE_DAYS - 2));
+    });
+
+    it("keeps the key's own date while too many people would stop sync sooner", async () => {
+      install({ type: 'trial', startDate: at(-16), endDate: at(-2) });
+      const seen = (await licenseNotice(store, ADMIN, NOW)).syncEnding;
+      expect(seen?.endsAt).to.equal(at(DEFAULT_GRACE_DAYS - 2));
+      await store.write(SEAT_LIMIT_KEY, { overSince: at(-10) });
+      expect((await licenseNotice(store, ADMIN, NOW)).syncEnding).to.deep.equal(seen);
     });
 
     it('nothing for a key without permission sync, or once sync has stopped', async () => {
