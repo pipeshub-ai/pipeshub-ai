@@ -151,14 +151,49 @@ def _sources(node_src: Path) -> list[Path]:
     ]
 
 
-def _path_constants(sources: list[Path]) -> dict[str, str]:
-    """String constants a mount can name as its prefix. A name given two
-    values in different files is left out, so its mounts stay unread."""
-    values: dict[str, set[str]] = {}
-    for path in sources:
-        for match in _PATH_CONST.finditer(_strip_comments(_read(path))):
-            values.setdefault(match.group(1), set()).add(match.group(2))
+def _single(values: dict[str, set[str]]) -> dict[str, str]:
     return {name: next(iter(found)) for name, found in values.items() if len(found) == 1}
+
+
+def _import_name(entry: str) -> tuple[str, str]:
+    """(local name, imported name) of one ``import { ... }`` entry; a ``type`` import names no value."""
+    entry = entry.strip()
+    if not entry or entry.startswith("type "):
+        return "", ""
+    imported, _, local = entry.partition(" as ")
+    return (local or imported).strip(), imported.strip()
+
+
+class _PathConstants:
+    """String constants a mount can name as its prefix, read in the scope TypeScript gives them: in a file, its own
+    constant, else the one it imports by that name from a relative module, else a name the whole tree gives one
+    value. Two modules may give one name different values; each file still reads its own."""
+
+    def __init__(self, sources: list[Path]) -> None:
+        self._texts = {path.resolve(): _strip_comments(_read(path)) for path in sources}
+        self._found: dict[Path, dict[str, set[str]]] = {}
+        values: dict[str, set[str]] = {}
+        for path, text in self._texts.items():
+            found = self._found.setdefault(path, {})
+            for match in _PATH_CONST.finditer(text):
+                found.setdefault(match.group(1), set()).add(match.group(2))
+                values.setdefault(match.group(1), set()).add(match.group(2))
+        self._tree = _single(values)
+        self._scopes: dict[Path, dict[str, str]] = {}
+
+    def of(self, path: Path) -> dict[str, str]:
+        """Name -> value of every string constant ``path`` can read."""
+        path = path.resolve()
+        if path not in self._scopes:
+            scope = dict(self._tree)
+            for names, module in _IMPORT.findall(self._texts.get(path, "")):
+                origin = _single(self._found.get((path.parent / f"{module}.ts").resolve(), {}))
+                for local, imported in map(_import_name, names.split(",")):
+                    if local and imported in origin:
+                        scope[local] = origin[imported]
+            scope.update(_single(self._found.get(path, {})))
+            self._scopes[path] = scope
+        return self._scopes[path]
 
 
 def router_mounts(node_src: Path = NODE_SRC) -> dict[str, set[str]]:
@@ -170,7 +205,7 @@ def router_mounts(node_src: Path = NODE_SRC) -> dict[str, set[str]]:
     cannot be resolved is not recorded.
     """
     sources = _sources(node_src)
-    constants = _path_constants(sources)
+    constants = _PathConstants(sources)
     mounts: dict[str, set[str]] = {}
     for path in sources:
         text = _read(path)
@@ -183,7 +218,7 @@ def router_mounts(node_src: Path = NODE_SRC) -> dict[str, set[str]]:
             # in a doc comment is skipped here instead.
             if line.startswith(("*", "//", "/*")):
                 continue
-            prefix = match.group(1) or constants.get(match.group(2))
+            prefix = match.group(1) or constants.of(path).get(match.group(2))
             if prefix is not None:
                 mounts.setdefault(match.group(3), set()).add(prefix)
     for path in sources:
@@ -193,10 +228,11 @@ def router_mounts(node_src: Path = NODE_SRC) -> dict[str, set[str]]:
         imported = {name.strip(): module for names, module in _IMPORT.findall(text) for name in names.split(",")}
         for name in _PLUGIN_MOUNT.findall(_strip_comments(text)):
             routes_module = (path.parent / f"{imported[name]}.ts") if name in imported else None
-            if name not in constants or routes_module is None or not routes_module.is_file():
+            prefix = constants.of(path).get(name)
+            if prefix is None or routes_module is None or not routes_module.is_file():
                 continue
             for factory in _FACTORY.findall(_read(routes_module)):
-                mounts.setdefault(factory, set()).add(constants[name])
+                mounts.setdefault(factory, set()).add(prefix)
     # A plug-in may hand its own factory to a function of such a routes module (``serve...With(createXRouter``),
     # which builds the router the module's plug-in mounts in place of the module's own (``replaced_router_factories``):
     # the handed factory is mounted where the module's are.
@@ -492,7 +528,7 @@ def _mount_prefixes(arg: str, constants: dict[str, str]) -> list[str] | None:
     return paths if paths is not None and all(paths) and not any("${" in p for p in paths) else None
 
 
-def _app_mounts(sources: list[Path], constants: dict[str, str]) -> tuple[dict[str, set[str]], set[str]]:
+def _app_mounts(sources: list[Path], constants: _PathConstants) -> tuple[dict[str, set[str]], set[str]]:
     """Every ``app.use`` that mounts a router factory: (factory -> read prefixes, factories mounted somewhere unread).
 
     The router may come after other middleware (``app.use('/docs', csp, createDocsRouter())``), and may be a local
@@ -513,7 +549,7 @@ def _app_mounts(sources: list[Path], constants: dict[str, str]) -> tuple[dict[st
                 continue
             routers = set(_FACTORY_NAME.findall(",".join(args[1:])))
             routers |= {bound[arg] for arg in args[1:] if arg in bound}
-            prefixes = _mount_prefixes(args[0], constants)
+            prefixes = _mount_prefixes(args[0], constants.of(path))
             if prefixes is None:
                 # A mount with no prefix argument, or one that cannot be read.
                 routers |= set(_FACTORY_NAME.findall(args[0]))
@@ -524,7 +560,7 @@ def _app_mounts(sources: list[Path], constants: dict[str, str]) -> tuple[dict[st
     return mounts, unread
 
 
-def _unread_mounts(sources: list[Path], constants: dict[str, str]) -> set[str]:
+def _unread_mounts(sources: list[Path], constants: _PathConstants) -> set[str]:
     """Router factories mounted at least once at a prefix that cannot be read: an ``app.use`` whose prefix is not a
     string, a string constant or an array of those names them, or a plug-in mounts their module at a constant this
     tree gives no one value."""
@@ -538,7 +574,7 @@ def _unread_mounts(sources: list[Path], constants: dict[str, str]) -> set[str]:
             if _in_comment(text, match.start()):
                 continue
             args = _call_arguments(text, match.end() - 1)
-            if args and args[0] in constants:
+            if args and args[0] in constants.of(path):
                 continue
             unread.update(_FACTORY_NAME.findall(",".join(args)))
             module = imported.get(args[0]) if args else None
@@ -551,7 +587,7 @@ def _unread_mounts(sources: list[Path], constants: dict[str, str]) -> set[str]:
     return unread
 
 
-def _plugin_helper_mounts(sources: list[Path], constants: dict[str, str]) -> dict[Path, str]:
+def _plugin_helper_mounts(sources: list[Path], constants: _PathConstants) -> dict[Path, str]:
     """Routes module -> the prefix its plug-in mounts it at, for a module whose routes a helper adds outside any
     factory (``addXRoute(router)``) and whose helpers only that plug-in's own files call."""
     pinned: dict[Path, str] = {}
@@ -560,7 +596,8 @@ def _plugin_helper_mounts(sources: list[Path], constants: dict[str, str]) -> dic
         imported = {name.strip(): module for names, module in _IMPORT.findall(text) for name in names.split(",")}
         for name in _PLUGIN_MOUNT.findall(text):
             routes_module = (path.parent / f"{imported[name]}.ts") if name in imported else None
-            if name not in constants or routes_module is None or routes_module not in texts:
+            prefix = constants.of(path).get(name)
+            if prefix is None or routes_module is None or routes_module not in texts:
                 continue
             module_text = texts[routes_module]
             spans = _all_factory_spans(module_text)
@@ -573,7 +610,7 @@ def _plugin_helper_mounts(sources: list[Path], constants: dict[str, str]) -> dic
                 for helper in helpers
             )
             if helpers and not called_elsewhere:
-                pinned[routes_module] = constants[name]
+                pinned[routes_module] = prefix
     return pinned
 
 
@@ -701,7 +738,7 @@ def _body_span(text: str, start: int, end: int) -> tuple[int, int] | None:
 def _route_index(node_src: Path) -> tuple[tuple[str, str | None, frozenset[str] | None, str], ...]:
     """(method, own path or None if unread, the read prefixes it is pinned to or None, source) of every route."""
     sources = _sources(node_src)
-    constants = _path_constants(sources)
+    constants = _PathConstants(sources)
     mounts = {factory: set(prefixes) for factory, prefixes in router_mounts(node_src).items()}
     for factory, prefixes in _app_mounts(sources, constants)[0].items():
         mounts.setdefault(factory, set()).update(prefixes)
@@ -713,7 +750,7 @@ def _route_index(node_src: Path) -> tuple[tuple[str, str | None, frozenset[str] 
     # every prefix of that router joined to the sub-path; one a factory returns (``return createXRouter(...)``) at
     # every prefix of that factory.
     nested: dict[str, set[tuple[str, str]]] = {}
-    for text in texts.values():
+    for source, text in texts.items():
         for factory, start, end in _all_factory_spans(text):
             used: set[int] = set()
             for match in _ROUTE_CALL.finditer(text, start, end):
@@ -723,7 +760,7 @@ def _route_index(node_src: Path) -> tuple[tuple[str, str | None, frozenset[str] 
                 children = _FACTORY_NAME.findall(",".join(args[1:]))
                 used.update(m.start() for m in _FACTORY_CALL.finditer(text, match.end(), end) if m.group(1) in children)
                 literal = _STRING.match(args[0]) if args else None
-                sub = literal.group(2) if literal else constants.get(args[0]) if args else None
+                sub = literal.group(2) if literal else constants.of(source).get(args[0]) if args else None
                 if sub is not None and "${" in sub:
                     sub = None
                 for child in children:
@@ -810,12 +847,12 @@ def _route_index(node_src: Path) -> tuple[tuple[str, str | None, frozenset[str] 
         depths = depths_of(source)
         for arg in args:
             for mount in reversed(list(_PLUGIN_ROUTER.finditer(text, 0, at))):
-                if mount.group(2) != arg or mount.group(1) not in constants:
+                if mount.group(2) != arg or mount.group(1) not in constants.of(source):
                     continue
                 binding = re.compile(rf"\b(?:const|let)\s+{re.escape(arg)}\s*(?::[^=;]+)?=\s*(?:express\s*\.\s*)?Router\s*\(")
                 bound = [b for b in binding.finditer(text, 0, mount.start())]
                 if bound and min(depths[bound[-1].start():at + 1]) >= depths[bound[-1].start()]:
-                    return frozenset({constants[mount.group(1)]})
+                    return frozenset({constants.of(source)[mount.group(1)]})
         return None
 
     def pinned_at_callers(helper: str, seen: frozenset[str] = frozenset()) -> frozenset[str] | None:
@@ -876,6 +913,7 @@ def _route_index(node_src: Path) -> tuple[tuple[str, str | None, frozenset[str] 
 
     index = []
     for source, text in texts.items():
+        here = constants.of(source)
         depths = depths_of(source) if ("router" in text or "app." in text) else []
         helper_pin = frozenset({helper_pins[source]}) if source in helper_pins else None
         # A route is pinned to the factory whose braced body holds it. One outside every body, before, between or after the
@@ -893,13 +931,13 @@ def _route_index(node_src: Path) -> tuple[tuple[str, str | None, frozenset[str] 
             return False, (pinned_at_callers(helper[0]) if helper else None) or helper_pin
 
         def own_paths(args: list[str], at: int) -> list[str | None]:
-            owns = _paths_of(args[0], constants) if args else None
+            owns = _paths_of(args[0], here) if args else None
             if owns is None and args and args[0].startswith("["):
-                owns = _mount_prefixes(args[0], constants)  # ``app.get(['/a', '/a/'], ...)``
+                owns = _mount_prefixes(args[0], here)  # ``app.get(['/a', '/a/'], ...)``
             if owns is None and args and re.fullmatch(r"\w+", args[0]):
-                owns = _local_paths(text, args[0], at, constants, depths)
+                owns = _local_paths(text, args[0], at, here, depths)
             if owns is not None:
-                owns = [whole for own in owns for whole in _expand(own, text, at, constants, depths)]
+                owns = [whole for own in owns for whole in _expand(own, text, at, here, depths)]
             return list(owns) if owns is not None else [None]
 
         def add(verb: str, owns: list[str | None], pinned: frozenset[str] | None) -> None:
@@ -935,7 +973,7 @@ def _route_index(node_src: Path) -> tuple[tuple[str, str | None, frozenset[str] 
             args = _call_arguments(text, match.end() - 1)
             if len(args) < 2 or _FACTORY_NAME.search(",".join(args[1:])):
                 continue
-            subs = _paths_of(args[0], constants)
+            subs = _paths_of(args[0], here)
             if subs is None:
                 continue  # no path: middleware for the whole router, or a router held in a name (read above)
             if all(_passes_on(text, handler) for handler in args[1:]):

@@ -1260,6 +1260,38 @@ def test_a_router_built_on_first_use_is_found_at_its_prefix(tmp_path: Path) -> N
     assert router_mounts(tmp_path) == {"createLazyRouter": {"/api/v1/lazy"}}
 
 
+def test_a_mount_reads_its_own_module_s_constant_when_another_module_gives_the_name_another_value(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "reports").mkdir()
+    (tmp_path / "notices").mkdir()
+    _write(tmp_path, "reports/boot.ts", """
+        export const REPORTS_PATH = '/api/v1/reports';
+        export function mountRoutes(app) {
+          app.use(REPORTS_PATH, createReportsRouter(container));
+        }
+    """)
+    _write(tmp_path, "reports/mount.ts", """
+        import { REPORTS_PATH as BASE } from './boot';
+        export function mountRoutes(app) {
+          app.use(BASE, createReportsExportRouter(container));
+        }
+    """)
+    # A link in a mail, not a mount: a module-level constant of the same name with another value.
+    _write(tmp_path, "notices/mail.ts", """
+        const REPORTS_PATH = '/workspace/reports/';
+    """)
+    _write(tmp_path, "notices/boot.ts", """
+        export function mountRoutes(app) {
+          app.use(REPORTS_PATH, createNoticesRouter(container));
+        }
+    """)
+    assert router_mounts(tmp_path) == {
+        "createReportsRouter": {"/api/v1/reports"},
+        "createReportsExportRouter": {"/api/v1/reports"},
+    }
+
+
 def _conditional_rows() -> dict[str, ConditionalRoute]:
     return {route.handler: route for route in CONDITIONAL_ROUTES}
 
