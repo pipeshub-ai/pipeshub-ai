@@ -639,6 +639,10 @@ config:
   # needs the pods restarted. The record-scoped path keeps result ranking
   # independent of records the user cannot open; the container filter is
   # faster at very large scale (around 100,000 records a user can open).
+  # With OpenSearch, a record-scoped search whose scope (every record the
+  # user can open, narrowed by any sources or filters it names) lists more
+  # than 200,000 records returns no results with record_scope_too_large:
+  # narrow the search, or set it to "on".
   highAccuracyMode: false
   # Custom (non-catalog) MCP servers with the STDIO transport run the command an
   # org admin enters as a process in this pod, with the app's identity, network
