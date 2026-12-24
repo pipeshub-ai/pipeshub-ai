@@ -61,15 +61,28 @@ It shows a plan and asks once before creating anything; `--yes` skips the prompt
 5. Creates a private, encrypted, versioned S3 bucket and gives the app access through Pod Identity
 6. Runs `install.sh`, which generates the passwords and installs the chart
 7. Saves `secret-key` to Secrets Manager as `<cluster>/secret-key`
-8. Points the hostname at the load balancer
+8. Points the hostname at the load balancer, if no record exists for it or the record already points at this install
 9. Sets up daily EBS backups, kept 30 days (`--no-backups` to skip)
 10. Checks `https://<domain>/api/v1/health`
 
 When it finishes, it prints the S3 bucket name and region. Open the URL, create the admin account, and during onboarding, on the Storage step, choose S3 and enter that bucket and region. Leave the access keys empty. Do this before anyone uploads a file.
 
+Run one PipesHub install per cluster: the saved key, the IAM roles and the backup plan are named after the cluster.
+
+The script protects what it did not create, and the only copy of the encryption key:
+
+- **A release installed by hand.** If `helm install` made the key Secret itself, the upgrade would delete it. The script stops and prints the `kubectl annotate` command that keeps it.
+- **`secret-key`.** A saved `<cluster>/secret-key` is compared with the one in the cluster before anything is changed. If they differ, the script changes neither, stops, and prints how to keep either one. If the cluster has no Secret (for example after `--destroy`), it asks to reuse the saved key; `--yes` reuses it. If the release is still there but its Secret is gone, it stops: restore the whole Secret. You need `secretsmanager:DescribeSecret` and `secretsmanager:GetSecretValue`.
+- **DNS.** A record for the hostname that points anywhere else is left as it is. The script finishes the install, warns, prints how to move the hostname here, and exits with status 3. That includes a record you point at a CDN in front of the load balancer on purpose: every run then exits 3.
+- **S3.** A bucket you name with `--bucket` that already exists is only read, and the script lists what differs from the settings above. Add `--configure-bucket` to apply them. The same holds for a bucket with the default name that you pass with `--bucket`, unless this install has a record that it created it. On the bucket it created, a re-run adds a setting that is missing and leaves a KMS key you have set since. A bucket with those settings missing still works. Reading them needs `s3:ListBucket`, `s3:GetBucketPublicAccessBlock`, `s3:GetEncryptionConfiguration` and `s3:GetBucketVersioning`.
+
 If a step fails, the script prints the command that failed. Fix the cause and run the same command again. Every step skips what already exists. Run it again later to update the chart.
 
 `./deployment/helm/aws/deploy.sh --help` prints what the command does and the full option list, including `--image`, `--namespace`, `--release`, `--no-backups`, `--destroy`, and `--purge`.
+
+Before asking for confirmation, `--destroy` lists what it will delete and what it leaves. It deletes the DNS record only when the record points at this install's load balancer.
+
+Deleting a cluster deletes the only running copy of `secret-key`, and the disks and backups you keep cannot be read without it. So `--destroy` of a cluster this script created first compares every Secret in the cluster that holds a `secret-key` with `<cluster>/secret-key`. It stops, before deleting anything, if one is missing or different, if the Secrets or releases cannot be listed, if a release has no such Secret, or if a Secret is in the middle of a key rotation, because the second key is not saved. With `--existing-cluster` the Secret stays, so the same checks only warn, except for a Secret that `helm uninstall` would delete. `--discard-unsaved-key` goes on anyway. `--purge` deletes the key for good, saved copy included. It does not delete the `<cluster>/secret-key-<...>` copies saved while repairing or separating keys, and prints the commands that do.
 
 To remove the release and the cluster, and keep the database disks:
 
@@ -101,7 +114,7 @@ From the repository root, with AWS credentials for the account that owns the clu
 
 This creates:
 
-- the S3 bucket `pipeshub-<cluster>-<account>-<region>`: private, SSE-KMS, versioned. Pass `--bucket` for another name.
+- the S3 bucket `pipeshub-<cluster>-<account>-<region>`: private, SSE-KMS, versioned. Pass `--bucket` for another name. An existing bucket is not changed without `--configure-bucket`.
 - the IAM role `PipesHub-<cluster>-S3`, limited to that bucket, with a Pod Identity association for the app's service account.
 - the ACM certificate, the Route 53 record when the zone is in this account, and the Helm release.
 - a Secrets Manager copy of `secret-key` as `<cluster>/secret-key`.
@@ -414,8 +427,9 @@ To keep these in AWS Secrets Manager instead, install External Secrets Operator,
 `secret-key` encrypts the key-value store. If you lose it or change it, stored credentials cannot be decrypted. Right after step 6, copy it to Secrets Manager:
 
 ```bash
-aws secretsmanager create-secret --region "$AWS_REGION" --name pipeshub/secret-key \
-  --secret-string "$(kubectl get secret -n "$NAMESPACE" pipeshub-ai-secrets -o jsonpath='{.data.secret-key}' | base64 -d)"
+kubectl get secret -n "$NAMESPACE" pipeshub-ai-secrets -o jsonpath='{.data.secret-key}' | base64 -d \
+  | aws secretsmanager create-secret --region "$AWS_REGION" --name pipeshub/secret-key \
+      --secret-string file:///dev/stdin
 ```
 
 Do not commit it or paste it into a ticket.
@@ -736,7 +750,9 @@ Keep the database disks:
 ./deployment/helm/aws/deploy.sh --domain pipeshub.example.com --region us-east-1 --cluster pipeshub --destroy
 ```
 
-Delete the cluster and this cluster's database disks, snapshots, S3 bucket, backup vault, and saved `secret-key`:
+The command stops if `secret-key` is not saved as `<cluster>/secret-key` or differs from the saved copy, and prints how to save it.
+
+Delete the cluster and this cluster's database disks, snapshots, S3 bucket, backup vault, and saved `secret-key`. The key cannot be recovered afterwards:
 
 ```bash
 ./deployment/helm/aws/deploy.sh --domain pipeshub.example.com --region us-east-1 --cluster pipeshub --purge --yes

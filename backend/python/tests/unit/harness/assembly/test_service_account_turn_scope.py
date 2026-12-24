@@ -23,7 +23,7 @@ INSTANCES = [
     {"_key": "personal-c", "scope": "personal", "type": "JIRA"},
     {"_key": "s3-c", "scope": "team", "type": "S3"},
 ]
-LICENSED: object = None  # no key: licensed until licence keys exist
+LICENSED: object = {"allowed": True}
 UNLICENSED: object = {"allowed": False}
 
 

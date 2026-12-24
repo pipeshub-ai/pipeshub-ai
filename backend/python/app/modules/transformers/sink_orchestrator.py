@@ -27,6 +27,7 @@ from app.models.record_metadata import RecordMetadata
 from app.modules.artifacts.models import WrittenRevision
 from app.modules.artifacts.store import ArtifactStoreError, NodeArtifactStore
 from app.modules.artifacts.writer import ArtifactWriter
+from app.modules.citation_verifier.indexed_events import publish_record_indexed_later
 from app.modules.indexing import keep_old_copy
 from app.modules.indexing.connector_off_events import indexed_revision_fields
 from app.modules.indexing.embed_resume import cleared_fields, current_attempt
@@ -40,6 +41,7 @@ from app.modules.indexing.replay_set import note_record_completed
 from app.modules.pipeline import parser_identity
 from app.modules.pipeline.ai_mode import IMAGE_DESCRIPTION, indexing_allows
 from app.modules.pipeline.record_indexed import run_record_indexed_hook
+from app.modules.reconciliation.service import INDEX_RUN, index_run_stamp
 from app.modules.record_metadata.builtin import ticket_metadata
 from app.modules.record_metadata.projection import (
     DOWNLOADED_REV,
@@ -507,32 +509,38 @@ class SinkOrchestrator(Transformer):
                 finally:
                     # A read the sync did not reach (a PrecisionFlip, or an error before it) is cancelled or observed, never left running.
                     self._cancel_identity_reads(reads)
-            self.logger.debug(f"Saving reconciliation metadata for record {record_id}")
-            with stage("graph.status"):
-                # A cleanup that moved the epoch after the last batch was confirmed drops these points: not marked indexed then.
-                written_under = ctx.settings.get(WRITTEN_UNDER) if isinstance(ctx.settings, dict) else None
-                if written_under:
+            # A cleanup that moved the epoch after the last batch was confirmed drops these points: not marked indexed then.
+            written_under = ctx.settings.get(WRITTEN_UNDER) if isinstance(ctx.settings, dict) else None
+            if written_under:
+                with stage("graph.status"):
                     await self.vector_store.require_epochs_current(written_under)
+            indexed_at = get_epoch_timestamp_in_ms()
+            # Before COMPLETED and stamped with this run: a save that fails or is cut by a cancel leaves the record
+            # unfinished, so its redelivery indexes it again, and COMPLETED never stands beside another run's metadata.
+            with stage("blob.metadata"):
+                await _landed(self._save_reconciliation_metadata(ctx, indexed_at))
+            with stage("graph.status"):
                 landed: list[bool] = []
                 try:
-                    completed = await _landed(self._update_indexing_status(ctx, landed))
+                    completed = await _landed(self._update_indexing_status(ctx, landed, indexed_at))
                 except asyncio.CancelledError:
                     if landed and landed[0]:
                         await self._finish_completed_on_cancel(ctx, record_id)
                     raise
                 if not completed:
-                    # Deleted while its vectors were written: nothing more is saved for it
-                    # (a reconciliation save would bring back a mapping the delete removed),
-                    # and the event ends as an expected outcome, without enrichment.
+                    # Deleted while its vectors were written (the metadata save above did not bring back a
+                    # mapping the delete removed: it requires one), and the event ends as an expected outcome,
+                    # without enrichment.
                     await _landed(self._remove_identity_entities(ctx))
                     raise RecordDeletedError(record_id)
+            # Node re-checks the memory citations of this record (MEM-V2-CIT-3b): after the COMPLETED write, off the
+            # record's path, best effort (the citation sweep covers a lost event).
+            publish_record_indexed_later(record.org_id, record_id, self.config_service)
             swap_run = keep_old_copy.current_swap(record_id, record.virtual_record_id)
             if swap_run is not None:
                 with stage("swap.finish"):
                     # Not in a task of its own: its end_swap must reach this run's context.
                     await self.swap.finish(ctx, swap_run)
-            with stage("blob.metadata"):
-                await _landed(self._save_reconciliation_metadata(ctx))
             # Every write of the run is done, so the delivery may be remembered, with the lastIndexTimestamp
             # its COMPLETED write stored: a run that failed after that write leaves no entry, and its
             # redelivery runs again. A call of its own; a failure only weakens the replay guard.
@@ -1168,10 +1176,13 @@ class SinkOrchestrator(Transformer):
                 "Revision pointer of %s not moved to %s: %s", vrid, rev, type(exc).__name__,
             )
 
-    async def _update_indexing_status(self, ctx: TransformContext, landed: list[bool] | None = None) -> bool:
+    async def _update_indexing_status(
+        self, ctx: TransformContext, landed: list[bool] | None = None, at: int | None = None,
+    ) -> bool:
         """Mark indexingStatus=COMPLETED. False when the record no longer exists.
 
         The outcome also goes to *landed* the moment the write commits, for a caller cancelled before this returns.
+        *at* is the ``lastIndexTimestamp`` to store: the one the run's reconciliation metadata was stamped with.
 
         With ``ENRICHMENT_FOLLOWS`` set, the same write marks extractionStatus
         QUEUED: no reader may see the record indexed with an extractionStatus
@@ -1184,7 +1195,7 @@ class SinkOrchestrator(Transformer):
         reads the stored record, not the parse.
         """
         record = ctx.record
-        timestamp = get_epoch_timestamp_in_ms()
+        timestamp = at if at is not None else get_epoch_timestamp_in_ms()
         status: dict[str, Any] = {
             "id": record.id,
             "virtualRecordId": record.virtual_record_id,
@@ -1560,23 +1571,18 @@ class SinkOrchestrator(Transformer):
             ctx.reconciliation_context = ReconciliationContext(new_metadata=dict(stored))
 
     async def _finish_completed_on_cancel(self, ctx: TransformContext, record_id: str) -> None:
-        """Save what a COMPLETED record owes before a cancel that came during its write goes on.
+        """Remember the delivery of a record whose COMPLETED write landed under a cancel (its metadata was saved before).
 
-        A redelivered update that finds the record COMPLETED at the same content is settled without indexing, so
-        nothing else writes these. Within one store-write deadline; a failure is logged, never raised: the run ends
-        as the cancel it is.
+        Within one store-write deadline; a failure is logged, never raised: the run ends as the cancel it is, and only
+        the replay guard is weaker.
         """
-
-        async def owed() -> None:
-            await self._save_reconciliation_metadata(ctx)
-            if ctx.indexed_at_ms is not None:
-                await note_record_completed(record_id, ctx.indexed_at_ms, self.logger)
-
+        if ctx.indexed_at_ms is None:
+            return
         try:
-            await _landed(owed(), bounded=True)
+            await _landed(note_record_completed(record_id, ctx.indexed_at_ms, self.logger), bounded=True)
         except Exception as exc:
             self.logger.warning(
-                "Reconciliation metadata of record %s not saved after a cancel: %s", record_id, type(exc).__name__,
+                "Delivery of record %s not remembered after a cancel: %s", record_id, type(exc).__name__,
             )
         record = ctx.record
         # An open swap was not finished on this cancel: the record's twins still hold the old copy, so no hook.
@@ -1589,17 +1595,28 @@ class SinkOrchestrator(Transformer):
                     bounded=True,
                 )
 
-    async def _save_reconciliation_metadata(self, ctx: TransformContext) -> None:
+    async def _save_reconciliation_metadata(self, ctx: TransformContext, indexed_at: int) -> None:
         if ctx.reconciliation_context and ctx.reconciliation_context.new_metadata:
             record = ctx.record
+            stored_write = ctx.settings.get(STORED_WRITE)
+            metadata = {
+                **ctx.reconciliation_context.new_metadata,
+                INDEX_RUN: index_run_stamp(
+                    virtual_record_id=record.virtual_record_id,
+                    indexed_at_ms=indexed_at,
+                    stored_run=getattr(stored_write, "run", None),
+                ),
+            }
             await self.blob_storage.save_reconciliation_metadata(
                 record.org_id,
                 record.id,
                 record.virtual_record_id,
-                ctx.reconciliation_context.new_metadata,
+                metadata,
                 document_path=ctx.settings.get("storage_path"),
                 # A vector-only reindex has no storage path: it updates the document in place and never creates one at a guessed path.
                 **({"create_if_missing": False} if ctx.settings.get("skip_blob") else {}),
                 connector_id=getattr(record, "connector_id", None),
                 record_group_id=getattr(record, "record_group_id", None),
+                # Saved before COMPLETED: a record deleted meanwhile has no mapping, and this save must not bring one back.
+                require_mapping=True,
             )

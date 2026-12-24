@@ -10,6 +10,7 @@ In-repo design docs:
 - [Connectors — design, decisions, permissions, error logging and testing for building a connector](./connectors/) (start at [CONNECTOR.md](../CONNECTOR.md))
 - [How the context layer works: Blocks, hierarchy and knowledge graph, agent tools, permissions, agent loop](./context-layer.md)
 - [Indexing service — architecture, data flow, admission control, and the throughput-collapse root cause](./indexing-service.md)
+- [Paid calls — the parse's paid model calls through the application pods' endpoint: the plan, the grant, the per-record path, the ceilings and the rules](./paid-calls.md)
 - [Parse memory estimate — what a spooled record's parse holds, measured by reader, size and density; the reservation, the refusal and how to measure again](./parse-memory-estimate.md)
 - [Non-streaming chat endpoints — HLD, LLD, data flow, error contract, and tests](./non-streaming-chat.md)
 - [S3 connector — IAM role (AssumeRole) authentication: base key, trust policy, external ID](./connectors/s3-iam-role.md)
@@ -43,3 +44,4 @@ In-repo design docs:
 Upgrading:
 
 - [Upgrading to 1.0: generic OAuth sign-in is removed, and SAML needs a license key](./deployment/upgrading-to-1.0-sign-in.md)
+- [Upgrading with `MONGO_AUTO_INDEX=false` — find and build the MongoDB indexes a release adds](./deployment/mongodb-indexes-before-upgrade.md)
