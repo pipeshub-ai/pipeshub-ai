@@ -1104,6 +1104,8 @@ async def _execute_search(
                 **({"scope_flights": scope_flights} if scope_flights is not None else {}),
                 **({"code_vector_scope": scope} if (scope := state.get("code_vector_scope")) else {}),
                 evidence_for=query,
+                # A hosted rerank keeps one search's count and a fan-out has one per source: no such plan is asked for.
+                **({"hosted_rerank": False} if fan_out_sources else {}),
             )
             if isinstance(result, dict) and result.get("evidencePlan") is not None:
                 evidence_plan = result["evidencePlan"]
@@ -1189,9 +1191,10 @@ async def _execute_search(
                         continue
                     any_success = True
                     incomplete = incomplete or raw.get("searchIncomplete") or None
+                    hits = raw.get("searchResults", [])
                     per_source.append(CollectionResults(
                         collection_name=f"source-{len(per_source)}",
-                        results=raw.get("searchResults", []),
+                        results=hits,
                     ))
                     attempt_map.update(raw.get("virtual_to_record_map", {}))
 

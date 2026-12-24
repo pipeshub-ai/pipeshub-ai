@@ -271,6 +271,64 @@ def test_the_portable_ratchet_reads_the_sql_of_a_python_revision(tmp_path):
     assert any("portable-alter-system" in m for m in lint.portable_ratchet([rev], root_of=lambda f: None))
 
 
+@pytest.mark.parametrize("sql", [
+    'f"DROP FUNCTION IF EXISTS graph.{name}({args})"',
+    '"DROP INDEX IF EXISTS graph." + name',
+    '"DROP INDEX IF EXISTS %s" % name',
+    '"DROP INDEX IF EXISTS {}".format(name)',
+    'sa.text(f"DROP INDEX {name}")',
+    'BUILT',
+])
+def test_sql_built_by_formatting_is_found_in_any_function_of_a_revision(sql):
+    text = (f'BUILT = f"DROP INDEX {{IX}}"\nIX = "graph.a"\n\n\ndef downgrade():\n    for name, args in X.items():\n'
+            f'        op.execute({sql})\n')
+    assert [r for r, _ in lint.formatted_sql(text)] == ["formatted-sql"]
+
+
+@pytest.mark.parametrize("sql", [
+    '"DROP FUNCTION IF EXISTS graph.f(text)"',
+    '"DROP INDEX IF EXISTS graph.a, " "graph.b"',
+    '"DROP INDEX IF EXISTS graph.a" + ", graph.b"',
+    'f"DROP INDEX graph.a"',
+    'SQL',
+    'sa.text("SELECT 1")',
+    '(Path(__file__).parent / "previous/f.sql").read_text(encoding="utf-8")',
+])
+def test_sql_written_out_is_not_formatted(sql):
+    text = f'SQL = "DROP INDEX graph.a"\n\n\ndef downgrade():\n    op.execute({sql})\n'
+    assert lint.formatted_sql(text) == []
+
+
+def test_formatted_sql_fails_the_ratchet_beyond_its_baseline(tmp_path):
+    loc = tmp_path / "mod"
+    loc.mkdir()
+    rev = loc / "0001_x.py"
+    rev.write_text('revision = "m_0001"\ndown_revision = None\n\n\ndef downgrade():\n    for n in ("a", "b"):\n        op.execute(f"DROP INDEX m.{n}")\n')
+    root = lambda f: tmp_path                                                             # noqa: E731
+    assert any("formatted-sql: 1 found, baseline 0" in m for m in lint.portable_ratchet([rev], root_of=root))
+    (tmp_path / lint.BASELINE).write_text(json.dumps({"mod/0001_x.py": {"formatted-sql": 1}}))
+    assert lint.portable_ratchet([rev], root_of=root) == []
+
+
+def test_no_unshipped_revision_builds_sql_by_formatting_beyond_the_baseline():
+    root = (Path(lint.__file__).parent / "versions").resolve()
+    base = json.loads((root / lint.BASELINE).read_text())
+    released = lint._released()
+    over = {}
+    for f in sorted(root.glob("*/[0-9]*.py")):
+        text = f.read_text(encoding="utf-8")
+        n = 0 if lint._shipped(text, released) else len(lint.formatted_sql(text))
+        if n > (allowed := base.get(str(f.relative_to(root)), {}).get("formatted-sql", 0)):
+            over[f.name] = (n, allowed)
+    assert over == {}
+
+
+def test_a_shipped_revision_is_not_read_for_formatted_sql(tmp_path):
+    rev = tmp_path / "0001_x.py"
+    rev.write_text('revision = "graph_0001"\ndown_revision = None\n\n\ndef downgrade():\n    for n in ("a", "b"):\n        op.execute(f"DROP INDEX graph.{n}")\n')
+    assert not any("formatted-sql" in m for m in lint.portable_ratchet([rev], root_of=lambda f: None))
+
+
 def test_squawk_is_the_version_the_lock_pins_and_the_runner_sets_the_timeouts_it_skips():
     lock = (Path(lint.__file__).parent / "requirements-test.lock").read_text()
     assert f"squawk-cli=={lint.SQUAWK_VERSION} " in lock

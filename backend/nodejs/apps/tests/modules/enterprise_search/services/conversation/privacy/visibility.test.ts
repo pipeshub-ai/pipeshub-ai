@@ -3363,6 +3363,45 @@ describe('where others read the chat, the asker’s own answers from before the 
     }
   })
 
+  it('one that comes with what it used already taken out is judged by what is stored of it, whoever asks', async () => {
+    const turns: Array<[string, readonly ReaderRow[]]> = [
+      ['a record it showed', oldTurn('Old: R says.', { referenceData: [{ id: R, recordId: R, name: R }] })],
+      ['a citation', oldTurn('Old: cited.', { citations: [{ citationData: { metadata: { recordId: R } } }] })],
+      ['a file its question attached', oldTurn('Old: from the file.', {}, { attachments: [{ recordId: 'up-1', recordName: 'f.txt' }] })],
+    ]
+    const cut = (row: ReaderRow): ReaderRow => ({ ...row, referenceData: [], citations: [], attachments: [] }) as ReaderRow
+    for (const [what, turn] of turns) {
+      const rows = turn.map(cut)
+      for (const who of [DANA, CAROL]) {
+        const [, old] = await includableRows(reader(who), earlier, rows, { deps: world(rows).deps, unfiltered: [...turn] } as never)
+        expect(field(old, 'content'), `${what}, asked by ${who}`).to.equal('')
+        expect(old, what).to.not.have.property('_ref')
+      }
+    }
+    const [q, a] = oldTurn()
+    const [, plain] = await toDana(earlier, [cut(q), cut(a)], { unfiltered: [q, a] })
+    expect(plain, 'control: one that used nothing').to.include({ content: 'Old: the launch moved.', _ref: a._id })
+  })
+
+  it('one whose stored rows do not match it, row for row, is skipped: what it used cannot be told', async () => {
+    const [q, a] = oldTurn('Old: R says.', { referenceData: [{ id: R, recordId: R, name: R }] })
+    const rows = [q, { ...a, referenceData: [] } as ReaderRow]
+    const other = question('Another one', DANA)
+    const given: Array<[string, readonly ReaderRow[]]> = [
+      ['one row less', [a]],
+      ['one row more', [other, q, a]],
+      ['none', []],
+      ['the answer under another id', [q, { ...a, _id: other._id } as ReaderRow]],
+      ['the question under another id', [{ ...q, _id: other._id } as ReaderRow, { ...a, referenceData: [] } as ReaderRow]],
+      ['in another order', [a, q]],
+    ]
+    for (const [what, unfiltered] of given) {
+      const old = (await includableRows(reader(DANA), earlier, rows, { deps: world(rows).deps, unfiltered } as never))[1]
+      expect(field(old, 'content'), what).to.equal('')
+      expect(old, what).to.not.have.property('_ref')
+    }
+  })
+
   it('the one her question replies to is given all the same, as she picked it', async () => {
     const [q, a] = oldTurn()
     const [, old] = await toDana(session, [q, a], { replyTargetId: String(a._id) })
