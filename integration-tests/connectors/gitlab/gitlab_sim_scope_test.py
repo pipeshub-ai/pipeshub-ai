@@ -213,8 +213,11 @@ class TestGitLabSimScope:
         assert succeeded(await w.start(base_instance()))
         held = await w.holdings()
         await w.disable()
-        # The records only: whether anyone reads them while the connector is off is its own setting.
-        assert (await w.holdings())["records"] == held["records"], "turning the connector off changed what is stored"
+        # Whether people still read the records while the connector is off is its own setting: nobody may gain any.
+        off = await w.holdings()
+        assert off["records"] == held["records"], "turning the connector off changed what is stored"
+        gained = {who: sorted(off[who] - held[who]) for who in held if off[who] - held[who]}
+        assert not gained, f"turning the connector off gave access: {gained}"
         w.ops({"op": "advance", "seconds": 180})
         assert succeeded(await w.enable())
         await w.assert_holdings_kept(held, "after enabling again")
