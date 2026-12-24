@@ -53,6 +53,9 @@ UNTOUCHED = {
     "cypher_scope_fill": "a code file's connector and group copy (no name, stub flag or edge)",
     "_mark_skipped_orgs_due": "a sync point's retryAt (no record, name, stub flag or edge)",
     "_cypher_code_file_scope": "a code file's connector and group copy",
+    "_cypher_attr_bump": "a record's attrRev and changedAt (no name, stub flag or edge)",
+    "_cypher_log_deletion": "a deletion log node (no record, name, stub flag or edge); the delete it goes with is its caller's",
+    "log_scope_deletion": "a deletion log node (no record, name, stub flag or edge)",
     "backfill_role_carriers": "an App's role carriers and their cursor",
     "backfill_indexed_copy_flags": "a record's indexed-copy flag",
     "batch_create_entity_relations": "entity relation edges",
@@ -65,6 +68,7 @@ UNTOUCHED = {
     "settle_owed_copy": "a record's extraction outcome and owed-enrichment markers",
     "stage_state_followers_cas": "a stage state's follower progress",
     "compare_and_set_indexing_status": "a record's indexing status and run fields",
+    "get_nodes_to_compare_and_set": "a lock flag on the nodes it reads, set and removed",
     "create_organization_if_absent": "Organization nodes",
     "create_taxonomy_node_if_absent": "taxonomy nodes",
     "delete_node_if_match": "deletes a node: its edges and their index entries go with it",
@@ -76,6 +80,7 @@ UNTOUCHED = {
     "hard_delete_agent": "an agent, its toolsets, MCP servers and their tools (none is a browse's child), and their lock flag",
     "reap_stale_external_app_relations": "user-app edges (their own flag, to lock them) and the people they stranded; neither is a browse's child",
     "lock_external_app_memberships": "the lock flag of user-app edges, set and removed; never a browse's child",
+    "get_nodes_to_compare_and_set": "a lock flag on the nodes it reads, set and removed (no name, stub flag or edge)",
     "_copy_relationships_of_type_fenced": "taxonomy edges of a record (and its id, set to itself to take the write lock); never a browse's child",
     "stash_external_memberships": "a note on permission edges (keptExternal); never a browse's child",
     "restore_external_memberships": "clears that note on permission edges; never a browse's child",
@@ -187,6 +192,7 @@ _MAP_SET = re.compile(r"\bSET\s+(?:[^\n]*?,\s*)?(\w+)\s*(\+=|=)\s*(\$\w+|\w+\.\w
 # Whole-map writes whose map no caller supplies, or which never reach a record, a group or a hierarchy edge.
 MAPS_OF_ITS_OWN = {
     "_move_stub_edges_query": "a user stub's edges, moved with their own properties",
+    "_cypher_replace_keeping": "the record's own stored counter and claims; its one caller (update_node_if_match) scrubs the replacement",
     "_record_group_link_cypher": "a map of timestamps the method builds",
     "backfill_role_carriers": "an App's role carrier properties, named by the method (roleCarrier:RECORD_TYPE:EDGE_TYPE)",
     "batch_create_entity_relations": "entity relation edges",

@@ -698,7 +698,7 @@ def _report(conn: psycopg.Connection, retiring: frozenset[str] = frozenset()) ->
                 "to print the built-ins added (+) and removed (-), and if none is SECURITY DEFINER, LEAKPROOF or has settings, add the live "
                 "sysfuncs line to backend/db/surface.snapshot.txt next to the existing ones (see backend/db/README.md)")
         if any("role pipeshub_import " in str(r) for r in rows):
-            log("HINT the import login (pipeshub_import) can log in and no document-store move is running (a rollback leaves it open): "
+            log("HINT the import login (pipeshub_import) can log in and no migration job is running (a rollback leaves it open): "
                 "shut it with  ALTER ROLE pipeshub_import NOLOGIN  as the administrative login, then run the migration again")
         raise RunnerError(EXIT_CHECK, f"{len(rows)} catalog violation(s) in kernel.rls_violations and the security surface")
 

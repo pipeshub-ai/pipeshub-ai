@@ -18,6 +18,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
+from app.modules.retrieval import degraded_notice
 from app.modules.retrieval.context.evidence import fit_to_budget, select_evidence
 from app.modules.retrieval.context.neighbours import expand_neighbours
 from app.modules.retrieval.context.ranking import carrying_order, rank_units
@@ -48,6 +49,9 @@ class KnowledgeContext:
     """The records those units belong to, and nothing else."""
     selection: SelectedEvidence | None = None
     """How the evidence was chosen, when an ``EvidencePlan`` was given."""
+    storage_incomplete: bool = False
+    """A record of the results could not be read from storage (not one the store says is gone): the context is partial,
+    and whoever shows it to the model must say so."""
 
 
 class KnowledgeContextBuilder:
@@ -90,16 +94,18 @@ class KnowledgeContextBuilder:
         to any SQL table that was kept.
         """
         records: dict[str, Any] = {}
-        units = await get_flattened_results(
-            search_results,
-            self._blob_store,
-            self._org_id,
-            is_multimodal_llm,
-            records,
-            virtual_to_record_map,
-            graph_provider=self._graph_provider,
-            user_id=self._user_id,
-        )
+        with degraded_notice.collect() as noted:
+            units = await get_flattened_results(
+                search_results,
+                self._blob_store,
+                self._org_id,
+                is_multimodal_llm,
+                records,
+                virtual_to_record_map,
+                graph_provider=self._graph_provider,
+                user_id=self._user_id,
+            )
+        storage_incomplete = degraded_notice.STORAGE_UNAVAILABLE in noted
         units = [unit for unit in units if records.get(unit.get("virtual_record_id")) is not None]
         selection: SelectedEvidence | None = None
         if evidence is not None and evidence.hosted:
@@ -158,4 +164,6 @@ class KnowledgeContextBuilder:
             ranked = fit_to_budget(selection, records, evidence.evidence_tokens, evidence.query)
             kept = {unit.get("virtual_record_id") for unit in ranked}
             records = {vrid: record for vrid, record in records.items() if vrid in kept}
-        return KnowledgeContext(ranked=ranked, virtual_record_id_to_result=records, selection=selection)
+        return KnowledgeContext(
+            ranked=ranked, virtual_record_id_to_result=records, selection=selection, storage_incomplete=storage_incomplete,
+        )

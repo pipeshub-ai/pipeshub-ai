@@ -11,11 +11,11 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
 from itertools import groupby
 from typing import TYPE_CHECKING, Any, Optional
-from uuid import uuid4
 
 if TYPE_CHECKING:
     from jinja2 import Template
 
+from app.agents.actions.knowledge_graph.location import LOCATION_GROUP_IDS_KEY
 from app.config import file_types
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import CollectionNames, RecordRelations
@@ -84,6 +84,14 @@ from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.vector_db.collection_registry import CollectionRegistry  # noqa: TC001
 from app.services.vector_db.filters import org_for_filter
 from app.services.vector_db.strategy import QueryContext
+from app.utils.citation_fields import (
+    CHAT_SOURCE_KIND,
+    CONTENT_REVISION,
+    citation_fields,
+    is_chat_record,
+    mark_fetched,
+    rfc3339,
+)
 from app.utils.concurrency import GRAPH_FANOUT_CONCURRENCY, gather_with_concurrency
 from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.image_utils import get_extension_from_mimetype
@@ -108,7 +116,9 @@ valid_group_labels = [
         GroupType.CONVERSATION.value
     ]
 
-from app.utils.error_class import error_text  # noqa: E402
+from app.modules.retrieval import degraded_notice  # noqa: E402
+from app.modules.transformers.blob_storage import StorageDocumentNotFoundError  # noqa: E402
+from app.utils.error_class import error_text, log_failure  # noqa: E402
 from app.utils.record_block_selection import (  # noqa: E402
     API_READ_HINTS,
     FETCH_RECORD_HINTS,
@@ -369,6 +379,10 @@ def _is_base64_image_uncached(s: str) -> bool:
         pass
 
     return False
+
+
+# What an image block with no text of its own is cited as.
+IMAGE_PLACEHOLDER_TEXT = "image"
 
 
 def image_block_text(block: dict[str, Any]) -> str:
@@ -914,7 +928,6 @@ def get_record_id_shortener_if_enabled(state: dict[str, Any]) -> "RecordIdShorte
 
 # Create a logger for this module
 logger = create_logger("chat_helpers")
-
 def generate_text_fragment_url(
     base_url: str, text_snippet: str, source_format: SourceFormat | None = None
 ) -> str:
@@ -1039,8 +1052,11 @@ def graph_record_dates(base_doc: dict[str, Any]) -> dict[str, Any]:
 
 
 def _put_graph_dates(record: dict[str, Any], base_doc: dict[str, Any], *, copy_of_another: bool) -> None:
-    """Sets ``record``'s dates from its graph document. A stored copy that belongs
-    to another record keeps none of its own, even where the graph has none."""
+    """Sets ``record``'s dates, and when its content was indexed, from its graph document. A stored
+    copy that belongs to another record keeps none of its own, even where the graph has none: nor
+    the revision it was stored at, which a citation of this record must not carry."""
+    # The graph's revision, put in its place below, may be newer than the stored text: a citation names the text's own.
+    record.setdefault(CONTENT_REVISION, "" if copy_of_another else record.get("external_revision_id") or "")
     if copy_of_another:
         for name in _GRAPH_DATE_FIELDS.values():
             record.pop(name, None)
@@ -1050,6 +1066,9 @@ def _put_graph_dates(record: dict[str, Any], base_doc: dict[str, Any], *, copy_o
         for name in _GRAPH_OWNED_FIELDS:
             record.pop(name, None)
     record.update(graph_record_dates(base_doc))
+    indexed_at = rfc3339(base_doc.get("lastIndexTimestamp"))
+    if indexed_at:
+        record["indexed_at"] = indexed_at
 
 
 def _record_date_args(record_dict: dict[str, Any]) -> dict[str, Any]:
@@ -1428,6 +1447,7 @@ def _build_record_dict_from_graph_base(base_doc: dict[str, Any]) -> dict[str, An
     record_dict["source_created_at"] = base_doc.get("sourceCreatedAtTimestamp")
     record_dict["source_updated_at"] = base_doc.get("sourceLastModifiedTimestamp")
     record_dict.update(graph_record_dates(base_doc))
+    record_dict[CONTENT_REVISION] = ""  # no stored text was read
     record_dict["hide_weburl"] = bool(base_doc.get("hideWeburl"))
     record_dict["location"] = base_doc.get("location") or ""
     record_dict["parent_external_record_id"] = base_doc.get("externalParentId")
@@ -1916,6 +1936,8 @@ async def _resolve_target_metadata(
         type_docs = await _fetch_type_specific_docs_batched(
             graph_provider, out_of_context_ids, doc_index
         )
+        # Only the hit records' apps were learned: a related record's link would read its app as unknown.
+        await learn_app_types(graph_provider, [doc_index[rid].get("connectorId") for rid in out_of_context_ids])
 
         ctx_results = await gather_with_concurrency(
             GRAPH_FANOUT_CONCURRENCY,
@@ -3135,6 +3157,7 @@ async def enrich_virtual_record_id_to_result_with_fk_children(
                     logger.warning("FK enrichment: could not fetch blob for vrid %s", vrid)
                     virtual_record_id_to_result[vrid] = None
                     continue
+                mark_fetched(rec)
                 # Graph DB returns camelCase — normalize to snake_case on rec
                 try:
                     graph_rec = await graph_provider.get_document(
@@ -3478,10 +3501,20 @@ async def get_flattened_results(result_set: list[dict[str, Any]], blob_store: Bl
     async def _fetch_record(virtual_record_id: str) -> None:
         # One unreadable blob (e.g. its storage document was deleted) must not
         # fail the whole search; treat it like a record that fetched empty.
+        record_id = ((virtual_to_record_map or {}).get(virtual_record_id) or {}).get("_key")
         try:
             await get_record(virtual_record_id,virtual_record_id_to_result,blob_store,org_id,virtual_to_record_map,graph_provider,frontend_url,batched_lookups.get(virtual_record_id),type_docs,user_id=user_id)
+        except StorageDocumentNotFoundError as e:
+            # The store says it is gone: an answer, not an outage.
+            log_failure(logger, "record_fetch.gone", e, level=logging.WARNING, include_error_text=False,
+                        record_id=record_id, virtual_record_id=virtual_record_id)
+            virtual_record_id_to_result[virtual_record_id] = None
         except Exception as e:
-            logger.warning("Skipping record %s: fetch failed: %s", virtual_record_id, error_text(e))
+            # Anything else (storage could not say, a storage 500, a failed signed read) is unknown, not gone: the
+            # record is left out and the answer's context is marked partial, as search marks its page.
+            log_failure(logger, "record_fetch.unreadable", e, level=logging.ERROR, include_error_text=False,
+                        record_id=record_id, virtual_record_id=virtual_record_id)
+            degraded_notice.note(degraded_notice.STORAGE_UNAVAILABLE)
             virtual_record_id_to_result[virtual_record_id] = None
 
     await asyncio.gather(*[_fetch_record(virtual_record_id) for virtual_record_id in records_to_fetch])
@@ -4142,7 +4175,10 @@ def get_enhanced_metadata(record:dict[str, Any],block:dict[str, Any]|None,meta:d
             else:
                 page_num = None
             data = block.get("data") if block else None
-            if data:
+            if block_type == BlockType.IMAGE.value and block:
+                # The words read off the image (a scan, a slide, a poster) are what its citation quotes.
+                block_text = image_block_text(block) or IMAGE_PLACEHOLDER_TEXT
+            elif data:
                 if block_type == GroupType.TABLE.value:
                     # Handle both dict and string data types
                     if isinstance(data, dict):
@@ -4158,8 +4194,6 @@ def get_enhanced_metadata(record:dict[str, Any],block:dict[str, Any]|None,meta:d
                         block_text = str(data)
                 elif block_type == BlockType.TEXT.value:
                     block_text = data
-                elif block_type == BlockType.IMAGE.value:
-                    block_text = "image"
                 elif block_type == BlockType.CODE.value:
                     # Code blocks store source text in data["text"]
                     if isinstance(data, dict):
@@ -4267,6 +4301,10 @@ def get_enhanced_metadata(record:dict[str, Any],block:dict[str, Any]|None,meta:d
                     }
             if live:
                 enhanced_metadata.update(live_citation_metadata(record))
+            enhanced_metadata.update(citation_fields(record, block, record_id=recordId))
+            if is_chat_record(record, recordId):
+                # Reduced to references once resolved as the answer's citation (`finish_answer_citations`).
+                enhanced_metadata["sourceKind"] = CHAT_SOURCE_KIND
             slide_number = (citation_metadata or {}).get("slide_number") or meta.get("slideNumber")
             if slide_number:
                 enhanced_metadata["slideNumber"] = slide_number
@@ -4315,6 +4353,7 @@ async def get_record(virtual_record_id: str,virtual_record_id_to_result: dict[st
     try:
         record = await record_artifact_reader(blob_store).read_record(virtual_record_id, org_id, lookup=lookup_result)
         if record:
+            mark_fetched(record)
             # A stored copy's source fields are never this record's: the content is one copy for every record with the
             # same bytes. They come from the record's own graph document below, or the record holds none.
             record.pop("edition_fields", None)
@@ -4351,6 +4390,8 @@ async def get_record(virtual_record_id: str,virtual_record_id_to_result: dict[st
                 await note_version_time_demand([graphDb_record])
                 if graphDb_record.get("location"):
                     record["location"] = graphDb_record["location"]
+                    if graphDb_record.get(LOCATION_GROUP_IDS_KEY):
+                        record[LOCATION_GROUP_IDS_KEY] = graphDb_record[LOCATION_GROUP_IDS_KEY]
                 if graphDb_record.get("publicationId"):
                     # Only a publication put this record in reach (P2.13): labels and raw reads key off it.
                     record["publicationId"] = graphDb_record["publicationId"]
@@ -4449,7 +4490,7 @@ async def create_record_from_vector_metadata(
             "record_name": metadata.get("recordName", ""),
             "record_type": metadata.get("recordType", ""),
             "external_record_id": metadata.get("externalRecordId", virtual_record_id),
-            "external_revision_id": metadata.get("externalRevisionId", virtual_record_id),
+            "external_revision_id": metadata.get("externalRevisionId"),
             "version": metadata.get("version",""),
             "origin": metadata.get("origin",""),
             "connector_name": metadata.get("connector") or metadata.get("connectorName",""),
@@ -4619,9 +4660,10 @@ def create_block_from_metadata(metadata: dict[str, Any],page_content: str) -> di
         else:
             data = metadata.get("blockText",page_content)
 
-        # Create the Block structure
+        block_id = metadata.get("blockId")
+        # The point's own block id, or none: a made-up id would be published as the cited block's identity.
         return {
-            "id": str(uuid4()),  # Generate unique ID
+            **({"id": block_id} if isinstance(block_id, str) and block_id else {}),
             "index": metadata.get("blockNum")[0] if metadata.get("blockNum") and len(metadata.get("blockNum")) > 0 else 0, # TODO: blockNum indexing might be different for different file types
             "type": block_type,
             "format": "txt",
