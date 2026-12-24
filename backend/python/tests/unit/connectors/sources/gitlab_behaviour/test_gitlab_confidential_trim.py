@@ -226,6 +226,29 @@ async def test_a_token_account_that_gave_up_the_token_and_left_loses_its_own_iss
     assert "bot@example.com" not in grants(db, issue_key(7)), grants(db, issue_key(7))
 
 
+@pytest.mark.usefixtures("grant_node")
+@pytest.mark.parametrize("listed", [True, False], ids=["member", "no_member"])
+async def test_the_token_account_reads_its_issue_while_gitlab_shows_its_address(harness, gitlab, db, listed) -> None:
+    """An admin's token reads the project without a membership too, and so does its owner. With no address shown, nothing
+    says any more that the user linked to the account is the token's owner."""
+    build_acme(gitlab)
+    gitlab.add_user(OWNER_GL, "owner", email="owner@example.com")  # the creator has an account of their own
+    gitlab.projects[WEB].members[OWNER_GL] = REPORTER
+    guest_token(gitlab, "bot@example.com")
+    gitlab.users[BOT].is_admin = True
+    gitlab.add_issue(WEB, 7, "Finding", "2026-09-07T10:00:00Z", confidential=True, author=BOT)
+    gitlab.add_issue(WEB, 90, "Later work", "2026-09-30T10:00:00Z", author=ALICE)
+    await runs(harness, 1)
+    key = issue_key(7)
+    if not listed:
+        del gitlab.projects[WEB].members[BOT]
+    await runs(harness, 2)
+    assert "bot@example.com" in grants(db, key), grants(db, key)
+    gitlab.users[BOT].public_email = None
+    await runs(harness, 1)
+    assert "bot@example.com" not in grants(db, key), grants(db, key)
+
+
 async def test_the_token_accounts_former_address_loses_its_issue(harness, gitlab, db) -> None:
     """The issue is not edited, so only the re-check of the stored grants can take the old address's."""
     build_acme(gitlab)

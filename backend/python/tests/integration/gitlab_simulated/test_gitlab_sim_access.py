@@ -336,6 +336,31 @@ async def test_a_token_owner_who_leaves_loses_their_confidential_issue(world, or
     assert diff.clean(), diff
 
 
+@on_users_and_on_accounts
+async def test_a_token_owner_reads_their_confidential_issue_while_gitlab_shows_their_address(
+        world, org, monkeypatch, on_accounts) -> None:
+    """An admin connects GitLab with their own token and is a guest of the project, then no member. GitLab lets them read it
+    either way. Once it shows another address for them, the user at the old one is not known to be the token's owner."""
+    _member_reads_on_gitlab_time(world, monkeypatch)
+    gl, p, gus = world.gl, org["project"], org["gus"]
+    gus.public_email, gus.is_admin = gus.email, True
+    old_address = gus.email
+    issue = gl.add_issue(p, "Reported by a guest", author=gus, confidential=True)
+    gl.clock.advance(60)  # a later issue holds the checkpoint, so the issue step does not list the other again
+    gl.add_issue(p, "Later work", author=org["dev"])
+    gl.set_sync_account(gus)
+    world.configure(p)
+    if on_accounts:
+        await world.keep_accounts_in_graph()
+    await world.sync()
+    del p.members[gus.id]
+    await world.sync()
+    assert str(issue.id) in await world.visible_to(old_address)
+    gus.email = gus.public_email = world.email("gus-elsewhere")
+    await world.sync()
+    assert str(issue.id) not in await world.visible_to(old_address)
+
+
 async def test_a_demoted_or_rejoining_author_reads_their_confidential_issue(world, org, monkeypatch) -> None:
     _member_reads_on_gitlab_time(world, monkeypatch)
     gl, p = world.gl, org["project"]

@@ -108,6 +108,10 @@ class _Ticket:
     left_principals: set[str] = field(default_factory=set)
 
     @property
+    def holders(self) -> set[str]:
+        return {principal for principal, _ in self.stored}
+
+    @property
     def removals(self) -> set[tuple[str, str]]:
         return set() if self.add_only or self.lookup_failed else self.stored - self.wanted_edges
 
@@ -119,7 +123,7 @@ class _Ticket:
     def new_principal_adds(self) -> set[tuple[str, str]]:
         """Wanted edges from principals with no stored edge: every store writes one edge per principal and record, so
         adding one for a principal that has an edge would rewrite that edge's role."""
-        held = {principal for principal, _ in self.stored}
+        held = self.holders
         return {edge for edge in self.adds if edge[0] not in held}
 
     @property
@@ -492,7 +496,11 @@ class GitLabProjectsPermissionsMixin:
         resolved: dict[str, Permission | _NotTheirs | list[Permission] | None | Exception] = {}
         for ticket in tickets:
             ticket.add_only = ticket.unmappable or bool(ticket.ids & (inactive | tokens))
-            for user_id in sorted(ticket.ids & active):
+            mine = ticket.ids & c.current_token_ids()
+            # The token owner's grant may be stored on the account's own node, which names no address. It stays there only
+            # while the user linked to the account has an address GitLab shows for it: looked up here, member or not.
+            on_node = set() if withhold else {i for i in mine if self._account_node(i) in ticket.holders}
+            for user_id in sorted((ticket.ids & active) | on_node):
                 if user_id not in resolved:
                     try:
                         resolved[user_id] = await self._exception_holder(user_id)
@@ -503,16 +511,16 @@ class GitLabProjectsPermissionsMixin:
                     ticket.lookup_failed = True
                 elif found is NOT_THEIRS:
                     ticket.add_only = True
-                elif found is not None:
+                elif found is not None and user_id in active:
                     ticket.wanted.append(found)
-            for user_id in ticket.ids & c.current_token_ids():
+            for user_id in mine:
                 # The token's own account loses the addresses GitLab showed for it before and shows no more. While the
                 # members are unread it loses every one: it is the one holder such a ticket can be given back, on the next
                 # run with members. By address: with no member listed, its link can answer the creator.
                 shown = c.current_token_addresses(user_id)
                 known = shown | c._remembered_token_addresses.get(user_id, set())
                 ticket.left.extend(_account_grant(a, user_id) for a in sorted(known if withhold else known - shown))
-                if withhold:
+                if not isinstance(resolved.get(user_id), Permission):
                     ticket.left_principals.add(self._account_node(user_id))
         await self._resolve_wanted_edges(tickets)
         # After the wanted grants: one with no principal yet makes its ticket add-only, and so a ticket to trim.
@@ -636,7 +644,7 @@ class GitLabProjectsPermissionsMixin:
         found: dict[tuple[str, str, str | None], str | None] = {}
         async with c.data_store_provider.transaction() as tx:
             for ticket in tickets:
-                held = {principal for principal, _ in ticket.stored}
+                held = ticket.holders
                 for permission in ticket.wanted:
                     named = permission.entity_type == EntityType.USER and permission.external_id
                     account = self._account_node(permission.external_id) if named else None
