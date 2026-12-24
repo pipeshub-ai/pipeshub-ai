@@ -16,6 +16,7 @@ from msgraph.generated.models.message import Message  # type: ignore
 
 from app.config.constants.arangodb import CollectionNames, ProgressStatus
 from app.config.constants.http_status_code import HttpStatusCode
+from app.connectors.core.base.connector.failure_notices import listed
 from app.connectors.core.base.error.stream_errors import (
     map_source_status,
     to_stream_error,
@@ -279,8 +280,14 @@ def sign_in_problem(error: object) -> str | None:
     return problem
 
 
-async def notify_sync_outcome(connector: Any, error: BaseException | None, skipped: dict[str, int]) -> None:  # noqa: ANN401
-    """One notification per run: a failed sign-in, a failed run, or what was skipped after errors."""
+async def notify_sync_outcome(
+    connector: Any,  # noqa: ANN401
+    error: BaseException | None,
+    skipped: dict[str, int],
+    refused_mailboxes: list[str] | None = None,
+) -> None:
+    """One notification per run: a failed sign-in, a failed run, or what was not synced: the counts
+    skipped after errors, and by address the picked shared mailboxes Microsoft refused to open."""
     if error is not None:
         problem = sign_in_problem(error)
         if problem:
@@ -299,12 +306,21 @@ async def notify_sync_outcome(connector: Any, error: BaseException | None, skipp
                 "if it keeps failing, check the connector's configuration and the logs.",
             )
         return
+    parts = []
     counts = [f"{kind} {count}" for kind, count in skipped.items() if count]
     if counts:
+        parts.append(f"Skipped after errors: {', '.join(counts)}. They are retried on the next sync.")
+    if refused_mailboxes:
+        parts.append(
+            "Microsoft refused access to these shared mailboxes, or does not know them, so their mail is not "
+            f"synced: {listed(refused_mailboxes)}. Check each address, and that you can open the mailbox in Outlook. "
+            "If both are right, sign in again on the connector's Authorize tab."
+        )
+    if parts:
         await connector.notify(
             type=NotificationType.CONNECTOR_SYNC_ERROR, severity=NotificationSeverity.WARNING,
             title=connector._notification_title("some mail was not synced"),
-            message=f"Skipped after errors: {', '.join(counts)}. They are retried on the next sync.",
+            message=" ".join(parts),
         )
 
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 import httpx
 import pytest
 import test_outlook_sync_behaviour as behaviour
@@ -14,6 +16,7 @@ from test_outlook_sync_behaviour import (
     delta_url,
     file_attachment,
     folder,
+    fresh_notification_backoff,  # noqa: F401 - autouse: each test starts with no notice held back as a repeat
     me_delta_url,
     message,
     run_full_sync,
@@ -130,6 +133,28 @@ class TestOutlookPersonalSharedMailboxes:
         assert HELP_INBOX not in seen["recordGroups"]
         assert "h1" not in seen["records"]
 
+    @pytest.mark.parametrize("error", [
+        graph_error(403, "ErrorAccessDenied", "Access is denied."),
+        graph_error(404, "ErrorInvalidUser", "The requested user is invalid."),
+    ], ids=["no-access", "unknown-address"])
+    async def test_a_refused_mailbox_is_named_to_the_user_and_is_not_an_error_line(
+        self, personal, personal_api, caplog, error,
+    ) -> None:
+        serve_me_delta(personal_api, {None: page([message("m1", "Plan")], delta_link=me_delta_url("D1"))})
+        personal_api.on("GET", HELP_FOLDERS, error)
+        pick_shared_mailboxes(personal, HELP)
+
+        with caplog.at_level(logging.DEBUG, logger=personal.logger.name):
+            await personal.run_sync()
+
+        assert "m1" in self.db.records
+        (note,) = await behaviour.notes(personal)
+        assert note["message"].startswith("Microsoft refused access to these shared mailboxes, or does not know them")
+        assert HELP in note["message"] and "Check each address" in note["message"]
+        assert "Authorize tab" in note["message"]
+        refusals = [r for r in caplog.records if "Failed to get folders page 1" in r.getMessage()]
+        assert [r.levelno for r in refusals if r.levelno > logging.DEBUG] == [logging.WARNING]
+
     async def test_its_mail_is_kept_when_graph_fails_for_another_reason(self, personal, personal_api) -> None:
         await self.sync_help_then_answer(personal, personal_api, graph_error(503, "ServiceUnavailable"))
 
@@ -169,7 +194,7 @@ class TestOutlookPersonalSharedMailboxes:
 
         assert personal.full_sync_coverage().complete is False
 
-    async def test_a_folder_the_user_may_not_read_is_skipped_alone(self, personal, personal_api) -> None:
+    async def test_a_folder_the_user_may_not_read_is_skipped_alone(self, personal, personal_api, caplog) -> None:
         serve_me_delta(personal_api, {None: page([], delta_link=me_delta_url("D1"))})
         personal_api.on("GET", HELP_FOLDERS, page([folder(HELP_INBOX, "Inbox"), folder("help-private", "Private")]))
         personal_api.on("GET", delta_path(HELP, HELP_INBOX), page([message("h1", "Printer down")], delta_link=delta_url("H1", HELP, HELP_INBOX)))
@@ -182,6 +207,7 @@ class TestOutlookPersonalSharedMailboxes:
         # Not a failure: the run stays complete, so a full sync removes what the folder held.
         assert personal.full_sync_coverage().complete is True
         assert personal._skipped["shared mailboxes"] == 0
+        assert not [r for r in caplog.records if r.levelno >= logging.ERROR and "Delta query failed" in r.getMessage()]
 
     async def test_a_full_sync_removes_a_folder_s_mail_once_it_is_no_longer_shared(self, personal, personal_api) -> None:
         serve_me_delta(personal_api, {
@@ -287,6 +313,11 @@ class TestOutlookPersonalSharedMailboxes:
 
         assert "h1" in self.db.records
         assert personal.full_sync_coverage().complete is False
+        # One notification: the failure that is retried is counted, the refused address is named.
+        (note,) = await behaviour.notes(personal)
+        assert note["message"].startswith("Skipped after errors: shared mailboxes 1. They are retried on the next sync. ")
+        assert "synced: zz-gone@contoso.com." in note["message"]
+        assert "sales@contoso.com" not in note["message"]
 
     async def test_a_shared_deleted_items_the_user_may_not_open_does_not_fail_the_mailbox(self, personal, personal_api) -> None:
         serve_me_delta(personal_api, {None: page([], delta_link=me_delta_url("D1"))})
