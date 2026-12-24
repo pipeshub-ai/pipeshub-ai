@@ -4867,7 +4867,7 @@ echo "== In-tree installer: prefetch_private_models (real function, stubbed Dock
   CALLS="$TMP_ROOT/prefetch.calls"
   ai_mode_floor() { printf '%s' "${FLOOR:-}"; }
   # CHECK_RC: the model volume already holds every model (0) or not (1); FETCH_RC: the download worked (0) or not.
-  docker() { echo "$*" >>"$CALLS"; case "$*" in *--check*) return "${CHECK_RC:-1}" ;; *app.ai_mode.prefetch*) return "${FETCH_RC:-0}" ;; esac; }
+  docker() { echo "$*" >>"$CALLS"; case "$*" in *--check*) [[ -z "${CHECK_SAYS:-}" ]] || echo "$CHECK_SAYS" >&2; return "${CHECK_RC:-1}" ;; *app.ai_mode.prefetch*) return "${FETCH_RC:-0}" ;; esac; }
   run() { : >"$CALLS"; ( prefetch_private_models ) 2>&1; }
   for floor in "" cloud; do
     out="$(FLOOR="$floor"; run)"
@@ -4903,6 +4903,16 @@ echo "== In-tree installer: prefetch_private_models (real function, stubbed Dock
   check "the documented manual fetch is not held offline either" "$(cat "$COMPOSE_DIR/ADVANCED_DEPLOYMENT.md")" \
     "-e HF_HUB_OFFLINE= -e TRANSFORMERS_OFFLINE= pipeshub-ai sh -c 'cd /app/python && python -m app.ai_mode.prefetch'"
   check "the stop names the air-gapped route (HF_HOME copied into the volume)" "$out" "pf_pipeshub_hf_cache"
+  # The check loads Docling's models from the image; a damaged directory there is named when the install stops.
+  out="$(FLOOR=cpu; CHECK_RC=1; FETCH_RC=1; CHECK_SAYS="Docling's PDF models in the image's directory /opt/x did not load"; run)"
+  check "a failed fetch shows what the check found" "$out" "Docling's PDF models in the image's directory /opt/x did not load"
+  # Exit 3: Docling's models do not load and a fetch cannot fix it (the operator's directory, memory, a hung load).
+  out="$(FLOOR=cpu; CHECK_RC=3; FETCH_RC=0; CHECK_SAYS="Docling's PDF models in /mnt/d (DOCLING_ARTIFACTS_PATH) did not load within 600 seconds"; run)"
+  check_exact "a check that a fetch cannot fix fetches nothing" "$(grep -vc -- '--check' "$CALLS")" "0"
+  check "and stops the install" "$out" "DIE "
+  check "showing what the check found first" "$out" "Docling's PDF models in /mnt/d (DOCLING_ARTIFACTS_PATH) did not load within 600 seconds"
+  out="$(FLOOR=cpu; CHECK_RC=0; CHECK_SAYS="NOTE quiet"; run)"
+  check_exact "a passing check's output stays quiet" "$(grep -c 'NOTE quiet' <<<"$out")" "0"
   # Exit 2: the rest is in the volume but the saved embedding model could not be looked up (its store is down).
   out="$(FLOOR=cpu; CHECK_RC=2; run)"
   check_exact "unread settings: nothing is fetched (a fetch could not read them either)" "$(grep -vc -- '--check' "$CALLS")" "0"

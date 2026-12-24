@@ -1363,7 +1363,7 @@ manual_prefetch_command() { # the fetch an operator runs by hand, through the im
 }
 
 prefetch_private_models() {
-  local mode rc=0 new_install=false fetch="cd /app/python && python -m app.ai_mode.prefetch"
+  local mode rc=0 new_install=false checked="" fetch="cd /app/python && python -m app.ai_mode.prefetch"
   [[ "${_ai_mode_env_existed:-true}" != false ]] || new_install=true
   # The service's own entrypoint starts the app whatever the command: the image's runs the command given, after it
   # hands the model volume to the app user and drops to that user.
@@ -1372,10 +1372,18 @@ prefetch_private_models() {
     -e "PIPESHUB_PREFETCH_NEW_INSTALL=${new_install}" pipeshub-ai sh -c)
   mode="$(ai_mode_floor)"
   [[ -n "$mode" && "$mode" != cloud ]] || return 0
-  "${run[@]}" "$fetch --check" >/dev/null 2>&1 || rc=$?
+  # Kept for the failure message: the check also loads Docling's PDF models and names a damaged directory.
+  checked="$("${run[@]}" "$fetch --check" 2>&1 >/dev/null)" || rc=$?
   if [[ "$rc" == 0 ]]; then
     success "AI mode ${mode}: its models are already in the model volume"
     return 0
+  fi
+  # Exit 3: Docling's PDF models are where Docling reads them but do not load, and a fetch cannot change that (the
+  # operator's DOCLING_ARTIFACTS_PATH, or a load that ran out of memory or did not finish): say so now, fetch nothing.
+  if [[ "$rc" == 3 ]]; then
+    [[ -z "$checked" ]] || printf '%s\n' "$checked" >&2
+    die "AI mode ${mode}: Docling's PDF models do not load, and fetching the models would not change that; the stack was not started.
+  Fix what the message above names, then re-run install.sh."
   fi
   if [[ "$rc" != 2 ]]; then
     info "AI mode ${mode}: fetching its models into the model volume (about 3 to 5 GB, once)..."
@@ -1390,6 +1398,7 @@ prefetch_private_models() {
     warn "AI mode ${mode}: the pinned models are in the model volume, but the saved embedding model was not checked: the settings store is not running. If the app then logs ai_mode.model_missing, run the command it names."
     return 0
   fi
+  [[ -z "$checked" ]] || printf '%s\n' "$checked" >&2
   die "Could not fetch the AI mode's models (this needs a route to huggingface.co); the stack was not started.
   Where huggingface.co is reachable, re-run install.sh, or run:
     $(manual_prefetch_command)
