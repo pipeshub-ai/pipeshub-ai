@@ -346,6 +346,21 @@ describe('a regenerate that failed', () => {
     expect(retry).toHaveBeenCalledTimes(1);
   });
 
+  it('offers Reload, not Try again, when the server says the answer is no longer the last, on a failed answer too', () => {
+    const streamError = { code: 'HTTP_AGENT_HARNESS_REGENERATE_NOT_LAST', source: 'admission' };
+    for (const props of [{}, { failed: true }]) {
+      show({ streamError }, props);
+      expect(screen.getByTestId('error-next-step').getAttribute('data-step')).toBe('reload');
+      expect(screen.queryByTestId('answer-failed-retry')).toBeNull();
+      cleanup();
+    }
+  });
+
+  it('offers no Try again in a column of a comparison', () => {
+    show({}, { columnMode: true });
+    expect(screen.queryByTestId('answer-failed-retry')).toBeNull();
+  });
+
   describe('for a reason only an admin can lift', () => {
     withTestAdminRefusals();
     it('offers no Try again', () => {

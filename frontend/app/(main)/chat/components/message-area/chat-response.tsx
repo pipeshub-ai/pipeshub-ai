@@ -1104,7 +1104,7 @@ export const ChatResponse = React.memo(function ChatResponse({
   const regenError = regenFailure?.streamError;
   const regenStep = regenError?.source ? notARetry(oneClickStep(regenError.source, regenError.code)) : false;
   const regenRetry =
-    isLastMessage && ext.allowRegenerate && !regenStep && !cannotRun(regenError) ? regenFailure?.retry : undefined;
+    isLastMessage && !columnMode && ext.allowRegenerate && !regenStep && !cannotRun(regenError) ? regenFailure?.retry : undefined;
   // While its question card is open again, Submit is what sends the answer: no Try again beside it.
   const questionWaits =
     questionPending && !(pendingAskUserQuestion && isAskUserQuestionExpired(pendingAskUserQuestion.payload));
@@ -1289,7 +1289,9 @@ export const ChatResponse = React.memo(function ChatResponse({
                 onRetry={regenFailure ? regenRetry : stepIsNotARetry ? undefined : canRetry ? retry : canAskAgain ? askAgain : undefined}
                 askAgain={!stepIsNotARetry && !canRetry && canAskAgain}
               />
-              {stepIsNotARetry && isLastMessage && !blockedTools && <ErrorNextStep error={streamError} question={question} />}
+              {(regenFailure ? regenStep : stepIsNotARetry) && isLastMessage && !blockedTools && (
+                <ErrorNextStep error={regenFailure ? regenError : streamError} question={question} />
+              )}
             </Box>
           );
         }

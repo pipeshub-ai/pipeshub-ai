@@ -159,5 +159,15 @@ describe('Users page — a list that cannot be loaded', () => {
     await act(async () => requestFor(undefined).reject(new Error('down')));
     expect(screen.queryByRole('alert')).toBeNull();
     expect(screen.getAllByText('Alpha').length).toBeGreaterThan(0);
+
+    // Access taken away: the rows go, and a later failure does not bring them back.
+    for (const failure of [{ type: 'AUTHORIZATION_ERROR', message: 'No access', statusCode: 403 }, new Error('down')]) {
+      await search('x');
+      await act(async () => requestFor('x').reject(new Error('down')));
+      await search('');
+      await act(async () => requestFor(undefined).reject(failure));
+      expect(screen.getByRole('alert')).toBeTruthy();
+      expect(screen.queryByText('Alpha')).toBeNull();
+    }
   });
 });

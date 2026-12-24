@@ -897,7 +897,8 @@ function KnowledgeBasePageContent() {
       const refused = isProcessedError(error) && error.statusCode === 422;
       const gone = isProcessedError(error) && error.statusCode === 404;
       // A 503 raises no toast (`quietListingRefusals`), so it is still said in place of the rows.
-      const told = !refused && !gone && !(isProcessedError(error) && error.statusCode === 503);
+      // Nor do rows stay that the reader may no longer see (403).
+      const told = !refused && !gone && !(isProcessedError(error) && (error.statusCode === 503 || error.statusCode === 403));
       if (told && shownAllRecordsRef.current === listing && useKnowledgeBaseStore.getState().allRecordsTableData) return;
       shownAllRecordsRef.current = '';
       setAllRecordsRefused(refused || gone);
@@ -1357,7 +1358,7 @@ function KnowledgeBasePageContent() {
         useKnowledgeBaseStore.getState().setCollectionsCursor(null);
         return;
       }
-      const refused = isProcessedError(error) && error.statusCode === 422;
+      const refused = isProcessedError(error) && (error.statusCode === 422 || error.statusCode === 403);
       if (!refused && shownTableRef.current === view && useKnowledgeBaseStore.getState().tableData) return;
       // The error stands in the rows' place from here on: a later failure must not bring them back.
       shownTableRef.current = '';
