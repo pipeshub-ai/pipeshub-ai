@@ -355,7 +355,7 @@ describe('user lifecycle service', () => {
     expect(calls).to.include('tokens');
 
     given = true; // the move dropped the heir's own row
-    await giveBackProjects(ORG, U, { heirUserId: A1, ...removal } as never);
+    await giveBackProjects(ORG, U, { ...removal, heirUserId: A1 } as never);
     expect(added).to.deep.equal([['p-member', [member(A1, 'viewer')], U]]);
 
     // The heir passed the project on, or it was deleted: it does not come back and nobody is added.
