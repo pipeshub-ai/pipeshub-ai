@@ -5534,7 +5534,7 @@ describe('Enterprise Search Controller', () => {
         statusCode: 200,
         data: {
           searchResults: [],
-          records: [{ _key: 'rec1', recordName: 'Thread', statusSummary: 'Open', linkedRecords: linked }],
+          records: [{ _key: 'rec1', recordName: 'Thread', statusSummary: 'Open', linkedRecords: linked, headerDetails: ['Status: approved'], editionFields: { status: 'approved' } }],
         },
       } as any)
       let savedSearch: any
@@ -5557,6 +5557,7 @@ describe('Enterprise Search Controller', () => {
       expect(stored).to.deep.equal({ _key: 'rec1', recordName: 'Thread', statusSummary: 'Open' })
       const body = res.json.firstCall.args[0]
       expect(body.searchResponse.records[0].linkedRecords).to.deep.equal(linked)
+      expect(body.searchResponse.records[0].headerDetails).to.deep.equal(['Status: approved'])
     })
 
     it('saves a record and its hits without the searcher\'s provenance (their own folder trail among it)', async () => {
