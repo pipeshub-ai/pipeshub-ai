@@ -124,6 +124,8 @@ const projectSchema = new Schema<IProjectDocument>(
     deletedAt: { type: Number },
     lastActivityAt: { type: Number, default: Date.now },
     metadata: { type: Map, of: Schema.Types.Mixed },
+    // Counted up when who can open the project changes. A path that isn't declared is dropped from a save.
+    aclVersion: { type: Number },
   },
   { timestamps: true, collection: 'projects' },
 );
