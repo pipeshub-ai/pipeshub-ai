@@ -4,6 +4,7 @@ and its jobs DSN, whatever ``PG_STRICT`` says. Each planted login can SET its se
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 from typing import TYPE_CHECKING
 
 import pytest
@@ -44,7 +45,7 @@ async def _refused(cfg: DbConfig) -> str:
     db = KernelDB(cfg)
     with pytest.raises(DbConfigError) as e:
         await db.start()
-    assert db._pool is None and db._jobs_pool is None, "a refused start keeps no pool open"
+    assert db._pool is None and db._jobs_pool is None and db._reserved_pool is None, "a refused start keeps no pool open"
     return str(e.value)
 
 
@@ -53,7 +54,10 @@ async def test_a_plain_service_login_starts_and_reports_the_server(make, env) ->
     assert db.login is not None and db.login.problems == ()
     # read on the login's own session, before the role switch: under the service role pg_stat_ssl hides the row (None)
     assert db.login.server_tls is False
-    assert db.login.summary() == f"server_tls=off io_method={'worker' if env.cluster.major >= 18 else ''}"
+    admin = await env.admin()
+    io_method = await admin.fetchval("SELECT current_setting('io_method', true)")  # the server's own: worker, io_uring or sync; NULL before 18
+    await admin.close()
+    assert db.login.summary() == f"server_tls=off io_method={io_method or ''}"
 
 
 async def test_the_jobs_login_is_checked_and_a_plain_one_starts(env) -> None:
@@ -76,7 +80,7 @@ async def test_the_jobs_login_is_checked_and_a_plain_one_starts(env) -> None:
     (("CREATE ROLE {u} LOGIN IN ROLE pipeshub_query, pg_execute_server_program",), "login_server_files pg_execute_server_program"),
     # roles whose policies are USING (true), and the owners of SECURITY DEFINER functions: SET alone is enough to read every row
     *[(("CREATE ROLE {u} LOGIN IN ROLE pipeshub_query", f"GRANT {r} TO {{u}} WITH INHERIT FALSE, SET TRUE"), f"login_unscoped_role {r}")
-      for r in ("pipeshub_vetted_identity", "pipeshub_vetted_retrieval", "pipeshub_backup", "pipeshub_import")],
+      for r in ("pipeshub_vetted_identity", "pipeshub_vetted_retrieval", "pipeshub_backup", "pipeshub_import", "pipeshub_jobs")],
     ((f"CREATE ROLE {PLANT}_helper NOLOGIN", f"CREATE SCHEMA {PLANT}_s AUTHORIZATION {PLANT}_helper",
       f"CREATE FUNCTION {PLANT}_s.f() RETURNS int LANGUAGE sql SECURITY DEFINER AS 'SELECT 1'",
       f"ALTER FUNCTION {PLANT}_s.f() OWNER TO {PLANT}_helper",
@@ -127,6 +131,35 @@ async def test_the_migration_login_as_a_service_login_refuses_to_start(env) -> N
         admin = await env.admin()
         await admin.execute("REVOKE pipeshub_query FROM pipeshub_migrate")
         await admin.close()
+
+
+async def test_a_search_path_that_shadows_the_catalog_does_not_hide_a_problem(env) -> None:
+    # an empty pg_roles earlier in the login's search_path would make the check see no login, so no problem at all
+    mask = f"{PLANT}_mask"
+    async with _login(env, "CREATE ROLE {u} LOGIN BYPASSRLS IN ROLE pipeshub_query", f"CREATE SCHEMA {mask}",
+                      f"CREATE TABLE {mask}.pg_roles AS SELECT * FROM pg_catalog.pg_roles WITH NO DATA",
+                      f"GRANT USAGE ON SCHEMA {mask} TO {{u}}", f"GRANT SELECT ON {mask}.pg_roles TO {{u}}",
+                      f"ALTER ROLE {{u}} SET search_path = {mask}, pg_catalog") as dsn:
+        msg = await _refused(DbConfig(service="query", dsn=dsn, pooler="none"))
+        assert "login_bypassrls t_login_plant" in msg, msg
+
+
+async def test_a_reserved_database_of_its_own_is_checked(env) -> None:
+    # PG_RESERVED_DATABASE may name another database, whose catalog (tables with row security, their owners) is its own
+    other = f"{env.db}_reserved"
+    async with _login(env, "CREATE ROLE {u} LOGIN IN ROLE pipeshub_query") as dsn:
+        env.cluster.psql("postgres", f"CREATE DATABASE {other}")
+        try:
+            env.cluster.psql(other, f"CREATE TABLE t (x int); ALTER TABLE t ENABLE ROW LEVEL SECURITY; ALTER TABLE t OWNER TO {PLANT}")
+            cfg = DbConfig(service="query", dsn=dsn, pooler="none")
+            db = KernelDB(cfg)  # no reserved database: the reserved pool shares the main one and its check
+            await db.start()
+            await db.close()
+            msg = await _refused(dataclasses.replace(cfg, reserved_dsn=f"postgresql://{PLANT}@127.0.0.1:{env.cluster.port}/{other}"))
+            assert "the reserved database login of service query (PG_CORE_URL with PG_RESERVED_DATABASE)" in msg, msg
+            assert "login_owns_rls_table t_login_plant" in msg, msg
+        finally:
+            env.cluster.psql("postgres", f"DROP DATABASE {other} WITH (FORCE)")
 
 
 async def test_a_jobs_login_with_bypassrls_refuses_to_start(env) -> None:

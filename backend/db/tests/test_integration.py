@@ -979,7 +979,9 @@ def test_the_doctor_reports_each_layer_and_changes_nothing(db):
     r = run_doctor(url)
     assert r.returncode == 0 and "doctor: healthy" in r.stdout, r.stdout
     # what the services' start-up check sees of the server, reported (a local cluster: no TLS; io_method from PostgreSQL 18)
-    assert f"doctor: server TLS off, io_method {'worker' if cluster.major >= 18 else 'n/a'}" in r.stdout, r.stdout
+    with connect(cluster, name) as c:                                                  # the server's own: worker, io_uring or sync
+        io_method = c.execute("SELECT current_setting('io_method', true)").fetchone()[0]
+    assert f"doctor: server TLS off, io_method {io_method or 'n/a'}" in r.stdout, r.stdout
     with connect(cluster, name) as c:                                                  # migrations pending for this build
         c.execute("UPDATE kernel.schema_epoch SET epoch = epoch - 1 WHERE branch = 'platform'")
     r = run_doctor(url)
