@@ -738,13 +738,13 @@ def test_no_upgrade_attempt_starts_after_the_ddl_deadline(monkeypatch):
         raise psycopg.errors.LockNotAvailable("canceling statement due to lock timeout")
 
     class Blockers:
-        def __init__(self, cfg):
+        def __init__(self, cfg) -> None:
             self.attempt = 0
 
-        def __enter__(self):
+        def __enter__(self) -> "Blockers":
             return self
 
-        def __exit__(self, *exc):
+        def __exit__(self, *exc) -> None:
             return None
 
         def describe(self):
