@@ -90180,7 +90180,7 @@ paths:
                 serviceApiKey:
                   type: string
                   maxLength: 512
-                  description: Gateway key for background work. Omit to keep the stored key; send an empty string to clear it. A key of only spaces is refused.
+                  description: Gateway key for background work. Omit to keep the stored key; send an empty string to clear it. Strings are trimmed first, so a key of only spaces also clears it.
       responses:
         '200':
           description: Settings written
@@ -90238,8 +90238,41 @@ paths:
                         enum: [error]
                       message:
                         type: string
+        '502':
+          description: The provider failed while answering the check of a model with the service key for background work, so the key was neither accepted nor refused. Nothing was saved; try again.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [status, message]
+                properties:
+                  status:
+                    type: string
+                    enum: [error]
+                  message:
+                    type: string
         '503':
-          $ref: '#/components/responses/ConfigUnavailable'
+          description: A stored setting this route needs cannot be used just now (`ErrorResponse`, see `ConfigUnavailable`), or the check of a model with the service key for background work answered 503, so the key was neither accepted nor refused. Nothing was saved.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying, when the store could not be reached.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/ErrorResponse'
+                  - type: object
+                    additionalProperties: false
+                    required: [status, message]
+                    properties:
+                      status:
+                        type: string
+                        enum: [error]
+                      message:
+                        type: string
         '504':
           description: The check of a model with the service key for background work timed out (the check's own answer), or the request to the AI service did not answer in time (`ErrorResponse`), so the key was neither accepted nor refused. Nothing is stored; send the request again.
           content:

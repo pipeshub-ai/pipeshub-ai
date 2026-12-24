@@ -411,6 +411,23 @@ describe('ai gateway identity', () => {
         expect(await store.get(MODELS_PATH)).to.equal(before);
       });
 
+      for (const code of ['rate_limit', 'quota_exceeded', 'budget_exceeded']) {
+        it(`refuses a check turned down for usage (${code}) without telling the admin to allow the model`, async () => {
+          const store = keyedStore({ [MODELS_PATH]: seed() });
+          const before = await store.get(MODELS_PATH);
+          execute.resolves({
+            statusCode: 400,
+            data: { status: 'error', message: 'Wait a minute, then try again.', details: { error_code: code } },
+          });
+          const res = await put(store, 'conn-1', { ...forwarding, serviceApiKey: 'sk-new' });
+          expect(res.statusCode).to.equal(400);
+          expect(res.body.message).to.include('was turned down: Wait a minute, then try again.');
+          expect(res.body.message).to.include('Nothing was saved');
+          expect(res.body.message).to.not.include('Allow this model');
+          expect(await store.get(MODELS_PATH)).to.equal(before);
+        });
+      }
+
       it('tries a blank key kept from before, as the AI service would send it', async () => {
         const models = seed();
         for (const entry of models.llm) entry.configuration.identityForwardingServiceApiKey = '  ';

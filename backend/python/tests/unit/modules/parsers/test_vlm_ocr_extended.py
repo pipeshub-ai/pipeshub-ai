@@ -284,6 +284,19 @@ class TestCallLLMForMarkdown:
         _, kwargs = strategy.llm.ainvoke.await_args
         assert "temperature" not in kwargs
 
+    @pytest.mark.parametrize(("models", "expected"), [
+        ("Qwen/Qwen3-VL-8B-Instruct,claude-opus-5-5", {
+            "max_tokens": 4096, "temperature": 0, "extra_body": {"chat_template_kwargs": {"enable_thinking": False}},
+        }),
+        ("claude-opus-5-5, Qwen/Qwen3-VL-8B-Instruct", {"max_tokens": 4096}),
+    ])
+    def test_openai_compatible_ocr_options_follow_the_first_model_of_a_list(self, models: str, expected: dict) -> None:
+        """The call goes to the first model only, so a later one must not change its options."""
+        strategy = VLMOCRStrategy(logging.getLogger("test"), MagicMock())
+        strategy.llm_config = {"provider": "openAICompatible", "configuration": {"model": models}}
+
+        assert strategy._invoke_kwargs() == expected
+
     @pytest.mark.asyncio
     async def test_truncated_response_is_rejected(self):
         logger = logging.getLogger("test")
