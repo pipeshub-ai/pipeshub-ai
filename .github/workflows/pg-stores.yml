@@ -96,6 +96,24 @@ jobs:
         working-directory: backend/nodejs/apps
         run: npm ci --ignore-scripts
 
+      # The saved-search contract behind the shadow reads needs transactions, which the single server above has not.
+      - name: Start a MongoDB replica set
+        run: |
+          docker run -d --name mongo-rs -p 127.0.0.1:27018:27018 "$MONGO_IMAGE" mongod --replSet rs0 --port 27018 --bind_ip_all
+          for _ in $(seq 1 30); do
+            docker exec mongo-rs mongosh --quiet --port 27018 --eval 'db.runCommand({ ping: 1 }).ok' >/dev/null 2>&1 && break
+            sleep 1
+          done
+          docker exec mongo-rs mongosh --quiet --port 27018 --eval 'rs.initiate({ _id: "rs0", members: [{ _id: 0, host: "127.0.0.1:27018" }] })'
+          for _ in $(seq 1 30); do
+            [ "$(docker exec mongo-rs mongosh --quiet --port 27018 --eval 'db.hello().isWritablePrimary')" = "true" ] && exit 0
+            sleep 1
+          done
+          docker logs --tail 50 mongo-rs
+          exit 1
+        env:
+          MONGO_IMAGE: mongo:7.0.48@sha256:9896df581dfd0718b7abe112f4c37598d0986c54060e4ec1384997e6503c8c71   # the services' own
+
       - name: Document store suites (test:pg-stores)
         working-directory: backend/nodejs/apps
         env:
@@ -103,8 +121,8 @@ jobs:
           PG_TEST_PGBOUNCER: /usr/sbin/pgbouncer
           PG_TEST_MIGRATE_PYTHON: ${{ runner.temp }}/migrate-venv/bin/python
           PG_TEST_WORK: ${{ runner.temp }}
-          MONGO_IT_URI: mongodb://127.0.0.1:27017
-          REPLICA_SET_AVAILABLE: 'false'
+          MONGO_IT_URI: mongodb://127.0.0.1:27018/?replicaSet=rs0&directConnection=true
+          REPLICA_SET_AVAILABLE: 'true'
         run: npm run test:pg-stores -- --reporter xunit --reporter-option output="$RUNNER_TEMP/pg-stores-junit.xml"
 
       # A red test step does not keep the later ones from running: each needs only what the steps up to `installed` set up.
