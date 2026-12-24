@@ -19,7 +19,8 @@ import {
 import { PgHarnessChatSessionRepository } from '../../../src/libs/repositories/agent-harness/chat-session-repository/pg';
 import { PgHarnessConversationWriter } from '../../../src/libs/repositories/agent-harness/conversation-writer/pg';
 import { PgHarnessHistorySource } from '../../../src/libs/repositories/agent-harness/history-source/pg';
-import { PgExecutionStore } from '../../../src/libs/repositories/agent-harness/execution/pg';
+import { PgExecutionStore, pgRunExists } from '../../../src/libs/repositories/agent-harness/execution/pg';
+import { PgSessionStoreEraser } from '../../../src/libs/repositories/agent-harness/session-store-eraser/pg';
 import { PgRunAdmissionStore } from '../../../src/libs/repositories/agent-harness/run-admission-store/pg';
 import { PgChildRunStore } from '../../../src/libs/repositories/agent-harness/child-runs/pg';
 import { PgJournalStore } from '../../../src/libs/repositories/agent-harness/journal/pg';
@@ -382,6 +383,20 @@ for (const bin of pgBins()) {
             c.query(`DELETE FROM harness.session_events WHERE org_id = $1 AND run_id = $2`, [orgId, runId]),
           );
         },
+        eraseJournal: async (orgId, sessionId, runId) => {
+          await boundStore(new PgSessionStoreEraser(testCipher(), testRunKeys())).tombstoneJournal(orgId, sessionId, [runId]);
+        },
+        renameRun: async (orgId, _sessionId, rowId, runId) => {
+          const { rowCount } = await stack.admin((c) =>
+            c.query(
+              `UPDATE conversation.chat_messages SET harness = jsonb_set(harness, '{runId}', to_jsonb($3::text))
+                WHERE org_id = $1 AND id::text = $2`,
+              [orgId, rowId, runId],
+            ),
+          );
+          expect(rowCount).to.equal(1);
+        },
+        hasRun: boundStore({ hasRun: (orgId: string, runId: string) => pgRunExists(orgId, runId) }).hasRun,
       }));
       // The PostgreSQL admission store's own shared decision (a shared context, a chat others read), not the in-memory one.
       describeMemoryAdmissionContract('postgres admission and memory', pgCollaborators, async () =>

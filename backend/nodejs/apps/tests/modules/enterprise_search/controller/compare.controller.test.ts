@@ -401,7 +401,10 @@ describe('compare.controller', () => {
     it('is told by the journal of the run that wrote it, in its own organization, and refused when that cannot be read', async () => {
       (repo.listBranches as sinon.SinonStub).resolves([]);
       rowsAre({ [PARENT]: [answer({ runId: 'run-1' })] });
+      const hasRun = async (orgId: string, runId: string) => orgId === ORG && runId === 'run-1';
+      const unreadable = () => ({ hasRun });
       const journalOf = (effect: string) => () => ({
+        hasRun,
         readRun: async (orgId: string, runId: string, after: number) =>
           orgId !== ORG || after > 0
             ? []
@@ -411,14 +414,17 @@ describe('compare.controller', () => {
               ] as never),
       });
       expect((await compare(journalOf('write'))).error?.statusCode).to.equal(400);
-      expect((await compare()).error?.statusCode).to.equal(409);
+      expect((await compare(unreadable)).error?.statusCode).to.equal(409);
       (repo.listBranches as sinon.SinonStub).resolves([branch()]);
       expect((await choose(BRANCH, journalOf('write'))).error?.statusCode).to.equal(400);
       expect((await choose(BRANCH, journalOf('read'))).status).to.equal(200);
       // Unreadable on the side that would go, then on the side that would stay.
-      expect((await choose(BRANCH)).error?.statusCode).to.equal(409);
+      expect((await choose(BRANCH, unreadable)).error?.statusCode).to.equal(409);
       rowsAre({ [BRANCH]: [answer({ parts: ACTED })], [PARENT]: [answer({ runId: 'run-1' })] });
-      expect((await choose('primary')).error?.statusCode).to.equal(409);
+      expect((await choose('primary', unreadable)).error?.statusCode).to.equal(409);
+      // An answer of the chat loop names a run the harness never had: its own steps decide.
+      rowsAre({ [PARENT]: [answer({ runId: 'loop-run' })], [BRANCH]: [answer({ runId: 'loop-run' })] });
+      expect((await choose('primary', unreadable)).status).to.equal(200);
     });
   });
 

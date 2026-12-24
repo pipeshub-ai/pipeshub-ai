@@ -1,5 +1,6 @@
 /** Which answers are not generated again: those whose run started an action, as its journal says (`refuseRepeatedAction`). */
 import { expect } from 'chai';
+import { DeadlockDetected, SerializationFailure } from '../../../src/libs/db/errors';
 import { BadRequestError, ConflictError } from '../../../src/libs/errors/http.errors';
 import {
   type ActionJournal,
@@ -43,9 +44,11 @@ const intent = (journal: ActivityJournal, data: Record<string, unknown>, invocat
   return journal;
 };
 
+/** The harness ran `RUN`; its journal and its children's hold these events, or none. */
 const over = (...journals: ActivityJournal[]): ActionJournal<unknown> => {
   const all: JournalEvent[] = journals.flatMap((journal) => journal.events);
   return {
+    hasRun: async (orgId, runId) => orgId === ORG && runId === RUN,
     readRun: async (orgId, runId, after, limit, options) =>
       all
         .filter((e) => e.orgId === orgId && e.runId === runId && e.seq > after)
@@ -228,14 +231,41 @@ describe('an answer that carried out an action is not generated again', () => {
     await cannotTell(over());
     await cannotTell(over(new ActivityJournal(RUN).turn(1, [])));
     await cannotTell(undefined);
-    await cannotTell({
-      readRun: async () => {
-        throw new Error('sealed');
-      },
-    });
+    const sealed = async (): Promise<never> => {
+      throw new Error('sealed');
+    };
+    await cannotTell({ ...over(run()), readRun: sealed });
+    await cannotTell({ ...over(run()), hasRun: sealed });
+    await cannotTell({ hasRun: over().hasRun });
   });
 
-  it("another organisation's journal is not read as this one's", () => cannotTell(over(run()), { runId: RUN }, 'org-other'));
+  // Another organisation is never told of the run: to it the id is one that nobody ran, so its own answer decides.
+  it("another organisation's run is not this one's", async () => {
+    const acted = over(intent(run(), { effect: 'write', sink: OUT }));
+    expect(await verdict(acted, { runId: RUN }, 'org-other')).to.equal('again');
+    await refuses(acted, { runId: RUN, parts: [{ type: 'tool_call', approved: true }] as never }, 'org-other');
+  });
+
+  it("an answer of the chat loop goes by its own steps, though it names the loop's run, harness set up or not", async () => {
+    const ran = over(run());
+    for (const journal of [ran, { hasRun: ran.hasRun }]) {
+      expect(await verdict(journal, { runId: 'loop-run', parts: [{ type: 'tool_call' }] as never })).to.equal('again');
+      await refuses(journal, { runId: 'loop-run', parts: [{ type: 'tool_call', approved: true }] as never });
+    }
+  });
+
+  it("an error the store's own transaction is run again for passes as it is", async () => {
+    const labelled = Object.assign(new Error('write conflict'), {
+      hasErrorLabel: (label: string) => label === 'TransientTransactionError',
+    });
+    for (const error of [new SerializationFailure(new Error('40001')), new DeadlockDetected(new Error('40P01')), labelled]) {
+      const fails = async (): Promise<never> => {
+        throw error;
+      };
+      expect(await verdict({ ...over(run()), readRun: fails })).to.equal(error);
+      expect(await verdict({ ...over(run()), hasRun: fails })).to.equal(error);
+    }
+  });
 
   it('an answer of no run goes by its own steps', async () => {
     const parts = [{ type: 'sub_agent', parts: [{ type: 'tool_call', approved: true }] }] as never;

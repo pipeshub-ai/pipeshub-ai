@@ -15091,7 +15091,9 @@ components:
             The edited question to answer in place of the stored one. Only the
             last question of a conversation can be edited, and not one whose
             answer ran an action or that is itself a tool-approval or question-card
-            answer. A turn that went through an answered question card can be
+            answer. An answer saved before actions were marked on it may not say
+            that it ran one, so its question may still be edited: do not rely on
+            this refusal alone to keep an action from running again. A turn that went through an answered question card can be
             edited: the question is rewritten and the whole turn, including its
             card and the card's answers, is replaced by the new answer. A card
             turn that spans more than 50 saved rows cannot be edited; the

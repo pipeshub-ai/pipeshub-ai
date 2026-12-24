@@ -238,12 +238,20 @@ function normalizeValue(value: unknown, ids: Map<string, string>, key?: string):
   }
   if (Array.isArray(value)) return value.map((item) => normalizeValue(item, ids))
   if (value !== null && typeof value === 'object') {
-    const fields = Object.entries(value as Record<string, unknown>)
-    // A second additive difference: a durable call that acted says so (`approved`); the goldens' loop marked none.
-    const compared = 'toolCallId' in value ? fields.filter(([k]) => k !== 'approved') : fields
-    return Object.fromEntries(compared.map(([k, v]) => [k, normalizeValue(v, ids, k)]))
+    return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, normalizeValue(v, ids, k)]))
   }
   return value
+}
+
+/**
+ * Durable frames as the legacy goldens could say them: a durable call that acted is marked (`approved`), the goldens'
+ * loop marked none. Only for a comparison with a golden; two durable streams are compared with the mark.
+ */
+export function withoutActionMarks<T>(value: T): T {
+  if (Array.isArray(value)) return value.map(withoutActionMarks) as T
+  if (value === null || typeof value !== 'object') return value
+  const fields = Object.entries(value).filter(([k]) => !(k === 'approved' && 'toolCallId' in value))
+  return Object.fromEntries(fields.map(([k, v]) => [k, withoutActionMarks(v)])) as T
 }
 
 const isAnswerDelta = (frame: AguiFrame): boolean =>

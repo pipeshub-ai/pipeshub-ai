@@ -165,6 +165,7 @@ import {
   decodeDoc,
   docParam,
   jobsUnitAcrossOrgs,
+  orgUnit,
   rowRegion,
   type PgKernelTx,
 } from '../pg-documents/pg';
@@ -2437,6 +2438,21 @@ export class PgExecutionStore
       'A durable command identifier is already in use',
     );
   }
+}
+
+/** Whether the org has this run: in `tx`, else as committed. */
+export async function pgRunExists(
+  orgId: string,
+  runId: string,
+  tx?: Tx,
+): Promise<boolean> {
+  return orgUnit(tx, orgId, { write: false }, async (k) => {
+    const { rows } = await k.query(
+      `/* pipeshub:harness.runs_exists */ SELECT 1 FROM harness.runs WHERE org_id = $1 AND run_id = $2`,
+      [orgId, runId],
+    );
+    return rows.length > 0;
+  });
 }
 
 /** The ids of every run of one conversation. */

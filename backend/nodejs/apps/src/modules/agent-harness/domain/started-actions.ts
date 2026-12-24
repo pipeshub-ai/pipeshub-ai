@@ -1,11 +1,18 @@
-import type { IMessagePart } from '../../enterprise_search/types/conversation.interfaces';
 import type { JournalEvent } from './journal';
+
+/** A step of a stored answer, as far as it tells of an action. */
+export interface StoredStep {
+  type: string;
+  /** A call that acted (`IMessagePart.approved`). */
+  approved?: boolean;
+  parts?: StoredStep[];
+}
 
 /** The answer to be generated again, as it is stored. */
 export interface StoredAnswer {
-  /** The run that wrote it; today's loop names none. */
+  /** The run that wrote it: the harness's, or the chat loop's own, which has no journal. */
   runId?: string | null;
-  parts?: IMessagePart[] | null;
+  parts?: StoredStep[] | null;
 }
 
 /** Node's fact in a run's journal that an approval made a schedule. */

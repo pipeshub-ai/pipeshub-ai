@@ -13,10 +13,13 @@ import { settle } from './chat-test-harness'
 
 const ACTED = 'run-acted'
 const READ = 'run-read'
+/** A run of the harness whose journal is gone. */
+const ERASED = 'run-erased'
 const CARD_ANSWERS = 'User selections:\n1. "What do you enjoy?" → Pop'
 
 /** The journal of two runs of this chat's organisation: one created an issue, one only read. */
 const journal: ActionJournal<unknown> = {
+  hasRun: async (orgId, runId) => orgId === String(ORG) && [ACTED, READ, ERASED].includes(runId),
   readRun: async (orgId, runId, afterSeq) => {
     if (orgId !== String(ORG) || afterSeq > 0 || (runId !== ACTED && runId !== READ)) return []
     const effect = runId === ACTED ? 'write' : 'read'
@@ -36,7 +39,7 @@ const flow = (options: { bot: Row; card?: Row; body?: Row; bound?: boolean }): F
     behindGuard(
       realGuards(),
       'regenerate',
-      c.regenerateAnswers(appConfig, turnDeps(options.bound === false ? {} : { runJournal: () => journal as never })) as StreamHandler,
+      c.regenerateAnswers(appConfig, turnDeps({ runJournal: () => (options.bound === false ? { hasRun: journal.hasRun } : journal) as never })) as StreamHandler,
     ) as StreamHandler,
   prepare: (store) => {
     const session = store.addSession({ orgId: ORG, userId: OWNER, initiator: OWNER, title: 'Issues', sessionType: 'chat' })
@@ -123,10 +126,26 @@ describe('es_controller: an answer a run wrote, generated again', () => {
   })
 
   it('is refused when the journal is not there or was never bound', async () => {
-    await refused({ bot: { runId: 'run-unknown' } }, UNKNOWN)
+    await refused({ bot: { runId: ERASED } }, UNKNOWN)
     sinon.restore()
     await refused({ bot: { runId: READ }, bound: false }, UNKNOWN)
   })
+
+  // The chat loop's answers name a run as well: the id the client sent, which no harness run has.
+  for (const [what, bot] of [
+    ['a plain answer', {}],
+    ['an answer that searched', { parts: [{ type: 'tool_call', toolCallId: 'c1', toolName: 'search_internal_knowledge', status: 'completed' }] }],
+    ['a stopped answer', { status: 'stopped' }],
+  ] as [string, Row][]) {
+    for (const bound of [false, true]) {
+      it(`goes ahead for ${what} of the chat loop, harness ${bound ? 'on' : 'off'}: Try again and Edit`, async () => {
+        const answer = { ...bot, runId: '6f0f6b0e-7a53-4b0e-9a55-0c6a3f0f1d11' }
+        await askedAgain({ bot: answer, bound })
+        sinon.restore()
+        await askedAgain({ bot: answer, bound, body: { query: 'Create another issue' } })
+      })
+    }
+  }
 
   it('goes ahead when the run only read, and for an answer of no run', async () => {
     await askedAgain({ bot: { runId: READ } })

@@ -1,8 +1,8 @@
+import { isRetryable } from '../../../libs/db/errors';
 import {
   BadRequestError,
   ConflictError,
 } from '../../../libs/errors/http.errors';
-import type { IMessagePart } from '../../enterprise_search/types/conversation.interfaces';
 import type { JournalEvent } from '../domain/journal';
 import {
   actionsIn,
@@ -12,17 +12,35 @@ import {
   sentToSite,
   STARTED_ACTION_EVENTS,
   type StoredAnswer,
+  type StoredStep,
 } from '../domain/started-actions';
 import { spawnedChildren } from '../domain/turn-labels';
 import type { JournalStore } from '../ports/journal-store';
 
 const PAGE = 500;
 
-export type ActionJournal<Tx> = Pick<JournalStore<Tx>, 'readRun'>;
+/** What is asked about the run an answer names. */
+export interface ActionJournal<Tx> {
+  /**
+   * Whether the harness ran `runId` in this organisation. Only its own answers have such a run: every answer of the
+   * chat loop names one too, the client's id or the AI backend's. The run's record is written with its admission and
+   * stays when the session's journal is erased.
+   */
+  hasRun(orgId: string, runId: string, tx?: Tx): Promise<boolean>;
+  /** Absent: the harness is not set up here, so what one of its runs did cannot be read. */
+  readRun?: JournalStore<Tx>['readRun'];
+}
+
+/** The store's own transaction is run again for these: an answer in their place would end it instead. */
+const runsAgain = (error: unknown): boolean =>
+  isRetryable(error) ||
+  (
+    error as { hasErrorLabel?: (label: string) => boolean } | null | undefined
+  )?.hasErrorLabel?.('TransientTransactionError') === true;
 
 /** Whether a reply's transcript holds a tool call a person approved (`IMessagePart.approved`). */
 export function ranApprovedCall(
-  parts: IMessagePart[] | undefined | null,
+  parts: StoredStep[] | undefined | null,
 ): boolean {
   return (parts ?? []).some(
     (part) =>
@@ -33,7 +51,7 @@ export function ranApprovedCall(
 
 /** Whether `runId`, or a run it handed work to, started an action. Throws when a journal cannot be read. */
 async function runStartedAction<Tx>(
-  journal: ActionJournal<Tx>,
+  readRun: JournalStore<Tx>['readRun'],
   orgId: string,
   runId: string,
   tx: Tx | undefined,
@@ -45,7 +63,7 @@ async function runStartedAction<Tx>(
     const events: JournalEvent[] = [];
     for (;;) {
       const after = events.at(-1)?.seq ?? 0;
-      const page = await journal.readRun(orgId, run, after, PAGE, {
+      const page = await readRun(orgId, run, after, PAGE, {
         types,
         tx,
       });
@@ -82,8 +100,8 @@ async function runStartedAction<Tx>(
 /**
  * Refuses to generate an answer again that already carried out an action: the new run could carry it out a second time,
  * and the answer that tells of the first would be gone. Both ways in ask here before they touch the stored answer. By
- * the answer's own steps, and for a run's answer by the run's journal, which also speaks for answers stored before
- * their steps said it. A journal that cannot be read refuses too.
+ * the answer's own steps, and for an answer the harness wrote by its run's journal, which also speaks for answers
+ * stored before their steps said it. A journal of such a run that is erased, gone or cannot be read refuses too.
  */
 export async function refuseRepeatedAction<Tx>(
   journal: ActionJournal<Tx> | undefined,
@@ -95,9 +113,14 @@ export async function refuseRepeatedAction<Tx>(
   const runId = answer.runId ?? '';
   if (!repeats && runId !== '') {
     try {
-      if (journal === undefined) throw new Error('No journal is bound');
-      repeats = await runStartedAction(journal, orgId, runId, tx);
+      if (journal === undefined) throw new Error('No run can be asked for');
+      if (await journal.hasRun(orgId, runId, tx)) {
+        if (journal.readRun === undefined)
+          throw new Error('No journal is bound');
+        repeats = await runStartedAction(journal.readRun, orgId, runId, tx);
+      }
     } catch (cause) {
+      if (runsAgain(cause)) throw cause;
       // A 4xx keeps its words on both ways in. The journal may never come back, so they also name the other way.
       throw Object.assign(
         new ConflictError(

@@ -66,8 +66,10 @@ import { ApproverDirectory } from './ports/approver-directory';
 import { RunWakeup } from './ports/run-wakeup';
 import { noRunReady, RunReadyNotifier } from './ports/run-ready';
 import { RunAdmissionService } from './application/run-admission-service';
+import type { ActionJournal } from './application/started-actions';
 import { RunSweeper } from './application/run-sweeper';
 import { createRunAdmissionStore } from '../../libs/repositories/agent-harness/run-admission-store';
+import { harnessRunExists } from '../../libs/repositories/agent-harness/execution';
 import { createDispatchOutbox } from '../../libs/repositories/agent-harness/dispatch-outbox';
 import { createLeaderLease } from '../../libs/repositories/agent-harness/leader-lease';
 import { createPendingReaps } from '../../libs/repositories/agent-harness/pending-reaps';
@@ -1652,13 +1654,15 @@ export function agentErasureQueue(
     : null;
 }
 
-/** The journal the conversation module asks what the run behind an answer did; absent: the harness was never bound. */
-export function runJournal(
-  container: Container,
-): Pick<JournalStore<StoreSession>, 'readRun'> | undefined {
-  return container.isBound(AGENT_HARNESS_DATA_KEYS)
+/** What the conversation module asks about the run an answer names; without its journal where the harness was never bound. */
+export function runJournal(container: Container): ActionJournal<StoreSession> {
+  const journal = container.isBound(AGENT_HARNESS_DATA_KEYS)
     ? container.get<HarnessJournal>(AGENT_HARNESS_DATA_KEYS).store
     : undefined;
+  return {
+    hasRun: harnessRunExists,
+    ...(journal && { readRun: (...read) => journal.readRun(...read) }),
+  };
 }
 
 /** G-15: where the conversation module's feedback routes link a rating to its run; absent: not linked. */

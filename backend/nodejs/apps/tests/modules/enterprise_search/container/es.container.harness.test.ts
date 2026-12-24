@@ -125,6 +125,7 @@ describe('EnterpriseSearchAgentContainer with the agent harness', () => {
     const container = await EnterpriseSearchAgentContainer.initialize(cmConfig, appConfig);
     const deps = container.get<ConversationTurnDeps>(CONVERSATION_TYPES.ConversationTurnDeps);
     expect(deps.runJournal?.()?.readRun).to.be.a('function');
+    expect(deps.runJournal?.()?.hasRun).to.be.a('function');
   });
 
   it("hands the harness adapters that read the app config when used, so a refreshed config reaches them", async () => {

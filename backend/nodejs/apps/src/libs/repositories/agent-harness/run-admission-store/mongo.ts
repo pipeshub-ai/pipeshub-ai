@@ -108,6 +108,7 @@ import {
 } from '../../../../modules/agent-harness/ports/conversation-writer';
 import type { StoredAnswer } from '../../../../modules/agent-harness/domain/started-actions';
 import { refuseRepeatedAction } from '../../../../modules/agent-harness/application/started-actions';
+import { runExists } from '../execution/mongo';
 import { HistorySource } from '../../../../modules/agent-harness/ports/history-source';
 import { JournalEventInput } from '../../../../modules/agent-harness/domain/journal';
 import {
@@ -442,8 +443,11 @@ export class MongoRunAdmissionStore
             : {}),
         };
         if (command.regenerate !== undefined && replaced !== null) {
-          await refuseRepeatedAction(
-            this.journal,
+          await refuseRepeatedAction<Tx>(
+            {
+              hasRun: runExists,
+              readRun: (...read) => this.journal.readRun(...read),
+            },
             command.orgId,
             replaced,
             mongoTx(mongoSession),

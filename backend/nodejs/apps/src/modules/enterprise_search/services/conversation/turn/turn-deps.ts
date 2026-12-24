@@ -12,8 +12,8 @@ export interface ConversationTurnDeps {
   /** Resolves the caller's teams for a project check; without it team membership grants no project access. */
   readonly appConfig?: AppConfig;
   /**
-   * The journal of the runs that wrote a chat's answers, whether or not new turns start such runs now. Without it an
-   * answer a run wrote is not generated again (`refuseRepeatedAction`).
+   * The runs that wrote a chat's answers, whether or not new turns start such runs now. Without it an answer that
+   * names a run is not generated again (`refuseRepeatedAction`).
    */
   readonly runJournal?: () => ActionJournal<Tx> | undefined;
   /** Who may run an agent; absent: the query service decides, as it does for the run itself. */

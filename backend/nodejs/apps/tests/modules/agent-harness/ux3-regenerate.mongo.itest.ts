@@ -20,6 +20,10 @@ import { connectHarnessMongo, disconnectHarnessMongo, mongoBackend, resetHarness
 import { HARNESS_ENABLED } from './support/rollout';
 import { workerEvent } from './support/journal-fixtures';
 import { describeRegenerateActionContract } from './support/regenerate-action-contract';
+import { ChatSessionMessage } from '../../../src/modules/enterprise_search/schema/chat.session.message.schema';
+import { runExists } from '../../../src/libs/repositories/agent-harness/execution/mongo';
+import { MongoSessionStoreEraser } from '../../../src/libs/repositories/agent-harness/session-store-eraser/mongo';
+import { testCipher, testRunKeys } from './support/data-protection';
 import { SessionEventModel } from '../../../src/libs/repositories/agent-harness/journal/schema/journal.schema';
 
 const V2 = { ...HARNESS_ENABLED, harnessMajor: 2 as const };
@@ -46,6 +50,14 @@ describe('UX3 durable regenerate on a MongoDB replica set', function () {
     dropJournal: async (orgId, runId) => {
       await SessionEventModel.deleteMany({ orgId, runId });
     },
+    eraseJournal: async (orgId, sessionId, runId) => {
+      await new MongoSessionStoreEraser(testCipher(), testRunKeys()).tombstoneJournal(orgId, sessionId, [runId]);
+    },
+    renameRun: async (orgId, _sessionId, rowId, runId) => {
+      const { modifiedCount } = await ChatSessionMessage.updateOne({ _id: rowId, orgId }, { $set: { runId } });
+      expect(modifiedCount).to.equal(1);
+    },
+    hasRun: (orgId, runId) => runExists(orgId, runId),
   }));
 
   const harness = (): ContractHarness => {
