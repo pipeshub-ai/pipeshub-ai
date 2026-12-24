@@ -11,6 +11,7 @@ planted bypasses. Each of them is a negative control below.
 
 from __future__ import annotations
 
+import functools
 import json
 from pathlib import Path
 
@@ -38,6 +39,20 @@ def baseline() -> dict[str, list[str]]:
             for where, names in json.loads(path.read_text()).items():
                 merged.setdefault(where, set()).update(names)
     return {where: sorted(names) for where, names in merged.items()}
+
+
+_scan_the_closure = scan_closure
+
+
+@functools.cache
+def _real_scan() -> tuple[Reference, ...]:
+    """The scan of the real closure takes seconds, and no test here changes the tree it reads: it runs once."""
+    return tuple(_scan_the_closure())
+
+
+@pytest.fixture(autouse=True)
+def _scan_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(f"{__name__}.scan_closure", lambda: list(_real_scan()))
 
 
 def _allowed(ref: Reference, scopes: set[str], site_modules: set[str]) -> bool:
@@ -105,10 +120,9 @@ def test_a_planted_bypass_is_found(label: str) -> None:
 
 def test_a_planted_bypass_in_a_closure_module_fails_the_registry_check(monkeypatch: pytest.MonkeyPatch) -> None:
     """The planted reference sits in a module of the closure that is on no baseline, so it is outside the registry."""
-    real = scan_closure
     planted = references(PLANTED["module alias"], "app.utils.converters.docling_doc_to_blocks")
 
-    monkeypatch.setattr(f"{__name__}.scan_closure", lambda: [*real(), *planted])
+    monkeypatch.setattr(f"{__name__}.scan_closure", lambda: [*_real_scan(), *planted])
     assert "app.utils.converters.docling_doc_to_blocks:f" in outside_registry()
     assert "app.utils.converters.docling_doc_to_blocks:f" not in baseline()
 
@@ -125,14 +139,13 @@ def test_a_use_of_an_aliased_paid_name_inside_a_site_module_is_that_functions_re
     """A site module may import paid names at module level (its sites call them). An alias of one (``as g``, or ``g =``)
     used in a function outside the registry is that function's reference, and fails the registry check."""
     module = "app.utils.table_enrichment"
-    real = scan_closure
     for source in (
         "from app.services.llm_gateway.gateway import get_llm_gateway as g\ndef not_a_site():\n    return g()\n",
         "from app.services.llm_gateway.gateway import get_llm_gateway\ng = get_llm_gateway\ndef not_a_site():\n    return g()\n",
     ):
         planted = references(source, module)
         assert Reference(module, "not_a_site", "get_llm_gateway") in planted, source
-        monkeypatch.setattr(f"{__name__}.scan_closure", lambda planted=planted: [*real(), *planted])
+        monkeypatch.setattr(f"{__name__}.scan_closure", lambda planted=planted: [*_real_scan(), *planted])
         assert f"{module}:not_a_site" in outside_registry(), source
 
 
@@ -163,17 +176,15 @@ def test_a_module_level_call_in_a_site_module_fails_the_registry_check(source: s
     """The site module's import of a paid name is exempt; a module-level call of it is not, though it is scoped to
     ``<module>`` like the import."""
     module = "app.utils.table_enrichment"
-    real = scan_closure
     planted = references(source, module)
     assert any(not ref.is_import and ref.scope == MODULE_LEVEL for ref in planted), source
-    monkeypatch.setattr(f"{__name__}.scan_closure", lambda: [*real(), *planted])
+    monkeypatch.setattr(f"{__name__}.scan_closure", lambda: [*_real_scan(), *planted])
     assert f"{module}:{MODULE_LEVEL}" in outside_registry(), source
 
 
 def test_a_site_modules_import_of_a_paid_name_stays_exempt(monkeypatch: pytest.MonkeyPatch) -> None:
     module = "app.utils.table_enrichment"
-    real = scan_closure
     planted = references("from app.services.llm_gateway.gateway import get_llm_gateway\n", module)
     assert planted and all(ref.is_import for ref in planted)
-    monkeypatch.setattr(f"{__name__}.scan_closure", lambda: [*real(), *planted])
+    monkeypatch.setattr(f"{__name__}.scan_closure", lambda: [*_real_scan(), *planted])
     assert f"{module}:{MODULE_LEVEL}" not in outside_registry()
