@@ -33,6 +33,7 @@ export interface IProjectDocument
   pinnedBy?: Types.ObjectId[];
   archivedBy?: Types.ObjectId;
   deletedBy?: Types.ObjectId;
+  aclVersion?: number;
 }
 
 /**
