@@ -141,6 +141,18 @@ class RankedIndex:
         return out[:limit]
 
 
+def stored_content() -> MagicMock:
+    """The content storage at its interface: one passage for each virtual record id, the same in every world."""
+    async def read(virtual_record_id: str, org_id: str, **_kw: Any) -> dict[str, Any]:  # noqa: ANN401
+        return {"virtual_record_id": virtual_record_id, "org_id": org_id,
+                "block_containers": {"blocks": [{"index": 0, "type": "text", "format": "txt", "data": f"passage of {virtual_record_id}"}],
+                                     "block_groups": []}}
+
+    blob = MagicMock()
+    blob.get_record_from_storage = AsyncMock(side_effect=read)
+    return blob
+
+
 def retrieval_for(store: Store, w: World, *, publications_on: bool = False,
                   excluded_apps: frozenset[str] = frozenset(),
                   excluded_for: dict[str, frozenset[str]] | None = None) -> tuple[RetrievalService, RankedIndex]:
@@ -151,7 +163,7 @@ def retrieval_for(store: Store, w: World, *, publications_on: bool = False,
     config = MagicMock()
     config.get_config = AsyncMock(return_value={})
     index = RankedIndex(w, store)
-    retrieval = RetrievalService(LOG, config, registry, index, store.provider, MagicMock())
+    retrieval = RetrievalService(LOG, config, registry, index, store.provider, stored_content())
     retrieval.publications = Publications(store, w, {}, on=publications_on)
     retrieval._execute_parallel_searches = index.search  # type: ignore[method-assign]
     if excluded_for is None:
@@ -164,7 +176,9 @@ def retrieval_for(store: Store, w: World, *, publications_on: bool = False,
 
 
 def summary(response: dict[str, Any]) -> dict[str, Any]:
-    """Everything the reader sees: hits in order, their records, the counts, status, message and notes."""
+    """Everything the reader sees: hits in order, their records, the counts, status, message and notes. A search that
+    failed is no answer: two worlds that both fail do not answer the same."""
+    assert response.get("status") != Status.ERROR.value, response
     results = [r for r in response.get("searchResults") or [] if isinstance(r, dict)]
     return {
         "status": response.get("status"),

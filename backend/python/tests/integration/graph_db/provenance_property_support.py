@@ -57,6 +57,11 @@ async def search(store: Store, w: World, flt: dict[str, Any], *, limit: int = 4)
     return {"summary": rp.summary(response), "provenance": provenance(response)}
 
 
+def _found(answer: dict[str, Any]) -> bool:
+    """The search answered 200 with a hit."""
+    return answer["summary"]["status_code"] == 200 and answer["summary"]["count"] > 0
+
+
 async def check_generated_worlds_show_the_same_provenance(store: Store, seeds: range) -> None:
     shown = 0
     for seed in seeds:
@@ -69,6 +74,7 @@ async def check_generated_worlds_show_the_same_provenance(store: Store, seeds: r
             await store.clear(one)
         for key, got in answers[0].items():
             assert got == answers[1][key], f"seed {seed} filter {rp.GENERATED_FILTERS[key]}: {got} != {answers[1][key]}"
+        assert any(_found(got) for got in answers[0].values()), f"seed {seed}: no search found anything"
         shown += sum(1 for got in answers[0].values() for row in got["provenance"] if row["author"])
     # The control: the property is not met by showing no people at all.
     assert shown > 0, "no hit showed an Author"
@@ -84,7 +90,7 @@ async def check_shared_vrid_shows_the_readable_copys_people(store: Store) -> Non
         await store.clear(rp.shared_world())
         await store.load(w)
         answers.append(await search(store, w, flt))
-    assert answers[0]["summary"]["hits"] == [rp.SHARED], answers[0]["summary"]
+    assert _found(answers[0]) and answers[0]["summary"]["hits"] == [rp.SHARED], answers[0]["summary"]
     [hit] = answers[0]["provenance"]
     assert hit["vrid"] == rp.SHARED
     assert hit["author"] == {"name": f"Name of {rp.SAM_HERE}", "isCurrentUser": False}, hit
@@ -215,7 +221,7 @@ def _trails(provenance_rows: list[dict[str, Any]]) -> list[list[str]]:
 async def check_hierarchy_worlds_show_the_same_trails(store: Store, seeds: range) -> None:
     """Mei's search: every hit's provenance, the folder trail above all, is the one of the world without the nodes she
     cannot read, and no trail names one of them."""
-    folders_shown = 0
+    folders_shown = found = 0
     for seed in seeds:
         w, hidden = hierarchy_world(seed)
         gone = hidden[rp.MEI]
@@ -226,10 +232,12 @@ async def check_hierarchy_worlds_show_the_same_trails(store: Store, seeds: range
             answers.append(await search(store, one, {"people": []}))
             await store.clear(one)
         assert answers[0] == answers[1], f"seed {seed}: {answers[0]} != {answers[1]}"
+        found += _found(answers[0])
         leaked = _hidden_names(w, gone, rp.MEI) & {n for t in _trails(answers[0]["provenance"]) for n in t}
         assert not leaked, f"seed {seed}: {leaked} in {answers[0]['provenance']}"
         folders_shown += sum(1 for t in _trails(answers[0]["provenance"]) if any(n.startswith("Folder") for n in t))
     # The control: the property is not met by showing no folders at all.
+    assert found > 0, "no search found anything"
     assert folders_shown > 0, "no trail showed a folder"
 
 
@@ -346,6 +354,7 @@ async def check_cut_off_trail_starts_at_the_app(store: Store, case: str) -> None
         await store.clear(w)
         await store.load(named(one))
         found = await search(store, one, {"people": []})
+        assert _found(found), (case, found["summary"])
         chat = await records_access(store, one, rp.MEI, "none")
         await store.clear(one)
         got.append((found["provenance"], chat["provenance"].get(s, {}).get("location")))
