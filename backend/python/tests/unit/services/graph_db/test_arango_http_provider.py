@@ -637,6 +637,7 @@ class TestDeleteEdgesBySourceKeys:
         assert removed == 2
 
 
+@pytest.mark.usefixtures("arango_grant_locks_off")
 class TestCreateEdgesIfAbsent:
     """Create-only: an edge that is already there is left as it is."""
 
@@ -2978,6 +2979,7 @@ class TestOrganizationExists:
 
 class TestGetFailedRecordsByOrg:
     pass
+@pytest.mark.usefixtures("arango_grant_locks_off")
 class TestUpdateEdge:
     @pytest.mark.asyncio
     @pytest.mark.asyncio
@@ -4152,6 +4154,7 @@ class TestGetUserKbPermission:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("arango_grant_locks_off")
 class TestRemoveUserAccessToRecord:
     @pytest.mark.asyncio
     async def test_record_not_found(self, connected_provider):
@@ -9612,6 +9615,7 @@ class TestGetAppRoleByExternalIdProvider2:
         assert result is None
 
 
+@pytest.mark.usefixtures("arango_grant_locks_off")
 class TestRemoveUserAccessToRecordProvider:
     @pytest.mark.asyncio
     @pytest.mark.asyncio
@@ -10105,15 +10109,14 @@ class TestRemoveKbPermission:
             assert result is True  # another request removed it first
 
     @pytest.mark.asyncio
-    async def test_exception_returns_false(self, connected_provider):
+    async def test_exception_raises(self, connected_provider):
         with patch.object(
             connected_provider, "execute_query",
             new_callable=AsyncMock, side_effect=Exception("fail")
         ):
-            result = await connected_provider.remove_kb_permission(
-                "kb1", ["u1"], []
-            )
-            assert result is False
+            # The grant lock's own transaction ends with the error, so a conflict begins again.
+            with pytest.raises(Exception, match="fail"):
+                await connected_provider.remove_kb_permission("kb1", ["u1"], [])
 
 
 # ---------------------------------------------------------------------------
@@ -10169,6 +10172,7 @@ class TestGetKbPermissions:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("arango_grant_locks_off")
 class TestUpdateKbPermission:
     @pytest.mark.asyncio
     @pytest.mark.asyncio
@@ -10201,7 +10205,8 @@ class TestUpdateKbPermission:
         )
         assert result["success"] is True
         query, = connected_provider.http_client.execute_aql.await_args.args[:1]
-        bind = connected_provider.http_client.execute_aql.await_args.kwargs["bind_vars"]
+        call = connected_provider.http_client.execute_aql.await_args
+        bind = call.kwargs.get("bind_vars") or call.args[1]
         assert "requester" not in query and "requester_id" not in bind
 
     @pytest.mark.asyncio
@@ -11955,8 +11960,8 @@ class TestRemoveKbPermissionExtended:
     @pytest.mark.asyncio
     async def test_exception(self, connected_provider):
         connected_provider.execute_query = AsyncMock(side_effect=Exception("fail"))
-        result = await connected_provider.remove_kb_permission("kb1", ["u1"], [])
-        assert result is False
+        with pytest.raises(Exception, match="fail"):
+            await connected_provider.remove_kb_permission("kb1", ["u1"], [])
 
 
 # ---------------------------------------------------------------------------
@@ -11994,6 +11999,7 @@ class TestGetKbPermissionsExtended:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("arango_grant_locks_off")
 class TestUpdateKbPermissionExtended:
     @pytest.mark.asyncio
     async def test_success(self, connected_provider):
@@ -19364,6 +19370,7 @@ class TestGetConnectorStatsKB:
         assert set(bind_vars) == {"app_handle", "folder_mime_types", "reasoned_statuses", "@belongs_to"}
 
 
+@pytest.mark.usefixtures("arango_grant_locks_off")
 class TestArangoPersonMigrationAndReaper:
     """Arango twins of the Phase 5/6 invariants. Asserted against the same rules as the
     Neo4j side so the two backends cannot drift apart."""

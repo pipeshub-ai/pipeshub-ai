@@ -56,9 +56,9 @@ def test_r23_pg_1_the_app_gets_the_settings_node_reads_through_pgbouncer_with_li
     env = _env(_compose(E2E / "docker-compose.pg.yml")["services"]["pipeshub-ai"])
     assert env["DOC_STORE"] == "postgres"
     assert env["PG_POOLER"] == "pgbouncer_txn"
-    assert re.fullmatch(r"postgresql://pipeshub_node_login:\$\{PG_NODE_PASSWORD\}@pgbouncer:6432/\$\{PG_DATABASE\}",
+    assert re.fullmatch(r"postgresql://pipeshub_node_login:\$\{PG_NODE_PASSWORD\}@pgbouncer:6432/\$\{PG_DATABASE\}\?sslmode=disable",
                         env["PG_NODE_URL"])
-    assert re.fullmatch(r"postgresql://pipeshub_jobs:\$\{PG_JOBS_PASSWORD\}@pgbouncer:6432/\$\{PG_DATABASE\}",
+    assert re.fullmatch(r"postgresql://pipeshub_jobs:\$\{PG_JOBS_PASSWORD\}@pgbouncer:6432/\$\{PG_DATABASE\}\?sslmode=disable",
                         env["PG_JOBS_URL"])
     # LISTEN needs a session: it bypasses the transaction pooler.
     assert "@postgres:5432/" in env["PG_LISTEN_URL"]
