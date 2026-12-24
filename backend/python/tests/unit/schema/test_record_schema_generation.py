@@ -71,6 +71,7 @@ PINNED = {
 RECORD_GROUPS_PINNED = {
     1: "dc77da539f5b1945ade1c17b978919b1eea54a4ad46b0a210670978ef85114d6",  # + repoKey
     2: "dca9132d25e5109d8e5297f64fc30ce5080db23ce356888bd04205be58e6b77d",  # + BOX PERSONAL connectorName
+    3: "b8b8121def2dddc0fc7c66e1a0311299e9c96cedd46e7e90ae7283f0df6b87a9",  # + hideWeburl
 }
 # Change app_schema's rule -> bump APP_SCHEMA_GENERATION, then pin the new hash here.
 APPS_PINNED = {
