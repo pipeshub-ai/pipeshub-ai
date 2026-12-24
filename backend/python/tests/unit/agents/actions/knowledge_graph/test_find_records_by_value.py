@@ -27,7 +27,7 @@ from tests.support.record_access import InMemoryRecordAccess
 from tests.unit.agents.actions.knowledge_graph.policy_fakes import full_mode
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
     from app.modules.named_entities.graph_ops import NamedEntityQuery
 
@@ -62,11 +62,15 @@ class _Readable(InMemoryRecordAccess):
     """The shared fake, keeping each batch of ids it was asked to filter (what a test asserts of the walk)."""
 
     batches: list[list[str]] = field(default_factory=list[list[str]])
+    #: called once per batch before it is answered (a test that charges each check time on a fake clock)
+    on_batch: Callable[[], None] | None = None
 
     async def filter_accessible_record_ids(
         self, record_ids: list[str], user_id: str, org_id: str, *, transaction: str | None = None,
     ) -> set[str]:
         self.batches.append(list(record_ids))
+        if self.on_batch is not None:
+            self.on_batch()
         return await super().filter_accessible_record_ids(record_ids, user_id, org_id, transaction=transaction)
 
 
