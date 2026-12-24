@@ -1,0 +1,41 @@
+"""The ArangoDB reader's mapping, without a store: every collection the provider creates is copied, and any other stops the copy."""
+from __future__ import annotations
+
+from unittest.mock import AsyncMock
+
+import pytest
+
+from app.config.constants.arangodb import CollectionNames
+from app.edition import extra_node_collections
+from app.migrations.graph_to_pg.model import EDGE, NODE
+from app.migrations.graph_to_pg.ports import Stream, UnknownShape
+from app.migrations.graph_to_pg.readers import arango
+from app.services.graph_db.arango.arango_http_provider import ADDED_EDGE_COLLECTIONS
+
+
+def _created() -> set[str]:
+    """What ``ArangoHTTPProvider.ensure_schema`` creates."""
+    return {*(c.value for c in CollectionNames), *extra_node_collections(), *ADDED_EDGE_COLLECTIONS}
+
+
+def test_every_collection_the_provider_creates_has_a_mapping() -> None:
+    assert sorted(_created() - arango._NODES - arango._EDGES) == []
+    assert not arango._NODES & arango._EDGES
+
+
+async def test_the_streams_are_every_known_collection_and_an_unknown_one_stops_the_copy() -> None:
+    client = AsyncMock()
+    client.execute_aql.return_value = ["records", "permission"]
+    streams = await arango.ArangoReader(client).streams()
+    assert [(s.kind, s.coll) for s in streams] == [(EDGE, "permission"), (NODE, "records")]
+    client.execute_aql.return_value = ["records", "notAGraphCollection"]
+    with pytest.raises(UnknownShape, match="notAGraphCollection"):
+        await arango.ArangoReader(client).streams()
+
+
+async def test_count_is_the_collections_own_count() -> None:
+    client = AsyncMock()
+    client.execute_aql.return_value = [42]
+    assert await arango.ArangoReader(client).count(Stream(NODE, "records")) == 42
+    query, bind = client.execute_aql.call_args.args
+    assert "LENGTH(@@c)" in query and bind == {"@c": "records"}

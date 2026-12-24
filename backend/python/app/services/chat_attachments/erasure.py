@@ -113,7 +113,10 @@ class AttachmentEraser:
         attachments = blobs = refused = unrecorded = 0
         removed: list[str] = []
         for ref in refs:
-            record: dict[str, Any] | None = await self._graph.get_document(ref.record_id, CollectionNames.RECORDS.value)
+            # A failed read raises: answered as "gone", the caller would drop the messages that name the file.
+            record: dict[str, Any] | None = await self._graph.get_document(
+                ref.record_id, CollectionNames.RECORDS.value, raise_on_error=True,
+            )
             if record is None:
                 removed.append(ref.record_id)
                 continue
@@ -183,6 +186,9 @@ class AttachmentEraser:
         return UploadSweepReport(attachments, blobs, remaining=len(records) > self._page)
 
     async def _refusal(self, org_id: str, ref: AttachmentRef, record: dict[str, Any]) -> str | None:
+        # The id comes from a client's message, and a store may read one that is not a plain key as another record's.
+        if _record_key(record) != ref.record_id:
+            return "other_record"
         if org_of(record) != org_id:
             return "foreign_org"
         if record.get("connectorName") != Connectors.ATTACHMENTS.value:

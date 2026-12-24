@@ -183,6 +183,7 @@ def _meter(world: _World) -> HelperMeter:
 class _Run:
     org_id = "org-1"
     session_id = "conv-1"
+    actor_id = "user-1"
 
 
 class _Config:

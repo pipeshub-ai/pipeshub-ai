@@ -22,11 +22,17 @@ import asyncio
 import hashlib
 import logging
 import re
+import time
 from dataclasses import dataclass
-from typing import Any, Iterable
+from typing import TYPE_CHECKING, Any, Iterable
 
+from app.services.graph_db.common.record_visibility import RecordVisibility
 from helper.blob_store import BlobStoreProbe
 from helper.mongo_store import MongoStoreProbe, is_within
+from helper.source_removal import PURGE_TIMEOUT_SEC, stored_record
+
+if TYPE_CHECKING:
+    from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 logger = logging.getLogger("storage-layout")
 
@@ -226,7 +232,8 @@ class StorageLayoutProbe:
         Each indexed record's content must be filed where the graph puts the
         record now (or, for content shared between records, where one of its
         holders is). Every stored document under the connector's folder must
-        belong to a live record, and every file there to a stored document.
+        belong to a live record, or to one in the trash the purge has yet to
+        take, and every file there to a stored document.
         """
         expected_paths = await expected_paths_for_connector(graph_provider, self.org_id, connector_id)
         root = connector_root(connector_id)
@@ -254,7 +261,9 @@ class StorageLayoutProbe:
         live_vrids = set(by_vrid)
         for row in rows:
             if row.virtual_record_id not in live_vrids and not await _live_holders(graph_provider, row.virtual_record_id):
-                problems.append(f"orphan {row.kind}_{row.virtual_record_id} at {row.path!r}: no live record holds it")
+                orphaned = await _why_orphaned(graph_provider, row.virtual_record_id)
+                if orphaned:
+                    problems.append(f"orphan {row.kind}_{row.virtual_record_id} at {row.path!r}: {orphaned}")
             if row.file not in files:
                 problems.append(f"{row.kind}_{row.virtual_record_id} at {row.path!r} has no blob")
             for segment in oversized_segments(row.path):
@@ -325,6 +334,29 @@ async def expected_paths_for_connector(
 
 async def _live_holders(graph_provider: Any, virtual_record_id: str) -> set[str]:
     return set(await graph_provider.get_records_by_virtual_record_id(virtual_record_id, raise_on_error=True))
+
+
+async def _why_orphaned(graph_provider: IGraphDBProvider, virtual_record_id: str) -> str | None:
+    """What is wrong with content no live record holds; None while it waits in the trash for the purge.
+
+    A record a sync removed keeps its content until the purge takes both, so the content is no orphan yet.
+    It is once the purge has had its time (``PURGE_TIMEOUT_SEC``) and left it there.
+    """
+    trashed = [
+        record
+        for record_id in await graph_provider.get_records_by_virtual_record_id(
+            virtual_record_id, raise_on_error=True, visibility=RecordVisibility.DELETED
+        )
+        if (record := await stored_record(graph_provider, record_id)) is not None
+    ]
+    if not trashed:
+        return "no live record holds it"
+    if PURGE_TIMEOUT_SEC <= 0:
+        return None
+    age = time.time() - max(record.get("deletedAtTimestamp") or 0 for record in trashed) / 1000
+    if age < PURGE_TIMEOUT_SEC:
+        return None
+    return f"only the trash holds it, {age:.0f}s after the delete; the purge has {PURGE_TIMEOUT_SEC}s to take it"
 
 
 def decode_stored_record(raw: bytes) -> Any:
