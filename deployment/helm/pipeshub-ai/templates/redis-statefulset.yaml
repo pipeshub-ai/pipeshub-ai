@@ -87,7 +87,7 @@ spec:
         - name: redis
           image: {{ include "pipeshub-ai.image" (dict "image" .Values.redis.builtin.image "global" .Values.global) | quote }}
           imagePullPolicy: {{ .Values.redis.builtin.image.pullPolicy }}
-          {{- include "pipeshub-ai.restrictedContainer" . | nindent 10 }}
+          {{- include "pipeshub-ai.storeContainerSecurity" (dict "root" . "restricted" true) | nindent 10 }}
           ports:
             - name: redis
               containerPort: 6379
@@ -268,7 +268,7 @@ spec:
         - name: redis
           image: {{ include "pipeshub-ai.image" (dict "image" .Values.redis.builtin.image "global" .Values.global) | quote }}
           imagePullPolicy: {{ .Values.redis.builtin.image.pullPolicy }}
-          {{- include "pipeshub-ai.restrictedContainer" . | nindent 10 }}
+          {{- include "pipeshub-ai.storeContainerSecurity" (dict "root" . "restricted" true) | nindent 10 }}
           ports:
             - name: redis
               containerPort: 6379

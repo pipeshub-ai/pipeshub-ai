@@ -3,6 +3,7 @@
 {{- $headless := printf "%s-headless" $name }}
 {{- $keyName := printf "%s-keyfile" $name }}
 {{- $tls := include "pipeshub-ai.mongodbBuiltinTls" . }}
+{{- $readOnlyRoot := include "pipeshub-ai.storeReadOnlyRoot" (dict "root" .) }}
 {{- $existing := lookup "v1" "Secret" .Release.Namespace $keyName }}
 {{- $key := "" }}
 {{- if $existing }}
@@ -124,16 +125,14 @@ spec:
           imagePullPolicy: {{ .Values.mongodb.builtin.image.pullPolicy }}
           {{- if include "pipeshub-ai.mongodbNonRoot" . }}
           # The copy is made as the mongodb user, so it owns it without a chown.
-          {{- include "pipeshub-ai.restrictedContainer" . | nindent 10 }}
+          {{- include "pipeshub-ai.storeContainerSecurity" (dict "root" . "restricted" true) | nindent 10 }}
           command:
             - /bin/sh
             - -c
             - rm -f /keyfile/keyfile && cp /secret/keyfile /keyfile/keyfile && chmod 400 /keyfile/keyfile{{ if $tls }} && rm -f /keyfile/server.pem && cat /tls-secret/tls.crt /tls-secret/tls.key > /keyfile/server.pem && chmod 400 /keyfile/server.pem{{ end }}
           {{- else }}
           # The pod runs mongod as root, whose entrypoint drops to the mongodb user: the copy is handed to that user.
-          securityContext:
-            runAsUser: 0
-            runAsNonRoot: false
+          {{- include "pipeshub-ai.storeContainerSecurity" (dict "root" . "securityContext" (dict "runAsUser" 0 "runAsNonRoot" false)) | nindent 10 }}
           command:
             - /bin/sh
             - -c
@@ -155,9 +154,7 @@ spec:
         - name: mongodb
           image: {{ include "pipeshub-ai.image" (dict "image" .Values.mongodb.builtin.image "global" .Values.global) | quote }}
           imagePullPolicy: {{ .Values.mongodb.builtin.image.pullPolicy }}
-          {{- if include "pipeshub-ai.mongodbNonRoot" . }}
-          {{- include "pipeshub-ai.restrictedContainer" . | nindent 10 }}
-          {{- end }}
+          {{- include "pipeshub-ai.storeContainerSecurity" (dict "root" . "restricted" (include "pipeshub-ai.mongodbNonRoot" .)) | nindent 10 }}
           ports:
             - name: mongo
               containerPort: 27017
@@ -197,6 +194,14 @@ spec:
             {{- if $tls }}
             {{- include "pipeshub-ai.storeTlsMount" . | nindent 12 }}
             {{- end }}
+            {{- if $readOnlyRoot }}
+            # mongod's socket (/tmp/mongodb-27017.sock) and the entrypoint's first-start config and pid files go to
+            # /tmp; /data/configdb is the image's other volume.
+            - name: tmp
+              mountPath: /tmp
+            - name: configdb
+              mountPath: /data/configdb
+            {{- end }}
           readinessProbe:
             tcpSocket:
               port: mongo
@@ -226,6 +231,12 @@ spec:
             secretName: {{ .Values.mongodb.builtin.tls.certSecretName | quote }}
             defaultMode: 0440
         {{- include "pipeshub-ai.storeTlsVolume" . | nindent 8 }}
+        {{- end }}
+        {{- if $readOnlyRoot }}
+        - name: tmp
+          emptyDir: {}
+        - name: configdb
+          emptyDir: {}
         {{- end }}
   volumeClaimTemplates:
     - metadata:

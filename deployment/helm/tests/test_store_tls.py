@@ -265,6 +265,29 @@ class HelmStoreTls(unittest.TestCase):
         self.assertNotIn("scheme", qdrant["livenessProbe"]["httpGet"])
         self.assertIn('uri="http://${HOSTNAME}.', qdrant["command"][-1])
 
+    def test_st8_tls_with_a_read_only_root_keeps_both_sets_of_volumes(self) -> None:
+        # The certificate volumes and the read-only root's writable directories are both added to one volumes list;
+        # Qdrant opens that list only when TLS is off, so either half can drop or duplicate the other.
+        docs = render(*TLS, "--set", "storeSecurity.readOnlyRootFilesystem=true",
+                      "--set", "neo4j.podSecurityContext.runAsUser=7474")
+        expected = {
+            "ci-mongodb": {"mongodb-tls", "store-tls-ca", "tmp", "configdb"},
+            "ci-pipeshub-ai-neo4j": {"neo4j-tls", "conf", "run", "tmp"},
+            "ci-pipeshub-ai-qdrant": {"qdrant-tls", "store-tls-ca", "snapshots", "tmp"},
+        }
+        for name, wanted in expected.items():
+            doc = workload(docs, "StatefulSet", name)
+            spec = doc["spec"]["template"]["spec"]
+            volumes = [v["name"] for v in spec.get("volumes", [])]
+            self.assertEqual(len(volumes), len(set(volumes)), (name, volumes))
+            claims = {c["metadata"]["name"] for c in doc["spec"].get("volumeClaimTemplates", [])}
+            mounted = set()
+            for c in [*spec.get("initContainers", []), *spec["containers"]]:
+                for m in c.get("volumeMounts", []):
+                    self.assertIn(m["name"], {*volumes, *claims}, (name, c["name"]))
+                    mounted.add(m["name"])
+            self.assertLessEqual(wanted, mounted, name)
+
 
 if __name__ == "__main__":
     unittest.main()

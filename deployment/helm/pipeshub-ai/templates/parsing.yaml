@@ -96,8 +96,8 @@ spec:
   strategy:
     type: RollingUpdate
     rollingUpdate:
-      maxSurge: {{ .Values.rollingUpdate.maxSurge }}
-      maxUnavailable: {{ .Values.rollingUpdate.maxUnavailable }}
+      maxSurge: {{ dig "maxSurge" .Values.rollingUpdate.maxSurge (.Values.parsing.rollingUpdate | default dict) }}
+      maxUnavailable: {{ dig "maxUnavailable" .Values.rollingUpdate.maxUnavailable (.Values.parsing.rollingUpdate | default dict) }}
   selector:
     matchLabels:
       {{- include "pipeshub-ai.parsingSelectorLabels" . | nindent 6 }}

@@ -52,18 +52,27 @@ After a sync, the simulator's oracle (`/_sim/github/expected`) says who may read
 GitHub's rules. For every person (a PipesHub account for each: the owner and sync account, a team member, a member with no
 grant, an outside collaborator, a GitHub account outside the organisation, `carol@acme.com` with no GitHub account, and
 `pipeshub-it@example.com`, the API client that connects every connector) PipesHub's permission query
-(`filter_accessible_record_ids`) is compared with it. Types: MISSING, STALE, DUPLICATE, LEAK, DENIED,
-LEAK:public-without-account, SIM_UNMODELED, SIM_SPEC, SIM_HOST, SIM_TOKEN_LEAK. The pure comparison and its negative controls
-are in `integration-tests/unit/test_github_teams_sim_compare.py`.
+(`filter_accessible_record_ids`) is compared with it. Types: MISSING, STALE, DUPLICATE, LEAK, DENIED, SIM_UNMODELED,
+SIM_SPEC, SIM_HOST, SIM_TOKEN_LEAK. The pure comparison and its negative controls are in
+`integration-tests/unit/test_github_teams_sim_compare.py`.
+
+PipesHub is narrower than GitHub in one place, on purpose (#6209). github.com shows a public repository to anybody; PipesHub
+shows its records only to people whose GitHub account the connector lists: the members and the outside collaborators of the
+repository's organisation, and the person who connected the connector. So a person with no GitHub account (ACL-015) and one
+whose account is outside the organisation (ACL-014) read nothing, and the comparison reports either as a LEAK when they do.
+
+A repository that GitHub answers 404 for (deleted, or the connected account lost access) is hidden from everybody on the next
+sync and its records are deleted a week later (#7405). CHG-007, CHG-008 and CHG-016 check that the records stay, that nobody
+reads them, that the person who connected the connector is told the day, and that a repository restored in time is read by
+the same people again.
 
 The world's clock is the simulator's: it starts two hours behind the wall clock and every sync advances it by three
 minutes, so checkpoints (GitHub's `updated_at`) move forward between syncs.
 
 ## Known gaps (strict)
 
-| Type / test | What | Where | Open PR |
-|---|---|---|---|
-| `LEAK:public-without-account` (ACL-015) | a PipesHub user with no GitHub account reads a public repository's records: they are granted to the whole organisation | `github_teams/projects.py` visibility permissions | #6209 |
+None. A difference the suite may tolerate goes into `KNOWN_GAPS` in `sim_world.py` with the pull request that fixes it, and
+`assert_gap` in the test that shows it fails once it is gone.
 
 ## Files
 
