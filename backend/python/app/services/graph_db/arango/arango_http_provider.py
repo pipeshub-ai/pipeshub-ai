@@ -213,7 +213,10 @@ from app.services.graph_db.arango.explorer import ArangoExplorerMixin
 from app.services.graph_db.arango.permission_scopes import ArangoHierarchyView
 from app.services.graph_db.arango.permission_stamps import ArangoStampGraph
 from app.services.graph_db.arango.record_schema_guard import RecordSchemaGuard
-from app.services.graph_db.common.app_visibility import aql_app_not_deleting
+from app.services.graph_db.common.app_visibility import (
+    aql_app_not_deleting,
+    aql_app_served,
+)
 from app.services.graph_db.common.cascade_retry import (
     CASCADE_ATTEMPTS,
     CONNECTOR_DELETE_BASE_SECONDS,
@@ -421,6 +424,7 @@ from app.services.graph_db.interface.graph_db_provider import (
     refuse_key_field,
     requested_scope_ids,
 )
+from app.services.graph_db.memory_collections import MEMORY_NODE_COLLECTIONS
 from app.services.graph_db.property_projection_queries import (
     CHANGE_INDEX_FIELDS,
     build_records_needing_projection_aql,
@@ -1913,9 +1917,11 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             # fields a newer one adds, and nothing else applies these later.
             reported = {
                 CollectionNames.APPS.value, CollectionNames.AGENT_SKILLS.value, CollectionNames.AGENT_SKILL_VERSIONS.value,
+                *MEMORY_NODE_COLLECTIONS,
             }
             edge_collection_names = {ed["edge_collection"] for ed in EDGE_DEFINITIONS} | set(ADDED_EDGE_COLLECTIONS)
-            for name in dict.fromkeys([*(col.value for col in CollectionNames), *extra_node_collections(), *ADDED_EDGE_COLLECTIONS]):
+            for name in dict.fromkeys([*(col.value for col in CollectionNames), *extra_node_collections(), *MEMORY_NODE_COLLECTIONS,
+                                      *ADDED_EDGE_COLLECTIONS]):
                 is_edge = name in edge_collection_names
                 col_schema = schema_by_collection.get(name)
                 if not await self.http_client.has_collection(name):
@@ -2099,7 +2105,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         """
         if self.http_client is None:
             raise RuntimeError("ArangoDB client is not connected")
-        for collection, indexes in extra_node_collections().items():
+        for collection, indexes in {**extra_node_collections(), **MEMORY_NODE_COLLECTIONS}.items():
             for fields in indexes:
                 if not await self.http_client.ensure_persistent_index(collection, list(fields)):
                     # Not fatal for the schema (it would hold every service's start for one feature's index); the next start retries it.
@@ -22785,6 +22791,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             "mimeType": f"{node_var}.mimeType",
             "extension": f"{node_var}.extension",
             "webUrl": _aql_shown_weburl(node_var),
+            # A link the node hides is withheld from the row (``answered_link``), so the flag travels with it.
+            "hideWeburl": f"{node_var}.hideWeburl",
+            # The record's own source name: the link rule checks it against its app (``keeps_source_link``).
+            "connectorName": f"{node_var}.connectorName",
             "sharingStatus": f"{node_var}.sharingStatus",
             "isInternal": f"NOT_NULL({node_var}.isInternal, false)",
             "isPlaceholder": f"{node_var}.isPlaceholder == true",
@@ -23024,13 +23034,13 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 FILTER DOCUMENT(kh_link._to).state != 'withdrawn'      // a withdrawn SourceAccount links nobody
                 LET linked = DOCUMENT("{CollectionNames.APPS.value}", kh_link.connectorId)
                 FILTER linked != null AND {aql_app_in_org("linked", org)} AND linked.accessLimit == null
-                    AND {aql_app_not_deleting("linked")}
+                    AND {aql_app_served("linked")}
                 RETURN linked._key
         )
         LET kh_limited_apps = !kh_user_ok ? [] : (
             FOR kh_lim IN {CollectionNames.APPS.value}
                 FILTER kh_lim.accessLimit != null AND {aql_app_in_org("kh_lim", org)}
-                    AND {aql_app_not_deleting("kh_lim")}
+                    AND {aql_app_served("kh_lim")}
                 FILTER {_aql_limit_admits("kh_lim", "u")}
                 RETURN kh_lim._key
         )
@@ -23047,7 +23057,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                         RETURN r._to))
                     LET gated = DOCUMENT(app_handle)
                     FILTER gated != null AND {aql_app_in_org("gated", org)} AND gated.accessLimit == null
-                        AND {aql_app_not_deleting("gated")}
+                        AND {aql_app_served("gated")}
                     RETURN gated._key
         )
         """
@@ -26853,7 +26863,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             bind_vars[f"lists_{i}"] = [str(v).upper() for v in entry["values"]]
             where.append(f"""LENGTH(FOR t IN 1..1 OUTBOUND rec {is_of_type}
                         FILTER IS_SAME_COLLECTION("{tickets}", t) AND IS_ARRAY(t.{prop})
-                            AND (t.{prop}[* RETURN UPPER(TO_STRING(CURRENT))] NONE IN @lists_{i})
+                            AND LENGTH(t.{prop}[* FILTER NOT REGEX_TEST(TO_STRING(CURRENT), "^[ -~]*$")
+                                OR UPPER(TRIM(TO_STRING(CURRENT))) IN @lists_{i}]) == 0
                         LIMIT 1 RETURN 1) == 0""")
 
         seed = record_query_seed(pushed)
@@ -28105,16 +28116,17 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             result: is_record ? {{
                 id: n._key, name: n.recordName,
                 nodeType: n.mimeType IN @folder_mime_types ? "folder" : "record",
-                subType: n.recordType, connector: n.connectorName, webUrl: {_aql_shown_weburl("n")},
-                recordType: n.recordType, indexingStatus: n.indexingStatus
+                subType: n.recordType, connector: n.connectorName, connectorId: n.connectorId, webUrl: {_aql_shown_weburl("n")},
+                hideWeburl: n.hideWeburl, recordType: n.recordType, indexingStatus: n.indexingStatus
             }} : (is_group ? {{
                 id: n._key, name: n.groupName, nodeType: "recordGroup",
                 subType: n.connectorName == "KB" ? "COLLECTION" : NOT_NULL(n.groupType, n.connectorName),
-                connector: n.connectorName, webUrl: {_aql_shown_weburl("n")},
+                connector: n.connectorName, connectorId: n.connectorId, webUrl: {_aql_shown_weburl("n")}, hideWeburl: n.hideWeburl,
                 recordType: null, indexingStatus: null
             }} : {{
                 id: n._key, name: n.name, nodeType: "app", subType: n.type,
-                connector: n.type, webUrl: n.webUrl, recordType: null, indexingStatus: null
+                connector: n.type, connectorId: n._key, webUrl: n.webUrl, hideWeburl: null, recordType: null,
+                indexingStatus: null
             }}),
             kbId: kb_id
         }}
@@ -28197,6 +28209,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     name: doc.recordName,
                     recordType: doc.recordType,
                     connectorName: doc.connectorName,
+                    connectorId: doc.connectorId,
                     webUrl: {_aql_shown_weburl("doc")},
                     relationshipType: relationshipType,
                     indexingStatus: doc.indexingStatus,
@@ -31822,6 +31835,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 FILTER (LENGTH(@source_ids) == 0 AND NOT_NULL(app.isHidden, false) == false)
                     OR app._key IN @source_ids
                 FILTER app._key NOT IN @exclude_app_ids
+                // Only a connector the gate serves (not deleting, not hidden while off), so hidden ones take no search slots
+                FILTER {aql_app_served("app")}
                 COLLECT key = app._key INTO grouped KEEP app
                 LET a = grouped[0].app
                 RETURN {{

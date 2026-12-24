@@ -47,6 +47,8 @@ class TestAcceptedServiceScopes:
                 "principal:erase",
                 "entity:user:ensure",
                 "project-files:level",
+                # Node's memory reconciliation (memory v2 CHAT-3): the org's chat-record nodes.
+                "memory:graph",
             }
         )
 

@@ -2,12 +2,23 @@
 
 from unittest.mock import patch
 
+import pytest
+
 from app.utils.citations import (
     _enrich_metadata_from_fragment,
     _fragment_children_format,
     _page_of,
 )
 from app.utils.text_fragments import SourceFormat
+
+
+@pytest.fixture(autouse=True)
+def _record_apps() -> None:
+    """The apps of the records here, as the store holds them: the link rule keeps a link only for a record of its own
+    app."""
+    from app.models.entities import remember_app_types
+
+    remember_app_types({"conf-1": "Confluence"})
 
 
 class TestPageOf:
@@ -47,7 +58,8 @@ class TestFragmentChildrenFormat:
 
 
 class TestEnrichMetadataFromFragment:
-    record = {"weburl": "https://x.io/doc", "origin": "CONNECTOR", "record_type": "FILE"}
+    record = {"weburl": "https://x.io/doc", "origin": "CONNECTOR", "record_type": "FILE", "connector_name": "CONFLUENCE",
+              "connector_id": "conf-1"}
 
     def test_builds_web_url_with_the_given_format(self) -> None:
         metadata: dict = {}
@@ -80,3 +92,12 @@ class TestEnrichMetadataFromFragment:
         metadata: dict = {}
         _enrich_metadata_from_fragment(metadata, self.record, "shown", "**Bold** opening words")
         assert metadata["webUrl"] == "https://x.io/doc#:~:text=Bold%20opening%20words"
+
+    def test_no_fragment_link_is_built_on_a_link_that_may_spell_folders(self) -> None:
+        """The record's hide flag is set for such a source; without it the stored link still never becomes one."""
+        for connector in ("ONEDRIVE", "DROPBOX", None):
+            record = {**self.record, "connector_name": connector,
+                      "weburl": "https://contoso-my.sharepoint.com/personal/a/Documents/Board%20Only/plan.docx"}
+            metadata: dict = {}
+            _enrich_metadata_from_fragment(metadata, record, "shown", "fragment words here")
+            assert "webUrl" not in metadata, connector

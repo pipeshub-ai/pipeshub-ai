@@ -1994,7 +1994,8 @@ function ChatContent() {
                       >
                         {agentDetail?.agent?.startMessage?.trim() || t('chat.greeting')}
                       </Text>
-                      <MemberWelcome />
+                      {/* Not true of a service agent, which does not search as the reader. */}
+                      {(!agentId || (agentDetail?.agent && agentDetail.agent.isServiceAccount !== true)) && <MemberWelcome />}
                     </Box>
                   </>
                 )}
