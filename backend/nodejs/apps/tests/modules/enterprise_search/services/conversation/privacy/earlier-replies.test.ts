@@ -39,7 +39,7 @@ const input = (over: object = {}) => ({ type: 'user_input', content: `${QUOTE}No
 const answer = (over: Record<string, unknown> = {}, added: object = {}): Row => {
   const parts = (over.parts as unknown[] | undefined) ?? [
     { type: 'text', content: 'NARRATION' },
-    { type: 'tool_call', toolName: 'search', status: 'completed', result: 'TOOL RESULT' },
+    { type: 'tool_call', toolName: 'knowledgegraph__search', status: 'completed', result: 'TOOL RESULT' },
     { type: 'text', content: 'THE STORY' },
     input(added),
     LAST,
@@ -50,6 +50,7 @@ const answer = (over: Record<string, unknown> = {}, added: object = {}): Row => 
     orgId: ORG,
     messageType: 'bot_response',
     requestedBy: DANA,
+    sourcesGiven: { recordIds: [], complete: true },
     content: 'quince',
     labelVer: 'v1',
     createdAt: T1,
@@ -144,17 +145,21 @@ describe('replies an answer gave before its last one, by reader', () => {
 
   it('a list that does not say it counts every call leaves the last reply', async () => {
     const { callsCounted: _counted, ...before } = WHOLE
-    const view = await read(BOB, answer({ sourcesRead: before }))
-    expect(view.parts).to.deep.equal([LAST])
+    for (const sourcesRead of [before, { ...before, callsCounted: 'yes' }])
+      expect((await read(BOB, answer({ sourcesRead }))).parts, JSON.stringify(sourcesRead)).to.deep.equal([LAST])
   })
 
-  it('no list, an incomplete one, or one that names something nobody can check leaves the last reply', async () => {
+  it('no list leaves the last reply', async () => {
+    for (const sourcesRead of [undefined, null])
+      expect((await read(BOB, answer({ sourcesRead }))).parts, String(sourcesRead)).to.deep.equal([LAST])
+  })
+
+  // A reader who did not ask needs the answer's steps to allow it beside its label (`labelMayLack`): these lists say, or
+  // may say, that a step read more than they name, so the last reply is kept from them too.
+  it('an incomplete list, or one that names something nobody can check, leaves nothing of the answer', async () => {
     const lists: unknown[] = [
-      undefined,
-      null,
       'rec-R',
       { ...WHOLE, complete: false },
-      { ...WHOLE, callsCounted: 'yes' },
       { ...WHOLE, recordIds: undefined },
       { ...WHOLE, recordIds: ['rec-R', 7] },
       { ...WHOLE, recordIds: ['rec-R', ''] },
@@ -162,7 +167,8 @@ describe('replies an answer gave before its last one, by reader', () => {
     ]
     for (const sourcesRead of lists) {
       const view = await read(BOB, answer({ sourcesRead }), { opens: ['rec-R', 'live:1', ''] })
-      expect(view.parts, JSON.stringify(sourcesRead)).to.deep.equal([LAST])
+      expect(view.parts, JSON.stringify(sourcesRead)).to.deep.equal([])
+      expect(textOf(view), JSON.stringify(sourcesRead)).to.not.match(/quince|STORY|QUOTED|TOOL RESULT/)
     }
   })
 
