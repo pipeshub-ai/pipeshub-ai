@@ -518,6 +518,8 @@ def test_a_saved_position_comes_back_with_its_flags_and_where_it_stopped() -> No
     {"state": "fenced", "window_until": "soon"},
     {"state": "verified_pre", "to_thaw": "graph"},
     {"state": "verified_pre", "to_thaw": [1]},
+    {"state": "fenced", "docs_flipped": True,                         # blocking is saved at once, never entered as a step
+     "entering": {"state": "needs_operator", "docs_flipped": True, "graph_switched": False}},
     {"state": "following", "entering": {"state": "drained", "docs_flipped": False, "graph_switched": False}},  # not a step from it
 ])
 def test_a_row_no_run_can_be_in_is_reported_with_its_job_and_what_to_do(bad) -> None:

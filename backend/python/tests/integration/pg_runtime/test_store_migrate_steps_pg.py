@@ -126,3 +126,31 @@ async def test_a_leader_killed_in_a_step_is_finished_by_the_next_re_running_only
     calls = [f"{s}.{v}" for s, v in w.calls]
     assert calls.count("graph.drain") == 2 and calls.count("graph.bulk") == 1 and "docs.thaw" in calls
     assert (await _sql(url, "SELECT status FROM platform.jobs WHERE id = $1", run.job))["status"] == "done"
+
+
+async def test_a_thaw_left_pending_by_a_killed_leader_is_on_the_row_and_runs_before_the_next_freeze(stores, url) -> None:
+    class Row:
+        def entering(self) -> None:
+            return None
+
+    w = World(Row())                                       # type: ignore[arg-type]
+    stages = [FakeDocs("docs", w, max_freeze_s=600.0 + FREEZE_MARGIN_S), FakeStage("graph", w)]
+
+    def orchestrator(store: JobsRunStore, run: Run) -> Orchestrator:
+        return Orchestrator(store, run, stages, switch_graph=store.save, window_s=600.0, retry_every=0.01)
+
+    a = stores()
+    run = await a.attach("install", start=_start())
+    w.fault("graph", "freeze", RuntimeError("capture would not freeze"))
+    w.fault("graph", "thaw", RuntimeError("the source will not take writes"), Crash())
+    with pytest.raises(Crash):
+        await orchestrator(a, run).drive(confirm_rolled=True, confirm_retire=True)
+    await a.close()
+    row = await _sql(url, "SELECT progress->'to_thaw' AS t, (progress->'tries'->>'thaw')::int AS n, progress->>'state' AS s "
+                     "FROM platform.jobs WHERE id = $1", run.job)
+    assert (row["t"], row["n"], row["s"]) == ('["graph"]', 1, "verified_pre")
+    before = len(w.calls)
+    b = stores()
+    assert await orchestrator(b, await b.attach("install")).drive(confirm_rolled=True, confirm_retire=True) is Outcome.RETIRED
+    calls = [f"{s}.{v}" for s, v in w.calls[before:]]
+    assert calls[:2] == ["graph.thaw", "docs.freeze"]

@@ -275,6 +275,19 @@ async def test_a_leader_whose_session_ended_saves_nothing_and_its_watchdog_fires
     assert (taken.job, taken.progress["gen"], taken.progress["state"]) == (run.job, 2, "planned")
 
 
+async def test_a_leader_that_closes_its_store_stops_its_watchdog_without_a_new_session(stores, url) -> None:
+    a = stores()
+    await a.attach("install", start=START)
+    pid, lost = a.backend_pid, asyncio.Event()
+    watch = asyncio.create_task(a.watch(on_lost=lost.set, every=0.05))
+    await asyncio.sleep(0.2)                               # the watchdog has checked the lock a few times
+    await a.close()
+    await asyncio.wait_for(watch, 5)
+    await asyncio.sleep(0.2)
+    assert not lost.is_set() and a._con is None and not await _alive(url, pid)
+    assert (await stores().attach("install")).gen == 2      # the lock went with the closed session
+
+
 async def test_the_migrate_login_sees_its_lock_and_may_lock_the_run_row(stores, url) -> None:
     """Inputs to the document store's hold: it checks the run's generation with the row locked, in the flip's own transaction."""
     a = stores()
