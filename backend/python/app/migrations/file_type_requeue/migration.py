@@ -90,7 +90,7 @@ class RequeueResult:
     parked: int = 0
     skipped_disabled: dict[str, set[str]] = field(default_factory=dict)  # by org
     events: int = 0
-    only_extensions: frozenset[str] | None = None  # a run that only has extensions to take back looks at no other record
+    scope: file_types.RequeueScope | None = None  # a run a version bump alone asked for looks only at what changed
 
     @property
     def all_skipped(self) -> set[str]:
@@ -113,7 +113,7 @@ def _gate_inputs(record: Record, stored_mime: object) -> dict[str, Any]:
 
 
 def is_selected(
-    record: Record, row: dict[str, Any], disabled: frozenset[str], only_extensions: frozenset[str] | None = None,
+    record: Record, row: dict[str, Any], disabled: frozenset[str], scope: file_types.RequeueScope | None = None,
 ) -> tuple[bool, str | None]:
     """Whether the record is re-queued, and the type key that held it back when it is turned off."""
     if record.is_internal or record.is_placeholder or record.is_deleted or row.get("isInternal") or row.get("isPlaceholder"):
@@ -140,8 +140,9 @@ def is_selected(
     except (TypeError, AttributeError):
         return False, None
     scoped_by = decision.envelope or decision.judged_extension  # an envelope was refused as itself, whatever it holds
-    if only_extensions is not None and str(scoped_by or "").lstrip(".").lower() not in only_extensions:
-        return False, None  # the extension the gate judged the record by, so the scope and the handler read the same one
+    # The extension the gate judged the record by, so the scope and the handler read the same one.
+    if scope is not None and not scope.covers(scoped_by, decision.file_type.key if decision.file_type else None):
+        return False, None
     if decision.refusal == "disabled" and decision.file_type is not None:
         return False, decision.file_type.key
     if decision.supported and decision.limited_as is not None and not isinstance(row.get("sizeInBytes"), int):
@@ -186,14 +187,14 @@ async def _disabled_types(
     return disabled
 
 
-def _requeue_scope(flag: object, disabled: dict[str, frozenset[str]]) -> frozenset[str] | None:
-    """The extensions a run is limited to, or None for every refused record: only a run that a version bump alone asked for,
-    from a flag of the version before it, is limited."""
+def _requeue_scope(flag: object, disabled: dict[str, frozenset[str]]) -> file_types.RequeueScope | None:
+    """What a run is limited to, or None for every refused record: only a run that a version bump alone asked for is
+    limited."""
     if not isinstance(flag, dict) or not isinstance(flag.get("version"), int) or flag["version"] >= file_types.REGISTRY_VERSION:
         return None
     if _reenabled(flag, disabled):
         return None  # a type turned back on also has refused records to take back
-    return file_types.requeue_extensions_since(flag["version"])
+    return file_types.requeue_scope_since(flag["version"])
 
 
 def _flag_wants_run(flag: object, disabled: dict[str, frozenset[str]]) -> bool:
@@ -205,13 +206,35 @@ def _flag_wants_run(flag: object, disabled: dict[str, frozenset[str]]) -> bool:
     return _reenabled(flag, disabled)
 
 
-def _reenabled(flag: dict[str, Any], disabled: dict[str, frozenset[str]]) -> bool:
+def _held_back_by_org(flag: dict[str, Any], disabled: dict[str, frozenset[str]]) -> dict[str, set[str]]:
     by_org = flag.get("skipped_disabled_by_org")
     if not isinstance(by_org, dict):  # written before the types were held back per org
         by_org = dict.fromkeys(disabled, flag.get("skipped_disabled"))
-    return any(
-        {k for k in by_org.get(org_id) or [] if isinstance(k, str)} - off for org_id, off in disabled.items()
-    )
+    return {str(org_id): {k for k in types or [] if isinstance(k, str)} for org_id, types in by_org.items()}
+
+
+def _carry_held_back(flag: dict[str, Any], disabled: dict[str, frozenset[str]], result: RequeueResult) -> None:
+    """A run limited to what a version bump changed never reads the records a type still turned off held back: the
+    flag keeps those types, so turning one on still takes its records back."""
+    for org_id, held in _held_back_by_org(flag, disabled).items():
+        still = held & disabled.get(org_id, frozenset())
+        if still:
+            result.skipped_disabled.setdefault(org_id, set()).update(still)
+
+
+def _off_at_last_run(flag: dict[str, Any]) -> dict[str, set[str]]:
+    """The types turned off when the flag was saved, by org. A run limited to what a version bump changed never reads a
+    record such a type refused, so this is what tells the next start that the type was turned back on."""
+    by_org = flag.get("disabled_by_org")
+    if not isinstance(by_org, dict):  # written before the flag recorded them
+        return {}
+    return {str(org_id): {k for k in types or [] if isinstance(k, str)} for org_id, types in by_org.items()}
+
+
+def _reenabled(flag: dict[str, Any], disabled: dict[str, frozenset[str]]) -> bool:
+    by_org = _held_back_by_org(flag, disabled)
+    was_off = _off_at_last_run(flag)
+    return any((by_org.get(org_id, set()) | was_off.get(org_id, set())) - off for org_id, off in disabled.items())
 
 
 def _org_of(app: dict[str, Any]) -> str | None:
@@ -286,7 +309,7 @@ async def _walk_connector(
                 record = typed.get(row["_key"])
                 if record is None:
                     continue
-                chosen, held_back = is_selected(record, row, disabled, result.only_extensions)
+                chosen, held_back = is_selected(record, row, disabled, result.scope)
                 if held_back:
                     result.skipped_disabled.setdefault(org_id, set()).add(held_back)
                 if chosen:
@@ -564,7 +587,7 @@ async def run_file_type_requeue(
         logger.warning("File-type re-queue: its outbox could not be listed", exc_info=True)
         pending = []
     walk = _flag_wants_run(flag, disabled)
-    result.only_extensions = _requeue_scope(flag, disabled)
+    result.scope = _requeue_scope(flag, disabled)
     if not walk and not pending:
         return result
     if not await lock.try_acquire():
@@ -584,8 +607,10 @@ async def run_file_type_requeue(
             ) and complete
             result.complete = complete
             if complete:
+                if result.scope is not None and isinstance(flag, dict):
+                    _carry_held_back(flag, disabled, result)
                 # Before the lease goes: a replica that takes it next must find the run done.
-                await _save_flag(config_service, result, logger)
+                await _save_flag(config_service, result, disabled, logger)
                 await _log_left(graph_provider, disabled, logger)
         else:
             result.complete = complete
@@ -646,11 +671,14 @@ async def _walk_all(
     return complete
 
 
-async def _save_flag(config_service: ConfigurationService, result: RequeueResult, logger: Logger) -> None:
+async def _save_flag(
+    config_service: ConfigurationService, result: RequeueResult, disabled: dict[str, frozenset[str]], logger: Logger,
+) -> None:
     saved = await _save_entry(config_service, FLAG_KEY, {
         "version": file_types.REGISTRY_VERSION,
         "skipped_disabled": sorted(result.all_skipped),
         "skipped_disabled_by_org": {org_id: sorted(types) for org_id, types in sorted(result.skipped_disabled.items())},
+        "disabled_by_org": {org_id: sorted(types) for org_id, types in sorted(disabled.items())},
         "requeued": result.requeued,
         "parked": result.parked,
         "timestamp": get_epoch_timestamp_in_ms(),

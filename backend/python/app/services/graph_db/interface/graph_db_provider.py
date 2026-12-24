@@ -37,6 +37,7 @@ from app.exceptions.graph_db_exceptions import (
     listing_busy,
 )
 from app.models.entities import Person
+from app.services.graph_db.capture.runtime import install_capture
 from app.services.graph_db.common.record_group_stamp import (
     stamp_generic_record_group_writes,
 )
@@ -371,6 +372,8 @@ DUPLICATE_RECONCILE_TOKEN_FIELD = "duplicateReconcileToken"
 # The record handler reconciles within seconds of a promotion; only after this
 # is the primary the retry sweep's to take.
 DUPLICATE_RECONCILE_GRACE_MS = 10 * 60 * 1000
+# The connector (app) node property that holds the connector's declaration (``get_connector_declarations``).
+CONNECTOR_DECLARATION_FIELD = "connectorDeclaration"
 
 
 CLASSIFY_OWED_FIELD = "classifyOwed"
@@ -774,10 +777,16 @@ class IGraphDBProvider(ABC):
         """Give the record groups a generic write named the ``repoKey`` their name derives (see ``common/record_group_stamp``). A provider overrides it."""
         raise NotImplementedError(f"{type(self).__name__} does not stamp the repoKey of a group a generic write names")
 
+    #: Whether the graph write capture wraps this provider's methods (a store a running install can be copied from).
+    captures_writes: bool = True
+
     def __init_subclass__(cls, **kwargs: object) -> None:
         super().__init_subclass__(**kwargs)
-        instrument_org_methods(cls)  # shadow/enforce check of every org_id argument
+        # Applied inside out, so the org check runs first and capture records the call it let through.
         stamp_generic_record_group_writes(cls)  # a generic write that sets a record's recordGroupId stamps the group's repoKey
+        if cls.captures_writes:
+            install_capture(cls)
+        instrument_org_methods(cls)  # shadow/enforce check of every org_id argument the class defines itself
 
 
     # ==================== Methods callers use that were once only on the concrete providers ====================
@@ -11029,6 +11038,34 @@ class IGraphDBProvider(ABC):
         removes one. Before that, and whenever the stored version is not the
         current one (a connector completed under other edge types), the value
         is None (not known); a connector with no node is left out.
+        """
+        pass
+
+    @abstractmethod
+    async def get_connector_declarations(self, org_id: str, app_ids: list[str]) -> dict[str, str | None]:
+        """The declaration each connector in ``app_ids`` stored on its node, as the JSON text it wrote
+        (``app.connectors.core.interfaces.connector.declaration``), or None for a connector that has stored none. A
+        connector with no node in ``org_id`` is left out. One read for all of them; the text is not parsed here.
+
+        Connector-level metadata only (no record, record id, value or count), readable by every user of the connector;
+        the reader passes only the connector ids already in the asker's scope, never one a client supplied. Filtered
+        by ``orgId`` in the store: another org's connector is left out.
+
+        Raises:
+            GraphQueryError: on any query failure. An outage is never "undeclared": undeclared changes which default
+                answers, so reading a failure as undeclared would give a different exact number.
+        """
+        pass
+
+    @abstractmethod
+    async def set_connector_declaration(self, org_id: str, app_id: str, declaration: str) -> bool | None:
+        """Store ``declaration`` (the canonical JSON text) on the connector's node, in one conditional write.
+
+        Returns True when it was written, False when the node already held exactly this text (nothing is written),
+        and None when ``org_id`` has no connector ``app_id``.
+
+        Raises:
+            Exception: on any query failure.
         """
         pass
 

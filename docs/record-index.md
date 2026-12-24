@@ -111,9 +111,11 @@ immutable pages under `/services/attributeCatalog/v2/<org>/<scope>/g/<generation
 then hex ciphertext; etcd refuses a request past 1.5 MiB), then one
 `compare_and_set_config` swaps the scope's `pointer`, so a reader sees one whole save. An unchanged save writes nothing. A
 generation the pointer left, or one never pointed at, is deleted `CATALOG_GC_GRACE_S` after it stopped being current or was
-created. Pages are created, never overwritten (`create_config_if_absent`). A save that is still unswapped
-`CATALOG_PUBLISH_WITHIN_S` after creating its generation starts over, `collect` reads the pointer again before it deletes a
-generation, and a swap that itself outlasted the grace puts back any page that was deleted under it. A save that changes a projection-shaping field bumps that key's epoch in the generation the swap publishes: each
+created. Pages are created, never overwritten (`create_config_if_absent`). Delete safety comes from the pointer's
+compare-and-set, not from clocks: before its first delete `collect` swaps the pointer it read to the same pointer with
+`fence` one higher and deletes only if that swap wins, so a save that read the older pointer can no longer publish, and
+a save that published first makes the fence lose and nothing is deleted. The grace only spares a reader still on a
+generation the pointer left. A save that changes a projection-shaping field bumps that key's epoch in the generation the swap publishes: each
 row carries its epoch, and the pointer holds only a scope-wide `epoch_floor` (the highest epoch of any removed key), so
 it stays a few kilobytes whatever the key count or churn; while a save that closes keys is in flight it also holds their
 `closing` list, at most `CATALOG_CLOSING_MAX_STORED_BYTES` (64 KB) as stored. A key new to the scope starts above the floor, so one that
