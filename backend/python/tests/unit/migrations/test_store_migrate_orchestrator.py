@@ -5,6 +5,8 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
+
+from app.migrations.store_migrate.machine import DocsTruth, Mode, Position, State
 from app.migrations.store_migrate.orchestrator import (
     MAX_TRIES,
     Orchestrator,
@@ -15,8 +17,6 @@ from app.migrations.store_migrate.orchestrator import (
     load_position,
     save_position,
 )
-
-from app.migrations.store_migrate.machine import DocsTruth, Mode, Position, State
 from app.migrations.store_migrate.run import Run
 
 S = State
@@ -269,17 +269,26 @@ async def test_a_re_verify_that_stays_red_after_the_docs_flip_blocks_the_run_wit
     assert "docs.thaw" not in r.verbs()
 
 
+async def test_a_graph_switch_that_keeps_failing_blocks_the_run_after_the_docs_flip() -> None:
+    r = Rig()
+    r.switch_faults.extend(RuntimeError("lock timeout") for _ in range(10))
+    assert await r.orch().drive(**ALL) is Outcome.NEEDS_OPERATOR
+    p = load_position(Run(7, r.store.rows[-1]))
+    assert (p.blocked_at, p.docs_flipped, p.graph_switched) == (S.VERIFIED_FINAL, True, False)
+    assert r.verbs().count("graph.switch") == MAX_TRIES and r.switches == 0
+
+
 async def test_an_offline_failure_is_retried_in_place_then_blocks_and_resumes_only_when_asked() -> None:
     r = Rig(Mode.OFFLINE)
-    r.w.fault("graph", "bulk", *[RuntimeError("copy failed")] * MAX_TRIES)
+    r.w.fault("graph", "bulk", *[RuntimeError("copy failed")] * (MAX_TRIES + 1))
     assert await r.orch().drive(**ALL) is Outcome.NEEDS_OPERATOR
     assert r.verbs("graph").count("bulk") == MAX_TRIES
     assert load_position(Run(7, r.store.rows[-1])).blocked_at is S.FENCED
     calls = len(r.w.calls)
     assert await r.orch(r.resumed()).drive(**ALL) is Outcome.NEEDS_OPERATOR
     assert len(r.w.calls) == calls                               # blocked: nothing acts until resumed
-    assert await r.orch(r.resumed()).drive(resume=True, **ALL) is Outcome.RETIRED
-    assert r.verbs("graph").count("bulk") == MAX_TRIES + 1
+    assert await r.orch(r.resumed()).drive(resume=True, **ALL) is Outcome.RETIRED   # a resumed step gets its tries afresh
+    assert r.verbs("graph").count("bulk") == MAX_TRIES + 2
 
 
 async def test_a_held_back_feed_is_retried_until_the_window_deadline_then_thaws() -> None:
@@ -297,6 +306,14 @@ async def test_a_held_back_feed_is_retried_until_the_window_deadline_then_thaws(
     assert set(v[v.index("graph.drain"):first_thaw]) == {"graph.drain"}
     assert 55.0 <= r.slept <= 65.0                               # retried every 5 s until the 60 s window was used up
     assert "docs.flip 7 1" not in v[:first_thaw] and not r.store.rows[-1].get("tries")
+
+
+async def test_a_flip_whose_report_was_lost_is_taken_from_the_document_store_and_never_thawed() -> None:
+    r = Rig()
+    r.w.after[("docs", "flip")] = [RuntimeError("the cut-over's report was lost after the flip committed")]
+    assert await r.orch().drive(**ALL) is Outcome.RETIRED
+    v = r.verbs()
+    assert "docs.thaw" not in v and v.count("docs.flip 7 1") == 1 and r.switches == 1
 
 
 async def test_stop_in_the_window_thaws_then_stops_before_the_flip() -> None:
@@ -409,6 +426,7 @@ def test_a_saved_position_comes_back_with_its_flags_and_where_it_stopped() -> No
     {"state": "needs_operator"},                                       # blocked, but not where
     {"state": "bulk", "docs_flipped": True},
     {"state": "flying"},
+    {"state": "verified_final", "docs_flipped": "false"},              # a string is not a flag (it would read as true)
     {},
 ])
 def test_a_row_no_run_can_be_in_is_reported_with_its_job_and_what_to_do(bad) -> None:

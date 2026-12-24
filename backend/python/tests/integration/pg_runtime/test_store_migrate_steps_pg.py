@@ -6,6 +6,8 @@ from collections.abc import AsyncIterator, Callable
 
 import asyncpg
 import pytest
+
+from app.migrations.store_migrate.machine import Mode, Position, State
 from app.migrations.store_migrate.orchestrator import (
     Orchestrator,
     Outcome,
@@ -13,8 +15,6 @@ from app.migrations.store_migrate.orchestrator import (
     load_position,
     save_position,
 )
-
-from app.migrations.store_migrate.machine import Mode, Position, State
 from app.migrations.store_migrate.run import KIND, JobsRunStore, Run, asyncpg_url
 from tests.support.require_service import missing
 from tests.unit.migrations.test_store_migrate_orchestrator import (
@@ -100,8 +100,8 @@ async def test_the_generation_is_a_plain_number_the_docs_flip_can_compare_as_tex
     run = await stores().attach("install")
     row = await _sql(url, "SELECT jsonb_typeof(progress->'gen') AS t, progress->>'gen' AS g FROM platform.jobs WHERE id = $1", run.job)
     assert (row["t"], row["g"]) == ("number", "2")
-    flip = await _sql(url, "SELECT count(*) AS n FROM platform.jobs WHERE id = $1::bigint AND kind = $2 AND status = 'running' "
-                      "AND progress ->> 'gen' = $3", str(run.job), KIND, str(run.gen))  # the document store's flip, as it reads it
+    flip = await _sql(url, "SELECT count(*) AS n FROM platform.jobs WHERE id = $1::text::bigint AND kind = $2 AND status = 'running' "
+                      "AND progress ->> 'gen' = $3::text", str(run.job), KIND, str(run.gen))  # the docs flip's check; Node sends text
     assert flip["n"] == 1
 
 

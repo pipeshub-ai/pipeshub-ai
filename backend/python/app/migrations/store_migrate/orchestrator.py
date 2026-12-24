@@ -1,0 +1,328 @@
+"""Drives a store move one step at a time: the machine (``machine.py``) says which steps there are, the stages act, and the run row
+(``run.py``) records every step before its act, so the next leader can resume a run whose leader died at any point.
+
+Each step saves ``entering`` with the position it goes to, runs its act on every stage (the document store's first), then saves the
+new position. Acts are idempotent: a resumed run runs the act it was entering again. The document store's flip is the exception: a
+run resumed at it, or in the online window, first asks the document store what happened (``machine.docs_decision``).
+"""
+from __future__ import annotations
+
+import asyncio
+import copy
+import time
+from enum import StrEnum
+from typing import TYPE_CHECKING, Any, Protocol, cast
+
+from app.migrations.store_migrate.machine import (
+    PATHS,
+    WINDOW,
+    DocsAction,
+    DocsTruth,
+    Mode,
+    Position,
+    State,
+    docs_decision,
+    move,
+    on_failure,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable, Sequence
+
+    from app.migrations.store_migrate.run import Run, RunStore
+
+S = State
+MAX_TRIES = 3                      # a step that fails this often in a row blocks the run (needs_operator)
+
+_VERB = {
+    Mode.ONLINE: {(S.PLANNED, S.CAPTURE_ARMED): "arm", (S.CAPTURE_ARMED, S.BULK): "bulk", (S.BULK, S.FOLLOWING): "follow",
+                  (S.FOLLOWING, S.VERIFIED_PRE): "verify_pre", (S.VERIFIED_PRE, S.FROZEN): "freeze", (S.FROZEN, S.FENCED): "fence",
+                  (S.FENCED, S.DRAINED): "drain", (S.DRAINED, S.VERIFIED_FINAL): "verify_final", (S.THAWING, S.FOLLOWING): "follow",
+                  (S.FLIPPED, S.REVERSE_FOLLOWING): "reverse", (S.REVERSE_FOLLOWING, S.RETIRED): "retire"},
+    Mode.OFFLINE: {(S.PLANNED, S.FROZEN): "freeze", (S.FROZEN, S.FENCED): "fence", (S.FENCED, S.BULK): "bulk",
+                   (S.BULK, S.VERIFIED_FINAL): "verify_final", (S.FLIPPED, S.RETIRED): "retire"},
+}
+
+
+class RunCorrupt(RuntimeError):
+    """The run row holds a position no run can be in. Nothing was changed."""
+
+
+class UsageError(ValueError):
+    """The run was asked for something this build cannot do (exit 2)."""
+
+
+class Retryable(Exception):  # a stage's answer, not a failure: try again shortly
+    """Not yet, try again: for example the change feed is held back by an open transaction."""
+
+
+class WindowExpired(RuntimeError):
+    """The online window's deadline passed before the document store flipped."""
+
+
+class _Stopped(RuntimeError):
+    pass
+
+
+class Outcome(StrEnum):
+    RETIRED = "retired"
+    PAUSED = "paused"                      # waits for the operator's confirmation of the next step
+    STOPPED = "stopped"                    # asked to stop: at a point the run can be left at
+    NEEDS_OPERATOR = "needs_operator"
+
+
+class Stage(Protocol):
+    """One store's part of the move. A stage does nothing for a verb that is not its own."""
+
+    name: str
+
+    async def preflight(self, mode: Mode) -> None: ...
+
+    async def arm(self) -> None: ...
+
+    async def bulk(self) -> None: ...
+
+    async def follow(self) -> None: ...
+
+    async def verify_pre(self) -> None: ...
+
+    async def freeze(self) -> None: ...
+
+    async def fence(self) -> None: ...
+
+    async def drain(self) -> None: ...
+
+    async def verify_final(self) -> None: ...
+
+    async def probe(self) -> None: ...          # raises when a fence it set no longer holds
+
+    async def thaw(self) -> None: ...
+
+    async def reverse(self) -> None: ...
+
+    async def retire(self) -> None: ...
+
+
+class DocsStage(Stage, Protocol):
+    async def truth(self) -> DocsTruth: ...
+
+    async def flip(self, job: int, gen: int) -> None: ...   # returns once the flip committed
+
+    async def finish_retire(self) -> None: ...
+
+
+def save_position(run: Run, p: Position) -> None:
+    run.progress.update(mode=str(p.mode), state=str(p.state), docs_flipped=p.docs_flipped, graph_switched=p.graph_switched,
+                        blocked_at=None if p.blocked_at is None else str(p.blocked_at), entering=None)
+
+
+def _flag(progress: dict[str, Any], key: str) -> bool:
+    v = progress.get(key, False)
+    if not isinstance(v, bool):
+        raise TypeError(f"{key} is {v!r}, not true or false")
+    return v
+
+
+def load_position(run: Run) -> Position:
+    """The run's position, as its row saved it. A row no run can be in raises ``RunCorrupt``, which says what to do."""
+    g = run.progress
+    try:
+        blocked = g.get("blocked_at")
+        return Position(Mode(g["mode"]), State(g["state"]), _flag(g, "docs_flipped"), _flag(g, "graph_switched"),
+                        None if blocked is None else State(blocked))
+    except (KeyError, ValueError, TypeError) as e:
+        saved = {k: g.get(k) for k in ("mode", "state", "docs_flipped", "graph_switched", "blocked_at")}
+        raise RunCorrupt(
+            f"store move job {run.job}: its saved position {saved} is not one a run can be in ({e}); nothing was changed. "
+            f"Compare the stores with `status`, then end job {run.job}, or set its position by hand to the one the stores show."
+        ) from e
+
+
+class Orchestrator:
+    """Drives one run, led by this process (the store attached it). ``stages`` come with the document store's first."""
+
+    def __init__(self, store: RunStore, run: Run, stages: Sequence[Stage], *, switch_graph: Callable[[Run], Awaitable[None]],
+                 window_s: float = 900.0, retry_every: float = 5.0, now: Callable[[], float] = time.time,
+                 sleep: Callable[[float], Awaitable[None]] = asyncio.sleep) -> None:
+        if not stages or stages[0].name != "docs":
+            raise ValueError("the document store's stage comes first: it freezes first and thaws first")
+        self._store, self._run, self._stages = store, run, list(stages)
+        self._switch_graph = switch_graph       # commits the graph switch and saves the run, in one transaction
+        self._window_s, self._retry_every, self._now, self._sleep = window_s, retry_every, now, sleep
+        self._stopping = False
+        self._flip_sent = False                 # set once the flip line went out in the step in hand
+
+    def stop(self) -> None:
+        """Stop at the next point a run can be left at: in the online window after thawing; after the docs flip, at ``flipped``."""
+        self._stopping = True
+
+    @property
+    def _docs(self) -> DocsStage:
+        return cast("DocsStage", self._stages[0])
+
+    async def drive(self, *, resume: bool = False, confirm_rolled: bool = False, confirm_retire: bool = False) -> Outcome:
+        p = load_position(self._run)
+        if p.mode is Mode.ONLINE and any(s.name == "kv" for s in self._stages):
+            raise UsageError("the key-value store moves only offline, with its writers stopped: run it with --offline")
+        for s in self._stages:
+            await s.preflight(p.mode)
+        if p.state is S.NEEDS_OPERATOR:
+            if not resume:
+                return Outcome.NEEDS_OPERATOR
+            self._run.progress["tries"] = {}
+            p = await self._commit(p, move(p, cast("State", p.blocked_at), resume=True))
+        p = await self._reconcile(p)
+        while True:
+            if p.state is S.NEEDS_OPERATOR:
+                return Outcome.NEEDS_OPERATOR
+            if p.state is S.RETIRED:
+                await self._store.finish(self._run, "done")
+                return Outcome.RETIRED
+            if self._stopping:
+                if self._in_window(p):
+                    p = await self._step(p, S.THAWING, {})
+                    continue
+                if not (p.docs_flipped and not p.graph_switched):
+                    return Outcome.STOPPED
+            dst, flags = self._next(p)
+            if (dst is S.REVERSE_FOLLOWING and not confirm_rolled) or (dst is S.RETIRED and not confirm_retire):
+                return Outcome.PAUSED
+            p = await self._step(p, dst, flags)
+
+    @staticmethod
+    def _in_window(p: Position) -> bool:
+        return p.mode is Mode.ONLINE and not p.docs_flipped and p.state in WINDOW
+
+    @staticmethod
+    def _next(p: Position) -> tuple[State, dict[str, bool]]:
+        if p.state is S.THAWING:
+            return S.FOLLOWING, {}
+        if p.state is S.VERIFIED_FINAL and not p.docs_flipped:
+            return S.VERIFIED_FINAL, {"docs_flipped": True}
+        if p.state is S.VERIFIED_FINAL and not p.graph_switched:
+            return S.FLIPPED, {"graph_switched": True}
+        if p.docs_flipped and not p.graph_switched:         # the graph alone goes round to its switch again
+            return {S.FENCED: S.DRAINED if p.mode is Mode.ONLINE else S.BULK, S.DRAINED: S.VERIFIED_FINAL,
+                    S.BULK: S.VERIFIED_FINAL}[p.state], {}
+        path = PATHS[p.mode]
+        return path[path.index(p.state) + 1], {}
+
+    async def _commit(self, p: Position, nxt: Position) -> Position:
+        save_position(self._run, nxt)
+        self._run.note("transition", src=str(p.state), dst=str(nxt.state), at=self._now())
+        await self._store.save(self._run)
+        return nxt
+
+    async def _step(self, p: Position, dst: State, flags: dict[str, bool]) -> Position:
+        nxt = move(p, dst, **flags)
+        key, g = f"{p.state}>{dst}", self._run.progress
+        if dst is S.FROZEN and p.mode is Mode.ONLINE:
+            g["window_until"] = self._now() + self._window_s
+        g["entering"] = {"state": str(nxt.state), "docs_flipped": nxt.docs_flipped, "graph_switched": nxt.graph_switched}
+        await self._store.save(self._run)
+        self._flip_sent = False
+        try:
+            await self._act(p, nxt, key)
+        except Exception as e:  # any failed act is recorded and routed by the machine; a crash is not caught
+            return await self._failed(p, nxt, key, e)
+        if nxt.graph_switched and not p.graph_switched:
+            return nxt                                      # saved with the switch
+        g.setdefault("tries", {}).pop(key, None)
+        return await self._commit(p, nxt)
+
+    async def _act(self, p: Position, nxt: Position, key: str) -> None:
+        if nxt.docs_flipped and not p.docs_flipped:
+            self._check_deadline(p)
+            for s in self._stages:                          # every fence still held, right before the flip line
+                await s.probe()
+            if self._stopping:
+                raise _Stopped("asked to stop before the flip")
+            self._flip_sent = True
+            await self._docs.flip(self._run.job, self._run.gen)
+            return
+        if nxt.graph_switched and not p.graph_switched:
+            before = copy.deepcopy(self._run.progress)
+            save_position(self._run, nxt)
+            self._run.progress.setdefault("tries", {}).pop(key, None)
+            self._run.note("transition", src=str(p.state), dst=str(nxt.state), at=self._now())
+            try:
+                await self._switch_graph(self._run)
+            except Exception:
+                self._run.progress.clear()
+                self._run.progress.update(before)
+                raise
+            return
+        verb = "thaw" if nxt.state is S.THAWING else "fence" if nxt.state is S.FENCED else _VERB[p.mode][(p.state, nxt.state)]
+        if verb != "thaw":
+            self._check_deadline(p)
+        # After the document store flipped, only the graph goes round again: the document store stays where it is.
+        stages = self._stages[1:] if p.docs_flipped and not p.graph_switched else self._stages
+        for s in stages:
+            await self._call(p, getattr(s, verb))
+
+    def _check_deadline(self, p: Position) -> None:
+        if self._in_window(p) and self._now() > self._run.progress.get("window_until", float("inf")):
+            raise WindowExpired("the online window's deadline passed")
+
+    async def _call(self, p: Position, act: Callable[[], Awaitable[None]]) -> None:
+        while True:
+            try:
+                await act()
+                return
+            except Retryable as e:
+                if not self._in_window(p):
+                    raise
+                if self._now() + self._retry_every > self._run.progress.get("window_until", float("inf")):
+                    raise WindowExpired("the online window's deadline passed while a stage asked to wait") from e
+                await self._sleep(self._retry_every)
+
+    async def _failed(self, p: Position, nxt: Position, key: str, e: Exception) -> Position:
+        g = self._run.progress
+        tries = g.setdefault("tries", {})
+        tries[key] = tries.get(key, 0) + 1
+        self._run.note("failure", state=str(p.state), dst=str(nxt.state), error=type(e).__name__, at=self._now())
+        save_position(self._run, p)
+        if self._flip_sent:                                 # the flip may have committed: the document store says
+            return await self._reconcile_docs(p)
+        if tries[key] >= MAX_TRIES:
+            return await self._commit(p, move(p, S.NEEDS_OPERATOR))
+        target = on_failure(p)
+        await self._store.save(self._run)
+        if target is p.state:
+            await self._sleep(self._retry_every)
+            return p
+        return await self._step(p, target, {})
+
+    async def _reconcile(self, p: Position) -> Position:
+        """A resumed run near the docs flip, or in the online window, first squares itself with the document store."""
+        if p.docs_flipped:
+            return p
+        entering = self._run.progress.get("entering")
+        to = State(entering["state"]) if entering else None
+        window = p.mode is Mode.ONLINE and (p.state in WINDOW or p.state is S.THAWING or to in WINDOW)
+        return await self._reconcile_docs(p) if p.state is S.VERIFIED_FINAL or window else p
+
+    async def _reconcile_docs(self, p: Position) -> Position:
+        waited = 0.0
+        while True:
+            action = docs_decision(await self._docs.truth(), self._run.progress.get("docs_epoch"))
+            if action is not DocsAction.WAIT or waited >= self._window_s:
+                break
+            await self._sleep(self._retry_every)            # a cut-over still holds it: it flips, retires or thaws itself
+            waited += self._retry_every
+        if action in (DocsAction.SWITCH_FORWARD, DocsAction.FINISH_RETIRE) and p.state is S.VERIFIED_FINAL:
+            if action is DocsAction.FINISH_RETIRE:
+                try:
+                    await self._docs.finish_retire()
+                except Exception:  # never thaw after the flip: an operator finishes the retire
+                    return await self._commit(p, move(p, S.NEEDS_OPERATOR))
+            return await self._commit(p, move(p, S.VERIFIED_FINAL, docs_flipped=True))
+        if action in (DocsAction.THAW, DocsAction.NONE):
+            if self._in_window(p):
+                return await self._step(p, S.THAWING, {})
+            if action is DocsAction.THAW and p.mode is Mode.ONLINE:
+                for s in self._stages:                      # frozen by a step that never committed: undo it in place
+                    await s.thaw()
+            await self._store.save(self._run)
+            return p
+        return await self._commit(p, move(p, S.NEEDS_OPERATOR))
