@@ -4,6 +4,7 @@ import React, { useEffect, useCallback, useLayoutEffect, useRef, useMemo, useSta
 import { useSearchParams, useRouter } from 'next/navigation';
 import { AssistantRuntimeProvider, useExternalStoreRuntime, useAui } from '@assistant-ui/react';
 import { DemoSuggestions, MessageList, ChatInputWrapper, SearchResultsView, ContinuePrivately, forkMode } from './components';
+import { ChatProjectSharing } from '@/chat/components/chat-project-sharing';
 import { CHAT_TOP_FADE_HEIGHT_PX, CHAT_TOP_FADE_INSET, ChatFrameTopContext } from './components/message-area/chat-top-bar';
 import { AgentNotFound } from './components/agent-not-found';
 import { useDemoDataActive, useDemoDataStatus } from '@/app/(main)/workspace/connectors/demo-data/use-demo-data';
@@ -1351,6 +1352,14 @@ function ChatContent() {
         !activeSlotIsTemporaryChat
     );
 
+  // A chat in a project: its owner sets in the Share panel whether the project's people can read it. An agent's chat is
+  // in no project.
+  const openChatInProject = useChatStore((s) =>
+    Boolean(s.activeSlotId && s.slots[s.activeSlotId]?.conversationProjectId),
+  );
+  const showProjectSharing =
+    projectsEnabled && openChatInProject && conversationAccess.isOwner === true && !historyAndShareAgentId;
+
   useEffect(() => {
     if (!showConversationShare && isShareSidebarOpen) {
       setIsShareSidebarOpen(false);
@@ -2229,6 +2238,11 @@ function ChatContent() {
           onOpenChange={handleShareOpenChange}
           initialSearch={chatHeader.shareInitialSearch}
           adapter={chatShareAdapter}
+          headerContent={
+            showProjectSharing && conversationId ? (
+              <ChatProjectSharing key={conversationId} conversationId={conversationId} />
+            ) : undefined
+          }
           onShareSuccess={() => {
             chatShareAdapter.getSharedMembers().then((members) => {
               chatHeader.onShareMembers?.(members);

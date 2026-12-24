@@ -1666,7 +1666,22 @@
         "noProjects": "You don't have any projects yet",
         "removeOption": "No project",
         "moving": "Moving…",
-        "moveFailed": "Failed to move conversation"
+        "moveFailed": "Failed to move conversation",
+        "checkingReaders": "Checking who can read this chat…",
+        "readersUnknown": "Couldn't check who can read this chat. If the people in its current project can read it, everyone who can open {{project}} will be able to as well.",
+        "staysPrivate": "This chat stays private. People in {{project}} can read it only if you've shared it with them.",
+        "opensToProject": "Everyone who can open {{project}} will be able to read this chat.",
+        "opensToOrganization": "Anyone in your organization can open {{project}}, so everyone will be able to read this chat."
+      },
+      "chatAccess": {
+        "label": "People in {{project}}",
+        "labelUnnamed": "People in this project",
+        "private": "No access",
+        "project": "Can view",
+        "privateHint": "They can read this chat only if you share it with them.",
+        "projectHint": "Everyone who can open the project can read this chat.",
+        "loadFailed": "Couldn't check whether people in the project can read this chat. Close this panel and open it again.",
+        "saveFailed": "Couldn't change who can read this chat"
       },
       "deleteDialog": {
         "title": "Delete this project?",

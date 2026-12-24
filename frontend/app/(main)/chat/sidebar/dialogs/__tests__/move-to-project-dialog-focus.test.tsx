@@ -11,6 +11,7 @@ import { useChatStore } from '@/chat/store';
 import type { ProjectSummary } from '@/chat/project-types';
 
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
+vi.mock('@/chat/api', () => ({ ChatApi: { fetchConversation: vi.fn(() => new Promise(() => {})) } }));
 vi.mock('@/chat/project-api', () => ({ ProjectApi: { list: vi.fn(() => new Promise(() => {})) } }));
 
 import { ChatItemMenu } from '../../chat-item-menu';
@@ -29,7 +30,7 @@ function Row({ onConfirm = vi.fn(async () => {}) }: { onConfirm?: (projectId: st
         onDelete={() => {}}
         onMoveToProject={() => setMoveOpen(true)}
       />
-      <MoveToProjectDialog open={moveOpen} onOpenChange={setMoveOpen} currentProjectId={null} onConfirm={onConfirm} />
+      <MoveToProjectDialog open={moveOpen} onOpenChange={setMoveOpen} conversationId="c1" currentProjectId={null} onConfirm={onConfirm} />
     </>
   );
 }

@@ -1709,7 +1709,22 @@
         "noProjects": "Non hai ancora nessun progetto",
         "removeOption": "Nessun progetto",
         "moving": "Spostamento…",
-        "moveFailed": "Impossibile spostare la conversazione"
+        "moveFailed": "Impossibile spostare la conversazione",
+        "checkingReaders": "Verifica di chi può leggere questa chat…",
+        "readersUnknown": "Impossibile verificare chi può leggere questa chat. Se le persone del progetto attuale possono leggerla, potrà farlo anche chiunque possa aprire {{project}}.",
+        "staysPrivate": "Questa chat resta privata. Le persone in {{project}} possono leggerla solo se l'hai condivisa con loro.",
+        "opensToProject": "Chiunque possa aprire {{project}} potrà leggere questa chat.",
+        "opensToOrganization": "Chiunque nella tua organizzazione può aprire {{project}}, quindi tutti potranno leggere questa chat."
+      },
+      "chatAccess": {
+        "label": "Persone in {{project}}",
+        "labelUnnamed": "Persone in questo progetto",
+        "private": "Nessun accesso",
+        "project": "Può vedere",
+        "privateHint": "Possono leggere questa chat solo se la condividi con loro.",
+        "projectHint": "Chiunque possa aprire il progetto può leggere questa chat.",
+        "loadFailed": "Impossibile verificare se le persone nel progetto possono leggere questa chat. Chiudi questo pannello e riaprilo.",
+        "saveFailed": "Impossibile modificare chi può leggere questa chat"
       },
       "deleteDialog": {
         "title": "Eliminare questo progetto?",

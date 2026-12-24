@@ -1645,7 +1645,22 @@
         "noProjects": "您還沒有任何專案",
         "removeOption": "無專案",
         "moving": "移動中…",
-        "moveFailed": "移動對話失敗"
+        "moveFailed": "移動對話失敗",
+        "checkingReaders": "正在檢查誰可以閱讀此對話…",
+        "readersUnknown": "無法檢查誰可以閱讀此對話。如果其目前專案中的人可以閱讀，那麼所有能開啟 {{project}} 的人也將可以閱讀。",
+        "staysPrivate": "此對話仍為私密。{{project}} 中的人只有在您與他們分享後才能閱讀。",
+        "opensToProject": "所有能開啟 {{project}} 的人都將可以閱讀此對話。",
+        "opensToOrganization": "您組織中的任何人都可以開啟 {{project}}，因此所有人都將可以閱讀此對話。"
+      },
+      "chatAccess": {
+        "label": "{{project}} 中的人",
+        "labelUnnamed": "此專案中的人",
+        "private": "無存取權限",
+        "project": "可檢視",
+        "privateHint": "只有在您與他們分享後，他們才能閱讀此對話。",
+        "projectHint": "所有能開啟該專案的人都可以閱讀此對話。",
+        "loadFailed": "無法檢查專案中的人是否可以閱讀此對話。請關閉此面板後重新開啟。",
+        "saveFailed": "無法變更誰可以閱讀此對話"
       },
       "deleteDialog": {
         "title": "刪除此專案？",

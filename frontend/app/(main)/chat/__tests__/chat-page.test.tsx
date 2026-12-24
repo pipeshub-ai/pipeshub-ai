@@ -142,9 +142,9 @@ vi.mock('../share-adapter', () => ({
   toChatSharedMembers: (sharedWith: unknown) => getSharedMembers(sharedWith),
 }));
 vi.mock('@/app/components/share', () => ({
-  ShareSidebar: ({ open, initialSearch }: { open: boolean; initialSearch?: string }) =>
+  ShareSidebar: ({ open, initialSearch, headerContent }: { open: boolean; initialSearch?: string; headerContent?: React.ReactNode }) =>
     open ? (
-      <div role="dialog" aria-label="Share conversation" data-initial-search={initialSearch ?? ''} />
+      <div role="dialog" aria-label="Share conversation" data-initial-search={initialSearch ?? ''}>{headerContent}</div>
     ) : null,
   ShareHeaderGroup: ({ members, onShareClick }: { members: { name: string }[]; onShareClick: () => void }) => (
     <div>
@@ -213,7 +213,7 @@ vi.mock('@/lib/store/toast-store', () => ({
 }));
 
 import ChatPage from '../page';
-import { chatExtension } from '@/config';
+import { chatExtension, chatSlots } from '@/config';
 import { AxiosError, AxiosHeaders } from 'axios';
 import { processError } from '@/lib/api/api-error';
 import { showErrorToast } from '@/lib/api/error-toast';
@@ -1016,6 +1016,45 @@ describe('Chat page — opening a conversation', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Share' }));
     expect(screen.getByRole('dialog', { name: 'Share conversation' })).toBeTruthy();
+  });
+
+  describe("the project's access, in the Share panel", () => {
+    const inProject = (isOwner = true) => {
+      const detail = conversationDetail({ isOwner });
+      return { ...detail, conversation: { ...detail.conversation, projectId: 'p1', projectVisibility: 'project' } };
+    };
+    const openShare = async () => {
+      await screen.findByText('You get 25 days a year.');
+      fireEvent.click(screen.getByRole('button', { name: 'Share' }));
+    };
+    beforeEach(() => useFeatureFlagsStore.setState({ flags: { ENABLE_PROJECTS: true } } as never));
+
+    it('is there for the owner of a project chat', async () => {
+      fetchConversation.mockResolvedValue(inProject());
+      renderPage('conversationId=conv-1');
+      await openShare();
+      expect((await screen.findByRole('combobox', { name: 'People in this project' })).textContent).toBe('Can view');
+    });
+
+    it('is not there for a chat in no project', async () => {
+      fetchConversation.mockResolvedValue(conversationDetail());
+      renderPage('conversationId=conv-1');
+      await openShare();
+      await act(async () => {});
+      expect(screen.getByRole('dialog', { name: 'Share conversation' }).childElementCount).toBe(0);
+    });
+
+    it('is not there for someone else, even one an edition lets share', async () => {
+      const access = chatSlots.useChatAccess;
+      const sharing = vi.spyOn(chatSlots, 'useChatAccess').mockImplementation((slotId) => ({ ...access(slotId), canShare: true }));
+      fetchConversation.mockResolvedValue(inProject(false));
+      renderPage('conversationId=conv-1');
+      await openShare();
+      await act(async () => {});
+      expect(screen.getByRole('dialog', { name: 'Share conversation' }).childElementCount).toBe(0);
+      cleanup();
+      sharing.mockRestore();
+    });
   });
 
   it('PR1-DK-1: no "Continue privately" while the server says the deployment cannot serve it', async () => {

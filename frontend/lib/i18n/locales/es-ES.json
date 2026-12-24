@@ -1651,7 +1651,22 @@
         "noProjects": "Aún no tienes ningún proyecto",
         "removeOption": "Sin proyecto",
         "moving": "Moviendo…",
-        "moveFailed": "No se ha podido mover la conversación"
+        "moveFailed": "No se ha podido mover la conversación",
+        "checkingReaders": "Comprobando quién puede leer este chat…",
+        "readersUnknown": "No se pudo comprobar quién puede leer este chat. Si las personas de su proyecto actual pueden leerlo, también podrá hacerlo cualquiera que pueda abrir {{project}}.",
+        "staysPrivate": "Este chat sigue siendo privado. Las personas de {{project}} solo pueden leerlo si lo has compartido con ellas.",
+        "opensToProject": "Cualquiera que pueda abrir {{project}} podrá leer este chat.",
+        "opensToOrganization": "Cualquier persona de tu organización puede abrir {{project}}, así que todas podrán leer este chat."
+      },
+      "chatAccess": {
+        "label": "Personas de {{project}}",
+        "labelUnnamed": "Personas de este proyecto",
+        "private": "Sin acceso",
+        "project": "Puede ver",
+        "privateHint": "Solo pueden leer este chat si lo compartes con ellas.",
+        "projectHint": "Cualquiera que pueda abrir el proyecto puede leer este chat.",
+        "loadFailed": "No se pudo comprobar si las personas del proyecto pueden leer este chat. Cierra este panel y vuelve a abrirlo.",
+        "saveFailed": "No se pudo cambiar quién puede leer este chat"
       },
       "deleteDialog": {
         "title": "¿Eliminar este proyecto?",

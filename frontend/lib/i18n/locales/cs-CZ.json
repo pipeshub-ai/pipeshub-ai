@@ -1733,7 +1733,22 @@
         "noProjects": "Zatím nemáte žádné projekty",
         "removeOption": "Žádný projekt",
         "moving": "Přesouvání…",
-        "moveFailed": "Nepodařilo se přesunout konverzaci"
+        "moveFailed": "Nepodařilo se přesunout konverzaci",
+        "checkingReaders": "Zjišťuje se, kdo může číst tento chat…",
+        "readersUnknown": "Nepodařilo se zjistit, kdo může číst tento chat. Pokud ho mohou číst lidé v jeho současném projektu, budou ho moci číst i všichni, kdo mohou otevřít {{project}}.",
+        "staysPrivate": "Tento chat zůstane soukromý. Lidé v {{project}} ho mohou číst, jen pokud jste ho s nimi sdíleli.",
+        "opensToProject": "Všichni, kdo mohou otevřít {{project}}, budou moci číst tento chat.",
+        "opensToOrganization": "Kdokoli ve vaší organizaci může otevřít {{project}}, takže tento chat budou moci číst všichni."
+      },
+      "chatAccess": {
+        "label": "Lidé v {{project}}",
+        "labelUnnamed": "Lidé v tomto projektu",
+        "private": "Bez přístupu",
+        "project": "Může zobrazit",
+        "privateHint": "Tento chat mohou číst, jen pokud ho s nimi sdílíte.",
+        "projectHint": "Všichni, kdo mohou otevřít projekt, mohou číst tento chat.",
+        "loadFailed": "Nepodařilo se zjistit, zda lidé v projektu mohou číst tento chat. Zavřete tento panel a otevřete ho znovu.",
+        "saveFailed": "Nepodařilo se změnit, kdo může číst tento chat"
       },
       "deleteDialog": {
         "title": "Smazat tento projekt?",

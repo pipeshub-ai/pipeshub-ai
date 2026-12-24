@@ -1624,7 +1624,22 @@
         "noProjects": "Sie haben noch keine Projekte",
         "removeOption": "Kein Projekt",
         "moving": "Wird verschoben…",
-        "moveFailed": "Die Unterhaltung konnte nicht verschoben werden"
+        "moveFailed": "Die Unterhaltung konnte nicht verschoben werden",
+        "checkingReaders": "Es wird geprüft, wer diesen Chat lesen kann…",
+        "readersUnknown": "Es konnte nicht geprüft werden, wer diesen Chat lesen kann. Wenn die Personen im aktuellen Projekt ihn lesen können, können es danach auch alle, die {{project}} öffnen können.",
+        "staysPrivate": "Dieser Chat bleibt privat. Personen in {{project}} können ihn nur lesen, wenn Sie ihn mit ihnen geteilt haben.",
+        "opensToProject": "Alle, die {{project}} öffnen können, werden diesen Chat lesen können.",
+        "opensToOrganization": "Jede Person in Ihrer Organisation kann {{project}} öffnen. Daher werden alle diesen Chat lesen können."
+      },
+      "chatAccess": {
+        "label": "Personen in {{project}}",
+        "labelUnnamed": "Personen in diesem Projekt",
+        "private": "Kein Zugriff",
+        "project": "Kann ansehen",
+        "privateHint": "Sie können diesen Chat nur lesen, wenn er mit ihnen geteilt wird.",
+        "projectHint": "Alle, die das Projekt öffnen können, können diesen Chat lesen.",
+        "loadFailed": "Es konnte nicht geprüft werden, ob Personen im Projekt diesen Chat lesen können. Schließen Sie diesen Bereich und öffnen Sie ihn erneut.",
+        "saveFailed": "Es konnte nicht geändert werden, wer diesen Chat lesen kann"
       },
       "deleteDialog": {
         "title": "Dieses Projekt löschen?",
