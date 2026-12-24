@@ -85,10 +85,10 @@ class Keys(FlakyKeyStore):
         super().__init__(down=down)
         self.opens: dict[int, int] = {}
 
-    async def __call__(self, topic: str, raw: object, model: type) -> object:
+    async def __call__(self, topic: str, raw: object, model: type, **options: object) -> object:
         offset = int(raw["payload"]["recordId"][1:])  # type: ignore[index]
         self.opens[offset] = self.opens.get(offset, 0) + 1
-        return await super().__call__(topic, raw, model)
+        return await super().__call__(topic, raw, model, **options)
 
 
 def _produce(broker: FakeKafkaBroker, n: int, partition: int = 0, first: int = 0) -> None:

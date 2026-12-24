@@ -600,7 +600,7 @@ async def drive_individual_lifecycle_connector(
     users_client: UsersClient,
     graph_provider: GraphProviderProtocol,
 ) -> AsyncGenerator[dict[str, Any], None]:
-    """Personal connector scoped to a fresh lifecycle tree, indexing on (trash must clear vectors)."""
+    """Personal connector scoped to a fresh lifecycle tree, indexing on (search must lose a trashed file)."""
     state = _new_state("drive-personal-lc")
     fixtures: dict[str, str] = {}
     try:
