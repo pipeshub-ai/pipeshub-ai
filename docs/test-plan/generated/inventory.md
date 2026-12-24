@@ -73,6 +73,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - **RTE**: tests ['backend/nodejs/apps/tests/modules/agent-harness/surface-route.http.test.ts', 'backend/nodejs/apps/tests/modules/agent-harness/support/cross-tenant-*.ts', 'backend/nodejs/apps/tests/modules/agent-harness/support/rig-secret-key.ts']; source ['backend/nodejs/apps/src/modules/agent-harness/transport/surface-route.ts', 'backend/nodejs/apps/src/modules/agent-harness/application/surface-runs.ts']
 - **ADM**: tests ['backend/nodejs/apps/tests/modules/agent-harness/support/memory-policy-analysis.ts', 'backend/nodejs/apps/tests/modules/agent-harness/support/memory-policy-analysis.cli.ts', 'backend/nodejs/apps/tests/modules/agent-harness/support/journal-history.ts', 'backend/nodejs/apps/tests/modules/agent-harness/support/race-assertions.ts', 'backend/nodejs/apps/tests/modules/agent-harness/support/store-race.ts', 'backend/nodejs/apps/tests/modules/agent-harness/grp-*.test.ts']; source []
 - **JRN**: tests ['backend/nodejs/apps/tests/modules/agent-harness/support/execution-store-contract/*.ts', 'backend/python/tests/unit/harness/node_commits.py', 'backend/nodejs/apps/tests/modules/agent-harness/support/collected.ts', 'backend/python/tests/unit/harness/node_request_goldens.json', 'backend/nodejs/apps/tests/modules/agent-harness/support/harness-pg.ts', 'backend/nodejs/apps/tests/modules/agent-harness/support/audit-orgs.ts', 'backend/nodejs/apps/tests/modules/agent-harness/support/harness-pg-identity.ts', 'backend/nodejs/apps/tests/modules/agent-harness/support/in-memory-collaborators.ts']; source ['backend/db/versions/harness/0001_create_schema.py', 'backend/db/versions/harness/0001_create_schema.sql', 'backend/db/versions/harness/0002_journal.py', 'backend/db/versions/harness/0002_journal.sql', 'backend/db/versions/harness/0003_execution.py', 'backend/db/versions/harness/0003_execution.sql', 'backend/db/versions/harness/0004_ledgers_audit.py', 'backend/db/versions/harness/0004_ledgers_audit.sql', 'backend/db/versions/harness/0005_approvals_workspaces.py', 'backend/db/versions/harness/0005_approvals_workspaces.sql', 'backend/db/versions/harness/0006_control_plane.py', 'backend/db/versions/harness/0006_control_plane.sql', 'backend/db/versions/harness/0007_conversations.py', 'backend/db/versions/harness/0007_conversations.sql', 'backend/db/versions/harness/0008_erasure.py', 'backend/db/versions/harness/0008_erasure.sql', 'backend/db/versions/harness/0009_run_admission_order.py', 'backend/db/versions/harness/0009_run_admission_order.sql', 'backend/db/versions/conversation/0003_harness_fields.py', 'backend/db/versions/conversation/0003_harness_fields.sql', 'docs/agent-harness-v2/adr/ADR-SEC-02-org-binding.md', 'docs/agent-harness-v2/adr/ADR-KEY-01-secret-key-rotation.md']
+- **PRJ**: tests ['backend/nodejs/apps/tests/modules/agent-harness/support/live-frames-http.ts']; source []
 - **WRK**: tests ['backend/nodejs/apps/tests/contracts/support/fold-*.ts']; source []
 - **CHD**: tests ['backend/nodejs/apps/tests/modules/agent-harness/support/engine-child.ts']; source []
 - **TGW**: tests ['backend/python/tests/unit/sources/client/saferetry_fakes.py', 'backend/python/tests/unit/harness/recs_audit/__init__.py']; source ['backend/nodejs/apps/src/modules/control-plane/domain/write-identity.ts']
@@ -703,6 +704,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/harness/test_content_store_contract.py` contract
 - `backend/python/tests/unit/harness/test_errux_conversation_deleted.py` unit
 - `backend/python/tests/unit/harness/test_journal_commit_bytes.py` unit
+- `backend/python/tests/unit/harness/test_journal_item_bounds.py` unit
 - `backend/python/tests/unit/harness/test_keyring_rotation.py` unit
 - `backend/python/tests/unit/harness/test_node_journal_client.py` unit
 - `backend/python/tests/unit/harness/test_node_journal_contract.py` contract
@@ -742,6 +744,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/nodejs/apps/tests/modules/agent-harness/in-memory-live-bus.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/live-bus.contract.test.ts` contract
 - `backend/nodejs/apps/tests/modules/agent-harness/live-bus.redis.itest.ts` integration
+- `backend/nodejs/apps/tests/modules/agent-harness/live-frames.http.test.ts` component
 - `backend/nodejs/apps/tests/modules/agent-harness/projection/active-run.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/projection/actresults-activity-results.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/projection/artifact-access.test.ts` unit
@@ -829,6 +832,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/harness/test_errux_presentation.py` unit
 - `backend/python/tests/unit/harness/test_live_citations.py` unit
 - `backend/python/tests/unit/harness/test_livebus.py` integration `integration`
+- `backend/python/tests/unit/harness/test_livebus_node.py` unit
 - `backend/python/tests/unit/harness/test_presentation.py` unit
 - `backend/python/tests/unit/harness/test_presentation_stages.py` unit
 - `backend/python/tests/unit/harness/test_presentation_sync2_f1_telemetry.py` unit
@@ -1940,6 +1944,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/nodejs/apps/tests/modules/agent-harness/budget-ledger.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/budgetend-cut-short.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/cost-ledger-domain.test.ts` unit
+- `backend/nodejs/apps/tests/modules/agent-harness/mcp-picked-tools.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/mcplazy-first-use.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/r31hot-child-mcp.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/r31hot2-carried-pins.test.ts` unit
@@ -5505,6 +5510,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/harness/engines/test_run01_research_scenario.py` unit
 - `backend/python/tests/unit/harness/engines/test_run01_research_scenario_docker.py` integration-docker `docker`
 - `backend/python/tests/unit/harness/test_citations.py` unit
+- `backend/python/tests/unit/harness/test_citations_failed_delta.py` unit
 - `backend/python/tests/unit/harness/test_citations_record_redacted.py` unit
 - `backend/python/tests/unit/harness_core/artifacts/test_memory_artifacts_contract.py` contract
 - `frontend/app/(main)/chat/components/message-area/__tests__/artifacts-panel-unavailable.test.tsx` unit
