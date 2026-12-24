@@ -85,10 +85,16 @@ if args[0] == "compose":
             print(f"      - type: bind\n        source: {b}\n        target: /data/x\n        bind: {{}}")
         for s, d, c in DEPS:
             print(f"  {s}:\n    depends_on:\n      {d}:\n        condition: {c}\n        required: true")
-        if env("STUB_PG_REPO") == "volume":
-            print("  pg-backup:\n    image: stub/pg")
-        elif env("STUB_PG_REPO"):
-            print(f"  pg-backup:\n    image: stub/pg\n    volumes:\n      - type: bind\n        source: {env('STUB_PG_REPO')}\n        target: /var/lib/pgbackrest")
+        if env("STUB_PG_REPO") or dotenv("PG_OVERLAY"):
+            print("  pg-backup:\n    environment:\n      PGBACKREST_STANZA: pipeshub")
+            settings = Path(dotenv("PGBACKREST_ENV_FILE") or "pgbackrest.env")
+            for line in settings.read_text().splitlines() if settings.is_file() else []:
+                m = re.match(r"\s*(?:export\s+)?(PGBACKREST_\w+)\s*=\s*(.*)$", line)
+                if m: print(f"      {m[1]}: {m[2].strip()}")
+            print("    image: stub/pg\n    volumes:")
+            repo = dotenv("PG_BACKUP_REPO") or (env("STUB_PG_REPO") if env("STUB_PG_REPO") != "volume" else "")
+            kind, source = ("bind", repo) if repo else ("volume", "pg_backup_repo")
+            print(f"      - type: {kind}\n        source: {source}\n        target: /var/lib/pgbackrest")
         print(f"  redis:\n    image: {env('STUB_REDIS_IMAGE') or 'redis:7'}")
         if dotenv("LOCAL_LLM_API_KEY_FILE"):
             print(f"secrets:\n  local_llm_api_key:\n    name: x\n    file: {Path.cwd() / dotenv('LOCAL_LLM_API_KEY_FILE')}")
@@ -135,10 +141,11 @@ elif args[0] == "image":
     print(env("STUB_DIGEST") if "RepoDigests" in " ".join(args) else env("STUB_IMAGE_ID") or "sha256:aaa")
 elif args[0] == "ps":
     if "--format" in args: print("\n".join(sorted(os.listdir(ctr))))
-    elif "-aq" in args: print("\n".join(sorted(os.listdir(ctr))) if "label=" in " ".join(args) else "")
-    else: print(env("STUB_USERS"))
+    elif "label=" in " ".join(args): print("\n".join(sorted(os.listdir(ctr))))
+    elif (root / "writer").exists() and args[-1] == "volume=" + (root / "writer").read_text(): print("foreign")
+    else: print("" if "-aq" in args else env("STUB_USERS"))
 elif args[0] == "inspect":
-    for c in args[3:]: print(c, (ctr / c).read_text(), "false")
+    for c in args[3:]: print(c, "t0 true" if c == "foreign" else (ctr / c).read_text(), "false")
 elif args[0] == "run":
     mounts = {}; entry = None; i = 1
     while i < len(args):
@@ -164,6 +171,7 @@ elif args[0] == "run":
             if env("STUB_START_DURING_TAR"): (ctr / "mongodb").write_text("started-during-copy")
         if "-czf" in cmd and env("STUB_FAIL_TAR") and name.endswith(env("STUB_FAIL_TAR")):
             sys.stdout.write("half"); sys.exit(2)
+        if "-xzpf" in cmd and env("STUB_WRITER") == name: (root / "writer").write_text(name)
         if "-xzpf" in cmd and env("STUB_KILL_ON_UNTAR") and name.endswith(env("STUB_KILL_ON_UNTAR")):
             os.kill(os.getppid(), 9); sys.exit(2)
         if "-xzpf" in cmd and env("STUB_FAIL_UNTAR") and name.endswith(env("STUB_FAIL_UNTAR")):
@@ -1011,6 +1019,82 @@ exec /bin/ps "$@"
         self.assertEqual((self.upgrade_lock / "owner").read_text().split()[0], str(first))
         self.assertEqual(os.listdir(self.upgrade_lock), ["owner"])
 
+    def pausing(self, name, when):
+        """A stub for `name` that stops, once, before it makes the lock's owner file."""
+        stub = self.t / "bin" / name
+        stub.write_text(f"""#!/bin/sh
+last=; for a in "$@"; do last="$a"; done
+case "$last" in {when}) if [ -n "$STUB_PAUSE_{name}" ]; then
+  p="$STUB_PAUSE_{name}"; if [ ! -e "$p.ready" ]; then
+  : >"$p.ready"; n=0; while [ ! -e "$p.go" ] && [ "$n" -lt 1200 ]; do sleep 0.1; n=$((n + 1)); done; fi
+fi ;; esac
+exec /bin/{name} "$@"
+""")
+        stub.chmod(0o755)
+
+    def check_one_holds(self, lock, command, holder_pid):
+        """A makes the lock directory and stops before its owner is there: at proc_start ("ps"), or at the step that
+        publishes it ("ln"). B finds no owner and stops before it writes one. Each goes on first once. Never both hold."""
+        self.pausing("ln", "*/owner")
+        self.pausing("mv", "*/owner")
+        (self.t / "bin/ps").write_text("""#!/bin/sh
+case "$*" in *lstart=*) if [ -n "$STUB_PAUSE_ps" ] && [ ! -e "$STUB_PAUSE_ps.ready" ]; then
+  : >"$STUB_PAUSE_ps.ready"; n=0; while [ ! -e "$STUB_PAUSE_ps.go" ] && [ "$n" -lt 1200 ]; do sleep 0.1; n=$((n + 1)); done; fi ;; esac
+exec /bin/ps "$@"
+""")
+        for at, first in (("ps", "A"), ("ps", "B"), ("ln", "A"), ("ln", "B")):
+            case = f"A stalls at {at}, {first} goes on first"
+            shutil.rmtree(lock, ignore_errors=True)
+            shutil.rmtree(self.upgrade_lock, ignore_errors=True)
+            a_at, b_at = self.t / f"a-{at}{first}", self.t / f"b-{at}{first}"
+            holds = {"A": self.t / f"ha-{at}{first}", "B": self.t / f"hb-{at}{first}"}
+            for hold in holds.values():
+                hold.write_text("x")
+                self.addCleanup(hold.unlink, missing_ok=True)
+            runs = {"A": self.start(*command("A"), **{f"STUB_PAUSE_{at}": str(a_at), "STUB_HOLD": str(holds["A"])})}
+            self.wait_for(f"{a_at}.ready", runs["A"])
+            runs["B"] = self.start(*command("B"), STUB_PAUSE_ln=str(b_at), STUB_PAUSE_mv=str(b_at),
+                                   STUB_HOLD=str(holds["B"]))
+            self.wait_for(f"{b_at}.ready", runs["B"])
+            codes = {}
+            for name in (first, "AB".replace(first, "")):
+                Path(f"{a_at if name == 'A' else b_at}.go").write_text("x")
+                end = time.time() + LIMIT   # until it has ended, or holds the lock and is inside its run
+                while runs[name].poll() is None and not Path(f"{holds[name]}.in").exists():
+                    self.assertLess(time.time(), end, case)
+                    time.sleep(0.05)
+                codes[name] = runs[name].poll()
+            holding = [n for n, code in codes.items() if code in (None, 0)]
+            self.assertEqual(len(holding), 1, (case, codes))
+            self.assertTrue((lock / "owner").exists(), f"{case}: the holder's lock was removed")
+            self.assertEqual((lock / "owner").read_text().split()[0], str(holder_pid(holding[0], runs)), case)
+            for hold in holds.values():
+                hold.unlink()
+            for name, p in runs.items():
+                err = self.finish(p)
+                self.assertEqual(p.returncode == 0, name == holding[0], (case, name, err))
+
+    def test_a_stalled_first_owner_and_a_taker_never_both_hold_the_lock(self):
+        script = self.dir / "scripts/pipeshub-backup.sh"
+        self.check_one_holds(self.lock, lambda name: (script, "create", "--dir", self.t / f"d{time.time()}{name}"),
+                             lambda name, runs: runs[name].pid)
+
+    def test_a_stalled_first_owner_and_a_taker_never_both_hold_the_upgrade_lock(self):
+        pids = {"A": self.sleeper(), "B": self.sleeper()}
+        self.check_one_holds(self.upgrade_lock, lambda name: (self.updater, "--hold", pids[name]),
+                             lambda name, runs: pids[name])
+
+    def test_a_stall_while_reading_the_owners_age_keeps_the_lock(self):
+        pid = self.sleeper()
+        self.old_helper_lock(pid)
+        then = time.time() - 10
+        os.utime(self.upgrade_lock / "owner", (then, then))
+        (self.t / "bin/ps").write_text("""#!/bin/sh
+case "$*" in *etime=*) sleep 4; echo 00:10; exit 0 ;; esac
+exec /bin/ps "$@"
+""")
+        self.assertEqual(self.hold(), 1)
+
     def test_a_run_removes_only_its_own_locks(self):
         hold = self.t / "hold"
         hold.write_text("x")
@@ -1159,6 +1243,112 @@ class NewerFormatTest(Base):
             (b / "manifest.txt").write_text(good.replace("format=1\n", new))
             self.reseal(b)
             self.assertIn("corrupt", self.run_("verify", b, rc=1).stderr, repr(new))
+
+class PostgresRepositoryTest(Base):
+    """An older data directory must never start archiving into a repository that holds a newer history."""
+
+    COMPOSE = SMALL + "  pg_backup_repo:\n    driver: local\n"
+
+    def setUp(self):
+        super().setUp()
+        (self.dir / "docker-compose.yml").write_text(self.COMPOSE)
+        self.volume("pg_backup_repo", "history at backup time")
+        self.dotenv = self.dir / ".env"
+        self.dotenv.write_text(self.dotenv.read_text() + "PG_OVERLAY=1\n")
+        self.settings = self.dir / "pgbackrest.env"
+        self.settings.write_text("PGBACKREST_REPO1_TYPE=s3\nPGBACKREST_REPO1_PATH=/old\n")
+
+    NEW = "PGBACKREST_REPO1_TYPE=s3\nPGBACKREST_REPO1_PATH=/new-and-empty\n"
+
+    def test_an_external_repository_is_seen_however_its_type_is_spelled(self):
+        for line in ("PGBACKREST_REPO1_TYPE = s3", "export PGBACKREST_REPO1_TYPE=azure",
+                     "PGBACKREST_REPO2_HOST=backup.internal"):
+            self.settings.write_text(line + "\n")
+            b = self.create("--dir", self.t / hashlib.sha256(line.encode()).hexdigest()[:8])
+            self.assertIn("pg_repo=external", (b / "manifest.txt").read_text(), line)
+            err = self.run_("restore", b, "--overwrite", rc=1).stderr
+            self.assertIn("--force-pg-archive", err, line)
+
+    def test_a_repository_in_the_project_is_not_external(self):
+        self.settings.write_text("PGBACKREST_REPO1_TYPE=posix\n")
+        b = self.create()
+        self.assertNotIn("pg_repo=external", (b / "manifest.txt").read_text())
+        self.run_("restore", b, "--overwrite")
+        self.assertEqual(self.read("pg_backup_repo"), "history at backup time")
+
+    def test_a_forced_restore_keeps_the_settings_file_the_operator_chose(self):
+        b = self.create()
+        self.settings.write_text(self.NEW)
+        err = self.run_("restore", b, "--overwrite", "--force-pg-archive").stderr
+        self.assertEqual(self.settings.read_text(), self.NEW)
+        self.assertIn("kept", err)
+
+    def test_a_forced_restore_keeps_the_repository_named_in_env(self):
+        b = self.create()
+        (self.dir / "new.env").write_text(self.NEW)
+        for chosen in ("PGBACKREST_ENV_FILE=new.env", "PGBACKREST_ENV_FILE = new.env", "PG_BACKUP_REPO=/srv/empty"):
+            saved = self.dotenv.read_text()
+            self.dotenv.write_text(saved + chosen + "\n")
+            self.run_("restore", b, "--overwrite", "--force-pg-archive")
+            self.assertIn(chosen, self.dotenv.read_text())
+            self.assertIn("SECRET_KEY=topsecret", self.dotenv.read_text())
+            self.assertIn("/old", self.settings.read_text())
+            self.dotenv.write_text(saved)
+
+    def test_a_forced_restore_does_not_write_into_the_repository(self):
+        b = self.create()
+        self.volume("pg_backup_repo", "the repository chosen now")
+        self.run_("restore", b, "--overwrite", "--force-pg-archive")
+        self.assertEqual(self.read("pg_backup_repo"), "the repository chosen now")
+        self.assertEqual(self.read("postgres_data"), "data of postgres_data")
+
+    def test_keeping_the_database_keeps_its_repository(self):
+        b = self.create()
+        self.settings.write_text(self.NEW)
+        self.volume("postgres_data", "newer")
+        self.run_("restore", b, "--overwrite", "--skip-volume", "postgres_data")
+        self.assertEqual(self.settings.read_text(), self.NEW)
+        self.assertEqual(self.read("postgres_data"), "newer")
+
+    def test_older_data_under_a_newer_archive_is_refused(self):
+        self.settings.write_text("")
+        b = self.create()
+        self.volume("pg_backup_repo", "newer history")
+        err = self.run_("restore", b, "--overwrite", "--skip-volume", "pg_backup_repo", rc=1).stderr
+        self.assertIn("pg_backup_repo", err)
+        self.assertEqual(self.read("postgres_data"), "data of postgres_data")
+        self.assertNotIn(" stop", self.calls().split("volume ls")[-1])
+
+    def test_a_forced_restore_needs_the_choice_to_be_there(self):
+        b = self.create()
+        for missing in (self.dotenv, self.settings):
+            saved = missing.read_text()
+            missing.unlink()
+            before = len(self.calls())
+            err = self.run_("restore", b, "--overwrite", "--force-pg-archive", rc=1).stderr
+            self.assertIn("--force-pg-archive", err)
+            self.assertFalse(missing.exists(), missing.name)
+            self.assertNotIn(" stop", self.calls()[before:])
+            missing.write_text(saved)
+
+    def test_a_forced_restore_is_refused_when_the_restored_env_would_change_the_repository(self):
+        b = self.create()
+        # archiving turned off since the backup: its .env would turn it on again
+        self.dotenv.write_text(self.dotenv.read_text().replace("PG_OVERLAY=1\n", ""))
+        before = len(self.calls())
+        err = self.run_("restore", b, "--overwrite", "--force-pg-archive", rc=1).stderr
+        self.assertIn("another PostgreSQL repository", err)
+        self.assertNotIn(" stop", self.calls()[before:])
+        self.assertNotIn("PG_OVERLAY", self.dotenv.read_text())
+
+
+class ConcurrentWriterTest(Base):
+    def test_a_writer_on_a_volume_the_restore_creates_fails_it(self):
+        b = self.create()
+        shutil.rmtree(self.root / "volumes")
+        (self.root / "volumes").mkdir()
+        err = self.run_("restore", b, "--overwrite", rc=1, STUB_WRITER="ph_redis_data").stderr
+        self.assertIn("container", err)
 
 
 class RestoredConfigTest(Base):

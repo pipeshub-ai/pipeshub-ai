@@ -63,14 +63,16 @@ done
 cd "$compose_dir"
 
 # ── small helpers ────────────────────────────────────────────────────────────
-env_val() { # args: KEY [file]; the last assignment wins, quotes removed
-  local v=""
-  [ -f "${2:-.env}" ] && v="$(sed -n "s/^$1=//p" "${2:-.env}" | tail -1)"
+env_key() { printf '^[[:space:]]*(export[[:space:]]+)?(%s)[[:space:]]*=' "$1"; } # args: a key, as an ERE
+env_val() { # args: KEY [file]; the last assignment wins, quotes removed; spaces and `export` as Compose takes them
+  local v="" t
+  [ -f "${2:-.env}" ] && v="$(sed -nE "s/$(env_key "$1")//p" "${2:-.env}" | tail -1)"
   v="${v%$'\r'}"
-  case "$v" in
-    \"*) v="${v#\"}"; v="${v%%\"*}" ;;
-    \'*) v="${v#\'}"; v="${v%%\'*}" ;;
-    *) v="${v%%[[:space:]]#*}"; v="${v%"${v##*[![:space:]]}"}" ;;
+  t="${v#"${v%%[![:space:]]*}"}"
+  case "$t" in
+    \"*) v="${t#\"}"; v="${v%%\"*}" ;;
+    \'*) v="${t#\'}"; v="${v%%\'*}" ;;
+    *) v="${v%%[[:space:]]#*}"; v="${v#"${v%%[![:space:]]*}"}"; v="${v%"${v##*[![:space:]]}"}" ;;
   esac
   printf '%s' "$v"
 }
@@ -231,10 +233,50 @@ in_volume() { # args: volume mode command...; a throwaway container with the vol
 image_id() { docker image inspect --format '{{.Id}}' "$helper" 2>/dev/null || true; }
 # the registry digest is the same on Docker's two image stores; the id is not
 image_digests() { docker image inspect --format '{{join .RepoDigests " "}}' "$helper" 2>/dev/null || true; }
-pg_repo_external() {
-  grep -q '^pg-backup'$'\t' "$tmp/images" || return 1
-  awk -F'\t' '$3 == "/var/lib/pgbackrest" {f=1} END {exit !f}' "$tmp/mounts" && return 0
-  grep -Eq '^PGBACKREST_REPO[0-9]+_TYPE=["'\'']?(s3|azure|gcs|sftp)' "$(pgbackrest_file .env)" 2>/dev/null
+# Which repository PostgreSQL archives to, from a rendered config: Compose has already read env_file and resolved every
+# spelling there. Lines of "service setting value" and "service mount type source"; nothing when nothing archives.
+repo_selection() { # args: rendered config
+  awk '
+    function flush() { if (target == "/var/lib/pgbackrest") print svc, "mount", type, source; type = source = target = "" }
+    /^[^ ]/ { flush(); sec = $1; next }
+    sec != "services:" { next }
+    /^  [^ ]/ { flush(); svc = $1; sub(/:$/, "", svc); key = ""; next }
+    /^    [^ -]/ { flush(); key = $1; next }
+    key == "environment:" && /^      PGBACKREST_/ { line = $0; sub(/^ +/, "", line); sub(/: /, " ", line); gsub(/["\047]/, "", line); print svc, line; next }
+    key != "volumes:" { next }
+    /^      - / { flush(); if ($2 == "type:") type = $3; next }
+    /^        source:/ { source = $2 }
+    /^        target:/ { target = $2 }
+    END { flush() }
+  ' "$1" | LC_ALL=C sort
+}
+# outside this project's volumes: a host directory, object storage, or another server. A type this does not know counts.
+repo_external() { # args: a file holding repo_selection
+  awk '$2 == "mount" && $3 == "bind" { f = 1 }
+       $2 ~ /^PGBACKREST_REPO[0-9]+_TYPE$/ && $3 != "posix" && $3 != "cifs" { f = 1 }
+       $2 ~ /^PGBACKREST_REPO[0-9]+_HOST$/ && $3 != "" { f = 1 }
+       END { exit !f }' "$1"
+}
+repo_volume() { awk '$2 == "mount" && $3 == "volume" { print $4; exit }' "$1"; } # args: the same; the volume key, or ""
+pg_repo_external() { repo_selection "$tmp/config.yml" >"$tmp/repo" && repo_external "$tmp/repo"; }
+# The config the stack will have once this file is its .env. The files are chosen as pipeshub-compose.sh chooses them,
+# but from this file: the wrapper would read the .env that is there now.
+render_env() { # args: env file
+  local files="${COMPOSE_FILE:-}" over
+  if [ -z "$files" ]; then
+    files="$(env_val COMPOSE_FILE "$1")"
+    over="$(env_val PIPESHUB_COMPOSE_OVERRIDES "$1")"
+    [ -n "$files" ] || [ -z "$over" ] || files="docker-compose.yml:$over"
+  fi
+  if [ -n "$files" ]; then COMPOSE_FILE="$files" docker compose --env-file "$1" --profile '*' config
+  else docker compose --env-file "$1" --profile '*' config; fi
+}
+# The .env that restore installs when the repository stays as selected here: the backup's, with this install's own
+# lines for the repository. A file that already agrees is left as it is.
+keep_repo_lines() { # args: the backup's .env (rewritten in place)
+  local re; re="$(env_key 'PG_BACKUP_REPO|PGBACKREST_[A-Za-z0-9_]*')"
+  [ "$(grep -E "$re" .env || true)" != "$(grep -E "$re" "$1" || true)" ] || return 0
+  { grep -Ev "$re" "$1" || true; grep -E "$re" .env || true; } >"$1.merged" && mv "$1.merged" "$1"
 }
 
 # ── stopping and starting ────────────────────────────────────────────────────
@@ -351,15 +393,27 @@ alive() { ps -p "$1" >/dev/null 2>&1 || kill -0 "$1" 2>/dev/null || [ -d "/proc/
 left_running=""; left_project=""
 owner_lines() { printf '%s\n%s\n' "$$" "$(proc_start "$$")"; }
 own_lock() { [ "$(sed -n 1p "$1/owner" 2>/dev/null)" = "$$" ]; } # args: lock directory
+# The owner appears complete or not at all, and only if there is none: a link fails when the name is taken. So the run
+# that made the directory, however late, and a run that found it without an owner cannot both succeed.
+publish_owner() { # args: lock directory
+  local new="$1/owner.$$" rc=1
+  owner_lines >"$new" 2>/dev/null || return 1
+  # a file system without hard links: exclusive create still lets only one run make the file
+  if ln "$new" "$1/owner" 2>/dev/null || (set -C; cat "$new" >"$1/owner") 2>/dev/null; then rc=0; fi
+  rm -f "$new"
+  return "$rc"
+}
 # Taking over never removes the directory: two runs can judge the same owner dead, and the slower one must not remove
 # the lock the faster one holds by then. One run at a time (takeover/) replaces the owner, and only the one it judged.
 take_lock() {
   local d="$compose_dir/.backup.lock" seen pid started old now=""
   if mkdir "$d" 2>/dev/null; then
-    # noclobber: a run that found the lock without an owner may have taken it over already
-    (set -C; owner_lines >"$d/owner") 2>/dev/null || die "another backup or restore is running"
+    publish_owner "$d" || die "another backup or restore is running"
   else
     [ -s "$d/owner" ] || sleep 1
+    if [ ! -e "$d/owner" ]; then
+      publish_owner "$d" || die "another backup or restore is running"
+    else
     seen="$(cat "$d/owner" 2>/dev/null || true)"
     pid="$(sed -n 1p <<<"$seen")"; started="$(sed -n 2p <<<"$seen")"
     if [[ "$pid" =~ ^[0-9]+$ ]] && alive "$pid"; then
@@ -376,6 +430,7 @@ take_lock() {
     fi
     owner_lines >"$d/takeover/owner" && mv -f "$d/takeover/owner" "$d/owner" || die "could not take the lock $d"
     rmdir "$d/takeover"
+    fi
     say "taking over the lock of a run that did not finish"
     [ ! -f "$d/running" ] || left_running="$(tr -c 'A-Za-z0-9_.\n-' ' ' <"$d/running")"
     left_project="$(sed -nE '/^[a-z0-9][a-z0-9_-]*$/{p;q;}' "$d/project" 2>/dev/null || true)"
@@ -418,8 +473,7 @@ begin() { # for what stops the stack: the upgrade lock too
 snapshot() { # args: volume names
   local v ids=""
   ids="$(docker ps -aq --filter "label=com.docker.compose.project=$project")" || return 1
-  for v in "$@"; do
-    on_disk "$v" || continue
+  for v in "$@"; do   # also one that restore has created since the volumes were listed
     ids="$ids $(docker ps -aq --filter "volume=$v")" || return 1
   done
   ids="$(printf '%s\n' $ids | sort -u)"
@@ -432,7 +486,6 @@ check_quiet() { # args: volume names
   snapshot "$@" >"$tmp/after" || die "could not check the containers"
   cmp -s "$tmp/before" "$tmp/after" || die "a container was started or changed during the copy (an upgrade, a restart policy, another command)"
   for v in "$@"; do
-    on_disk "$v" || continue
     users="$(docker ps -q --filter "volume=$v")" || die "could not check who uses volume $v"
     [ -z "$users" ] || die "volume $v was in use by container(s) $users during the copy"
   done
@@ -581,6 +634,16 @@ do_restore() {
   unseal "$mode" "$src/env$ext" >"$tmp/env" || die "cannot read .env from the backup"
   local had_marker=0
   [ ! -e .restore-incomplete ] || had_marker=1
+  # The database that stays (--skip-volume postgres_data), or that goes into a repository chosen for it
+  # (--force-pg-archive), keeps this install's repository settings: restoring the backup's would undo that choice.
+  local keep_repo=0 may_keep=0 chosen="--force-pg-archive keeps the repository selected here"
+  case "$skip" in *" postgres_data "*) may_keep=1 ;; esac
+  [ "$force_pg" != 1 ] || may_keep=1
+  if [ ! -f .env ]; then
+    [ "$force_pg" != 1 ] || die "$chosen, and there is no .env yet: create it and the pgbackrest.env it names first"
+    may_keep=0
+  fi
+  if [ "$may_keep" = 1 ]; then cp "$tmp/env" "$tmp/env.saved"; keep_repo_lines "$tmp/env"; fi
 
   # a new host has no .env or pgbackrest.env: the project is read with the backup's, and they are removed again if the
   # restore is refused. The marker goes first, so that a killed run cannot be mistaken for a finished one.
@@ -592,18 +655,25 @@ do_restore() {
   pg_file="$(pgbackrest_file "$tmp/env")"
   pg_saved="$src/pgbackrest.env$ext"
   if [ -f "$pg_saved" ] && [ ! -f "$pg_file" ]; then
+    [ "$force_pg" != 1 ] || die "$chosen, and $pg_file is missing: put it there first"
     may_write settings "$pg_file" || die "the stack reads $pg_file, which is missing and which restore does not write. Decrypt $pg_saved to that path, then run this again"
     unseal "$mode" "$pg_saved" >"$tmp/file" || die "cannot read pgbackrest.env from the backup"
     cp "$tmp/file" "$pg_file" || die "could not write $pg_file"
     placed_files="$pg_file"
   fi
   read_project
+  repo_selection "$tmp/config.yml" >"$tmp/repo" || die "could not read the PostgreSQL repository settings"
+  if [ "$may_keep" = 1 ]; then
+    if [ "$force_pg" = 1 ] || [ -s "$tmp/repo" ]; then keep_repo=1
+    else cp "$tmp/env.saved" "$tmp/env"; pg_file="$(pgbackrest_file "$tmp/env")"; fi   # nothing archives here
+  fi
 
   # the project this install runs now, the one the backup's .env gives, and the one backed up must be the same:
   # anything else would fill one set of volumes and start another, empty one
   local want_project after
   want_project="$(mval project "$src")"
-  after="$("$wrapper" --env-file "$tmp/env" --profile '*' config | sed -n '1s/^name: //p')" || die "Compose rejected the backup's .env"
+  render_env "$tmp/env" >"$tmp/after.yml" || die "Compose rejected the backup's .env"
+  after="$(sed -n '1s/^name: //p' "$tmp/after.yml")"
   if [ "$project" != "$want_project" ] || [ "$after" != "$want_project" ]; then
     die "project names differ: this install is '$project', the backup is of '$want_project' (its .env gives '$after'). Set COMPOSE_PROJECT_NAME=$want_project for this install"
   fi
@@ -628,10 +698,20 @@ do_restore() {
     [ "$force_version" = 1 ] || die "version differs: ${differs#; }. Install the same version, or pass --force-version"
   fi
 
+  # checked before anything stops: what archives after the restore is what was selected
+  local repo_key=""
+  if [ "$keep_repo" = 1 ]; then
+    repo_selection "$tmp/after.yml" >"$tmp/repo.after" || die "could not read the PostgreSQL repository settings"
+    cmp -s "$tmp/repo" "$tmp/repo.after" \
+      || die "the restored .env and compose files would give another PostgreSQL repository than the one selected here: compare COMPOSE_FILE, COMPOSE_PROFILES and PGBACKREST_ENV_FILE with the backup's .env"
+    repo_key="$(repo_volume "$tmp/repo")"
+  fi
+
   local key name kb targets="" keys=" " full="" need=0 dockerfree
   while read -r key name kb; do
     keys="$keys$key "
     case "$skip" in *" $key "*) say "skipping $key"; continue ;; esac
+    if [ "$key" = "$repo_key" ]; then say "keeping the PostgreSQL repository volume $key as it is"; continue; fi
     [ "$(vol_name "$key")" = "$name" ] || die "volume $key was $name and would now be $(vol_name "$key"): use the same compose files"
     targets="$targets $key:$name"
     need=$((need + 10#$kb))
@@ -640,6 +720,19 @@ do_restore() {
     case "$keys" in *" $key "*) ;; *) die "--skip-volume $key: the backup has no such volume (it has:$keys)" ;; esac
   done
   [ -n "$targets" ] || die "nothing to restore"
+  # an older data directory under a repository volume that is not rolled back with it
+  key="$(repo_volume "$tmp/repo")"
+  if [ "$force_pg" != 1 ] && [ -n "$key" ]; then
+    case "$targets " in
+      *" $key:"*) ;;
+      *" postgres_data:"*)
+        name="$(vol_name "$key")"
+        if on_disk "$name"; then
+          first="$(in_volume "$name" :ro find /v -mindepth 1 -print -quit)" || die "could not check whether $name is empty"
+          [ -z "$first" ] || die "postgres_data would be restored but the archive volume $key would stay as it is, newer than the data. Restore both, or --skip-volume postgres_data"
+        fi ;;
+    esac
+  fi
 
   # data volumes of this project that the backup does not cover would keep data newer than the rest
   local t names="" extra="" first
@@ -769,7 +862,8 @@ do_restore() {
     key_="${f%"$ext"}"
     case "$key_" in
       env) continue ;;
-      pgbackrest.env) kind=settings; dest="$pg_file" ;;
+      pgbackrest.env) kind=settings; dest="$pg_file"
+        if [ "$keep_repo" = 1 ] && [ -f "$dest" ]; then say "kept $dest: it selects the PostgreSQL repository in use"; continue; fi ;;
       secret-*) kind=secret; dest="$(awk -F'\t' -v k="${key_#secret-}" '$1 == k {print $2; exit}' "$tmp/secrets")" ;;
       *) kind=none; dest="" ;;
     esac

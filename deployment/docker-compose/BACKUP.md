@@ -141,6 +141,15 @@ Damaged backups are reported and left for you to inspect.
 
 If the stack uses `docker-compose.postgres-backup.yml`, pgBackRest keeps its own continuous backups; restore to a point
 in time with `scripts/pg-restore.sh` (`postgres/README.md`). When the pgBackRest repository is outside the project (a
-host directory, S3, Azure or GCS), `restore` will not put an older PostgreSQL data volume back under it, because the
-WAL history would conflict. Pass `--skip-volume postgres_data` and use `pg-restore.sh`, or point `pgbackrest.env` at an
-empty repository and pass `--force-pg-archive`.
+host directory, S3, Azure, GCS or another server), `restore` will not put an older PostgreSQL data volume back under it,
+because the WAL history would conflict. It also refuses when the repository is a volume of the project that would not be
+restored with the data.
+
+- **`--skip-volume postgres_data`** keeps the database, and with it the repository settings of this install: the
+  PostgreSQL repository lines of `.env` (`PG_BACKUP_REPO`, `PGBACKREST_*`) and `pgbackrest.env` stay as they are.
+- **`--force-pg-archive`** restores the data into the repository you have selected. First point `pgbackrest.env` (or
+  `PG_BACKUP_REPO`) at an empty repository; `.env` and the `pgbackrest.env` it names must be in place. `restore` then
+  keeps those settings and writes nothing into the repository, also when it is the project's `pg_backup_repo` volume.
+
+In both cases `restore` stops before it changes anything if the backup's `.env` or your compose files would still give
+another repository than the selected one.

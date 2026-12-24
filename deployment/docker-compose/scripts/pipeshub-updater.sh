@@ -180,14 +180,17 @@ busy() {
 # in its own language and time zone, so the texts can differ for a live owner. A later process given the owner's pid
 # is younger than the file. Unknown counts as older: the lock is kept.
 older_than_lock() { # args: pid
-  local t d=0 h=0 m s written
-  t="$(ps -o etime= -p "$1" 2>/dev/null | tr -d ' ' || true)" # [[days-]hours:]minutes:seconds
+  local t d=0 h=0 m s written sampled
+  # The clock first: a stall before ps then makes the process look older than the file, never younger.
+  sampled="$(date +%s)"
   written="$(stat -c %Y "$LOCK_DIR/owner" 2>/dev/null || stat -f %m "$LOCK_DIR/owner" 2>/dev/null || true)"
+  t="$(ps -o etime= -p "$1" 2>/dev/null | tr -d ' ' || true)" # [[days-]hours:]minutes:seconds
+  [[ "$sampled" =~ ^[0-9]+$ ]] || return 0
   [[ "$t" =~ ^(([0-9]+-)?[0-9]+:)?[0-9]+:[0-9]+$ && "$written" =~ ^[0-9]+$ ]] || return 0
   if [[ "$t" == *-* ]]; then d="${t%%-*}"; t="${t#*-}"; fi
   s="${t##*:}"; t="${t%:*}"; m="${t##*:}"
   if [[ "$t" == *:* ]]; then h="${t%:*}"; fi
-  (( ((10#$d * 24 + 10#$h) * 60 + 10#$m) * 60 + 10#$s + 2 >= $(date +%s) - written ))
+  (( ((10#$d * 24 + 10#$h) * 60 + 10#$m) * 60 + 10#$s + 2 >= sampled - written ))
 }
 
 # args: pid -> when it started, or "". In one language and time zone, or a lock taken from a login shell looks stale
@@ -197,6 +200,17 @@ proc_start() { LC_ALL=C TZ=UTC ps -o lstart= -p "$1" 2>/dev/null | tr -s ' ' || 
 owner_lines() { printf '%s\n%s\n' "$1" "$(proc_start "$1")"; } # args: owner pid
 own_lock() { [[ "$(sed -n 1p "$LOCK_DIR/owner" 2>/dev/null)" == "$1" ]]; } # args: owner pid
 
+# The owner appears complete or not at all, and only if there is none: a link fails when the name is taken. So the run
+# that made the directory, however late, and a run that found it without an owner cannot both succeed.
+publish_owner() { # args: owner pid
+  local new="$LOCK_DIR/owner.$$" rc=1
+  owner_lines "$1" >"$new" 2>/dev/null || return 1
+  # a file system without hard links: exclusive create still lets only one run make the file
+  if ln "$new" "$LOCK_DIR/owner" 2>/dev/null || (set -C; cat "$new" >"$LOCK_DIR/owner") 2>/dev/null; then rc=0; fi
+  rm -f "$new"
+  return "$rc"
+}
+
 # 0 when this run holds the lock. The owner is a pid and its start time: after a reboot the pid can belong to
 # another process, which started later, so the lock is taken over. A ps without lstart (busybox) reads every
 # lock as stale; systemd and launchd never start a second run while one is going, so that only loses the guard.
@@ -205,11 +219,11 @@ own_lock() { [[ "$(sed -n 1p "$LOCK_DIR/owner" 2>/dev/null)" == "$1" ]]; } # arg
 lock() { # args: [owner pid] (default: this run, and the lock goes when it exits)
   local pid="${1:-$$}" seen claim="$LOCK_DIR/takeover"
   if mkdir "$LOCK_DIR" 2>/dev/null; then
-    # noclobber: a run that found the lock without an owner may have taken it over already.
-    (set -C; owner_lines "$pid" >"$LOCK_DIR/owner") 2>/dev/null || return 1
+    publish_owner "$pid" || return 1
+  # A lock made a moment ago may not have its owner written yet.
+  elif [[ ! -s "$LOCK_DIR/owner" ]] && sleep 1 && [[ ! -e "$LOCK_DIR/owner" ]]; then
+    publish_owner "$pid" || return 1
   else
-    # A lock made a moment ago may not have its owner written yet.
-    [[ -s "$LOCK_DIR/owner" ]] || sleep 1
     seen="$(cat "$LOCK_DIR/owner" 2>/dev/null || true)"
     busy && return 1
     mkdir "$claim" 2>/dev/null || return 1
