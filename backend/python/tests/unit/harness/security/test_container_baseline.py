@@ -113,6 +113,8 @@ def _opts(svc: dict[str, Any]) -> list[str]:
 
 def holes(svc: dict[str, Any]) -> list[str]:
     """What in one service definition gives a container more than the baseline allows, wherever it appears."""
+    reset = {k for k, v in svc.items() if isinstance(v, _Reset)}
+    svc = {k: v for k, v in svc.items() if k not in reset}   # a key written `!reset` is absent, and reported below
     found = []
     if svc.get("privileged") is True:
         found.append("privileged")
@@ -129,10 +131,10 @@ def holes(svc: dict[str, Any]) -> list[str]:
     )
     if any(str(c).upper().removeprefix("CAP_") == "ALL" for c in svc.get("cap_add") or []):
         found.append("cap_add ALL")
-    if "cap_drop" in svc and not isinstance(svc["cap_drop"], _Reset) \
+    if "cap_drop" in svc \
             and [str(c).upper() for c in svc["cap_drop"] or []] != ["ALL"]:
         found.append("cap_drop narrowed")
-    found.extend(f"{key} reset" for key in ("cap_drop", "security_opt", "read_only", "user") if isinstance(svc.get(key), _Reset))
+    found.extend(f"{key} reset" for key in ("cap_drop", "security_opt", "read_only", "user") if key in reset)
     if svc.get("read_only") is False:
         found.append("read_only: false")
     found.extend(f"device {vol}" for vol in svc.get("devices") or [])
@@ -183,7 +185,10 @@ def stop_signal_gaps(svc: dict[str, Any]) -> list[str]:
 
 def baseline_gaps(name: str, svc: dict[str, Any]) -> list[str]:
     """What a shipped service is missing of the baseline."""
-    gaps = holes(svc) + stop_signal_gaps(svc)
+    gaps = holes(svc)
+    # a key written `!reset` is already reported by holes(); for the rest of the baseline it is simply absent
+    svc = {k: v for k, v in svc.items() if not isinstance(v, _Reset)}
+    gaps += stop_signal_gaps(svc)
     if [str(c).upper() for c in svc.get("cap_drop") or []] != ["ALL"]:
         gaps.append("cap_drop is not [ALL]")
     if "no-new-privileges:true" not in _opts(svc):
@@ -217,13 +222,38 @@ def shipped_gaps(files: tuple[str, ...] = SHIPPED) -> dict[str, list[str]]:
         for name, svc in _services(COMPOSE_DIR / file).items():
             if file != "docker-compose.yml" and name in base:
                 continue
-            if found := baseline_gaps(name, svc):
+            if found := baseline_gaps(name, _resolved(COMPOSE_DIR / file, svc)):
                 gaps[f"{file}:{name}"] = found
     return gaps
 
 
 def test_every_shipped_service_keeps_the_baseline() -> None:
     assert shipped_gaps() == {}
+
+
+def test_a_service_that_extends_one_in_its_own_file_is_held_to_what_it_gets(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """pg-restore-copy takes its hardening from pg-backup through `extends`: it passes while the base has it, and
+    fails when the base, or the service itself, drops it."""
+    hardened = ("    cap_drop: [ALL]\n    security_opt: [no-new-privileges:true]\n"
+                "    deploy: {resources: {limits: {memory: 1G, pids: 64}}}\n")
+    monkeypatch.setattr(sys.modules[__name__], "COMPOSE_DIR", tmp_path)
+    (tmp_path / "docker-compose.yml").write_text("services:\n  app:\n    image: a\n", encoding="utf-8")
+
+    def gaps(base: str, extra: str = "") -> list[str]:
+        (tmp_path / "docker-compose.extra.yml").write_text(
+            f"services:\n  b:\n    image: b\n{base}  c:\n    extends: {{service: b}}\n{extra}", encoding="utf-8")
+        return shipped_gaps(("docker-compose.extra.yml",)).get("docker-compose.extra.yml:c", [])
+
+    assert gaps(hardened) == []
+    assert "cap_drop is not [ALL]" in gaps("")
+    assert "cap_drop is not [ALL]" in gaps(hardened, "    cap_drop: []\n")
+    assert any("privileged" in g for g in gaps(hardened, "    privileged: true\n"))
+    # a `!reset` on the extending service takes the key away from what it extends
+    assert "user reset" in gaps(hardened, "    user: !reset \"\"\n")
+    assert "read_only reset" in gaps(hardened, "    read_only: !reset false\n")
+    assert "cap_drop reset" in gaps(hardened, "    cap_drop: !reset []\n")
+    assert "security_opt reset" in gaps(hardened, "    security_opt: !reset []\n")
 
 
 def test_a_service_an_overlay_adds_is_held_to_the_baseline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -554,9 +584,12 @@ def _resolved(path: Path, svc: dict[str, Any]) -> dict[str, Any]:
     ext = svc.get("extends")
     if not isinstance(ext, dict):
         return svc
-    base = _resolved(path.parent / ext["file"], _services(path.parent / ext["file"])[ext["service"]])
+    # no `file`: the service extended is in this very file, as for pg-restore-copy
+    src = path.parent / ext["file"] if ext.get("file") else path
+    base = _resolved(src, _services(src)[ext["service"]])
     merged = {**base, **svc}
-    return {k: v for k, v in merged.items() if k != "extends" and not isinstance(v, _Reset)}
+    # a `!reset` the extending service writes stays: holes() reports `user reset` and the like, which Compose honours
+    return {k: v for k, v in merged.items() if k != "extends"}
 
 
 def same_image_as_the_base(path: Path, name: str, svc: dict[str, Any]) -> str | None:

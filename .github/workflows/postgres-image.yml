@@ -22,6 +22,7 @@ on:
       - 'deployment/docker-compose/pgbackrest.env.example'
       - 'deployment/docker-compose/scripts/pg-restore.sh'
       - 'deployment/docker-compose/scripts/pg-restore-reach.pl'
+      - 'deployment/docker-compose/scripts/pg-restore-compare.pl'
       - 'deployment/docker-compose/tests/pg_backup_schedule_test.sh'
       - 'deployment/docker-compose/tests/pg_backup_metrics_test.sh'
       - 'deployment/docker-compose/tests/pg_image_rev_test.sh'
@@ -136,8 +137,12 @@ jobs:
       - name: A failed role setup is retried and recovers once the cause clears
         run: bash deployment/docker-compose/tests/postgres_role_recovery_test.sh
 
+      - name: Operator commands reach the scheduler while a restored copy runs
+        run: bash deployment/docker-compose/tests/postgres_restore_copy_exec_test.sh
+
       - name: Backup and point-in-time restore drill
         run: bash deployment/docker-compose/tests/postgres_backup_restore_test.sh
+
 
   store-logins:
     name: The app's own MongoDB, ArangoDB and Neo4j logins (upgrade, fresh install, write fence)

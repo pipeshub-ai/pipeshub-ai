@@ -633,7 +633,7 @@ check "uninstall enables all profiles" "$uninstall_profiles_block" 'COMPOSE_PROF
 _all_profiles="$(sed -n 's/^ALL_COMPOSE_PROFILES="\(.*\)"$/\1/p' "$INNER_INSTALLER" | tr ',' '\n' | sort -u)"
 _compose_profiles="$({ for f in "$COMPOSE_DIR"/docker-compose*.yml; do
     [[ "$(basename "$f")" == docker-compose.build.* ]] && continue
-    sed -n 's/^ *profiles: *\[\(.*\)\].*/\1/p' "$f"
+    sed -n 's/^ *profiles: *\(![a-z]* *\)\{0,1\}\[\(.*\)\].*/\2/p' "$f"
   done; echo otel; } | tr ',' '\n' | tr -d ' "' | sed '/^$/d' | sort -u)"
 check_exact "stop and uninstall enable every profile of the Compose files" "$_all_profiles" "$_compose_profiles"
 check "stop removes orphans" "$stop_block" "down --remove-orphans"

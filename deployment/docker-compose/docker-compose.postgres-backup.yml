@@ -103,6 +103,22 @@ services:
       # right after a restart. Stanza creation takes seconds, and a first full backup counts as healthy while it runs (pg-backup.sh).
       start_period: 10m
 
+  # The same container as pg-backup, but under a service name of its own, for scripts/pg-restore.sh to run its one-off containers in
+  # (the restored copy stays up for as long as you want it). It is never started with the stack: a profile of its own, and no replicas
+  # under `--profile "*"`; `docker compose run` starts it all the same. Why it is not a `run` of pg-backup: Compose before v2.39.3 lets
+  # `docker compose exec pg-backup ...` (the commands in postgres/README.md) pick a running one-off of that service, so with a restored
+  # copy up they ran in the copy, not in the scheduler: `pgbackrest check` and `backup` failed on the copy's data path, and
+  # `pg-backup.sh clear-gap-hold` took the lock in the copy's own /tmp, not the scheduler's.
+  pg-restore-copy:
+    extends:
+      service: pg-backup
+    profiles: !override ["pg-restore-copy"]
+    scale: 0
+    depends_on: !reset {}
+    healthcheck:
+      disable: true
+    ports: !reset []
+
 volumes:
   pg_backup_socket:
   pg_backup_repo:
