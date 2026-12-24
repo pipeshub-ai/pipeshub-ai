@@ -169,8 +169,11 @@ for (const [loop, stored] of Object.entries(LOOPS)) {
 
     describe('beside answers from before the lists, and ones that were cut short', () => {
       const text = { type: 'text', content: 'So.' };
-      /** As a failure was stored before runs were named. */
-      const oldFailure = (): void => add('error', { content: 'Please try again' });
+      /** As they were stored before runs were named, with nothing of an answer. */
+      const NOTHING: Array<[string, () => void]> = [
+        ['a failure', () => add('error', { content: 'Please try again' })],
+        ['an answer stopped before it wrote anything', () => add('bot_response', { content: '', status: 'stopped' })],
+      ];
       /** What the next answer is stored with: its asker lost the closed file, so its run was not given that answer. */
       const given = (): Promise<unknown> => {
         const told = rows.map((r) => (r.citations as Array<{ citationId: string }>).some((c) => c.citationId === `c-${CLOSED}`) ? { ...r, content: '', answerHidden: { reason: 'no_longer_accessible' } } : r);
@@ -182,16 +185,17 @@ for (const [loop, stored] of Object.entries(LOOPS)) {
         return last();
       };
 
-      it('a failure from before the lists counts for nothing before the hidden answer, and closes what follows after it', async () => {
-        ask();
-        oldFailure();
-        closedTurn();
-        expect(await next()).to.equal('open');
-        ask();
-        oldFailure();
-        expect(await given()).to.include({ complete: true }).and.not.have.property('readCut');
-        expect(await next()).to.equal('no_access');
-      });
+      for (const [what, leave] of NOTHING)
+        it(`${what} from before the lists counts for nothing before the hidden answer, and closes what follows after it`, async () => {
+          ask();
+          leave();
+          closedTurn();
+          expect(await next()).to.equal('open');
+          ask();
+          leave();
+          expect(await given()).to.include({ complete: true }).and.not.have.property('readCut');
+          expect(await next()).to.equal('no_access');
+        });
 
       it('a failed or a stopped answer goes by its lists on either side of the hidden one, and closes without them', async () => {
         const read = { ...list(), callsCounted: true };
