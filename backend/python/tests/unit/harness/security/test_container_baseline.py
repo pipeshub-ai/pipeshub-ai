@@ -920,6 +920,64 @@ def test_the_model_servers_weights_stay_in_memory(name: str) -> None:
     assert str(svc["memswap_limit"]) == str(_limits(svc)["memory"])
 
 
+# The watch the model server's entrypoint starts before llama-server: Compose's `$$` escape is still in the file.
+SWAP_WATCH = re.compile(r"\( while sleep 300; do .*?model_server\.swapped .*?done \) & ")
+
+
+def _entry_script(svc: dict[str, Any]) -> str:
+    entrypoint = svc.get("entrypoint") or []
+    assert entrypoint[:2] == ["/bin/sh", "-c"], entrypoint
+    return str(entrypoint[2])
+
+
+@pytest.mark.parametrize("name", ["local-llm", "model-server/llama-cpu", "model-server/llama-gpu"])
+def test_the_model_server_watches_for_its_weights_in_swap_and_still_starts_the_same_server(name: str) -> None:
+    """Under Docker's systemd driver the no-swap limit lives only in the cgroup (the unit keeps MemorySwapMax=infinity),
+    so a later re-apply of the unit lifts it. Each server starts the same watch in the background, then execs
+    llama-server with its own arguments: the server replaces the shell, so the container's stop signal reaches it."""
+    services = _llama_services()
+    script = _entry_script(services[name])
+    watches = SWAP_WATCH.findall(script)
+    assert len(watches) == 1, script
+    assert watches[0] == SWAP_WATCH.search(_entry_script(services["local-llm"])).group(0)
+    gpu = " -ngl 999" if name == "model-server/llama-gpu" else ""
+    assert script.endswith(f'exec /app/llama-server{gpu} "$$@"'), script
+    assert services[name]["entrypoint"][3] == "llama-server"
+
+
+@pytest.mark.parametrize(
+    ("swap_max", "swap_current", "warns"),
+    [
+        ("max", "1242912768", True),  # the limit was lifted and 1.2 GiB of the weights went to swap
+        ("12884901888", "4096", True),  # some swap allowed and used: still not what the service asks for
+        ("0", "0", False),  # the limit holds
+        ("max", "0", False),  # lifted, but nothing swapped yet: no harm to report
+        (None, None, False),  # no swap accounting on the host: nothing to read, nothing said
+    ],
+)
+def test_the_swap_watch_warns_only_when_weights_are_in_swap(
+    tmp_path: Path, swap_max: str | None, swap_current: str | None, warns: bool
+) -> None:
+    for name, value in (("memory.swap.max", swap_max), ("memory.swap.current", swap_current)):
+        if value is not None:
+            (tmp_path / name).write_text(value + "\n")
+    watch = SWAP_WATCH.search(_entry_script(_llama_services()["local-llm"])).group(0)
+    # One round, in the foreground, against these files instead of the container's own cgroup.
+    one_round = (
+        watch.replace("$$", "$")
+        .replace("/sys/fs/cgroup", str(tmp_path))
+        .replace("( while sleep 300; do ", "( for _ in 1; do ")
+        .removesuffix(" & ")
+    )
+    out = subprocess.run(["/bin/sh", "-c", one_round], capture_output=True, text=True, timeout=10, check=False)
+    assert out.stdout == ""
+    if warns:
+        assert out.stderr.startswith(f"model_server.swapped swap_bytes={swap_current} swap_max={swap_max}:"), out.stderr
+        assert "restart this service" in out.stderr
+    else:
+        assert out.stderr == "", out.stderr
+
+
 def test_on_one_box_the_local_model_server_outweighs_the_other_services() -> None:
     """The same-host server keeps chat ahead with a CPU weight; the standalone package, alone on its machine, has none."""
     services = _llama_services()

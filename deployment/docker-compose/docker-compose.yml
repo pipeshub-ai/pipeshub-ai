@@ -2001,7 +2001,11 @@ services:
   # (it would reuse text past the conversation salt), a KV buffer per slot, and no /slots endpoint (it shows prompts).
   # Weights load into anonymous memory (-lm none): with mmap, memory pressure evicted them and stalled answers. It gets
   # no swap either (memswap_limit equals the memory limit): every token reads all the weights, so one swapped page
-  # stalls the answer. This needs no --mlock and no memlock ulimit.
+  # stalls the answer. Under Docker's systemd cgroup driver that limit is written to the cgroup only: systemd's unit
+  # keeps MemorySwapMax=infinity, and a later re-apply of its properties (a daemon-reload, as package upgrades run)
+  # lifts it. So the entrypoint checks every 5 minutes and, once weights are in swap, logs model_server.swapped with
+  # the fix (a restart applies the limit again). It only warns: a slow server still answers, a stopped one does not.
+  # Locking the weights (-lm mlock) is not used: in this image it locks only part of them and only warns on a failure.
   # Never add --slot-save-path, --props, -lv or --swa-full.
   # ---------------------------------------------------------------------------
   local-llm:
@@ -2018,7 +2022,7 @@ services:
     # The key is required: without it any container on the network could call the server around the app's checks.
     # llama.cpp takes every line that is not empty and does not start with # as a key, and checks none when it has
     # none, so the file must hold such a line (a file of blank or comment lines would leave the server open).
-    entrypoint: ["/bin/sh", "-c", 'k=; while IFS= read -r l || [ -n "$$l" ]; do case "$$l" in ""|"#"*) ;; *) k=1 ;; esac; done < /run/secrets/local_llm_api_key; [ -n "$$k" ] || { echo "Run install.sh --ai-mode cpu: it writes the key file (LOCAL_LLM_API_KEY_FILE)" >&2; exit 1; }; exec /app/llama-server "$$@"', "llama-server"]
+    entrypoint: ["/bin/sh", "-c", 'k=; while IFS= read -r l || [ -n "$$l" ]; do case "$$l" in ""|"#"*) ;; *) k=1 ;; esac; done < /run/secrets/local_llm_api_key; [ -n "$$k" ] || { echo "Run install.sh --ai-mode cpu: it writes the key file (LOCAL_LLM_API_KEY_FILE)" >&2; exit 1; }; ( while sleep 300; do m=$$(cat /sys/fs/cgroup/memory.swap.max 2>/dev/null) && c=$$(cat /sys/fs/cgroup/memory.swap.current 2>/dev/null) && [ "$$m" != 0 ] && [ "$$c" -gt 0 ] 2>/dev/null && echo "model_server.swapped swap_bytes=$$c swap_max=$$m: part of the model is in swap and answers will stall; restart this service to apply its no-swap limit again" >&2; done ) & exec /app/llama-server "$$@"', "llama-server"]
     command:
       - "-m"
       - "/models/${LOCAL_LLM_MODEL_FILE:-gemma-4-E4B_q4_0-it.gguf}"

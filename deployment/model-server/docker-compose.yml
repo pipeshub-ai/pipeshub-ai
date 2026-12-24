@@ -8,7 +8,10 @@
 # cache, no KV shifting (it would reuse text past PipesHub's conversation salt), a KV buffer per slot, and no /slots
 # endpoint (it shows prompts). The KV cache stays f16 (no --cache-type-k/v). Weights load into anonymous memory
 # (-lm none) and get no swap (memswap_limit equals the memory limit): every token reads all the weights, so one swapped
-# page stalls the answer. The port is published on the private address only. Never add --slot-save-path, --props, -lv or
+# page stalls the answer. Under Docker's systemd cgroup driver that limit is written to the cgroup only (systemd's unit
+# keeps MemorySwapMax=infinity), and a later re-apply of the unit's properties, as package upgrades run, lifts it: the
+# entrypoint checks every 5 minutes and, once weights are in swap, logs model_server.swapped (a restart applies the
+# limit again). It only warns. The port is published on the private address only. Never add --slot-save-path, --props, -lv or
 # --swa-full.
 name: ${COMPOSE_PROJECT_NAME:-pipeshub-model-server}
 
@@ -83,6 +86,7 @@ services:
     <<: *llama
     profiles: ["cpu"]
     image: ghcr.io/ggml-org/llama.cpp@sha256:7749304db2a3d77d469eaebd7c7d094a54e132ad3e060955531bca4cdcba0373
+    entrypoint: ["/bin/sh", "-c", '( while sleep 300; do m=$$(cat /sys/fs/cgroup/memory.swap.max 2>/dev/null) && c=$$(cat /sys/fs/cgroup/memory.swap.current 2>/dev/null) && [ "$$m" != 0 ] && [ "$$c" -gt 0 ] 2>/dev/null && echo "model_server.swapped swap_bytes=$$c swap_max=$$m: part of the model is in swap and answers will stall; restart this service to apply its no-swap limit again" >&2; done ) & exec /app/llama-server "$$@"', "llama-server"]
     command: *flags
 
   llama-gpu:
@@ -91,7 +95,7 @@ services:
     # server-cuda-b12921
     image: ghcr.io/ggml-org/llama.cpp@sha256:748b8561f64c23e7314af553d51d072831822e4856c75abac3647e5988fdb366
     # The CPU flags plus every layer on the GPU.
-    entrypoint: ["/app/llama-server", "-ngl", "999"]
+    entrypoint: ["/bin/sh", "-c", '( while sleep 300; do m=$$(cat /sys/fs/cgroup/memory.swap.max 2>/dev/null) && c=$$(cat /sys/fs/cgroup/memory.swap.current 2>/dev/null) && [ "$$m" != 0 ] && [ "$$c" -gt 0 ] 2>/dev/null && echo "model_server.swapped swap_bytes=$$c swap_max=$$m: part of the model is in swap and answers will stall; restart this service to apply its no-swap limit again" >&2; done ) & exec /app/llama-server -ngl 999 "$$@"', "llama-server"]
     command: *flags
     deploy:
       resources:
