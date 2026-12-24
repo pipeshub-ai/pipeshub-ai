@@ -7,7 +7,16 @@ import type { ConversationRepository } from '../../../../libs/repositories/conve
 import type { LeaderLease } from '../../ports/leader-lease';
 import type { PartRegistry } from '../../ports/part-registry';
 import { harnessLogMeta, type HarnessLogger } from '../harness-log';
+import type { ChatNodeReconciler } from './chat-node-reconciler';
 import type { PartIngestion } from './part-ingestion';
+
+const statusCodeOf = (error: unknown): number | undefined => {
+  const code =
+    error !== null && typeof error === 'object'
+      ? (error as { statusCode?: unknown }).statusCode
+      : undefined;
+  return typeof code === 'number' ? code : undefined;
+};
 
 /** N3 (design 10.1): the reconciliation period. */
 export const PART_RECONCILE_INTERVAL_MS = 60 * 60 * 1000;
@@ -51,6 +60,8 @@ export class PartReconciler {
       lease: LeaderLease;
       holderId: string;
       logger: HarnessLogger;
+      /** Memory's chat nodes (CHAT-3), reconciled in the same pass; absent: none are kept. */
+      chatNodes?: Pick<ChatNodeReconciler, 'reconcileOrg' | 'eraseOrg'>;
     },
   ) {}
 
@@ -95,7 +106,20 @@ export class PartReconciler {
         skipped: 0,
         erasedOrgs: 0,
       };
-      if (only === undefined) total.erasedOrgs = await this.sweepGoneOrgs(orgs);
+      // A registry that cannot list its orgs fails only the sweep: no org is taken as deleted, and the chat nodes and
+      // parts of the listed orgs are still reconciled below.
+      if (only === undefined)
+        total.erasedOrgs = await this.sweepGoneOrgs(orgs).catch(
+          (error: unknown) => {
+            this.deps.logger.warn(
+              'memory_parts.sweep_failed',
+              harnessLogMeta('memory_parts.sweep_failed', {
+                errorType: error instanceof Error ? error.name : typeof error,
+              }),
+            );
+            return 0;
+          },
+        );
       for (const orgId of orgs) {
         this.asked.delete(orgId);
         try {
@@ -117,6 +141,10 @@ export class PartReconciler {
             }),
           );
         }
+        // Apart from the parts: a registry that cannot be reached does not keep a deleted chat's node.
+        await forEnumeratedOrg(orgId, 'memory-chat-nodes-reconcile', () =>
+          this.reconcileChatNodes(orgId),
+        );
       }
       this.deps.logger.info(
         'memory_parts.reconciled',
@@ -224,5 +252,43 @@ export class PartReconciler {
       after = last;
     }
     return report;
+  }
+
+  /** A graph that cannot be reached fails only the chat nodes: the parts stand, and the next pass tries again. */
+  private async reconcileChatNodes(orgId: string): Promise<void> {
+    const chatNodes = this.deps.chatNodes;
+    if (chatNodes === undefined) return;
+    let failure: { error: unknown } | undefined;
+    let r: Awaited<ReturnType<typeof chatNodes.reconcileOrg>> | undefined;
+    try {
+      r = await chatNodes.reconcileOrg(orgId);
+    } catch (error) {
+      failure = { error };
+    }
+    try {
+      // No pass visits a deleted org again, and its erasure may have run while this one wrote its nodes. Read after the
+      // writes, its deletion either comes after them (the erasure then takes them) or is seen here. A pass that failed
+      // part-way may still have written some, so the check runs after a failure too.
+      if (await this.deps.orgDeleted(orgId)) await chatNodes.eraseOrg(orgId);
+    } catch (error) {
+      failure ??= { error };
+    }
+    if (failure === undefined) {
+      this.deps.logger.info(
+        'memory_chat_nodes.reconciled',
+        harnessLogMeta('memory_chat_nodes.reconciled', { orgId, ...r }),
+      );
+      return;
+    }
+    const { error } = failure;
+    this.deps.logger.warn(
+      'memory_chat_nodes.reconcile_failed',
+      harnessLogMeta('memory_chat_nodes.reconcile_failed', {
+        orgId,
+        errorType: error instanceof Error ? error.name : typeof error,
+        // A 4xx from the graph's service is a bug that will not heal; a 503 is an outage that will.
+        statusCode: statusCodeOf(error),
+      }),
+    );
   }
 }

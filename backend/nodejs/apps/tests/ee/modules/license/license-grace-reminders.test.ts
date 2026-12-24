@@ -479,12 +479,15 @@ describe('license grace reminders: admins mailed at 14, 7, 3 and 1 days', () => 
     expect(ended).to.not.contain('No license key is in force');
   });
   describe('a key running out, outside the upgrade grace', () => {
-    // Enforcement off (no upgrade record): a 14-day trial, whose default grace keeps permission sync on until STOP.
+    // No upgrade grace: a 14-day trial, whose default grace keeps permission sync on until STOP.
     const TRIAL_END = new Date(UPGRADED.getTime() + 14 * DAY_MS);
     const STOP = new Date(TRIAL_END.getTime() + DEFAULT_GRACE_DAYS * DAY_MS);
-    beforeEach(() => {
-      kv = new MemoryKv();
-    });
+    beforeEach(() =>
+      replica().store.write(UPGRADE_KEY, {
+        upgradedAt: UPGRADED.toISOString(),
+        affected: false,
+      }),
+    );
 
     it('mails at 14, 7, 3 and 1 days before permission sync stops, once each, saying which key ended', async () => {
       await install({ endDate: TRIAL_END.toISOString() });
@@ -508,7 +511,7 @@ describe('license grace reminders: admins mailed at 14, 7, 3 and 1 days', () => 
             `${GRACE_REMINDERS_KEY}/keyEnd/${String(STOP.getTime())}/${String(days)}`,
           ),
         ).to.equal(true);
-        // The upgrade grace's own reminders stay unclaimed, for when enforcement starts.
+        // The upgrade grace's own reminders stay unclaimed.
         expect(kv.data.has(`${GRACE_REMINDERS_KEY}/${String(days)}`)).to.equal(
           false,
         );

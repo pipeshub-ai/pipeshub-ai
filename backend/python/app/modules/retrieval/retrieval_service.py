@@ -49,7 +49,12 @@ from app.exceptions.fastapi_responses import Status
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.harness.knowledge.service import KnowledgePublications, PublishedMap
 from app.models.blocks import GroupType
-from app.models.entities import substitute_user_email
+from app.models.entities import (
+    hides_web_url,
+    learn_app_types,
+    stored_link_fields,
+    substitute_user_email,
+)
 from app.modules.demo_data.access import excluded_demo_connector_ids
 from app.modules.pipeline.first_use import classify_on_first_use_later
 from app.modules.retrieval import degraded_notice, search_trace
@@ -607,6 +612,11 @@ SEARCH_INDEX_UNREACHABLE_MESSAGE = (
 # The store refused a filter listing more records than one search sends (``FilterTooLarge``); nothing was searched.
 FILTER_TOO_LARGE_MESSAGE = (
     "This search covers too many records to filter at once. Narrow it: choose fewer sources or add a filter."
+)
+# The same refusal on the record-scoped path, whose filter lists every record in the search's scope (SEARCH_CONTAINER_FILTER).
+RECORD_SCOPE_TOO_LARGE_MESSAGE = (
+    "This search covers more records than the search index takes in one record-scoped search, so no results are shown. "
+    "Narrow it (choose fewer sources or add a filter), or ask an admin to set SEARCH_CONTAINER_FILTER=on."
 )
 EMBEDDER_MISMATCH_MESSAGE = (
     "Search can't run because the knowledge base was indexed with a different embedding model than the one now "
@@ -2322,6 +2332,8 @@ class RetrievalService:
                 await attach_connector_instance_names(
                     self.graph_provider, fetched_records, connection_sources_of(filter_groups)
                 )
+                # The link rule reads each record's app; every link of this answer is decided after this.
+                await learn_app_types(self.graph_provider, [r.get("connectorId") for r in fetched_records if r])
 
             record_id_to_record_map = {}
             for r in fetched_records:
@@ -2380,11 +2392,16 @@ class RetrievalService:
                         result["metadata"]["connectorId"] = record.get("connectorId", None)
                         result["metadata"]["connectorInstanceName"] = record.get("connectorInstanceName")
                         result["metadata"]["kbId"] = record.get("kbId", None)
-                        weburl = record.get("webUrl")
+                        # A link the record hides, or one that may name folders, is the record's page, for every reader.
+                        link = stored_link_fields(record, record_id)
+                        weburl = link["webUrl"]
+                        if link["hideWeburl"]:
+                            # The shared record keeps its own hide flag: later readers apply the same rule to it.
+                            record["webUrl"] = weburl
                         result["metadata"]["webUrl"] = weburl
                         result["metadata"]["recordName"] = record.get("recordName")
                         result["metadata"]["previewRenderable"] = record.get("previewRenderable", True)
-                        result["metadata"]["hideWeburl"] = record.get("hideWeburl", False)
+                        result["metadata"]["hideWeburl"] = link["hideWeburl"]
 
                         mime_type = record.get("mimeType")
                         if not mime_type:
@@ -2593,7 +2610,8 @@ class RetrievalService:
                     weburl = mail.get("webUrl")
                     fallback_mimetype = "text/html"
 
-                if weburl:
+                if weburl and not hides_web_url(record.get("hideWeburl"), record.get("connectorName"),
+                                                record.get("connectorId")):
                     resolved_weburl = substitute_user_email(
                         weburl, user_email, record.get("connectorName")
                     )
@@ -2788,6 +2806,8 @@ class RetrievalService:
             )
         except FilterTooLarge as exc:
             log_event(self.logger, "search.filter_too_large", level=logging.WARNING, store=exc.store, values=exc.count, cap=exc.cap)
+            if not SEARCH_CONTAINER_FILTER:
+                return self._create_empty_response(RECORD_SCOPE_TOO_LARGE_MESSAGE, Status.RECORD_SCOPE_TOO_LARGE)
             return self._create_empty_response(FILTER_TOO_LARGE_MESSAGE, Status.INVALID_FILTER)
         except FilterFieldNotIndexed as exc:
             if "metadata_unitKind" not in exc.fields:      # any other missing field is the failure it always was
@@ -4542,6 +4562,7 @@ class RetrievalService:
             Status.EMPTY_RESPONSE: 200,  # OK but no results found
             Status.PERMISSION_CHECK_UNAVAILABLE: 503,  # graph could not adjudicate
             Status.INVALID_FILTER: 422,  # the gateway passes the message through on a 422
+            Status.RECORD_SCOPE_TOO_LARGE: 422,
             Status.SEARCH_INDEX_UNAVAILABLE: 503,  # vector store timed out or unreachable
             # 503 so every caller that reads a failed search by its status code keeps doing so, and the gateway
             # passes the message through.

@@ -62,7 +62,7 @@ def _pg_producer() -> tuple[PgMessagingProducer, MagicMock]:
 @pytest.mark.parametrize("scope_fields", ["off", "on"])  # on: the store reaches the provider through its write guard
 async def test_on_postgres_the_events_are_written_by_the_graph_transaction(monkeypatch: pytest.MonkeyPatch, scope_fields: str) -> None:
     monkeypatch.setenv("MESSAGE_BROKER", "postgres")
-    monkeypatch.setenv("ACL_SCOPE_FIELDS", scope_fields)
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", scope_fields == "on")
     provider = _PgLikeProvider(_Tx())
     producer, runtime = _pg_producer()
     store = GraphTransactionStore(provider, "txn-1")
