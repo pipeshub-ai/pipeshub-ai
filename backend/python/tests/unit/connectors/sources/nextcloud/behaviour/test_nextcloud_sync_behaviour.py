@@ -1253,7 +1253,14 @@ class TestIncrementalSync:
 
         connector._list_tree = reports_followed_under_an_unread_folder
         store.checkpoint()["last_full_sync_ms"] -= nextcloud_connector.FULL_SYNC_INTERVAL_MS
+        logs = capture_logs(connector)
         assert await sync(connector), "the full listing must finish for what it keeps to be tested"
+
+        assert any(
+            r.levelno == logging.WARNING and "Elsewhere/Reports" in r.getMessage()
+            and "it moved under a folder this listing did not read" in r.getMessage()
+            for r in logs
+        ), "Reports is reported as a folder this listing could not read"
 
         assert db.path_of("q1.pdf") == "Docs/Reports/q1.pdf", "kept as stored, not saved under an unread parent"
         assert db.path_of("plan.txt") == "Docs/Team/plan.txt", "kept as stored, not removed for a 404 there"
