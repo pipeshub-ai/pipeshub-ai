@@ -100,7 +100,20 @@ A pod annotation that changes exactly when the set is reissued, so the pods that
 restart onto the new set together. Usage: include "pipeshub-ai.etcdTls.podAnnotation" .
 */ -}}
 {{- define "pipeshub-ai.etcdTls.podAnnotation" -}}
-{{- if and .Values.etcd.enabled (not (include "pipeshub-ai.etcdTls.supplied" .)) -}}
+{{- if .Values.etcd.enabled -}}
+{{- if include "pipeshub-ai.etcdTls.supplied" . -}}
+{{- /* Your own certificates: the processes read them at start, so an upgrade after a renewal restarts them. */ -}}
+{{- $certificates := "" -}}
+{{- range $name := include "pipeshub-ai.etcdTls.names" . | fromYaml | values | sortAlpha -}}
+{{- range $key := list "ca.crt" "tls.crt" -}}
+{{- $certificates = printf "%s%s" $certificates (include "pipeshub-ai.liveValue" (dict "root" $ "name" $name "key" $key)) -}}
+{{- end -}}
+{{- end -}}
+{{- if $certificates -}}
+pipeshub.ai/etcd-tls-checksum: {{ $certificates | sha256sum | trunc 16 | quote }}
+{{- end -}}
+{{- else -}}
 pipeshub.ai/etcd-tls-not-after: {{ (include "pipeshub-ai.etcdTls.state" . | fromYaml).notAfter | quote }}
+{{- end -}}
 {{- end -}}
 {{- end }}

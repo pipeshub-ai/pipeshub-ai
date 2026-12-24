@@ -379,10 +379,22 @@ an install only; on a running release they may be changed on purpose. Nothing is
 {{- end -}}
 {{- end -}}
 
+{{/*
+A value the bundled subchart renders with tpl (an existingSecret name or key), as that subchart reads it.
+Usage: include "pipeshub-ai.subchartValue" (dict "root" . "chart" "redis" "value" x)
+*/}}
+{{- define "pipeshub-ai.subchartValue" -}}
+{{- $value := .value | default "" | toString -}}
+{{- if contains "{{" $value -}}
+{{- $value = tpl $value (dict "Values" (index .root.Values .chart) "Release" .root.Release "Chart" .root.Chart "Capabilities" .root.Capabilities "Template" .root.Template) -}}
+{{- end -}}
+{{- $value -}}
+{{- end -}}
+
 {{/* The key of the Redis password in the app's Secret: the one the bundled Redis reads, when it reads that Secret. */}}
 {{- define "pipeshub-ai.redisPasswordKey" -}}
-{{- if and (not (include "pipeshub-ai.createSecrets" .)) .Values.redis.enabled (eq (.Values.redis.auth.existingSecret | default "") (include "pipeshub-ai.redisSecretName" .)) -}}
-{{- .Values.redis.auth.existingSecretPasswordKey | default "redis-password" -}}
+{{- if and (not (include "pipeshub-ai.createSecrets" .)) .Values.redis.enabled (eq (include "pipeshub-ai.subchartValue" (dict "root" . "chart" "redis" "value" .Values.redis.auth.existingSecret)) (include "pipeshub-ai.redisSecretName" .)) -}}
+{{- include "pipeshub-ai.subchartValue" (dict "root" . "chart" "redis" "value" .Values.redis.auth.existingSecretPasswordKey) | default "redis-password" -}}
 {{- else -}}
 redis-password
 {{- end -}}
@@ -400,7 +412,9 @@ cluster can check: `helm template` and Argo CD see no live Secret.
 {{- if not (include "pipeshub-ai.createSecrets" .) -}}
 {{- include "pipeshub-ai.refuseDroppedSecret" (dict "root" . "name" (printf "%s-secrets" (include "pipeshub-ai.fullname" .))) -}}
 {{- end -}}
-{{- $used := list .Values.mongodb.auth.existingSecret .Values.redis.auth.existingSecret -}}
+{{- $mongodbExisting := include "pipeshub-ai.subchartValue" (dict "root" . "chart" "mongodb" "value" .Values.mongodb.auth.existingSecret) -}}
+{{- $redisExisting := include "pipeshub-ai.subchartValue" (dict "root" . "chart" "redis" "value" .Values.redis.auth.existingSecret) -}}
+{{- $used := list $mongodbExisting $redisExisting -}}
 {{- if not (include "pipeshub-ai.createSecrets" .) -}}
 {{- $used = concat $used (list (include "pipeshub-ai.mongodbSecretName" .) (include "pipeshub-ai.redisSecretName" .)) -}}
 {{- end -}}
@@ -473,11 +487,11 @@ password is given to the subchart and no live Secret contradicts it, or when the
 {{- if not (include "pipeshub-ai.createSecrets" .) -}}
 {{- if and .Values.mongodb.enabled .Values.mongodb.auth.enabled -}}
 {{- $app := include "pipeshub-ai.mongodbSecretName" . -}}
-{{- include "pipeshub-ai.checkStorePassword" (dict "root" . "store" "MongoDB" "appSecret" $app "appKey" "mongodb-password" "existingSecret" .Values.mongodb.auth.existingSecret "storeKey" "mongodb-root-password" "password" .Values.mongodb.auth.rootPassword "rootUser" (.Values.mongodb.auth.rootUser | default "root") "usernames" (concat (compact (list .Values.mongodb.auth.username)) (.Values.mongodb.auth.usernames | default list)) "userPasswords" (concat (compact (list .Values.mongodb.auth.password)) (.Values.mongodb.auth.passwords | default list)) "ownSecret" (printf "%s-mongodb" .Release.Name) "fix" (printf "Set mongodb.auth.existingSecret=%s. That Secret needs mongodb-root-password (the same value as mongodb-password) and, for a replica set, mongodb-replica-set-key. On an existing release copy the running values from Secret %s-mongodb into it first: the upgrade deletes that Secret, and members with a new replica set key cannot join" $app .Release.Name)) -}}
+{{- include "pipeshub-ai.checkStorePassword" (dict "root" . "store" "MongoDB" "appSecret" $app "appKey" "mongodb-password" "existingSecret" (include "pipeshub-ai.subchartValue" (dict "root" . "chart" "mongodb" "value" .Values.mongodb.auth.existingSecret)) "storeKey" "mongodb-root-password" "password" .Values.mongodb.auth.rootPassword "rootUser" (.Values.mongodb.auth.rootUser | default "root") "usernames" (concat (compact (list .Values.mongodb.auth.username)) (.Values.mongodb.auth.usernames | default list)) "userPasswords" (concat (compact (list .Values.mongodb.auth.password)) (.Values.mongodb.auth.passwords | default list)) "ownSecret" (printf "%s-mongodb" .Release.Name) "fix" (printf "Set mongodb.auth.existingSecret=%s. That Secret needs mongodb-root-password (the same value as mongodb-password) and, for a replica set, mongodb-replica-set-key. On an existing release copy the running values from Secret %s-mongodb into it first: the upgrade deletes that Secret, and members with a new replica set key cannot join" $app .Release.Name)) -}}
 {{- end -}}
 {{- if and .Values.redis.enabled .Values.redis.auth.enabled -}}
 {{- $app := include "pipeshub-ai.redisSecretName" . -}}
-{{- include "pipeshub-ai.checkStorePassword" (dict "root" . "store" "Redis" "appSecret" $app "appKey" (include "pipeshub-ai.redisPasswordKey" .) "existingSecret" .Values.redis.auth.existingSecret "storeKey" (.Values.redis.auth.existingSecretPasswordKey | default "redis-password") "password" .Values.redis.auth.password "ownSecret" (printf "%s-redis" .Release.Name) "fix" (printf "Set redis.auth.existingSecret=%s, so Redis reads redis-password from the Secret the app reads. On an existing release put the running password from Secret %s-redis in it first, or restart the app and Redis together" $app .Release.Name)) -}}
+{{- include "pipeshub-ai.checkStorePassword" (dict "root" . "store" "Redis" "appSecret" $app "appKey" (include "pipeshub-ai.redisPasswordKey" .) "existingSecret" (include "pipeshub-ai.subchartValue" (dict "root" . "chart" "redis" "value" .Values.redis.auth.existingSecret)) "storeKey" (include "pipeshub-ai.subchartValue" (dict "root" . "chart" "redis" "value" .Values.redis.auth.existingSecretPasswordKey) | default "redis-password") "password" (((.Values.global).redis).password | default .Values.redis.auth.password) "ownSecret" (printf "%s-redis" .Release.Name) "fix" (printf "Set redis.auth.existingSecret=%s, so Redis reads redis-password from the Secret the app reads. On an existing release put the running password from Secret %s-redis in it first, or restart the app and Redis together" $app .Release.Name)) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

@@ -904,7 +904,10 @@ values is still the way to have Git describe the release.
 
 On a release that Helm installed, copy the values it runs from its Secrets before you hand it to a GitOps tool:
 `secretKey` above all, then the store passwords, the keyfile and the replica set key. What each etcd certificate needs is
-written at `etcd.tls.existingSecrets` in `values.yaml`. `existingKeyfileSecret` and `etcd.tls.existingSecrets` must name Secrets other
+written at `etcd.tls.existingSecrets` in `values.yaml`. After you renew them, restart what reads them; Argo CD and
+`helm template` cannot tell that they changed:
+`kubectl rollout restart deployment --namespace <namespace> -l app.kubernetes.io/instance=<release>`.
+`existingKeyfileSecret` and `etcd.tls.existingSecrets` must name Secrets other
 than the chart's own.
 
 ## Coding sandbox

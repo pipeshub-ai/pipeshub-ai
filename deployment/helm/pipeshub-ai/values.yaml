@@ -1469,8 +1469,13 @@ etcd:
   # any client certificate it signed. Each role takes its own Secret.
   # - server: extended key usage serverAuth and clientAuth, or none listed (etcd's own probes present it as a
   #   client certificate).
-  # - app: CN pipeshub-ai, clientAuth. sandboxBroker: CN sandbox-broker, clientAuth. etcd's role-based auth, which the
-  #   app turns on, takes the user name from the CN.
+  # - app: clientAuth, CN pipeshub-ai, the name on the chart's own certificate. etcd's role-based auth, which the app
+  #   turns on, takes the user name from the CN, and once it is on only the name it was turned on with has access: for
+  #   another CN on such a release, grant that user the root role first. A new install grants it to whatever CN it has.
+  # - sandboxBroker: clientAuth, CN sandbox-broker.
+  # Renewal is yours. The processes read the files at start, so after replacing them run `helm upgrade` (the pods carry
+  # a checksum of the certificates) or `kubectl rollout restart`. To change the CA, ship the old and new CA together in
+  # ca.crt first.
   tls:
     existingSecrets:
       server: ""

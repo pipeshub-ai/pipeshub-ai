@@ -496,6 +496,92 @@ class BundledStoresUseTheAppPasswords(unittest.TestCase):
 
 
 @needs_helm
+class BundledStoresAsTheSubchartsReadThem(unittest.TestCase):
+    """The subcharts' precedence and templating decide which password and Secret are in effect."""
+
+    MONGO = ["--set", "mongodb.auth.existingSecret=mysec"]
+
+    def live(self, held: dict[str, str], *args: str) -> subprocess.CompletedProcess[str]:
+        pairs = [a for k, v in held.items() for a in ("--set-string", f"probe.secrets.{k}={v}")]
+        with probe_chart() as chart:
+            return helm(*NO_PASSWORDS, *EXISTING, *args, *pairs, chart=chart)
+
+    def test_the_global_redis_password_is_the_one_in_effect(self) -> None:
+        held = {"mysec.redis-password": "Y"}
+        done = self.live(held, *self.MONGO, "--set", "global.redis.password=Y")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        done = self.live({"mysec.redis-password": "X"}, *self.MONGO,
+                         "--set", "global.redis.password=Y", "--set", "redis.auth.password=X")
+        self.assertIn("the bundled Redis would not use it", done.stderr)
+
+    def test_a_password_redis_generates_is_still_refused(self) -> None:
+        done = self.live({}, *self.MONGO, "--set", "global.redis.other=1")
+        self.assertIn("the bundled Redis would not use it", done.stderr)
+
+    def templated(self, body: str, *args: str) -> subprocess.CompletedProcess[str]:
+        with tempfile.NamedTemporaryFile("w", suffix=".yaml") as values_file:
+            values_file.write(body)
+            values_file.flush()
+            return self.live({}, *args, "-f", values_file.name)
+
+    def test_a_templated_store_secret_name_and_key_are_resolved(self) -> None:
+        name = '"{{ .Release.Name }}-login"'
+        done = self.templated(
+            f"mongodb:\n  auth:\n    existingSecret: {name}\n"
+            f"redis:\n  auth:\n    existingSecret: {name}\n"
+            '    existingSecretPasswordKey: "{{ .Release.Name }}-key"\n',
+            "--set", "secretManagement.existingSecrets.appSecretName=ci-login")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        app = env_of([d for d in yaml.safe_load_all(done.stdout) if d])
+        self.assertEqual(ref(app["REDIS_PASSWORD"]), ("ci-login", "ci-key"))
+
+    def test_a_templated_name_of_the_subcharts_own_secret_is_still_protected(self) -> None:
+        done = self.templated('redis:\n  auth:\n    existingSecret: "{{ .Release.Name }}-redis"\n', *self.MONGO,
+                              "--is-upgrade", "--set", "mongodb.auth.rootPassword=m",
+                              "--set", "probe.owned.ci-redis=true", "--set-string", "probe.secrets.ci-redis.redis-password=r",
+                              "--set-string", "probe.secrets.mysec.redis-password=r")
+        self.assertIn("kubectl annotate secret ci-redis ", done.stderr)
+
+    def test_an_upgrade_with_your_own_mongodb_account_and_the_subcharts_secret_renders(self) -> None:
+        held = {"mysec.mongodb-username": "pipeshub_app", "mysec.mongodb-password": "app-pw",
+                "mysec.redis-password": "r", "ci-mongodb.mongodb-root-password": "other"}
+        done = self.live(held, "--set", "redis.auth.existingSecret=mysec", "--is-upgrade",
+                         "--set", "mongodb.auth.rootPassword=other", "--set", "mongodb.auth.replicaSetKey=k")
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+
+@needs_helm
+class SuppliedEtcdCertificatesRestartTheirReaders(unittest.TestCase):
+    ARGS = [*BASE, "--set", "etcd.enabled=true", "--set", "config.sandboxMode=broker",
+            *[a for k, v in (("server", "s"), ("app", "a"), ("sandboxBroker", "b"))
+              for a in ("--set", f"etcd.tls.existingSecrets.{k}={v}")]]
+    KEY = "pipeshub.ai/etcd-tls-checksum"
+
+    def checksums(self, app_cert: str | None) -> dict[str, str | None]:
+        held = [] if app_cert is None else [
+            a for name, cert in (("s", "server"), ("a", app_cert), ("b", "broker"))
+            for key in ("tls.crt", "ca.crt") for a in ("--set-string", f"probe.secrets.{name}.{key.replace('.', chr(92) + '.')}={cert}")]
+        with probe_chart() as chart:
+            done = helm(*self.ARGS, *held, chart=chart)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return {d["metadata"]["name"]: (d["spec"]["template"]["metadata"].get("annotations") or {}).get(self.KEY)
+                for d in yaml.safe_load_all(done.stdout)
+                if d and d["kind"] == "Deployment"
+                and any(v.get("name") == "etcd-tls" for v in d["spec"]["template"]["spec"].get("volumes", []))}
+
+    def test_a_renewed_certificate_changes_every_pod_that_holds_one(self) -> None:
+        first, renewed = self.checksums("one"), self.checksums("two")
+        self.assertGreaterEqual(len(first), 3, first)
+        for name, value in first.items():
+            with self.subTest(name=name):
+                self.assertTrue(value)
+                self.assertNotEqual(value, renewed[name])
+
+    def test_without_a_cluster_to_read_there_is_no_annotation(self) -> None:
+        self.assertEqual(set(self.checksums(None).values()), {None})
+
+
+@needs_helm
 class SwitchingToYourOwnSecrets(unittest.TestCase):
     """An upgrade that stops writing a Secret deletes it, unless the live object is marked to be kept."""
 
