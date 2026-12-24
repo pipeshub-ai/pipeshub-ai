@@ -44,6 +44,7 @@ import {
   silentHarnessLogger,
 } from './harness-log';
 import { CitationViewer, SharedCitationService } from './shared-citations';
+import type { SessionWorkspaceService } from './session-workspace-service';
 import { SharedArtifactService } from './shared-artifacts';
 import { WorkspaceObjectResealer } from './workspace-object-resealer';
 import { WorkspaceService } from './workspace-service';
@@ -81,6 +82,8 @@ export interface SessionForkServiceOptions<Tx> {
   workspaces: {
     service: Pick<WorkspaceService, 'forkSession'>;
     objects: WorkspaceObjectResealer;
+    /** The source's files its owner is shown: none a hidden answer's run wrote. */
+    shown: SessionWorkspaceService['shownFiles'];
   } | null;
   transaction: <T>(work: (tx: Tx) => Promise<T>) => Promise<T>;
   newSessionId: () => string;
@@ -420,6 +423,7 @@ export class SessionForkService<Tx> {
             request.sessionId,
             forkSessionId,
           ),
+        (revision) => workspaces.shown(request, revision),
       );
       return forked?.files ?? 0;
     } catch (error) {
