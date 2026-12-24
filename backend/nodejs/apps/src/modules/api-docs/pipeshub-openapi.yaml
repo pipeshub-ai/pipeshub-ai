@@ -40466,8 +40466,8 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            SAML is not in the organization's policy, or the install's license key does not
-            cover SSO
+            SAML is not in the organization's policy, the install's license does not cover SSO, or
+            the install has had more users than its license covers for over 14 days
           content:
             application/json:
               schema:
@@ -40538,7 +40538,8 @@ paths:
             code in the address for a desktop sign-in), or to the login page with `saml_error`
         '403':
           description: |
-            SAML single sign-on is not available: the install's license key does not cover SSO
+            SAML single sign-on is not available: the install's license does not cover SSO, or the
+            install has had more users than its license covers for over 14 days
           content:
             application/json:
               schema:
@@ -40603,7 +40604,8 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            SAML single sign-on is not available: the install's license key does not cover SSO
+            SAML single sign-on is not available: the install's license does not cover SSO, or the
+            install has had more users than its license covers for over 14 days
           content:
             application/json:
               schema:
@@ -40655,7 +40657,8 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            SAML single sign-on is not available: the install's license key does not cover SSO
+            SAML single sign-on is not available: the install's license does not cover SSO, or the
+            install has had more users than its license covers for over 14 days
           content:
             application/json:
               schema:
@@ -40794,9 +40797,9 @@ paths:
             access token, a personal access token or a service token rather than an interactive
             user session
 
-            Also returned when the policy names `samlSso` and the install's license key does not
-            cover SSO (`HTTP_FORBIDDEN`, `"samlSso" sign-in is not available: the license key here
-            does not cover it. ...`)
+            Also returned when the policy names `samlSso` while SAML is held back: the install's
+            license does not cover SSO, or the install has had more users than its license covers
+            for over 14 days (`HTTP_FORBIDDEN`, `"samlSso" sign-in is not available: ...`)
           content:
             application/json:
               schema:
@@ -89137,8 +89140,8 @@ paths:
         '403':
           description: |
             The caller is not an admin of this organization, the bearer token is not an
-            interactive session or lacks `config:write`, or the install's license key does not
-            cover SSO
+            interactive session or lacks `config:write`, the install's license does not cover SSO,
+            or the install has had more users than its license covers for over 14 days
           content:
             application/json:
               schema:
@@ -89191,7 +89194,8 @@ paths:
         '403':
           description: |
             The caller is not an admin of this organization, the bearer token lacks
-            `config:read`, or the install's license key does not cover SSO
+            `config:read`, the install's license does not cover SSO, or the install has had more
+            users than its license covers for over 14 days
           content:
             application/json:
               schema:
