@@ -1,6 +1,7 @@
 import { expect } from 'chai';
 import { sourcesGivenAsRead } from '../../../src/modules/agent-harness/domain/admission';
 import {
+  broughtSources,
   joinSourcesGiven,
   MAX_READ_GIVEN,
   MAX_SOURCES_GIVEN,
@@ -142,6 +143,20 @@ describe('the sources of the earlier answers an answer was given', () => {
     expect(by({ pinnedHistory: [], sourcesGivenThrough: 0 })).to.equal(sourcesGiven);
     expect(by({ sourcesGivenThrough: undefined })).to.equal(sourcesGiven);
     expect(by({ sourcesGiven: undefined, sourcesGivenThrough: 0 })).to.equal(undefined);
+  });
+
+  it('a run told of its earlier answers in any way but a whole and empty list was brought sources', () => {
+    const brought = (sourcesGiven?: SourcesGiven) =>
+      broughtSources({ input: { query: 'q', attachments: [], recordIds: [] }, sourcesGiven } as unknown as Parameters<typeof broughtSources>[0]);
+    const none = { recordIds: [], complete: true };
+    expect(brought()).to.equal(false);
+    expect(brought(none)).to.equal(false);
+    expect(brought({ ...none, picked: ['kb'] }), 'a filter only narrows a search').to.equal(false);
+    // Enough for a reader to see the answer, not to say that it read nothing.
+    for (const less of [{ readCut: true, olderText: true }, { readCut: true, allNamed: true }, { readCut: true }, { complete: false, tooMany: true }] as const)
+      expect(brought({ ...none, ...less }), JSON.stringify(less)).to.equal(true);
+    for (const named of [{ recordIds: ['a'] }, { read: ['a'] }, { urls: ['https://a.test'] }])
+      expect(brought({ ...none, ...named }), JSON.stringify(named)).to.equal(true);
   });
 
   it('a copy for someone else is judged by all of it', () => {

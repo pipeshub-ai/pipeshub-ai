@@ -132,6 +132,33 @@ describe('sourcesRead: what a durable run read', () => {
         expect(sourcesReadOfRun([given(label()), recorded('r', { toolRecords: [{ trimmed: true }] })], 'r')).to.deep.equal({ recordIds: [], complete: false });
       });
 
+      it('a memory in doubt stays in doubt whatever else the run says: its calls counted, all that reached its answer listed', () => {
+        const doubtful = { ...label(), unnamedReads: true };
+        const said = (skill: string, l: object) => recorded('r', { skillLabels: [{ skill, label: l }] });
+        const finalized = { type: 'x.pipeshub.answer.finalized', runId: 'r', data: {} } as Pick<JournalEvent, 'type' | 'runId' | 'data'>;
+        for (const told of [given, found]) {
+          const events = [said('harness/marks_unnamed/a1', label()), told(doubtful), said('harness/answer_sources', label()), finalized].map((e, i) => ({
+            ...e,
+            seq: i + 1,
+            attemptId: 'a1',
+            writer: 'worker' as const,
+          }));
+          const read = sourcesReadOfRun(events, 'r');
+          expect(read).to.deep.equal({ recordIds: [], complete: false });
+          const listed = withAllNamed(read, { recordIds: [], complete: true }, events as unknown as Parameters<typeof withAllNamed>[2], 'r');
+          expect(listed).to.not.have.property('allNamed');
+          expect(withCallsCounted(listed, { complete: true }, events, 'r')).to.deep.include({ complete: false });
+          expect(namesARead(events)).to.equal(true);
+        }
+      });
+
+      it('a memory in no doubt does not hide that the worker left something out, and what is learned then is only looked up', () => {
+        const left = recorded('r', { skillLabels: [{ skill: 'harness/call_read/c1', label: { ...label(), unnamedReads: true } }] });
+        expect(sourcesReadOfRun([given(label()), left], 'r')).to.deep.equal({ recordIds: [], complete: false });
+        expect(namesARead([given(label()), left])).to.equal(true);
+        expect(namesARead([given(label())])).to.equal(false);
+      });
+
       it("another run's memories are not its own, and an unreadable list is not known", () => {
         expect(sourcesReadOfRun([{ ...given(label(PRIVATE)), runId: 'other' }], 'r')).to.equal(undefined);
         expect(sourcesReadOfRun([{ ...given(), data: {} }], 'r')).to.deep.equal({ recordIds: [], complete: false });
