@@ -743,14 +743,14 @@ class PgVectorService(IVectorDBService):
     async def _check_space(self, q: dense.Query, space_id: int, rows: int) -> None:
         t = self._cfg.search
         key = (q.org, space_id)
-        until, own = self._held.get(key, (float("-inf"), None))
-        held = time.monotonic() < until
         gen = self._verdict_gen.get(key, 0)
         try:
             with org_scope(q.org):
                 stored = await validate.load(self._db, t, q.org, space_id)
                 if self._verdict_gen.get(key, 0) != gen:
                     return                                                 # a check on demand set a newer verdict meanwhile
+                until, own = self._held.get(key, (float("-inf"), None))    # after the read: another check may have held one meanwhile
+                held = time.monotonic() < until
                 recall = own if held and own is not None else stored.recall
                 if recall is not None:
                     self._bq[key] = recall >= t.validate_floor

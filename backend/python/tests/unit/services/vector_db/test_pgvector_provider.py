@@ -1001,3 +1001,18 @@ async def test_a_space_served_bounded_by_its_verdict_keeps_reading_the_verdict(s
     svc._bq[(ORG, 5)] = False                                                       # the space failed its check
     await svc.query_nearest_points("records", [request()])
     assert started == ["pgvector-bit-recall-check"]                                 # a later verdict (a pass, a recheck) must still reach it
+
+
+@pytest.mark.asyncio
+async def test_a_verdict_read_does_not_undo_a_hold_set_while_it_waited(checker) -> None:
+    svc, scans, q = checker
+    svc._db = db = _ChecksDB({"space_check_save"})                                 # no stored verdict, and the save is refused
+    db.gate = first = asyncio.Event()
+    slow = asyncio.create_task(svc._check_space(q, 5, 1_000))                       # a verdict read that waits on the database ...
+    await asyncio.sleep(0)
+    db.gate = None
+    await svc._check_space(q, 5, 1_000)                                             # ... while a later one checks and holds its own 0.5
+    assert scans == [5] and svc._bq[(ORG, 5)] is False
+    first.set()
+    await slow
+    assert scans == [5] and svc._bq[(ORG, 5)] is False                              # the slow read sees that hold: no second scan, nothing dropped

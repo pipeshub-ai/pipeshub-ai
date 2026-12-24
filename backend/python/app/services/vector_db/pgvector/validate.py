@@ -25,11 +25,13 @@ if TYPE_CHECKING:
     from app.core.db import KernelDB, Tx
     from app.services.vector_db.pgvector.tuning import Tuning
 
-CHECK_DEADLINE_S = 90     # wall-clock budget of one check: no further sample is started after it (each statement has its own, shorter, timeout)
+CHECK_DEADLINE_S = 90     # wall-clock budget of one check from its start (pool, slot, bounds and samples): no sample is started after it
 CHECK_STATEMENT_MS = 60_000     # per statement of the check, and never above the org's own limit
-# The longest a check can run: its bounds, then the deadline, then the last sample's three statements. A claim holds at least this long,
+# The longest one check can run. It runs once (no re-run) and starts no sample after the deadline, so past it only the step in flight
+# finishes: its setup (bounds, then settings: 2 statements) or one sample (next, exact, index: 3 statements). That is at most
+# 90 s + 3 x 60 s = 270 s, plus 30 s for the transaction's own begin and end and the event loop. A claim holds at least this long,
 # whatever check_backoff_s says, so a second process never claims a check that is still scanning.
-CHECK_LEASE_S = CHECK_DEADLINE_S + 4 * CHECK_STATEMENT_MS / 1000
+CHECK_LEASE_S = CHECK_DEADLINE_S + 3 * CHECK_STATEMENT_MS / 1000 + 30
 LEG = 20          # the check asks for ten results the way a search does: a leg of twice the limit
 SCAN_BUDGET_ROWS = 30_000_000     # rows the check may scan in total (about half a minute of exact scans)
 _BOUNDS = "/* pipeshub:pgvector.check_bounds */ SELECT min(p.point_sk), max(p.point_sk) FROM retrieval.points p WHERE p.org_id = $1 AND p.collection_id = $2 AND p.space_id = $3"
@@ -97,6 +99,7 @@ async def bit_recall(db: KernelDB, t: Tuning, org: str, collection_id: int, spac
     free: the claim holds the back-off)."""
     rng = random.Random(seed)
     depth = t.rerank_depth(LEG)
+    deadline = time.monotonic() + CHECK_DEADLINE_S
 
     async def run(tx: Tx) -> float | None:
         await dense.admit(tx, "bg", t.check_slots, t.admission_wait_ms)
@@ -105,7 +108,6 @@ async def bit_recall(db: KernelDB, t: Tuning, org: str, collection_id: int, spac
             return None
         await dense.vector_index_settings(tx, t, depth)
         seen: list[float] = []
-        deadline = time.monotonic() + CHECK_DEADLINE_S
         for _ in range(samples or t.validate_sample):
             if time.monotonic() >= deadline:
                 break                  # the mean of the samples taken so far is the verdict
@@ -120,7 +122,9 @@ async def bit_recall(db: KernelDB, t: Tuning, org: str, collection_id: int, spac
                 seen.append(len(set(want) & got) / len(want))
         return sum(seen) / len(seen) if seen else None
 
-    mean = await db.run(run, timeout_ms=CHECK_STATEMENT_MS, custom_plan=True)
+    # Once, not db.run: its re-run after a conflict would scan again past the claim's lease. A conflict fails this check; the claim's back-off follows.
+    async with db.uow(timeout_ms=CHECK_STATEMENT_MS, custom_plan=True) as tx:
+        mean = await run(tx)
     if mean is not None:
         platform_events.emit("vector_search.quantization.validated", verdict="ok" if mean >= t.validate_floor else "below_floor", recall=mean)
     return mean
