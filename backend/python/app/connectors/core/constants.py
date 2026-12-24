@@ -125,6 +125,9 @@ class ConnectorStateKeys:
     IS_ACTIVE = "isActive"
     # Counts sync toggles; each appEnabled/appDisabled event a toggle sends carries the count it took.
     TOGGLE_SEQ = "toggleSeq"
+    # The toggleSeq of the last turn-on whose appEnabled was published, written once the publish returned. A turn-on
+    # retried while that one's publish is still out sees it lower than toggleSeq, and leaves the off markers alone.
+    HANDED_OFF_SEQ = "handedOffSeq"
     PENDING_FULL_SYNC = "pendingFullSync"
     # When a filter save narrowed what the connector syncs; the next full sync may delete more than usual.
     SCOPE_CHANGED_AT = "scopeChangedAt"
