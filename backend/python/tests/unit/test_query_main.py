@@ -427,8 +427,13 @@ class TestLifespan:
                     assert mock_app.container is mock_container
                     # Chat attachment PDFs parse in killable worker processes.
                     assert parse_pool.parse_pool_workers() > 0
-                    # CLEANUP-2: the sandbox temp-folder sweeper runs while the service does.
-                    start_cleanup.assert_called_once_with()
+                    # CLEANUP-2: the sandbox temp-folder sweeper runs while the service does, with what the repair of
+                    # artifacts left PENDING_RECONCILE needs: the graph and blob storage.
+                    start_cleanup.assert_called_once()
+                    graph, blob_store = start_cleanup.call_args.args
+                    assert graph is gp
+                    from app.modules.transformers.blob_storage import BlobStorage
+                    assert isinstance(blob_store, BlobStorage)
                     stop_cleanup.assert_not_called()
                 stop_cleanup.assert_called_once_with()
 

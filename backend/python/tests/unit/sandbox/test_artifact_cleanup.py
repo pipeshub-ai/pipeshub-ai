@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import logging
 import os
 import time
 from types import SimpleNamespace
@@ -605,3 +606,104 @@ class TestReconcilePendingArtifacts:
         assert result == 1
         records_call = gp.update_node.call_args_list[1]
         assert records_call[0][2]["version"] == 2
+
+
+class _OrgBoundGraph:
+    """A graph that answers an org's reads only under that org's context, as PostgreSQL does (row security)."""
+
+    def __init__(self, org_id: str) -> None:
+        self.org_id = org_id
+        self.records = {"art-1": {**_PENDING_RECORD, "orgId": org_id, "reason": "PENDING_RECONCILE"}}
+        self.artifacts = {"art-1": dict(_ARTIFACT_DOC)}
+        self.org_lists = 0
+
+    def _bound(self) -> str:
+        from app.core.org_context import current_org_id
+
+        org = current_org_id()      # raises without an org context, as the PostgreSQL store does
+        assert org == self.org_id
+        return org
+
+    async def get_all_orgs(self, active: bool = True, **_: object) -> list[dict]:
+        self.org_lists += 1
+        return [{"_key": self.org_id}]
+
+    async def get_documents_paginated(self, collection: str, skip: int = 0, limit: int = 0, filters: dict | None = None) -> list[dict]:
+        self._bound()
+        return [dict(r) for r in self.records.values() if all(r.get(k) == v for k, v in (filters or {}).items())]
+
+    async def get_document(self, key: str, collection: str) -> dict | None:
+        self._bound()
+        return dict(self.artifacts[key]) if collection == "artifacts" and key in self.artifacts else None
+
+    async def update_node(self, key: str, collection: str, updates: dict) -> None:
+        self._bound()
+        (self.records if collection == "records" else self.artifacts)[key].update(updates)
+
+
+class TestTheLoopRepairsPendingArtifacts:
+    """CLEANUP-2: a record left PENDING_RECONCILE by a version bump is repaired by the cleanup loop itself, read under its org."""
+
+    @pytest.mark.asyncio
+    async def test_a_pending_record_is_reconciled_by_one_pass_without_an_error(self, monkeypatch, caplog) -> None:
+        import app.sandbox.artifact_cleanup as mod
+        from app.services.artifact_registry.versioning import PENDING_RECONCILE_REASON
+
+        monkeypatch.setattr(mod, "_sweep_roots", lambda ttl: 0)
+        monkeypatch.setattr(mod, "_get_interval_seconds", lambda: 3600)
+        content = b"new bytes"
+        monkeypatch.setattr("app.agents.actions.util.blob_staging.fetch_blob_bytes", AsyncMock(return_value=content))
+        graph = _OrgBoundGraph("org-1")
+        graph.records["art-1"]["reason"] = PENDING_RECONCILE_REASON
+        blob_store = _make_blob_store(get_document_version_history=AsyncMock(return_value=[{"version": 0}, {"version": 1}]))
+        caplog.set_level(logging.INFO, logger=mod.logger.name)
+
+        def errors() -> list[logging.LogRecord]:
+            return [r for r in caplog.records if r.name == mod.logger.name and r.levelno >= logging.ERROR]
+
+        task = mod.start_cleanup_task(graph, blob_store)
+        try:
+            async def repaired_or_failed() -> None:
+                while graph.records["art-1"].get("reason") is not None and not errors() and not task.done():
+                    await asyncio.sleep(0.01)
+            await settle(repaired_or_failed())
+        finally:
+            mod.stop_cleanup_task()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+        assert [r.getMessage() for r in errors()] == []
+        assert graph.records["art-1"]["reason"] is None
+        assert graph.records["art-1"]["version"] == _PENDING_RECORD["version"] + 1
+        assert graph.artifacts["art-1"]["sizeInBytes"] == len(content)
+        assert graph.org_lists == 1
+
+    @pytest.mark.asyncio
+    async def test_the_loop_does_not_run_under_the_org_of_its_caller(self, monkeypatch) -> None:
+        """The task starts detached: work started from inside a request never serves every later pass as that org."""
+        import app.sandbox.artifact_cleanup as mod
+        from app.core.org_context import MissingOrgContext, OrgContext, bind, current_or_system
+
+        seen: list[str] = []
+
+        def sweep(ttl: int) -> int:
+            try:
+                seen.append(current_or_system().kind)
+            except MissingOrgContext:
+                seen.append("none")
+            return 0
+
+        monkeypatch.setattr(mod, "_sweep_roots", sweep)
+        monkeypatch.setattr(mod, "_get_interval_seconds", lambda: 3600)
+        with bind(OrgContext("org-1", "user-1", "user", "jwt", "r-1")):
+            task = mod.start_cleanup_task()
+        try:
+            async def swept() -> None:
+                while not seen:
+                    await asyncio.sleep(0.01)
+            await settle(swept())
+        finally:
+            mod.stop_cleanup_task()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+        assert seen == ["none"]
