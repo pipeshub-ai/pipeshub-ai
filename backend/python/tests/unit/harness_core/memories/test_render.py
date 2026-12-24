@@ -88,11 +88,14 @@ LAST_MS_OF_20_DEC_UTC = 1_797_811_199_999
 @pytest.fixture
 def host_in_tokyo(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """A worker a day ahead of UTC, so a renderer that used the host's zone would show the wrong day."""
-    monkeypatch.setenv("TZ", "Asia/Tokyo")
-    time.tzset()
-    yield
-    monkeypatch.delenv("TZ")
-    time.tzset()
+    try:
+        with monkeypatch.context() as m:
+            m.setenv("TZ", "Asia/Tokyo")
+            time.tzset()
+            yield
+    finally:
+        # After the context put the worker's own TZ back, so libc reads it again.
+        time.tzset()
 
 
 @pytest.mark.usefixtures("host_in_tokyo")
@@ -142,6 +145,12 @@ def test_only_an_integer_epoch_ms_time_from_2020_to_year_9999_is_a_learned_time(
 def test_a_memory_with_a_time_that_cannot_be_rendered_renders_undated_and_never_raises(bad: int) -> None:
     rendered = render_memories([RecalledMemory("mem_001", "user", "preference", "Prefers short answers.", learned_at=bad)])
     assert rendered.text == render_memories([memory(1)]).text
+
+
+def test_the_last_valid_time_renders_undated_where_the_person_s_zone_puts_it_past_year_9999() -> None:
+    last = RecalledMemory("mem_001", "user", "preference", "Prefers short answers.", learned_at=253_402_300_799_999)
+    assert render_memories([last], zone=ZoneInfo("Asia/Tokyo")).text == render_memories([memory(1)]).text
+    assert 'learned="9999-12-31"' in render_memories([last]).text
 
 
 def test_the_date_counts_against_the_size_bound() -> None:

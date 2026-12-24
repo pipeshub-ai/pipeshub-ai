@@ -68,7 +68,11 @@ def _learned(memory: RecalledMemory, zone: tzinfo | None) -> str:
     at = epoch_ms(memory.learned_at)
     if at is None:
         return ""
-    day = datetime.fromtimestamp(at / 1000, tz=UTC).astimezone(zone or UTC).date().isoformat()
+    try:
+        day = datetime.fromtimestamp(at / 1000, tz=UTC).astimezone(zone or UTC).date().isoformat()
+    except (OverflowError, ValueError, OSError):
+        # The last hours of year 9999 fall in year 10000 in a zone ahead of UTC, past what datetime holds.
+        return ""
     return f' learned="{day}"'
 
 

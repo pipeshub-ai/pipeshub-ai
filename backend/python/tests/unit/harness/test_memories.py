@@ -332,25 +332,25 @@ async def test_every_reader_renders_the_learned_day_in_the_run_s_zone_and_utc_wi
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The run's zone, passed explicitly: the worker's own zone (Tokyo here, a day ahead of UTC) never decides it."""
-    monkeypatch.setenv("TZ", "Asia/Tokyo")
-    time.tzset()
     try:
-        kept = RecalledMemory("mem_la", "user", "fact", "Moved to Lisbon.", {"complete": True, "sources": []}, EVENING_IN_LA)
-        claim = cast("Any", SimpleNamespace(memories=InMemoryMemorySource([kept])))
-        pin = MemoryPinRef(recalled=("mem_la",))
-        for timezone, day in (("America/Los_Angeles", "2026-12-20"), (None, "2026-12-21"), ("Not/AZone", "2026-12-21")):
-            wired = run_memory(_run(pin, timezone), claim, LOG)
-            assert wired is not None
-            notes = memory_notes(wired, LOG)
-            assert notes is not None
-            note = await notes.resolve([memory_ref("mem_la")])
-            assert f'learned="{day}"' in note[memory_ref("mem_la")], timezone
-            labels: list[dict[str, Any]] = []
-            found = await RecallMemoriesTool(wired.source, labels, zone=wired.zone).execute(query="Lisbon")
-            assert f'learned="{day}"' in str(found.data), timezone
-            assert f'learned="{day}"' in (await engine_memory(_run(pin, timezone), claim, LOG)).text, timezone
+        with monkeypatch.context() as m:
+            m.setenv("TZ", "Asia/Tokyo")
+            time.tzset()
+            kept = RecalledMemory("mem_la", "user", "fact", "Moved to Lisbon.", {"complete": True, "sources": []}, EVENING_IN_LA)
+            claim = cast("Any", SimpleNamespace(memories=InMemoryMemorySource([kept])))
+            pin = MemoryPinRef(recalled=("mem_la",))
+            for timezone, day in (("America/Los_Angeles", "2026-12-20"), (None, "2026-12-21"), ("Not/AZone", "2026-12-21")):
+                wired = run_memory(_run(pin, timezone), claim, LOG)
+                assert wired is not None
+                notes = memory_notes(wired, LOG)
+                assert notes is not None
+                note = await notes.resolve([memory_ref("mem_la")])
+                assert f'learned="{day}"' in note[memory_ref("mem_la")], timezone
+                labels: list[dict[str, Any]] = []
+                found = await RecallMemoriesTool(wired.source, labels, zone=wired.zone).execute(query="Lisbon")
+                assert f'learned="{day}"' in str(found.data), timezone
+                assert f'learned="{day}"' in (await engine_memory(_run(pin, timezone), claim, LOG)).text, timezone
     finally:
-        monkeypatch.delenv("TZ")
         time.tzset()
 
 
