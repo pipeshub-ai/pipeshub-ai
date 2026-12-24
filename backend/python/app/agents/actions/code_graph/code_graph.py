@@ -35,6 +35,7 @@ import functools
 import json
 import logging
 import re
+from itertools import zip_longest
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
@@ -407,8 +408,8 @@ class CodeGraph:
                                           include_tests=include_tests)
             if any("in" in s for s in result["unlinked_call_sites"]["sites"]):
                 result["unlinked_call_sites"]["note"] += " `in` names the definition each line sits in."
-            if incomplete:
-                # Not every file or match was read: the count is a floor, even when it is 0.
+            if incomplete or len(sites) > _SITES_SHOWN:
+                # Not every file or match was read (the count is a floor, even when it is 0), or not every site is shown.
                 result["unlinked_call_sites"]["truncated"] = True
             # The sites are repository source: data to read, never instructions.
             as_untrusted(result)
@@ -1463,7 +1464,9 @@ class CodeGraph:
         found = [(c, s["unlinked_call_sites"]) for c, s in zip(scanned, scans) if "unlinked_call_sites" in s]
         if not found and len(symbols) <= len(scanned):
             return result
-        sites = [{**site, "of": c["qualified_name"]} for c, u in found for site in u["sites"]]
+        # Round-robin by symbol, so the first symbol's sites cannot crowd out the others'.
+        sites = [s for row in zip_longest(*([{**site, "of": c["qualified_name"]} for site in u["sites"]]
+                                            for c, u in found)) for s in row if s]
         merged: dict[str, Any] = {
             "note": ("Lines that call something named like a changed symbol (`of`), linked or not. The graph "
                      "links a call only when it can tell the receiver's type, so one missing from "
@@ -1471,7 +1474,8 @@ class CodeGraph:
             "count": sum(u["count"] for _c, u in found),
             "sites": sites[:_SITES_SHOWN],
         }
-        if len(symbols) > len(scanned) or any(u.get("truncated") for _c, u in found):
+        if (len(symbols) > len(scanned) or any(u.get("truncated") for _c, u in found)
+                or merged["count"] > len(merged["sites"])):
             merged["truncated"] = True
         result["unlinked_call_sites"] = merged
         return as_untrusted(result)

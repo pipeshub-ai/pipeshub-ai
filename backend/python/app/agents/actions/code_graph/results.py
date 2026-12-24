@@ -238,7 +238,8 @@ async def attach_graph_status(
 # The flags a tool result uses to say it may be missing something, each in its own words; `complete` sums them up.
 _INCOMPLETE_WHEN_SET = ("truncated", "fanout_capped", "incomplete", "degree_capped", "scan_capped", "depth_capped",
                         "importers_omitted", "implementations_omitted", "changed_omitted", "untested_unchecked",
-                        "failed_walks", "files_unreadable", "omitted_for_size", "coverage", "graph_status", "capped")
+                        "failed_walks", "files_unreadable", "omitted_for_size", "coverage", "graph_status", "capped",
+                        "not_indexed")  # impact_of_diff: changed files the graph does not hold were not walked
 
 
 def with_completeness(result: object) -> object:

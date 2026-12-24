@@ -262,13 +262,18 @@ def _fit_page(out: dict[str, Any], rows: list[Any], max_chars: int, *, key: str 
 
 _FILES_CUT = ("Affected files were cut to fit the result size, and no offset resumes them (impact pages by symbol, "
               "not by file). Ask again with a smaller `depth`, narrower `edge_types`, or impact on one symbol.")
+_DIFF_FILES_CUT = ("Affected files were cut to fit the result size. Ask again with a smaller `depth`, a smaller "
+                   "patch, or impact on one changed symbol.")
 
 
 def _fit_files(out: dict[str, Any], rows: list[Any], max_chars: int) -> dict[str, Any] | None:
     """impact's files cut to whole files; its `next` offset counts symbols, so it is replaced, not rewritten."""
     def take(n: int) -> dict[str, Any]:
         return {**out, "impacted_files": rows[:n], "truncated": True,
-                "omitted_for_size": {"impacted_files": len(rows) - n}, "next": _FILES_CUT}
+                "omitted_for_size": {"impacted_files": len(rows) - n}, "next": cut}
+
+    # impact_of_diff (it has `changed`) takes no `edge_types`; its `next` names the cut walks, so it stays.
+    cut = " ".join(filter(None, (_DIFF_FILES_CUT, out.get("next")))) if "changed" in out else _FILES_CUT
 
     n = _largest(take, 0, len(rows), max_chars)
     return take(n) if n >= 0 else None

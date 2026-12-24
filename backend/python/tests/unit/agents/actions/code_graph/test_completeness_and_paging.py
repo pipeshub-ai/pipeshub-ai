@@ -7,7 +7,7 @@ import json
 import pytest
 
 from app.agents.actions.code_graph import code_graph as cg
-from app.agents.actions.code_graph import neighbours
+from app.agents.actions.code_graph import diff_impact, neighbours
 from app.agents.actions.code_graph.results import with_completeness
 from app.api.routes import code_graph as routes
 
@@ -159,7 +159,7 @@ async def test_every_tool_says_complete_the_same_way(monkeypatch, ready) -> None
 
 FLAGS = ["truncated", "fanout_capped", "incomplete", "degree_capped", "scan_capped", "depth_capped",
          "importers_omitted", "implementations_omitted", "changed_omitted", "untested_unchecked", "failed_walks",
-         "files_unreadable", "omitted_for_size", "coverage", "graph_status", "capped"]
+         "files_unreadable", "omitted_for_size", "coverage", "graph_status", "capped", "not_indexed"]
 
 
 
@@ -406,3 +406,154 @@ async def test_search_page_note_reaches_mcp_in_the_same_words_as_neighbours(monk
     monkeypatch.setattr(cg, "search_code_impl", _fake_search(5))
     page = json.loads((await _tool(_graph()).search_code(CONN, pattern="x", limit=2, offset=2))[1])
     assert page["next"] == neighbours.page_note(2, 4, 5, "matches") and page["offset"] == 2
+
+
+# --- the implementation review's killers (N1, N6, N12-N17, N19) -------------------------------------------------
+
+def test_every_reason_is_named_not_just_the_first() -> None:  # N1
+    out = with_completeness({"truncated": True, "coverage": {"note": "n"},
+                             "unlinked_call_sites": {"truncated": True}})
+    assert out["incomplete_because"] == ["truncated", "coverage", "unlinked_call_sites.truncated"]
+
+
+def test_a_size_cut_does_not_name_a_reason_twice() -> None:  # N17
+    out = routes.fit_to_budget({"matches": [{"t": "x" * 100}] * 100, "total": 100, "truncated": True,
+                                "complete": False, "incomplete_because": ["truncated"]}, max_chars=2000)
+    assert out["incomplete_because"].count("truncated") == 1 and "omitted_for_size" in out["incomplete_because"]
+
+
+async def test_search_page_two_keeps_the_path_filter(monkeypatch, ready) -> None:  # N6
+    seen = []
+    inner = _fake_search(5)
+
+    async def search(**k) -> dict:
+        seen.append(k.get("path"))
+        return await inner(**k)
+    monkeypatch.setattr(cg, "search_code_impl", search)
+    await _tool(_graph()).search_code(CONN, pattern="x", mode="text", path="src/", limit=2, offset=2)
+    assert seen == ["src/"]
+
+
+async def test_impact_page_two_runs_no_test_walk(monkeypatch, ready) -> None:  # N13
+    calls = []
+    real = neighbours.get_neighbour_impl
+
+    async def spy(**k) -> dict:
+        calls.append(k.get("include_tests"))
+        out = await real(**k)
+        if isinstance(out, dict) and "neighbors" in out:
+            out["hidden_tests"] = 1
+        return out
+    monkeypatch.setattr(neighbours, "get_neighbour_impl", spy)
+    monkeypatch.setattr(neighbours, "_IMPACT_ROWS", 2)
+    monkeypatch.setattr(cg, "search_code_impl", _no_sites)
+    out = json.loads((await _tool(_graph(callers=3)).impact(
+        CONN, file_path="src/b.py", qualified_name="function:target", offset=2))[1])
+    assert len(calls) == 1 and "impacted_tests" not in out, (calls, sorted(out))
+
+
+async def test_impact_page_two_note_counts_from_its_offset(monkeypatch, ready) -> None:  # N19
+    monkeypatch.setattr(neighbours, "_IMPACT_ROWS", 2)
+    monkeypatch.setattr(cg, "search_code_impl", _no_sites)
+    out = json.loads((await _tool(_graph(callers=5)).impact(
+        CONN, file_path="src/b.py", qualified_name="function:target", edge_types=["CALLS"], offset=2))[1])
+    assert out["next"].startswith("Showing affected symbols 3-4 of 6.") and "offset=4 " in out["next"]
+
+
+async def test_impact_of_diff_next_names_every_cut_walk(monkeypatch, ready) -> None:  # N12
+    async def walk(**k) -> dict:
+        return {"impacted_files": [], "impacted_tests": [], "impacted_symbols": 0, "total": 900, "next": "n",
+                "neighbors": []}
+    monkeypatch.setattr(diff_impact, "impact_impl", walk)
+    monkeypatch.setattr(cg, "search_code_impl", _no_sites)
+    patch = ("diff --git a/src/b.py b/src/b.py\n--- a/src/b.py\n+++ b/src/b.py\n"
+             "@@ -2 +2 @@\n-a\n+b\n@@ -15 +15 @@\n-a\n+b\n")
+    out = json.loads((await _tool(_graph()).impact_of_diff(CONN, patch=patch))[1])
+    named = [c["qualified_name"] for c in out["changed"] if c.get("qualified_name")]
+    assert len(named) >= 2, out["changed"]
+    assert all(f"{q} in src/b.py" in out["next"] for q in named), out["next"]
+
+
+async def test_diff_sites_more_than_five_symbols_and_no_site_still_truncated(monkeypatch) -> None:  # N14
+    async def none(self, result, *a, **k) -> dict:
+        return result
+    monkeypatch.setattr(cg.CodeGraph, "_with_unlinked_sites", none)
+    changed = [{"file_path": "a.py", "qualified_name": f"function:f{i}"} for i in range(6)]
+    out = await _tool(_graph())._with_diff_sites({"changed": changed}, CONN, None, include_tests=False)
+    assert out["unlinked_call_sites"]["truncated"] is True and out["unlinked_call_sites"]["count"] == 0
+
+
+async def test_diff_sites_merge_counts_and_caps_the_list(monkeypatch) -> None:  # N15, N16
+    async def many(self, result, *a, **k) -> dict:
+        sites = [{"file_path": "c.py", "line": i, "text": "t"} for i in range(cg._SITES_SHOWN)]
+        return {"unlinked_call_sites": {"count": 40, "sites": sites}}
+    monkeypatch.setattr(cg.CodeGraph, "_with_unlinked_sites", many)
+    changed = [{"file_path": "a.py", "qualified_name": f"function:f{i}"} for i in range(2)]
+    u = (await _tool(_graph())._with_diff_sites({"changed": changed}, CONN, None, include_tests=False))[
+        "unlinked_call_sites"]
+    assert u["count"] == 80 and len(u["sites"]) == cg._SITES_SHOWN
+
+
+# --- Q-A / Q-B (approved): unindexed changed files and hidden call sites are incomplete; F3 diff files cut ------
+
+async def test_impact_of_diff_with_an_unindexed_changed_file_is_incomplete(monkeypatch, ready) -> None:
+    monkeypatch.setattr(cg, "search_code_impl", _no_sites)
+    patch = PATCH + "diff --git a/src/zz.py b/src/zz.py\n--- a/src/zz.py\n+++ b/src/zz.py\n@@ -2 +2 @@\n-a\n+b\n"
+    out = json.loads((await _tool(_graph()).impact_of_diff(CONN, patch=patch))[1])
+    assert out["not_indexed"] == ["src/zz.py"] and out["incomplete_because"] == ["not_indexed"], out
+
+
+def _sites_once(monkeypatch, n: int) -> None:
+    """The first scan finds *n* unlinked calls of target; any later scan (other globs) finds none."""
+    calls = []
+
+    async def search(**_k) -> dict:
+        calls.append(1)
+        return {"matches": [{"file_path": "src/c.py", "line": 100 + i, "text": "w.target()"}
+                            for i in range(n)] if len(calls) == 1 else []}
+    monkeypatch.setattr(cg, "search_code_impl", search)
+
+
+@pytest.mark.parametrize(("n", "hidden"), [(cg._SITES_SHOWN, False), (cg._SITES_SHOWN + 1, True)])
+async def test_call_sites_past_those_shown_are_incomplete(monkeypatch, ready, n, hidden) -> None:
+    _sites_once(monkeypatch, n)
+    out = json.loads((await _tool(_graph()).impact(CONN, file_path="src/b.py",
+                                                    qualified_name="function:target"))[1])
+    u = out["unlinked_call_sites"]
+    assert u["count"] == n and len(u["sites"]) == min(n, cg._SITES_SHOWN)
+    assert u.get("truncated", False) is hidden and out["complete"] is not hidden, out
+    if hidden:
+        assert out["incomplete_because"] == ["unlinked_call_sites.truncated"]
+
+
+async def test_diff_sites_shown_count_below_the_merged_count_is_truncated(monkeypatch) -> None:
+    async def two(self, result, *a, **k) -> dict:
+        return {"unlinked_call_sites": {"count": 9, "sites": [{"file_path": "c.py", "line": i, "text": "t"}
+                                                              for i in range(9)]}}
+    monkeypatch.setattr(cg.CodeGraph, "_with_unlinked_sites", two)
+    changed = [{"file_path": "a.py", "qualified_name": f"function:f{i}"} for i in range(2)]
+    u = (await _tool(_graph())._with_diff_sites({"changed": changed}, CONN, None, include_tests=False))[
+        "unlinked_call_sites"]
+    assert u["count"] == 18 and len(u["sites"]) == cg._SITES_SHOWN and u["truncated"] is True
+
+
+async def test_diff_sites_the_first_symbol_does_not_crowd_out_the_rest(monkeypatch) -> None:
+    async def many(self, result, connector_id, repo, qn, *a, **k) -> dict:
+        return {"unlinked_call_sites": {"count": 15, "truncated": True, "sites": [
+            {"file_path": "c.py", "line": i, "text": qn} for i in range(cg._SITES_SHOWN)]}}
+    monkeypatch.setattr(cg.CodeGraph, "_with_unlinked_sites", many)
+    changed = [{"file_path": "a.py", "qualified_name": f"function:f{i}"} for i in range(5)]
+    u = (await _tool(_graph())._with_diff_sites({"changed": changed}, CONN, None, include_tests=False))[
+        "unlinked_call_sites"]
+    assert [s["of"] for s in u["sites"][:5]] == [c["qualified_name"] for c in changed]
+    assert all(sum(s["of"] == c["qualified_name"] for s in u["sites"]) == 3 for c in changed)
+
+
+def test_fit_to_budget_cut_diff_files_keeps_the_walks_next_and_no_edge_types() -> None:
+    files = [{"file_path": f"f{i}.py", "symbols": ["x" * 100]} for i in range(100)]
+    walks = "impact lists the rest of what reaches function:f in a.py (follow its `next`)."
+    out = routes.fit_to_budget({"changed": [{"file_path": "a.py"}], "impacted_files": files, "complete": False,
+                                "incomplete_because": ["truncated"], "truncated": True, "next": walks},
+                               max_chars=4000)
+    assert out["next"] == f"{routes._DIFF_FILES_CUT} {walks}" and "edge_types" not in out["next"]
+    assert out["omitted_for_size"] == {"impacted_files": 100 - len(out["impacted_files"])}
