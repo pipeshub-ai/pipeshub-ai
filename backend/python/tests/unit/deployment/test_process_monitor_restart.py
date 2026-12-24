@@ -59,6 +59,16 @@ def _attempts(out: str, name: str) -> list[int]:
     return [int(t) for t in re.findall(rf"^ATTEMPT {name} (\d+)$", out, re.M)]
 
 
+def _gaps(attempts: list[int]) -> list[int]:
+    return [b - a for a, b in zip(attempts, attempts[1:])]
+
+
+# Bash counts SECONDS in whole seconds of the wall clock, so a check that runs as the clock ticks over reads one second
+# more than the check's time was set to, and the next try lands one 5 s check later. A gap is therefore its wait or
+# one check more; a reset is told from no reset by the 80 s wait it would otherwise take.
+TICK = 5
+
+
 # A stand-in start that always fails: its process is already gone, as when a service exits before it is healthy.
 FAILING = 'start_a() { echo "ATTEMPT a $SECONDS"; A_PID=""; return 1; }\n'
 
@@ -71,17 +81,22 @@ def test_a_failed_restart_does_not_end_the_monitor() -> None:
 
 
 def test_restarts_wait_twice_as_long_each_time_up_to_300_s() -> None:
-    script = _definitions() + FAILING + 'A_PID=""\nfor t in $(seq 0 5 1000); do SECONDS=$t; keep_running "Service A" A_PID start_a; done\n'
+    script = _definitions() + FAILING.replace("$SECONDS", "$t") + (
+        'A_PID=""\nfor t in $(seq 0 5 1000); do SECONDS=$t; keep_running "Service A" A_PID start_a; done\n')
     out = _bash(script)
     assert out.returncode == 0, out.stdout
-    # waits of 20, 40, 80, 160, then 300 s, 300 s
-    assert _attempts(out.stdout, "a") == [0, 20, 60, 140, 300, 600, 900]
+    attempts = _attempts(out.stdout, "a")
+    assert attempts[0] == 0
+    gaps = _gaps(attempts)
+    assert len(gaps) >= 5, out.stdout
+    for gap, wait in zip(gaps, [20, 40, 80, 160, 300, 300]):
+        assert wait <= gap <= wait + TICK, (gaps, out.stdout)
     assert "next try in 300s" in out.stdout
 
 
 def test_a_service_that_stayed_up_600_s_starts_over_at_the_shortest_wait() -> None:
     script = _definitions() + """
-start_a() { echo "ATTEMPT a $SECONDS"; sleep 600 & A_PID=$!; }
+start_a() { echo "ATTEMPT a $t"; sleep 600 & A_PID=$!; }
 crash() { kill "$A_PID"; wait "$A_PID" 2>/dev/null || true; }
 A_PID=""
 for t in $(seq 0 5 800); do
@@ -94,7 +109,10 @@ done
     assert out.returncode == 0, out.stdout
     # 0: first start; the crash at 5 waits 20 s. Up from 20 to 700, so that crash restarts at once and the one at 710
     # waits 20 s again: without the reset it would wait 80 s, until 780.
-    assert _attempts(out.stdout, "a") == [0, 20, 700, 720]
+    attempts = _attempts(out.stdout, "a")
+    assert len(attempts) == 4, out.stdout
+    assert attempts[:3] == [0, attempts[1], 700] and 20 <= attempts[1] <= 20 + TICK
+    assert 20 <= attempts[3] - attempts[2] <= 20 + TICK
 
 
 def test_a_process_a_failed_restart_left_running_is_stopped_before_the_next_try() -> None:
