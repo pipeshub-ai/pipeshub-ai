@@ -1264,7 +1264,7 @@ describe('MongoConversationRepository against a real MongoDB', function () {
       messages: [
         { messageType: 'user_query', content: 'q' },
         { messageType: 'bot_response', content: 'the answer', parts: [tool(SECRET), { type: 'text', content: 'the answer' }], ...(citing ? { citations: [{ citationId: new mongoose.Types.ObjectId(cit!._id) }] } : {}) },
-        { messageType: 'bot_response', content: 'older', parts: [tool(SECRET)] },
+        { messageType: 'bot_response', content: 'older', reasoning: [{ content: SECRET }], parts: [tool(SECRET)] },
       ],
     });
     const chat = await Conversation.collection.insertOne(legacyChat(true));
@@ -1279,8 +1279,8 @@ describe('MongoConversationRepository against a real MongoDB', function () {
       // It cites the deleted record: the whole answer goes.
       expect(raw!.messages[1].parts).to.deep.equal([{ type: 'tool_call', toolName: 'search' }, { type: 'text', content: '' }]);
       expect(raw!.messages[1]).to.deep.include({ content: '', sourceRemoved: true });
-      // It cannot say what it read, in a chat that cites the record: its tool results go, its text stays. So does the question.
-      expect(raw!.messages[2]).to.deep.equal({ messageType: 'bot_response', content: 'older', parts: [{ type: 'tool_call', toolName: 'search' }] });
+      // It cannot say what it read, in a chat that cites the record: its tool results and reasoning go, its text stays. So does the question.
+      expect(raw!.messages[2]).to.deep.equal({ messageType: 'bot_response', content: 'older', reasoning: [], parts: [{ type: 'tool_call', toolName: 'search' }] });
       expect(raw!.messages[0]).to.deep.equal({ messageType: 'user_query', content: 'q' });
     }
     expect(JSON.stringify(await Conversation.collection.findOne({ _id: other.insertedId }))).to.include('185000');
@@ -1295,7 +1295,7 @@ describe('MongoConversationRepository against a real MongoDB', function () {
       content: SECRET, chunkIndex: 1, citationType: 'vectordb|document',
       metadata: { orgId: org.toHexString(), recordId: 'gone', mimeType: 'm', recordName: 'n', origin: 'UPLOAD' },
     }]);
-    const older = { messageType: 'bot_response', content: 'older', parts: [{ type: 'tool_call', toolName: 'search', resultPreview: SECRET }, { type: 'text', content: 'older' }] };
+    const older = { messageType: 'bot_response', content: 'older', parts: [{ type: 'reasoning', content: SECRET }, { type: 'tool_call', toolName: 'search', resultPreview: SECRET }, { type: 'text', content: 'older' }] };
     const chat = await Conversation.collection.insertOne({
       orgId: org,
       messages: [{ messageType: 'bot_response', content: SECRET, citations: [{ citationId: new mongoose.Types.ObjectId(cit!._id) }] }, older],
@@ -1309,7 +1309,7 @@ describe('MongoConversationRepository against a real MongoDB', function () {
     const raw = await ChatSessionMessage.collection.findOne({ _id: row.insertedId });
     expect(JSON.stringify(raw)).to.not.include('185000');
     expect(raw!.content).to.equal('older');
-    expect(raw!.parts).to.deep.equal([{ type: 'tool_call', toolName: 'search' }, { type: 'text', content: 'older' }]);
+    expect(raw!.parts).to.deep.equal([{ type: 'reasoning', content: '' }, { type: 'tool_call', toolName: 'search' }, { type: 'text', content: 'older' }]);
     expect(raw).to.not.have.property('sourceRemoved');
   });
 

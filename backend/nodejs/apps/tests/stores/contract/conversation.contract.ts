@@ -3223,7 +3223,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
           await repo.redactRecordText(org, ['gone']);
           const kept = await rowOf({ org, s }, older!._id);
           expect(kept.content).to.equal('An older answer.');
-          expect((kept.reasoning as Array<{ content: string }>).map((r) => r.content)).to.deep.equal(['Carol is paid most']);
+          expect(kept.reasoning ?? []).to.deep.equal([]);
           expect(kept).to.not.have.property('sourceRemoved');
         });
 
@@ -3248,7 +3248,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
             botMsg('Q3 grew 12% [1].', {
               contentFormat: 'MARKDOWN', citations: [{ citationId: kept!._id }], followUpQuestions: [],
               reasoning: [{ content: 'Look at Q3' }],
-              parts: [{ type: 'tool_call', toolCallId: 't2', toolName: 'search', status: 'completed', args: '{"q":"Q3"}', resultPreview: 'Q3 12%' }, text('Q3 grew 12% [1].')],
+              parts: [{ type: 'reasoning', content: 'Look at Q3' }, { type: 'tool_call', toolCallId: 't2', toolName: 'search', status: 'completed', args: '{"q":"Q3"}', resultPreview: 'Q3 12%' }, text('Q3 grew 12% [1].')],
               referenceData: [{ name: 'gone.pdf', webUrl: 'https://x.test/gone' }, { name: 'Q3 deck', id: 'kept' }],
             } as unknown as Partial<NewMessage>),
             botMsg('Hello!', { contentFormat: 'MARKDOWN', citations: [], followUpQuestions: [] } as unknown as Partial<NewMessage>),
@@ -3265,13 +3265,14 @@ export function describeConversationContract(fx: ConversationFixture): void {
           expect(plain.content).to.equal('Paris is the capital of France.');
           expect(textsOf(plain.parts)).to.deep.equal(['Paris is the capital of France.']);
           expect(plain.followUpQuestions).to.have.length(1);
-          // Its tool results may hold the record's text, and a reference names the record: those go, its own words stay.
+          // Its tool results and reasoning may hold the record's text, and a reference names the record: those go, its answer stays.
           const steps = await rowOf(w, w.steps._id);
           expect(steps).to.not.have.property('sourceRemoved');
           expect(steps.content).to.equal('Q3 grew 12% [1].');
           expect(textsOf(steps.parts)).to.deep.equal(['Q3 grew 12% [1].']);
-          expect(steps.parts[0]).to.deep.equal({ type: 'tool_call', toolCallId: 't2', toolName: 'search', status: 'completed', args: '{"q":"Q3"}' });
-          expect((steps.reasoning as Array<{ content: string }>).map((r) => r.content)).to.deep.equal(['Look at Q3']);
+          expect(steps.parts[0]).to.deep.equal({ type: 'reasoning', content: '' });
+          expect(steps.parts[1]).to.deep.equal({ type: 'tool_call', toolCallId: 't2', toolName: 'search', status: 'completed', args: '{"q":"Q3"}' });
+          expect(steps.reasoning ?? []).to.deep.equal([]);
           expect(steps.referenceData).to.deep.equal([{ name: 'Q3 deck', id: 'kept' }]);
           expect(linkedIds(steps)).to.have.length(1);
           // It holds no step, reasoning, follow-up question or reference: nothing in it is looked at.

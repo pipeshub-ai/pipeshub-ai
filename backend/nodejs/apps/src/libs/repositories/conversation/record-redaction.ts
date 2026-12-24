@@ -176,12 +176,14 @@ const pendingApproval = (part: Obj): boolean =>
 
 /**
  * The parts without their tool results; when `reads`, without what each step was asked and said too; when `clearText`,
- * with every `text` part (a sub-agent's included) emptied. Null when nothing changes.
+ * with every `text` part (a sub-agent's included) emptied; when `clearReasoning`, with every `reasoning` part emptied.
+ * Null when nothing changes.
  */
 function partsWithout(
   parts: unknown,
   reads: boolean,
   clearText: boolean,
+  clearReasoning: boolean,
 ): unknown[] | null {
   if (!Array.isArray(parts)) return null;
   const before = parts as unknown[];
@@ -222,14 +224,15 @@ function partsWithout(
     if (
       (part.type === 'text'
         ? clearText
-        : reads && WORDED_STEPS.has(String(part.type))) &&
+        : (reads && WORDED_STEPS.has(String(part.type))) ||
+          (clearReasoning && part.type === 'reasoning')) &&
       typeof part.content === 'string' &&
       part.content !== ''
     ) {
       next.content = '';
       touched = true;
     }
-    const nested = partsWithout(part.parts, reads, clearText);
+    const nested = partsWithout(part.parts, reads, clearText, clearReasoning);
     if (nested !== null) {
       next.parts = nested;
       touched = true;
@@ -263,7 +266,8 @@ const namesByReference = (
 /**
  * The fields of a row that change once `gone`'s records are deleted; null when none does. `reads`: the row read one of
  * them (`sourcesRead`). A row that cannot say what it read used a record it cites or references by id; naming none, it is
- * any other row: removing its text could not be undone, and nothing shows that it used the record.
+ * any other row, but loses its reasoning too, which may quote what it read: removing its text could not be undone, and
+ * nothing shows that it used the record.
  *
  * - An answer that used a deleted record (cites it, or `reads`) is removed whole: a kept fragment can change what the
  *   rest means, and text the model wrote from the record without citing it cannot be told apart. Its text (`content`
@@ -291,12 +295,15 @@ export function rowWithoutRecords(
   const out: RowRedaction = {};
   if (removed && typeof row.content === 'string' && row.content !== '')
     out.content = '';
-  const parts = partsWithout(row.parts, reads || removed, removed);
+  // What it thought may quote what it read, which it cannot say.
+  const unread =
+    row.messageType === 'bot_response' && row.sourcesRead === undefined;
+  const parts = partsWithout(row.parts, reads || removed, removed, unread);
   if (parts !== null) out.parts = parts;
-  if (reads || removed) {
-    if (nonEmpty(row.reasoning)) out.reasoning = [];
-    if (nonEmpty(row.followUpQuestions)) out.followUpQuestions = [];
-  }
+  if ((reads || removed || unread) && nonEmpty(row.reasoning))
+    out.reasoning = [];
+  if ((reads || removed) && nonEmpty(row.followUpQuestions))
+    out.followUpQuestions = [];
   if (removed && row.sourceRemoved !== true && Array.isArray(row.citations)) {
     // Only the links to the deleted records' citations stay (marked deleted, ids only): how the run-history pass and a
     // retried redaction still find the row. The rest of its sources list goes with the answer. A later delete of another

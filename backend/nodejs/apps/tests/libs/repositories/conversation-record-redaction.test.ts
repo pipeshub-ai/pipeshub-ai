@@ -337,7 +337,7 @@ describe('conversation record redaction', () => {
       });
     });
 
-    it('keeps its text when it cannot say what it read and cites none of them: only its tool results and references to them go', () => {
+    it('keeps its text when it cannot say what it read and cites none of them: only its tool results, reasoning and references to them go', () => {
       const unread = answer({
         sourcesRead: undefined,
         citations: [{ citationId: 'c-kept' }],
@@ -349,10 +349,14 @@ describe('conversation record redaction', () => {
       const change = rowWithoutRecords(unread, gone, false)!;
       expect(Object.keys(change).sort()).to.deep.equal([
         'parts',
+        'reasoning',
         'referenceData',
       ]);
+      expect(change.reasoning).to.deep.equal([]);
       const parts = change.parts as Array<Record<string, any>>;
+      expect(parts[0]).to.deep.equal({ type: 'reasoning', content: '' });
       expect(parts[1]).to.not.have.property('resultPreview');
+      expect(parts[1]).to.include({ args: '{"q":"Carol pay"}' });
       expect(parts[4]).to.deep.equal(unread.parts[4]);
       expect(change.referenceData).to.deep.equal([{ name: 'Q3', id: 'kept' }]);
       expect(rowWithoutRecords({ ...unread, ...change }, gone, false)).to.equal(

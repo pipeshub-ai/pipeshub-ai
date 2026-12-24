@@ -3799,8 +3799,8 @@ export class MongoConversationRepository implements ConversationRepository {
       );
     };
     // What a named row loses: an answer that cites or read the records goes whole, one that cannot say what it read loses
-    // its tool results (`rowWithoutRecords`). The approvals a redaction expired on it, this one or an earlier one, go to
-    // the caller to refuse in their own stores.
+    // its tool results and reasoning (`rowWithoutRecords`). The approvals a redaction expired on it, this one or an
+    // earlier one, go to the caller to refuse in their own stores.
     const approvals: SettledApproval[] = [];
     const redact = (row: RedactRow): RowRedaction | null => {
       const change = rowWithoutRecords(
@@ -3909,7 +3909,8 @@ export class MongoConversationRepository implements ConversationRepository {
           const set: Record<string, unknown> = {};
           let changed = 0;
           messages.forEach((m, at) => {
-            // These rows carry no `sourcesRead`: the ones that cite the record go whole, the others lose their tool results.
+            // These rows carry no `sourcesRead`: the ones that cite the record go whole, the others lose tool results and
+            // reasoning.
             const change = rowWithoutRecords(m, goneRecords, false);
             if (change === null) return;
             changed += 1;
