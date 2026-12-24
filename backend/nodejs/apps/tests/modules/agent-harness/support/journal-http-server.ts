@@ -287,6 +287,7 @@ const newWorld = (): World => {
   world.memoryStore = new InMemoryMemoryStore();
   world.memoryPolicy = MEMORY_OFF;
   world.memories = new MemoryService({
+    chats: { readByOthers: async () => false },
     store: world.memoryStore,
     settings: {
       read: async () => {

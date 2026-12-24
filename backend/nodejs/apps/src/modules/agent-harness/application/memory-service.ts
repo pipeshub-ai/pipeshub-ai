@@ -1,4 +1,4 @@
-import { earlierRunLabel } from '../domain/admission';
+import { earlierRunLabel, pinsHistory } from '../domain/admission';
 import { forEnumeratedOrg } from '../../../libs/context/orgContext';
 import {
   HarnessMemoryRefusedError,
@@ -48,8 +48,13 @@ import {
   type ApprovedCallRequest,
   ownApprovalProblem,
 } from '../domain/own-approval';
-import { principalRefFor, PinnedRunSpec } from '../domain/run-spec';
+import {
+  ANSWERS_ONLY_HISTORY_FEATURE,
+  principalRefFor,
+  PinnedRunSpec,
+} from '../domain/run-spec';
 import type { LabelledTurn, TurnLabel } from '../domain/turn-labels';
+import type { ChatSessionRepository } from '../ports/chat-session-repository';
 import { ExecutionStore } from '../ports/execution-store';
 import {
   MemoryChange,
@@ -184,17 +189,6 @@ const ownedLike = (entry: MemoryEntry, run: HarnessRun): boolean => {
   }
 };
 
-/**
- * Whether `run`'s person may forget `entry` from that run (ADR-MEM-04 D3): their own, of a scope they own, and one
- * the run could be given. A shared conversation (SS2) is never given its person's own memories, so from one only
- * this conversation's; a conversation memory only from its own conversation. An agent's memory never.
- */
-function forgettableBy(entry: MemoryEntry, run: HarnessRun): boolean {
-  if (entry.ownerId !== run.actorId) return false;
-  if (entry.scope === 'session') return entry.sessionId === run.sessionId;
-  return entry.scope === 'user' && run.sessionRole === undefined;
-}
-
 /** How often a delete re-reads a memory an edit keeps changing before it gives up (`deleteBuried`). */
 const DELETE_ATTEMPTS = 3;
 
@@ -264,6 +258,8 @@ export interface MemoryServiceOptions {
   settings: MemorySettings;
   access: Pick<SharedCitationService, 'passingTurns' | 'checkTurns'>;
   runs: Pick<ExecutionStore, 'readClaimSubject' | 'readEnding'>;
+  /** Who else reads a run's conversation now. Absent: a run is served none of its person's own memories. */
+  chats?: Pick<ChatSessionRepository, 'readByOthers'>;
   /** Each person's own memory switch; absent: memory is on for everyone the policy grants it to. */
   choices?: PersonalMemoryChoice;
   /**
@@ -320,6 +316,7 @@ export class MemoryService {
   private readonly choices: PersonalMemoryChoice | undefined;
   private readonly actors: Pick<ActorAuthority, 'authorize'> | undefined;
   private readonly journal: MemoryServiceOptions['journal'];
+  private readonly chats: MemoryServiceOptions['chats'];
   private readonly logger: HarnessLogger;
   /**
    * What the sweep leaves until `until`: an org whose memory policy, or a person (`<org>\u0000<person>`) whose switch,
@@ -340,6 +337,7 @@ export class MemoryService {
     this.choices = options.choices;
     this.actors = options.actors;
     this.journal = options.journal;
+    this.chats = options.chats;
     this.logger = options.logger ?? silentHarnessLogger;
     this.now = options.now ?? Date.now;
     this.random = options.random ?? Math.random;
@@ -539,12 +537,14 @@ export class MemoryService {
       agentKey: run.agentKey ?? null,
       sessionId: run.sessionId,
     };
-    const shared = run.sessionRole !== undefined;
-    const allowed = currentRecallable(
-      await this.eligible(orgId, owner, policy),
-      owner,
-      policy,
-    ).filter((entry) => !(shared && entry.scope === 'user'));
+    const allowed = await this.withoutPersonalWhereShared(
+      run,
+      currentRecallable(
+        await this.eligible(orgId, owner, policy),
+        owner,
+        policy,
+      ),
+    );
     const matched = pick(allowed);
     let found: MemoryEntry[] = [];
     if (matched.length > 0) {
@@ -657,17 +657,17 @@ export class MemoryService {
         !learnedFromNothing(entry) ||
         // Replaced by a correction accepted since this run was admitted (FIX-R2 C2).
         !isCurrent(entry) ||
-        // A run in a shared context (SS2) is never served personal memory, whatever its pin names.
-        (entry.scope === 'user' && run.sessionRole !== undefined) ||
         !recallableFor(entry, owner, policy)
       ) {
         continue;
       }
       candidates.push(entry);
     }
-    const { passed, check } = await this.passingNow(orgId, run, candidates);
+    // A run in a shared conversation is never served personal memory, whatever its pin names.
+    const givable = await this.withoutPersonalWhereShared(run, candidates);
+    const { passed, check } = await this.passingNow(orgId, run, givable);
     const served: RecalledMemory[] = [];
-    for (const entry of candidates) {
+    for (const entry of givable) {
       if (!passed.has(entry.memoryId) || entry.label === null) continue;
       served.push({
         memoryId: entry.memoryId,
@@ -865,18 +865,79 @@ export class MemoryService {
   }
 
   private async turnRunId(run: HarnessRun): Promise<string> {
+    return (await this.turnRun(run)).runId;
+  }
+
+  /** The run `run`'s turn was admitted as; `run` is null when it can't be read any more. */
+  private async turnRun(
+    run: HarnessRun,
+  ): Promise<{ runId: string; run: HarnessRun | null }> {
     let current = run;
     for (let depth = 0; depth < CHILD_MAX_DEPTH; depth += 1) {
       const parent = childOf(current);
-      if (parent === null) return current.runId;
+      if (parent === null) break;
       const subject = await this.runs.readClaimSubject(
         current.orgId,
         parent.runId,
       );
-      if (subject === null) return parent.runId;
+      if (subject === null) return { runId: parent.runId, run: null };
       current = subject.run;
     }
-    return current.runId;
+    return { runId: current.runId, run: current };
+  }
+
+  /**
+   * Whether `run`'s conversation is shared for memory (`memoryPin`), by what its turn's admission decided or as the
+   * conversation is now: it may have been opened since. A state that can't be read is an error, never "not shared".
+   */
+  private async inSharedChat(run: HarnessRun): Promise<boolean> {
+    if (run.sessionRole !== undefined) return true;
+    const { run: turn } = await this.turnRun(run);
+    if (
+      turn !== null &&
+      (turn.sessionRole !== undefined ||
+        pinsHistory(turn) ||
+        turn.requires?.features.includes(ANSWERS_ONLY_HISTORY_FEATURE) === true)
+    ) {
+      return true;
+    }
+    const now =
+      turn === null
+        ? null
+        : await this.chats
+            ?.readByOthers(run.orgId, run.sessionId)
+            .catch(() => null);
+    if (now === null || now === undefined) {
+      throw new HarnessUnavailableError(
+        'Who reads this conversation cannot be checked now',
+      );
+    }
+    return now;
+  }
+
+  /** `entries` as `run` may be served them: none of its person's own where others read its conversation. */
+  private async withoutPersonalWhereShared(
+    run: HarnessRun,
+    entries: MemoryEntry[],
+  ): Promise<MemoryEntry[]> {
+    return entries.some((entry) => entry.scope === 'user') &&
+      (await this.inSharedChat(run))
+      ? entries.filter((entry) => entry.scope !== 'user')
+      : entries;
+  }
+
+  /**
+   * Whether `run`'s person may forget `entry` from that run (ADR-MEM-04 D3): their own, of a scope they own, and one
+   * the run could be given. A shared conversation is never given its person's own memories, so from one only this
+   * conversation's; a conversation memory only from its own conversation. An agent's memory never.
+   */
+  private async forgettableBy(
+    entry: MemoryEntry,
+    run: HarnessRun,
+  ): Promise<boolean> {
+    if (entry.ownerId !== run.actorId) return false;
+    if (entry.scope === 'session') return entry.sessionId === run.sessionId;
+    return entry.scope === 'user' && !(await this.inSharedChat(run));
   }
 
   private async replaced(
@@ -1528,7 +1589,8 @@ export class MemoryService {
   ): Promise<{ memoryId: string; scope: MemoryScope }> {
     const { run } = await this.forgetting(orgId, runId);
     const entry = await this.store.get(orgId, memoryId);
-    if (entry === null || !forgettableBy(entry, run)) throw memoryNotFound();
+    if (entry === null || !(await this.forgettableBy(entry, run)))
+      throw memoryNotFound();
     return { memoryId: entry.memoryId, scope: entry.scope };
   }
 
@@ -1561,7 +1623,7 @@ export class MemoryService {
       );
     }
     const entry = await this.deleteBuried(orgId, memoryId, (found) =>
-      forgettableBy(found, run),
+      this.forgettableBy(found, run),
     );
     if (entry === null) {
       this.logForgotten(run, null, 'gone');
@@ -1647,7 +1709,7 @@ export class MemoryService {
   private async deleteBuried(
     orgId: string,
     memoryId: string,
-    owns: (entry: MemoryEntry) => boolean,
+    owns: (entry: MemoryEntry) => boolean | Promise<boolean>,
     statuses?: readonly MemoryStatus[],
   ): Promise<MemoryEntry | null> {
     // Each attempt buries the content it read; an edit in between means a later one buries other words.
@@ -1655,7 +1717,7 @@ export class MemoryService {
     for (let attempt = 0; attempt < DELETE_ATTEMPTS; attempt += 1) {
       const entry = await this.store.get(orgId, memoryId);
       if (entry === null) return null;
-      if (!owns(entry)) throw memoryNotFound();
+      if (!(await owns(entry))) throw memoryNotFound();
       if (statuses?.includes(entry.status) === false) {
         await this.withdrawBuried(buried);
         throw memoryNotReviewable();

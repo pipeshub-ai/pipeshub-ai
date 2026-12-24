@@ -121,6 +121,30 @@ describe('HarnessChatSessionRepository', () => {
     expect(await bound({ isShared: false, sharedWith: [{ userId: 'u2', accessLevel: 'read' }] })).to.equal(false);
   });
 
+  it('says whether others read the chat now, from the primary, only for a live chat of the org', async () => {
+    const orgId = '507f1f77bcf86cd799439011';
+    const sessionId = '507f1f77bcf86cd799439012';
+    let row: object | null = null;
+    const read = sinon.stub().returns({ lean: async () => row });
+    const find = sinon.stub(ChatSession, 'findOne').returns({ select: () => ({ read }) } as never);
+    const chats = new HarnessChatSessionRepository();
+    for (const [stored, expected] of [
+      [null, null],
+      [{}, false],
+      [{ isShared: true, sharedWith: [] }, false],
+      [{ isShared: true, sharedWith: [{ userId: 'u2', accessLevel: 'read' }] }, true],
+      [{ projectVisibility: 'project' }, true],
+    ] as const) {
+      row = stored;
+      expect(await chats.readByOthers(orgId, sessionId), JSON.stringify(stored)).to.equal(expected);
+    }
+    for (const [asked] of find.args) expect(asked).to.deep.equal({ _id: sessionId, orgId, isDeleted: false });
+    expect(read.alwaysCalledWithExactly('primary')).to.equal(true);
+    find.resetHistory();
+    expect(await chats.readByOthers('not-an-org', sessionId)).to.equal(null);
+    expect(find.called).to.equal(false);
+  });
+
   it('CA-5: binds a collaborator only through a write share of a shared session, in the transaction', async () => {
     const lean = sinon.stub().resolves({
       userId: 'owner-1',

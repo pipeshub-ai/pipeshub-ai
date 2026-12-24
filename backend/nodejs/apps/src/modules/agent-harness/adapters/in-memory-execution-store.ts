@@ -885,6 +885,19 @@ export class InMemoryExecutionStore
     this.sessionsOpenToProject.add(scope(orgId, sessionId));
   }
 
+  /** `ChatSessionRepository.readByOthers` over the shares above. */
+  async readByOthers(
+    orgId: string,
+    sessionId: string,
+  ): Promise<boolean | null> {
+    const key = scope(orgId, sessionId);
+    if (!this.sessionOwners.has(key)) return null;
+    return (
+      (this.sessionShares.get(key)?.size ?? 0) > 0 ||
+      this.sessionsOpenToProject.has(key)
+    );
+  }
+
   /** The role lookup the conversation module answers, over the shares above. */
   async roleOf(
     sessionScope: SessionExecutionScope,

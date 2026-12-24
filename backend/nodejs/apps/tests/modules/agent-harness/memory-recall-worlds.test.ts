@@ -192,6 +192,7 @@ describe('MEM-05a.1 generated worlds: the read path against an independent refer
         const readable = new Set(['r1']);
         let pinned: unknown = null;
         const service = new MemoryService({
+          chats: { readByOthers: async () => false },
           store,
           settings: { read: async () => subject.policy },
           access: new SharedCitationService(records),

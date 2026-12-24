@@ -60,6 +60,12 @@ export interface ChatSessionRepository<Tx = unknown> {
    */
   placement(scope: SessionExecutionScope): Promise<SessionPlacement | null>;
 
+  /**
+   * Whether people besides its owner read the conversation now, as `SessionBinding.readByOthers` says it of a turn's
+   * start. Null when it is not there.
+   */
+  readByOthers(orgId: string, sessionId: string): Promise<boolean | null>;
+
   createDurableSession(session: NewDurableSession, tx: Tx): Promise<void>;
 
   /**

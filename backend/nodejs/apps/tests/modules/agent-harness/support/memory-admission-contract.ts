@@ -263,6 +263,7 @@ export function describeMemoryAdmissionContract(
         },
         access: new SharedCitationService(records),
         runs: backend.executionStore,
+        chats: backend.chats,
         journal: h.service,
         choices: {
           memoryOff: async (_org, userId) => memoryOff.has(userId),
@@ -388,6 +389,7 @@ export function describeMemoryAdmissionContract(
       const claimed = await h.claim(pinned.run);
       expect(claimed.requires?.features ?? []).to.not.include(GOVERNED_MEMORY_FEATURE);
       expect(await memories.recallForRun(orgId, pinned.run.runId)).to.deep.equal([]);
+      expect(await memories.searchForRun(orgId, pinned.run.runId, 'memory')).to.deep.equal([]);
     });
 
     it('AD-3: two users in a shared conversation: neither is given the other\'s memories', async () => {
@@ -421,6 +423,40 @@ export function describeMemoryAdmissionContract(
       const next = await send(alice, { sessionId: first.sessionId });
       expect(await pinOf(next)).to.deep.equal({ recalled: [here.memoryId], writeScopes: ['session'] });
     });
+
+    for (const way of ['opened to its project', 'shared by name'] as const) {
+      it(`admitted in a private chat, then ${way} while the run goes on: it finds and is served none of its owner's own memories`, async () => {
+        const open = backend.openToProject;
+        if (open === undefined) expect.fail('every admission store decides "read by others"; this backend cannot open a chat');
+        await setPolicy({ mode: 'user', review: 'auto' });
+        const first = await send(alice);
+        await cancel(first.run);
+        const content = 'The office is in Berlin.';
+        const mine = await seed({ ownerId: alice, content });
+        const here = await seed({ ownerId: alice, scope: 'session', sessionId: first.sessionId, content });
+        const running = await send(alice, { sessionId: first.sessionId });
+        const claimed = await h.claim(running.run, 'worker-a');
+        const reached = async (run: HarnessRun): Promise<string[][]> =>
+          [await memories.searchForRun(orgId, run.runId, 'Berlin office'), await memories.recallForRun(orgId, run.runId)].map((found) =>
+            found.map((m) => m.memoryId).sort(),
+          );
+        const both = [mine.memoryId, here.memoryId].sort();
+        expect(await reached(running.run), 'private').to.deep.equal([both, both]);
+        if (way === 'shared by name') await backend.share(orgId, first.sessionId, bob, 'read');
+        else await open(orgId, first.sessionId);
+        expect(await reached(running.run), way).to.deep.equal([[here.memoryId], [here.memoryId]]);
+        expect(await backend.chats.readByOthers(orgId, first.sessionId)).to.equal(true);
+        expect(await backend.chats.readByOthers(newId(), first.sessionId), 'another org').to.equal(null);
+        await finish(claimed, null);
+        const next = await send(alice, { sessionId: first.sessionId });
+        await h.claim(next.run, 'worker-a');
+        expect(await reached(next.run), 'admitted there').to.deep.equal([[here.memoryId], [here.memoryId]]);
+        // Another chat of hers, that nobody else reads.
+        const other = await send(alice);
+        await h.claim(other.run, 'worker-a');
+        expect(await reached(other.run), 'another private chat').to.deep.equal([[mine.memoryId], [mine.memoryId]]);
+      });
+    }
 
     it('a chat shared read-only with someone: its owner\'s personal memories stay out, and personal writes go to the chat', async () => {
       await setPolicy({ mode: 'user', review: 'auto' });
@@ -1271,6 +1307,7 @@ export function describeMemoryAdmissionContract(
           settings: { read: async () => current },
           access: new SharedCitationService(records),
           runs: backend.executionStore,
+          chats: backend.chats,
           actors: { authorize: async (_org, actorId) => ({ authorization: `Bearer ${actorId}` }) },
         });
 

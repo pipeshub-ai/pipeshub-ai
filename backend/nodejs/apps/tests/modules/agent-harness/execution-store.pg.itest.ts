@@ -325,6 +325,7 @@ for (const bin of pgBins()) {
           // NextRunQueue and NextRunEraser are served by the production admission store.
           admissionStore: base.admissionStore as PgRunAdmissionStore,
           roles: boundStore(new PgHarnessSessionRoles()),
+          chats: boundStore(new PgHarnessChatSessionRepository()),
           // The share route's write, on main's rows: the participant row and the conversation's shared flag.
           share: async (orgId, sessionId, userId, accessLevel) => {
             await stack.admin(async (c) => {

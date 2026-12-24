@@ -128,6 +128,7 @@ describe('P7.3 memory service (SV)', () => {
     logged = [];
     subject = null;
     service = new MemoryService({
+      chats: { readByOthers: async () => false },
       store,
       settings: settings,
       access: new SharedCitationService(records, logger),
@@ -342,6 +343,7 @@ describe('P7.3 memory service (SV)', () => {
       label: null,
     });
     const failing = new MemoryService({
+      chats: { readByOthers: async () => false },
       store,
       settings: {
         read: async () => {
@@ -395,6 +397,7 @@ describe('P7.3 memory service (SV)', () => {
 
   it("SV-8b: a settlement failure is logged once and never reaches the run's ending", async () => {
     const broken = new MemoryService({
+      chats: { readByOthers: async () => false },
       store: Object.assign(Object.create(store) as InMemoryMemoryStore, {
         list: async () => {
           throw new Error('mongo down');
@@ -504,6 +507,7 @@ describe('P7.3 memory service (SV)', () => {
       ),
     ).to.deep.equal([own.memoryId]);
     const personal = new MemoryService({
+      chats: { readByOthers: async () => false },
       store,
       settings: { read: async () => PERSONAL_MEMORY },
       access: new SharedCitationService(records, logger),
@@ -782,6 +786,7 @@ describe('P7.3 memory service (SV)', () => {
     let refuse: boolean;
     const searching = (): MemoryService =>
       new MemoryService({
+        chats: { readByOthers: async () => false },
         store,
         settings,
         access: new SharedCitationService(records, logger),
@@ -974,6 +979,7 @@ describe('P7.3 memory service (SV)', () => {
       >[0]['access'] = new SharedCitationService(records, logger),
     ): MemoryService =>
       new MemoryService({
+        chats: { readByOthers: async () => false },
         store,
         settings,
         access,
@@ -1233,6 +1239,7 @@ describe('P7.3 memory service (SV)', () => {
         store,
         settings,
         access: new SharedCitationService(records, logger),
+        chats: { readByOthers: async () => false },
         runs: {
           readClaimSubject: async () => subject,
           readEnding: async () => null,
@@ -1319,6 +1326,184 @@ describe('P7.3 memory service (SV)', () => {
     });
   });
 
+  describe("a conversation others read: a run is served and forgets none of its person's own memories", () => {
+    const RUN = {
+      orgId: ORG,
+      runId: 'run-open',
+      actorId: 'alice',
+      sessionId: 'ses-open',
+    } as HarnessRun;
+    /** Who reads the conversation now, as its row says it. */
+    let now: () => Promise<boolean | null>;
+    let subjects: Map<string, HarnessRun>;
+    let mine: MemoryEntry;
+    let here: MemoryEntry;
+    const reading = (chats = true): MemoryService =>
+      new MemoryService({
+        store,
+        settings,
+        access: new SharedCitationService(records, logger),
+        runs: {
+          readClaimSubject: async (_org: string, runId: string) =>
+            (subjects.has(runId)
+              ? {
+                  run: subjects.get(runId),
+                  agentDefinition: null,
+                  via: 'session',
+                  pinned: {
+                    spec: {
+                      extensions: {
+                        'x.pipeshub': {
+                          memory: {
+                            recalled: [mine.memoryId, here.memoryId],
+                            writeScopes: ['user', 'session'],
+                          },
+                        },
+                      },
+                    },
+                  },
+                }
+              : null) as unknown as typeof subject,
+          readEnding: async () => null,
+        },
+        ...(chats ? { chats: { readByOthers: () => now() } } : {}),
+        actors: {
+          authorize: async (_org, actorId) => ({
+            authorization: `Bearer ${actorId}`,
+          }),
+        },
+        journal: { runEvents: async () => [] },
+        logger,
+        now: () => 5_000,
+      });
+    /** What `run` finds, is served and may forget, by whose it is. */
+    const reached = async (run: HarnessRun = RUN): Promise<string[][]> => {
+      subjects.set(run.runId, run);
+      const named = (ids: string[]) =>
+        ids.map((id) => (id === mine.memoryId ? 'mine' : 'here')).sort();
+      const forgets: string[] = [];
+      for (const { memoryId } of [mine, here])
+        await reading()
+          .forgettableForRun(ORG, run.runId, memoryId)
+          .then(
+            ({ memoryId: id }) => forgets.push(id),
+            () => undefined,
+          );
+      return [
+        named(
+          (await reading().searchForRun(ORG, run.runId, 'answers')).map(
+            (m) => m.memoryId,
+          ),
+        ),
+        named(
+          (await reading().recallForRun(ORG, run.runId)).map((m) => m.memoryId),
+        ),
+        named(forgets),
+      ];
+    };
+    const ALL = [
+      ['here', 'mine'],
+      ['here', 'mine'],
+      ['here', 'mine'],
+    ];
+    const HERE_ONLY = [['here'], ['here'], ['here']];
+
+    beforeEach(async () => {
+      policy = { mode: 'user', review: 'auto' };
+      now = async () => false;
+      subjects = new Map();
+      mine = await seed({
+        ownerId: 'alice',
+        content: 'Prefers short answers.',
+      });
+      here = await seed({
+        ownerId: 'alice',
+        scope: 'session',
+        sessionId: RUN.sessionId,
+        content: 'Wants answers in French here.',
+      });
+    });
+
+    it('as it is now: private reaches both, opened since the run was admitted only its own', async () => {
+      expect(await reached()).to.deep.equal(ALL);
+      now = async () => true;
+      expect(await reached()).to.deep.equal(HERE_ONLY);
+    });
+
+    it('and as the run was admitted, though nobody else reads it any more; a sub-agent as its turn', async () => {
+      const requires = (feature: string) =>
+        ({
+          requires: { journalSchema: 1, features: [feature] },
+        }) as unknown as Partial<HarnessRun>;
+      for (const decided of [
+        requires('pinned_history'),
+        requires('answers_only_history'),
+        { sessionRole: 'owner' as const },
+      ]) {
+        const root = { ...RUN, ...decided } as HarnessRun;
+        expect(await reached(root), JSON.stringify(decided)).to.deep.equal(
+          HERE_ONLY,
+        );
+        const child = {
+          ...RUN,
+          runId: 'run-open-child',
+          parent: { runId: root.runId, invocationId: 'i', depth: 1 },
+        } as HarnessRun;
+        expect(
+          await reached(child),
+          `its sub-agent: ${JSON.stringify(decided)}`,
+        ).to.deep.equal(HERE_ONLY);
+      }
+    });
+
+    it('a state that cannot be read is an error, never "nobody else reads it"', async () => {
+      const failed = async (
+        service: MemoryService,
+        runId = RUN.runId,
+      ): Promise<void> => {
+        for (const work of [
+          service.searchForRun(ORG, runId, 'answers'),
+          service.recallForRun(ORG, runId),
+          service.forgettableForRun(ORG, runId, mine.memoryId),
+        ])
+          expect(await work.catch((e: unknown) => e)).to.be.instanceOf(
+            HarnessUnavailableError,
+          );
+      };
+      subjects.set(RUN.runId, RUN);
+      now = async () => null;
+      await failed(reading());
+      now = async () => {
+        throw new Error('store down');
+      };
+      await failed(reading());
+      now = async () => false;
+      await failed(reading(false));
+      subjects = new Map([
+        [
+          'run-orphan',
+          {
+            ...RUN,
+            runId: 'run-orphan',
+            parent: { runId: 'run-gone', invocationId: 'i', depth: 1 },
+          } as HarnessRun,
+        ],
+      ]);
+      await failed(reading(), 'run-orphan');
+    });
+
+    it("is not asked about where none of the person's own was found", async () => {
+      await store.delete(ORG, mine.memoryId);
+      now = async () => null;
+      subjects.set(RUN.runId, RUN);
+      expect(
+        (await reading().searchForRun(ORG, RUN.runId, 'answers')).map(
+          (m) => m.memoryId,
+        ),
+      ).to.deep.equal([here.memoryId]);
+    });
+  });
+
   describe('FIX-R2 C2: a correction replaces the memory it corrects', () => {
     const RUN = {
       orgId: ORG,
@@ -1401,6 +1586,7 @@ describe('P7.3 memory service (SV)', () => {
         store,
         settings,
         access: new SharedCitationService(records, logger),
+        chats: { readByOthers: async () => false },
         runs: {
           readClaimSubject: async () => subject,
           readEnding: async () => null,
@@ -3050,6 +3236,7 @@ describe('P7.3 memory service (SV)', () => {
         ]),
       );
       turns = new MemoryService({
+        chats: { readByOthers: async () => false },
         store,
         settings: settings,
         access: new SharedCitationService(records, logger),

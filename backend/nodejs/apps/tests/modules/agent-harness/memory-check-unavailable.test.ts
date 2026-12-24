@@ -101,6 +101,7 @@ describe('memory fails closed: an unreadable policy or switch makes memory unava
       }) as unknown as Awaited<ReturnType<ExecutionStore['readClaimSubject']>>;
     const readOff = choices.memoryOff.bind(choices);
     service = new MemoryService({
+      chats: { readByOthers: async () => false },
       store,
       settings: {
         read: async () => {
@@ -237,6 +238,7 @@ describe('memory fails closed: an unreadable policy or switch makes memory unava
     const silent: HarnessLogger = { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined };
     const sweeper = (bad: { orgs?: Set<string>; people?: Set<string>; running?: Set<string> }, log: HarnessLogger = silent) =>
       new MemoryService({
+        chats: { readByOthers: async () => false },
         store,
         settings: {
           read: async (orgId: string) => {
@@ -331,6 +333,7 @@ describe('memory fails closed: an unreadable policy or switch makes memory unava
       await stuck('org-bad', 'bob', 1);
       const warned: Logged[] = [];
       const service = new MemoryService({
+        chats: { readByOthers: async () => false },
         store,
         settings: { read: async () => { throw new Error('kv down'); } },
         access: new SharedCitationService(new InMemoryRecordReadAccess(), silent),

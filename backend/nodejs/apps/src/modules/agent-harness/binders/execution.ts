@@ -325,6 +325,7 @@ function bindMemories(
       AGENT_HARNESS_SHARED_CITATIONS,
     ),
     runs: executionStore,
+    chats: dependencies.sessions,
     ...(dependencies.memory.choices !== undefined
       ? { choices: dependencies.memory.choices }
       : {}),
