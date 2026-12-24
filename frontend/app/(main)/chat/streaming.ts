@@ -53,6 +53,7 @@ import { mentionedNodes } from '@/app/(main)/chat/utils/node-mentions';
 import {
   useFeatureFlagsStore,
   selectAgentHarnessEnabled,
+  selectAgentHarnessKnown,
   selectAgentHarnessResumeEnabled,
 } from '@/lib/store/feature-flags-store';
 import { notifyAnswerFinishedInBackground } from './utils/background-finish';
@@ -3366,6 +3367,32 @@ async function restoreFromTimeline(slotId: string, run: DurableAgentRunHandle): 
   seedPendingApprovals(slotId, [...(timeline.approvals ?? []), ...pendingConnects(timeline.connects)]);
 }
 
+/**
+ * The flags load beside the history and may answer after it, or only on a retry. Waits, without asking again, until
+ * they are known and the slot's chat is the open one. False when there is nothing left to follow: the slot is gone or
+ * writes an answer itself, its history was loaded anew (that load asks for itself), or the run has ended.
+ */
+function untilResumeIsKnown(slotId: string, sessionId: string): Promise<boolean> {
+  const generation = useChatStore.getState().slots[slotId]?.refreshGeneration;
+  return new Promise((resolve) => {
+    const stops: Array<() => void> = [];
+    const check = (): boolean => {
+      const { slots, activeSlotId } = useChatStore.getState();
+      const slot = slots[slotId];
+      const running =
+        slot?.convId === sessionId &&
+        slot.refreshGeneration === generation &&
+        slot.remoteRunInProgress &&
+        !slot.isStreaming;
+      if (running && !(activeSlotId === slotId && selectAgentHarnessKnown(useFeatureFlagsStore.getState()))) return false;
+      stops.forEach((stop) => stop());
+      resolve(running);
+      return true;
+    };
+    if (!check()) stops.push(useFeatureFlagsStore.subscribe(check), useChatStore.subscribe(check));
+  });
+}
+
 export async function resumeActiveDurableRunForSlot(
   slotId: string,
   agentId: string | undefined,
@@ -3373,6 +3400,7 @@ export async function resumeActiveDurableRunForSlot(
   activeRunId: string | null | undefined,
 ): Promise<void> {
   if (!activeRunId) return;
+  if (!selectAgentHarnessKnown(useFeatureFlagsStore.getState()) && !(await untilResumeIsKnown(slotId, sessionId))) return;
   if (!selectAgentHarnessResumeEnabled(useFeatureFlagsStore.getState())) return;
   await followDurableRunInSlot(slotId, agentId, sessionId, activeRunId);
 }
