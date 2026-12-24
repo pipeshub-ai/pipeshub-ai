@@ -157,6 +157,7 @@ for (const [loop, stored] of Object.entries(LOOPS)) {
         },
         listMessageLabels: async () => new Map(),
         listRedactedRecordIds: async () => [],
+        sourcesReadOf: async () => new Map(),
       } as never);
     });
     afterEach(() => {
@@ -164,6 +165,82 @@ for (const [loop, stored] of Object.entries(LOOPS)) {
       registerUpstreams({});
       resetVisibility();
       sinon.restore();
+    });
+
+    describe('beside answers from before the lists, and ones that were cut short', () => {
+      const text = { type: 'text', content: 'So.' };
+      /** As a failure was stored before runs were named. */
+      const oldFailure = (): void => add('error', { content: 'Please try again' });
+      /** What the next answer is stored with: its asker lost the closed file, so its run was not given that answer. */
+      const given = (): Promise<unknown> => {
+        const told = rows.map((r) => (r.citations as Array<{ citationId: string }>).some((c) => c.citationId === `c-${CLOSED}`) ? { ...r, content: '', answerHidden: { reason: 'no_longer_accessible' } } : r);
+        return sourcesGivenBy(viewerOf(DANA, ORG), rows as never, told as never, { ownerId: DANA });
+      };
+      const next = async (): Promise<string> => {
+        ask();
+        say([], await given());
+        return last();
+      };
+
+      it('a failure from before the lists counts for nothing before the hidden answer, and closes what follows after it', async () => {
+        ask();
+        oldFailure();
+        closedTurn();
+        expect(await next()).to.equal('open');
+        ask();
+        oldFailure();
+        expect(await given()).to.include({ complete: true }).and.not.have.property('readCut');
+        expect(await next()).to.equal('no_access');
+      });
+
+      it('a failed or a stopped answer goes by its lists on either side of the hidden one, and closes without them', async () => {
+        const read = { ...list(), callsCounted: true };
+        for (const [type, over] of [['error', {}], ['bot_response', { status: 'stopped', parts: [text] }]] as Array<[string, Fields]>) {
+          for (const [lists, expected] of [
+            [{ sourcesRead: read, sourcesGiven: list() }, 'open'],
+            [{ sourcesRead: { ...read, complete: false }, sourcesGiven: list() }, 'sources_not_known'],
+            [{ sourcesRead: list(), sourcesGiven: list() }, 'sources_not_known'],
+            // Its label can't say what it read: only a finished answer's lists speak for it then.
+            [{ sourcesRead: read, sourcesGiven: list(), label: { complete: false, sources: [] } }, 'sources_not_known'],
+          ] as Array<[Fields, string]>) {
+            for (const first of [true, false]) {
+              rows = [];
+              if (!first) closedTurn();
+              ask();
+              add(type, { runId: 'run-9', ...over, ...lists });
+              if (first) closedTurn();
+              const why = JSON.stringify([type, lists, first]);
+              const seen = await next();
+              if (expected === 'open') expect(seen, why).to.equal('open');
+              else expect(seen, why).to.not.equal('open');
+            }
+          }
+        }
+      });
+
+      it('an answer given the text of an older one is no way past a hidden answer', async () => {
+        const older = (recordId: string): void => {
+          ask();
+          add('bot_response', { citations: [cite(recordId)], parts: [step('knowledgegraph__search'), text] });
+        };
+        older(OPEN);
+        expect(await given()).to.include({ olderText: true });
+        expect(await next()).to.equal('open');
+        closedTurn();
+        expect(await next()).to.not.equal('open');
+        // Also where it says that this is all that is missing.
+        rows = [];
+        closedTurn();
+        ask();
+        say([], { ...list(OPEN), readCut: true, olderText: true });
+        expect(await last()).to.not.equal('open');
+        // The older answer is the hidden one: it doesn't say what it was given.
+        rows = [];
+        older(CLOSED);
+        ask();
+        say([], list());
+        expect(await last()).to.equal('no_access');
+      });
     });
 
     describe('opens where its list names all it was given and the reader opens all of that', () => {
