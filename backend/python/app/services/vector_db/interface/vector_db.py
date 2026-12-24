@@ -293,6 +293,7 @@ class IVectorDBService(ABC):
         must_not: Optional[Dict[str, FilterValue]] = None,
         min_should_match: Optional[int] = None,
         max_values: Optional[Dict[str, int]] = None,
+        ranges: Mapping[str, tuple[int | None, int | None]] | None = None,
         **filters: FilterValue,
     ) -> FilterExpression:
         """Build a provider-native filter.
