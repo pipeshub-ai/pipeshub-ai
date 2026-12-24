@@ -1095,6 +1095,23 @@ describe('license check: features, install and the permission sync answer', () =
       expect(await reasonOf(() => installLicense(fresh, short, NOW))).to.equal('EXPIRED');
     });
 
+    it('tells the connectors an end by the server clock, the only one they know', async () => {
+      let measured = 0;
+      restoreRunningClock();
+      restoreRunningClock = useRunningClockForTesting(() => measured);
+      store.data.delete(UPGRADE_KEY);
+      await store.write(UPGRADE_KEY, { upgradedAt: at(NOW, -100 * DAY_MS).toISOString(), affected: false });
+      await installLicense(store, signed(payload({ endDate: at(NOW, 400 * DAY_MS).toISOString() })), NOW);
+      await checkSeats(store, async () => 101, NOW);
+      const cutoff = at(NOW, SEAT_WARNING_DAYS * DAY_MS).toISOString();
+      expect(store.answer()).to.deep.include({ allowed: true, until: cutoff });
+      const told = store.answer();
+      // The next check, its two clocks a few ms apart.
+      measured += 5 * 60_000 + 7;
+      await publishAt(at(NOW, 5 * 60_000));
+      expect(store.answer()).to.deep.equal(told);
+    });
+
     it('dates answers by the server clock, and only answers', async () => {
       expect(await licenseClockLead(store, NOW)).to.equal(AHEAD_MS);
       expect(await licenseClockLead(new MemoryStore(), NOW)).to.equal(0);

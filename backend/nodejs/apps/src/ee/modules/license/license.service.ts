@@ -265,9 +265,13 @@ export async function licenseClockLead(
   store: LicenseStore,
   clock: Date = new Date(),
 ): Promise<number> {
-  const lead = (await licenseNow(store, clock)).getTime() - clock.getTime();
-  return lead > CLOCK_ROLLBACK_TOLERANCE_MS ? lead : 0;
+  return leadOf(await licenseNow(store, clock), clock);
 }
+
+const leadOf = (licenseTimeNow: Date, clock: Date): number => {
+  const lead = licenseTimeNow.getTime() - clock.getTime();
+  return lead > CLOCK_ROLLBACK_TOLERANCE_MS ? lead : 0;
+};
 
 const DATE_FIELDS = new Set([
   'startDate',
@@ -280,7 +284,7 @@ const DATE_FIELDS = new Set([
   'refuseFrom',
 ]);
 
-/** An answer for people, its dates moved to when they come by the server clock. For answers only: never stored, never decided from. */
+/** An answer for people, its dates moved to when they come by the server clock. For answers only: never decided from here, and stored only for the connectors, which know no other clock. */
 export const byServerClock = <T>(answer: T, leadMs: number): T =>
   leadMs === 0
     ? answer
@@ -603,10 +607,13 @@ export function publishPermissionSync(
       // The connectors read this without asking again, so it ends at the seat cutoff even if no later check runs.
       await seatCutoff(store, evaluation.effective),
     );
-    if (!sameAnswer(stored, answer)) {
+    // In whole minutes: the lead is measured anew at each check, and a few ms must not count as a new answer.
+    const lead = Math.floor(leadOf(at, clock) / 60_000) * 60_000;
+    const told = byServerClock(answer, lead);
+    if (!sameAnswer(stored, told)) {
       // Only over the answer this pass read: one another replica wrote since is newer than this pass's decision.
       await updateLicenseKey(store, PERMISSION_SYNC_LICENCE_KEY, (current) =>
-        JSON.stringify(current) === JSON.stringify(stored) ? answer : undefined,
+        JSON.stringify(current) === JSON.stringify(stored) ? told : undefined,
       );
     }
     return answer;
