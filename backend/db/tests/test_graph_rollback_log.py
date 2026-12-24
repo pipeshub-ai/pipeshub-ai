@@ -330,7 +330,7 @@ def test_writes_through_a_transaction_pooler_are_logged_and_held(rdb, tmp_path):
             c.execute(stmt, args)
             return c.execute("SELECT pg_current_xact_id()::text::bigint").fetchone()[0]
     with _pgbouncer(cluster, name, tmp_path, ["postgres"], pool_size=1) as port:
-        pooled = dict(host="127.0.0.1", port=port, user="postgres", dbname=name, autocommit=True, prepare_threshold=None)
+        pooled = {"host": "127.0.0.1", "port": port, "user": "postgres", "dbname": name, "autocommit": True, "prepare_threshold": None}
         with psycopg.connect(**pooled) as a, psycopg.connect(**pooled) as b:
             ta = unit(a, NODE, (ORG, "r1"))
             tb = unit(b, EDGE, (ORG, "u1", "r1"))
