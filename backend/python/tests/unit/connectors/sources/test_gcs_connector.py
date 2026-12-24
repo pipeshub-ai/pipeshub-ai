@@ -2322,6 +2322,28 @@ class TestGCSEmptyPathSegments:
         processor.get_record_by_external_id.assert_awaited_once()
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("own_legacy", [True, False], ids=["its-own-legacy-moves-in", "none-of-its-own"])
+    async def test_a_nested_marker_never_takes_another_markers_legacy_record(self, connector, own_legacy) -> None:
+        # "bucket/d" was already the folder of "d/", whose legacy record still sits at "bucket/d/".
+        connector.scope = ConnectorScope.TEAM.value
+        occupant = MagicMock(id="legacy-d", external_record_id="bucket/d/", external_revision_id="m", version=0)
+        own = MagicMock(id="legacy-dd", external_record_id="bucket/d//", external_revision_id="n", version=0)
+        stored = {"bucket/d/": occupant, **({"bucket/d//": own} if own_legacy else {})}
+        processor = connector.data_entities_processor
+        processor.get_record_by_external_id = AsyncMock(side_effect=lambda _, eid: stored.get(eid))
+        processor.on_record_deleted = AsyncMock()
+
+        record, _ = await connector._process_gcs_object(
+            {"Key": "d//", "Size": 0, "Md5Hash": "m", "LastModified": "2025-06-01T00:00:00Z"}, "bucket")
+
+        assert record.external_record_id == "bucket/d/" and record.id != "legacy-d"
+        if own_legacy:
+            assert record.id == "legacy-dd"
+            processor.on_record_deleted.assert_not_awaited()  # the move retires the occupant
+        else:
+            processor.on_record_deleted.assert_awaited_once_with("legacy-d")
+
+    @pytest.mark.asyncio
     async def test_a_folder_whose_id_holds_a_failed_markers_record_waits(self, connector) -> None:
         # "d/" failed before its move was queued: "d//" must not take its record at "bucket/d/".
         connector.scope = ConnectorScope.TEAM.value

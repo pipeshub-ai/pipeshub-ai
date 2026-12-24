@@ -1140,8 +1140,9 @@ class GCSConnector(BaseConnector):
 
         batch_records = []
         self._moved_record_ids = {}
-        self._legacy_markers_found = set()
-        self._failed_legacy_ids = set()
+        # Only this bucket's: other buckets may be listed at the same time.
+        self._legacy_markers_found = {i for i in self._legacy_markers_found if not i.startswith(f"{bucket_name}/")}
+        self._failed_legacy_ids = {i for i in self._failed_legacy_ids if not i.startswith(f"{bucket_name}/")}
         has_more = True
         listing_failed = False
         failed = FailedItems()
@@ -1493,9 +1494,14 @@ class GCSConnector(BaseConnector):
                 # folder. It waits for the next sync, by which that marker has moved to its folder's ID.
                 self.logger.warning(f"Not syncing {normalized_key} yet: its folder ID still holds an unconverted marker")
                 return None, []
+            occupant = None
+            if is_folder and existing_record and existing_record.external_revision_id not in (None, "", current_revision_id):
+                # Another marker's record from before markers were their folders ("d/" still under
+                # "bucket/d/" when this is "d//" and "bucket/d" was already a folder): not this one's.
+                occupant, existing_record = existing_record, None
             if existing_record is None and is_folder:
                 # A marker stored under its raw key is moved to its folder's ID in place, so what
-                # points at its record (a saved selection) still finds it.
+                # points at its record (a saved selection) still finds it. The move retires an occupant.
                 legacy = await legacy_marker_record(
                     self.data_entities_processor, self.connector_id, bucket_name, normalized_key
                 )
@@ -1503,6 +1509,9 @@ class GCSConnector(BaseConnector):
                     existing_record = legacy
                     self._legacy_markers_found.add(existing_record.external_record_id)
                     self._moved_record_ids[existing_record.id] = existing_record.external_record_id
+            if occupant is not None and existing_record is None:
+                # No record of this marker to move in: the stale one goes, not to be written over.
+                await self.data_entities_processor.on_record_deleted(occupant.id)
 
             if existing_record:
                 stored_revision = existing_record.external_revision_id or ""

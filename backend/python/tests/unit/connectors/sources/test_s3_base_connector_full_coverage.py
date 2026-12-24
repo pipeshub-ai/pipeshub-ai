@@ -1537,6 +1537,19 @@ class TestFailedObjectCheckpoint:
         assert connector._skipped_part_of_a_bucket is (failing == "flush")
 
     @pytest.mark.asyncio
+    async def test_a_listing_leaves_other_buckets_marker_reservations_alone(self, connector) -> None:
+        # Buckets are listed at the same time: one must not clear another's failed-marker reservation.
+        from app.connectors.core.registry.folder_scope import FolderScope
+
+        self._prepare(connector, [])
+        connector._failed_legacy_ids = {"other/d/", "b1/old/"}
+        connector._legacy_markers_found = {"other/e/", "b1/older/"}
+
+        await connector._sync_bucket_prefix("b1", "", FolderScope(), set(), [])
+
+        assert connector._failed_legacy_ids == {"other/d/"} and connector._legacy_markers_found == {"other/e/"}
+
+    @pytest.mark.asyncio
     async def test_a_failed_object_holds_the_checkpoint_before_it(self, connector):
         self._prepare(connector, [("a.pdf", _JAN[0]), ("b.pdf", _JAN[1]), ("c.pdf", _JAN[2])], failing={"b.pdf"})
 

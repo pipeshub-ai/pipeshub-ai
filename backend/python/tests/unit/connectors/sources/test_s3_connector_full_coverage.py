@@ -476,6 +476,38 @@ class TestS3EmptyPathSegments:
         processor.get_record_by_external_id.assert_awaited_once()
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("own_legacy", [True, False], ids=["its-own-legacy-moves-in", "none-of-its-own"])
+    async def test_a_nested_marker_never_takes_another_markers_legacy_record(self, s3_connector, own_legacy) -> None:
+        # "bucket/d" was already the folder of "d/", whose legacy record still sits at "bucket/d/".
+        occupant = MagicMock(id="legacy-d", external_record_id="bucket/d/", external_revision_id="bucket/e", version=0)
+        own = MagicMock(id="legacy-dd", external_record_id="bucket/d//", external_revision_id="bucket/f", version=0)
+        stored = {"bucket/d/": occupant, **({"bucket/d//": own} if own_legacy else {})}
+        processor = s3_connector.data_entities_processor
+        processor.get_record_by_external_id = AsyncMock(side_effect=lambda _, eid: stored.get(eid))
+        processor.on_record_deleted = AsyncMock()
+
+        record, _ = await s3_connector._process_s3_object({"Key": "d//", "ETag": '"e"', "Size": 0}, "bucket")
+
+        assert record.external_record_id == "bucket/d/" and record.id != "legacy-d"
+        if own_legacy:
+            assert record.id == "legacy-dd"
+            processor.on_record_deleted.assert_not_awaited()  # the move retires the occupant
+        else:
+            processor.on_record_deleted.assert_awaited_once_with("legacy-d")
+
+    @pytest.mark.asyncio
+    async def test_a_nested_markers_own_converted_record_is_kept(self, s3_connector) -> None:
+        mine = MagicMock(id="mine", external_record_id="bucket/d/", external_revision_id="bucket/d//|", version=0)
+        processor = s3_connector.data_entities_processor
+        processor.get_record_by_external_id = AsyncMock(side_effect=lambda _, eid: mine if eid == "bucket/d/" else None)
+        processor.on_record_deleted = AsyncMock()
+
+        record, _ = await s3_connector._process_s3_object({"Key": "d//", "ETag": '"e"', "Size": 0}, "bucket")
+
+        assert record.id == "mine"
+        processor.on_record_deleted.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_a_folder_whose_id_holds_a_failed_markers_record_waits(self, s3_connector) -> None:
         # "d/" failed before its move was queued: "d//" must not take its record at "bucket/d/".
         s3_connector._failed_legacy_ids = {"bucket/d/"}
