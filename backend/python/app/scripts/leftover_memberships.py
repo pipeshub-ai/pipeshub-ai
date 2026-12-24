@@ -19,7 +19,7 @@ something else, such as a group's or the organization's permission, or a grant o
 project's collection to the project's owner (write the file just before; what changed since is only listed). A person who
 holds it as owner gets the role the project gives them as a member, or none. One without a permission gets none from the
 file, which can be older than their removal from the project: a member is listed as ``member_without_a_role`` and gets
-the role once the project's owner opens its files. A person without a role on a collection that is not in the file is
+the role once the project's owner opens its files; the summary counts them. A person without a role on a collection that is not in the file is
 listed and not changed: they may be a member of the project.
 
 Before that, a give-back that a restore did not finish is run again: a restored person whose hand-over record is still there
@@ -473,6 +473,12 @@ async def _main(argv: list[str]) -> int:
         if not result["finished"]:
             left.append("NOT FINISHED: stopped at the limit. Go on with --after and the printed \"after\", or a larger --limit.\n")
         sys.stderr.write("".join(left))
+        # Not something this command can finish, so it does not change the exit code.
+        if count := sum(entry["why"] == "member_without_a_role" for entry in result["unclear"]):
+            sys.stderr.write(
+                f"WITHOUT A ROLE: {count} member(s) of projects have no role on the project's collection. Each gets it once "
+                "the project's owner opens the project's files.\n",
+            )
         return EXIT_NOT_ALL_CHECKED if left else 0
     except Exception as exc:
         logger.exception("leftover_memberships.failed")

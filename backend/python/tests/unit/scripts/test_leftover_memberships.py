@@ -259,6 +259,24 @@ async def test_a_listed_project_that_was_refused_does_not_end_as_a_settled_one(
     assert [u["why"] for u in result["unclear"]] == ([why] if why else [])
 
 
+async def test_the_summary_counts_the_members_without_a_role(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path,
+) -> None:
+    file = tmp_path / "projects.json"
+    file.write_text(json.dumps({"org": ORG, "at": 10, "projects": [
+        {"collection": "kb-1", "owner": "u1", "members": [{"type": "user", "id": "admin1", "role": "viewer"}]},
+    ]}))
+    for role, says in ((None, "WITHOUT A ROLE: 1 "), ("OWNER", "")):
+        g = _project_world()
+        g.put("organizations", ORG)
+        if role is None:
+            del g.edges[("permission", "users", "hk", "apps", "kb-1")]
+        _runs_on(g, monkeypatch)
+        assert await leftover_memberships._main(["--org", ORG, "--projects", str(file)]) == 0
+        err = capsys.readouterr().err
+        assert err.startswith(says) and bool(err) is bool(says)
+
+
 def _project_world(creator: str = "admin1") -> FakeGraph:
     """``kb-1`` holds the files of a project ``u1`` owns again; ``hk`` got it as the project's owner in between."""
     g = _world()
