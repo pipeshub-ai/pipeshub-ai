@@ -8,7 +8,7 @@ finds there:
 
 * ``admin_route_table.py`` may define ``NODE_ADMIN_ROUTES``,
   ``PYTHON_ADMIN_ROUTES``, ``ADMIN_BODIES``, ``PYTHON_CONDITIONAL_ADMIN``,
-  ``PYTHON_CONDITIONAL_ADMIN_UNIT_ONLY`` and ``SWITCHED_OFF``;
+  ``PYTHON_CONDITIONAL_ADMIN_UNIT_ONLY``, ``SWITCHED_OFF`` and ``NOT_SERVED``;
 * ``admin_route_table.py`` may also add handlers to ``PYTHON_BEHIND_NODE_ADMIN``;
 * ``admin_route_conditional_table.py`` may define ``CONDITIONAL_ROUTES`` and
   ``WORLD_GROUPS``;
@@ -18,7 +18,10 @@ finds there:
   (``validation/graph_edge_validator.py``).
 
 An extension only adds. A row, key or group that is already there is an error,
-not an override, so an extension cannot drop or loosen a check made here.
+not an override, so an extension cannot drop or loosen a check made here. The
+one entry that takes a row out, ``NOT_SERVED``, holds only while no router
+serves the row's route (``unit/test_admin_route_inventory.py``): there is
+nothing left for the row to check.
 Without an extension directory, every table is used as it is written.
 """
 

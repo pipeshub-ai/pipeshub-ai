@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import logging
 import os
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from helper.clients.config_client import ConfigClient  # type: ignore[import-not-found]
+
+if TYPE_CHECKING:
+    import requests
 
 logger = logging.getLogger("pipeshub-users")
 
@@ -62,6 +65,18 @@ def _configure_smtp_from_env(users_client: Any) -> bool:
     return resp.status_code in (200, 201)
 
 
+def _refused_without_smtp(resp: requests.Response) -> bool:
+    """Whether an invite was refused because no SMTP settings are saved: a 400 with this
+    reason code, or the 404 servers answered before it existed."""
+    if resp.status_code != 400:
+        return resp.status_code == 404
+    try:
+        error = resp.json().get("error")
+    except (AttributeError, ValueError):
+        return False
+    return isinstance(error, dict) and error.get("reasonCode") == "smtp_not_configured"
+
+
 def _restore_soft_deleted_pipeshub_user(users_client: Any, email: str) -> None:
     """Restore a soft-deleted user the way an admin does: invite the address again.
 
@@ -71,8 +86,7 @@ def _restore_soft_deleted_pipeshub_user(users_client: Any, email: str) -> None:
     alone since #4634, so undeleting the Mongo row directly left it inactive.
     """
     resp = users_client.invite_bulk([email])
-    # The invite route refuses with 404 until SMTP settings are saved.
-    if resp.status_code == 404 and _configure_smtp_from_env(users_client):
+    if _refused_without_smtp(resp) and _configure_smtp_from_env(users_client):
         resp = users_client.invite_bulk([email])
     # The account is restored and its event sent before the invite mail goes out,
     # so only a user still missing afterwards is a failed restore.

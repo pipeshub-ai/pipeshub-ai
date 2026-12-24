@@ -78,6 +78,7 @@ import { touchTarget, TOUCH_TARGET_PX } from '@/app/components/ui/responsive';
 import { FILL_COMPOSER_COMMAND, useCommandStore } from '@/lib/store/command-store';
 import { isToastActive, toast } from '@/lib/store/toast-store';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
+import { checkUploadReady, uploadKnownReady } from '@/lib/api/upload-readiness';
 import { canSteerSlot, steerRunningTask, untilSlotIdle } from '@/chat/steering';
 import { slotWaitingCount } from '@/chat/interactions';
 import { composerCommandState, useCommandCatalog, type MenuEntry } from '@/chat/commands';
@@ -2324,6 +2325,27 @@ export function ChatInput({
     setShowUploadArea(false);
   }, [t, startUpload, uploadedFiles]);
 
+  const uploadAreaOpenRef = useRef(showUploadArea);
+  uploadAreaOpenRef.current = showUploadArea;
+  const openFilePicker = () => {
+    if (uploadKnownReady('attachment')) {
+      fileInputRef.current?.click();
+      return;
+    }
+    const slot = useChatStore.getState().activeSlotId;
+    void checkUploadReady('attachment').then((ready) => {
+      // Only for the box that asked: closed, or another chat opened meanwhile, and the press is let go.
+      if (ready && uploadAreaOpenRef.current && useChatStore.getState().activeSlotId === slot) {
+        fileInputRef.current?.click();
+      }
+    });
+  };
+
+  // The answer is ready by the time the person clicks the upload box.
+  useEffect(() => {
+    if (showUploadArea) void checkUploadReady('attachment');
+  }, [showUploadArea]);
+
   const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files.length > 0) {
       // Whatever menu led to the picker sits over the chips row; a pick that
@@ -3203,7 +3225,7 @@ export function ChatInput({
             onDragOver={handleDragOver}
             onDragLeave={handleDragLeave}
             onDrop={handleDrop}
-            {...pressable(() => fileInputRef.current?.click())}
+            {...pressable(openFilePicker)}
           >
             <Flex direction="column" align="center" gap="2">
               <MaterialIcon

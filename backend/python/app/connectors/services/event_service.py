@@ -758,7 +758,8 @@ class EventService:
             is_initialized = await connector.init()
 
             if not is_initialized:
-                self.logger.error(f"Failed to initialize {connector_name} connector (init returned False). Not storing in container.")
+                # The connector logged why; a refused setup is the customer's to fix.
+                self.logger.warning(f"Failed to initialize {connector_name} connector (init returned False). Not storing in container.")
                 await self._dispose_unstored(connector_name, connector)
                 return False
 
@@ -1762,7 +1763,7 @@ class EventService:
                 after_key = last_id
                 continue
 
-            self.logger.info(f"Processing batch of {len(records)} records (after_key: {after_key})")
+            self.logger.debug(f"Processing batch of {len(records)} records (after_key: {after_key})")
 
             # Advance the cursor from the last row of the batch, before doing any
             # work: a record that fails and flips back into the filter must not be
@@ -1823,7 +1824,7 @@ class EventService:
                     if not stamp.tripped:
                         batch_error = error
             if stamp.tripped:
-                self.logger.info(f"A sync of {connector_id} ran during this reindex batch; its newer writes stand over the batch's")
+                self.logger.debug(f"A sync of {connector_id} ran during this reindex batch; its newer writes stand over the batch's")
                 # A refused write can stop the connector before it publishes the rest of the batch: what is still
                 # NOT_STARTED is reindexed as stored, which is the sync's newer state.
                 with priority_reindex() if small_selection else contextlib.nullcontext():
@@ -1912,7 +1913,7 @@ class EventService:
                 ended.add(record_id)
         kept = running - ended
         if kept:
-            self.logger.info("Kept the Force reindex request of %d record(s) that are running; each is refreshed when its run ends", len(kept))
+            self.logger.debug("Kept the Force reindex request of %d record(s) that are running; each is refreshed when its run ends", len(kept))
         return [r for r in records if r.id not in kept], len(kept)
 
     async def _rerun_stage_by_state(
@@ -1960,7 +1961,7 @@ class EventService:
                     records = [r for r in records if r.id in allowed]
                 records = await _records_in_scope(self.graph_provider, connector, connector_id, records, self.logger)
                 if records:
-                    self.logger.info(
+                    self.logger.debug(
                         f"Re-running {stages} for {len(records)} records ({stage} {status}, after {after_key})"
                     )
                     await connector.data_entities_processor.reindex_existing_records(

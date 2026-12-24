@@ -1,0 +1,98 @@
+{
+  "filterCounts": {
+    "all": 1,
+    "authenticated": 1,
+    "notAuthenticated": 0
+  },
+  "instanceToolIds": false,
+  "pagination": {
+    "hasNext": false,
+    "hasPrev": false,
+    "limit": 20,
+    "page": 1,
+    "total": 1,
+    "totalPages": 1
+  },
+  "status": "success",
+  "toolsets": [
+    {
+      "authType": "API_TOKEN",
+      "category": "app",
+      "createdAtTimestamp": 1,
+      "createdBy": "u-admin",
+      "description": "Slack workspace integration for messaging, channels, file management, and collaboration",
+      "displayName": "Slack",
+      "documentationLinks": [
+        {
+          "title": "Slack Bot Token Setup",
+          "type": "setup",
+          "url": "https://docs.slack.dev/authentication/tokens#bot"
+        },
+        {
+          "title": "Pipeshub Documentation",
+          "type": "pipeshub",
+          "url": "https://docs.pipeshub.com/toolsets/slack/slack"
+        }
+      ],
+      "hasCredentials": true,
+      "iconPath": "/icons/connectors/slack.svg",
+      "instanceId": "inst-slack",
+      "instanceName": "Slack",
+      "isAuthenticated": true,
+      "isConfigured": true,
+      "isFromRegistry": false,
+      "oauthConfigId": null,
+      "scope": "org",
+      "supportedAuthTypes": [
+        "OAUTH"
+      ],
+      "toolCount": 2,
+      "tools": [
+        {
+          "description": "Send a message to a Slack channel using mrkdwn format",
+          "fullName": "slack.send_message",
+          "name": "send_message",
+          "tags": [
+            {
+              "key": "category",
+              "value": "communication"
+            },
+            {
+              "key": "type",
+              "value": "write"
+            },
+            {
+              "key": "effect",
+              "value": "write"
+            }
+          ]
+        },
+        {
+          "description": "Get list of all users in the organization",
+          "fullName": "slack.get_users_list",
+          "name": "get_users_list",
+          "tags": [
+            {
+              "key": "category",
+              "value": "communication"
+            },
+            {
+              "key": "type",
+              "value": "read"
+            },
+            {
+              "key": "effect",
+              "value": "read"
+            },
+            {
+              "key": "people",
+              "value": "enumerate"
+            }
+          ]
+        }
+      ],
+      "toolsetType": "slack",
+      "updatedAtTimestamp": 1
+    }
+  ]
+}
