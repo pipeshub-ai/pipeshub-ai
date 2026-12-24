@@ -23,6 +23,8 @@ from test_outlook_sync_behaviour import (
     serve_me_delta,
 )
 
+from app.connectors.sources.microsoft.common.outlook_folders import notify_sync_outcome
+
 HELP = "helpdesk@contoso.com"
 HELP_INBOX = "help-inbox"
 HELP_FOLDERS = f"/v1.0/users/{HELP}/mailFolders"
@@ -154,6 +156,14 @@ class TestOutlookPersonalSharedMailboxes:
         assert "Authorize tab" in note["message"]
         refusals = [r for r in caplog.records if "Failed to get folders page 1" in r.getMessage()]
         assert [r.levelno for r in refusals if r.levelno > logging.DEBUG] == [logging.WARNING]
+
+    async def test_every_refused_mailbox_is_named_however_many_there_are(self, personal) -> None:
+        refused = [f"box{n:02d}@contoso.com" for n in range(12)]
+
+        await notify_sync_outcome(personal, None, {}, list(reversed(refused)))
+
+        (note,) = await behaviour.notes(personal)
+        assert f"synced: {', '.join(refused)}. Check each address" in note["message"]
 
     async def test_its_mail_is_kept_when_graph_fails_for_another_reason(self, personal, personal_api) -> None:
         await self.sync_help_then_answer(personal, personal_api, graph_error(503, "ServiceUnavailable"))

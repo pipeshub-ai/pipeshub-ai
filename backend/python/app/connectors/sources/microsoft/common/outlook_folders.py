@@ -16,7 +16,6 @@ from msgraph.generated.models.message import Message  # type: ignore
 
 from app.config.constants.arangodb import CollectionNames, ProgressStatus
 from app.config.constants.http_status_code import HttpStatusCode
-from app.connectors.core.base.connector.failure_notices import listed
 from app.connectors.core.base.error.stream_errors import (
     map_source_status,
     to_stream_error,
@@ -311,9 +310,10 @@ async def notify_sync_outcome(
     if counts:
         parts.append(f"Skipped after errors: {', '.join(counts)}. They are retried on the next sync.")
     if refused_mailboxes:
+        # Every address, not a shortened list: each one is something for the person to check.
         parts.append(
             "Microsoft refused access to these shared mailboxes, or does not know them, so their mail is not "
-            f"synced: {listed(refused_mailboxes)}. Check each address, and that you can open the mailbox in Outlook. "
+            f"synced: {', '.join(sorted(set(refused_mailboxes)))}. Check each address, and that you can open the mailbox in Outlook. "
             "If both are right, sign in again on the connector's Authorize tab."
         )
     if parts:
