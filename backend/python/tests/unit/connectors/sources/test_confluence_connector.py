@@ -10260,4 +10260,3 @@ class TestAnAccountWhoseAddressChanged:
         relinked = [u.source_user_id for call_ in site.calls.link.await_args_list for u in call_.args[0]]
         assert relinked == ["acc-new"]
         assert site.links["node-g"] == ["acc-new", "g@partner.com"]
-

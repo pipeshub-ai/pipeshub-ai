@@ -231,6 +231,20 @@ class FakeGraphProvider:
         self.nodes[collection][key] = {**node, "_key": key}
         return True
 
+    async def update_node_fields_if_match(
+        self, key: str, collection: str, updates: dict[str, Any], expected: dict[str, Any],
+        transaction: str | None = None, **_ignored: object,
+    ) -> bool:
+        """Merges ``updates`` only while every ``expected`` field holds its value (None: absent), as all three providers."""
+        if not expected:
+            raise ValueError("update_node_fields_if_match needs an expectation")
+        existing = self.nodes[collection].get(key)
+        if existing is None or any(existing.get(f) != v for f, v in expected.items()):
+            return False
+        assert_valid_write(collection, updates)
+        existing.update(updates)
+        return True
+
     async def delete_node_if_match(
         self, key: str, collection: str, expected: dict[str, Any],
         graph_name: str = "knowledgeGraph", transaction: str | None = None,
