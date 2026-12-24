@@ -323,7 +323,7 @@ if grep -q 'BODY={"setupToken":"fixture-setup-token-0123456789"' "$CURL_LOG"; th
 else
   fail "org body carries the setup token"
 fi
-if grep '^ARGS=' "$CURL_LOG" | grep -q 'fixture-setup-token' || grep -q 'fixture-setup-token' "$out"; then
+if grep '^ARGS=' "$CURL_LOG" | grep 'fixture-setup-token' >/dev/null || grep -q 'fixture-setup-token' "$out"; then
   fail "setup token must not reach argv or the output"
 else
   pass "setup token absent from argv and output"

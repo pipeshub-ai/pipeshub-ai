@@ -8158,7 +8158,7 @@
       "subtitle": "Willkommen bei Pipeshub – legen wir los!",
       "setupTokenLabel": "Einrichtungstoken*",
       "setupTokenPlaceholder": "Einrichtungstoken einfügen",
-      "setupTokenHint": "Weist nach, dass Sie diesen Server betreiben. Er wird am Ende der Installation und im Anwendungsprotokoll angezeigt (nach \"Setup token\" suchen) oder ist der Wert von PIPESHUB_SETUP_TOKEN. In Kubernetes steht er im Secret der Anwendung unter setup-token.",
+      "setupTokenHint": "Weist nach, dass Sie diesen Server betreiben. Das Installationsprogramm zeigt es am Ende an; unter Kubernetes ist es der Schlüssel setup-token im Secret der App. Wenn Sie PIPESHUB_SETUP_TOKEN gesetzt haben, ist es dieser Wert; andernfalls schreibt die App es bei jedem Start in ihr Protokoll, bis das erste Konto existiert (suchen Sie nach \"Setup token\").",
       "firstNameLabel": "Vorname*",
       "lastNameLabel": "Nachname*",
       "orgNameLabel": "Organisationsname*",

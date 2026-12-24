@@ -48,7 +48,7 @@ It shows a plan and asks once before creating anything; `--yes` skips the prompt
 9. Sets up daily EBS backups, kept 30 days (`--no-backups` to skip)
 10. Checks `https://<domain>/api/v1/health`
 
-When it finishes, it prints the S3 bucket name and region. Open the URL, create the admin account (it asks for the [setup token](#setup-token)), and during onboarding, on the Storage step, choose S3 and enter that bucket and region. Leave the access keys empty. Do this before anyone uploads a file.
+When it finishes, it prints the S3 bucket name and region. Open the URL, create the admin account (see the [setup token](#setup-token)), and during onboarding, on the Storage step, choose S3 and enter that bucket and region. Leave the access keys empty. Do this before anyone uploads a file.
 
 Run one PipesHub install per cluster: the saved key, the IAM roles and the backup plan are named after the cluster.
 
@@ -447,7 +447,7 @@ curl -s -o /dev/null -w '%{http_code}\n' "http://${PIPESHUB_HOST}/"
 
 Expect `200` from the first call and `301` from the second (HTTP redirects to HTTPS).
 
-<a id="setup-token"></a>Open `FRONTEND_PUBLIC_URL` in a browser and create the first admin account. It asks for the one-time setup token, so that reaching the URL is not enough to claim the install. Read it with:
+<a id="setup-token"></a>Open `FRONTEND_PUBLIC_URL` in a browser and create the first admin account. Releases up to 1.3.0, the default image included, do not ask for a setup token: until an admin exists, anyone who reaches the URL can create it. Later releases ask for the one-time setup token. Read it with:
 
 ```bash
 kubectl get secret pipeshub-ai-secrets -n "$NAMESPACE" -o jsonpath='{.data.setup-token}' | base64 -d

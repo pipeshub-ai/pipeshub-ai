@@ -1448,9 +1448,14 @@ export class Application {
       withDeadline(work, SETUP_TOKEN_STARTUP_DEADLINE_MS, 'setup token');
     let setupTokens: SetupTokenService;
     try {
-      if ((await bounded(getOrgRepository().countLive())) > 0) return;
+      const claimed = (await bounded(getOrgRepository().countLive())) > 0;
       setupTokens =
         this.entityManagerContainer.get<SetupTokenService>('SetupTokenService');
+      // A seed whose removal failed when the organisation was created goes now.
+      if (claimed) {
+        await bounded(setupTokens.retire());
+        return;
+      }
     } catch (error) {
       this.logger.warn('Could not prepare the setup token', { error });
       return;

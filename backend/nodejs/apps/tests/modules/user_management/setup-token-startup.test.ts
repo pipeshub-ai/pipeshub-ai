@@ -8,6 +8,7 @@ import { setOrgRepository } from '../../../src/libs/repositories/org';
 describe('Application start-up and the setup token', () => {
   let organisations: number;
   let writes: number;
+  let stored: string | null;
   let warn: sinon.SinonStub;
 
   const start = (
@@ -16,13 +17,19 @@ describe('Application start-up and the setup token', () => {
   ) => {
     const service = new SetupTokenService(
       {
-        get: async () => null,
-        compareAndSet: async () => (writes += 1) > 0,
-        delete: async () => undefined,
+        get: async () => stored as never,
+        compareAndSet: async (_key: string, _expected: unknown, next: unknown) => {
+          stored = next as string;
+          return (writes += 1) > 0;
+        },
+        delete: async () => {
+          stored = null;
+        },
       },
       { warn, error: sinon.stub() } as never,
       hasOrganisation,
-      env,
+      { SECRET_KEY: 'startup-test-secret-key-0123456789abcdef', ...env },
+      (line: string) => void warn(line),
     );
     const app = {
       entityManagerContainer: { get: () => service },
@@ -34,6 +41,7 @@ describe('Application start-up and the setup token', () => {
   beforeEach(() => {
     organisations = 0;
     writes = 0;
+    stored = null;
     warn = sinon.stub();
     setOrgRepository({ countLive: async () => organisations } as never);
   });
@@ -52,6 +60,13 @@ describe('Application start-up and the setup token', () => {
     organisations = 1;
     await start();
     expect(writes).to.equal(0);
+  });
+
+  it('removes a seed left behind once an organisation exists', async () => {
+    organisations = 1;
+    stored = 'a'.repeat(32);
+    await start();
+    expect(stored).to.equal(null);
   });
 
   it('stops a new install whose preset token is too short', async () => {
@@ -87,6 +102,6 @@ describe('Application start-up and the setup token', () => {
   it('shows a stored token even when the count after storing it fails', async () => {
     await start({}, async () => Promise.reject(new Error('down')));
     expect(writes).to.equal(1);
-    expect(warn.args.join('\n')).to.match(/shown only once\): [0-9a-f]{32}/);
+    expect(warn.args.join('\n')).to.match(/Setup token [^:]*: [0-9a-f]{32}/);
   });
 });

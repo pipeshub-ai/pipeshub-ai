@@ -8126,7 +8126,7 @@
       "subtitle": "欢迎使用 Pipeshub——让我们开始吧！",
       "setupTokenLabel": "设置令牌*",
       "setupTokenPlaceholder": "粘贴设置令牌",
-      "setupTokenHint": "用于证明此服务器由您管理。它显示在安装程序结束时和应用日志中（搜索 \"Setup token\"），或为 PIPESHUB_SETUP_TOKEN 的值。在 Kubernetes 上，它是应用 Secret 中的 setup-token 键。",
+      "setupTokenHint": "用于证明此服务器由您运行。安装程序完成时会显示它；在 Kubernetes 上，它是应用 Secret 的 setup-token 键。如果您设置了 PIPESHUB_SETUP_TOKEN，它就是该值；否则，在第一个账户创建之前，应用每次启动时都会将它写入日志（搜索 \"Setup token\"）。",
       "firstNameLabel": "名字*",
       "lastNameLabel": "姓氏*",
       "orgNameLabel": "组织名称*",

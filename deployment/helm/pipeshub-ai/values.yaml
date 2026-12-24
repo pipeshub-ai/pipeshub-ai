@@ -1135,7 +1135,7 @@ secretKey: "" # Fill
 # The one-time token creating the first organisation asks for, so nobody else can claim a new install. 16 or more
 # letters and digits (quoted). Empty, the chart derives one from secretKey; NOTES shows how to read it. With
 # existingSecrets or externalSecrets, put it in the app secret as setup-token, or leave it out and read the one the app
-# logs. Restart the app pods after changing only this. A token set here works again if the organisation is deleted.
+# logs at every start until the first account exists. Restart the app pods after changing only this. A token set here works again if the organisation is deleted.
 setupToken: ""
 # R38IDENT-FU-8 (ADR-KEY-02 D8): the app reads secretKey from a file in a Secret volume (SECRET_KEY_FILE), not from an
 # environment variable, so it does not show in the pod spec's environment or the process environment. The key and the

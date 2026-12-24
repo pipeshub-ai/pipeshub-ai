@@ -1,5 +1,5 @@
 import 'reflect-metadata';
-import crypto, { createHash } from 'node:crypto';
+import crypto from 'node:crypto';
 import { expect } from 'chai';
 import sinon from 'sinon';
 import {
@@ -18,16 +18,20 @@ const storeOver = (kv: InMemoryKeyValueStore<string>) => ({
   delete: (key: string) => kv.deleteKey(key),
 });
 
+const SECRET_KEY = 'unit-test-secret-key-0123456789abcdef';
+
 describe('SetupTokenService', () => {
   let kv: InMemoryKeyValueStore<string>;
+  /** Everything the operator can read: the printed lines, then what went through the logger. */
   let lines: string[];
   let claimed: boolean;
   const logger = {
     warn: (message: string) => lines.push(message),
     error: (message: string) => lines.push(message),
   };
-  const replica = (env: NodeJS.ProcessEnv = {}) =>
-    new SetupTokenService(storeOver(kv), logger as never, async () => claimed, env);
+  const print = (line: string) => void lines.push(line);
+  const replica = (env: NodeJS.ProcessEnv = {}, store = storeOver(kv), log: unknown = logger) =>
+    new SetupTokenService(store, log as never, async () => claimed, { SECRET_KEY, ...env }, print);
   const loggedTokens = () =>
     lines.flatMap((line) => line.match(/\b[0-9a-f]{32}\b/g) ?? []);
   const refusal = async (promise: Promise<unknown>) =>
@@ -43,19 +47,38 @@ describe('SetupTokenService', () => {
   });
   afterEach(() => sinon.restore());
 
-  it('keeps its key out of the encrypted keys, so it holds a plain hash', () => {
+  it('keeps its key out of the encrypted keys, so it holds a plain value', () => {
     expect(classify(SETUP_TOKEN_KEY)).to.equal('plain');
   });
 
-  it('generates a 128-bit token once, stores only its hash and logs the token', async () => {
+  it('shows a 128-bit token and stores only a random seed, which is not the token', async () => {
     await replica().announce();
 
     const [token] = loggedTokens();
     expect(token).to.have.length(32);
     const stored = await kv.getKey(SETUP_TOKEN_KEY);
-    expect(stored).to.equal(createHash('sha256').update(token!).digest('hex'));
+    expect(stored).to.match(/^[0-9a-f]{32}$/);
     expect(await kv.getAllKeys()).to.deep.equal([SETUP_TOKEN_KEY]);
-    expect(stored).to.not.include(token!);
+    expect(stored).to.not.equal(token);
+  });
+
+  it('needs SECRET_KEY as well as the stored seed to make the token', async () => {
+    await replica().announce();
+    const [token] = loggedTokens();
+
+    await refusal(replica({ SECRET_KEY: 'another-secret-key-0123456789abcdef' }).verify(token));
+    const error = await refusal(replica({ SECRET_KEY: '' }).announce());
+    expect(error.message).to.include('SECRET_KEY');
+  });
+
+  it('shows the token where no log level can drop it', async () => {
+    const silent = { warn: () => undefined, error: () => undefined };
+    const out = sinon.spy(process.stdout, 'write');
+    await new SetupTokenService(storeOver(kv), silent as never, async () => false, { SECRET_KEY }).announce();
+    const written = out.args.map((a) => String(a[0])).join('');
+    out.restore();
+
+    expect(written).to.match(/Setup token [^\n]*: [0-9a-f]{32}\n/);
   });
 
   it('logs the token in a form the log redactor leaves readable', async () => {
@@ -67,20 +90,44 @@ describe('SetupTokenService', () => {
   it('gives two replicas starting together one token', async () => {
     await Promise.all([replica().announce(), replica().announce()]);
 
-    expect(loggedTokens()).to.have.length(1);
+    expect(new Set(loggedTokens()).size).to.equal(1);
     await replica().verify(loggedTokens()[0]);
   });
 
-  it('keeps the token across a restart and never logs it again', async () => {
+  it('shows the same token again at every start until the organisation exists', async () => {
     await replica().announce();
     const [token] = loggedTokens();
     lines = [];
 
     await replica().announce();
 
-    expect(loggedTokens()).to.deep.equal([]);
-    expect(lines.join('\n')).to.include('PIPESHUB_SETUP_TOKEN');
+    expect(loggedTokens()).to.deep.equal([token]);
     await replica().verify(token);
+  });
+
+  it('shows the token when the store saved the seed and then reported a failure', async () => {
+    const store = storeOver(kv);
+    const save = store.compareAndSet;
+    store.compareAndSet = async (key, expected, next) => {
+      await save(key, expected, next);
+      throw new Error('cache invalidation timed out');
+    };
+
+    await replica({}, store).announce();
+
+    expect(loggedTokens()).to.have.length(1);
+    await replica().verify(loggedTokens()[0]);
+  });
+
+  it('fails, showing nothing, when the seed could not be saved', async () => {
+    const store = storeOver(kv);
+    store.compareAndSet = async () => {
+      throw new Error('store down');
+    };
+
+    await refusal(replica({}, store).announce());
+    await refusal(replica({}, store).verify('anything-at-all-here'));
+    expect(loggedTokens()).to.deep.equal([]);
   });
 
   it('refuses a missing, empty, non-string or wrong token', async () => {
@@ -99,19 +146,20 @@ describe('SetupTokenService', () => {
     }
   });
 
-  it('generates and logs a token on the first check when none was made at start-up', async () => {
+  it('shows a token on the first check when none was made at start-up, and not on later checks', async () => {
     await refusal(replica().verify('a-guess-at-the-token'));
+    await refusal(replica().verify('another-guess-at-the-token'));
 
     expect(loggedTokens()).to.have.length(1);
     await replica().verify(loggedTokens()[0]);
   });
 
-  it('replaces a stored value that is not a hash rather than accept it', async () => {
+  it('replaces a stored value that is not a seed rather than use it', async () => {
     await kv.setWithExpiry(SETUP_TOKEN_KEY, 'garbage', 60);
 
     await refusal(replica().verify('garbage'));
 
-    expect(await kv.getKey(SETUP_TOKEN_KEY)).to.match(/^[0-9a-f]{64}$/);
+    expect(await kv.getKey(SETUP_TOKEN_KEY)).to.match(/^[0-9a-f]{32}$/);
   });
 
   it('cannot be reused once retired', async () => {
@@ -122,6 +170,15 @@ describe('SetupTokenService', () => {
 
     expect(await kv.getAllKeys()).to.deep.equal([]);
     await refusal(replica().verify(token));
+  });
+
+  it('retires nothing where there is nothing stored', async () => {
+    const store = storeOver(kv);
+    const remove = sinon.spy(store, 'delete');
+
+    await replica({}, store).retire();
+
+    expect(remove.called).to.equal(false);
   });
 
   it('leaves no token behind when a late check finds the organisation already there', async () => {
@@ -193,7 +250,7 @@ describe('SetupTokenService', () => {
     const broken = storeOver(kv);
     broken.get = sinon.stub().rejects(new Error('store down'));
     const error = await refusal(
-      new SetupTokenService(broken, logger as never, async () => false, {}).verify('anything-at-all-here'),
+      new SetupTokenService(broken, logger as never, async () => false, { SECRET_KEY }, print).verify('anything-at-all-here'),
     );
     expect(error.message).to.equal('store down');
   });

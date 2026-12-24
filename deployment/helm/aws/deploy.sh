@@ -1625,8 +1625,9 @@ cat <<EOF
   Do this before anyone uploads a file. App pods do not share a local disk.
 
   1. $(if [[ -n "$DNS_ELSEWHERE" ]]; then printf '%s still points at %s, not here.\n     Point it at %s, then' "$DOMAIN" "$DNS_ELSEWHERE" "$ALB_HOST"; else printf 'Now'; fi) open ${FRONTEND_PUBLIC_URL} and create the admin account.
-     It asks for the setup token. Read it with:
-     kubectl get secret pipeshub-ai-secrets -n ${NAMESPACE} -o jsonpath='{.data.setup-token}' | base64 -d
+     Releases up to 1.3.0, the default image included, do not ask for a setup token: until an admin exists,
+     anyone who reaches the load balancer can create it. Later releases ask for the token. Read it with:
+     kubectl get secret ${SECRET_NAME} -n ${NAMESPACE} -o jsonpath='{.data.setup-token}' | base64 -d
   2. secret-key is saved in Secrets Manager as ${CLUSTER}/secret-key.
 
   Re-run this command to update. Remove with:

@@ -8237,7 +8237,7 @@
       "subtitle": "Welcome to Pipeshub -- let's get started!",
       "setupTokenLabel": "Setup token*",
       "setupTokenPlaceholder": "Paste the setup token",
-      "setupTokenHint": "Proves you run this server. It is shown when the installer finishes and in the application log (search for \"Setup token\"), or is the value of PIPESHUB_SETUP_TOKEN. On Kubernetes it is the setup-token key of the app's Secret.",
+      "setupTokenHint": "Proves you run this server. The installer shows it when it finishes, and on Kubernetes it is the setup-token key of the app's Secret. If you set PIPESHUB_SETUP_TOKEN, it is that value; otherwise the app writes it to its log at every start until the first account exists (search for \"Setup token\").",
       "firstNameLabel": "First name*",
       "lastNameLabel": "Last name*",
       "orgNameLabel": "Workspace name*",

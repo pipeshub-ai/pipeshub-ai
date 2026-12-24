@@ -47181,10 +47181,13 @@ paths:
         **Security:**
 
         - This endpoint only works if no organization exists
-        - It needs the one-time setup token in `setupToken`, which only the person running the server can
-          read: the installer shows it, the application log prints it when it is generated, or it is the
-          value of the `PIPESHUB_SETUP_TOKEN` environment variable
-        - Attempts are limited to 10 a minute per address
+        - It needs the setup token in `setupToken`, which only the person running the server can read: it is
+          the value of the `PIPESHUB_SETUP_TOKEN` environment variable (the installer shows it), or else the
+          application log prints it at every start until the organization exists. A generated token is
+          discarded once the organization exists; a configured one keeps its value and works again if the
+          organization is deleted
+        - Attempts are limited to 10 a minute per address, in fixed windows (up to twice that across a window
+          boundary), and counted per replica while the shared cache is unavailable
         - Password must meet complexity requirements (min 8 characters, uppercase, lowercase, number, and special character)
       operationId: createOrganization
       security: []
@@ -47203,7 +47206,7 @@ paths:
                 setupToken:
                   type: string
                   description: |
-                    The one-time setup token of this install. Needed to create the organization: without it,
+                    The setup token of this install. Needed to create the organization: without it,
                     or with a wrong one, the answer is `403`. It is not stored with the organization.
                   example: "3f9c2a7e51d04b8ba6c1e0f4a9d27b16"
                 accountType:

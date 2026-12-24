@@ -8126,7 +8126,7 @@
       "subtitle": "Pipeshub에 오신 것을 환영합니다 -- 시작해 볼까요!",
       "setupTokenLabel": "설정 토큰*",
       "setupTokenPlaceholder": "설정 토큰 붙여넣기",
-      "setupTokenHint": "이 서버를 운영하는 사람임을 확인합니다. 설치 프로그램이 끝날 때와 애플리케이션 로그(\"Setup token\" 검색)에 표시되며, PIPESHUB_SETUP_TOKEN을 설정한 경우 그 값입니다. Kubernetes에서는 앱 Secret의 setup-token 키입니다.",
+      "setupTokenHint": "이 서버를 운영하는 사람임을 확인합니다. 설치 프로그램이 완료될 때 표시하며, Kubernetes에서는 앱 Secret의 setup-token 키입니다. PIPESHUB_SETUP_TOKEN을 설정했다면 그 값이고, 그렇지 않으면 첫 계정이 생길 때까지 앱이 시작할 때마다 로그에 기록합니다(\"Setup token\"으로 검색).",
       "firstNameLabel": "이름*",
       "lastNameLabel": "성*",
       "orgNameLabel": "조직 이름*",

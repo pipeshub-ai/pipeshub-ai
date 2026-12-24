@@ -8429,7 +8429,7 @@
       "subtitle": "Vítejte v Pipeshub -- pojďme začít!",
       "setupTokenLabel": "Instalační token*",
       "setupTokenPlaceholder": "Vložte instalační token",
-      "setupTokenHint": "Prokazuje, že tento server provozujete vy. Zobrazí se po dokončení instalátoru a v protokolu aplikace (hledejte \"Setup token\"), nebo je to hodnota PIPESHUB_SETUP_TOKEN. V Kubernetes je to klíč setup-token v Secretu aplikace.",
+      "setupTokenHint": "Dokazuje, že tento server provozujete vy. Instalátor ho zobrazí po dokončení a v Kubernetes je to klíč setup-token v Secretu aplikace. Pokud jste nastavili PIPESHUB_SETUP_TOKEN, je to tato hodnota; jinak ho aplikace zapisuje do svého protokolu při každém spuštění, dokud nevznikne první účet (hledejte \"Setup token\").",
       "firstNameLabel": "Jméno*",
       "lastNameLabel": "Příjmení*",
       "orgNameLabel": "Název pracovního prostoru*",

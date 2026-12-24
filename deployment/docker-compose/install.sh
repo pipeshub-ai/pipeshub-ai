@@ -1171,12 +1171,17 @@ env_value_storable() { local re='^[][A-Za-z0-9._:/?=%+,@-]*$'; [[ "$1" =~ $re ]]
 
 # Creating the first organisation needs this token, so nobody else can claim a new instance. `ensure` saves one in
 # .env before the app starts (an exported PIPESHUB_SETUP_TOKEN wins over a new one) and refuses one the app would
-# refuse; `show` prints it at the end while there is no organisation yet.
+# refuse; `show` prints it at the end while there is no organisation yet. The app trims the value, so it is trimmed here.
+# Taken now: sourcing .env later overwrites the exported value with the file's, blank line included.
+SETUP_TOKEN_EXPORTED="${PIPESHUB_SETUP_TOKEN:-}"
 setup_token() { # args: ensure|show
-  local value saved
+  local value saved trim answer
   saved="$(env_unquoted PIPESHUB_SETUP_TOKEN)"
+  trim="${saved#"${saved%%[![:space:]]*}"}"; saved="${trim%"${trim##*[![:space:]]}"}"
   if [[ "$1" == ensure ]]; then
-    value="${saved:-${PIPESHUB_SETUP_TOKEN:-$(gen_secret 16)}}"
+    value="${saved:-${SETUP_TOKEN_EXPORTED:-${PIPESHUB_SETUP_TOKEN:-}}}"
+    trim="${value#"${value%%[![:space:]]*}"}"; value="${trim%"${trim##*[![:space:]]}"}"
+    [[ -n "$value" ]] || value="$(gen_secret 16)"
     (( ${#value} >= 16 )) \
       || die "PIPESHUB_SETUP_TOKEN${saved:+ in ${ENV_FILE}} is shorter than 16 characters. Set a longer one (openssl rand -hex 16), or unset it and leave the .env line empty to have one generated."
     [[ -z "$saved" ]] || return 0
@@ -1186,7 +1191,9 @@ setup_token() { # args: ensure|show
   fi
   [[ -n "$saved" ]] || return 0
   # Only an instance that answers that it has an organisation is known not to need it.
-  if compose_app_exec curl -sf http://localhost:3000/api/v1/org/exists 2>/dev/null | grep -q '"exists":true'; then
+  # Read into a variable first: a pipe into `grep -q` can fail under pipefail although the answer matched.
+  answer="$(compose_app_exec curl -sf http://localhost:3000/api/v1/org/exists 2>/dev/null)" || answer=""
+  if [[ "$answer" == *'"exists":true'* ]]; then
     return 0
   fi
   printf "\n  ${BOLD}Setup token${RESET} (asked for when you create the first account)\n"

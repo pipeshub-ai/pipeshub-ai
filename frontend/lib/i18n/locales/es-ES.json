@@ -8250,7 +8250,7 @@
       "subtitle": "¡Bienvenido a Pipeshub, empecemos!",
       "setupTokenLabel": "Token de configuración*",
       "setupTokenPlaceholder": "Pega el token de configuración",
-      "setupTokenHint": "Demuestra que administras este servidor. Aparece al terminar el instalador y en el registro de la aplicación (busca \"Setup token\"), o es el valor de PIPESHUB_SETUP_TOKEN. En Kubernetes es la clave setup-token del Secret de la aplicación.",
+      "setupTokenHint": "Demuestra que administras este servidor. El instalador lo muestra al terminar y, en Kubernetes, es la clave setup-token del Secret de la aplicación. Si has definido PIPESHUB_SETUP_TOKEN, es ese valor; si no, la aplicación lo escribe en su registro en cada arranque hasta que exista la primera cuenta (busca \"Setup token\").",
       "firstNameLabel": "Nombre*",
       "lastNameLabel": "Apellido*",
       "orgNameLabel": "Nombre de la organización*",

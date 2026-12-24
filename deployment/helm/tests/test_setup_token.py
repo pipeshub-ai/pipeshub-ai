@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import os
+import pathlib
 import re
 import shutil
 import subprocess
@@ -103,6 +105,78 @@ class SetupTokenTest(unittest.TestCase):
         notes = done.stdout.split("\nNOTES:\n", 1)[1]
         self.assertTrue(re.search(r"kubectl get secret ci-pipeshub-ai-secrets --namespace ns .*setup-token", notes))
         self.assertNotIn("chosen-by-the-operator-123", notes)
+
+
+class NoKeyNoToken(unittest.TestCase):
+    """A token derived from an empty secretKey would be made of public names only. The derivation refuses one itself:
+    whatever lets a render get that far with an empty key, it stops there."""
+
+    def block(self, *args: str) -> subprocess.CompletedProcess[str]:
+        lines = (CHART / "templates" / "secret.yaml").read_text(encoding="utf-8").splitlines()
+        start = next(i for i, line in enumerate(lines) if "$setupToken := " in line)
+        end = next(i for i, line in enumerate(lines) if line.startswith("  setup-token: "))
+        start = next(i for i in range(start, -1, -1) if "{{- /*" in lines[i])
+        with tempfile.TemporaryDirectory() as folder:
+            chart = pathlib.Path(folder)
+            (chart / "templates").mkdir()
+            (chart / "Chart.yaml").write_text("apiVersion: v2\nname: c\nversion: 0.1.0\n")
+            (chart / "templates" / "_stubs.tpl").write_text(
+                '{{- define "pipeshub-ai.fullname" -}}c{{- end -}}\n'
+                '{{- define "pipeshub-ai.secretKey" -}}{{- .Values.secretKey | default "" -}}{{- end -}}\n')
+            (chart / "templates" / "s.yaml").write_text("data:\n" + "\n".join(lines[start:end + 1]) + "\n")
+            return subprocess.run(["helm", "template", "ci", folder, *args], capture_output=True, text=True,
+                                  timeout=120, check=False)
+
+    def test_an_empty_or_absent_key_stops_the_render(self) -> None:
+        for args in (("--set", "secretKey="), ("--set", "secretKey=null"), ()):
+            done = self.block(*args)
+            self.assertNotEqual(done.returncode, 0, f"{args}: {done.stdout}")
+            self.assertIn("setupToken cannot be derived", done.stderr, str(args))
+
+    def test_a_key_or_a_set_token_renders(self) -> None:
+        for args in (("--set", "secretKey=" + "k" * 32), ("--set", "setupToken=" + "t" * 16)):
+            done = self.block(*args)
+            self.assertEqual(done.returncode, 0, done.stderr)
+
+
+class OtherCallers(unittest.TestCase):
+    """The scripts and workflows that start a stack and create its first account give both sides one token."""
+
+    ROOT = CHART.parents[2]
+
+    def read(self, path: str) -> str:
+        return (self.ROOT / path).read_text(encoding="utf-8")
+
+    def test_the_kind_matrix_installs_and_seeds_with_one_token(self) -> None:
+        script = self.read("deployment/helm/tests/kind_matrix.sh")
+        self.assertIn('--set setupToken="$setup_token"', script)
+        self.assertIn('PIPESHUB_SETUP_TOKEN="$setup_token"', script)
+
+    def test_the_harness_benchmark_workflow_sets_the_token(self) -> None:
+        workflow = yaml.safe_load(self.read(".github/workflows/perf-harness.yml"))
+        envs = [workflow.get("env") or {}] + [job.get("env") or {} for job in workflow["jobs"].values()]
+        self.assertTrue(any(len(env.get("PIPESHUB_SETUP_TOKEN", "")) >= 16 for env in envs))
+
+    def test_the_air_gap_smoke_test_keeps_a_whole_token(self) -> None:
+        line = next(l for l in self.read("deployment/docker-compose/tests/airgap_install_smoke.sh").splitlines()
+                    if "seed.py" in l and "PIPESHUB_SETUP_TOKEN=" in l)
+        read = line.split('PIPESHUB_SETUP_TOKEN="$(', 1)[1].split(')" python3', 1)[0].replace('"$WORK/.env"', "/dev/stdin")
+        done = subprocess.run(["bash", "-c", read], input="PIPESHUB_SETUP_TOKEN=abcdefghijklmnop=\n",
+                              capture_output=True, text=True, timeout=30, check=True)
+        self.assertEqual(done.stdout.strip(), "abcdefghijklmnop=")
+
+    def test_the_session_stack_writes_the_exported_token(self) -> None:
+        lines = self.read("integration-tests/session_revocation/stack/up.sh").splitlines()
+        start = next(i for i, l in enumerate(lines) if l.startswith("# The token the first account needs"))
+        end = next(i for i, l in enumerate(lines) if l.startswith("set -a;"))
+        block = "S=t\n" + "\n".join(lines[start:end]) + "\ncat secrets-t.env\n"
+        for before in ("", "PIPESHUB_SETUP_TOKEN=an-older-token-0123456789\n"):
+            with tempfile.TemporaryDirectory() as folder:
+                (pathlib.Path(folder) / "secrets-t.env").write_text("SECRET_KEY=k\n" + before)
+                done = subprocess.run(["bash", "-c", block], cwd=folder, capture_output=True, text=True, timeout=30,
+                                      check=True, env={"PATH": os.environ["PATH"],
+                                                       "PIPESHUB_SETUP_TOKEN": "the-exported-token-0123456789"})
+            self.assertEqual(done.stdout.splitlines(), ["SECRET_KEY=k", "PIPESHUB_SETUP_TOKEN=the-exported-token-0123456789"])
 
 
 if __name__ == "__main__":

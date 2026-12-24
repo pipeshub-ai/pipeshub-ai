@@ -110,6 +110,13 @@ check "the token is not on a command line" 0 "$(grep -cE '[0-9a-f]{32}' "$TMP/ku
 : >"$TMP/kubectl.patch"
 HELD=aGVsZA== ensure_setup_token 2>/dev/null
 check "a saved setup token is kept" "" "$(cat "$TMP/kubectl.patch")"
+openssl() { return 1; }
+: >"$TMP/kubectl.patch"
+check "a failed generation stops the script" failed "$( (HELD="" ensure_setup_token >/dev/null 2>&1) && echo passed || echo failed)"
+check "and patches nothing" "" "$(cat "$TMP/kubectl.patch")"
+unset -f openssl
+check "deploy.sh reads the Secret that was installed" 1 \
+  "$(grep -c 'get secret ${SECRET_NAME} -n ${NAMESPACE} -o jsonpath=.{.data.setup-token}' "$ROOT/deployment/helm/aws/deploy.sh")"
 check "install.sh adds the token after the Secret step" 1 "$(grep -cx 'ensure_setup_token' "$INSTALL")"
 for script in install.sh deploy.sh; do
   check "$script says how to read the token" 1 \

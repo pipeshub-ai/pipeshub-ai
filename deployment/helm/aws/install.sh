@@ -145,10 +145,15 @@ fi
 # The app asks for this token when the first account is created. A Secret made before the token, or restored, lacks
 # it: add it, never replace it. The patch goes on stdin, not on the command line.
 ensure_setup_token() {
-  local held
+  local held token
   held="$(kubectl get secret -n "${NAMESPACE}" "${SECRET_NAME}" -o 'jsonpath={.data.setup-token}')"
   [[ -z "$held" ]] || return 0
-  printf '{"stringData":{"setup-token":"%s"}}\n' "$(openssl rand -hex 16)" \
+  # On its own line: a failure inside the printf's argument would be lost, and an empty token saved.
+  if ! token="$(openssl rand -hex 16)" || [[ -z "$token" ]]; then
+    echo "install-eks: could not generate the setup token" >&2
+    return 1
+  fi
+  printf '{"stringData":{"setup-token":"%s"}}\n' "$token" \
     | kubectl patch secret -n "${NAMESPACE}" "${SECRET_NAME}" --type merge --patch-file /dev/stdin >/dev/null
 }
 ensure_setup_token

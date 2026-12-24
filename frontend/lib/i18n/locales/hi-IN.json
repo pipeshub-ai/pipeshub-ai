@@ -8158,7 +8158,7 @@
       "subtitle": "Pipeshub में आपका स्वागत है -- चलिए शुरू करते हैं!",
       "setupTokenLabel": "सेटअप टोकन*",
       "setupTokenPlaceholder": "सेटअप टोकन पेस्ट करें",
-      "setupTokenHint": "यह साबित करता है कि यह सर्वर आप चलाते हैं। यह इंस्टॉलर पूरा होने पर और एप्लिकेशन लॉग में दिखता है (\"Setup token\" खोजें), या PIPESHUB_SETUP_TOKEN का मान होता है। Kubernetes पर यह ऐप के Secret की setup-token कुंजी है।",
+      "setupTokenHint": "इससे साबित होता है कि यह सर्वर आप चलाते हैं। इंस्टॉलर पूरा होने पर इसे दिखाता है, और Kubernetes पर यह ऐप के Secret की setup-token कुंजी है। यदि आपने PIPESHUB_SETUP_TOKEN सेट किया है, तो यह वही मान है; अन्यथा पहला खाता बनने तक ऐप हर बार शुरू होने पर इसे अपने लॉग में लिखता है (\"Setup token\" खोजें)।",
       "firstNameLabel": "पहला नाम*",
       "lastNameLabel": "अंतिम नाम*",
       "orgNameLabel": "संगठन का नाम*",

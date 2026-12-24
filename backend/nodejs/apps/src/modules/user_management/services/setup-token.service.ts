@@ -1,16 +1,29 @@
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import {
+  createHash,
+  createHmac,
+  randomBytes,
+  timingSafeEqual,
+} from 'node:crypto';
 import { ForbiddenError } from '../../../libs/errors/http.errors';
 import type { Logger } from '../../../libs/services/logger.service';
 import type { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
+import {
+  ringSecret,
+  SECRET_KEY_ENV,
+} from '../../../libs/encryptor/secret-key-ring';
 
-/** Holds the SHA-256 of a generated token, never the token. A plain key in secret_key_registry.json. */
-export const SETUP_TOKEN_KEY = '/system/setupTokenHash';
+/**
+ * Holds the random seed of the generated token, never the token: the token also needs SECRET_KEY. A plain key in
+ * secret_key_registry.json.
+ */
+export const SETUP_TOKEN_KEY = '/system/setupTokenSeed';
 export const SETUP_TOKEN_ENV = 'PIPESHUB_SETUP_TOKEN';
 export const MIN_SETUP_TOKEN_LENGTH = 16;
 
 const HOW_TO_FIND =
   `It is shown at the end of the installer, is the setup-token key of the app's Kubernetes Secret, or is the value of ` +
-  `${SETUP_TOKEN_ENV}; a generated one is in the application log (search for "Setup token").`;
+  `${SETUP_TOKEN_ENV}; a generated one is written to the application log at every start until the first account exists ` +
+  `(search for "Setup token").`;
 
 type SetupTokenStore = Pick<
   KeyValueStoreService,
@@ -20,13 +33,19 @@ type SetupTokenStore = Pick<
 const sha256 = (value: string): Buffer =>
   createHash('sha256').update(value, 'utf8').digest();
 
-const isStoredHash = (value: unknown): value is string =>
-  typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
+const isSeed = (value: unknown): value is string =>
+  typeof value === 'string' && /^[0-9a-f]{32}$/.test(value);
+
+/** To stdout, not through the logger: LOG_LEVEL must not be able to drop the only way to learn the token. */
+const printLine = (line: string): void => {
+  process.stdout.write(`${line}\n`);
+};
 
 /**
  * The one-time token that the first organisation of an install needs, so that whoever reaches a new instance first
- * cannot claim it. `PIPESHUB_SETUP_TOKEN` sets it; otherwise one is generated once for all replicas, its hash kept in
- * the key-value store and the token itself written to the log once. Callers check it only while no organisation exists.
+ * cannot claim it. `PIPESHUB_SETUP_TOKEN` sets it; otherwise it is derived from SECRET_KEY and a random seed kept in the
+ * key-value store, so every replica and every later start can show the same one again. Callers check it only while no
+ * organisation exists.
  */
 export class SetupTokenService {
   constructor(
@@ -34,6 +53,7 @@ export class SetupTokenService {
     private readonly logger: Pick<Logger, 'warn' | 'error'>,
     private readonly hasOrganisation: () => Promise<boolean>,
     private readonly env: NodeJS.ProcessEnv = process.env,
+    private readonly print: (line: string) => void = printLine,
   ) {}
 
   private preset(): string {
@@ -51,7 +71,7 @@ export class SetupTokenService {
     }
   }
 
-  /** Makes sure a token exists and tells the operator where it is. Call only while no organisation exists. */
+  /** Makes sure a token exists and tells the operator what it is. Call only while no organisation exists. */
   async announce(): Promise<void> {
     const preset = this.preset();
     this.assertPresetUsable();
@@ -61,38 +81,58 @@ export class SetupTokenService {
       );
       return;
     }
-    if (!(await this.generateOnce())) {
-      this.logger.warn(
-        'Creating the first organisation needs the setup token that was written to the log when it was generated. ' +
-          `If that log is gone, set ${SETUP_TOKEN_ENV} and restart.`,
-      );
-    }
+    const { seed } = await this.seed();
+    if (seed !== null) this.show(seed);
   }
 
-  /** True when this call generated the token (and logged it). */
-  private async generateOnce(): Promise<boolean> {
-    const current = await this.store.get<string>(SETUP_TOKEN_KEY);
-    if (isStoredHash(current)) return false;
-    const token = randomBytes(16).toString('hex');
-    // Compare-and-set, so replicas starting together keep one token and only its writer logs it.
-    // secret-writes: not a configuration key (the SHA-256 of the setup token, plain text by the key registry)
-    const stored = await this.store.compareAndSet<string>(
-      SETUP_TOKEN_KEY,
-      current,
-      sha256(token).toString('hex'),
-    );
-    if (!stored) return false;
-    // A sign-up that counted no organisation may get here after another has created it and removed its token: a new
-    // token must not be left behind, to work if that organisation is ever deleted. If that cannot be told, the token is
-    // logged: a stored token that nobody was shown would leave a new install with no way to sign up.
-    if (await this.hasOrganisation().catch(() => false)) {
-      await this.store.delete(SETUP_TOKEN_KEY);
-      return false;
+  private derive(seed: string): string {
+    const secretKey = ringSecret(SECRET_KEY_ENV, this.env);
+    if (secretKey === '') {
+      throw new Error(`${SECRET_KEY_ENV} is needed to make the setup token`);
     }
-    this.logger.warn(
-      `Setup token for creating the first organisation (shown only once): ${token}`,
+    return createHmac('sha256', secretKey)
+      .update(`pipeshub/setup-token/v1:${seed}`)
+      .digest('hex')
+      .slice(0, 32);
+  }
+
+  private show(seed: string): void {
+    this.print(
+      `Setup token for creating the first organisation: ${this.derive(seed)}`,
     );
-    return true;
+  }
+
+  /**
+   * The stored seed, made first if there is none. `created` is true when this call made it; `seed` is null when an
+   * organisation turns out to exist already.
+   */
+  private async seed(): Promise<{ seed: string | null; created: boolean }> {
+    const current = await this.store.get<string>(SETUP_TOKEN_KEY);
+    if (isSeed(current)) return { seed: current, created: false };
+    const fresh = randomBytes(16).toString('hex');
+    let failure: unknown;
+    try {
+      // Compare-and-set, so replicas starting together keep one seed.
+      // secret-writes: not a configuration key (the setup token's random seed, plain text by the key registry)
+      await this.store.compareAndSet<string>(SETUP_TOKEN_KEY, current, fresh);
+    } catch (error) {
+      // The write may have been kept all the same (the notice after it can fail): the read below tells.
+      failure = error;
+    }
+    const stored = await this.store.get<string>(SETUP_TOKEN_KEY);
+    if (!isSeed(stored)) {
+      // The write's own error when there was one, so an outage stays an outage to the caller.
+      if (failure instanceof Error) throw failure;
+      throw new Error('The setup token could not be stored');
+    }
+    const created = stored === fresh;
+    // A sign-up that counted no organisation may get here after another has created it and removed its seed: a new one
+    // must not be left behind, to work if that organisation is ever deleted. If that cannot be told, the seed is kept.
+    if (created && (await this.hasOrganisation().catch(() => false))) {
+      await this.store.delete(SETUP_TOKEN_KEY);
+      return { seed: null, created };
+    }
+    return { seed: stored, created };
   }
 
   private async expectedHash(): Promise<Buffer | null> {
@@ -100,10 +140,11 @@ export class SetupTokenService {
     if (preset !== '') {
       return preset.length < MIN_SETUP_TOKEN_LENGTH ? null : sha256(preset);
     }
-    // An install whose token was never generated (or was retired before its organisation was deleted) gets one now.
-    await this.generateOnce();
-    const stored = await this.store.get<string>(SETUP_TOKEN_KEY);
-    return isStoredHash(stored) ? Buffer.from(stored, 'hex') : null;
+    // An install whose seed was never made (or was retired before its organisation was deleted) gets one now.
+    const { seed, created } = await this.seed();
+    if (seed === null) return null;
+    if (created) this.show(seed);
+    return sha256(this.derive(seed));
   }
 
   /** Throws unless `presented` is the setup token. */
@@ -128,6 +169,8 @@ export class SetupTokenService {
 
   /** Forgets a generated token once the organisation exists, so it can never be used again. */
   async retire(): Promise<void> {
+    const kept = await this.store.get<string>(SETUP_TOKEN_KEY);
+    if (kept === null) return;
     await this.store.delete(SETUP_TOKEN_KEY);
   }
 }

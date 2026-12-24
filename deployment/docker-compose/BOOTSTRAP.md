@@ -18,7 +18,7 @@ The script writes the token to `--token-file` (mode `0600`) and never prints it.
 | Step | Method | Path | Notes |
 | --- | --- | --- | --- |
 | Empty check | `GET` | `/api/v1/org/exists` | Public. `{exists:true}` means an org already exists, not that search works. The script **exits** if true. |
-| First org | `POST` | `/api/v1/org` | Unauthenticated. Requires `accountType` and `setupToken`, the one-time token only whoever runs the server can read: the installer prints it and saves it as `PIPESHUB_SETUP_TOKEN` in `.env`; otherwise the app logged it once. |
+| First org | `POST` | `/api/v1/org` | Unauthenticated. Requires `accountType` and `setupToken`, the one-time token only whoever runs the server can read: the installer prints it and saves it as `PIPESHUB_SETUP_TOKEN` in `.env`; otherwise the app logs it at every start until the organisation exists. |
 | Login | `POST` | `/api/v1/userAccount/initAuth` | `x-session-token` is a **response header**. |
 | | `POST` | `/api/v1/userAccount/authenticate` | Needs that header. Body: `method` + `credentials`. Turnstile if `TURNSTILE_SECRET_KEY` is set. |
 | LLM | `POST` | `/api/v1/configurationManager/ai-models/providers` | Session JWT + admin. Provider-shaped `configuration`. |

@@ -62,8 +62,9 @@ helm upgrade --install pipeshub-ai ./deployment/helm/pipeshub-ai \
   --set "mongodb.auth.databases[0]=pipeshub"
 ```
 
-Creating the first account asks for a one-time setup token, so nobody else can claim the new install. The chart's
-NOTES show how to read it:
+Creating the first account asks for a one-time setup token, so nobody else can claim the new install. Releases up to
+1.3.0 do not ask: until an account exists, anyone who reaches the app can create it. The chart's NOTES show how to read
+the token:
 
 ```bash
 kubectl get secret pipeshub-ai-secrets --namespace pipeshub-local -o jsonpath='{.data.setup-token}' | base64 -d
@@ -71,8 +72,8 @@ kubectl get secret pipeshub-ai-secrets --namespace pipeshub-local -o jsonpath='{
 
 Set it yourself with `setupToken` (16 characters or more). Otherwise it is derived from `secretKey`, so `helm template`
 and GitOps renders agree. Pods read it when they start: after changing only `setupToken`, restart them
-(`kubectl rollout restart deployment/pipeshub-ai`). With existing or external secrets, add `setup-token` to the app
-secret, or read the one the app logs once (any one of the app pods has it):
+(`kubectl rollout restart deployment/pipeshub-ai -n pipeshub-local`). With existing or external secrets, add `setup-token` to the app
+secret, or read the one the app logs at every start until the first account exists (every app pod logs the same one):
 
 ```bash
 kubectl logs --namespace <namespace> -l app.kubernetes.io/instance=<release>,app.kubernetes.io/component=main \

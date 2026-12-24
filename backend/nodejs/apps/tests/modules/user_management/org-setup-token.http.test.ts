@@ -2,6 +2,7 @@ import 'reflect-metadata';
 import http, { Server } from 'node:http';
 import { AddressInfo } from 'node:net';
 import { expect } from 'chai';
+import sinon from 'sinon';
 import express from 'express';
 import { Container } from 'inversify';
 import { OrgController } from '../../../src/modules/user_management/controller/org.controller';
@@ -31,6 +32,7 @@ describe('POST /api/v1/org with the setup token', () => {
   let orgs: Array<Record<string, unknown>>;
   let logged: string[];
   let responses: string[];
+  let setupTokens: SetupTokenService;
 
   const token = () => logged.join('\n').match(/\b[0-9a-f]{32}\b/)?.[0] ?? '';
 
@@ -42,7 +44,7 @@ describe('POST /api/v1/org with the setup token', () => {
         { method, headers: { 'content-type': 'application/json' } },
         (res) => {
           let text = '';
-          res.on('data', (chunk) => (text += chunk));
+          res.on('data', (chunk: Buffer) => (text += chunk.toString()));
           res.on('end', () => {
             responses.push(text + JSON.stringify(res.headers));
             resolve({ status: res.statusCode ?? 0, body: text ? JSON.parse(text) : null });
@@ -78,7 +80,7 @@ describe('POST /api/v1/org with the setup token', () => {
 
     const kv = new InMemoryKeyValueStore<string>();
     const logger = Logger.getInstance({ service: 'setup-token-test' });
-    const setupTokens = new SetupTokenService(
+    setupTokens = new SetupTokenService(
       {
         get: (key: string) => kv.getKey(key) as never,
         compareAndSet: (key: string, a: any, b: any) => kv.compareAndSet(key, a, b),
@@ -86,7 +88,8 @@ describe('POST /api/v1/org with the setup token', () => {
       },
       { warn: (m: string) => logged.push(m), error: (m: string) => logged.push(m) } as never,
       async () => orgs.length > 0,
-      {},
+      { SECRET_KEY: 'http-test-secret-key-0123456789abcdef' },
+      (line: string) => void logged.push(line),
     );
     const container = new Container();
     container.bind('Logger').toConstantValue(logger);
@@ -170,6 +173,17 @@ describe('POST /api/v1/org with the setup token', () => {
 
     expect(results.filter((r) => r.status === 200)).to.have.length(1);
     expect(orgs).to.have.length(1);
+  });
+
+  it('answers, with the audit written, while the used token is still being removed', async () => {
+    setupTokens.retire = () => new Promise<void>(() => undefined);
+    const audited = sinon.spy(Logger.prototype, 'info');
+
+    const res = await create({ setupToken: token() });
+
+    expect(res.status).to.equal(200);
+    expect(JSON.stringify(audited.args)).to.include('org.create');
+    audited.restore();
   });
 
   it('rate limits guesses', async () => {
