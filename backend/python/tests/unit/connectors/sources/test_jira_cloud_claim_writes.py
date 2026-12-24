@@ -309,7 +309,9 @@ async def test_a_stored_issue_rewritten_by_a_close_keeps_the_version_its_claims_
     from app.ee.permission_sync.jira_issue_security import close_stored_issue
 
     built = _ticket("t1", {"k": 1}, updated=42, stored=5)
-    stored = TicketRecord.from_arango_record(built.to_arango_record(), built.to_arango_base_record())
+    # as stored: the claim writer wrote the map after the upsert that recorded sourceVersion 42
+    doc = {**built.to_arango_base_record(), "sourceAttributes": json.dumps({"k": 1})}
+    stored = TicketRecord.from_arango_record(built.to_arango_record(), doc)
     assert stored.source_version == 42
     processor = AsyncMock()
     await close_stored_issue(processor, stored)
