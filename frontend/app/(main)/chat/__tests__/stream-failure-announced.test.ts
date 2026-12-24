@@ -18,6 +18,7 @@ const { useAuthStore } = await import('@/lib/store/auth-store');
 const { useChatStore } = await import('../store');
 const { streamMessageForSlot, streamRegenerateForSlot, cancelStreamForSlot } = await import('../streaming');
 const { fakeApi } = await import('@/lib/api/__tests__/fake-api');
+const { CHAT_STREAM_ERROR_MESSAGES } = await import('@/lib/api/stream-errors');
 const { onStreamFailure } = await import('@/lib/api/stream-failures');
 const { useToastStore } = await import('@/lib/store/toast-store');
 
@@ -109,20 +110,106 @@ it('Stop is not announced', async () => {
   expect(heard).not.toHaveBeenCalled();
 });
 
-it('a regenerate is announced only when no toast says it failed', async () => {
-  const slotId = openChat('conv-1');
-  useChatStore.getState().updateSlot(slotId, {
-    messages: [
-      { role: 'user', id: 'u1', content: [{ type: 'text', text: Q }] },
-      { role: 'assistant', id: 'a1', content: [{ type: 'text', text: 'Old' }], metadata: { custom: { messageId: 'a1' } } },
-    ],
-  });
-  fetchMock.mockResolvedValueOnce(jsonResponse(500, {}));
-  await streamRegenerateForSlot(slotId, 'a1');
-  expect(heard).toHaveBeenCalledTimes(1);
+describe('a regenerate that fails', () => {
+  // Named, so the models are not fetched first.
+  const MODEL = { modelKey: 'm1', modelName: 'gpt-5', modelFriendlyName: 'GPT-5' };
+  const answered = () => {
+    const slotId = openChat('conv-1');
+    useChatStore.getState().updateSlot(slotId, {
+      messages: [
+        { role: 'user', id: 'u1', content: [{ type: 'text', text: Q }] },
+        { role: 'assistant', id: 'a1', content: [{ type: 'text', text: 'Old' }], metadata: { custom: { messageId: 'a1' } } },
+      ],
+    });
+    return slotId;
+  };
+  const slot = (id: string) => useChatStore.getState().slots[id];
+  const saidUnderOldAnswer = (id: string, text: string) => {
+    expect(slot(id)).toMatchObject({ isStreaming: false, regenerateFailure: { messageId: 'a1', text } });
+    expect(slot(id).messages.map((m) => (m.content as { text: string }[])[0].text)).toEqual([Q, 'Old']);
+    expect(useToastStore.getState().toasts).toEqual([]);
+    expect(heard).toHaveBeenCalledTimes(1);
+  };
 
-  fetchMock.mockResolvedValueOnce(jsonResponse(403, { error: { code: 'FORBIDDEN', message: 'You can no longer ask in this chat.' } }));
-  await streamRegenerateForSlot(slotId, 'a1');
-  expect(useToastStore.getState().toasts.map((t) => t.title)).toContain('You can no longer ask in this chat.');
-  expect(heard).toHaveBeenCalledTimes(1);
+  it.each([
+    ['a server error', async () => jsonResponse(500, {}), CHAT_STREAM_ERROR_MESSAGES.unavailable],
+    ['an ended session', async () => jsonResponse(401, {}), CHAT_STREAM_ERROR_MESSAGES.sessionExpired],
+    [
+      'the run failing midway',
+      async () => sseResponse([frame('RUN_STARTED'), frame('TEXT_MESSAGE_START'), frame('RUN_ERROR', { message: 'The model is overloaded.' })]),
+      'The model is overloaded.',
+    ],
+  ])('says so under the old answer, once: %s', async (_what, reply, text) => {
+    fetchMock.mockImplementation(reply);
+    const slotId = answered();
+    await streamRegenerateForSlot(slotId, 'a1', MODEL);
+    saidUnderOldAnswer(slotId, text);
+  });
+
+  it('says so with no connection, once the server is given up on', async () => {
+    fakeApi({ 'GET /api/v1/conversations/conv-1/': () => ({ status: 404, data: { message: 'Not found' } }) });
+    fetchMock.mockRejectedValue(new TypeError('Failed to fetch'));
+    const slotId = answered();
+    const done = streamRegenerateForSlot(slotId, 'a1', MODEL);
+    await vi.advanceTimersByTimeAsync(120_000);
+    await done;
+    saidUnderOldAnswer(slotId, CHAT_STREAM_ERROR_MESSAGES.offline);
+  });
+
+  it('Try again runs the same regenerate and takes the message away', async () => {
+    const slotId = answered();
+    fetchMock.mockResolvedValueOnce(jsonResponse(500, {}));
+    const filters = { apps: ['drive'], kb: [] };
+    await streamRegenerateForSlot(slotId, 'a1', MODEL, filters);
+    fetchMock.mockImplementationOnce(async (_url, init) => sseResponse({ chunks: [frame('TEXT_MESSAGE_START')], hang: true, signal: init?.signal }));
+    slot(slotId).regenerateFailure!.retry();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(slot(slotId)).toMatchObject({ isStreaming: true, regenerateMessageId: 'a1', regenerateFailure: null });
+    expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body)).filters).toEqual(filters);
+    slot(slotId).abortController?.abort();
+  });
+
+  it('Stop says nothing', async () => {
+    fakeApi({
+      'POST /api/v1/conversations/conv-1/cancel': (config) => {
+        throw new AxiosError('Network Error', 'ERR_NETWORK', config);
+      },
+    });
+    fetchMock.mockImplementationOnce(async (_url, init) => sseResponse({ chunks: [frame('TEXT_MESSAGE_START')], hang: true, signal: init?.signal }));
+    const slotId = answered();
+    const done = streamRegenerateForSlot(slotId, 'a1', MODEL);
+    await vi.advanceTimersByTimeAsync(100);
+    cancelStreamForSlot(slotId);
+    await vi.advanceTimersByTimeAsync(120_000);
+    await done;
+    expect(slot(slotId).isStreaming).toBe(false);
+    expect(slot(slotId).regenerateFailure ?? null).toBeNull();
+    expect(heard).not.toHaveBeenCalled();
+  });
+
+  it('is forgotten when the chat is left, but kept for a chat it failed in meanwhile', async () => {
+    const slotId = answered();
+    fetchMock.mockImplementation(async () => jsonResponse(500, {}));
+    await streamRegenerateForSlot(slotId, 'a1', MODEL);
+    const other = useChatStore.getState().createSlot('conv-2');
+    useChatStore.getState().setActiveSlot(slotId);
+    expect(slot(slotId).regenerateFailure).toBeTruthy();
+    useChatStore.getState().setActiveSlot(other);
+    expect(slot(slotId).regenerateFailure).toBeNull();
+
+    await streamRegenerateForSlot(slotId, 'a1', MODEL);
+    useChatStore.getState().setActiveSlot(slotId);
+    expect(slot(slotId).regenerateFailure).toBeTruthy();
+    useChatStore.getState().clearActiveSlot();
+    expect(slot(slotId).regenerateFailure).toBeNull();
+  });
+
+  it('with an edited question says so in a toast, which is not announced as well', async () => {
+    const slotId = answered();
+    fetchMock.mockResolvedValueOnce(jsonResponse(403, { error: { code: 'FORBIDDEN', message: 'You can no longer ask in this chat.' } }));
+    await streamRegenerateForSlot(slotId, 'a1', MODEL, undefined, { query: 'Q4?' });
+    expect(useToastStore.getState().toasts.map((t) => t.title)).toEqual(['You can no longer ask in this chat.']);
+    expect(slot(slotId).regenerateFailure ?? null).toBeNull();
+    expect(heard).not.toHaveBeenCalled();
+  });
 });

@@ -313,3 +313,45 @@ describe('ChatResponse for a failed reply', () => {
     expect(screen.getByText('Here is the answer.')).toBeTruthy();
   });
 });
+
+describe('a regenerate that failed', () => {
+  const show = (failure: Record<string, unknown>, props: Record<string, unknown> = {}) => {
+    useChatStore.setState({ slots: {}, activeSlotId: null });
+    const slotId = useChatStore.getState().createSlot('c-regen');
+    const retry = vi.fn();
+    useChatStore.getState().updateSlot(slotId, { regenerateFailure: { messageId: 'a1', text: 'It could not be answered.', retry, ...failure } });
+    useChatStore.setState({ activeSlotId: slotId });
+    renderInTheme(<ChatResponse question="Q" answer="The old answer." messageId="a1" isLastMessage {...props} />);
+    return retry;
+  };
+
+  it('is said under the old answer, with Try again', () => {
+    const retry = show({});
+    expect(screen.getByText('The old answer.')).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toContain('It could not be answered.');
+    fireEvent.click(screen.getByTestId('answer-failed-retry'));
+    expect(retry).toHaveBeenCalledTimes(1);
+  });
+
+  it('is not said under another answer', () => {
+    show({ messageId: 'a0' });
+    expect(screen.queryByTestId('answer-failed')).toBeNull();
+  });
+
+  it('shows one failure when the old answer was itself a failed one', () => {
+    const retry = show({}, { failed: true, answer: 'The first failure.', onRetry: vi.fn() });
+    expect(screen.getAllByTestId('answer-failed')).toHaveLength(1);
+    expect(screen.getByText('It could not be answered.')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('answer-failed-retry'));
+    expect(retry).toHaveBeenCalledTimes(1);
+  });
+
+  describe('for a reason only an admin can lift', () => {
+    withTestAdminRefusals();
+    it('offers no Try again', () => {
+      show({ text: NOT_ALLOWED_TEXT, streamError: { code: NOT_ALLOWED, source: 'run' } });
+      expect(screen.getByText(NOT_ALLOWED_TEXT)).toBeTruthy();
+      expect(screen.queryByTestId('answer-failed-retry')).toBeNull();
+    });
+  });
+});
