@@ -1952,6 +1952,7 @@
         "backend/python/tests/unit/harness_core/skills/**",
         "backend/python/tests/unit/harness/skills/**",
         "backend/python/tests/unit/harness/assembly/test_durable_skill_learning.py",
+        "backend/python/tests/unit/agents/agent_loop/skills/test_run_skill_trust.py",
         "backend/python/tests/unit/agents/agent_loop/skills/test_skill_visibility.py",
         "backend/python/tests/unit/agents/agent_loop/skills/test_qafix4_pptx_skill.py",
         "backend/python/tests/unit/api/routes/test_skill_candidate_approval.py",

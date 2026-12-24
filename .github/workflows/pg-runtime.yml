@@ -170,6 +170,9 @@ on:
       - 'backend/python/tests/integration/graph_db/test_code_graph_real_backends.py'
       - 'backend/python/tests/integration/graph_db/test_accessible_containers_real_backends.py'
       - 'backend/python/tests/integration/graph_db/test_stage_states_it.py'
+      # postgres/test_drupal_wiki_access.py drives the connector through drupal_wiki_world.py.
+      - 'backend/python/tests/integration/graph_db/drupal_wiki_world.py'
+      - 'backend/python/app/connectors/sources/drupal_wiki/**'
       - 'backend/python/tests/integration/graph_db/fresh_org_support.py'
       - 'backend/python/tests/integration/graph_db/sync_point_contract.py'
       # What a code edge build reads of its repository (postgres/test_repository_reads.py).
@@ -531,8 +534,9 @@ jobs:
           if-no-files-found: warn
 
   # Infrastructure faults while every component is under load (tests/integration/pg_fault): the server restarted (fast and
-  # immediate), the pooler restarted, every service role's sessions terminated, the server away for 60 s. It restarts its own
-  # throwaway cluster, so it runs in a job of its own. The `chaos` cases of tests/integration/pg_runtime (a consumer killed
+  # immediate), the pooler restarted, every service role's sessions terminated, the server away for 60 s; and the path to the server or
+  # the pooler reset, down, silent, slow or dropped while a pooled connection sat idle (test_connection_loss.py, a Toxiproxy
+  # container). It restarts its own throwaway cluster, so it runs in a job of its own. The `chaos` cases of tests/integration/pg_runtime (a consumer killed
   # mid-message, a LISTEN connection gone silent or terminated) run here too.
   faults:
     if: >-

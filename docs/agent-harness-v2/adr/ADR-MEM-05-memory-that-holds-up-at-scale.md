@@ -5,7 +5,7 @@
 - Evidence: a code map of memory on main and a three-track review (vendors with Anthropic first; open-source systems
   read to the code, with benchmark evidence; safety, privacy and governance), December 2026, extending the
   2026-11-28 review ADR-MEM-03 used. A second pass on 2026-12-13 re-checked every decision here against the newer
-  independent benchmarks and the enterprise products. Sources are listed at the end of Decision. Vendor-produced numbers are
+  independent benchmarks and the enterprise products. Sources are listed at the end. Vendor-produced numbers are
   marked [V]; work not peer reviewed is marked as a preprint.
 
 ## Context
@@ -143,6 +143,87 @@ What the review found, and what it changes:
      their logs.
    - This is early guidance, not binding. Retention and expiry stay admin controls (EE). A per-person size bound,
      self-service export and complete erasure are OSS concerns.
+
+### Sources
+
+Vendors (Anthropic first):
+
+- Anthropic, "Components of agent memory" (2026-11-06): https://www.anthropic.com/engineering/components-of-agent-memory
+- Anthropic, "Effective context engineering for AI agents": https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents
+- Claude Managed Agents memory and Dreams: https://platform.claude.com/docs/en/managed-agents/memory,
+  https://platform.claude.com/docs/en/managed-agents/dreams, https://claude.com/blog/claude-managed-agents-memory
+- Claude API memory tool and context editing: https://platform.claude.com/docs/en/agents-and-tools/tool-use/memory-tool,
+  https://platform.claude.com/docs/en/build-with-claude/context-editing
+- Claude Code memory: https://code.claude.com/docs/en/memory
+- Claude apps memory: https://support.claude.com/en/articles/11817273-use-claude-s-chat-search-and-memory-to-build-on-previous-context,
+  https://claude.com/resources/articles/claudes-memory-works-everywhere-and-you-decide-whats-in-it
+- OpenAI memory FAQ (consumer and business): https://help.openai.com/en/articles/8590148-memory-faq,
+  https://help.openai.com/en/articles/9295112-memory-faq-business-version
+- Gemini memory: https://support.google.com/gemini/answer/16598469?hl=en-GB
+- Microsoft 365 Copilot memory: https://learn.microsoft.com/en-us/microsoft-365/copilot/copilot-personalization-memory
+- Copilot Studio memory and agent accounts: https://learn.microsoft.com/en-us/microsoft-copilot-studio/agents-experience/memory-overview,
+  https://learn.microsoft.com/en-us/microsoft-copilot-studio/agents-experience/authoring-agent-account
+- Glean memory: https://www.glean.com/blog/memory-enterprise-context
+- Azure AI Foundry memory: https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/what-is-memory
+- mem0 ADD-only migration: https://docs.mem0.ai/migration/oss-v2-to-v3
+
+Open-source systems (code read at each default branch on 2026-12-05, pinned to that commit):
+
+- mem0: https://github.com/mem0ai/mem0/blob/cae3d8cda89437863e047a311688d7f44cceef60/mem0/memory/main.py, https://github.com/mem0ai/mem0/blob/cae3d8cda89437863e047a311688d7f44cceef60/mem0/configs/prompts.py,
+  https://github.com/mem0ai/mem0/blob/cae3d8cda89437863e047a311688d7f44cceef60/docs/platform/features/dream.mdx
+- Graphiti: https://github.com/getzep/graphiti/blob/736cc2a1bf96a375242c94d2642b5ecb1b1fe1e2/graphiti_core/utils/maintenance/edge_operations.py,
+  https://github.com/getzep/graphiti/blob/736cc2a1bf96a375242c94d2642b5ecb1b1fe1e2/graphiti_core/search/search_config_recipes.py
+- Letta: https://github.com/letta-ai/letta-code/blob/c7f065b237287e512f73af58b0409f697ee2af37/src/agent/subagents/builtin/reflection-v2.md
+- Hindsight: https://github.com/vectorize-io/hindsight/blob/42f863cd55fad35c5cc4dbeeaad2cdf2197a3a24/README.md
+
+Benchmarks and retrieval:
+
+- MemoryAgentBench (ICLR 2026): https://arxiv.org/html/2507.05257v3
+- "Does Memory Need Graphs?" (ACL 2026): https://arxiv.org/html/2601.01280v2
+- Independent comparison of RAG against 12 memory systems (Oct 2026): https://arxiv.org/html/2610.30755
+- Redis same-harness rerun [V] (Sept 2026): https://redis.io/resources/agent-memory-benchmark-report/
+- LongMemEval (ICLR 2025): https://arxiv.org/html/2410.10813v2
+- StaleBench (preprint, Nov 2026): https://arxiv.org/abs/2611.19752; MemShift (preprint, Nov 2026):
+  https://arxiv.org/abs/2611.02338
+- Chroma, context rot: https://www.trychroma.com/research/context-rot
+
+Safety, privacy and sycophancy:
+
+- Sleeper memory poisoning (May 2026): https://arxiv.org/html/2605.15338
+- Microsoft, AI recommendation poisoning (Feb 2026): https://www.microsoft.com/security/blog/2026/02/10/ai-recommendation-poisoning/
+- MINJA: https://arxiv.org/abs/2503.03704; MPBench (preprint): https://arxiv.org/abs/2606.04329
+- GhostWriter: https://arxiv.org/abs/2607.06595; Bad Memory: https://arxiv.org/abs/2607.14611
+- MemLeak (Workday, Oct 2026): https://arxiv.org/html/2610.04195; lineage gating (preprint): https://arxiv.org/abs/2610.07258
+- Audience-Bound Persistent Memory (preprint, Dec 2026): https://arxiv.org/html/2609.36373
+- OWASP ASI06 memory and context poisoning: https://genai.owasp.org/agentic-applications-2026/asi06-memory-context-poisoning/
+- OWASP LLM09:2026 vector and embedding weaknesses: https://genai.owasp.org/llm2026/llm092026-vector-and-embedding-weaknesses/
+- Memory and sycophancy (all preprints): https://arxiv.org/html/2509.12517v3 (CHI '26),
+  https://arxiv.org/abs/2606.10949, https://arxiv.org/html/2603.00024v1; PersistBench: https://arxiv.org/html/2602.01146
+- ChatGPT memory in GDPR exports: https://arxiv.org/abs/2602.01450v2
+- AEPD agentic AI guide: https://www.aepd.es/en/guides/agentic-artificial-intelligence.pdf; CNIL note (summary):
+  https://www.insideprivacy.com/artificial-intelligence/french-cnil-publishes-note-on-agentic-ai-and-data-protection/
+- ReasoningBank: https://research.google/blog/reasoningbank-enabling-agents-to-learn-from-experience/
+
+Where the evidence is weak:
+
+- No vendor publishes extraction precision.
+- No system publishes a false-supersession rate.
+- No independent study compares BM25, dense and hybrid retrieval on one benchmark. MemoryAgentBench compares BM25
+  with dense retrievers but not hybrid, and third-party BM25 numbers on LongMemEval conflict.
+- Every benchmark above is single-user dialog; none covers enterprise multi-user memory.
+- MemLeak is small and synthetic. Serve-time re-checks, lineage gating and MINJA's shared-memory results are
+  preprints or research agents; no vendor documents revocation, and there is no revocation-latency benchmark.
+- MEME cascade scores swing with the reader model: 1.83 to 82.32 on the same oracle evidence.
+- The sycophancy effects are preprints, differ across paper versions and by model, and one study finds no systematic
+  effect on factual questions.
+- The Redis rerun is vendor-run. StaleBench's per-system tables were not read.
+- No content-free production signal separates a paraphrase miss from a fact never stored; D8's production half
+  rests on people labelling a random sample of their own lookups, its one-in-five bar is a judgement, and with 50
+  labels its interval is wide (10 misses in 50 is 10–34% at 95%).
+- D6's endorsement rule has no published false-positive rate; D1 measures ours. No fixed rule catches every phrasing
+  of an endorsement, so it is a floor.
+- The AEPD and CNIL documents were read through summaries, and Microsoft's own pages disagree on whether Purview
+  retention covers Copilot memory.
 
 ## Decision
 
@@ -686,112 +767,6 @@ nothing there.
 - Edition: everything above is personal memory and stays OSS. Admin controls and the features customers pay for
   (Rollout) are EE.
 
-### Sources
-
-Vendors (Anthropic first):
-
-- Anthropic, "Components of agent memory" (2026-11-06): https://www.anthropic.com/engineering/components-of-agent-memory
-- Anthropic, "Effective context engineering for AI agents": https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents
-- Claude Managed Agents memory and Dreams: https://platform.claude.com/docs/en/managed-agents/memory,
-  https://platform.claude.com/docs/en/managed-agents/dreams, https://claude.com/blog/claude-managed-agents-memory
-- Claude API memory tool and context editing: https://platform.claude.com/docs/en/agents-and-tools/tool-use/memory-tool,
-  https://platform.claude.com/docs/en/build-with-claude/context-editing
-- Claude Code memory: https://code.claude.com/docs/en/memory
-- Claude apps memory: https://support.claude.com/en/articles/11817273-use-claude-s-chat-search-and-memory-to-build-on-previous-context,
-  https://claude.com/resources/articles/claudes-memory-works-everywhere-and-you-decide-whats-in-it
-- OpenAI memory FAQ (consumer and business): https://help.openai.com/en/articles/8590148-memory-faq,
-  https://help.openai.com/en/articles/9295112-memory-faq-business-version
-- Gemini memory: https://support.google.com/gemini/answer/16598469?hl=en-GB
-- Microsoft 365 Copilot memory: https://learn.microsoft.com/en-us/microsoft-365/copilot/copilot-personalization-memory
-- Copilot Studio memory and agent accounts: https://learn.microsoft.com/en-us/microsoft-copilot-studio/agents-experience/memory-overview,
-  https://learn.microsoft.com/en-us/microsoft-copilot-studio/agents-experience/authoring-agent-account
-- Glean memory: https://www.glean.com/blog/memory-enterprise-context
-- Azure AI Foundry memory: https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/what-is-memory
-- mem0 ADD-only migration: https://docs.mem0.ai/migration/oss-v2-to-v3
-
-Open-source systems (code read at each default branch on 2026-12-05, pinned to that commit):
-
-- mem0: https://github.com/mem0ai/mem0/blob/cae3d8cda89437863e047a311688d7f44cceef60/mem0/memory/main.py, https://github.com/mem0ai/mem0/blob/cae3d8cda89437863e047a311688d7f44cceef60/mem0/configs/prompts.py,
-  https://github.com/mem0ai/mem0/blob/cae3d8cda89437863e047a311688d7f44cceef60/docs/platform/features/dream.mdx
-- Graphiti: https://github.com/getzep/graphiti/blob/736cc2a1bf96a375242c94d2642b5ecb1b1fe1e2/graphiti_core/utils/maintenance/edge_operations.py,
-  https://github.com/getzep/graphiti/blob/736cc2a1bf96a375242c94d2642b5ecb1b1fe1e2/graphiti_core/search/search_config_recipes.py
-- Letta: https://github.com/letta-ai/letta-code/blob/c7f065b237287e512f73af58b0409f697ee2af37/src/agent/subagents/builtin/reflection-v2.md
-- Hindsight: https://github.com/vectorize-io/hindsight/blob/42f863cd55fad35c5cc4dbeeaad2cdf2197a3a24/README.md
-
-Benchmarks and retrieval:
-
-- MemoryAgentBench (ICLR 2026): https://arxiv.org/html/2507.05257v3
-- "Does Memory Need Graphs?" (ACL 2026): https://arxiv.org/html/2601.01280v2
-- Independent comparison of RAG against 12 memory systems (Oct 2026): https://arxiv.org/html/2610.30755
-- Redis same-harness rerun [V] (Sept 2026): https://redis.io/resources/agent-memory-benchmark-report/
-- LongMemEval (ICLR 2025): https://arxiv.org/html/2410.10813v2
-- StaleBench (preprint, Nov 2026): https://arxiv.org/abs/2611.19752; MemShift (preprint, Nov 2026):
-  https://arxiv.org/abs/2611.02338
-- Chroma, context rot: https://www.trychroma.com/research/context-rot
-
-Safety, privacy and sycophancy:
-
-- Sleeper memory poisoning (May 2026): https://arxiv.org/html/2605.15338
-- Microsoft, AI recommendation poisoning (Feb 2026): https://www.microsoft.com/security/blog/2026/02/10/ai-recommendation-poisoning/
-- MINJA: https://arxiv.org/abs/2503.03704; MPBench (preprint): https://arxiv.org/abs/2606.04329
-- GhostWriter: https://arxiv.org/abs/2607.06595; Bad Memory: https://arxiv.org/abs/2607.14611
-- MemLeak (Workday, Oct 2026): https://arxiv.org/html/2610.04195; lineage gating (preprint): https://arxiv.org/abs/2610.07258
-- Audience-Bound Persistent Memory (preprint, Dec 2026): https://arxiv.org/html/2609.36373
-- OWASP ASI06 memory and context poisoning: https://genai.owasp.org/agentic-applications-2026/asi06-memory-context-poisoning/
-- OWASP LLM09:2026 vector and embedding weaknesses: https://genai.owasp.org/llm2026/llm092026-vector-and-embedding-weaknesses/
-- Memory and sycophancy (all preprints): https://arxiv.org/html/2509.12517v3 (CHI '26),
-  https://arxiv.org/abs/2606.10949, https://arxiv.org/html/2603.00024v1; PersistBench: https://arxiv.org/html/2602.01146
-- ChatGPT memory in GDPR exports: https://arxiv.org/abs/2602.01450v2
-- AEPD agentic AI guide: https://www.aepd.es/en/guides/agentic-artificial-intelligence.pdf; CNIL note (summary):
-  https://www.insideprivacy.com/artificial-intelligence/french-cnil-publishes-note-on-agentic-ai-and-data-protection/
-- ReasoningBank: https://research.google/blog/reasoningbank-enabling-agents-to-learn-from-experience/
-
-Where the evidence is weak:
-
-- No vendor publishes extraction precision.
-- No system publishes a false-supersession rate.
-- No independent study compares BM25, dense and hybrid retrieval on one benchmark. MemoryAgentBench compares BM25
-  with dense retrievers but not hybrid, and third-party BM25 numbers on LongMemEval conflict.
-- Every benchmark above is single-user dialog; none covers enterprise multi-user memory.
-- MemLeak is small and synthetic. Serve-time re-checks, lineage gating and MINJA's shared-memory results are
-  preprints or research agents; no vendor documents revocation, and there is no revocation-latency benchmark.
-- MEME cascade scores swing with the reader model: 1.83 to 82.32 on the same oracle evidence.
-- The sycophancy effects are preprints, differ across paper versions and by model, and one study finds no systematic
-  effect on factual questions.
-- The Redis rerun is vendor-run. StaleBench's per-system tables were not read.
-- No content-free production signal separates a paraphrase miss from a fact never stored; D8's production half
-  rests on people labelling a random sample of their own lookups, its one-in-five bar is a judgement, and with 50
-  labels its interval is wide (10 misses in 50 is 10–34% at 95%).
-- D6's endorsement rule has no published false-positive rate; D1 measures ours. No fixed rule catches every phrasing
-  of an endorsement, so it is a floor.
-- The AEPD and CNIL documents were read through summaries, and Microsoft's own pages disagree on whether Purview
-  retention covers Copilot memory.
-
-## As built
-Nothing is built.
-
-## Deviations
-None: nothing is built.
-
-## Owner amendments
-
-- 2026-12-05: the owner asked for the design ("go ahead and draft the next memory design.. do proper research").
-- 2026-12-06: the owner asked to trim the ADR to decisions and invariants; mechanisms move to the build PRs.
-- 2026-12-13: the owner decided, after the December memory research:
-  1. Memory stays harness-only for now: no classic-chat path; with the Labs flag off the product is as before.
-  2. Deleting a conversation: the person chooses which memories learned in it to keep, default forget (today's
-     behaviour). The prompt says why it asks and shows the memories learned there (D11). The owner first chose
-     default keep, then default forget once told that today's rule already erases them.
-  3. Expiry of unreviewed proposals is a retention policy and therefore EE only; OSS keeps them until the person
-     acts.
-  4. D1's gates and D8's trigger stand as recommended. The long-term design is built from first principles and its
-     complexity rolled out gradually: measure first, lexical search in the store before any embedding, embeddings
-     only if the pre-registered trigger trips (Rollout). D8's dense leg moves into the memory row; the embedding
-     model stays open.
-  - Rule: admin controls and features customers pay for (org enable or disable, review policy, retention and TTL,
-    audit, admin visibility and DSAR, shared org or team memory, metering) are EE only. OSS gets edition-neutral code
-    and inert seams.
-
 ### Amendments after design review r1 (2026-12-13)
 
 An independent design review read the ADR against the code on main and ran its own probes (ranking parity, the
@@ -879,6 +854,33 @@ A third review found no design blocker and four conditions for the build:
 The owner confirmed the delete-all, D8, restore and live-suite decisions, that a restatement settled just before a
 delete goes with the deleted fact, and the effective pass bars; the live suite's nightly schedule is set from a
 measured pilot cost.
+
+## As built
+
+Not built in full. The decisions land as separate build PRs, one slice at a time; this section records them as they merge.
+
+## Deviations
+
+None yet.
+
+## Owner amendments
+
+- 2026-12-05: the owner asked for the design ("go ahead and draft the next memory design.. do proper research").
+- 2026-12-06: the owner asked to trim the ADR to decisions and invariants; mechanisms move to the build PRs.
+- 2026-12-13: the owner decided, after the December memory research:
+  1. Memory stays harness-only for now: no classic-chat path; with the Labs flag off the product is as before.
+  2. Deleting a conversation: the person chooses which memories learned in it to keep, default forget (today's
+     behaviour). The prompt says why it asks and shows the memories learned there (D11). The owner first chose
+     default keep, then default forget once told that today's rule already erases them.
+  3. Expiry of unreviewed proposals is a retention policy and therefore EE only; OSS keeps them until the person
+     acts.
+  4. D1's gates and D8's trigger stand as recommended. The long-term design is built from first principles and its
+     complexity rolled out gradually: measure first, lexical search in the store before any embedding, embeddings
+     only if the pre-registered trigger trips (Rollout). D8's dense leg moves into the memory row; the embedding
+     model stays open.
+  - Rule: admin controls and features customers pay for (org enable or disable, review policy, retention and TTL,
+    audit, admin visibility and DSAR, shared org or team memory, metering) are EE only. OSS gets edition-neutral code
+    and inert seams.
 
 ## Status
 
