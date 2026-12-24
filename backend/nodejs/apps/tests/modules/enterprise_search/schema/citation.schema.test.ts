@@ -188,6 +188,13 @@ describe('enterprise_search/schema/citation.schema', () => {
         expect(saved.toObject().metadata).to.deep.include(fields)
       })
 
+      it('a chat citation saved as a document keeps none of its text, its text-fragment link included', async () => {
+        const saved = new Citation(doc({ ...base, ...fields, sourceKind: 'chat', webUrl: '/chat/c1#:~:text=the%20words' }))
+        await saved.validate()
+        const kept = saved.toObject().metadata
+        for (const k of ['quote', 'blockText', 'recordName', 'webUrl']) expect(kept, k).to.not.have.property(k)
+      })
+
       it('the document schema, the PostgreSQL shape and the published schema list the same metadata fields', () => {
         // eslint-disable-next-line @typescript-eslint/no-require-imports
         const { shapeCitationMetadata } = require('../../../../src/libs/repositories/conversation/stored-shapes')

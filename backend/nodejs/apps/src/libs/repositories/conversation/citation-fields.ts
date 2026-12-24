@@ -149,7 +149,7 @@ export const isChatCitation = (metadata: unknown): boolean =>
  * What a chat citation never holds in its metadata (its `content` is empty too). `webUrl` is a text-fragment link
  * (`#:~:text=` holds the words) on the answer path; a chat's message link is resolved for the viewer, not stored.
  */
-const CHAT_TEXT = ['quote', 'blockText', 'recordName', 'webUrl'];
+export const CHAT_TEXT = ['quote', 'blockText', 'recordName', 'webUrl'];
 
 export interface CleanedCitation {
   content: unknown;
