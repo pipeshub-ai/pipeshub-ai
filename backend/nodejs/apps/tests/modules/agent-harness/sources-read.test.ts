@@ -450,7 +450,7 @@ describe('sourcesRead: what a durable run read', () => {
       for (const [complete, recordIds] of [[true, [PRIVATE]], [false, []]] as const) {
         const transcript = await ending([recalled(complete)]);
         if (transcript.kind !== 'answer') throw new Error('expected an answer');
-        expect(transcript.completion.sourcesRead).to.deep.equal({ recordIds, complete, callsCounted: true, ...(complete && { told: recordIds }) });
+        expect(transcript.completion.sourcesRead).to.deep.equal({ recordIds, complete, callsCounted: true, ...(complete && { told: recordIds }), memories: true });
       }
     });
 
@@ -475,7 +475,7 @@ describe('sourcesRead: what a durable run read', () => {
 
       // Agent mode searches only by a call: with its searches off, or on and none called, its journal is the same.
       it('agent mode, searches off or on and unused, nothing picked: the memory is all it was given', async () => {
-        expect(await listOf(memory(PRIVATE))).to.deep.equal({ recordIds: [PRIVATE], complete: true, callsCounted: true, told: [PRIVATE] });
+        expect(await listOf(memory(PRIVATE))).to.deep.equal({ recordIds: [PRIVATE], complete: true, callsCounted: true, told: [PRIVATE], memories: true });
       });
 
       it('normal mode: the memory counts beside what the search before the model found', async () => {
@@ -484,6 +484,7 @@ describe('sourcesRead: what a durable run read', () => {
           complete: true,
           callsCounted: true,
           told: [PRIVATE],
+          memories: true,
         });
         expect(await listOf(searchedFirst)).to.deep.equal({ recordIds: ['rec-open'], complete: true, callsCounted: true });
       });
@@ -491,7 +492,7 @@ describe('sourcesRead: what a durable run read', () => {
       it('a memory without sources adds none, in either', async () => {
         expect((await listOf(memory()))?.recordIds ?? []).to.deep.equal([]);
         expect((await listOf(memory()))?.complete ?? true).to.equal(true);
-        expect(await listOf(searchedFirst, memory())).to.deep.equal({ recordIds: ['rec-open'], complete: true, callsCounted: true });
+        expect(await listOf(searchedFirst, memory())).to.deep.equal({ recordIds: ['rec-open'], complete: true, callsCounted: true, memories: true });
       });
     });
 
@@ -517,6 +518,20 @@ describe('sourcesRead: what a durable run read', () => {
       expect(queued({ attachments: [{ recordId: 'a' }] })).to.equal(true);
       expect(queued({ recordIds: ['a'] })).to.equal(true);
       expect(queued({ messageSeq: 2 })).to.equal(false);
+    });
+
+    it('says a memory reached a sub-agent too; stored and read back', async () => {
+      const search = workerEvent('x.pipeshub.citations.recorded', { records: { v1: { id: 'rec-open' } } }, { critical: false });
+      const looked = workerEvent(
+        'x.pipeshub.citations.recorded',
+        { callId: 'c1', skillLabels: [{ memory: 'm1', skill: 'memory/m1', label: { complete: true, sources: [] } }] },
+        { critical: false },
+      );
+      for (const [child, said] of [[looked, true], [search, undefined]] as const) {
+        const transcript = await ending([search], [child]);
+        if (transcript.kind !== 'answer') throw new Error('expected an answer');
+        expect(parseSourcesRead(transcript.completion.sourcesRead)?.memories).to.equal(said);
+      }
     });
 
     it('a run whose call recorded nothing, and whose label is not whole, carries none', async () => {

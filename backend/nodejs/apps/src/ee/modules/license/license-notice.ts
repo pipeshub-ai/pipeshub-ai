@@ -136,11 +136,11 @@ export interface SyncEndingNotice {
 
 /**
  * How many days before permission sync stops a key's end is announced. A trial or development key is not renewed,
- * so from 14 (the day a trial with the default grace ends). Any other key from 7: a bought key is refreshed daily
- * and renewed at its period's end, so for up to a day after each renewal it is 14 days from the stop.
+ * so from 14 (the day a trial with the default grace ends). Any other key from 12, two days after it ends: a bought
+ * key is renewed at its period's end, so it is briefly 14 days from the stop, but one not renewed by then needs help.
  */
 export const syncEndingWarningDays = (keyType: string): number =>
-  keyType === 'trial' || keyType === 'development' ? 14 : 7;
+  keyType === 'trial' || keyType === 'development' ? 14 : 12;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 

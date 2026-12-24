@@ -49,6 +49,8 @@ export interface SourcesRead {
    * learned in. They say nothing of whom the run read as, so `asAgent` is not said of them (`readAsAgent`).
    */
   told?: string[];
+  /** A memory reached the run or a sub-agent of it, also where the answer's label is incomplete and names none. */
+  memories?: true;
   /** The knowledge limit of the token that asked: the run could reach nothing outside it (`madeWithin`). */
   within?: KnowledgeScope;
 }
@@ -408,6 +410,7 @@ export function parseSourcesRead(value: unknown): SourcesRead | undefined {
     ...(value.callsCounted === true && { callsCounted: true as const }),
     ...(value.asAgent === true && { asAgent: true }),
     ...(told.length > 0 && { told }),
+    ...(value.memories === true && { memories: true as const }),
   };
 }
 
