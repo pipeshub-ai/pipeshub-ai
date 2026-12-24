@@ -615,12 +615,13 @@ def test_a_blocker_report_whose_session_hangs_still_ends_the_upgrade_at_its_dead
         assert c.execute("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory'").fetchone()[0] == 0
 
 
-def _prepared(cluster, name, gid):
-    """A prepared transaction that read probe.t1: it keeps that lock with no session at all, until COMMIT or ROLLBACK PREPARED."""
+def _prepared(cluster, name, gid, sql="SELECT count(*) FROM probe.t1"):
+    """A prepared transaction that ran ``sql`` (by default a read of probe.t1): it keeps that lock with no session at all, until COMMIT or
+    ROLLBACK PREPARED."""
     with psycopg.connect(host="127.0.0.1", port=cluster.port, user="postgres", dbname=name) as c:
         if c.execute("SHOW max_prepared_transactions").fetchone()[0] == "0":
             pytest.skip("the server allows no prepared transactions (max_prepared_transactions)")
-        c.execute("SELECT count(*) FROM probe.t1")
+        c.execute(sql)
         c.execute(f"PREPARE TRANSACTION '{gid}'")
 
 
@@ -662,6 +663,45 @@ def test_a_prepared_transaction_that_ended_before_the_deadline_is_only_seen_earl
     current, _, earlier = out.split("held after", 1)[-1].partition("seen blocking earlier")
     assert p.returncode == 7 and f"pid {late_pid} " in current, out
     assert "prepared" not in current and "prepared transaction 'pg14-gone'" in earlier, out
+
+
+def test_only_a_prepared_transaction_whose_lock_conflicts_is_named(db, tmp_path):
+    """A plain index build takes SHARE: a prepared reader (ACCESS SHARE) is not in its way, a prepared writer (ROW EXCLUSIVE) is."""
+    cluster, name = db
+    env = _probe_then(tmp_path, cluster, name, "CREATE INDEX t1_id_plain ON probe.t1 (id)")
+    _prepared(cluster, name, "pg14-reader")
+    try:
+        _prepared(cluster, name, "pg14-writer", "INSERT INTO probe.t1 (id) VALUES (-1)")
+        r = run_migrate(cluster.url(name, MIGRATE), PG_MIGRATE_DDL_WAIT_S="4", PG_MIGRATE_RETRY_BASE_S="0.5", **env)
+    finally:
+        _end_prepared(cluster, name, "pg14-writer")
+        _end_prepared(cluster, name, "pg14-reader")
+    current, _, _ = r.stdout.split("held after", 1)[-1].partition("seen blocking earlier")
+    assert r.returncode == 7 and "prepared transaction 'pg14-writer'" in current, r.stdout
+    assert "pg14-reader" not in r.stdout, r.stdout
+
+
+def test_a_holder_that_rolled_back_to_a_savepoint_before_the_deadline_is_only_seen_earlier(db, tmp_path):
+    """ROLLBACK TO SAVEPOINT lets go of the locks taken after the savepoint: the transaction is still open, but no longer in the way."""
+    cluster, name = db
+    env = _probe_then(tmp_path, cluster, name, "ALTER TABLE probe.t1 ADD COLUMN c int")
+    with psycopg.connect(host="127.0.0.1", port=cluster.port, user="postgres", dbname=name, application_name="savepoint-holder") as h:
+        h.execute("SELECT 1")
+        h.execute("SAVEPOINT s")
+        h.execute("SELECT count(*) FROM probe.t1")
+        p = start_migrate(cluster.url(name, MIGRATE), PG_MIGRATE_DDL_WAIT_S="4", PG_MIGRATE_RETRY_BASE_S="30", **env)
+        try:
+            _upgrade_waits_on(cluster, name, h.info.backend_pid)
+            time.sleep(1.5)                                            # the 1 s wait has timed out: the backoff runs to the deadline
+            h.execute("ROLLBACK TO SAVEPOINT s")
+            out, _ = p.communicate(timeout=120)
+        finally:
+            p.kill()
+        pid = h.info.backend_pid
+        h.rollback()
+    current, _, earlier = out.split("held after", 1)[-1].partition("seen blocking earlier")
+    assert p.returncode == 7, out
+    assert f"pid {pid} " not in current and f"pid {pid} " in earlier, out
 
 def test_a_held_lock_is_retried_and_readers_queued_behind_the_wait_get_their_rows(db, tmp_path):
     """The table's lock is the last step of the revision, so what readers wait behind is the upgrade's lock wait, not its hold (that one lasts

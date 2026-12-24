@@ -792,6 +792,90 @@ def test_no_upgrade_attempt_starts_when_the_ddl_deadline_passed_before_the_first
         migrate._upgrade_with_retries(cfg, "heads")
     assert excinfo.value.code == migrate.EXIT_DDL_LOCK and starts == [], starts
 
+
+def test_a_blocker_report_whose_worker_cannot_start_does_not_stop_the_upgrade(monkeypatch, capsys):
+    import time
+
+    class NoThread:
+        def __init__(self, *args, **kwargs) -> None:
+            return None
+
+        def start(self) -> None:
+            raise RuntimeError("can't start new thread")
+
+        def is_alive(self) -> bool:
+            return False
+
+    monkeypatch.setattr(migrate.threading, "Thread", NoThread)
+    t0 = time.monotonic()
+    with migrate._Blockers(migrate.alembic_config("postgresql+psycopg://nobody@127.0.0.1:1/none")) as blockers:
+        text = blockers.describe()
+    assert time.monotonic() - t0 < 1.0 and "could not be" in text, text            # no wait for a worker that never ran
+    assert "cannot be named" in capsys.readouterr().out
+
+
+def test_the_report_never_samples_a_finished_attempts_pid_and_a_lost_commit_keeps_its_pid(monkeypatch):
+    """During the backoff the last attempt's backend is gone and its pid may be another backend's: nothing samples it. The commit check
+    after a lost COMMIT reply still reads that attempt's pid."""
+    import types
+
+    import psycopg
+    from sqlalchemy.exc import OperationalError
+    clock, calls, sampled_in_backoff = [0.0], [], []
+    cfg = migrate.alembic_config("postgresql+psycopg://nobody@127.0.0.1:1/none")
+    cfg.attributes["ddl_wait_s"] = 10.0
+
+    def upgrade(c, target):
+        calls.append(target)
+        c.attributes["upgrade_pid"] = c.attributes["sampling_pid"] = 100 + len(calls)      # what env.py does when the attempt connects
+        clock[0] += 1.0
+        if len(calls) == 1:
+            raise psycopg.errors.LockNotAvailable("canceling statement due to lock timeout")
+        raise OperationalError("COMMIT", {}, psycopg.OperationalError("server closed the connection unexpectedly"))
+
+    def sleep(seconds):
+        sampled_in_backoff.append(cfg.attributes.get("sampling_pid"))
+        clock[0] += seconds
+
+    class Blockers:
+        def __init__(self, cfg) -> None:
+            self.attempt = 0
+
+        def __enter__(self) -> "Blockers":
+            return self
+
+        def __exit__(self, *exc) -> None:
+            return None
+
+    monkeypatch.setattr(migrate.command, "upgrade", upgrade)
+    monkeypatch.setattr(migrate, "_Blockers", Blockers)
+    monkeypatch.setattr(migrate, "time", types.SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep))
+    with pytest.raises(OperationalError):
+        migrate._upgrade_with_retries(cfg, "heads")
+    assert sampled_in_backoff == [None], sampled_in_backoff
+    assert cfg.attributes["upgrade_pid"] == 102                                    # what _committed reads
+    env = (Path(lint.__file__).parent / "env.py").read_text()
+    assert 'cfg.attributes["sampling_pid"] = ' in env                             # set where the attempt connects
+
+
+def test_each_prepared_blocker_is_counted_once_per_sample():
+    """pg_blocking_pids gives one 0 per prepared transaction in the way; each is resolved and counted once a sample all the same."""
+    import types
+
+    def rows(sql):
+        if "pg_blocking_pids" in sql:
+            return [(0, None, None, None), (0, None, None, None)]
+        if "pg_prepared_xacts" in sql:
+            return [("g1", "11", "RowExclusiveLock"), ("g2", "12", "RowExclusiveLock")] if "h.mode" in sql else [("g1", "11"), ("g2", "12")]
+        return [("relation", 1, 2, None, None, None, None, None, None, None, "ShareLock")]      # the lock the upgrade waits for
+
+    conn = types.SimpleNamespace(execute=lambda sql, params=(): types.SimpleNamespace(fetchall=lambda: rows(sql)))
+    blockers = migrate._Blockers(migrate.alembic_config("postgresql+psycopg://nobody@127.0.0.1:1/none"))
+    for _ in range(2):
+        blockers._sample(conn, 42, set())
+    assert sorted((w[0], round(w[1], 3)) for w in blockers.seen.values()) == [
+        ("prepared transaction 'g1' (xid 11)", 0.4), ("prepared transaction 'g2' (xid 12)", 0.4)]
+
 def test_the_migration_session_waits_for_a_lock_as_long_as_every_other_ddl_step():
     from db.lib import ddl
     env = (Path(lint.__file__).parent / "env.py").read_text()
