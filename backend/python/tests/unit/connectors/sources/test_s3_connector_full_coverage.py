@@ -459,6 +459,21 @@ class TestS3EmptyPathSegments:
         assert records == [] and [(old, r.id) for old, r, _ in moves] == [("bucket/d/", "legacy")]
 
     @pytest.mark.asyncio
+    async def test_a_marker_moving_off_an_id_does_not_lend_it_to_the_next_marker(self, s3_connector) -> None:
+        # "d/" moves the legacy record off "bucket/d/"; "d//" is the folder that ID now names.
+        legacy = MagicMock(id="legacy", external_record_id="bucket/d/", external_revision_id="bucket/e", version=0)
+        processor = s3_connector.data_entities_processor
+        processor.get_record_by_external_id = AsyncMock(side_effect=lambda _, eid: legacy if eid == "bucket/d/" else None)
+
+        moved, _ = await s3_connector._process_s3_object({"Key": "d/", "ETag": '"e"', "Size": 0}, "bucket")
+        nested, _ = await s3_connector._process_s3_object({"Key": "d//", "ETag": '"e"', "Size": 0}, "bucket")
+
+        assert (moved.id, moved.external_record_id) == ("legacy", "bucket/d")
+        assert nested.external_record_id == "bucket/d/" and nested.id != "legacy"
+        records, moves = s3_connector._split_moves([(moved, []), (nested, [])], "bucket")
+        assert [r.id for _, r, _ in moves] == ["legacy"] and [r.id for r, _ in records] == [nested.id]
+
+    @pytest.mark.asyncio
     async def test_a_folder_marker_is_never_taken_for_a_moved_record(self, s3_connector) -> None:
         processor = s3_connector.data_entities_processor
         processor.get_record_by_external_id = AsyncMock(return_value=None)

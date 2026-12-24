@@ -1587,7 +1587,7 @@ class TestFailedObjectCheckpoint:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("outcome", ["fails", "raises", "saved"])
-    async def test_a_marker_stored_under_its_raw_key_is_kept_until_it_is_converted(self, connector, outcome) -> None:
+    async def test_a_marker_keeps_the_record_stored_under_its_raw_key(self, connector, outcome) -> None:
         from app.connectors.core.registry.folder_scope import FolderScope
 
         self._prepare(connector, [("d/", _JAN[0])], failing={"d/"} if outcome == "fails" else (),
@@ -1595,4 +1595,5 @@ class TestFailedObjectCheckpoint:
 
         listed, _ = await connector._sync_bucket_prefix("b1", "", FolderScope(), {"b1/d/"}, [])
 
-        assert ("b1/d/" in listed) is (outcome != "saved")
+        # Saved, the record moves off the ID or, in the trash, stays there and must not be purged.
+        assert "b1/d/" in listed

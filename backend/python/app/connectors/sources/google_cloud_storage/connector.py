@@ -1169,9 +1169,6 @@ class GCSConnector(BaseConnector):
 
                     for obj in objects:
                         obj_ts = cutoff_ts = None
-                        # A marker whose record is still under its raw key, from before it was the
-                        # folder its key stands for: kept if converting it fails.
-                        legacy_id = ""
                         judged = own_processing = False
                         try:
                             key = obj.get("Key", "")
@@ -1192,7 +1189,10 @@ class GCSConnector(BaseConnector):
                             listed |= listed_record_ids(bucket_name, key)
                             judged = True
                             if is_folder and legacy_marker_id(bucket_name, key) in recorded:
-                                legacy_id = legacy_marker_id(bucket_name, key)
+                                # A marker's record still under its raw key, from before it was the folder
+                                # its key stands for: kept while it is there. A converted record no longer
+                                # is; one the move leaves where it is (in the trash) or that fails stays.
+                                listed.add(legacy_marker_id(bucket_name, key))
 
                             if last_sync_time and not self._pass_date_filters(
                                 obj, modified_after_ms, modified_before_ms, created_after_ms, created_before_ms
@@ -1234,8 +1234,6 @@ class GCSConnector(BaseConnector):
                                 # The processor returns no record for a real key only on an error.
                                 failed.add(cutoff_ts)
                                 self._keep_stored_record(recorded, bucket_name, key)
-                                if legacy_id:
-                                    listed.add(legacy_id)
                         except Exception as e:
                             self.logger.error(
                                 f"Error processing object {obj.get('Key', 'unknown')}: {e}",
@@ -1244,8 +1242,6 @@ class GCSConnector(BaseConnector):
                             failed.add(cutoff_ts)
                             # An object that errored before it was judged may still be kept.
                             unjudged = unjudged or not judged
-                            if legacy_id:
-                                listed.add(legacy_id)
                             if own_processing:
                                 self._keep_stored_record(recorded, bucket_name, obj.get("Key", ""))
                             else:
@@ -1308,11 +1304,14 @@ class GCSConnector(BaseConnector):
     def _keep_stored_record(self, recorded: Mapping[str, str], bucket_name: str, key: str) -> None:
         """Keep the stored record of an object that failed to process, so the unlink after a
         full sync leaves it alone; an object never stored leaves nothing to keep."""
-        # A marker's record is the folder its key stands for.
+        # A marker's record is the folder its key stands for, or, not yet converted, its raw key's.
         stored_as = marker_folder_path(key) if key.endswith("/") else key.lstrip("/")
-        record_id = recorded.get(f"{bucket_name}/{stored_as}")
-        if record_id:
-            self.data_entities_processor.note_kept_records(self.connector_id, [record_id])
+        lookups = [f"{bucket_name}/{stored_as}"]
+        if key.endswith("/"):
+            lookups.append(legacy_marker_id(bucket_name, key))
+        record_ids = [record_id for record_id in map(recorded.get, dict.fromkeys(lookups)) if record_id]
+        if record_ids:
+            self.data_entities_processor.note_kept_records(self.connector_id, record_ids)
 
     async def _ensure_parent_folders_exist(
         self, bucket_name: str, path_segments: list[str]
@@ -1449,6 +1448,10 @@ class GCSConnector(BaseConnector):
             existing_record = await self.data_entities_processor.get_record_by_external_id(
                 self.connector_id, external_record_id
             )
+            if existing_record and self._moved_record_ids.get(existing_record.id) == external_record_id:
+                # Already moving away from this ID in this batch (a legacy marker "d/" leaving
+                # "bucket/d/" for "bucket/d"): not this object's record, which would share its id.
+                existing_record = None
             if existing_record is None and is_folder:
                 # A marker stored under its raw key is moved to its folder's ID in place, so what
                 # points at its record (a saved selection) still finds it.

@@ -550,7 +550,7 @@ class TestGCSFullSyncCoverage:
         gcs_connector.data_entities_processor.note_kept_records.assert_called_once_with("gcs-conn-1", ["rec-1"])
 
     @pytest.mark.parametrize("outcome", ["fails", "raises", "saved"])
-    async def test_a_marker_stored_under_its_raw_key_is_kept_until_it_is_converted(
+    async def test_a_marker_keeps_the_record_stored_under_its_raw_key(
             self, gcs_connector, outcome) -> None:
         from app.connectors.core.registry.folder_scope import FolderScope
 
@@ -562,7 +562,14 @@ class TestGCSFullSyncCoverage:
 
         listed, _ = await gcs_connector._sync_bucket_prefix("b", "", FolderScope(), {"b/d/": "rec-legacy"}, [])
 
-        assert ("b/d/" in listed) is (outcome != "saved")
+        # Saved, the record moves off the ID or, in the trash, stays there and must not be purged.
+        assert "b/d/" in listed
+        # Kept for the full sync's unlink pass too, not only the bucket's removal pass.
+        kept = gcs_connector.data_entities_processor.note_kept_records
+        if outcome == "saved":
+            kept.assert_not_called()
+        else:
+            kept.assert_called_once_with("gcs-conn-1", ["rec-legacy"])
 
     async def test_a_new_object_that_fails_leaves_the_sync_complete(self, gcs_connector) -> None:
         self._list_one_object(gcs_connector, "k.txt")
@@ -2253,6 +2260,22 @@ class TestGCSEmptyPathSegments:
 
         assert (record.id, record.external_record_id) == ("legacy", "bucket/d")
         assert connector._moved_record_ids == {"legacy": "bucket/d/"}
+
+    @pytest.mark.asyncio
+    async def test_a_marker_moving_off_an_id_does_not_lend_it_to_the_next_marker(self, connector) -> None:
+        # "d/" moves the legacy record off "bucket/d/"; "d//" is the folder that ID now names.
+        connector.scope = ConnectorScope.TEAM.value
+        legacy = MagicMock(id="legacy", external_record_id="bucket/d/", external_revision_id="m", version=0)
+        connector.data_entities_processor.get_record_by_external_id = AsyncMock(
+            side_effect=lambda _, eid: legacy if eid == "bucket/d/" else None)
+
+        moved, _ = await connector._process_gcs_object(
+            {"Key": "d/", "Size": 0, "Md5Hash": "m", "LastModified": "2025-06-01T00:00:00Z"}, "bucket")
+        nested, _ = await connector._process_gcs_object(
+            {"Key": "d//", "Size": 0, "Md5Hash": "m", "LastModified": "2025-06-01T00:00:00Z"}, "bucket")
+
+        assert (moved.id, moved.external_record_id) == ("legacy", "bucket/d")
+        assert nested.external_record_id == "bucket/d/" and nested.id != "legacy"
 
     @pytest.mark.asyncio
     async def test_a_folder_marker_is_never_taken_for_a_moved_record(self, connector) -> None:
