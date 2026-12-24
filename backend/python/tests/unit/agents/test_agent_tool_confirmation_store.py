@@ -8,6 +8,8 @@ import hashlib
 import logging
 from unittest.mock import patch
 
+import pytest
+
 from app.agents import agent_tool_confirmation
 from app.config.configuration_service import ConfigurationService
 from app.config.providers.encrypted_store import EncryptedKeyValueStore
@@ -89,3 +91,39 @@ async def test_a_cleanup_drops_a_confirmation_of_another_credential() -> None:
 
     assert dropped is True
     assert await agent_tool_confirmation.read_confirmation(config, "org-1", "agent-1") is None
+
+
+async def test_a_confirmation_never_writes_over_one_stored_after_it_read_the_credentials() -> None:
+    """While one admin's confirmation reads the agent's credentials, another admin confirms other tools. The first
+    confirmation is refused instead of replacing a record it never saw."""
+    config = _service()
+    path = agent_tool_confirmation.confirmation_path("org-1", "agent-1")
+    other = {"confirmedBy": "admin-2", "confirmedAt": 2, "credentials": {"inst-1": "v-new"}}
+
+    async def another_admin_confirms_meanwhile(*_args: object) -> dict[str, str]:
+        assert await config.update_config(path, lambda _stored: other)
+        return {"inst-1": "v-old"}
+
+    with patch.object(agent_tool_confirmation, "credential_versions", another_admin_confirms_meanwhile), \
+         pytest.raises(agent_tool_confirmation.ConfirmationNotSavedError):
+        await agent_tool_confirmation.confirm(
+            config, "org-1", "agent-1", "admin-1", toolsets=_jira("search_issues"), reason="confirm",
+        )
+
+    assert await agent_tool_confirmation.read_confirmation(config, "org-1", "agent-1") == other
+
+
+async def test_a_confirmation_of_a_credential_replaced_while_it_was_read_is_not_reported_saved() -> None:
+    """Nothing is stored yet, and someone who is not an admin replaces the agent's credential after the confirmation
+    read its version. The record written does not cover the credential now held, so the gate would hold the agent's
+    listing tools: the confirmation is refused rather than answered as confirmed."""
+    config = _service()
+
+    async def version_read_before_the_change(*_args: object) -> dict[str, str]:
+        return {"inst-1": "v-replaced"}  # the stored credential now carries another version ("" here)
+
+    with patch.object(agent_tool_confirmation, "credential_versions", version_read_before_the_change), \
+         pytest.raises(agent_tool_confirmation.ConfirmationNotSavedError):
+        await agent_tool_confirmation.confirm(
+            config, "org-1", "agent-1", "admin-1", toolsets=_jira("search_issues"), reason="confirm",
+        )

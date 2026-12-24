@@ -13,6 +13,10 @@ services:
   mongodb: !reset null
   neo4j: !reset null
   arango: !reset null
+  # Part of their stores: each writes its store's own logins.
+  mongodb-users: !reset null
+  neo4j-users: !reset null
+  arango-users: !reset null
 
   pipeshub-ai:
     environment:
@@ -21,3 +25,6 @@ services:
       mongodb: !reset null
       neo4j: !reset null
       arango: !reset null
+      mongodb-users: !reset null
+      neo4j-users: !reset null
+      arango-users: !reset null
