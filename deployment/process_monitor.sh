@@ -109,7 +109,7 @@ check_startup_limits() {
 }
 check_startup_limits
 
-# process_tree <pid>: "<pid> <cpu ticks> <start time>" for the process and each of its descendants; nothing once it is gone.
+# process_tree <pid>: "<pid> <cpu ticks> <start time>" for the process, then each of its descendants; nothing once it is gone.
 process_tree() {
     # The command name may contain spaces and parentheses, so cut up to the last ") " before splitting fields.
     cat /proc/[0-9]*/stat 2>/dev/null | sed 's/^\([0-9]*\) (.*) \(.*\)/\1 \2/' | awk -v root="$1" '
@@ -121,7 +121,8 @@ process_tree() {
                 grew = 0
                 for (p in ppid) if (!(p in mark) && (ppid[p] in mark)) { mark[p] = 1; grew = 1 }
             } while (grew)
-            for (p in mark) print p, t[p], st[p]
+            print root, t[root], st[root]
+            for (p in mark) if (p != root) print p, t[p], st[p]
         }'
 }
 
@@ -415,26 +416,34 @@ RESTART_MAX_S=300
 RESTART_RESET_S=600
 declare -A RESTART_TRIES=() RESTART_NOT_BEFORE=() RESTART_STARTED=()
 
-# stop_child <pid>: SIGTERM to the process, then SIGKILL to whatever of its tree is left once DRAIN_WAIT_S has passed. The tree is
-# read before the SIGTERM: a worker that outlives its parent is no longer its descendant, and could keep the port.
+# signal_tree <signal> <"pid start time" lines>: sends the signal to each listed process that still has its start time
+# (once a process exits, its PID can go to another one); fails when none of them is left.
+signal_tree() {
+    local sig=$1 p start left=1
+    while read -r p start; do
+        if [ -n "$start" ] && [ "$(start_time "$p")" = "$start" ]; then
+            kill "-$sig" "$p" 2>/dev/null || true
+            left=0
+        fi
+    done <<<"$2"
+    return "$left"
+}
+
+# stop_child <pid>: SIGTERM to the process and its tree, parent first, then SIGKILL to whatever of it is left once
+# DRAIN_WAIT_S has passed. The tree is read before the SIGTERM: a worker that outlives its parent is no longer its
+# descendant, and could keep the port. Each process gets SIGTERM itself, as a child whose parent does not pass it on
+# would otherwise hold the stop for the whole drain wait.
 stop_child() {
-    local pid=$1 until=$((SECONDS + DRAIN_WAIT_S)) tree p start live
+    local pid=$1 until=$((SECONDS + DRAIN_WAIT_S)) tree
     if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then return 0; fi
     tree=$(process_tree "$pid" | cut -d' ' -f1,3)
-    kill "$pid" 2>/dev/null || true
+    signal_tree TERM "$tree" || return 0
     while [ "$SECONDS" -lt "$until" ]; do
-        live=0
-        while read -r p start; do
-            if [ -n "$start" ] && [ "$(start_time "$p")" = "$start" ]; then live=1; fi
-        done <<<"$tree"
-        [ "$live" -eq 1 ] || return 0
+        signal_tree 0 "$tree" || return 0
         sleep 0.5
     done
-    # Only a PID that still has its recorded start time is ours: once a process exits, its PID can go to another one.
-    while read -r p start; do
-        if [ -n "$start" ] && [ "$(start_time "$p")" = "$start" ]; then kill -KILL "$p" 2>/dev/null || true; fi
-    done <<<"$tree
-$(process_tree "$pid" | cut -d' ' -f1,3)"
+    signal_tree KILL "$tree
+$(process_tree "$pid" | cut -d' ' -f1,3)" || true
 }
 
 # keep_running <name> <pid variable> <start function>: restart the service if it is not running and its backoff is over.
