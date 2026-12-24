@@ -150,3 +150,23 @@ async def test_a_copied_record_leaves_code_files_groups_and_sync_points_as_copie
         before = [await _stored(pg_db, org, c, k) for c, k in (("codeFiles", "r1"), ("recordGroups", "g1"), ("syncPoints", "sp1"))]
         await pg_provider.import_nodes([_record("r1", recordType="CODE_FILE", recordGroupId="g1")], "records")
         assert [await _stored(pg_db, org, c, k) for c, k in (("codeFiles", "r1"), ("recordGroups", "g1"), ("syncPoints", "sp1"))] == before
+
+
+async def test_a_sync_point_another_row_holds_is_refused_so_a_reader_finds_one_point(pg_provider, pg_db, org, org_ctx) -> None:
+    """PostgreSQL's own writer stores a point under id = syncPointKey and ArangoDB under a derived key; readers take the first row of a key by
+    id. A copied point is never written beside another row of its key, stored or copied with it."""
+    with org_ctx(org):
+        await pg_provider.upsert_sync_point("conn-1/drive", {"pageToken": "dest"}, "syncPoints")
+        refused = await pg_provider.import_nodes([
+            {"_key": "sp_0drive", "syncPointKey": "conn-1/drive", "pageToken": "src"},
+            {"_key": "sp_1chat", "syncPointKey": "conn-1/chat", "pageToken": "a"}, {"_key": "sp_2chat", "syncPointKey": "conn-1/chat", "pageToken": "b"},
+            {"_key": "sp_3mail", "syncPointKey": "conn-1/mail", "pageToken": "m"}], "syncPoints")
+        assert [r.key for r in refused] == ["sp_0drive", "sp_1chat", "sp_2chat"]
+        assert {r.reason for r in refused} == {"another row holds this syncPointKey; a sync point is one row per key"}
+        assert (await pg_provider.get_sync_point("conn-1/drive", "syncPoints", raise_on_error=True))["pageToken"] == "dest"
+        assert await pg_provider.get_sync_point("conn-1/chat", "syncPoints", raise_on_error=True) is None
+        # a resumed copy writes the same row again: its own row is no clash
+        assert await pg_provider.import_nodes([{"_key": "sp_3mail", "syncPointKey": "conn-1/mail", "pageToken": "m2"}], "syncPoints") == []
+        rows = await pg_db.run(lambda tx: tx.fetch("SELECT id FROM graph.nodes WHERE org_id = $1 AND coll = 'syncPoints'", org))
+        assert sorted(r["id"] for r in rows) == ["conn-1/drive", "sp_3mail"]
+        assert (await _stored(pg_db, org, "syncPoints", "sp_3mail"))["pageToken"] == "m2"

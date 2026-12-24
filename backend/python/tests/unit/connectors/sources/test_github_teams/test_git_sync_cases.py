@@ -20,6 +20,7 @@ import pytest
 from app.connectors.core.base.content_cache import layout, size_budget, sweeper
 from app.connectors.core.base.content_cache.size_budget import ChunkPlan
 from app.connectors.core.base.content_cache.types import RepoKey
+from app.connectors.core.sync.sync_progress import SyncProgress
 from app.connectors.sources.github_teams import git_source, git_sync
 from app.connectors.sources.github_teams.git_source import map_diff
 from app.modules.parsers.code_parser.path_policy import PathPolicy
@@ -1617,15 +1618,17 @@ async def test_pack_eviction_on_delta(rig: SyncRig, monkeypatch: pytest.MonkeyPa
 # -- the coverage rule of a platform full sync -------------------------------------------------------------------------
 async def test_full_sync_notes_every_stored_record_it_does_not_write(rig: SyncRig) -> None:
     """A second full sync with nothing changed writes no record (they are unchanged): each is noted kept, so the unlink after
-    the sync leaves its links. Including a file over the size limit and one with an empty name part."""
+    the sync leaves its links. Including a file over the size limit and one with an empty name part. Each is counted as found
+    and unchanged, or the connector's page would say the sync found almost none of the repository."""
     big = b"x" * (5 * 1024 * 1024 + 1)
     rig.source.write({"big/huge.py": big, "empty.py": b""})
     rig.source.commit("big and empty")
-    repos = rig.repos()[0]
+    repos, c = rig.repos()
     repo = rig.source.repo()
     assert await repos._full_sync(repo, rig.source.head()) is True
     rig.proc.complete_all()
     stored = {r.id for r in rig.proc.records.values()}
+    c.progress = SyncProgress(connector_id="conn1", run_id="run-1", full=True)
     rig.proc.kept.clear()
     log_before = len(rig.proc.log)
     assert await repos._full_sync(repo, rig.source.head()) is True
@@ -1633,6 +1636,7 @@ async def test_full_sync_notes_every_stored_record_it_does_not_write(rig: SyncRi
     blobs = {r.id for r in rig.proc.records.values() if "/blob/" in r.external_record_id}
     assert blobs and blobs <= rig.proc.kept, f"unwritten records not noted kept: {len(blobs - rig.proc.kept)} of {len(blobs)}"
     assert rig.proc.kept <= stored
+    assert c.progress.counts()["found"] == c.progress.counts()["unchanged"] == len(blobs)
 
 
 async def test_a_pack_with_pending_records_is_kept(rig, monkeypatch: pytest.MonkeyPatch) -> None:

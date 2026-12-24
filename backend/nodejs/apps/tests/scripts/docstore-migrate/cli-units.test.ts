@@ -1,7 +1,10 @@
 import 'reflect-metadata'
 import { expect } from 'chai'
-import { FLAGS, HELP, UsageError, VALUE_FLAGS, checkFlags, cutoverExit, numFlag, parse, runCli, strFlag } from '../../../src/scripts/docstore-migrate/cli'
+import { readFileSync } from 'fs'
+import { join } from 'path'
+import { FLAGS, HELP, UsageError, VALUE_FLAGS, checkFlags, cutoverExit, importLoginWarning, numFlag, parse, runCli, strFlag } from '../../../src/scripts/docstore-migrate/cli'
 import type { CutoverReport } from '../../../src/scripts/docstore-migrate/online'
+import { MIGRATION_JOB_KINDS } from '../../../src/scripts/docstore-migrate/state'
 import { MAPPINGS } from '../../../src/scripts/docstore-migrate/mapping'
 import { Logger } from '../../../src/libs/services/logger.service'
 
@@ -223,5 +226,20 @@ describe('standard output carries only the report', () => {
     expect(out.join('')).to.include('commands:')
     expect(out.join('')).to.not.include('pool warning from the command')
     expect(err.join('')).to.include('pool warning from the command')
+  })
+})
+
+describe('the import login warning of status', () => {
+  it('says to shut the login only when it is open and no migration job of any kind runs', () => {
+    expect(importLoginWarning(true, false)).to.match(/NOLOGIN/)
+    expect(importLoginWarning(true, true)).to.equal(undefined)       // the graph store's copy needs the login as much as this move
+    expect(importLoginWarning(false, false)).to.equal(undefined)
+  })
+
+  it('knows the same migration jobs as the database check that admits the login', () => {
+    const surface = readFileSync(join(__dirname, '../../../../../db/surface.py'), 'utf8')
+    const line = /^MIGRATION_JOBS = \(([^)]*)\)/m.exec(surface)
+    expect(line, 'MIGRATION_JOBS in backend/db/surface.py').to.not.equal(null)
+    expect([...line![1].matchAll(/"([a-z_]+)"/g)].map((m) => m[1])).to.deep.equal([...MIGRATION_JOB_KINDS])
   })
 })
