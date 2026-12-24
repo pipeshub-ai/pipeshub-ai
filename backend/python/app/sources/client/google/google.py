@@ -21,6 +21,8 @@ from app.connectors.sources.google.common.scopes import (
 from app.sources.client.google.send_safe_http import install_send_safe_http
 from app.sources.client.iclient import IClient
 from app.sources.client.utils.utils import merge_scopes
+from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import error_text
 
 # httplib2's default (unset) timeout blocks forever on a stalled socket, which
 # under the shared connector thread pool would pin a worker permanently since a
@@ -201,7 +203,7 @@ class GoogleClient(IClient):
 
                 # Refresh token is REQUIRED for long-term operation
                 if not refresh_token:
-                    logger.error(f"❌ Missing refresh_token for {connector_instance_id}")
+                    logger.error(f"Missing refresh_token for {connector_instance_id}")
                     raise ValueError(
                         "Missing refresh_token. Please re-authenticate the connector. "
                         "Connectors require a refresh token for automatic token renewal."
@@ -309,7 +311,7 @@ class GoogleClient(IClient):
                 raise ValueError(f"Failed to get Google connector configuration for instance {service_name} {connector_instance_id}")
             return config
         except Exception as e:
-            logger.error(f"❌ Failed to get connector config for {service_name}: {e}")
+            logger.error(f"Failed to get connector config for {service_name}: {error_text(e)}")
             raise ValueError(f"Failed to get Google connector configuration for instance {service_name} {connector_instance_id}")
 
 
@@ -357,8 +359,10 @@ class GoogleClient(IClient):
                                     client_secret = oauth_config_data.get("clientSecret") or oauth_config_data.get("client_secret")
                                     logger.info("Using shared OAuth config for token retrieval")
                                 break
+                except SecretUnavailable:
+                    raise
                 except Exception as e:
-                    logger.warning(f"Failed to fetch shared OAuth config: {e}, using connector auth config")
+                    logger.warning(f"Failed to fetch shared OAuth config: {error_text(e)}, using connector auth config")
 
             # Return a merged view including client info for SDK constructors
             merged = dict(creds)
@@ -367,7 +371,7 @@ class GoogleClient(IClient):
             merged['connectorScope'] = auth_cfg.get("connectorScope")
             return merged
         except Exception as e:
-            logger.error(f"❌ Failed to get individual token for {service_name}: {str(e)}")
+            logger.error(f"Failed to get individual token for {service_name}: {error_text(e)}")
             raise
 
     @staticmethod
@@ -396,7 +400,7 @@ class GoogleClient(IClient):
                 return {**service_account_data, "adminEmail": admin_email}
             except (json.JSONDecodeError, TypeError, ValueError) as e:
                 logger.error(
-                    f"Invalid serviceAccountJson for connector {connector_instance_id}: {e}"
+                    f"Invalid serviceAccountJson for connector {connector_instance_id}: {error_text(e)}"
                 )
                 raise ServiceAccountKeyError(
                     "Invalid service account JSON",
@@ -511,7 +515,7 @@ class GoogleClient(IClient):
                 )
 
         except Exception as e:
-            logger.error(f"Failed to fetch OAuth configuration for Google {service_name}: {e}")
+            logger.error(f"Failed to fetch OAuth configuration for Google {service_name}: {error_text(e)}")
             raise ValueError(
                 f"Failed to retrieve OAuth configuration: {str(e)}. "
                 f"Please ensure the toolset instance has a valid OAuth configuration."
@@ -521,7 +525,7 @@ class GoogleClient(IClient):
         # Google's OAuth library requires refresh_token to automatically refresh expired tokens
         if not refresh_token:
             logger.warning(
-                f"⚠️ Refresh token is missing for Google {service_name} toolset. "
+                f"Refresh token is missing for Google {service_name} toolset. "
                 f"Token refresh will fail when access token expires (expires_in={expires_in}s). "
                 f"Please re-authenticate with 'prompt=consent' to get a refresh_token. "
                 f"Current credentials: access_token={'***' if access_token else 'MISSING'}, "
@@ -553,11 +557,11 @@ class GoogleClient(IClient):
 
             if refresh_token:
                 logger.debug(
-                    f"✅ Created Google {service_name} credentials with all required fields including refresh_token"
+                    f"Created Google {service_name} credentials with all required fields including refresh_token"
                 )
             else:
                 logger.warning(
-                    f"⚠️ Created Google {service_name} credentials WITHOUT refresh_token. "
+                    f"Created Google {service_name} credentials WITHOUT refresh_token. "
                     f"Token will work until expiration ({expires_in}s), then refresh will fail."
                 )
 
@@ -568,5 +572,5 @@ class GoogleClient(IClient):
             return cls(client)
 
         except Exception as e:
-            logger.error(f"Failed to build Google client from toolset: {e}")
+            logger.error(f"Failed to build Google client from toolset: {error_text(e)}")
             raise ValueError(f"Failed to create Google {service_name} client: {str(e)}") from e

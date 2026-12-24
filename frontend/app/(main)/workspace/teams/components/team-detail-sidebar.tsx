@@ -232,7 +232,7 @@ export function TeamDetailSidebar({
             />
           ) : (
             <Text size="2" style={{ color: 'var(--slate-11)' }}>
-              -
+              —
             </Text>
           )}
         </Box>
@@ -311,7 +311,7 @@ export function TeamDetailSidebar({
                       />
                     ) : (
                       <Badge variant="soft" color="gray" size="1">
-                        {effectiveRole}
+                        {TEAM_ROLE_LABELS[effectiveRole as TeamMemberRole]?.label ?? effectiveRole}
                       </Badge>
                     )}
                     {isEditMode && !isCurrentMemberUser && (

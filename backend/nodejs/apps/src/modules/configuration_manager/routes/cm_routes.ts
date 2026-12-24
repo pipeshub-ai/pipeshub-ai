@@ -60,6 +60,7 @@ import {
   getSlackBotConfigs,
   getInternalSlackBotConfigs,
   createSlackBotConfig,
+  requireSlackBotAgent,
   updateSlackBotConfig,
   deleteSlackBotConfig,
   getAIModelRegistry,
@@ -118,6 +119,7 @@ import { FileProcessorFactory } from '../../../libs/middlewares/file_processor/f
 import { FileProcessingType } from '../../../libs/middlewares/file_processor/fp.constant';
 
 import { userAdminCheck } from '../../user_management/middlewares/userAdminCheck';
+import { allowReplaceUnreadable } from '../../../libs/secrets/replaceUnreadable';
 import { addDataCollectionDefaultRoute } from './data-collection-default';
 import {
   decideSlackLinkRequest,
@@ -243,9 +245,11 @@ export function createConfigurationManagerRouter(container: Container): Router {
    * Requires authentication
    * @returns {Object} The stored configuration object or null if not found
    */
+  // Session only, like the save: the answer names the bucket, account and container.
   router.get(
     '/storageConfig',
     authMiddleware.authenticate,
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.CONFIG_READ),
     userAdminCheck,
     getStorageConfig(serviceStore),
@@ -271,6 +275,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
     requireSessionAuth,
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
+    allowReplaceUnreadable(),
     ValidationMiddleware.validate(smtpConfigSchema),
     createSmtpConfig(
       adminStore,
@@ -549,6 +554,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
     requireSessionAuth,
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
+    allowReplaceUnreadable(),
     ValidationMiddleware.validate(platformSettingsSchema),
     setPlatformSettings(adminStore, controlPlane),
   );
@@ -622,6 +628,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
     ValidationMiddleware.validate(createSlackBotConfigSchema),
+    requireSlackBotAgent(serviceStore, appConfig),
     createSlackBotConfig(adminStore),
   );
 
@@ -632,6 +639,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
     ValidationMiddleware.validate(updateSlackBotConfigSchema),
+    requireSlackBotAgent(serviceStore, appConfig),
     updateSlackBotConfig(adminStore),
   );
 
@@ -672,6 +680,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
   router.get(
     '/slack-bot/identity-links',
     authenticate,
+    requireScopes(OAuthScopeNames.CONFIG_READ),
     userAdminCheck,
     listSlackIdentityLinks(links),
   );
@@ -1030,6 +1039,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
     requireSessionAuth,
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
+    allowReplaceUnreadable(),
     ValidationMiddleware.validate(batchAddModelsRequestSchema),
     batchAddAIModels(adminStore, aiConfigEventService, appConfig, saveAiModels),
   );
@@ -1189,6 +1199,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
     requireSessionAuth,
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
+    allowReplaceUnreadable(),
     ValidationMiddleware.validate(addProviderRequestSchema),
     addAIModelProvider(
       adminStore,

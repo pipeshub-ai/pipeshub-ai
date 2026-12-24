@@ -16,18 +16,19 @@ flowchart LR
   Int --> Real["backend-matrix.yml, pg-runtime.yml,<br/>permission-conformance.yml, perf-*.yml, nightlies<br/>a skip fails the job"]
 ```
 
-- `conftest.py` runs before any test module is collected. It registers `tests.support.sys_modules_guard` as a plugin, blanks settings a checkout's `.env` could leak in, installs `_MockFinder` for optional packages that are not installed, and resets process-wide state around each test with autouse fixtures (backpressure coordinator, retry budget, `log_once`, lane assignments; `skill_blobs` gives each test in-memory skill file storage and drops the shipped pack index, `bundled_files._index`, after it).
+- `conftest.py` runs before any test module is collected. It registers `tests.support.sys_modules_guard` and `tests.support.search_route_guard` as plugins, blanks settings a checkout's `.env` could leak in, installs `_MockFinder` for optional packages that are not installed, and resets process-wide state around each test with autouse fixtures (backpressure coordinator, retry budget, `log_once`, lane assignments; `skill_blobs` gives each test in-memory skill file storage and drops the shipped pack index, `bundled_files._index`, after it).
 - The marker on a test decides which job runs it (see "Markers").
 
 ## Files
 
 | Path | What it holds |
 | --- | --- |
-| `conftest.py` | Environment, the guard plugin, mocks for absent packages, autouse resets, `mock_graph_provider`, `mock_vector_db_service`, `mock_config_service`, the `stress` skip |
+| `conftest.py` | Environment, the guard plugin, mocks for absent packages, autouse resets, `mock_graph_provider`, `mock_vector_db_service`, `mock_config_service`, the `stress` skip, an autouse pin of `SEARCH_CONTAINER_FILTER` to the record-scoped default (whatever the shell exported), and `container_filter_on`/`container_filter_off` (which search route a test means; an integration test whose store serves containers must request one: `support/search_route_guard.py` fails it otherwise; `cohesion/test_search_scope_switch_declared.py` is a fast source-reading hint) |
 | `unit/conftest.py` | Unit-only autouse fixtures (no table-model download, paid-cache writes on, config epoch, the AI mode of a mock config) |
 | `support/mock_config_ai_mode.py` | A mock configuration service reads as cloud to the AI-mode resolver; resets the AI mode's process state after each test |
 | `support/ai_mode_world.py`, `support/fake_llama.py` | A configuration service with a settable AI mode, and a fake llama.cpp (per-slot prompt cache) behind `httpx.MockTransport` |
 | `support/sys_modules_guard.py` | Fails a test or a module import that leaves `sys.modules` changed |
+| `support/search_route_guard.py` | Fails an integration test that runs a search where the store serves containers without requesting `container_filter_on` or `container_filter_off` (registered by `conftest.py`; tested by `unit/test_search_route_guard.py`) |
 | `support/fresh_module.py` | `fresh_copy(module)`: a private copy of a module, in place of `importlib.reload` |
 | `support/log_capture.py` | `assert_not_logged`, `assert_text_free`, `failure_line`, `logged_line`, `assert_not_logged_mock` |
 | `support/graph_read_errors.py` | Graph errors whose text carries a host, a query and content, and their `SENTINELS` |
@@ -41,6 +42,7 @@ flowchart LR
 | `unit/schema/` | Schema parity and no-new-field checks across the graph backends |
 | `unit/test_sys_modules_guard.py`, `unit/test_log_capture_support.py`, `unit/test_fresh_module.py`, `unit/test_descriptors_support.py`, `unit/test_knowledge_fetch_support.py`, `unit/test_page_ocr_model_support.py`, `unit/modules/parsers/test_page_ocr_fixtures.py` | Tests of the helpers above |
 | `integration/` | Real services; each folder's tests skip when their service is missing |
+| `worldgen/` | The synthetic world generator: one org's seeded world built through the write paths, with a manifest of oracle facts (`python -m tests.worldgen`, its `README.md`) |
 | `permissions/`, `perf/`, `evals/` | Permission conformance (`permission-conformance.yml`), benchmarks (`perf-*.yml`), answer-quality evals (`evals/README.md`) |
 
 ## Rules
@@ -59,6 +61,8 @@ flowchart LR
 
 **Never give an `anyio`-marked test an async fixture.** `pytest.ini` sets `asyncio_mode = auto`, so pytest-asyncio and anyio can both run an async fixture, and which one does depends on the order the plugins are registered. That order is the order of the `dist-info` folders in `site-packages`, which differs between machines. When pytest-asyncio wins, the fixture runs on a different event loop from the test, and a server the fixture started (such as `git_sync_rig`'s host) never answers. Use plain pytest-asyncio (no `anyio` mark) for a test with an async fixture.
 
+**A test that needs Node or a git ref must fail, not skip, where CI runs it.** The unit shards install no Node and check out one shallow commit, so a test that skips without them never runs on a pull request: two such skips hid broken tests on main. Skip without Node only when `PXH_REQUIRE_NODE` is not `1` (`node_server` in `unit/harness/test_node_journal_contract.py`, `node_commits.require_node`), and run the file in a job that installs Node and sets it (the `node_server` step of `contracts-codegen.yml`, which checks its skips with `assert_no_skips.py`; `cohesion/test_cpd0_ci.py` fails when a `node_server` file is not in it). A test that reads an old tree from git fails when the ref is missing, and every job that runs it fetches the ref from the public repo by URL, not `origin`, so a fork without the tag still works (the legacy skew test, CPD10-83, and `v1.3.0`).
+
 **Wait on an event, never a fixed sleep.** Use `until(...)` or `done_without_waiting(...)` from `support/eventually.py`, a done callback or an `asyncio.Event`.
 
 **Run the repo-wide checks before a pull request.** `unit/core/test_org_context_guards.py` scans every file under `app/` and fails when a per-file count rises, so a change anywhere can trip it. Record an intended change with `ORG_CONTEXT_UPDATE_BASELINE=1` and review the diff of `org_context_baseline.json`. `unit/schema/` checks that the graph schemas agree across backends and that the stored record schema gains no field.
@@ -76,7 +80,7 @@ flowchart LR
 | `live_smoke` | Deselected in `python-spend-redis`; runs in `spend-nightly.yml` |
 | `latency` | An absolute wall-clock budget of a real model: the advisory `latency` job of `local-cpu-models.yml` reports it and never fails; the blocking job runs `-m "not latency"`. Check behaviour under a time budget on a fake clock in a unit test instead |
 | `arango_only`, `neo4j_only` | Collected for one graph backend only |
-| `graph_free` | A GitLab simulator test with no `world` (set by `integration/gitlab_simulated/conftest.py`); the Neo4j `gitlab` job of `backend-matrix.yml` selects it, the ArangoDB job does not |
+| `graph_free` | A GitLab simulator test with no `world` (set by `integration/gitlab_simulated/conftest.py`); the Neo4j `gitlab` jobs of `backend-matrix.yml` select it, the ArangoDB jobs do not (the jobs are sharded by file, `scripts/gitlab_shards.py`, so it runs once) |
 | `redis_restart` | By hand; deselected in CI |
 
 A test that needs longer than the shard's 60 s carries `@pytest.mark.timeout(N)`.

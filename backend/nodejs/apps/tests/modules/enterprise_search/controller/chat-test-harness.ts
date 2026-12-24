@@ -5,6 +5,7 @@ import { MongoExpiredSessionError } from 'mongodb'
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema'
 import { ChatSessionMessage } from '../../../../src/modules/enterprise_search/schema/chat.session.message.schema'
 import Citation from '../../../../src/modules/enterprise_search/schema/citation.schema'
+import { OutboxEvent } from '../../../../src/libs/repositories/outbox/schema/outbox.schema'
 import { Users } from '../../../../src/modules/user_management/schema/users.schema'
 import { Notifications } from '../../../../src/modules/notification/schema/notification.schema'
 import { ProjectService } from '../../../../src/modules/projects/services/project.service'
@@ -188,7 +189,13 @@ const satisfiesElemMatch = (element: unknown, sub: Filter): boolean => {
 
 const matchesCondition = (candidates: unknown[], condition: unknown, raw: unknown[]): boolean => {
   const isOperator = isPlainObject(condition) && Object.keys(condition).some((key) => key.startsWith('$'))
-  if (!isOperator) return candidates.some((candidate) => equals(candidate, condition))
+  if (!isOperator)
+    return (
+      candidates.some((candidate) => equals(candidate, condition)) ||
+      // as the server does: an array field equals a whole array, and null matches a missing field
+      raw.some((value) => Array.isArray(value) && Array.isArray(condition) && JSON.stringify(value) === JSON.stringify(condition)) ||
+      (condition === null && raw.every((value) => value === undefined || value === null))
+    )
   return Object.entries(condition).every(([operator, argument]) => {
     switch (operator) {
       case '$eq':
@@ -290,6 +297,13 @@ const evalExpr = (expr: unknown, doc: Doc): unknown => {
     case '$concatArrays':
       if (!args.every(Array.isArray)) throw new Error('$concatArrays only supports arrays')
       return (args as unknown[][]).flat()
+    case '$replaceAll': {
+      const { input, find, replacement } = raw as { input: unknown; find: unknown; replacement: unknown }
+      const [text, what, by] = [input, find, replacement].map((item) => evalExpr(item, doc))
+      if (text === null || text === undefined) return null
+      if (typeof text !== 'string' || typeof what !== 'string' || typeof by !== 'string') throw new Error('$replaceAll only supports strings')
+      return text.split(what).join(by)
+    }
     case '$add':
       if (!args.every((a) => typeof a === 'number')) throw new Error('$add only supports numbers')
       return (args as number[]).reduce((sum, a) => sum + a, 0)
@@ -680,6 +694,8 @@ export class InMemoryChatStore {
   readonly citations: Array<InstanceType<typeof Citation>> = []
   /** One entry per write the controller performed, so a test can prove nothing was written. */
   readonly writes: string[] = []
+  /** The change rows conversation writes appended to the outbox, as their envelopes' payloads. */
+  readonly changeRows: Array<Record<string, unknown>> = []
   /** Every inbox notification the controller created. */
   readonly notifications: Doc[] = []
 
@@ -805,6 +821,12 @@ export class InMemoryChatStore {
       assertSessionUsable(options)
       return Promise.resolve({ acknowledged: true, matchedCount: 1, modifiedCount: 1 })
     }
+    // Every conversation write appends its change row to the outbox (`change-rows/mongo.ts`); this store keeps it too.
+    sinon.stub(OutboxEvent, 'insertMany').callsFake(((docs: Array<{ value: string }>, options?: SessionOption) => {
+      assertSessionUsable(options)
+      for (const doc of docs) store.changeRows.push((JSON.parse(doc.value) as { payload: Record<string, unknown> }).payload)
+      return Promise.resolve(docs)
+    }) as never)
     for (const collection of [ChatSession.collection, Citation.collection]) {
       sinon.stub(collection, 'insertOne').callsFake(((_doc: unknown, options?: SessionOption) => acknowledge(options)) as never)
     }

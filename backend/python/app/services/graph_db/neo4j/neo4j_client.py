@@ -27,6 +27,7 @@ from neo4j import (
 from neo4j.exceptions import (
     ClientError,
     ConnectionAcquisitionTimeoutError,
+    DatabaseUnavailable,
     ForbiddenOnReadOnlyDatabase,
     Neo4jError,
     NotALeader,
@@ -45,6 +46,7 @@ from app.services.graph_db.neo4j.pool_wait import time_pool_acquires
 from app.services.resource_governor.feedback import get_default_downstream_feedback
 from app.utils import error_class, graph_call_metrics
 from app.utils.db_query_log import note_server_ms, query_logged
+from app.utils.error_class import error_text
 from app.utils.logging_fields import log_event
 from harness_core.deadline import CONNECT_TIMEOUT_S, bounded_read
 
@@ -363,6 +365,15 @@ class Neo4jClient:
         self.logger.info(f"Connecting to Neo4j at {uri}, database {database}")
 
 
+    async def server_started_at(self) -> int | None:
+        """When the server process started (epoch ms), to tell a restart: the driver reconnects an idle pool to a
+        restarted server in place, so no connect shows it. ``SHOW DATABASES``' ``lastStartTime`` survives a restart."""
+        rows = await self.execute_query(
+            'CALL dbms.queryJmx("java.lang:type=Runtime") YIELD attributes RETURN attributes.StartTime.value AS started',
+            parameters={},
+        )
+        return rows[0].get("started") if rows else None
+
     @staticmethod
     def _current_loop() -> Any:
         try:
@@ -588,7 +599,7 @@ class Neo4jClient:
                 await resource.close()
             return True
         except Exception as e:
-            self.logger.warning("Error closing %s: %s", what, e)
+            self.logger.warning("Error closing %s: %s", what, error_text(e))
             return False
 
     def _close_could_be_retried(self, owner: Any) -> bool:
@@ -837,7 +848,7 @@ class Neo4jClient:
                     # lost connection) cannot be rolled back and needs no
                     # rollback; the session close below still releases the
                     # pooled connection either way.
-                    self.logger.warning("Neo4j rollback of %s raised: %s", txn_id, e)
+                    self.logger.warning("Neo4j rollback of %s raised: %s", txn_id, error_text(e))
             await session.close()
             self.logger.debug(f"Aborted Neo4j transaction: {txn_id}")
         finally:
@@ -943,10 +954,15 @@ class Neo4jClient:
                 return await self._run_autocommit(
                     query, parameters, plain=plain, timeout=timeout, bulk=marked, notices=notices
                 )
-            except (ServiceUnavailable, SessionExpired) as first:
+            except (ServiceUnavailable, SessionExpired, NotALeader, DatabaseUnavailable) as first:
                 # One dead connection is not a dead driver: the pool opens a
                 # fresh connection for the retry, so try that before doing
-                # anything to the driver other coroutines are using.
+                # anything to the driver other coroutines are using. A moved
+                # leader or a database briefly offline refused it before it ran.
+                # An IN TRANSACTIONS statement may have committed batches first:
+                # running it again would apply them twice.
+                if isinstance(first, (NotALeader, DatabaseUnavailable)) and COMMITS_IN_BATCHES.search(query):
+                    raise
                 log_event(self.logger, "db.query.retry", level=logging.WARNING, backend="neo4j", op="execute_query",
                           reason="connection_lost", error_type=type(first).__name__)
                 try:
@@ -1009,6 +1025,12 @@ class Neo4jClient:
         try:
             server_ms = _server_ms(read)
             if server_ms is not None:       # a summary that gives no time notes nothing: an unknown time is not 0 ms
+                # What else the summary says about the statement, for the slow-query record.
+                from app.utils.db_query_log import note_statement_facts
+                note_statement_facts(
+                    int(server_ms), rows=len(rows), database=getattr(read, "database", None), query_type=getattr(read, "query_type", None),
+                    available_ms=getattr(read, "result_available_after", None),
+                )
                 note_server_ms(int(server_ms))
         except Exception as e:
             error_class.log_failure(logger or logging.getLogger(__name__), "graph.provider.step_failed", e, level=logging.DEBUG,

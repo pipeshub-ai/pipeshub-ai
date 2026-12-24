@@ -1,14 +1,13 @@
 import type { AxiosRequestConfig } from 'axios';
 import { apiClient, isProcessedError } from '@/lib/api';
 import type {
-  CommandShare,
-  CommandShareTargets,
   ImportPreview,
   ImportSaveResult,
   Skill,
   SkillCandidate,
   SkillMetadata,
   SkillSearchMatch,
+  SkillShareEntry,
   SkillUsage,
   SkillVersionSummary,
   SkillWritePayload,
@@ -21,6 +20,8 @@ const BASE_URL = '/api/v1/skills';
 export interface ImportSave {
   digest: string;
   name: string;
+  /** Import without the files the preview refused; without it, a source with a refused file is not imported. */
+  acceptRefusals?: boolean;
 }
 
 /** A save fetches its source again and stores every file (up to 50 MB), so it may take longer than other calls. */
@@ -44,7 +45,7 @@ async function saveImport(
   save: ImportSave,
   config?: AxiosRequestConfig,
 ): Promise<ImportSaveResult> {
-  const params = { digest: save.digest, name: save.name };
+  const params = { digest: save.digest, name: save.name, ...(save.acceptRefusals ? { acceptRefusals: true } : {}) };
   const { data } = await apiClient.post(`${BASE_URL}/import/${source}/save`, body, {
     ...config,
     params,
@@ -67,7 +68,9 @@ export function skillRequestFailure(error: unknown): { status?: number; detail?:
   };
   if (e.response) {
     const detail = e.response.data?.detail;
-    return { status: e.response.status, detail: typeof detail === 'string' && detail ? detail : undefined };
+    // A file refusal says why in `detail.message` (and names the file in `detail.path`).
+    const said = detail && typeof detail === 'object' ? (detail as { message?: unknown }).message : detail;
+    return { status: e.response.status, detail: typeof said === 'string' && said ? said : undefined };
   }
   const processed = typeof e.type === 'string' && typeof e.message === 'string' && e.message;
   // A skill conflict says what changed in `detail.message`, which the generic 409 text does not carry.
@@ -204,12 +207,12 @@ export const SkillsApi = {
   },
 
   async getCategories(): Promise<{ categories: string[]; tags: string[] }> {
-    const { data } = await apiClient.get(`${BASE_URL}/categories`);
+    const { data } = await apiClient.get(`${BASE_URL}/_categories`);
     return { categories: data?.categories ?? [], tags: data?.tags ?? [] };
   },
 
   async search(q: string, category?: string, limit = 10): Promise<SkillSearchMatch[]> {
-    const { data } = await apiClient.get(`${BASE_URL}/search`, { params: { q, category, limit } });
+    const { data } = await apiClient.get(`${BASE_URL}/_search`, { params: { q, category, limit } });
     return data?.results ?? [];
   },
 
@@ -334,18 +337,23 @@ export const SkillsApi = {
     return data;
   },
 
-  // ── Sharing a /command (SLASH1 S4) ──
+  // ── Sharing ──
 
-  async getCommandShareTargets(): Promise<CommandShareTargets> {
-    const { data } = await apiClient.get(`${BASE_URL}/commands/share-targets`);
-    return { org: data?.org === true, teams: Array.isArray(data?.teams) ? data.teams : [] };
-  },
-
-  async publishCommand(name: string, share: CommandShare): Promise<void> {
-    await apiClient.post(`${BASE_URL}/${encodeURIComponent(name)}/publish`, {
-      scope: share.scope,
-      ...(share.scope === 'team' ? { teamId: share.teamId } : {}),
-    });
+  /**
+   * Replaces who a skill is shared with: the owner only. An empty list makes it private again. `expectedUpdatedAt`
+   * is the skill's `updatedAt` the list was read at (If-Match): a skill saved since is refused with 409.
+   */
+  async shareSkill(
+    name: string,
+    shares: SkillShareEntry[],
+    expectedUpdatedAt?: string | number | null,
+  ): Promise<void> {
+    const token = expectedUpdatedAt === null || expectedUpdatedAt === undefined ? '' : String(expectedUpdatedAt);
+    await apiClient.post(
+      `${BASE_URL}/${encodeURIComponent(name)}/publish`,
+      { shares: shares.map(({ target, id, role }) => ({ target, id: target === 'org' ? null : id, role })) },
+      token ? { headers: { 'If-Match': token } } : undefined,
+    );
   },
 
   async rollback(name: string, version: string): Promise<SkillMetadata> {
@@ -377,14 +385,17 @@ export const SkillsApi = {
     await apiClient.put(`${BASE_URL}/${encodeURIComponent(name)}/resource`, { path, content });
   },
 
-  /** Adds or replaces one file of a skill from an upload; the server decides which binary files it admits. */
-  async uploadResourceFile(name: string, path: string, file: File): Promise<void> {
-    await apiClient.put(`${BASE_URL}/${encodeURIComponent(name)}/resource/file`, uploadForm(file), {
+  /** Adds or replaces one file of a skill from an upload; the server decides which binary files it admits. Answers
+   * the warning the file is stored with (macros, external links, encrypted, ...), or null. */
+  async uploadResourceFile(name: string, path: string, file: File): Promise<string | null> {
+    const response = await apiClient.put(`${BASE_URL}/${encodeURIComponent(name)}/resource/file`, uploadForm(file), {
       ...MULTIPART,
       params: { path },
       timeout: IMPORT_SAVE_TIMEOUT_MS,
       suppressErrorToast: true, // the upload button says why it failed
     });
+    const warning = (response?.data as { warning?: unknown } | undefined)?.warning;
+    return typeof warning === 'string' && warning ? warning : null;
   },
 
   async removeResource(name: string, path: string): Promise<void> {

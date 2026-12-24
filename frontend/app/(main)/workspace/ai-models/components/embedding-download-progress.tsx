@@ -107,6 +107,13 @@ export function EmbeddingDownloadProgress({
         signal: controller.signal,
         onEvent: (event) => {
           const data = event.data as DownloadProgressPayload;
+          // The server no longer prepares this model (it restarted): the stream ends here, so offer a retry.
+          if (data.status === 'not_found') {
+            settled = true;
+            setStatus('failed');
+            setError(t('workspace.aiModels.downloadErrorFallback'));
+            return;
+          }
           setStatus(data.status);
           setProgress(data.progress ?? 0);
           setDownloadedBytes(data.downloaded_bytes ?? 0);

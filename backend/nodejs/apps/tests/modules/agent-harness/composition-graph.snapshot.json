@@ -15,6 +15,182 @@
     "groups": "null"
    }
   },
+  "AgentHarnessAdmissionStore": {
+   "class": "MongoRunAdmissionStore",
+   "conversations": "fake:conversations",
+   "dispatches": {
+    "class": "MongoDispatchOutbox",
+    "ready": {
+     "class": "Object",
+     "notify": "function"
+    }
+   },
+   "history": "fake:history",
+   "historyContent": {
+    "class": "RunHistoryContent",
+    "blobs": {
+     "class": "MongoPayloadStore"
+    },
+    "cipher": {
+     "class": "EnvelopeCipher",
+     "keys": {
+      "class": "OrgDataKeys",
+      "cache": "Map",
+      "kek": "fake:keyEncryptionKey",
+      "loading": "Map",
+      "logger": "Object",
+      "newKey": "function",
+      "newKid": "function",
+      "now": "function",
+      "options": "Object",
+      "store": "MongoDataKeyStore"
+     }
+    },
+    "partBytes": "number",
+    "references": {
+     "class": "MongoPayloadStore"
+    }
+   },
+   "importContent": {
+    "class": "SessionImportContent",
+    "blobs": {
+     "class": "MongoPayloadStore"
+    },
+    "cipher": {
+     "class": "EnvelopeCipher",
+     "keys": {
+      "class": "OrgDataKeys",
+      "cache": "Map",
+      "kek": "fake:keyEncryptionKey",
+      "loading": "Map",
+      "logger": "Object",
+      "newKey": "function",
+      "newKid": "function",
+      "now": "function",
+      "options": "Object",
+      "store": "MongoDataKeyStore"
+     }
+    },
+    "inlineMaxBytes": "number"
+   },
+   "inputs": {
+    "class": "RunInputSeal",
+    "cipher": {
+     "class": "EnvelopeCipher",
+     "keys": {
+      "class": "OrgDataKeys",
+      "cache": "Map",
+      "kek": "fake:keyEncryptionKey",
+      "loading": "Map",
+      "logger": "Object",
+      "newKey": "function",
+      "newKid": "function",
+      "now": "function",
+      "options": "Object",
+      "store": "MongoDataKeyStore"
+     }
+    }
+   },
+   "journal": {
+    "class": "AuditedJournalStore",
+    "audit": {
+     "class": "MongoAuditChainStore",
+     "announced": {
+      "class": "WeakMap"
+     },
+     "logger": {
+      "class": "Object",
+      "debug": "function",
+      "error": "function",
+      "info": "function",
+      "warn": "function"
+     }
+    },
+    "inner": {
+     "class": "RecordingJournalStore",
+     "inner": {
+      "class": "SnapshotRecordingJournalStore",
+      "inner": "PayloadReferencingJournalStore",
+      "region": "string",
+      "snapshots": "MongoSandboxSnapshotIndex"
+     },
+     "recorders": [
+      {
+       "class": "Object",
+       "name": "string",
+       "record": "function",
+       "take": "function"
+      }
+     ]
+    }
+   },
+   "journals": {
+    "class": "JournalService",
+    "cipher": {
+     "class": "EnvelopeCipher",
+     "keys": {
+      "class": "OrgDataKeys",
+      "cache": "Map",
+      "kek": "fake:keyEncryptionKey",
+      "loading": "Map",
+      "logger": "Object",
+      "newKey": "function",
+      "newKid": "function",
+      "now": "function",
+      "options": "Object",
+      "store": "MongoDataKeyStore"
+     }
+    },
+    "inlineMaxBytes": "number",
+    "payloads": {
+     "class": "MongoPayloadStore"
+    },
+    "recorders": [
+     {
+      "class": "Object",
+      "name": "string",
+      "record": "function",
+      "take": "function"
+     }
+    ]
+   },
+   "logger": {
+    "class": "Object",
+    "debug": "function",
+    "error": "function",
+    "info": "function",
+    "warn": "function"
+   },
+   "quotaLedger": {
+    "class": "MongoAdmissionQuotaLedger"
+   },
+   "quotaMetrics": {
+    "class": "Object",
+    "returned": "function"
+   },
+   "quotas": {
+    "class": "Object",
+    "activeRetryAfterS": "number",
+    "activeRunsPerOrg": "number",
+    "activeRunsPerUser": "number",
+    "admissionsPerOrg": "number",
+    "admissionsPerUser": "number",
+    "windowMs": "number"
+   },
+   "runKeys": {
+    "class": "HmacRunKeyDigest",
+    "keys": "null",
+    "others": "function",
+    "secret": "function"
+   },
+   "sessions": "fake:sessions",
+   "time": {
+    "class": "Object",
+    "expr": "function",
+    "read": "function"
+   },
+   "transactionsAvailable": "boolean"
+  },
   "AgentHarnessAgentAccess": {
    "class": "ControlPlaneReviewedAgentAccess",
    "inner": "fake:agentAccess",
@@ -117,6 +293,7 @@
       "function"
      ],
      "guardedFeatures": [
+      "string",
       "string",
       "string",
       "string",
@@ -254,6 +431,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -328,6 +506,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -518,6 +697,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -611,6 +791,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -754,6 +935,7 @@
      "function"
     ],
     "guardedFeatures": [
+     "string",
      "string",
      "string",
      "string",
@@ -1089,6 +1271,7 @@
       "string",
       "string",
       "string",
+      "string",
       "string"
      ],
      "history": {
@@ -1366,6 +1549,7 @@
      "function"
     ],
     "guardedFeatures": [
+     "string",
      "string",
      "string",
      "string",
@@ -1754,6 +1938,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -2022,6 +2207,7 @@
       "string",
       "string",
       "string",
+      "string",
       "string"
      ],
      "history": {
@@ -2186,6 +2372,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -2267,6 +2454,7 @@
       "function"
      ],
      "guardedFeatures": [
+      "string",
       "string",
       "string",
       "string",
@@ -2542,6 +2730,10 @@
       "class": "EnvelopeCipher",
       "keys": "OrgDataKeys"
      },
+     "importedHistory": {
+      "class": "MongoRunHistoryRedactionStore",
+      "conversations": "MongoConversationRepository"
+     },
      "index": {
       "class": "MongoJournalRecordIndex"
      },
@@ -2549,10 +2741,39 @@
       "class": "MongoJournalStore",
       "time": "Object"
      },
+     "objects": "undefined",
      "payloads": {
       "class": "MongoPayloadStore"
      },
      "rewritten": "function",
+     "transaction": "function"
+    }
+   },
+   "runHistory": {
+    "class": "RunHistoryRecordRedaction",
+    "deps": {
+     "class": "Object",
+     "history": {
+      "class": "RunHistoryContent",
+      "blobs": "MongoPayloadStore",
+      "cipher": "EnvelopeCipher",
+      "partBytes": "number",
+      "references": "MongoPayloadStore"
+     },
+     "index": {
+      "class": "MongoJournalRecordIndex"
+     },
+     "input": {
+      "class": "RunInputSeal",
+      "cipher": "EnvelopeCipher"
+     },
+     "memories": {
+      "class": "MongoMemoryStore"
+     },
+     "store": {
+      "class": "MongoRunHistoryRedactionStore",
+      "conversations": "MongoConversationRepository"
+     },
      "transaction": "function"
     }
    },
@@ -2847,6 +3068,7 @@
     "function"
    ],
    "guardedFeatures": [
+    "string",
     "string",
     "string",
     "string",
@@ -3296,6 +3518,7 @@
       "string",
       "string",
       "string",
+      "string",
       "string"
      ],
      "history": {
@@ -3471,6 +3694,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -3830,6 +4054,7 @@
       "string",
       "string",
       "string",
+      "string",
       "string"
      ],
      "history": {
@@ -4095,6 +4320,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -4188,6 +4414,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -4980,6 +5207,7 @@
      "string",
      "string",
      "string",
+     "string",
      "string"
     ],
     "history": {
@@ -5279,6 +5507,7 @@
       "string",
       "string",
       "string",
+      "string",
       "string"
      ],
      "history": {
@@ -5435,6 +5664,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -5530,6 +5760,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -5827,6 +6058,7 @@
       "string",
       "string",
       "string",
+      "string",
       "string"
      ],
      "history": {
@@ -5998,6 +6230,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -6131,6 +6364,7 @@
       "function"
      ],
      "guardedFeatures": [
+      "string",
       "string",
       "string",
       "string",
@@ -6369,6 +6603,7 @@
      "function"
     ],
     "guardedFeatures": [
+     "string",
      "string",
      "string",
      "string",
@@ -6631,6 +6866,7 @@
       "string",
       "string",
       "string",
+      "string",
       "string"
      ],
      "history": {
@@ -6756,6 +6992,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -6898,6 +7135,7 @@
       "function"
      ],
      "guardedFeatures": [
+      "string",
       "string",
       "string",
       "string",
@@ -7339,6 +7577,7 @@
      "string",
      "string",
      "string",
+     "string",
      "string"
     ],
     "history": {
@@ -7599,6 +7838,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -7737,6 +7977,7 @@
       "function"
      ],
      "guardedFeatures": [
+      "string",
       "string",
       "string",
       "string",
@@ -8097,6 +8338,7 @@
      "string",
      "string",
      "string",
+     "string",
      "string"
     ],
     "history": {
@@ -8381,6 +8623,159 @@
     "groups": "null"
    }
   },
+  "AgentHarnessAdmissionStore": {
+   "class": "MongoRunAdmissionStore",
+   "conversations": "fake:conversations",
+   "dispatches": {
+    "class": "MongoDispatchOutbox",
+    "ready": "fake:runReady"
+   },
+   "history": "fake:history",
+   "historyContent": {
+    "class": "RunHistoryContent",
+    "blobs": "fake:payloads",
+    "cipher": {
+     "class": "EnvelopeCipher",
+     "keys": {
+      "class": "OrgDataKeys",
+      "cache": "Map",
+      "kek": "fake:keyEncryptionKey",
+      "loading": "Map",
+      "logger": "fake:logger",
+      "newKey": "function",
+      "newKid": "function",
+      "now": "function",
+      "options": "Object",
+      "store": "MongoDataKeyStore"
+     }
+    },
+    "partBytes": "number",
+    "references": "null"
+   },
+   "importContent": {
+    "class": "SessionImportContent",
+    "blobs": "fake:payloads",
+    "cipher": {
+     "class": "EnvelopeCipher",
+     "keys": {
+      "class": "OrgDataKeys",
+      "cache": "Map",
+      "kek": "fake:keyEncryptionKey",
+      "loading": "Map",
+      "logger": "fake:logger",
+      "newKey": "function",
+      "newKid": "function",
+      "now": "function",
+      "options": "Object",
+      "store": "MongoDataKeyStore"
+     }
+    },
+    "inlineMaxBytes": "number"
+   },
+   "inputs": {
+    "class": "RunInputSeal",
+    "cipher": {
+     "class": "EnvelopeCipher",
+     "keys": {
+      "class": "OrgDataKeys",
+      "cache": "Map",
+      "kek": "fake:keyEncryptionKey",
+      "loading": "Map",
+      "logger": "fake:logger",
+      "newKey": "function",
+      "newKid": "function",
+      "now": "function",
+      "options": "Object",
+      "store": "MongoDataKeyStore"
+     }
+    }
+   },
+   "journal": {
+    "class": "AuditedJournalStore",
+    "audit": {
+     "class": "MongoAuditChainStore",
+     "announced": {
+      "class": "WeakMap"
+     },
+     "logger": "fake:logger"
+    },
+    "inner": {
+     "class": "RecordingJournalStore",
+     "inner": {
+      "class": "SnapshotRecordingJournalStore",
+      "inner": "SealedJournalStore",
+      "region": "string",
+      "snapshots": "MongoSandboxSnapshotIndex"
+     },
+     "recorders": [
+      {
+       "class": "Object",
+       "name": "string",
+       "record": "function",
+       "take": "function"
+      }
+     ]
+    }
+   },
+   "journals": {
+    "class": "JournalService",
+    "cipher": {
+     "class": "EnvelopeCipher",
+     "keys": {
+      "class": "OrgDataKeys",
+      "cache": "Map",
+      "kek": "fake:keyEncryptionKey",
+      "loading": "Map",
+      "logger": "fake:logger",
+      "newKey": "function",
+      "newKid": "function",
+      "now": "function",
+      "options": "Object",
+      "store": "MongoDataKeyStore"
+     }
+    },
+    "inlineMaxBytes": "number",
+    "payloads": "fake:payloads",
+    "recorders": [
+     {
+      "class": "Object",
+      "name": "string",
+      "record": "function",
+      "take": "function"
+     }
+    ]
+   },
+   "logger": "fake:logger",
+   "quotaLedger": {
+    "class": "MongoAdmissionQuotaLedger"
+   },
+   "quotaMetrics": {
+    "class": "Object",
+    "returned": "function"
+   },
+   "quotas": {
+    "class": "Object",
+    "activeRetryAfterS": "number",
+    "activeRunsPerOrg": "number",
+    "activeRunsPerUser": "number",
+    "admissionsPerOrg": "number",
+    "admissionsPerUser": "number",
+    "windowMs": "number"
+   },
+   "runKeys": {
+    "class": "HmacRunKeyDigest",
+    "keys": "null",
+    "others": "function",
+    "secret": "function"
+   },
+   "sessions": "fake:sessions",
+   "time": {
+    "class": "Object",
+    "expr": "function",
+    "read": "function"
+   },
+   "transactionsAvailable": "boolean"
+  },
   "AgentHarnessAgentAccess": {
    "class": "ControlPlaneReviewedAgentAccess",
    "inner": "fake:agentAccess",
@@ -8487,6 +8882,7 @@
       "function"
      ],
      "guardedFeatures": [
+      "string",
       "string",
       "string",
       "string",
@@ -8622,6 +9018,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -8697,6 +9094,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -8874,6 +9272,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -8968,6 +9367,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -9143,6 +9543,7 @@
      "function"
     ],
     "guardedFeatures": [
+     "string",
      "string",
      "string",
      "string",
@@ -9463,6 +9864,7 @@
       "function"
      ],
      "guardedFeatures": [
+      "string",
       "string",
       "string",
       "string",
@@ -9806,6 +10208,7 @@
      "function"
     ],
     "guardedFeatures": [
+     "string",
      "string",
      "string",
      "string",
@@ -10307,6 +10710,7 @@
       "string",
       "string",
       "string",
+      "string",
       "string"
      ],
      "history": {
@@ -10617,6 +11021,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -10865,6 +11270,7 @@
       "function"
      ],
      "guardedFeatures": [
+      "string",
       "string",
       "string",
       "string",
@@ -11497,6 +11903,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -11596,6 +12003,7 @@
       "function"
      ],
      "guardedFeatures": [
+      "string",
       "string",
       "string",
       "string",
@@ -11837,6 +12245,10 @@
       "class": "EnvelopeCipher",
       "keys": "OrgDataKeys"
      },
+     "importedHistory": {
+      "class": "MongoRunHistoryRedactionStore",
+      "conversations": "MongoConversationRepository"
+     },
      "index": {
       "class": "MongoJournalRecordIndex"
      },
@@ -11844,8 +12256,37 @@
       "class": "MongoJournalStore",
       "time": "Object"
      },
+     "objects": "undefined",
      "payloads": "fake:payloads",
      "rewritten": "function",
+     "transaction": "function"
+    }
+   },
+   "runHistory": {
+    "class": "RunHistoryRecordRedaction",
+    "deps": {
+     "class": "Object",
+     "history": {
+      "class": "RunHistoryContent",
+      "blobs": "fake:payloads",
+      "cipher": "EnvelopeCipher",
+      "partBytes": "number",
+      "references": "null"
+     },
+     "index": {
+      "class": "MongoJournalRecordIndex"
+     },
+     "input": {
+      "class": "RunInputSeal",
+      "cipher": "EnvelopeCipher"
+     },
+     "memories": {
+      "class": "MongoMemoryStore"
+     },
+     "store": {
+      "class": "MongoRunHistoryRedactionStore",
+      "conversations": "MongoConversationRepository"
+     },
      "transaction": "function"
     }
    },
@@ -12176,6 +12617,7 @@
     "function"
    ],
    "guardedFeatures": [
+    "string",
     "string",
     "string",
     "string",
@@ -12739,6 +13181,7 @@
      "string",
      "string",
      "string",
+     "string",
      "string"
     ],
     "history": {
@@ -13006,8 +13449,10 @@
        "journal": "ExecutionService",
        "logger": "fake:logger",
        "now": "function",
+       "random": "function",
        "runs": "MongoExecutionStore",
        "settings": "Object",
+       "settleBackoff": "Map",
        "store": "fake:memory.store"
       },
       "name": "string"
@@ -13090,6 +13535,7 @@
       "function"
      ],
      "guardedFeatures": [
+      "string",
       "string",
       "string",
       "string",
@@ -13269,6 +13715,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -13556,6 +14003,7 @@
      "string",
      "string",
      "string",
+     "string",
      "string"
     ],
     "history": {
@@ -13730,6 +14178,7 @@
    },
    "logger": "fake:logger",
    "now": "function",
+   "random": "function",
    "runs": {
     "class": "MongoExecutionStore",
     "approverNotices": "null",
@@ -13762,6 +14211,9 @@
    "settings": {
     "class": "Object",
     "read": "function"
+   },
+   "settleBackoff": {
+    "class": "Map"
    },
    "store": "fake:memory.store"
   },
@@ -13979,6 +14431,7 @@
       "function"
      ],
      "guardedFeatures": [
+      "string",
       "string",
       "string",
       "string",
@@ -14247,6 +14700,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -14341,6 +14795,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -14504,6 +14959,18 @@
      "eraseUser": "function",
      "sweep": "function"
     },
+    "erasedRunText": {
+     "class": "Object",
+     "erasures": {
+      "class": "MongoErasureJobStore",
+      "time": "Object"
+     },
+     "stores": {
+      "class": "MongoSessionStoreEraser",
+      "cipher": "EnvelopeCipher",
+      "runKeys": "HmacRunKeyDigest"
+     }
+    },
     "erasures": {
      "class": "MongoErasureJobStore",
      "time": {
@@ -14559,6 +15026,8 @@
    },
    "logger": "fake:logger",
    "requeueAfter": "null",
+   "runTextAfter": "null",
+   "runTextDueAt": "number",
    "running": "boolean",
    "timer": "null",
    "unsentAttachmentsDueAt": "number"
@@ -14601,6 +15070,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -14705,6 +15175,7 @@
       "function"
      ],
      "guardedFeatures": [
+      "string",
       "string",
       "string",
       "string",
@@ -14891,6 +15362,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -16180,6 +16652,7 @@
      "string",
      "string",
      "string",
+     "string",
      "string"
     ],
     "history": {
@@ -16467,6 +16940,7 @@
       "string",
       "string",
       "string",
+      "string",
       "string"
      ],
      "history": {
@@ -16621,6 +17095,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -16717,6 +17192,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -17172,6 +17648,7 @@
       "string",
       "string",
       "string",
+      "string",
       "string"
      ],
      "history": {
@@ -17341,6 +17818,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -17480,6 +17958,7 @@
       "function"
      ],
      "guardedFeatures": [
+      "string",
       "string",
       "string",
       "string",
@@ -17973,6 +18452,7 @@
      "string",
      "string",
      "string",
+     "string",
      "string"
     ],
     "history": {
@@ -18220,6 +18700,7 @@
       "string",
       "string",
       "string",
+      "string",
       "string"
      ],
      "history": {
@@ -18343,6 +18824,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -18486,6 +18968,7 @@
       "function"
      ],
      "guardedFeatures": [
+      "string",
       "string",
       "string",
       "string",
@@ -18894,6 +19377,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -19163,6 +19647,7 @@
      "function"
     ],
     "guardedFeatures": [
+     "string",
      "string",
      "string",
      "string",
@@ -19576,6 +20061,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -19720,6 +20206,7 @@
       "function"
      ],
      "guardedFeatures": [
+      "string",
       "string",
       "string",
       "string",
@@ -20061,6 +20548,7 @@
      "function"
     ],
     "guardedFeatures": [
+     "string",
      "string",
      "string",
      "string",

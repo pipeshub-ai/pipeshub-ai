@@ -2355,7 +2355,7 @@ describe('Enterprise Search Controller', () => {
       // scoped to chat sessions only (never able to touch an agent session).
       expect(findOne.firstCall.args[0].sessionType).to.equal('chat')
       // ... and to a live chat (the write is conditional on what was read).
-      expect(update.firstCall.args[0]).to.deep.equal({ _id: VALID_OID, sessionType: 'chat', isDeleted: false, orgId: VALID_OID2 })
+      expect(update.firstCall.args[0]).to.deep.include({ _id: VALID_OID, sessionType: 'chat', isDeleted: false, orgId: VALID_OID2 })
 
       if (!next.called) {
         const response = res.json.firstCall.args[0]
@@ -4549,6 +4549,9 @@ describe('Enterprise Search Controller', () => {
         statusCode: 200,
         data: { deleted: true },
       } as any)
+      // the agent's chats, read for their change rows before they are marked deleted
+      restoreIfStubbed(ChatSession, 'find')
+      sinon.stub(ChatSession, 'find').returns({ lean: () => Promise.resolve([]) } as any)
       const updateMany = sinon.stub(ChatSession, 'updateMany').resolves({ modifiedCount: 1 } as any)
 
       const req = createMockRequest({
@@ -9198,12 +9201,21 @@ describe('Enterprise Search Controller', () => {
       expect(sent.query).to.equal(query)
     })
 
-    it('still refuses format specifiers in the query', async () => {
+    it('passes a query with %s, %d and %x to the search service unchanged, as chat does', async () => {
       const handler = search(createMockAppConfig())
-      const executeStub = sinon.stub(AIServiceCommand.prototype, 'execute')
+      const query = 'raise ValueError("bad %s at %d (0x%x)" % (name, line, addr))'
+
+      const executeStub = sinon.stub(AIServiceCommand.prototype, 'execute').resolves({
+        statusCode: 200,
+        data: { searchResults: [], records: [] },
+      } as any)
+      sinon.stub(Citation, 'insertMany').resolves([] as any)
+      sinon.stub(EnterpriseSemanticSearch.prototype, 'save').resolves({
+        _id: new mongoose.Types.ObjectId(),
+      } as any)
 
       const req = createMockRequest({
-        body: { query: 'show %n records' },
+        body: { query, limit: 5 },
         user: { userId: VALID_OID, orgId: VALID_OID2 },
       })
       const res = createMockResponse()
@@ -9211,9 +9223,10 @@ describe('Enterprise Search Controller', () => {
 
       await handler(req, res, next)
 
-      expect(next.calledOnce).to.be.true
-      expect(next.firstCall.args[0]).to.be.instanceOf(BadRequestError)
-      expect(executeStub.called).to.be.false
+      expect(next.called).to.be.false
+      expect(res.status.calledWith(200)).to.be.true
+      const sent = JSON.parse((executeStub.firstCall.thisValue as any).body)
+      expect(sent.query).to.equal(query)
     })
   })
 

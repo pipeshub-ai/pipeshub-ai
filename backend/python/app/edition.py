@@ -115,11 +115,36 @@ def extra_node_collections() -> dict[str, tuple[tuple[str, ...], ...]]:
     return {}
 
 
+def extra_feature_flag_safe_values() -> dict[str, dict]:
+    """Platform feature flags this build defines beyond the shared registry's ``featureFlags``, each with its safe
+    value (the value enforcement uses while the stored platform settings cannot be read). Merged by
+    ``app.services.featureflag.platform_settings.flag_safe_value``; a flag the shared registry lists is refused there.
+    Here there are none."""
+    return {}
+
+
+def extra_unencrypted_keys() -> tuple[str, ...]:
+    """Configuration keys this build stores as plain JSON beyond the shared registry's ``unencryptedKeys`` (exact unscoped
+    paths). Merged into ``app.config.secret_keys.UNENCRYPTED_KEYS``; a key the shared registry already classifies is refused
+    there. Here there are none."""
+    return ()
+
+
 def kv_key_org(key: str) -> str | None:
     """The org a key-value entry belongs to, or ``None`` for an entry of the whole install. Tools that copy or rewrite entries
     outside a request (``app.scripts.kv_redis_to_postgres``) bind this org for each entry's writes. This build's keys belong to
     the whole install, so none."""
     return None
+
+
+def migration_scope(arg: str | None) -> object:
+    """The ``MigrationScope`` a store move (``app.migrations.store_migrate``) covers, from its ``--scope`` value (``None``: none
+    given). This build moves the whole install, so any value is refused. Typed ``object`` so this module stays import-free."""
+    from app.migrations.store_migrate.scope import INSTALL, ScopeNotSupported
+
+    if arg is not None:
+        raise ScopeNotSupported("this build moves the whole install: --scope takes no value here")
+    return INSTALL
 
 
 async def kv_list_keys(store: "PostgresKeyValueStore[bytes]", directory: str) -> list[str]:
@@ -137,9 +162,10 @@ async def save_config_record(
     config_service: "ConfigurationService", key: str, value: object, *, keep_in_cache: bool = False,
 ) -> bool:
     """Saves a config record with no lifetime that is written again whenever it changes (a person's or an instance's
-    tool rules, ``app.agents.agent_loop.tool_approvals``). ``True`` once it is stored. Here ``set_config`` replaces it.
-    ``keep_in_cache``: see ``ConfigurationService.get_config``."""
-    return bool(await config_service.set_config(key, value, keep_in_cache=keep_in_cache))
+    tool rules, ``app.agents.agent_loop.tool_approvals``). ``True`` once it is stored. Here it is replaced whole, through
+    ``update_config``, so a stored record that cannot be read raises instead of being overwritten. ``keep_in_cache``: see
+    ``ConfigurationService.get_config``."""
+    return bool(await config_service.update_config(key, lambda _current: value, keep_in_cache=keep_in_cache))
 
 
 def extra_embed_call_sites() -> tuple[tuple[str, str, str, str | None], ...]:
@@ -155,6 +181,16 @@ def worker_config_service(base: object) -> object:
     returns a service that reads the requesting org's. Typed ``object`` so this module stays import-free. Here settings
     belong to the whole install, so it is ``base``."""
     return base
+
+
+def container_utils() -> object:
+    """The ``ContainerUtils`` the agent-harness worker opens its stores with: the class the service containers in
+    ``app.edition_containers`` build with. The worker imports none of those containers (each pulls in its whole
+    service), so it asks here. Typed ``object`` so this module stays import-free."""
+    # Lazy: the module imports every parser and the indexing pipeline, which a worker pays for on its first run.
+    from app.containers.utils.utils import ContainerUtils
+
+    return ContainerUtils()
 
 
 def extra_reason_writers() -> tuple[tuple[str, str, str, int], ...]:

@@ -13,6 +13,10 @@ from app.utils.request_deadline import (
     seconds_left,
 )
 
+GATEWAY_KB_CONTROLLERS = (
+    Path(__file__).resolve().parents[4] / "nodejs/apps/src/modules/knowledge_base/controllers/kb_controllers.ts"
+)
+
 
 def test_no_deadline_unless_one_is_set() -> None:
     assert seconds_left() is None
@@ -62,10 +66,10 @@ def test_the_search_deadline_setting(monkeypatch: pytest.MonkeyPatch, raw: str |
 
 @pytest.mark.parametrize(
     ("raw", "expected"),
-    [(None, 55.0), ("", 55.0), ("45", 45.0), ("0", None), ("-1", None), ("soon", 55.0), ("nan", 55.0)],
+    [(None, 50.0), ("", 50.0), ("45", 45.0), ("0", None), ("-1", None), ("soon", 50.0), ("nan", 50.0)],
 )
 def test_the_knowledge_hub_deadline_setting(monkeypatch: pytest.MonkeyPatch, raw: str | None, expected: float | None) -> None:
-    """Inside the gateway's timeout for a listing by default; 0 or less turns it off."""
+    """Inside the gateway's 60 s wait for a listing by default; 0 or less turns it off."""
     if raw is None:
         monkeypatch.delenv("KNOWLEDGE_HUB_DEADLINE_SECONDS", raising=False)
     else:
@@ -73,11 +77,15 @@ def test_the_knowledge_hub_deadline_setting(monkeypatch: pytest.MonkeyPatch, raw
     assert knowledge_hub_deadline_seconds() == expected
 
 
-def test_a_listing_ends_before_the_gateway_answers_for_it(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The gateway answers 504 at its own limit. A listing allowed to run past it keeps the graph store busy for nobody,
-    so under load the abandoned ones slow the ones still waited for."""
+def test_the_default_knowledge_hub_deadline_ends_before_the_gateway_stops_waiting(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The gateway gives a listing ``KNOWLEDGE_HUB_NODES_TIMEOUT_MS`` and then answers 504. A deadline at or past that
+    sends the "busy, try again" 503 to a caller that has already left. The wait is read from the gateway's own source,
+    so a change on either side is seen here."""
+    source = GATEWAY_KB_CONTROLLERS.read_text(encoding="utf-8")
+    declared = re.search(r"^export const KNOWLEDGE_HUB_NODES_TIMEOUT_MS = ([\d_]+);", source, re.MULTILINE)
+    assert declared, f"KNOWLEDGE_HUB_NODES_TIMEOUT_MS is not declared as a plain number in {GATEWAY_KB_CONTROLLERS}"
+    gateway_wait_seconds = int(declared.group(1)) / 1000
     monkeypatch.delenv("KNOWLEDGE_HUB_DEADLINE_SECONDS", raising=False)
-    controllers = Path(__file__).parents[4] / "nodejs/apps/src/modules/knowledge_base/controllers/kb_controllers.ts"
-    gateway = re.search(r"KNOWLEDGE_HUB_NODES_TIMEOUT_MS = ([\d_]+);", controllers.read_text())
-    assert gateway, "the gateway's listing timeout moved: point this test at it"
-    assert knowledge_hub_deadline_seconds() < int(gateway.group(1).replace("_", "")) / 1000
+    default = knowledge_hub_deadline_seconds()
+    assert default is not None
+    assert default < gateway_wait_seconds

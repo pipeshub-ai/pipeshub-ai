@@ -20,6 +20,7 @@ from app.services.vector_db.collection_manifest import (
 )
 from app.services.vector_db.models import CollectionConfig
 from app.services.vector_db.strategies.single import SingleCollectionStrategy
+from tests.support.config_double import bridge_cas
 
 
 def make_config_service() -> MagicMock:
@@ -52,6 +53,7 @@ def make_config_service() -> MagicMock:
     svc = MagicMock()
     svc.get_config = AsyncMock(side_effect=get_config)
     svc.set_config = AsyncMock(side_effect=set_config)
+    bridge_cas(svc)
     svc.create_config_if_absent = AsyncMock(side_effect=create_config_if_absent)
     svc.delete_config = AsyncMock(side_effect=delete_config)
     svc.list_keys_in_directory = AsyncMock(side_effect=list_keys_in_directory)
@@ -109,6 +111,7 @@ def make_collection_registry(collection_name: str = "records") -> MagicMock:
     registry.resolve_for_query = AsyncMock(return_value=[collection_name])
     registry.delete_collection = AsyncMock()
     registry.recreate_records_collections = AsyncMock(return_value=[collection_name])
+    registry.drop_memory_collections = AsyncMock(return_value=[])
     registry.list_managed_collections = AsyncMock(
         return_value=[
             ManagedCollection(

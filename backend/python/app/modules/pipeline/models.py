@@ -145,6 +145,9 @@ class StageJob(BaseModel):
     not_before_ms: int = Field(default=0, ge=0)
     # Run even when the stored fingerprint matches.
     force: bool = False
+    # The forced request the job belongs to. Every copy of the job carries it, so a copy left over once a run has answered
+    # the request is told from the job of a new one (``StageState.force_answered``). None on a job an older release made.
+    force_id: str | None = None
     # The indexing request that led to this job asked that its outcome be reported (``recordEvents``). Not kept in the
     # stage state, so a job the sweep publishes again does not carry it.
     record_events: bool = False
@@ -214,6 +217,7 @@ class StageJob(BaseModel):
         priority: Priority,
         trigger: str,
         force: bool = False,
+        force_id: str | None = None,
         record_events: bool = False,
     ) -> "StageJob":
         return cls(
@@ -228,6 +232,7 @@ class StageJob(BaseModel):
             priority=priority,
             trigger=trigger,
             force=force,
+            force_id=force_id,
             record_events=record_events,
             mime_type=view.mime_type,
             text_digest=view.text_digest,
@@ -271,8 +276,9 @@ class StageResult(BaseModel):
     reason: str | None = None
     retry_after_s: float | None = Field(default=None, ge=0)
     record_view: RecordView | None = None
-    # Kept with the stage's state on COMPLETED (see StageState.output), and with the pause budget on PAUSED, where a
-    # stage that ``ResumesPaused`` resumes from it on the next wake.
+    # Kept with the stage's state on COMPLETED (see StageState.output), and with the pause budget on PAUSED (or, when the
+    # budget cannot be written, in StageState.paused_output), where a stage that ``ResumesPaused`` resumes from it on the
+    # next wake.
     output: str | None = None
     # What a PAUSED outcome says about the model call behind it, for the pause budget
     # (``pause_budget``). Not stored: none of it reaches a record or a stage state.
@@ -359,6 +365,9 @@ class StageState(BaseModel):
     priority: Priority
     trigger: str
     force: bool = False
+    # The forced request of the last claim (``StageJob.force_id``), and the latest ones a run has answered to its end, oldest first.
+    force_id: str | None = None
+    force_answered: tuple[str, ...] = ()
     # Content facts of the revision, so successors' ``applies`` needs no content read.
     mime_type: str | None = None
     text_digest: str
@@ -370,6 +379,11 @@ class StageState(BaseModel):
     # The completed run's output, when it lives outside the state (JSON): an unchanged
     # re-index puts it back where readers find it without running the stage again.
     output: str | None = None
+    # What the last PAUSED outcome already had (a paid classification) when the pause budget could not keep it, and the
+    # fingerprint it is valid for. Never the revision's finished output: followers and the kept-output restore read only
+    # ``output``.
+    paused_output: str | None = None
+    paused_fingerprint: str | None = None
     attempt: int = Field(default=0, ge=0)
     started_at_ms: int | None = None
     finished_at_ms: int | None = None
@@ -400,6 +414,10 @@ class StageState(BaseModel):
     @field_serializer("status", when_used="json")
     def _status_as_stored(self, status: ProgressStatus | ForeignStatus) -> str:
         return status.value
+
+    def paused_output_for(self, fingerprint: str) -> str | None:
+        """The output the last pause kept here, when it is still valid for a run with ``fingerprint``."""
+        return self.paused_output if self.paused_output and self.paused_fingerprint == fingerprint else None
 
     @property
     def foreign(self) -> bool:
@@ -434,6 +452,7 @@ class StageState(BaseModel):
             priority=job.priority,
             trigger=job.trigger,
             force=job.force,
+            force_id=job.force_id,
             mime_type=job.mime_type,
             text_digest=job.text_digest,
             blocks_digest=job.blocks_digest,
@@ -459,6 +478,7 @@ class StageState(BaseModel):
             priority=self.priority,
             trigger=self.trigger,
             force=self.force,
+            force_id=self.force_id,
             mime_type=self.mime_type,
             text_digest=self.text_digest,
             blocks_digest=self.blocks_digest,
@@ -536,8 +556,12 @@ class StageStatePatch(BaseModel):
     priority: Priority | None = None
     trigger: str | None = None
     force: bool | None = None
+    force_id: str | None = None
+    force_answered: tuple[str, ...] | None = None
     fingerprint: str | None = None
     output: str | None = None
+    paused_output: str | None = None
+    paused_fingerprint: str | None = None
     attempt: int | None = Field(default=None, ge=0)
     started_at_ms: int | None = None
     finished_at_ms: int | None = None
@@ -559,6 +583,7 @@ class StageStatePatch(BaseModel):
             priority=job.priority,
             trigger=job.trigger,
             force=job.force,
+            force_id=job.force_id,
             reason=None,
         )
 

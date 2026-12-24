@@ -6,6 +6,7 @@ import copy
 from typing import Any
 
 from app.config.constants.arangodb import CollectionNames
+from tests.support.config_double import bridge_cas_class
 
 AGENTS = CollectionNames.AGENT_INSTANCES.value
 TOOLSETS = CollectionNames.AGENT_TOOLSETS.value
@@ -61,6 +62,7 @@ class FakeGraph:
         return True
 
 
+@bridge_cas_class
 class FakeConfig:
     def __init__(self, instances: list[dict[str, Any]]) -> None:
         self.values: dict[str, Any] = {"/services/toolset-instances": instances}

@@ -38,6 +38,7 @@ from tests.support.agent_routes import (
     make_client,
     user_key,
 )
+from tests.support.log_capture import logged_line
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -366,6 +367,20 @@ class TestTheAgentsKnowledgeIdentityMustStillWork:
         assert response.status_code == 403
         assert "creator has been removed or switched off" in response.json()["detail"]
         assert not loop.calls
+
+    @pytest.mark.parametrize("change", [{"isActive": False}, {"isDisabled": True}])
+    def test_a_removed_or_disabled_creator_is_a_warning_not_an_alert(self, graph, loop, change, caplog) -> None:
+        import logging
+
+        # The caller is told and only the agent's owner can fix it.
+        caplog.set_level(logging.DEBUG, logger="test.agent_routes")
+        graph.nodes["users"][user_key("alice")].update(change)
+        _attach_sources(graph, "member-svc")
+        assert _stream(_client(graph), "member-svc", "bob").status_code == 403
+
+        handler = [r for r in caplog.records if r.name == "test.agent_routes"]
+        logged_line(handler, logging.WARNING, "creator", "has been")
+        assert not [r.getMessage() for r in handler if r.levelno >= logging.ERROR]
 
     def test_a_reactivated_creator_serves_the_unbound_agent_again(self, graph, loop) -> None:
         graph.nodes["users"][user_key("alice")]["isDisabled"] = False

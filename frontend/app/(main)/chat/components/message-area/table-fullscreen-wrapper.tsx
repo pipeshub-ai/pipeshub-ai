@@ -71,19 +71,6 @@ export function TableFullscreenWrapper({ children, onDownloadCsv }: TableFullscr
 
       {/* ── Fullscreen dialog ── */}
       <Dialog.Root open={open} onOpenChange={setOpen}>
-        {open && (
-          <Box
-            style={{
-              position: 'fixed',
-              inset: 0,
-              backgroundColor: 'rgba(28, 32, 36, 0.5)',
-              zIndex: 999,
-              cursor: 'pointer',
-            }}
-            onClick={() => setOpen(false)}
-          />
-        )}
-
         <Dialog.Content
           style={{
             // Solid, not the shared dialog frost: a viewer needs its content fully readable
@@ -96,7 +83,6 @@ export function TableFullscreenWrapper({ children, onDownloadCsv }: TableFullscr
             overflow: 'hidden',
             display: 'flex',
             flexDirection: 'column',
-            zIndex: 1000,
           }}
         >
           <VisuallyHidden>

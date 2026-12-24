@@ -57,6 +57,7 @@ from app.modules.retrieval.turn_filters import (
     window_cursor,
 )
 from app.services.graph_db.interface.graph_db_provider import SCOPE_CARRIED_FILTER_KEYS
+from app.utils.error_class import error_text
 from app.utils.record_access import knowledge_user_id_of
 
 if TYPE_CHECKING:
@@ -346,7 +347,7 @@ async def plan_listing(
         return False, "Graph provider not available."
 
     from app.agents.actions.knowledge_graph.ops.scope import (
-        OUTSIDE_FILTERS_MESSAGE,
+        OUTSIDE_FILTERS_MESSAGES,
         SELECTION_OUTSIDE_MESSAGE,
         browsable_app_ids,
         ids_within_scope,
@@ -467,7 +468,7 @@ async def plan_listing(
                 state, graph_provider, bound_user_key, org_id, source_ids_norm[0],
             )
             if refusal:
-                return refusal == OUTSIDE_FILTERS_MESSAGE, refusal
+                return refusal in OUTSIDE_FILTERS_MESSAGES, refusal
             start = source_ids_norm[0]
         if start:
             # The start node bounds the search; its app may not be a touched one.
@@ -706,7 +707,7 @@ async def execute_list_files(
 
     except Exception as exc:
         logger_instance = state.get("logger", logger) if state else logger
-        logger_instance.error("knowledgegraph__list_files error: %s", exc, exc_info=True)
+        logger_instance.error("knowledgegraph__list_files error: %s", error_text(exc), exc_info=True)
         # The graph's own error text is never shown: a store failure says only "try again".
         said = unavailable_message() if isinstance(exc, PermissionVerificationUnavailableError) else f"Listing error: {exc}"
         return False, json.dumps({"status": "error", "message": said})

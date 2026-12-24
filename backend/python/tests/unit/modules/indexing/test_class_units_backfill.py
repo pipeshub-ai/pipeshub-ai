@@ -18,6 +18,7 @@ from app.modules.pipeline.fingerprint import content_facts
 from app.modules.transformers.vectorstore import VectorStore
 from app.services.vector_db.membership import set_membership_context
 from app.services.vector_db.models import ScrollResult, VectorPoint
+from tests.support.config_double import bridge_cas_class
 from tests.unit.modules.transformers.test_vectorstore_deep import _make_vectorstore
 
 pytestmark = pytest.mark.asyncio
@@ -99,6 +100,7 @@ class Blobs:
         self.writes += 1
 
 
+@bridge_cas_class
 class Config:
     def __init__(self, flag=None) -> None:
         self.values = {} if flag is None else {FLAG: flag}
@@ -139,6 +141,7 @@ def _embedded(vs) -> list:
 async def _run(graph, vs, blobs, config, **kwargs) -> backfill.BackfillCounts | None:
     return await backfill.backfill_class_units(graph_provider=graph, vector_store=vs, blob_store=blobs,
                                                config_service=config, logger=SimpleNamespace(
+                                                   debug=lambda *a, **k: None,
                                                    info=lambda *a, **k: None, warning=lambda *a, **k: None),
                                                org_ids=kwargs.pop("org_ids", None) or graph.org_ids(),
                                                pause_seconds=0, **kwargs)
@@ -393,7 +396,7 @@ class AnyCode:
         return [{"_key": k} for k in self.keys][:limit]
 
 
-_LOG = SimpleNamespace(info=lambda *a, **k: None, warning=lambda *a, **k: None)
+_LOG = SimpleNamespace(debug=lambda *a, **k: None, info=lambda *a, **k: None, warning=lambda *a, **k: None)
 
 
 async def test_a_deployment_with_no_code_yet_is_marked_done_switch_or_not(monkeypatch) -> None:

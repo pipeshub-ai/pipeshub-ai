@@ -14,6 +14,7 @@ import time
 import uuid
 from collections import OrderedDict
 from typing import TYPE_CHECKING, Any, Dict, NamedTuple, TypedDict
+from urllib.parse import urlencode
 
 import aiohttp
 import msgspec
@@ -29,6 +30,7 @@ from app.config.constants.service import (
     TokenScopes,
     config_node_constants,
 )
+from app.core.org_context import spawn_in_request
 from app.exceptions.storage_exceptions import (
     StorageRequestRejectedError,
     StoredRecordTooLargeError,
@@ -61,6 +63,7 @@ from app.services.resource_governor.feedback import get_default_downstream_feedb
 from app.services.vector_db.membership import (
     remaining_record_keys,
 )
+from app.utils.error_class import error_text as _error_text
 from app.utils.error_class import log_failure
 from app.utils.http_client_events import aiohttp_tracing
 from app.utils.jwt import mint_service_token
@@ -431,6 +434,24 @@ class _DecodedRecordCache:
 
 
 _DECODED_RECORDS = _DecodedRecordCache(_RECORD_CACHE_TTL_SECONDS)
+_DOWNLOADS: "dict[tuple, asyncio.Task[dict | None]]" = {}
+
+
+async def _one_download(key: tuple, download: "Callable[[], Any]") -> dict | None:
+    """The record of the download of ``key`` already running for another turn, else of ``download``: a record many turns
+    want at once (its cache entry just expired) is fetched once. A turn that ends does not stop it for the others."""
+    key = (id(asyncio.get_running_loop()), *key)
+    task = _DOWNLOADS.get(key)
+    if task is None:
+        task = _DOWNLOADS[key] = spawn_in_request(download())
+
+        def done(ended: "asyncio.Task[dict | None]") -> None:
+            _DOWNLOADS.pop(key, None)
+            if not ended.cancelled():
+                ended.exception()  # read here: every turn that waited may be gone
+
+        task.add_done_callback(done)
+    return await asyncio.shield(task)
 
 
 def _record_cache_key(org_id: str, virtual_record_id: str, lookup: dict) -> tuple | None:
@@ -599,6 +620,10 @@ async def _read_at_most(response: aiohttp.ClientResponse, max_bytes: int, docume
         if len(raw) > max_bytes:
             raise too_large
     return bytes(raw)
+
+
+# Marked as PipesHub's own content, so the storage service does not hold it to the limit for people's uploads.
+_OWN_CONTENT_UPLOAD = f"{Routes.STORAGE_UPLOAD.value}?content=own"
 
 
 def _storage_status_error(
@@ -924,7 +949,7 @@ async def get_shared_signed_url_cache(config_service: Any, logger: Any) -> ISign
                 except Exception:
                     pass
             cache = NoopSignedUrlCache()
-            logger.warning("Signed-URL cache unavailable, disabled: %s", str(e))
+            logger.warning("Signed-URL cache unavailable, disabled: %s", _error_text(e))
         _shared_redis[loop] = cache
         return cache
 
@@ -965,7 +990,7 @@ async def _record_redis_client(config_service: Any, logger: Any) -> "tuple[Any, 
                 with contextlib.suppress(Exception):
                     await client.aclose()
             _record_redis[loop] = None
-            logger.warning("Redis record cache unavailable, records are downloaded: %s", str(e))
+            logger.warning("Redis record cache unavailable, records are downloaded: %s", _error_text(e))
         return _record_redis[loop]
 
 
@@ -1112,15 +1137,13 @@ class BlobStorage(Transformer):
                 data = await _single()
         except Exception as e:
             if not use_parallel:
-                self.logger.error("❌ Failed to retrieve record: %s", str(e))
                 raise
             self.logger.warning(
-                "⚠️ Parallel download failed: %s. Falling back to single download...", str(e)
+                "Parallel download failed: %s. Falling back to single download...", _error_text(e)
             )
             try:
                 data = await _single()
             except Exception as fallback_error:
-                self.logger.error("❌ Fallback download also failed: %s", str(fallback_error))
                 raise SignedUrlReadError(
                     f"Both parallel and fallback downloads failed: {str(e)}",
                     getattr(fallback_error, "http_status", None),
@@ -1147,7 +1170,7 @@ class BlobStorage(Transformer):
         try:
             return await cache.get(self._signed_url_key(org_id, document_id))
         except Exception as e:
-            self.logger.debug("Signed-URL cache read failed: %s", str(e))
+            self.logger.debug("Signed-URL cache read failed: %s", _error_text(e))
             return None
 
     async def _store_signed_url(self, org_id: str, document_id: str, url: str) -> None:
@@ -1159,7 +1182,7 @@ class BlobStorage(Transformer):
                 self._signed_url_key(org_id, document_id), url, signed_url_cache_seconds()
             )
         except Exception as e:
-            self.logger.debug("Signed-URL cache write failed: %s", str(e))
+            self.logger.debug("Signed-URL cache write failed: %s", _error_text(e))
 
     async def _get_auth_and_config(self, org_id: str) -> tuple[dict, str, str]:
         """
@@ -1193,15 +1216,17 @@ class BlobStorage(Transformer):
         if not nodejs_endpoint:
             raise ValueError("Missing CM endpoint configuration")
 
+        return headers, nodejs_endpoint, await self.storage_type()
+
+    async def storage_type(self) -> str:
+        """The storage type downloads go through: ``local``, ``s3`` or ``azureBlob``."""
         # A failed read must raise, not read as "local": an S3 org's upload sent that way is refused by S3.
         storage = await self.config_service.get_config(
             config_node_constants.STORAGE.value, use_cache=True, raise_on_error=True
         ) or {}
         # No storage type of its own or inherited: the storage service falls back to the
         # deployment's default, else local, and "local" sends every call through it.
-        storage_type = storage.get("storageType") or "local"
-
-        return headers, nodejs_endpoint, storage_type
+        return storage.get("storageType") or "local"
 
     async def _get_public_download_base_url(self) -> str:
         """Resolve the externally-reachable base URL for user-facing document links.
@@ -1257,7 +1282,7 @@ class BlobStorage(Transformer):
         try:
             payload = self._compress_record(record)
         except Exception as e:
-            self.logger.warning("⚠️ Compression failed, uploading uncompressed: %s", str(e))
+            self.logger.warning("Compression failed, uploading uncompressed: %s", _error_text(e))
             return _plain_envelope_bytes(record, None, virtual_record_id), False
         return _compressed_envelope_bytes(payload, virtual_record_id), True
 
@@ -1281,7 +1306,7 @@ class BlobStorage(Transformer):
 
         compressed_size = len(compressed)
         ratio = (1 - compressed_size / original_size) * 100
-        self.logger.debug("📦 Compressed record (msgspec): %d -> %d bytes (%.1f%% reduction)",
+        self.logger.debug("Compressed record (msgspec): %d -> %d bytes (%.1f%% reduction)",
                         original_size, compressed_size, ratio)
 
         return base64.b64encode(compressed)
@@ -1311,26 +1336,22 @@ class BlobStorage(Transformer):
 
         else:
             # Unknown format
-            self.logger.error("❌ Unknown record format in S3")
             raise Exception("Unknown record format")
 
     def _decompressed_payload(self, data: dict) -> bytes:
         """The msgpack bytes of a compressed envelope: base64 and zstd decode."""
         compressed_base64 = data.get("record")
         if not compressed_base64:
-            self.logger.error("❌ isCompressed is true but no record found")
             raise Exception("Missing record in compressed record")
         try:
             return self._decompress_bytes(base64.b64decode(compressed_base64))
         except Exception as e:
-            self.logger.error("❌ Failed to decompress record: %s", str(e))
             raise Exception(f"Decompression failed: {str(e)}") from e
 
     def _unpack_payload(self, payload: bytes) -> dict:
         try:
             return msgspec.msgpack.decode(payload)
         except Exception as e:
-            self.logger.error("❌ Failed to decompress record: %s", str(e))
             raise Exception(f"Decompression failed: {str(e)}") from e
 
     async def _decode_record(
@@ -1414,7 +1435,7 @@ class BlobStorage(Transformer):
                 content_length = response.headers.get('Content-Length', None)
                 return int(content_length) if content_length else None
         except Exception as e:
-            self.logger.warning("⚠️ Failed to get content length: %s", str(e))
+            self.logger.warning("Failed to get content length: %s", _error_text(e))
             return None
 
     async def _download_chunk_with_retry(
@@ -1454,17 +1475,11 @@ class BlobStorage(Transformer):
                 if attempt < max_retries - 1:
                     wait_time = 0.5 * (2 ** attempt)  # Exponential backoff
                     self.logger.warning(
-                        "⚠️ Chunk %d download failed (attempt %d/%d): %s. Retrying in %.1fs...",
-                        chunk_index, attempt + 1, max_retries, str(e), wait_time
+                        "Chunk %d download failed (attempt %d/%d): %s. Retrying in %.1fs...",
+                        chunk_index, attempt + 1, max_retries, _error_text(e), wait_time
                     )
                     await asyncio.sleep(wait_time)
                 else:
-                    self.logger.exception(
-                        "❌ Chunk %d download failed after %d attempts: %s",
-                        chunk_index,
-                        max_retries,
-                        e,
-                    )
                     raise
 
 
@@ -1524,11 +1539,7 @@ class BlobStorage(Transformer):
         ]
 
         # Execute all downloads in parallel
-        try:
-            results = await asyncio.gather(*tasks, return_exceptions=False)
-        except Exception as e:
-            self.logger.exception("❌ Parallel download failed: %s", e)
-            raise
+        results = await asyncio.gather(*tasks, return_exceptions=False)
 
         # Reassemble chunks in correct order
         results.sort(key=lambda x: x[0])
@@ -1541,8 +1552,8 @@ class BlobStorage(Transformer):
         if total_download_duration_ms > 0:
             effective_speed_mbps = total_size_mb / (total_download_duration_ms / 1000)
 
-        self.logger.info(
-            "🚀 Parallel download complete: %.2f MB in %.0fms (%.2f MB/s, %d chunks)",
+        self.logger.debug(
+            "Parallel download complete: %.2f MB in %.0fms (%.2f MB/s, %d chunks)",
             total_size_mb, total_download_duration_ms, effective_speed_mbps, num_chunks
         )
 
@@ -1580,7 +1591,7 @@ class BlobStorage(Transformer):
             return path or f"records/{virtual_record_id}"
         except Exception as e:
             self.logger.warning(
-                "Failed to build hierarchical path for record, falling back to flat path: %s", str(e)
+                "Failed to build hierarchical path for record, falling back to flat path: %s", _error_text(e)
             )
             return f"records/{virtual_record_id}"
 
@@ -1626,9 +1637,6 @@ class BlobStorage(Transformer):
             return document_id, file_size_bytes
 
         except StorageDocumentNotFoundError:
-            raise
-        except Exception as e:
-            self.logger.error("❌ Error in update_record_buffer for document %s: %s", document_id, str(e))
             raise
 
     @staticmethod
@@ -1677,7 +1685,7 @@ class BlobStorage(Transformer):
                     f"Could not read stored document {document_id}: {e}"
                 ) from e
             self.logger.warning(
-                "Could not fetch current document path for %s: %s", document_id, str(e)
+                "Could not fetch current document path for %s: %s", document_id, _error_text(e)
             )
             return None
 
@@ -1763,7 +1771,7 @@ class BlobStorage(Transformer):
             # Another write owns the mapping now (or the record is gone). Indexing goes
             # on, but this run stored nothing a reader may be handed a set for.
             self.logger.warning(
-                "Stored write of record %s (vrid %s) superseded: %s", record_id, virtual_record_id, superseded,
+                "Stored write of record %s (vrid %s) superseded: %s", record_id, virtual_record_id, _error_text(superseded),
             )
             ctx.settings[RUN_SUPERSEDED] = True
             actual_storage_path = storage_path
@@ -2142,7 +2150,7 @@ class BlobStorage(Transformer):
                     raise
                 pause = IN_PLACE_PUT_BACKOFF_SECONDS[min(number, len(IN_PLACE_PUT_BACKOFF_SECONDS) - 1)]
                 self.logger.info(
-                    "⚠️ update_record_buffer failed for doc %s (attempt %d), retrying: %s",
+                    "update_record_buffer failed for doc %s (attempt %d), retrying: %s",
                     document_id, number + 1, type(exc).__name__,
                 )
                 await asyncio.sleep(random.uniform(pause / 2, pause))
@@ -2480,7 +2488,7 @@ class BlobStorage(Transformer):
                 )
                 self.logger.warning(
                     "%s failed (attempt %d/%d): %s; retrying in %.1fs",
-                    what, number, _STORAGE_RETRY_ATTEMPTS, error, delay,
+                    what, number, _STORAGE_RETRY_ATTEMPTS, _error_text(error), delay,
                 )
                 await asyncio.sleep(delay)
         raise AssertionError("unreachable")
@@ -2491,11 +2499,9 @@ class BlobStorage(Transformer):
             return await self._with_storage_retry(
                 "signed URL request", lambda: self._request_signed_url(session, url, data, headers),
             )
-        except aiohttp.ClientError as e:
-            self.logger.error("❌ Network error getting signed URL: %s", str(e))
+        except aiohttp.ClientError:
             raise
         except Exception as e:
-            self.logger.error("❌ Unexpected error getting signed URL: %s", str(e))
             raise aiohttp.ClientError(f"Unexpected error: {str(e)}")
 
     async def _request_signed_url(self, session, url, data, headers) -> dict | None:
@@ -2504,8 +2510,6 @@ class BlobStorage(Transformer):
                 error_detail = ""
                 try:
                     error_response = await response.json()
-                    self.logger.error("❌ Failed to get signed URL. Status: %d, Error: %s",
-                                    response.status, error_response)
                     if isinstance(error_response, dict):
                         error_obj = error_response.get("error")
                         if isinstance(error_obj, dict):
@@ -2517,12 +2521,10 @@ class BlobStorage(Transformer):
                     else:
                         error_detail = str(error_response)
                     if "cannot be versioned" in error_detail.lower():
-                        self.logger.warning("⚠️ Signed URL request indicates legacy non-versioned document")
+                        self.logger.warning("Signed URL request indicates legacy non-versioned document")
                 except aiohttp.ContentTypeError:
                     error_text = await response.text()
                     error_detail = error_text[:200].strip()
-                    self.logger.error("❌ Failed to get signed URL. Status: %d, Response: %s",
-                                    response.status, error_text[:200])
                 if error_detail:
                     raise _storage_status_error(
                         response.status, f"Failed with status {response.status}: {error_detail}"
@@ -2605,14 +2607,7 @@ class BlobStorage(Transformer):
                 skip_auto_headers={'Content-Type'}
             ) as response:
                 if not _upload_succeeded(response.status):
-                    try:
-                        error_response = await response.json()
-                        self.logger.error("❌ Failed to upload to signed URL. Status: %d, Error: %s",
-                                        response.status, error_response)
-                    except aiohttp.ContentTypeError:
-                        error_text = await response.text()
-                        self.logger.error("❌ Failed to upload to signed URL. Status: %d, Response: %s",
-                                        response.status, error_text[:200])
+                    # Raised, not logged: the caller's outcome line writes it once (a retried 5xx would page per attempt).
                     raise _storage_status_error(
                         response.status, f"Failed to upload with status {response.status}"
                     )
@@ -2621,11 +2616,9 @@ class BlobStorage(Transformer):
 
         try:
             return await self._with_storage_retry("signed URL upload", _attempt)
-        except aiohttp.ClientError as e:
-            self.logger.error("❌ Network error uploading to signed URL: %s", str(e))
+        except aiohttp.ClientError:
             raise
         except Exception as e:
-            self.logger.error("❌ Unexpected error uploading to signed URL: %s", str(e))
             raise aiohttp.ClientError(f"Unexpected error: {str(e)}")
 
     async def _upload_raw_to_signed_url(
@@ -2645,8 +2638,8 @@ class BlobStorage(Transformer):
             ) as response:
                 if not _upload_succeeded(response.status):
                     response_text = (await response.text())[:200]
-                    self.logger.error(
-                        "❌ Failed to upload raw content. Status: %d, Response: %s",
+                    self.logger.debug(
+                        "Failed to upload raw content. Status: %d, Response: %s",
                         response.status,
                         response_text,
                     )
@@ -2659,7 +2652,6 @@ class BlobStorage(Transformer):
         except aiohttp.ClientError:
             raise
         except Exception as e:
-            self.logger.error("❌ Unexpected error uploading raw content: %s", str(e))
             raise aiohttp.ClientError(f"Unexpected error: {str(e)}")
 
     async def _abandon_placeholder(
@@ -2688,25 +2680,21 @@ class BlobStorage(Transformer):
             async with session.post(url, json=data, headers=create_headers) as response:
                 if response.status != HttpStatusCode.SUCCESS.value:
                     try:
-                        error_response = await response.json()
-                        self.logger.error("❌ Failed to create placeholder. Status: %d, Error: %s",
-                                        response.status, error_response)
+                        error_body: object = await response.json()
                     except aiohttp.ContentTypeError:
-                        error_text = await response.text()
-                        self.logger.error("❌ Failed to create placeholder. Status: %d, Response: %s",
-                                        response.status, error_text[:200])
-                    raise _storage_status_error(response.status, f"Failed with status {response.status}")
+                        error_body = await response.text()
+                    raise _storage_status_error(
+                        response.status, f"Failed with status {response.status}", _storage_error_detail(error_body)
+                    )
 
                 response_data = await response.json()
                 return response_data
 
         try:
             return await self._with_storage_retry("placeholder creation", _attempt)
-        except aiohttp.ClientError as e:
-            self.logger.error("❌ Network error creating placeholder: %s", str(e))
+        except aiohttp.ClientError:
             raise
         except Exception as e:
-            self.logger.error("❌ Unexpected error creating placeholder: %s", str(e))
             raise aiohttp.ClientError(f"Unexpected error: {str(e)}")
 
     async def save_record_to_storage(
@@ -2726,7 +2714,7 @@ class BlobStorage(Transformer):
             file_size_bytes = len(json_data)
 
             if storage_type == "local":
-                upload_url = f"{nodejs_endpoint}{Routes.STORAGE_UPLOAD.value}"
+                upload_url = f"{nodejs_endpoint}{_OWN_CONTENT_UPLOAD}"
                 create_headers = _with_idempotency_key(headers)
 
                 async def _attempt() -> str:
@@ -2746,12 +2734,8 @@ class BlobStorage(Transformer):
                         if response.status != HttpStatusCode.SUCCESS.value:
                             try:
                                 error_body: object = await response.json()
-                                self.logger.error("❌ Failed to upload record. Status: %d, Error: %s",
-                                                response.status, error_body)
                             except aiohttp.ContentTypeError:
                                 error_body = await response.text()
-                                self.logger.error("❌ Failed to upload record. Status: %d, Response: %s",
-                                                response.status, error_body[:200])
                             raise _storage_status_error(
                                 response.status, "Failed to upload record", _storage_error_detail(error_body)
                             )
@@ -2759,12 +2743,11 @@ class BlobStorage(Transformer):
                         response_data = await response.json()
                         document_id = response_data.get('_id')
                         if not document_id:
-                            self.logger.error("❌ No document ID in upload response")
                             raise Exception("No document ID in upload response")
                         return document_id
 
                 document_id = await self._with_storage_retry("record upload", _attempt)
-                self.logger.debug("✅ Successfully uploaded record for document: %s", document_id)
+                self.logger.debug("Successfully uploaded record for document: %s", document_id)
                 return document_id, file_size_bytes
             else:
                 # Prepare placeholder for S3/Azure storage
@@ -2802,7 +2785,6 @@ class BlobStorage(Transformer):
 
                         document_id = document.get("_id")
                         if not document_id:
-                            self.logger.error("❌ No document ID found in placeholder response")
                             raise Exception("No document ID found in placeholder response")
 
                         upload_url = f"{nodejs_endpoint}{Routes.STORAGE_DIRECT_UPLOAD.value.format(documentId=document_id)}"
@@ -2811,7 +2793,6 @@ class BlobStorage(Transformer):
 
                             signed_url = upload_result.get('signedUrl')
                             if not signed_url:
-                                self.logger.error("❌ No signed URL in response for document: %s", document_id)
                                 raise Exception("No signed URL in response for document")
 
                             await self._upload_to_signed_url(session, signed_url, json_data)
@@ -2826,7 +2807,7 @@ class BlobStorage(Transformer):
                     raise
 
         except Exception as e:
-            self.logger.exception("❌ Error in saving record to storage: %s", str(e))
+            self.logger.debug("Error in saving record to storage: %s", _error_text(e))
             raise e
 
     async def save_binary_to_storage(
@@ -2854,7 +2835,7 @@ class BlobStorage(Transformer):
             # Single session for all HTTP steps in this upload (local: one POST; cloud: placeholder + signed URL + PUT).
             async with _borrowed_session() as session:
                 if storage_type == "local":
-                    upload_url = f"{nodejs_endpoint}{Routes.STORAGE_UPLOAD.value}"
+                    upload_url = f"{nodejs_endpoint}{_OWN_CONTENT_UPLOAD}"
                     create_headers = _with_idempotency_key(headers)
 
                     async def _attempt() -> tuple[str | None, int | None]:
@@ -2873,8 +2854,8 @@ class BlobStorage(Transformer):
                                 raise TransientStorageError("Binary upload still in progress")
                             if response.status != HttpStatusCode.SUCCESS.value:
                                 text = await response.text()
-                                self.logger.error(
-                                    "❌ Failed to upload binary to storage: %d %s", response.status, text[:200]
+                                self.logger.debug(
+                                    "Failed to upload binary to storage: %d %s", response.status, text[:200]
                                 )
                                 # Raised, not returned, so a 502/503/504 is retried; a
                                 # failure the retry cannot fix still ends as (None, None)
@@ -2899,7 +2880,7 @@ class BlobStorage(Transformer):
                     document = await self._create_placeholder(session, placeholder_url, placeholder_data, headers)
                     document_id = document.get("_id")
                     if not document_id:
-                        self.logger.error("❌ No document ID in placeholder response for binary upload")
+                        self.logger.error("No document ID in placeholder response for binary upload")
                         return None, None
 
                     upload_url = f"{nodejs_endpoint}{Routes.STORAGE_DIRECT_UPLOAD.value.format(documentId=document_id)}"
@@ -2907,7 +2888,7 @@ class BlobStorage(Transformer):
                         upload_result = await self._get_signed_url(session, upload_url, {}, headers)
                         signed_url = upload_result.get("signedUrl")
                         if not signed_url:
-                            self.logger.error("❌ No signed URL for binary upload of document: %s", document_id)
+                            self.logger.error("No signed URL for binary upload of document: %s", document_id)
                             await self._abandon_placeholder(session, nodejs_endpoint, headers, document_id)
                             return None, None
 
@@ -2918,7 +2899,7 @@ class BlobStorage(Transformer):
                     return document_id, file_size_bytes
 
         except Exception as e:
-            self.logger.error("❌ Failed to save binary to storage for record %s: %s", record_id, str(e))
+            self.logger.error("Failed to save binary to storage for record %s: %s", record_id, _error_text(e))
             return None, None
 
     async def _relocate_stored_copy(
@@ -2994,7 +2975,7 @@ class BlobStorage(Transformer):
                 )
             )
         except Exception as e:
-            self.logger.warning("Could not list records sharing vrid %s: %s", virtual_record_id, e)
+            self.logger.warning("Could not list records sharing vrid %s: %s", virtual_record_id, _error_text(e))
             return None
 
     async def _keep_owner_identity(
@@ -3027,7 +3008,7 @@ class BlobStorage(Transformer):
         except Exception as e:
             self.logger.warning(
                 "Could not read the stored copy of shared vrid %s; writing it whole: %s",
-                virtual_record_id, e,
+                virtual_record_id, _error_text(e),
             )
             return record_dict
         owner = stored.get("id") if isinstance(stored, dict) else None
@@ -3086,7 +3067,6 @@ class BlobStorage(Transformer):
                          'record_metadata_doc_id' if found, else None.
         """
         if not self.graph_provider:
-            self.logger.error("❌ GraphProvider not initialized, cannot get document ID by virtual record ID.")
             raise Exception("GraphProvider not initialized, cannot get document ID by virtual record ID.")
 
 
@@ -3107,18 +3087,14 @@ class BlobStorage(Transformer):
                 collection_name,
                 {"virtualRecordId": virtual_record_id}
             ) or []
-            mapped = [node for node in nodes if self._mapped_document_id(node)]
-            if mapped:
-                newest = max(mapped, key=lambda node: node.get("updatedAt") or node.get("createdAt") or 0)
-                return self._shape_document_lookup(newest)
-            fallback = doc or (nodes[0] if nodes else None)
-            if fallback:
-                return self._shape_document_lookup(fallback)
+            node = self._current_mapping([doc, *nodes] if doc else nodes)
+            if node:
+                return self._shape_document_lookup(node)
             self.logger.debug("No document ID found for virtual record ID: %s", virtual_record_id)
             return None
         except Exception as e:
-            self.logger.exception(
-                "❌ Error getting document ID by virtual record ID: %s",
+            self.logger.debug(
+                "Error getting document ID by virtual record ID: %s",
                 virtual_record_id,
             )
             raise e
@@ -3126,6 +3102,14 @@ class BlobStorage(Transformer):
     @staticmethod
     def _mapped_document_id(doc: dict) -> str | None:
         return doc.get("record_doc_id") or doc.get("documentId")
+
+    @staticmethod
+    def _current_mapping(nodes: list[dict]) -> dict | None:
+        """Of one id's mapping nodes, the newest that names a document, else the first."""
+        mapped = [node for node in nodes if BlobStorage._mapped_document_id(node)]
+        if mapped:
+            return max(mapped, key=lambda node: node.get("updatedAt") or node.get("createdAt") or 0)
+        return nodes[0] if nodes else None
 
     @staticmethod
     def _shape_document_lookup(doc: dict) -> dict:
@@ -3173,7 +3157,7 @@ class BlobStorage(Transformer):
         except Exception as exc:
             self.logger.warning(
                 "Could not delete replaced storage doc %s (vrid %s): %s",
-                document_id, virtual_record_id, exc,
+                document_id, virtual_record_id, _error_text(exc),
             )
 
     VIRTUAL_RECORD_LOOKUP_CHUNK_SIZE = 500
@@ -3191,17 +3175,16 @@ class BlobStorage(Transformer):
         ``virtualRecordId`` property instead matched nothing and fell through to
         the per-id path for every id, with an unindexed scan added on top.
 
-        Ids the batch does not return still fall back to the per-id path. Ids
-        with no mapping at all are absent from the result rather than
-        present-and-empty, so callers can tell the difference between "not
-        found" and "not looked up".
+        Ids the keyed batch misses are read once more, together, by the
+        ``virtualRecordId`` field, as the per-id path reads them. An id with no
+        mapping at all is present and empty (``{}``), so ``read_record`` does not
+        look it up again; an id that could not be read is absent.
 
         A failed read is logged and its ids left out, so a chat turn still
         answers. ``raise_on_error`` raises it instead, for callers that act on
         an id being absent.
         """
         if not self.graph_provider:
-            self.logger.error("❌ GraphProvider not initialized, cannot resolve virtual record IDs.")
             raise Exception("GraphProvider not initialized, cannot resolve virtual record IDs.")
 
         unique_ids = list(dict.fromkeys(vrid for vrid in virtual_record_ids if vrid))
@@ -3209,73 +3192,33 @@ class BlobStorage(Transformer):
             return {}
 
         collection_name = CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value
-        resolved: dict[str, dict] = {}
-        # Only when set: the chat path's provider calls stay exactly as they were.
-        strict = {"raise_on_error": True} if raise_on_error else {}
-
+        nodes_of: dict[str, list[dict]] = {vrid: [] for vrid in unique_ids}
         chunk_size = self.VIRTUAL_RECORD_LOOKUP_CHUNK_SIZE
-        for start in range(0, len(unique_ids), chunk_size):
-            chunk = unique_ids[start:start + chunk_size]
-            try:
-                nodes = await self.graph_provider.get_nodes_by_field_in(
-                    collection_name, "id", chunk, **strict
-                )
-            except Exception as e:
-                if raise_on_error:
-                    raise
-                # Degrade to the per-id path for this chunk rather than failing the turn.
-                self.logger.warning("Batch virtual-record lookup failed, falling back: %s", str(e))
-                nodes = []
-
-            for node in nodes or []:
-                vrid = node.get("id") or node.get("_key") or node.get("virtualRecordId")
-                if vrid and vrid not in resolved:
-                    resolved[vrid] = self._shape_document_lookup(node)
-
-        # Opt-in only. The mapping node's key IS the virtual record id, so the
-        # keyed batch above finds every mapping this release writes; the field
-        # only adds nodes older releases keyed f"{vrid}_{documentId}". Each id
-        # the batch missed (a deleted or missing mapping is normal) costs one
-        # more query here, so it stays off unless a deployment still holds them.
-        missing = [vrid for vrid in unique_ids if vrid not in resolved]
-        if missing and os.getenv("PIPESHUB_VRID_FIELD_LOOKUP", "").lower() in ("1", "true", "yes"):
-            for start in range(0, len(missing), chunk_size):
-                chunk = missing[start:start + chunk_size]
+        # The key first; the field then finds the nodes older releases keyed f"{vrid}_{documentId}".
+        for field in ("id", "virtualRecordId"):
+            wanted = [vrid for vrid, nodes in nodes_of.items() if not any(map(self._mapped_document_id, nodes))]
+            for start in range(0, len(wanted), chunk_size):
+                chunk = wanted[start:start + chunk_size]
                 try:
                     nodes = await self.graph_provider.get_nodes_by_field_in(
-                        collection_name, "virtualRecordId", chunk
+                        collection_name, field, chunk, raise_on_error=True
                     )
                 except Exception as e:
-                    self.logger.warning(
-                        "Batch virtual-record lookup by field failed, falling back: %s", str(e)
-                    )
+                    if raise_on_error:
+                        raise
+                    self.logger.warning("Batch virtual-record lookup failed, its ids are read one by one: %s", _error_text(e))
+                    for vrid in chunk:
+                        del nodes_of[vrid]
                     continue
                 for node in nodes or []:
-                    vrid = node.get("virtualRecordId")
-                    if vrid and vrid not in resolved:
-                        resolved[vrid] = self._shape_document_lookup(node)
-            missing = [vrid for vrid in unique_ids if vrid not in resolved]
+                    vrid = node.get("id") or node.get("_key") if field == "id" else node.get("virtualRecordId")
+                    if vrid in nodes_of:
+                        nodes_of[vrid].append(node)
 
-        if missing:
-            fallbacks = await asyncio.gather(
-                *[
-                    self.graph_provider.get_document(vrid, collection_name, **strict)
-                    for vrid in missing
-                ],
-                return_exceptions=True,
-            )
-            for vrid, doc in zip(missing, fallbacks):
-                if isinstance(doc, Exception):
-                    if raise_on_error:
-                        raise doc
-                    self.logger.warning(
-                        "Virtual-record mapping fallback failed for %s: %s", vrid, str(doc)
-                    )
-                    continue
-                if doc:
-                    resolved[vrid] = self._shape_document_lookup(doc)
-
-        return resolved
+        return {
+            vrid: self._shape_document_lookup(node) if (node := self._current_mapping(nodes)) else {}
+            for vrid, nodes in nodes_of.items()
+        }
 
     async def read_stored_prefix(
         self, virtual_record_id: str, org_id: str, max_bytes: int
@@ -3324,7 +3267,7 @@ class BlobStorage(Transformer):
                 return await read(cached)
             except Exception as error:
                 # An expired or revoked cached URL: ask the gateway for a fresh one once, as the stored-record reader does.
-                self.logger.debug("Cached signed URL failed for %s, re-signing: %s", document_id, error)
+                self.logger.debug("Cached signed URL failed for %s, re-signing: %s", document_id, _error_text(error))
         data = await self._fetch_record_envelope(session, download_url, headers, virtual_record_id)
         url = data.get("signedUrl")
         if not url:
@@ -3369,14 +3312,7 @@ class BlobStorage(Transformer):
         are shared and only read.
         """
         if lookup_result is None:
-            try:
-                lookup_result = await self.get_document_id_by_virtual_record_id(virtual_record_id)
-            except Exception:
-                self.logger.exception(
-                    "Error retrieving record from storage (virtual_record_id=%s)",
-                    virtual_record_id,
-                )
-                raise
+            lookup_result = await self.get_document_id_by_virtual_record_id(virtual_record_id)
         if not lookup_result:
             self.logger.debug("No document ID found for virtual record ID: %s", virtual_record_id)
             return None
@@ -3384,25 +3320,33 @@ class BlobStorage(Transformer):
         cache_key = _record_cache_key(org_id, virtual_record_id, lookup_result) if max_bytes else None
         if cache_key is not None and record_cache_in_redis():
             return await self._record_via_redis(cache_key, virtual_record_id, org_id, lookup_result, head_only=head_only)
-        # A whole record serves a head_only call too; a head is never cached as a record.
-        if cache_key is not None and (cached := _DECODED_RECORDS.get(cache_key)) is not None:
+        # A whole record serves a head_only call too; a head has a key of its own, so it is never handed out as a record.
+        entry_key = (*cache_key, "head") if cache_key is not None and head_only else cache_key
+        if cache_key is not None and (
+            (cached := _DECODED_RECORDS.get(cache_key)) is not None
+            or (head_only and (cached := _DECODED_RECORDS.get(entry_key)) is not None)
+        ):
             return dict(cached)
         document_id = lookup_result.get("record_doc_id")
         if not document_id:
             return await self._download_record(
                 virtual_record_id, org_id, lookup_result, relookup=relookup, head_only=head_only
             )
-        sizing: dict = {}
+
+        async def download() -> dict | None:
+            sizing: dict = {}
+            record = await self._download_record(
+                virtual_record_id, org_id, lookup_result, relookup=relookup, head_only=head_only, sizing=sizing,
+            )
+            if entry_key is not None and isinstance(record, dict) and sizing.get("bytes"):
+                _DECODED_RECORDS.put(entry_key, record, sizing["bytes"] * _DECODED_BYTES_PER_JSON_BYTE, max_bytes)
+            return record
+
         record = await memo(
             # The cache key carries the mapping's version, so a rewrite in this turn is read anew.
             ("stored_record", *(cache_key or (org_id, virtual_record_id, document_id)), head_only, relookup),
-            lambda: self._download_record(
-                virtual_record_id, org_id, lookup_result, relookup=relookup, head_only=head_only, sizing=sizing,
-            ),
+            download if entry_key is None else lambda: _one_download((*entry_key, relookup), download),
         )
-        # Only the caller whose download ran knows its size; the others skip the put.
-        if cache_key is not None and not head_only and isinstance(record, dict) and sizing.get("bytes"):
-            _DECODED_RECORDS.put(cache_key, record, sizing["bytes"] * _DECODED_BYTES_PER_JSON_BYTE, max_bytes)
         return dict(record) if isinstance(record, dict) else record
 
     async def _record_via_redis(
@@ -3420,7 +3364,7 @@ class BlobStorage(Transformer):
                 try:
                     raw = await client.get(prefix + key)
                 except Exception as e:
-                    self.logger.debug("Redis record cache read failed for %s: %s", virtual_record_id, str(e))
+                    self.logger.debug("Redis record cache read failed for %s: %s", virtual_record_id, _error_text(e))
                     raw = None
                 if raw:
                     try:
@@ -3428,7 +3372,7 @@ class BlobStorage(Transformer):
                         if isinstance(data, dict) and data.get("record"):
                             return self._process_downloaded_record(data)
                     except Exception as e:  # a value this version cannot read: download instead
-                        self.logger.debug("Redis record cache entry unreadable for %s: %s", virtual_record_id, str(e))
+                        self.logger.debug("Redis record cache entry unreadable for %s: %s", virtual_record_id, _error_text(e))
             sizing: dict = {"keep_raw": True}
             record = await self._download_record(
                 virtual_record_id, org_id, lookup_result, head_only=head_only, sizing=sizing,
@@ -3438,7 +3382,7 @@ class BlobStorage(Transformer):
                 try:
                     await redis[0].set(redis[1] + key, raw, ex=int(_RECORD_CACHE_TTL_SECONDS))
                 except Exception as e:
-                    self.logger.debug("Redis record cache write failed for %s: %s", virtual_record_id, str(e))
+                    self.logger.debug("Redis record cache write failed for %s: %s", virtual_record_id, _error_text(e))
             return record
 
         record = await memo(("stored_record", *cache_key, head_only), load)
@@ -3509,20 +3453,12 @@ class BlobStorage(Transformer):
                 platform_events.emit("record.reader.relooked_up", outcome="served", trigger=trigger)
                 return record
         except StorageDocumentNotFoundError:
-            self.logger.warning(
-                "Stored document for virtual_record_id %s no longer exists", virtual_record_id
-            )
+            self.logger.debug("Stored document for virtual_record_id %s no longer exists", virtual_record_id)
             raise
         except StoredRecordTooLargeError as e:
             # The reader skips this record; an expected refusal, not a fault worth a traceback.
-            self.logger.warning("⚠️ Skipping stored record %s: %s", virtual_record_id, str(e))
+            self.logger.debug("Skipping stored record %s: %s", virtual_record_id, _error_text(e))
             raise
-        except Exception as e:
-            self.logger.exception(
-                "❌ Error retrieving record from storage (virtual_record_id=%s)",
-                virtual_record_id,
-            )
-            raise e
 
     async def _relookup_after_failed_read(
         self, virtual_record_id: str, failed_document_id: str, trigger: str
@@ -3531,15 +3467,20 @@ class BlobStorage(Transformer):
 
         None means the caller re-raises the original error: an S3 403 can also be
         an expired or skewed signature, and a 404 on the mapped document is real.
+        A lookup that failed after a 404 raises StorageLookupUnavailableError: the
+        document may have been replaced, so the 404 does not show it is gone.
         """
         try:
             fresh = await self.get_document_id_by_virtual_record_id(virtual_record_id)
         except Exception as e:
+            platform_events.emit("record.reader.relooked_up", outcome="lookup_failed", trigger=trigger)
+            if trigger == "not_found":
+                # Every caller reads StorageDocumentNotFoundError as "no content"; an outage must not pass for that.
+                raise StorageLookupUnavailableError("the record's document mapping could not be re-read after a 404") from e
             self.logger.warning(
                 "Re-lookup of virtual_record_id %s after a failed read failed: %s",
-                virtual_record_id, str(e),
+                virtual_record_id, _error_text(e),
             )
-            platform_events.emit("record.reader.relooked_up", outcome="lookup_failed", trigger=trigger)
             return None
         fresh_id = (fresh or {}).get("record_doc_id")
         if not fresh_id:
@@ -3592,7 +3533,7 @@ class BlobStorage(Transformer):
                     raise
                 except Exception as e:
                     self.logger.debug(
-                        "Cached signed URL failed for %s, re-signing: %s", document_id, str(e)
+                        "Cached signed URL failed for %s, re-signing: %s", document_id, _error_text(e)
                     )
 
             # The length sizes the memory cache entry; only the Redis cache (keep_raw)
@@ -3600,7 +3541,7 @@ class BlobStorage(Transformer):
             body_bytes: list[Any] = []
             keep_raw = sizing is not None and bool(sizing.get("keep_raw"))
             plain_decode = decode
-            if sizing is not None and (not head_only or keep_raw):
+            if sizing is not None:
                 inner = decode
 
                 @functools.wraps(inner)
@@ -3617,7 +3558,8 @@ class BlobStorage(Transformer):
                 if sizing is not None and not data.get("isCompressed") and body_bytes:
                     # Only inline JSON: its body length is what decoding cost.
                     body = body_bytes[-1]
-                    sizing["bytes"] = len(body) if keep_raw else body
+                    # A head is charged what it holds, not the body it was cut from.
+                    sizing["bytes"] = len(body) if keep_raw else len(_json_utf8_bytes(record)) if head_only else body
                     if keep_raw:
                         sizing["raw"] = body
                 self.logger.debug(
@@ -3632,7 +3574,6 @@ class BlobStorage(Transformer):
                 )
                 if record is not None:
                     return record
-            self.logger.error("❌ No record found for virtual_record_id: %s", virtual_record_id)
             raise Exception("No record found for virtual_record_id")
         finally:
             if lease is not None:
@@ -3696,14 +3637,8 @@ class BlobStorage(Transformer):
                     ) as response:
                         if response.status != HttpStatusCode.SUCCESS.value:
                             error_response = None
-                            try:
+                            with contextlib.suppress(aiohttp.ContentTypeError):
                                 error_response = await response.json()
-                                self.logger.error("❌ Failed to upload next version. Status: %d, Error: %s",
-                                                response.status, error_response)
-                            except aiohttp.ContentTypeError:
-                                error_text = await response.text()
-                                self.logger.error("❌ Failed to upload next version. Status: %d, Response: %s",
-                                                response.status, error_text[:200])
                             if (
                                 response.status == HttpStatusCode.BAD_REQUEST.value
                                 and isinstance(error_response, dict)
@@ -3717,7 +3652,7 @@ class BlobStorage(Transformer):
                             )
 
                 await self._with_storage_retry("next-version upload", _attempt, idempotent=False)
-                self.logger.debug("✅ Successfully uploaded next version for document: %s", document_id)
+                self.logger.debug("Successfully uploaded next version for document: %s", document_id)
                 return document_id, file_size_bytes
             else:
                 async with _borrowed_session() as session:
@@ -3730,11 +3665,11 @@ class BlobStorage(Transformer):
 
                     await self._upload_to_signed_url(session, signed_url, json_data)
 
-                    self.logger.debug("✅ Successfully uploaded next version for document: %s", document_id)
+                    self.logger.debug("Successfully uploaded next version for document: %s", document_id)
                     return document_id, file_size_bytes
 
         except Exception as e:
-            self.logger.error("❌ Error uploading next version: %s", str(e))
+            self.logger.debug("Error uploading next version: %s", _error_text(e))
             raise e
 
     async def save_reconciliation_metadata(
@@ -3804,8 +3739,8 @@ class BlobStorage(Transformer):
                     )
                 except Exception as e:
                     self.logger.info(
-                        "⚠️ metadata buffer update failed for doc %s, retrying: %s",
-                        existing_metadata_doc_id, str(e),
+                        "metadata buffer update failed for doc %s, retrying: %s",
+                        existing_metadata_doc_id, _error_text(e),
                     )
                     await asyncio.sleep(0.5)
                     try:
@@ -3819,8 +3754,8 @@ class BlobStorage(Transformer):
                                 f"Could not update metadata document {existing_metadata_doc_id}: {retry_e}"
                             ) from retry_e
                         self.logger.warning(
-                            "⚠️ Retry also failed for metadata doc %s; creating replacement: %s",
-                            existing_metadata_doc_id, str(retry_e),
+                            "Retry also failed for metadata doc %s; creating replacement: %s",
+                            existing_metadata_doc_id, _error_text(retry_e),
                         )
                         metadata_document_id = await self._create_metadata_document(
                             org_id, record_id, virtual_record_id, metadata_dict, effective_path,
@@ -3838,7 +3773,7 @@ class BlobStorage(Transformer):
             if metadata_document_id and self.graph_provider:
                 await self._map_reconciliation_document(org_id, virtual_record_id, metadata_document_id)
                 self.logger.debug(
-                    "✅ Stored metadata mapping: %s -> record_metadata_doc_id=%s",
+                    "Stored metadata mapping: %s -> record_metadata_doc_id=%s",
                     virtual_record_id, metadata_document_id
                 )
                 if replaced_metadata_doc_id and replaced_metadata_doc_id != metadata_document_id:
@@ -3849,7 +3784,7 @@ class BlobStorage(Transformer):
             return metadata_document_id
 
         except Exception as e:
-            self.logger.error("❌ Error saving reconciliation metadata: %s", str(e))
+            self.logger.debug("Error saving reconciliation metadata: %s", _error_text(e))
             raise e
 
     async def _map_reconciliation_document(
@@ -3928,7 +3863,7 @@ class BlobStorage(Transformer):
             file_size_bytes = len(json_bytes)
 
             buffer_url = f"{nodejs_endpoint}{Routes.STORAGE_BUFFER.value.format(documentId=document_id)}"
-            self.logger.info("📤 Overriding metadata buffer for document: %s", document_id)
+            self.logger.debug("Overriding metadata buffer for document: %s", document_id)
 
             session = get_shared_session()
             form_data = aiohttp.FormData()
@@ -3945,13 +3880,10 @@ class BlobStorage(Transformer):
                         resp.status, f"Failed to update metadata buffer: {resp.status} {error_text[:200]}"
                     )
 
-            self.logger.info("✅ Successfully overrode metadata buffer for document: %s", document_id)
+            self.logger.debug("Successfully overrode metadata buffer for document: %s", document_id)
             return document_id, file_size_bytes
 
         except StorageDocumentNotFoundError:
-            raise
-        except Exception as e:
-            self.logger.error("❌ Error in _update_metadata_buffer for document %s: %s", document_id, str(e))
             raise
 
     async def _create_metadata_document(
@@ -3969,7 +3901,7 @@ class BlobStorage(Transformer):
             effective_path = document_path or f"records/{virtual_record_id}"
 
             if storage_type == "local":
-                upload_url = f"{nodejs_endpoint}{Routes.STORAGE_UPLOAD.value}"
+                upload_url = f"{nodejs_endpoint}{_OWN_CONTENT_UPLOAD}"
                 create_headers = _with_idempotency_key(headers)
 
                 async def _attempt() -> str:
@@ -3988,14 +3920,12 @@ class BlobStorage(Transformer):
                             raise TransientStorageError("Metadata upload still in progress")
                         if response.status != HttpStatusCode.SUCCESS.value:
                             try:
-                                error_response = await response.json()
-                                self.logger.error("❌ Failed to create metadata. Status: %d, Error: %s",
-                                                response.status, error_response)
+                                error_body = await response.json()
                             except aiohttp.ContentTypeError:
-                                error_text = await response.text()
-                                self.logger.error("❌ Failed to create metadata. Status: %d, Response: %s",
-                                                response.status, error_text[:200])
-                            raise _storage_status_error(response.status, "Failed to create metadata document")
+                                error_body = await response.text()
+                            raise _storage_status_error(
+                                response.status, "Failed to create metadata document", _storage_error_detail(error_body)
+                            )
 
                         response_data = await response.json()
                         document_id = response_data.get('_id')
@@ -4004,7 +3934,7 @@ class BlobStorage(Transformer):
                         return document_id
 
                 document_id = await self._with_storage_retry("metadata upload", _attempt)
-                self.logger.debug("✅ Created metadata document: %s", document_id)
+                self.logger.debug("Created metadata document: %s", document_id)
                 return document_id
             else:
                 metadata_entries: list[dict] = []
@@ -4043,11 +3973,11 @@ class BlobStorage(Transformer):
                         await self._abandon_placeholder(session, nodejs_endpoint, headers, document_id)
                         raise
 
-                    self.logger.debug("✅ Created metadata document: %s", document_id)
+                    self.logger.debug("Created metadata document: %s", document_id)
                     return document_id
 
         except Exception as e:
-            self.logger.error("❌ Error creating metadata document: %s", str(e))
+            self.logger.debug("Error creating metadata document: %s", _error_text(e))
             raise e
 
 
@@ -4101,19 +4031,19 @@ class BlobStorage(Transformer):
                     if custom_metadata:
                         _add_custom_metadata_to_form(form_data, custom_metadata)
 
-                    upload_url = f"{nodejs_endpoint}{Routes.STORAGE_UPLOAD.value}"
+                    upload_url = f"{nodejs_endpoint}{_OWN_CONTENT_UPLOAD}"
                     async with session.post(upload_url, data=form_data, headers=headers) as response:
                         if response.status != HttpStatusCode.SUCCESS.value:
                             try:
                                 error_body = await response.json()
-                                self.logger.error(
-                                    "❌ Conversation file upload failed. Status: %d, Error: %s",
+                                self.logger.debug(
+                                    "Conversation file upload failed. Status: %d, Error: %s",
                                     response.status, error_body,
                                 )
                             except Exception:
                                 error_text = await response.text()
-                                self.logger.error(
-                                    "❌ Conversation file upload failed. Status: %d, Response: %s",
+                                self.logger.debug(
+                                    "Conversation file upload failed. Status: %d, Response: %s",
                                     response.status, error_text[:500],
                                 )
                             raise Exception(f"Local upload failed with status {response.status}")
@@ -4122,7 +4052,7 @@ class BlobStorage(Transformer):
                         if not document_id:
                             raise Exception("No document ID in local upload response")
 
-                    self.logger.info("✅ Conversation file saved (local): %s", document_id)
+                    self.logger.info("Conversation file saved (local): %s", document_id)
                     return {
                         "documentId": document_id,
                         "fileName": file_name,
@@ -4176,7 +4106,7 @@ class BlobStorage(Transformer):
                             download_signed_url = data.get("signedUrl")
                             if download_signed_url:
                                 self.logger.info(
-                                    "✅ Conversation file saved (S3): %s", document_id,
+                                    "Conversation file saved (S3): %s", document_id,
                                 )
                                 return {
                                     "documentId": document_id,
@@ -4185,15 +4115,15 @@ class BlobStorage(Transformer):
                                 }
 
                     self.logger.info(
-                        "✅ Conversation file saved (no signed URL): %s", document_id,
+                        "Conversation file saved (no signed URL): %s", document_id,
                     )
                     return {
                         "documentId": document_id,
                         "fileName": file_name,
                     }
         except Exception as e:
-            self.logger.exception(
-                "❌ Error saving conversation file: %s",
+            self.logger.debug(
+                "Error saving conversation file: %s",
                 conversation_id,
             )
             raise
@@ -4236,12 +4166,12 @@ class BlobStorage(Transformer):
                 form_data.add_field("documentPath", document_path)
                 form_data.add_field("isVersionedFile", "true")
 
-                upload_url = f"{nodejs_endpoint}{Routes.STORAGE_UPLOAD.value}"
+                upload_url = f"{nodejs_endpoint}{_OWN_CONTENT_UPLOAD}"
                 async with session.post(upload_url, data=form_data, headers=headers) as response:
                     if response.status != HttpStatusCode.SUCCESS.value:
                         error_text = (await response.text())[:500]
-                        self.logger.error(
-                            "❌ Versioned artifact upload failed. Status: %d, Response: %s",
+                        self.logger.debug(
+                            "Versioned artifact upload failed. Status: %d, Response: %s",
                             response.status, error_text,
                         )
                         # Typed, so a refusal of this file (a type the store does not take) is told apart from an
@@ -4298,7 +4228,13 @@ class BlobStorage(Transformer):
                 return {"documentId": document_id, "fileName": file_name}
 
     async def get_download_url(
-        self, org_id: str, document_id: str, version: int | None = None,
+        self,
+        org_id: str,
+        document_id: str,
+        version: int | None = None,
+        *,
+        file_name: str | None = None,
+        expiration_seconds: int | None = None,
     ) -> str | None:
         """S3/Azure signed download URL for `document_id`, or ``None`` when
         storage cannot issue one (local storage). Callers that still need a
@@ -4307,16 +4243,26 @@ class BlobStorage(Transformer):
         user-facing route.
 
         `version` is a storage-layer `versionHistory` index (not a registry
-        version number)."""
+        version number). With `file_name` the link saves the file under that
+        name (an attachment) and storage first checks the object is there
+        (:class:`StorageDocumentNotFoundError` when it is not; any other
+        refusal is ``None``); `expiration_seconds` defaults to storage's
+        own (one hour)."""
         headers, nodejs_endpoint, storage_type = await self._get_auth_and_config(org_id)
         # Local storage's download route streams the file bytes rather than
         # returning `{signedUrl}` JSON; calling it would fetch the whole file.
         if storage_type == "local":
             return None
-        version_query = f"?version={version}" if version is not None else ""
+        params: dict[str, str] = {}
+        if version is not None:
+            params["version"] = str(version)
+        if file_name is not None:
+            params["fileName"] = file_name
+        if expiration_seconds is not None:
+            params["expirationTimeInSeconds"] = str(expiration_seconds)
         download_api = (
             f"{nodejs_endpoint}{Routes.STORAGE_DOWNLOAD.value.format(documentId=document_id)}"
-            f"{version_query}"
+            f"{'?' + urlencode(params) if params else ''}"
         )
         async with _borrowed_session() as session:
             async with session.get(download_api, headers=headers) as resp:
@@ -4330,6 +4276,16 @@ class BlobStorage(Transformer):
                     signed = data.get("signedUrl")
                     if signed:
                         return str(signed)
+                if file_name is not None:
+                    if resp.status == HttpStatusCode.NOT_FOUND.value:
+                        # Storage checked a named link's file and it is gone: the stream could not serve it either.
+                        raise StorageDocumentNotFoundError(f"Stored document {document_id} is not in storage")
+                    # Only the download link names the file: a refusal there silently sends every download back
+                    # through the stream, so operators get one line saying why.
+                    self.logger.warning(
+                        "storage.download_link.refused",
+                        extra={"org_id": org_id, "document_id": document_id, "status": resp.status},
+                    )
         return None
 
     async def get_record_stream_url(self, record_id: str, version: int | None = None) -> str:
@@ -4339,6 +4295,12 @@ class BlobStorage(Transformer):
         public_base_url = await self._get_public_download_base_url()
         version_query = f"?version={version}" if version is not None else ""
         return f"{public_base_url}{Routes.KB_STREAM_RECORD.value.format(recordId=record_id)}{version_query}"
+
+    async def get_record_page_url(self, record_id: str) -> str:
+        """Link to the record's page in the app, for a person to open: the page reads the record with the viewer's
+        own sign-in, so it shows only to people with access, and offers the download. The stream route above needs a
+        bearer header, which a link a person clicks never sends."""
+        return f"{await self._get_public_download_base_url()}/record/{record_id}"
 
     async def read_binary_from_storage(
         self,
@@ -4455,8 +4417,8 @@ class BlobStorage(Transformer):
             async with session.post(upload_url, data=form_data, headers=headers) as response:
                 if response.status != HttpStatusCode.SUCCESS.value:
                     error_text = (await response.text())[:500]
-                    self.logger.error(
-                        "❌ Artifact version upload failed. Status: %d, Response: %s",
+                    self.logger.debug(
+                        "Artifact version upload failed. Status: %d, Response: %s",
                         response.status, error_text,
                     )
                     # A 400 "cannot be versioned" is a refusal like any other 4xx: typed, so the harness skips the file.
@@ -4476,7 +4438,7 @@ class BlobStorage(Transformer):
             )
             if storage_version is None:
                 self.logger.warning(
-                    "⚠️ Artifact version upload for document %s returned no versionHistory; "
+                    "Artifact version upload for document %s returned no versionHistory; "
                     "version-pinned retrieval for this bump will fall back to latest.",
                     document_id,
                 )
@@ -4535,8 +4497,8 @@ class BlobStorage(Transformer):
             async with session.get(url, headers=headers) as response:
                 if response.status != HttpStatusCode.SUCCESS.value:
                     error_text = (await response.text())[:500]
-                    self.logger.error(
-                        "❌ Failed to fetch document version history for %s. Status: %d, Response: %s",
+                    self.logger.debug(
+                        "Failed to fetch document version history for %s. Status: %d, Response: %s",
                         document_id, response.status, error_text,
                     )
                     raise Exception(f"Failed to fetch document {document_id} (status: {response.status})")
@@ -4560,9 +4522,9 @@ class BlobStorage(Transformer):
         """
         try:
             if not self.graph_provider:
-                self.logger.error("❌ ArangoService not initialized")
                 if raise_on_error:
                     raise ReconciliationMetadataUnavailable("no graph provider")
+                self.logger.error("ArangoService not initialized")
                 return None
 
             try:
@@ -4571,13 +4533,13 @@ class BlobStorage(Transformer):
                     virtual_record_id, collection_name
                 )
                 if not doc or not doc.get("record_metadata_doc_id"):
-                    self.logger.info("No metadata document found for virtual_record_id: %s", virtual_record_id)
+                    self.logger.debug("No metadata document found for virtual_record_id: %s", virtual_record_id)
                     return None
                 metadata_document_id = doc["record_metadata_doc_id"]
             except Exception as e:
-                self.logger.warning("Error looking up metadata mapping: %s", type(e).__name__)
                 if raise_on_error:
                     raise ReconciliationMetadataUnavailable("the metadata mapping could not be read") from e
+                self.logger.warning("Error looking up metadata mapping: %s", type(e).__name__)
                 return None
 
             # Download metadata from storage
@@ -4595,12 +4557,12 @@ class BlobStorage(Transformer):
                             if signed_resp.status == HttpStatusCode.SUCCESS.value:
                                 data = _decode_json(await signed_resp.read())
                             else:
+                                if raise_on_error:
+                                    raise ReconciliationMetadataUnavailable(f"the signed URL answered HTTP {signed_resp.status}")
                                 self.logger.warning(
-                                    "⚠️ Failed to fetch metadata from signed URL: status %s, virtual_record_id: %s",
+                                    "Failed to fetch metadata from signed URL: status %s, virtual_record_id: %s",
                                     signed_resp.status, virtual_record_id
                                 )
-                                if raise_on_error:
-                                    raise ReconciliationMetadataUnavailable("the signed URL answered with an error status")
                                 return None
                     # Handle both compressed (from upload_next_version) and uncompressed formats
                     if data.get("isCompressed"):
@@ -4610,24 +4572,25 @@ class BlobStorage(Transformer):
                     else:
                         record = data
                     self.logger.debug(
-                        "✅ Retrieved reconciliation metadata for virtual_record_id: %s",
+                        "Retrieved reconciliation metadata for virtual_record_id: %s",
                         virtual_record_id
                     )
                     return record
                 else:
+                    if raise_on_error:
+                        raise ReconciliationMetadataUnavailable(f"the download answered HTTP {resp.status}")
                     self.logger.warning(
-                        "⚠️ Failed to retrieve metadata: status %s, virtual_record_id: %s",
+                        "Failed to retrieve metadata: status %s, virtual_record_id: %s",
                         resp.status, virtual_record_id
                     )
-                    if raise_on_error:
-                        raise ReconciliationMetadataUnavailable("the download answered with an error status")
                     return None
 
         except ReconciliationMetadataUnavailable:
             raise
         except Exception as e:
-            # The type only: a redirect error's text carries the signed download URL, with its credential.
-            self.logger.error("❌ Error retrieving reconciliation metadata: %s", type(e).__name__)
             if raise_on_error:
                 raise ReconciliationMetadataUnavailable("the metadata could not be read") from e
+            # No text: a redirect error's carries the signed download URL, with its credential.
+            log_failure(self.logger, "blob.metadata_read_failed", e, include_error_text=False,
+                        virtual_record_id=virtual_record_id)
             return None

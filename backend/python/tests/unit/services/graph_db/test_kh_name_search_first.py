@@ -144,8 +144,8 @@ async def test_neo4j_the_matches_are_read_once_for_concurrent_pages() -> None:
             filters={"search_query": "x"}, name_parents=False, user_key=None,
         ) for app in (APP, "app2")
     ))
-    reads = [c for c in provider.client.execute_query.await_args_list if "AS kh_name_matches" in c.args[0]]
-    assert len(reads) == 1
+    sent = [c.args[0] for c in provider.client.execute_query.await_args_list if "AS kh_name_matches" in c.args[0]]
+    assert ["EXPLAIN " in q for q in sent] == [True, False]  # planned once, then read once
 
 
 async def _folder_statements(

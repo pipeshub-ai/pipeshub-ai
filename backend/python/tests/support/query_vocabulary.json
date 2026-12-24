@@ -108,14 +108,24 @@
    "metadata_filter_clause",
    "time_range_filter_clause"
   ],
+  "_get_knowledge_hub_access_v3": [
+   "self._kh_gate_cypher()"
+  ],
   "_get_virtual_ids_for_connector": [
    "matches",
    "metadata_filter_clause",
+   "self._kh_gate_cypher(org=\"$orgId\")",
    "time_range_filter_clause"
   ],
   "_kh_after_edge_delete": [
    "', '.join(node_vars)",
    "refresh"
+  ],
+  "_kh_gate_cypher": [
+   "cypher_app_served(\"kh_limitedApp\")",
+   "cypher_app_served(\"kh_linkedApp\")",
+   "cypher_app_served('gatedApp')",
+   "gate"
   ],
   "_kh_held_stub": [
    "_cypher_kh_held(v, lambda r: f'AND NOT {self._kh_placeholder(r, state=state)}', 'true')",
@@ -636,6 +646,9 @@
    "label",
    "relationship_type"
   ],
+  "get_entity_access_context": [
+   "cypher_app_served(\"app\")"
+  ],
   "get_existing_keys": [
    "label"
   ],
@@ -647,8 +660,14 @@
   "get_folder_children": [
    "sort_direction"
   ],
+  "get_gated_apps": [
+   "self._kh_gate_cypher()"
+  ],
   "get_kb_children": [
    "sort_direction"
+  ],
+  "get_knowledge_hub_access_context_v2": [
+   "self._kh_gate_cypher()"
   ],
   "get_knowledge_hub_connector_page_v3": [
    "\" AND \".join(conditions)",
@@ -708,7 +727,8 @@
    "walked_from_app(\"node\")"
   ],
   "get_knowledge_hub_node_access": [
-   "_cypher_by_id(\"n\", \"Record|RecordGroup|App\", \"$node_id\")"
+   "_cypher_by_id(\"n\", \"Record|RecordGroup|App\", \"$node_id\")",
+   "_cypher_by_id(\"n\", \"Record|RecordGroup|App\", \"$node_id\") + \"\"\" WITH n WHERE n.orgId = $org_id OPTIONAL MATCH (kb:App {type: 'KB'}) WHERE kb.id = CASE WHEN n:App THEN n.id ELSE n.connectorId END RETURN CASE WHEN n:Record THEN { id: n.id, name: n.recordName, nodeType: CASE WHEN n.mimeType IN $folder_mime_types THEN 'folder' ELSE 'record' END, subType: n.recordType, connector: n.connectorName, webUrl: \"\"\" + _cypher_shown_weburl(\"n\") + \"\"\", recordType: n.recordType, indexingStatus: n.indexingStatus} WHEN n:RecordGroup THEN { id: n.id, name: n.groupName, nodeType: 'recordGroup', subType: CASE WHEN n.connectorName = 'KB' THEN 'COLLECTION' ELSE coalesce(n.groupType, n.connectorName) END, connector: n.connectorName, webUrl: \"\"\" + _cypher_shown_weburl(\"n\")"
   ],
   "get_knowledge_hub_root_nodes_v2": [
    "\"\\n AND \".join(conditions)",
@@ -795,6 +815,9 @@
    "_cypher_by_ids(\"root\", \"Record\", \"$roots\")",
    "_cypher_by_ids(\"root\", \"Record\", \"$roots\") + \"\"\" WITH root WHERE root.connectorId = $connector_id // Walked from the roots, in a subquery: with the tests on r beside the pattern, a plan scanned the connector's records and // joined them to the walk. CALL (root) { MATCH (root) (()-[c:NODE_RELATION WHERE c.relationshipType IN ['PARENT_CHILD', 'ATTACHMENT']]->(kh_n) WHERE kh_n.connectorId = $connector_id){0,\"\"\" + str( CONTAINMENT_MAX_DEPTH )",
    "match"
+  ],
+  "get_user_apps": [
+   "self._kh_gate_cypher(org=\"gateOrg\", carry=\"gateOrg\")"
   ],
   "get_user_connector_instances": [
    "label",

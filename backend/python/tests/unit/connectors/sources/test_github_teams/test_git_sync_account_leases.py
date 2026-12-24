@@ -177,7 +177,10 @@ async def test_an_old_instance_that_was_owner_asks_the_disk_again(rig3, host: st
 
 
 def _rita_check_during(g, name: str, rita_stamp_of, seen: list, owner=None):  # noqa: ANN202
-    """Runs another account's ``check`` at the start of ``<owner or g>.<name>``: after the gate said yes, before the git use began."""
+    """Runs another account's ``check`` at the start of ``<owner or g>.<name>``: after the gate said yes, before the git use began.
+    ``g``'s listing fetch has no time limit: one killed on a loaded machine is retried under a new lease, and that retry's own
+    gate rightly drops the copy the other account's check left unsettled. The lease of one use is under test, not the retry."""
+    g._listing_limits = lambda _key: (None, None)
     owner = owner or g
     real = getattr(owner, name)
 
@@ -204,7 +207,7 @@ async def test_another_account_checking_after_the_gate_finds_the_repository_in_u
     _rita_check_during(maya, "_start", lambda: rita_stamp(rita), seen)
     assert await maya.full_sync(s1.repo(), head) is True
     assert seen, "rita's check did not run"
-    for result in seen:  # a stalled listing is retried, so the use can start more than once: every check must see the lease
+    for result in seen:
         assert not result and result.busy == frozenset({layout.repo_dir(maya.cache_root, maya.key_of(1)).name}), "maya's lease was not seen"
     assert old.exists(), "rita's check dropped the repository maya was using"
     assert _state(maya, maya.c).split()[1] == "unsettled", "rita settled with a repository maya was using"

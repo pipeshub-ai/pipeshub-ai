@@ -268,7 +268,7 @@ describe('ES-UI: the setup checklist (admins)', () => {
     expect(screen.getByTestId('engine-setup-count').textContent).toBe('2 of 6 ready');
   });
 
-  it('ES-UI-14: a server that runs code without the broker says so, not that code execution is off', async () => {
+  it('ES-UI-14: a server without the broker says it is not set up, not that code execution is off', async () => {
     view = {
       ...view,
       setup: setupOf({
@@ -282,7 +282,7 @@ describe('ES-UI: the setup checklist (admins)', () => {
     renderPage();
     await screen.findByTestId('engine-setup-checklist');
     const sandbox = row('engine_sandbox');
-    expect(sandbox.textContent).toContain('This server runs code without the sandbox broker, and coding engines need it.');
+    expect(sandbox.textContent).toContain("The sandbox broker isn't set up on this server, and coding engines need it.");
     expect(sandbox.textContent).not.toContain('Code execution is off');
     expect(within(sandbox).getByRole('link', { name: 'Read the guide' })).toBeTruthy();
   });
@@ -345,6 +345,14 @@ describe('ES-CARD: one card per engine', () => {
     renderPage();
     await screen.findByTestId('engine-cards');
     expect(screen.getByTestId('engine-card-opencode').textContent).toContain('Needs: Engine runs, Sandbox isolation');
+  });
+
+  it('ES-CARD-5: checks every engine needs are named once, not on each row', async () => {
+    view = { ...view, setup: setupOf({ engine_runs: { state: 'unknown' } }) };
+    renderPage();
+    const rows = await screen.findByTestId('engine-cards');
+    expect(rows.textContent).not.toContain('Needs: ');
+    expect(screen.getAllByText('Needs: Engine runs')).toHaveLength(1);
   });
 
   it("ES-CARD-3: Claude Code's card explains its own binary and links the admin guide", async () => {

@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.agent_loop_lib.core.exceptions import RunAborted
 from app.agents.actions.knowledge_graph.ops.entity_records import EntitySearchScope
 from app.agents.actions.knowledge_graph.ops.search import (
     ENTITY_SCOPE_INCOMPLETE_MESSAGE,
@@ -19,7 +20,9 @@ from app.agents.actions.knowledge_graph.ops.search import (
     resolve_record_scoped_entities,
     unresolved_entity_ids,
 )
+from app.config.configuration_service import ConfigStoreUnavailable
 from app.modules.retrieval.entity_permissions import EntityAccessError
+from app.utils.encryption.encryption_service import SecretUnavailable
 
 if TYPE_CHECKING:
     from app.utils.pattern_match import PatternMatchCoverage
@@ -379,6 +382,51 @@ class TestExecuteSearchFanOut:
         hits = seen[0]
         assert [h["metadata"]["blockId"] for h in hits] == ["a0", "b0", "a1", "b1", "a2"]
         assert [h["score"] for h in hits] == sorted((h["score"] for h in hits), reverse=True)
+
+    @pytest.mark.asyncio
+    @patch("app.agents.actions.knowledge_graph.ops.time_range.parse_time_range", return_value=({}, None))
+    async def test_fan_out_asks_each_source_for_no_hosted_rerank_plan(self, mock_parse) -> None:
+        """The standard mode's rerank plan keeps one search's count and a fan-out has one per source, so each source's
+        search is told to make no such plan: it fetches what it was asked for and the merged list is built as before."""
+        from app.modules.retrieval.context.builder import KnowledgeContextBuilder
+
+        def response(vrid: str) -> dict:
+            return {
+                "status_code": 200,
+                "searchResults": [
+                    {"score": 1 - i / 100, "metadata": {"virtualRecordId": vrid, "blockId": f"{vrid}{i}"}}
+                    for i in range(50)
+                ],
+                "virtual_to_record_map": {vrid: {"id": vrid}},
+            }
+
+        retrieval = AsyncMock()
+        retrieval.search_with_filters.side_effect = [response("a"), response("b")]
+        state = {
+            "logger": MagicMock(),
+            "retrieval_service": retrieval,
+            "graph_provider": AsyncMock(),
+            "config_service": MagicMock(),
+            "org_id": "o1",
+            "user_id": "u1",
+            "filters": {"apps": [], "kb": ["kb-1", "kb-2"]},
+        }
+        built: dict = {}
+
+        async def build(self, search_results, virtual_to_record_map, **kwargs) -> None:
+            built.update(hits=search_results, **kwargs)
+            raise RuntimeError("stop after the fan-out")
+
+        with patch("app.agents.actions.knowledge_graph.ops.search.BlobStorage"), patch.object(
+            KnowledgeContextBuilder, "build", build,
+        ):
+            await execute_search(state, "test query", source_ids=["kb-1", "kb-2"])
+
+        calls = retrieval.search_with_filters.await_args_list
+        assert len(calls) == 2
+        assert all(c.kwargs["hosted_rerank"] is False and c.kwargs["limit"] == 50 for c in calls)
+        assert len(built["hits"]) == 100
+        assert built["evidence"] is None and built["max_units"] is None
 
     @pytest.mark.asyncio
     @patch("app.agents.actions.knowledge_graph.ops.time_range.parse_time_range", return_value=({}, None))
@@ -791,6 +839,22 @@ class TestEmptyNarrowedSearch:
         assert parsed["status"] == "error"
         assert parsed["message"] != NARROWED_SEARCH_EMPTY_MESSAGE
         assert "could not be searched" in parsed["message"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("failure", ["store", "unreadable"])
+    @pytest.mark.parametrize("source_ids", [["private-kb-app", "wiki"], ["wiki"]])
+    @patch("app.agents.actions.knowledge_graph.ops.time_range.parse_time_range", return_value=({}, None))
+    async def test_settings_that_cannot_be_had_end_the_run(self, mock_parse, source_ids, failure) -> None:
+        """Not an error result the model retries, each retry waiting for the store again."""
+        error = (
+            ConfigStoreUnavailable("/services/aiModels/embedding", read=True) if failure == "store"
+            else SecretUnavailable("/services/aiModels/embedding", "tag_failure")
+        )
+        retrieval = AsyncMock()
+        retrieval.search_with_filters.side_effect = error
+        with pytest.raises(RunAborted) as raised:
+            await execute_search(_state(retrieval), "pricing", source_ids=source_ids)
+        assert raised.value.__cause__ is error
 
     @pytest.mark.asyncio
     @patch("app.agents.actions.knowledge_graph.ops.time_range.parse_time_range", return_value=({}, None))

@@ -33,6 +33,8 @@ if TYPE_CHECKING:
 
 ORG = "org-1"
 NAME = "deploy-service"
+# The person whose run reads the pins: with no agent, a run is offered its person's own skills.
+_RUNNER = ("user-1",)
 _PPTX = b"PK\x03\x04" + bytes(range(256)) * 4
 
 
@@ -113,14 +115,14 @@ class TestAnEditDuringAPinnedReadIsNeverServed:
     ) -> None:
         graph = FakeGraphProvider()
         pin = await _skill(graph)
-        pins = PinnedSkills(graph, ORG, None)  # type: ignore[arg-type]
+        pins = PinnedSkills(graph, ORG, None, viewers=_RUNNER)  # type: ignore[arg-type]
         assert (await pins.files(NAME, pin))["notes.md"] == b"reviewed"
 
         await GraphSkillStore(graph, ORG, "user-1").write_resource(NAME, "notes.md", "unreviewed")
 
         assert (await pins.files(NAME, pin))["notes.md"] == b"reviewed"
         # A reader that never read it before finds the pinned content in the version the edit saved, never the edit.
-        assert (await PinnedSkills(graph, ORG, None).files(NAME, pin))["notes.md"] == b"reviewed"  # type: ignore[arg-type]
+        assert (await PinnedSkills(graph, ORG, None, viewers=_RUNNER).files(NAME, pin))["notes.md"] == b"reviewed"  # type: ignore[arg-type]
 
     async def test_files_are_the_stored_bytes(self, skill_blobs: InMemorySkillResourceBlobs) -> None:
         graph = FakeGraphProvider()
@@ -147,7 +149,7 @@ class TestReadsThatNeedNoFileReadNone:
         reads = _counting(skill_blobs)
         trust = _Recorded()
 
-        head = await PinnedSkills(graph, ORG, None, trust=trust).head(NAME, pin)  # type: ignore[arg-type]
+        head = await PinnedSkills(graph, ORG, None, viewers=_RUNNER, trust=trust).head(NAME, pin)  # type: ignore[arg-type]
 
         assert reads == []
         assert set(head.paths) == {"notes.md", "assets/deck.pptx"}
@@ -167,7 +169,7 @@ class TestReadsThatNeedNoFileReadNone:
         assert pin is not None
         reads = _counting(skill_blobs)
         trust = _Recorded()
-        pins = PinnedSkills(graph, ORG, None, trust=trust)  # type: ignore[arg-type]
+        pins = PinnedSkills(graph, ORG, None, viewers=_RUNNER, trust=trust)  # type: ignore[arg-type]
 
         await pins.head(NAME, pin)
         await pins.files(NAME, pin)
@@ -179,7 +181,7 @@ class TestReadsThatNeedNoFileReadNone:
         graph = FakeGraphProvider()
         await _skill(graph)
         with pytest.raises(SkillBundleUnavailable):
-            await PinnedSkills(graph, ORG, None).head(NAME, "sha256:" + "0" * 64)  # type: ignore[arg-type]
+            await PinnedSkills(graph, ORG, None, viewers=_RUNNER).head(NAME, "sha256:" + "0" * 64)  # type: ignore[arg-type]
 
     async def test_the_loop_reads_the_files_once_and_only_when_a_file_is_asked_for(
         self, skill_blobs: InMemorySkillResourceBlobs,
@@ -194,7 +196,7 @@ class TestReadsThatNeedNoFileReadNone:
             def catalog_snapshot(self) -> list[object]:
                 return []
 
-        manager = PinnedSkillManager(_Current(), PinnedSkills(graph, ORG, None), {NAME: pin})  # type: ignore[arg-type]
+        manager = PinnedSkillManager(_Current(), PinnedSkills(graph, ORG, None, viewers=_RUNNER), {NAME: pin})  # type: ignore[arg-type]
         await manager.prime()
         skill = await manager.activate_skill(NAME)
         assert reads == []
@@ -215,7 +217,7 @@ class TestReadsThatNeedNoFileReadNone:
         async def graph_now() -> object:
             return graph
 
-        reader = SkillReader(graph_now, None)
+        reader = SkillReader(graph_now, None, viewers=_RUNNER)
         assert await reader.holds(ORG, NAME, pin)
         assert not await reader.holds(ORG, NAME, "sha256:" + "0" * 64)
         assert reads == []

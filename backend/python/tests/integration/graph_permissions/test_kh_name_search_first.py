@@ -258,6 +258,20 @@ async def test_a_name_search_from_a_folder_on_a_ring_lists_the_nodes_it_may_and_
     assert {r["id"] for r in top["rows"]} == {"lp-closed", "lp-f1", "lp-f2", "lp-f3", "lp-leaf"}
 
 
+async def test_a_file_is_found_by_its_name_with_the_ending(arms_graph, provider, full_listing) -> None:
+    """A record is named without its file's ending, which its File node holds under the record's id."""
+    everything = await _connector_page(provider, APP)
+    named = [r for r in everything["rows"] if r["nodeType"] == "record" and re.fullmatch(r"[A-Za-z0-9 _-]+", r["name"] or "")]
+    row = next(r for r in named if [x["name"].lower() for x in named].count(r["name"].lower()) == 1)
+    await provider.batch_upsert_nodes([{"id": row["id"], "orgId": ORG, "name": row["name"], "isFile": True, "extension": "Txt"}], "files")
+    for term, want in ((f"{row['name']}.txt", [row["id"]]), (f"{row['name'].upper()}.T", [row["id"]]), (f"{row['name']}.pdf", [])):
+        filters = {"search_query": term}
+        got = await _connector_page(provider, APP, filters=filters)
+        full = await full_listing(lambda f=filters: _connector_page(provider, APP, filters=f))
+        assert [r["id"] for r in got["rows"]] == [r["id"] for r in full["rows"]] == want, term
+        assert got["total"] == len(want), term
+
+
 async def test_a_listing_reads_no_property_key_neo4j_has_never_stored(arms_graph, neo4j_provider, full_listing,
                                                                       caplog) -> None:
     """Neo4j attaches a notification to each query that reads a property key no node has ever held, and the driver logs it

@@ -24,6 +24,7 @@ import {
 import { onPlatformEvent } from '../../../../src/libs/platform-events';
 import { IamService } from '../../../../src/modules/auth/services/iam.service';
 import { DISABLED_ACCOUNT_SIGN_IN_MESSAGE } from '../../../../src/modules/auth/utils/generateAuthToken';
+import * as generateAuthTokenModule from '../../../../src/modules/auth/utils/generateAuthToken';
 import { SessionService } from '../../../../src/modules/auth/services/session.service';
 import type { Logger } from '../../../../src/libs/services/logger.service';
 import { OrgAuthConfig } from '../../../../src/modules/auth/schema/orgAuthConfiguration.schema';
@@ -248,6 +249,8 @@ describe('UserAccountController sign-in flow', () => {
   }
 
   beforeEach(() => {
+    // Email is set up here; its own tests cover the refusal when it is not.
+    sinon.stub(UserAccountController.prototype as unknown as { assertSignInEmailReady: () => Promise<void> }, 'assertSignInEmailReady').resolves()
     redisStore = new Map();
     const redis = createMockRedisService();
     redis.set.callsFake(async (key: string, value: unknown) => {
@@ -1024,6 +1027,30 @@ describe('UserAccountController sign-in flow', () => {
       expect(next.called, String(next.firstCall?.args[0])).to.be.false;
       const claims = jwt.decode(String(res.body?.accessToken)) as { sst?: number };
       expect(claims.sst).to.equal(issuedAt * 1000);
+    });
+
+    it('a refresh that fails while its access token is made leaves the refresh token in place, so it can be asked again', async () => {
+      stubLatestInvalidation(null);
+      iamService.getUserById.resolves({ statusCode: 200, data: { ...alice } });
+      credentialsByUser[alice._id] = credentialsDoc({ userId: alice._id, orgId });
+      const rotate = sinon.spy(
+        (controller as unknown as { sessions: { rotate: (...args: unknown[]) => Promise<unknown> } }).sessions,
+        'rotate',
+      );
+      const mint = sinon.stub(generateAuthTokenModule, 'generateAuthToken').rejects(new Error('store down'));
+      const req = refreshReq();
+      req.headers = { ...req.headers, 'x-pipeshub-refresh-rotation': '1' };
+      const failed = makeRes();
+      const next = sinon.stub();
+      await controller.getAccessTokenFromRefreshToken(req, fakeResponse(failed), next);
+      expect(next.firstCall.args[0].message).to.equal('store down');
+      expect(rotate.called).to.be.false;
+
+      mint.resolves('access');
+      const res = makeRes();
+      await controller.getAccessTokenFromRefreshToken(req, fakeResponse(res), sinon.stub());
+      expect(rotate.calledOnce).to.be.true;
+      expect(res.body?.accessToken).to.equal('access');
     });
 
     describe('when the account lookup is the real IAM client', () => {
