@@ -199,13 +199,13 @@ run >/dev/null
 [[ -z "$(status)" ]] && pass "and with no request nothing is reported" || fail "and with no request nothing is reported"
 
 echo "== one upgrade at a time"
-started() { ps -o lstart= -p "$1" | tr -s ' '; }
+started() { LC_ALL=C TZ=UTC ps -o lstart= -p "$1" | tr -s ' '; }
 setup slim
 mkdir "$WORK/.pipeshub-upgrade.lock"
 printf '%s\n%s\n' "$$" "$(started $$)" >"$WORK/.pipeshub-upgrade.lock/owner"
 printf '{"state":"running","version":"1.4.0"}\n' >"$WORK/updates/outbox/status.json"
 printf '1.4.0\n' >"$WORK/updates/inbox/request"
-run >/dev/null
+TZ=Asia/Tokyo run >/dev/null   # the holder's and the reader's time zones differ: cron, systemd, a login shell
 [[ -z "$(args)" ]] && pass "a second request while one runs does nothing" || fail "a second request while one runs does nothing"
 check "and leaves the running report alone" "$(status)" '"state":"running"'
 [[ -f "$WORK/updates/inbox/request" ]] && pass "the request waits in the inbox for the next run" \

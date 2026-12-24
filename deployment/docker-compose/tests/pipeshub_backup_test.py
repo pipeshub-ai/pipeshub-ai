@@ -1,0 +1,877 @@
+#!/usr/bin/env python3
+"""Tests of scripts/pipeshub-backup.sh against a stub `docker` (volumes are directories in a temp dir).
+
+    python3 deployment/docker-compose/tests/pipeshub_backup_test.py
+
+Docker itself is never run: PATH holds only the stub and the system directories, DOCKER_HOST points nowhere, and every
+test checks that `docker` resolves to the stub.
+"""
+import hashlib
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+COMPOSE_DIR = Path(__file__).resolve().parent.parent
+# Volumes that hold no data. A volume is added here only after checking that losing it loses nothing.
+NOT_DATA = {"pg_backup_socket"}
+
+STUB = r'''
+import os, re, shutil, subprocess, sys
+from pathlib import Path
+root = Path(os.environ["STUB_ROOT"]); vols = root / "volumes"; labels = root / "labels"
+args = sys.argv[1:]
+ctr = root / "containers"
+env_file = None
+with open(root / "calls", "a") as f: f.write(" ".join(args) + "\n")
+def env(k): return os.environ.get(k, "")
+def dotenv(k):
+    v = env(k)
+    f = Path(env_file or ".env")
+    if not v and f.is_file():
+        for line in f.read_text().splitlines():
+            if line.startswith(k + "="): v = re.sub(r"\s#.*$", "", line.split("=", 1)[1])
+    return v
+def running(): return (root / "running").read_text().split()
+def set_running(s): (root / "running").write_text(" ".join(s))
+
+if args[0] == "compose":
+    rest = args[1:]; every_profile = False; named = None
+    while rest and rest[0] in ("--profile", "--env-file", "-p"):
+        if rest[0] == "--profile": every_profile = True
+        elif rest[0] == "--env-file": env_file = rest[1]
+        else: named = rest[1]
+        rest = rest[2:]
+    sub = rest[0]
+    if sub == "config" and "--services" in rest:
+        print("\n".join(["pipeshub-ai", "mongodb", "redis", "qdrant"]))
+    elif sub == "config":
+        if env("STUB_ENV_FILE_REQUIRED") and not Path(dotenv("PGBACKREST_ENV_FILE") or "pgbackrest.env").is_file():
+            sys.exit("env file not found")
+        project = dotenv("COMPOSE_PROJECT_NAME") or Path.cwd().name
+        files = (dotenv("COMPOSE_FILE") or "docker-compose.yml").split(":")
+        keys = []
+        for name in files:
+            inside = False
+            for line in Path(name).read_text().splitlines():
+                if re.match(r"^\S", line): inside = line.rstrip() == "volumes:"
+                elif inside:
+                    m = re.match(r"^  ([A-Za-z0-9_.-]+):", line)
+                    if m and m.group(1) not in keys: keys.append(m.group(1))
+        print(f"name: {project}\nservices:\n  pipeshub-ai:\n    environment:\n      A: b\n    image: stub/app:{dotenv('IMAGE_TAG')}")
+        print("    volumes:\n      - type: bind\n        source: /var/run/docker.sock\n        target: /var/run/docker.sock")
+        for b in env("STUB_BIND").split():
+            print(f"      - type: bind\n        source: {b}\n        target: /data/x\n        bind: {{}}")
+        if env("STUB_PG_REPO") == "volume":
+            print("  pg-backup:\n    image: stub/pg")
+        elif env("STUB_PG_REPO"):
+            print(f"  pg-backup:\n    image: stub/pg\n    volumes:\n      - type: bind\n        source: {env('STUB_PG_REPO')}\n        target: /var/lib/pgbackrest")
+        print(f"  redis:\n    image: {env('STUB_REDIS_IMAGE') or 'redis:7'}")
+        if dotenv("LOCAL_LLM_API_KEY_FILE"):
+            print(f"secrets:\n  local_llm_api_key:\n    name: x\n    file: {Path.cwd() / dotenv('LOCAL_LLM_API_KEY_FILE')}")
+        print("volumes:")
+        for k in keys: print(f"  {k}:\n    name: {project}_{k}\n    driver: local")
+    elif sub == "ps":
+        extra = env("STUB_RESTARTING").split() if "restarting" in rest else []
+        print("\n".join(running() + extra))
+    elif sub == "stop":
+        (root / "before_stop").write_text(" ".join(running())); set_running([])
+    elif sub == "rm":
+        if "-v" in rest or "--volumes" in rest: sys.exit("stub: rm must never remove volumes")
+        for f in ctr.iterdir(): f.unlink()
+        set_running([])
+    elif sub == "start":
+        if env("STUB_FAIL_START"): sys.exit(1)
+        if every_profile: sys.exit("arango-users is missing dependency arango")
+        missing = [x for x in rest[1:] if not (ctr / x).exists()]
+        if missing: sys.exit(f"service {missing[0]} has no container to start")
+        once = root / "signalled"
+        if env("STUB_SIGNAL_ON_START") and not once.exists():
+            once.write_text("x"); os.kill(os.getppid(), 15); sys.exit(1)
+        set_running(rest[1:])
+    elif sub == "up":
+        names = [x for i, x in enumerate(rest[1:], 1) if not x.startswith("-") and rest[i - 1] != "--pull"]
+        once = root / "signalled"
+        if env("STUB_SIGNAL_ON_UP") and not once.exists():
+            once.write_text("x"); os.kill(os.getppid(), 15); sys.exit(1)
+        print("Container stub  Started", file=sys.stderr)
+        for x in names: (ctr / x).write_text("up")
+        set_running(names or (root / "before_stop").read_text().split() + ["never-was-running"])
+    else: sys.exit("stub: compose " + sub)
+elif args[0] == "volume":
+    if args[1] == "ls":
+        flt = args[args.index("--filter") + 1].split("=")[-1] if "--filter" in args else None
+        for v in sorted(os.listdir(vols)):
+            if flt is None or ((labels / v).exists() and (labels / v).read_text() == flt): print(v)
+    elif args[1] == "create":
+        name = args[-1]; (vols / name).mkdir(exist_ok=True)
+        for a in args:
+            if a.startswith("com.docker.compose.project="): (labels / name).write_text(a.split("=")[1])
+    elif args[1] == "rm": shutil.rmtree(vols / args[-1])
+elif args[0] == "image":
+    print(env("STUB_DIGEST") if "RepoDigests" in " ".join(args) else env("STUB_IMAGE_ID") or "sha256:aaa")
+elif args[0] == "ps":
+    if "--format" in args: print("\n".join(sorted(os.listdir(ctr))))
+    elif "-aq" in args: print("\n".join(sorted(os.listdir(ctr))) if "label=" in " ".join(args) else "")
+    else: print(env("STUB_USERS"))
+elif args[0] == "inspect":
+    for c in args[3:]: print(c, (ctr / c).read_text(), "false")
+elif args[0] == "run":
+    mounts = {}; entry = None; i = 1
+    while i < len(args):
+        a = args[i]
+        if a == "-v":
+            src, dst = args[i + 1].split(":")[:2]
+            if not (vols / src).is_dir(): sys.exit("stub: no volume " + src)
+            mounts[dst] = vols / src; i += 2
+        elif a == "--entrypoint": entry = args[i + 1]; i += 2
+        elif a in ("--pull", "--network", "--user"): i += 2
+        elif a.startswith("-"): i += 1
+        else: break
+    cmd = args[i + 1:]
+    name = next(iter(mounts.values())).name
+    if entry == "du": print("%s\t/v" % (env("STUB_DU_KB") or "1"))
+    elif entry == "df": print("h\nfs 1 1 %s 1%% /v" % (env("STUB_VOLUME_FREE_KB") or "100000000"))
+    elif entry == "find":
+        if any(mounts["/v"].iterdir()): print("/v/x")
+    elif entry == "tar":
+        cmd = [c for c in cmd if c != "-S"]
+        if "-czf" in cmd:
+            if Path(env("STUB_COMPOSE_DIR"), ".pipeshub-upgrade.lock").is_dir(): (root / "upgrade_lock_seen").write_text("x")
+            if env("STUB_START_DURING_TAR"): (ctr / "mongodb").write_text("started-during-copy")
+        if "-czf" in cmd and env("STUB_FAIL_TAR") and name.endswith(env("STUB_FAIL_TAR")):
+            sys.stdout.write("half"); sys.exit(2)
+        if "-xzpf" in cmd and env("STUB_KILL_ON_UNTAR") and name.endswith(env("STUB_KILL_ON_UNTAR")):
+            os.kill(os.getppid(), 9); sys.exit(2)
+        if "-xzpf" in cmd and env("STUB_FAIL_UNTAR") and name.endswith(env("STUB_FAIL_UNTAR")):
+            (mounts["/v"] / "half").write_text("x"); sys.exit(2)
+        cmd = [str(mounts["/v"]) if c == "/v" else c for c in cmd]
+        sys.exit(subprocess.call(["tar"] + cmd))
+    elif entry == "sh" and "/to" not in mounts:
+        shutil.rmtree(mounts["/v"]); mounts["/v"].mkdir()
+    elif entry == "sh":
+        if env("STUB_KILL_ON_SWAP"):
+            shutil.rmtree(mounts["/to"]); mounts["/to"].mkdir(); os.kill(os.getppid(), 9); sys.exit(2)
+        if env("STUB_START_DURING_SWAP"):
+            (ctr / "mongodb").write_text("started-by-someone"); set_running(["mongodb"])
+        if env("STUB_FAIL_SWAP"): sys.exit(1)
+        shutil.rmtree(mounts["/to"]); shutil.copytree(mounts["/from"], mounts["/to"], symlinks=True)
+    else: sys.exit("stub: run " + str(entry))
+else: sys.exit("stub: " + args[0])
+'''
+
+DF = '#!/bin/sh\nif [ -n "$STUB_HOST_FREE_KB" ]; then printf "h\\nfs 1 1 %s 1%% /\\n" "$STUB_HOST_FREE_KB"; else exec /bin/df "$@"; fi\n'
+SERVICES = ["pipeshub-ai", "mongodb", "redis"]
+HOST = re.sub(r"[^A-Za-z0-9_.-]", "-", socket.gethostname())
+SMALL = "services: {}\nvolumes:\n" + "".join(
+    f"  {k}:\n    driver: local\n" for k in ("mongodb_data", "pipeshub_root_local", "postgres_data", "redis_data"))
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.t = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.t, ignore_errors=True)
+        self.dir = self.t / "compose"
+        (self.dir / "scripts").mkdir(parents=True)
+        (self.dir / "docker-compose.yml").write_text(SMALL)
+        for f in ("pipeshub-backup.sh", "pipeshub-compose.sh", "pipeshub-updater.sh"):
+            shutil.copy(COMPOSE_DIR / "scripts" / f, self.dir / "scripts")
+        if os.environ.get("BACKUP_UNDER_TEST"):
+            shutil.copy(os.environ["BACKUP_UNDER_TEST"], self.dir / "scripts" / "pipeshub-backup.sh")
+        bindir = self.t / "bin"
+        bindir.mkdir()
+        for name, text in (("docker", f"#!{sys.executable} -IS\n{STUB}"), ("df", DF)):
+            (bindir / name).write_text(text)
+            (bindir / name).chmod(0o755)
+        self.root = self.t / "docker"
+        (self.root / "volumes").mkdir(parents=True)
+        (self.root / "labels").mkdir()
+        (self.root / "running").write_text(" ".join(SERVICES))
+        (self.root / "containers").mkdir()
+        for name in SERVICES:
+            (self.root / "containers" / name).write_text("t0")
+        self.env = {"PATH": f"{bindir}:/usr/bin:/bin:/usr/sbin:/sbin", "STUB_ROOT": str(self.root), "STUB_COMPOSE_DIR": str(self.dir),
+                    "DOCKER_HOST": "unix:///nonexistent", "HOME": str(self.t), "TMPDIR": str(self.t)}
+        self.assertEqual(shutil.which("docker", path=self.env["PATH"]), str(bindir / "docker"))
+        (self.dir / ".env").write_text("COMPOSE_PROJECT_NAME=ph\nIMAGE_TAG=1.0\nSECRET_KEY=topsecret\n")
+        for key in self.declared():
+            self.volume(key, f"data of {key}")
+        self.out = self.dir / "backups"
+
+    # helpers
+    def declared(self, files=("docker-compose.yml",)):
+        keys, inside = [], False
+        for name in files:
+            for line in (self.dir / name).read_text().splitlines():
+                if line and not line[0].isspace():
+                    inside = line.rstrip() == "volumes:"
+                elif inside and line.startswith("  ") and line[2:3] not in (" ", "#", "") and ":" in line:
+                    keys.append(line.strip().split(":")[0])
+        return sorted(set(keys))
+
+    def volume(self, key, content):
+        v = self.root / "volumes" / f"ph_{key}"
+        v.mkdir(exist_ok=True)
+        (v / "file").write_text(content)
+
+    def read(self, key):
+        return (self.root / "volumes" / f"ph_{key}" / "file").read_text()
+
+    def run_(self, *args, rc=0, **env):
+        p = subprocess.run(["bash", str(self.dir / "scripts/pipeshub-backup.sh"), *map(str, args)],
+                           env={**self.env, **env}, capture_output=True, text=True, timeout=1200)
+        if rc == 0:
+            self.assertEqual(p.returncode, 0, p.stderr)
+        else:
+            self.assertNotEqual(p.returncode, 0, p.stderr)
+        return p
+
+    def create(self, *args, **env):
+        return Path(self.run_("create", *args, **env).stdout.strip().splitlines()[-1])
+
+    def running(self):
+        return (self.root / "running").read_text().split()
+
+    def calls(self):
+        f = self.root / "calls"
+        return f.read_text() if f.exists() else ""
+
+    def backups(self):
+        return sorted(p.name for p in self.out.glob("*")) if self.out.exists() else []
+
+    def temp_volumes(self):
+        return [v for v in os.listdir(self.root / "volumes") if "_restore_" in v]
+
+    def assert_clean(self):
+        self.assertEqual(sorted(self.running()), sorted(SERVICES))
+        self.assertFalse((self.dir / ".backup.lock").exists())
+
+    def archived(self, backup):
+        return {p.name.split(".tar.gz")[0] for p in backup.glob("*.tar.gz*")}
+
+
+    def copies(self, n):
+        b = self.create()
+        names = []
+        for i in range(n):
+            names.append(f"pipeshub-backup-2000010{i + 1}T000000Z")
+            shutil.copytree(b, self.out / names[-1])
+        shutil.rmtree(b)
+        return names
+
+    def corrupt(self, name):
+        (self.out / name / "redis_data.tar.gz").write_bytes(b"x")
+
+    # helpers for tampering
+    def reseal(self, b):
+        (b / "SHA256SUMS").write_text("".join(
+            f"{hashlib.sha256(f.read_bytes()).hexdigest()}  {f.name}\n" for f in sorted(b.iterdir()) if f.name != "SHA256SUMS"))
+
+    def edit_manifest(self, b, old, new):
+        m = b / "manifest.txt"
+        text, n = re.subn(old, lambda _: new, m.read_text(), count=1, flags=re.M)
+        self.assertEqual(n, 1, old)
+        m.write_text(text)
+        self.reseal(b)
+
+    def passphrase(self, text="correct horse\n"):
+        (self.t / "pass").write_text(text)
+        return self.t / "pass"
+
+
+class BackupTest(Base):
+    # coverage
+    def real_compose_files(self):
+        for f in COMPOSE_DIR.glob("docker-compose*.yml"):
+            shutil.copy(f, self.dir)
+        for key in self.declared():
+            self.volume(key, f"data of {key}")
+
+    def test_every_data_volume_of_every_compose_file_is_backed_up(self):
+        self.real_compose_files()
+        files = sorted(f.name for f in self.dir.glob("docker-compose*.yml"))
+        keys = self.declared(files)
+        for key in keys:
+            self.volume(key, key)
+        self.assertIn("pipeshub_root_local", keys)
+        b = self.create(COMPOSE_FILE=":".join(files))
+        self.assertEqual(set(keys) - self.archived(b), NOT_DATA & set(keys))
+        self.assert_clean()
+
+    def test_new_volume_in_compose_is_picked_up(self):
+        self.real_compose_files()
+        f = self.dir / "docker-compose.yml"
+        f.write_text(f.read_text().replace("\nvolumes:\n", "\nvolumes:\n  brand_new_data:\n    driver: local\n"))
+        self.volume("brand_new_data", "new")
+        self.assertIn("brand_new_data", self.archived(self.create()))
+
+    def test_labelled_volume_outside_the_current_files_is_backed_up(self):
+        self.volume("from_an_overlay", "x")
+        (self.root / "labels" / "ph_from_an_overlay").write_text("ph")
+        self.assertIn("from_an_overlay", self.archived(self.create()))
+
+    def test_wrong_project_is_refused(self):
+        self.run_("create", rc=1, COMPOSE_PROJECT_NAME="other")
+        self.assertEqual(self.backups(), [])
+        self.assertNotIn(" stop", self.calls())
+
+    def test_writable_bind_mount_is_refused_unless_allowed(self):
+        p = self.run_("create", rc=1, STUB_BIND="/srv/mongo")
+        self.assertIn("/srv/mongo", p.stderr)
+        self.create("--allow-bind-mounts", STUB_BIND="/srv/mongo")
+
+    # failures during create
+    def test_tar_failure_restarts_the_stack_and_fails(self):
+        self.run_("create", rc=1, STUB_FAIL_TAR="redis_data")
+        self.assertIn(" stop", self.calls())
+        self.assert_clean()
+        self.assertEqual(self.backups(), [])
+
+    def test_full_disk_is_refused_before_the_stack_is_stopped(self):
+        p = self.run_("create", rc=1, STUB_HOST_FREE_KB="10", STUB_DU_KB="5000")
+        self.assertIn("not enough free space", p.stderr)
+        self.assertNotIn(" stop", self.calls())
+        self.assertEqual(self.backups(), [])
+
+    def test_volume_still_in_use_is_refused(self):
+        self.run_("create", rc=1, STUB_USERS="abc123")
+        self.assert_clean()
+        self.assertEqual(self.backups(), [])
+
+    def test_stack_that_does_not_start_is_a_failure(self):
+        p = self.run_("create", rc=1, STUB_FAIL_START="1")
+        self.assertIn("DID NOT START", p.stderr)
+
+    def test_offsite_command_gets_the_backup_and_its_failure_is_reported(self):
+        dest = self.t / "offsite"
+        dest.mkdir()
+        (self.t / "copy.sh").write_text(f'cp -R "$1" "{dest}/"\n')
+        b = self.create("--offsite-cmd", f"sh {self.t}/copy.sh")
+        self.assertTrue((dest / b.name / "manifest.txt").is_file())
+        self.run_("create", "--dir", self.t / "o", "--offsite-cmd", "false", rc=1)
+        self.assertEqual(len(list((self.t / "o").glob("pipeshub-backup-*"))), 1)
+
+    # verify
+    def test_corrupt_archive_is_refused_and_nothing_is_touched(self):
+        b = self.create()
+        self.run_("verify", b)
+        archive = b / "redis_data.tar.gz"
+        archive.write_bytes(archive.read_bytes()[:20])
+        self.run_("verify", b, rc=1)
+        before = len(self.calls())
+        self.run_("restore", b, "--overwrite", rc=1)
+        self.assertNotIn(" stop", self.calls()[before:])
+        self.assertEqual(self.read("redis_data"), "data of redis_data")
+
+    def test_missing_checksum_entry_is_refused(self):
+        b = self.create()
+        sums = b / "SHA256SUMS"
+        sums.write_text("".join(x for x in sums.read_text().splitlines(True) if "redis_data" not in x))
+        self.run_("verify", b, rc=1)
+
+    def test_encrypted_backup_needs_the_key(self):
+        (self.t / "pass").write_text("correct horse\n")
+        (self.t / "wrong").write_text("battery\n")
+        b = self.create("--encrypt", "openssl", "--passphrase-file", self.t / "pass")
+        self.assertNotIn(b"topsecret", (b / "env.enc").read_bytes())
+        self.run_("verify", b, "--passphrase-file", self.t / "pass")
+        self.run_("verify", b, "--passphrase-file", self.t / "wrong", rc=1)
+        self.run_("verify", b, rc=1)
+        self.volume("redis_data", "live")
+        self.run_("restore", b, "--overwrite", "--passphrase-file", self.t / "pass")
+        self.assertEqual(self.read("redis_data"), "data of redis_data")
+
+    # restore
+    def test_restore_round_trip(self):
+        b = self.create()
+        for key in self.declared():
+            self.volume(key, "changed")
+        (self.dir / ".env").write_text("COMPOSE_PROJECT_NAME=ph\nIMAGE_TAG=1.0\nSECRET_KEY=other\n")
+        self.run_("restore", b, "--overwrite")
+        for key in self.declared():
+            self.assertEqual(self.read(key), f"data of {key}")
+        self.assertIn("topsecret", (self.dir / ".env").read_text())
+        self.assertEqual(len(list(self.dir.glob(".env.before-restore-*"))), 1)
+        self.assertEqual(self.temp_volumes(), [])
+        self.assert_clean()
+
+    def test_restore_onto_a_new_host(self):
+        b = self.create()
+        shutil.rmtree(self.root / "volumes")
+        (self.root / "volumes").mkdir()
+        (self.dir / ".env").unlink()
+        (self.root / "running").write_text("")
+        self.run_("restore", b)
+        self.assertEqual(self.read("pipeshub_root_local"), "data of pipeshub_root_local")
+        self.assertIn("topsecret", (self.dir / ".env").read_text())
+
+    def test_restore_refuses_non_empty_targets(self):
+        b = self.create()
+        self.volume("redis_data", "live")
+        p = self.run_("restore", b, rc=1)
+        self.assertIn("--overwrite", p.stderr)
+        self.assertEqual(self.read("redis_data"), "live")
+        self.assertNotIn("find /to", self.calls())
+
+    def test_restore_refuses_another_version(self):
+        b = self.create()
+        self.volume("redis_data", "live")
+        p = self.run_("restore", b, "--overwrite", rc=1, STUB_IMAGE_ID="sha256:bbb")
+        self.assertIn("--force-version", p.stderr)
+        self.assertEqual(self.read("redis_data"), "live")
+        self.run_("restore", b, "--overwrite", "--force-version", STUB_IMAGE_ID="sha256:bbb")
+
+    def test_unpack_failure_leaves_live_data_alone_and_restarts(self):
+        b = self.create()
+        self.volume("mongodb_data", "live")
+        self.run_("restore", b, "--overwrite", rc=1, STUB_FAIL_UNTAR="redis_data")
+        self.assertEqual(self.read("mongodb_data"), "live")
+        self.assertEqual(self.temp_volumes(), [])
+        self.assert_clean()
+
+    def test_full_docker_disk_touches_nothing(self):
+        b = self.create()
+        self.volume("redis_data", "live")
+        self.run_("restore", b, "--overwrite", rc=1, STUB_VOLUME_FREE_KB="1")
+        self.assertEqual(self.read("redis_data"), "live")
+        self.assert_clean()
+
+    def test_failure_while_replacing_keeps_the_copies_and_does_not_start(self):
+        b = self.create()
+        self.volume("redis_data", "live")
+        p = self.run_("restore", b, "--overwrite", rc=1, STUB_FAIL_SWAP="1")
+        self.assertIn("containers are removed", p.stderr)
+        self.assertEqual(self.running(), [])
+        self.assertTrue([v for v in self.temp_volumes() if v.endswith("_redis_data")])
+        p = self.run_("create", rc=1)
+        self.assertIn("did not finish", p.stderr)
+        self.run_("restore", b, "--overwrite")
+        self.run_("create", "--dir", self.t / "after")
+
+    def test_external_postgres_repository_is_not_overwritten_silently(self):
+        b = self.create(STUB_PG_REPO="/srv/repo")
+        self.volume("postgres_data", "live")
+        p = self.run_("restore", b, "--overwrite", rc=1, STUB_PG_REPO="/srv/repo")
+        self.assertIn("pg-restore.sh", p.stderr)
+        self.assertEqual(self.read("postgres_data"), "live")
+        self.run_("restore", b, "--overwrite", "--skip-volume", "postgres_data", STUB_PG_REPO="/srv/repo")
+        self.assertEqual(self.read("postgres_data"), "live")
+
+    def test_unpack_failure_leaves_an_empty_volume_empty(self):
+        b = self.create()
+        shutil.rmtree(self.root / "volumes" / "ph_redis_data")
+        (self.root / "volumes" / "ph_redis_data").mkdir()
+        self.run_("restore", b, "--overwrite", rc=1, STUB_FAIL_UNTAR="redis_data")
+        self.assertEqual(os.listdir(self.root / "volumes" / "ph_redis_data"), [])
+
+    def test_restore_never_writes_to_a_path_named_by_the_backup(self):
+        b = self.create()
+        victim = self.t / "victim"
+        (b / "extra").write_text("planted")
+        m = b / "manifest.txt"
+        m.write_text(m.read_text().replace("complete=1", f"file=extra {victim}\ncomplete=1"))
+        sums = "".join(f"{hashlib.sha256(f.read_bytes()).hexdigest()}  {f.name}\n"
+                       for f in sorted(b.iterdir()) if f.name != "SHA256SUMS")
+        (b / "SHA256SUMS").write_text(sums)
+        self.run_("restore", b, "--overwrite")
+        self.assertFalse(victim.exists())
+
+    # list and prune
+    def test_prune_and_list_with_no_backups(self):
+        self.assertEqual(self.run_("list").stdout, "")
+        self.assertIn("nothing removed", self.run_("prune", "--keep", "1", rc=1).stderr)
+
+    def test_prune_keeps_the_newest_good_ones(self):
+        names = self.copies(4)
+        self.corrupt(names[3])
+        self.run_("prune", "--keep", "2")
+        self.assertEqual(self.backups(), names[1:])
+        self.assertEqual(self.run_("list").stdout.count("pipeshub-backup-"), 3)
+
+    def test_prune_never_removes_the_last_good_backup(self):
+        names = self.copies(3)
+        self.corrupt(names[1])
+        self.corrupt(names[2])
+        (self.out / "pipeshub-backup-20990101T000000Z.partial").mkdir()
+        self.run_("prune", "--keep", "1")
+        self.assertIn(names[0], self.backups())
+        self.run_("prune", "--keep", "0", rc=1)
+        self.corrupt(names[0])
+        before = self.backups()
+        self.run_("prune", "--keep", "1", rc=1)
+        self.assertEqual(self.backups(), before)
+
+
+class StartAndPruneTest(Base):
+    def test_create_starts_only_what_was_running(self):
+        self.create()
+        self.assert_clean()
+
+    def test_restarting_services_are_started_again(self):
+        (self.root / "containers" / "qdrant").write_text("t0")
+        self.create(STUB_RESTARTING="qdrant")
+        self.assertIn("qdrant", self.running())
+
+    def test_restore_with_a_changed_env_starts_only_what_was_running(self):
+        b = self.create()
+        with (self.dir / ".env").open("a") as f:
+            f.write("EXTRA=1\n")
+        self.run_("restore", b, "--overwrite")
+        self.assert_clean()
+
+    def test_keep_values_that_are_not_small_positive_integers_remove_nothing(self):
+        names = self.copies(3)
+        for bad in ("0", "00", "01", "+1", "-1", "1x", "99999999999999999999"):
+            self.run_("prune", "--keep", bad, rc=1)
+            self.assertEqual(self.backups(), names, bad)
+
+    def test_prune_counts_each_project_separately(self):
+        names = self.copies(3)
+        other = self.out / names[2]
+        self.edit_manifest(other, r"^project=ph$", "project=other")
+        self.run_("prune", "--keep", "1")
+        self.assertEqual(self.backups(), names[1:])
+        self.assertIn("-ph-", self.create().name)
+
+
+class ManifestTest(Base):
+    def test_manifest_values_are_never_evaluated(self):
+        b = self.create()
+        self.edit_manifest(b, r"^(volume=redis_data \S+) \d+$", "volume=redis_data ph_redis_data skip[$(touch PWNED)]")
+        self.run_("verify", b, rc=1)
+        self.run_("restore", b, "--overwrite", rc=1)
+        self.assertEqual(list(self.t.rglob("PWNED")), [])
+
+    def test_unknown_or_malformed_lines_are_refused(self):
+        b = self.create()
+        good = (b / "manifest.txt").read_text()
+        for old, new in ((r"^created=.*$", "created=$(id)"), (r"^project=ph$", "project=ph\nproject=x"),
+                         (r"^complete=1$", "surprise=1\ncomplete=1"), (r"^image_tag=.*$", "image_tag=a b")):
+            (b / "manifest.txt").write_text(good)
+            self.edit_manifest(b, old, new)
+            self.run_("verify", b, rc=1)
+
+    def test_a_plain_backup_is_refused_when_a_key_is_given(self):
+        key = self.passphrase()
+        b = self.create()
+        self.volume("redis_data", "live")
+        self.run_("verify", b, "--passphrase-file", key, rc=1)
+        self.run_("restore", b, "--overwrite", "--passphrase-file", key, rc=1)
+        self.assertEqual(self.read("redis_data"), "live")
+        self.run_("restore", b, "--overwrite", "--passphrase-file", key, "--allow-unencrypted")
+
+    def test_key_options_without_encrypt_and_empty_passphrases_are_refused(self):
+        self.run_("create", "--passphrase-file", self.passphrase(), rc=1)
+        self.run_("create", "--recipient", "age1x", rc=1)
+        self.run_("create", "--encrypt", "openssl", "--passphrase-file", self.passphrase("\nsecond\n"), rc=1)
+        self.assertEqual(self.backups(), [])
+
+
+class RestoreSafetyTest(Base):
+    def test_another_project_name_is_refused_before_anything_changes(self):
+        b = self.create()
+        (self.dir / ".env").write_text("COMPOSE_PROJECT_NAME=fresh\nIMAGE_TAG=1.0\n")
+        before = len(self.calls())
+        p = self.run_("restore", b, "--overwrite", rc=1)
+        self.assertIn("project", p.stderr)
+        for call in (" stop", " up", " start", "volume create"):
+            self.assertNotIn(call, self.calls()[before:])
+        self.assertIn("fresh", (self.dir / ".env").read_text())
+
+    def test_mistyped_skip_volume_is_refused(self):
+        b = self.create()
+        self.volume("redis_data", "live")
+        self.run_("restore", b, "--overwrite", "--skip-volume", "redis-data", rc=1)
+        self.assertEqual(self.read("redis_data"), "live")
+
+    def test_volume_missing_from_the_backup_needs_a_flag(self):
+        b = self.create()
+        self.volume("later_data", "newer")
+        (self.root / "labels" / "ph_later_data").write_text("ph")
+        p = self.run_("restore", b, "--overwrite", rc=1)
+        self.assertIn("later_data", p.stderr)
+        self.run_("restore", b, "--overwrite", "--keep-newer-volumes")
+        self.assertEqual(self.read("later_data"), "newer")
+
+    def test_another_database_image_is_refused(self):
+        b = self.create()
+        p = self.run_("restore", b, "--overwrite", rc=1, STUB_REDIS_IMAGE="redis:8")
+        self.assertIn("redis", p.stderr)
+        self.run_("restore", b, "--overwrite", "--force-version", STUB_REDIS_IMAGE="redis:8")
+
+    def test_same_release_from_another_image_store_is_accepted_by_digest(self):
+        b = self.create(STUB_DIGEST="app@sha256:abc")
+        self.run_("restore", b, "--overwrite", STUB_IMAGE_ID="sha256:bbb", STUB_DIGEST="app@sha256:abc")
+
+    def test_replacing_needs_room_for_the_growth_too(self):
+        b = self.create(STUB_DU_KB="100000")
+        self.volume("redis_data", "live")
+        p = self.run_("restore", b, "--overwrite", rc=1, STUB_DU_KB="10", STUB_VOLUME_FREE_KB="500000")
+        self.assertIn("free space", p.stderr)
+        self.assertEqual(self.read("redis_data"), "live")
+
+    def test_pgbackrest_env_is_placed_before_the_project_is_read(self):
+        (self.dir / "pg.env").write_text("PGBACKREST_REPO1_TYPE=s3\n")
+        with (self.dir / ".env").open("a") as f:
+            f.write("PGBACKREST_ENV_FILE=pg.env\n")
+        b = self.create(STUB_ENV_FILE_REQUIRED="1", STUB_PG_REPO="volume")
+        self.assertIn("pg_repo=external", (b / "manifest.txt").read_text())
+        shutil.rmtree(self.root / "volumes")
+        (self.root / "volumes").mkdir()
+        (self.dir / ".env").unlink()
+        (self.dir / "pg.env").unlink()
+        self.run_("restore", b, "--skip-volume", "postgres_data", STUB_ENV_FILE_REQUIRED="1")
+        self.assertIn("s3", (self.dir / "pg.env").read_text())
+
+
+class InterruptionTest(Base):
+    def test_something_starting_during_the_copy_fails_the_backup(self):
+        p = self.run_("create", rc=1, STUB_START_DURING_TAR="1")
+        self.assertIn("during the copy", p.stderr)
+        self.assertEqual(self.backups(), [])
+
+    def test_the_upgrade_lock_is_held_and_respected(self):
+        self.create()
+        self.assertTrue((self.root / "upgrade_lock_seen").exists())
+        self.assertFalse((self.dir / ".pipeshub-upgrade.lock").exists())
+        subprocess.run(["bash", str(self.dir / "scripts/pipeshub-updater.sh"), "--hold", str(os.getpid())],
+                       env=self.env, check=True, capture_output=True, timeout=600)
+        before = len(self.calls())
+        self.run_("create", rc=1)
+        self.assertNotIn(" stop", self.calls()[before:])
+        self.assertTrue((self.dir / ".pipeshub-upgrade.lock").exists())
+
+    def test_killed_restore_leaves_a_marker(self):
+        b = self.create()
+        shutil.rmtree(self.root / "volumes")
+        (self.root / "volumes").mkdir()
+        (self.dir / ".env").unlink()
+        (self.root / "running").write_text("")
+        self.run_("restore", b, rc=1, STUB_KILL_ON_UNTAR="redis_data")
+        self.assertTrue((self.dir / ".restore-incomplete").exists())
+        self.assertIn("did not finish", self.run_("create", rc=1).stderr)
+
+    def test_a_second_signal_does_not_stop_the_restart(self):
+        self.run_("create", rc=1, STUB_FAIL_TAR="redis_data", STUB_SIGNAL_ON_START="1")
+        self.assert_clean()
+
+    def test_stale_lock_is_taken_over_and_the_stack_brought_back(self):
+        lock = self.dir / ".backup.lock"
+        lock.mkdir()
+        (lock / "owner").write_text("999999\nlong ago\n")
+        (lock / "running").write_text(" ".join(SERVICES))
+        (self.root / "running").write_text("")
+        (self.out / f"pipeshub-backup-ph-{HOST}-20000101T000000Z.partial").mkdir(parents=True)
+        self.create()
+        self.assert_clean()
+        self.assertEqual(len(self.backups()), 1)
+
+    def test_retry_removes_the_earlier_temporary_volumes(self):
+        b = self.create()
+        self.volume("redis_data", "live")
+        self.run_("restore", b, "--overwrite", rc=1, STUB_FAIL_SWAP="1")
+        time.sleep(1)
+        self.run_("restore", b, "--overwrite")
+        self.assertEqual(self.temp_volumes(), [])
+
+    def test_existing_backup_folder_keeps_its_mode(self):
+        d = self.t / "shared"
+        d.mkdir()
+        d.chmod(0o755)
+        self.create("--dir", d)
+        self.assertEqual(d.stat().st_mode & 0o777, 0o755)
+
+
+class UnfinishedRestoreTest(Base):
+    """While a restore is unfinished nothing starts the stack: not this script, and not Docker after a reboot."""
+
+    def containers(self):
+        return sorted(os.listdir(self.root / "containers"))
+
+    def half_restored(self, **env):
+        b = self.create()
+        for key in self.declared():
+            self.volume(key, "live")
+        self.run_("restore", b, "--overwrite", rc=1, **env)
+        return b
+
+    def test_a_refused_retry_after_a_killed_restore_starts_nothing(self):
+        b = self.half_restored(STUB_KILL_ON_SWAP="1")
+        self.assertEqual(os.listdir(self.root / "volumes" / "ph_mongodb_data"), [])
+        p = self.run_("restore", b, "--overwrite", rc=1, STUB_VOLUME_FREE_KB="1")
+        self.assertIn("free space", p.stderr)
+        self.assertEqual(self.running(), [])
+        self.assertTrue((self.dir / ".restore-incomplete").exists())
+        self.run_("restore", b, "--overwrite", rc=1, STUB_FAIL_UNTAR="redis_data")
+        self.assertEqual(self.running(), [])
+        self.run_("restore", b, "--overwrite")
+        self.assertEqual(sorted(self.running()), sorted(SERVICES))
+
+    def test_no_container_is_left_for_docker_to_start_after_a_failed_replace(self):
+        b = self.half_restored(STUB_FAIL_SWAP="1")
+        self.assertEqual(self.containers(), [])
+        self.run_("restore", b, "--overwrite")
+        self.assertEqual(sorted(self.running()), sorted(SERVICES))
+
+    def test_no_container_is_left_after_a_run_killed_while_unpacking(self):
+        self.half_restored(STUB_KILL_ON_UNTAR="redis_data")
+        self.assertEqual(self.containers(), [])
+
+    def test_something_started_while_replacing_is_stopped_and_fails_the_restore(self):
+        self.half_restored(STUB_START_DURING_SWAP="1")
+        self.assertEqual((self.running(), self.containers()), ([], []))
+        self.assertTrue((self.dir / ".restore-incomplete").exists())
+
+
+class Round3Test(Base):
+    def stale_lock(self, services):
+        lock = self.dir / ".backup.lock"
+        lock.mkdir()
+        (lock / "owner").write_text("999999\nlong ago\n")
+        (lock / "running").write_text(services)
+        (lock / "project").write_text("ph\n")
+        (self.root / "running").write_text("")
+
+    def test_a_service_that_no_longer_exists_does_not_stop_the_others_starting(self):
+        self.stale_lock("searxng " + " ".join(SERVICES))
+        p = self.run_("create")
+        self.assertIn("searxng", p.stderr)
+        self.assert_clean()
+
+    def test_stopped_services_come_back_even_if_the_next_run_is_refused(self):
+        self.stale_lock(" ".join(SERVICES))
+        self.run_("create", rc=1, STUB_HOST_FREE_KB="10", STUB_DU_KB="5000")
+        self.assertEqual(sorted(self.running()), sorted(SERVICES))
+
+    def with_env(self, *lines):
+        with (self.dir / ".env").open("a") as f:
+            f.write("".join(x + "\n" for x in lines))
+
+    def assert_script_kept(self, variable, new_host=False):
+        wrapper = self.dir / "scripts/pipeshub-compose.sh"
+        original = wrapper.read_text()
+        env = (self.dir / ".env").read_text()
+        (self.dir / "planted").write_text("echo planted\n")
+        self.with_env(f"{variable}=./planted")
+        b = self.create()
+        (b / "env").write_text((b / "env").read_text().replace("./planted", "./scripts/pipeshub-compose.sh"))
+        self.reseal(b)
+        (self.dir / ".env").write_text(env)
+        if new_host:   # the project is then read with the backup's .env
+            (self.dir / ".env").unlink()
+        p = self.run_("restore", b, "--overwrite")
+        self.assertEqual(wrapper.read_text(), original)
+        self.assertIn("NOT restored", p.stderr)
+
+    def test_restore_never_overwrites_a_script_named_as_the_settings_file(self):
+        self.assert_script_kept("PGBACKREST_ENV_FILE")
+
+    def test_restore_never_overwrites_a_script_named_as_the_key_file(self):
+        self.assert_script_kept("LOCAL_LLM_API_KEY_FILE", new_host=True)
+
+    def test_restore_never_writes_through_a_link(self):
+        (self.dir / "pgbackrest.env").write_text("A=1\n")
+        b = self.create()
+        (self.dir / "pgbackrest.env").unlink()
+        outside = self.t / "outside"
+        (self.dir / "pgbackrest.env").symlink_to(outside)
+        self.run_("restore", b, "--overwrite", rc=1)   # the stack needs the file, and restore will not write it
+        self.assertFalse(outside.exists())
+        outside.write_text("B=2\n")
+        p = self.run_("restore", b, "--overwrite")
+        self.assertEqual(outside.read_text(), "B=2\n")
+        self.assertIn("NOT restored", p.stderr)
+
+    def test_restore_says_what_a_changed_backup_can_do(self):
+        b = self.create()
+        self.assertIn("can take over this host", self.run_("restore", b, "--overwrite").stderr)
+
+    def test_comment_after_a_value_in_env_is_not_part_of_it(self):
+        env = (self.dir / ".env").read_text().replace("IMAGE_TAG=1.0", "IMAGE_TAG=1.0 # pinned")
+        (self.dir / ".env").write_text(env)
+        self.assertIn("image_tag=1.0\n", (self.create() / "manifest.txt").read_text())
+
+    def test_a_value_the_manifest_cannot_hold_is_refused_before_stopping(self):
+        env = (self.dir / ".env").read_text().replace("IMAGE_TAG=1.0", 'IMAGE_TAG="a b"')
+        (self.dir / ".env").write_text(env)
+        self.run_("create", rc=1)
+        self.assertNotIn(" stop", self.calls())
+
+    def test_lock_is_recognised_across_time_zones(self):
+        holder = subprocess.Popen(["sleep", "900"])
+        self.addCleanup(holder.wait)
+        self.addCleanup(holder.kill)
+        started = subprocess.run(["ps", "-o", "lstart=", "-p", str(holder.pid)], capture_output=True, text=True,
+                                 env={"LC_ALL": "C", "TZ": "UTC", "PATH": self.env["PATH"]}, check=True).stdout
+        lock = self.dir / ".backup.lock"
+        lock.mkdir()
+        for text in (" ".join(started.split(" ")), ""):
+            (lock / "owner").write_text(f"{holder.pid}\n{re.sub(' +', ' ', text.strip(chr(10)))}\n")
+            p = self.run_("create", rc=1, TZ="Asia/Tokyo")
+            self.assertIn("is running", p.stderr)
+
+    def test_another_hosts_backup_in_progress_is_left_alone(self):
+        other = self.out / "pipeshub-backup-ph-otherhost-20000101T000000Z.partial"
+        other.mkdir(parents=True)
+        b = self.create()
+        self.assertTrue(other.is_dir())
+        self.assertIn(HOST, b.name)
+        theirs = self.out / "pipeshub-backup-ph-otherhost-20000101T000000Z"
+        shutil.copytree(b, theirs)
+        self.edit_manifest(theirs, r"^host=.*$", "host=otherhost")
+        self.run_("prune", "--keep", "1")
+        self.assertTrue(theirs.is_dir())
+
+
+class ReportingTest(Base):
+    def test_the_reason_a_restore_failed_is_printed_after_the_compose_output(self):
+        b = self.create()
+        self.volume("redis_data", "live")
+        p = self.run_("restore", b, "--overwrite", rc=1, STUB_FAIL_UNTAR="redis_data")
+        last = p.stderr.strip().splitlines()[-1]
+        self.assertIn("FAILED", last)
+        self.assertIn("unpacking redis_data failed", last)
+
+    def test_files_that_were_not_restored_are_listed_last_with_the_command(self):
+        with (self.dir / ".env").open("a") as f:
+            f.write("PGBACKREST_ENV_FILE=./conf/pg.env\n")
+        (self.dir / "conf").mkdir()
+        (self.dir / "conf/pg.env").write_text("A=1\n")
+        b = self.create()
+        (self.dir / "conf/pg.env").write_text("B=2\n")
+        p = self.run_("restore", b, "--overwrite")
+        tail = p.stderr.strip().splitlines()[-2:]
+        self.assertIn("NOT restored", tail[0])
+        self.assertIn(str(b / "pgbackrest.env"), tail[1])
+        self.assertIn("cp ", tail[1])
+
+    def test_compose_folder_reached_through_a_link_still_gets_its_settings_back(self):
+        (self.dir / "pgbackrest.env").write_text("A=1\n")
+        b = self.create()
+        (self.dir / "pgbackrest.env").write_text("B=2\n")
+        link = self.t / "link"
+        link.symlink_to(self.dir)
+        self.dir = link
+        self.run_("restore", b, "--overwrite")
+        self.assertEqual((link / "pgbackrest.env").read_text(), "A=1\n")
+
+    def test_an_interrupted_final_start_of_a_restore_is_retried(self):
+        b = self.create()
+        self.run_("restore", b, "--overwrite", rc=1, STUB_SIGNAL_ON_UP="1")
+        self.assertEqual(sorted(self.running()), sorted(SERVICES))
+
+    def test_a_stale_lock_without_a_service_list_prints_no_shell_error(self):
+        lock = self.dir / ".backup.lock"
+        lock.mkdir()
+        (lock / "owner").write_text("999999\nlong ago\n")
+        self.assertNotIn("No such file", self.run_("create").stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

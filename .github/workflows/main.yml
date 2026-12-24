@@ -350,6 +350,10 @@ jobs:
         if: steps.changes.outputs.changed == 'true'
         run: bash deployment/docker-compose/tests/updater_test.sh
 
+      - name: Backup and restore tests
+        if: steps.changes.outputs.changed == 'true'
+        run: python3 deployment/docker-compose/tests/pipeshub_backup_test.py
+
       # install.sh promises bash 3.2 (macOS /bin/bash), which the runner does not have. bash 3.2 cannot parse a
       # `case` inside `$( )` whose patterns have no leading "(", and one such line stopped every macOS install
       # before it printed anything: parse the scripts that promise 3.2 with 3.2 itself.

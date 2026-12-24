@@ -173,7 +173,9 @@ busy() {
   [[ "$pid" =~ ^[0-9]+$ && -n "$started" && "$(proc_start "$pid")" == "$started" ]]
 }
 
-proc_start() { ps -o lstart= -p "$1" 2>/dev/null | tr -s ' ' || true; } # args: pid -> when it started, or ""
+# args: pid -> when it started, or "". In one language and time zone, or a lock taken from a login shell looks stale
+# to a run started by the system (and the other way round).
+proc_start() { LC_ALL=C TZ=UTC ps -o lstart= -p "$1" 2>/dev/null | tr -s ' ' || true; }
 
 # 0 when this run holds the lock. The owner is a pid and its start time: after a reboot the pid can belong to
 # another process, which started later, so the lock is taken over. A ps without lstart (busybox) reads every
