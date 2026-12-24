@@ -123,6 +123,7 @@ from app.connectors.core.base.connector.connector_service import (
     ConnectorInitError,
     action_items_json,
     dispose_connector,
+    init_connector,
 )
 from app.connectors.core.base.connector.instance_lock import connector_init_lock
 from app.connectors.core.base.connector.stream_purpose import streaming_for_indexing
@@ -561,10 +562,19 @@ def _refuse_epub_pdf_preview(file_extension: str | None) -> None:
         )
 
 
+# What a record says of the artifact itself, whichever version is read. Any other field describes the newest version, a
+# field added later included, so an older version is answered without it.
+_SAME_FOR_EVERY_VERSION = (
+    "id", "_key", "orgId", "recordName", "recordType", "externalRecordId", "connectorId", "connectorName", "origin",
+    "createdAtTimestamp", "sourceCreatedAtTimestamp", "isDeleted", "isArchived", "webUrl", "hideWeburl",
+    "previewRenderable", "accessRule", "externalGroupId", "externalParentId", "recordGroupId", "rootRecordGroupId",
+    "parentNodeId",
+)
+
+
 async def _record_as_of(graph_provider: IGraphDBProvider, record: dict, version: int) -> dict:
     """An artifact's record as of `version`: what a reader who may open no later version is told of it."""
-    current = record.get("version")
-    if not isinstance(current, int) or version == current:
+    if version == (record.get("version") or 1):
         return record
     record_id = record.get("id") or record.get("_key")
     artifact = await graph_provider.get_document(record_id, CollectionNames.ARTIFACTS.value) if record_id else None
@@ -572,12 +582,17 @@ async def _record_as_of(graph_provider: IGraphDBProvider, record: dict, version:
         (e for e in deserialize_artifact_versions((artifact or {}).get("versions")) if e.get("registryVersion") == version),
         {},
     )
+    changed = entry.get("createdAt") or record.get("createdAtTimestamp")
     return {
-        **record,
+        **{key: record[key] for key in _SAME_FOR_EVERY_VERSION if key in record},
         "version": version,
         "sizeInBytes": entry.get("sizeBytes"),
-        "updatedAtTimestamp": entry.get("createdAt") or record.get("createdAtTimestamp"),
-        **({"mimeType": entry["mimeType"]} if entry.get("mimeType") else {}),
+        "mimeType": entry.get("mimeType"),
+        "updatedAtTimestamp": changed,
+        "sourceLastModifiedTimestamp": changed,
+        # Artifacts are not indexed.
+        "indexingStatus": ProgressStatus.NOT_STARTED.value,
+        "extractionStatus": ProgressStatus.NOT_STARTED.value,
     }
 
 
@@ -10006,7 +10021,7 @@ async def _build_and_store_connector(
         # Initialize connector
         logger.info(f"Calling init() for connector {connector_id}")
         try:
-            is_initialized = await connector.init()
+            is_initialized = await init_connector(connector)
         except Exception as init_error:
             # A half-initialised connector can own open clients (e.g. an HTTP session).
             with contextlib.suppress(Exception):

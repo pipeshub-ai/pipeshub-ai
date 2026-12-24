@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from app.edition import extra_node_collections
 from app.migrations.graph_to_pg.model import (
     EDGE,
     NODE,
@@ -22,11 +23,13 @@ from app.services.graph_db.arango.arango_http_provider import (
     EDGE_COLLECTIONS,
     NODE_COLLECTIONS,
 )
+from app.services.graph_db.memory_collections import MEMORY_NODE_COLLECTIONS
 
 if TYPE_CHECKING:
     from app.services.graph_db.arango.arango_http_client import ArangoHTTPClient
 
-_NODES = frozenset(n for n, _ in NODE_COLLECTIONS)
+# every node collection ensure_schema creates: memory's own are graph data too (PostgreSQL keeps them in graph.nodes)
+_NODES = frozenset([*(n for n, _ in NODE_COLLECTIONS), *extra_node_collections(), *MEMORY_NODE_COLLECTIONS])
 _EDGES = frozenset(n for n, _ in EDGE_COLLECTIONS)
 _PAGE = "FOR d IN @@c FILTER d._key > @after SORT d._key LIMIT @k RETURN d"
 _PAIRS = "FOR e IN @@c COLLECT f = e._from, t = e._to WITH COUNT INTO n FILTER n > 1 RETURN [f, t]"

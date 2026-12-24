@@ -1,3 +1,4 @@
+import { searchedScopeOf } from './ai-chat-payload';
 import type { TurnLabel } from '../../agent-harness/domain/turn-labels';
 import { historyLabel } from '../../../libs/repositories/agent-harness/history-source/mongo';
 import {
@@ -216,7 +217,7 @@ export async function plainFollowUpContext(
               ...(isAgents && { agentKey }),
               ...(agentChat && { agentChat }),
             }),
-            { agentChat },
+            { agentChat, sent: searchedScopeOf(req?.body) },
           ),
         };
       }),

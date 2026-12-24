@@ -129,6 +129,7 @@ import {
   savePartialConversation,
   aliveDuring,
   keepRunAlive,
+  releaseRun,
   reserveRun,
   type RunReservation,
   conversationForViewer,
@@ -266,6 +267,7 @@ import {
   assignToolsToPayload,
   assignTurnDatesToPayload,
   parseChatMode,
+  searchedScopeOf,
 } from '../utils/ai-chat-payload';
 import { hydrateScopedRequestAsUser } from '../utils/scoped-request';
 import { startAIStream } from '../utils/ai-stream';
@@ -315,6 +317,7 @@ import {
   assertNotTemporary,
   isTemporarySession,
 } from '../utils/temporary-chat';
+import { CONVERSATION_STATUS } from '../constants/constants';
 import { purgeTemporaryChatSideEffects } from '../utils/temporary-chat-cleanup';
 const logger = Logger.getInstance({ service: 'Enterprise Search Service' });
 
@@ -1949,6 +1952,75 @@ async function stopDeletedChatRun(
 
 const unitOfWork = createUnitOfWork(envFlag('REPLICA_SET_AVAILABLE'));
 
+const TEMPORARY_STOP_ATTEMPTS = 3;
+const TEMPORARY_STOP_WAIT_MS = 3_000;
+
+/** Asks the AI service to stop the run the chat's last question started, as Stop does. A failure is only logged. */
+const cancelLastQuestionRun = async (
+  appConfig: AppConfig,
+  req: AuthenticatedUserRequest,
+  conversationId: string,
+  orgId: string,
+): Promise<void> => {
+  try {
+    const [question] = await convRepo().listMessages(conversationId, {
+      orgId,
+      order: 'desc',
+      limit: 1,
+      messageTypes: ['user_query'],
+    });
+    const runId = question?.dto.runId;
+    if (runId === undefined) return;
+    const answer = await conversationExtensions().turns.cancelRun({
+      req,
+      appConfig,
+      conversationId,
+      runId,
+    });
+    if (answer && answer.statusCode !== 200) {
+      throw handleBackendError(answer, 'Stop Temporary Chat');
+    }
+  } catch (error: unknown) {
+    logger.warn('Closed temporary chat: its answer was not stopped', {
+      conversationId,
+      errorType: error instanceof Error ? error.name : typeof error,
+    });
+  }
+};
+
+/**
+ * Stops the answer a temporary chat is still writing and waits for it to end, so the files it saves on its way out
+ * are deleted with the chat. A temporary chat runs on today's loop only, never on the harness
+ * (`isTemporaryConversation`), so there is no durable run to stop. Returns the hold that keeps a new turn out, or null
+ * when the answer did not end in time: the chat is deleted all the same.
+ */
+const stopTemporaryChatAnswer = async (
+  appConfig: AppConfig,
+  req: AuthenticatedUserRequest,
+  conversationId: string,
+  actor: { orgId: string; userId: string },
+): Promise<RunReservation | null> => {
+  for (let attempt = 0; attempt < TEMPORARY_STOP_ATTEMPTS; attempt += 1) {
+    // Asked again each time: the AI service may not have started the run yet. Not awaited, so a slow answer to it
+    // never holds up the close.
+    void cancelLastQuestionRun(appConfig, req, conversationId, actor.orgId);
+    try {
+      return await reserveRun(
+        CHAT_SCOPE,
+        conversationId,
+        actor,
+        TEMPORARY_STOP_WAIT_MS,
+      );
+    } catch (error: unknown) {
+      if (!(error instanceof ConflictError)) throw error;
+    }
+  }
+  logger.warn('Closed temporary chat: its answer did not end in time', {
+    conversationId,
+  });
+  return null;
+};
+
 export const purgeTemporaryConversation =
   (appConfig: AppConfig) =>
   async (
@@ -1957,6 +2029,7 @@ export const purgeTemporaryConversation =
     next?: NextFunction,
   ): Promise<void> => {
     const conversationId = req.params.conversationId ?? '';
+    let hold: RunReservation | null = null;
     try {
       const userId = req.user?.userId as string | undefined;
       const orgId = req.user?.orgId as string | undefined;
@@ -1971,6 +2044,14 @@ export const purgeTemporaryConversation =
       }
       if (!isTemporarySession(existing)) {
         throw new BadRequestError('Not a temporary chat');
+      }
+      if (existing.status === CONVERSATION_STATUS.INPROGRESS) {
+        hold = await stopTemporaryChatAnswer(
+          appConfig,
+          req,
+          conversationId,
+          actor,
+        );
       }
       // Its files first: if they cannot be deleted the chat stays, since its
       // messages are what the expiry sweep finds them by.
@@ -1989,6 +2070,8 @@ export const purgeTemporaryConversation =
       }
       res.status(HTTP_STATUS.NO_CONTENT).end();
     } catch (error: unknown) {
+      // The chat stays for a retry, so it must not read as still answering.
+      await releaseRun(hold);
       if (next) next(error);
       else throw error;
     }
@@ -3239,7 +3322,7 @@ async function regenerateAnswersInternal(
           ...ofAgent,
           ...(agentChat && { agentChat }),
         }),
-        { agentChat },
+        { agentChat, sent: searchedScopeOf(req.body) },
       ),
     };
     run = turnRun;
