@@ -641,6 +641,12 @@ services:
       - EMBEDDING_SERVER_RUNTIME=${EMBEDDING_SERVER_RUNTIME:-}
       - EMBEDDING_SERVER_MAX_SEQ_LENGTH=${EMBEDDING_SERVER_MAX_SEQ_LENGTH:-}
       - EMBEDDING_SERVER_RERANK_THREADS=${EMBEDDING_SERVER_RERANK_THREADS:-}
+      # Optional hosted reranker for search outside the Private AI modes; unused until an admin turns on
+      # "Rerank Search Results" in Labs. Empty: none.
+      - RERANKER_URL=${RERANKER_URL:-}
+      - RERANKER_MODEL=${RERANKER_MODEL:-}
+      - RERANKER_API_KEY=${RERANKER_API_KEY:-}
+      - RERANKER_WIRE_FORMAT=${RERANKER_WIRE_FORMAT:-}
       # Threads one OpenVINO embed runs on (empty: as OMP_NUM_THREADS).
       - EMBEDDING_SERVER_THREADS=${EMBEDDING_SERVER_THREADS:-}
       # Request size caps (HTTP 413 over a cap); empty keeps the defaults.
