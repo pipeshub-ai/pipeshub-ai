@@ -27158,6 +27158,11 @@
      "markers": []
     },
     {
+     "path": "deployment/helm/tests/test_image_pinning.py",
+     "level": "deployment",
+     "markers": []
+    },
+    {
      "path": "deployment/helm/tests/test_indexing_spool_env.py",
      "level": "deployment",
      "markers": []
@@ -27264,6 +27269,11 @@
     },
     {
      "path": "deployment/helm/tests/test_replica_range.py",
+     "level": "deployment",
+     "markers": []
+    },
+    {
+     "path": "deployment/helm/tests/test_restricted_profile.py",
      "level": "deployment",
      "markers": []
     },
