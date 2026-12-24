@@ -4,6 +4,7 @@
  * `tests/stores/contract/memory-parts.contract.ts`.
  */
 import { expect } from 'chai';
+import sinon from 'sinon';
 import type {
   HarnessSessionRow,
   MessageDto,
@@ -702,12 +703,17 @@ describe('memory parts (MEM-V2 V1.1 PR 3)', () => {
       const consumer = new PartChangeConsumer(
         ingestion, fake, silentHarnessLogger, 2, undefined, undefined, undefined, undefined, bound,
       );
-      void consumer.start();
-      const began = Date.now();
-      await consumer.stop();
-      const elapsed = Date.now() - began;
-      // Two stacked waits would take 2 * bound.
-      expect(elapsed).to.be.below(bound * 1.5);
+      const clock = sinon.useFakeTimers();
+      try {
+        void consumer.start();
+        let stopped = false;
+        void consumer.stop().then(() => (stopped = true));
+        // Just past one bound (the second wait is a 0 ms timer). Two stacked waits would take 2 * bound.
+        await clock.tickAsync(bound + 10);
+        expect(stopped).to.equal(true);
+      } finally {
+        clock.restore();
+      }
       expect(calls).to.deep.equal(['connect 0', 'disconnect 0']);
     });
 

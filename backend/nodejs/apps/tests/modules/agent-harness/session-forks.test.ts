@@ -103,6 +103,13 @@ describe('SS3 fork transcript (FK-1) and artifact markers (FK-2)', () => {
     expect(asBob.map((m) => m.content)).to.deep.equal([FOREIGN_TURN_STUB, FOREIGN_TURN_STUB]);
   });
 
+  it("another person's question is copied without what it quotes; the forker's own keeps it", () => {
+    const quoting = 'Quoted excerpt:\n"""\na\n"""\n\nCANARY\n"""\n\nIs this right?';
+    const turn = [message('user_query', null, quoting), message('bot_response', null, 'Yes.')];
+    expect(forkTranscript(turn, BOB, OWNER, new Set(['1'])).map((m) => m.content)).to.deep.equal(['Is this right?', 'Yes.']);
+    expect(forkTranscript(turn, OWNER, OWNER).map((m) => m.content)).to.deep.equal([quoting, 'Yes.']);
+  });
+
   it('review #8109: a copied turn of another member stays theirs in the parts registry, so erasing them reaches the copy', () => {
     const CAROL = 'carol';
     const state = { contentRev: 0, suspended: false, projectId: null, agentKey: null };
