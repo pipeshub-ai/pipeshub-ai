@@ -6,6 +6,7 @@ import {
   createPgPool,
   notePlaintext,
   plaintextRemoteWarning,
+  TLS_EDGE_SPACE,
   TLS_ENV_VARS,
   tlsState,
 } from '../../../src/libs/db/pool';
@@ -96,11 +97,34 @@ describe('tlsState (as node-pg connects)', () => {
       'post\tgresql://db.example/x?sslmode=require',
       'postgresql://db.example/x?sslmode=require\x00',
       'postgresql://db.ex\x7fample/x?sslmode=require',
+      '\ufeffpostgresql://db.example/x?sslmode=require',
+      'postgresql://db.example/x?sslmode=disable\ufeff',
     ])
       expect(tlsState(u), u).to.equal('unknown');
     process.env.PGSERVICE = 'remote';
     process.env.PGSSLMODE = 'require';
     expect(tlsState('postgresql://db.example/x')).to.equal('unknown');
+  });
+
+  // the same set as EDGE_SPACE in tls.py, whose test checks it against Python's str.isspace
+  it('makes each edge character that trim() removes, and only those, unknown at either end', () => {
+    const trimmed: string[] = [];
+    for (let c = 0; c < 0x10000; c++) {
+      const ch = String.fromCharCode(c);
+      if (!/\p{Cc}/u.test(ch) && ch.trim() === '') trimmed.push(ch);
+    }
+    expect(Array.from(TLS_EDGE_SPACE).sort()).to.deep.equal(trimmed.sort());
+    for (const ch of TLS_EDGE_SPACE) {
+      const hex = ch.charCodeAt(0).toString(16);
+      expect(
+        tlsState(`${ch}postgresql://db.example/x?sslmode=require`),
+        hex,
+      ).to.equal('unknown');
+      expect(
+        tlsState(`postgresql://db.example/x?sslmode=require${ch}`),
+        hex,
+      ).to.equal('unknown');
+    }
   });
 
   it('keeps an encoded password apart from the host', () => {
@@ -149,7 +173,17 @@ describe('tlsState (as node-pg connects)', () => {
         // a control character at any place, or whitespace at both ends, in about half the URLs
         fc.constantFrom('', '', '', '\t', '\n', '\r', '\x00', '\x7f', '\x85'),
         fc.nat(120),
-        fc.constantFrom('', '', '', ' '),
+        fc.constantFrom(
+          '',
+          '',
+          '',
+          '',
+          ' ',
+          '\ufeff',
+          '\u3000',
+          '\u00a0',
+          '\u2028',
+        ),
         (
           scheme,
           user,

@@ -1131,6 +1131,8 @@ def test_the_db_tools_read_their_urls_as_libpq_does(monkeypatch, caplog):
     ("\tpostgresql://m@db.example.com/x?sslmode=require", {}, "unknown"),     # a control character or edge whitespace
     ("postgresql:///x?ho\nst=db.example.com", {}, "unknown"),
     ("postgresql://m@db.example.com/x?sslmode=disable ", {}, "unknown"),
+    ("\ufeffpostgresql://m@db.example.com/x?sslmode=require", {}, "unknown"),
+    ("postgresql://m@db.example.com/x?sslmode=disable\ufeff", {}, "unknown"),
     ("postgresql://m@db.example.com/x", {"PGSERVICE": "remote", "PGSSLMODE": "require"}, "unknown"),
     # not modelled, so unknown (a warning) unless sslmode says: hostaddr pairs by position, PGHOSTADDR may point anywhere
     ("postgresql://a@localhost,db.example.com/x?hostaddr=127.0.0.1,", {}, "unknown"),
@@ -1174,7 +1176,7 @@ def test_a_quiet_answer_is_what_libpq_itself_parses():
         control = edge = ""
         if rnd.random() < 0.5:  # a control character at any place, or whitespace at both ends, in half the URLs
             control = rnd.choice(["", "\t", "\n", "\r", "\x00", "\x7f", "\x85"])
-            edge = " " if not control or rnd.random() < 0.3 else ""
+            edge = rnd.choice([" ", "\ufeff", "\u3000", "\xa0", "\u2028"]) if not control or rnd.random() < 0.3 else ""
             at = rnd.randint(0, len(url))
             url = edge + url[:at] + control + url[at:] + edge
         got = tls._module().state(url, env=env, driver="libpq")

@@ -199,6 +199,8 @@ def test_each_effective_host_warns_once(caplog: pytest.LogCaptureFixture, monkey
     ("post\tgresql://app@db.example.com/x?sslmode=require", {}, "unknown"),
     ("postgresql://app@db.example.com/x?sslmode=require\x00", {}, "unknown"),
     ("postgresql://app@db.example\x7f.com/x?sslmode=require", {}, "unknown"),
+    ("\ufeffpostgresql://app@db.example.com/x?sslmode=require", {}, "unknown"),   # a byte order mark, which JS trim() removes
+    ("postgresql://app@db.example.com/x?sslmode=require\ufeff", {}, "unknown"),
     # what the classifier does not model is "unknown" too, unless the URL or PGSSLMODE says what it means
     ("postgresql://a@db.example.com/x?hostaddr=10.0.0.5", {}, "unknown"),
     ("postgresql://a@db.example.com/x?foo", {}, "unknown"),           # a query asyncpg refuses to parse
@@ -242,7 +244,18 @@ def _noisy(url: str, control: str, at: int, edge: str) -> str:
 
 # a control character at any place, or whitespace at both ends, in about half the URLs
 _NOISY_URLS = st.builds(_noisy, _URLS, st.sampled_from(["", "", "", "\t", "\n", "\r", "\x00", "\x7f", "\x85"]),
-                        st.integers(0, 120), st.sampled_from(["", "", "", " "]))
+                        st.integers(0, 120), st.sampled_from(["", "", "", "", " ", "\ufeff", "\u3000", "\xa0", "\u2028"]))
+def test_the_edge_set_is_what_either_runtime_trims() -> None:
+    """``EDGE_SPACE`` is Python's whitespace that is not a control character, plus U+FEFF, which JS ``trim()`` also removes:
+    ``TLS_EDGE_SPACE`` in pool.ts holds the same set, and its test checks it against ``trim()``. Each one at either end is
+    ``unknown``."""
+    assert set(tls.EDGE_SPACE) == {chr(c) for c in range(0x110000) if chr(c).isspace() and not _CONTROL.match(chr(c))} | {"\ufeff"}
+    for ch in tls.EDGE_SPACE:
+        assert tls.state(ch + REMOTE + "?sslmode=require") == "unknown", hex(ord(ch))
+        assert tls.state(REMOTE + "?sslmode=require" + ch) == "unknown", hex(ord(ch))
+        assert tls.state(REMOTE + "?sslmode=require" + ch, driver="libpq") == "unknown", hex(ord(ch))
+
+
 _ENVS = st.fixed_dictionaries({}, optional={
     "PGSSLMODE": st.sampled_from(["disable", "prefer", "require"]),
     "PGHOST": st.sampled_from(["db.example.com", "localhost"]),
@@ -257,7 +270,7 @@ def test_a_quiet_answer_is_what_asyncpg_itself_does(url: str, env: dict[str, str
     could say anything, so it never gets one, and a control character or edge whitespace is always ``unknown``. A URL asyncpg
     refuses never connects, so any answer is safe."""
     got = tls.state(url, env=env)
-    if _CONTROL.search(url) or url != url.strip():
+    if _CONTROL.search(url) or url != url.strip().strip("\ufeff"):
         assert got == "unknown", (url, got)
         return
     said = _asyncpg_reads(url, env)
