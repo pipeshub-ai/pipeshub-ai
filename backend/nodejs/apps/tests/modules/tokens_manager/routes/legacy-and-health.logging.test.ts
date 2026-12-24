@@ -214,7 +214,10 @@ describe('Legacy routes, health probe and stored config: one line per failure', 
     let deployment: Record<string, string | undefined>
     let readDeploymentConfig: sinon.SinonStub
     let axiosGet: sinon.SinonStub
-    let handler: (req: unknown, res: unknown, next: unknown) => Promise<void>
+    type Handler = (req: unknown, res: unknown, next: unknown) => Promise<void>
+    let handler: Handler
+    let servicesHandler: Handler
+    let stores: Record<'RedisService' | 'KafkaService' | 'MongoService' | 'kv', { get: sinon.SinonStub; healthCheck: sinon.SinonStub }>
 
     beforeEach(() => {
       deployment = { dataStoreType: 'arangodb', messageBrokerType: 'redis', kvStoreType: 'redis', vectorDbType: 'qdrant' }
@@ -222,15 +225,30 @@ describe('Legacy routes, health probe and stored config: one line per failure', 
       sinon.stub(ConfigService, 'getInstance').returns({ readDeploymentConfig } as any)
       sinon.stub(buildInfoUtils, 'getBuildInfo').returns({ version: '0.0.0', commitId: 'a'.repeat(40) } as any)
       axiosGet = sinon.stub(require('axios'), 'get')
-      const probe = { get: async () => null, healthCheck: async () => true }
-      const appConfig = { connectorBackend: 'http://connector', deployment }
+      const store = () => ({ get: sinon.stub().resolves(null), healthCheck: sinon.stub().resolves(true) })
+      stores = { RedisService: store(), KafkaService: store(), MongoService: store(), kv: store() }
+      const appConfig = {
+        aiBackend: 'http://query',
+        connectorBackend: 'http://connector',
+        indexingBackend: 'http://indexing',
+        deployment,
+      }
       const container = {
         isBound: () => true,
-        get: (key: string) => (key === 'AppConfig' ? appConfig : key === 'AuthMiddleware' ? { authenticate: () => undefined } : probe),
+        get: (key: string) =>
+          key === 'AppConfig'
+            ? appConfig
+            : key === 'AuthMiddleware'
+              ? { authenticate: () => undefined }
+              : stores[key as keyof typeof stores],
       } as any
-      const router = createHealthRouter(container, { get: () => probe } as any) as any
-      const layer = router.stack.find((l: any) => l.route?.path === '/' && l.route.methods.get)
-      handler = layer.route.stack[layer.route.stack.length - 1].handle
+      const router = createHealthRouter(container, { get: () => stores.kv } as any) as any
+      const handlerOf = (path: string): Handler => {
+        const layer = router.stack.find((l: any) => l.route?.path === path && l.route.methods.get)
+        return layer.route.stack[layer.route.stack.length - 1].handle
+      }
+      handler = handlerOf('/')
+      servicesHandler = handlerOf('/services')
     })
     afterEach(() => {
       ;(ConfigService as any).instance = undefined
@@ -297,6 +315,125 @@ describe('Legacy routes, health probe and stored config: one line per failure', 
       await probe()
 
       expect(changes().filter(([, check]) => check === 'vector_db')).to.deep.equal([['warn', 'vector_db', 'unhealthy', 'none']])
+    })
+
+    for (const [check, service, method] of [
+      ['redis', 'RedisService', 'get'],
+      ['message_broker', 'KafkaService', 'healthCheck'],
+      ['mongodb', 'MongoService', 'healthCheck'],
+      ['kv_store', 'kv', 'healthCheck'],
+    ] as const) {
+      it(`${check}: a failed store check is named in one WARN, then one INFO when it recovers`, async () => {
+        deployment.kvStoreType = 'etcd'
+        answer({ status: 200 })
+        stores[service][method].rejects(Object.assign(new Error(`${check} did not answer`), { name: 'TimeoutError' }))
+        await probe()
+        await probe()
+        stores[service][method].resolves(method === 'get' ? null : true)
+        await probe()
+
+        const lines = byMessage('health.check.changed').filter((r) => level(r) !== 'debug')
+        expect(lines.map((r) => [level(r), r.metadata.check, r.metadata.state, r.reason, r.error_class])).to.deep.equal([
+          ['warn', check, 'unhealthy', 'timeout', 'timeout'],
+          ['info', check, 'healthy', undefined, undefined],
+        ])
+      })
+    }
+
+    it('a store client that answers false is a WARN reason=check_failed', async () => {
+      answer({ status: 200 })
+      stores.KafkaService.healthCheck.resolves(false)
+      await probe()
+
+      const lines = byMessage('health.check.changed').filter((r) => level(r) !== 'debug')
+      expect(lines.map((r) => [level(r), r.metadata.check, r.metadata.state, r.reason])).to.deep.equal([
+        ['warn', 'message_broker', 'unhealthy', 'check_failed'],
+      ])
+    })
+
+    describe('GET /services', () => {
+      const HEALTHY = { status: 200, data: { status: 'healthy' } }
+      const answerServices = (replies: Record<string, unknown>): void => {
+        axiosGet.callsFake(async (url: string) => {
+          const host = Object.keys(replies).find((name) => url === `http://${name}/health`)
+          const reply = host === undefined ? HEALTHY : replies[host]
+          if (reply instanceof Error) throw reply
+          return reply
+        })
+      }
+      const probeServices = async (): Promise<any> => {
+        const json = sinon.stub().returnsThis()
+        await inRequestContext(requestId, () =>
+          servicesHandler({}, { status: sinon.stub().returnsThis(), json }, sinon.stub()),
+        )
+        return json.firstCall.args[0]
+      }
+      const aboveDebug = (): Row[] => byMessage('health.check.changed').filter((r) => level(r) !== 'debug')
+      const refused = (): Error =>
+        Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED', request: {} })
+
+      for (const service of ['query', 'connector'] as const) {
+        it(`${service} going down is one WARN that names it, then DEBUG, then one INFO when it is back`, async () => {
+          answerServices({})
+          await probeServices()
+          answerServices({ [service]: refused() })
+          expect((await probeServices()).services[service]).to.equal('unhealthy')
+          await probeServices()
+          answerServices({})
+          await probeServices()
+
+          expect(changes().filter(([, check]) => check === service)).to.deep.equal([
+            ['debug', service, 'healthy', 'none'],
+            ['warn', service, 'unhealthy', 'healthy'],
+            ['debug', service, 'unhealthy', 'unhealthy'],
+            ['info', service, 'healthy', 'unhealthy'],
+          ])
+          expect(aboveDebug().map((r) => [r.metadata.check, r.reason, r.error_class])).to.deep.equal([
+            [service, 'connection_refused', 'unavailable'],
+            [service, undefined, undefined],
+          ])
+        })
+      }
+
+      for (const [name, reply, status, reason, errorClass] of [
+        [
+          'a timeout',
+          Object.assign(new Error('timeout of 8000ms exceeded'), { code: 'ECONNABORTED', request: {} }),
+          undefined,
+          'timeout',
+          'timeout',
+        ],
+        [
+          'a 503',
+          Object.assign(new Error('Request failed with status code 503'), {
+            response: { status: 503, data: { status: 'fail', error: 'body-marker-7719' } },
+          }),
+          503,
+          undefined,
+          'unavailable',
+        ],
+        ['a 200 degraded', { status: 200, data: { status: 'degraded', components: 'body-marker-7719' } }, 200, 'degraded', undefined],
+        ['a 200 that is no health answer', { status: 200, data: 'body-marker-7719' }, 200, 'unexpected_answer', undefined],
+      ] as const) {
+        it(`${name} from the connector service says why, without its body`, async () => {
+          answerServices({ connector: reply })
+          await probeServices()
+
+          expect(
+            aboveDebug().map((r) => [level(r), r.metadata.check, r.metadata.state, r.status, r.reason, r.error_class]),
+          ).to.deep.equal([['warn', 'connector', 'unhealthy', status, reason, errorClass]])
+          expect(JSON.stringify(byMessage('health.check.changed'))).to.not.include('body-marker-7719')
+        })
+      }
+
+      it('a service that does not make the answer unhealthy writes no line', async () => {
+        answerServices({ indexing: refused() })
+        const body = await probeServices()
+
+        expect(body.status).to.equal('healthy')
+        expect(body.services.indexing).to.equal('unhealthy')
+        expect(aboveDebug()).to.deep.equal([])
+      })
     })
 
     it('a store type not written yet is DEBUG only', async () => {
