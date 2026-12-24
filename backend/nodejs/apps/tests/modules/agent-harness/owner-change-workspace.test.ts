@@ -154,6 +154,7 @@ describe("a conversation's workspace when its owner changes", () => {
       await service.forkSession(
         { orgId: ORG, fromSessionId: 's1', toSessionId: 's2', actorId: 'u9' },
         async () => async (entry) => entry,
+        (revision) => service.sessionFiles(asAdmin, revision),
       ),
     ).to.equal(null);
     expect(
