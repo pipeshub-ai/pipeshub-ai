@@ -16,6 +16,7 @@ import uuid
 from typing import TYPE_CHECKING
 
 from app import platform_events
+from app.core.db import notify
 from app.core.org_context import bind, spawn_detached
 from app.services.graph_db.postgres import connector_stats
 from app.services.graph_db.postgres.kg import (
@@ -34,7 +35,7 @@ from app.services.pg_runtime import PgListener
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
-    from app.core.db import KernelDB
+    from app.core.db import KernelDB, Tx
 
 logger = logging.getLogger(__name__)
 CHANNELS = ("pipeshub_kg_changes", "pipeshub_kg_restamp")
@@ -55,6 +56,8 @@ class KgWorker:
         self.id = f"kg-{os.getpid()}-{uuid.uuid4().hex[:8]}"
         self._wake = asyncio.Event()
         self._boot_wake, self._depth_wake = asyncio.Event(), asyncio.Event()
+        self._heard = False                                # a notification arrived since the listeners (re)connected: they deliver, not only answer
+        self._probed = False                               # this worker's own notification was sent since then
         self._listeners: list[PgListener] = []
         self._demotes: set[asyncio.Task] = set()
         self._task: asyncio.Task | None = None
@@ -70,32 +73,62 @@ class KgWorker:
 
     def _on_demote(self, payload: str) -> None:
         """Another process (the query service, which cannot write kg) saw kg differ from the walk and asks for the connector to go back to the walk."""
+        self._heard = True
         task = spawn_detached(net.demote_requested(self._db, self._orgs, payload), name="kg-demote")
         self._demotes.add(task)
         task.add_done_callback(self._demotes.discard)
         task.add_done_callback(lambda _t: self._wake_all())          # the request row it wrote is acted on by the next pass
 
-    def _on_notify(self, _payload: str) -> None:
+    def _on_notify(self, payload: str) -> None:
+        self._heard = True
+        if payload != self.id:                         # this worker's own probe announces no work
+            self._wake_all()
+
+    def _relisten(self) -> None:
+        """A listener connected again or lost its connection: it proves it delivers again before the long rest trusts it."""
+        self._heard = self._probed = False
         self._wake_all()
 
     def _wake_all(self) -> None:
         for wake in (self._wake, self._boot_wake, self._depth_wake):
             wake.set()
 
+    def _listening(self) -> bool:
+        return bool(self._listeners) and all(ln.healthy() for ln in self._listeners)
+
     def _idle_s(self, floor: float, due_in: float = SAFETY_S) -> float:
-        """How long a loop with nothing to do rests: ``floor`` (its usual rest) unless every listener is up. Then a notification ends the rest, so it
-        lasts until the loop's next work due by time, at most SAFETY_S. A listener that loses its connection wakes the loops (``on_lost``)."""
-        if not self._listeners or not all(ln.healthy() for ln in self._listeners):
+        """How long a loop with nothing to do rests: ``floor`` (its usual rest) unless every listener is up and one has delivered a notification since it
+        connected. Then a notification ends the rest, so it lasts until the loop's next work due by time, at most SAFETY_S. A listener that loses its
+        connection wakes the loops (``on_lost``). Up is not enough: a LISTEN through a transaction pooler succeeds and answers its pings, and hears nothing."""
+        if not self._heard or not self._listening():
             return floor
         return max(floor, min(SAFETY_S, due_in))
 
-    async def _rest(self, wake: asyncio.Event, due_in: float) -> None:
-        """A side loop's rest after a pass that made nothing: the poll first, as before, so a burst of notifications runs it no more often; then until a
-        notification, its next due or the safety net."""
-        seconds = self._idle_s(self._poll, due_in)
-        await self._pause(self._poll)
-        with contextlib.suppress(asyncio.TimeoutError):
-            await asyncio.wait_for(wake.wait(), max(seconds - self._poll, 0.0))
+    async def _probe(self) -> None:
+        """One notification of this worker's own, once per connection, so that a listener that delivers is trusted without waiting for a writer."""
+        self._probed = True
+        orgs = await self._orgs()
+        if not orgs:
+            return
+
+        async def go(tx: Tx) -> None:
+            await notify(tx, CHANNELS[0], self.id)
+        with bind(_ctx(orgs[0])):
+            await self._db.run(go, write=True)
+
+    async def _rest(self, wake: asyncio.Event | None, floor: float, due_in: Callable[[float], float]) -> None:
+        """A side loop's rest after a pass that made nothing: ``floor`` first, as before, so a burst of notifications runs it no more often; then, while the
+        listeners are trusted (looked at after the floor), until a notification, its next due (``due_in(now)``) or the safety net."""
+        loop = asyncio.get_running_loop()
+        began, due = loop.time(), due_in(time.monotonic())
+        await self._pause(floor)
+        more = self._idle_s(floor, due) - (loop.time() - began)
+        if more > 0:
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for((wake or self._stop).wait(), more)
+
+    def _verify_due_in(self, now: float) -> float:
+        return min((-math.inf if st.cursor is not None else st.due - now for st in self._verify_states.values()), default=SAFETY_S)
 
     async def run_once(self) -> int:
         """One pass over every org: drain the change log, finish the claimable restamp jobs, fold the counters and publish the gauges. Returns the log rows projected plus the jobs finished. Each phase has
@@ -178,6 +211,8 @@ class KgWorker:
         if await self._more():                         # rows are waiting and the pass took none: it gave up (or failed); try again, further apart each time
             await self._pause(self._backoff(stuck + 1))
             return stuck + 1
+        if not self._heard and not self._probed and self._listening():
+            await self._probe()                        # heard at once when the listeners deliver: the wait below ends and the next one is long
         with contextlib.suppress(asyncio.TimeoutError):
             await asyncio.wait_for(self._wake.wait(), self._idle_s(self._poll))
         return 0
@@ -203,10 +238,7 @@ class KgWorker:
             except Exception:
                 platform_events.emit("knowledge_graph.worker.iteration_failed", stage="verify")
                 logger.exception("kg verify iteration failed; continuing")
-            now = time.monotonic()
-            due_in = min((-math.inf if st.cursor is not None else st.due - now for st in self._verify_states.values()), default=SAFETY_S)
-            with contextlib.suppress(asyncio.TimeoutError):
-                await asyncio.wait_for(self._stop.wait(), self._idle_s(net.verify_rest(now - t0), due_in))
+            await self._rest(None, net.verify_rest(time.monotonic() - t0), self._verify_due_in)
 
     async def _depth_loop(self) -> None:
         """The connectors' stored depths (``depth.run_due``), in a task of their own: a walk of a large connector takes minutes and must not hold up the drain."""
@@ -228,7 +260,7 @@ class KgWorker:
                     platform_events.emit("knowledge_graph.worker.iteration_failed", stage="depth")
                     logger.exception("kg depth recompute failed for an org; retrying")
             if not made:
-                await self._rest(self._depth_wake, self._depth_state.due_in(time.monotonic()))
+                await self._rest(self._depth_wake, self._poll, self._depth_state.due_in)
 
     async def _bootstrap_loop(self) -> None:
         """The connectors' turns (``bootstrap.bring_to_enforce``), in a task of their own: a drain of the pass that waits for the lock of a connector whose verify is in flight
@@ -251,7 +283,7 @@ class KgWorker:
                     platform_events.emit("knowledge_graph.worker.iteration_failed", stage="bootstrap")
                     logger.exception("kg bootstrap failed for an org; retrying")
             if not made:
-                await self._rest(self._boot_wake, bootstrap.next_turn_in(self._due, time.monotonic()))
+                await self._rest(self._boot_wake, self._poll, lambda now: bootstrap.next_turn_in(self._due, now))
 
     def _died(self, task: asyncio.Task) -> None:
         if not task.cancelled() and task.exception() is not None:
@@ -259,8 +291,8 @@ class KgWorker:
 
     def start(self) -> None:
         if self._dsn:
-            self._listeners = [PgListener(self._dsn, ch, self._on_notify, on_reconnect=self._wake_all, on_lost=self._wake_all) for ch in CHANNELS]
-            self._listeners.append(PgListener(self._dsn, net.CHANNEL, self._on_demote, on_reconnect=self._wake_all, on_lost=self._wake_all))
+            self._listeners = [PgListener(self._dsn, ch, self._on_notify, on_reconnect=self._relisten, on_lost=self._relisten) for ch in CHANNELS]
+            self._listeners.append(PgListener(self._dsn, net.CHANNEL, self._on_demote, on_reconnect=self._relisten, on_lost=self._relisten))
             for ln in self._listeners:
                 ln.start()
         self._task = spawn_detached(self._loop(), name="kg-worker")
