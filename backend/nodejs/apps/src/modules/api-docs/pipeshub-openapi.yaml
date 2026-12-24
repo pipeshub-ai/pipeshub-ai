@@ -18187,7 +18187,10 @@ components:
           description: True when part of the search could not run (for example a source timed out).
         message:
           type: string
-          description: Why `chunks` is empty, when it is; `null` when the search gave no reason. Absent when `chunks` is not empty.
+          description: |
+            Why `chunks` is empty, when it is; `null` when the search gave no reason. When `chunks` is not
+            empty, present only with `incomplete: true` and says why the chunks may be incomplete (for example
+            `Some sources couldn't be read just now, so these results are incomplete.`).
           nullable: true
       additionalProperties: false
     SemanticSearchRequest:
@@ -19047,10 +19050,16 @@ components:
         searchIncomplete:
           type: string
           description: |
-            Present only when part of the search index could not be searched, so the
-            results may miss documents: says how many parts failed, for example
-            `1 of 3 parts of the search index could not be searched, so this search may
-            have missed documents.`
+            Present only when part of the search could not run, so the results may miss
+            documents: says why, for example `1 of 3 parts of the search index could not
+            be searched, so this search may have missed documents.`, or `Some sources
+            couldn't be read just now, so these results are incomplete.` when storage could
+            not read some matching documents (they are left out of `searchResults` and
+            `records`, and `message` says the same). When storage could read none of them,
+            the search answers `503` instead, except for a search run in parts (a filter
+            naming more records than one query takes): there a part whose matches storage
+            could not read beside parts that found nothing gives an empty, incomplete answer
+            rather than a `503`, so read this field even when `searchResults` is empty.
     AccessNotices:
       type: array
       description: |
@@ -64823,7 +64832,14 @@ paths:
             no results are shown. ..."): try again, or narrow it with filters.
             Also returned when the embedding model's provider is limiting
             requests: try again later. Also returned when that provider refused
-            the request: the message says what to check.
+            the request: the message says what to check. Also returned when
+            storage could not read any of the matching documents ("The matching
+            documents couldn't be read from storage just now, so no results are
+            shown. ..."): an outage, not "nothing matched". A search run in parts
+            (a filter naming more records than one query takes) answers this only
+            when storage could read nothing in every part; when the other parts
+            found nothing, the answer is a `200` with no `chunks`,
+            `incomplete: true`, and a `message` that says it is incomplete.
           headers:
             Retry-After:
               description: Seconds to wait before trying again. 60 when the embedding model's provider is limiting requests; other 503s may also carry it.
@@ -65036,6 +65052,14 @@ paths:
 
             Also returned when the embedding model's provider is limiting requests: try again later.
             Also returned when that provider refused the request: the message says what to check.
+            Also returned when storage could not read any of the matching documents (an outage, not
+            "nothing matched"). When it could read some, the answer is a `200` whose `searchIncomplete`
+            and `message` say the results are incomplete. A search run in parts (a filter naming more
+            records than one query takes) answers this only when storage could read nothing in every
+            part; when the other parts found nothing, the answer is empty and its `searchIncomplete` and
+            `message` say it is incomplete.
+            When records matched by name, the answer is also a `200` that says it is incomplete, with
+            those records.
           headers:
             Retry-After:
               description: Seconds to wait before trying again. 60 when the embedding model's provider is limiting requests; other 503s may also carry it.

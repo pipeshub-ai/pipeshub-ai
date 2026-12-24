@@ -79,6 +79,7 @@ from app.modules.retrieval.lexical_search import (
 )
 from app.modules.retrieval.narrowing_chunks import (
     candidate_virtual_ids,
+    is_storage_outage,
     join_flags,
     merge_chunk_responses,
 )
@@ -662,11 +663,13 @@ SEARCH_PARTIAL_MESSAGE = (
     "Part of this search could not run in full, so this search may have missed documents."
 )
 # ... or storage could not say whether a matching document's stored text exists (its mapping could not be read), so that document is left out.
-SEARCH_STORAGE_UNAVAILABLE_MESSAGE = (
-    "Some matching documents could not be read just now, so they are left out and this search may have "
-    "missed documents."
+SEARCH_STORAGE_UNAVAILABLE_MESSAGE = degraded_notice.STORAGE_INCOMPLETE_MESSAGE
+# Every matching document was left out for that reason: nothing could be read, which is an outage, not "nothing matched". Like the
+# other 503 messages, the Node gateway allowlists it (READER_WRITTEN_MESSAGES in backend/nodejs/apps/src/libs/errors/reader-friendly.ts).
+SEARCH_STORAGE_OUTAGE_MESSAGE = (
+    "The matching documents couldn't be read from storage just now, so no results are shown. Please try again in a minute."
 )
-_STORAGE_UNAVAILABLE = "storage_unavailable"
+_STORAGE_UNAVAILABLE = degraded_notice.STORAGE_UNAVAILABLE
 _OUT_OF_TIME_REASONS = frozenset({"timeout", "admission", "overload"})
 # Flagged but complete: with the bit index off pgvector reads exactly (or the index with a deeper rerank), and misses nothing a full search finds.
 _COMPLETE_DEGRADED_REASONS = frozenset({"quantization"})
@@ -1898,6 +1901,9 @@ class RetrievalService:
             )
         except asyncio.TimeoutError:
             return {**merged, "narrowingIncomplete": True}
+        if is_storage_outage(final):
+            # The fusing search could read none of its matches: the chunks' answer stands, said to be incomplete.
+            return join_flags(merged, final)
         if final.get("status") != Status.SUCCESS.value:
             return join_flags(merged, final) if final.get("status") in (Status.EMPTY_RESPONSE.value, Status.ACCESSIBLE_RECORDS_NOT_FOUND.value) else final
         return join_flags(final, merged)
@@ -2370,6 +2376,8 @@ class RetrievalService:
             unreadable_record_ids: set[str] = set()
             new_type_results = []
             final_search_results = []
+            # Of those, the records storage could not say about (unknown, not gone): a page with none readable is an outage.
+            storage_unknown_record_ids: set[str] = set()
             for idx, result in enumerate(search_results):
                 if not result or not isinstance(result, dict):
                     continue
@@ -2453,6 +2461,7 @@ class RetrievalService:
                                                     include_error_text=False, record_id=record_id)
                                         virtual_record_id_to_record[virtual_id] = None
                                         unreadable_record_ids.add(record_id)
+                                        storage_unknown_record_ids.add(record_id)
                                         plan.degraded = True
                                         plan.degraded_reasons.add(_STORAGE_UNAVAILABLE)
                                         degraded_notice.note(_STORAGE_UNAVAILABLE)
@@ -2761,13 +2770,22 @@ class RetrievalService:
             for result in search_results:
                 first_seen.setdefault((result.get("metadata") or {}).get("recordId"), len(first_seen))
             records.sort(key=lambda rec: (first_seen.get(rec.get("_key"), len(first_seen)), str(rec.get("_key"))))
+            if storage_unknown_record_ids and not search_results and not records:
+                # Nothing readable is left and storage could not say about some of it: an outage, never "nothing matched".
+                # The flags let a merge of chunked answers keep the other chunks' results (narrowing_chunks).
+                outage = self._create_empty_response(SEARCH_STORAGE_OUTAGE_MESSAGE, Status.STORAGE_UNAVAILABLE)
+                outage.update(searchIncomplete=SEARCH_STORAGE_UNAVAILABLE_MESSAGE, searchDegraded=True)
+                return outage
             if search_results or records:
                 response_data = {
                     "searchResults": search_results,
                     "records": records,
                     "status": Status.SUCCESS.value,
                     "status_code": 200,
-                    "message": "Query processed successfully. Relevant records retrieved.",
+                    "message": (
+                        SEARCH_STORAGE_UNAVAILABLE_MESSAGE if storage_unknown_record_ids
+                        else "Query processed successfully. Relevant records retrieved."
+                    ),
                     "virtual_to_record_map": virtual_to_record_map,
                 }
                 if evidence_plan is not None:
@@ -4574,6 +4592,7 @@ class RetrievalService:
             Status.SELECTION_EMPTY: 404,
             Status.CODE_VECTOR_SCOPE_NOT_READY: 422,  # the message says what to do; the gateway passes it through
             Status.SEARCH_TIMED_OUT: 503,
+            Status.STORAGE_UNAVAILABLE: 503,
         }
 
         status_code = status_code_mapping.get(status, 500)  # Default to 500 for unknown status

@@ -115,7 +115,9 @@ valid_group_labels = [
         GroupType.CONVERSATION.value
     ]
 
-from app.utils.error_class import error_text  # noqa: E402
+from app.modules.retrieval import degraded_notice  # noqa: E402
+from app.modules.transformers.blob_storage import StorageDocumentNotFoundError  # noqa: E402
+from app.utils.error_class import error_text, log_failure  # noqa: E402
 from app.utils.record_block_selection import (  # noqa: E402
     API_READ_HINTS,
     FETCH_RECORD_HINTS,
@@ -925,7 +927,6 @@ def get_record_id_shortener_if_enabled(state: dict[str, Any]) -> "RecordIdShorte
 
 # Create a logger for this module
 logger = create_logger("chat_helpers")
-
 def generate_text_fragment_url(
     base_url: str, text_snippet: str, source_format: SourceFormat | None = None
 ) -> str:
@@ -3495,10 +3496,20 @@ async def get_flattened_results(result_set: list[dict[str, Any]], blob_store: Bl
     async def _fetch_record(virtual_record_id: str) -> None:
         # One unreadable blob (e.g. its storage document was deleted) must not
         # fail the whole search; treat it like a record that fetched empty.
+        record_id = ((virtual_to_record_map or {}).get(virtual_record_id) or {}).get("_key")
         try:
             await get_record(virtual_record_id,virtual_record_id_to_result,blob_store,org_id,virtual_to_record_map,graph_provider,frontend_url,batched_lookups.get(virtual_record_id),type_docs)
+        except StorageDocumentNotFoundError as e:
+            # The store says it is gone: an answer, not an outage.
+            log_failure(logger, "record_fetch.gone", e, level=logging.WARNING, include_error_text=False,
+                        record_id=record_id, virtual_record_id=virtual_record_id)
+            virtual_record_id_to_result[virtual_record_id] = None
         except Exception as e:
-            logger.warning("Skipping record %s: fetch failed: %s", virtual_record_id, error_text(e))
+            # Anything else (storage could not say, a storage 500, a failed signed read) is unknown, not gone: the
+            # record is left out and the answer's context is marked partial, as search marks its page.
+            log_failure(logger, "record_fetch.unreadable", e, level=logging.ERROR, include_error_text=False,
+                        record_id=record_id, virtual_record_id=virtual_record_id)
+            degraded_notice.note(degraded_notice.STORAGE_UNAVAILABLE)
             virtual_record_id_to_result[virtual_record_id] = None
 
     await asyncio.gather(*[_fetch_record(virtual_record_id) for virtual_record_id in records_to_fetch])
