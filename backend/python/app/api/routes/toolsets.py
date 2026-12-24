@@ -46,6 +46,7 @@ from app.api.middlewares.request_log import (
 )
 from app.api.request_body import json_object, text_field
 from app.config.configuration_service import (
+    ConfigKeyNotDeletedError,
     NO_CHANGE,
     ConfigConflict,
     ConfigStoreUnavailable,
@@ -3918,11 +3919,13 @@ async def credential_setter_is_admin(
     return is_admin
 
 
-async def retire_tool_confirmation(config_service: ConfigurationService, agent_key: str, *, by_admin: bool) -> None:
+async def retire_tool_confirmation(
+    config_service: ConfigurationService, agent_key: str, *, by_admin: bool, failure: str | None = None,
+) -> None:
     """A service account agent's toolset credential is about to change: unless an org admin sets the new one,
     its tool confirmation goes, since the admin confirmed what the old account could list. Removing a credential
-    always retires it. Run before the change, so a mark that cannot be dropped (503) leaves the credential as it
-    was. A route that sets a credential runs it again once the credential is written, so a confirmation recorded
+    always retires it. Run before the change, so a mark that cannot be dropped (503; a fault of ours is a 500 with
+    ``failure``) leaves the credential as it was. A route that sets a credential runs it again once the credential is written, so a confirmation recorded
     between the two does not leave the agent off the admin's waiting list. Neither run is what keeps such a
     confirmation from covering the new account: the record's new ``credentialVersion`` does, which the gate checks
     against the record the run uses."""
@@ -3931,8 +3934,13 @@ async def retire_tool_confirmation(config_service: ConfigurationService, agent_k
     try:
         await agent_tool_confirmation.forget(config_service, current_org_id(), agent_key)
     except Exception as e:
+        raise_if_unavailable(e)
+        status = (
+            HttpStatusCode.SERVICE_UNAVAILABLE if isinstance(e, ConfigKeyNotDeletedError)     # the store kept it
+            else HttpStatusCode.INTERNAL_SERVER_ERROR
+        )
         raise HTTPException(
-            status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value, detail=action_failed("change this agent's credentials"),
+            status_code=status.value, detail=failure or action_failed("change this agent's credentials"),
         ) from e
 
 
@@ -4321,7 +4329,7 @@ async def remove_agent_toolset_credentials(
     except Exception as e:
         error_class.log_failure(logger, "toolset.route.failed", e, op="cancel_refresh")
 
-    await retire_tool_confirmation(config_service, agent_key, by_admin=False)
+    await retire_tool_confirmation(config_service, agent_key, by_admin=False, failure="Failed to remove agent credentials.")
     await _remove_credentials(
         config_service, instance_id, agent_key, _get_user_context(request)["user_id"], "Failed to remove agent credentials.",
     )
@@ -4361,7 +4369,7 @@ async def reauthenticate_agent_toolset(
     except Exception as e:
         error_class.log_failure(logger, "toolset.route.failed", e, op="cancel_refresh")
 
-    await retire_tool_confirmation(config_service, agent_key, by_admin=False)
+    await retire_tool_confirmation(config_service, agent_key, by_admin=False, failure="Failed to clear agent credentials.")
     await _remove_credentials(
         config_service, instance_id, agent_key, _get_user_context(request)["user_id"], "Failed to clear agent credentials.",
     )
