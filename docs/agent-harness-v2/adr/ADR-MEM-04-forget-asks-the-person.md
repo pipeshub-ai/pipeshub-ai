@@ -60,8 +60,8 @@ grants `user` or `session` writes.
 ### D2. The card shows the memory, read by its owner
 
 - **Wording:** the card's action is "Forget a memory" (`CARD_LABELS`-style label per tool id), and its body is
-  the memory's text and scope ("about you" or "in this conversation"). Below it: "It won't be used again or saved
-  again from a mention unless you keep it."
+  the memory's text and scope ("about you" or "in this conversation"). Below it: "This deletes the memory. If it comes
+  up in a chat again, it may be saved again." The tombstone holds back the same words only, so the card promises no more.
 - **The text is read in the browser, as the person,** through a new owner-only `GET
   /api/v1/agent-harness/memories/:memoryId` (404 to anyone else). Nothing of the memory goes into the journal or the
   interaction, as for schedule cards. A viewer of a shared conversation sees only "Forget a memory", since the read
@@ -103,8 +103,8 @@ The worker's `NodeMemorySource.forget` calls it with the interaction id and dige
 - **The step:** the activity step says "Forgot a memory" (a built-in in the tool display registry, translated in every
   locale). The memory's text is never repeated in a step, so a shared conversation's viewers learn nothing. A declined
   forget shows as Denied on its card; one that could not be made shows as a failed step, and the model says why.
-- **The Memories page:** the memory no longer appears. A later mention of the same fact waits for review there
-  (tombstone).
+- **The Memories page:** the memory no longer appears. The same words proposed again wait for review there
+  (tombstone); the same fact in other words can be saved again.
 
 ### Not doing, and when to revisit
 

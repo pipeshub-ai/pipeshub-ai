@@ -8411,7 +8411,7 @@
       "about": "Un recuerdo sobre ti",
       "here": "Un recuerdo de esta conversación",
       "unknown": "Uno de tus recuerdos",
-      "note": "No se volverá a usar ni a guardar por una mención, salvo que lo conserves."
+      "note": "Esto elimina el recuerdo. Si vuelve a mencionarse en un chat, puede guardarse de nuevo."
     }
   },
   "codeTaskCard": {
@@ -9585,7 +9585,7 @@
     },
     "confirmDelete": {
       "title": "¿Eliminar este recuerdo?",
-      "message": "Se elimina ahora y ninguna ejecución posterior lo usa."
+      "message": "Se elimina ahora. Si vuelve a mencionarse en un chat, puede guardarse de nuevo."
     },
     "refusal": {
       "notFound": "Este recuerdo ya no existe.",

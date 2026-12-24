@@ -8329,7 +8329,7 @@
       "about": "Eine Erinnerung über dich",
       "here": "Eine Erinnerung aus dieser Unterhaltung",
       "unknown": "Eine deiner Erinnerungen",
-      "note": "Sie wird nicht mehr verwendet und auch nicht durch eine Erwähnung erneut gespeichert, es sei denn, du behältst sie."
+      "note": "Die Erinnerung wird dadurch gelöscht. Wenn das Thema in einem Chat wieder vorkommt, kann sie erneut gespeichert werden."
     }
   },
   "codeTaskCard": {
@@ -9477,7 +9477,7 @@
     },
     "confirmDelete": {
       "title": "Diese Erinnerung löschen?",
-      "message": "Sie wird jetzt gelöscht und von keinem späteren Lauf mehr verwendet."
+      "message": "Sie wird jetzt gelöscht. Wenn das Thema in einem Chat wieder vorkommt, kann sie erneut gespeichert werden."
     },
     "refusal": {
       "notFound": "Diese Erinnerung existiert nicht mehr.",

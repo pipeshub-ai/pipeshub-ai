@@ -8425,7 +8425,7 @@
       "about": "A memory about you",
       "here": "A memory of this conversation",
       "unknown": "One of your memories",
-      "note": "It won't be used again, or saved again from a mention, unless you keep it."
+      "note": "This deletes the memory. If it comes up in a chat again, it may be saved again."
     }
   },
   "connectCard": {
@@ -9541,7 +9541,7 @@
     },
     "confirmDelete": {
       "title": "Delete this memory?",
-      "message": "It is deleted now and no later run uses it."
+      "message": "It is deleted now. If it comes up in a chat again, it may be saved again."
     },
     "refusal": {
       "notFound": "This memory no longer exists.",

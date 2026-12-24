@@ -100101,8 +100101,8 @@ paths:
         Requires the attempt token of the attempt that owns the run (ADR-MEM-04 D3). Forgets the memory
         only when the run's journal holds the run's person's own approval of exactly this call (never an
         approver for them, a held grant or an org rule), and only a memory the run may forget. As the
-        Memories page deletes, the memory is deleted and its fact buried, so a later mention waits for
-        review. A memory already gone answers `forgotten: false, reason: gone`.
+        Memories page deletes, the memory is deleted and its fact buried, so the same words proposed
+        again wait for review. A memory already gone answers `forgotten: false, reason: gone`.
       security:
         - harnessAttemptToken: []
       parameters:

@@ -8524,7 +8524,7 @@
       "about": "Un ricordo su di te",
       "here": "Un ricordo di questa conversazione",
       "unknown": "Uno dei tuoi ricordi",
-      "note": "Non verrà più usato né salvato di nuovo da una menzione, a meno che tu non lo conservi."
+      "note": "Il ricordo viene così eliminato. Se se ne parla di nuovo in una chat, può essere salvato di nuovo."
     }
   },
   "connectCard": {
@@ -9651,7 +9651,7 @@
     },
     "confirmDelete": {
       "title": "Eliminare questa memoria?",
-      "message": "Viene eliminata subito e nessuna esecuzione successiva la userà."
+      "message": "Viene eliminata subito. Se se ne parla di nuovo in una chat, può essere salvata di nuovo."
     },
     "refusal": {
       "notFound": "Questa memoria non esiste più.",

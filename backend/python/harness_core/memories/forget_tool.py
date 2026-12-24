@@ -3,7 +3,7 @@
 Every call is asked about (the host wraps its approval policy so that no rule lets one through unasked), and the
 host forgets only on the person's own approval of exactly this call, which it re-reads in the run's journal: this
 tool only names the approval it ran under. A forgotten memory is deleted as the Memories page deletes it, and its
-fact buried, so a later mention of it waits for the person's review rather than being kept again.
+fact buried: the same words proposed again wait for the person's review. The same fact in other words does not wait.
 """
 
 from __future__ import annotations
@@ -23,7 +23,10 @@ if TYPE_CHECKING:
 FORGET_MEMORY_TOOL: Final = "forget_memory"
 MAX_MEMORY_ID_CHARS: Final = 256
 
-FORGOTTEN: Final = "Forgotten: that note is deleted and won't be used again. Tell the user it is forgotten."
+FORGOTTEN: Final = (
+    "Forgotten: that note is deleted. The same thing may be saved again if it comes up later. Tell the user it is "
+    "forgotten, and do not promise that it won't be remembered again."
+)
 GONE: Final = "That note was already gone; nothing more to forget. Tell the user it is forgotten."
 NOT_ONE_OF_THEIRS: Final = (
     "That is not a remembered note of the user's that can be forgotten here (check the id from the remembered notes "

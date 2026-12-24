@@ -8623,7 +8623,7 @@
       "about": "Vzpomínka o vás",
       "here": "Vzpomínka z této konverzace",
       "unknown": "Jedna z vašich vzpomínek",
-      "note": "Pokud si ji neponecháte, už se nepoužije ani se znovu neuloží ze zmínky."
+      "note": "Vzpomínka se tím smaže. Pokud o tom v chatu znovu padne řeč, může se znovu uložit."
     }
   },
   "codeTaskCard": {
@@ -9693,7 +9693,7 @@
     },
     "confirmDelete": {
       "title": "Smazat tuto paměť?",
-      "message": "Smaže se hned a žádný další běh ji nepoužije."
+      "message": "Smaže se hned. Pokud o tom v chatu znovu padne řeč, může se znovu uložit."
     },
     "refusal": {
       "notFound": "Tato vzpomínka už neexistuje.",
