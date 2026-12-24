@@ -52,7 +52,10 @@ def from_property(prop: PropertyDefinition, *, connector_id: str, connector_name
         value_class=ValueClass.CLOSED if prop.type in (PropertyType.ENUM, PropertyType.BOOL) else None,
         enum_values=tuple((v, v) for v in prop.enum_values),
         semantic_label=prop.semantic_label or "",
-        capabilities=Capabilities(filterable=prop.filterable, facetable=prop.facetable, sortable=False,
+        # A version stored before registration required it may be facetable without being filterable or retrievable;
+        # a facet shows the value, so the facet is what goes, never the narrower flags.
+        capabilities=Capabilities(filterable=prop.filterable,
+                                  facetable=prop.facetable and prop.filterable and prop.retrievable, sortable=False,
                                   searchable=prop.searchable, retrievable=prop.retrievable),
         claim_methods=(ClaimMethod.CONNECTOR, ClaimMethod.EXTRACTED),
     )

@@ -117,6 +117,20 @@ class TestEnsureSchemaExtended:
         connected_provider.execute_query.assert_awaited()     # and the departments seed still ran
 
     @pytest.mark.asyncio
+    async def test_ensure_schema_reports_a_memory_collection_it_could_not_create(self, connected_provider) -> None:
+        """Chat-node reconciliation and org erasure read memory's collection: a failed create is reported (and retried)."""
+        from app.services.graph_db.memory_collections import MEMORY_ITEMS
+
+        client = connected_provider.http_client
+        client.has_collection = AsyncMock(return_value=False)
+        client.create_collection = AsyncMock(side_effect=lambda name, **_: name != MEMORY_ITEMS)
+        client.has_graph = AsyncMock(return_value=True)
+        connected_provider.execute_query = AsyncMock(return_value=[])
+        connected_provider.batch_upsert_nodes = AsyncMock(return_value=True)
+
+        assert await connected_provider.ensure_schema() is False
+
+    @pytest.mark.asyncio
     async def test_ensure_schema_graph_creation_no_valid_definitions(self, connected_provider):
         """Graph creation with no valid edge definitions."""
         client = connected_provider.http_client

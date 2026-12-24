@@ -72,3 +72,9 @@ def test_core_and_pack_keys_live_in_separate_namespaces() -> None:
 def test_every_key_the_jira_adapter_writes_today_is_well_formed() -> None:
     for field_id in ("customfield_10016", "timetracking", "components", "issuetype"):
         assert keys.is_well_formed(f"jira-1/{field_id}")
+
+
+def test_make_key_writes_no_version_parse_key_cannot_read() -> None:
+    assert parse_key(make_key("c", "field", version=keys.MAX_VERSION)).version == keys.MAX_VERSION
+    with pytest.raises(InvalidKey):
+        make_key("c", "field", version=keys.MAX_VERSION + 1)

@@ -59,6 +59,7 @@ from app.connectors.core.base.sync_point.sync_point import (
     SyncPoint,
 )
 from app.connectors.core.constants import CONNECTOR_EMAIL_IDENTITY_INFO, IconPaths
+from app.connectors.core.interfaces.connector.declaration import ConnectorDeclaration
 from app.connectors.core.registry.auth_builder import (
     AuthBuilder,
     AuthType,
@@ -111,6 +112,7 @@ from app.connectors.sources.linear.cycles import (
     cycles_sync_point_key,
     sync_team_cycles,
 )
+from app.connectors.sources.linear.declaration import LINEAR_DECLARATION
 from app.connectors.sources.linear.listing_checkpoint import (
     ListingCheckpoint,
     ListingRun,
@@ -586,6 +588,9 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
 
     def _notification_title(self, event: str) -> str:
         return f"{self.connector_instance_name or 'Linear'} connector {event}"
+
+    def connector_declaration(self) -> ConnectorDeclaration | None:
+        return LINEAR_DECLARATION
 
     async def init(self) -> bool:
         """
@@ -1404,7 +1409,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                     self.logger.warning(f"⚠️ Skipping team {team_key}: missing external_group_id")
                     continue
 
-                self.logger.info(f"📋 Starting issue sync for team: {team_key}")
+                self.logger.debug(f"📋 Starting issue sync for team: {team_key}")
 
                 checkpoint = self._team_issue_checkpoint(team_id)
                 run = await checkpoint.begin()
@@ -1412,14 +1417,14 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                 if run.is_full:
                     full_sync_team_ids.add(team_id)
                 else:
-                    self.logger.info(f"🔄 Incremental sync for team {team_key} from {run.since}")
+                    self.logger.debug(f"🔄 Incremental sync for team {team_key} from {run.since}")
 
                 # The issue query is expensive in Linear's complexity points even when it
                 # returns nothing. An incremental run first asks, for a few points,
                 # whether anything changed at all.
                 if not run.is_full and not run.resumed and not await self._team_has_changes(team_id, run.since):
                     await checkpoint.finish(run)
-                    self.logger.info(f"ℹ️ No new/updated issues for team {team_key}")
+                    self.logger.debug(f"ℹ️ No new/updated issues for team {team_key}")
                     continue
 
                 total_records_processed = 0
@@ -1466,7 +1471,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                     summary = ", ".join(parts) if parts else "0 records"
                     self.logger.info(f"✅ Team {team_key}: {summary} ({total_records_processed} total)")
                 else:
-                    self.logger.info(f"ℹ️ No new/updated issues for team {team_key}")
+                    self.logger.debug(f"ℹ️ No new/updated issues for team {team_key}")
 
             except Exception as e:
                 if self._stops_the_sync(e):
@@ -1494,7 +1499,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                     indexing_off=bool(self.indexing_filters)
                     and not self.indexing_filters.is_enabled(IndexingFilterKey.ISSUES),
                 )
-                self.logger.info(
+                self.logger.debug(
                     "Cycles of team %s: %d new, %d updated, %d unchanged",
                     team.short_name or team.name, stats.new, stats.updated, stats.unchanged,
                 )
@@ -1593,7 +1598,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         depth = 0
         while frontier:
             depth += 1
-            self.logger.info("Placeholder sweep: backfilling %s ancestor stub(s)", len(frontier))
+            self.logger.debug("Placeholder sweep: backfilling %s ancestor stub(s)", len(frontier))
             issues = await self._fetch_ancestor_level(frontier)
 
             backfills: list[tuple[Record, list[Permission]]] = []
@@ -1893,7 +1898,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                 )
                 async for issues_list, end_cursor, _ in pages:
                     if issues_list:
-                        self.logger.info(f"📋 Fetched {len(issues_list)} issues for team {team_key}")
+                        self.logger.debug(f"📋 Fetched {len(issues_list)} issues for team {team_key}")
 
                     batch_records: list[tuple[Record, list[Permission]]] = []
                     arrived: dict[str, str] = {}
@@ -2177,7 +2182,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                     first=first, after=after, filter=attachment_filter if attachment_filter else None),
             ):
                 if attachments_list:
-                    self.logger.info(f"📎 Fetched {len(attachments_list)} attachments")
+                    self.logger.debug(f"📎 Fetched {len(attachments_list)} attachments")
 
                 # Process attachments
                 batch_records: List[Tuple[Record, List[Permission]]] = []
@@ -2235,7 +2240,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                                 )
                                 if related_record:
                                     link_record.linked_record_id = related_record.id
-                                    self.logger.info(f"🔗 Found related record {related_record.id} for attachment URL: {link_record.weburl}")
+                                    self.logger.debug(f"🔗 Found related record {related_record.id} for attachment URL: {link_record.weburl}")
                             except Exception as e:
                                 self.logger.debug(f"⚠️ Could not fetch related record for URL {link_record.weburl}: {e}")
 
@@ -2318,7 +2323,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                     first=first, after=after, filter=document_filter if document_filter else None),
             ):
                 if documents_list:
-                    self.logger.info(f"📄 Fetched {len(documents_list)} documents")
+                    self.logger.debug(f"📄 Fetched {len(documents_list)} documents")
 
                 batch_records: List[Tuple[Record, List[Permission]]] = []
 
@@ -2384,7 +2389,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                         continue
 
                 if batch_records:
-                    self.logger.info(f"💾 Processing batch of {len(batch_records)} documents")
+                    self.logger.debug(f"💾 Processing batch of {len(batch_records)} documents")
                     await self.data_entities_processor.on_new_records(batch_records)
 
                 await checkpoint.advance(run, end_cursor)
@@ -4344,12 +4349,12 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         if modified_after_ts and last_sync_time:
             original_filter_ts = modified_after_ts
             modified_after_ts = max(modified_after_ts, last_sync_time)
-            self.logger.info(f"🔄 Using latest modified_after: {modified_after_ts} (filter: {original_filter_ts}, checkpoint: {last_sync_time})")
+            self.logger.debug(f"🔄 Using latest modified_after: {modified_after_ts} (filter: {original_filter_ts}, checkpoint: {last_sync_time})")
         elif modified_after_ts:
-            self.logger.info(f"🔍 Using filter: Fetching issues modified after {modified_after_ts}")
+            self.logger.debug(f"🔍 Using filter: Fetching issues modified after {modified_after_ts}")
         elif last_sync_time:
             modified_after_ts = last_sync_time
-            self.logger.info(f"🔄 Incremental sync: Fetching issues updated after {modified_after_ts}")
+            self.logger.debug(f"🔄 Incremental sync: Fetching issues updated after {modified_after_ts}")
 
         # Apply modified date filters
         for key, after_ts, before_ts in (
@@ -4410,7 +4415,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                     if not issue.get("trashed"):
                         continue
                     if await self._remover.remove(issue.get("id", "")):
-                        self.logger.info(f"🗑️ Removed trashed issue {issue.get('identifier', '')}")
+                        self.logger.debug(f"🗑️ Removed trashed issue {issue.get('identifier', '')}")
                         total_deleted += 1
                 await checkpoint.advance(run, end_cursor)
 
@@ -4419,7 +4424,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             if total_deleted > 0:
                 self.logger.info(f"✅ Marked {total_deleted} issues as deleted")
             else:
-                self.logger.info("ℹ️ No deleted issues found")
+                self.logger.debug("ℹ️ No deleted issues found")
 
         except Exception as e:
             if self._stops_the_sync(e):
@@ -4452,7 +4457,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         try:
             removed, listed, stored = await self._reconciler.run_projects(team_ids)
             if removed:
-                self.logger.info(f"✅ Removed {removed} projects that are gone from Linear")
+                self.logger.debug(f"✅ Removed {removed} projects that are gone from Linear")
             changed = []
             for project_id, record in stored.items():
                 project = listed.get(project_id) or {}
@@ -5709,7 +5714,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             if not record_results:
                 return
 
-            self.logger.info(f"Starting reindex for {len(record_results)} Linear records")
+            self.logger.debug(f"Starting reindex for {len(record_results)} Linear records")
 
             # Ensure external clients are initialized
             if not self.data_source:
@@ -5742,7 +5747,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             # Update DB only for records that changed at source
             if updated_records:
                 await self.data_entities_processor.on_new_records(updated_records)
-                self.logger.info(f"Updated {len(updated_records)} records in DB that changed at source")
+                self.logger.debug(f"Updated {len(updated_records)} records in DB that changed at source")
 
             # Publish reindex events for non updated records
             if non_updated_records:
@@ -5764,7 +5769,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                 if reindexable_records:
                     try:
                         await self.data_entities_processor.reindex_existing_records(reindexable_records)
-                        self.logger.info(f"Published reindex events for {len(reindexable_records)} records")
+                        self.logger.debug(f"Published reindex events for {len(reindexable_records)} records")
                     except NotImplementedError as e:
                         self.logger.warning(
                             f"Cannot reindex records - to_kafka_record not implemented: {e}"
@@ -5880,7 +5885,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                     self.logger.debug(f"Issue {issue_id} has not changed at source")
                     return None
 
-            self.logger.info(f"Issue {issue_id} has changed at source")
+            self.logger.debug(f"Issue {issue_id} has changed at source")
 
             # The issue's current team, which is not always the one it was stored under
             team_id = (issue_data.get("team") or {}).get("id") or record.external_record_group_id or ""
@@ -5893,7 +5898,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                 if group is None or not self._team_in_filter(team_id):
                     # Moved to a team this connector does not sync: it must not stay
                     # readable through its old team.
-                    self.logger.info(f"Issue {issue_id} moved to a team outside the sync; removing it")
+                    self.logger.debug(f"Issue {issue_id} moved to a team outside the sync; removing it")
                     await self._remover.remove_record(record)
                     return None
             elif not self._team_in_filter(team_id):
@@ -5950,7 +5955,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                     self.logger.debug(f"Project {project_id} has not changed at source")
                     return None
 
-            self.logger.info(f"Project {project_id} has changed at source")
+            self.logger.debug(f"Project {project_id} has changed at source")
 
             # Get team_id from external_record_group_id
             team_id = record.external_record_group_id or ""

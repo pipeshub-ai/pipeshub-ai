@@ -55,6 +55,10 @@ from app.services.graph_db.postgres.kg import hierarchy as kg_hier
 from app.services.graph_db.postgres.records import _rec, _uniq, _vis
 from app.services.graph_db.postgres.trash import _sweep_edges
 from app.services.graph_db.vector_membership_queries import PAGE_RECORD_FIELDS
+from app.services.graph_db.version_time_queries import (
+    PENDING_PAGE_MAX,
+    VERSION_TIME_PAGE_FIELDS,
+)
 from app.utils import error_class
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -681,7 +685,7 @@ class LookupsMixin(PgBase):
             for r in rows:
                 d = _doc(r["doc"])
                 items.append({"id": r["id"], "name": d.get("recordName"), "recordType": d.get("recordType"), "connectorName": d.get("connectorName"),
-                              "webUrl": shown_weburl(d), "relationshipType": r["rt"], "hasChildren": bool(r["has_children"]),
+                              "connectorId": d.get("connectorId"), "webUrl": shown_weburl(d), "relationshipType": r["rt"], "hasChildren": bool(r["has_children"]),
                               "indexingStatus": d.get("indexingStatus"), "userRole": None})
             if not items:
                 return []
@@ -1349,6 +1353,26 @@ class LookupsMixin(PgBase):
                 AND n.doc->>'connectorId' = $2 AND ($3::text IS NULL OR n.id COLLATE "C" > $3::text COLLATE "C") ORDER BY n.id COLLATE "C" LIMIT $4""",
                                      org, connector_id, after_key or None, n, transaction=transaction)
         return [{"_key": r["id"], **{f: _doc(r["doc"]).get(f) for f in PAGE_RECORD_FIELDS if f != "_key"}} for r in rows]
+
+    async def page_records_for_version_time(self, connector_id: str, after_key: str | None, limit: int, transaction: str | None = None) -> list[dict]:
+        """The connector's records after ``after_key`` in key order, through the vetted ``graph.records_page_by_connector`` (graph_0006). Raises on a failure."""
+        n = max(1, min(int(limit), 1000))
+        rows = await self._lrows("/* pipeshub:graph.records_page_by_connector */ SELECT node_id AS id, doc FROM graph.records_page_by_connector($1, $2, $3)",
+                                 connector_id, after_key or "", n, transaction=transaction)
+        return [{"_key": r["id"], **{f: _doc(r["doc"]).get(f) for f in VERSION_TIME_PAGE_FIELDS if f != "_key"}} for r in rows]
+
+    async def get_version_time_pending_page(self, connector_id: str, limit: int, before: tuple[int, str] | None = None,
+                                            transaction: str | None = None) -> list[dict]:
+        """Through the vetted ``graph.records_version_time_pending`` (graph_0045): under row-level security a plain statement cannot seek its partial index."""
+        n = max(1, min(int(limit), PENDING_PAGE_MAX))
+        at, key = before if before is not None else (None, "")
+        rows = await self._lrows("/* pipeshub:graph.records_version_time_pending */ SELECT node_id AS id, doc FROM graph.records_version_time_pending($1, $2, $3, $4)",
+                                 connector_id, n, at, key, transaction=transaction)
+        return [_arango({**_doc(r["doc"]), "id": r["id"]}, "records") for r in rows]
+
+    async def count_version_time_pending(self, connector_id: str, transaction: str | None = None) -> int:
+        return int(await self._q(lambda tx: tx.fetchval(
+            "/* pipeshub:graph.records_version_time_pending_count */ SELECT graph.records_version_time_pending_count($1)", connector_id), transaction) or 0)
 
     async def _fetch_existing_file_names_in_parent(self, kb_id: str, parent_folder_id: str | None, transaction: str | None = None, *,
                                                    raise_on_error: bool = False) -> set[tuple[str, str, str]]:

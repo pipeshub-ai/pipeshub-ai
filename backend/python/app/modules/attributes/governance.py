@@ -76,8 +76,10 @@ class GovernanceStore(Protocol):
         ...
 
     async def withdraw(self, org_id: str, subject_id: str, key: str, action: VerdictAction,
-                       value: object = None) -> bool:
-        """Remove a correction (``value`` ignored) or the rejection of ``value``; False when there was none."""
+                       value: object = None, *, content_rev: str | None = None) -> bool:
+        """Remove a correction (``value`` ignored) or the rejection of ``value``: from content revision
+        ``content_rev`` only (``""`` the one that refuses it from any content), or every rejection of it when None.
+        False when there was none."""
         ...
 
 
@@ -91,7 +93,7 @@ class NoGovernanceStore:
         raise GovernanceUnavailable("no governance store is configured")
 
     async def withdraw(self, org_id: str, subject_id: str, key: str, action: VerdictAction,
-                       value: object = None) -> bool:
+                       value: object = None, *, content_rev: str | None = None) -> bool:
         raise GovernanceUnavailable("no governance store is configured")
 
 
@@ -110,14 +112,21 @@ class InMemoryGovernanceStore:
         held.append(verdict)
 
     async def withdraw(self, org_id: str, subject_id: str, key: str, action: VerdictAction,
-                       value: object = None) -> bool:
+                       value: object = None, *, content_rev: str | None = None) -> bool:
         held = self._by_subject.get((org_id, subject_id), [])
-        probe = Verdict(org_id, subject_id, key, action, value, "-", 0)
-        kept = [v for v in held if not _same_slot(v, probe)]
+        kept = [v for v in held if not _withdrawn(v, key, action, value, content_rev)]
         removed = len(kept) != len(held)
         if held:
             self._by_subject[(org_id, subject_id)] = kept
         return removed
+
+
+def _withdrawn(v: Verdict, key: str, action: VerdictAction, value: object, content_rev: str | None) -> bool:
+    if (v.key, v.action) != (key, action):
+        return False
+    if action is VerdictAction.CORRECT:
+        return True
+    return v.value == value and (content_rev is None or v.content_rev == content_rev)
 
 
 def _same_slot(a: Verdict, b: Verdict) -> bool:

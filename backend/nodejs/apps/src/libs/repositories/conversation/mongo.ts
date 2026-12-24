@@ -83,6 +83,7 @@ import type {
   MessageDto,
   ConversationChangeKind,
   PartVersionDto,
+  SessionStateDto,
   MessageLabelRow,
   MessageRow,
   NewCitation,
@@ -112,6 +113,8 @@ import type {
   ShareMarkRow,
   DeletedSessionCursor,
   DeletedSessionDto,
+  ExpiredTemporaryCursor,
+  ExpiredTemporaryDto,
   IdleRunSession,
   UndatedDeletedSession,
   AgentSessionInProject,
@@ -132,6 +135,7 @@ import {
   SessionExistsError,
 } from './types';
 import { orgOfCall } from './mongo-org';
+import { PART_AUTHOR_FIELD } from '../../../modules/agent-harness/domain/memory-parts';
 
 const DUPLICATE_KEY = 11000;
 
@@ -587,6 +591,11 @@ const agentInProjectOf = (row: AgentInProjectRow): AgentSessionInProject => ({
     : {}),
   hasMembers: (row.sharedWith?.length ?? 0) > 0,
 });
+const visibilityOf = (v: string | null | undefined): 'private' | 'project' =>
+  v === 'project' ? 'project' : 'private';
+const sessionTypeOf = (
+  t: string | null | undefined,
+): 'chat' | 'agent' | null => (t === 'chat' || t === 'agent' ? t : null);
 
 export class MongoConversationRepository implements ConversationRepository {
   internalSessionFields(): ReadonlySet<string> {
@@ -1961,19 +1970,39 @@ export class MongoConversationRepository implements ConversationRepository {
 
   async listExpiredTemporary(
     now: Date,
+    after: ExpiredTemporaryCursor | null,
     limit: number,
-  ): Promise<Array<{ id: string; orgId: string; userId: string }>> {
+  ): Promise<ExpiredTemporaryDto[]> {
+    if (limit <= 0 || (after !== null && !validIds(after.id))) return [];
+    const from = after === null ? null : new Date(after.expiresAt);
     const rows = await ChatSession.find({
       isTemporary: true,
+      isDeleted: { $ne: true },
       expiresAt: { $lte: now },
+      ...(after !== null && from !== null
+        ? {
+            $or: [
+              { expiresAt: { $gt: from } },
+              { expiresAt: from, _id: { $gt: oid(after.id) } },
+            ],
+          }
+        : {}),
     })
-      .select('_id orgId userId')
-      .sort({ expiresAt: 1 })
-      .limit(Math.max(1, limit))
-      .lean()
+      .select('_id orgId userId expiresAt')
+      .sort({ expiresAt: 1, _id: 1 })
+      .limit(limit)
+      .lean<
+        Array<{
+          _id: unknown;
+          orgId: unknown;
+          userId: unknown;
+          expiresAt: Date;
+        }>
+      >()
       .exec();
     return rows.map((r) => ({
       id: String(r._id),
+      expiresAt: r.expiresAt.getTime(),
       orgId: String(r.orgId),
       userId: String(r.userId),
     }));
@@ -2491,9 +2520,9 @@ export class MongoConversationRepository implements ConversationRepository {
         newContent,
         unit,
         opts?.sealed,
-        (ids, changed) => {
+        (ids, changed, said) => {
           previous = ids;
-          text.changed = changed;
+          text.changed = changed || said;
         },
       );
       if (replaced) {
@@ -3263,7 +3292,21 @@ export class MongoConversationRepository implements ConversationRepository {
     if (ids.length === 0) return [];
     const rows = await ChatSessionMessage.find(
       { _id: { $in: oids(ids) }, orgId: org },
-      { _id: 1, sessionId: 1, contentRev: 1, removedAt: 1 },
+      {
+        _id: 1,
+        sessionId: 1,
+        contentRev: 1,
+        removedAt: 1,
+        content: 1,
+        parts: 1,
+        messageType: 1,
+        createdAt: 1,
+        senderId: 1,
+        authorUserId: 1,
+        requestedBy: 1,
+        foreignTurn: 1,
+        metadata: 1,
+      },
     )
       .read('primary')
       .lean<
@@ -3272,16 +3315,75 @@ export class MongoConversationRepository implements ConversationRepository {
           sessionId: mongoose.Types.ObjectId;
           contentRev?: number;
           removedAt?: Date;
+          content?: string;
+          parts?: unknown;
+          messageType?: string;
+          createdAt?: Date;
+          senderId?: mongoose.Types.ObjectId | string | null;
+          authorUserId?: mongoose.Types.ObjectId | string | null;
+          requestedBy?: mongoose.Types.ObjectId | string | null;
+          foreignTurn?: boolean;
+          metadata?: Record<string, unknown> | null;
         }>
       >();
     if (rows.length === 0) return [];
-    const sessions = await ChatSession.find(
-      {
-        _id: {
-          $in: [...new Set(rows.map((r) => String(r.sessionId)))].map(oid),
+    const byId = new Map(
+      (
+        await this.currentSessionStates(
+          orgId,
+          rows.map((r) => String(r.sessionId)),
+        )
+      ).map(
+        ({
+          sessionId,
+          projectVisibility: _visibility,
+          rev: _rev,
+          sessionType: _type,
+          ...state
+        }) => [sessionId, state],
+      ),
+    );
+    return rows.flatMap((row) => {
+      const session = byId.get(String(row.sessionId));
+      if (session === undefined) return [];
+      return [
+        {
+          messageId: String(row._id),
+          sessionId: String(row.sessionId),
+          contentRev: row.contentRev ?? 0,
+          content: row.content ?? '',
+          messageType: row.messageType ?? '',
+          ...(row.createdAt != null
+            ? { createdAt: new Date(row.createdAt).getTime() }
+            : {}),
+          ...(row.senderId != null ? { senderId: String(row.senderId) } : {}),
+          ...(row.authorUserId != null
+            ? { authorUserId: String(row.authorUserId) }
+            : {}),
+          ...(row.requestedBy != null
+            ? { requestedBy: String(row.requestedBy) }
+            : {}),
+          ...(row.foreignTurn === true ? { foreignTurn: true } : {}),
+          ...(row.metadata != null ? { metadata: row.metadata } : {}),
+          ...(row.parts !== undefined && row.parts !== null
+            ? { parts: row.parts }
+            : {}),
+          removed: row.removedAt != null,
+          session,
         },
-        orgId: org,
-      },
+      ];
+    });
+  }
+
+  async currentSessionStates(
+    orgId: string,
+    sessionIds: readonly string[],
+  ): Promise<SessionStateDto[]> {
+    const org = oid(orgOfCall(orgId));
+    const ids = [...new Set(sessionIds)].filter((id) => validIds(id));
+    if (ids.length === 0) return [];
+    const sessions = await ChatSession.find(
+      { _id: { $in: oids(ids) }, orgId: org },
       {
         _id: 1,
         userId: 1,
@@ -3295,6 +3397,7 @@ export class MongoConversationRepository implements ConversationRepository {
         agentKey: 1,
         projectId: 1,
         projectVisibility: 1,
+        rev: 1,
       },
     )
       .read('primary')
@@ -3315,45 +3418,40 @@ export class MongoConversationRepository implements ConversationRepository {
           agentKey?: string;
           projectId?: mongoose.Types.ObjectId;
           projectVisibility?: string;
+          rev?: number;
         }>
       >();
-    const byId = new Map(sessions.map((s) => [String(s._id), s]));
-    return rows.flatMap((row) => {
-      const session = byId.get(String(row.sessionId));
-      if (session === undefined) return [];
+    return sessions.map((session) => {
       const projectId =
         session.projectId == null ? null : String(session.projectId);
-      return [
-        {
-          messageId: String(row._id),
-          sessionId: String(row.sessionId),
-          contentRev: row.contentRev ?? 0,
-          removed: row.removedAt != null,
-          session: {
-            live: session.isDeleted !== true,
-            temporary: session.isTemporary === true,
-            memoryOn: session.memoryOn !== false,
-            ownerId: String(session.userId),
-            agentKey: session.agentKey ?? null,
-            projectId,
-            audience: audienceOf({
-              ownerId: String(session.userId),
-              isShared: session.isShared === true,
-              isArchived: session.isArchived === true,
-              agentChat:
-                session.sessionType === 'agent' || session.agentKey != null,
-              shareUserIds: (session.sharedWith ?? []).flatMap((m) =>
-                m?.userId == null ? [] : [m.userId.toString()],
-              ),
-              shareTeamIds: (session.sharedWith ?? []).flatMap((m) =>
-                typeof m?.teamId === 'string' ? [m.teamId] : [],
-              ),
-              projectId,
-              projectVisibility: session.projectVisibility ?? null,
-            }),
-          },
-        },
-      ];
+      return {
+        sessionId: String(session._id),
+        live: session.isDeleted !== true,
+        temporary: session.isTemporary === true,
+        memoryOn: session.memoryOn !== false,
+        ownerId: String(session.userId),
+        agentKey: session.agentKey ?? null,
+        projectId,
+        projectVisibility:
+          projectId === null ? null : visibilityOf(session.projectVisibility),
+        rev: session.rev ?? 0,
+        sessionType: sessionTypeOf(session.sessionType),
+        audience: audienceOf({
+          ownerId: String(session.userId),
+          isShared: session.isShared === true,
+          isArchived: session.isArchived === true,
+          agentChat:
+            session.sessionType === 'agent' || session.agentKey != null,
+          shareUserIds: (session.sharedWith ?? []).flatMap((m) =>
+            m?.userId == null ? [] : [m.userId.toString()],
+          ),
+          shareTeamIds: (session.sharedWith ?? []).flatMap((m) =>
+            typeof m?.teamId === 'string' ? [m.teamId] : [],
+          ),
+          projectId,
+          projectVisibility: session.projectVisibility ?? null,
+        }),
+      };
     });
   }
 
@@ -4254,9 +4352,9 @@ export class MongoConversationRepository implements ConversationRepository {
     fromUserId: string,
     toUserId: string,
     tx?: Tx,
-  ): Promise<number> {
+  ): Promise<string[]> {
     const valid = ids.filter((id) => mongoose.Types.ObjectId.isValid(id));
-    if (valid.length === 0 || !validIds(orgId, fromUserId, toUserId)) return 0;
+    if (valid.length === 0 || !validIds(orgId, fromUserId, toUserId)) return [];
     const to = oid(toUserId);
     return inChangeUnit(tx, async (unit) => {
       const owned = {
@@ -4270,9 +4368,37 @@ export class MongoConversationRepository implements ConversationRepository {
           .batchSize(valid.length + 1)
           .lean()
       ).map((r) => String(r._id));
-      if (ids.length === 0) return 0;
-      const result = await ChatSession.updateMany(
-        owned,
+      if (ids.length === 0) return [];
+      // row-writer-exempt: who wrote the turns that name no author, kept for the memory parts registry only (their text, revision and readers do not change); before the owner moves, so a standalone retry still finds the old owner
+      await ChatSessionMessage.collection.updateMany(
+        {
+          orgId: oid(orgId),
+          sessionId: { $in: oids(ids) },
+          senderId: null,
+          'metadata.partAuthorId': null,
+          $or: [
+            { messageType: 'user_query', authorUserId: null },
+            { messageType: 'bot_response', requestedBy: null },
+          ],
+        },
+        [
+          {
+            $set: {
+              metadata: {
+                $mergeObjects: [
+                  { $ifNull: ['$metadata', {}] },
+                  { [PART_AUTHOR_FIELD]: fromUserId },
+                ],
+              },
+            },
+          },
+        ],
+        opts(unit) ?? {},
+      );
+      // Moved by the ids read in the same unit: a transfer of one of them that commits first fails this write, so the
+      // ids returned are the ones this call moved.
+      await ChatSession.updateMany(
+        { ...owned, _id: { $in: oids(ids) } },
         {
           $set: { userId: to, initiator: to },
           $pull: { sharedWith: { userId: to } },
@@ -4280,7 +4406,7 @@ export class MongoConversationRepository implements ConversationRepository {
         opts(unit),
       );
       await this.sessionsChanged(orgId, 'session.owner', ids, unit);
-      return result.matchedCount;
+      return ids;
     });
   }
 

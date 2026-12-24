@@ -1,5 +1,5 @@
 """``pipeshub.attr_rev_write`` follows the code's release switch (``attr_rev.ATTR_REV_WRITE``) on a real PostgreSQL: the kernel
-sets it in every unit, and refuses to start while a database or role default says otherwise (graph_0045, graph_0046 read it)."""
+sets it in every unit, and refuses to start while a database or role default says otherwise (graph_0046, graph_0047 read it)."""
 
 from __future__ import annotations
 

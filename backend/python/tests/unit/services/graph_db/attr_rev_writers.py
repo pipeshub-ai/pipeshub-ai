@@ -6,7 +6,7 @@ as READS: a method added to the interface fails ``test_attr_rev_writer_classific
   ``records`` and on a type collection (``tickets``): both bump the record (``test_claim_writes_real_backends.py``).
 - ``RECORD_WRITERS``: write a record by purpose. Run on a real store on a record, which is bumped.
 - ``STORE_BUMPED``: may write a record's properties, with no recipe here. ArangoDB's computed values and PostgreSQL's
-  trigger (graph_0045) bump every write of a record in the store; Neo4j has no such hook, so
+  trigger (graph_0046) bump every write of a record in the store; Neo4j has no such hook, so
   ``test_every_neo4j_record_write_bumps_it`` checks each of its statements that writes a Record.
 - ``NOT_A_NODE_PROPERTY_WRITE``: take a ``collection`` but write no node properties (edges, deletes) or no record or type
   row (sync points, taxonomy, apps).
