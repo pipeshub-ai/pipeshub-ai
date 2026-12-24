@@ -169,3 +169,14 @@ def test_names_that_cannot_reach_the_cutoff_are_never_scored_in_full(monkeypatch
     definitions = _five_thousand()
     cat.closest_by_spelling("severty", definitions, limit=cat.MAX_MATCHES)
     assert full < len(definitions) // 10
+
+
+@pytest.mark.parametrize("asked", ["story points estimate", "Story Points", "cf[10016]"])
+def test_a_hidden_alias_is_matched_by_lookup(asked: str) -> None:
+    """Old labels and source clause names are names lookup matches but never shows."""
+    catalog = AttributeCatalog("org")
+    catalog.add(_five_thousand())
+    target = _definition("jira-1", "customfield_10016", "Effort", hidden_aliases=("Story Points Estimate", "cf[10016]"))
+    catalog.add([target])
+    matches = catalog.search(asked, ["jira-1"])
+    assert matches and matches[0].definition.key == target.key
