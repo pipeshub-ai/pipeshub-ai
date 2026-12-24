@@ -3290,6 +3290,17 @@ export function describeConversationContract(fx: ConversationFixture): void {
         expect(named[0]).to.include('anns');
       });
 
+      it('an answer of an earlier time that names the present owner is theirs: its artifacts are named too', async () => {
+        const org = fx.newId(), bob = fx.newId(), ann = fx.newId();
+        const chat = await open(org, bob, {}, userMsg('q'));
+        await repo.appendMessages(chat._id, org, [
+          botMsg('bobs ::artifact[a](u){t|1|r1|v1}', { requestedBy: bob }),
+          botMsg('anns ::artifact[b](u){t|1|r2|v2}', { requestedBy: ann }),
+        ]);
+        await repo.transferOwners(org, [chat._id], bob, ann);
+        expect(await repo.listArtifactMarkerContents(chat._id, org, 100)).to.deep.equal(['anns ::artifact[b](u){t|1|r2|v2}']);
+      });
+
       it("why a run failed is kept for whoever's it was: the next owner reads their own failures", async () => {
         const org = fx.newId(), bob = fx.newId(), ann = fx.newId();
         const chat = await open(org, bob);
