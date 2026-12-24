@@ -44,6 +44,10 @@ on:
       - 'backend/python/tests/integration/pg_runtime/**'
       - 'backend/python/tests/integration/pg_fault/**'
       - 'backend/python/app/services/graph_db/postgres/**'
+      # Memory's chat nodes in its own graph collection (tests/integration/graph_db/*memory_chat_nodes*).
+      - 'backend/python/app/harness/memory_graph.py'
+      - 'backend/python/app/services/graph_db/memory_collections.py'
+      - 'backend/python/tests/integration/graph_db/memory_chat_nodes_contract.py'
       # The statement runner and the graph call metrics it reports to (graph_db/postgres/test_graph_call_metrics_pg.py).
       - 'backend/python/app/core/db/**'
       - 'backend/python/app/utils/graph_call_metrics.py'
@@ -115,6 +119,13 @@ on:
       - 'backend/python/tests/integration/graph_db/agent_people_support.py'
       - 'backend/python/app/agents/actions/knowledge_graph/ops/people.py'
       - 'backend/python/app/agents/actions/knowledge_graph/ops/people_args.py'
+      # postgres/test_record_parent_twins_pg.py and test_record_depth_twins_pg.py: what a reader is told of a file under folders they cannot read
+      - 'backend/python/tests/integration/graph_permissions/connectors/record_parent_twins.py'
+      - 'backend/python/tests/integration/graph_permissions/connectors/record_depth_twins.py'
+      - 'backend/python/app/agents/actions/knowledge_graph/location.py'
+      - 'backend/python/app/api/record_parents.py'
+      - 'backend/python/app/connectors/api/router.py'
+      - 'backend/python/app/api/routes/search.py'
       # postgres/test_records_matching.py: get_record_ids_matching held to the reference model
       - 'backend/python/tests/integration/graph_db/records_matching_support.py'
       # postgres/test_search_under_filters.py: the search scope's golden parity and search, grep and titles end to end
@@ -469,7 +480,8 @@ jobs:
             reports+=("$RUNNER_TEMP/py-db-junit.xml" "$RUNNER_TEMP/py-runtime-junit.xml")
             collected+=(--collected "$RUNNER_TEMP/py-db.collected" --collected "$RUNNER_TEMP/py-runtime.collected")
           fi
-          python3 scripts/assert_no_skips.py "${reports[@]}" "${collected[@]}"
+          # The Knowledge Hub placement gap is a strict xfail that raises only PlacementMismatch: it ran, so it passes; a skip there still fails.
+          python3 scripts/assert_no_skips.py "${reports[@]}" "${collected[@]}" --allow-xfail 'test_record_parent_twins_pg::'
 
   # Every graph case runs in exactly one shard. It collects the folder and every shard (a few minutes), so it is a job of its own:
   # in a shard's job it ran after the tests and the job timeout cut it off (python (17, 4) was cancelled after all its tests passed).

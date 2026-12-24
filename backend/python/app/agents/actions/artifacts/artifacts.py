@@ -35,7 +35,7 @@ from app.connectors.core.registry.tool_builder import (
 )
 from app.config.constants.arangodb import FOLDER_MIME_TYPES, CollectionNames
 from app.config.constants.service import config_node_constants
-from app.models.entities import RecordType, resolve_weburl
+from app.models.entities import RecordType, answered_link, keeps_source_link, learn_app_types, link_source_of, resolve_weburl
 from app.modules.agents.context.told_files import told_files_in
 from app.modules.agents.qna.chat_state import ChatState
 from app.sandbox.artifact_upload import infer_artifact_type
@@ -80,7 +80,7 @@ async def _not_downloadable(record: Any, graph_provider: Any, blob_store: Any) -
     folder = getattr(record, "is_file", True) is False or getattr(record, "mime_type", None) in FOLDER_MIME_TYPES
     if folder or getattr(record, "record_type", None) != RecordType.FILE:
         kind = "folder" if folder else getattr(getattr(record, "record_type", None), "value", None) or "record"
-        source_url = await _source_link(record, blob_store)
+        source_url = await _source_link(record, graph_provider, blob_store)
         return _refused(
             f"This record is a {kind}, not a file, so there is no file to download."
             + (" source_url opens it in its source system, for people with access there." if source_url else ""),
@@ -89,7 +89,7 @@ async def _not_downloadable(record: Any, graph_provider: Any, blob_store: Any) -
         )
     # The record page offers a download only for a record it can preview; a web crawl's placeholder page is not one.
     if getattr(record, "preview_renderable", True) is False:
-        source_url = await _source_link(record, blob_store)
+        source_url = await _source_link(record, graph_provider, blob_store)
         return _refused(
             "This item has no file PipesHub can open or download."
             + (" source_url opens it in its source system, for people with access there." if source_url else ""),
@@ -111,13 +111,19 @@ async def _not_downloadable(record: Any, graph_provider: Any, blob_store: Any) -
     return None
 
 
-async def _source_link(record: Any, blob_store: Any) -> str | None:  # noqa: ANN401
+async def _source_link(record: Any, graph_provider: Any, blob_store: Any) -> str | None:  # noqa: ANN401
     """The record's link in its source system, made absolute as the model's record context makes it; None when the
-    record hides it, or when a relative link cannot be made absolute."""
-    weburl = getattr(record, "weburl", None)
-    if not weburl or getattr(record, "hide_weburl", False):
-        return None
-    if weburl.startswith("http"):
+    record hides it, when its source's links may spell folders above the file (its reader may not know them), or when a
+    relative link cannot be made absolute."""
+    connector_id, source = getattr(record, "connector_id", None), link_source_of(record)
+    await learn_app_types(graph_provider, [connector_id])
+    if not keeps_source_link(source, connector_id):
+        return None  # not the record's page in its place: ``download_url`` is that page
+    weburl = answered_link(
+        getattr(record, "weburl", None), getattr(record, "hide_weburl", False), source, getattr(record, "id", None),
+        connector_id=connector_id,
+    )
+    if not weburl or weburl.startswith("http"):
         return weburl
     try:
         endpoints = await blob_store.config_service.get_config(config_node_constants.ENDPOINTS.value, default={})
@@ -775,7 +781,7 @@ class ArtifactManager:
             log_failure(logger, "artifact.download_url.failed", exc, record_id=record_id, step="page_url", include_error_text=False)
             return _refused("Failed to generate a download URL", "unavailable", "page_url_failed", classify_error(exc))
         remember_download_link(self.chat_state, page_url, record_id=record_id, file_name=record.record_name)
-        source_url = None if record.origin == OriginTypes.UPLOAD else await _source_link(record, blob_store)
+        source_url = None if record.origin == OriginTypes.UPLOAD else await _source_link(record, graph_provider, blob_store)
         return _answered({
             "success": True,
             "record_id": record_id,

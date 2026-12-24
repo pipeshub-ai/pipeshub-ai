@@ -753,7 +753,7 @@ describe('dispatch lanes: batches', () => {
     sinon.restore();
   });
 
-  it('with a batch, publishes each claim’s rows together, marks the sent ones in one write and leaves a failed one for its retry', async () => {
+  it('with a batch, publishes each claim’s rows together, marks the sent ones and leaves a failed one for its retry', async () => {
     const rowOf = (id: string, topic = 'conversation-changes') =>
       ({ _id: id, topic, key: id, orderingKey: id, value: '{}', status: 'publishing', attempts: 0, nextAttemptAt: new Date(), createdAt: new Date() }) as OutboxEventRow;
     const claims = [[rowOf('a'), rowOf('b'), rowOf('bad')], []];
@@ -762,6 +762,7 @@ describe('dispatch lanes: batches', () => {
     const failed: string[] = [];
     setOutboxRepository({
       claimBatch: async (_o: unknown, limit: number) => (limits.push(limit), claims.shift() ?? []),
+      markPublished: async (id: string) => void marked.push([id]),
       markPublishedMany: async (ids: string[]) => void marked.push([...ids]),
       markFailed: async (id: string) => void failed.push(id),
     } as unknown as OutboxRepository);
@@ -773,7 +774,63 @@ describe('dispatch lanes: batches', () => {
     const delivered = await new OutboxDispatcher(producer as any, makeLogger() as any, 60_000, undefined, { inserts: null, batch: 50 }).drain();
     expect(limits).to.deep.equal([50, 50]);
     expect(delivered).to.equal(2);
-    expect(marked).to.deep.equal([['a', 'b']]);
+    expect(marked.flat().sort()).to.deep.equal(['a', 'b']);
     expect(failed).to.deep.equal(['bad']);
+  });
+
+  const batchRow = (id: string) =>
+    ({ _id: id, topic: 'conversation-changes', key: id, orderingKey: id, value: '{}', status: 'publishing', attempts: 0, nextAttemptAt: new Date(), createdAt: new Date() }) as OutboxEventRow;
+
+  it('marks a row once it is out, without waiting for a slower row of its claim', async () => {
+    const claims = [[batchRow('fast'), batchRow('slow')], []];
+    const marked: string[] = [];
+    setOutboxRepository({
+      claimBatch: async () => claims.shift() ?? [],
+      markPublished: async (id: string) => void marked.push(id),
+      markPublishedMany: async (ids: string[]) => void marked.push(...ids),
+    } as unknown as OutboxRepository);
+    let release!: () => void;
+    const slow = new Promise<void>((resolve) => (release = resolve));
+    const producer = makeProducer({
+      publish: sinon.stub().callsFake(async (_t: string, m: { key: string }) => {
+        if (m.key === 'slow') await slow;
+      }),
+    });
+    const drained = new OutboxDispatcher(producer as any, makeLogger() as any, 60_000, undefined, { inserts: null, batch: 50 }).drain();
+    await until(() => marked.includes('fast'));
+    expect(marked).to.deep.equal(['fast']);
+    release();
+    expect(await drained).to.equal(2);
+    expect(marked).to.deep.equal(['fast', 'slow']);
+  });
+
+  it('a failure that cannot be recorded ends the pass only after the claim’s other publishes have settled', async () => {
+    const claims = [[batchRow('bad'), batchRow('slow')], []];
+    setOutboxRepository({
+      claimBatch: async () => claims.shift() ?? [],
+      markPublished: async () => undefined,
+      markPublishedMany: async () => undefined,
+      markFailed: async () => {
+        throw new Error('store down');
+      },
+    } as unknown as OutboxRepository);
+    let release!: () => void;
+    const slow = new Promise<void>((resolve) => (release = resolve));
+    let slowDone = false;
+    const producer = makeProducer({
+      publish: sinon.stub().callsFake(async (_t: string, m: { key: string }) => {
+        if (m.key === 'bad') throw new Error('broker refused');
+        await slow;
+        slowDone = true;
+      }),
+    });
+    const d = new OutboxDispatcher(producer as any, makeLogger() as any, 60_000, undefined, { inserts: null, batch: 50 });
+    let ended = false;
+    const drained = d.drain().then((n) => ((ended = true), n));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(ended).to.equal(false);
+    release();
+    await drained;
+    expect(slowDone).to.equal(true);
   });
 });

@@ -5233,9 +5233,10 @@ export const search =
           // `linkedRecords` was filtered for the user who ran this search. A
           // saved search can be shared, and its records are returned as
           // stored, so the links are kept out of what is saved.
-          const stored: Record<string, unknown> = apiRecord({
-            ...(record as Record<string, unknown>),
-          });
+          // Provenance (the searcher's own trail among it) is worked out per reader; a saved copy never stores it.
+          const stored: Record<string, unknown> = withoutProvenance(
+            apiRecord({ ...(record as Record<string, unknown>) }),
+          );
           delete stored.linkedRecords;
           // Convert the record object to a string since your schema expects Map<string, string>
           recordsMap.set(key, JSON.stringify(stored));
