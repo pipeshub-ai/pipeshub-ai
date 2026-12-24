@@ -78,7 +78,7 @@ describe('plaintextRemoteWarning', () => {
   });
   afterEach(() => env.restore());
 
-  it('does not leak PGSSLMODE into the next case', () => {
+  it('keeps PGSSLMODE from reaching the next case', () => {
     process.env.PGSSLMODE = 'disable';
     expect(plaintextRemoteWarning('x', url('db.example.com/x'))).to.equal(undefined);
   });
