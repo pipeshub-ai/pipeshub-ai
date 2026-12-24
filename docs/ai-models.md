@@ -166,7 +166,7 @@ Outside the Private AI modes, search merges keyword and vector results and does 
   - The reranker reads the query as typed, never the model's rewrites of it (`rewriteQuery`).
   - Each passage's `score` stays the search's own score, raised just enough that sorting by score gives the reranker's order. The reranker's own score is not returned.
 
-Not reranked: an agent search that names several sources at once (each source keeps its own results there).
+Not reranked: an agent search that names several connectors, or several knowledge bases, at once. It runs one search per source, and each source keeps its own results. An agent search that names one connector and one knowledge base is a single search and is reranked like any other.
 
 **What it changes.** The search fetches a first stage of at least 50 readable passages (`FIRST_STAGE_PASSAGES`), the service scores them in one call, and the caller gets the number of results it asked for, best first. Queries in any language are reranked. None of the Private modes' cuts apply: no score floor, no token budget, and no "nothing relevant" answer without the model (`EvidencePlan.hosted`, `app/modules/retrieval/context/evidence.py`).
 
