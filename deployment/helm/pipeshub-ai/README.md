@@ -1147,6 +1147,55 @@ report the current state. Services whose address is on another host (for example
 not waited for. An image without the ready route answers it 404 and never turns ready: add `ready-probes` to
 `image.capabilities` only for an image whose `ai.pipeshub.capabilities` label lists it.
 
+## Search reranker and other app settings
+
+These values are empty by default, which leaves the variable unset. An `extraEnv` entry of the same name wins over the value.
+
+| Value | Variable |
+| --- | --- |
+| `config.hideEmail` | `HIDE_EMAIL` |
+| `config.janitorOrgPurgeDryRun` | `JANITOR_ORG_PURGE_DRY_RUN` (`false` erases the data of deleted organizations; `true` only logs. Empty follows the setting stored in the app, so clearing the value does not by itself stop an erase) |
+| `config.queryMaxTurnsPerWorker` | `QUERY_MAX_TURNS_PER_WORKER` |
+| `config.searchContainerFilter` | `SEARCH_CONTAINER_FILTER` |
+| `config.reranker.url`, `.model`, `.wireFormat` | `RERANKER_URL`, `RERANKER_MODEL`, `RERANKER_WIRE_FORMAT` |
+| `config.reranker.apiKeySecret.name`, `.key` | `RERANKER_API_KEY`, from your own Secret |
+
+```bash
+kubectl -n <namespace> create secret generic pipeshub-reranker --from-literal=api-key=<key>
+helm upgrade <release> ./pipeshub-ai -n <namespace> --reset-then-reuse-values \
+  --set config.reranker.url=https://api.cohere.com/v2/rerank --set config.reranker.model=rerank-v3.5 \
+  --set config.reranker.apiKeySecret.name=pipeshub-reranker --set config.reranker.apiKeySecret.key=api-key
+```
+
+The reranker is described in [docs/ai-models.md](../../../docs/ai-models.md#reranking-search-results-outside-the-private-modes-experimental-off-by-default). With `networkPolicy` on, the app reaches it through `networkPolicy.appExternalEgress`, which excludes `networkPolicy.clusterCidrs` and link-local addresses and can be narrowed with `ports`. A reranker inside an excluded range or on another port is blocked until you allow it, for example:
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: pipeshub-to-reranker
+  namespace: <namespace>
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/instance: <release>
+      app.kubernetes.io/component: main
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: <reranker namespace>
+          podSelector:
+            matchLabels:
+              <label of the reranker pods>: <value>
+      ports:
+        - protocol: TCP
+          port: 8080
+```
+
+Apply it with `kubectl apply -f`. It adds to the chart's own policies and opens the way for the app pods only; `networkPolicy.egress` would open it for the parsing pods too. If the reranker's namespace restricts incoming traffic, allow it there as well.
+
 ## High-Value Features
 
 - Secret validation with fail-fast messages
