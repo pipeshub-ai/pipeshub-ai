@@ -198,14 +198,16 @@ def test_a_dead_syncing_row_is_reset_by_the_sweep_on_a_single_replica() -> None:
 # --- a pod clock off by more than the allowed skew: a delay or a skipped catch-up, with one stated residual -------------------------------------
 _BOUND = pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
     "the stated bound: a FINISHED run of an always-owed connector, stamped on a pod clock more than 600 s behind the store's while the store was "
-    "down, cannot be told from an old one: one extra sequential incremental catch-up (the alarm is boot_resume.clock_skew)"))
+    "down, cannot be told from an old one: one extra sequential incremental catch-up, which a run still alive at the peer's boot owes too, run after it "
+    "(recorded on its row; the alarm is boot_resume.clock_skew)"))
 
 
 @pytest.mark.parametrize("kind", ["queued", "webhook"])
 @pytest.mark.parametrize("opens", [(25.0, 20.0), (6.0, 1.0)])
 @pytest.mark.parametrize("skew", [900.0, 86400.0, -900.0, -86400.0])
 def test_a_peer_reading_a_drain_stamp_from_a_clock_far_off_runs_nothing_twice(skew, opens, kind, request) -> None:
-    if (skew, opens, kind) in [(-900.0, (25.0, 20.0), "webhook"), (-86400.0, (25.0, 20.0), "webhook"), (-86400.0, (25.0, 20.0), "queued")]:
+    if (skew, opens, kind) in [(-900.0, (25.0, 20.0), "webhook"), (-86400.0, (25.0, 20.0), "webhook"), (-86400.0, (25.0, 20.0), "queued"),
+                               (-900.0, (6.0, 1.0), "webhook"), (-900.0, (6.0, 1.0), "queued"), (-86400.0, (6.0, 1.0), "webhook"), (-86400.0, (6.0, 1.0), "queued")]:
         request.applymarker(_BOUND)
     runs, rep, *_ = _world(pods=2, skews=[skew, 0.0], open_after=list(opens), reply=0.3, stagger=1.0, kind=kind)
     assert not _twice(runs), f"{len(_twice(runs))} rows ran twice: {list(_twice(runs).items())[:2]}"
@@ -268,7 +270,10 @@ def test_a_live_run_is_never_given_a_second_licence_whatever_the_writers_clock_a
     on a row whose run is alive (a concurrent start), with leases, with OSS's coordinator (heartbeat liveness) and with unreadable leases."""
     runs, rep, *_ = _live(w, opens, liveness)
     assert rep["live_licences"] == 0, f"{rep['live_licences']} licences begun on rows whose run was alive"
-    assert not _twice(runs), f"{len(_twice(runs))} rows ran twice: {list(_twice(runs).items())[:2]}"
+    # Outside the envelope (a writer more than 600 s behind) a live run reads as older than a boot and owes one catch-up: run after it
+    # (recorded on its row), never beside it. Inside, nothing runs twice.
+    for cid, r in _twice(runs).items():
+        assert abs(w) > 600 and len(r) == 2 and r[1][0] >= r[0][0] + 900.0, f"{cid} ran twice, not once after the other: {r}"
 
 
 def _dead_rows(w):

@@ -88,7 +88,7 @@ async def test_the_first_delivery_of_a_licence_fences_the_row_before_the_prep_an
     assert result is True
     assert calls[:1] == ["fence"] and calls.index("fence") < calls.index("prep") < calls.index("spawn"), calls
     args = service.graph_provider.update_node_fields_if_match.await_args.args
-    assert args[3] == {"bootResumeToken": None, "status": "IDLE", "lastSyncStartedAtTimestamp": None}, "compare-and-set on the row as it was read"
+    assert args[3] == {"bootResumeToken": None, "status": "IDLE", "lastSyncStartedAtTimestamp": None, "updatedAtTimestamp": None}, "compare-and-set on the row as it was read"
     assert args[2]["bootResumeToken"] == "tok" and args[2]["status"] == "FULL_SYNCING" and args[2]["lastSyncStartedAtTimestamp"] > 0
 
 

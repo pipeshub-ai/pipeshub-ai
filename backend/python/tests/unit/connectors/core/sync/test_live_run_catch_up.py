@@ -326,3 +326,31 @@ def test_the_licence_carries_the_run_the_decision_judged_and_not_a_later_read_of
     assert _publish_spec(later, (1, 2)).resume_over_run == (1, 2)
     assert _publish_spec(later, None).resume_over_run is None, "a row that was not running when the decision was made is begun over nothing"
     assert _publish_spec({"status": "IDLE"}, None).resume_over_run is None
+
+
+# --- release_licence leaves a status that is not a run's, and the fence is on the heartbeat it judged ----------------------------------
+@pytest.mark.parametrize("status", ["DELETING", "QUEUED", "IDLE"])
+def test_a_released_licence_never_writes_over_a_status_that_is_not_a_running_one(status) -> None:
+    g = Graph(_row(status=status, **{rc.BOOT_RESUME_TOKEN: "t1"}))
+    asyncio.run(rc.release_licence(g, "c1", "t1"))
+    assert g.row["status"] == status and g.row[rc.BOOT_RESUME_TOKEN] is None
+
+
+def test_a_released_licence_gives_back_the_running_status_the_fence_wrote() -> None:
+    g = Graph(_row(**{rc.BOOT_RESUME_TOKEN: "t1"}))
+    asyncio.run(rc.release_licence(g, "c1", "t1"))
+    assert g.row["status"] == "IDLE" and g.row[rc.BOOT_RESUME_TOKEN] is None
+
+
+def test_a_status_that_changes_between_the_read_and_the_release_is_left_alone() -> None:
+    g = Graph(_row(**{rc.BOOT_RESUME_TOKEN: "t1"}), move_on_read={"status": "DELETING"})
+    asyncio.run(rc.release_licence(g, "c1", "t1"))
+    assert g.row["status"] == "DELETING" and g.row[rc.BOOT_RESUME_TOKEN] == "t1"
+
+
+def test_a_heartbeat_that_lands_between_the_judgement_and_the_fence_is_not_licensed_over() -> None:
+    """The run was judged dead (stale heartbeat); it beats before the fence writes: it is alive, nothing is begun over it."""
+    stale = NOW - sr.stale_sync_after_ms() - 1000
+    g = Graph(_row(updatedAtTimestamp=stale), move_on_read={"updatedAtTimestamp": NOW - 1000})
+    assert _begin(g) == LIVE_RUN
+    assert g.row.get(rc.BOOT_RESUME_TOKEN) is None and g.row["pendingResync"] is True

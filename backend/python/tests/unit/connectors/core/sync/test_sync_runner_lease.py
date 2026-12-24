@@ -36,10 +36,13 @@ def _statuses(graph_provider: AsyncMock) -> list[str]:
 
 
 def _resync_clears(graph_provider: AsyncMock) -> int:
-    """update_node calls that clear pendingResync (the IDLE write is one too)."""
+    """Writes that clear pendingResync: the run's start write (it clears the request the run serves) and the re-issue's clear."""
     return sum(
         1 for c in graph_provider.update_node.await_args_list
         if c.args[2] == {"pendingResync": False}
+    ) + sum(
+        1 for c in graph_provider.batch_upsert_nodes.await_args_list
+        if c.args[0][0].get("pendingResync") is False
     )
 
 

@@ -506,10 +506,12 @@ def test_a_takeover_sees_an_unknown_start_only_within_the_skew_of_the_boot_for_a
     assert claim._start_visible(OWED_ALWAYS, 0, _view(rel)) is visible
 
 
-@pytest.mark.parametrize("rel", [-300, -660, -7200, 7200])
-def test_a_live_run_behind_an_unknown_start_serves_an_always_owed_resume_whenever_it_began(rel) -> None:
+@pytest.mark.parametrize(("rel", "serves"), [(-300, True), (-660, False), (-7200, False), (7200, True)])
+def test_a_live_run_behind_an_unknown_start_serves_an_always_owed_resume_only_when_it_may_have_begun_since_the_boot(rel, serves) -> None:
+    """A pod-clock start is read as no later than its time plus the allowance: a run that cannot have begun since this boot owes a catch-up
+    (recorded on its row, run after it), whatever its liveness; one that may have is its start."""
     claim = _claim_at()
-    assert claim._serves_the_resume(OWED_ALWAYS, _view(rel, status="SYNCING", leased=True)) is True
+    assert claim._serves_the_resume(OWED_ALWAYS, _view(rel, status="SYNCING", leased=True)) is serves
 
 
 @pytest.mark.parametrize("rel", [-300, -7200])

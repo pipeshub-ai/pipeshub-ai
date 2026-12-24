@@ -524,7 +524,7 @@ async def test_update_if_match_reason_fenced_on_the_attempt(graph) -> None:
 async def test_begin_licence_lets_one_delivery_of_a_resume_licence_in(graph) -> None:
     """The boot resume's fence at the first status write: N deliveries of one licence race on the app's row, one begins the run, the
     row carries the token, and a delivery after it (or a later licence) behaves."""
-    from app.connectors.core.sync.resume_claim import LIVE_RUN, begin_licence
+    from app.connectors.core.sync.resume_claim import begin_licence
 
     provider, run = graph
     keys = []
@@ -538,7 +538,7 @@ async def test_begin_licence_lets_one_delivery_of_a_resume_licence_in(graph) -> 
             stored = await provider.get_document(key, APPS)
             assert stored["bootResumeToken"] == "tok-1" and stored["status"] == "SYNCING" and stored["lastSyncStartedAtTimestamp"] > 0
             assert await begin_licence(provider, key, "tok-1", "SYNCING") is False
-            assert await begin_licence(provider, key, "tok-2", "FULL_SYNCING") == LIVE_RUN, "the first licence's run is alive"
+            assert await begin_licence(provider, key, "tok-2", "FULL_SYNCING") == "live_run", "the first licence's run is alive"
             assert await provider.update_node(key, APPS, {"status": "IDLE"})  # its run ended
             assert await begin_licence(provider, key, "tok-2", "FULL_SYNCING") is True
             assert (await provider.get_document(key, APPS))["status"] == "FULL_SYNCING"
@@ -553,7 +553,6 @@ async def test_begin_licence_refuses_a_live_run_and_records_the_catch_up_on_its_
     KEY = f"{run}-live-licence"
     try:
         from app.connectors.core.sync.resume_claim import (
-            LIVE_RUN,
             begin_licence,
             release_licence,
         )
@@ -563,12 +562,12 @@ async def test_begin_licence_refuses_a_live_run_and_records_the_catch_up_on_its_
                 "syncStartClock": "store", "syncHeartbeatClock": "store"}
         assert await PROVIDER.create_node_if_absent(KEY, APPS, live)
         # a run that is alive: nothing is begun, the catch-up is on the row (compare-and-set on the run it shows), the run is untouched
-        assert await begin_licence(PROVIDER, KEY, "tok-1", "SYNCING") == LIVE_RUN
+        assert await begin_licence(PROVIDER, KEY, "tok-1", "SYNCING") == "live_run"
         stored = await PROVIDER.get_document(KEY, APPS)
         assert stored["pendingResync"] is True and not stored.get("bootResumeToken")
         assert stored["status"] == "SYNCING" and stored["lastSyncStartedAtTimestamp"] == now - 600_000 and stored["updatedAtTimestamp"] == now - 15_000
         # the run the publisher judged dead (a lapsed lease with a recent heartbeat): begun over exactly that run, and over no other
-        assert await begin_licence(PROVIDER, KEY, "tok-1", "SYNCING", over_run=(now - 600_000, now - 15_001)) == LIVE_RUN
+        assert await begin_licence(PROVIDER, KEY, "tok-1", "SYNCING", over_run=(now - 600_000, now - 15_001)) == "live_run"
         assert await begin_licence(PROVIDER, KEY, "tok-1", "SYNCING", over_run=(now - 600_000, now - 15_000)) is True
         began = await PROVIDER.get_document(KEY, APPS)
         assert began["bootResumeToken"] == "tok-1" and began["lastSyncStartedAtTimestamp"] > now - 600_000

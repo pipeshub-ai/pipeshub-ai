@@ -328,6 +328,7 @@ async def write_app_status(
     full_sync_owed: bool = False,
     full_sync_started: bool = False,
     run_started: bool = False,
+    resync_served: bool = False,
     raise_on_error: bool = False,
     at_ms: int | None = None,
 ) -> bool:
@@ -356,6 +357,8 @@ async def write_app_status(
         payload[ConnectorStateKeys.PENDING_FULL_SYNC] = True
     elif full_sync_started:
         payload[ConnectorStateKeys.PENDING_FULL_SYNC] = False
+    if resync_served:
+        payload[ConnectorStateKeys.PENDING_RESYNC] = False
     if run_started:
         payload[ConnectorStateKeys.LAST_SYNC_STARTED_AT] = payload["updatedAtTimestamp"]
         payload.update(start_clock_fields(connector_id, payload["updatedAtTimestamp"]))
@@ -1591,11 +1594,20 @@ async def run_sync_task(
         # newer access overwritten by that reindex, so a run whose start is not recorded does not read the source.
         # The claim store's clock (or this pod's, with no store): "started after this boot" is read on one clock.
         run_started_at = run_start_stamp(connector_id)
+        # A resync asked for before this run began is served by it: cleared in the start write itself, so a catch-up that a peer records
+        # on this run afterwards (a compare-and-set on the row this write makes) is never wiped by a clear of ours.
+        resync_served = False
+        try:
+            before = await graph_provider.get_document(document_key=connector_id, collection=CollectionNames.APPS.value)
+            if before and before.get(ConnectorStateKeys.PENDING_RESYNC):
+                resync_served = start_status == AppStatus.FULL_SYNCING.value or not before.get(ConnectorStateKeys.PENDING_FULL_SYNC)
+        except Exception as e:
+            error_class.log_failure(logger, "sync_step.failed", e, level=logging.WARNING, step="read_pending_resync")
         for attempt in range(_START_STATUS_TRIES):
             try:
                 await write_app_status(
                     graph_provider, logger, connector_id, start_status,
-                    full_sync_started=full_sync, run_started=True, raise_on_error=True, at_ms=run_started_at,
+                    full_sync_started=full_sync, run_started=True, resync_served=resync_served, raise_on_error=True, at_ms=run_started_at,
                 )
                 break
             except Exception as e:
@@ -1626,11 +1638,8 @@ async def run_sync_task(
         heartbeat.add_done_callback(_heartbeats.discard)
         # Each run states what this build writes, so a reader never judges records by an older build's declaration.
         await publish_connector_declaration(connector, graph_provider)
-        # A resync asked for before this run began is served by it. Left set, the
-        # flag handed the finalizer a request that was already satisfied, and
-        # the connector synced twice back to back. Except a full sync owed to an
-        # incremental run: then the flag must survive so the finalizer re-issues
-        # it (the re-issue merges pendingFullSync and runs full).
+        # (A resync asked for before this run began was cleared in the start write; a full sync owed to an incremental run keeps its flag so
+        # the finalizer re-issues it: the re-issue merges pendingFullSync and runs full.)
         try:
             doc = await graph_provider.get_document(
                 document_key=connector_id, collection=CollectionNames.APPS.value
@@ -1639,16 +1648,6 @@ async def run_sync_task(
                 stored_runs = doc.get(ConnectorStateKeys.SYNC_RUNS)
                 if doc.get(ConnectorStateKeys.LAST_SYNC_STARTED_AT) is not None:
                     run_mark[ConnectorStateKeys.LAST_SYNC_STARTED_AT] = doc[ConnectorStateKeys.LAST_SYNC_STARTED_AT]
-            full_owed = bool((doc or {}).get(ConnectorStateKeys.PENDING_FULL_SYNC))
-            # Only when set: writing the field on every sync put it on every app
-            # doc, and main's strict Arango app schema rejects any doc carrying it.
-            flagged = bool((doc or {}).get(ConnectorStateKeys.PENDING_RESYNC))
-            if flagged and (start_status == AppStatus.FULL_SYNCING.value or not full_owed):
-                await graph_provider.update_node(
-                    connector_id,
-                    CollectionNames.APPS.value,
-                    {ConnectorStateKeys.PENDING_RESYNC: False},
-                )
             await _mark_first_sync(graph_provider, logger, connector_id, doc)
         except Exception as e:
             error_class.log_failure(logger, "sync_step.failed", e, level=logging.WARNING, step="clear_pending_resync")

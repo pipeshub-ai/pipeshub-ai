@@ -394,7 +394,7 @@ async def begin_licence(
                     START_CLOCK: "store", START_AT_STORE: None, START_AT_STORE_FOR: None,
                     HB_CLOCK: "store", HB_SEEN_VALUE: None, HB_SEEN_AT: None,
                 },
-                {BOOT_RESUME_TOKEN: current, "status": doc.get("status"), start_key: doc.get(start_key)},
+                {BOOT_RESUME_TOKEN: current, "status": doc.get("status"), start_key: doc.get(start_key), "updatedAtTimestamp": doc.get("updatedAtTimestamp")},
             )
             if applied:
                 return True
@@ -417,9 +417,18 @@ async def release_licence(graph_provider: Any, connector_id: str, token: str) ->
     from app.config.constants.arangodb import AppStatus, CollectionNames
 
     with contextlib.suppress(Exception):
-        await graph_provider.update_node_fields_if_match(
-            connector_id, CollectionNames.APPS.value, {BOOT_RESUME_TOKEN: None, "status": AppStatus.IDLE.value}, {BOOT_RESUME_TOKEN: token}
-        )
+        doc = await graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)
+        if not isinstance(doc, dict) or doc.get(BOOT_RESUME_TOKEN) != token:
+            return
+        status = doc.get("status")
+        if status in _STATUS_RUNNING:
+            # the status the fence wrote: given back, as a compare-and-set on the row as read
+            updates = {BOOT_RESUME_TOKEN: None, "status": AppStatus.IDLE.value}
+            expected = {BOOT_RESUME_TOKEN: token, "status": status}
+        else:
+            # any other status (DELETING, QUEUED, IDLE, ...) is not ours to write: only the token goes
+            updates, expected = {BOOT_RESUME_TOKEN: None}, {BOOT_RESUME_TOKEN: token, "status": status}
+        await graph_provider.update_node_fields_if_match(connector_id, CollectionNames.APPS.value, updates, expected)
 
 
 # --- the state operators read (health, metrics, logs) --------------------------------------------------------------------
@@ -1435,7 +1444,7 @@ class ResumeClaim:
         if row.status == _STATUS_QUEUED:
             return True
         # A start on a pod clock says nothing of when, so for it liveness alone decides (a window never lets a live run be run again).
-        if row.status not in _STATUS_RUNNING or (owed == OWED_ALWAYS and not row.start_unknown and row.last_started_ms <= self.store.boot_ms):
+        if row.status not in _STATUS_RUNNING or (owed == OWED_ALWAYS and self._started_ms(row) <= self.store.boot_ms):
             return False
         # A run is alive while it holds its sync lease, which a killed pod's lapses (the coordinator's word, as the start-up sweep
         # takes it). Where the coordinator cannot say, while its heartbeat moves. A row left SYNCING by a pod that was killed is not

@@ -33,7 +33,9 @@ LOG = logging.getLogger("resume_catch_up_consumer")
 
 
 async def _redis_store(monkeypatch):
-    url = os.environ.get("REDIS_RUNTIME_TEST_URL") or "127.0.0.1:6379"
+    url = os.environ.get("REDIS_RUNTIME_TEST_URL", "")
+    if not url:
+        missing("REDIS_RUNTIME_TEST_URL is not set (a disposable Redis for the claim store)")
     monkeypatch.delenv("REDIS_MODE", raising=False)
     monkeypatch.setenv("MESSAGE_BROKER", "redis")
     host, _, port = url.rpartition(":")
