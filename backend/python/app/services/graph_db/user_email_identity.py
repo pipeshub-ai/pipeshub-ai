@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import functools
 import re
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid5
 
 from app.config.constants.arangodb import CollectionNames
 from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 # A new login user's graph node is keyed by (org, userId), not by a random id, so every writer of one user (the
@@ -68,6 +71,30 @@ class GraphUserEmailConflictError(Exception):
     def __init__(self, message: str, *, conflicting_user_id: str | None = None) -> None:
         super().__init__(message)
         self.conflicting_user_id = conflicting_user_id
+
+
+class EmailPeerChangedError(RuntimeError):
+    """Another graph user of the address changed between the read and the write; nothing was merged."""
+
+
+def reads_changed_peers_again(
+    apply: Callable[[Any, str, str, str], Awaitable[dict | None]],
+) -> Callable[[Any, str, str, str], Awaitable[dict | None]]:
+    """For a store's ``apply_verified_user_email``: users of the address that changed meanwhile are read and judged once
+    more. When they change again it is a conflict: the address is not written while its holder is not known."""
+
+    @functools.wraps(apply)
+    async def wrapped(self: Any, user_id: str, org_id: str, email: str) -> dict | None:  # noqa: ANN401
+        try:
+            return await apply(self, user_id, org_id, email)
+        except EmailPeerChangedError:
+            self.logger.info("Another graph user of the address of user %s changed meanwhile; reading them again", user_id)
+        try:
+            return await apply(self, user_id, org_id, email)
+        except EmailPeerChangedError as e:
+            raise GraphUserEmailConflictError("Another graph user of the address keeps changing") from e
+
+    return wrapped
 
 
 def graph_user_key(user: dict) -> str | None:
@@ -161,11 +188,11 @@ async def release_addresses(
     provider: IGraphDBProvider, peers: list[dict], released: dict[str, str], transaction: str | None = None,
 ) -> None:
     """Writes the addresses ``split_stub_peers`` gave out, each only while the account still is as ``peers`` was read: one
-    restored or given another address meanwhile keeps its own, and the caller's transaction fails."""
+    restored or given another address meanwhile keeps its own, and the caller's transaction fails (``reads_changed_peers_again``)."""
     for peer in peers:
         key = graph_user_key(peer)
         if key in released and not await provider.update_node_fields_if_match(
             key, CollectionNames.USERS.value, {"email": released[key]},
             {field: peer.get(field) for field in ("email", "isActive")}, transaction,
         ):
-            raise RuntimeError(f"graph user {key} changed while its address was given up")
+            raise EmailPeerChangedError(f"graph user {key} changed while its address was given up")
