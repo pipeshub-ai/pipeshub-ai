@@ -1531,6 +1531,7 @@ class TestUpdateQueuedDuplicatesStatus:
 # batch_upsert_record_permissions
 # ===================================================================
 
+@pytest.mark.usefixtures("arango_grant_locks_off")
 class TestBatchUpsertRecordPermissions:
     async def test_success(self, connected_provider):
         perms = [{"_from": "users/u1", "_to": "records/r1", "role": "OWNER"}]
@@ -3340,6 +3341,7 @@ class TestDeleteConnectorSyncEdges:
 # remove_user_access_to_record  (lines 7616-7673)
 # ===================================================================
 
+@pytest.mark.usefixtures("arango_grant_locks_off")
 class TestRemoveUserAccessToRecord:
     async def test_success_with_permissions(self, connected_provider):
         mock_record = _make_mock_record("r1")

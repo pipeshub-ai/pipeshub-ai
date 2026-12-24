@@ -1243,6 +1243,7 @@ class TestUpdateNode:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("arango_grant_locks_off")
 class TestBatchCreateEdges:
     @pytest.mark.asyncio
     async def test_empty_edges(self, connected_provider):
@@ -1343,6 +1344,7 @@ class TestDeleteEdge:
         assert result is True
 
 
+@pytest.mark.usefixtures("arango_grant_locks_off")
 class TestBatchDeleteEdges:
     @pytest.mark.asyncio
     async def test_empty_edges(self, connected_provider):
@@ -1381,6 +1383,7 @@ class TestDeleteEdgesFrom:
             await connected_provider.delete_edges_from("u1", "users", "permission")
 
 
+@pytest.mark.usefixtures("arango_grant_locks_off")
 class TestDeleteEdgesTo:
     @pytest.mark.asyncio
     async def test_success(self, connected_provider):

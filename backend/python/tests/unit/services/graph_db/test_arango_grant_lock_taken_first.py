@@ -1,0 +1,158 @@
+"""ArangoDB's grant lock (``common.grant_locks``): a lock document is replaced by itself; every write of a grant holds its nodes' locks;
+and a lock lost at a grant is taken first by the next attempt of the same work, which begins again while another transaction holds it.
+
+On ArangoDB a key held by another stream transaction is refused at once ("timeout waiting to lock key"); and a transaction that began
+before the holder committed could still take a lock written as an empty update, which the server does not count as a change. The real-store
+behaviour is pinned by ``tests/integration/graph_db/test_grant_writers_one_connector_real_backends.py``, ``test_grant_writers_generated_real_backends.py``
+and ``test_arango_stale_grant_writer_real_backend.py``; these pin the statements and the retry without a server.
+"""
+from __future__ import annotations
+
+import logging
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from app.services.graph_db.arango import arango_http_provider as module
+from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
+from app.services.graph_db.common.grant_locks import retried_work, work
+from tests.support.log_capture import logged_line
+
+HELD = Exception('Query failed (status=409): {"errorNum":1200,"errorMessage":"AQL: timeout waiting to lock key"}')
+OTHER = Exception('Query failed (status=400): {"errorNum":1579,"errorMessage":"access after data-modification"}')
+WRITE = ["records", "permission", "apps", "organizations"]
+
+
+@pytest.fixture
+def provider(monkeypatch: pytest.MonkeyPatch) -> ArangoHTTPProvider:
+    p = ArangoHTTPProvider(logger=logging.getLogger("arango-grant-lock-test"), config_service=MagicMock())
+    p.http_client = MagicMock()
+    p.http_client.begin_transaction = AsyncMock(side_effect=[f"t{n}" for n in range(1, 100)])
+    p.http_client.abort_transaction = AsyncMock()
+    p.http_client.commit_transaction = AsyncMock()
+    p.http_client.execute_aql = AsyncMock(return_value=[1])
+    monkeypatch.setattr(p, "_with_added", AsyncMock(side_effect=lambda r, w: (r, w)))
+    monkeypatch.setattr(module.asyncio, "sleep", AsyncMock())
+    token = module._LOCKS_LOST.set(None)
+    yield p
+    module._LOCKS_LOST.reset(token)
+
+
+def test_a_lock_document_is_replaced_by_itself_never_updated_with_nothing() -> None:
+    head, _ = ArangoHTTPProvider._app_lock_aql([("users", "u", "records", "r"), ("users", "u", "teams", "t")])
+    assert "WITH {}" not in head
+    for coll in ("organizations", "apps"):
+        assert f'REPLACE d WITH UNSET(d, "_id", "_key", "_rev") IN {coll} OPTIONS {{ skipDocumentValidation: true }}' in head
+
+
+def test_every_node_a_grant_goes_into_is_locked_and_one_with_no_document_locks_the_bound_org() -> None:
+    _, binds = ArangoHTTPProvider._app_lock_aql([("organizations", "o", "records", "r"), ("users", "u", "apps", "kb"), ("users", "u", "agentInstances", "a")])
+    assert binds["lock_targets"] == [{"c": "agentInstances", "k": "a"}, {"c": "apps", "k": "kb"}, {"c": "records", "k": "r"}]
+    assert '{connectorId: null, orgId: @lock_org}' in module._LOCK_NODES_AQL
+    assert 'g.c == "apps" ? t._key : t.connectorId' in module._LOCK_NODES_AQL
+
+
+async def test_an_org_grant_written_alone_still_takes_its_nodes_lock(provider: ArangoHTTPProvider) -> None:
+    provider.http_client.execute_aql = AsyncMock(return_value=[{"rows": [], "locked": ["app1"]}])
+    edge = {"from_id": "o", "from_collection": "organizations", "to_id": "r", "to_collection": "records", "type": "ORG", "role": "READER"}
+    await provider.batch_create_edges([edge], "permission", "t0")
+    statement, binds = provider.http_client.execute_aql.await_args.args[:2]
+    assert "LET lock_apps" in statement and binds["lock_targets"] == [{"c": "records", "k": "r"}]
+
+
+async def test_a_revoke_holds_the_lock_before_it_deletes(provider: ArangoHTTPProvider) -> None:
+    sent = []
+
+    async def answer(q: str, *_: object, **__: object) -> list:
+        sent.append(q)
+        return [{"rows": [], "locked": ["app1"]}] if "lock_apps" in q else [1]
+    provider.http_client.execute_aql = answer
+    await provider.delete_edges_to("r", "records", "permission", "t0")
+    assert "lock_apps" in sent[0] and "REMOVE edge" in sent[1]
+
+
+async def test_a_grant_write_without_a_transaction_runs_in_one_of_its_own_that_holds_the_lock(provider: ArangoHTTPProvider) -> None:
+    provider.http_client.execute_aql = AsyncMock(side_effect=[HELD, [{"rows": [], "locked": ["app1"]}], [1]])
+    await provider.delete_edge("u", "users", "r", "records", "permission")
+    assert [c.args[0] for c in provider.http_client.abort_transaction.await_args_list] == ["t1"]
+    provider.http_client.commit_transaction.assert_awaited_once_with("t2")
+    assert provider.http_client.execute_aql.await_args_list[-1].kwargs["txn_id"] == "t2"
+
+
+async def test_a_conflict_at_a_grant_notes_its_lock_documents_for_the_next_attempt_of_the_same_work(provider: ArangoHTTPProvider) -> None:
+    provider.http_client.execute_aql = AsyncMock(side_effect=[HELD, ["apps/a1", "organizations/o1"]])
+    with retried_work():
+        with pytest.raises(Exception, match="1200"):
+            await provider._run_under_app_lock("RETURN 1", {}, [("users", "u", "records", "r")], set(), "t0")
+        noted = provider.http_client.execute_aql.await_args_list[1]
+        assert noted.kwargs["txn_id"] == "t0"
+        assert noted.args[1]["lock_targets"] == [{"c": "records", "k": "r"}]
+        assert module._LOCKS_LOST.get() == (work(), {"apps/a1", "organizations/o1"})
+
+
+async def test_a_conflict_that_no_runner_retries_notes_nothing(provider: ArangoHTTPProvider) -> None:
+    provider.http_client.execute_aql = AsyncMock(side_effect=[HELD])
+    with pytest.raises(Exception, match="1200"):
+        await provider._run_under_app_lock("RETURN 1", {}, [("users", "u", "records", "r")], set(), "t0")
+    assert module._LOCKS_LOST.get() is None
+
+
+async def test_the_next_attempt_takes_the_lost_locks_first_and_begins_again_while_they_are_held(provider: ArangoHTTPProvider) -> None:
+    with retried_work():
+        module._LOCKS_LOST.set((work(), frozenset({"apps/a1", "organizations/o1"})))
+        provider.http_client.execute_aql = AsyncMock(side_effect=[HELD, HELD, [["o1", "a1"]]])
+        assert await provider.begin_transaction(["records"], WRITE) == "t3"
+    assert [c.args[0] for c in provider.http_client.abort_transaction.await_args_list] == ["t1", "t2"]
+    lock = provider.http_client.execute_aql.await_args_list[-1]
+    assert lock.kwargs["txn_id"] == "t3" and lock.args[1] == {"orgs": ["o1"], "apps": ["a1"]}
+    assert "REPLACE d" in lock.args[0]
+    assert module._LOCKS_LOST.get() is None
+    assert provider._held("t3") == {"o1", "a1"}
+
+
+async def test_a_note_left_by_work_that_gave_up_does_not_hold_up_other_work(provider: ArangoHTTPProvider) -> None:
+    with retried_work():
+        module._LOCKS_LOST.set((work(), frozenset({"apps/a1"})))
+    with retried_work():      # the task's next, unrelated work
+        assert await provider.begin_transaction(["records"], WRITE) == "t1"
+    provider.http_client.execute_aql.assert_not_awaited()
+
+
+async def test_past_the_wait_the_conflict_is_raised_and_the_locks_stay_noted(provider: ArangoHTTPProvider, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(module, "_LOCK_WAIT_SECONDS", 0.0)
+    with retried_work():
+        note = (work(), frozenset({"apps/a1"}))
+        module._LOCKS_LOST.set(note)
+        provider.http_client.execute_aql = AsyncMock(side_effect=[HELD])
+        with pytest.raises(Exception, match="1200"):
+            await provider.begin_transaction(["records"], WRITE)
+        assert module._LOCKS_LOST.get() == note
+    provider.http_client.abort_transaction.assert_awaited_once_with("t1")
+
+
+async def test_a_long_wait_for_a_lock_is_said_once(provider: ArangoHTTPProvider, monkeypatch: pytest.MonkeyPatch,
+                                                   caplog: pytest.LogCaptureFixture) -> None:
+    monkeypatch.setattr(module, "_LOCK_WAIT_LOGGED", 0.0)
+    with retried_work(), caplog.at_level(logging.WARNING, logger="arango-grant-lock-test"):
+        module._LOCKS_LOST.set((work(), frozenset({"apps/a1"})))
+        provider.http_client.execute_aql = AsyncMock(side_effect=[HELD, [["a1"]]])
+        await provider.begin_transaction(["records"], WRITE)
+    line = logged_line(caplog.records, logging.WARNING, "graph.grant_lock.waited")
+    assert line.taken is True and line.locks == 1
+
+
+async def test_any_other_failure_of_the_lock_is_raised_at_once(provider: ArangoHTTPProvider) -> None:
+    with retried_work():
+        module._LOCKS_LOST.set((work(), frozenset({"apps/a1"})))
+        provider.http_client.execute_aql = AsyncMock(side_effect=[OTHER])
+        with pytest.raises(Exception, match="1579"):
+            await provider.begin_transaction(["records"], WRITE)
+    provider.http_client.begin_transaction.assert_awaited_once()
+    provider.http_client.abort_transaction.assert_awaited_once_with("t1")
+
+
+async def test_a_transaction_that_cannot_write_the_lock_documents_begins_as_it_is(provider: ArangoHTTPProvider) -> None:
+    with retried_work():
+        module._LOCKS_LOST.set((work(), frozenset({"apps/a1"})))
+        assert await provider.begin_transaction(["records"], ["records"]) == "t1"
+    provider.http_client.execute_aql.assert_not_awaited()
