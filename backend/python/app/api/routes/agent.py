@@ -2476,6 +2476,11 @@ async def get_agent_run_definition(
             is_actions_enabled(config_service), is_mcp_enabled(config_service), _owner_user_id(agent, graph_provider)
         )
         await _enrich_agent_models(agent, config_service, services["logger"])
+        if mcp_enabled and agent.get("mcpServers"):
+            usable = await usable_mcp_servers(
+                agent["mcpServers"], config_service, org_key, user_context["userId"], agent=agent, agent_id=agent_id,
+            )
+            agent = {**agent, "mcpServers": usable}
         definition = build_run_definition(
             agent,
             agent_key=agent_id,
@@ -3081,13 +3086,9 @@ async def get_agent_readiness(request: Request, agent_id: str) -> AgentReadiness
         )
         mcp_servers = (agent.get("mcpServers") or []) if mcp_enabled else []
         if mcp_servers:
-            from app.edition_config import unusable_agent_mcp_server_ids
-
-            # As in the run: a server this person wasn't given is left out, never reported or waited on.
-            unusable_mcp_server_ids = await unusable_agent_mcp_server_ids(
-                mcp_servers, config_service, org_key, user_context["userId"], agent=agent,
+            mcp_servers = await usable_mcp_servers(
+                mcp_servers, config_service, org_key, user_context["userId"], agent=agent, agent_id=agent_id,
             )
-            mcp_servers = [s for s in mcp_servers if s.get("instanceId") not in unusable_mcp_server_ids]
         return await compute_agent_readiness(
             agent,
             user_context,
@@ -3244,6 +3245,25 @@ async def _resolve_toolset_configs(
     )
 
 
+async def usable_mcp_servers(
+    servers: list[dict[str, Any]],
+    config_service: ConfigurationService,
+    org_id: str,
+    user_id: str,
+    *,
+    agent: dict[str, Any],
+    agent_id: str,
+) -> list[dict[str, Any]]:
+    """An agent's attached MCP servers without those the edition says may not be used when ``user_id`` runs it: the
+    agent runs as if they were never attached, so they are never reported or waited on."""
+    from app.edition_config import unusable_agent_mcp_server_ids
+
+    unusable = await unusable_agent_mcp_server_ids(
+        servers, config_service, org_id, user_id, agent={**agent, "_key": agent_id},
+    )
+    return [server for server in servers if server.get("instanceId") not in unusable]
+
+
 async def _resolve_mcp_server_configs(
     config_service: ConfigurationService,
     named_mcp_servers: list[dict[str, Any]],
@@ -3271,23 +3291,13 @@ async def _resolve_mcp_server_configs(
     """
     from app.agents.mcp import service as mcp_service
     from app.agents.mcp.instance_scope import get_instance_for_org
-    from app.edition_config import unusable_agent_mcp_server_ids
     from app.harness.credentials.tool_credentials import REF_KEY, mcp_reference
-
-    # The servers the chat leaves out for a service account's agent are left out here too: a durable run resolves its
-    # servers only here, at every claim. For anyone else the instance lookup below asks for the person.
-    left_out = await unusable_agent_mcp_server_ids(
-        named_mcp_servers, config_service, org_id, executing_user_id,
-        agent={"_key": credential_lookup_id, "isServiceAccount": True},
-    ) if is_service_account and named_mcp_servers else frozenset()
 
     async def _fetch_mcp_server_config(
         mcp_server: dict,
     ) -> tuple[dict, dict[str, Any] | None, dict[str, Any] | None]:
         """Return (mcp_server, instance_or_None, effective_auth) without raising."""
         instance_id = mcp_server["instanceId"]
-        if instance_id in left_out:
-            return mcp_server, None, None
         if prefetched_entry := (prefetched or {}).get(instance_id):
             instance = prefetched_entry["instance"]
             return mcp_server, instance, {} if instance_id in bound else prefetched_entry["auth"]
