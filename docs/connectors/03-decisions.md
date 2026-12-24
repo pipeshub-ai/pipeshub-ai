@@ -112,7 +112,11 @@ Offer the filters admins need to limit volume and scope: containers (`DYNAMIC` l
 
 ## 12. Real-time updates
 
-Scheduled sync is the supported path. Webhook handlers have no caller in the platform today, and declaring `SyncStrategy.WEBHOOK` (or `with_webhook_config`) changes nothing: the scheduler acts only on `SCHEDULED`. Do not declare it. A webhook-based design needs the human's agreement, and platform work (a route, signature verification, removing what it registered at the source), before you build it.
+Scheduled sync is the supported path, and it keeps running whatever else is switched on. Webhook handlers on a connector have no caller in the platform: declaring `SyncStrategy.WEBHOOK` (or `with_webhook_config`) changes nothing, the scheduler acts only on `SCHEDULED`, and nothing calls `handle_webhook_notification`. Do not declare it.
+
+A source can still tell the platform that something changed, but that is platform work outside the connector, and a build may or may not include it: a route that receives the notification and verifies its signature, a record of what was registered at the source, and code that removes it when the connector is disabled or deleted. Such a module puts nothing from the notification into the graph. It calls `request_sync()`, so the connector's normal incremental sync does the reading, with the same locks, filters and permissions as a scheduled run, and a burst of notifications becomes one run. A connector needs no change to take part, and must not call `run_sync` from a notification.
+
+Registering anything at a source from inside a connector, syncing only the item a notification names, or publishing `reindex` events from one, each needs the human's agreement before you build it.
 
 ## 13. Framework changes
 
