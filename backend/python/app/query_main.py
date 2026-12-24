@@ -445,6 +445,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         from app.agent_loop_lib.sandbox.coding.registry import build_default_registry
         from app.agent_loop_lib.sandbox.coding.settings import (
             EnvSandboxSettingsLoader,
+            SandboxUnavailableError,
             SharedSandboxConfig,
         )
 
@@ -490,6 +491,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 "available": False,
                 "reason": f"{type(warmup_error).__name__}: {warmup_error}",
             }
+            if isinstance(warmup_error, SandboxUnavailableError):
+                # Read from this process's environment, so a later use fails the same way: no retry to promise.
+                logger.warning(
+                    "Code execution is off until the sandbox settings are changed and this service is restarted: %s",
+                    error_text(warmup_error),
+                )
+                return
             logger.warning(
                 "Coding sandbox warmup failed (will retry on first use): %s",
                 error_text(warmup_error),

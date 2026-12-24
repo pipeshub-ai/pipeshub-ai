@@ -590,6 +590,72 @@ class TestLifespan:
         assert cancelled == [True]
         assert org_lists == [[]]
 
+    async def _sandbox_warmup(self) -> tuple[dict[str, object], list[str]]:
+        """Runs the lifespan until the sandbox warmup ends: the health it recorded and the service's warnings."""
+        from types import SimpleNamespace
+
+        from app.query_main import lifespan
+
+        mock_container = _make_container()
+        mock_container._graph_provider = _make_graph_provider(orgs=[])
+        mock_registry = MagicMock()
+        mock_registry.list_toolsets.return_value = []
+
+        async def _no_alerts(*_a: object, **_k: object) -> None:
+            return None
+
+        app = MagicMock()
+        app.state = SimpleNamespace()
+        with (
+            patch("app.query_main.get_initialized_container", new_callable=AsyncMock, return_value=mock_container),
+            patch("app.query_main.start_kafka_consumers", new_callable=AsyncMock, return_value=[]),
+            patch("app.query_main.stop_kafka_consumers", new_callable=AsyncMock),
+            patch("app.query_main.container", mock_container),
+            patch("app.services.sandbox_alerts.loop.run_sandbox_alert_loop", _no_alerts),
+            patch("app.agents.registry.toolset_registry.get_toolset_registry", return_value=mock_registry),
+        ):
+            async with lifespan(app):
+                await asyncio.wait_for(app.state.sandbox_warmup_task, 5)
+        calls = mock_container.logger.return_value.warning.call_args_list
+        return app.state.sandbox_health, [str(c.args[0]) % c.args[1:] if c.args[1:] else str(c.args[0]) for c in calls]
+
+    @pytest.mark.parametrize(
+        ("mode", "backend", "setting"),
+        [
+            (None, "unset", "SANDBOX_MODE is not set"),
+            ("  ", "unset", "SANDBOX_MODE is not set"),
+            ("docekr", "docekr", "SANDBOX_MODE='docekr' is not a supported coding sandbox"),
+            ("local", "local", "SANDBOX_ALLOW_LOCAL=true"),
+        ],
+        ids=["unset", "blank", "unknown", "local-not-allowed"],
+    )
+    async def test_sandbox_warmup_without_a_usable_mode_promises_no_retry(
+        self, monkeypatch: pytest.MonkeyPatch, mode: str | None, backend: str, setting: str,
+    ) -> None:
+        monkeypatch.delenv("SANDBOX_ALLOW_LOCAL", raising=False)
+        if mode is None:
+            monkeypatch.delenv("SANDBOX_MODE", raising=False)
+        else:
+            monkeypatch.setenv("SANDBOX_MODE", mode)
+
+        health, warnings = await self._sandbox_warmup()
+
+        assert (health["backend"], health["available"]) == (backend, False)
+        assert str(health["reason"]).startswith("SandboxUnavailableError: ")
+        (line,) = [w for w in warnings if setting in w]
+        assert line.startswith("Code execution is off until the sandbox settings are changed and this service is restarted: ")
+        assert "retry" not in line
+
+    async def test_sandbox_warmup_that_fails_otherwise_still_says_it_is_retried(self) -> None:
+        with patch(
+            "app.agent_loop_lib.sandbox.coding.settings.EnvSandboxSettingsLoader.load",
+            new_callable=AsyncMock, side_effect=RuntimeError("daemon gone"),
+        ):
+            health, warnings = await self._sandbox_warmup()
+
+        assert (health["available"], health["reason"]) == (False, "RuntimeError: daemon gone")
+        assert "Coding sandbox warmup failed (will retry on first use): RuntimeError: daemon gone" in warnings
+
     async def test_shutdown_stops_the_role_carrier_backfill_worker(self) -> None:
         from types import SimpleNamespace
 
