@@ -552,11 +552,13 @@ class TestAReaderMayChangeWhatItIsGiven:
         assert records[0]["headerDetails"] == ["version: 2.3"]
 
     def test_a_record_header_leaves_the_records_own_fields_as_they_were(self) -> None:
+        from app.config.constants.arangodb import Connectors, OriginTypes
         from app.models.entities import Record, RecordType
 
         record = Record(
             id="r1", org_id="org-a", record_name="n", record_type=RecordType.FILE, external_record_id="e", version=1,
-            connector_id="c", edition_fields={"version": "2", "hidden": "x"},
+            origin=OriginTypes.CONNECTOR, connector_name=Connectors.GOOGLE_DRIVE, connector_id="c",
+            edition_fields={"version": "2", "hidden": "x"},
         )
         reader = _InPlaceReader()
         with patch("app.connectors.core.base.source_metadata.source_metadata", return_value=reader):
@@ -624,7 +626,7 @@ class TestEveryRecordAnswerIsReadyFirst:
         callers = [
             f"{path.relative_to(app_root)}:{node.lineno}"
             for path in app_root.rglob("*.py") if path != owner
-            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8-sig")))
             if isinstance(node, ast.Call)
             and getattr(node.func, "id", getattr(node.func, "attr", None)) in ("api_record", "api_records")
         ]
