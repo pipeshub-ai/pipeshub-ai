@@ -2329,6 +2329,8 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
             # fields a newer one adds, and nothing else applies these later.
             reported = {
                 CollectionNames.APPS.value, CollectionNames.USERS.value, CollectionNames.PEOPLE.value, CollectionNames.AGENT_SKILLS.value, CollectionNames.AGENT_SKILL_VERSIONS.value,
+                # An older relation enum refuses every edge batch holding a newer relation (BINDS).
+                CollectionNames.NODE_RELATIONS.value, CollectionNames.RECORD_LINKS.value,
                 *MEMORY_NODE_COLLECTIONS,
             }
             edge_collection_names = {ed["edge_collection"] for ed in EDGE_DEFINITIONS} | set(ADDED_EDGE_COLLECTIONS)

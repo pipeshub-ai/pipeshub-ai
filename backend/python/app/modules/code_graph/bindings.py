@@ -131,11 +131,14 @@ def link_bindings(builder: _Builder, records: set[str]) -> None:
 def _call_keys(ref: ExternalRef) -> list[str]:
     """`import example as ex; ex.add()` -> ExternalRef("example", "add") -> `py:example.add`. The module is the
     extension's own name, the import's last segment (`import pkg._core`); `from pkg import _core; _core.add()`
-    names it as the reference's first segment."""
-    if not ref.name:
+    names it as the reference's first segment. A module reached through a package (`pkg._core`, `pkg` + `_core.add`)
+    is the repo's only when the package is (``ref.inside``): `numpy.linalg` or `torch._C` of a library is not the
+    repo's own `linalg`/`_C`."""
+    specifier = ref.inside or ref.specifier
+    if not ref.name or not specifier:
         return []
-    keys = [f"{_PY}:{ref.specifier.rpartition('.')[2]}.{ref.name}"]
-    if "." in ref.name:
+    keys = [f"{_PY}:{specifier.rpartition('.')[2]}.{ref.name}"] if ref.inside or "." not in specifier else []
+    if "." in ref.name and ref.inside:
         keys.append(f"{_PY}:{ref.name}")
     return keys
 

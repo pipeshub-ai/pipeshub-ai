@@ -159,17 +159,19 @@ class ExternalRef:
     """A local name an import binds outside the repo: `from requests import get` is ("requests", "get"),
     `import numpy as np` is ("numpy", ""). It shadows every repo definition of that name in the file. Falsy, so a
     binding test (`if bound:`) reads it as "nothing in the repo". An empty specifier is an import the resolver
-    cannot place that still names repo code (`_unplaced`): it shadows the same way, but names no library."""
+    cannot place that still names repo code (`_unplaced`): it shadows the same way, but names no library; its
+    specifier is then kept as ``inside`` (a package of the repo an extension module may be built into, CG13)."""
 
     specifier: str
     name: str = ""
+    inside: str = field(default="", compare=False)
 
     def __bool__(self) -> bool:
         return False
 
     def member(self, name: str) -> ExternalRef:
         """`np.array`, `func.count`: a name reached through this binding."""
-        return ExternalRef(self.specifier, f"{self.name}.{name}" if self.name else name)
+        return ExternalRef(self.specifier, f"{self.name}.{name}" if self.name else name, self.inside)
 
     def __str__(self) -> str:
         return f"{self.specifier}:{self.name}"
@@ -1147,7 +1149,9 @@ class _Builder:
     def _unplaced(self, specifier: str, from_file: str, family: str | None, name: str = "") -> ExternalRef:
         """What an import the resolver cannot place binds: the outside library it names, or, for a path that
         starts in the repo (Rust `crate::m`), a ref naming no library, which hides the name all the same."""
-        return ExternalRef("" if self.imports.in_repo(specifier, from_file, family) else specifier, name)
+        if self.imports.in_repo(specifier, from_file, family):
+            return ExternalRef("", name, specifier)
+        return ExternalRef(specifier, name)
 
     def _python_submodule(self, specifier: str, name: str, from_file: str,
                           family: str | None) -> str | None:
@@ -1410,10 +1414,12 @@ class _Builder:
     def _note_external(self, block_id: str, relation: str, resolution: object, fact: dict | None = None) -> None:
         """A call into a library this file imports by name, unless the library is an extension module the repo
         builds (a pybind11 module): then a binding CALLS edge to the implementation."""
-        if relation == RecordRelations.CALLS.value and _is_external(resolution) and resolution.specifier:
+        if relation == RecordRelations.CALLS.value and _is_external(resolution) \
+                and (resolution.specifier or resolution.inside):
             if binding_links.link_call(self, block_id, resolution, fact):
                 return
-            self.external_refs_by_block.setdefault(block_id, set()).add(str(resolution))
+            if resolution.specifier:
+                self.external_refs_by_block.setdefault(block_id, set()).add(str(resolution))
 
     def _flooded_dispatch_sites(self, work: list[tuple[str, dict]]) -> set[tuple[str, int | None]]:
         """`COMMANDS[k]()` sites (block, line) whose table holds more values than a guess may

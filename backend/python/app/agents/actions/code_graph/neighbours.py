@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.agents.agent_loop.public_error import public_error
 from app.config.constants.arangodb import RecordRelations
+from app.modules.code_graph.guards import lang_family
 from app.modules.code_graph.symbol_index import OVERRIDING_KINDS
 from app.modules.parsers.code_parser.bindings import BINDS_MARK
 from app.modules.parsers.code_parser.models import FILLER_KINDS
@@ -531,7 +532,10 @@ async def walk_neighbours(
     stones: dict[str, str] = {}
     implementations_omitted = 0
     kind_of: dict[str, str | None] = {k: a.get("kind") for a in anchors if (k := a.get("_key") or a.get("id"))}
-    marked = {k for a in anchors if (k := a.get("_key") or a.get("id")) and _binds_marked(a)}
+    # A C/C++ anchor is looked up for BINDS too, marked or not: a pybind11 target defined apart from its registration
+    # (`impl.cpp` beside `bind.cpp`) carries no mark but has the edge. One lookup per walk, at the anchors only.
+    marked = {k for a in anchors if (k := a.get("_key") or a.get("id"))
+              and (_binds_marked(a) or lang_family(a.get("language"), a.get("filePath")) == "c")}
     # Stones reached through BINDS (a JNI implementation's Java declaration), named in `via_binding`.
     binding_stones: set[str] = set()
     for hop in range(1, depth + 1):

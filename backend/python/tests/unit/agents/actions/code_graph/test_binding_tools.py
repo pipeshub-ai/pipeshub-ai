@@ -1,5 +1,8 @@
 """CG13: impact, get_neighbour and the tool lists walk BINDS; a JNI implementation reaches the Java callers of its
 `native` declaration through it, gated on the implementation's `binds:` mark (a plain function costs no lookup)."""
+import sys
+from unittest.mock import AsyncMock, MagicMock
+
 import pytest
 
 from app.agents.actions.code_graph.neighbours import (
@@ -12,11 +15,13 @@ from app.agents.actions.code_graph.ops import (
     CROSS_FILE_RELATIONS,
     HERITAGE_RELATIONS,
 )
+from app.agents.actions.code_graph.path import _explain_hop
 from app.agents.actions.code_graph.results import without_marker
 
 from .conftest import BLOCKS, CONN, ORG, USER, QueryGraphProvider, _block
 
 pytestmark = pytest.mark.asyncio
+tb = sys.modules[__name__]  # SYMBOLS is patched per test
 
 MARK = ["binds:jni:com.example.Calc.add"]
 SYMBOLS = {
@@ -44,6 +49,7 @@ def _graph(*edges, deny=(), marks=True) -> Counting:
     for key, (rid, path, kind, name, words) in SYMBOLS.items():
         block = _block(key, rid, path, key, name, kind)
         block.pop("filePath")
+        block["language"] = {"c": "c", "cpp": "cpp", "java": "java", "py": "python", "pyi": "python"}[path.rpartition(".")[2]]
         if words and marks:
             block["modifiers"] = words
         g.blocks[key] = block
@@ -82,10 +88,32 @@ async def test_hidden_declaration_stops_the_walk() -> None:
     assert "src/Use.java" not in _files(await _impact(_graph(*JNI, deny=["rec-j"])))
 
 
-async def test_an_unmarked_function_is_never_looked_up_for_bindings() -> None:
-    g = _graph(*JNI, marks=False)
-    assert "src/Use.java" not in _files(await _impact(g))
+async def test_an_unmarked_function_past_the_anchor_is_never_looked_up_for_bindings(monkeypatch) -> None:
+    """A C/C++ anchor is looked up once (it may be a pybind11 target defined apart from its registration); an unmarked
+    function a later hop reaches costs no lookup."""
+    monkeypatch.setattr(tb, "SYMBOLS", {**SYMBOLS, "k_help": ("rec-h", "jni/helper.c", "function", "helper", None)})
+    g = _graph(*JNI, ("k_c", "k_help", "CALLS"), marks=False)
+    assert "src/Use.java" not in _files(await _impact(g, path="jni/helper.c", name="function:helper"))
+    assert g.binds_lookups == [["k_help"]]
+
+
+async def test_a_java_or_python_anchor_without_a_mark_is_not_looked_up_for_bindings(monkeypatch) -> None:
+    monkeypatch.setattr(tb, "SYMBOLS", {**SYMBOLS, "k_py": ("rec-p", "pkg/run.py", "function", "run", None)})
+    g = _graph(*JNI)
+    await _impact(g, path="pkg/run.py", name="function:run")
     assert g.binds_lookups == []
+
+
+async def test_impact_of_a_target_defined_apart_from_its_registration_reaches_the_stubs_callers(monkeypatch) -> None:
+    """bind.cpp registers `add`, impl.cpp defines it (no `binds:` word), example.pyi declares it, run.py calls it."""
+    monkeypatch.setattr(tb, "SYMBOLS", {
+        "k_impl": ("rec-i", "src/impl.cpp", "function", "add", None),
+        "k_stub": ("rec-s", "example.pyi", "function", "add", ["bound:py:example.add"]),
+        "k_run": ("rec-r", "pkg/run.py", "function", "run", None),
+    })
+    g = _graph(("k_impl", "k_stub", "BINDS", {"binding": "py"}), ("k_run", "k_stub", "CALLS"))
+    files = _files(await _impact(g, path="src/impl.cpp", name="function:add"))
+    assert files["pkg/run.py"]["via_binding"] == {"function:run": "example.pyi#function:add"}
 
 
 async def test_impact_of_the_java_declaration_reaches_its_c_implementation() -> None:
@@ -100,3 +128,41 @@ async def test_neighbour_rows_carry_the_binding_kind() -> None:
     assert rows["function:Java_com_example_Calc_add"]["relation"] == "BINDS"
     assert rows["function:Java_com_example_Calc_add"]["binding"] == "jni"
     assert "binding" not in rows["method:Use.twice"]
+
+
+async def test_a_jni_impl_reached_at_hop_one_still_steps_to_the_java_callers(monkeypatch) -> None:
+    symbols = {**tb.SYMBOLS, "k_help": ("rec-h", "jni/helper.c", "function", "helper", None)}
+    monkeypatch.setattr(tb, "SYMBOLS", symbols)
+    g = _graph(*tb.JNI, ("k_c", "k_help", "CALLS"))
+    files = _files(await _impact(g, path="jni/helper.c", name="function:helper"))
+    assert "src/Use.java" in files and files["src/Use.java"]["via_binding"]
+
+
+async def test_a_sibling_overload_impl_is_not_a_dependent(monkeypatch) -> None:
+    symbols = {**tb.SYMBOLS, "k_c2": ("rec-c2", "jni/calc2.c", "function", "Java_com_example_Calc_add__JJ", tb.MARK)}
+    monkeypatch.setattr(tb, "SYMBOLS", symbols)
+    g = _graph(*tb.JNI, ("k_c2", "k_decl", "BINDS", {"binding": "jni"}))
+    files = _files(await _impact(g))
+    assert "jni/calc2.c" not in files
+
+
+def test_a_call_across_language_families_says_inferred_binding() -> None:
+    src = {"qualifiedName": "function:run", "language": "python"}
+    dst = {"qualifiedName": "function:add", "language": "cpp"}
+    assert "across languages (inferred binding)" in _explain_hop(src, dst, {"relation": "CALLS", "direction": "outbound"})
+    assert "across" not in _explain_hop(src, {**dst, "language": "python"}, {"relation": "CALLS", "direction": "outbound"})
+
+
+@pytest.mark.parametrize("collection", ["nodeRelations", "recordLinks"])
+async def test_relation_enum_schemas_go_through_their_guard(collection) -> None:
+    from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
+    provider = ArangoHTTPProvider.__new__(ArangoHTTPProvider)
+    provider.logger = MagicMock()
+    provider.http_client = MagicMock(record_guard=None, apps_guard=None, record_group_guard=None,
+                                     update_collection_schema=AsyncMock(return_value=True))
+    guard = MagicMock(ensure_wide=AsyncMock(return_value=True), is_wide=AsyncMock(return_value=True))
+    provider._skill_schema_guards = {}
+    provider._edge_schema_guards = {collection: guard}
+    assert await provider._apply_schema(collection, {"rule": {}}) is True
+    guard.ensure_wide.assert_awaited_once_with("startup")
+    provider.http_client.update_collection_schema.assert_not_awaited()

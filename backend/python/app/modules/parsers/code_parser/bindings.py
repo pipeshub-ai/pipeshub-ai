@@ -31,10 +31,14 @@ _CALLABLE = ("function", "method")
 _PY_DEFS = ("function", "method", "class")
 _JAVA_PACKAGE = re.compile(rb"^\s*package\s+([\w.]+)\s*;", re.M)
 _COMMENTS = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
+# A C++ string literal (kept) or comment (blanked): a `"//"` in a string is no comment.
+_CPP_STRING_OR_COMMENT = re.compile(r'"(?:\\.|[^"\\\n])*"|/\*.*?\*/|//[^\n]*', re.S)
+_ANNOTATION_ARGS = re.compile(r"@[\w.]+\s*\([^()]*\)")
 _NATIVE = re.compile(r"\bnative\b")
 _MODULE = re.compile(r"\b(?:PYBIND11_MODULE|NB_MODULE)\s*\(\s*(\w+)\s*,\s*(\w+)\s*[,)]")
 _DEF = re.compile(r"(\w+)\s*\.\s*def\s*\(\s*\"(\w+)\"\s*,\s*&\s*([\w:]+)")
-_CLASS = re.compile(r"\bclass_\s*<\s*([\w:]+)[^>]*>\s*\(\s*(\w+)\s*,\s*\"(\w+)\"")
+# `class_<Pet, std::shared_ptr<Pet>>`: one level of nested template arguments (a holder type).
+_CLASS = re.compile(r"\bclass_\s*<\s*([\w:]+)(?:[^<>]|<[^<>]*>)*>\s*\(\s*(\w+)\s*,\s*\"(\w+)\"")
 _CHAINED = re.compile(r"\.\s*def(?:_static)?\s*\(\s*\"(\w+)\"\s*,\s*&\s*([\w:]+)")
 _SUB = re.compile(r"(\w+)\s*=\s*(\w+)\s*\.\s*def_submodule\s*\(\s*\"(\w+)\"")
 _STATEMENT_END = re.compile(r";")
@@ -72,7 +76,10 @@ def jni_demangle(name: str) -> str | None:
             continue
         out.append("." if ch == "_" else ch)
         i += 1
-    key = "".join(out)
+    try:  # `_0d83d_0de00` is one non-BMP character as a UTF-16 pair; a lone half cannot be stored
+        key = "".join(out).encode("utf-16", "surrogatepass").decode("utf-16")
+    except UnicodeError:
+        return None
     return key if "." in key.strip(".") and not key.startswith(".") and not key.endswith(".") else None
 
 
@@ -99,7 +106,8 @@ def _java(parsed: ParsedFile, src: bytes) -> None:
     for i, sym in enumerate(parsed.symbols):
         if sym.kind != "method" or not sym.name:
             continue
-        head = _COMMENTS.sub(" ", sym.text).split("(", 1)[0]
+        # `@SuppressWarnings("x") native int f(...)`: an annotation's arguments come before the parameters.
+        head = _ANNOTATION_ARGS.sub(" ", _COMMENTS.sub(" ", sym.text)).split("(", 1)[0]
         if not _NATIVE.search(head):
             continue
         # Nested classes are `Outer$Inner` in a JNI name (`_00024`).
@@ -128,6 +136,8 @@ def _pybind(parsed: ParsedFile, src: bytes) -> None:
     if b"PYBIND11_MODULE" not in src and b"NB_MODULE" not in src:
         return
     text = src.decode("utf-8", "replace")
+    # A commented-out registration is none: comments become spaces of the same length, so offsets hold.
+    code = _CPP_STRING_OR_COMMENT.sub(lambda m: m[0] if m[0][0] == '"' else re.sub(r"[^\n]", " ", m[0]), text)
     # Byte offsets of the decoded text: equal for ASCII, which these statements are; a file with other characters
     # before them maps through the encoded prefix.
     ascii_only = text.isascii()
@@ -136,25 +146,25 @@ def _pybind(parsed: ParsedFile, src: bytes) -> None:
         return char_offset if ascii_only else len(text[:char_offset].encode("utf-8"))
 
     registrations: list[tuple[str, str, int]] = []      # (key, C++ target, char offset)
-    for found in _MODULE.finditer(text):
+    for found in _MODULE.finditer(code):
         module, var = found.group(1), found.group(2)
         body_start = found.end()
         prefixes = {var: module}
-        for sub in _SUB.finditer(text, body_start):
+        for sub in _SUB.finditer(code, body_start):
             if sub.group(2) in prefixes:
                 prefixes[sub.group(1)] = f"{prefixes[sub.group(2)]}.{sub.group(3)}"
         class_spans: list[tuple[int, int]] = []
-        for cls in _CLASS.finditer(text, body_start):
+        for cls in _CLASS.finditer(code, body_start):
             if cls.group(2) not in prefixes:
                 continue
             prefix = f"{prefixes[cls.group(2)]}.{cls.group(3)}"
             registrations.append((prefix, cls.group(1), cls.start()))
-            chain = _statement(text, cls.end())
+            chain = _statement(code, cls.end())
             class_spans.append((cls.start(), cls.end() + len(chain)))
             registrations.extend((f"{prefix}.{meth.group(1)}", meth.group(2), cls.end() + meth.start())
                                  for meth in _CHAINED.finditer(chain))
         registrations.extend((f"{prefixes[d.group(1)]}.{d.group(2)}", d.group(3), d.start())
-                             for d in _DEF.finditer(text, body_start)
+                             for d in _DEF.finditer(code, body_start)
                              if d.group(1) in prefixes and not any(a <= d.start() < b for a, b in class_spans))
     for key, target, offset in dict.fromkeys(registrations):
         qualifier, _, name = target.rpartition("::")

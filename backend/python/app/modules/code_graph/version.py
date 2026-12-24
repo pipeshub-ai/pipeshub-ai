@@ -53,9 +53,7 @@ __all__ = ["EDGE_RULES_VERSION", "EMBED_UNITS_VERSION", "LANGUAGE_PARSER_VERSION
 # A Python class field's facts in a lambda or comprehension body carry nestedScope.
 # A chained receiver (`self.engine.power`) is typed as a call on it is; a property decorator imported under an
 # alias (`cached_property as fcp`) makes an accessor.
-# 2026.12.24: binding words (CG13): `bound:jni:<key>` on a Java `native` method, `binds:jni:<key>` on a C/C++ `Java_..`
-# function, `bound:py:<key>` on a `.pyi` definition; a pybind11/nanobind `m.def("n", &f)` is a resident BINDS fact.
-PARSER_VERSION = "2026.12.24"
+PARSER_VERSION = "2026.12.13"
 
 # One language's own parser version, keyed by its lang_config name: a date like PARSER_VERSION, since readers
 # compare stamps as three integers (symbol_index._version). A language's effective version is the later of this
@@ -82,8 +80,12 @@ PARSER_VERSION = "2026.12.24"
 # same-named parameter); `x := F()` / `x := pkg.F()` give `=F()` / `=pkg.F()`, which the builder types from F's
 # declared first result, recorded in the type table as `F()`; a local bound with no usable type is `=` (never the
 # imported package of that name).
-LANGUAGE_PARSER_VERSIONS: dict[str, str] = {"java": "2026.12.24", "kotlin": "2026.12.29", "ruby": "2026.12.29",
-                                            "go": "2026.12.31"}
+# java, c, cpp, python 2026.12.30 (parsers/code_parser/bindings.py): `bound:jni:<key>` on a Java `native` method,
+# `binds:jni:<key>` on a C/C++ `Java_..` function, `bound:py:<key>` on a `.pyi` definition; a pybind11/nanobind
+# `m.def("n", &f)` is a resident BINDS fact.
+LANGUAGE_PARSER_VERSIONS: dict[str, str] = {"java": "2026.12.30", "kotlin": "2026.12.29", "ruby": "2026.12.29",
+                                            "go": "2026.12.31", "c": "2026.12.30", "cpp": "2026.12.30",
+                                            "python": "2026.12.30"}
 
 
 def parse_version(value: str) -> tuple[int, int, int]:

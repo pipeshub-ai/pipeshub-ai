@@ -16,7 +16,7 @@ from app.modules.code_graph.facts_source import (
     BlobCodeFactsSource,
     facts_from_blob_record,
 )
-from app.modules.code_graph.version import PARSER_VERSION
+from app.modules.code_graph.version import PARSER_VERSION, parser_version_for
 
 from .conftest import GROUP_ID, ORG_ID
 
@@ -123,7 +123,7 @@ async def test_missing_blob_keeps_heritage_and_drops_calls(graph, index_file) ->
 async def test_a_blob_says_which_parser_version_wrote_its_facts(graph, index_file) -> None:
     await index_file("recB", "src/b.py", B, "python")
     stored = graph.blobs["recB"]
-    assert stored["block_containers"]["code_facts_version"] == PARSER_VERSION
+    assert stored["block_containers"]["code_facts_version"] == parser_version_for("python")
 
     stored["block_containers"]["code_facts_version"] = "2099.01.01"
     assert facts_from_blob_record("recB", stored).facts_version == "2099.01.01"
