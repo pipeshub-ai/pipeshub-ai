@@ -148,7 +148,8 @@ def test_lookups_that_miss_the_cache_together_share_one_read() -> None:
                                for _ in range(5)))
 
     asyncio.run(burst())
-    assert config.listings == 1
+    # one load for the five lookups; a load lists the v2 generations, then the v1 pages of scopes not yet in v2
+    assert config.listings == 2
 
 
 def test_render_puts_the_lookup_after_the_values() -> None:

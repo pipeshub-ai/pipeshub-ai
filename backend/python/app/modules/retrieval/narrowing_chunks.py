@@ -2,18 +2,25 @@
 
 Each chunk is an ordinary search under the same permission filter with one more condition (the chunk's ids), so every hit of every chunk was decided by the
 access check on its own. Here the answers are put together: the hits of all chunks ranked by score, the best ``limit`` kept, each record once, the flags
-joined. A chunk that failed (any status other than success or "nothing found") is returned as it is: a failure is never merged away.
+joined. A chunk that failed (any status other than success or "nothing found") is returned as it is: a failure is never merged away. The one
+exception is a chunk storage could read none of the matches of (``storage_unavailable``): it is merged as a chunk with no passages that
+carries its incomplete flags, so the readable chunks still answer, and the merged answer is that outage only when every chunk was one.
 """
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
 from app.exceptions.fastapi_responses import Status
+from app.modules.retrieval.degraded_notice import (
+    STORAGE_INCOMPLETE_FLAG,
+    STORAGE_INCOMPLETE_MESSAGE,
+    STORAGE_OUTAGE_MESSAGE,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-_FLAGS = ("searchIncomplete", "searchDegraded", "narrowingIncomplete")
+_FLAGS = ("searchIncomplete", "searchDegraded", "narrowingIncomplete", STORAGE_INCOMPLETE_FLAG)
 _NOTHING_FOUND = frozenset({Status.EMPTY_RESPONSE.value, Status.ACCESSIBLE_RECORDS_NOT_FOUND.value})
 
 
@@ -25,6 +32,37 @@ def _is_nothing_found(response: Any) -> bool:  # noqa: ANN401
     return isinstance(response, dict) and response.get("status") in _NOTHING_FOUND
 
 
+def is_storage_outage(response: Any) -> bool:  # noqa: ANN401
+    return isinstance(response, dict) and response.get("status") == Status.STORAGE_UNAVAILABLE.value
+
+
+def lost_to_storage(response: Any) -> bool:  # noqa: ANN401
+    """Storage could not read some or all of this answer's matches: its structured flag (or an outage status), never its
+    wording. Only one ``searchIncomplete`` survives a merge and messages are rewritten, so the words prove nothing."""
+    return isinstance(response, dict) and (is_storage_outage(response) or response.get(STORAGE_INCOMPLETE_FLAG) is True)
+
+
+def storage_outage(out: dict[str, Any]) -> dict[str, Any]:
+    """``out`` with no readable record left after storage lost some of it: an outage (503), never an empty 200 that reads as
+    "no documents match". The other flags it carried stay."""
+    return {
+        **out, "searchResults": [], "records": [], "status": Status.STORAGE_UNAVAILABLE.value, "status_code": 503,
+        "message": STORAGE_OUTAGE_MESSAGE, "searchIncomplete": out.get("searchIncomplete") or STORAGE_INCOMPLETE_MESSAGE,
+        "searchDegraded": True, STORAGE_INCOMPLETE_FLAG: True,
+    }
+
+
+def said_incomplete(out: dict[str, Any]) -> dict[str, Any]:
+    """``out`` lost passages to storage: its message says the results are incomplete, never "nothing found" or "retrieved"."""
+    out[STORAGE_INCOMPLETE_FLAG] = True
+    message = out.get("message") or ""
+    if out.get("status") == Status.SUCCESS.value:
+        out["message"] = STORAGE_INCOMPLETE_MESSAGE
+    elif not message.startswith(STORAGE_INCOMPLETE_MESSAGE):
+        out["message"] = f"{STORAGE_INCOMPLETE_MESSAGE} {message}".strip()
+    return out
+
+
 def _point(hit: dict[str, Any]) -> Any:  # noqa: ANN401
     meta = hit.get("metadata") or {}
     return meta.get("point_id") or (meta.get("virtualRecordId"), hit.get("content"))
@@ -32,18 +70,23 @@ def _point(hit: dict[str, Any]) -> Any:  # noqa: ANN401
 
 def merge_chunk_responses(responses: Sequence[dict[str, Any]], limit: int, *, incomplete: bool = False) -> dict[str, Any]:
     """One answer from the answers of the chunks, in chunk order. ``incomplete``: some chunks were not run (the time ran out)."""
+    if responses and all(is_storage_outage(r) for r in responses):
+        return responses[0]
     for response in responses:
-        if not _is_success(response) and not _is_nothing_found(response):
+        if not _is_success(response) and not _is_nothing_found(response) and not is_storage_outage(response):
             return response
+    # Storage could not read some matches in a chunk (all of them, or some beside readable ones).
+    outage = any(lost_to_storage(r) for r in responses)
     wins = [r for r in responses if _is_success(r)]
     if not wins:
-        out = dict(responses[0])
+        out = dict(next(r for r in responses if not is_storage_outage(r)))
         for flag in _FLAGS:
             if not out.get(flag) and (value := next((r[flag] for r in responses if r.get(flag)), None)):
                 out[flag] = value
         if incomplete:
             out["narrowingIncomplete"] = True
-        return out
+        # No chunk has a readable record: with storage lost anywhere, that is an outage, not "nothing found" (SEC-184).
+        return storage_outage(out) if outage else out
     seen: set[Any] = set()
     hits: list[dict[str, Any]] = []
     for response in wins:
@@ -82,7 +125,7 @@ def merge_chunk_responses(responses: Sequence[dict[str, Any]], limit: int, *, in
     notices = [n for r in wins for n in (r.get("accessNotices") or [])]
     if notices:
         out["accessNotices"] = list(dict.fromkeys(n if isinstance(n, str) else repr(n) for n in notices)) if all(isinstance(n, str) for n in notices) else notices
-    return out
+    return said_incomplete(out) if outage else out
 
 
 def candidate_virtual_ids(responses: Sequence[dict[str, Any]], cap: int) -> list[str] | None:
@@ -98,7 +141,9 @@ def candidate_virtual_ids(responses: Sequence[dict[str, Any]], cap: int) -> list
 
 
 def join_flags(final: dict[str, Any], earlier: dict[str, Any]) -> dict[str, Any]:
-    """``final`` (the fusing search) with the flags and notices the earlier merged answer carried."""
+    """``final`` (the fusing search) with the flags and notices the earlier merged answer carried. When either lost matches to
+    storage, the message says so too: the fusing search reads only the records the readable chunks found, so it cannot win back
+    what storage could not read."""
     out = dict(final)
     for flag in _FLAGS:
         if earlier.get(flag) and not out.get(flag):
@@ -106,4 +151,6 @@ def join_flags(final: dict[str, Any], earlier: dict[str, Any]) -> dict[str, Any]
     notices = [*(out.get("accessNotices") or []), *(earlier.get("accessNotices") or [])]
     if notices:
         out["accessNotices"] = notices if not all(isinstance(n, str) for n in notices) else list(dict.fromkeys(notices))
+    if lost_to_storage(final) or lost_to_storage(earlier):
+        return said_incomplete(out)
     return out
