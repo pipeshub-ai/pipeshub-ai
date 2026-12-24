@@ -446,15 +446,20 @@ def test_a_key_in_the_reserved_core_namespace_is_dropped_unless_its_origin_is_co
     current = _Pack("support_desk", "1.1", [pack_attribute("support_desk", "core.x", "X", PackType.KEYWORD)])
     legacy = _Pack("legacy", "1.0", [pack_attribute("legacy", "core.x", "X", PackType.KEYWORD)])
     named_core = _Pack("core", "1.0", [pack_attribute("core", "core.y", "Y", PackType.KEYWORD)])
-    registry = packs.PackRegistry()
     for p in (current, legacy, named_core):
         assert check_pack(p) == []
+    # No pack named core is registered: the reserved name still owns its namespace.
+    registry = packs.PackRegistry()
+    for p in (current, legacy):
         registry.register(p)  # type: ignore[arg-type]
     with caplog.at_level(logging.WARNING):
-        got = [(a.key, a.origin) for a in registry.attributes("org")]
-    assert got == [("*/core.y", "pack:core")]
+        assert registry.attributes("org") == []
     for origin in ("pack:support_desk", "pack:legacy"):
         logged_line(caplog.records, logging.WARNING, "*/core.x", origin, "namespace")
+    with_core = packs.PackRegistry()
+    for p in (current, legacy, named_core):
+        with_core.register(p)  # type: ignore[arg-type]
+    assert [(a.key, a.origin) for a in with_core.attributes("org")] == [("*/core.y", "pack:core")]
 
 
 def test_a_1_0_key_in_a_registered_packs_namespace_is_refused_whatever_the_order(
