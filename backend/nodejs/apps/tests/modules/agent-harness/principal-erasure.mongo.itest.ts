@@ -20,6 +20,7 @@ import { MemoryKv, platformCipher, KEYS } from './support/model-accounts';
 import { aSchedule } from './support/schedules';
 import { expectProjectChatsPassOn, expectSharedChatOutlivesItsProject, expectUnknownProjectChatsStay, purgeAccount, type HandOverWorld } from './support/project-chats-hand-over';
 import { describePrincipalErasureJobsContract } from './support/principal-erasure-jobs-contract';
+import { forEnumeratedOrg } from '../../../src/libs/context/orgContext';
 import { MongoPrincipalErasureJobs } from '../../../src/libs/repositories/agent-harness/principal-erasure/mongo';
 import { AgentPrincipalErasureModel } from '../../../src/libs/repositories/agent-harness/principal-erasure/schema/principal-erasure.schema';
 import { MongoScheduleStore } from '../../../src/libs/repositories/agent-harness/schedules/mongo';
@@ -208,7 +209,7 @@ describe('CLEANUP-G2: user deletion on a MongoDB replica set', function () {
     return {
       org: new Types.ObjectId().toHexString(),
       otherOrg: new Types.ObjectId().toHexString(),
-      inOrg: (_org, work) => work(),
+      inOrg: (org, work) => forEnumeratedOrg(org, 'test', work),
       user: async (org, role = 'member') => {
         const id = new Types.ObjectId().toHexString();
         age += 1;
@@ -221,10 +222,11 @@ describe('CLEANUP-G2: user deletion on a MongoDB replica set', function () {
   };
 
   it('a conversation open to a project passes to whoever holds the project, and its files stay open to its people', async () => {
+    const w = projectWorld();
     await expectProjectChatsPassOn({
-      ...projectWorld(),
+      ...w,
       remove: async (org, userId, by) => {
-        const handed = await new PrincipalDeletionService().handOverUser(org, userId, by);
+        const handed = await w.inOrg(org, () => new PrincipalDeletionService().handOverUser(org, userId, by));
         const erased = await ChatSession.find({ orgId: new Types.ObjectId(org), isDeleted: true }).lean();
         for (const chat of erased) expect(await drain(rig, composedWorker(rig), { sessionId: String(chat._id), orgId: org } as Seeded)).to.equal('completed');
         await runner().tick(Date.now());
