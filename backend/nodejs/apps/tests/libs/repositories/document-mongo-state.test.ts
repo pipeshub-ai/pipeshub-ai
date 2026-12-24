@@ -80,6 +80,15 @@ describe('MongoDocumentRepository write state (queries)', () => {
     expect(prune.options).to.deep.include({ timestamps: false });
   });
 
+  it('only the prune of expired tokens settles for the primary; begin, renew and end keep the connection\'s write concern', async () => {
+    results.findOneAndUpdate = [{ writeSeq: 1 }];
+    await repo.beginWrite(org, id, 'tok', 1000);
+    await repo.renewWrite(org, id, 'tok', 1000);
+    await repo.endWrite(org, id, 'tok');
+    expect(sent.map((s) => s.options?.writeConcern)).to.deep.equal([{ w: 1 }, undefined, undefined, undefined]);
+    expect(at(0).filter, 'the prune stays on this organisation\'s document').to.deep.equal({ _id: id, orgId: org });
+  });
+
   it('beginWrite: a full document is busy, a missing one is null, and nothing is written in either case', async () => {
     results.findOneAndUpdate = [null, null];
     results.exists = [{ _id: id }, null];
