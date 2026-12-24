@@ -608,6 +608,8 @@ async def test_the_files_of_a_project_that_went_on_to_the_next_heir_go_with_it(m
     # admin1 is no admin any more: the next delete passed the project on to admin2.
     svc = await _delete_with(monkeypatch, g, kv, projectCollections=[{"id": "kb-p", "ownerUserId": "admin2"}])
     assert g.docs["apps"]["kb-p"]["createdBy"] == "admin2"
+    # A project has one owner: an OWNER from before is one left over, and is not given again.
+    before = None if before == "OWNER" else before
     assert (_role(g, "jk", "kb-p"), _role(g, "hk", "kb-p"), _role(g, "uk", "kb-p")) == ("OWNER", before, None)
     assert _member(g, "jk", "kb-p") and not _member(g, "hk", "kb-p") and not _member(g, "uk", "kb-p")
     assert g.docs["apps"]["kb-1"]["createdBy"] == "admin1"  # of no project: it stays with the first heir

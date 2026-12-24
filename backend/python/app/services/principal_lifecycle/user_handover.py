@@ -124,7 +124,7 @@ async def follow_projects(
 ) -> None:
     """Before a hand-over: the recorded files of a project that is not with the heir who got them any more are the user's
     again, for the hand-over to pass them to the project's owner (``project_owners``). That heir keeps the access they had
-    before. One changed meanwhile raises, so the event is delivered again."""
+    before, except an ownership. One changed meanwhile raises, so the event is delivered again."""
     record = await config_service.get_config(handover_key(org_id, user_id), use_cache=False, raise_on_error=True) if project_owners else None
     for item in (record or {}).get("items") or []:
         key = str(item.get("id"))
@@ -134,7 +134,9 @@ async def follow_projects(
         kb = await graph.get_document(key, _APPS, raise_on_error=True) or {}
         if kb.get("orgId") != org_id or kb.get("createdBy") != heir_user_id or kb.get("isDeleted"):
             continue
-        await give_back_item(graph, user_key, heir_key, kb, item)
+        # A project has one owner: an earlier OWNER is one left over, as in a give-back.
+        role = item.get("heirRole")
+        await give_back_item(graph, user_key, heir_key, kb, {**item, "heirRole": None if role == "OWNER" else role})
         await notify_kb_records_changed(key, org_id)
         await notify_principals_changed(org_id, user_ids=[heir_user_id])
 
