@@ -330,6 +330,13 @@ def _same_schema(live: dict[str, Any] | None, wanted: dict[str, Any]) -> bool:
     return norm(live) == norm(wanted)
 
 
+def _same_computed_value(live: dict[str, Any] | None, wanted: dict[str, Any]) -> bool:
+    """The live computed value says what ``wanted`` says, by the fields ``wanted`` names (the server fills the rest)."""
+    if not live:
+        return False
+    return all(json.dumps(live.get(k), sort_keys=True) == json.dumps(v, sort_keys=True) for k, v in wanted.items())
+
+
 class ArangoHTTPClient:
     """Fully async HTTP client for ArangoDB REST API
 
@@ -1690,6 +1697,27 @@ class ArangoHTTPClient:
                 return True
             error_class.log_failure(self.logger, "db.schema.failed", e, backend="arango", op="update_collection_schema")
             return False
+
+    async def ensure_computed_values(self, name: str, wanted: list[dict[str, Any]]) -> None:
+        """Make the collection's computed values include ``wanted`` (by name), leaving any others as they are.
+
+        Read first: a properties change takes the collection's exclusive lock (see ``update_collection_schema``), so one
+        already in place is not sent again. Raises when the collection cannot be read or changed.
+        """
+        url = f"{self.base_url}/_db/{self.database}/_api/collection/{name}/properties"
+        session = await self._get_session()
+        async with session.get(url) as resp:
+            if resp.status != HttpStatusCode.OK.value:
+                raise RuntimeError(f"collection properties of {name} not read (HTTP {resp.status})")
+            have = list((await resp.json()).get("computedValues") or [])
+        by_name = {cv.get("name"): cv for cv in have}
+        if all(_same_computed_value(by_name.get(cv["name"]), cv) for cv in wanted):
+            return
+        names = {cv["name"] for cv in wanted}
+        payload = {"computedValues": [cv for cv in have if cv.get("name") not in names] + wanted}
+        async with session.put(url, json=payload) as resp:
+            if resp.status != HttpStatusCode.OK.value:
+                raise RuntimeError(f"computed values of {name} not set (HTTP {resp.status})")
 
     @_observed(ddl=True)
     async def rename_collection(self, name: str, new_name: str) -> bool:
