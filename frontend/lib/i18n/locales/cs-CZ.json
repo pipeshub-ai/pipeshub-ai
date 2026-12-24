@@ -57,6 +57,7 @@
       "emptyDescriptionCanCreate": "Zde se zobrazí agenti, které vytvoříte nebo můžete používat. Nového vytvoříte tlačítkem Nový agent.",
       "searchPlaceholder": "Hledat agenty…",
       "searchLabel": "Hledat agenty",
+      "awaitingConfirmation": "Agenti se servisním účtem, jejichž nástroje musí potvrdit správce:",
       "closeSearch": "Zavřít hledání",
       "noSearchMatchesTitle": "Vašemu hledání neodpovídají žádní agenti",
       "noSearchMatchesDescription": "Zkuste hledat jinak."
@@ -362,7 +363,7 @@
       "accessKeyPlaceholder": "Zadejte přístupový klíč",
       "secretKeyLabel": "Tajný klíč (volitelné)",
       "secretKeyPlaceholder": "Zadejte tajný klíč",
-      "credentialsHint": "Ponechte obě pole prázdná, chcete-li se ověřovat pomocí IAM role instance EC2/ECS.",
+      "credentialsHint": "Ponechte oba klíče prázdné, chcete-li použít roli IAM podu nebo instance, na které PipesHub běží (EKS, ECS nebo EC2).",
       "credentialsPartialError": "Zadejte přístupový i tajný klíč, nebo ponechte obě pole prázdná a použijte IAM roli instance.",
       "bucketLabel": "Bucket*",
       "bucketPlaceholder": "Zadejte bucket",
@@ -379,7 +380,17 @@
       "baseUrlLabel": "Základní URL (volitelné)",
       "baseUrlPlaceholder": "např. http://localhost:3000/files",
       "saveSuccessFallback": "Konfigurace úložiště byla uložena.",
-      "saveErrorFallback": "Konfiguraci úložiště se nepodařilo uložit."
+      "saveErrorFallback": "Konfiguraci úložiště se nepodařilo uložit.",
+      "providerAzure": "Azure Blob Storage",
+      "storedSecretPlaceholder": "Uloženo. Ponechte prázdné, aby zůstal",
+      "credentialsLabel": "Přihlašovací údaje",
+      "credentialsKeepStored": "Ponechat uložený pár přístupových klíčů",
+      "credentialsEnterNew": "Zadat nový pár přístupových klíčů",
+      "credentialsUseIamRole": "Použít roli IAM podu nebo instance, na které PipesHub běží (EKS, ECS nebo EC2)",
+      "credentialsNewPairPartialError": "Zadejte ID přístupového klíče i tajný přístupový klíč, nebo výše zvolte roli IAM.",
+      "credentialsKeptOnlyForSameBucket": "Uložený pár klíčů zůstává jen pro bucket a oblast, se kterými byl uložen. Zadejte klíče znovu, nebo zvolte roli IAM.",
+      "regionPlaceholder": "např. us-east-1",
+      "reloadFailed": "Uložené nastavení se po uložení nepodařilo načíst. Před dalším uložením stránku znovu načtěte."
     },
     "stepSmtp": {
       "stepName": "SMTP",
@@ -3961,7 +3972,8 @@
         "memories": "Vzpomínky",
         "aiSettings": "Nastavení AI",
         "agentActivity": "Aktivita agentů",
-        "license": "Licence"
+        "license": "Licence",
+        "storage": "Úložiště"
       }
     },
     "actions": {
@@ -4914,6 +4926,8 @@
           "pruned": "Odstraněno, již nejsou na webu: {{count}}",
           "sitemapUrls": "Nalezeno v sitemapách: {{count}}",
           "resumed": "Navázáno na nedokončenou synchronizaci",
+          "versionTimesPending": "Data verzí: {{count, number}} čeká",
+          "versionTimesEta": "Data verzí: {{count, number}} čeká, zbývá přibližně {{days, number(style: unit; unit: day; unitDisplay: long)}}",
           "lastSyncedWithOutcome": "{{time}} ({{outcome}})"
         }
       },
@@ -5669,6 +5683,7 @@
           "personal": "Každý používá své vlastní",
           "personalHint": "Každý se přihlásí svými přihlašovacími údaji a získá jen přístup, který mají.",
           "shared": "Jeden sdílený přihlašovací údaj pro všechny",
+          "sharedPeopleNotice": "Každý, kdo tento server používá prostřednictvím jakéhokoli agenta, vidí to, co vidí účet těchto přihlašovacích údajů, včetně jeho seznamů osob a skupin.",
           "sharedHint": "Přidáte ho jednou níže. Všichni pak jednají s jeho přístupem."
         },
         "advanced": "Pokročilé",
@@ -7349,6 +7364,39 @@
           "generic": "Něco se pokazilo. Zkuste to znovu."
         }
       }
+    },
+    "storage": {
+      "title": "Úložiště",
+      "subtitle": "Kde PipesHub uchovává nahrané soubory a jejich verze.",
+      "loading": "Načítání nastavení úložiště",
+      "loadFailed": "Nastavení úložiště se nepodařilo načíst.",
+      "retry": "Zkusit znovu",
+      "currentTitle": "Aktuální úložiště",
+      "noneSaved": "Zatím není uloženo žádné úložiště. Soubory jdou do místního úložiště, dokud nějaké neuložíte.",
+      "notSet": "Nenastaveno",
+      "editTitle": "Změnit úložiště",
+      "editDescription": "Nastavení Amazon S3 se před uložením ověří proti bucketu. Tajné klíče se nikdy nezobrazují; ponechte tajný údaj prázdný, aby zůstal uložený.",
+      "save": "Uložit",
+      "saving": "Ukládání…",
+      "saved": "Nastavení úložiště uloženo",
+      "summary": {
+        "provider": "Poskytovatel",
+        "bucket": "Bucket",
+        "region": "Oblast",
+        "credentials": "Přihlašovací údaje",
+        "iamRole": "Role IAM podu nebo instance",
+        "account": "Účet",
+        "connectionString": "Připojovací řetězec (uložen)",
+        "container": "Kontejner",
+        "mountName": "Název připojení",
+        "baseUrl": "Základní URL",
+        "accessKeyPair": "Pár přístupových klíčů (uložen)"
+      },
+      "switchDialog": {
+        "title": "Změnit, kam se ukládají soubory?",
+        "message": "Již nahrané soubory zůstanou, kde jsou: nepřesouvají se ani nekopírují. Nové soubory půjdou do nového úložiště a soubory v aktuálním úložišti nebude možné v PipesHub otevřít ani stáhnout, dokud se k němu nevrátíte.",
+        "confirm": "Změnit úložiště"
+      }
     }
   },
   "filePreview": {
@@ -7643,6 +7691,13 @@
     "reconnectOAuth": "Znovu připojit",
     "reauthenticateCta": "Znovu ověřit",
     "agentCredentialScopeCallout": "Tyto přihlašovací údaje jsou uloženy pro agenta, nikoli pro jednotlivé uživatele. Při spuštění této sady nástrojů je sdílí každý, kdo tohoto agenta používá.",
+    "agentCredentialPersonalSignInWarning": "Pokud se přihlásíte vlastním účtem konkrétní osoby, každý, kdo tohoto agenta používá, může číst to, co může číst tento účet, včetně soukromých kanálů a přímých zpráv. Kde to služba nabízí, použijte přihlašovací údaje aplikace nebo bota.",
+    "agentPeopleListsNotice": "Nástroje, které vypisují osoby, členy, skupiny nebo žádosti o přístup, se s akcí nepřidávají. Každý, kdo tohoto agenta používá, vidí tyto seznamy jako připojený účet; přidávejte je po jednom, jen pokud je to záměr.",
+    "agentToolsConfirmWaitingAdmin": "Nástroje tohoto agenta zatím nepotvrdil žádný správce, proto jsou jeho nástroje vypisující osoby pozastaveny. Zkontrolujte nástroje a přihlašovací údaje a poté potvrďte.",
+    "agentToolsConfirmWaitingMember": "Nástroje tohoto agenta zatím nepotvrdil žádný správce, proto jsou jeho nástroje vypisující osoby pozastaveny, dokud to správce neudělá.",
+    "agentToolsConfirmButton": "Potvrdit nástroje",
+    "agentToolsConfirmed": "Nástroje potvrzeny",
+    "agentToolsConfirmFailed": "Nástroje se nepodařilo potvrdit",
     "agentCredentialsFieldsHeading": "Přihlašovací údaje agenta",
     "credentialUpdateHint": "Agent je ověřen. Zadejte nové hodnoty a uložením aktualizujte uložené přihlašovací údaje.",
     "availableToolsHeading": "Dostupné nástroje ({{count}})",
@@ -7997,6 +8052,10 @@
       "version": "Verze",
       "createdAt": "Vytvořeno",
       "updatedAt": "Aktualizováno",
+      "versionDate": "Datum verze",
+      "documentDate": "Datum dokumentu",
+      "statedByUser": "uvedeno uživatelem",
+      "statedByApp": "uvedeno aplikací",
       "collection": "Kolekce",
       "permissions": "Oprávnění",
       "noPermissions": "Nejsou přiřazena žádná oprávnění",
@@ -9479,7 +9538,7 @@
         "unknown": "Teď to nešlo zkontrolovat. Zkuste to znovu tlačítkem Zkontrolovat znovu.",
         "reason": {
           "code_execution_off": "Spouštění kódu je na tomto serveru vypnuté, takže enginy pro kód nemají sandbox. Zapněte ho podle postupu níže, nebo požádejte správce serveru.",
-          "no_sandbox_broker": "Tento server spouští kód bez sandbox brokeru, a enginy pro kód ho potřebují.",
+          "no_sandbox_broker": "Na tomto serveru není nastavený sandbox broker a enginy pro kód ho potřebují.",
           "needs_engine_sandbox": "Nejdřív je potřeba sandbox enginů.",
           "broker_unreachable": "Nepodařilo se spojit se sandbox brokerem. Zkuste to znovu tlačítkem Zkontrolovat znovu. Pokud enginy pro kód na tomto serveru nikdy nastavené nebyly, zapne je jeho správce příkazem ./install.sh --enable-engines.",
           "broker_unreachable_short": "Nepodařilo se spojit se sandbox brokerem. Zkuste to znovu tlačítkem Zkontrolovat znovu."

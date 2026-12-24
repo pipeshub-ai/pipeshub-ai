@@ -462,6 +462,19 @@ async def test_a_run_start_written_by_the_products_writer_is_marked_with_the_clo
     assert "syncStartClock" not in graph.written[-1]
 
 
+async def test_a_run_start_names_the_pod_that_started_it_and_a_heartbeat_keeps_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The start-up sweep and the stop route tell a run this pod's previous process left by it."""
+    from app.connectors.core.sync.sync_runner import write_app_status
+
+    monkeypatch.setenv("HOSTNAME", "app-7f9c-abcde")
+    graph = _Graph({"c1": {"orgId": "o1", "status": "IDLE", "syncRunPod": "app-older"}})
+    rc.store_decided()
+    await write_app_status(graph, LOG, "c1", "SYNCING", run_started=True, raise_on_error=True)
+    assert graph.rows["c1"]["syncRunPod"] == "app-7f9c-abcde"
+    await write_app_status(graph, LOG, "c1", "SYNCING", raise_on_error=True)
+    assert "syncRunPod" not in graph.written[-1]
+
+
 async def test_a_licensed_start_clears_the_marks_an_earlier_run_left() -> None:
     graph = _Graph({"c1": {"orgId": "o1", "status": "IDLE", rc.BOOT_RESUME_TOKEN: None, "syncStartClock": "pod",
                            "syncStartedAtStore": 5, "syncStartedAtStoreFor": 4}})
