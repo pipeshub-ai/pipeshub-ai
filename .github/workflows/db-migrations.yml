@@ -159,7 +159,7 @@ jobs:
         run: |
           python3 scripts/assert_no_skips.py "$RUNNER_TEMP/db-junit.xml" --collected "$RUNNER_TEMP/db.collected" \
             --allow='-kernel.org_parent_ids]' --allow='-kernel.org_writes_held]' --allow='-kernel.assert_org_writable]' --allow='-kernel.org_lineage]' --allow='-platform.job_start]' --allow='-platform.job_finish]' \
-            --allow='-platform.job_checkpoint]' --allow='-identity.oldest_org]' --allow='-identity.org_count]' \
+            --allow='-platform.job_checkpoint]' --allow='-platform.profile_store]' --allow='-platform.declare_profile_store]' --allow='-platform.switch_profile_store]' --allow='-identity.oldest_org]' --allow='-identity.org_count]' \
             --allow='-identity.gauge_user_counts]' --allow='-identity.gauge_live_orgs]' --allow='-identity.gauge_auth_configs]' \
             --allow='-identity.org_slug_claim]' --allow='-identity.copied_org_slug_claim]' \
             --allow='-kt.set_note_title]' --allow='-kt.token_owner]' --allow='-ku.item_labels]' \
