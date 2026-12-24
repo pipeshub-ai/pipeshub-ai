@@ -28,6 +28,7 @@ from cryptography.x509.oid import NameOID
 from app.paid_calls_main import TLS_CERT_ENV, TLS_KEY_ENV, tls_options
 from app.services.paid_calls import paths, remote
 from app.services.paid_calls.interface import PaidCallsUnavailable
+from tests.support.loopback_client import loopback_client
 from tests.unit.services.paid_calls.support import grant_context
 
 if TYPE_CHECKING:
@@ -245,9 +246,9 @@ async def test_the_real_server_with_the_mounted_pair_serves_tls_only(tmp_path) -
             if server.started:
                 break
             await asyncio.sleep(0.05)
-        async with httpx.AsyncClient(verify=paths._verify_setting(str(ca[2]))) as client:
+        async with loopback_client(verify=paths._verify_setting(str(ca[2]))) as client:
             assert (await client.get(f"https://localhost:{port}/health")).status_code == 200
-        async with httpx.AsyncClient() as plain:
+        async with loopback_client() as plain:
             with pytest.raises(httpx.HTTPError):
                 r = await plain.get(f"http://127.0.0.1:{port}/health")
                 assert r.status_code != 200
