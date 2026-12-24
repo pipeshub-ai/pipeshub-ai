@@ -14,7 +14,7 @@ import re
 import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 import psycopg
 from alembic import command
@@ -164,14 +164,18 @@ def ddl_wait_s() -> float:
 
 # Who keeps the session ``%s`` from a lock: read only while it waits for one (pg_blocking_pids takes the lock manager), never the query text.
 # Each blocker comes with its transaction's virtualxid (pg_locks, readable by any login, unlike backend_start), which tells a pid that
-# was reused, or a later transaction of the same session, from the one seen before.
+# was reused, or a later transaction of the same session, from the one seen before; and with the target and mode of the lock the session
+# waits for, read in the same statement (a backend waits for one lock at a time), so neither belongs to another of its statements.
 BLOCKERS_SQL = ("SELECT b.pid, a.usename, a.application_name, (SELECT l.virtualxid FROM pg_locks l WHERE l.pid = b.pid "
-                "AND l.locktype = 'virtualxid' AND l.granted LIMIT 1) FROM pg_stat_activity w "
+                "AND l.locktype = 'virtualxid' AND l.granted LIMIT 1), q.locktype, q.database, q.relation, q.page, q.tuple, "
+                "q.virtualxid, q.transactionid, q.classid, q.objid, q.objsubid, q.mode FROM pg_stat_activity w "
+                "JOIN pg_locks q ON q.pid = w.pid AND NOT q.granted "
                 "CROSS JOIN LATERAL unnest(CASE WHEN w.wait_event_type = 'Lock' THEN pg_blocking_pids(w.pid) END) AS b(pid) "
                 "LEFT JOIN pg_stat_activity a ON a.pid = b.pid WHERE w.pid = %s")
 # pg_blocking_pids gives 0 for a prepared transaction: which ones hold a lock that the session ``%s`` waits for. A prepared transaction's
 # locks have no pid; its transactionid lock, under the same virtualtransaction, names it in pg_prepared_xacts (checked on 17 and 18).
-PREPARED_SQL = ("SELECT DISTINCT p.gid, p.transaction::text, h.mode FROM pg_locks w JOIN pg_locks h ON h.granted AND h.pid IS NULL "
+PREPARED_SQL = ("SELECT DISTINCT p.gid, p.transaction::text, h.mode, w.locktype, w.database, w.relation, w.page, w.tuple, w.virtualxid, "
+                "w.transactionid, w.classid, w.objid, w.objsubid, w.mode FROM pg_locks w JOIN pg_locks h ON h.granted AND h.pid IS NULL "
                 "AND h.locktype = w.locktype AND h.database IS NOT DISTINCT FROM w.database AND h.relation IS NOT DISTINCT FROM w.relation "
                 "AND h.page IS NOT DISTINCT FROM w.page AND h.tuple IS NOT DISTINCT FROM w.tuple "
                 "AND h.virtualxid IS NOT DISTINCT FROM w.virtualxid AND h.transactionid IS NOT DISTINCT FROM w.transactionid "
@@ -180,12 +184,10 @@ PREPARED_SQL = ("SELECT DISTINCT p.gid, p.transaction::text, h.mode FROM pg_lock
                 "JOIN pg_locks x ON x.pid IS NULL AND x.granted AND x.locktype = 'transactionid' "
                 "AND x.virtualtransaction = h.virtualtransaction "
                 "JOIN pg_prepared_xacts p ON p.transaction = x.transactionid WHERE w.pid = %s AND NOT w.granted")
-_TARGET = "locktype, database, relation, page, tuple, virtualxid, transactionid, classid, objid, objsubid"
-# The lock the session ``%s`` waits for: its target and mode.
-WANTED_SQL = f"SELECT {_TARGET}, mode FROM pg_locks WHERE pid = %s AND NOT granted"
 # At the deadline: the locks the sessions ``%s`` still hold (their virtualxid among them), and which prepared transactions (``%s``: xids)
 # are still prepared.
-HELD_SQL = f"SELECT pid, {_TARGET}, mode FROM pg_locks WHERE granted AND pid = ANY(%s)"
+HELD_SQL = ("SELECT pid, locktype, database, relation, page, tuple, virtualxid, transactionid, classid, objid, objsubid, mode "
+            "FROM pg_locks WHERE granted AND pid = ANY(%s)")
 PREPARED_OPEN_SQL = "SELECT transaction::text FROM pg_prepared_xacts WHERE transaction::text = ANY(%s)"
 
 # Which held modes keep a requested mode waiting: Table 13.2, Conflicting Lock Modes, as pg_locks names the modes
@@ -231,7 +233,7 @@ class _Blockers:
         self._started = False
         self._lock = threading.Lock()                  # guards ``seen`` only, never held over a statement
         self._stop, self._final_wanted, self._final_ready = threading.Event(), threading.Event(), threading.Event()
-        self._still: set = set()
+        self._still: set | None = None               # the final view; None when the worker could not give one
         self._thread = threading.Thread(target=self._work, daemon=True)
 
     def __enter__(self) -> "_Blockers":
@@ -253,30 +255,29 @@ class _Blockers:
                 own = {c.info.backend_pid, *self.cfg.attributes.get("runner_pids", ())}
                 while not self._stop.wait(self.POLL_S):
                     # the backend of the attempt running now: env.py sets it on connect, the attempt clears it when it ends
+                    attempt = self.attempt              # before the pid: an observation can only go to an earlier attempt, never a later
                     if pid := self.cfg.attributes.get("sampling_pid"):
-                        self._sample(c, pid, own)
+                        self._sample(c, pid, own, attempt)
                 if self._final_wanted.is_set():
                     self._still = self._still_in_the_way(c)
-                    self._final_ready.set()
         except Exception as exc:                        # naming is a report: the deadline bounds the run without it
             log(f"the sessions holding a lock cannot be named ({type(exc).__name__})")
+        finally:
+            self._final_ready.set()                     # with no final view (None), the caller does not wait out FINAL_WAIT_S
 
-    def _sample(self, c: psycopg.Connection, pid: int, own: set) -> None:
+    def _sample(self, c: psycopg.Connection, pid: int, own: set, attempt: int = 0) -> None:
         rows = c.execute(BLOCKERS_SQL, (pid,)).fetchall()
-        wanted = c.execute(WANTED_SQL, (pid,)).fetchall() if rows else []
-        if not wanted:                                  # not waiting, or the wait ended between the reads
-            return
-        *target, mode = wanted[0]
-        found = {(r[0], "s" + r[3] if r[3] else None): _who(r) for r in rows if r[0] != 0 and r[0] not in own}
-        if any(r[0] == 0 for r in rows):                # one 0 per prepared transaction in the way: resolved once
-            prepared = {(0, "p" + xid): f"prepared transaction {gid!r} (xid {xid})"
-                        for gid, xid, held in c.execute(PREPARED_SQL, (pid,)).fetchall() if _conflicts(mode, held)}
-            found |= prepared or {(0, None): "a prepared transaction"}     # not identified: never named as holding the lock
+        found = {(r[0], "s" + r[3] if r[3] else None): (_who(r), tuple(r[4:14]), r[14]) for r in rows if r[0] != 0 and r[0] not in own}
+        if zero := next((r for r in rows if r[0] == 0), None):     # one 0 per prepared transaction in the way: resolved once
+            prepared = {(0, "p" + r[1]): (f"prepared transaction {r[0]!r} (xid {r[1]})", tuple(r[3:13]), r[13])
+                        for r in c.execute(PREPARED_SQL, (pid,)).fetchall() if _conflicts(r[13], r[2])}
+            # not identified: never named as holding the lock
+            found |= prepared or {(0, None): ("a prepared transaction", tuple(zero[4:14]), zero[14])}
         with self._lock:
-            for key, who in found.items():
+            for key, (who, target, mode) in found.items():
                 w = self.seen.setdefault(key, [who, 0.0, 0, None, None])
                 w[1] += self.POLL_S
-                w[2:] = [self.attempt, tuple(target), mode]
+                w[2:] = [attempt, target, mode]
 
     def _still_in_the_way(self, c: psycopg.Connection) -> set:
         """The blockers that still hold a lock in the way of the one they kept waiting: a session in the same transaction (virtualxid)
@@ -302,10 +303,10 @@ class _Blockers:
         worker has no answer within ``FINAL_WAIT_S``, nothing is claimed as still held."""
         self._final_wanted.set()
         self._stop.set()
-        ready = self._started and self._final_ready.wait(self.FINAL_WAIT_S)
+        ready = self._started and self._final_ready.wait(self.FINAL_WAIT_S) and self._still is not None
         with self._lock:
             seen = sorted(self.seen.items(), key=lambda kv: -kv[1][1])
-        still = self._still if ready else set()
+        still = (self._still or set()) if ready else set()
         now, before = [], []
         for key, (who, secs, last, *_) in seen:
             (now if last == self.attempt and key in still else before).append(f"{who}, seen blocking for {secs:.0f}s")
@@ -319,9 +320,10 @@ def _lock_timeout(exc: Exception) -> bool:
     return getattr(getattr(exc, "orig", exc), "sqlstate", None) == "55P03"
 
 
-def _upgrade_with_retries(cfg: Config, target: str) -> None:
-    """A revision that times out waiting for a lock rolled back its transaction: re-run the upgrade until ``PG_MIGRATE_DDL_WAIT_S`` has
-    passed (no attempt starts after it), then stop with ``EXIT_DDL_LOCK`` naming who held the lock."""
+def _until_deadline[T](cfg: Config, step: Callable[[], T]) -> T:
+    """Run ``step``, whose statements wait ``ddl.LOCK_WAIT`` for a lock: one that timed out rolled the step back, so it is run again until
+    ``PG_MIGRATE_DDL_WAIT_S`` has passed (no attempt starts after it), then the run stops with ``EXIT_DDL_LOCK`` naming who held the lock.
+    The step sets ``cfg.attributes["sampling_pid"]`` to its session while it runs, for the report."""
     base = float(os.environ.get("PG_MIGRATE_RETRY_BASE_S", "1"))
     wait_s = cfg.attributes.get("ddl_wait_s") or ddl_wait_s()
     deadline = time.monotonic() + wait_s
@@ -332,14 +334,10 @@ def _upgrade_with_retries(cfg: Config, target: str) -> None:
                 if last is None:
                     raise RunnerError(EXIT_DDL_LOCK, f"PG_MIGRATE_DDL_WAIT_S ({wait_s:g}s) had passed before the upgrade's first attempt")
                 raise RunnerError(EXIT_DDL_LOCK, f"a lock the upgrade needs was still held after {wait_s:g}s (PG_MIGRATE_DDL_WAIT_S) by "
-                                  f"{blockers.describe()}. The revision waiting for it was rolled back: run the upgrade again once "
-                                  "they end") from last
+                                  f"{blockers.describe()}. The upgrade was rolled back: run it again once they end") from last
             blockers.attempt = attempt
             try:
-                try:
-                    return command.upgrade(cfg, target)
-                finally:                            # its session is gone: its pid may be another backend's next (upgrade_pid stays for _committed)
-                    cfg.attributes["sampling_pid"] = None
+                return step()
             except (OperationalError, psycopg.errors.LockNotAvailable) as exc:
                 if not _lock_timeout(exc):
                     raise
@@ -348,6 +346,43 @@ def _upgrade_with_retries(cfg: Config, target: str) -> None:
                     log(f"lock timeout, retrying ({attempt + 1}; {left:.0f}s of PG_MIGRATE_DDL_WAIT_S left)")
                     time.sleep(min(base * 2**min(attempt, 10), 30.0, left))
     raise AssertionError("unreachable")
+
+
+def _upgrade_with_retries(cfg: Config, target: str) -> None:
+    """The upgrade, retried to ``PG_MIGRATE_DDL_WAIT_S`` (``_until_deadline``). env.py sets ``upgrade_pid`` and ``sampling_pid`` when an
+    attempt connects."""
+    def attempt() -> None:
+        try:
+            try:
+                return command.upgrade(cfg, target)
+            finally:                                # its session is gone: its pid may be another backend's next
+                cfg.attributes["sampling_pid"] = None
+        except (OperationalError, psycopg.errors.LockNotAvailable) as exc:
+            if _lock_timeout(exc):                  # rolled back for sure: the commit check (_committed) has no session to wait for
+                cfg.attributes["upgrade_pid"] = None
+            raise
+    return _until_deadline(cfg, attempt)
+
+
+@contextlib.contextmanager
+def _online_lock_waits(cfg: Config) -> Iterator[None]:
+    """While it is open, each statement of the online steps that waits for a lock (``ddl._retry``: ADD COLUMN, the ``ON ONLY`` parent, a plain
+    build, ATTACH) is retried to ``PG_MIGRATE_DDL_WAIT_S`` like the upgrade, and the same report names who held it."""
+    def retry[T](conn: Connection, step: Callable[[], T]) -> T:
+        pid = conn.connection.driver_connection.info.backend_pid
+
+        def attempt() -> T:
+            cfg.attributes["sampling_pid"] = pid
+            try:
+                return step()
+            finally:
+                cfg.attributes["sampling_pid"] = None
+        return _until_deadline(cfg, attempt)
+    token = ddl.LOCK_RETRY.set(retry)
+    try:
+        yield
+    finally:
+        ddl.LOCK_RETRY.reset(token)
 
 
 def build_memory() -> str | None:
@@ -670,7 +705,7 @@ def run(argv: list[str]) -> None:
                     columns: list[tuple[str, str]] = []
                     before = dict(conn.execute("SELECT branch, epoch FROM kernel.schema_epoch").fetchall())
                     try:
-                        with engine.connect() as c:
+                        with engine.connect() as c, _online_lock_waits(cfg):
                             pending = _modules(cfg, conn, pending=True)
                             _add_online(c, pending, columns)
                             _build_online(c, pending, started)
