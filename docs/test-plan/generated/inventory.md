@@ -976,6 +976,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/harness/assembly/test_slash3_command_assembly.py` unit
 - `backend/python/tests/unit/harness/assembly/test_smokefix_found_tool_calls.py` unit
 - `backend/python/tests/unit/harness/assembly/test_spendcont_parent.py` unit
+- `backend/python/tests/unit/harness/assembly/test_standing_note_assembly.py` unit
 - `backend/python/tests/unit/harness/assembly/test_steering_attachments.py` unit
 - `backend/python/tests/unit/harness/assembly/test_sync3_tool_rules.py` unit
 - `backend/python/tests/unit/harness/assembly/test_syncmain2_main_identity.py` unit
@@ -1775,6 +1776,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/harness_core/memories/test_compiler_band.py` unit
 - `backend/python/tests/unit/harness_core/memories/test_recall.py` unit
 - `backend/python/tests/unit/harness_core/memories/test_render.py` unit
+- `backend/python/tests/unit/harness_core/memories/test_standing_note.py` unit
 - `backend/python/tests/unit/modules/memory_index/test_memory_index_contract.py` contract
 - `backend/python/tests/unit/modules/memory_index/test_model_change.py` unit
 - `backend/python/tests/unit/modules/memory_index/test_org_erasure.py` unit
