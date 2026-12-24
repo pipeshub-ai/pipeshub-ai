@@ -191,7 +191,7 @@ describe('collaborator turns on a MongoDB replica set (SS2)', function () {
       await answer(first.run, 'alice gets');
       const stored = { orgId: new Types.ObjectId(orgId), sessionId: new Types.ObjectId(first.sessionId), contentFormat: 'MARKDOWN' };
       const bobId = new Types.ObjectId(bob);
-      const session = await ChatSession.findOneAndUpdate({ _id: first.sessionId }, { $inc: { nextSeq: 2 } }, { new: true }).lean();
+      const session = await ChatSession.findOneAndUpdate({ _id: first.sessionId }, { $inc: { nextSeq: 2 } }, { new: true }).select('+nextSeq').lean();
       const last = (session as { nextSeq: number }).nextSeq;
       await ChatSessionMessage.insertMany([
         { ...stored, seq: last - 1, messageType: 'user_query', content: 'CANARY-Q', authorUserId: bobId },
