@@ -46885,7 +46885,7 @@ paths:
         '404':
           $ref: '#/components/responses/LicenseNoSubscription'
         '409':
-          description: "`reasonCode` `subscription_not_active` (the subscription is past due or cancelled; settle it in the billing portal first), `renewal_in_progress` (try again once the renewal is paid), `seat_decrease_waiting` (more seats while a decrease waits: take it back first), `seat_change_in_progress` (another one is being made; try again in a minute) or `license_wrong_instance` (the key belongs to another installation). With `code` `HTTP_CONFLICT` and no `reasonCode`: this installation's registration with the billing service is missing. Restore it from a backup or contact PipesHub; it is never made again here, as a new install ID would stop the keys installed."
+          description: "`reasonCode` `subscription_not_active` (the subscription is past due or cancelled; settle it in the billing portal first), `renewal_in_progress` (try again once the renewal is paid), `seat_decrease_waiting` (more seats while a decrease waits: take it back first), `seat_change_in_progress` (another one is being made; try again in a minute), `subscription_cancelled` (fewer seats on a subscription that ends with its period: there is no renewal for them to start at) or `license_wrong_instance` (the key belongs to another installation). With `code` `HTTP_CONFLICT` and no `reasonCode`: this installation's registration with the billing service is missing. Restore it from a backup or contact PipesHub; it is never made again here, as a new install ID would stop the keys installed."
           content:
             application/json:
               schema:

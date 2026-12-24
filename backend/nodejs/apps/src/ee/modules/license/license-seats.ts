@@ -79,9 +79,15 @@ function nextWarning(
   const kept = settled ? null : current;
   if (over > 0)
     return kept
-      ? { ...kept, withinSince: null }
+      ? { ...kept, withinSince: null, seats: kept.seats ?? seats }
       : { overSince: now, withinSince: null, seats };
-  return kept && { ...kept, withinSince: kept.withinSince ?? now };
+  return (
+    kept && {
+      ...kept,
+      withinSince: kept.withinSince ?? now,
+      seats: kept.seats ?? seats,
+    }
+  );
 }
 
 /**

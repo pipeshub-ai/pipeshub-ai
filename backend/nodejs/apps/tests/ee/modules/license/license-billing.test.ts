@@ -913,6 +913,7 @@ describe('licence: trial, development key, purchase and renewal through the bill
       const current = signed();
       await installed(current);
       const later = subscriptionAnswer(current);
+      replies['GET /v1/subscription'] = later;
       replies['POST /v1/subscription/seats'] = {
         ...later,
         body: { ...(later.body as object), renewalSeats: 10 },
@@ -953,6 +954,24 @@ describe('licence: trial, development key, purchase and renewal through the bill
         'seats_in_use',
       );
       expect(calls).to.deep.equal([]);
+    });
+
+    it('refuses fewer seats on a cancelled subscription, and still sells more', async () => {
+      const current = signed();
+      await installed(current);
+      const read = subscriptionAnswer(current);
+      replies['GET /v1/subscription'] = {
+        ...read,
+        body: { ...(read.body as object), cancelAtPeriodEnd: true },
+      };
+      replies['POST /v1/subscription/seats'] = subscriptionAnswer(current, 30);
+      const fewer = await route('subscription/seats', { seats: 10 });
+      expect(fewer.status).to.equal(409);
+      expect(fewer.json.reasonCode).to.equal('subscription_cancelled');
+      expect(calls.map((c) => c.method)).to.deep.equal(['GET']);
+      expect(
+        (await route('subscription/seats', { seats: 30 })).status,
+      ).to.equal(200);
     });
 
     it('keeps the seats paid for, to take a decrease back, with more people here than seats', async () => {

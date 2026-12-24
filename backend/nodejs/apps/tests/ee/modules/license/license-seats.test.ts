@@ -296,6 +296,19 @@ describe('licence seat limit', () => {
       ).to.deep.include({ overSince: NOW.toISOString(), daysLeft: 1 });
     });
 
+    it('a warning stored without its seats takes the seats now, so buying more settles it', async () => {
+      await store.write(SEAT_LIMIT_KEY, {
+        overSince: at(-20 * DAY_MS).toISOString(),
+      });
+      await install(10);
+      await checkSeats(store, people(11), NOW);
+      await install(12);
+      expect(await checkSeats(store, people(11), NOW)).to.deep.include({
+        over: 0,
+        daysLeft: null,
+      });
+    });
+
     it('back within after the paid features stopped: the connectors are told at once', async () => {
       await store.write(UPGRADE_KEY, {
         upgradedAt: at(-DAY_MS).toISOString(),
@@ -594,7 +607,7 @@ describe('licence seat limit', () => {
       );
     });
 
-    it('addManyUsers names those refused even when the invitation mails fail', async () => {
+    it('addManyUsers says how many were refused even when the invitation mails fail, without their addresses (it is logged)', async () => {
       await seatsFull(15);
       const next = sinon.stub();
       sinon.stub(getOrgRepository(), 'getLive').resolves(null);
@@ -609,7 +622,7 @@ describe('licence seat limit', () => {
         next,
       );
       expect((next.firstCall.args[0] as Error).message).to.match(
-        /invitations.* Not added: new1@example\.com\. Your license covers 2 users\./,
+        /^[^@]*invitations[^@]* Not added for lack of seats: 1\. Your license covers 2 users\.[^@]*$/,
       );
     });
 

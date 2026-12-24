@@ -55,6 +55,7 @@ export const ALREADY_LICENSED = 'already_licensed';
 export const EMAIL_NOT_VERIFIED = 'email_not_verified';
 export const SEATS_IN_USE = 'seats_in_use';
 export const NO_SUBSCRIPTION = 'no_subscription';
+export const SUBSCRIPTION_CANCELLED = 'subscription_cancelled';
 export const LICENSE_REVOKED = 'license_revoked';
 
 /** The statuses the billing service refuses with that mean something to the admin; anything else is its failure. */
@@ -752,7 +753,8 @@ async function heldToken(store: LicenseStore): Promise<string> {
 
 /**
  * Changes the seats; a lower count is refused below the people already holding one. More seats are charged now; fewer
- * start at the next renewal (`renewalSeats`). Answers with the newest key to install.
+ * start at the next renewal (`renewalSeats`), so a cancelled subscription, which has none, refuses them. Answers with
+ * the newest key to install.
  */
 export async function changeSeats(
   store: LicenseStore,
@@ -764,6 +766,11 @@ export async function changeSeats(
   // Keeping or adding seats is always let through: over their seats, that is how an admin takes a decrease back.
   if (count < Number(key.license.seats)) {
     await refuseBelowPeople(count, peopleHoldingSeats);
+    if ((await fetchSubscription(store))?.view.cancelAtPeriodEnd)
+      throw new ConflictError(
+        'This subscription is cancelled, so there is no renewal for a lower number to start at.',
+        { reasonCode: SUBSCRIPTION_CANCELLED },
+      );
   }
   return subscriptionOf(
     await call('POST', '/v1/subscription/seats', {
