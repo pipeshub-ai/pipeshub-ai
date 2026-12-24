@@ -1421,7 +1421,8 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             gone, site = await self._graph_probe(lambda s=site_id: self.client.sites.by_site_id(s).get())
             if gone:
                 self.logger.debug(f"🗑️ Site {site_id} is gone at the source; removing it")
-                await self.data_entities_processor.on_record_group_deleted(site_id, self.connector_id)
+                if not await self._delete_stored_group(site_id):
+                    keep.add(site_id)  # remembered, so the next run asks Graph and deletes again
                 continue
             keep.add(site_id)
             if site is not None and getattr(site, 'id', None) == site_id:
@@ -1609,6 +1610,24 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         except Exception as e:
             return getattr(e, 'response_status_code', None) == GRAPH_NOT_FOUND, None
 
+    async def _delete_stored_group(self, external_group_id: str) -> bool:
+        """Delete a site or library with everything below it. True once PipesHub stores nothing of it, also when it
+        never did (a library the filters always left out); False when the delete failed and is owed to the next run."""
+        try:
+            stored = await self.data_entities_processor.get_record_group_by_external_id(
+                self.connector_id, external_group_id
+            )
+            if stored is None:
+                self.logger.debug(f"{external_group_id} is not stored; nothing to delete")
+                return True
+        except Exception as e:
+            # Not an answer that it is absent. The delete looks it up again, and retries or reports its own failure.
+            self.logger.debug(f"Could not look up {external_group_id} before deleting it: {type(e).__name__}")
+        if await self.data_entities_processor.on_record_group_deleted(external_group_id, self.connector_id):
+            return True
+        self.logger.warning(f"⚠️ Could not delete {external_group_id}; it is tried again on the next sync")
+        return False
+
     async def _remove_filtered_out(
         self, tracker: ContainerTracker, excluded_ids: set[str], forget: Callable[[str], Awaitable[None]],
         seen: set[str] | None = None,
@@ -1620,12 +1639,16 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         and forgets one the filters include again, so a later exclusion deletes it again. ``forget`` drops the
         container's delta tokens, so including it again lists it in full instead of reading changes only. With
         ``seen``, the ones listed this run, one the listing left out stays remembered: only an inclusion forgets it.
+        One whose delete failed is not remembered as removed, so the next run deletes it again.
         """
         known = await tracker.known()
         removed = known & excluded_ids if seen is None else known - (seen - excluded_ids)
         for group_id in sorted(excluded_ids - removed):
-            await self.data_entities_processor.on_record_group_deleted(group_id, self.connector_id)
+            deleted = await self._delete_stored_group(group_id)
+            # After a failed delete too: it may have removed some records, which only a full listing brings back.
             await forget(group_id)
+            if not deleted:
+                continue
             self.logger.debug(f"🗑️ Removed {group_id}: the sync filters exclude it")
             removed.add(group_id)
         await tracker.remember(removed)
@@ -1703,7 +1726,8 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         for drive_id in known - listed_drive_ids:
             if await self._graph_says_gone(lambda d=drive_id: self.client.drives.by_drive_id(d).get()):
                 self.logger.debug(f"🗑️ Library {drive_id} of site {site_id} is gone at the source; removing it")
-                await self.data_entities_processor.on_record_group_deleted(drive_id, self.connector_id)
+                if not await self._delete_stored_group(drive_id):
+                    keep.add(drive_id)  # remembered, so the next run asks Graph and deletes again
             else:
                 keep.add(drive_id)
                 if not self._stored_library_filtered_out(stored.get(drive_id)):

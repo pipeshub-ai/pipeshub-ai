@@ -1698,7 +1698,8 @@ class TestProcessSiteDrives:
         _mock_container_sync_point(connector)
         connector._pass_drive_key_filters = MagicMock(return_value=False)
         connector._normalize_document_library_url = MagicMock(return_value="/docs")
-        connector.data_entities_processor.on_record_group_deleted = AsyncMock()
+        connector.data_entities_processor.get_record_group_by_external_id = AsyncMock(return_value=MagicMock())
+        connector.data_entities_processor.on_record_group_deleted = AsyncMock(return_value=True)
 
         results = []
         async for r in connector._process_site_drives("site-1", "internal-1"):
