@@ -105,6 +105,14 @@ describe('sourcesRead: what a durable run read', () => {
         });
       }
 
+      it('a memory beside the entry a worker leaves for what it could not name: its records are listed, the list stays incomplete', () => {
+        const cut = recorded('r', { callId: 'c2', toolRecords: [{ id: 'rec-a', trimmed: true }, { trimmed: true }] });
+        for (const told of [given, found])
+          expect(sourcesReadOfRun([told(label(PRIVATE)), cut], 'r')).to.deep.equal({ recordIds: ['rec-a', PRIVATE].sort(), complete: false });
+        // The entry alone, with nothing else named, is never "read nothing".
+        expect(sourcesReadOfRun([given(label()), recorded('r', { toolRecords: [{ trimmed: true }] })], 'r')).to.deep.equal({ recordIds: [], complete: false });
+      });
+
       it("another run's memories are not its own, and an unreadable list is not known", () => {
         expect(sourcesReadOfRun([{ ...given(label(PRIVATE)), runId: 'other' }], 'r')).to.equal(undefined);
         expect(sourcesReadOfRun([{ ...given(), data: {} }], 'r')).to.deep.equal({ recordIds: [], complete: false });
@@ -138,6 +146,11 @@ describe('sourcesRead: what a durable run read', () => {
       expect(readNothingOf([call, ended()], 'r')).to.equal(undefined);
       // Another run's record says nothing of this one.
       expect(readNothingOf([call, recorded('other', {}), ended(false)], 'r')).to.equal(undefined);
+    });
+
+    it('the entry a worker leaves for what it could not name makes the list incomplete, whatever else is named', () => {
+      const events = [recorded('r', { knownRecordIds: ['rec-a'], toolRecords: [{ trimmed: true }] }), recorded('r', { knownRecordIds: ['rec-b'] })];
+      expect(sourcesReadOfRun(events, 'r')).to.deep.equal({ recordIds: ['rec-a', 'rec-b'], complete: false });
     });
 
     it('says the run read as the agent only when every record was: one read as the person counts for them', () => {
