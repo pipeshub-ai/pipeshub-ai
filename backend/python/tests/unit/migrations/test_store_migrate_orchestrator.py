@@ -189,6 +189,28 @@ def test_the_window_must_end_before_the_cut_overs_freeze_budget() -> None:
                 build()
 
 
+async def test_the_window_defaults_to_the_cut_overs_budget_less_the_margin() -> None:
+    r = Rig()
+    r.stages[0].max_freeze_s = 600.0                     # the cut-over's own default
+    o = Orchestrator(r.store, r.run, r.stages, switch_graph=r.switch_graph, now=lambda: r.clock[0], sleep=r.sleep)
+    assert await o.drive(**ALL) is Outcome.RETIRED
+    assert {row.get("window_until") for row in r.store.rows} - {None} == {1000.0 + 600.0 - FREEZE_MARGIN_S}
+
+
+async def test_a_last_probe_that_ends_past_the_deadline_sends_no_flip_line() -> None:
+    """The act's timeout runs on the loop's clock and the deadline is wall-clock time: a probe it did not cut can still end late."""
+    r = Rig()
+
+    def late() -> None:
+        r.clock[0] = r.run.progress["window_until"] + 1.0
+    r.w.fault("graph", "probe", lambda: None, late)          # the verify's closing probe, then the one right before the line
+    assert await r.orch().drive(**ALL) is Outcome.RETIRED
+    v = r.verbs()
+    lines = [i for i, c in enumerate(v) if c.startswith("docs.flip")]
+    late_probe = [i for i, c in enumerate(v) if c == "graph.probe"][1]
+    assert v[late_probe + 1:late_probe + 3] == ["docs.thaw", "graph.thaw"] and len(lines) == 1 and lines[0] > late_probe
+
+
 async def test_a_verify_that_outlasts_the_window_thaws_and_sends_no_flip() -> None:
     r = Rig()
 
@@ -439,6 +461,7 @@ def test_a_saved_position_comes_back_with_its_flags_and_where_it_stopped() -> No
     {"state": "fenced", "tries": {"fenced>drained": "2"}},
     {"state": "fenced", "tries": [2]},
     {"state": "fenced", "window_until": "soon"},
+    {"state": "following", "entering": {"state": "drained", "docs_flipped": False, "graph_switched": False}},  # not a step from it
 ])
 def test_a_row_no_run_can_be_in_is_reported_with_its_job_and_what_to_do(bad) -> None:
     progress = {"mode": "online", "gen": 3, "docs_epoch": EPOCH, **bad}
