@@ -79,6 +79,7 @@
   },
   "chatStream": {
     "thinkingFallback": "Pensando…",
+    "takingLonger": "Está tardando más de lo habitual. Puedes seguir esperando o detenerlo.",
     "refiningResponse": "Refinando la respuesta…",
     "errorFallback": "Se ha producido un error. Inténtelo de nuevo.",
     "reconnecting": "Reconectando…",
@@ -1335,6 +1336,8 @@
     },
     "loadFailedTitle": "No se pudo cargar este chat",
     "loadFailedDescription": "Comprueba tu conexión e inténtalo de nuevo.",
+    "loadRefusedTitle": "Este chat no está disponible",
+    "loadRefusedDescription": "Puede que se haya eliminado o que no tengas acceso.",
     "toasts": {
       "stopStreamTitle": "Deteniendo…",
       "stopStreamDescription": "La respuesta se detendrá en breve. Se conservará cualquier respuesta parcial.",
