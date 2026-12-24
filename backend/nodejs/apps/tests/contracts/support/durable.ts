@@ -310,7 +310,8 @@ export function withoutPartsLeftOut(durable: AguiFrame[], legacy: AguiFrame[]): 
   const mine = closing(durable)
   const theirs = closing(legacy)
   if (mine === undefined || theirs === undefined || 'parts' in (theirs.snapshot as object)) return durable
-  const { parts: _parts, ...snapshot } = mine.snapshot as Record<string, unknown>
+  const snapshot = { ...(mine.snapshot as Record<string, unknown>) }
+  delete snapshot['parts']
   return durable.map((f) => (f === mine ? { ...f, snapshot } : f))
 }
 
