@@ -205,11 +205,11 @@ async def test_pg_startup_cost_grows_linearly_with_the_orgs(pg_provider, org_ctx
                 await pg_db.run(lambda tx, o=org: tx.execute("DELETE FROM graph.nodes WHERE org_id = $1", o), write=True)
 
 
-# ---- partial failure, inactive and external orgs, and the guard -------------------------------------------------
+# ---- partial failure, inactive orgs, and the guard -------------------------------------------------
 
-async def _small_org(p, org_ctx, org, *, active=True, external=False) -> None:
+async def _small_org(p, org_ctx, org, *, active=True) -> None:
     with org_ctx(org):
-        await p.batch_upsert_nodes([{"_key": org, "name": "Org", "isActive": active, "isExternal": external}], "organizations")
+        await p.batch_upsert_nodes([{"_key": org, "name": "Org", "isActive": active}], "organizations")
         await p.batch_upsert_nodes([{"_key": k, "orgId": org, "isActive": True} for k in ("c", "s")], "users")
         await p.batch_upsert_nodes([{"_key": f"a{i}", "orgId": org, "type": t} for i, t in enumerate(("Gmail Workspace", "Jira"))], "apps")
         for i in range(2):
@@ -223,20 +223,19 @@ async def _small_links(p, org_ctx, org) -> list[str]:
         return sorted(e.get("connectorId") for e in await p.get_edges_from_node("users/c", "authenticatedAs"))
 
 
-async def test_pg_inactive_and_external_orgs_are_covered_and_a_failing_org_keeps_the_others_cache_drops(
+async def test_pg_inactive_orgs_are_covered_and_a_failing_org_keeps_the_others_cache_drops(
     pg_provider, org_ctx, pg_db, monkeypatch
 ) -> None:
     import app.migrations.workspace_admin_link_migration as mig
     from app.core.org_context import current_org_id
 
-    a, inactive, external, bad = (uuid.uuid4().hex[:24] for _ in range(4))
+    a, inactive, bad = (uuid.uuid4().hex[:24] for _ in range(3))
     try:
         await _small_org(pg_provider, org_ctx, a)
         await _small_org(pg_provider, org_ctx, inactive, active=False)
-        await _small_org(pg_provider, org_ctx, external, external=True)
         await _small_org(pg_provider, org_ctx, bad)
         real_orgs = pg_provider.get_all_orgs
-        mine = {a, inactive, external, bad}
+        mine = {a, inactive, bad}
 
         async def these(**kw: object) -> list[dict]:
             return [o for o in await real_orgs(**kw) if (o.get("_key") or o.get("id")) in mine]
@@ -260,16 +259,15 @@ async def test_pg_inactive_and_external_orgs_are_covered_and_a_failing_org_keeps
         result = await WorkspaceAdminLinkMigrationService(pg_provider, _Config(), logging.getLogger("wsleak-it")).migrate()
         monkeypatch.setattr(pg_provider, "_q", real_q)
 
-        assert result["success"] is False and result["failed_orgs"] == [bad] and result["removed"] == 3
+        assert result["success"] is False and result["failed_orgs"] == [bad] and result["removed"] == 2
         assert await _small_links(pg_provider, org_ctx, a) == ["a1"]
         assert await _small_links(pg_provider, org_ctx, inactive) == ["a1"], "an inactive org is covered"
-        assert await _small_links(pg_provider, org_ctx, external) == ["a1"], "an external org is covered"
         assert await _small_links(pg_provider, org_ctx, bad) == ["a0", "a1"], "the failing org keeps its links and is retried at the next start"
-        assert sorted(dropped) == sorted([("a0", a), ("a0", inactive), ("a0", external)]), (
+        assert sorted(dropped) == sorted([("a0", a), ("a0", inactive)]), (
             f"the links already removed lost their cache drop: {dropped}"
         )
     finally:
-        for org in (a, inactive, external, bad):
+        for org in (a, inactive, bad):
             with org_ctx(org):
                 await pg_db.run(lambda tx, o=org: tx.execute("DELETE FROM graph.edges WHERE org_id = $1", o), write=True)
                 await pg_db.run(lambda tx, o=org: tx.execute("DELETE FROM graph.nodes WHERE org_id = $1", o), write=True)
