@@ -13,6 +13,7 @@ import functools
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 from kiota_abstractions.method import Method
 from kiota_abstractions.request_information import RequestInformation
@@ -36,10 +37,14 @@ from test_sharepoint_online_sync_behaviour import (  # noqa: F401  (fixtures)
     page,
     root_item,
     serve_eng_and_ops,
+    serve_group,
     site_page,
     stored_nodes,
 )
 
+from app.connectors.sources.microsoft.common.account_check import (
+    UNCONFIRMED_SYNCS_BEFORE_CLOSE,
+)
 from app.connectors.sources.microsoft.sharepoint_online.connector import (
     PERMISSION_RESCAN_SYNC_POINT_KEY,
     SharePointConnector,
@@ -369,3 +374,48 @@ class TestAReindexJudgesFreshnessItself:
 
         assert seen == [stale]
 
+
+@pytest.mark.timeout(120)  # five full runs each
+class TestAGroupRefusedPastTheGrace:
+    """A group whose membership Microsoft hides (a 403 on its member read, which needs Member.Read.Hidden) is withdrawn
+    once refused past the grace, and its owner is told once. From then on it is settled: it does not keep every later run
+    from confirming the permissions it read. Until the owner has been told it still counts as a part the run could not read."""
+
+    async def test_a_hidden_membership_group_lets_the_run_confirm_once_withdrawn_and_told(
+        self, connector, api, db, checkpoints  # noqa: F811
+    ) -> None:
+        serve_eng_and_ops(api)
+        api.on("GET", "/v1.0/groups/g-old", {"id": "g-old", "displayName": "Old"})  # read again each sync once closed
+        api.on("GET", "/v1.0/groups/g-old/transitiveMembers", graph_error(403, "Authorization_RequestDenied"))
+        confirmed = []
+        for _ in range(UNCONFIRMED_SYNCS_BEFORE_CLOSE + 2):
+            # Past the interval, inside the bound: a run that read every part would confirm.
+            await confirmed_hours_ago(connector, 1.5)
+            before = checkpoints.values_for(PERMISSION_RESCAN_SYNC_POINT_KEY)["at"]
+            with contextlib.suppress(SharePointSyncIncomplete):
+                await connector.run_sync()
+            confirmed.append(checkpoints.values_for(PERMISSION_RESCAN_SYNC_POINT_KEY)["at"] > before)
+
+        n = UNCONFIRMED_SYNCS_BEFORE_CLOSE
+        # Within the grace, and on the run that closes it while its notice is still owed, the run confirms nothing.
+        assert confirmed[:n] == [False] * n
+        # Withdrawn and told: the next runs confirm, and the group stays withdrawn.
+        assert confirmed[n:] == [True, True]
+        closes = [m for m in connector._notification_service.sent if "groups Microsoft would not list" in m["title"]]
+        assert len(closes) == 1, "the owner is told once"
+        assert db.user_groups["g-old"] == []
+
+    async def test_any_other_unread_group_keeps_the_run_from_confirming(
+        self, connector, api, db, checkpoints  # noqa: F811
+    ) -> None:
+        serve_eng_and_ops(api)
+        def reset(request: object) -> object:
+            raise httpx.ConnectError("reset")  # never reached Microsoft: kept and not counted, so never settled
+
+        api.on("GET", "/v1.0/groups/g-old/transitiveMembers", reset)
+        for _ in range(UNCONFIRMED_SYNCS_BEFORE_CLOSE + 2):
+            await confirmed_hours_ago(connector, 1.5)
+            before = checkpoints.values_for(PERMISSION_RESCAN_SYNC_POINT_KEY)["at"]
+            with contextlib.suppress(SharePointSyncIncomplete):
+                await connector.run_sync()
+            assert checkpoints.values_for(PERMISSION_RESCAN_SYNC_POINT_KEY)["at"] == before

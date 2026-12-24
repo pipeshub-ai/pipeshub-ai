@@ -799,9 +799,16 @@ class SharePointPermissionsMixin:
                 if getattr(e, 'response_status_code', None) == HTTPStatus.NOT_FOUND:
                     self._group_grace.read(group_id)  # deleted: the group-change delta removes it
                     continue
-                self._health.skipped(f"members of Entra group {group_id}", e)
-                await self._group_grace.refused(group_id, e)
+                if not self._closed_and_told(group_id, await self._group_grace.refused(group_id, e)):
+                    self._health.skipped(f"members of Entra group {group_id}", e)
         await self._write_groups_then_mark_read(refreshed, [g.source_user_group_id for g, _ in refreshed])
+
+    def _closed_and_told(self, group_id: str, refused: bool) -> bool:
+        """A group refused past the grace whose members were withdrawn and whose owner has been told (its close notice
+        went out in an earlier sync) is settled for the run's health: its state is known, it is read again each sync,
+        and it does not keep the run from confirming what it read. Until its owner is told it counts as a part the run
+        could not read, as does any other failed read."""
+        return refused and group_id not in self._group_grace.pending
 
     async def _write_groups_then_mark_read(self, groups: list[tuple[AppUserGroup, list[AppUser]]], read: list[str]) -> None:
         """Write groups, then clear the count of those whose members were read. Cleared first, a write that fails
@@ -895,7 +902,8 @@ class SharePointPermissionsMixin:
             users = await self._fetch_graph_group_members(group_id, is_owner=is_owner)
         except Exception as e:
             if await self._group_grace.refused(key, e):
-                self._health.skipped(f"members of Entra group {key}", e)
+                if not self._closed_and_told(key, True):
+                    self._health.skipped(f"members of Entra group {key}", e)
                 return []
             raise
         self._group_grace.read(key)
@@ -1063,8 +1071,9 @@ class SharePointPermissionsMixin:
         complete = True
         for group, result in zip(groups, results):
             if isinstance(result, Exception):
-                self._health.skipped(f"members of Entra group {getattr(group, 'display_name', group.id)}", result)
                 refused = await self._group_grace.refused(group.id, result)
+                if not self._closed_and_told(group.id, refused):
+                    self._health.skipped(f"members of Entra group {getattr(group, 'display_name', group.id)}", result)
                 # Past the grace, or past the freshness bound, its stored members lose what it grants until read again.
                 if refused or getattr(self, '_permissions_stale', False):
                     group_with_members.append((self._app_user_group(group), []))  # read again by _reread_closed_groups
@@ -1132,8 +1141,9 @@ class SharePointPermissionsMixin:
                     refreshed.append(await self._group_with_members(group))
                     read.append(group.id)
                 except Exception as e:
-                    self._health.skipped(f"members of Entra group {getattr(group, 'display_name', group.id)}", e)
                     refused = await self._group_grace.refused(group.id, e)
+                    if not self._closed_and_told(group.id, refused):
+                        self._health.skipped(f"members of Entra group {getattr(group, 'display_name', group.id)}", e)
                     # Past the grace the page moves on: a group refused for good (hidden membership) would
                     # otherwise hold every later change. _reread_closed_groups reads it again each sync.
                     # Past the freshness bound its stored members lose what it grants until read again.

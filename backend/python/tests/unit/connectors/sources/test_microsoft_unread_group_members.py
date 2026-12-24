@@ -24,6 +24,9 @@ from app.connectors.sources.microsoft.outlook.connector import OutlookConnector
 from app.connectors.sources.microsoft.sharepoint_online.connector import (
     SharePointConnector,
 )
+from app.connectors.sources.microsoft.sharepoint_online.sync_health import (
+    SyncHealth,
+)
 from app.services.notification.types import NotificationOutcome
 from tests.unit.connectors.sources.microsoft.source_accounts_stub import (
     stub_source_accounts,
@@ -547,3 +550,123 @@ async def test_sharepoint_a_failed_write_of_re_read_closed_groups_still_syncs_th
     w.c._sync_site_groups.assert_awaited_once_with([])
     assert not w.c._health.complete and "re-read closed Entra groups" in w.c._health.summary()
     assert json.loads(w.c.user_sync_point.data[GROUP_CHECK_KEY]["streaks"]).get("g1", 0) >= N, "still counted"
+
+
+# The SharePoint freshness bound and the grace together (both group-sync sites) ------------------------------------------
+
+ANN = [{"id": "u-ann", "email": "ann@x.com", "name": "Ann"}]
+
+
+class _Bounded(SharePoint):
+    """``full``: the initial full sync, else the delta sync; ``stale``: past the freshness bound."""
+
+    def __init__(self, *, full: bool, stale: bool) -> None:
+        super().__init__()
+        self.full = full
+        self.c._permissions_stale = stale
+        self.c._health = SyncHealth()
+        self.results: list[bool] = []
+
+    async def sync(self) -> None:
+        g = self.c._group_grace
+        await g.load()
+        try:
+            if self.full:
+                self.results.append(await self.c._perform_initial_full_sync())
+            else:
+                self.results.append(await self.c._perform_delta_sync("https://graph/delta", "k"))
+            await self.c._reread_closed_groups()
+        finally:
+            await g.finish()
+
+
+UNREAD = {
+    "5xx": lambda: _odata(503),
+    "429": lambda: _odata(429),
+    "network": lambda: ConnectionError("reset"),
+    "timeout": lambda: TimeoutError("read timeout"),
+    "empty-body": lambda: EmptyGraphAnswer("none"),
+}
+SITES = pytest.mark.parametrize("full", [True, False], ids=["full", "delta"])
+
+
+@pytest.mark.asyncio
+@SITES
+@pytest.mark.parametrize("kind", list(UNREAD))
+async def test_past_the_bound_any_unread_group_loses_its_members_until_read_again(full: bool, kind: str) -> None:
+    w = _Bounded(full=full, stale=False)
+    await w.sync()
+    w.c._permissions_stale = True
+    w.answer = UNREAD[kind]()
+    await w.sync()
+    assert _written(w.proc, "g1")[-1] == [], "past the freshness bound an unread group is withdrawn"
+    assert w.results[-1] is False, "withdrawn for staleness, still incomplete: the next run reads it again"
+    w.answer = ANN
+    await w.sync()
+    assert _written(w.proc, "g1")[-1] == ["ann@x.com"], "the first good read writes the members back"
+    assert w.results[-1] is True
+
+
+@pytest.mark.asyncio
+@SITES
+@pytest.mark.parametrize("kind", list(UNREAD))
+async def test_inside_the_bound_one_failure_keeps_the_members_and_leaves_the_group_sync_incomplete(full: bool, kind: str) -> None:
+    w = _Bounded(full=full, stale=False)
+    await w.sync()
+    w.answer = UNREAD[kind]()
+    await w.sync()
+    assert _written(w.proc, "g1") == [["ann@x.com"]], "nothing withdrawn on one failure inside the bound"
+    assert w.results == [True, False]
+
+
+@pytest.mark.asyncio
+@SITES
+@pytest.mark.parametrize("stale", [False, True], ids=["fresh", "stale"])
+async def test_a_refusal_past_the_grace_withdraws_and_the_group_sync_stays_complete(full: bool, stale: bool) -> None:
+    w = _Bounded(full=full, stale=False)
+    await w.sync()
+    w.answer = _odata(403)
+    w.c._permissions_stale = stale
+    for _ in range(N - 1):
+        await w.sync()
+    if stale:
+        assert all(m == [] for m in _written(w.proc, "g1")[1:]), "past the bound, withdrawn from the first refusal"
+    else:
+        assert _written(w.proc, "g1") == [["ann@x.com"]], "kept within the grace"
+    assert w.results[1:] == [False] * (N - 1)
+    await w.sync()
+    assert _written(w.proc, "g1")[-1] == []
+    assert w.results[-1] is True, "refused past the grace: complete, the change page moves on"
+    w.c.notify_and_wait.assert_awaited_once()
+    await w.sync()  # read again by _reread_closed_groups, still refused: stays closed, no second notice
+    assert _written(w.proc, "g1")[-1] == []
+    w.c.notify_and_wait.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@SITES
+async def test_a_group_closed_and_told_is_settled_for_the_runs_health(full: bool) -> None:
+    """A group refused past the grace counts as a part the run could not read until its owner has been told; from the
+    next sync on it is settled, so it does not keep the run from confirming."""
+    w = _Bounded(full=full, stale=False)
+    w.answer = _odata(403)
+    healthy = []
+    for _ in range(N + 2):
+        w.c._health = SyncHealth()
+        await w.sync()
+        healthy.append(w.c._health.complete)
+    assert healthy == [False] * N + [True, True]
+    w.c.notify_and_wait.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_closed_group_whose_notice_is_not_delivered_keeps_the_run_incomplete() -> None:
+    w = _Bounded(full=False, stale=False)
+    w.c.notify_and_wait = AsyncMock(return_value=NotificationOutcome.FAILED)
+    w.answer = _odata(403)
+    for _ in range(N + 2):
+        w.c._health = SyncHealth()
+        await w.sync()
+        assert w.c._health.complete is False, "the owner has not been told: not settled"
+    assert _written(w.proc, "g1")[-1] == []
+
