@@ -901,7 +901,9 @@ class PostgreSQLConnector(BaseConnector):
 
                 listed.update(table_fqn(schema.name, n) for n in table_names)
                 tables = await self._load_tables(schema.name, table_names, snapshot)
-                synced |= await self._sync_tables(schema.name, tables)
+                schema_synced = await self._sync_tables(schema.name, tables)
+                synced |= schema_synced
+                self.logger.info(f"Synced {len(schema_synced)} tables in {schema.name}")
                 await self._remove_dropped_columns(schema.name, tables)
 
             self.sync_stats.tables_new += len(synced)
@@ -1393,7 +1395,7 @@ class PostgreSQLConnector(BaseConnector):
                 log_skipped_part(self.logger, e, f"Error renaming {len(moves)} table(s): {e}")
                 return unmoved | {renamed[old_fqn] for old_fqn in moves}
         for old_fqn in sorted(moves):
-            self.logger.info(f"Table {old_fqn} is now {renamed[old_fqn]}; kept its record")
+            self.logger.debug(f"Table {old_fqn} is now {renamed[old_fqn]}; kept its record")
         return unmoved
 
     @staticmethod
@@ -1573,7 +1575,7 @@ class PostgreSQLConnector(BaseConnector):
             await self.data_entities_processor.on_new_records(batch)
             synced.update(_table_ids(batch))
 
-        self.logger.info(f"Synced {len(synced)} tables in {schema_name}")
+        self.logger.debug(f"Synced {len(synced)} tables in {schema_name}")
         return synced
 
     async def _sync_updated_tables(
@@ -1587,7 +1589,7 @@ class PostgreSQLConnector(BaseConnector):
         if not tables:
             return synced
 
-        self.logger.info(f"Processing {len(tables)} updated tables in {schema_name}")
+        self.logger.debug(f"Processing {len(tables)} updated tables in {schema_name}")
 
         for table in tables:
             fqn = table_fqn(schema_name, table.name)
@@ -1614,7 +1616,7 @@ class PostgreSQLConnector(BaseConnector):
                 self.sync_stats.errors += 1
                 log_skipped_part(self.logger, e, f"Error syncing updated table {fqn}: {e}")
 
-        self.logger.info(f"Completed syncing {len(synced)} of {len(tables)} updated tables in {schema_name}")
+        self.logger.debug(f"Completed syncing {len(synced)} of {len(tables)} updated tables in {schema_name}")
         return synced
 
     async def stream_record(
@@ -1639,7 +1641,7 @@ class PostgreSQLConnector(BaseConnector):
                 detail = TableDetail.model_validate(table_info_response.data)
                 columns: list[ColumnInfo] = detail.columns
                 primary_keys = list(detail.primary_keys or [])
-                self.logger.info(f"✅ Retrieved {len(columns)} columns for {schema}.{table}")
+                self.logger.debug(f"✅ Retrieved {len(columns)} columns for {schema}.{table}")
 
                 # These queries only fail on a driver error — a table with no
                 # constraints succeeds with an empty list — so degrading here
@@ -1914,10 +1916,10 @@ class PostgreSQLConnector(BaseConnector):
         """
         try:
             if not records:
-                self.logger.info("No records to reindex")
+                self.logger.debug("No records to reindex")
                 return
 
-            self.logger.info(f"Starting reindex for {len(records)} PostgreSQL records")
+            self.logger.debug(f"Starting reindex for {len(records)} PostgreSQL records")
 
             if not self.data_source:
                 self.logger.error("Data source not initialized. Call init() first.")
@@ -1926,7 +1928,7 @@ class PostgreSQLConnector(BaseConnector):
             # For PostgreSQL, we just reindex all records
             # since we don't have efficient change detection
             await self.data_entities_processor.reindex_existing_records(records)
-            self.logger.info(f"Published reindex events for {len(records)} records")
+            self.logger.debug(f"Published reindex events for {len(records)} records")
 
         except Exception as e:
             self.logger.error(f"Error during PostgreSQL reindex: {e}", exc_info=True)
@@ -2337,7 +2339,7 @@ class PostgreSQLConnector(BaseConnector):
         if not table_fqns:
             return handled
 
-        self.logger.info(f"Handling {len(table_fqns)} deleted tables")
+        self.logger.debug(f"Handling {len(table_fqns)} deleted tables")
 
         record_ids: dict[str, str] = {}
         for fqn in table_fqns:
@@ -2428,7 +2430,7 @@ class PostgreSQLConnector(BaseConnector):
         if not stale:
             return undeleted
 
-        self.logger.info(f"Removing {len(stale)} tables that are no longer synced")
+        self.logger.debug(f"Removing {len(stale)} tables that are no longer synced")
         for chunk in self._removal_batches(stale):
             try:
                 await self._remove_records([record.id for record in chunk])
@@ -2498,7 +2500,7 @@ class PostgreSQLConnector(BaseConnector):
                 if deleted:
                     await self.data_entities_processor.on_sql_record_groups_deleted(deleted, self.connector_id)
             if stale:
-                self.logger.info(f"Removed {len(stale)} schema groups that are no longer synced")
+                self.logger.debug(f"Removed {len(stale)} schema groups that are no longer synced")
         except Exception as e:
             self.sync_stats.errors += 1
             self.logger.warning(f"Failed to remove stale schema groups: {e}")

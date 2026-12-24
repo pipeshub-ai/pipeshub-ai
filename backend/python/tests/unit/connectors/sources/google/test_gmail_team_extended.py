@@ -1150,7 +1150,7 @@ class TestUnreadableDriveLink:
     ) -> None:
         self._drive_answering(mock_gc, error=_drive_http_error(status, reason))
         connector._get_existing_record = AsyncMock(return_value=None)
-        with caplog.at_level(logging.INFO):
+        with caplog.at_level(logging.DEBUG):
             result = await connector._process_gmail_attachment(
                 "user@ex.com", "msg-1", dict(_DRIVE_LINK), [], "user@ex.com:OTHERS")
         assert result is None

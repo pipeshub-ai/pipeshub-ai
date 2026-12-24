@@ -2457,7 +2457,7 @@ async def erase_org(
 
     Node calls it when the org is deleted and from the org's erasure job once every session's erasure completed, again while
     `remaining` and after a crash: artifacts, then chat attachments (sent or not), then skill candidates,
-    then agent versions.
+    then agent versions, then memory's chat nodes.
     """
     org_id = bound_org_id()
     if not org_id:
@@ -2472,9 +2472,9 @@ async def erase_org(
             page=payload.pageLimit,
         )
         logger.info(
-            "org.erased_page artifacts=%d attachments=%d blobs=%d skillCandidates=%d agentVersions=%d remaining=%s",
+            "org.erased_page artifacts=%d attachments=%d blobs=%d skillCandidates=%d agentVersions=%d chatNodes=%d remaining=%s",
             report.artifacts, report.attachments, report.blobs, report.skill_candidates, report.agent_versions,
-            report.remaining,
+            report.chat_nodes, report.remaining,
         )
         return {
             "attachments": report.attachments,
