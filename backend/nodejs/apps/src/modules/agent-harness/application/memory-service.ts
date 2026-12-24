@@ -473,29 +473,26 @@ export class MemoryService {
   }
 
   /**
-   * A run's model looking a memory up (ADR-MEM-03 D3, `recall_memories`): the memories its pin would allow that
-   * `query` matches, best first, at most `MAX_SEARCHED_MEMORIES`. The same gates as recall, read live: the org's
-   * policy and the person's switch now, no personal memory in a shared conversation, and each label passing for the
-   * run's person with a short-lived credential of theirs (a person who can no longer read a source no longer finds
-   * what was learned from it). A run with no memory pin finds nothing.
+   * What `run` can look up now, of what `pick` takes from it: the one rule for a search and for a correction. The same
+   * gates as recall, read live. `allowed`: before `pick` and the label check. Null: the run may look nothing up.
    */
-  async searchForRun(
+  private async lookUp(
     orgId: string,
-    runId: string,
-    query: string,
-  ): Promise<RecalledMemory[]> {
-    const started = performance.now();
-    const subject = await this.runs.readClaimSubject(orgId, runId);
-    if (subject === null) throw new HarnessNotFoundError();
-    const pin = pinnedMemory(subject.pinned);
-    if (pin === null) return [];
+    run: HarnessRun,
+    pin: MemoryPin | null,
+    pick: (allowed: MemoryEntry[]) => MemoryEntry[],
+  ): Promise<{
+    allowed: number;
+    matched: number;
+    found: MemoryEntry[];
+  } | null> {
+    if (pin === null) return null;
     // Admitted while memory could not be checked: unavailable for the whole run, whatever the policy reads now.
     if (pin.unavailable === true)
       throw new MemoryCheckUnavailableError('admission');
     const policy = await this.policy(orgId);
-    if (policy.mode === 'off') return [];
-    const run = subject.run;
-    if (await this.personOff(orgId, run.actorId)) return [];
+    if (policy.mode === 'off') return null;
+    if (await this.personOff(orgId, run.actorId)) return null;
     if (this.actors === undefined) {
       throw new HarnessUnavailableError('Memory search is not available here');
     }
@@ -510,11 +507,11 @@ export class MemoryService {
       owner,
       policy,
     ).filter((entry) => !(shared && entry.scope === 'user'));
-    const matched = searchOrder(allowed, query).slice(0, MAX_SEARCH_CANDIDATES);
+    const matched = pick(allowed);
     let found: MemoryEntry[] = [];
     if (matched.length > 0) {
       const actor = await this.actors.authorize(orgId, run.actorId);
-      if ('refused' in actor) return [];
+      if ('refused' in actor) return null;
       const passed = await this.passingOrFail(
         {
           orgId,
@@ -524,18 +521,43 @@ export class MemoryService {
         matched,
         run.sessionId,
       );
-      found = matched
-        .filter((entry) => passed.has(entry.memoryId))
-        .slice(0, MAX_SEARCHED_MEMORIES);
+      found = matched.filter((entry) => passed.has(entry.memoryId));
     }
+    return { allowed: allowed.length, matched: matched.length, found };
+  }
+
+  /**
+   * A run's model looking a memory up (ADR-MEM-03 D3, `recall_memories`): the memories its pin would allow that
+   * `query` matches, best first, at most `MAX_SEARCHED_MEMORIES`. The same gates as recall, read live: the org's
+   * policy and the person's switch now, no personal memory in a shared conversation, and each label passing for the
+   * run's person with a short-lived credential of theirs (a person who can no longer read a source no longer finds
+   * what was learned from it). A run with no memory pin finds nothing.
+   */
+  async searchForRun(
+    orgId: string,
+    runId: string,
+    query: string,
+  ): Promise<RecalledMemory[]> {
+    const started = performance.now();
+    const subject = await this.runs.readClaimSubject(orgId, runId);
+    if (subject === null) throw new HarnessNotFoundError();
+    const run = subject.run;
+    const looked = await this.lookUp(
+      orgId,
+      run,
+      pinnedMemory(subject.pinned),
+      (allowed) => searchOrder(allowed, query).slice(0, MAX_SEARCH_CANDIDATES),
+    );
+    if (looked === null) return [];
+    const found = looked.found.slice(0, MAX_SEARCHED_MEMORIES);
     this.logger.info(
       'memory.search_served',
       harnessLogMeta('memory.search_served', {
         orgId,
         sessionId: run.sessionId,
         runId,
-        candidates: allowed.length,
-        matched: matched.length,
+        candidates: looked.allowed,
+        matched: looked.matched,
         served: found.length,
         ms: elapsedMs(started),
       }),
@@ -845,24 +867,35 @@ export class MemoryService {
         'MEMORY_REPLACE_UNKNOWN',
         'A correction replaces a memory this run was given or can look up, in the same scope',
       );
-    if (entry === null || entry.scope !== scope || !ownedLike(entry, run)) {
-      throw unknown();
-    }
-    if (entry.runId === turnRunId && entry.status === 'pending') {
+    if (
+      entry !== null &&
+      entry.scope === scope &&
+      ownedLike(entry, run) &&
+      entry.runId === turnRunId &&
+      entry.status === 'pending'
+    ) {
       await this.store.delete(run.orgId, entry.memoryId);
       // The withdrawn proposal may itself have corrected a memory the run was given; the new one inherits that, or the
       // old memory would stay recallable beside the latest correction.
       return entry.replaces ?? null;
     }
-    // One with sources is never in the pin: the run learns its id by looking it up.
-    const lookedUp =
-      isCurrent(entry) &&
-      entry.label?.complete === true &&
-      !learnedFromNothing(entry);
-    if (
-      entry.status !== 'accepted' ||
-      !(lookedUp || (pin?.recalled.includes(replaces) ?? false))
-    ) {
+    if (pin?.recalled.includes(replaces) === true) {
+      if (
+        entry?.status !== 'accepted' ||
+        entry.scope !== scope ||
+        !ownedLike(entry, run)
+      ) {
+        throw unknown();
+      }
+      return replaces;
+    }
+    // Where runs cannot search, only the pin gives a run a memory's id.
+    if (!this.searchable) throw unknown();
+    // Every memory of the scope is checked, not the named one alone: whether the check can run never depends on the id.
+    const looked = await this.lookUp(run.orgId, run, pin, (allowed) =>
+      allowed.filter((candidate) => candidate.scope === scope),
+    );
+    if (looked?.found.some((found) => found.memoryId === replaces) !== true) {
       throw unknown();
     }
     return replaces;

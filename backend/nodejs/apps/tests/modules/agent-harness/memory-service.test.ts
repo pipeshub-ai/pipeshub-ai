@@ -698,7 +698,23 @@ describe('P7.3 memory service (SV)', () => {
       expect((await store.get(ORG, ownFix.memoryId))?.replaces).to.equal(null);
     });
 
+    /** As a deployment whose runs can look a memory up. */
+    const looking = (): void => {
+      service = new MemoryService({
+        store,
+        settings,
+        access: new SharedCitationService(records, logger),
+        runs: { readClaimSubject: async () => subject, readEnding: async () => null },
+        journal: { runEvents: async () => [], unnamedReads: async () => false },
+        actors: { authorize: async (_org, actorId) => ({ authorization: `Bearer ${actorId}` }) },
+        logger,
+        now: () => 5_000,
+      });
+    };
+
     it('a memory with sources is corrected from a look-up: it is in no pin', async () => {
+      looking();
+      records.grant('Bearer alice', 'r1');
       const learned = await seed({ ownerId: 'alice', content: 'Our fiscal year starts in April.', label: labelOf('r1') });
       const others = await seed({ ownerId: 'bob', label: labelOf('r1') });
       const waiting = await seed({ ownerId: 'alice', status: 'proposed', label: labelOf('r1') });
@@ -712,6 +728,73 @@ describe('P7.3 memory service (SV)', () => {
       expect(await refusal(service.propose(ORG, RUN.runId, { content: 'It starts in May.', kind: 'fact', scope: 'user', replaces: learned.memoryId }))).to.equal(
         'MEMORY_REPLACE_UNKNOWN',
       );
+    });
+
+    describe('names only a memory the run can look up', () => {
+      const FACT = 'Our fiscal year starts in April.';
+      const agent = { scope: 'agent' as const, agentKey: 'agent-1', content: FACT };
+      const running = (over: Partial<HarnessRun> = {}): void => {
+        pinning([], ['user', 'session', 'agent']);
+        subject = { ...subject!, run: { ...RUN, agentKey: 'agent-1', ...over } as HarnessRun };
+      };
+      const answer = async (replaces: string, scope: string): Promise<string> => {
+        try {
+          const made = await correct(replaces, scope);
+          const kept = (await store.get(ORG, made.memoryId))?.replaces;
+          await store.delete(ORG, made.memoryId);
+          return kept === replaces ? 'replaced' : 'kept beside it';
+        } catch (error) {
+          if (error instanceof HarnessMemoryRefusedError) return error.code;
+          return error instanceof HarnessUnavailableError ? 'unavailable' : String(error);
+        }
+      };
+      const found = async (): Promise<string[]> =>
+        (await service.searchForRun(ORG, RUN.runId, 'fiscal year')).map((m) => m.memoryId);
+
+      beforeEach(() => {
+        looking();
+        records.grant('Bearer alice', 'r1');
+        running();
+      });
+
+      const refused: Array<[string, Partial<MemoryEntry>, (() => void)?]> = [
+        ['another person\'s for the agent, from a record this person can\'t open', { ...agent, ownerId: 'bob', label: labelOf('r2') }],
+        ['another person\'s for the agent, that may rest on a read it doesn\'t name', { ...agent, ownerId: 'bob', label: labelOf('r1'), unnamedReads: true }],
+        ['another person\'s for the agent, that doesn\'t say whether it does', { ...agent, ownerId: 'bob', label: labelOf('r1'), unnamedReads: undefined }],
+        ['their own, from a record they can\'t open any more', { ownerId: 'alice', content: FACT, label: labelOf('r2') }],
+        ['their own, from a shared conversation', { ownerId: 'alice', content: FACT, label: labelOf('r1') }, () => running({ sessionRole: 'owner' })],
+        ['the agent\'s, where the policy keeps none for agents now', { ...agent, ownerId: 'bob', label: labelOf('r1') }, () => void (policy = { mode: 'user', review: 'auto' })],
+      ];
+      for (const [what, entry, given] of refused) {
+        it(`refused as one that isn't there: ${what}`, async () => {
+          const old = await seed(entry);
+          given?.();
+          expect(await found()).to.deep.equal([]);
+          expect(await answer(old.memoryId, old.scope)).to.equal('MEMORY_REPLACE_UNKNOWN');
+          expect(await answer('mem_missing', old.scope)).to.equal('MEMORY_REPLACE_UNKNOWN');
+          expect(await store.get(ORG, old.memoryId)).to.deep.equal(old);
+        });
+      }
+
+      it('replaced: every one the search does find', async () => {
+        const known = [
+          await seed({ ...agent, ownerId: 'bob', label: labelOf('r1') }),
+          await seed({ ...agent, ownerId: 'alice', label: labelOf('r1'), unnamedReads: undefined }),
+          await seed({ ownerId: 'alice', content: FACT, label: labelOf('r1') }),
+          await seed({ ownerId: 'alice', scope: 'session', sessionId: RUN.sessionId, content: FACT, label: labelOf('r1') }),
+        ];
+        expect((await found()).sort()).to.deep.equal(known.map((m) => m.memoryId).sort());
+        for (const old of known) expect(await answer(old.memoryId, old.scope)).to.equal('replaced');
+      });
+
+      it('while access can\'t be checked: one answer, whatever the id', async () => {
+        const open = await seed({ ...agent, ownerId: 'bob', label: labelOf('r1') });
+        const closed = await seed({ ...agent, ownerId: 'bob', label: labelOf('r2') });
+        const doubtful = await seed({ ...agent, ownerId: 'bob', label: labelOf('r1'), unnamedReads: true });
+        records.failWith = 'unavailable';
+        for (const id of [open.memoryId, closed.memoryId, doubtful.memoryId, 'mem_missing'])
+          expect(await answer(id, 'agent'), id).to.equal('unavailable');
+      });
     });
 
     it('a fact kept with sources and said again takes the older one\'s place, and is given once it has none', async () => {
