@@ -476,7 +476,9 @@ def _merge_args(payload: dict[str, Any]) -> tuple[str, str | None]:
     meta = top.get("metadata")
     if dotted and meta is not None:
         raise PgVectorError("a payload update names metadata both whole and by key")
-    if any(k in (meta if isinstance(meta, dict) else dotted) for k in PROMOTED_METADATA):
+    if meta is not None and not isinstance(meta, dict):
+        raise PgVectorError("a payload update's metadata is an object")
+    if any(k in (meta or dotted) for k in PROMOTED_METADATA):
         raise PgVectorError("a payload update may not change orgId, virtualRecordId, blockId, the entity keys or the memory partition, owner, item and status")
     rest = {k: v for k, v in top.items() if k not in GROUP_KEYS and k != "page_content"}
     if dotted:
@@ -499,6 +501,8 @@ async def merge_payload(tx: Tx, org: str, collection_id: int, payload: dict[str,
     if not replace and split_metadata_keys(payload)[1]:
         set_payload = ("jsonb_set(pt.payload || ($3::jsonb - 'metadata'), '{metadata}', "
                        "coalesce(pt.payload->'metadata', '{}'::jsonb) || ($3::jsonb->'metadata'))")
+    if replace or "metadata" in split_metadata_keys(payload)[0]:
+        set_payload = _keeping_promoted(set_payload)
     content = "$4::text" if replace else "coalesce($4::text, pt.page_content)"      # an overwrite drops the text it does not carry, as on Qdrant
     status = await tx.execute(
         f"""/* pipeshub:pgvector.merge_payload */
@@ -508,6 +512,19 @@ async def merge_payload(tx: Tx, org: str, collection_id: int, payload: dict[str,
         *params,
     )
     return int(status.rsplit(" ", 1)[-1])
+
+
+# The stored metadata's promoted keys, or NULL when it has none. Inlined from the constant (never from input).
+_PROMOTED_HELD = ("(SELECT jsonb_object_agg(m.k, m.v) FROM jsonb_each(CASE WHEN jsonb_typeof(pt.payload->'metadata') = 'object' "
+                  "THEN pt.payload->'metadata' END) AS m(k, v) WHERE m.k = ANY(ARRAY[" + ", ".join(f"'{k}'" for k in PROMOTED_METADATA) + "]))")
+
+
+def _keeping_promoted(new_payload: str) -> str:
+    """``new_payload`` with the point's promoted metadata keys put back. A write that replaces the payload or the whole metadata
+    object may not change those keys (``_merge_args``), but could drop them: the columns a filter reads (``said_at`` for a range,
+    the partition, owner, item and status) would then hold a value the payload no longer says."""
+    return (f"CASE WHEN {_PROMOTED_HELD} IS NULL THEN {new_payload} "
+            f"ELSE jsonb_set({new_payload}, '{{metadata}}', coalesce(({new_payload})->'metadata', '{{}}'::jsonb) || {_PROMOTED_HELD}) END")
 
 
 async def group_keys_of_ids(tx: Tx, org: str, collection_id: int, ids: list[uuid.UUID]) -> list[str]:
