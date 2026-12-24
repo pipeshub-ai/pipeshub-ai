@@ -8206,6 +8206,16 @@
    "unmatchedSourceGlobs": [],
    "testFiles": [
     {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/chat-records.boundary.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/chat-records.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/mem04-forget-route-limits.test.ts",
      "level": "unit",
      "markers": []
@@ -15197,6 +15207,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/agent_loop_lib/hooks/middleware/builtin/test_tool_preloading_rendered_pointers.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/agent_loop_lib/hooks/middleware/builtin/test_tool_result_clearing.py",
      "level": "unit",
      "markers": []
@@ -19491,6 +19506,26 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/api/routes/test_record_rows_controls.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/api/routes/test_record_rows_cursor.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/api/routes/test_record_rows_oracle.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/api/routes/test_record_rows_route.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/api/routes/test_records_read.py",
      "level": "unit",
      "markers": []
@@ -19557,6 +19592,11 @@
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_search_people_recent.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/api/routes/test_search_rerank.py",
      "level": "unit",
      "markers": []
     },

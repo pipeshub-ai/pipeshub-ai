@@ -33,6 +33,7 @@ from app.api.routes.knowledge_publications import (
 from app.api.routes.knowledge_search import router as knowledge_search_router
 from app.api.routes.openai_models import router as openai_models_router
 from app.api.routes.record_access import router as record_access_router
+from app.api.routes.record_rows import router as record_rows_router
 from app.api.routes.records import router as records_router
 from app.api.routes.skills import router as skills_router
 from app.api.routes.speech import router as speech_router
@@ -557,6 +558,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     from app.containers.connector import kh_warm_before_serving
 
     await kh_warm_before_serving(graph_provider, logger)
+    # Record rows' reads planned and cached, at start and after a store restart, so a first answer does not run past its
+    # deadline; start-up waits a bounded time for the first run.
+    from app.modules.record_rows.warm import start_rows_warmup
+
+    app.state.rows_warmup_task = await start_rows_warmup(graph_provider, app_container.config_service(), logger)
     # Each answer allocates and drops many short-lived objects; a gen-0 threshold
     # of 10,000 (default 700) makes young collections rarer while generations 1
     # and 2 keep their default ratios.
@@ -598,7 +604,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     # Cancel background warmup tasks if still running.
     for _warmup_attr in (
-        "embedding_warmup_task", "knn_warmup_task", "sandbox_warmup_task",
+        "embedding_warmup_task", "knn_warmup_task", "sandbox_warmup_task", "rows_warmup_task",
         "lexical_reconcile_task", "entity_store_warmup_task", "skills_seed_task",
         "sandbox_alert_task", "orphan_view_sweep_task",
     ):
@@ -832,6 +838,7 @@ app.include_router(search_router, prefix="/api/v1")
 app.include_router(knowledge_search_router, prefix="/api/v1")
 app.include_router(entity_tools_router, prefix="/api/v1")
 app.include_router(records_router, prefix="/api/v1")
+app.include_router(record_rows_router, prefix="/api/v1")
 app.include_router(chatbot_router, prefix="/api/v1")
 app.include_router(speech_router, prefix="/api/v1")
 app.include_router(agent_router, prefix="/api/v1/agent")

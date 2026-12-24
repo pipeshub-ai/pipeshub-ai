@@ -4721,6 +4721,8 @@
           "pruned": "{{count}} eliminadas, ya no están en el sitio",
           "sitemapUrls": "{{count}} encontradas en sitemaps",
           "resumed": "Continuó una sincronización sin terminar",
+          "versionTimesPending": "Fechas de versión: {{count, number}} pendientes",
+          "versionTimesEta": "Fechas de versión: {{count, number}} pendientes, quedan aprox. {{days, number(style: unit; unit: day; unitDisplay: long)}}",
           "lastSyncedWithOutcome": "{{time}} ({{outcome}})"
         }
       },
@@ -7917,6 +7919,10 @@
       "version": "Versión",
       "createdAt": "Creado el",
       "updatedAt": "Actualizado el",
+      "versionDate": "Fecha de versión",
+      "documentDate": "Fecha del documento",
+      "statedByUser": "indicada por un usuario",
+      "statedByApp": "indicada por una aplicación",
       "collection": "Colección",
       "permissions": "Permisos",
       "noPermissions": "Sin permisos asignados",
