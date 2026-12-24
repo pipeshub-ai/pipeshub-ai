@@ -247,7 +247,7 @@ def test_the_model_child_runs_a_table_with_the_threads_it_is_given(monkeypatch: 
     before = torch.get_num_threads()
     try:
         assert child.use_threads(2) == 2 and torch.get_num_threads() == 2
-        monkeypatch.setattr(child.os, "sched_getaffinity", lambda _pid: {0, 1, 2})
+        monkeypatch.setattr(child.os, "sched_getaffinity", lambda _pid: {0, 1, 2}, raising=False)  # macOS has none
         assert child.use_threads(16) == 3  # never more than the CPUs the process may use
     finally:
         torch.set_num_threads(before)
