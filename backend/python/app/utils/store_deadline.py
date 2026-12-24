@@ -2,7 +2,7 @@
 
 A route that answers at a fixed time (record rows answer ``unavailable`` at their deadline) stops waiting there, but a
 statement it started keeps running on the store unless the store itself was told when to stop. Inside ``store_deadline``
-the Neo4j and ArangoDB clients and PostgreSQL's units of work give each statement (each unit, on PostgreSQL) the time left
+the Neo4j and ArangoDB clients and PostgreSQL's units of work give each statement the time left
 as its server-side limit, or their own limit when that is shorter. Outside one nothing changes.
 """
 from __future__ import annotations

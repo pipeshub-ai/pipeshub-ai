@@ -117,3 +117,75 @@ async def test_a_postgres_unit_takes_the_time_left_as_its_limit() -> None:
             async with db.uow(timeout_ms=2_000):
                 pass
     assert seen[0] is None and 6_000 < seen[1] <= 7_000 and seen[2] == 2_000
+
+
+async def test_a_postgres_unit_keeps_its_own_integer_limit_when_the_deadline_is_later() -> None:
+    db = KernelDB.__new__(KernelDB)
+    db.cfg = MagicMock(role="r", timeout_class="c")
+    seen: list[Any] = []
+
+    @contextlib.asynccontextmanager
+    async def opened(_pool: Any, **kw: Any) -> Any:  # noqa: ANN401
+        seen.append(kw["timeout_ms"])
+        yield MagicMock()
+
+    with patch.object(db, "_pool_here", AsyncMock(return_value=object())), patch.object(db, "_open", opened), \
+            org_context.for_org("org-1", job="t"):
+        async with db.uow(timeout_ms=1_001):
+            pass
+        with store_deadline(time.monotonic() + 7):
+            async with db.uow(timeout_ms=1_001):
+                pass
+    assert seen == [1_001, 1_001]
+
+
+class _Con:
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, tuple[object, ...]]] = []
+
+    async def execute(self, sql: str, *args: object) -> str:
+        self.sent.append((sql, args))
+        return "OK"
+
+    async def fetch(self, sql: str, *args: object) -> list:
+        self.sent.append((sql, args))
+        return []
+
+    def is_in_transaction(self) -> bool:
+        return True
+
+
+def _limits(con: _Con) -> list[int]:
+    return [int(args[0]) for sql, args in con.sent if "kernel.deadline" in sql]
+
+
+async def test_a_postgres_statement_after_a_slow_one_gets_the_time_left() -> None:
+    from app.core.db import DbConfig
+    from app.core.db.uow import Tx
+
+    con = _Con()
+    tx = Tx(con, KernelDB(DbConfig(service="query", dsn="postgresql://x@h/db")), klass="read", idempotent=True, request_id="r")  # type: ignore[arg-type]
+    tx.statement_limit_ms = 5_000                       # what the unit began with
+    now = [100.0]
+    with patch("app.utils.store_deadline.time.monotonic", lambda: now[0]), store_deadline(105.0):
+        await tx.fetch("SELECT 1")                      # quick: the unit's limit still holds, no extra round trip
+        now[0] = 104.0                                  # the first statement took four of the five seconds
+        await tx.fetch("SELECT 2")
+        await tx.fetch("SELECT 3")
+        assert _limits(con) == [1_000]
+        async with tx.savepoint("s", discard=True):     # a read-write unit: the block's rollback is sent at once
+            await tx.fetch("SELECT 4")
+        now[0] = 104.5
+        await tx.fetch("SELECT 5")                      # the rollback may have undone a limit set in the block: set again
+    assert _limits(con) == [1_000, 500]
+    assert [sql for sql, _ in con.sent if sql.startswith("SELECT ")] == [f"SELECT {n}" for n in range(1, 6)]
+
+
+async def test_a_postgres_statement_outside_a_deadline_sends_nothing_more() -> None:
+    from app.core.db import DbConfig
+    from app.core.db.uow import Tx
+
+    con = _Con()
+    tx = Tx(con, KernelDB(DbConfig(service="query", dsn="postgresql://x@h/db")), klass="read", idempotent=True, request_id="r")  # type: ignore[arg-type]
+    await tx.fetch("SELECT 1")
+    assert con.sent == [("SELECT 1", ())]

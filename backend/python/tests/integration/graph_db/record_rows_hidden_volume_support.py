@@ -20,6 +20,8 @@ import time
 import uuid
 from typing import Any
 
+import pytest
+
 from app.config.constants.arangodb import CollectionNames as C
 from app.core.org_context import for_org
 from app.modules.record_rows.engine import RowsRequest, compute_rows
@@ -111,12 +113,16 @@ async def _hidden(p: Any, org: str, app: str, grp: str, template: str, ids: list
     await _records(p, org, app, grp, ids, inherit=inherit, hierarchy=hierarchy, rule=rule)
 
 
-async def world(p: Any, shape: str | None) -> dict[str, str]:  # noqa: ANN401
-    """A world of its own org: ``READABLE`` readable records, plus ``HIDDEN`` of ``shape`` (None: none)."""
-    org = uuid.uuid4().hex[:24]
+def _identity() -> dict[str, str]:
+    """A world's org and key prefix, known before anything of it is written so that its cleanup can be registered first."""
     pre = f"h{uuid.uuid4().hex[:6]}-"
+    return {"org": uuid.uuid4().hex[:24], "pre": pre, "uid": pre + "u-m"}
+
+
+async def world(p: Any, w: dict[str, str], shape: str | None) -> None:  # noqa: ANN401
+    """Write the world ``w`` names, in its own org: ``READABLE`` readable records, plus ``HIDDEN`` of ``shape`` (None: none)."""
+    org, pre, uid = w["org"], w["pre"], w["uid"]
     user, app, grp = pre + "u", pre + "app", pre + "g"
-    uid = user + "-m"
     with for_org(org, job="rows_hidden_volume"):
         await p.batch_upsert_nodes([{"id": org, "name": "Acme", "accountType": "individual", "isActive": True}], C.ORGS.value)
         await p.batch_upsert_nodes([{"id": user, "userId": uid, "orgId": org, "email": f"{user}@example.com", "fullName": user,
@@ -136,7 +142,6 @@ async def world(p: Any, shape: str | None) -> dict[str, str]:  # noqa: ANN401
         await _records(p, org, app, grp, readable, inherit=True, hierarchy=True)
         if shape is not None:
             await _hidden(p, org, app, grp, readable[0], [f"{pre}x{j:07d}" for j in range(HIDDEN)], shape)
-    return {"org": org, "uid": uid}
 
 
 async def answer(p: Any, w: dict[str, str]) -> tuple[float, dict[str, Any]]:  # noqa: ANN401
@@ -171,25 +176,41 @@ OPEN_REASON = "the store still reads each unreadable child here; time grows with
 
 
 async def _drop(p: Any, w: dict[str, str]) -> None:  # noqa: ANN401
-    """The world's nodes and their edges, so a run of every shape does not keep 100k-record worlds the store must hold in memory."""
+    """Everything of the world, so a run of every shape keeps no 100k-record world the store must hold in memory. On Neo4j and
+    ArangoDB the records and their file nodes go in bulk first (the generic org erase walks them a page at a time); then the
+    org erase every store implements removes the rest: the org, user, app and group nodes with their edges, and on PostgreSQL
+    the whole partition."""
+    org = w["org"]
     if hasattr(p, "client") and hasattr(p.client, "execute_query"):
-        await p.client.execute_query("MATCH (n:Record {orgId: $org}) CALL (n) { DETACH DELETE n } IN TRANSACTIONS OF 10000 ROWS",
-                                     parameters={"org": w["org"]})
+        await p.client.execute_query("MATCH (n:Record {orgId: $org}) OPTIONAL MATCH (n)-[:IS_OF_TYPE]->(f) "
+                                     "CALL (n, f) { DETACH DELETE n, f } IN TRANSACTIONS OF 10000 ROWS", parameters={"org": org})
     elif hasattr(p, "http_client"):
+        await p.http_client.execute_aql(
+            f"FOR r IN {C.RECORDS.value} FILTER r.orgId == @org FOR e IN {C.IS_OF_TYPE.value} FILTER e._from == r._id "
+            f"REMOVE PARSE_IDENTIFIER(e._to).key IN {C.FILES.value} OPTIONS {{ignoreErrors: true}}", {"org": org})
         for coll, end in ((C.BELONGS_TO.value, "_from"), (C.INHERIT_PERMISSIONS.value, "_from"), (C.NODE_RELATIONS.value, "_to"),
                           (C.IS_OF_TYPE.value, "_from")):
             await p.http_client.execute_aql(
                 f"FOR r IN {C.RECORDS.value} FILTER r.orgId == @org FOR e IN {coll} FILTER e.{end} == r._id REMOVE e IN {coll}",
-                {"org": w["org"]})
+                {"org": org})
         await p.http_client.execute_aql(f"FOR r IN {C.RECORDS.value} FILTER r.orgId == @org REMOVE r IN {C.RECORDS.value}",
-                                        {"org": w["org"]})
+                                        {"org": org})
+    with for_org(org, job="rows_hidden_volume"):
+        while await p.delete_org_data_page(org, 5_000):
+            pass
 
 
 async def check_hidden_volume(p: Any, store: str, shape: str) -> str:  # noqa: ANN401
-    """The crowd world answers as the base world does, within ``RATIO`` of its median time. Returns the numbers, for the log."""
+    """The crowd world answers as the base world does, within ``RATIO`` of its median time. Returns the numbers, for the log.
+    A wrong answer always fails; a time over ``RATIO`` on a shape in ``OPEN`` is an expected failure, on any other a failure."""
     await ready(p)
-    base, crowd = await world(p, None), await world(p, shape)
+    worlds: list[dict[str, str]] = []
     try:
+        for kind in (None, shape):
+            w = _identity()
+            worlds.append(w)  # before its first write: a world that fails half-written is dropped too
+            await world(p, w, kind)
+        base, crowd = worlds
         times: dict[str, list[float]] = {"base": [], "crowd": []}
         views = set()
         await answer(p, base)  # one warm call each, so the plans are cached for both
@@ -205,8 +226,11 @@ async def check_hidden_volume(p: Any, store: str, shape: str) -> str:  # noqa: A
                 f"crowd median {c:.2f}s {times['crowd']}, ratio {c / b:.2f}, load {load:.1f}")
         print("ROWS_HIDDEN_VOLUME", line, flush=True)
         assert views == {(READABLE, (READABLE,), 20)}, f"{line}: answers {views}"
-        assert c <= RATIO * b, line
+        if c > RATIO * b:
+            if (store, shape) in OPEN:
+                pytest.xfail(f"{OPEN_REASON}: {line}")
+            raise AssertionError(line)
         return line
     finally:
-        await _drop(p, base)
-        await _drop(p, crowd)
+        for w in worlds:
+            await _drop(p, w)
