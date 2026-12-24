@@ -3064,7 +3064,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
         const [question, answer] = turn('bobs');
         const chat = await open(org, bob, {}, question);
         await repo.appendMessages(chat._id, org, [answer!]);
-        expect(await repo.transferOwners(org, [chat._id], bob, ann)).to.equal(1);
+        expect(await repo.transferOwners(org, [chat._id], bob, ann)).to.deep.equal([chat._id]);
         await repo.appendMessages(chat._id, org, [...turn('anns'), ...turn('carls', { senderId: carl })]);
         const rows = async (over: Record<string, unknown> = {}) => (await repo.listMessages(chat._id, { orgId: org, ...over })).map((r) => r.dto);
         return { org, bob, ann, carl, chat, rows };
