@@ -23,6 +23,12 @@ DAY_MS = 24 * 3600 * 1000
 WEEK_S = 7 * 24 * 3600
 NOW_MS = 100 * DAY_MS     # fake clock: no test reads the wall clock
 OLD_RULES = "2026.10.20"
+_y, _m, _d = EDGE_RULES_VERSION.split(".")
+OTHER_STAMPS = {   # Q1 compares for equality: any other stamp is owed, including ones a string order gets wrong
+    "newer": f"{int(_y) + 1}.1.1",                  # a newer replica's stamp in a rolling upgrade
+    "same-month": f"{_y}.{_m}.{int(_d) + 1}",       # differs only in the day
+    "not-zero-padded": f"{_y}.9.30",                # older, but sorts after a two-digit month as a string
+}
 
 
 def _points(rows: dict[str, dict]) -> FakeSyncPoints:
@@ -60,8 +66,7 @@ async def test_a_quiet_repo_built_under_other_rules_is_owed_a_full_rebuild() -> 
 
     requested = await edge_build_reconciler.request_due_full_rebuilds(points, MagicMock(), now_ms=NOW_MS)
 
-    owed = {k for k in ("old-rules", "no-version", "current", "never-built", "already-owed")
-            if points.points[sync_point_key_for(k)].get("edgeBuildFullRequestId")}
+    owed = {k for k in ("old-rules", "no-version", "current", "never-built", "already-owed") if _owed(points, k)}
     assert owed == {"old-rules", "no-version"}
     assert requested == 2
     for key in owed:
@@ -178,3 +183,37 @@ def test_every_stored_outcome_still_wins_over_other_rules(outcome) -> None:
 
 def test_a_pending_repo_on_the_current_rules_is_still_stale() -> None:
     assert graph_status(BuildState(5, True, 1, outcome="ready", build_version=EDGE_RULES_VERSION)) is GraphStatus.STALE
+
+
+@pytest.mark.asyncio
+async def test_any_other_rules_stamp_is_owed_a_full_rebuild() -> None:
+    points = _points({key: _built(version) for key, version in OTHER_STAMPS.items()})
+
+    assert await edge_build_reconciler.request_due_full_rebuilds(points, MagicMock(), now_ms=NOW_MS) == len(OTHER_STAMPS)
+    assert all(_owed(points, key) for key in OTHER_STAMPS)
+
+
+@pytest.mark.parametrize("version", list(OTHER_STAMPS.values()))
+def test_any_other_rules_stamp_reads_stale(version) -> None:
+    assert graph_status(BuildState(5, False, 1, outcome="ready", build_version=version)) is GraphStatus.STALE
+
+
+class _DownLikeAProvider(FakeSyncPoints):
+    """Fails as the Arango/Neo4j providers do: answers [] unless ``raise_on_error``."""
+
+    async def get_nodes_by_filters(self, collection, filters, return_fields=None, transaction=None, *,
+                                   raise_on_error=False) -> list[dict]:
+        if raise_on_error:
+            raise ConnectionError("graph down")
+        return []
+
+
+@pytest.mark.asyncio
+async def test_the_sweep_asks_the_provider_to_raise_on_an_outage() -> None:
+    """An outage is not an absence: the sweep's state read must ask to raise, so the org is reported failed."""
+    points = _DownLikeAProvider()
+    points.points[sync_point_key_for("repo")] = {"syncPointKey": sync_point_key_for("repo"), "orgId": "org-1"}
+    log = MagicMock()
+
+    assert await edge_build_reconciler.request_due_full_rebuilds(points, log, now_ms=NOW_MS) == 0
+    assert any("code_edge_full_rebuild" in str(c) and "ConnectionError" in str(c) for c in log.warning.call_args_list)
