@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { useChatStore } from '@/chat/store';
 import type { AppliedFilterNode, AppliedFilters } from '@/chat/types';
-import { appliedFiltersFromNodes, filtersFromAppliedFilters, replayComposerFilters, resendScope, restoreAppliedFilters } from '../restore-applied-filters';
+import { appliedFiltersFromNodes, filtersFromAppliedFilters, filtersToRestore, replayComposerFilters, resendScope, restoreAppliedFilters } from '../restore-applied-filters';
 import { useComposerFiltersStore } from '@/chat/stores/composer-filters-store';
 
 const node = (id: string, name: string, nodeType: string, connector: string) => ({ id, name, nodeType, connector });
@@ -145,6 +145,44 @@ describe('restoreAppliedFilters', () => {
     const applied: AppliedFilters = { apps: [restricted], kb: [], recordGroups: [restricted] };
     expect(() => restoreAppliedFilters(applied, false)).not.toThrow();
     expect(useChatStore.getState().settings.filters).toEqual({ apps: [], kb: [], recordGroups: [], records: [] });
+  });
+
+  it('leaves a project chat on its own sources when they were not narrowed, whatever the question lists or names', () => {
+    const named = { ...node('kb-1', 'Specs', 'app', 'KB'), mentioned: true };
+    for (const applied of [
+      { apps: [named], kb: [], narrowed: false },
+      { apps: [node('app-1', 'Jira', 'app', 'Jira')], kb: [], narrowed: false },
+      // Stored before the question said so: it only names a source.
+      { apps: [named], kb: [] },
+    ]) {
+      useChatStore.getState().setProjectKnowledgeScope({ apps: [], kb: [] });
+      restoreAppliedFilters(applied, false, 'project-1');
+      expect(useChatStore.getState().projectKnowledgeScope).toBeNull();
+    }
+  });
+
+  it('goes back past older questions that only name sources to the one that says what the project chat was on', () => {
+    const named: AppliedFilters = { apps: [{ ...node('kb-1', 'Specs', 'app', 'KB'), mentioned: true }], kb: [] };
+    const allOff: AppliedFilters = { apps: [], kb: [] };
+    const jira: AppliedFilters = { apps: [node('jira-1', 'Jira', 'app', 'Jira')], kb: [] };
+    // A question without stored filters says nothing either.
+    expect(filtersToRestore([jira, allOff, undefined, named, named], true)).toBe(allOff);
+    expect(filtersToRestore([allOff, jira, named], true)).toBe(jira);
+    // Nothing before it says: the project's own sources.
+    expect(filtersToRestore([undefined, named], true)).toBe(named);
+    // The latest question decides when it says so itself, and outside a project always.
+    expect(filtersToRestore([allOff, { ...named, narrowed: false }], true)).toEqual({ ...named, narrowed: false });
+    expect(filtersToRestore([allOff, undefined], true)).toBeUndefined();
+    expect(filtersToRestore([allOff, named], false)).toBe(named);
+    expect(filtersToRestore([], true)).toBeUndefined();
+
+    restoreAppliedFilters(filtersToRestore([allOff, named], true), false, 'project-1');
+    expect(useChatStore.getState().projectKnowledgeScope).toEqual({ apps: [], kb: [] });
+  });
+
+  it('keeps every source off in a project chat whose question was asked that way and named one', () => {
+    restoreAppliedFilters({ apps: [{ ...node('kb-1', 'Specs', 'app', 'KB'), mentioned: true }], kb: [], narrowed: true }, false, 'project-1');
+    expect(useChatStore.getState().projectKnowledgeScope).toEqual({ apps: [], kb: [] });
   });
 
   it('narrows a project chat in its own scope, not the main composer filters', () => {

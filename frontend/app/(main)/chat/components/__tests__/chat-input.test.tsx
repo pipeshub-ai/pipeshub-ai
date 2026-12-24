@@ -206,7 +206,7 @@ vi.mock('@/chat/components/chat-panel/expansion-panels/mobile-query-options-shee
 }));
 
 import { ChatInput } from '../chat-input';
-import { ASSISTANT_CTX, useChatStore } from '@/chat/store';
+import { ASSISTANT_CTX, projectCapabilitiesKey, useChatStore } from '@/chat/store';
 import { applyConversationModelInfoToStore } from '@/chat/utils/apply-conversation-model-info';
 import { useCommandStore } from '@/lib/store/command-store';
 import { toast, useToastStore } from '@/lib/store/toast-store';
@@ -2165,6 +2165,83 @@ describe('ChatInput — @ in agent and project chats', () => {
     expect(screen.queryByTestId('mention-outside-project')).toBeNull();
     fireEvent.click(sendButton());
     expect(onSend.mock.calls[0][2]).toEqual([expect.objectContaining({ id: 'old-doc' })]);
+  });
+
+  describe('with Internal search off', () => {
+    const doc = { id: 'handbook', name: 'Handbook', nodeType: 'recordGroup', connector: 'KB' };
+    const nameSource = () =>
+      act(() => {
+        mentionField.latest?.onChange(`${insertMention('', 0, 0, doc)}what changed`);
+        mentionField.latest?.onMentionsChange([doc]);
+      });
+    const internalSearch = () => useChatStore.getState().settings.agentCapabilities.internalSearch;
+    beforeEach(() => {
+      const { settings } = useChatStore.getState();
+      useChatStore.setState({ settings: { ...settings, queryMode: 'agent' } });
+      useChatStore.getState().setAgentCapabilities({ internalSearch: false });
+    });
+    afterEach(() => useChatStore.getState().setAgentCapabilities({ internalSearch: true }));
+
+    it('says a named source is not searched, and turns it on only when asked', () => {
+      renderInput();
+      expect(screen.getByTestId('sources-not-searched').textContent).toBe('');
+      nameSource();
+      expect(screen.getByTestId('sources-not-searched').textContent).toContain('Internal search is off');
+      expect(internalSearch()).toBe(false);
+
+      const turnOn = screen.getByRole('button', { name: 'Turn on internal search' });
+      expect(turnOn.className).toContain('touch-size');
+      fireEvent.click(turnOn);
+      expect(internalSearch()).toBe(true);
+      expect(screen.queryByTestId('sources-not-searched')).toBeNull();
+      expect(document.activeElement).toBe(composer());
+    });
+
+    it('says it for a source the chat has selected', () => {
+      useChatStore.getState().setFilters({ apps: ['app-1'], kb: [] });
+      renderInput();
+      expect(screen.getByTestId('sources-not-searched').textContent).toContain('Internal search is off');
+    });
+
+    it('says it for the sources left on in a project chat, not for the project’s own or for none', () => {
+      useChatStore.setState({ projectScope: projectScope({ apps: ['app-1', 'app-2'], kb: [] }) });
+      useChatStore.getState().setScopedAgentCapabilities(projectCapabilitiesKey('p1'), { internalSearch: false });
+      renderInput();
+      const notice = () => screen.getByTestId('sources-not-searched').textContent;
+      const leaveOn = (scope: { apps: string[]; kb: string[]; records?: string[] } | null) =>
+        act(() => useChatStore.getState().setProjectKnowledgeScope(scope));
+      expect(notice()).toBe('');
+      leaveOn({ apps: ['app-1'], kb: [] });
+      expect(notice()).toContain('Internal search is off');
+      leaveOn({ apps: [], kb: [], records: ['folder-1'] });
+      expect(notice()).toContain('Internal search is off');
+      leaveOn({ apps: [], kb: [] });
+      expect(notice()).toBe('');
+      leaveOn(null);
+      expect(notice()).toBe('');
+    });
+
+    it('turns on a project chat’s own switch, not the general one', () => {
+      useChatStore.setState({ projectScope: projectScope({ apps: ['app-1'], kb: [] }) });
+      const key = projectCapabilitiesKey('p1');
+      useChatStore.getState().setScopedAgentCapabilities(key, { internalSearch: false });
+      renderInput();
+      expect(screen.getByTestId('sources-not-searched').textContent).toBe('');
+      nameSource();
+      fireEvent.click(screen.getByRole('button', { name: 'Turn on internal search' }));
+      expect(useChatStore.getState().scopedAgentCapabilities[key]?.internalSearch).toBe(true);
+      expect(internalSearch()).toBe(false);
+    });
+  });
+
+  it('says nothing about a named source while Internal search is on', () => {
+    const doc = { id: 'handbook', name: 'Handbook', nodeType: 'recordGroup', connector: 'KB' };
+    renderInput();
+    act(() => {
+      mentionField.latest?.onChange(`${insertMention('', 0, 0, doc)}what changed`);
+      mentionField.latest?.onMentionsChange([doc]);
+    });
+    expect(screen.queryByTestId('sources-not-searched')).toBeNull();
   });
 
   it('offers no @ in an agent chat; the agent’s knowledge comes first', () => {

@@ -157,6 +157,10 @@ run shell "release tooling tests" \
   'exists deployment/docker-compose/tests/release_tooling_test.sh' \
   bash deployment/docker-compose/tests/release_tooling_test.sh
 
+run shell "platform template tests" \
+  'exists deployment/platforms/tests/test_platform_templates.py && have python3 && python3 -c "import yaml" || { echo "needs python3 with PyYAML"; false; }' \
+  python3 -B -m unittest discover -s deployment/platforms/tests
+
 run shell "document-store move script tests" \
   'exists deployment/docker-compose/tests/docstore_move_scripts_test.sh' \
   bash deployment/docker-compose/tests/docstore_move_scripts_test.sh
