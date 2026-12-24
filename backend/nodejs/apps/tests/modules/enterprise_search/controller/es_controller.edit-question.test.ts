@@ -52,6 +52,8 @@ function editFlow(options: {
   question?: string
   /** Files stored with the question. */
   storedFiles?: Array<typeof FILE_A>
+  /** What the stored question says of who said it. */
+  questionFields?: Record<string, unknown>
   /** Files the request sends; omitted sends none. */
   files?: Array<typeof FILE_A>
   /** A card turn the chat went through before the last question. */
@@ -96,7 +98,7 @@ function editFlow(options: {
       }
       const turn = options.turn ?? 'plain'
       if (turn !== 'card-without-question') {
-        store.addMessage(session, { messageType: 'user_query', content: options.question ?? FIRST_QUESTION, attachments: options.storedFiles ?? [] } as never)
+        store.addMessage(session, { messageType: 'user_query', content: options.question ?? FIRST_QUESTION, attachments: options.storedFiles ?? [], ...options.questionFields } as never)
       }
       if (turn !== 'plain') {
         // The card sits on the reply itself, or in a `tool_call` row of its own.
@@ -1058,6 +1060,22 @@ describe('es_controller editing the last question', () => {
       // The error saved after it must not carry the edited title either.
       expect(writtenTitles()).to.deep.equal([])
     })
+
+    for (const [whose, questionFields, expected] of [
+      ["another member's", { metadata: { partAuthorId: '65f000000000000000000abc' } }, '65f000000000000000000abc'],
+      ['nobody known, as in an older copy', { copied: true }, undefined],
+    ] as const) {
+      it(`puts the question back as the words of who said it: ${whose}`, async () => {
+        sinon.stub(searchUtils, 'handleRegenerationSuccess').rejects(new Error('database is down'))
+        const run = await start({ edit: 'What changed in v2?', questionFields })
+
+        run.ai.send('RUN_FINISHED', finalAnswer('Two things.'))
+        await end(run)
+
+        expect(lastQuestion(run)).to.equal(FIRST_QUESTION)
+        expect(lastQuestionSaidBy(run)).to.equal(expected)
+      })
+    }
 
     it('puts the question back and keeps the card rows when the new answer of a card turn cannot be saved', async () => {
       sinon.stub(searchUtils, 'handleRegenerationSuccess').rejects(new Error('database is down'))
