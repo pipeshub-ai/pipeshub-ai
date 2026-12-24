@@ -26,6 +26,15 @@ export const TLS_ENV_VARS = [
   'PG_ALLOW_PLAINTEXT',
 ] as const;
 
+/**
+ * The whitespace either runtime trims that is not a control character: what trim() removes, which is Python's
+ * str.isspace() plus U+FEFF. `EDGE_SPACE` in tls.py is the same set.
+ */
+export const TLS_EDGE_SPACE =
+  ' \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff';
+
+const EDGE = new RegExp(`^[${TLS_EDGE_SPACE}]+|[${TLS_EDGE_SPACE}]+$`, 'gu');
+
 interface UrlParts {
   /** The authority after its userinfo, split at the first "@". */
   hostspec: string;
@@ -40,7 +49,7 @@ interface UrlParts {
 /** The one reading of a URL's parts that every check shares, or undefined for what is not a PostgreSQL URL. */
 function tokens(url: string): UrlParts | undefined {
   // recognised without control characters and edge whitespace, which then make it odd: drivers strip them unevenly
-  const core = url.replace(/\p{Cc}/gu, '').trim();
+  const core = url.replace(/\p{Cc}/gu, '').replace(EDGE, '');
   const m = /^postgres(ql)?:\/\//i.exec(core);
   if (!m) return undefined;
   const rest = core.slice(m[0].length);

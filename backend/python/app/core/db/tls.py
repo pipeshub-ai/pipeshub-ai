@@ -45,6 +45,9 @@ UNKNOWN = ("%s: cannot tell whether this connection uses TLS; give the URL a pla
 ENV_VARS = ("PGHOST", "PGHOSTADDR", "PGSSLMODE", "PGSERVICE", "PG_ALLOW_PLAINTEXT")
 _SCHEME = re.compile(r"postgres(?:ql)?(?:\+\w+)?://", re.IGNORECASE)
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")  # Unicode Cc, as pool.ts's \p{Cc}
+# The whitespace either runtime trims that is not a control character: str.isspace() plus U+FEFF (which JS trim() removes);
+# pool.ts's TLS_EDGE_SPACE is the same set.
+EDGE_SPACE = " \xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
 # Callers rebuild configs on every use; without this the same line repeats many times per process.
 _SEEN: set[tuple[str, str, str]] = set()
 _SEEN_LOCK = threading.Lock()
@@ -64,7 +67,7 @@ class _Url(NamedTuple):
 def _tokens(url: str) -> _Url | None:
     """The one reading of a URL's parts that every check shares, or None for what is not a PostgreSQL URL."""
     # recognised without control characters and edge whitespace, which then make it odd: drivers strip them unevenly
-    core = _CONTROL.sub("", url).strip()
+    core = _CONTROL.sub("", url).strip(EDGE_SPACE)
     m = _SCHEME.match(core)
     if not m:
         return None
