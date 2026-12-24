@@ -862,6 +862,28 @@ describe('copySessionUpToMessage', () => {
     }
   })
 
+  it('a source a view already closed is worded in the copy like any closed one, and keeps its kind', async () => {
+    configureVisibility({
+      labelRule: async () => true,
+      readable: async (_who, ids) => ({ readable: new Set<string>(), asked: new Set(ids), deleted: new Set<string>(), failed: false, validUntil: Date.now() + 30_000 }),
+    })
+    const before = conversationExtensions()
+    const closed = { redacted: true, reason: 'no_access', nodeType: 'folder' }
+    useConversationExtensions({
+      ...before,
+      views: { ...before.views, viewSources: async (rows) => rows.map((row) => ({ ...row, appliedFilters: { apps: [], records: [closed] } })) },
+    })
+    try {
+      const [copied] = await sourcesForCopier({ userId: String(oid()), orgId: String(oid()) }, [
+        { messageType: 'user_query', content: 'q', citations: [], foreignTurn: false, fields: { appliedFilters: { apps: [], records: [{ id: 'f-1', name: 'Layoffs', nodeType: 'folder' }] } } },
+      ] as never)
+      expect(copied!.fields.appliedFilters).to.deep.equal({ apps: [], records: [{ ...closed, name: 'Restricted source' }] })
+    } finally {
+      useConversationExtensions(before)
+      resetVisibility()
+    }
+  })
+
   describe('resolveForkProjectId', () => {
     const chatIn = (projectId?: Types.ObjectId) => ({ projectId }) as never
 
