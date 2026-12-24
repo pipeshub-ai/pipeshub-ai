@@ -483,6 +483,8 @@ class S3CompatibleBaseConnector(BaseConnector):
         self._parents_checked: set[str] = set()
         # Folder IDs of the folder markers this listing reached, saved or not, per bucket.
         self._seen_marker_folders: set[str] = set()
+        # Folder IDs of the folder markers set aside until the listing's end, per bucket.
+        self._parked_marker_folders: set[str] = set()
         # The prefix each bucket's listing lists.
         self._listing_prefixes: dict[str, str] = {}
         self.bucket_name: str | None = None
@@ -1199,6 +1201,7 @@ class S3CompatibleBaseConnector(BaseConnector):
         self._listed_marker_ids = {i for i in self._listed_marker_ids if not i.startswith(f"{bucket_name}/")}
         self._parents_checked = {i for i in self._parents_checked if not i.startswith(f"{bucket_name}/")}
         self._seen_marker_folders = {i for i in self._seen_marker_folders if not i.startswith(f"{bucket_name}/")}
+        self._parked_marker_folders = {i for i in self._parked_marker_folders if not i.startswith(f"{bucket_name}/")}
         self._listing_prefixes[bucket_name] = prefix
         self._resumed_buckets.discard(bucket_name)
         # Objects whose folder waits for a marker the listing has yet to reach: processed at its end.
@@ -1255,6 +1258,9 @@ class S3CompatibleBaseConnector(BaseConnector):
                             resumed = False
                             self._resumed_buckets.discard(bucket_name)
                             parked.clear()
+                            self._parked_marker_folders = {
+                                i for i in self._parked_marker_folders if not i.startswith(f"{bucket_name}/")
+                            }
                             restarted = True
                             listing_started_at = get_epoch_timestamp_in_ms()
                             continue
@@ -1374,6 +1380,8 @@ class S3CompatibleBaseConnector(BaseConnector):
                                     self._failed_legacy_ids.add(legacy_id)
                         except AwaitsItsMarker:
                             parked.append((obj, path_segments, legacy_id, cutoff_ts))
+                            if key.endswith("/"):
+                                self._parked_marker_folders.add(f"{bucket_name}/{marker_folder_path(key)}")
                             continue
                         except Exception as e:
                             self.logger.error(
@@ -1447,7 +1455,11 @@ class S3CompatibleBaseConnector(BaseConnector):
                         await self._clear_resume_token(sync_point_key, bucket_name)
                         raise
                     batch_records = []
-                batch_records = await self._process_parked(bucket_name, parked, failed, listed)
+                try:
+                    batch_records = await self._process_parked(bucket_name, parked, failed, listed)
+                except Exception:
+                    await self._clear_resume_token(sync_point_key, bucket_name)
+                    raise
 
         if batch_records:
             try:
@@ -1529,25 +1541,32 @@ class S3CompatibleBaseConnector(BaseConnector):
         listed: set[str],
     ) -> list[tuple[Record, list[Permission]]]:
         """Process the objects whose folder waited for its marker, once the listing has listed every
-        key: a marker it reached has moved its record there, and one it did not is gone."""
+        key: a marker it reached has moved its record there, and one it did not is gone. Fewer
+        folders above first: a parked marker comes before what needs its folder ("/d//" before "//d///")."""
         records: list[tuple[Record, list[Permission]]] = []
-        for obj, segments, legacy_id, cutoff_ts in parked:
+        for obj, segments, legacy_id, cutoff_ts in sorted(parked, key=lambda item: len(item[1])):
             key = obj.get("Key", "")
-            own_processing = False
+            if key.endswith("/"):
+                self._parked_marker_folders.discard(f"{bucket_name}/{marker_folder_path(key)}")
+            moved = self._moved_record_ids.get(bucket_name, {})
+            folder_ids = {f"{bucket_name}/{s}" for s in segments}
+            if any(queued.id in moved and {moved[queued.id], queued.external_record_id} & folder_ids for queued, _ in records):
+                # As in the listing: a queued move to one of these folders' IDs is saved before they are written.
+                await self._save_records(*self._split_moves(records, bucket_name))
+                records = []
             try:
                 await self._ensure_parent_folders_exist(bucket_name, segments)
-                own_processing = True
                 record, permissions = await self._process_s3_object(obj, bucket_name)
             except Exception as e:
                 self.logger.error(f"Error processing object {key}: {e}", exc_info=True)
                 record, permissions = None, []
-                if not own_processing:
-                    self._skipped_part_of_a_bucket = True
             if record:
                 if legacy_id in self._legacy_markers_found:
                     listed.add(legacy_id)
                 records.append((record, permissions))
                 continue
+            # Its stored record is kept by the listing, and must keep its links too.
+            self._skipped_part_of_a_bucket = True
             failed.add(cutoff_ts)
             if legacy_id:
                 listed.add(legacy_id)
@@ -1594,10 +1613,11 @@ class S3CompatibleBaseConnector(BaseConnector):
                 # start that has passed every key the marker could have, without saving it, needs no
                 # look: the marker is gone, and its record leaves with the keys not listed.
                 resumed = bucket_name in self._resumed_buckets
-                failed_marker = external_id in self._seen_marker_folders
-                may_follow = key is not None and marker_may_follow(
+                parked_marker = external_id in self._parked_marker_folders
+                failed_marker = external_id in self._seen_marker_folders and not parked_marker
+                may_follow = parked_marker or (key is not None and marker_may_follow(
                     self._listing_prefixes.get(bucket_name, ""), segment, key,
-                )
+                ))
                 if (resumed or failed_marker or may_follow) and await marker_record_yet_to_move_to(
                     self.data_entities_processor, self.connector_id, bucket_name, segment,
                 ) is not None:

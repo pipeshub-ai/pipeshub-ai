@@ -9,6 +9,7 @@ from fastapi import HTTPException
 
 from app.config.constants.arangodb import MimeTypes, ProgressStatus
 from app.connectors.core.base.connector.connector_service import ConnectorInitError
+from app.connectors.core.base.sync_point.sync_point import FailedItems
 from app.connectors.core.registry.connector_builder import ConnectorScope
 from app.connectors.core.registry.filters import (
     FilterCollection,
@@ -1535,6 +1536,24 @@ class TestFailedObjectCheckpoint:
         await connector._sync_bucket_prefix("b1", "", FolderScope(), {"b1/d/"}, [])
 
         assert connector._skipped_part_of_a_bucket is (failing == "flush")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("failure", ["no-record", "raises"])
+    async def test_an_object_set_aside_that_fails_keeps_the_full_sync_from_unlinking(self, connector, failure) -> None:
+        # Its stored record is kept by the listing; an unlink after a full sync would strip its links.
+        connector._ensure_parent_folders_exist = AsyncMock()
+        if failure == "raises":
+            connector._process_s3_object = AsyncMock(side_effect=RuntimeError("lookup failed"))
+        else:
+            connector._process_s3_object = AsyncMock(return_value=(None, []))
+        failed, listed = FailedItems(), set()
+
+        records = await connector._process_parked(
+            "bucket", [({"Key": "/d//"}, ["d"], "bucket/d//", None)], failed, listed)
+
+        assert records == [] and failed.count == 1
+        assert connector.full_sync_coverage().complete is False
+        assert "bucket/d//" in listed and "bucket/d//" in connector._failed_legacy_ids
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("saved_position", [True, False], ids=["resumed", "from-the-start"])

@@ -117,6 +117,27 @@ class TestAMarkerWhoseKeyListsBeforeAnotherMarkersFolder:
         assert db.deleted == []
 
     @pytest.mark.asyncio
+    async def test_markers_set_aside_move_before_what_needs_their_folders(self, connector, store, db) -> None:
+        # "//d///" and "/d//" both list before "d/" and wait for its record to move to "bucket/d".
+        # "//d///" (the folder "/" inside "d/") also needs "/d//"'s folder: that marker goes first.
+        for key in ("//d///", "/d//", "d/"):
+            store.put(key, "")
+        await connector.run_sync()
+        template = db.by_path()[path("d")].id
+        legacy_copy(db, template, path("d/"), "legacy-d", "legacy-d-content")
+        legacy_copy(db, template, path("d//"), "legacy-dd", "legacy-dd-content")
+        for record_id in [r.id for r in db.records.values() if r.id not in ("legacy-d", "legacy-dd")]:
+            del db.records[record_id]
+
+        await connector.run_sync()
+
+        records = db.by_path()
+        assert records[path("d")].id == "legacy-d"
+        assert records[path("d/")].id == "legacy-dd"
+        assert path("d//") in records, "the folder inside it is written in the same run"
+        assert db.deleted == []
+
+    @pytest.mark.asyncio
     async def test_a_marker_gone_from_the_bucket_holds_nothing_back(self, connector, store, db) -> None:
         # "d/" was deleted before the upgrade: no listing reaches it, so "/d//" must not wait for it.
         store.put("/d//", "")
