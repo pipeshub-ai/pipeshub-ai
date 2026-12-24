@@ -3755,8 +3755,9 @@ const recordsShown = (m: ViewerMessage): ReadonlySet<string> =>
  *
  * - An incomplete list counts for the records it names and for nothing more: that something could not be named is no
  *   sign that anything was lost, and such an answer would else be hidden from the person it was given to for good.
- * - What a service agent read as itself is not the asker's to have lost: only what they brought to the chat counts. In
- *   an agent's chat (`agentChat`) a row from before a run said whom it read as is left as it is.
+ * - What a service agent read as itself is not the asker's to have lost: only what they brought to the chat counts, and
+ *   what an earlier turn told the run (`recordsTold`). In an agent's chat (`agentChat`) a row from before a run said
+ *   whom it read as is left as it is.
  * - A bare error is the product's own words.
  */
 const readUnshown = (
@@ -3766,7 +3767,9 @@ const readUnshown = (
 ): string[] => {
   if (!showsNoSource(m)) return [];
   const ids = recordsSaidRead(m);
-  if (readsAsAgent(m)) return ids.filter((id) => brought.has(id));
+  const told = recordsTold(m);
+  if (readsAsAgent(m))
+    return ids.filter((id) => brought.has(id) || told.has(id));
   return agentChat && !saysWhoRead(m) ? [] : ids;
 };
 
