@@ -63,6 +63,13 @@ jobs:
   analyze:
     name: Analyze (${{ matrix.language }})
     needs: changes
+    # Pushes to main: while one analysis of a language runs, GitHub keeps only the newest push waiting and drops the
+    # ones between. main merges faster than an analysis finishes, and each covers the whole tree, so the newest one
+    # reports everything the dropped ones would have. An analysis in progress always finishes. Any other event has a
+    # group of its own.
+    concurrency:
+      group: codeql-analyze-${{ github.event_name == 'push' && format('push-{0}', github.ref) || github.run_id }}-${{ matrix.language }}
+      cancel-in-progress: false
     if: >-
       (github.event_name != 'pull_request' ||
        (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:security"]'), github.event.label.name)) ||
