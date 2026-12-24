@@ -110,6 +110,8 @@ import type {
   OpeningMessageDto,
   DeletedSessionCursor,
   DeletedSessionDto,
+  ExpiredTemporaryCursor,
+  ExpiredTemporaryDto,
   IdleRunSession,
   UndatedDeletedSession,
   AgentSessionInProject,
@@ -2449,29 +2451,38 @@ export class PgConversationRepository
 
   async listExpiredTemporary(
     now: Date,
+    after: ExpiredTemporaryCursor | null,
     limit: number,
-  ): Promise<Array<{ id: string; orgId: string; userId: string }>> {
+  ): Promise<ExpiredTemporaryDto[]> {
+    const afterId = after !== null ? oidOf(after.id) : null;
+    if (limit <= 0 || afterId === undefined) return [];
     // Jobs role, every org: the sweeper has no request org, and a normal
     // unit would throw MissingOrgContext or see only one tenant.
-    return system('ttl-sweeper', () =>
-      withJobsUow({ write: false }, async (k) => {
-        const { rows } = await k.query<{
-          id: string;
-          org_id: string;
-          user_id: string;
-        }>(
-          `/* pipeshub:conversation.expired_temporary */ SELECT s.id, s.org_id, s.user_id FROM conversation.chat_sessions s
-            WHERE s.is_temporary AND s.expires_at IS NOT NULL AND s.expires_at <= $1
-            ORDER BY s.expires_at LIMIT $2`,
-          [now, Math.max(1, limit)],
-        );
-        return rows.map((r) => ({
-          id: r.id,
-          orgId: r.org_id,
-          userId: r.user_id,
-        }));
-      }),
-    );
+    return jobsReadAcrossOrgs('ttl-sweeper', async (k) => {
+      const { rows } = await k.query<{
+        id: string;
+        org_id: string;
+        user_id: string;
+        expires_at: Date;
+      }>(
+        `/* pipeshub:conversation.expired_temporary */ SELECT s.id, s.org_id, s.user_id, s.expires_at FROM conversation.chat_sessions s
+            WHERE s.is_temporary AND NOT s.is_deleted AND s.expires_at IS NOT NULL AND s.expires_at <= $1
+              AND ($3::timestamptz IS NULL OR (s.expires_at, s.id) > ($3::timestamptz, $4::text))
+            ORDER BY s.expires_at, s.id LIMIT $2`,
+        [
+          now,
+          limit,
+          after !== null ? new Date(after.expiresAt) : null,
+          afterId,
+        ],
+      );
+      return rows.map((r) => ({
+        id: r.id,
+        expiresAt: new Date(r.expires_at).getTime(),
+        orgId: r.org_id,
+        userId: r.user_id,
+      }));
+    });
   }
 
   async setPinned(
@@ -4989,13 +5000,13 @@ export class PgConversationRepository
     fromUserId: string,
     toUserId: string,
     tx?: Tx,
-  ): Promise<number> {
+  ): Promise<string[]> {
     const [want, from, to] = [
       oidsOf([...ids]),
       oidOf(fromUserId),
       oidOf(toUserId),
     ];
-    if (!oidOf(orgId) || want.length === 0 || !from || !to) return 0;
+    if (!oidOf(orgId) || want.length === 0 || !from || !to) return [];
     return inUnit(tx, { write: true }, async (k) => {
       assertOrg(k, orgId);
       const { rows } = await k.query<{ id: string }>(
@@ -5004,7 +5015,7 @@ export class PgConversationRepository
           WHERE s.org_id = $1 AND s.id = ANY($2::text[]) AND s.user_id = $5::text RETURNING s.id`,
         [k.orgId, want, to, new Date(), from],
       );
-      if (rows.length === 0) return 0;
+      if (rows.length === 0) return [];
       // Who wrote the turns that name no author, kept for the memory parts registry only: once the owner changes, nothing
       // else says it (their text, revision and readers do not change).
       await k.query(
@@ -5026,7 +5037,7 @@ export class PgConversationRepository
         'session.owner',
         rows.map((r) => r.id),
       );
-      return rows.length;
+      return rows.map((r) => r.id);
     });
   }
 

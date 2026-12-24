@@ -763,6 +763,7 @@ async def call_aiter_llm_stream_simple(
     content_buf: str = ""
     WORD_ITER = re.compile(r'\S+').finditer
     prev_norm_len = 0
+    quote_memo: dict[tuple[Any, ...], dict[str, Any]] = {}
     emit_upto = 0
     words_in_chunk = 0
     parts = []
@@ -811,6 +812,7 @@ async def call_aiter_llm_stream_simple(
                         ref_to_url=ref_to_url,
                         virtual_record_id_to_result=virtual_record_id_to_result,
                         web_records=web_records,
+                        quote_memo=quote_memo,
                     )
 
                     chunk_text = normalized[prev_norm_len:]
@@ -878,6 +880,7 @@ async def call_aiter_llm_stream_simple(
             ref_to_url=ref_to_url,
             virtual_record_id_to_result=virtual_record_id_to_result,
             web_records=web_records,
+            quote_memo=quote_memo,
             report_unresolved=True,
         )
         yield {

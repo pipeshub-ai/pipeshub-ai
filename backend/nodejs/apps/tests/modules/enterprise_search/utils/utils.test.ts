@@ -333,23 +333,27 @@ describe('Enterprise Search Utils', () => {
       expect(conversationTitleFromQuery(query)).to.equal('What does this cover?')
     })
 
-    it('falls back to the excerpt when there is no follow-up', () => {
-      const query = 'Quoted excerpt:\n"""\nonly this\n"""\n\n'
-      expect(conversationTitleFromQuery(query)).to.equal('only this')
+    it('leaves a chat untitled when nothing follows the quote', () => {
+      for (const query of [
+        'Quoted excerpt:\n"""\nonly this\n"""\n\n',
+        'Quoted excerpt:\n"""\nonly this\n"""\n\n  \n',
+        `${QUOTED_SELECTION_HEADER}${QUOTED_SELECTION_FOOTER}`,
+        // As stored: trimmed.
+        'Quoted excerpt:\n"""\nonly this\n"""',
+        'Quoted excerpt:\n"""\na\n"""\n\nonly this\n"""',
+      ]) {
+        expect(conversationTitleFromQuery(query), query).to.equal('Untitled')
+      }
     })
 
-    it('falls back to the wrapped raw query when excerpt and follow-up are empty', () => {
-      const query = `${QUOTED_SELECTION_HEADER}${QUOTED_SELECTION_FOOTER}`
-      expect(conversationTitleFromQuery(query)).to.equal(
-        query.replace(/\s+/g, ' ').trim().slice(0, 100),
-      )
+    it('leaves a chat untitled when the quote never closes', () => {
+      expect(conversationTitleFromQuery(`${QUOTED_SELECTION_HEADER}no closing footer`)).to.equal('Untitled')
     })
 
-    it('treats a header without a closing footer as a plain query', () => {
-      const query = `${QUOTED_SELECTION_HEADER}no closing footer`
-      expect(conversationTitleFromQuery(query)).to.equal(
-        query.replace(/\s+/g, ' ').trim().slice(0, 100),
-      )
+    it('titles by what follows the last closing mark when the excerpt holds the mark itself', () => {
+      const excerpt = 'def plan():\n"""\nCANARY\n"""\n\nreturn "CANARY"'
+      expect(conversationTitleFromQuery(`${QUOTED_SELECTION_HEADER}${excerpt}${QUOTED_SELECTION_FOOTER}Is this right?`)).to.equal('Is this right?')
+      expect(conversationTitleFromQuery(`${QUOTED_SELECTION_HEADER}${excerpt}${QUOTED_SELECTION_FOOTER}`)).to.equal('Untitled')
     })
 
     it('returns an empty title when the query is not a string', () => {
@@ -382,6 +386,7 @@ describe('Enterprise Search Utils', () => {
       expect(QUOTED_SELECTION_FOOTER).to.equal('\n"""\n\n')
       expect(frontend).to.include("QUOTED_SELECTION_HEADER = 'Quoted excerpt:\\n\"\"\"\\n'")
       expect(frontend).to.include("QUOTED_SELECTION_FOOTER = '\\n\"\"\"\\n\\n'")
+      expect(frontend).to.include("UNTITLED_CHAT = 'Untitled'")
     })
   })
 

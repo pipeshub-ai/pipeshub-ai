@@ -59,6 +59,8 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('api/routes/parsing.py', 'dict', 'AI_SETTINGS_UNAVAILABLE_REASON'): 1,  # a key of a 424 answer's details, not a record's reason
     ('api/routes/parsing.py', 'dict', "'parse_pool'"): 1,  # the 429's error detail; the indexing side shows the capacity wait
     ('api/routes/parsing.py', 'dict', "'pod_memory'"): 1,  # the 429's error detail (the pod has no memory for it now); retried like the pool's
+    ('api/routes/parsing.py', 'dict', "'paid_calls_unavailable'"): 1,  # a 424 answer's detail the indexing side retries on; never a record's reason
+    ('api/routes/parsing.py', 'dict', 'reason'): 1,  # the detail of a 422 refusal of a paid call, named by the paid-call error contract
     ('api/routes/search.py', 'dict', "'ai_mode_unavailable'"): 1,  # a log field: the rewrite skipped for an unreadable mode
     ('api/routes/skills.py', 'dict', 'r'): 2,  # why an imported package leaves a file out: the import preview's answer, never a record's
     ('api/routes/toolsets.py', 'keyword', "'auth_failed'"): 1,
@@ -142,6 +144,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('migrations/gitlab_system_notes_requeue.py', 'keyword', "'switched_off'"): 1,
     ('models/entities.py', 'dict', 'self.reason'): 1,
     ('models/entities.py', 'keyword', "arango_base_record.get('reason')"): 2,
+    ('modules/citation_verifier/verifier.py', 'dict', 'reason'): 2,  # a log field (why a citation is malformed), never a record's; not shown
     ('modules/code_graph/edge_build_runner.py', 'dict', 'type(exc).__name__'): 1,  # a log field (the exception class of a build that is waiting for memory or disk), never a record's; not shown
     ('modules/code_graph/edge_build_runner.py', 'keyword', 'str(exc)'): 1,
     ('modules/indexing/connector_off_events.py', 'dict', 'CONNECTOR_OFF'): 1,
@@ -153,6 +156,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('modules/indexing/page_limit.py', 'subscript', "snapshot['reason']"): 1,
     ('modules/indexing/record_diagnostics.py', 'text', 'A ``SET`` clause for a Cypher statement that writes the stat'): 1,
     ('modules/indexing/rate_limit_deferral.py', 'dict', 'reason'): 1,
+    ('modules/indexing/scope_sweep_loop.py', 'dict', "'graph_store_has_no_stamp_graph'"): 1,  # a log field: why the scope sweep did not start
     ('modules/named_entities/strategies/agent/tools.py', 'dict', "'finish_ok'"): 1,
     ('modules/named_entities/strategies/agent/tools.py', 'dict', "reason or 'done'"): 1,
     ('modules/named_entities/strategies/agentic.py', 'dict', 'None'): 1,
@@ -214,8 +218,12 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/artifact_registry/erasure.py', 'dict', 'DRAFT_DISCARDED_REASON'): 1,
     ('services/artifact_registry/registry.py', 'dict', 'DRAFT_DISCARDED_REASON'): 1,
     ('services/artifact_registry/registry.py', 'dict', 'reason'): 1,
-    ('services/artifact_registry/versioning.py', 'dict', 'None'): 1,
-    ('services/artifact_registry/versioning.py', 'dict', 'PENDING_RECONCILE_REASON'): 1,
+    # a bump clears the reconcile marker, and so does its repair (complete_pending_version), whose own writes expect it
+    # (the repair's, and the clear of a marker the artifact has moved past); the bump's guarded marker write expects the
+    # reason the bump left (None) or read
+    ('services/artifact_registry/versioning.py', 'dict', 'None'): 3,
+    ('services/artifact_registry/versioning.py', 'dict', 'PENDING_RECONCILE_REASON'): 3,
+    ('services/artifact_registry/versioning.py', 'dict', "record.get('reason')"): 1,
     ('services/docling/client.py', 'attribute', 'reason'): 1,
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "'Agent not found or no permission'"): 1,
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "'Cannot reindex deleted record'"): 1,
@@ -260,6 +268,8 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/graph_db/arango/arango_http_provider.py', 'dict', 'reason'): 2,
     ('services/graph_db/arango/arango_http_provider.py', 'dict', 'str(e)'): 10,
     ('services/graph_db/arango/arango_http_provider.py', 'subscript', 'reason'): 2,
+    ('services/graph_db/arango/arango_http_provider.py', 'text', 'COLLECT recordType2 = recordType, indexingStatus2 = indexing'): 1,  # the stats read the stored reason to group byReason; writes nothing
+    ('services/graph_db/common/utils.py', 'dict', 'reason'): 1,  # byReason's key in the stats reply, read from records; writes nothing
     ('services/graph_db/common/utils.py', 'dict', "'Not found, already deleted, or outside this connector'"): 1,
     ('services/graph_db/common/utils.py', 'dict', "f'Record not found: {record_id}'"): 1,
     ('services/graph_db/interface/graph_db_provider.py', 'dict', "'not supported by this backend'"): 1,
@@ -383,6 +393,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'too_large'"): 2,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'too_large' if decision.refusal == 'too_large' else 'unsupported_type'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'CONNECTOR_OFF'): 2,
+    ('services/messaging/kafka/handlers/record.py', 'keyword', 'CONNECTOR_REMOVED'): 1,  # the FAILED parse-now marker of a removed connector, never a queued reason
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'FIELDS_ONLY_NOTHING_TO_INDEX'): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'FOLDER_NOTHING_TO_INDEX'): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'RETRIES_EXHAUSTED'): 3,
@@ -398,6 +409,10 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/messaging/kafka/handlers/record.py', 'subscript', 'retry_reason(last_exception)'): 1,
     ('services/messaging/lease.py', 'attribute', 'reason'): 1,
     ('services/messaging/postgres/consumer.py', 'dict', "'claim_lost'"): 1,
+    ('services/paid_calls/caps.py', 'dict', 'self.ocr.reason'): 1,  # a field of the plan's wire form, the OCR route's name for its choice; never a record's
+    ('services/paid_calls/grant.py', 'attribute', 'reason'): 1,  # why a parse grant was rejected, in the error answer; never a record's
+    ('services/paid_calls/interface.py', 'attribute', 'reason'): 1,  # why the endpoint refused a call, in the error answer; never a record's
+    ('services/paid_calls/paths.py', 'dict', 'type(exc).__name__'): 1,  # the counter key of a record's path in the health answer; never a record's
     ('services/parsing/wait_reason.py', 'dict', 'None'): 3,
     ('services/parsing/wait_reason.py', 'dict', 'WAITING_FOR_PARSING_CAPACITY'): 2,
     ('services/permissions/errors.py', 'attribute', 'reason'): 1,

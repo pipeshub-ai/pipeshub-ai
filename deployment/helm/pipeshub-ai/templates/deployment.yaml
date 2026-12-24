@@ -2,15 +2,18 @@
 {{- include "pipeshub-ai.validateRequiredSecrets" . }}
 {{- include "pipeshub-ai.validateSandbox" . }}
 {{- include "pipeshub-ai.validateStores" . }}
+{{- include "pipeshub-ai.validateStoreTls" . }}
 {{- include "pipeshub-ai.validateMessageBroker" . }}
 {{- include "pipeshub-ai.validateRedisBroker" . }}
 {{- include "pipeshub-ai.brokerUpgradeCheck" . }}
+{{- include "pipeshub-ai.renameCheck" . }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: {{ include "pipeshub-ai.fullname" . }}
   labels:
     {{- include "pipeshub-ai.labels" . | nindent 4 }}
+    app.kubernetes.io/component: main
 spec:
   {{- $range := include "pipeshub-ai.replicaRange" . | fromJson }}
   {{- if not $range.set }}
@@ -54,6 +57,10 @@ spec:
       labels:
         {{- include "pipeshub-ai.labels" . | nindent 8 }}
         app.kubernetes.io/component: main
+        {{- if .Values.parsing.enabled }}
+        # Selected by the paid-call Service: only pods of this release serve the endpoint.
+        pipeshub.ai/paid-calls: "true"
+        {{- end }}
         {{- with .Values.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -115,6 +122,11 @@ spec:
             - name: indexing
               containerPort: 8081
               protocol: TCP
+            {{- if .Values.parsing.enabled }}
+            - name: paid-calls
+              containerPort: {{ include "pipeshub-ai.paidCallsPort" . }}
+              protocol: TCP
+            {{- end }}
             {{- if .Values.metrics.enabled }}
             - name: metrics
               containerPort: {{ .Values.metrics.port }}
@@ -194,9 +206,19 @@ spec:
             - name: SANDBOX_CAPACITY_DIVISOR
               value: {{ . | quote }}
             {{- end }}
+            {{- $brokerPath := hasPrefix "broker" (include "pipeshub-ai.sandboxPath" .) }}
+            {{- if $brokerPath }}
+            # The broker enforces sandbox.capacity.maxTotal (or its daemon's size) on every sandbox and reports it;
+            # this pod sizes its share from that (ADR-CAP-02), with the broker's memory share.
+            {{- if and .Values.sandbox.dind.enabled (not .Values.config.dockerHost) }}
+            - name: SANDBOX_MEMORY_SHARE
+              value: {{ .Values.sandbox.capacity.memoryShare | default "0.9" | quote }}
+            {{- end }}
+            {{- else }}
             {{- with (include "pipeshub-ai.sandboxMaxTotal" .) }}
             - name: SANDBOX_MAX_TOTAL
               value: {{ . | quote }}
+            {{- end }}
             {{- end }}
             {{- range $name, $key := dict "SANDBOX_MAX_PER_ORG" "maxPerOrg" "SANDBOX_MAX_PER_REQUEST" "maxPerRequest" "SANDBOX_MIN_TOTAL" "minTotal" "SANDBOX_CPU_FACTOR" "cpuFactor" "SANDBOX_SLOT_WAIT_S" "slotWaitSeconds" "SANDBOX_HOST_PID_LIMIT" "pidLimit" "SANDBOX_MEMORY_OVERCOMMIT" "memoryOvercommit" }}
             {{- /* Not `with`: a numeric 0 is a setting, not an empty value. */}}
@@ -232,6 +254,15 @@ spec:
             # Parsing runs in its own Deployment: send every parse there.
             - name: USE_PARSING_SERVICE
               value: "true"
+            # The paid-call endpoint (port 8094) the parsing pods may call: started by the process monitor, waited for at start.
+            - name: PAID_CALLS_ENABLED
+              value: "true"
+            {{- if include "pipeshub-ai.paidCallsTlsSecret" . }}
+            - name: PAID_CALLS_TLS_CERT_FILE
+              value: /etc/paid-calls-tls/tls.crt
+            - name: PAID_CALLS_TLS_KEY_FILE
+              value: /etc/paid-calls-tls/tls.key
+            {{- end }}
             - name: PARSING_SERVICE_URL
               value: {{ printf "http://%s:%d" (include "pipeshub-ai.parsingName" .) (.Values.parsing.port | int) | quote }}
             {{- if ne (toString .Values.parsing.clientConcurrency) "" }}
@@ -239,6 +270,7 @@ spec:
               value: {{ .Values.parsing.clientConcurrency | quote }}
             {{- end }}
             {{- end }}
+          {{- with include "pipeshub-ai.hooks.appContainerEnv" . }}{{ . | trim | nindent 12 }}{{- end }}
           {{- with .Values.extraEnvFrom }}
           envFrom:
             {{- toYaml . | nindent 12 }}
@@ -259,6 +291,10 @@ spec:
             - name: tmp
               mountPath: /tmp
             {{- include "pipeshub-ai.etcdTlsMount" . | nindent 12 }}
+            {{- include "pipeshub-ai.storeTlsMount" . | nindent 12 }}
+            {{- if .Values.parsing.enabled }}
+            {{- include "pipeshub-ai.paidCallsTlsMount" . | nindent 12 }}
+            {{- end }}
             {{- include "pipeshub-ai.secretKeyMount" . | nindent 12 }}
             - name: cache
               mountPath: /root/.cache/huggingface
@@ -289,6 +325,7 @@ spec:
             {{- with .Values.extraVolumeMounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
+            {{- with include "pipeshub-ai.hooks.appVolumeMounts" . }}{{ . | trim | nindent 12 }}{{- end }}
             {{- if .Values.s3SignatureV4Preload }}
             - name: s3-sigv4
               mountPath: /etc/pipeshub/s3-sigv4
@@ -375,7 +412,7 @@ spec:
               readOnly: true
             {{- end }}
         {{- end }}
-        {{- if and .Values.sandbox.dind.enabled (ne (include "pipeshub-ai.sandboxMode" .) "broker") }}
+        {{- if and .Values.sandbox.dind.enabled (not (has (include "pipeshub-ai.sandboxMode" .) (list "broker" "off"))) }}
         {{- include "pipeshub-ai.dindContainer" . | nindent 8 }}
         {{- include "pipeshub-ai.dockerProxyContainer" (dict "root" . "profile" "legacy") | nindent 8 }}
         {{- end }}
@@ -419,8 +456,12 @@ spec:
       {{- end }}
       volumes:
         {{- include "pipeshub-ai.etcdTlsVolume" (dict "root" . "client" "pipeshub-ai") | nindent 8 }}
+        {{- include "pipeshub-ai.storeTlsVolume" . | nindent 8 }}
+        {{- if .Values.parsing.enabled }}
+        {{- include "pipeshub-ai.paidCallsTlsVolume" . | nindent 8 }}
+        {{- end }}
         {{- include "pipeshub-ai.secretKeyVolume" . | nindent 8 }}
-        {{- if and .Values.sandbox.dind.enabled (ne (include "pipeshub-ai.sandboxMode" .) "broker") }}
+        {{- if and .Values.sandbox.dind.enabled (not (has (include "pipeshub-ai.sandboxMode" .) (list "broker" "off"))) }}
         {{- include "pipeshub-ai.dindVolume" . | nindent 8 }}
         {{- end }}
         - name: cache
@@ -453,6 +494,7 @@ spec:
         {{- with .Values.extraVolumes }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
+        {{- with include "pipeshub-ai.hooks.appVolumes" . }}{{ . | trim | nindent 8 }}{{- end }}
         {{- if .Values.s3SignatureV4Preload }}
         - name: s3-sigv4
           configMap:

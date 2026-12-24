@@ -1,4 +1,4 @@
-# Generated from the test tree; regenerate after a merge instead of merging by hand.
+# Written by scripts/e2e_covering_array.py and scripts/journey_matrix.py; regenerate after a merge instead of merging by hand.
 # linguist-generated: collapsed in PR diffs, and left out of indexing by the repo and local-repo connectors.
 docs/test-plan/generated/** merge=regen linguist-generated
 

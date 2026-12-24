@@ -18,6 +18,7 @@ from app.models.blocks import (
     summary_with_captions,
 )
 from app.modules.parsers.pptx.chat_presentation import SPEAKER_NOTES_PREFIX
+from app.services.paid_calls.accessors import tables_allowed
 from app.utils.error_class import error_text
 from app.utils.indexing_metrics import track_indexing_enrichment
 from app.utils.register_diagram import apply_register_pairs, register_pairs
@@ -614,9 +615,7 @@ class DoclingDocToBlocksConverter():
                 valid_refs.append(ref_path)
 
             if grids:
-                from app.modules.pipeline.ai_mode import TABLE_LLM, indexing_allows
-
-                if not await indexing_allows(TABLE_LLM):
+                if not await tables_allowed():
                     # The org's AI mode turns table summaries off: no model will say which row is the header.
                     results = [header_first_table_enrichment(grid) for grid in grids]
                 elif skip_table_enrichment:

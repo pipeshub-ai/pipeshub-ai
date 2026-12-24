@@ -46,7 +46,7 @@ async def test_concurrent_parses_each_see_their_own_workbook() -> None:
     with patch.object(ExcelParser, "load_workbook_from_binary", load), patch.object(
         ExcelParser, "create_blocks", create_blocks
     ), patch(
-        "app.modules.parsers.excel.excel_parser.get_llm_for_role",
+        "app.utils.llm.get_llm_for_role",
         AsyncMock(return_value=(MagicMock(), {})),
     ):
         first, second = await asyncio.gather(

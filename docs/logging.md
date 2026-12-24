@@ -374,10 +374,10 @@ the auth middleware bound.
   instance is missing from the connector list but still holds its name: `DELETE /api/v1/connectors/<connector_id>` with the
   logged id starts its removal. The request's failure is on its own line.
   The same event, without `step`, is a connector or OAuth app route's catch-all (`op=create`, `auth_config`, `filters_sync`,
-  `config`, `rename`, `toggle`, `oauth_app_create`, `oauth_app_update`, `oauth_app_delete`, with `connector_id` or
+  `config`, `rename`, `toggle`, `toggle_handoff`, `toggle_unhide`, `oauth_app_create`, `oauth_app_update`, `oauth_app_delete`, with `connector_id` or
   `connector_type`/`config_id`; `download_link`, the record download link, with `record_id`): `unavailable` (or `timeout` for a store that timed out) at WARNING for a store outage, and
   the request answers 503, except an `op=config` save that signs the connector out or tried to write an OAuth app, which answers
-  500 (a retry would skip the sign-out); `internal` at ERROR for a bug; never the store's error text.
+  500 (a retry would skip the sign-out); `internal` at ERROR for a bug; never the store's error text. `op=toggle_handoff`: a turn on whose `appEnabled` was published but whose record of it (`handedOffSeq`) could not be written. The same request still clears the off markers and answers success when that lands; when the clear fails too (`op=toggle_unhide` follows), a retried on cannot tell it from one still being published, so it answers 500 even for a store outage, and turning the connector off and on again shows the records. `op=toggle_unhide`: a turn on whose `appEnabled` was published and recorded but whose off markers could not be cleared, so the connector syncs with its records still hidden; it answers 503 with `Retry-After` when the store could not answer and 500 otherwise, and turning the connector on again clears them (a retried on clears only after a recorded handoff of the connector's last toggle, so one that lands while another on is still publishing leaves the markers; an off whose publish failed and was reverted keeps the handoff of the on it restores).
 - `storage.download_link.refused` (WARNING, `BlobStorage.get_download_url`): storage would not sign a named S3/Azure link for
   the record download link, so the download falls back to the stream. Fields `org_id`, `document_id` and storage's `status`;
   never the URL or a token. A file gone from storage (404) is not logged here: the link route answers 404.
@@ -927,7 +927,7 @@ refresh of one credential reads the same everywhere:
 | `credential_refresh.check_failed` | the failure's level; DEBUG when the attempt's `end` already logged it | as a failed `end` |
 | `credential_refresh.strike` | INFO | `strike` (`2/3`), `counted` (false: the rejected token was already rotated; MCP adds `reason`: `rotated`, `within_window`, `not_saved`), the cause's `error_class` and `oauth_error` |
 | `credential_refresh.deauthenticated` | WARNING | `reason` (`refresh_token_invalid`; MCP also `oauth_client_rejected`), `strikes`, `app_disabled_event` (connectors: `sent`, `direct_write`) |
-| `credential_refresh.not_scheduled`, `.deauthenticate_failed`, `.app_disabled_event_failed` | WARNING, ERROR, by class | `reason` / failure fields; `deauthenticate_failed` has `reason=not_updated` when the write changed nothing, `not_found` when the record is gone; MCP adds `strike` |
+| `credential_refresh.not_scheduled`, `.deauthenticate_failed`, `.app_disabled_event_failed`, `.revoked_mark_failed` | WARNING, ERROR, by class | `reason` / failure fields; `deauthenticate_failed` has `reason=not_updated` when the write changed nothing, `not_found` when the record is gone, and is a WARNING with `outcome=skipped reason=signed_in_again` when a sign-in replaced the rejected credential before the switch-off (the strike was for the old token), or `reason=mark_removed` when the revoked mark was removed between the strike's mark and its switch-off (a sign-in, or a take-back); a refused switch-off sends no `appDisabled` and tells no one; with the bus down, the direct `isActive` write is also made under the mark, and a refused one logs `reason=mark_removed` and tells no one; a switch-off whose process stopped after its statement and before its publish (signed out under the mark, still on) is finished by the next refresh scan, which logs `credential_refresh.deauthenticated` with `reason=unfinished_switch_off` and tells the owner; `revoked_mark_failed` has two causes: when writing the strike's mark fails, the connector is left signed in, so the next refresh scan strikes again; when taking back the strike's own mark fails (a sign-in had replaced the rejected credential, also `deauthenticate_failed` `reason=signed_in_again`), no strike follows and a refresh never clears a mark, so each refresh scan of that process retries the take-back, only while the stored mark is still the one it wrote, and stops once a later strike switches the connector off under the mark (the take-back is refused once the connector is switched off, in any process); a restart before one succeeds leaves the mark, and with `recordsWhenOff=hide` the records hide a day after it until a sign-in or a connection test clears it; MCP adds `strike` |
 | `credential_refresh.skipped` | WARNING | `outcome=skipped`, `reason` (`lock_wait_timeout`: another refresh of the same credential holds its lock) |
 | `oauth_token.field_ignored` | WARNING, at most once an hour per process | `field` (`refresh_token_expires_in`): a value that is not a number of seconds was dropped to none. Nothing reads it, so the token still works |
 
@@ -1096,6 +1096,7 @@ is always text-hidden, so an `exc_info` record of it prints each exception as `T
 | `container_search.verification_unavailable` | marks the attempt degraded | `vrid_count` |
 | `search.notice_gate_failed`, `search.demo_setting_failed`, `demo_data.list_failed`, `record_open.demo_setting_failed` | no access notices / excludes no demo connector / opens the record by id (a record route) | the `log_failure` fields |
 | `search.batch_fetch_failed` | fetches the records one by one | `collection` (`files`, `mails`) |
+| `search.record_storage_unavailable` (ERROR) | leaves that record out (storage could not say whether its stored text exists: unknown, not gone) and sets `searchIncomplete` and `searchDegraded` | the `log_failure` fields, `record_id` |
 | `search.diversity_read_failed`, `search.connector_types_unreadable` | keeps the plain result / searches every collection | the `log_failure` fields |
 | `search.location_access_failed`, `search.location_failed` | shows an App-only Location when permitted and available; otherwise omits it | the `log_failure` fields |
 
@@ -1247,6 +1248,7 @@ Node cannot tell personal from org-wide, and `actor` says who.
 | `config.connector.update` | `PUT /:connectorId/name` | `rename` | the connector |
 | `config.connector.update` | `POST /:connectorId/toggle` | `sync_enable`, `sync_disable`, `agent_enable`, `agent_disable`; `toggle` when the request flips the current state (no `enabled`), which Node does not know | the connector |
 | `config.connector.update` | `PATCH /:connectorId/permissions/filter` | `permission_filter` | the connector |
+| `config.connector.update` | `PUT /:connectorId/records-when-off` | `records_when_off` | the connector |
 | `config.connector.delete` | `DELETE /:connectorId` | | the connector |
 | `config.connector_oauth_app.create` | `POST /api/v1/oauth/:connectorType` | | the new OAuth app's id, from the service's answer |
 | `config.connector_oauth_app.update` | `PUT /api/v1/oauth/:connectorType/:configId` | | the OAuth app |
@@ -1578,7 +1580,10 @@ vendor's status and code in the error's `metadata`. The vendor's text is never l
 path and the file name. The providers (`storage/providers/*.ts`) read the status and code through `vendorFailure`
 (`storage/providers/vendor-failure.ts`) and hand the text to the error as `vendorText`, never its metadata; a local read's
 disk failure is wrapped the same way. Only the S3 settings check reads `vendorText`, for the admin's dialog; its lines never
-carry it.
+carry it. A local file the open cannot find (`ENOENT`) is a 404 (WARNING `not_found`) only when its folder is there before and
+after the open; a missing folder (an unmounted storage root) is a 500 whose line's `error_message` is
+`storage.local_folder_missing`, and any other failure to open the file (`ENOTDIR` included) is a 500 with the OS code as its
+`cause`.
 
 - Each upload, update, read, copy, rename and removal is DEBUG, with the object path and never its URL.
 - The S3 client (`storage/providers/s3-client.ts`, service `S3Client`) writes one WARNING per process, on first storage use,
@@ -1796,7 +1801,8 @@ with `TS_MODULE=backend/nodejs/apps/node_modules/typescript python3 -m unittest 
   `error_type`, `outcome`, `method`, `route`, `client_ip`, `reason`, `topic`, `message_id`, `event_type`, `disposition`. Node
   audit lines also have `actor`, `target`, `group_id` and `auth_method`. Python also has `ctx_kind`, `ctx_source`, `target_org_id` (the org a cross-org job acted on, outside its bound context), `error_message`
   and `cause_type`, plus `upstream` (on `service.health_check_failed` and `service.call_failed`) and `operation` (on `service.call_failed`); Node's `error` is an object (`error.message`), and Node has `error_message` on `http.request.error` only. Node also has `caused_by_request_id` (see below), `smtp_code` and `email_template_type` (on `mail.send.end`), `upstream` and `network_code` (on
-  `upstream.call.end`), and `code`, `events`, `bytes`, `ttfb_ms` and `frame` (on `chat_stream.*`). A Node name that is not a
+  `upstream.call.end`), `code`, `events`, `bytes`, `ttfb_ms` and `frame` (on `chat_stream.*`), and `citation_id` (on
+  `citation_verify.*`, as Python logs it). A Node name that is not a
   typed field (`target_user_id` and `admitted` on the connector explain line; `files`, `succeeded` and `failed` on
   `kb.upload.batch.end`) is kept in the JSON `metadata`, not the ` | k=v`
   suffix; `outcome` is a field only as `success`, `failure`, `partial` or `skipped`.
