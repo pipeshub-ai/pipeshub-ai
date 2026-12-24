@@ -9,6 +9,9 @@ Rules this keeps (design 3.4 and 3.6):
   nearest parts outside it follow, marked ``outside_period``.
 - **``none`` only when the index has caught up.** Otherwise the answer is ``incomplete`` with the reason
   (``index_lagging``, ``index_rebuilding``); a query that could not be embedded is ``incomplete: dense_unavailable``.
+  Coverage is read before and after the store's reads: a reset or rebuild that ran meanwhile makes the answer incomplete.
+- **A store that answered from part of its search says so** (``search_partial``): with results they carry the reason, and
+  without any the answer is ``incomplete``, never ``none``.
 - **No count of anything withheld**, and nothing here decides who may read a part: the serve gate runs on what this returns.
 """
 
@@ -87,13 +90,22 @@ class MemorySearch:
                         org_id=org_id, partition_kind=partition.kind)
             return SearchAnswer(SearchOutcome.INCOMPLETE, tuple(dict.fromkeys([*reasons, "dense_unavailable"])), ())
         inside = await self._index.nearest(org_id, partition, vector, limit=limit, said=said, kinds=kinds)
-        found = [FoundPart(hit) for hit in _fused([inside])]
+        partial = bool(inside.partial)
+        found = [FoundPart(hit) for hit in _fused([inside.hits])]
         if said is not None and len(found) < limit:
             seen = {part.hit.part_id for part in found}
             # Asked for ``limit`` more than the parts already found: those come back again and are skipped.
             wider = await self._index.nearest(org_id, partition, vector, limit=min(limit + len(seen), MAX_SEARCH_LIMIT * 2), kinds=kinds)
-            outside = [hit for hit in _fused([wider]) if hit.part_id not in seen and not said.holds(hit.said_at_ms)]
+            partial = partial or bool(wider.partial)
+            outside = [hit for hit in _fused([wider.hits]) if hit.part_id not in seen and not said.holds(hit.said_at_ms)]
             found += [FoundPart(hit, outside_period=True) for hit in outside[: limit - len(found)]]
+        if coverage.outcome is Outcome.COMPLETE and coverage.state is not None:
+            after = await self._index.coverage(org_id, partition, authority_seq)
+            if after.outcome is not Outcome.COMPLETE or after.state != coverage.state:
+                reasons.append(after.reason or "index_rebuilding")
+        if partial:
+            reasons.append("search_partial")
+        reasons = list(dict.fromkeys(reasons))
         if found:
             return SearchAnswer(SearchOutcome.RESULTS, tuple(reasons), tuple(found))
         return SearchAnswer(SearchOutcome.INCOMPLETE if reasons else SearchOutcome.NONE, tuple(reasons), ())

@@ -105,6 +105,21 @@ async def test_the_said_time_is_a_column_that_a_range_reads_and_a_rewrite_moves(
     assert await store.count_points("memory", period) == 0
 
 
+async def test_a_payload_replacement_keeps_the_said_time_the_column_holds(store) -> None:
+    """An overwrite, or a merge that names the whole metadata object, keeps ``saidAt`` (and every other promoted key) in the
+    payload: the column a range reads and the payload a hit returns never disagree."""
+    p = mem("u1", "i1", 1)
+    p.payload["metadata"]["saidAt"] = 200
+    await store.upsert_points("memory", [p])
+    period = await store.filter_collection(must={"metadata.orgId": A}, ranges={"metadata.saidAt": (200, 300)})
+    await store.overwrite_payload("memory", {"only": 1}, flt(itemId="i1"))
+    await store.set_payload("memory", {"metadata": {"note": "x"}}, flt(itemId="i1"))
+    page = await store.scroll("memory", period, 10)
+    [held] = page.points
+    assert held.payload["only"] == 1
+    assert held.payload["metadata"] == {"orgId": A, "ownerId": "u1", "itemId": "i1", "partitionKey": "person:u1", "saidAt": 200, "note": "x"}
+
+
 async def test_the_memory_collection_is_created_only_with_the_jobs_credential(env) -> None:  # noqa: F811
     port = env.start_bouncer()
     s = await PgVectorService.create(PgVectorConfig(dsn=env.dsn("indexing", port), placement="none"))

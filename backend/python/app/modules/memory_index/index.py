@@ -23,6 +23,7 @@ from app.modules.memory_index.items import (
     base_point_id,
     payload_of,
 )
+from app.modules.retrieval import degraded_notice
 from app.services.vector_db.collections import CollectionType
 from app.services.vector_db.const.const import EMBED_EPOCH_FIELD, ORG_ID_FIELD
 from app.services.vector_db.memory_fields import (
@@ -50,7 +51,8 @@ if TYPE_CHECKING:
 _SCROLL_PAGE = 512
 # Ids per delete request: a filter's IN-list stays well under every store's limit.
 _DELETE_BATCH = 256
-# A search reads this many span hits per part asked for, at most ``_MAX_SPAN_HITS``.
+# A search first reads this many span hits per part asked for, and widens while spans of the same parts crowd out the rest,
+# up to ``_MAX_SPAN_HITS``.
 _SPANS_PER_PART = 4
 _MAX_SPAN_HITS = 400
 
@@ -66,6 +68,9 @@ class Coverage:
 
     outcome: Outcome
     reason: str | None = None
+    # The index a complete answer vouches for (epoch token, org generation): a search reads coverage before and after its
+    # reads, and a reset or rebuild between them changes it even when both reads say complete.
+    state: tuple[str, int] | None = None
 
 
 @dataclass(frozen=True)
@@ -101,6 +106,14 @@ class MemoryHit:
     status: str
     record_id: str | None = None
     block_id: str | None = None
+
+
+@dataclass(frozen=True)
+class Nearest:
+    """``nearest``'s answer: the hits, and why the store answered from less than its full search (empty when it did not)."""
+
+    hits: list[MemoryHit]
+    partial: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -188,7 +201,7 @@ class MemoryIndex:
             return Coverage(Outcome.INCOMPLETE, "index_rebuilding")
         if mark.seq < authority_seq:
             return Coverage(Outcome.INCOMPLETE, "index_lagging")
-        return Coverage(Outcome.COMPLETE)
+        return Coverage(Outcome.COMPLETE, state=(mark.epoch, generation))
 
     # -- writes ----------------------------------------------------------------------------------------------
 
@@ -303,29 +316,37 @@ class MemoryIndex:
     async def nearest(
         self, org_id: str, partition: PartitionKey, vector: Sequence[float], *, limit: int,
         said: SaidRange | None = None, kinds: Sequence[str] = (),
-    ) -> list[MemoryHit]:
+    ) -> Nearest:
         """The partition's parts nearest ``vector`` under the current epoch, best first, one hit per part (its best span).
         ``said`` keeps the parts said inside the range, ``kinds`` the item kinds named. One single-leg request: memory fuses its
-        own legs (``MemorySearch``), so no store's server-side fusion or score scale decides an order."""
+        own legs (``MemorySearch``), so no store's server-side fusion or score scale decides an order. ``partial`` carries the
+        store's reasons when it answered from less than its full search (a failed shard, a cut leg), with hits or without."""
         if limit <= 0:
             raise ValueError("a search asks for at least one part")
         if not await self._db.collection_exists(self.collection):
-            return []
+            return Nearest([])
         fence = await self.fence()
         narrow = {MEMORY_ITEM_KIND_FIELD: sorted(set(kinds))} if kinds else {}
         ranges = {MEMORY_SAID_AT_FIELD: (said.start_ms, said.end_ms)} if said else None
         flt = await self._db.filter_collection(must=_pin(org_id, partition, **{EMBED_EPOCH_FIELD: fence.token}, **narrow), ranges=ranges)
-        # Spans of one part compete for places: ask for more than ``limit`` so enough distinct parts come back.
-        request = HybridSearchRequest(dense_query=list(vector), filter=flt, limit=min(limit * _SPANS_PER_PART, _MAX_SPAN_HITS))
-        [results] = await self._db.query_nearest_points(self.collection, [request])
-        hits: dict[str, MemoryHit] = {}
-        for result in results:
-            hit = _hit((result.payload or {}), said)
-            if hit is not None and hit.part_id not in hits:
-                hits[hit.part_id] = hit
-                if len(hits) == limit:
-                    break
-        return list(hits.values())
+        # Spans of one part compete for places, and a part may have any number of them: the request widens until ``limit``
+        # distinct parts are found, the store has no more spans to give, or the span cap is reached.
+        asked = min(limit * _SPANS_PER_PART, _MAX_SPAN_HITS)
+        while True:
+            with degraded_notice.collect() as noted:
+                [results] = await self._db.query_nearest_points(
+                    self.collection, [HybridSearchRequest(dense_query=list(vector), filter=flt, limit=asked)])
+            hits: dict[str, MemoryHit] = {}
+            for result in results:
+                hit = _hit((result.payload or {}), said)
+                if hit is not None and hit.part_id not in hits:
+                    hits[hit.part_id] = hit
+                    if len(hits) == limit:
+                        break
+            if len(hits) >= limit or len(results) < asked or asked >= _MAX_SPAN_HITS:
+                partial = [*noted, *(r.degraded for r in results if r.degraded)]
+                return Nearest(list(hits.values()), tuple(dict.fromkeys(partial)))
+            asked = min(asked * 2, _MAX_SPAN_HITS)
 
     async def partitions_held(self, org_id: str) -> set[PartitionKey]:
         """Every partition the org has points in (the owner sweep's listing: the only call without a partition)."""
