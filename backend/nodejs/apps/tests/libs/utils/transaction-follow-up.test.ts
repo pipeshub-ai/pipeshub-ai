@@ -9,6 +9,7 @@ import {
   discardAfterCommit,
   runAfterCommit,
 } from '../../../src/libs/utils/transaction-follow-up'
+import { inMongoTransaction } from '../../../src/libs/repositories/agent-harness/durable-transaction/mongo'
 import { MongoUnitOfWork } from '../../../src/libs/repositories/mongo'
 import { Logger } from '../../../src/libs/services/logger.service'
 
@@ -64,6 +65,44 @@ describe('follow-up work after a transaction commits', () => {
     } finally {
       warn.restore()
     }
+  })
+
+  describe('the durable transaction', () => {
+    /** Runs its body `attempts` times, as the driver does on a transient error; `commits` false: the last one fails. */
+    const starts = (attempts: number, commits = true) => {
+      const log: string[] = []
+      sinon.stub(mongoose, 'startSession').resolves({
+        inTransaction: () => true,
+        withTransaction: async (body: () => Promise<void>) => {
+          for (let i = 0; i < attempts; i++) await body()
+          if (!commits) throw new Error('not committed')
+          log.push('commit')
+        },
+        endSession: async () => void log.push('end'),
+      } as never)
+      return log
+    }
+
+    it('runs what the committed attempt registered, once, after the commit', async () => {
+      const log = starts(2)
+      let attempt = 0
+      const out = await inMongoTransaction(async (session) => {
+        const n = ++attempt
+        await afterCommit(session, async () => void log.push(`follow-up ${n}`))
+        return n
+      })
+      expect(out).to.equal(2)
+      expect(log).to.deep.equal(['commit', 'follow-up 2', 'end'])
+    })
+
+    it('runs nothing when it did not commit', async () => {
+      const log = starts(1, false)
+      const failed = await inMongoTransaction(async (session) => {
+        await afterCommit(session, async () => void log.push('follow-up'))
+      }).catch((error: Error) => error.message)
+      expect(failed).to.equal('not committed')
+      expect(log).to.deep.equal(['end'])
+    })
   })
 
   describe('a transaction the caller opens itself', () => {

@@ -41913,7 +41913,8 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
           description: |
-            One of three, told apart by the message:
+            Told apart by the message. Any other message: a service the deletion needs did not answer, so nothing was
+            changed and it is safe to retry.
 
             - `The account is deleted, but part of the clean-up did not finish. Delete it again to finish.` The user
               is removed and signed out. The same request finishes the clean-up.
@@ -44773,6 +44774,8 @@ paths:
             removed; the same request finishes the clean-up and answers `204`. An account restored meanwhile answers
             `The account was restored while it was being deleted, and part of the clean-up had failed. Check what the
             account can still use.` instead.
+
+            Any other message: a service the deletion needs did not answer, so nothing was changed and it is safe to retry.
           content:
             application/json:
               schema:

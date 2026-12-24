@@ -3,6 +3,7 @@ import { withCause } from '../../../libs/errors/base.error';
 import { ServiceUnavailableError } from '../../../libs/errors/http.errors';
 import { markClientSafe } from '../../../libs/errors/reader-friendly';
 import { getDelegationRepository } from '../../../libs/repositories/delegation';
+import { getGroupRepository } from '../../../libs/repositories/group';
 import { getOAuthAppRepository } from '../../../libs/repositories/oauth-app';
 import { createUnitOfWork } from '../../../libs/repositories/doc-store';
 import {
@@ -178,6 +179,28 @@ export async function handOverProjects(
   if (moved === 'no heir')
     throw new Error('The admin who takes the projects over is one no longer');
   return moved;
+}
+
+/**
+ * Takes a removed account out of its groups, in one transaction with the check that it is still removed: an invite that
+ * restores it waits, or comes first and the groups it adds stay. A standalone MongoDB has no transactions, as above.
+ */
+export async function leaveGroups(
+  { orgId, _id: userId, deletedAt }: UserDto,
+  rsAvailable: boolean,
+): Promise<void> {
+  const left = await createUnitOfWork(rsAvailable).run(async (tx) => {
+    const removed = await getUserRepository().holdRemoved(
+      orgId,
+      userId,
+      new Date(deletedAt ?? 0),
+      tx,
+    );
+    if (removed)
+      await getGroupRepository().removeFromAll(orgId, userId, undefined, tx);
+    return removed;
+  });
+  if (!left) throw new RemovedNoLongerError();
 }
 
 /** Stores what a restore reads while the account is still removed and its erasure has not begun; false otherwise. */
@@ -357,6 +380,8 @@ export async function withActiveHeir(user: UserDto): Promise<UserDto> {
     next.heirProjectRoles = rolesOf(left, heirUserId);
     if (!(await keepPurgeState(user, next))) throw new RemovedNoLongerError();
   }
+  // All went to the stored heir, with whom a restore looks for them: none is left to move, and that heir stays stored.
+  if (left.length === 0) next.handedOverProjects = [];
   return { ...user, purge: next };
 }
 

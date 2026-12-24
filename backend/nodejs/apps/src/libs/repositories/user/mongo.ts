@@ -1206,6 +1206,21 @@ export class MongoUserRepository implements UserRepository {
     return fenced.matchedCount > 0;
   }
 
+  async holdRemoved(
+    orgId: string,
+    id: string,
+    deletedAt: Date,
+    tx?: Tx,
+  ): Promise<boolean> {
+    // A write in the transaction: a concurrent restore of the same document conflicts with it.
+    const fenced = await Users.updateOne(
+      { _id: id, orgId, isDeleted: true, deletedAt },
+      { $inc: { approvalDecisionFence: 1 } },
+      { session: sessionOf(tx), strict: false },
+    ).exec();
+    return fenced.matchedCount > 0;
+  }
+
   async withAdminLease<T>(
     orgId: string,
     fn: (lease: AdminLease) => Promise<T>,

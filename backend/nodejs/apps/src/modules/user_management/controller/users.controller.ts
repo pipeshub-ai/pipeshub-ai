@@ -172,6 +172,7 @@ import { conversationExtensions } from '../../enterprise_search/services/convers
 import {
   giveBackProjects,
   handOverProjects,
+  leaveGroups,
   handOverUserApps,
   planHandOver,
   removedByDelete,
@@ -2136,7 +2137,10 @@ export class UserController {
           projectsMoved = moved.length > 0;
         },
       ],
-      ['groups', () => getGroupRepository().removeFromAll(orgId, userId)],
+      [
+        'groups',
+        () => leaveGroups(user, this.config.rsAvailable === 'true'),
+      ],
       ['instances', () => this.personalInstances?.eraseUser(orgId, userId)],
       ['modelAccounts', () => this.modelAccounts?.eraseUser(orgId, userId)],
       ['schedules', () => this.schedules?.eraseUser(orgId, userId)],

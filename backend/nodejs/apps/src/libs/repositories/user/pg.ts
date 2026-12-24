@@ -1253,6 +1253,25 @@ export class PgUserRepository implements UserRepository, Importable {
     });
   }
 
+  async holdRemoved(
+    orgId: string,
+    id: string,
+    deletedAt: Date,
+    tx?: Tx,
+  ): Promise<boolean> {
+    const oid = oidOf(id);
+    if (oid === undefined) return false;
+    return inUnit(tx, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      // FOR SHARE: a restore updates the row, so it waits for the caller's commit, or comes first and nothing is found.
+      const { rows } = await k.query(
+        '/* pipeshub:identity.user_hold_removed */ SELECT 1 FROM identity.users u WHERE u.org_id = $1 AND u.id = $2::text AND u.is_deleted AND u.deleted_at = $3 FOR SHARE',
+        [k.orgId, oid, deletedAt],
+      );
+      return rows.length > 0;
+    });
+  }
+
   async lockOrgAdminChanges(orgId: string, tx: Tx): Promise<void> {
     await inUnit(tx, { write: true }, async (k) => {
       assertOrg(k, orgId);

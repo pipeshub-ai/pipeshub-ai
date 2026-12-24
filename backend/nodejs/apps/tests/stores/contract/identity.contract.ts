@@ -1417,6 +1417,28 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect((await users.getLive(org, admin._id))!.role).to.equal('admin');
     });
 
+    it('holdRemoved holds an account that is still removed at that time inside a unit of work; false for anyone else', async () => {
+      const org = await fx.newOrg();
+      const live = await person(org);
+      const [removed, restored] = [await person(org), await person(org)];
+      const at = (await users.markDeleted(org, removed._id))!.deletedAt!;
+      const then = (await users.markDeleted(org, restored._id))!.deletedAt!;
+      await users.restoreByEmails(org, [restored.email]);
+      const other = await fx.newOrg();
+      const held = await fx.uow.run(
+        async (tx) => [
+          await users.holdRemoved(org, removed._id, at, tx),
+          await users.holdRemoved(org, removed._id, new Date(at.getTime() - 1), tx),
+          await users.holdRemoved(org, restored._id, then, tx),
+          await users.holdRemoved(org, live._id, at, tx),
+          await users.holdRemoved(org, fx.newId(), at, tx),
+        ],
+        { org },
+      );
+      expect(held).to.deep.equal([true, false, false, false, false]);
+      expect(await fx.uow.run((tx) => users.holdRemoved(other, removed._id, at, tx), { org: other })).to.equal(false);
+    });
+
     it('updateProfile inside a failing unit of work rolls back only when transactional', async () => {
       const org = await fx.newOrg();
       const u = await person(org);

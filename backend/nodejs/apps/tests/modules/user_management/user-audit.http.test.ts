@@ -225,6 +225,7 @@ describe('user and group audit lines (HTTP)', function () {
       create: async (o: string, f: Row) => { if (users.some((u) => u.email === f.email)) throw new UniqueConstraintError('duplicate', { key: 'email' }); const u = { _id: oid(), orgId: o, isDeleted: false, kind: 'user', ...f }; users.push(u); return { ...u }; },
       createMany: async (o: string, rows: Row[]) => rows.map((f) => { const u = { _id: oid(), orgId: o, kind: 'user', ...f }; users.push(u); return { ...u }; }),
       deleteById: async (id: string) => { users = users.filter((u) => u._id !== id); },
+      holdRemoved: async (o: string, id: string) => users.some((u) => u._id === id && u.orgId === o && u.isDeleted),
       updateProfile: async (o: string, id: string, f: Row) => { const u = live(o, id); if (!u) return null; Object.assign(u, f); return { ...u }; },
       emailTakenByOther: async (_o: string, e: string, id: string) => users.some((u) => u.email === e && u._id !== id && !u.isDeleted),
       hasRemovedAccount: async (o: string, e: string) => users.some((u) => u.orgId === o && u.email === e && u.isDeleted),

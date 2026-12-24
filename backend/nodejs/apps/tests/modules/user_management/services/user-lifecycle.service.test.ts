@@ -1,6 +1,7 @@
 import { expect } from 'chai';
 import sinon from 'sinon';
 import { setDelegationRepository } from '../../../../src/libs/repositories/delegation';
+import { setGroupRepository } from '../../../../src/libs/repositories/group';
 import { setOAuthAppRepository } from '../../../../src/libs/repositories/oauth-app';
 import { setOAuthTokenRepository } from '../../../../src/libs/repositories/oauth-token';
 import { setProjectRepository } from '../../../../src/libs/repositories/project';
@@ -13,6 +14,8 @@ import { currentOrgContext, getCurrentOrgId } from '../../../../src/libs/context
 import {
   deactivateUser,
   giveBackProjects,
+  handOverProjects,
+  leaveGroups,
   pickHeir,
   settleProjectsForDataDelete,
   transferProjects,
@@ -87,6 +90,7 @@ describe('user lifecycle service', () => {
     setDelegationRepository();
     setProjectRepository();
     setSessionFamilyRepository();
+    setGroupRepository();
   });
 
   it('pickHeir prefers a live admin actor', async () => {
@@ -148,12 +152,37 @@ describe('user lifecycle service', () => {
       expect(store.called).to.equal(false);
     });
 
+    it('a repeated delete with no project left to move leaves the stored one stored, whom a restore asks for them', async () => {
+      const store = admins([A2], [{ _id: A2 }]);
+      setUserRepository({ ...getUserRepository(), holdLiveAdmin: async () => true } as never);
+      const moved = { ...removed, purge: { ...stored, handedOverProjects: ['gone'] } };
+      expect(await handOverProjects(await withActiveHeir(moved), false)).to.deep.equal([]);
+      expect(store.called).to.equal(false);
+    });
+
     it('is nobody without an active admin', async () => {
       const store = admins([], []);
       expect((await withActiveHeir(removed)).purge?.heirUserId).to.equal(undefined);
       expect(store.called).to.equal(false);
     });
   });
+
+  for (const still of [true, false]) {
+    it(`leaveGroups: ${still ? 'an account that is still removed leaves its groups, in the unit of work that holds it' : 'one restored meanwhile keeps the groups it is in now'}`, async () => {
+      const deletedAt = new Date(5);
+      const holdRemoved = sinon.stub().resolves(still);
+      const removeFromAll = sinon.stub().resolves();
+      setUserRepository({ holdRemoved } as never);
+      setGroupRepository({ removeFromAll } as never);
+      const failed = await leaveGroups({ _id: U, orgId: ORG, email: 'u@x', isDeleted: true, deletedAt } as UserDto, false).then(() => false, () => true);
+      expect(failed).to.equal(!still);
+      expect(holdRemoved.firstCall.args.slice(0, 3)).to.deep.equal([ORG, U, deletedAt]);
+      const tx: unknown = holdRemoved.firstCall.args[3];
+      expect(tx).to.be.an('object');
+      expect(removeFromAll.args).to.deep.equal(still ? [[ORG, U, undefined, tx]] : []);
+      if (still) expect(removeFromAll.firstCall.args[3]).to.equal(tx);
+    });
+  }
 
   it('withActiveHeir: after a move that stopped half way every project goes on to the next heir, for a restore to find', async () => {
     const ids = ['p1', 'p2', 'p3'];

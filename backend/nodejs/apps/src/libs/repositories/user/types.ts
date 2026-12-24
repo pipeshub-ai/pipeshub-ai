@@ -425,6 +425,16 @@ export interface UserRepository {
    */
   holdLiveAdmin(orgId: string, id: string, tx?: Tx): Promise<boolean>;
   /**
+   * Inside `tx`, holds an account that is still removed at `deletedAt` until `tx` ends, so a restore of it and the
+   * caller's write cannot both commit; false when it is not.
+   */
+  holdRemoved(
+    orgId: string,
+    id: string,
+    deletedAt: Date,
+    tx?: Tx,
+  ): Promise<boolean>;
+  /**
    * Runs `fn` while holding this organisation's admin-role lease, for stores whose
    * units of work are not transactions (a standalone MongoDB), where
    * `lockOrgAdminChanges` cannot serialise anything. Not re-entrant: a nested call

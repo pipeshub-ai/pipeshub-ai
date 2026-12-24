@@ -250,6 +250,8 @@ describe('UserController', () => {
     sinon
       .stub(MongoUserRepository.prototype, 'listLiveByIds')
       .callsFake(async (orgId: string, ids: string[]) => ids.map((_id) => ({ _id, email: 'a@x', orgId }) as any));
+    // Nobody restores the account while its groups are left.
+    sinon.stub(MongoUserRepository.prototype, 'holdRemoved').resolves(true);
   };
 
   describe('getAllUsers', () => {
@@ -3468,6 +3470,7 @@ describe('UserController', () => {
     let groups: sinon.SinonStub;
     let removal: sinon.SinonStub;
     let held: sinon.SinonStub;
+    let removedStill: sinon.SinonStub;
     let stored: sinon.SinonStub;
 
     beforeEach(() => {
@@ -3489,6 +3492,7 @@ describe('UserController', () => {
       (ProjectService.findProjectsWithLinkedKbForUser as sinon.SinonStub).resolves([project]);
       held = sinon.stub(MongoUserRepository.prototype, 'holdLiveAdmin').resolves(true);
       stored = sinon.stub(MongoUserRepository.prototype, 'setPurgeState').resolves(true);
+      removedStill = MongoUserRepository.prototype.holdRemoved as sinon.SinonStub;
     });
 
     const deleting = (personalInstances: unknown): UserController =>
@@ -3743,6 +3747,19 @@ describe('UserController', () => {
       expect(transferOwner.called).to.be.false;
       expect(groups.called, 'the later steps').to.be.false;
       expect(mockEventService.publishEvent.called).to.be.false;
+      expect(next.called).to.be.false;
+    });
+
+    it('a person restored right before the clean-up of their groups keeps the groups the invite put them in', async () => {
+      req.user._id = req.user.userId = '507f1f77bcf86cd7994390aa';
+      sinon.stub(ProjectKnowledgeBaseService, 'revokePrincipalPermission').resolves();
+      removedStill.resolves(false);
+
+      await deleting(null).deleteUser(req, res, next);
+
+      expect(removedStill.calledOnce).to.be.true;
+      expect(groups.called).to.be.false;
+      expect(mockEventService.publishEvent.called, 'nor the later steps').to.be.false;
       expect(next.called).to.be.false;
     });
 
