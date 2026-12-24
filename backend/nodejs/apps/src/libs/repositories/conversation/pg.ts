@@ -69,6 +69,8 @@ import type {
   ConversationChange,
   ConversationChangeKind,
   PartVersionDto,
+  SessionStateDto,
+  ConversationStateDto,
   MessageRow,
   NewCitation,
   NewMessage,
@@ -161,6 +163,7 @@ import {
   sessionChanges,
   sharingOf,
 } from './changes';
+import { PART_AUTHOR_FIELD } from '../../../modules/agent-harness/domain/memory-parts';
 
 const ACTIVE_RUN_WINDOW_MS = 10 * 60 * 1000;
 const ACTIVE_RUN_SETTLE_MS = 15_000;
@@ -924,6 +927,42 @@ const redactPages = <T>(list: readonly T[]): T[][] => {
     out.push(list.slice(i, i + REDACT_PAGE));
   return out;
 };
+/** A conversation's state columns, as the two batched reads select them. */
+interface ConversationStateRow {
+  is_deleted: boolean;
+  is_temporary: boolean;
+  memory_on: boolean | null;
+  user_id: string;
+  agent_key: string | null;
+  project_id: string | null;
+  project_visibility: string | null;
+  share_users: string[];
+  is_shared: boolean;
+  is_archived: boolean;
+  session_type: string | null;
+  share_teams: string[];
+}
+
+const conversationStateOf = (
+  r: ConversationStateRow,
+): ConversationStateDto => ({
+  live: !r.is_deleted,
+  temporary: r.is_temporary,
+  memoryOn: r.memory_on !== false,
+  ownerId: r.user_id,
+  agentKey: r.agent_key,
+  projectId: r.project_id,
+  audience: audienceOf({
+    isShared: r.is_shared,
+    isArchived: r.is_archived,
+    agentChat: r.session_type === 'agent' || r.agent_key !== null,
+    ownerId: r.user_id,
+    shareUserIds: r.share_users,
+    shareTeamIds: r.share_teams,
+    projectId: r.project_id,
+    projectVisibility: r.project_visibility,
+  }),
+});
 
 export class PgConversationRepository
   implements ConversationRepository, Importable
@@ -3007,9 +3046,10 @@ export class PgConversationRepository
         consent_to: unknown;
         citations: MessageSqlRow['citations'];
         content_rev: number | null;
+        created_at: Date | string | null;
       }>(
         `/* pipeshub:conversation.message_position */ SELECT m.id, m.session_id, m.message_type, m.label_ver, m.provenance, m.label_history,
-            m.harness->>'runId' AS run_id, m.parts, m.consent, m.consent_to, m.citations, m.content_rev
+            m.harness->>'runId' AS run_id, m.parts, m.consent, m.consent_to, m.citations, m.content_rev, m.created_at
           FROM conversation.chat_messages m WHERE m.org_id = $1 AND m.id = $2::text AND m.removed_at IS NULL FOR UPDATE`,
         [k.orgId, oid],
       );
@@ -3077,8 +3117,15 @@ export class PgConversationRepository
           ...authorshipParams(stamped),
         ],
       );
-      // Readers are told only of new text: the same text written again keeps its revision.
-      if (rows[0] && rows[0].content_rev_after !== current.content_rev)
+      // Readers are told of new text, and of a moved time said (a regenerated answer, keyed by it), never of the same
+      // row written again; only new text moves the revision.
+      const saidAt = (at: Date | string | null | undefined): number | null =>
+        at == null ? null : new Date(at).getTime();
+      if (
+        rows[0] &&
+        (rows[0].content_rev_after !== current.content_rev ||
+          saidAt(rows[0].created_at) !== saidAt(current.created_at))
+      )
         await this.rewritten(k, [
           { sessionId: current.session_id, messageId: current.id },
         ]);
@@ -3987,27 +4034,28 @@ export class PgConversationRepository
     if (!oidOf(orgId) || ids.length === 0) return [];
     return inUnit(undefined, { write: false }, async (k) => {
       assertOrg(k, orgId);
-      const { rows } = await k.query<{
-        id: string;
-        session_id: string;
-        content_rev: number | null;
-        removed: boolean;
-        is_deleted: boolean;
-        is_temporary: boolean;
-        memory_on: boolean | null;
-        user_id: string;
-        agent_key: string | null;
-        project_id: string | null;
-        project_visibility: string | null;
-        share_users: string[];
-        is_shared: boolean;
-        is_archived: boolean;
-        session_type: string | null;
-        share_teams: string[];
-      }>(
+      const { rows } = await k.query<
+        ConversationStateRow & {
+          id: string;
+          session_id: string;
+          content_rev: number | null;
+          content: string | null;
+          parts: unknown;
+          message_type: string;
+          created_at: Date | string | null;
+          sender_id: string | null;
+          author_user_id: string | null;
+          requested_by: string | null;
+          foreign_turn: boolean | null;
+          msg_metadata: Record<string, unknown> | null;
+          removed: boolean;
+        }
+      >(
         // The audience through the two share seams (conversation_0017), which an edition that keeps share rows of its own
         // replaces: its people and its teams are then read here as well.
-        `/* pipeshub:conversation.current_part_versions */ SELECT m.id, m.session_id, m.content_rev, m.removed_at IS NOT NULL AS removed,
+        `/* pipeshub:conversation.current_part_versions */ SELECT m.id, m.session_id, m.content_rev, m.content, m.parts, m.message_type, m.created_at, m.sender_id,
+            m.author_user_id, m.requested_by, (m.harness->>'foreignTurn')::boolean AS foreign_turn, m.metadata AS msg_metadata,
+            m.removed_at IS NOT NULL AS removed,
             s.is_deleted, s.is_temporary, s.memory_on, s.user_id, s.agent_key, s.project_id, s.project_visibility,
             s.is_shared, s.is_archived, s.session_type,
             ARRAY(SELECT w.user_id::text FROM conversation.session_members w
@@ -4023,25 +4071,62 @@ export class PgConversationRepository
         messageId: r.id,
         sessionId: r.session_id,
         contentRev: r.content_rev ?? 0,
+        content: r.content ?? '',
+        messageType: r.message_type,
+        ...(r.created_at != null
+          ? { createdAt: new Date(r.created_at).getTime() }
+          : {}),
+        ...(r.sender_id != null ? { senderId: r.sender_id } : {}),
+        ...(r.author_user_id != null ? { authorUserId: r.author_user_id } : {}),
+        ...(r.requested_by != null ? { requestedBy: r.requested_by } : {}),
+        ...(r.foreign_turn === true ? { foreignTurn: true } : {}),
+        ...(r.msg_metadata != null ? { metadata: r.msg_metadata } : {}),
+        ...(r.parts !== null && r.parts !== undefined
+          ? { parts: r.parts }
+          : {}),
         removed: r.removed,
-        session: {
-          live: !r.is_deleted,
-          temporary: r.is_temporary,
-          memoryOn: r.memory_on !== false,
-          ownerId: r.user_id,
-          agentKey: r.agent_key,
-          projectId: r.project_id,
-          audience: audienceOf({
-            isShared: r.is_shared,
-            isArchived: r.is_archived,
-            agentChat: r.session_type === 'agent' || r.agent_key !== null,
-            ownerId: r.user_id,
-            shareUserIds: r.share_users,
-            shareTeamIds: r.share_teams,
-            projectId: r.project_id,
-            projectVisibility: r.project_visibility,
-          }),
-        },
+        session: conversationStateOf(r),
+      }));
+    });
+  }
+
+  async currentSessionStates(
+    orgId: string,
+    sessionIds: readonly string[],
+  ): Promise<SessionStateDto[]> {
+    const ids = oidsOf([...new Set(sessionIds)]);
+    if (oidOf(orgId) === undefined || ids.length === 0) return [];
+    return inUnit(undefined, { write: false }, async (k) => {
+      assertOrg(k, orgId);
+      const { rows } = await k.query<
+        ConversationStateRow & { id: string; rev: string | number | null }
+      >(
+        // The audience through the same two share seams as `currentPartVersions`.
+        `/* pipeshub:conversation.current_session_states */ SELECT s.id, s.rev,
+            s.is_deleted, s.is_temporary, s.memory_on, s.user_id, s.agent_key, s.project_id, s.project_visibility,
+            s.is_shared, s.is_archived, s.session_type,
+            ARRAY(SELECT w.user_id::text FROM conversation.session_members w
+               WHERE w.org_id = s.org_id AND w.session_id = s.id) AS share_users,
+            ARRAY(SELECT r->>'teamId' FROM jsonb_array_elements(conversation.share_rows(s.org_id, s.id)) r
+               WHERE jsonb_typeof(r->'teamId') = 'string') AS share_teams
+          FROM conversation.chat_sessions s
+          WHERE s.org_id = $1 AND s.id = ANY($2::text[])`,
+        [k.orgId, ids],
+      );
+      return rows.map((r) => ({
+        sessionId: r.id,
+        ...conversationStateOf(r),
+        projectVisibility:
+          r.project_id === null
+            ? null
+            : r.project_visibility === 'project'
+              ? 'project'
+              : 'private',
+        rev: Number(r.rev ?? 0),
+        sessionType:
+          r.session_type === 'chat' || r.session_type === 'agent'
+            ? r.session_type
+            : null,
       }));
     });
   }
@@ -4931,6 +5016,17 @@ export class PgConversationRepository
         [k.orgId, want, to, new Date(), from],
       );
       if (rows.length === 0) return 0;
+      // Who wrote the turns that name no author, kept for the memory parts registry only: once the owner changes, nothing
+      // else says it (their text, revision and readers do not change).
+      await k.query(
+        `/* pipeshub:conversation.transfer_owners_part_authors */ UPDATE conversation.chat_messages m
+            SET metadata = COALESCE(m.metadata, '{}'::jsonb) || jsonb_build_object($4::text, $3::text)
+          WHERE m.org_id = $1 AND m.session_id = ANY($2::text[]) AND m.sender_id IS NULL
+            AND m.metadata->>$4::text IS NULL
+            AND ((m.message_type = 'user_query' AND m.author_user_id IS NULL)
+                 OR (m.message_type = 'bot_response' AND m.requested_by IS NULL))`,
+        [k.orgId, rows.map((r) => r.id), from, PART_AUTHOR_FIELD],
+      );
       await k.query(
         `/* pipeshub:conversation.transfer_owners_unshare */ DELETE FROM conversation.chat_session_members
           WHERE org_id = $1 AND session_id = ANY($2::text[]) AND user_id = $3::text`,
