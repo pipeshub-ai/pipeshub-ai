@@ -69,10 +69,13 @@ a connected host):
 | Service | Image |
 |---|---|
 | `mongodb` | `mongo:8.0.17` (`MONGO_IMAGE_TAG` sets the tag) |
+| `mongodb-users` | `mongo:8.0.17` (the same image) |
 | `redis` | `redis:7.4.12-bookworm` |
 | `qdrant` | `qdrant/qdrant:v1.20.2`; upgrading a volume last opened by 1.15 also needs `qdrant/qdrant:v1.15.5`, `v1.16.3`, `v1.17.1`, `v1.18.3` and `v1.19.2`, which `install.sh` runs one after another (Qdrant migrates one minor release at a time; the `qdrant` service's storage guard refuses a volume more than one minor behind its image, see [ADVANCED_DEPLOYMENT.md](../../../deployment/docker-compose/ADVANCED_DEPLOYMENT.md#qdrant-storage-upgrades)) |
 | `neo4j` | `neo4j:5.26.0` |
+| `neo4j-users` | `neo4j:5.26.0` (the same image) |
 | `arango` | `arangodb:3.12.4` |
+| `arango-users` | `arangodb:3.12.4` (the same image) |
 | `etcd` | `quay.io/coreos/etcd:v3.5.17` |
 | `zookeeper` | `confluentinc/cp-zookeeper:7.9.0` |
 | `kafka-1` | `confluentinc/cp-kafka:7.9.0` |
