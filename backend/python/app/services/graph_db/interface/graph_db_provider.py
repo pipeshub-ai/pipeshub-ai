@@ -6876,7 +6876,7 @@ class IGraphDBProvider(ABC):
         pass
 
     async def remove_listed_authenticator_links(self, app_types: list[str]) -> tuple[list[dict], list[str]]:
-        """Remove, in every org (external ones too), the authenticated-as link of each connector instance whose app type is in
+        """Remove, in every org, the authenticated-as link of each connector instance whose app type is in
         ``app_types`` and whose link is wrong: the user it hangs off is listed by the connector as one of the source's own users
         (a source-user relation to the app with a source id, not an external collaborator), or the link points at that user
         itself. A link of a user the connector does not list stays. Needs a system context. Answers the links removed,
@@ -9495,6 +9495,14 @@ class IGraphDBProvider(ABC):
     # is decided) it is not selective, and the full listing is the cheaper way
     # to the same rows.
     _KH_NAME_FIRST_MAX = 20000
+    # A name search inside a group or folder does the same, over the names of its
+    # connector, once this many nodes hang below it. Under that the walk down is
+    # the cheaper one: it reads the few nodes there are, not the connector's names.
+    _KH_NAME_FIRST_MIN_BELOW = 5000
+    # And only with this many nodes below it for each match. A match costs a walk
+    # over every hop above it, wherever in the connector it lies; a node below the
+    # start costs the walk down one hop.
+    _KH_NAME_FIRST_BELOW_PER_MATCH = 8
 
     # A filter on what a node is or holds: a placeholder stub has no content, so
     # it never matches one.
