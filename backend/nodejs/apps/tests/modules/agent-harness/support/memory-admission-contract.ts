@@ -8,7 +8,7 @@ import { expect } from 'chai';
 import { randomUUID } from 'crypto';
 import { Types } from 'mongoose';
 import { InMemoryRecordReadAccess } from '../../../../src/modules/agent-harness/adapters/in-memory-record-access';
-import { MemoryService } from '../../../../src/modules/agent-harness/application/memory-service';
+import { MemoryService, RecalledMemory } from '../../../../src/modules/agent-harness/application/memory-service';
 import {
   RunAdmissionService,
   SubmitDurableRun,
@@ -755,15 +755,8 @@ export function describeMemoryAdmissionContract(
         }
       });
 
-      it('a preference learned beside a private file hides no later answer: it is not given, and counts only for the answer that looked it up', async () => {
+      describe('what a looked-up memory does to the answer another person reads', () => {
         const PREFERENCE = 'Prefers short answers.';
-        const learning = await send(alice);
-        const learned = await h.claim(learning.run, 'worker-a');
-        const { memoryId } = await memories.propose(orgId, learning.run.runId, { content: PREFERENCE, kind: 'preference', scope: 'user' });
-        await answerWith(h, learned, cleanOf('r1'), [recorded({ records: { v1: { recordId: 'r1' } } })]);
-        await Promise.all(settling);
-        expect((await store.get(orgId, memoryId))?.status).to.equal('accepted');
-
         /** The next chat's answer, its worker journaling the memories it was handed: what it read, and what bob sees. */
         const nextAnswer = async (lookUp: boolean) => {
           const next = await send(alice);
@@ -772,12 +765,19 @@ export function describeMemoryAdmissionContract(
           const found = lookUp ? await memories.searchForRun(orgId, next.run.runId, PREFERENCE) : [];
           const handed = [...given, ...found];
           const label = cleanOf(...handed.flatMap((m) => m.label.sources.map((s) => ('recordId' in s ? s.recordId : ''))));
-          await answerWith(h, run, label, handed.length === 0 ? [] : [
-            workerEvent(
+          // As the worker does: what Node says of unnamed reads goes into the label, when it says something.
+          const labelled = ({ label: from, unnamedReads }: RecalledMemory) => ({
+            ...from, ...(unnamedReads === undefined ? {} : { unnamedReads }),
+          });
+          await answerWith(h, run, label, [
+            ...(given.length === 0 ? [] : [workerEvent(
               'x.pipeshub.memory.recalled',
-              { entries: handed.map(({ memoryId: id, scope, kind, label: from }) => ({ memoryId: id, scope, kind, label: from })), chars: 1, truncated: false },
+              { entries: given.map((m) => ({ memoryId: m.memoryId, scope: m.scope, kind: m.kind, label: labelled(m) })), chars: 1, truncated: false },
               { critical: false },
-            ),
+            )]),
+            ...(found.length === 0 ? [] : [
+              recorded({ skillLabels: found.map((m) => ({ skill: `memory:${m.memoryId}`, label: labelled(m) })) }),
+            ]),
           ]);
           await Promise.all(settling);
           const events = await h.service.runEvents(orgId, next.run.runId);
@@ -796,13 +796,36 @@ export function describeMemoryAdmissionContract(
             shown: (seen as { answerHidden?: unknown }).answerHidden === undefined,
           };
         };
-        expect(await nextAnswer(false)).to.deep.equal({
-          given: [], found: [], read: { recordIds: [], complete: true }, shown: true,
+        const FREE = { given: [], found: [], read: { recordIds: [], complete: true }, shown: true };
+
+        it('learned beside a private file: it hides no later answer, only the one that looked it up', async () => {
+          const learning = await send(alice);
+          const learned = await h.claim(learning.run, 'worker-a');
+          const { memoryId } = await memories.propose(orgId, learning.run.runId, { content: PREFERENCE, kind: 'preference', scope: 'user' });
+          await answerWith(h, learned, cleanOf('r1'), [recorded({ records: { v1: { recordId: 'r1' } } })]);
+          await Promise.all(settling);
+          expect((await store.get(orgId, memoryId))?.status).to.equal('accepted');
+          expect(await nextAnswer(false)).to.deep.equal(FREE);
+          expect(await nextAnswer(true)).to.deep.equal({
+            given: [], found: [memoryId], read: { recordIds: ['r1'], complete: true }, shown: false,
+          });
+          expect(await nextAnswer(false), 'the answer after that one').to.deep.equal(FREE);
         });
-        expect(await nextAnswer(true)).to.deep.equal({
-          given: [], found: [memoryId], read: { recordIds: ['r1'], complete: true }, shown: false,
+
+        for (const [what, unnamedReads] of [['its turn may have read more than it names', true], ['it does not say', undefined]] as const) {
+          it(`no source is named and ${what}: the answer that looked it up is not shown, the next one is`, async () => {
+            const { memoryId } = await seed({ ownerId: alice, content: PREFERENCE, kind: 'preference', label: labelOf(), unnamedReads });
+            expect(await nextAnswer(true)).to.deep.equal({
+              given: [], found: [memoryId], read: { recordIds: [], complete: false }, shown: false,
+            });
+            expect(await nextAnswer(false)).to.deep.equal(FREE);
+          });
+        }
+
+        it('known to rest on nothing: it is given, and the answer is shown', async () => {
+          const { memoryId } = await seed({ ownerId: alice, content: PREFERENCE, kind: 'preference', label: labelOf(), unnamedReads: false });
+          expect(await nextAnswer(false)).to.deep.equal({ ...FREE, given: [memoryId] });
         });
-        expect((await nextAnswer(false)).shown, 'the answer after that one').to.equal(true);
       });
 
       it('one that does not say it is found, never given; one kept in a turn that was not given it is given', async () => {

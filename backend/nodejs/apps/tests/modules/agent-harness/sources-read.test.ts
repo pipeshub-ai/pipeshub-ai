@@ -74,7 +74,7 @@ describe('sourcesRead: what a durable run read', () => {
     });
 
     describe('what earlier turns told it', () => {
-      const label = (...ids: string[]) => ({ complete: true, sources: ids.map((recordId) => ({ kind: 'indexed', recordId })) });
+      const label = (...ids: string[]) => ({ complete: true, sources: ids.map((recordId) => ({ kind: 'indexed', recordId })), unnamedReads: false });
       const given = (...labels: unknown[]) =>
         ({
           type: 'x.pipeshub.memory.recalled',
@@ -99,6 +99,13 @@ describe('sourcesRead: what a durable run read', () => {
           const live = { complete: true, sources: [{ kind: 'live', connector: 'DRIVE', externalRecordId: 'f' }] };
           for (const unknown of [{ complete: false, sources: [] }, null, undefined, { sources: 'x' }, live])
             expect(sourcesReadOfRun([told(label(PRIVATE), unknown)], 'r')).to.deep.equal({ recordIds: [PRIVATE], complete: false });
+        });
+
+        it(`a memory it was ${how} that may rest on reads it does not name leaves it incomplete`, () => {
+          for (const unnamedReads of [true, undefined]) {
+            expect(sourcesReadOfRun([told({ ...label(), unnamedReads })], 'r')).to.deep.equal({ recordIds: [], complete: false });
+            expect(sourcesReadOfRun([told({ ...label(PRIVATE), unnamedReads })], 'r')).to.deep.equal({ recordIds: [PRIVATE], complete: false });
+          }
         });
       }
 
@@ -281,7 +288,7 @@ describe('sourcesRead: what a durable run read', () => {
         workerEvent(
           'x.pipeshub.memory.recalled',
           {
-            entries: [{ memoryId: 'm1', scope: 'user', kind: 'fact', label: { complete, sources: complete ? [{ kind: 'indexed', recordId: PRIVATE }] : [] } }],
+            entries: [{ memoryId: 'm1', scope: 'user', kind: 'fact', label: { complete, sources: complete ? [{ kind: 'indexed', recordId: PRIVATE }] : [], unnamedReads: false } }],
             chars: 10,
             truncated: false,
           },
@@ -299,7 +306,7 @@ describe('sourcesRead: what a durable run read', () => {
         workerEvent(
           'x.pipeshub.memory.recalled',
           {
-            entries: [{ memoryId: 'm1', scope: 'user', kind: 'fact', label: { complete: true, sources: ids.map((recordId) => ({ kind: 'indexed', recordId })) } }],
+            entries: [{ memoryId: 'm1', scope: 'user', kind: 'fact', label: { complete: true, sources: ids.map((recordId) => ({ kind: 'indexed', recordId })), unnamedReads: false } }],
             chars: 10,
             truncated: false,
           },

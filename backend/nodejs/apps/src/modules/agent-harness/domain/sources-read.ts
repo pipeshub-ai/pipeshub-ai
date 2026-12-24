@@ -53,6 +53,8 @@ const CITATIONS_EVENT = 'x.pipeshub.citations.recorded';
 const ANSWER_FINALIZED = 'x.pipeshub.answer.finalized';
 /** Among `skillLabels`: the worker's list of all that reached the answer it is written with. It told the run nothing. */
 const ANSWER_SOURCES = 'harness/answer_sources';
+/** Among `skillLabels`: a memory the run looked up (`memory:<id>`). */
+const LOOKED_UP_MEMORY = 'memory:';
 
 type Json = Record<string, unknown>;
 
@@ -66,6 +68,12 @@ const firstText = (item: Json, keys: readonly string[]): string | undefined => {
   }
   return undefined;
 };
+
+const isMemory = (entry: unknown): boolean =>
+  isObject(entry) &&
+  (typeof entry.memoryId === 'string' ||
+    (typeof entry.skill === 'string' &&
+      entry.skill.startsWith(LOOKED_UP_MEMORY)));
 
 /** Collects record ids; `add` says false once the item named nothing a record check can decide. */
 class Collector {
@@ -114,7 +122,10 @@ class Collector {
     else this.complete = false;
   }
 
-  /** Text an earlier turn wrote, with that turn's label; `entries` are one journaled list of them. */
+  /**
+   * Text an earlier turn wrote, with that turn's label; `entries` are one journaled list of them. A memory that does
+   * not say its label leaves no read out may rest on one nobody can name.
+   */
   earlier(entries: unknown): void {
     if (!Array.isArray(entries)) {
       this.complete = false;
@@ -123,6 +134,8 @@ class Collector {
     for (const entry of entries as unknown[]) {
       const label = isObject(entry) ? parseTurnLabel(entry.label) : null;
       if (label?.complete !== true) this.complete = false;
+      if (isMemory(entry) && label?.unnamedReads !== false)
+        this.complete = false;
       for (const source of label?.sources ?? []) {
         if (source.kind === 'live') this.complete = false;
         else this.told.add(source.recordId);

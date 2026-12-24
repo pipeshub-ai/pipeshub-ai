@@ -76,7 +76,8 @@ either, an exact repeat of one takes its place at settlement (`replaces`); a rew
 A label without sources is not taken at its word: when the journal of the conversation or of a child names anything
 read, the question brought a file or a record, or an earlier answer the turn was given used one, the memory says
 `unnamedReads` and is only looked up. A journal that cannot be read counts the same. A source picked as a filter only
-narrows a search, so it is none.
+narrows a search, so it is none. Looked up, a memory that does not say `unnamedReads: false` leaves the list of what
+that answer read incomplete, so the answer is shown to the person who asked and to nobody else.
 
 ADR-MEM-02's pass benefits at no cost: its "known" list is the run's recalled set, so a candidate is checked against
 the memories most like the message, not the newest 20.
