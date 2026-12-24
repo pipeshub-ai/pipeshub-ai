@@ -169,6 +169,18 @@ async def test_in_cloud_with_the_flag_off_a_configured_service_changes_nothing(m
     assert len(after["searchResults"]) == 10
 
 
+async def test_a_caller_that_will_not_use_the_hosted_plan_gets_none_and_only_what_it_asked_for(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    before = await _cloud_service(_Resolver("cloud")).search_with_filters(["q"], "alice", ORG, limit=10, evidence_for="q")
+    _hosted_env(monkeypatch)
+    service = _cloud_service(_Resolver("cloud"))
+    _flag(service, True)
+    after = await service.search_with_filters(["q"], "alice", ORG, limit=10, evidence_for="q", hosted_rerank=False)
+    assert after == before and "evidencePlan" not in after
+    assert len(after["searchResults"]) == 10
+
+
 async def test_in_cloud_with_the_flag_on_but_no_service_named_nothing_changes(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in ("RERANKER_URL", "RERANKER_MODEL"):
         monkeypatch.delenv(name, raising=False)

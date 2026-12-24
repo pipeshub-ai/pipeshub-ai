@@ -385,27 +385,19 @@ class TestExecuteSearchFanOut:
 
     @pytest.mark.asyncio
     @patch("app.agents.actions.knowledge_graph.ops.time_range.parse_time_range", return_value=({}, None))
-    async def test_fan_out_keeps_each_sources_own_hits_under_a_hosted_rerank_plan(self, mock_parse) -> None:
-        """The standard mode's rerank plan keeps one search's count; a fan-out has one per source, so each source
-        keeps the hits it was asked for and the merged list goes to the builder without the plan, as before."""
+    async def test_fan_out_asks_each_source_for_no_hosted_rerank_plan(self, mock_parse) -> None:
+        """The standard mode's rerank plan keeps one search's count and a fan-out has one per source, so each source's
+        search is told to make no such plan: it fetches what it was asked for and the merged list is built as before."""
         from app.modules.retrieval.context.builder import KnowledgeContextBuilder
-        from app.modules.retrieval.context.evidence import EvidencePlan
-
-        plan = EvidencePlan(
-            query="test query", language="en", first_stage=60, rerank_top_n=None, keep_max=50, evidence_tokens=None,
-            reranker=MagicMock(), hosted=True,
-        )
 
         def response(vrid: str) -> dict:
             return {
                 "status_code": 200,
-                # Ten past the 50 each source is asked for: the first stage's over-fetch.
                 "searchResults": [
                     {"score": 1 - i / 100, "metadata": {"virtualRecordId": vrid, "blockId": f"{vrid}{i}"}}
-                    for i in range(60)
+                    for i in range(50)
                 ],
                 "virtual_to_record_map": {vrid: {"id": vrid}},
-                "evidencePlan": plan,
             }
 
         retrieval = AsyncMock()
@@ -430,9 +422,10 @@ class TestExecuteSearchFanOut:
         ):
             await execute_search(state, "test query", source_ids=["kb-1", "kb-2"])
 
-        assert retrieval.search_with_filters.await_args.kwargs["limit"] == 50
+        calls = retrieval.search_with_filters.await_args_list
+        assert len(calls) == 2
+        assert all(c.kwargs["hosted_rerank"] is False and c.kwargs["limit"] == 50 for c in calls)
         assert len(built["hits"]) == 100
-        assert {h["metadata"]["blockId"] for h in built["hits"]} == {f"{v}{i}" for v in "ab" for i in range(50)}
         assert built["evidence"] is None and built["max_units"] is None
 
     @pytest.mark.asyncio
