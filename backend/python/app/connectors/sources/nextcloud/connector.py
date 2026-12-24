@@ -7,7 +7,7 @@ import re
 import time
 import uuid
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from datetime import datetime, timezone
 from logging import Logger
 from typing import AsyncGenerator, Dict, List, NoReturn, Optional, Tuple
@@ -2046,6 +2046,7 @@ class NextcloudConnector(BaseConnector):
                     [(p, "") for p in with_contents] + [s for s in pending_subtrees if s[0] in modified_paths]
                 ),
                 unfinished_subtrees,
+                owe_subtree=self._subtree_owing(sync_point_key, set(pending_subtrees)),
             )
             failures.update(failed_paths)
         subtree_fields = pending_subtree_fields(
@@ -2103,6 +2104,19 @@ class NextcloudConnector(BaseConnector):
         )
         return str(max_activity_id)
 
+    def _subtree_owing(self, sync_point_key: str, stored: set[Subtree]) -> Callable[[Subtree], Awaitable[None]]:
+        """Writes a new folder into the checkpoint as owed its contents before its record is saved.
+
+        A sync stopped after that save finds the record stored on restart, and only the checkpoint
+        says its contents are still to be listed. ``stored`` is what the checkpoint holds, and grows
+        with each write; the write that ends the page or retry clears a folder whose contents saved.
+        """
+        async def owe(subtree: Subtree) -> None:
+            if subtree not in stored:
+                stored.add(subtree)
+                await self.activity_sync_point.update_sync_point(sync_point_key, pending_subtree_fields(stored))
+        return owe
+
     async def _retry_pending_changes(self, sync_point_key: str, checkpoint: dict, record_group_id: str) -> None:
         """Apply again the changed paths an earlier run gave up on; the ones still failing stay queued.
 
@@ -2116,13 +2130,16 @@ class NextcloudConnector(BaseConnector):
         if not pending:
             return
         unfinished: set[Subtree] = set()
+        # What the checkpoint holds once new folders are written into it ahead of their records.
+        stored_subtrees = set(subtrees)
         failures = await self._process_modified_files(
             pending, self.current_user_id, self.current_user_email or self.current_user_id, record_group_id,
             restored_paths=owed_by_path(s for s in subtrees if s[0] in pending), unfinished_subtrees=unfinished,
+            owe_subtree=self._subtree_owing(sync_point_key, stored_subtrees),
         )
         remaining = sorted(failures)
         remaining_subtrees = still_pending_subtrees(subtrees, pending, unfinished)
-        if remaining != queued or remaining_subtrees != subtrees:
+        if remaining != queued or remaining_subtrees != stored_subtrees:
             await self.activity_sync_point.update_sync_point(
                 sync_point_key, {"pending_changes": remaining, **pending_subtree_fields(remaining_subtrees)}
             )
@@ -2393,6 +2410,7 @@ class NextcloudConnector(BaseConnector):
         unfinished_subtrees: set[Subtree] | None = None,
         *,
         follow_moves: bool = True,
+        owe_subtree: Callable[[Subtree], Awaitable[None]] | None = None,
     ) -> dict[str, str]:
         """
         Process modified files by fetching their latest metadata.
@@ -2514,6 +2532,8 @@ class NextcloudConnector(BaseConnector):
                                         # after the record is stored, and a retry finds it stored.
                                         new_folder = True
                                         folder_id = str(entry.get('file_id') or '')
+                                        if owe_subtree is not None:
+                                            await owe_subtree((path, folder_id))
                                     await self.data_entities_processor.on_new_records(
                                         [(record_update.record, record_update.new_permissions or [])],
                                     )
@@ -2562,7 +2582,7 @@ class NextcloudConnector(BaseConnector):
                 if follow_moves:
                     failed.update(await self._process_modified_files(
                         list(moved_away), user_id, user_email, record_group_id, found_ids,
-                        moved_away, unfinished_subtrees, follow_moves=False,
+                        moved_away, unfinished_subtrees, follow_moves=False, owe_subtree=owe_subtree,
                     ))
                 else:
                     # It moved again while this sync ran; the next attempt looks for it where it is now.

@@ -1272,6 +1272,35 @@ class TestIncrementalSync:
 
         assert db.path_of("plan.txt") == "Handover/plan.txt"
 
+    @pytest.mark.parametrize("by", ["page-replay", "path-retry"])
+    async def test_a_new_folder_stored_just_before_the_worker_stops_is_listed_after_a_restart(
+            self, server, db, store, by) -> None:
+        connector = await synced(server, db, store)
+        server.move_in("Handover", {"plan.txt": b"plan"})
+        if by == "path-retry":
+            # Parked by an earlier attempt that gave up on its page; the restart retries the path.
+            store.checkpoint().update(pending_changes=["/Handover"], cursor=str(server.latest_activity_id))
+        handover = server.nodes["Handover"]
+        processor = connector.data_entities_processor
+        on_new_records = processor.on_new_records
+
+        async def stored_then_stopped(records: list, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            result = await on_new_records(records, *args, **kwargs)
+            if any(r.external_record_id == handover.file_id for r, _ in records):
+                raise asyncio.CancelledError("the worker stopped")
+            return result
+
+        processor.on_new_records = stored_then_stopped
+
+        with pytest.raises(asyncio.CancelledError):
+            await sync(connector)
+        assert handover.file_id in {r.external_record_id for r in db.records.values()}
+
+        await sync(await make_connector(server, db, store))
+
+        assert db.path_of("plan.txt") == "Handover/plan.txt"
+        assert not store.checkpoint().get("pending_subtrees")
+
     async def test_a_change_to_a_stored_folder_does_not_list_its_contents(self, server, db, store) -> None:
         connector = await synced(server, db, store)
         before = len(server.calls("PROPFIND"))
