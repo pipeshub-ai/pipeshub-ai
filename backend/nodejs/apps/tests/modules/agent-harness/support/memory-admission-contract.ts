@@ -244,6 +244,8 @@ export function describeMemoryAdmissionContract(
         },
         access: new SharedCitationService(records),
         runs: backend.executionStore,
+        // As deployed: the worker's fetch re-checks with a short-lived credential of the run's person.
+        actors: { authorize: async (_org, actorId) => ({ authorization: `Bearer ${actorId}` }) },
       });
       settling = [];
       labelled = [];
@@ -319,6 +321,11 @@ export function describeMemoryAdmissionContract(
       expect(served.map((m) => [m.memoryId, m.content, m.label])).to.deep.equal([
         [newer.memoryId, newer.content, newer.label],
         [older.memoryId, older.content, older.label],
+      ]);
+      // Access lost after admission is honoured at the worker's fetch, not only at the next turn.
+      records.revoke(`Bearer ${alice}`, 'r1');
+      expect((await memories.recallForRun(orgId, admitted.run.runId)).map((m) => m.memoryId)).to.deep.equal([
+        newer.memoryId,
       ]);
     });
 
@@ -940,23 +947,27 @@ export function describeMemoryAdmissionContract(
         expect(got.searched).to.deep.equal([readable.memoryId]);
       });
 
-      it('A1-10 KNOWN-NO-SERVE-RECHECK-revoked-mid-run: access revoked after admission is still served by the worker fetch today (MEM-05j must flip this)', async () => {
+      it('A1-10 LEAK-revoked-mid-run: access revoked after admission is neither searched nor fetched for the run', async () => {
         memories = serviceOver(store);
         await setPolicy({ mode: 'user', review: 'auto' });
         records.grant(`Bearer ${alice}`, 'r1');
         const entry = await seed({ ownerId: alice, label: labelOf('r1'), content: `${TOKEN} from a source.` });
         const admitted = await send(alice, asked(TOKEN));
         await h.claim(admitted.run);
+        expect(
+          (await memories.recallForRun(orgId, admitted.run.runId)).map((m) => m.memoryId),
+          'fetched while readable',
+        ).to.deep.equal([entry.memoryId]);
         records.revoke(`Bearer ${alice}`, 'r1');
-        // The search re-checks the label as the person; the worker's fetch of the pin does not.
+        // Both re-check the label as the person when they serve it, not only at admission.
         expect(
           (await memories.searchForRun(orgId, admitted.run.runId, TOKEN)).map((m) => m.memoryId),
           'search re-checks access',
         ).to.deep.equal([]);
         expect(
           (await memories.recallForRun(orgId, admitted.run.runId)).map((m) => m.memoryId),
-          'KNOWN-NO-SERVE-RECHECK fixed: recallForRun now re-checks access; delete this declaration and assert []',
-        ).to.deep.equal([entry.memoryId]);
+          'the worker fetch re-checks access',
+        ).to.deep.equal([]);
       });
 
       /** Proposes `rows` with the given createdAt, a batch at a time (the real stores are slow one by one). */
@@ -966,7 +977,7 @@ export function describeMemoryAdmissionContract(
         }
       };
 
-      it('A1-11 KNOWN-LIST-CEILING-ceiling: the 201st memory, and a memory behind 200 superseded rows, are unreachable today (MEM-05b must flip this)', async () => {
+      it('A1-11 KNOWN-LIST-CEILING-ceiling: the 201st memory is unreachable today (MEM-05b must flip this), and 200 superseded rows no longer hide a current one', async () => {
         memories = serviceOver(store);
         await setPolicy({ mode: 'user', review: 'auto' });
         const row = (over: Partial<MemoryEntry>): MemoryEntry => memoryFixture({ orgId, ownerId: alice, kind: 'fact', ...over });
@@ -997,8 +1008,7 @@ export function describeMemoryAdmissionContract(
           'the store no longer lists newest first: a regression, not a fix of the listing ceiling',
         ).to.equal(2_199);
         const second = await surfaces(memories, await send(alice, asked('axolotl')), 'axolotl');
-        expect(second.searched, 'KNOWN-LIST-CEILING fixed: superseded rows no longer crowd out a current memory').to.deep.equal([]);
-        expect(second.pinned).to.not.include(behind.memoryId);
+        expect(second.searched, 'a current memory behind 200 superseded rows is found').to.deep.equal([behind.memoryId]);
       });
 
       it('A1-12 negative control, pooled store: rows of every person presented as the asker\'s leak on admission, search and fetch', async () => {
