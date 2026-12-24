@@ -815,7 +815,7 @@ export const redactRunConversationFor = async (
   );
   return {
     ...(owner === viewer.userId
-      ? conversation
+      ? conversationExtensions().views.viewRunFailures(conversation, userId)
       : {
           ...withoutOwnerOnlyFields(conversation),
           sharedWith: undefined,

@@ -157,6 +157,7 @@ function sessionErrors(
     out.timestamp = new Date(String(e.timestamp));
     put(out, 'messageId', e.messageId);
     put(out, 'stack', e.stack);
+    put(out, 'requestedBy', e.requestedBy);
     if (e.metadata)
       out.metadata = doc
         ? asMap(e.metadata as Record<string, unknown>)
