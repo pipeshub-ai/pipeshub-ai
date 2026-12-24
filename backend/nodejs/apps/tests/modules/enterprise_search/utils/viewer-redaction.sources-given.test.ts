@@ -812,6 +812,15 @@ describe('an answer is judged by the sources of the answers it was given', () =>
       expect(await verdict(CAROL, settled(), await next(failed()))).to.deep.equal(LOST)
       expect(await verdict(CAROL, settled('rec-1'), await next(failed({ sourcesRead: undefined })))).to.deep.equal(UNNAMED)
     })
+
+    it('a run whose list of reads is incomplete, failed or ended at its deadline: nobody else is shown the next answer, which may repeat a reply its page dropped', async () => {
+      const cut = { ...FROM_1, complete: false }
+      const ended = { messageType: 'bot_response', content: 'What I have so far.', parts: [{ type: 'text', content: 'What I have so far.', isFinal: true }] }
+      for (const over of [{ messageType: 'error', content: 'This run took too long.' }, ended]) {
+        const sourcesGiven = await given(ask(1), answer(2, { runId: 'run-1', sourcesRead: cut, sourcesGiven: NONE, ...over }))
+        expect(await verdict(CAROL, settled('rec-1'), { sourcesRead: NONE, sourcesGiven }), over.messageType).to.deep.equal(UNNAMED)
+      }
+    })
   })
 
   describe('a follow-up in a chat from before runs kept what they read', () => {
