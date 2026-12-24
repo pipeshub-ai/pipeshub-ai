@@ -76,7 +76,7 @@ async def test_an_off_connector_is_served_or_hidden_on_every_path(world: World, 
 @pytest.mark.parametrize("arm", [a for a in ARMS if a != "gated"])
 @pytest.mark.parametrize("state", ["hide_admin_off", "keep_admin_off", "hide_revoked_over_24h", "hide_config_save_off"])
 async def test_each_arm_of_the_gate_hides_an_off_connector(arm_world: Callable[[str], Awaitable[World]], arm: str, state: str) -> None:
-    """The linked (AUTHENTICATED_AS) and limited arms each test the off state themselves: reverting either one fails its twin."""
+    """The linked (AUTHENTICATED_AS) and limited (to the creator, to the org) arms each test the off state themselves: reverting either one fails its twin."""
     await check_state(await arm_world(arm), state)
 
 
