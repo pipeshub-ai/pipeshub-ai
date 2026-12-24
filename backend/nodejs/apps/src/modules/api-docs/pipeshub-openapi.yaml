@@ -16,7 +16,7 @@ info:
     ## Behaviour common to every route
     App-level middleware runs before any router, so the following applies to every operation below, before authentication, unless an exception is named.
 
-    **Markup filter.** A query value, or any string in a JSON or form-encoded body, that looks like markup is refused with `400 HTTP_BAD_REQUEST`. The message names where the value was, for example `HTML tags, scripts, and XSS content are not allowed in the field "name".` or `... in the query parameter "search".` (a field name that is not a plain identifier path reads `the request`), and says what counted: text in angle brackets such as `<id>` counts as an HTML tag, an encoded script tag counts, or script content such as `onclick=`, `javascript:` or `data:text/html` counts. A string over 100,000 characters is refused as too long instead: `The value of the field "name" is too long: it has more than 100,000 characters, the most a value may have. Please shorten it and try again.` It looks for an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), and any string longer than 100,000 characters. A string the filter lets through is rewritten before the route sees it: the filter trims surrounding whitespace, drops a lone `<` together with everything after it (`a < b` arrives as `a`), and escapes `>` as `&gt;`. POST and PUT under `/agents/`, `/conversations/`, `/connectors` and `/api-toolsets`, and POST, PUT and PATCH under `/skills`, skip the filter. So does the question of a search: the `query` string of a JSON body sent to `POST /search` or `POST /retrieve` is neither checked nor rewritten, unless it is longer than 100,000 characters. Nor is the `search` of `GET /agents`, which is only compared with names, descriptions and tags. On `POST /mcp`, the same holds for the free-text argument of a chat or search tool call and for each `citations[].quote` of a `pipeshub_show_citations` call, which is text copied from a record (a Slack message's `<!here>` included).
+    **Markup filter.** A query value, or any string in a JSON or form-encoded body, that looks like markup is refused with `400 HTTP_BAD_REQUEST`. The message names where the value was, for example `HTML tags, scripts, and XSS content are not allowed in the field "name".` or `... in the query parameter "search".` (a field name that is not a plain identifier path reads `the request`), and says what counted: text in angle brackets such as `<id>` counts as an HTML tag, an encoded script tag counts, or script content such as `onclick=`, `javascript:` or `data:text/html` counts. A string over 100,000 characters is refused as too long instead: `The value of the field "name" is too long: it has more than 100,000 characters, the most a value may have. Please shorten it and try again.` It looks for an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), and any string longer than 100,000 characters. A string the filter lets through is rewritten before the route sees it: the filter trims surrounding whitespace, drops a lone `<` together with everything after it (`a < b` arrives as `a`), and escapes `>` as `&gt;`. POST and PUT under `/agents/`, `/conversations/`, `/connectors` and `/api-toolsets`, and POST, PUT and PATCH under `/skills`, skip the filter. So does the question of a search: the `query` string of a JSON body sent to `POST /search` or `POST /retrieve` is neither checked nor rewritten, unless it is longer than 100,000 characters. Nor is the `search` of `GET /agents`, which is only compared with names, descriptions and tags. On `POST /mcp`, the same holds for the free-text argument of a chat or search tool call, for the source-text fields of the code tools (`pipeshub_code_search`'s `pattern` and `path`, `pipeshub_code_semantic_search`'s `query`, `pipeshub_code_read`'s `qualified_name` and `file_path`, `pipeshub_code_outline`'s `file_path`), and for each `citations[].quote` of a `pipeshub_show_citations` call, which is text copied from a record (a Slack message's `<!here>` included).
 
     **Body parsers.** `application/json` bodies (up to 10 MB, 5 MB on `/mcp`) and `application/x-www-form-urlencoded` bodies (up to 100 KB and 1000 fields) are parsed for every method. A JSON body that does not parse or whose top level is not an object or an array (a bare string, number, `true`, `false` or `null`), or a body shorter or longer than its `Content-Length`, is answered `400 HTTP_BAD_REQUEST` (`The request body is not valid JSON.`, `The request body does not match its Content-Length.`), a body past these limits `413 HTTP_PAYLOAD_TOO_LARGE`, and an unsupported content encoding or character set `415 HTTP_UNSUPPORTED_MEDIA_TYPE`; a JSON body over 5 MB on `/mcp` gets its `413` as a JSON-RPC error (see `POST /mcp`). Form values arrive as text and the request validators do not convert them, so a number, a boolean or a free-form object sent form-encoded is refused (`400 VALIDATION_ERROR`) or read as a string. A list sent form-encoded is read as a list only when its key repeats, so a single value or an empty list cannot be sent. The form media type is therefore listed only on operations whose body is a flat object of text fields: every value a string (string enums included), with no lists or nested objects.
 
@@ -18048,9 +18048,9 @@ components:
           description: |
             Natural language search query. The system understands
             semantic meaning, not just keywords. Surrounding whitespace is
-            trimmed; a blank query is refused with `400`. A query containing HTML
-            markup or a printf-style format specifier (`%s`, `%x`, `%n`) is
-            refused with `400` `HTTP_BAD_REQUEST`.
+            trimmed; a blank query is refused with `400`. Markup such as `<id>`
+            and printf-style text such as `%s` are free text here and are not
+            refused.
           example: "employee onboarding procedures"
         filters:
           $ref: '#/components/schemas/Filters'
@@ -23520,6 +23520,16 @@ components:
             Set when only some people may open the connector: CREATOR its creator,
             ORG the members of its organization. A member is never listed a limited
             connector its limit refuses; an admin sees every one with this field.
+        recordsWhenOff:
+          type: string
+          enum: [keep, hide]
+          description: |
+            What the connector's records do while it is off. `keep`: they stay searchable, with the
+            access they had when it went off. `hide`: an admin turning it off hides them at once;
+            credentials the source rejected keep them searchable for 24 hours, then hide them until
+            someone signs in again; a connector turned off only to save its configuration keeps them
+            searchable. Nothing is deleted either way. A new connector starts with `hide`; one created
+            before this setting existed reads as `keep`.
         status:
           type: string
           description: Lifecycle status, for example SYNCING or DELETING
@@ -24047,6 +24057,14 @@ components:
           type: boolean
           description: When turning sync on, start from scratch
           default: false
+        forConfigSave:
+          type: boolean
+          default: false
+          description: |
+            Turning sync off only so a configuration change can be saved. This off's own marker hides nothing
+            for 30 minutes, whatever `recordsWhenOff` says; after that, a connector still off is treated as
+            turned off, and `recordsWhenOff` applies. It does not override another reason to hide: with `hide`,
+            a connector an admin turned off, or whose sign-in was rejected more than a day ago, stays hidden.
         deviceId:
           type: string
           minLength: 1
@@ -64534,10 +64552,9 @@ paths:
             empty`, `A date filter must be at most 64 characters`), or the body has a field the request
             does not take (`These fields aren't accepted here: foo.`).
             `HTTP_BAD_REQUEST` when the query is longer than 100,000 characters (the app-wide filter
-            below refuses it first), contains a format specifier (`retrieve query contains
-            potentially dangerous format specifiers. ...`), or from the search service when a date bound
-            is not a date it accepts. Markup in `query` is not refused: the app-wide markup filter skips
-            this one field.
+            below refuses it first), or from the search service when a date bound is not a date it
+            accepts. Markup and format specifiers such as `%s` in `query` are not refused: the app-wide
+            markup filter skips this one field, and the query is never used as a format string.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -64713,9 +64730,9 @@ paths:
             `createdBefore`, `modifiedAfter`, `modifiedBefore`) is empty or longer than 64
             characters. The gateway validates before the search service, so clients see 400
             for these, never 422.
-            `HTTP_BAD_REQUEST` when the query contains a format specifier, or from the search
-            service when a date bound is not a date it accepts, an after bound is later than
-            its before bound, or an after bound is in the future. Markup in `query` is
+            `HTTP_BAD_REQUEST` from the search service when a date bound is not a date it
+            accepts, an after bound is later than its before bound, or an after bound is in
+            the future. Markup and format specifiers such as `%s` in `query` are
             not refused: the app-wide markup filter skips this one field (see "Behaviour common
             to every route" in the API description). Unknown body fields are dropped, not refused.
 
@@ -74054,6 +74071,105 @@ paths:
             The name could not be saved.
 
             A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
+
+  /connectors/{connectorId}/records-when-off:
+    put:
+      tags:
+        - Connector Instances
+      summary: Set what a connector's records do while it is off
+      description: |
+        Choose whether the connector's records stay searchable (`keep`) or are hidden (`hide`) while the
+        connector is off. See `recordsWhenOff` on the connector instance for what each value does. The
+        change applies to the next search, chat, Knowledge Hub or API read. Who may turn the connector on
+        or off may change this: an admin for a team connector, the creator for a personal one.
+
+        `hide` hides a connector for a recorded reason: an admin turned it off, its sign-in was rejected,
+        or it was turned off for a configuration save. A connector that was already off with none of them
+        recorded (turned off before this setting existed, or by an older release during an upgrade) keeps
+        serving its records under `hide`; turning its sync off again records the admin's off and hides it.
+      operationId: updateConnectorRecordsWhenOff
+      security:
+        - bearerAuth: []
+        - oauth2: [connector:sync]
+      parameters:
+        - name: connectorId
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Unique connector instance ID. An ID that matches no instance is a `404`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [recordsWhenOff]
+              properties:
+                recordsWhenOff:
+                  type: string
+                  enum: [keep, hide]
+      responses:
+        '200':
+          description: Saved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  connector:
+                    type: object
+                    properties:
+                      _key:
+                        type: string
+                        description: Connector instance ID
+                      recordsWhenOff:
+                        type: string
+                        enum: [keep, hide]
+        '400':
+          description: '`recordsWhenOff` is missing or not `keep` or `hide`'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            The OAuth token lacks the `connector:sync` scope (the one the on/off toggle needs), or the
+            caller may not change this connector (a member and a team connector, or someone else's
+            personal connector).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Connector not found, or not visible to the caller
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: The connector is locked by a running operation (a sync starting, or a deletion)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: The setting could not be saved
           content:
             application/json:
               schema:
@@ -96202,7 +96318,7 @@ paths:
                   paths: { type: array, items: { type: string } }
                   replaced: { type: array, items: { type: string } }
         '400': { description: "Invalid fields, or paths that do not name each file" }
-        '409': { description: "The head moved (AGENT_HARNESS_WORKSPACE_CONFLICT), a task is writing (AGENT_HARNESS_WORKSPACE_WRITER_BUSY), or files would be replaced (AGENT_HARNESS_WORKSPACE_PATH_EXISTS)" }
+        '409': { description: "The head moved (AGENT_HARNESS_WORKSPACE_CONFLICT), a task is writing (AGENT_HARNESS_WORKSPACE_WRITER_BUSY), files would be replaced (AGENT_HARNESS_WORKSPACE_PATH_EXISTS), or the conversation's files are held for its new owner (`HTTP_AGENT_HARNESS_WORKSPACE_OWNER_CHANGING`, retry later)" }
         '413': { description: "A file over 100 MiB, more than 1,000 files, a form field over 1 MiB, a request over 512 MiB (counted as it streams, declared or chunked), or a workspace over 2 GiB (HTTP_AGENT_HARNESS_WORKSPACE_TOO_LARGE)" }
         '424':
           $ref: '#/components/responses/SetupRequired'
@@ -97609,7 +97725,7 @@ paths:
                   paths: { type: array, items: { type: string } }
                   replaced: { type: array, items: { type: string } }
         '400': { description: "Invalid fields, or paths that do not name each file" }
-        '409': { description: "The head moved (AGENT_HARNESS_WORKSPACE_CONFLICT), a task is writing (AGENT_HARNESS_WORKSPACE_WRITER_BUSY), or files would be replaced (AGENT_HARNESS_WORKSPACE_PATH_EXISTS)" }
+        '409': { description: "The head moved (AGENT_HARNESS_WORKSPACE_CONFLICT), a task is writing (AGENT_HARNESS_WORKSPACE_WRITER_BUSY), files would be replaced (AGENT_HARNESS_WORKSPACE_PATH_EXISTS), or the conversation's files are held for its new owner (`HTTP_AGENT_HARNESS_WORKSPACE_OWNER_CHANGING`, retry later)" }
         '413': { description: "A file over 100 MiB, more than 1,000 files, a form field over 1 MiB, a request over 512 MiB (counted as it streams, declared or chunked), or a workspace over 2 GiB (HTTP_AGENT_HARNESS_WORKSPACE_TOO_LARGE)" }
         '424':
           $ref: '#/components/responses/SetupRequired'
@@ -98450,6 +98566,10 @@ paths:
             `AGENT_HARNESS_ORG_POLICY_REFUSED`, `AGENT_HARNESS_ACCOUNT_MISSING`,
             `AGENT_HARNESS_ROUTE_UNAVAILABLE` when a coder agent does not grant the model, ...). The
             worker reports it to the model as a refused call; the run goes on.
+            Also `HTTP_AGENT_HARNESS_WORKSPACE_FORBIDDEN` when the child's workspace
+            reaches the session's root tree (its workspace, forks or skill bundles), the conversation
+            changed owner and the run's actor is not its new owner; a child in a participant's own
+            workspace is not refused for this.
         '404': { description: Run not found in the token tenant }
         '409':
           description: |
@@ -98458,7 +98578,9 @@ paths:
             `AGENT_HARNESS_CHILD_LIMIT_REACHED`, `AGENT_HARNESS_CHILD_GRANT_TOO_LARGE`,
             `AGENT_HARNESS_CHILD_DEPTH_EXCEEDED`, `AGENT_HARNESS_CHILD_BUDGET_EXCEEDS_REMAINING`,
             `AGENT_HARNESS_CHILD_OPERATOR_STOPPED`, `AGENT_HARNESS_ENGINE_OFF`,
-            `AGENT_HARNESS_ENGINE_SIGNIN_UNAVAILABLE`, `AGENT_HARNESS_IDEMPOTENCY_CONFLICT`.
+            `AGENT_HARNESS_ENGINE_SIGNIN_UNAVAILABLE`, `AGENT_HARNESS_IDEMPOTENCY_CONFLICT`,
+            `HTTP_AGENT_HARNESS_WORKSPACE_OWNER_CHANGING` (the conversation's files are held
+            for its new owner; retry later).
         '503':
           description: |
             Nothing written. `AGENT_HARNESS_VENDOR_RULES_INVALID` (the vendor rules do not
@@ -98846,9 +98968,9 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessWorkspaceManifest' }
         '401': { description: "Missing, invalid, expired or superseded attempt token, or one for another run or attempt" }
-        '403': { description: "The workspace is not the run's session's (`AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
+        '403': { description: "The workspace is not the run's session's, or the call reaches the session's root tree (its workspace, forks or skill bundles) after the conversation changed owner and the run's actor is not its new owner; a participant's own workspace is not refused for this (`HTTP_AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
         '404': { description: Run not found in the token tenant }
-        '409': { description: Stale attempt }
+        '409': { description: "Stale attempt; or the conversation's files are held for its new owner (`HTTP_AGENT_HARNESS_WORKSPACE_OWNER_CHANGING`, retry later)" }
 
   /agent-harness/internal/runs/{runId}/workspaces/{workspaceId}/revisions/{revision}:
     get:
@@ -98871,9 +98993,9 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessWorkspaceManifest' }
         '401': { description: "Missing, invalid, expired or superseded attempt token, or one for another run or attempt" }
-        '403': { description: "The workspace is not the run's session's (`AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
+        '403': { description: "The workspace is not the run's session's, or the call reaches the session's root tree (its workspace, forks or skill bundles) after the conversation changed owner and the run's actor is not its new owner; a participant's own workspace is not refused for this (`HTTP_AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
         '404': { description: "Run not found in the token tenant, or `AGENT_HARNESS_WORKSPACE_REVISION_NOT_FOUND`" }
-        '409': { description: Stale attempt }
+        '409': { description: "Stale attempt; or the conversation's files are held for its new owner (`HTTP_AGENT_HARNESS_WORKSPACE_OWNER_CHANGING`, retry later)" }
 
   /agent-harness/internal/runs/{runId}/workspaces/{workspaceId}/commit:
     post:
@@ -98910,9 +99032,9 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessWorkspaceManifest' }
         '401': { description: "Missing, invalid, expired or superseded attempt token, or one for another run or attempt" }
-        '403': { description: "The workspace is not the run's session's (`AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
+        '403': { description: "The workspace is not the run's session's, or the call reaches the session's root tree (its workspace, forks or skill bundles) after the conversation changed owner and the run's actor is not its new owner; a participant's own workspace is not refused for this (`HTTP_AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
         '404': { description: Run not found in the token tenant }
-        '409': { description: "`AGENT_HARNESS_WORKSPACE_CONFLICT`: the head moved; or a stale attempt" }
+        '409': { description: "`AGENT_HARNESS_WORKSPACE_CONFLICT`: the head moved; or a stale attempt; or the conversation's files are held for its new owner (`HTTP_AGENT_HARNESS_WORKSPACE_OWNER_CHANGING`, retry later)" }
         '413': { description: The workspace would exceed 20000 files }
         '422': { description: "`AGENT_HARNESS_WORKSPACE_INVALID_CHANGE`: a non-canonical path, a path both written and deleted, or a delete of a path not in the workspace" }
 
@@ -98949,9 +99071,9 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessWorkspaceManifest' }
         '401': { description: "Missing, invalid, expired or superseded attempt token, or one for another run or attempt" }
-        '403': { description: "The workspace is not the run's session's (`AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
+        '403': { description: "The workspace is not the run's session's, or the call reaches the session's root tree (its workspace, forks or skill bundles) after the conversation changed owner and the run's actor is not its new owner; a participant's own workspace is not refused for this (`HTTP_AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
         '404': { description: "Run not found in the token tenant, or `AGENT_HARNESS_WORKSPACE_REVISION_NOT_FOUND`" }
-        '409': { description: "`AGENT_HARNESS_WORKSPACE_FORK_CONFLICT`: the id is taken by another origin or is not a fork" }
+        '409': { description: "`AGENT_HARNESS_WORKSPACE_FORK_CONFLICT`: the id is taken by another origin or is not a fork; or the conversation's files are held for its new owner (`HTTP_AGENT_HARNESS_WORKSPACE_OWNER_CHANGING`, retry later)" }
 
   /agent-harness/internal/runs/{runId}/workspaces/{workspaceId}/merge:
     post:
@@ -99010,9 +99132,9 @@ paths:
                     description: "How the merge changed each `merged` path in the target, keyed by that path; journaled as `workspace.committed` `kinds`"
                   forkRevision: { type: integer, minimum: 0, description: "The fork revision the merge took; it holds the fork's side of each conflict" }
         '401': { description: "Missing, invalid, expired or superseded attempt token, or one for another run or attempt" }
-        '403': { description: "The workspace is not the run's session's, or a child run's target is not its own fork (`AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
+        '403': { description: "The workspace is not the run's session's, or a child run's target is not its own fork, or the call reaches the session's root tree (its workspace, forks or skill bundles) after the conversation changed owner and the run's actor is not its new owner; a participant's own workspace is not refused for this (`HTTP_AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
         '404': { description: Run not found in the token tenant }
-        '409': { description: "`AGENT_HARNESS_WORKSPACE_NOT_A_FORK`, `AGENT_HARNESS_WORKSPACE_CONFLICT` (the target moved during the merge), or a stale attempt" }
+        '409': { description: "`AGENT_HARNESS_WORKSPACE_NOT_A_FORK`, `AGENT_HARNESS_WORKSPACE_CONFLICT` (the target moved during the merge), a stale attempt, or the conversation's files are held for its new owner (`HTTP_AGENT_HARNESS_WORKSPACE_OWNER_CHANGING`, retry later)" }
 
   /agent-harness/internal/runs/{runId}/workspaces/{workspaceId}/writer:
     post:
@@ -99055,9 +99177,9 @@ paths:
                   renewed: { type: boolean, description: "This run already held it; present when `acquired`" }
         '400': { description: Invalid body }
         '401': { description: "Missing, invalid, expired or superseded attempt token, or one for another run or attempt" }
-        '403': { description: "The workspace is not the run's session's, or a child run's target is not its own fork (`AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
+        '403': { description: "The workspace is not the run's session's, or a child run's target is not its own fork, or the call reaches the session's root tree (its workspace, forks or skill bundles) after the conversation changed owner and the run's actor is not its new owner; a participant's own workspace is not refused for this (`HTTP_AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
         '404': { description: Run not found in the token tenant }
-        '409': { description: Stale attempt }
+        '409': { description: "Stale attempt; or the conversation's files are held for its new owner (`HTTP_AGENT_HARNESS_WORKSPACE_OWNER_CHANGING`, retry later)" }
 
   /agent-harness/internal/runs/{runId}/workspaces/{workspaceId}/writer/release:
     post:
@@ -99095,9 +99217,9 @@ paths:
                   workspaceId: { type: string }
                   released: { type: boolean }
         '401': { description: "Missing, invalid, expired or superseded attempt token, or one for another run or attempt" }
-        '403': { description: "The workspace is not the run's session's (`AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
+        '403': { description: "The workspace is not the run's session's, or the call reaches the session's root tree (its workspace, forks or skill bundles) after the conversation changed owner and the run's actor is not its new owner; a participant's own workspace is not refused for this (`HTTP_AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
         '404': { description: Run not found in the token tenant }
-        '409': { description: Stale attempt }
+        '409': { description: "Stale attempt; or the conversation's files are held for its new owner (`HTTP_AGENT_HARNESS_WORKSPACE_OWNER_CHANGING`, retry later)" }
 
   /agent-harness/internal/runs/{runId}/workspaces/{workspaceId}/rollback:
     post:
@@ -99131,9 +99253,9 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessWorkspaceManifest' }
         '401': { description: "Missing, invalid, expired or superseded attempt token, or one for another run or attempt" }
-        '403': { description: "The workspace is not the run's session's (`AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
+        '403': { description: "The workspace is not the run's session's, or the call reaches the session's root tree (its workspace, forks or skill bundles) after the conversation changed owner and the run's actor is not its new owner; a participant's own workspace is not refused for this (`HTTP_AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
         '404': { description: "Run not found in the token tenant, or `AGENT_HARNESS_WORKSPACE_REVISION_NOT_FOUND`" }
-        '409': { description: "`AGENT_HARNESS_WORKSPACE_CONFLICT` or a stale attempt" }
+        '409': { description: "`AGENT_HARNESS_WORKSPACE_CONFLICT` or a stale attempt; or the conversation's files are held for its new owner (`HTTP_AGENT_HARNESS_WORKSPACE_OWNER_CHANGING`, retry later)" }
 
   /agent-harness/internal/runs/{runId}/workspace-key:
     post:

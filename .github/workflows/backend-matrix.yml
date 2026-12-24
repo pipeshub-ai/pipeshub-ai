@@ -111,6 +111,8 @@ on:
       # graph_db/test_unindexed_people_real_backends.py: the turn's people gate on records not indexed yet.
       - 'backend/python/app/agents/actions/knowledge_graph/ops/turn_people.py'
       - 'backend/python/app/modules/named_entities/**'
+      # The attribute catalog, claims and values the record index's real-store tests read and write through.
+      - 'backend/python/app/modules/attributes/**'
       # Skills: graph_db/test_skill_create_no_overwrite_* and test_skills_rest_* drive the skill store and its routes.
       - 'backend/python/app/agents/agent_loop/skills/**'
       - 'backend/python/app/agent_loop_lib/modules/providers/skills/**'
@@ -119,6 +121,7 @@ on:
       - 'backend/python/app/connectors/sources/linear/**'
       - 'backend/python/app/sources/client/linear/**'
       - 'backend/python/app/sources/external/linear/**'
+      - 'backend/python/app/connectors/sources/drupal_wiki/**'
       - 'backend/python/app/connectors/sources/atlassian/jira_data_center/connector.py'
       - 'backend/python/app/indexing_main.py'
       # The local repository browse migration graph_db/test_local_repo_browse_real_backends.py runs on each store.

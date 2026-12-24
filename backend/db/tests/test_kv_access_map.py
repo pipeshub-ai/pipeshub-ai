@@ -160,6 +160,8 @@ _COMMON_NOT_READ = {
     "/services/licence/*": "the licence answer for copying permissions (permission_sync_gate.py): read only in the connectors service, by "
                            "the sync processor its factory initializes (connector_factory.py), the connector registry and the licence "
                            "watch (licence_lift.py::watch_licence)",
+    "/services/attributeCatalog/*": "the attribute catalog v2 (attributes/catalog_store.py): reachable through the org purge "
+                                    "(org_purge.py::org_keyed_directories), which runs in the connectors service; no reader yet",
     "/services/mongodb": _ADMIN, "/services/smtp": _ADMIN, "/services/slackBot": _ADMIN, "/services/auth/*": _ADMIN, "crawl:*": _ADMIN,
 }
 NOT_READ = {

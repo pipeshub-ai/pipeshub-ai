@@ -4,7 +4,7 @@ Every node is a row of ``graph.nodes (org_id, coll, id, doc jsonb)`` and every e
 name the callers use. All reads and writes run in the ambient org (row-level security), through ``app.core.db``.
 
 The provider is composed of one mixin per group of methods, each in its own module: ``identity`` (users, orgs, groups, roles), ``people`` and
-``organizations`` (the people and external organisations records name), ``permissions`` (the access check), ``codegraph`` (code links and pipeline stage states) and ``core`` (generic documents and edges). A method no
+``organizations`` (the people and external organisations records name), ``permissions`` (the access check), ``codegraph`` (code links and pipeline stage states), ``graph_import`` (the target of a graph copied from another store, ``GraphImportTarget``) and ``core`` (generic documents and edges). A method no
 mixin defines raises ``NotImplementedInPostgres``; ``unimplemented()`` lists them (the coverage list).
 """
 from __future__ import annotations
@@ -26,6 +26,7 @@ from app.services.graph_db.postgres.entities import EntityMixin
 from app.services.graph_db.postgres.entity_access import EntityAccessMixin
 from app.services.graph_db.postgres.entity_reads import EntityReadsMixin
 from app.services.graph_db.postgres.explorer import ExplorerMixin
+from app.services.graph_db.postgres.graph_import import GraphImportMixin
 from app.services.graph_db.postgres.hierarchy import HierarchyMixin, HubMixin
 from app.services.graph_db.postgres.identity import IdentityMixin
 from app.services.graph_db.postgres.kb import KbMixin
@@ -50,7 +51,7 @@ if TYPE_CHECKING:
 
 __all__ = ["NotImplementedInPostgres", "PostgresGraphProvider", "unimplemented"]
 
-_MIXINS = (CodeGraphMixin, RecordsMixin, PropertySweepMixin, HierarchyMixin, HubMixin, TrashMixin, LookupsMixin, DeleteMixin, PeopleMixin, OrganizationsMixin, IdentityMixin, PermissionsMixin, KbMixin, KbListingsMixin, KhBrowseMixin, KhListingMixin, SyncStateMixin, EntityMixin, EntityReadsMixin, EntityAccessMixin, TaxonomyMixin, LegacyMigrationMixin, ExplorerMixin, RecordFilterMixin, CoreMixin)
+_MIXINS = (CodeGraphMixin, RecordsMixin, PropertySweepMixin, HierarchyMixin, HubMixin, TrashMixin, LookupsMixin, DeleteMixin, PeopleMixin, OrganizationsMixin, IdentityMixin, PermissionsMixin, KbMixin, KbListingsMixin, KhBrowseMixin, KhListingMixin, SyncStateMixin, EntityMixin, EntityReadsMixin, EntityAccessMixin, TaxonomyMixin, LegacyMigrationMixin, ExplorerMixin, RecordFilterMixin, GraphImportMixin, CoreMixin)
 for _m in _MIXINS:
     instrument_org_methods(_m)  # the interface does it for methods a subclass defines itself, not for inherited ones
     instrument_writers(_m)  # the kg registry's guard names the provider method that writes the graph

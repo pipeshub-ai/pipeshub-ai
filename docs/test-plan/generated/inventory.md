@@ -2054,7 +2054,9 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/agent_loop_lib/sandbox/test_broker_factory_health.py` unit
 - `backend/python/tests/unit/agent_loop_lib/sandbox/test_broker_factory_health_edge_cases.py` unit
 - `backend/python/tests/unit/agent_loop_lib/sandbox/test_capacity.py` unit
+- `backend/python/tests/unit/agent_loop_lib/sandbox/test_capacity_broker.py` unit
 - `backend/python/tests/unit/agent_loop_lib/sandbox/test_capacity_machine.py` unit
+- `backend/python/tests/unit/agent_loop_lib/sandbox/test_capacity_wait.py` unit
 - `backend/python/tests/unit/agent_loop_lib/sandbox/test_confinement_bwrap_order.py` unit
 - `backend/python/tests/unit/agent_loop_lib/sandbox/test_container_swap_and_labels.py` unit
 - `backend/python/tests/unit/agent_loop_lib/sandbox/test_control_plane_wiring.py` unit
@@ -2290,6 +2292,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 
 - `backend/nodejs/apps/tests/modules/agent-harness/cmdui2-first-message-engine.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/owd16-principal-workspaces.test.ts` unit
+- `backend/nodejs/apps/tests/modules/agent-harness/owner-change-workspace.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/qafix3-version-run.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/sec-fs-02-names.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/slash2-c3-workspace-conformance.test.ts` unit
@@ -3140,7 +3143,9 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/agent_loop_lib/sandbox/test_broker_factory_health.py` unit
 - `backend/python/tests/unit/agent_loop_lib/sandbox/test_broker_factory_health_edge_cases.py` unit
 - `backend/python/tests/unit/agent_loop_lib/sandbox/test_capacity.py` unit
+- `backend/python/tests/unit/agent_loop_lib/sandbox/test_capacity_broker.py` unit
 - `backend/python/tests/unit/agent_loop_lib/sandbox/test_capacity_machine.py` unit
+- `backend/python/tests/unit/agent_loop_lib/sandbox/test_capacity_wait.py` unit
 - `backend/python/tests/unit/agent_loop_lib/sandbox/test_confinement_bwrap_order.py` unit
 - `backend/python/tests/unit/agent_loop_lib/sandbox/test_container_swap_and_labels.py` unit
 - `backend/python/tests/unit/agent_loop_lib/sandbox/test_control_plane_wiring.py` unit
@@ -3656,6 +3661,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/agents/agent_loop/test_mcp_sign_in.py` unit
 - `backend/python/tests/unit/agents/agent_loop/test_model_call_interceptor.py` unit
 - `backend/python/tests/unit/agents/agent_loop/test_parked_turn.py` unit
+- `backend/python/tests/unit/agents/agent_loop/test_people_list_gate.py` unit
 - `backend/python/tests/unit/agents/agent_loop/test_period_summary.py` unit
 - `backend/python/tests/unit/agents/agent_loop/test_personal_toolset_approvals.py` unit
 - `backend/python/tests/unit/agents/agent_loop/test_plan_critique_execute_mode.py` unit
@@ -3752,6 +3758,8 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/agents/openapi/test_spec_compiler.py` unit
 - `backend/python/tests/unit/agents/openapi/test_store.py` unit
 - `backend/python/tests/unit/agents/qna/test_helpers.py` unit
+- `backend/python/tests/unit/agents/test_agent_tool_confirmation_forget.py` unit
+- `backend/python/tests/unit/agents/test_agent_tool_confirmation_store.py` unit
 - `backend/python/tests/unit/agents/test_assist1_assistant_definition.py` unit
 - `backend/python/tests/unit/agents/test_c4_08_portable_agent.py` unit
 - `backend/python/tests/unit/agents/test_credential_target.py` unit
@@ -3801,6 +3809,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/api/routes/test_agent_chat_non_streaming.py` unit
 - `backend/python/tests/unit/api/routes/test_agent_chat_route.py` unit
 - `backend/python/tests/unit/api/routes/test_agent_create_update_characterization.py` unit
+- `backend/python/tests/unit/api/routes/test_agent_credentials_admin_only.py` unit
 - `backend/python/tests/unit/api/routes/test_agent_crud_route_logging.py` unit
 - `backend/python/tests/unit/api/routes/test_agent_deletion_route.py` unit
 - `backend/python/tests/unit/api/routes/test_agent_engine_profile.py` unit
@@ -4008,6 +4017,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/api/routes/test_toolsets_configured_route.py` unit
 - `backend/python/tests/unit/api/routes/test_toolsets_full_coverage.py` unit
 - `backend/python/tests/unit/api/routes/test_toolsets_instance_flag.py` unit
+- `backend/python/tests/unit/api/routes/test_toolsets_list_tags.py` unit
 - `backend/python/tests/unit/api/routes/test_toolsets_personal.py` unit
 - `backend/python/tests/unit/api/routes/test_toolsets_replace_by_id.py` unit
 - `backend/python/tests/unit/api/routes/test_toolsets_replace_unreadable.py` unit
@@ -4917,6 +4927,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/app/(main)/agents/agent-builder/__tests__/model-display-name.test.ts` unit
 - `frontend/app/(main)/agents/agent-builder/__tests__/palette-resize.test.tsx` unit
 - `frontend/app/(main)/agents/agent-builder/__tests__/palette-search.test.tsx` unit
+- `frontend/app/(main)/agents/agent-builder/__tests__/people-list-tools.test.ts` unit
 - `frontend/app/(main)/agents/agent-builder/__tests__/personal-toolsets-palette.test.tsx` unit
 - `frontend/app/(main)/agents/agent-builder/__tests__/service-agent-identity.test.tsx` unit
 - `frontend/app/(main)/agents/agent-builder/__tests__/service-agent-knowledge-palette.test.tsx` unit
@@ -5095,7 +5106,9 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/app/(main)/workspace/connectors/components/instance-panel/__tests__/manage-configuration-lock.test.tsx` unit
 - `frontend/app/(main)/workspace/connectors/components/instance-panel/__tests__/overview-tab.test.tsx` unit
 - `frontend/app/(main)/workspace/connectors/components/instance-panel/__tests__/permission-freshness.test.tsx` unit
+- `frontend/app/(main)/workspace/connectors/components/instance-panel/__tests__/records-when-off-section.test.tsx` unit
 - `frontend/app/(main)/workspace/connectors/components/instance-panel/__tests__/remove-keeps-the-card.test.tsx` unit
+- `frontend/app/(main)/workspace/connectors/components/instance-panel/__tests__/settings-tab-records-when-off.test.tsx` unit
 - `frontend/app/(main)/workspace/connectors/components/user-access/__tests__/user-access.test.tsx` unit
 - `frontend/app/(main)/workspace/connectors/demo-data/__tests__/about-demo-data-dialog.test.tsx` unit
 - `frontend/app/(main)/workspace/connectors/demo-data/__tests__/demo-data-components.test.tsx` unit
@@ -5447,6 +5460,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `deployment/helm/tests/test_harness_env.py` deployment
 - `deployment/helm/tests/test_harness_metrics.py` deployment
 - `deployment/helm/tests/test_helm_workflow.py` deployment
+- `deployment/helm/tests/test_image_pinning.py` deployment
 - `deployment/helm/tests/test_indexing_spool_env.py` deployment
 - `deployment/helm/tests/test_jvm_heap_within_limit.py` deployment
 - `deployment/helm/tests/test_kafka_waits_for_zookeeper.py` deployment
@@ -5467,13 +5481,16 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `deployment/helm/tests/test_pdb.py` deployment
 - `deployment/helm/tests/test_qdrant_seccomp_oci.py` deployment
 - `deployment/helm/tests/test_qdrant_vector_storage.py` deployment
+- `deployment/helm/tests/test_refuse_rename.py` deployment
 - `deployment/helm/tests/test_replica_range.py` deployment
+- `deployment/helm/tests/test_restricted_profile.py` deployment
 - `deployment/helm/tests/test_rollout_availability.py` deployment
 - `deployment/helm/tests/test_rollout_gap.py` deployment
 - `deployment/helm/tests/test_secret_key_ring.py` deployment
 - `deployment/helm/tests/test_security_profile.py` deployment
 - `deployment/helm/tests/test_store_auth.py` deployment
 - `deployment/helm/tests/test_store_readonly_root.py` deployment
+- `deployment/helm/tests/test_workload_selectors.py` deployment
 - `integration-tests/harness/e2e/test_assist1_assistant_agent.py` fault
 - `integration-tests/harness/e2e/test_knowledge_e2e.py` fault `mcp_hub`
 - `integration-tests/harness/e2e/test_mcp_changes.py` fault `mcp_hub,slow`
@@ -5713,6 +5730,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/cohesion/test_r41opsfu10_seckey_mints_as_the_proxy.py`
 - `backend/python/tests/cohesion/test_r46_lane_scripts.py`
 - `backend/python/tests/cohesion/test_r47_lane_seed.py`
+- `backend/python/tests/cohesion/test_search_scope_switch_declared.py`
 - `backend/python/tests/cohesion/test_v2_agents_md_harness_services.py`
 - `backend/python/tests/cohesion/test_v2_guides.py`
 - `backend/python/tests/cohesion/test_v2_spec_trackers.py`
