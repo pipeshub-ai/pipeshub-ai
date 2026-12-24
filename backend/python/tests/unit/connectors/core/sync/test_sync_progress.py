@@ -77,6 +77,14 @@ def test_a_record_already_counted_new_is_not_moved() -> None:
     assert (p.new, p.unchanged) == (1, 0)
 
 
+def test_items_read_and_not_written_are_found_and_unchanged_until_one_is_written() -> None:
+    progress = _progress()
+    progress.note_unchanged(["a", "b", "a"])
+    assert progress.counts()["found"] == progress.counts()["unchanged"] == 2
+    progress.note_record("b", ChangeKind.CHANGED)
+    assert {k: v for k, v in progress.counts().items() if v} == {"found": 2, "unchanged": 1, "changed": 1}
+
+
 def test_phase_only_moves_forward() -> None:
     p = _progress()
     p.enter_phase(SyncPhase.PEOPLE)
@@ -919,7 +927,7 @@ def test_a_connector_outside_a_run_reports_into_nothing() -> None:
 def _handed_over(record_id: str = "r1", revision: str = "v1", **fields) -> SimpleNamespace:
     return SimpleNamespace(**{
         "id": record_id, "connector_id": "c1", "external_revision_id": revision,
-        "is_placeholder": False, "is_internal": False, "is_file": True, **fields,
+        "is_placeholder": False, "is_internal": False, "is_file": True, "record_name": "Report", **fields,
     })
 
 
@@ -929,6 +937,7 @@ def _handed_over(record_id: str = "r1", revision: str = "v1", **fields) -> Simpl
         (_handed_over(), None, False, False, {"new": 1}),
         (_handed_over(), _handed_over(), False, False, {"unchanged": 1}),
         (_handed_over(revision="v2"), _handed_over(), False, False, {"changed": 1}),
+        (_handed_over(record_name="Report 2"), _handed_over(), False, False, {"changed": 1}),
         (_handed_over(), _handed_over(), False, True, {"changed": 1}),
         (_handed_over(), _handed_over(), True, False, {"new": 1}),
         (_handed_over(revision="v2"), _handed_over(is_placeholder=True), False, True, {"new": 1}),
@@ -937,7 +946,7 @@ def _handed_over(record_id: str = "r1", revision: str = "v1", **fields) -> Simpl
         (_handed_over(is_internal=True), None, False, False, {}),
         (_handed_over(connector_id="another-connector"), None, False, False, {}),
     ],
-    ids=["new", "unchanged", "new revision", "content update", "back from trash", "over its placeholder", "folder", "placeholder",
+    ids=["new", "unchanged", "new revision", "new name", "content update", "back from trash", "over its placeholder", "folder", "placeholder",
          "internal", "another connector's record"],
 )
 def test_the_processor_counts_what_the_stats_count(

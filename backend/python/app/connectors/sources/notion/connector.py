@@ -51,7 +51,10 @@ from app.connectors.core.sync_routing import (
     save_synced_records,
     synced,
 )
-from app.services.graph_db.common.record_visibility import RecordVisibility
+from app.services.graph_db.common.record_visibility import (
+    RecordVisibility,
+    is_live_record,
+)
 from app.services.notification.types import NotificationSeverity, NotificationType
 from app.connectors.core.base.sync_point.sync_point import (
     SyncDataPointType,
@@ -3431,7 +3434,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         elif not recheck_comments:
             # Unchanged since the last sync (the watermark overlap re-reads it): its attachments
             # and comments were read then, so skip the block walk.
-            await self._note_stored_files_kept(obj_id)
+            self.progress.note_unchanged(await self._note_stored_files_kept(obj_id))
             return out
 
         try:
@@ -3480,10 +3483,11 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 # Notion's edit time has minute precision, so a file removed within the minute
                 # leaves the revision as it was.
                 await self._prune_removed_files(obj_id, current)
+                kept = [existing.id, *(stored[i].id for i in current)]
+                if is_live_record(existing):
+                    self.progress.note_unchanged(kept)
                 if self.data_entities_processor.full_sync_running(self.connector_id):
-                    self.data_entities_processor.note_kept_records(
-                        self.connector_id, [existing.id, *(stored[i].id for i in current)]
-                    )
+                    self.data_entities_processor.note_kept_records(self.connector_id, kept)
                 return None
         # Only for a page indexing will stream: not one with indexing off, nor a rechecked page
         # whose revision did not change. Full: keep the oldest, which indexing streams first.
@@ -3511,15 +3515,16 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         if stored is not None:
             self.data_entities_processor.note_kept_records(self.connector_id, [stored.id])
 
-    async def _note_stored_files_kept(self, page_id: str) -> None:
+    async def _note_stored_files_kept(self, page_id: str) -> list[str]:
         """During a full sync, note a page's stored file records as kept: a page whose blocks are
-        not walked does not write them, and the unlink after a full sync would strip their access."""
+        not walked does not write them, and the unlink after a full sync would strip their access.
+        Returns their ids."""
         if not self.data_entities_processor.full_sync_running(self.connector_id):
-            return
+            return []
         children = await self.data_entities_processor.get_records_by_parent(self.connector_id, page_id)
-        self.data_entities_processor.note_kept_records(
-            self.connector_id, [c.id for c in children or [] if c.record_type == RecordType.FILE]
-        )
+        kept = [c.id for c in children or [] if c.record_type == RecordType.FILE]
+        self.data_entities_processor.note_kept_records(self.connector_id, kept)
+        return kept
 
     async def _prune_removed_files(self, page_id: str, current_ids: set) -> None:
         """Delete the file records of a page whose attachment or comment attachment is gone.

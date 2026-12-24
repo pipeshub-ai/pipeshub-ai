@@ -154,6 +154,11 @@ class SyncProgress:
             self.phase = SyncPhase.CONTENT
         self.touch()
 
+    def note_unchanged(self, record_ids: Iterable[str]) -> None:
+        """Count stored items the connector read, found unchanged, and so did not hand to the processor."""
+        for record_id in record_ids:
+            self.note_record(record_id, ChangeKind.UNCHANGED)
+
     def _remember(self, bucket: set[int], key: int) -> None:
         if len(self._seen_unchanged) + len(self._seen_other) >= _DEDUPE_LIMIT:
             self.approximate = True
@@ -375,6 +380,9 @@ class NoSyncProgress:
         return None
 
     def enter_phase(self, phase: SyncPhase) -> None:
+        return None
+
+    def note_unchanged(self, record_ids: Iterable[str]) -> None:
         return None
 
     def note_filtered(self, reason: str, count: int = 1) -> None:

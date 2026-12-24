@@ -16,6 +16,7 @@ import pytest
 
 from app.connectors.core.base.content_cache.content_fetch import GitRemote
 from app.connectors.core.base.content_cache.git_host import GitHubHost
+from app.connectors.core.sync.sync_progress import NO_PROGRESS
 from app.connectors.sources.github_teams.git_sync import GitSync
 from app.connectors.sources.github_teams.repos import ReposSync
 from tests.support.config_double import bridge_cas_class
@@ -156,7 +157,7 @@ class Rig:
                                         compare_commits=self.rest, _budgets={}),
             external_client=SimpleNamespace(get_token=lambda: TOKEN),
             runtime=SimpleNamespace(ds_call=self.rest, forget_repo_lookup=self.rest, get_repo_by_id=self.repo_lookup),
-            display_name="GitHub", config_service=self.kv, _github_login="rig-user",
+            display_name="GitHub", config_service=self.kv, _github_login="rig-user", progress=NO_PROGRESS,
         )
         repos = ReposSync(c)
         repos.timestamps.fetch_commit_dates = AsyncMock(return_value={})  # type: ignore[method-assign]

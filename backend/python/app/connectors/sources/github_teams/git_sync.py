@@ -1124,6 +1124,8 @@ class GitSync:
                 await r._refuse(repo, head_sha, why)
                 return False  # nothing is written for files nor pruned, and the checkpoint stays
             self._note_kept(index, kept_only=True)  # every stored record the listing still has is covered, whatever happens next
+            for ids in index.unchanged_record_ids():  # most of them are not written, and the page would say they were not found
+                self.c.progress.note_unchanged(ids)
             await self._evict_terminal(key, index)
             classified_at = time.monotonic()
             ok = await self._classify_and_persist(repo, head_sha, key, index, run, watchdog, code_on=code_on, tests_on=tests_on)
