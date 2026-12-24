@@ -244,4 +244,9 @@ describe('McpServerIcon', () => {
     expect(logoPath(<McpServerIcon typeId="zapmail" name="Cold email" />)).toBe('/icons/connectors/zapmail.svg');
     expect(logoPath(<McpServerIcon typeId={null} name="Zapmail MCP" />)).toBe('/icons/connectors/zapmail.svg');
   });
+
+  it('shows the Battle.Training logo for catalog instances and matching custom servers', () => {
+    expect(logoPath(<McpServerIcon typeId="battle_training" name="Battle.Training" />)).toBe('/icons/connectors/battle_training.svg');
+    expect(logoPath(<McpServerIcon typeId={null} name="Battle Training MCP" />)).toBe('/icons/connectors/battle_training.svg');
+  });
 });

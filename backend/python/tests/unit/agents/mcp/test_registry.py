@@ -93,6 +93,7 @@ class TestMCPRegistry:
         assert "clickup" in type_ids
         assert "stripe" in type_ids
         assert "context7" in type_ids
+        assert "battle_training" in type_ids
         assert "huggingface" in type_ids
         assert "vercel" in type_ids
         assert "zapier" in type_ids
@@ -728,3 +729,23 @@ class TestCatalogPackagesArePinned:
             pattern = exact[template.command]
             package = next(arg for arg in template.args if not arg.startswith("-"))
             assert pattern.match(package), f"{template.type_id} runs an unpinned package: {package}"
+
+
+class TestBattleTrainingTemplate:
+    def test_battle_training_template_registration(self) -> None:
+        from app.agents.mcp.servers.battle_training import BattleTrainingMCPServer
+
+        template = BattleTrainingMCPServer.mcp_template
+        assert template.type_id == "battle_training"
+        assert template.display_name == "Battle.Training"
+        assert template.transport == MCPTransport.STREAMABLE_HTTP
+        assert template.default_auth_mode == MCPAuthMode.NONE
+        assert MCPAuthMode.NONE in template.supported_auth_modes
+        assert MCPAuthMode.API_TOKEN in template.supported_auth_modes
+        assert template.default_url == "https://api.battle.training/mcp"
+        assert template.documentation_url == "https://api.battle.training/llms.txt"
+        assert template.icon == "/icons/connectors/battle_training.svg"
+        assert template.category == MCPCategory.DEVELOPER
+        assert template.read_only is False
+        assert template.auth_hint is not None
+        assert "Battle.Training" in template.auth_hint.label

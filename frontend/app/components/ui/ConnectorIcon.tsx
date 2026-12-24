@@ -93,6 +93,7 @@ export type ConnectorType =
   // MCP / AI tools
   | 'exa'
   | 'context7'
+  | 'battle-training'
   | 'huggingface'
   | 'atlassian'
   | 'discord'
@@ -219,6 +220,7 @@ export const CONNECTOR_ICONS: Record<ConnectorType, { svg: string | null; fallba
   // MCP / AI tools
   'exa': { svg: svg('exa'), fallback: 'travel_explore' },
   'context7': { svg: svg('context7'), fallback: 'menu_book' },
+  'battle-training': { svg: svg('battle_training'), fallback: 'swords' },
   'huggingface': { svg: svg('huggingface'), fallback: 'smart_toy' },
   'atlassian': { svg: svg('atlassian'), fallback: 'account_tree' },
   'discord': { svg: null, fallback: 'forum' },
@@ -345,6 +347,8 @@ const FUZZY_MATCH_RULES: Array<[string, ConnectorType, boolean?]> = [
   ['lumos', 'lumos'],
   ['kb', 'kb'],
   ['knowledge-base', 'knowledge-base'],
+  ['battle-training', 'battle-training'],
+  ['battle.training', 'battle-training'],
 ];
 
 // Matched against the whole name only: "Microsoft Forms" is not Google Forms.
