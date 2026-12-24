@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import logging
 import math
 import os
@@ -51,12 +52,14 @@ class KgWorker:
     """``orgs()`` names the organisations to serve (one in the open-source edition). ``dsn``: a direct address to LISTEN on; without one the worker only polls."""
 
     def __init__(self, db: KernelDB, orgs: Callable[[], Awaitable[list[str]]], *, dsn: str | None = None, poll_s: float = POLL_S, page: int = PAGE,
-                 stale_ms: int = restamp.STALE_MS, batch: int | None = None) -> None:
+                 stale_ms: int = restamp.STALE_MS, batch: int | None = None, orgs_changed: Callable[[], None] | None = None) -> None:
+        """``orgs_changed``: told when a writer's notification arrives, so that a cached ``orgs()`` reads the list again (the write may be a new org's first)."""
         self._db, self._orgs, self._dsn, self._poll, self._page, self._stale, self._batch = db, orgs, dsn, poll_s, page, stale_ms, batch
+        self._orgs_changed = orgs_changed
         self.id = f"kg-{os.getpid()}-{uuid.uuid4().hex[:8]}"
         self._wake = asyncio.Event()
         self._boot_wake, self._depth_wake = asyncio.Event(), asyncio.Event()
-        self._heard = False                                # a notification arrived since the listeners (re)connected: they deliver, not only answer
+        self._heard = False                                # this worker's own probe came back since the listeners (re)connected: they deliver its writers' notifications
         self._probed = False                               # this worker's own notification was sent since then
         self._listeners: list[PgListener] = []
         self._demotes: set[asyncio.Task] = set()
@@ -73,16 +76,20 @@ class KgWorker:
 
     def _on_demote(self, payload: str) -> None:
         """Another process (the query service, which cannot write kg) saw kg differ from the walk and asks for the connector to go back to the walk."""
-        self._heard = True
         task = spawn_detached(net.demote_requested(self._db, self._orgs, payload), name="kg-demote")
         self._demotes.add(task)
         task.add_done_callback(self._demotes.discard)
         task.add_done_callback(lambda _t: self._wake_all())          # the request row it wrote is acted on by the next pass
 
     def _on_notify(self, payload: str) -> None:
-        self._heard = True
-        if payload != self.id:                         # this worker's own probe announces no work
-            self._wake_all()
+        if payload == self.id:
+            # Only the probe proves delivery: it went out through the writers' database, which another payload on this listener (PG_LISTEN_URL may name
+            # another database) does not show. It announces no work.
+            self._heard = True
+            return
+        if self._orgs_changed is not None:
+            self._orgs_changed()
+        self._wake_all()
 
     def _relisten(self) -> None:
         """A listener connected again or lost its connection: it proves it delivers again before the long rest trusts it."""
@@ -105,16 +112,23 @@ class KgWorker:
         return max(floor, min(SAFETY_S, due_in))
 
     async def _probe(self) -> None:
-        """One notification of this worker's own, once per connection, so that a listener that delivers is trusted without waiting for a writer."""
+        """One notification of this worker's own, once per connection, so that a listener that delivers is trusted without waiting for a writer. One that
+        could not be sent (no org to send it as, or a failed unit) is sent again at the next idle pass. ``_probed`` is set first so that a reconnect during
+        the send, which clears it, has the new connection probed too."""
         self._probed = True
-        orgs = await self._orgs()
-        if not orgs:
-            return
+        try:
+            orgs = await self._orgs()
+            if not orgs:
+                self._probed = False
+                return
 
-        async def go(tx: Tx) -> None:
-            await notify(tx, CHANNELS[0], self.id)
-        with bind(_ctx(orgs[0])):
-            await self._db.run(go, write=True)
+            async def go(tx: Tx) -> None:
+                await notify(tx, CHANNELS[0], self.id)
+            with bind(_ctx(orgs[0])):
+                await self._db.run(go, write=True)
+        except BaseException:
+            self._probed = False
+            raise
 
     async def _rest(self, wake: asyncio.Event | None, floor: float, due_in: Callable[[float], float]) -> None:
         """A side loop's rest after a pass that made nothing: ``floor`` first, as before, so a burst of notifications runs it no more often; then, while the
@@ -134,7 +148,9 @@ class KgWorker:
         """One pass over every org: drain the change log, finish the claimable restamp jobs, fold the counters and publish the gauges. Returns the log rows projected plus the jobs finished. Each phase has
         its own error handling: a log that cannot be drained (``drain_or_retry`` counts it and leaves the rows) must not keep records hidden, and jobs that fail must not stop the projection."""
         rows = 0
-        for org in await self._orgs():
+        orgs = await self._orgs()
+        gone.retain(orgs)
+        for org in orgs:
             if self._stop.is_set():
                 break                                      # what is left stays in the log for the next start
             try:
@@ -206,7 +222,7 @@ class KgWorker:
         if rows:
             return 0                                   # more may have arrived while this pass ran
         await self._pause(RECHECK_S)                   # a wake-up the writers coalesced away (flush.wake) is covered by one more look
-        if self._wake.is_set() or gone._fast:          # a sweep after a purge runs every pass until it ends, and its pages may drop nothing
+        if self._wake.is_set() or gone.sweeping():
             return stuck
         if await self._more():                         # rows are waiting and the pass took none: it gave up (or failed); try again, further apart each time
             await self._pause(self._backoff(stuck + 1))
@@ -267,6 +283,7 @@ class KgWorker:
         must not hold up the turns of the others."""
         while not self._stop.is_set():
             self._boot_wake.clear()
+            began = time.monotonic()
             made = 0
             try:
                 orgs = await self._orgs()
@@ -283,7 +300,7 @@ class KgWorker:
                     platform_events.emit("knowledge_graph.worker.iteration_failed", stage="bootstrap")
                     logger.exception("kg bootstrap failed for an org; retrying")
             if not made:
-                await self._rest(self._boot_wake, self._poll, lambda now: bootstrap.next_turn_in(self._due, now))
+                await self._rest(self._boot_wake, self._poll, functools.partial(bootstrap.next_turn_in, self._due, since=began))
 
     def _died(self, task: asyncio.Task) -> None:
         if not task.cancelled() and task.exception() is not None:
@@ -338,17 +355,24 @@ def start_for(graph_provider: object, logger: logging.Logger) -> KgWorker | None
         return None
     flush.check_env()
 
-    listed: tuple[float, list[str]] | None = None
+    listed: tuple[float, int, list[str]] | None = None
+    changes = 0
 
     async def orgs() -> list[str]:
-        """The orgs, read at most once per poll for all the worker's loops: a new org is served within the poll, as before."""
+        """The orgs, read at most once per poll for all the worker's loops, and again after a writer's notification: an idle worker rests past the poll,
+        and the expiry of this list wakes nothing, so a new org whose first write came just after a read would otherwise wait for the safety net."""
         nonlocal listed
-        if listed is None or time.monotonic() - listed[0] >= POLL_S:
+        if listed is None or listed[1] != changes or time.monotonic() - listed[0] >= POLL_S:
+            seen = changes                                 # a notification during the read may be of a write the read did not see
             with system("kg_worker"):
                 docs = await graph_provider.get_all_orgs(active=False)
-            listed = (time.monotonic(), [str(o.get("_key") or o["id"]) for o in docs if o.get("_key") or o.get("id")])
-        return list(listed[1])
-    worker = KgWorker(graph_provider._db, orgs, dsn=listen_dsn())
+            listed = (time.monotonic(), seen, [str(o.get("_key") or o["id"]) for o in docs if o.get("_key") or o.get("id")])
+        return list(listed[2])
+
+    def changed() -> None:
+        nonlocal changes
+        changes += 1
+    worker = KgWorker(graph_provider._db, orgs, dsn=listen_dsn(), orgs_changed=changed)
     worker.start()
     logger.info("kg worker started (projection of the typed graph)")
     return worker

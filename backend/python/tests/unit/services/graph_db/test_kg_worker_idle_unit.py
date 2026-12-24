@@ -82,6 +82,7 @@ class Rig:
         self.calls: dict[str, list[float]] = {"depth": [], "bootstrap": [], "verify": []}
         monkeypatch.setattr(worker_mod, "PgListener", lambda *a, **k: _Listener(self.listeners, *a, **k))
         loop = asyncio.get_running_loop()
+        monkeypatch.setattr(time, "monotonic", lambda: loop.time())     # the due times follow the virtual clock, not a busy runner's
 
         async def nothing(*_a: object, **_k: object) -> int:
             return 0
@@ -137,8 +138,8 @@ async def test_a_listener_that_is_up_but_delivers_nothing_is_not_trusted_and_the
     assert rig.worker.passes >= 10, rig.worker.passes
     for name in ("depth", "bootstrap", "verify"):
         assert len(rig.calls[name]) >= 10, (name, rig.since_start(name))
-    rig.listeners[0].on_notify("")                                       # a writer's notification arrives after all: the listeners deliver
-    await asyncio.sleep(RECHECK_S)
+    rig.listeners[0].on_notify(rig.worker.id)                            # the probe arrives after all: the listeners deliver
+    await asyncio.sleep(rig.worker._poll + RECHECK_S)                    # the poll it was in ends first
     resting = rig.worker.passes
     await asyncio.sleep(30)
     assert rig.worker.passes == resting
@@ -233,3 +234,103 @@ async def test_the_org_list_is_read_once_per_poll_for_all_the_loops(monkeypatch:
     assert provider.get_all_orgs.await_count == 1
     clock[0] += w._poll                                                  # a new org is served within the poll, as before
     assert await w._orgs() == [ORG] and provider.get_all_orgs.await_count == 2
+
+
+async def test_a_retry_that_falls_due_while_the_pass_runs_is_taken_within_the_poll(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    loop = asyncio.get_running_loop()
+
+    async def slow_pass(*_a: object, **_k: object) -> int:
+        rig.calls["bootstrap"].append(loop.time())
+        await asyncio.sleep(1)                                           # the retry below falls due half-way through
+        return 0
+    monkeypatch.setattr(bootstrap, "bring_to_enforce", slow_pass)
+    rig.worker._due[(ORG, "app-1")] = time.monotonic() + 0.5
+    rig.worker.start()
+    await asyncio.sleep(10)
+    at = rig.since_start("bootstrap")
+    assert len(at) >= 2 and at[1] <= rig.worker._poll + 1.5, at        # was the safety net: the passed deadline was not counted
+
+
+def test_next_turn_in_counts_a_deadline_passed_since_the_pass_began_and_not_one_the_pass_saw() -> None:
+    due = {(ORG, "fell-due"): 105.0, (ORG, "seen"): 99.0, (ORG, "later"): 130.0, (ORG, "running"): bootstrap._NEVER}
+    assert bootstrap.next_turn_in(due, 110.0, since=100.0) == 0.0      # passed during the pass: its turn is now
+    assert bootstrap.next_turn_in({(ORG, "seen"): 99.0, (ORG, "later"): 130.0}, 110.0, since=100.0) == 20.0
+    assert bootstrap.next_turn_in({}, 110.0, since=100.0) == bootstrap._NEVER
+
+
+async def test_only_this_workers_own_probe_proves_the_listeners_deliver(rig: Rig) -> None:
+    rig.db.deliver = None                                                # the probe never comes back
+    rig.worker.start()
+    await asyncio.sleep(10)
+    rig.listeners[0].on_notify("kg-other-worker")                       # another process's notification on a listener the probe has not reached
+    rig.listeners[2].on_notify("org/app")                                # and a demotion request
+    await asyncio.sleep(RECHECK_S)
+    polled = rig.worker.passes
+    await asyncio.sleep(30)
+    assert rig.worker.passes >= polled + 5, rig.worker.passes           # still the poll: neither proves this worker's writes reach the listener
+
+
+async def test_a_probe_that_could_not_be_sent_is_sent_again(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    served: list[str] = []
+
+    async def orgs() -> list[str]:
+        return list(served)
+    rig.worker._orgs = orgs                                              # no org yet: nothing to send the probe through
+    rig.worker.start()
+    await asyncio.sleep(10)
+    assert rig.db.probes == 0
+    served.append(ORG)
+    await asyncio.sleep(10)
+    assert rig.db.probes == 1
+    resting = rig.worker.passes
+    await asyncio.sleep(30)
+    assert rig.worker.passes <= resting + 1, rig.worker.passes
+
+
+async def test_a_sweep_flag_left_by_an_org_no_longer_served_does_not_keep_the_worker_busy(rig: Rig) -> None:
+    gone._fast.add("org-removed")                                        # it was sweeping when it went: no pass visits it again
+    rig.worker.start()
+    await asyncio.sleep(60)
+    assert rig.worker.passes <= 3, rig.worker.passes                    # was a pass every recheck (about 200)
+    assert "org-removed" not in gone._fast
+
+
+async def test_a_writers_notification_has_the_org_list_read_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services.graph_db.postgres.provider import PostgresGraphProvider
+    monkeypatch.setattr("app.services.pg_runtime.listen_dsn", lambda *a: None)
+    monkeypatch.setattr(KgWorker, "start", lambda self: None)
+    clock = [1000.0]
+    monkeypatch.setattr(worker_mod.time, "monotonic", lambda: clock[0])
+    provider = MagicMock(spec=PostgresGraphProvider)
+    provider._db = object()
+    provider.get_all_orgs = AsyncMock(return_value=[{"_key": ORG}])
+    w = worker_mod.start_for(provider, MagicMock())
+    assert w is not None
+    assert await w._orgs() == [ORG]
+    provider.get_all_orgs.return_value = [{"_key": ORG}, {"_key": "new"}]        # an org created just after the list was read
+    w._on_notify(w.id)                                                   # the worker's own probe changes nothing
+    assert await w._orgs() == [ORG]
+    w._on_notify("")                                                     # the new org's first write
+    assert await w._orgs() == [ORG, "new"] and provider.get_all_orgs.await_count == 2
+
+
+async def test_a_notification_during_the_org_listing_has_the_next_call_read_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services.graph_db.postgres.provider import PostgresGraphProvider
+    monkeypatch.setattr("app.services.pg_runtime.listen_dsn", lambda *a: None)
+    monkeypatch.setattr(KgWorker, "start", lambda self: None)
+    monkeypatch.setattr(worker_mod.time, "monotonic", lambda: 1000.0)
+    provider = MagicMock(spec=PostgresGraphProvider)
+    provider._db = object()
+    w: KgWorker | None = None
+
+    async def listing(**_k: object) -> list[dict]:
+        assert w is not None
+        if provider.get_all_orgs.await_count == 1:
+            w._on_notify("")                                             # committed after this read began: the read may not see it
+        return [{"_key": ORG}]
+    provider.get_all_orgs = AsyncMock(side_effect=listing)
+    w = worker_mod.start_for(provider, MagicMock())
+    assert w is not None
+    await w._orgs()
+    await w._orgs()
+    assert provider.get_all_orgs.await_count == 2
