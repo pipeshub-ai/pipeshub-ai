@@ -38,8 +38,9 @@ _DECLARED: dict[Connectors, Revision] = {
     Connectors.SLACK_WORKSPACE: _S,
     # An upload has none; a replace writes the clock; a push writes the request and content digests.
     Connectors.KNOWLEDGE_BASE: _S,
-    # sha1, else the file version id, else the etag.
+    # sha1, else the file version id, else the etag (`box.connector.content_revision`, which Box Personal writes too).
     Connectors.BOX: _S,
+    Connectors.BOX_PERSONAL: _S,
     # WebDAV etag: moves on content and on moves.
     Connectors.NEXTCLOUD: _S,
     # `rev` per content revision.
