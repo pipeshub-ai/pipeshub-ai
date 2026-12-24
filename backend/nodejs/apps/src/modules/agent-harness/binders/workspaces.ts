@@ -230,20 +230,20 @@ export const bindSessionRepositories: HarnessBinder = ({
         journal: journal.runJournal,
       };
       return new SessionRepositoryService({
-          sessions: dependencies.sessions,
-          preferences,
-          transaction: controlPlane,
-          toolsets,
-          workspaces: context.container.get<WorkspaceService>(
-            AGENT_HARNESS_WORKSPACES,
-          ),
-          engines: context.container.get<CodingEngineService>(
-            AGENT_HARNESS_CODING_ENGINES,
-          ),
-          pullRequests: sessionPullRequests(runJournals),
-          clonedRepository: sessionClonedRepository(runJournals),
-          ...(logger !== undefined ? { logger } : {}),
-        });
+        sessions: dependencies.sessions,
+        preferences,
+        transaction: controlPlane,
+        toolsets,
+        workspaces: context.container.get<WorkspaceService>(
+          AGENT_HARNESS_WORKSPACES,
+        ),
+        engines: context.container.get<CodingEngineService>(
+          AGENT_HARNESS_CODING_ENGINES,
+        ),
+        pullRequests: sessionPullRequests(runJournals),
+        clonedRepository: sessionClonedRepository(runJournals),
+        ...(logger !== undefined ? { logger } : {}),
+      });
     })
     .inSingletonScope();
 };
