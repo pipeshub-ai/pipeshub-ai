@@ -2333,6 +2333,7 @@ func kg.w_trash_set(bigint[],smallint[],text[],smallint[],bigint[],text[]) owner
 func kg.write_mark() owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, kg, pg_temp body=0f4f64987be40fd261c77b6c60fbcadd ext=-
 func migration.capture_backlog(bigint,bigint) owner=pipeshub_owner secdef=false leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, migration, pg_temp body=f3db0069e7ec35582b570f5838235d6d ext=-
 func migration.capture_stamp() owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, migration, pg_temp body=e327d7911ab490a8ad61f5dda9f0aeed ext=-
+func platform.declare_profile_store(integer,text,text) owner=pipeshub_vetted_platform secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, platform, pg_temp;standard_conforming_strings=on body=ec1282e3eb968a394e68955937a5a342 ext=-
 func platform.docstore_log_change() owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, platform, pg_temp body=b3deca7d471ac77b2002c7f13ea80663 ext=-
 func platform.job_checkpoint(bigint,text) owner=pipeshub_vetted_platform secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, platform, pg_temp;standard_conforming_strings=on body=cf7661f94594d8ec819c0366b33552c3 ext=-
 func platform.job_finish(bigint,text) owner=pipeshub_vetted_platform secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, platform, pg_temp;standard_conforming_strings=on body=3d09739831c3da55ece8c82d25d49989 ext=-
@@ -2341,6 +2342,8 @@ func platform.kv_access_path(text) owner=pipeshub_owner secdef=false leakproof=f
 func platform.kv_admin_or_credential(text) owner=pipeshub_owner secdef=false leakproof=false volatility=i language=sql config=- body=b86e9c8a9898ff8f0fd0a00639f98534 ext=-
 func platform.kv_may(text,boolean) owner=pipeshub_owner secdef=false leakproof=false volatility=s language=sql config=- body=182ec89a5b928b1526b9ca5831a8311a ext=-
 func platform.kv_outside(text,text,timestamp with time zone) owner=pipeshub_owner secdef=false leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, pg_temp body=da3fbdc19817fc5f91e2cb37c013aba4 ext=-
+func platform.profile_store(text) owner=pipeshub_vetted_platform secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, platform, pg_temp;standard_conforming_strings=on body=73dc7de5f1c130b3b0230d7b6c77cd9d ext=-
+func platform.switch_profile_store(integer,text,text) owner=pipeshub_vetted_platform secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, platform, pg_temp;standard_conforming_strings=on body=e62d137fefb0a04437b17b49cc44ec4e ext=-
 func retrieval.collection_create(text,boolean,boolean,text) owner=pipeshub_vetted_retrieval secdef=true leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;standard_conforming_strings=on body=6881aa406340bf1c4dcee0d6fc6c7b25 ext=-
 func retrieval.collection_get(text) owner=pipeshub_vetted_retrieval secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;standard_conforming_strings=on body=14c63d7ec9cef2ed8b66e1241e62fd0d ext=-
 func retrieval.collection_list(integer,integer) owner=pipeshub_vetted_retrieval secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, retrieval, pg_temp;standard_conforming_strings=on body=b79897367c042993d52db548ede4b30a ext=-
@@ -2593,6 +2596,7 @@ funcacl kg.w_stamps_set(bigint[],smallint[],text[],smallint[],bytea[],bigint[],b
 funcacl kg.w_trash_set(bigint[],smallint[],text[],smallint[],bigint[],text[]) pipeshub_connectors EXECUTE
 funcacl kg.write_mark() PUBLIC EXECUTE
 funcacl migration.capture_backlog(bigint,bigint) pipeshub_import EXECUTE
+funcacl platform.declare_profile_store(integer,text,text) pipeshub_owner EXECUTE
 funcacl platform.job_checkpoint(bigint,text) pipeshub_import EXECUTE
 funcacl platform.job_checkpoint(bigint,text) pipeshub_owner EXECUTE
 funcacl platform.job_finish(bigint,text) pipeshub_owner EXECUTE
@@ -2617,6 +2621,8 @@ funcacl platform.kv_outside(text,text,timestamp with time zone) pipeshub_indexin
 funcacl platform.kv_outside(text,text,timestamp with time zone) pipeshub_kv EXECUTE
 funcacl platform.kv_outside(text,text,timestamp with time zone) pipeshub_node EXECUTE
 funcacl platform.kv_outside(text,text,timestamp with time zone) pipeshub_query EXECUTE
+funcacl platform.profile_store(text) pipeshub_app EXECUTE
+funcacl platform.switch_profile_store(integer,text,text) pipeshub_owner EXECUTE
 funcacl retrieval.collection_create(text,boolean,boolean,text) pipeshub_jobs EXECUTE
 funcacl retrieval.collection_get(text) pipeshub_app EXECUTE
 funcacl retrieval.collection_list(integer,integer) pipeshub_app EXECUTE
@@ -5611,6 +5617,8 @@ relacl platform.consumer_inbox pipeshub_query INSERT grantable=false
 relacl platform.consumer_inbox pipeshub_query SELECT grantable=false
 relacl platform.consumer_inbox pipeshub_restore INSERT grantable=false
 relacl platform.deployment_profile pipeshub_vetted_kernel SELECT grantable=false
+relacl platform.deployment_profile pipeshub_vetted_platform SELECT grantable=false
+relacl platform.deployment_profile pipeshub_vetted_platform UPDATE grantable=false
 relacl platform.docstore_changes pipeshub_backup SELECT grantable=false
 relacl platform.docstore_changes pipeshub_import DELETE grantable=false
 relacl platform.docstore_changes pipeshub_import SELECT grantable=false
