@@ -1,14 +1,23 @@
 import { expect } from 'chai';
+import fc from 'fast-check';
+import { Client } from 'pg';
 import sinon from 'sinon';
 import {
   createPgPool,
   notePlaintext,
   plaintextRemoteWarning,
+  TLS_ENV_VARS,
   tlsState,
 } from '../../../src/libs/db/pool';
 import { Logger } from '../../../src/libs/services/logger.service';
 import { createMigratePool } from '../../../src/scripts/docstore-migrate/runtime';
 import { envGuard } from '../../helpers/env-guard';
+import { propertyRuns } from '../../support/harness/property-profile';
+
+/** Clears every variable the classifier reads, from the list it reads them by. */
+const clearTlsEnv = () => {
+  for (const v of TLS_ENV_VARS) delete process.env[v];
+};
 
 const secret = 's3cretpw';
 const url = (rest: string) => `postgresql://app:${secret}@${rest}`;
@@ -17,8 +26,7 @@ describe('tlsState (as node-pg connects)', () => {
   const env = envGuard();
   beforeEach(() => {
     env.snapshot();
-    delete process.env.PGSSLMODE;
-    delete process.env.PGHOST;
+    clearTlsEnv();
   });
   afterEach(() => env.restore());
 
@@ -52,9 +60,73 @@ describe('tlsState (as node-pg connects)', () => {
     ).to.equal('disabled');
   });
 
-  it('takes the last of a repeated sslmode', () => {
-    expect(tlsState('postgresql://db.example/x?sslmode=require&sslmode=disable')).to.equal('disabled');
-    expect(tlsState('postgresql://db.example/x?sslmode=disable&sslmode=require')).to.equal('tls');
+  it('reads the scheme case-insensitively, as node-pg does', () => {
+    expect(tlsState('POSTGRESQL://db.example/x')).to.equal('plaintext');
+    expect(tlsState('Postgres://db.example/x?sslmode=require')).to.equal('tls');
+  });
+
+  // what drivers (or SQLAlchemy, for the same URL in a Python service) read differently is unknown, whatever sslmode says
+  it('is unknown for a repeated key, a fragment, a "%" in the host part or a key, or a service', () => {
+    for (const u of [
+      'postgresql://db.example/x?sslmode=require&sslmode=disable',
+      'postgresql://db.example/x?sslmode=disable&sslmode=require',
+      'postgresql:///x?host=localhost&host=db.example',
+      'postgresql://app:pw@/x?host=db.example#?sslmode=disable',
+      'postgresql://[bad/x#?sslmode=require',
+      'postgresql://db.example/x?sslmode=require#f',
+      'postgresql://%2Ftmp%2Cdb.example/x?sslmode=disable',
+      'postgresql://app@x@db.example/x?sslmode=require',
+      'postgresql://db.example/x?%73slmode=disable',
+      'postgresql://db.example/x?service=remote&sslmode=require',
+    ])
+      expect(tlsState(u), u).to.equal('unknown');
+    process.env.PGSERVICE = 'remote';
+    process.env.PGSSLMODE = 'require';
+    expect(tlsState('postgresql://db.example/x')).to.equal('unknown');
+  });
+
+  it('keeps an encoded password apart from the host', () => {
+    expect(tlsState('postgresql://app:p%40ss@db.example/x?sslmode=require')).to.equal('tls');
+  });
+
+  // node-pg's own Client is the oracle: a quiet answer must be what it does; a URL it refuses never connects
+  it('gives a quiet answer only when node-pg itself agrees', () => {
+    const local = ['', 'localhost', '127.0.0.1', '::1'];
+    fc.assert(
+      fc.property(
+        fc.constantFrom('postgresql', 'postgres', 'POSTGRESQL', 'PostgreSQL'),
+        fc.constantFrom('', 'app@', 'app:pw@', 'app:p%40w@'),
+        fc.constantFrom('', 'localhost', '127.0.0.1', '[::1]', 'db.example', 'db.example:5432', 'db%2Eexample',
+          '%2Ftmp', 'x@db.example'),
+        fc.array(
+          fc.constantFrom('sslmode=disable', 'sslmode=prefer', 'sslmode=require', 'host=db.example', 'host=localhost',
+            'host=/tmp', 'service=remote', '%73slmode=disable', 'sslmode=%64isable', 'ssl=true', 'user=app'),
+          { maxLength: 3 },
+        ),
+        fc.constantFrom('', '#f', '#f?sslmode=require', '#?sslmode=disable'),
+        fc.option(fc.constantFrom('disable', 'prefer', 'require')),
+        fc.option(fc.constantFrom('db.example', 'localhost')),
+        (scheme, user, host, params, fragment, sslmode, pghost) => {
+          const u = `${scheme}://${user}${host}/x${params.length ? `?${params.join('&')}` : ''}${fragment}`;
+          clearTlsEnv();
+          if (sslmode !== null) process.env.PGSSLMODE = sslmode;
+          if (pghost !== null) process.env.PGHOST = pghost;
+          const got = tlsState(u);
+          let client: Client;
+          try {
+            client = new Client({ connectionString: u });
+          } catch {
+            return;
+          }
+          expect(got, u).to.not.equal(undefined);
+          const isLocal = client.host.startsWith('/') || local.includes(client.host.toLowerCase());
+          if (got === 'local') expect(isLocal, u).to.equal(true);
+          if (got === 'tls') expect(client.ssl, u).to.be.ok;
+          if (got === 'disabled') expect(client.ssl, u).to.not.be.ok;
+        },
+      ),
+      propertyRuns(500),
+    );
   });
 
   const cases: [string, string][] = [
@@ -93,8 +165,7 @@ describe('plaintextRemoteWarning', () => {
   const env = envGuard();
   beforeEach(() => {
     env.snapshot();
-    delete process.env.PGSSLMODE;
-    delete process.env.PGHOST;
+    clearTlsEnv();
   });
   afterEach(() => env.restore());
 
@@ -123,9 +194,7 @@ describe('createPgPool TLS note', () => {
   let info: sinon.SinonStub;
   beforeEach(() => {
     env.snapshot();
-    delete process.env.PGSSLMODE;
-    delete process.env.PGHOST;
-    delete process.env.PG_ALLOW_PLAINTEXT;
+    clearTlsEnv();
     warn = sinon.stub(Logger.prototype, 'warn');
     info = sinon.stub(Logger.prototype, 'info');
   });

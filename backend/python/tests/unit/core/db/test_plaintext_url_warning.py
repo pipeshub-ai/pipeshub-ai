@@ -1,6 +1,10 @@
 import logging
+import os
+from unittest import mock
 
 import pytest
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
 
 from app.core.db import tls
 from app.core.db.config import DbConfig
@@ -12,7 +16,7 @@ REMOTE = f"postgresql://app:{SECRET}@db.example.com:5432/x"
 @pytest.fixture(autouse=True)
 def _fresh(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(tls, "_SEEN", set())
-    for var in ("PGSSLMODE", "PGHOST", "PG_ALLOW_PLAINTEXT"):
+    for var in tls.ENV_VARS:
         monkeypatch.delenv(var, raising=False)
 
 
@@ -116,10 +120,9 @@ ASYNCPG_CASES = [
     ("postgresql:///x?host=/tmp,db.example.com&user=app", {}, "plaintext"),
     ("postgresql://app@[::1]:5432,db.example.com:5432/x", {}, "plaintext"),
     ("postgresql://app@[::1]:5432,localhost:5433/x", {}, "local"),
-    # a repeated sslmode: the last one wins
-    ("postgresql://app@db.example.com/x?sslmode=require&sslmode=prefer", {}, "plaintext"),
-    ("postgresql://app@db.example.com/x?sslmode=prefer&sslmode=require", {}, "tls"),
-    ("postgresql://app@db.example.com/x?sslmode=require&sslmode=disable", {}, "disabled"),
+    # the scheme is case-insensitive
+    ("POSTGRESQL://app@db.example.com/x", {}, "plaintext"),
+    ("PostgreSQL://app@db.example.com/x?sslmode=require", {}, "tls"),
     # no host at all: asyncpg tries its socket directories, then localhost
     ("postgresql:///x", {}, "local"),
     ("postgresql://app@/x?host=/var/run/postgresql", {}, "local"),
@@ -127,27 +130,33 @@ ASYNCPG_CASES = [
 ]
 
 
-def _asyncpg_says(url: str, env: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> str:
-    """What asyncpg itself resolves (parse only, no connection): every address local or not, and its sslmode."""
+def _asyncpg_reads(url: str, env: dict[str, str]) -> tuple[bool, str] | None:
+    """What asyncpg itself resolves (parse only, no connection): every address local or not, and its sslmode; None when it
+    refuses the URL (it then never connects)."""
     from asyncpg import connect_utils
 
-    for var in ("PGHOST", "PGSSLMODE", "PGPORT", "PGSERVICE"):
-        monkeypatch.delenv(var, raising=False)
-    monkeypatch.setenv("PGSERVICEFILE", "/nonexistent")
-    monkeypatch.setenv("PGPASSFILE", "/nonexistent")
-    for k, v in env.items():
-        monkeypatch.setenv(k, v)
-    addrs, params = connect_utils._parse_connect_dsn_and_args(
-        dsn=url, host=None, port=None, user=None, password=None, passfile=None, database=None, ssl=None, service=None,
-        servicefile=None, direct_tls=None, server_settings=None, target_session_attrs=None, krbsrvname=None, gsslib=None)
+    clean = {k: v for k, v in os.environ.items() if k not in (*tls.ENV_VARS, "PGPORT")}
+    with mock.patch.dict(os.environ, {**clean, "PGSERVICEFILE": "/nonexistent", "PGPASSFILE": "/nonexistent", **env}, clear=True):
+        try:
+            addrs, params = connect_utils._parse_connect_dsn_and_args(
+                dsn=url, host=None, port=None, user=None, password=None, passfile=None, database=None, ssl=None, service=None,
+                servicefile=None, direct_tls=None, server_settings=None, target_session_attrs=None, krbsrvname=None, gsslib=None)
+        except Exception:  # any refusal means no connection
+            return None
     local = all(isinstance(a, str) or a[0] in ("localhost", "127.0.0.1", "::1") for a in addrs)
-    mode = params.sslmode.name.replace("_", "-")
+    return local, params.sslmode.name.replace("_", "-")
+
+
+def _asyncpg_says(url: str, env: dict[str, str]) -> str:
+    said = _asyncpg_reads(url, env)
+    assert said is not None, url
+    local, mode = said
     return "local" if local else "disabled" if mode == "disable" else "plaintext" if mode in ("allow", "prefer") else "tls"
 
 
 @pytest.mark.parametrize(("url", "env", "want"), ASYNCPG_CASES)
-def test_the_asyncpg_reading_matches_asyncpg(url: str, env: dict[str, str], want: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    assert _asyncpg_says(url, env, monkeypatch) == want  # the case itself is what asyncpg does
+def test_the_asyncpg_reading_matches_asyncpg(url: str, env: dict[str, str], want: str) -> None:
+    assert _asyncpg_says(url, env) == want  # the case itself is what asyncpg does
     assert tls.state(url, env=env) == want
 
 
@@ -163,12 +172,25 @@ def test_each_effective_host_warns_once(caplog: pytest.LogCaptureFixture, monkey
 
 
 @pytest.mark.parametrize(("url", "env", "want"), [
-    # what the classifier does not model is "unknown", which warns, unless the URL or PGSSLMODE says what it means
-    ("postgresql://%2Ftmp%2Cx/db", {}, "unknown"),                      # a percent-encoded separator in the authority
-    ("postgresql://%2Ftmp%2Cx/db?sslmode=disable", {}, "disabled"),
-    ("postgresql:///x?service=remote", {}, "unknown"),                  # a service file entry
+    # what drivers (or SQLAlchemy in front of them) read differently is "unknown", whatever sslmode the URL or PGSSLMODE names:
+    # a service entry, a "%" in the host part or in a query key, a stray "@", a repeated key, a fragment
+    ("postgresql://%2Ftmp%2Cx/db", {}, "unknown"),
+    ("postgresql://%2Ftmp%2Cdb.example.com/x?sslmode=disable", {}, "unknown"),
+    ("postgresql://app@%2Ftmp%2Cdb.example.com/x?sslmode=require", {}, "unknown"),
+    ("postgresql://app:p%40ss@db.example.com/x?sslmode=require", {}, "tls"),   # an encoded password is not the host
+    ("postgresql://app@x@db.example.com/x?sslmode=require", {}, "unknown"),
+    ("postgresql:///x?service=remote", {}, "unknown"),
     ("postgresql:///x", {"PGSERVICE": "remote"}, "unknown"),
-    ("postgresql:///x?service=remote&sslmode=require", {}, "tls"),
+    ("postgresql:///x?service=remote&sslmode=require", {}, "unknown"),
+    ("postgresql://app@db.example.com/x", {"PGSERVICE": "remote", "PGSSLMODE": "require"}, "unknown"),
+    ("postgresql://app@db.example.com/x?%73slmode=disable", {}, "unknown"),
+    ("postgresql://app@db.example.com/x?sslmode=require&%73slmode=disable", {}, "unknown"),
+    ("postgresql://app@db.example.com/x?sslmode=require&sslmode=prefer", {}, "unknown"),
+    ("postgresql://app@db.example.com/x?sslmode=require&sslmode=disable", {}, "unknown"),
+    ("postgresql:///x?host=localhost&host=db.example.com", {}, "unknown"),
+    ("postgresql://app@db.example.com/x#f?sslmode=require", {}, "unknown"),
+    ("postgresql://app@db.example.com/x?sslmode=require#f", {}, "unknown"),
+    # what the classifier does not model is "unknown" too, unless the URL or PGSSLMODE says what it means
     ("postgresql://a@db.example.com/x?hostaddr=10.0.0.5", {}, "unknown"),
     ("postgresql://a@db.example.com/x?foo", {}, "unknown"),           # a query asyncpg refuses to parse
     ("postgresql://a@db.example.com/x?foo", {"PGSSLMODE": "verify-full"}, "tls"),
@@ -184,4 +206,41 @@ def test_unknown_warns_and_says_how_to_settle_it(caplog: pytest.LogCaptureFixtur
     with caplog.at_level(logging.INFO):
         tls.note_plaintext("PG_LISTEN_URL", "postgresql:///x?service=remote")
     assert [r.levelno for r in caplog.records] == [logging.WARNING]
-    assert "PG_LISTEN_URL: cannot tell whether this connection uses TLS; set sslmode=require" in caplog.text
+    assert "PG_LISTEN_URL: cannot tell whether this connection uses TLS; give the URL a plain host" in caplog.text
+
+
+_HOSTS = ["", "localhost", "127.0.0.1", "[::1]", "db.example.com", "db.example.com:5432", "localhost,db.example.com",
+          "db%2Eexample.com", "%2Ftmp", "x@db.example.com"]
+_PARAMS = [f"sslmode={m}" for m in ("disable", "allow", "prefer", "require")] + [
+    "host=db.example.com", "host=localhost", "host=/tmp", "service=remote", "%73slmode=disable", "sslmode=%64isable", "user=app"]
+_URLS = st.builds(
+    lambda scheme, user, host, params, fragment: f"{scheme}://{user}{host}/x" + ("?" + "&".join(params) if params else "") + fragment,
+    st.sampled_from(["postgresql", "postgres", "POSTGRESQL", "PostgreSQL", "postgresql+asyncpg"]),
+    st.sampled_from(["", "app@", "app:pw@", "app:p%40w@"]),
+    st.sampled_from(_HOSTS),
+    st.lists(st.sampled_from(_PARAMS), max_size=3),
+    st.sampled_from(["", "#f", "#f?sslmode=require", "#?sslmode=disable"]),
+)
+_ENVS = st.fixed_dictionaries({}, optional={
+    "PGSSLMODE": st.sampled_from(["disable", "prefer", "require"]),
+    "PGHOST": st.sampled_from(["db.example.com", "localhost"]),
+    "PGSERVICE": st.just("remote"),
+})
+
+
+@settings(max_examples=500, suppress_health_check=[HealthCheck.function_scoped_fixture])  # the fixture only resets state
+@given(url=_URLS, env=_ENVS)
+def test_a_quiet_answer_is_what_asyncpg_itself_does(url: str, env: dict[str, str]) -> None:
+    """``local``, ``tls`` and ``disabled`` (the answers that do not warn) only when asyncpg's own parse agrees; a service entry
+    could say anything, so it never gets one. A URL asyncpg refuses never connects, so any answer is safe."""
+    got = tls.state(url, env=env)
+    said = _asyncpg_reads(url, env)
+    if said is None:
+        return
+    assert got is not None, url
+    if got not in ("local", "tls", "disabled"):
+        return
+    assert "service=" not in url and "PGSERVICE" not in env, (url, env, got)
+    local, mode = said
+    assert {"local": local, "tls": mode in ("require", "verify-ca", "verify-full"), "disabled": mode == "disable"}[got], (
+        url, env, got, said)
