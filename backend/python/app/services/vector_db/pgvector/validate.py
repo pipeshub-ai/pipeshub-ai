@@ -22,6 +22,8 @@ from app.services.vector_db.pgvector import dense
 from app.services.vector_db.pgvector.visibility import Scope
 
 if TYPE_CHECKING:
+    from datetime import datetime
+
     from app.core.db import KernelDB, Tx
     from app.services.vector_db.pgvector.tuning import Tuning
 
@@ -39,9 +41,12 @@ _NEXT = ("/* pipeshub:pgvector.check_next */ SELECT p.point_sk, p.embedding::tex
          "AND p.point_sk >= $4 ORDER BY p.point_sk LIMIT 1")
 _LOAD = ("/* pipeshub:pgvector.space_check_load */ SELECT recall, checked_at, next_try_at, attempts, now() AS now "
          "FROM retrieval.space_checks WHERE org_id = $1 AND space_id = $2")
-_SAVE = ("/* pipeshub:pgvector.space_check_save */ INSERT INTO retrieval.space_checks (org_id, space_id, recall, samples, checked_at, attempts, next_try_at) "
-         "VALUES ($1, $2, $3, $4, now(), 0, NULL) ON CONFLICT (org_id, space_id) DO UPDATE SET recall = EXCLUDED.recall, "
-         "samples = EXCLUDED.samples, checked_at = EXCLUDED.checked_at, attempts = 0, next_try_at = NULL")
+# checked_at is when the check began (its claim's time; a check on demand: when it is stored). A check that began before the stored verdict's
+# does not replace it: two checks that overlapped, in this process or another, keep the newer.
+_SAVE = ("/* pipeshub:pgvector.space_check_save */ INSERT INTO retrieval.space_checks AS c (org_id, space_id, recall, samples, checked_at, attempts, next_try_at) "
+         "VALUES ($1, $2, $3, $4, coalesce($5, now()), 0, NULL) ON CONFLICT (org_id, space_id) DO UPDATE SET recall = EXCLUDED.recall, "
+         "samples = EXCLUDED.samples, checked_at = EXCLUDED.checked_at, attempts = 0, next_try_at = NULL "
+         "WHERE c.checked_at IS NULL OR c.checked_at <= EXCLUDED.checked_at RETURNING true")
 # The row lock of ON CONFLICT DO UPDATE serialises processes that claim at once; its WHERE is the ``due`` of ``load`` re-read on the
 # latest row, so the loser gets no row back. now() is the transaction start, so this needs the lease (CHECK_LEASE_S at least) to outlast
 # the winner's one-statement claim.
@@ -49,7 +54,7 @@ _CLAIM = ("/* pipeshub:pgvector.space_check_claim */ INSERT INTO retrieval.space
           "VALUES ($1, $2, 1, now() + make_interval(secs => $3)) ON CONFLICT (org_id, space_id) DO UPDATE SET "
           "attempts = c.attempts + 1, next_try_at = now() + make_interval(secs => $3 * (c.attempts + 1)) "
           "WHERE (c.checked_at IS NULL OR c.checked_at < now() - make_interval(secs => $4)) AND (c.next_try_at IS NULL OR c.next_try_at <= now()) "
-          "RETURNING true")
+          "RETURNING now()")
 
 
 @dataclass(frozen=True)
@@ -76,18 +81,20 @@ async def load(db: KernelDB, t: Tuning, org: str, space_id: int) -> Stored:
     return await db.run(read, custom_plan=True)
 
 
-async def save(db: KernelDB, org: str, space_id: int, recall: float, samples: int) -> None:
-    async def write(tx: Tx) -> None:
-        await tx.execute(_SAVE, org, space_id, recall, samples)
-
-    await db.run(write, write=True, idempotent=True, custom_plan=True)
-
-
-async def claim(db: KernelDB, t: Tuning, org: str, space_id: int) -> bool:
-    """Claim the space's due check for this process: True when it is this process's to run, False when it is not due (another
-    process claimed it or stored a verdict). Raises when the claim cannot be written (a read-only connection): then do not check."""
+async def save(db: KernelDB, org: str, space_id: int, recall: float, samples: int, *, started_at: datetime | None = None) -> bool:
+    """Store the verdict of a check that began at ``started_at`` (the claim's time; None: now). False: a newer verdict is stored."""
     async def write(tx: Tx) -> bool:
-        return bool(await tx.fetchval(_CLAIM, org, space_id, max(t.check_backoff_s, CHECK_LEASE_S), t.check_recheck_s))
+        return bool(await tx.fetchval(_SAVE, org, space_id, recall, samples, started_at))
+
+    return await db.run(write, write=True, idempotent=True, custom_plan=True)
+
+
+async def claim(db: KernelDB, t: Tuning, org: str, space_id: int) -> datetime | None:
+    """Claim the space's due check for this process: the claim's time (the database's) when it is this process's to run, None when it
+    is not due (another process claimed it or stored a verdict). Raises when the claim cannot be written (a read-only connection): then
+    do not check."""
+    async def write(tx: Tx) -> datetime | None:
+        return await tx.fetchval(_CLAIM, org, space_id, max(t.check_backoff_s, CHECK_LEASE_S), t.check_recheck_s)
 
     return await db.run(write, write=True, custom_plan=True)
 

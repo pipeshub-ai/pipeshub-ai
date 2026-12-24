@@ -1016,3 +1016,32 @@ async def test_a_verdict_read_does_not_undo_a_hold_set_while_it_waited(checker) 
     first.set()
     await slow
     assert scans == [5] and svc._bq[(ORG, 5)] is False                              # the slow read sees that hold: no second scan, nothing dropped
+
+
+@pytest.mark.asyncio
+async def test_a_scan_that_a_check_on_demand_finished_during_is_dropped(checker, monkeypatch) -> None:
+    from app.services.vector_db.pgvector import reads, validate
+
+    svc, _, q = checker
+    svc._db = db = _ChecksDB(set())
+    release, scanning, calls = asyncio.Event(), asyncio.Event(), []
+
+    async def bit_recall(*args, **kw) -> float:
+        calls.append(1)
+        if len(calls) == 1:                                                         # the background check, still scanning ...
+            scanning.set()
+            await release.wait()
+            return 0.5
+        return 0.99
+
+    async def count(tx, org, coll, space) -> int:
+        return 1_000
+
+    monkeypatch.setattr(validate, "bit_recall", bit_recall)
+    monkeypatch.setattr(reads, "count", count)
+    scan = asyncio.create_task(svc._check_space(q, 5, 1_000))
+    await scanning.wait()
+    assert await svc.validate_space("records", ORG) == 0.99                         # ... while a check on demand stores 0.99
+    release.set()
+    await scan
+    assert svc._bq[(ORG, 5)] is True and db.writes.count("space_check_save") == 1   # the older scan neither applies nor stores its 0.5

@@ -759,7 +759,8 @@ class PgVectorService(IVectorDBService):
                 if held or not stored.due:
                     return
                 try:
-                    if not await validate.claim(self._db, t, q.org, space_id):
+                    started = await validate.claim(self._db, t, q.org, space_id)
+                    if started is None:
                         return                                             # another process runs it, or stored a verdict
                 except (WritesRefused, asyncpg.PostgresError) as e:
                     if not isinstance(e, WritesRefused) and e.sqlstate not in _WRITE_REFUSED:
@@ -773,14 +774,17 @@ class PgVectorService(IVectorDBService):
                     return                                                 # no slot or no time: the claim holds the back-off
                 if mean is None:
                     return                                                 # no points (an index leg implies some): the claim's back-off stands
+                if self._verdict_gen.get(key, 0) != gen:
+                    return                                                 # a check on demand finished during the scan: its verdict stands
+                try:
+                    if not await validate.save(self._db, q.org, space_id, mean, samples, started_at=started):
+                        return                                             # a check that began later stored its verdict: the next read applies it
+                except (DbError, asyncpg.PostgresError) as e:
+                    self._hold(key, mean, e)
                 self._bq[key] = mean >= t.validate_floor
                 if mean < t.validate_floor:
                     logger.warning("bit HNSW + rerank finds %.3f of the exact neighbours in this embedding space (floor %.2f): "
                                    "searches above the exact-scan size are served by a bounded path and flagged", mean, t.validate_floor)
-                try:
-                    await validate.save(self._db, q.org, space_id, mean, samples)
-                except (DbError, asyncpg.PostgresError) as e:
-                    self._hold(key, mean, e)
         except Exception:
             logger.exception("bit-quantisation check failed; the stored verdict, or the vector index, keeps serving this space")
 

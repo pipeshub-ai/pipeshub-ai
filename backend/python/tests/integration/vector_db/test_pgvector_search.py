@@ -360,16 +360,32 @@ async def test_a_claim_after_a_peer_stored_a_verdict_is_refused(store) -> None:
     with org_scope(A):
         assert (await validate.load(store._db, t, A, space_id)).due     # this process read "due" ...
         await validate.save(store._db, A, space_id, 0.99, 5)             # ... a peer finished its check meanwhile ...
-        assert await validate.claim(store._db, t, A, space_id) is False  # ... so this one does not scan again
+        assert await validate.claim(store._db, t, A, space_id) is None  # ... so this one does not scan again
 
 
 async def test_a_claim_holds_for_as_long_as_its_check_can_run_whatever_the_back_off(store) -> None:
     q, space_id = await _index_query(store)
     t = dataclasses.replace(store._cfg.search, check_backoff_s=1.0)                  # the smallest back-off the setting allows
     with org_scope(A):
-        assert await validate.claim(store._db, t, A, space_id) is True
+        assert await validate.claim(store._db, t, A, space_id) is not None
         await asyncio.sleep(1.2)                                         # past the back-off, while that check may still be scanning
-        assert await validate.claim(store._db, t, A, space_id) is False
+        assert await validate.claim(store._db, t, A, space_id) is None
+
+
+async def test_a_check_that_began_earlier_does_not_replace_a_newer_stored_verdict(store) -> None:
+    q, space_id = await _index_query(store)
+    t = store._cfg.search
+    with org_scope(A):
+        started = await validate.claim(store._db, t, A, space_id)        # a background check starts ...
+        assert started
+        await validate.save(store._db, A, space_id, 0.99, 5)             # ... a check on demand stores its verdict ...
+        assert not await validate.save(store._db, A, space_id, 0.10, 5, started_at=started)   # ... the older one then is not stored
+    conn = await store.env.admin()
+    try:
+        row = await conn.fetchrow("SELECT recall FROM retrieval.space_checks WHERE org_id = $1 AND space_id = $2", A, space_id)
+    finally:
+        await conn.close()
+    assert row["recall"] == pytest.approx(0.99)
 
 
 async def test_a_read_only_search_process_never_runs_the_check_and_keeps_the_stored_verdict(store, monkeypatch) -> None:
