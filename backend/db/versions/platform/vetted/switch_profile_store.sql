@@ -22,6 +22,9 @@ BEGIN
     RAISE EXCEPTION 'set lock_timeout before switching: every write unit is refused while the switch waits' USING ERRCODE = '22023';
   END IF;
   PERFORM pg_advisory_xact_lock(7341, 1);
+  IF EXISTS (SELECT 1 FROM platform.deployment_profile d WHERE d.epoch = p_epoch + 1 AND d.profile -> 'stores' ->> p_kind = p_backend) THEN
+    RETURN p_epoch + 1;
+  END IF;
   UPDATE platform.deployment_profile SET epoch = epoch + 1, profile = profile || jsonb_build_object('stores',
       CASE WHEN jsonb_typeof(profile -> 'stores') = 'object' THEN profile -> 'stores' ELSE '{}'::jsonb END || jsonb_build_object(p_kind, p_backend))
     WHERE epoch = p_epoch;

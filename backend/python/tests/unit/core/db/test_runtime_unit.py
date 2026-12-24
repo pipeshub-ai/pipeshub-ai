@@ -1366,16 +1366,16 @@ def test_the_reserved_lane_reaches_the_named_database_as_the_same_login(monkeypa
 
 def test_a_process_pins_each_databases_profile_epoch_and_refuses_another() -> None:
     """A database opened after a profile switch, on any loop or thread, must not write at the new epoch: the process restarts."""
-    assert pin_profile_epoch("core@1", 7) == 7
-    assert pin_profile_epoch("core@1", 7) == 7
+    assert pin_profile_epoch(("core", 1), 7) == 7
+    assert pin_profile_epoch(("core", 1), 7) == 7
     with pytest.raises(ProfileEpochMismatch, match="moved from epoch 7 to 8 after this process started: restart it"):
-        pin_profile_epoch("core@1", 8)
-    assert pin_profile_epoch("vectors@1", 3) == 3          # another database has an epoch of its own
+        pin_profile_epoch(("core", 1), 8)
+    assert pin_profile_epoch(("vectors", 1), 3) == 3          # another database has an epoch of its own
     with pytest.raises(ProfileEpochMismatch):
-        pin_profile_epoch("vectors@1", 4)
+        pin_profile_epoch(("vectors", 1), 4)
 
 
-@pytest.mark.parametrize(("may", "key", "statements"), [(True, "pipeshub@7722", 2), (False, "pipeshub", 1)])
+@pytest.mark.parametrize(("may", "key", "statements"), [(True, ("pipeshub", 7722), 2), (False, ("pipeshub", None), 1)])
 async def test_the_database_key_is_the_name_and_cluster_and_the_name_alone_where_the_cluster_is_not_readable(may, key, statements) -> None:
     # pg_control_system() taken away from the login must not fail the start: the statement that runs it is not sent
     from unittest.mock import AsyncMock

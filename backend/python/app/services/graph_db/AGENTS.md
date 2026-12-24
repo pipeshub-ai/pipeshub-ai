@@ -4,7 +4,7 @@ This folder is the knowledge graph behind `IGraphDBProvider`, with one provider 
 
 ## How it fits
 
-`GraphDBProviderFactory.create_provider` reads `DATA_STORE` and builds one provider for the process. Before it builds one, `check_profile_graph_store` refuses to start when the deployment profile names another graph store (a store move declared it, `platform.profile_store`); with no `PG_CORE_URL` it reads nothing, and an unreachable database fails the start. It wraps that provider in `announce_store_calls`, which announces how long each call took. Callers only see `IGraphDBProvider`.
+`GraphDBProviderFactory.create_provider` reads `DATA_STORE` and builds one provider for the process. Before it builds one, `check_profile_graph_store` refuses to start when the deployment profile names another graph store (`platform.profile_store`); with no `PG_CORE_URL` it reads nothing, and an unreachable database fails the start. The check sees only the declaration, not the store running processes use: a declaration moves no process, so declare only the store every Python service already runs on. A move to another store is a switch (`platform.switch_profile_store`, which moves the epoch); never roll out a different `DATA_STORE` before it commits, and restart every Python service after it. It wraps that provider in `announce_store_calls`, which announces how long each call took. Callers only see `IGraphDBProvider`.
 
 ```mermaid
 flowchart LR

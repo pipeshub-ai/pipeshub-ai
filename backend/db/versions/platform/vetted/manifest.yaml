@@ -108,7 +108,10 @@ functions:
   # until it commits, and every unit of a process started before it fails afterwards (55000): a process pins the epoch it started at
   # (app.core.db.uow.pin_profile_epoch), so every Python service is restarted after a switch. The caller sets lock_timeout and
   # retries: while this waits, every write unit is refused. A repeat after it committed answers the epoch it moved to without taking
-  # the barrier: the epoch only moves forward, so epoch n+1 with the kind on p_backend is this switch, done.
+  # the barrier: the epoch only moves forward, so epoch n+1 with the kind on p_backend is this switch, done. A repeat that queued on
+  # the barrier behind the same switch asks again once it holds it: under READ COMMITTED each statement of this VOLATILE function
+  # takes a fresh snapshot, so it sees the commit and answers without a write (under REPEATABLE READ the UPDATE fails 40001; a retry
+  # answers at the first check).
   - name: platform.switch_profile_store
     class: jobs
     scope: global
@@ -128,6 +131,9 @@ functions:
         RAISE EXCEPTION 'set lock_timeout before switching: every write unit is refused while the switch waits' USING ERRCODE = '22023';
       END IF;
       PERFORM pg_advisory_xact_lock(7341, 1);
+      IF EXISTS (SELECT 1 FROM platform.deployment_profile d WHERE d.epoch = p_epoch + 1 AND d.profile -> 'stores' ->> p_kind = p_backend) THEN
+        RETURN p_epoch + 1;
+      END IF;
       UPDATE platform.deployment_profile SET epoch = epoch + 1, profile = profile || jsonb_build_object('stores',
           CASE WHEN jsonb_typeof(profile -> 'stores') = 'object' THEN profile -> 'stores' ELSE '{}'::jsonb END || jsonb_build_object(p_kind, p_backend))
         WHERE epoch = p_epoch;
