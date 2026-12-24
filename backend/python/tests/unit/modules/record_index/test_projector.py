@@ -5,12 +5,14 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import logging
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
 from app.core.org_context import bound_org_id, current_or_system
+from app.exceptions.graph_db_exceptions import GraphIndexNotReady
 from app.modules.attributes.coverage import BUILDING, INDEXED, STALE
 from app.modules.attributes.definition import AttributeDefinition, AttributeType
 from app.modules.record_index import projector as projector_module
@@ -33,6 +35,7 @@ from app.services.vector_db.record_index import (
     fence_of,
 )
 from tests.support.eventually import until
+from tests.support.log_capture import logged_line
 from tests.support.projection_graph import ProjectionGraph
 
 if TYPE_CHECKING:
@@ -874,3 +877,18 @@ async def test_a_run_that_ends_early_leaves_no_page_writing(fails: str, monkeypa
         await projector._run_pages(ORG, CONN, 0, None, pages(), save, projector_module.ProjectReport(CONN),  # type: ignore[arg-type]
                                    repair=False, cid="c")
     assert spawned and all(t.done() for t in spawned), "every page was settled before the run returned"
+
+
+async def test_a_scan_whose_index_is_not_ready_waits_a_round_without_a_failure_line(caplog: pytest.LogCaptureFixture) -> None:
+    graph, writer, _, _, projector = _rig()
+    graph.put("r1", CONN, **_claims("t1"))
+
+    async def not_ready(*_a: Any, **_k: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+        raise GraphIndexNotReady("populating")
+
+    graph.get_connector_record_keys = not_ready  # type: ignore[method-assign]
+    with caplog.at_level(logging.DEBUG):
+        await projector.run_org(ORG, [CONN])
+    assert writer.written == []
+    assert not [r for r in caplog.records if r.getMessage() == "record_index.project.failed"]
+    logged_line(caplog.records, logging.DEBUG, "record_index.project.index_not_ready")

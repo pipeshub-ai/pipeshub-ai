@@ -101,9 +101,10 @@ status and a catalog-assigned `key_epoch`. Restricted and row-only definitions f
 until their grant source exists. Keys follow `app/modules/attributes/keys.py` (unfrozen); the registry's `*/` keys are in
 `app/modules/attributes/core_keys.py`.
 
-**v1 store** (`record_index/stores.py`, what the Jira sync writes and describe reads today): pages of 500 definitions under
-`/services/recordIndex/catalog/<org>/<scope>/`, rewritten in place, so a reader between two page writes can miss a
-definition.
+**v1 store** (`record_index/stores.py`): the fallback and rollback copy. Connector syncs save through the v2 store and
+describe reads through it (`record_index/lookup.py`); v1 is read only for a scope with no v2 pointer, and kept written
+for a release that reads v1 alone. Pages of 500 definitions under `/services/recordIndex/catalog/<org>/<scope>/`,
+rewritten in place, so a reader between two page writes can miss a definition.
 
 **v2 store** (`app/modules/attributes/catalog_store.py`, `GenerationalCatalogStore`): each save is a new generation of
 immutable pages under `/services/attributeCatalog/v2/<org>/<scope>/g/<generation>/`, at most 500 definitions and

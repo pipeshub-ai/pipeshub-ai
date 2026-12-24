@@ -51,3 +51,18 @@ async def test_a_store_that_refused_its_collection_gets_no_projector(monkeypatch
     graph, orgs = MagicMock(), AsyncMock(return_value=["o1"])
     await loop_module.run_record_index_projector_loop(MagicMock(), graph, orgs, sleep=AsyncMock())
     assert writer.ensured == 1 and orgs.await_count == 0 and graph.mock_calls == []
+
+
+async def test_a_pipeline_that_does_not_resolve_at_first_is_asked_for_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    writer = CountingWriter()
+    writer.reader = False
+    _on(monkeypatch, writer)
+    pipeline = await loop_module._resolve_indexing_pipeline(MagicMock())
+    resolve = AsyncMock(side_effect=[None, None, pipeline])
+    monkeypatch.setattr(loop_module, "_resolve_indexing_pipeline", resolve)
+    sleep = AsyncMock()
+    await loop_module.run_record_index_projector_loop(MagicMock(), MagicMock(), AsyncMock(), sleep=sleep)
+    assert resolve.await_count == 3
+    assert [c.args[0] for c in sleep.await_args_list] == [
+        loop_module.STARTUP_DELAY_SECONDS, loop_module.RESOLVE_RETRY_SECONDS, loop_module.RESOLVE_RETRY_SECONDS]
+    assert writer.ensured == 0

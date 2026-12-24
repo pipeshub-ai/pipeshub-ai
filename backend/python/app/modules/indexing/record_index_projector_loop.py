@@ -29,6 +29,8 @@ if TYPE_CHECKING:
 
 #: The stores and the indexing pipeline are settled before the projector starts.
 STARTUP_DELAY_SECONDS = 60.0
+#: A pipeline that did not resolve (its store was down at start) is asked for again after this long, never given up on.
+RESOLVE_RETRY_SECONDS = 60.0
 
 
 async def run_record_index_projector_loop(
@@ -43,7 +45,11 @@ async def run_record_index_projector_loop(
     logger = app_container.logger()
     await sleep(STARTUP_DELAY_SECONDS)
     pipeline = await _resolve_indexing_pipeline(app_container)
-    writer = pipeline.vector_db_service.record_index_writer() if pipeline is not None else None
+    while pipeline is None:
+        log_event(logger, "record_index.project.no_pipeline", retry_seconds=RESOLVE_RETRY_SECONDS)
+        await sleep(RESOLVE_RETRY_SECONDS)
+        pipeline = await _resolve_indexing_pipeline(app_container)
+    writer = pipeline.vector_db_service.record_index_writer()
     if writer is None:
         log_event(logger, "record_index.project.no_writer")
         return

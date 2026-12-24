@@ -35,6 +35,7 @@ from enum import Enum
 from typing import TYPE_CHECKING, Any, Protocol
 
 from app.core.org_context import for_org, spawn_detached, spawn_in_request, system
+from app.exceptions.graph_db_exceptions import GraphIndexNotReady
 from app.modules.attributes.coverage import BUILDING, INDEXED, STALE
 from app.modules.attributes.governance import NoGovernanceStore
 from app.modules.attributes.keys import ANY_SOURCE, ORG_SCOPE
@@ -589,7 +590,11 @@ class RecordIndexProjector:
         for connector_id, result in zip(connector_ids, results):
             if isinstance(result, BaseException) and not isinstance(result, Exception):
                 raise result
-            if isinstance(result, Exception):
+            if isinstance(result, GraphIndexNotReady):
+                # The scan's index is missing or still building: the connector waits a round (the provider said so, once).
+                log_event(logger, "record_index.project.index_not_ready", level=logging.DEBUG, connector_id=connector_id,
+                          store=self._store)
+            elif isinstance(result, Exception):
                 log_failure(logger, "record_index.project.failed", result, include_error_text=False,
                             connector_id=connector_id, store=self._store)
 

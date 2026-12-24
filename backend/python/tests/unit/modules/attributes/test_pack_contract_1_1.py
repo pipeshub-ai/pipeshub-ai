@@ -23,6 +23,7 @@ from app.modules.record_index.relations import (
     UnknownRelation,
     resolve_relation,
 )
+from tests.support.log_capture import logged_line
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -80,7 +81,7 @@ def test_a_1_0_bare_key_still_loads_and_one_that_names_a_core_key_yields_to_the_
         keys = [a.key for a in registry.attributes("org")]
         registry.attributes("org")
     assert keys == ["*/severity", "*/matter_phase", "*/legacy.own"]
-    assert caplog.text.count("is a core key") == 1
+    logged_line(caplog.records, logging.WARNING, "*/severity", "is a core key")
 
 
 def test_a_pack_key_that_names_a_core_key_is_answered_with_the_core_definition_once() -> None:

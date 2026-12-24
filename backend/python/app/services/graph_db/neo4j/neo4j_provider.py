@@ -15552,7 +15552,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
     async def get_records_changed_since(self, org_id: str, connector_id: str, *, since_ms: int,
                                         after: tuple[int, str] | None, limit: int) -> list[dict[str, Any]]:
         """See :meth:`IGraphDBProvider.get_records_changed_since`: a seek of ``record_org_connector_changed`` from the larger of
-        ``since_ms`` and the cursor's time; the rest of the cursor is a filter after the seek, so the read stays one range."""
+        ``since_ms`` and the cursor's time; the rest of the cursor is a filter after the seek, so the read stays one range. The projector
+        can wait a pass, so the read is a background one: ``GraphIndexNotReady`` while the index is not online, never a label scan."""
         n = attr_rev.feed_page(limit)
         after_at, after_key = (int(after[0]), str(after[1])) if after is not None else (None, None)
         since = max(int(since_ms), after_at) if after_at is not None else int(since_ms)
@@ -15573,13 +15574,14 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         rows = await self._execute_hinted(
             feed(_CHANGE_FEED_HINT), feed(""),
             {"org_id": org_id, "connector_id": connector_id, "since": since, "after_at": after_at, "after_key": after_key, "limit": n},
-            None, index=_CHANGE_FEED_INDEX,
+            None, index=_CHANGE_FEED_INDEX, background=True,
         )
         return [{"_key": r["_key"], "attrRev": r["attrRev"], "changedAt": r["changedAt"]} for r in rows]
 
     async def get_connector_record_keys(self, org_id: str, connector_id: str, *, after_key: str | None,
                                         limit: int) -> list[dict[str, Any]]:
-        """See :meth:`IGraphDBProvider.get_connector_record_keys`: a seek of ``record_connector_id_key`` in its own order."""
+        """See :meth:`IGraphDBProvider.get_connector_record_keys`: a seek of ``record_connector_id_key`` in its own order, a background
+        read (``GraphIndexNotReady`` while the index is not online)."""
         n = attr_rev.feed_page(limit)
 
         def keys(using: str) -> str:
@@ -15596,7 +15598,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         rows = await self._execute_hinted(
             keys(_CONNECTOR_KEY_HINT), keys(""),
             {"org_id": org_id, "connector_id": connector_id, "after_key": after_key or "", "limit": n},
-            None, index=_CONNECTOR_KEY_INDEX,
+            None, index=_CONNECTOR_KEY_INDEX, background=True,
         )
         return [{"_key": r["_key"], "attrRev": r["attrRev"], "changedAt": r["changedAt"]} for r in rows]
 
