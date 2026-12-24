@@ -1224,6 +1224,15 @@ class GCSConnector(BaseConnector):
                             else:
                                 path_segments = get_folder_path_segments_from_key(key)
                             if path_segments:
+                                if any(
+                                    self._moved_record_ids.get(queued.id) in {f"{bucket_name}/{s}" for s in path_segments}
+                                    for queued, _ in batch_records
+                                ):
+                                    # A queued move leaves one of these folders' IDs ("d/" leaving "bucket/d/"
+                                    # for "bucket/d" before "d//x" needs "bucket/d/"): saved first, so the
+                                    # folder gets a record of its own, not the one that is moving away.
+                                    await self._process_records_with_retry(batch_records)
+                                    batch_records = []
                                 await self._ensure_parent_folders_exist(bucket_name, path_segments)
 
                             own_processing = True

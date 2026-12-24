@@ -1678,6 +1678,31 @@ class TestFailedObjectCheckpoint:
         await connector._sync_bucket_prefix("b1", "", FolderScope(), _AllRecorded(), [])
 
     @pytest.mark.asyncio
+    async def test_a_queued_marker_move_is_saved_before_a_folder_needs_its_old_id(self, connector) -> None:
+        # The legacy "d/" leaves "b1/d/" for "b1/d"; "d//x.txt" needs the folder "b1/d/" of its own.
+        from app.connectors.core.registry.folder_scope import FolderScope
+
+        self._prepare(connector, [("d/", _JAN[0]), ("d//x.txt", _JAN[0])])
+        legacy, file = MagicMock(id="legacy", external_record_id="b1/d"), MagicMock(id="x")
+        events: list = []
+
+        async def process(obj: dict, bucket_name: str) -> tuple:
+            if obj["Key"] == "d/":
+                connector._moved_record_ids["legacy"] = "b1/d/"
+                return legacy, []
+            return file, []
+
+        connector._process_gcs_object = AsyncMock(side_effect=process)
+        connector._process_records_with_retry = AsyncMock(
+            side_effect=lambda batch: events.append(("saved", [r for r, _ in batch])))
+        connector._ensure_parent_folders_exist = AsyncMock(
+            side_effect=lambda bucket, segments: events.append(("folders", segments)))
+
+        await connector._sync_bucket_prefix("b1", "", FolderScope(), {"b1/d/": "legacy"}, [])
+
+        assert events[:2] == [("saved", [legacy]), ("folders", ["d", "d/"])]
+
+    @pytest.mark.asyncio
     async def test_a_failed_object_holds_the_checkpoint_before_it(self, connector):
         self._prepare(connector, [("a.pdf", _JAN[0]), ("b.pdf", _JAN[1]), ("c.pdf", _JAN[2])], failing={"b.pdf"})
 
