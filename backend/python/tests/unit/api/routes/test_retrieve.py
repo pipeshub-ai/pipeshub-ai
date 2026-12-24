@@ -18,6 +18,7 @@ from app.api.routes.search import (
 )
 from app.core.org_context import OrgContext, bind
 from app.exceptions.fastapi_responses import Status
+from app.modules.retrieval.degraded_notice import STORAGE_INCOMPLETE_MESSAGE
 
 
 def _hit(record_id: str, block: int, text: str, score: float = 0.9) -> dict:
@@ -99,6 +100,59 @@ class TestRetrieveQueryModel:
 
     def test_a_query_with_spaces_around_it_is_kept_as_sent(self) -> None:
         assert RetrieveQuery(query="  rollback  ").query == "  rollback  "
+
+
+class TestRetrieveStorage:
+    """A storage failure is never "success" and never "gone": said on the chunks it left incomplete, and an outage when
+    it could read none of the matches."""
+
+    @pytest.mark.asyncio
+    async def test_chunks_left_incomplete_by_storage_say_so(self) -> None:
+        notice = "Some sources couldn't be read just now, so these results are incomplete."
+        status, body, _, _ = await _retrieve(
+            RetrieveQuery(query="rollback"), _results(_hit("r1", 4, "Roll back."), searchIncomplete=notice),
+        )
+        assert status == 200
+        assert body["incomplete"] is True
+        assert body["message"] == notice
+        assert [c["record"]["recordId"] for c in body["chunks"]] == ["r1"]
+
+    @pytest.mark.asyncio
+    async def test_another_incomplete_reason_does_not_hide_the_storage_one(self) -> None:
+        other = "Part of this search could not run in full, so this search may have missed documents."
+        _, body, _, _ = await _retrieve(RetrieveQuery(query="rollback"), _results(
+            _hit("r1", 4, "Roll back."), searchIncomplete=other, message=STORAGE_INCOMPLETE_MESSAGE,
+        ))
+        assert body["incomplete"] is True
+        assert body["message"] == f"{STORAGE_INCOMPLETE_MESSAGE} {other}"
+
+    @pytest.mark.asyncio
+    async def test_advice_to_check_the_filters_does_not_replace_the_storage_reason(self) -> None:
+        nothing = {
+            "searchResults": [], "records": [], "status": Status.ACCESSIBLE_RECORDS_NOT_FOUND.value, "status_code": 404,
+            "message": f"{STORAGE_INCOMPLETE_MESSAGE} none", "searchIncomplete": STORAGE_INCOMPLETE_MESSAGE,
+        }
+        status, body, _, _ = await _retrieve(RetrieveQuery(query="rollback", filters={"apps": ["wiki"]}), nothing)
+        assert status == 200 and body["incomplete"] is True
+        assert body["message"] == f"{STORAGE_INCOMPLETE_MESSAGE} {FILTERS_MATCH_NOTHING_MESSAGE}"
+
+    @pytest.mark.asyncio
+    async def test_complete_chunks_carry_no_message(self) -> None:
+        _, body, _, _ = await _retrieve(RetrieveQuery(query="rollback"), _results(_hit("r1", 4, "Roll back.")))
+        assert "message" not in body
+
+    @pytest.mark.asyncio
+    async def test_storage_that_could_read_no_match_is_a_503_never_an_empty_answer(self) -> None:
+        from app.modules.retrieval.retrieval_service import (
+            SEARCH_STORAGE_OUTAGE_MESSAGE,
+        )
+
+        outage = {"searchResults": [], "records": [], "status": Status.STORAGE_UNAVAILABLE.value, "status_code": 503,
+                  "message": SEARCH_STORAGE_OUTAGE_MESSAGE}
+        status, body, _, _ = await _retrieve(RetrieveQuery(query="rollback"), outage)
+        assert status == 503
+        assert body["message"] == SEARCH_STORAGE_OUTAGE_MESSAGE
+        assert "chunks" not in body
 
 
 class TestRetrieve:
@@ -575,3 +629,24 @@ class TestDeadline:
         monkeypatch.setenv("SEARCH_DEADLINE_SECONDS", "0")
         code, body, _, _ = await _retrieve(RetrieveQuery(query="q"), _results(_hit("r1", 0, "x")))
         assert (code, len(body["chunks"])) == (200, 1)
+
+
+@pytest.mark.asyncio
+async def test_the_records_go_through_the_readers_parent_and_path_cut() -> None:
+    """``/retrieve`` answers record documents too: their parents and paths are the reader's own, as ``/search``'s."""
+    results = _results(_hit("r1", 0, "Rotate the keys every quarter."))
+    results["records"][0].update(parentNodeId="hidden-folder", recordGroupId="hidden-drive", connectorId="app-1",
+                                 fileRecord={"path": "/drive/root:/Board Only", "webUrl": None})
+    seen: list[tuple[str | None, str | None]] = []
+
+    async def cut(graph_provider: object, org_id: str | None, user_id: str | None, payload: dict, **_: object) -> None:
+        seen.append((org_id, user_id))
+        for doc in payload["records"]:
+            doc.update(parentNodeId=None, recordGroupId=None)
+            doc["fileRecord"]["path"] = "/"
+
+    with patch("app.api.routes.search.hide_record_parents_from_reader", AsyncMock(side_effect=cut)):
+        status, body, _, _ = await _retrieve(RetrieveQuery(query="key rotation"), results)
+
+    assert status == 200 and seen == [("org1", "user1")]
+    assert "hidden-folder" not in json.dumps(body) and "Board Only" not in json.dumps(body)

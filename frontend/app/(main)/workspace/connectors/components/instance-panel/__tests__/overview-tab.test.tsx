@@ -84,7 +84,7 @@ const finishedRun = (n: number): SyncRun => ({
   finishedAt: Date.now() - n * 3_600_000 + 60_000,
   outcome: 'succeeded',
   phase: 'content',
-  counts: { found: n, new: 0, changed: 0, unchanged: n, removed: 0, filtered: 0, containers: 0 },
+  counts: { found: n, new: 0, changed: 0, unchanged: n, removedCounted: 0, filtered: 0, containers: 0 },
 } as SyncRun);
 
 function idleProgress(over: Partial<ConnectorProgress> = {}): ConnectorProgress {
@@ -220,7 +220,7 @@ describe('OverviewTab: record status', () => {
   });
 
   it('shows what a running sync has found so far', async () => {
-    const counts = { found: 40, new: 3, changed: 2, unchanged: 35, removed: 0, filtered: 0, containers: 0 };
+    const counts = { found: 40, new: 3, changed: 2, unchanged: 35, removedCounted: 4, filtered: 0, containers: 0 };
     getConnectorProgress.mockResolvedValue({
       connectorId: 'conn-1',
       status: 'SYNCING',
@@ -237,6 +237,23 @@ describe('OverviewTab: record status', () => {
     );
     expect(await screen.findByText('Reading from Drive · 40 found · 5 new or changed')).toBeTruthy();
     expect(screen.getByText('New or changed')).toBeTruthy();
+    expect(screen.getByText('Removed').parentElement?.textContent).toContain('4');
+  });
+
+  it('shows what a sync removed, and nothing for a run recorded before that was counted', async () => {
+    const counted = finishedRun(1);
+    counted.counts = { ...counted.counts, removedCounted: 20 };
+    // An older row: its "removed" also took in folders and a table's columns, so it is not shown.
+    const older = finishedRun(2);
+    older.counts = { found: 2, new: 0, changed: 0, unchanged: 2, removed: 4, filtered: 0, containers: 0 } as SyncRun['counts'];
+    getConnectorProgress.mockResolvedValue(idleProgress({ lastRun: counted, recentRuns: [counted, older] }));
+    renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={stats({ COMPLETED: 5 })} />);
+
+    await screen.findByText('Recent syncs');
+    const history = section('Recent syncs');
+    expect(history.getByText(/1 found · 0 new or changed · 20 removed$/)).toBeTruthy();
+    expect(history.getByText(/2 found · 0 new or changed$/)).toBeTruthy();
+    expect(history.queryByText(/4 removed/)).toBeNull();
   });
 
   it('says once which source it reads and how many spaces, with separators in large numbers', async () => {
