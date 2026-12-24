@@ -247,6 +247,18 @@ print("roles=" + conn.getDB("admin").runCommand({connectionStatus: 1}).authInfo.
     expect "it refuses the fencer's name for the app" '[[ "$out" != 0* && "$out" == *"must not be root or pipeshub_fencer"* ]]'
     expect "and leaves the fencer's password as it was" \
       '[[ "$(arango_js pipeshub_fencer FENCER_PW _system "print(\"fencer=\" + db._name())")" == *fencer=_system* ]]'
+    # An existing account that reaches another database is not the app's own: arango-users refuses it before changing its
+    # password, so it keeps that access and the password it had.
+    out="$(arango_js root ARANGO_ROOT_PW _system 'const u = require("@arangodb/users"); db._createDatabase("otherdb");
+u.save("pipeshub_other", require("internal").env.ARANGO_ROOT_PW); u.grantDatabase("pipeshub_other", "otherdb", "rw"); print("made")')"
+    cp "$WORK/$PROJECT.env" "$WORK/env.kept"
+    sed -i 's/^ARANGO_APP_USERNAME=.*/ARANGO_APP_USERNAME=pipeshub_other/' "$WORK/$PROJECT.env"
+    out+="$(run_users arango-users)"
+    mv "$WORK/env.kept" "$WORK/$PROJECT.env"
+    expect "arango-users refuses an existing account with access to another database" \
+      '[[ "$out" == *made* && "$out" == *"already reaches otherdb"* && "$out" != *"wrote pipeshub_other"* ]]'
+    out="$(arango_js pipeshub_other ARANGO_ROOT_PW otherdb 'print("signin=" + db._name())')"
+    expect "and leaves its password as it was" '[[ "$out" == *signin=otherdb* ]]'
     out="$(arango_js pipeshub_app ARANGO_APP_PW es '
 print("create=" + r(() => db._create("w")));
 print("write=" + r(() => db.w.save({a: 1})));

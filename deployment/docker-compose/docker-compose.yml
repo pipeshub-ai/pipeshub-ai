@@ -2208,6 +2208,9 @@ services:
         if (!app !== !pw) throw new Error("set both ARANGO_APP_USERNAME and ARANGO_APP_PASSWORD in .env, or neither");
         if (app === "root" || app === "pipeshub_fencer") throw new Error("ARANGO_APP_USERNAME must not be root or pipeshub_fencer");
         if (app) {
+          // An existing account that reaches another database is not the app's own: refused before its password changes.
+          const elsewhere = users.exists(app) ? db._databases().filter((d) => d !== dbName && users.permission(app, d) !== "none") : [];
+          if (elsewhere.length) throw new Error(app + " already reaches " + elsewhere.join(", ") + ": it is not the app's own login; choose another ARANGO_APP_USERNAME");
           if (!db._databases().includes(dbName)) db._createDatabase(dbName);
           put(app, pw);
           users.grantDatabase(app, dbName, "rw");
