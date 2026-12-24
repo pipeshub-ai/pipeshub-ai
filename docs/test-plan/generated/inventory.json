@@ -9892,7 +9892,17 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/agent_loop_lib/sandbox/test_capacity_broker.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/agent_loop_lib/sandbox/test_capacity_machine.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/agent_loop_lib/sandbox/test_capacity_wait.py",
      "level": "unit",
      "markers": []
     },
@@ -15548,7 +15558,17 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/agent_loop_lib/sandbox/test_capacity_broker.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/agent_loop_lib/sandbox/test_capacity_machine.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/agent_loop_lib/sandbox/test_capacity_wait.py",
      "level": "unit",
      "markers": []
     },

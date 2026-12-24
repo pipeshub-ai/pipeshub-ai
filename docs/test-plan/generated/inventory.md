@@ -2054,7 +2054,9 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/agent_loop_lib/sandbox/test_broker_factory_health.py` unit
 - `backend/python/tests/unit/agent_loop_lib/sandbox/test_broker_factory_health_edge_cases.py` unit
 - `backend/python/tests/unit/agent_loop_lib/sandbox/test_capacity.py` unit
+- `backend/python/tests/unit/agent_loop_lib/sandbox/test_capacity_broker.py` unit
 - `backend/python/tests/unit/agent_loop_lib/sandbox/test_capacity_machine.py` unit
+- `backend/python/tests/unit/agent_loop_lib/sandbox/test_capacity_wait.py` unit
 - `backend/python/tests/unit/agent_loop_lib/sandbox/test_confinement_bwrap_order.py` unit
 - `backend/python/tests/unit/agent_loop_lib/sandbox/test_container_swap_and_labels.py` unit
 - `backend/python/tests/unit/agent_loop_lib/sandbox/test_control_plane_wiring.py` unit
@@ -3140,7 +3142,9 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/agent_loop_lib/sandbox/test_broker_factory_health.py` unit
 - `backend/python/tests/unit/agent_loop_lib/sandbox/test_broker_factory_health_edge_cases.py` unit
 - `backend/python/tests/unit/agent_loop_lib/sandbox/test_capacity.py` unit
+- `backend/python/tests/unit/agent_loop_lib/sandbox/test_capacity_broker.py` unit
 - `backend/python/tests/unit/agent_loop_lib/sandbox/test_capacity_machine.py` unit
+- `backend/python/tests/unit/agent_loop_lib/sandbox/test_capacity_wait.py` unit
 - `backend/python/tests/unit/agent_loop_lib/sandbox/test_confinement_bwrap_order.py` unit
 - `backend/python/tests/unit/agent_loop_lib/sandbox/test_container_swap_and_labels.py` unit
 - `backend/python/tests/unit/agent_loop_lib/sandbox/test_control_plane_wiring.py` unit
