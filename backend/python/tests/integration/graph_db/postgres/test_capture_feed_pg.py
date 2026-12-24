@@ -118,7 +118,7 @@ async def test_changes_at_or_above_the_writers_floor_are_held_back(admin: asyncp
 
 
 async def test_an_intent_committed_after_an_idle_writers_heartbeat_is_held(admin: asyncpg.Connection, feed: PostgresChangeFeed) -> None:
-    next_seen = await admin.fetchval("SELECT last_value + 1 FROM migration.capture_seq")
+    next_seen = await admin.fetchval("SELECT last_value + is_called::int FROM migration.capture_seq")
     await admin.execute(HEARTBEAT, POD, next_seen)       # an idle writer publishes the next position it can be given, never "none"
     x, s = await admin.fetchrow(INTENT, ORG, POD, "late")  # it then starts a write: the intent commits, the source write has not landed
     assert s >= next_seen
