@@ -111,3 +111,19 @@ async def test_a_confirmation_never_writes_over_one_stored_after_it_read_the_cre
         )
 
     assert await agent_tool_confirmation.read_confirmation(config, "org-1", "agent-1") == other
+
+
+async def test_a_confirmation_of_a_credential_replaced_while_it_was_read_is_not_reported_saved() -> None:
+    """Nothing is stored yet, and someone who is not an admin replaces the agent's credential after the confirmation
+    read its version. The record written does not cover the credential now held, so the gate would hold the agent's
+    listing tools: the confirmation is refused rather than answered as confirmed."""
+    config = _service()
+
+    async def version_read_before_the_change(*_args: object) -> dict[str, str]:
+        return {"inst-1": "v-replaced"}  # the stored credential now carries another version ("" here)
+
+    with patch.object(agent_tool_confirmation, "credential_versions", version_read_before_the_change), \
+         pytest.raises(agent_tool_confirmation.ConfirmationNotSavedError):
+        await agent_tool_confirmation.confirm(
+            config, "org-1", "agent-1", "admin-1", toolsets=_jira("search_issues"), reason="confirm",
+        )

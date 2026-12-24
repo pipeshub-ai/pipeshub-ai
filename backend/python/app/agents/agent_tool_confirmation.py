@@ -227,7 +227,8 @@ async def confirm(
     """Record that an admin (``user_id``) confirmed the tools ``toolsets`` select, with the credentials the agent
     holds on their instances now, replacing any earlier confirmation; raises when the store does not keep it, the
     stored confirmation changed after this one read the credentials (a credential change retired it, another admin
-    confirmed), or a credential cannot be read. ``reason`` (``confirm``, ``tool_edit``) goes on the log line only."""
+    confirmed), a credential was replaced after its version was read, or a credential cannot be read. ``reason``
+    (``confirm``, ``tool_edit``) goes on the log line only."""
     from app.config.configuration_service import NO_CHANGE, update_config_changed
 
     path = confirmation_path(org_id, agent_key)
@@ -245,6 +246,9 @@ async def confirm(
         config_service, path, lambda stored: record if stored == before else NO_CHANGE,
     ):
         raise ConfirmationNotSavedError("agent tool confirmation not saved")
+    # A credential replaced after its version was read leaves a record the gate rejects: not a confirmation.
+    if not await covers_stored_credentials(config_service, org_id, agent_key, record, toolsets):
+        raise ConfirmationNotSavedError("agent credential changed while it was confirmed")
     log_event(logger, "agent.tools_confirmed", agent_key=agent_key, reason=reason)
     return record
 
