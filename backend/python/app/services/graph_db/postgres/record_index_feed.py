@@ -75,7 +75,9 @@ class RecordIndexFeedMixin(PgBase):
                 WHERE n.org_id = $1 AND n.coll = $2 AND n.id = r.id AND n.doc->>'connectorId' = r.row->>'c'
                   AND CASE WHEN jsonb_typeof(n.doc->'attrRev') = 'number' THEN n.doc->'attrRev' ELSE to_jsonb(0) END = r.row->'n'
                   AND (jsonb_typeof(n.rv->'rvFence') IS DISTINCT FROM 'number' OR n.rv->'rvFence' <= r.row->'v'->'rvFence')
-                  AND n.rv->'rvHash' IS DISTINCT FROM r.row->'v'->'rvHash'
+                  AND (n.rv->'rvHash' IS DISTINCT FROM r.row->'v'->'rvHash'
+                       OR CASE WHEN jsonb_typeof(n.rv->'rvFence') = 'number'
+                               THEN ((n.rv->>'rvFence')::numeric % 4294967296) <> (r.row->>'n')::numeric ELSE true END)
                 RETURNING n.id""", org, _RECORDS, items)]
         return await self._q(go, None, write=True)
 

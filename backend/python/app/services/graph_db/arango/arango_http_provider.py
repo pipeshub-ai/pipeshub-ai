@@ -16495,7 +16495,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     AND (IS_NUMBER(r.attrRev) ? r.attrRev : 0) == row.n
                 LET held = DOCUMENT(@@values, row.k)
                 FILTER held == null OR held[@gone_at] != null
-                    OR ((held.rvFence == null OR held.rvFence <= row.v.rvFence) AND held.rvHash != row.v.rvHash)
+                    OR ((held.rvFence == null OR held.rvFence <= row.v.rvFence)
+                        AND (held.rvHash != row.v.rvHash OR held.rvFence % 4294967296 != row.n))
                 UPSERT {_key: row.k}
                     INSERT MERGE(row.v, {_key: row.k, orgId: @org_id, connectorId: row.c})
                     REPLACE MERGE(row.v, {orgId: @org_id, connectorId: row.c})

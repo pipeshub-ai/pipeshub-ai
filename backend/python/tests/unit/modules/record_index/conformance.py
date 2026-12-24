@@ -214,6 +214,19 @@ async def a_write_for_another_connector_moves_the_document_there(writer: IndexWr
     assert [v.record_id for v in await writer.versions(org, CONNECTOR, after=None, limit=10)] == ["gone"]
 
 
+async def two_documents_of_one_record_in_one_call_write_the_higher_fence_once(
+        writer: IndexWriterV2, write_scope: WriteScope) -> None:
+    org = _org()
+    out = await writer.upsert_attributes_fenced([doc(org, "r1", rev=9, kw=["a=9"]), doc(org, "r1", rev=3, kw=["a=3"])],
+                                                insert_scope=stale_marker_scope)
+    assert out.written == {"r1"} and out.inserted == {"r1"} and not out.superseded and not out.unproven
+    assert (await _one(writer, org, "r1"))["attr_kw"] == ["a=9"]
+    again = await writer.upsert_attributes_fenced([doc(org, "r1", rev=3, kw=["a=3"]), doc(org, "r1", rev=10, kw=["a=10"])],
+                                                  insert_scope=stale_marker_scope)
+    assert again.written == {"r1"} and not again.inserted and not again.superseded and not again.unproven
+    assert (await _one(writer, org, "r1"))["attr_kw"] == ["a=10"]
+
+
 def conformance_cases() -> list[Case]:
     return [
         an_absent_document_is_inserted_with_its_scope_part,
@@ -229,4 +242,5 @@ def conformance_cases() -> list[Case]:
         versions_page_by_record_id,
         every_write_sets_the_whole_attribute_part,
         a_write_for_another_connector_moves_the_document_there,
+        two_documents_of_one_record_in_one_call_write_the_higher_fence_once,
     ]

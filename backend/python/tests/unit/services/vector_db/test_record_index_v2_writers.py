@@ -206,3 +206,75 @@ async def test_an_opensearch_read_raises_on_a_document_the_store_could_not_answe
     fake = _FakeOpenSearch([], mget={"docs": [{"_id": "x:r1", "error": {"type": "no_shard_available_action_exception"}}]})
     with pytest.raises(os_index.RecordIndexReadError):
         await _os_writer(fake).read("a" * 24, ["r1"])
+
+
+@pytest.mark.parametrize("module", [pg_index, os_index], ids=["pgvector", "opensearch"])
+def test_a_write_for_another_connector_takes_over_only_an_older_or_equal_live_document(module) -> None:
+    moving = doc("a" * 24, "r1", rev=3, connector="conn-b")
+    assert module.takes_over(("conn-a", moving.fence), moving)
+    assert module.takes_over(("conn-a", moving.fence - 1), moving)
+    assert not module.takes_over(("conn-a", moving.fence + 1), moving), "a stale write for the new connector"
+    assert not module.takes_over(("conn-a", MAX_FENCE), moving), "a hard delete stays final"
+    assert not module.takes_over(("conn-b", moving.fence - 1), moving), "the same connector is a plain update"
+    gone = module.tombstone("a" * 24, "conn-b", "r1", 5)
+    assert not module.takes_over(("conn-a", 1), gone), "a tombstone is written in place, whoever holds the document"
+
+
+def test_the_postgres_statement_takes_a_document_over_before_it_inserts_and_never_updates_another_connectors() -> None:
+    write = pg_index._WRITE
+    assert write.index("tk AS (UPDATE") < write.index("ins AS (INSERT") < write.index("upd AS (UPDATE")
+    assert "connector_id = n.connector_id, scope = n.scope" in write
+    assert "NOT IN (SELECT record_id FROM tk)" in write
+    assert write.count(pg_index._SAME.format(s="EXCLUDED")) == 1 and write.count(pg_index._SAME.format(s="n")) == 1
+
+
+class _FakeBulk:
+    """mget answers from ``stored``; bulk answers each update with ``result`` and records what was sent."""
+
+    def __init__(self, stored: dict[str, dict], result: str) -> None:
+        self.stored, self.result, self.sent = stored, result, []
+
+    async def mget(self, **kwargs: object) -> dict:
+        ids = kwargs["body"]["ids"]  # type: ignore[index]
+        return {"docs": [{"_id": i, "found": i in self.stored, "_source": self.stored.get(i, {})} for i in ids]}
+
+    async def bulk(self, **kwargs: object) -> dict:
+        body = kwargs["body"]
+        self.sent.append(body)
+        return {"items": [{"update": {"result": self.result, "status": 200}} for _ in body[::2]]}  # type: ignore[index]
+
+
+async def test_an_opensearch_write_for_another_connector_sends_its_whole_document_and_counts_as_an_insert() -> None:
+    org = "a" * 24
+    moving = doc(org, "r1", rev=3, kw=["a=1"], connector="conn-b")
+    fake = _FakeBulk({f"{org}:r1": {"connectorId": "conn-a", "fence": moving.fence - 1}}, "updated")
+    asked: list[tuple[str, list[str]]] = []
+
+    async def scope(org_id: str, connector_id: str, record_ids: list[str]) -> dict:
+        asked.append((connector_id, list(record_ids)))
+        return {rid: {"scopeFence": -1} for rid in record_ids}
+
+    out = await os_index.OpenSearchRecordIndexWriter(lambda: fake).upsert_attributes_fenced([moving], insert_scope=scope)
+    assert asked == [("conn-b", ["r1"])]
+    params = fake.sent[0][1]["script"]["params"]
+    assert params["c"] == "conn-b" and params["d"]["connectorId"] == "conn-b" and params["d"]["scopeFence"] == -1
+    assert out.written == {"r1"} and out.inserted == {"r1"}
+
+
+async def test_an_opensearch_write_refused_for_a_document_that_moved_away_since_the_read_is_unproven() -> None:
+    org = "a" * 24
+    write = doc(org, "r1", rev=3, kw=["a=1"])
+    fake = _FakeBulk({f"{org}:r1": {"connectorId": "conn-a", "fence": write.fence - 1}}, "noop")
+    writer = os_index.OpenSearchRecordIndexWriter(lambda: fake)
+    real_bulk = fake.bulk
+
+    async def moved_then_bulk(**kwargs: object) -> dict:
+        fake.stored[f"{org}:r1"] = {"connectorId": "conn-b", "fence": write.fence - 1}
+        return await real_bulk(**kwargs)
+
+    fake.bulk = moved_then_bulk  # type: ignore[method-assign]
+    out = await writer.upsert_attributes_fenced([write], insert_scope=lambda *a: {})  # type: ignore[arg-type,return-value]
+    assert out.unproven == {"r1"} and not out.superseded
+    fake.stored[f"{org}:r1"] = {"connectorId": "conn-a", "fence": write.fence + 1}
+    fake.bulk = real_bulk  # type: ignore[method-assign]
+    assert (await writer.upsert_attributes_fenced([write], insert_scope=lambda *a: {})).superseded == {"r1"}  # type: ignore[arg-type,return-value]

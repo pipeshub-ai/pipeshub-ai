@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Protocol, TypeVar
 
 from app.utils.logging_fields import log_event
 
@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from app.modules.record_index.packs import PackRegistry
 
 logger = logging.getLogger(__name__)
+_T = TypeVar("_T")
 
 #: Records one relation call may start from; a relation answers about a page of records, not a whole org.
 MAX_RELATION_INPUT = 1_000
@@ -65,6 +66,29 @@ class AccessCheckedGraphView:
         return await self._filtered(record_ids, self._reader.children)
 
 
+class _WatchedView:
+    """``view`` as a resolver sees it, remembering a failure of its own reads so a resolver cannot turn it into a refusal."""
+
+    def __init__(self, view: AccessCheckedGraphView) -> None:
+        self._view = view
+        self.failure: Exception | None = None
+
+    async def _call(self, read: Awaitable[_T]) -> _T:
+        try:
+            return await read
+        except Exception as exc:
+            self.failure = exc
+            raise
+
+    async def admitted(self, record_ids: Sequence[str]) -> frozenset[str]:
+        return await self._call(self._view.admitted(record_ids))
+
+    async def linked(self, record_ids: Sequence[str], relations: Sequence[str] = ()) -> Mapping[str, frozenset[str]]:
+        return await self._call(self._view.linked(record_ids, relations))
+
+    async def children(self, record_ids: Sequence[str]) -> Mapping[str, frozenset[str]]:
+        return await self._call(self._view.children(record_ids))
+
 async def resolve_relation(registry: PackRegistry, relation: str, record_ids: Sequence[str],
                            view: AccessCheckedGraphView) -> set[str]:
     """The records ``relation`` (``<pack>.<name>``) relates ``record_ids`` to, as the asker of ``view`` may read them.
@@ -74,8 +98,20 @@ async def resolve_relation(registry: PackRegistry, relation: str, record_ids: Se
         raise UnknownRelation(relation)
     if len(record_ids) > MAX_RELATION_INPUT:
         raise ValueError(f"a relation starts from at most {MAX_RELATION_INPUT} records")
-    found = await resolver.resolve(list(record_ids), view)
-    answer = {r for r in found if isinstance(r, str)}
+    watched = _WatchedView(view)
+    try:
+        found = await resolver.resolve(list(record_ids), watched)
+        answer = {r for r in found if isinstance(r, str)}
+    except Exception as exc:
+        if watched.failure is not None:
+            # The view's own read failed (a graph or permission outage): an outage, never an empty answer.
+            raise watched.failure from exc
+        # A pack is someone else's code: one that raises while answering contributes nothing, as in PackRegistry._each.
+        log_event(logger, "pack_relation.failed", level=logging.ERROR, relation=relation, error_class=type(exc).__name__)
+        return set()
+    if watched.failure is not None:
+        # The resolver caught the view's failure and answered anyway: its answer was built without the records it missed.
+        raise watched.failure
     admitted = await view.admitted(sorted(answer))
     log_event(logger, "pack_relation.resolved", level=logging.DEBUG, relation=relation, from_count=len(record_ids),
               found_count=len(answer), admitted_count=len(admitted))

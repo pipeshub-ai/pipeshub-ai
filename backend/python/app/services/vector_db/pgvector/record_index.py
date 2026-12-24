@@ -45,11 +45,12 @@ from app.services.vector_db.record_index import (
     VersionRow,
     WriterCapabilities,
     empty_attribute_part,
+    latest_per_record,
 )
 from app.utils.logger import create_logger
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping, Sequence
+    from collections.abc import Mapping, Sequence
 
     from app.core.db import KernelDB, Tx
 
@@ -72,29 +73,41 @@ _ROWS = ("jsonb_to_recordset($2::jsonb) AS n(record_id text, connector_id text, 
 _SET = ("fence = {s}.fence, doc_hash = {s}.doc_hash, tombstone = {s}.tombstone, deleted_at = {s}.deleted_at, "
         "attr_kw = {s}.attr_kw, attr_present = {s}.attr_present, attrs = {s}.attrs, part = {s}.part")
 _APPLIES = "(t.fence < {s}.fence OR (t.fence = {s}.fence AND t.doc_hash IS DISTINCT FROM {s}.doc_hash AND $3))"
+# Only the stored document's connector writes its attribute part; a hard-delete tombstone is written whatever it holds.
+_SAME = f"(t.connector_id = {{s}}.connector_id OR {{s}}.fence = {MAX_FENCE})"
+# A write for another connector at the stored fence or a later one takes the document over (``IndexWriterV2``).
+_TAKES_OVER = f"(t.connector_id <> {{s}}.connector_id AND t.fence <> {MAX_FENCE} AND {{s}}.fence <> {MAX_FENCE} AND t.fence <= {{s}}.fence)"
 
-# Rows with a scope part are inserted when absent; rows without one (present when the page was read) are only updated.
-# Both arms refuse a fence that is not higher (or, with repair, an equal fence whose hash differs). Rows are taken in
-# record-id order, so two writers whose pages overlap lock them in one order. The update arm names its record ids as
-# an array so the primary key is probed on both columns: joined on the CTE alone, a stale estimate for a new org
-# planned a scan of every row of the org per statement.
+# Rows with a scope part are inserted when absent, or replace a document another connector holds (the take-over arm,
+# which runs first and keeps its rows out of the insert arm); rows without one (present when the page was read) are only
+# updated. Every other arm refuses a fence that is not higher (or, with repair, an equal fence whose hash differs), and a
+# row another connector holds. Rows are taken in record-id order, so two writers whose pages overlap lock them in one
+# order. The update arms name their record ids as an array so the primary key is probed on both columns: joined on the
+# CTE alone, a stale estimate for a new org planned a scan of every row of the org per statement.
 _WRITE = (
     "/* pipeshub:record_index_v2.write */ "
     f"WITH n AS (SELECT * FROM {_ROWS} ORDER BY record_id), "
+    f"tk AS (UPDATE {TABLE} AS t SET {_SET.format(s='n')}, connector_id = n.connector_id, scope = n.scope FROM n "
+    "WHERE n.scope IS NOT NULL AND t.org_id = $1 AND t.record_id = n.record_id "
+    "AND t.record_id = ANY(ARRAY(SELECT record_id FROM n WHERE scope IS NOT NULL)) "
+    f"AND {_TAKES_OVER.format(s='n')} "
+    "RETURNING t.record_id, true AS inserted), "
     f"ins AS (INSERT INTO {TABLE} AS t (org_id, record_id, connector_id, fence, doc_hash, tombstone, deleted_at, "
     "attr_kw, attr_present, attrs, part, scope) "
     "SELECT $1, record_id, connector_id, fence, doc_hash, tombstone, deleted_at, attr_kw, attr_present, attrs, part, scope "
-    "FROM n WHERE scope IS NOT NULL ORDER BY record_id "
-    f"ON CONFLICT (org_id, record_id) DO UPDATE SET {_SET.format(s='EXCLUDED')} WHERE {_APPLIES.format(s='EXCLUDED')} "
+    "FROM n WHERE scope IS NOT NULL AND record_id NOT IN (SELECT record_id FROM tk) ORDER BY record_id "
+    f"ON CONFLICT (org_id, record_id) DO UPDATE SET {_SET.format(s='EXCLUDED')} "
+    f"WHERE {_APPLIES.format(s='EXCLUDED')} AND {_SAME.format(s='EXCLUDED')} "
     "RETURNING t.record_id, (t.xmax = 0) AS inserted), "
     f"upd AS (UPDATE {TABLE} AS t SET {_SET.format(s='n')} FROM n "
     "WHERE n.scope IS NULL AND t.org_id = $1 AND t.record_id = n.record_id "
     "AND t.record_id = ANY(ARRAY(SELECT record_id FROM n WHERE scope IS NULL)) "
-    f"AND {_APPLIES.format(s='n')} "
+    f"AND {_APPLIES.format(s='n')} AND {_SAME.format(s='n')} "
     "RETURNING t.record_id, false AS inserted) "
-    "SELECT record_id, inserted FROM ins UNION ALL SELECT record_id, inserted FROM upd"
+    "SELECT record_id, inserted FROM tk UNION ALL SELECT record_id, inserted FROM ins UNION ALL SELECT record_id, inserted FROM upd"
 )
-_PRESENT = f"/* pipeshub:record_index_v2.present */ SELECT record_id FROM {TABLE} WHERE org_id = $1 AND record_id = ANY($2::text[])"
+_PRESENT = (f"/* pipeshub:record_index_v2.present */ SELECT record_id, connector_id, fence FROM {TABLE} "
+            "WHERE org_id = $1 AND record_id = ANY($2::text[])")
 # The write statement's two arms take row locks in plan order, not record-id order: two writers whose pages overlap
 # would wait on each other. Every write takes its page's existing rows first, in record-id order; rows it inserts are
 # inserted in record-id order after that.
@@ -164,13 +177,10 @@ def _document(org_id: str, row: Mapping[str, Any]) -> dict[str, Any]:
     return doc
 
 
-def _latest(docs: Iterable[IndexDocumentV2]) -> list[IndexDocumentV2]:
-    """One document per record id, the highest fence: one statement cannot update a row twice."""
-    best: dict[str, IndexDocumentV2] = {}
-    for d in docs:
-        if (seen := best.get(d.record_id)) is None or d.fence > seen.fence:
-            best[d.record_id] = d
-    return [best[k] for k in sorted(best)]
+def takes_over(stored: tuple[str, int], d: IndexDocumentV2) -> bool:
+    """Whether ``d`` replaces a stored document held by ``stored`` = (connector, fence) whole (``IndexWriterV2``)."""
+    connector_id, fence = stored
+    return connector_id != d.connector_id and fence != MAX_FENCE and d.fence != MAX_FENCE and fence <= d.fence
 
 
 def tombstone(org_id: str, connector_id: str, record_id: str, deleted_at_ms: int) -> IndexDocumentV2:
@@ -210,7 +220,7 @@ class PgRecordIndexWriter(IndexWriterV2):
         for d in docs:
             by_org.setdefault(d.org_id, []).append(d)
         for org_id, group in by_org.items():
-            latest = _latest(group)
+            latest = latest_per_record(group)
             for i in range(0, len(latest), PG_WRITE_BATCH):
                 await self._write(org_id, latest[i:i + PG_WRITE_BATCH], insert_scope, outcome, repair=repair)
         return outcome
@@ -224,15 +234,15 @@ class PgRecordIndexWriter(IndexWriterV2):
                      outcome: FencedWriteOutcome, *, repair: bool) -> None:
         ids = [d.record_id for d in docs]
 
-        async def present(tx: Tx) -> set[str]:
-            return {r["record_id"] for r in await tx.fetch(_PRESENT, org_id, ids)}
+        async def present(tx: Tx) -> dict[str, tuple[str, int]]:
+            return {r["record_id"]: (r["connector_id"], int(r["fence"])) for r in await tx.fetch(_PRESENT, org_id, ids)}
 
         with org_scope(org_id):
             held = await self._db.run(present)
         scopes: dict[str, Mapping[str, Any]] = {}
         absent_by_connector: dict[str, list[str]] = {}
         for d in docs:
-            if d.record_id not in held:
+            if d.record_id not in held or takes_over(held[d.record_id], d):
                 absent_by_connector.setdefault(d.connector_id, []).append(d.record_id)
         for connector_id, absent in absent_by_connector.items():
             answer = await insert_scope(org_id, connector_id, absent)
@@ -241,12 +251,18 @@ class PgRecordIndexWriter(IndexWriterV2):
         rows = [_row(d, scopes.get(d.record_id)) for d in docs if d.record_id in held or d.record_id in scopes]
         payload = json.dumps(rows, separators=(",", ":"))
 
+        by_id = {d.record_id: d for d in docs}
+
         async def write(tx: Tx) -> tuple[list[Any], set[str]]:
             await tx.fetch(_LOCK, org_id, [r["record_id"] for r in rows])
             applied = await tx.fetch(_WRITE, org_id, payload, repair)
             done = {r["record_id"] for r in applied}
             missed = [r["record_id"] for r in rows if r["record_id"] not in done]
-            still = {r["record_id"] for r in await tx.fetch(_PRESENT, org_id, missed)} if missed else set()
+            stored = await tx.fetch(_PRESENT, org_id, missed) if missed else []
+            # A refusal by the fence is proof; a document another connector holds that this write would take over once it
+            # has that connector's scope part (it moved there since the page was read) is not.
+            still = {r["record_id"] for r in stored
+                     if not takes_over((r["connector_id"], int(r["fence"])), by_id[r["record_id"]])}
             return applied, still
 
         try:

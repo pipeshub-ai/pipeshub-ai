@@ -24,6 +24,7 @@ from app.services.vector_db.record_index import (
     VersionRow,
     WriterCapabilities,
     empty_attribute_part,
+    latest_per_record,
 )
 
 if TYPE_CHECKING:
@@ -43,6 +44,7 @@ class InMemoryIndexWriter(IndexWriterV2):
     async def upsert_attributes_fenced(self, docs: Sequence[IndexDocumentV2], *, insert_scope: InsertScope,
                                        repair: bool = False) -> FencedWriteOutcome:
         out = FencedWriteOutcome()
+        docs = latest_per_record(docs)
         absent = [d for d in docs if self._inserts(d)]
         scopes: dict[str, Mapping[str, Any]] = {}
         by_connector: dict[tuple[str, str], list[str]] = {}

@@ -75,3 +75,16 @@ def test_values_are_current_only_with_a_fence_of_the_records_revision_and_a_hash
     assert attr_rev.current_values({"orgId": "o", "connectorId": "c", "goneAt": 1}, 0) is False
     assert attr_rev.current_values(None, 0) is False
     assert attr_rev.current_values({attr_rev.RV_FENCE: 5 << 32, attr_rev.RV_HASH: "h"}, None) is True  # absent attrRev is 0
+
+
+def test_a_row_rewrites_values_of_another_revision_even_with_the_same_hash() -> None:
+    def row(epoch: int, rev: int, rv_hash: str = "h") -> attr_rev.ResolvedValuesRow:
+        return attr_rev.ResolvedValuesRow(key="r", connector_id="c", attr_rev=rev, fence=fence_of(epoch, rev), rv_hash=rv_hash)
+
+    stored = row(1, 7).stored()
+    assert attr_rev.rewrites(None, row(1, 7))
+    assert attr_rev.rewrites(stored, row(1, 8)), "the record moved on with the same values: the fence must follow"
+    assert not attr_rev.rewrites(stored, row(1, 7)), "the same write again"
+    assert not attr_rev.rewrites(stored, row(2, 7)), "only the projection epoch moved: the stored values are current"
+    assert attr_rev.rewrites(stored, row(1, 7, "h2"))
+    assert not attr_rev.rewrites(row(3, 7).stored(), row(2, 8)), "a newer fence wrote them"

@@ -15618,7 +15618,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             REMOVE r.{_MATCH_LOCK}
             WITH r, row
             WHERE coalesce(r.attrRev, 0) = row.n AND (r.rvFence IS NULL OR r.rvFence <= row.v.rvFence)
-              AND (r.rvHash IS NULL OR r.rvHash <> row.v.rvHash)
+              AND (r.rvHash IS NULL OR r.rvHash <> row.v.rvHash OR r.rvFence % 4294967296 <> row.n)
             SET {_RESOLVED_VALUES_SET}
             RETURN r.id AS id
             """,

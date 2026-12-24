@@ -36,7 +36,7 @@ from app.services.vector_db.const.const import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Iterable, Mapping, Sequence
 
     from app.services.vector_db.filters import ScopeFilter
 
@@ -359,6 +359,18 @@ class IndexDocumentV2:
 
     def identity(self) -> dict[str, Any]:
         return {ORG_FIELD: self.org_id, RECORD_ID_FIELD: self.record_id, "connectorId": self.connector_id}
+
+
+def latest_per_record(docs: Iterable[IndexDocumentV2]) -> list[IndexDocumentV2]:
+    """One document per ``(org, record)``, the one with the highest fence, in ``(org, record)`` order. A writer writes each
+    record once per call, so every id lands in exactly one of ``FencedWriteOutcome``'s sets, and one statement never
+    updates a row twice."""
+    best: dict[tuple[str, str], IndexDocumentV2] = {}
+    for d in docs:
+        key = (d.org_id, d.record_id)
+        if (seen := best.get(key)) is None or d.fence > seen.fence:
+            best[key] = d
+    return [best[k] for k in sorted(best)]
 
 
 class InsertScope(Protocol):

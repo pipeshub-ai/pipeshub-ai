@@ -208,6 +208,22 @@ async def test_a_write_of_the_hash_already_stored_is_skipped_and_another_at_the_
         "every name is written: one left out is cleared"
 
 
+
+async def test_the_same_values_at_a_new_attr_rev_move_the_fence(graph) -> None:
+    # A change no key reads: the hash stays, the record's revision moves, and the values must follow it to stay current.
+    provider, org = graph
+    [key] = await _new_records(provider, org)
+    rev = (await _record(provider, key))["attrRev"]
+    assert await provider.write_resolved_values(org, [_row(org, key, rev)]) == [key]
+    await provider.batch_upsert_records([_ticket(org, key, name="Renamed")])
+    moved = (await _record(provider, key))["attrRev"]
+    assert moved > rev
+    assert await provider.write_resolved_values(org, [_row(org, key, moved)]) == [key]
+    held = (await provider.read_resolved_values(org, [key]))[key]
+    assert (held["rvFence"], held["rvHash"]) == (_fence(1, moved), "h1")
+    assert attr_rev.current_values(held, moved)
+    assert await provider.write_resolved_values(org, [_row(org, key, moved)]) == [], "the same write again"
+
 async def test_a_record_with_no_attr_rev_is_written_at_zero(graph, monkeypatch: pytest.MonkeyPatch) -> None:
     provider, org = graph
     async with _unstamped(provider, monkeypatch):

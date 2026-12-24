@@ -118,8 +118,7 @@ class ProjectionGraph:
             node = self.records.get(row.key)
             if node is None or int(node.get("attrRev") or 0) != row.attr_rev:
                 continue
-            held = self.rv.get(row.key)
-            if held is not None and (held["rvFence"] > row.fence or held["rvHash"] == row.rv_hash):
+            if not attr_rev.rewrites(self.rv.get(row.key), row):
                 continue
             self.rv[row.key] = {**row.values, "rvFence": row.fence, "rvHash": row.rv_hash}
             written.append(row.key)

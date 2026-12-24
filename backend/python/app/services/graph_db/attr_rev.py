@@ -107,7 +107,8 @@ def resolved_values_batch(rows: Sequence[ResolvedValuesRow]) -> list[ResolvedVal
 @dataclass(frozen=True)
 class ResolvedValuesRow:
     """One record's resolved values for ``IGraphDBProvider.write_resolved_values``: written only while the record's ``attrRev``
-    is still ``attr_rev`` (absent counts as 0) and no newer ``fence`` wrote them, and skipped when ``rv_hash`` is already stored.
+    is still ``attr_rev`` (absent counts as 0) and no newer ``fence`` wrote them, and skipped when ``rv_hash`` is already stored
+    at a fence of the same ``attrRev`` (``rewrites``).
 
     ``values`` holds names of ``RESOLVED_VALUE_NAMES`` only; a name left out is written as null. Raises ``ValueError`` on
     anything else, before any store sees it: on Neo4j the names become property keys, which are database-wide.
@@ -144,6 +145,19 @@ class ResolvedValuesRow:
     def stored(self) -> dict[str, Any]:
         """The record's resolved values as every store keeps them: all of ``RESOLVED_VALUE_PROPERTIES``."""
         return {**{name: self.values.get(name) for name in RESOLVED_VALUE_NAMES}, RV_FENCE: self.fence, RV_HASH: self.rv_hash}
+
+
+def rewrites(stored: dict[str, Any] | None, row: ResolvedValuesRow) -> bool:
+    """Whether every store writes ``row`` over the resolved values ``stored`` of a record whose ``attrRev`` is
+    ``row.attr_rev``: no newer fence wrote them, and they differ or were written at another revision. A record that moved
+    on with the same values (a change no key reads) still needs its fence moved, or ``current_values`` would never take
+    them as the record's again; an equal hash at the same revision (only the projection epoch moved) is skipped."""
+    fence = _whole((stored or {}).get(RV_FENCE))
+    if fence is None:
+        return True
+    if fence > row.fence:
+        return False
+    return (stored or {}).get(RV_HASH) != row.rv_hash or fence & _FENCE_REV_MASK != row.attr_rev
 
 
 def _rv_item_ok(name: str, item: object) -> bool:

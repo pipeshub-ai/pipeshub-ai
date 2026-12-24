@@ -153,6 +153,20 @@ async def test_a_projected_graph_read_again_writes_nothing() -> None:
     assert report.read > 0, "the overlap window was read again"
 
 
+
+async def test_a_record_that_changed_without_changing_its_values_gets_its_values_at_its_new_revision() -> None:
+    # A change no key reads moves attrRev and leaves the values' hash as it was: the stored values must still move to the
+    # new revision, or no reader takes them as the record's again.
+    graph, _, _, _, projector = _rig()
+    graph.put("r1", CONN, **_claims("t1"))
+    await projector.run_connector(ORG, CONN)
+    graph.now_ms += 1
+    graph.put("r1", CONN, title="renamed")
+    rev = graph.records["r1"]["attrRev"]
+    assert not attr_rev.current_values(graph.rv["r1"], rev)
+    await projector.run_connector(ORG, CONN)
+    assert attr_rev.current_values(graph.rv["r1"], rev)
+
 async def test_records_written_before_the_switch_reach_the_index_through_the_full_pass() -> None:
     graph, writer, state, _, projector = _rig()
     for i in range(5):

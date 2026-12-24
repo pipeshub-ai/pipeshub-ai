@@ -3234,8 +3234,8 @@ class IGraphDBProvider(ABC):
     async def write_resolved_values(self, org_id: str, rows: Sequence[attr_rev.ResolvedValuesRow]) -> list[str]:
         """Write each row's resolved values (``attr_rev.RESOLVED_VALUE_PROPERTIES``) for its record in the bound org, where
         the record belongs to the row's connector, its ``attrRev`` is still ``row.attr_rev`` (absent counts as 0), the stored
-        ``rvFence`` is absent or at most ``row.fence``, and the stored ``rvHash`` differs from ``row.rv_hash``; checked in the
-        statement that writes. Returns the keys written; a refused, skipped or missing record is left out. Values never
+        ``rvFence`` is absent or at most ``row.fence``, and the stored ``rvHash`` differs from ``row.rv_hash`` or the stored
+        ``rvFence`` carries another ``attrRev`` (``attr_rev.rewrites``); checked in the statement that writes. Returns the keys written; a refused, skipped or missing record is left out. Values never
         outlive their record: a delete that commits while they are written either removes them or makes the write fail.
 
         Never moves ``attrRev`` or ``changedAt``: the values are an output of the record index, and a bump would hand the

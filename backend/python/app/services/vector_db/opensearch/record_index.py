@@ -10,7 +10,9 @@ An attribute write is a scripted ``update``: the script replaces the closed attr
 lower (or, with repair, equal with another hash) and is a no-op otherwise, so the store refuses a stale write itself.
 A document absent when the page was read is sent with an ``upsert`` body carrying its scope part, which OpenSearch
 inserts only while the document is still absent; one written in between gets the script instead. Each write carries
-``fence``, so the script never meets a document without one. The document id is ``<org>:<record>``.
+``fence``, so the script never meets a document without one. A document another connector holds at an older fence is
+sent with that connector's whole document as well, which the script puts in its place (the record moved connectors).
+The document id is ``<org>:<record>``.
 """
 
 from __future__ import annotations
@@ -47,11 +49,12 @@ from app.services.vector_db.record_index import (
     VersionRow,
     WriterCapabilities,
     empty_attribute_part,
+    latest_per_record,
 )
 from app.utils.logger import create_logger
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Mapping, Sequence
+    from collections.abc import Callable, Mapping, Sequence
 
     from opensearchpy import AsyncOpenSearch  # type: ignore
 
@@ -89,11 +92,23 @@ MAPPING: dict[str, Any] = {
 }
 SETTINGS: dict[str, Any] = {"index": {"number_of_shards": 1}}
 
-# Fences reach 2**63 - 1, so they are compared as longs whatever width the JSON number was parsed at.
+# Fences reach 2**63 - 1, so they are compared as longs whatever width the JSON number was parsed at. A write for another
+# connector than the stored one replaces the document whole when it carries that connector's document (``params.d``) and
+# the stored fence is not newer and not a hard-delete tombstone (``IndexWriterV2``); without one it changes nothing.
+# Otherwise only the stored connector writes the attribute part, except a tombstone, which is written whoever holds it.
 _SCRIPT = """
 long stored = ctx._source.fence == null ? -1L : ((Number) ctx._source.fence).longValue();
 long f = ((Number) params.f).longValue();
-if (stored < f || (stored == f && params.repair && !Objects.equals(ctx._source.doc_hash, params.h))) {
+long top = ((Number) params.m).longValue();
+boolean other = !Objects.equals(ctx._source.connectorId, params.c);
+if (other && f != top) {
+  if (params.d != null && stored != top && stored <= f) {
+    ctx._source.clear();
+    for (entry in params.d.entrySet()) { ctx._source[entry.getKey()] = entry.getValue(); }
+  } else {
+    ctx.op = 'none';
+  }
+} else if (stored < f || (stored == f && params.repair && !Objects.equals(ctx._source.doc_hash, params.h))) {
   for (entry in params.a.entrySet()) { ctx._source[entry.getKey()] = entry.getValue(); }
 } else {
   ctx.op = 'none';
@@ -117,15 +132,6 @@ def doc_id(org_id: str, record_id: str) -> str:
     return f"{org_id}:{record_id}"
 
 
-def _latest(docs: Iterable[IndexDocumentV2]) -> list[IndexDocumentV2]:
-    best: dict[tuple[str, str], IndexDocumentV2] = {}
-    for d in docs:
-        key = (d.org_id, d.record_id)
-        if (seen := best.get(key)) is None or d.fence > seen.fence:
-            best[key] = d
-    return [best[k] for k in sorted(best)]
-
-
 def tombstone(org_id: str, connector_id: str, record_id: str, deleted_at_ms: int) -> IndexDocumentV2:
     attributes = empty_attribute_part()
     attributes.update({FENCE_FIELD: MAX_FENCE, DOC_HASH_FIELD: "", TOMBSTONE_FIELD: True, DELETED_AT_FIELD: int(deleted_at_ms)})
@@ -137,12 +143,21 @@ async def _no_scope(org_id: str, connector_id: str, record_ids: Sequence[str]) -
     return {rid: {} for rid in record_ids}
 
 
+def takes_over(stored: tuple[str | None, int | None], d: IndexDocumentV2) -> bool:
+    """Whether ``d`` replaces a stored document held by ``stored`` = (connector, fence) whole (``IndexWriterV2``)."""
+    connector_id, fence = stored
+    return (connector_id != d.connector_id and fence is not None and fence != MAX_FENCE and d.fence != MAX_FENCE
+            and fence <= d.fence)
+
+
 def _update(d: IndexDocumentV2, scope: Mapping[str, Any] | None, *, repair: bool) -> list[dict[str, Any]]:
     attributes = {name: d.attributes[name] for name in ATTRIBUTE_PART_FIELDS}
+    whole = None if scope is None else {**scope, **d.identity(), **attributes}
     body: dict[str, Any] = {"script": {"lang": "painless", "source": _SCRIPT,
-                                       "params": {"f": d.fence, "h": d.doc_hash, "repair": repair, "a": attributes}}}
-    if scope is not None:
-        body["upsert"] = {**scope, **d.identity(), **attributes}
+                                       "params": {"f": d.fence, "h": d.doc_hash, "repair": repair, "a": attributes,
+                                                  "c": d.connector_id, "m": MAX_FENCE, "d": whole}}}
+    if whole is not None:
+        body["upsert"] = whole
     return [{"update": {"_index": INDEX, "_id": doc_id(d.org_id, d.record_id), "retry_on_conflict": OS_RETRY_ON_CONFLICT}}, body]
 
 
@@ -180,7 +195,7 @@ class OpenSearchRecordIndexWriter(IndexWriterV2):
     async def upsert_attributes_fenced(self, docs: Sequence[IndexDocumentV2], *, insert_scope: InsertScope,
                                        repair: bool = False) -> FencedWriteOutcome:
         outcome = FencedWriteOutcome()
-        latest = _latest(docs)
+        latest = latest_per_record(docs)
         for i in range(0, len(latest), OS_WRITE_BATCH):
             await self._write(latest[i:i + OS_WRITE_BATCH], insert_scope, outcome, repair=repair)
         return outcome
@@ -194,12 +209,14 @@ class OpenSearchRecordIndexWriter(IndexWriterV2):
                      repair: bool) -> None:
         client = self._client()
         ids = [doc_id(d.org_id, d.record_id) for d in docs]
-        got = await client.mget(index=INDEX, body={"ids": ids}, _source=False, realtime=True)
-        held = {d["_id"] for d in got.get("docs", ()) if d.get("found")}
+        held = await self._held(ids)
         absent: dict[tuple[str, str], list[str]] = {}
+        taking: set[str] = set()
         for d in docs:
-            if doc_id(d.org_id, d.record_id) not in held:
+            if (stored := held.get(doc_id(d.org_id, d.record_id))) is None or takes_over(stored, d):
                 absent.setdefault((d.org_id, d.connector_id), []).append(d.record_id)
+                if stored is not None:
+                    taking.add(d.record_id)
         scopes: dict[tuple[str, str], Mapping[str, Any]] = {}
         for (org_id, connector_id), rids in absent.items():
             answer = await insert_scope(org_id, connector_id, rids)
@@ -218,6 +235,7 @@ class OpenSearchRecordIndexWriter(IndexWriterV2):
             return
         response = await client.bulk(body=actions, refresh=False)
         counts = {"written": 0, "inserted": 0, "superseded": 0, "unproven": 0}
+        noop: list[IndexDocumentV2] = []
         for d, item in zip(sent, response.get("items", ()), strict=True):
             result = item.get("update", {})
             status = int(result.get("status", 0))
@@ -227,9 +245,12 @@ class OpenSearchRecordIndexWriter(IndexWriterV2):
                 counts["inserted"] += 1
             elif result.get("result") == "updated":
                 outcome.written.add(d.record_id)
+                if d.record_id in taking:
+                    # Replaced whole with this connector's scope part: it needs that connector's stamp, as an insert does.
+                    outcome.inserted.add(d.record_id)
+                    counts["inserted"] += 1
             elif result.get("result") == "noop":
-                outcome.superseded.add(d.record_id)
-                counts["superseded"] += 1
+                noop.append(d)
             elif status in (404, 409, 429):
                 # Gone since the page was read (a purge), still contended after the retries, or the store shed the
                 # write: nothing proves it either way.
@@ -237,8 +258,29 @@ class OpenSearchRecordIndexWriter(IndexWriterV2):
                 counts["unproven"] += 1
             else:
                 raise RecordIndexWriteError(f"record index write failed with status {status}")
+        if noop:
+            # A refusal by the fence is proof; a document another connector holds that this write would take over once it
+            # has that connector's scope part (it moved there since the page was read) is not.
+            now = await self._held([doc_id(d.org_id, d.record_id) for d in noop])
+            for d in noop:
+                stored = now.get(doc_id(d.org_id, d.record_id))
+                proven = stored is not None and not takes_over(stored, d)
+                (outcome.superseded if proven else outcome.unproven).add(d.record_id)
+                counts["superseded" if proven else "unproven"] += 1
         counts["written"] = sum(1 for d in sent if d.record_id in outcome.written)
         logger.debug("record_index.v2.write", extra={"store": "opensearch", "documents": len(docs), **counts})
+
+    async def _held(self, ids: list[str]) -> dict[str, tuple[str | None, int | None]]:
+        """(connector, fence) of each stored document of ``ids``, read in real time; an id with no document is left out."""
+        got = await self._client().mget(index=INDEX, body={"ids": ids}, _source_includes=[CONNECTOR_FIELD, FENCE_FIELD],
+                                        realtime=True)
+        held: dict[str, tuple[str | None, int | None]] = {}
+        for found in got.get("docs", ()):
+            if found.get("found"):
+                source = found.get("_source") or {}
+                fence = source.get(FENCE_FIELD)
+                held[found["_id"]] = (source.get(CONNECTOR_FIELD), None if fence is None else int(fence))
+        return held
 
     async def _refresh(self) -> None:
         await self._client().indices.refresh(index=INDEX)
