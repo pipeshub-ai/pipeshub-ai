@@ -139,3 +139,14 @@ async def test_the_groups_of_a_repo_share_the_budget(monkeypatch) -> None:
     three_in_g1 = [(f"rec-g1{i}", f"src/g1/{i}.py", CONN, "g1") for i in range(3)] + two_each[2:]
     await query.files_by_pattern(Counting(three_in_g1), ORG, "src/", scan_limit=3, connector_id=CONN, repo="acme/shop")
     assert read == [3]              # the first group filled the budget: the second is not asked
+
+
+async def test_a_repo_scoped_scan_still_reads_the_unscoped_rows(monkeypatch) -> None:
+    """The window for rows without the scope runs after a repo's groups too, and keeps only those rows: a sibling repo's scoped file
+    would only add ids to the access check."""
+    async def groups(*_a, **_k) -> list[str]:
+        return ["repo-1"]
+    monkeypatch.setattr(query, "_repo_groups", groups)
+    graph = Scoped([("rec-s", "src/s.py", CONN, "repo-2")], unscoped=("rec-a",))
+    paths, capped, _ = await query.files_by_pattern(graph, ORG, "src/", scan_limit=50, connector_id=CONN, repo="acme/shop")
+    assert set(paths) == {"rec-a", "rec-b"} and capped is False

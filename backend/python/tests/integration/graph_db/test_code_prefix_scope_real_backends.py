@@ -1,6 +1,6 @@
 """A code-file path prefix is read within its connector and record group on Neo4j and ArangoDB (CG05): a None filter matches a row without
-the field, the connector's files are read however many of another connector's sort first, and the scoped read seeks the scope's index
-(path last) instead of walking the organisation's files under the prefix.
+the field, and the scoped read answers the scope's files by seeking the scope's index (path last) instead of walking the organisation's
+files under the prefix.
 
 The same checks for PostgreSQL are in postgres/test_codegraph.py. Environment: NEO4J_IT_URI, NEO4J_IT_PASSWORD, ARANGO_IT_URL.
 """
@@ -87,20 +87,13 @@ async def test_a_prefix_scan_with_a_null_filter_reads_rows_without_the_field(sto
         assert await _keys(g, org, {"connectorId": "c"}, prefix="src/") == {"c0", "c1", "c2"}       # a value still leaves the unscoped row out
 
 
-async def test_a_scoped_prefix_scan_reads_the_connectors_files_past_another_repos_cap(store) -> None:
-    kind, g = store
-    async with _world(kind, g) as org:
-        assert await _keys(g, org, {}, limit=10) <= {f"o{i}" for i in range(FOREIGN)}       # the org-wide scan fills with the other connector's paths
-        assert await _keys(g, org, {"connectorId": "c"}, limit=10) == {"c0", "c1", "c2"}
-        assert await _keys(g, org, {"connectorId": "c", "recordGroupId": "g1"}, limit=10) == {"c0", "c1"}
-
-
 def _db_hits(plan: dict) -> int:
     return int(plan.get("args", {}).get("DbHits", 0)) + sum(_db_hits(child) for child in plan.get("children", []))
 
 
 async def test_the_scoped_prefix_scan_seeks_the_scope_index(store, monkeypatch) -> None:
-    """The statement the provider sends for a scoped prefix reads the scope's entries, not the organisation's ``FOREIGN`` files under the prefix."""
+    """The statement the provider sends for a scoped prefix reads the scope's entries, not the organisation's ``FOREIGN`` files under the prefix.
+    (The answer alone would not show the fix: the store applied the connector before the limit already, so the rows read are what is checked.)"""
     kind, g = store
     sent: list[tuple[str, dict]] = []
     async with _world(kind, g) as org:
@@ -113,7 +106,7 @@ async def test_the_scoped_prefix_scan_seeks_the_scope_index(store, monkeypatch) 
             monkeypatch.setattr(g.client, "execute_query", spy)
             for scope in ({"connectorId": "c"}, {"connectorId": "c", "recordGroupId": "g1"}):
                 sent.clear()
-                await _keys(g, org, scope, limit=20000)
+                assert await _keys(g, org, scope, limit=20000) == ({"c0", "c1"} if "recordGroupId" in scope else {"c0", "c1", "c2"})
                 query, params = sent[-1]
                 assert "USING INDEX SEEK" in query, query
                 monkeypatch.setattr(g.client, "execute_query", run)
@@ -141,7 +134,7 @@ async def test_the_scoped_prefix_scan_seeks_the_scope_index(store, monkeypatch) 
             for scope, fields in (({"connectorId": "c"}, ["orgId", "connectorId", "filePath"]),
                                   ({"connectorId": "c", "recordGroupId": "g1"}, ["orgId", "connectorId", "recordGroupId", "filePath"])):
                 sent.clear()
-                await _keys(g, org, scope, limit=20000)
+                assert await _keys(g, org, scope, limit=20000) == ({"c0", "c1"} if "recordGroupId" in scope else {"c0", "c1", "c2"})
                 query, bind = sent[-1]
                 assert "indexHint" in query, query
                 import aiohttp

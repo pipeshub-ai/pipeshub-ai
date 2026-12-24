@@ -181,9 +181,14 @@ async def files_by_pattern(
         if not capped:
             # A row an older build wrote after the backfill settled has no connectorId, and no index can seek its absence on Neo4j:
             # the rest of the budget reads the org's rows under the prefix, as the org-wide scan did, and keeps those without the scope.
-            # shortcut: an unscoped row past the budget is not read; a per-store seek (ArangoDB, PostgreSQL) would find it (IMPL-NOTES OQ-1).
-            window = await scan({"orgId": org_id}, scan_limit - len(files), [*fields, "connectorId"])
-            files += [row for row in window if not row.get("connectorId")]
+            # A full window that kept an unscoped row says such rows exist here and more may lie past it: cut short. One that kept none
+            # is not (it would mark every scan of a big org); shortcut: an unscoped row past such a window is missed, until the OQ-1
+            # follow-up (a bumped settled marker scopes what older replicas wrote) drops the window.
+            left = scan_limit - len(files)
+            window = await scan({"orgId": org_id}, left, [*fields, "connectorId"])
+            unscoped = [row for row in window if not row.get("connectorId")]
+            capped = bool(unscoped) and len(window) >= left
+            files += unscoped
     paths: dict[str, str] = {}
     commits: dict[str, str | None] = {}
     for row in files:

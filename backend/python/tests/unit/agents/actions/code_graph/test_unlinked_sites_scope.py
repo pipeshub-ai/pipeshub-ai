@@ -97,6 +97,7 @@ async def test_a_scan_reads_this_connectors_files_however_many_the_org_holds() -
     assert "error" not in out, out
     # src/b.py's `def target(` matches too; _with_unlinked_sites drops definitions.
     assert [(m["file_path"], m["line"]) for m in out["matches"]] == [("src/a.py", 2), ("src/b.py", 1)]
+    # The window for rows without the scope used the rest of the budget but found none: no sign that any lie past it.
     assert out["truncated"] is False
     # The connector's rows are read by its scope first; the org's rows only fill what is left of the one budget the
     # org-wide scan had (for rows without the scope), so no call reads more than main did. Only this connector's rows are ACL-checked.
@@ -140,21 +141,41 @@ async def test_the_unlinked_sites_of_a_big_org_name_the_call() -> None:
     assert "truncated" not in sites
 
 
+async def test_a_full_window_is_cut_short_only_when_it_kept_an_unscoped_row() -> None:
+    """The window reads the org's rows under the prefix with what the scopes left of the budget. Filled, and holding a row without the scope,
+    it says such rows exist in this org and more may lie past it; filled with scoped rows only, the scan is not reported as cut short."""
+    from app.agents.actions.code_graph import query
+    # the connector's 4 rows, then 6 of the org's 10: the window is full
+    paths, capped, _ = await query.files_by_pattern(BigOrg(others=6, unscoped=("rec-o0",)), ORG, "", scan_limit=10, connector_id=CONN)
+    assert "rec-o0" in paths and capped is True
+    _, capped, _ = await query.files_by_pattern(BigOrg(others=6), ORG, "", scan_limit=10, connector_id=CONN)
+    assert capped is False
+    # not full: the connector's 2 rows under src/, then the org's 2 there fit in the 8 left
+    _, capped, _ = await query.files_by_pattern(BigOrg(others=6, unscoped=("rec-a",)), ORG, "src/", scan_limit=10, connector_id=CONN)
+    assert capped is False
+
+
 async def test_lines_are_matched_off_the_event_loop() -> None:
     """A CPU-bound match over up to 1,000 files must not block the worker's other requests."""
     loop_thread = threading.get_ident()
     seen: set[int] = set()
+    names: set[str] = set()
 
     class Spy:
         pattern = "target"
 
         def search(self, _text: str) -> None:
             seen.add(threading.get_ident())
+            names.add(threading.current_thread().name)
 
     graph = QueryGraphProvider()
     records = {"rec-a": {**graph.records["rec-a"], "virtualRecordId": "v-a"}}
+    pool = search._MATCH_POOL
     await search._grep(graph, _blob(), ORG, Spy(), {"rec-a": "src/a.py"}, records, include_tests=True)
     assert seen and loop_thread not in seen
+    # On the module's own two threads: not the loop's default pool, which the worker's DNS and storage calls share, and not a pool per call.
+    assert search._MATCH_POOL is pool and pool._max_workers == 2
+    assert all(name.startswith("codegraph-grep") for name in names)
 
 
 async def test_site_callers_are_named_by_concurrent_bounded_outlines(monkeypatch) -> None:

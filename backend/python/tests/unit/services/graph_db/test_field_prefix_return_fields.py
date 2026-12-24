@@ -1,5 +1,6 @@
 """``get_nodes_by_field_prefix(return_fields=...)`` returns only those fields, so a
-caller listing a whole repo's paths does not pull every row's full document."""
+caller listing a whole repo's paths does not pull every row's full document; and a
+scoped code-file prefix read hints the scope's index (CG05)."""
 from __future__ import annotations
 
 import logging
@@ -53,3 +54,22 @@ async def test_an_empty_projection_returns_no_fields_and_an_id_is_rebuilt() -> N
     assert "n.id AS _id" in neo.client.execute_query.call_args.args[0]
     neo.client.execute_query = AsyncMock(return_value=[{"_": None}])
     assert await neo.get_nodes_by_field_prefix("codeFiles", "filePath", "src/", return_fields=[]) == [{}]
+
+
+async def test_arango_hints_the_scope_index_whose_fields_end_in_the_path() -> None:
+    p = ArangoHTTPProvider(logger=MagicMock(spec=logging.Logger), config_service=MagicMock())
+    p.http_client = AsyncMock()
+    p.http_client.execute_aql = AsyncMock(return_value=[])
+    p.http_client.get_indexes = AsyncMock(return_value=[
+        {"type": "persistent", "fields": ["orgId", "filePath", "connectorId", "recordGroupId"], "name": "path_first", "sparse": False},
+        {"type": "persistent", "fields": ["orgId", "connectorId", "filePath"], "name": "conn_path", "sparse": False},
+        {"type": "persistent", "fields": ["orgId", "connectorId", "recordGroupId", "filePath"], "name": "group_path", "sparse": False}])
+
+    async def sent(filters: dict) -> tuple[str, dict]:
+        await p.get_nodes_by_field_prefix("codeFiles", "filePath", "src/", filters=filters, return_fields=["_key", "filePath"])
+        return p.http_client.execute_aql.call_args.args[0], p.http_client.execute_aql.call_args.kwargs["bind_vars"]
+
+    query, bind_vars = await sent({"orgId": "o", "connectorId": "c"})
+    assert "indexHint: @prefix_index" in query and bind_vars["prefix_index"] == "conn_path"
+    assert (await sent({"orgId": "o", "connectorId": "c", "recordGroupId": "g"}))[1]["prefix_index"] == "group_path"
+    assert "indexHint" not in (await sent({"orgId": "o"}))[0]
