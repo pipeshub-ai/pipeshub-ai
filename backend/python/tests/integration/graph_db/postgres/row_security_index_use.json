@@ -89,9 +89,6 @@
  "graph.get_entity_candidate_records_person": {
   "graph.nodes": 1
  },
- "graph.get_entity_candidate_records_person_any": {
-  "graph.nodes": 1
- },
  "graph.get_failed_records_by_org": {
   "graph.nodes": 1
  },

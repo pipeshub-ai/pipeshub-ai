@@ -3,7 +3,10 @@ constants, so the string-building lint cannot see into them and these pins hold 
 parameters its call binds (read from the call itself), and binds every org-partitioned table to the org."""
 from __future__ import annotations
 
+import ast
+import json
 import re
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -118,3 +121,22 @@ async def test_entities_of_one_type_share_a_statement_and_keep_their_own_rows(li
     assert {key: [row["_key"] for row in rows] for key, rows in found.items()} == {
         **{("topic", t): [f"rec-of-{t}"] if t != "t1" else [] for t in topics}, ("language", "l1"): ["rec-of-l1"],
     }
+
+
+
+ROW_SECURITY_LIST = (Path(__file__).parents[3] / "integration" / "graph_db" / "postgres" / "row_security_index_use.json")
+TAG = re.compile(r"/\*\s*pipeshub:([A-Za-z0-9_.]+)\s*\*/")
+# Planned by the row-security check though it reads no table past an index today (so it is not listed): a change that makes it do so must fail there.
+HARVESTED = ("_PERSON_ANY_ORDER_SQL",)
+
+
+def test_the_statements_the_row_security_check_plans_are_constants_it_can_read() -> None:
+    """``test_row_security_index_use`` plans the tagged statements it finds as string constants in the source. A statement built at run time
+    (an f-string, a ``replace``) drops out of that check without a word, and a listed one fails only as gone, behind any other finding."""
+    constants = {node.value for node in ast.walk(ast.parse(Path(ea.__file__).read_text(encoding="utf-8")))
+                 if isinstance(node, ast.Constant) and isinstance(node.value, str)}
+    listed = json.loads(ROW_SECURITY_LIST.read_text(encoding="utf-8"))
+    tagged = {name: v for name, v in vars(ea).items() if isinstance(v, str) and v.lstrip().startswith("/*") and TAG.search(v)}
+    held = {name for name, sql in tagged.items() if TAG.search(sql).group(1) in listed} | set(HARVESTED)
+    assert set(HARVESTED) <= set(tagged)
+    assert sorted(name for name in held if tagged[name] not in constants) == []
