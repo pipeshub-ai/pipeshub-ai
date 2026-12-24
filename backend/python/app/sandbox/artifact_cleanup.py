@@ -74,7 +74,6 @@ async def reconcile_pending_artifacts(graph_provider: Any, blob_store: Any, org_
         compute_content_hash,
     )
 
-    cleared = {"reason": None, PENDING_VERSION_RUN_KEY: None}
 
     try:
         pending = await graph_provider.get_documents_paginated(
@@ -95,6 +94,8 @@ async def reconcile_pending_artifacts(graph_provider: Any, blob_store: Any, org_
                 artifact_id or "<unknown>",
             )
             continue
+        # Removed with the marker, and only where the marker carries it: this release writes no new field on a record.
+        cleared = {"reason": None, **({PENDING_VERSION_RUN_KEY: None} if PENDING_VERSION_RUN_KEY in record else {})}
         try:
             artifact_doc = await graph_provider.get_document(artifact_id, CollectionNames.ARTIFACTS.value)
             if not artifact_doc:

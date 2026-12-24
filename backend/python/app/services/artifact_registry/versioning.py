@@ -66,7 +66,7 @@ __all__ = [
 # periodic loop scans for this marker and retries the graph update from
 # the blob's now-authoritative state. Never surfaced to the model.
 PENDING_RECONCILE_REASON = "ARTIFACT_VERSION_PENDING_RECONCILE"
-# Written only with that marker: the run that wrote the version it carries ("" for none, absent when not known), which the
+# Kept only with that marker: the run that wrote the version it carries ("" for none, absent when not known), which the
 # repair puts in that version's `versions` entry so erasing the run finds the version. Cleared with the marker.
 PENDING_VERSION_RUN_KEY = "pendingVersionRunId"
 
@@ -483,10 +483,10 @@ class VersionManager:
             try:
                 # The marker carries the version the blob now holds, whichever write failed, so the repair completes
                 # this version and never makes another.
+                # shortcut: the marker does not write PENDING_VERSION_RUN_KEY yet, so a repaired version's run stays unknown; the
+                # record schema accepts the field from this release (expand-then-contract), and the next release writes it here.
                 await self._graph_provider.update_node(
-                    artifact_id, CollectionNames.RECORDS.value,
-                    {**record_update, "reason": PENDING_RECONCILE_REASON,
-                     PENDING_VERSION_RUN_KEY: None if writer is None else writer.run_id or ""},
+                    artifact_id, CollectionNames.RECORDS.value, {**record_update, "reason": PENDING_RECONCILE_REASON},
                 )
             except Exception:
                 logger.critical("Failed to even mark artifact %s as PENDING_RECONCILE", artifact_id, exc_info=True)
