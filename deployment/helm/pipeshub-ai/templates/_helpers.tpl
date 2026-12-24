@@ -3031,6 +3031,34 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: {{ toString $value | quote }}
             {{- end }}
             {{- end }}
+            {{- /* extraEnv is rendered earlier (through tpl) and a repeated name keeps the last value, so a name extraEnv sets is left out here; its name is rendered the same way first. */}}
+            {{- $extraNames := list }}
+            {{- range .Values.extraEnv }}
+            {{- $extraNames = append $extraNames (tpl (toString (.name | default "")) $) }}
+            {{- end }}
+            {{- $reranker := .Values.config.reranker | default dict }}
+            {{- $composeEnv := dict
+                  "HIDE_EMAIL" .Values.config.hideEmail
+                  "JANITOR_ORG_PURGE_DRY_RUN" .Values.config.janitorOrgPurgeDryRun
+                  "QUERY_MAX_TURNS_PER_WORKER" .Values.config.queryMaxTurnsPerWorker
+                  "SEARCH_CONTAINER_FILTER" .Values.config.searchContainerFilter
+                  "RERANKER_URL" $reranker.url
+                  "RERANKER_MODEL" $reranker.model
+                  "RERANKER_WIRE_FORMAT" $reranker.wireFormat }}
+            {{- range $name, $value := $composeEnv }}
+            {{- if and (not (kindIs "invalid" $value)) (ne (toString $value) "") (not (has $name $extraNames)) }}
+            - name: {{ $name }}
+              value: {{ toString $value | quote }}
+            {{- end }}
+            {{- end }}
+            {{- $rerankerKey := $reranker.apiKeySecret | default dict }}
+            {{- if and (or $rerankerKey.name $rerankerKey.key) (not (has "RERANKER_API_KEY" $extraNames)) }}
+            - name: RERANKER_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "config.reranker.apiKeySecret.name is required with its key" $rerankerKey.name | quote }}
+                  key: {{ required "config.reranker.apiKeySecret.key is required with its name" $rerankerKey.key | quote }}
+            {{- end }}
 
             - name: HOME
               value: /home/user
@@ -3041,11 +3069,6 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: /data/pipeshub/local-repos
             # Files kept with Local storage (uploads, record copies, skills) must
             # outlive the pod; under HOME they went with it.
-            {{- /* extraEnv is rendered earlier (through tpl) and a repeated name keeps the last value, so a name extraEnv sets is left out here; its name is rendered the same way first. */}}
-            {{- $extraNames := list }}
-            {{- range .Values.extraEnv }}
-            {{- $extraNames = append $extraNames (tpl (toString (.name | default "")) $) }}
-            {{- end }}
             {{- if not (has "PIPESHUB_LOCAL_STORAGE_DIR" $extraNames) }}
             - name: PIPESHUB_LOCAL_STORAGE_DIR
               value: /data/pipeshub/local-storage
