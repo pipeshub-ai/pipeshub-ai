@@ -146,6 +146,7 @@ from app.connectors.core.base.token_service.oauth_service import (
     OAuthToken,
     read_oauth_config,
 )
+from app.connectors.core.base.version_time import note_version_time_demand
 from app.connectors.core.constants import (
     AuthFieldKeys,
     ConnectorErrorCodes,
@@ -643,7 +644,7 @@ async def _stream_artifact_from_storage(
 
         record_version = getattr(record, "version", 1)
         record_versions = getattr(record, "versions", []) or []
-        logger.info(
+        logger.debug(
             "Version-pinned stream: requested_version=%s record_version=%s "
             "versions_count=%d versions=%r",
             version, record_version, len(record_versions), record_versions,
@@ -665,7 +666,7 @@ async def _stream_artifact_from_storage(
                     status_code=HttpStatusCode.NOT_FOUND.value,
                     detail=not_found("This version of the file"),
                 ) from e
-        logger.info(
+        logger.debug(
             "Version-pinned stream: resolved storage_version=%s for registry version=%s",
             storage_version, version,
         )
@@ -680,7 +681,7 @@ async def _stream_artifact_from_storage(
     buffer_url = f"{storage_url}/api/v1/document/internal/{external_id}/buffer"
     if storage_version is not None:
         buffer_url = f"{buffer_url}?version={storage_version}"
-    logger.info("Version-pinned stream: final buffer_url=%s", buffer_url)
+    logger.debug("Version-pinned stream: final buffer_url=%s", buffer_url)
 
     jwt_payload = {
         "orgId": org_id,
@@ -2245,7 +2246,7 @@ async def stream_record_internal(
     and confined to that token's org.
     """
     try:
-        logger.info(f"Stream Record Start: {time.time()}")
+        logger.debug(f"Stream Record Start: {time.time()}")
         org_id = claims.get("orgId")
         if not org_id:
             raise HTTPException(
@@ -2558,7 +2559,7 @@ async def stream_record(
     Stream a record to the client.
     """
     try:
-        logger.info(f"Stream Record Start: {time.time()}")
+        logger.debug(f"Stream Record Start: {time.time()}")
         logger.debug(f"Convert To: {convertTo}")
 
         record, version, org_id, user_id = await _authorize_record_read(
@@ -2989,6 +2990,10 @@ async def get_record_by_id(
         await refuse_outside_connection(request, graph_provider, org_id, user_id, record_id)
         if x_record_content_open == "1":
             await _refuse_connector_state_for_open(graph_provider, doc)
+        if doc:
+            # Admitted (a grant or a publication) and inside the connection's limit: a record opened while its version time is
+            # still owed is read first by its connector's next run.
+            await note_version_time_demand([doc])
         if not has_access:
             return _published_record_details(record_id, doc)
         await hide_record_parents_outside_connection(
@@ -3509,6 +3514,9 @@ async def delete_record(
             )
 
         # A collection delete is permanent: the trash only holds what a connector's source deleted.
+        # A refused delete schedules nothing: its record stays, so the removal would be retried for a day. It ends here,
+        # so a role given a moment later cannot let the delete go on with no removal scheduled.
+        await _require_upload_delete_role(graph_provider, record_id, user_id, org_id)
         await _schedule_upload_removal(graph_provider, kafka_service, logger, record_id, org_id)
 
         result = await graph_provider.delete_record(
@@ -3566,7 +3574,7 @@ async def delete_record(
                             logger=logger,
                             description=f"publish {event_data['eventType']} event for record {deleted_id}",
                         )
-                        logger.info(f"✅ Published {event_data['eventType']} event for record {deleted_id}")
+                        logger.debug(f"✅ Published {event_data['eventType']} event for record {deleted_id}")
                     except Exception as e:
                         logger.error(
                             f"❌ Giving up publishing deletion event for record {deleted_id} "
@@ -3653,6 +3661,30 @@ async def _publish_title_deletes(
             logger.warning("%d of %d record title delete(s) were not accepted by the broker", refused, len(events))
     except Exception as e:
         logger.warning("Record title deletes were not published (%s); the entity index sweep removes them", e)
+
+
+async def _require_upload_delete_role(
+    graph_provider: IGraphDBProvider, record_id: str, user_id: str, org_id: str
+) -> None:
+    """Refuse, as ``delete_record`` does, a user who is not OWNER or WRITER of this upload's knowledge base."""
+    kb = await await_or_503(graph_provider._get_kb_context_for_record(record_id))
+    if not kb:
+        # A failed read can also answer None. Going on could then delete the record with no removal scheduled for its
+        # file, so the provider's own refusal is given here.
+        raise HTTPException(
+            status_code=HttpStatusCode.NOT_FOUND.value,
+            detail=f"Knowledge base context not found for record {record_id}",
+        )
+    user = await get_user_or_503(graph_provider, user_id, org_id=org_id)
+    if not user:
+        raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail=f"User not found: {user_id}")
+    role = await await_or_503(
+        graph_provider.get_user_kb_permission(kb.get("kb_id"), user.get("id") or user.get("_key"), org_id=org_id)
+    )
+    if role not in ("OWNER", "WRITER"):
+        raise HTTPException(
+            status_code=HttpStatusCode.FORBIDDEN.value, detail="User lacks permission to delete records",
+        )
 
 
 async def _schedule_upload_removal(

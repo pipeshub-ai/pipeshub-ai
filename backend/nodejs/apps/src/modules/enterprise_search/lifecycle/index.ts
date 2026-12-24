@@ -35,11 +35,12 @@ export function createChatJanitorTasks(deps: {
     scopedJwtSecret: deps.appConfig.scopedJwtSecret,
     storageEndpoint: deps.appConfig.storage.endpoint,
   });
+  const steps = defaultPurgeSteps(config);
   return [
-    createConversationPurgeTask(defaultPurgeSteps(config)),
+    createConversationPurgeTask(steps),
     createDeletedAtBackfillTask(),
     createLegacyConversationDropTask(() => legacyCopiesMigrated(deps.kv)),
-    createTemporaryChatSweepTask(deps.appConfig),
+    createTemporaryChatSweepTask(deps.appConfig, steps),
     createInterruptedChatsTask(),
   ];
 }

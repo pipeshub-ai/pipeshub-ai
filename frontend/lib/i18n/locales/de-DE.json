@@ -4665,6 +4665,8 @@
           "pruned": "{{count}} entfernt, nicht mehr auf der Website",
           "sitemapUrls": "{{count}} in Sitemaps gefunden",
           "resumed": "Unvollständige Synchronisierung fortgesetzt",
+          "versionTimesPending": "Versionsdaten: {{count, number}} ausstehend",
+          "versionTimesEta": "Versionsdaten: {{count, number}} ausstehend, noch etwa {{days, number(style: unit; unit: day; unitDisplay: long)}}",
           "lastSyncedWithOutcome": "{{time}} ({{outcome}})"
         }
       },
@@ -7822,6 +7824,10 @@
       "version": "Version",
       "createdAt": "Erstellt am",
       "updatedAt": "Aktualisiert am",
+      "versionDate": "Versionsdatum",
+      "documentDate": "Dokumentdatum",
+      "statedByUser": "angegeben von einer Person",
+      "statedByApp": "angegeben von einer App",
       "collection": "Sammlung",
       "permissions": "Berechtigungen",
       "noPermissions": "Keine Berechtigungen zugewiesen",
@@ -9299,7 +9305,7 @@
         "unknown": "Konnte gerade nicht geprüft werden. Prüfen Sie erneut, um es noch einmal zu versuchen.",
         "reason": {
           "code_execution_off": "Die Codeausführung ist auf diesem Server aus, daher haben Coding-Engines keine Sandbox. Schalten Sie sie mit der Lösung unten ein, oder fragen Sie den Betreiber Ihres Servers.",
-          "no_sandbox_broker": "Dieser Server führt Code ohne den Sandbox-Broker aus, und Coding-Engines brauchen ihn.",
+          "no_sandbox_broker": "Der Sandbox-Broker ist auf diesem Server nicht eingerichtet, und Coding-Engines brauchen ihn.",
           "needs_engine_sandbox": "Braucht zuerst die Engine-Sandbox.",
           "broker_unreachable": "Der Sandbox-Broker war nicht erreichbar. Prüfen Sie erneut, um es noch einmal zu versuchen. Wurden Coding-Engines auf diesem Server nie eingerichtet, schaltet sie der Betreiber mit ./install.sh --enable-engines ein.",
           "broker_unreachable_short": "Der Sandbox-Broker war nicht erreichbar. Prüfen Sie erneut, um es noch einmal zu versuchen."
