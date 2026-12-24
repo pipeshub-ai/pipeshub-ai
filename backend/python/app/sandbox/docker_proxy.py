@@ -413,17 +413,20 @@ def pinned_log_config(host: dict[str, Any]) -> dict[str, Any]:
 
     Network log drivers (syslog, gelf, fluentd, ...) connect from the daemon's network, whatever the container's
     NetworkMode is. An unset Type takes the daemon's default driver, which may be one of them, so it is pinned;
-    "local" also rotates by default, bounding a chatty sandbox's disk use.
+    "local" also rotates by default, bounding a chatty sandbox's disk use. A daemon without it (Podman) takes
+    ``DOCKER_PROXY_LOG_DRIVER=json-file``; the value passes the same allow list as a requested driver, and ``main``
+    refuses to start on any other. json-file does not rotate on its own, so it gets a size and file cap.
     """
     log_config = _struct_object(
         host.get("LogConfig"), _LOG_CONFIG_FIELDS, "HostConfig.LogConfig", closed=True,
     )
-    log_driver = log_config.get("Type") or "local"
+    log_driver = log_config.get("Type") or os.environ.get("DOCKER_PROXY_LOG_DRIVER") or "local"
     if log_driver not in _ALLOWED_LOG_DRIVERS:
         raise PolicyDenied(f"log driver {log_driver!r} is not permitted")
     if log_config.get("Config"):
         raise PolicyDenied("HostConfig.LogConfig.Config is not permitted")
-    return {"Type": log_driver, "Config": {}}
+    caps = {"max-size": _DEFAULT_JSON_LOG_SIZE, "max-file": _DEFAULT_JSON_LOG_FILES}
+    return {"Type": log_driver, "Config": caps if log_driver == "json-file" else {}}
 
 
 def labelled(body: dict[str, Any], host: dict[str, Any], stamp: dict[str, str]) -> dict[str, Any]:
@@ -2378,6 +2381,12 @@ def main() -> None:
         level=os.environ.get("DOCKER_PROXY_LOG_LEVEL", "INFO").upper(),
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+    # A wrong default stops the start here, not every later sandbox create.
+    driver = os.environ.get("DOCKER_PROXY_LOG_DRIVER")
+    if driver and driver not in _ALLOWED_LOG_DRIVERS:
+        raise RuntimeError(
+            f"DOCKER_PROXY_LOG_DRIVER={driver!r} is not supported: use one of {', '.join(sorted(_ALLOWED_LOG_DRIVERS))}"
+        )
     upstream = os.environ.get("DOCKER_PROXY_UPSTREAM", "/var/run/docker.sock")
     if upstream.startswith(("/", "unix://")):
         drop_root(upstream.removeprefix("unix://"))

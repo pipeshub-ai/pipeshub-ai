@@ -4,7 +4,7 @@
  * - the verification fields are optional, and one that is malformed is dropped (named in a log line, never its value)
  *   while the citation is kept, so a writer bug cannot lose an answer's citations;
  * - `sourceKind` is compared, and stored, as its normalised kind;
- * - a chat citation holds references and hashes only: no `quote`, `blockText`, `recordName` or `content` (R4-1). An
+ * - a chat citation holds references and hashes only: no `quote`, `blockText`, `recordName`, `webUrl` or `content` (R4-1). An
  *   answer can be
  *   shared with people who may not read the cited conversation; the text is resolved for each viewer.
  */
@@ -135,6 +135,17 @@ function cleanField(k: string, v: unknown): unknown {
 }
 
 /** A known kind in its normal form (`' Chat'` is `chat`); anything else as given. */
+/** A backfilled block reference as stored, or null when its block id is malformed; a malformed hash is left out. */
+export function cleanBlockFill(fill: {
+  blockId: unknown;
+  blockHash?: unknown;
+}): { blockId: string; blockHash?: string } | null {
+  const blockId = cleanField('blockId', fill.blockId);
+  if (typeof blockId !== 'string') return null;
+  const blockHash = cleanField('blockHash', fill.blockHash);
+  return typeof blockHash === 'string' ? { blockId, blockHash } : { blockId };
+}
+
 export function citationSourceKind(v: unknown): unknown {
   if (typeof v !== 'string') return v;
   const n = v.trim().toLowerCase();
@@ -145,8 +156,11 @@ export const isChatCitation = (metadata: unknown): boolean =>
   isObj(metadata) &&
   citationSourceKind(metadata.sourceKind) === CHAT_SOURCE_KIND;
 
-/** What a chat citation never holds in its metadata (its `content` is empty too). */
-const CHAT_TEXT = ['quote', 'blockText', 'recordName'];
+/**
+ * What a chat citation never holds in its metadata (its `content` is empty too). `webUrl` is a text-fragment link
+ * (`#:~:text=` holds the words) on the answer path; a chat's message link is resolved for the viewer, not stored.
+ */
+export const CHAT_TEXT = ['quote', 'blockText', 'recordName', 'webUrl'];
 
 export interface CleanedCitation {
   content: unknown;

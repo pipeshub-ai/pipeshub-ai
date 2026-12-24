@@ -453,6 +453,12 @@ function createDefaultSlot(convId: string | null): ChatSlot {
   };
 }
 
+/** The slots once the open chat is left: its failed regenerate was read there, so it is not said again on the way back. */
+function leftSlots({ slots, activeSlotId }: Pick<ChatState, 'slots' | 'activeSlotId'>): ChatState['slots'] {
+  const left = activeSlotId ? slots[activeSlotId] : undefined;
+  return activeSlotId && left?.regenerateFailure ? { ...slots, [activeSlotId]: { ...left, regenerateFailure: null } } : slots;
+}
+
 /** Whose saved unread chats are in memory; null until the first hydrate. */
 let unreadOwnerId: string | null = null;
 
@@ -668,7 +674,10 @@ interface ChatState {
   projectScope: ProjectChatScope | null;
   /** Per-turn narrowing of `projectScope.knowledgeDefaults`; `null` = whole project scope. */
   projectKnowledgeScope: ChatKnowledgeFilters | null;
-  /** Project whose reopened conversation set `projectKnowledgeScope` before that project's scope loaded. */
+  /**
+   * Project whose reopened conversation, or whose own page, set `projectKnowledgeScope` before that project's scope
+   * loaded.
+   */
   projectKnowledgeScopeRestoredFor: string | null;
   /** Per-turn narrowing of `projectScope.toolCatalogFullNames`; `null` = all project tools. */
   projectStreamTools: string[] | null;
@@ -940,8 +949,15 @@ interface ChatState {
    */
   setProjectScope: (scope: ProjectChatScope | null, options?: { checkedSince?: number }) => void;
   setProjectKnowledgeScope: (scope: ChatKnowledgeFilters | null) => void;
-  /** A reopened project conversation's last scope; survives that project's first `setProjectScope`. */
-  restoreProjectKnowledgeScope: (projectId: string, scope: ChatKnowledgeFilters) => void;
+  /**
+   * A reopened project conversation's last scope, or what the project page's composer had narrowed (`tools` too);
+   * survives that project's first `setProjectScope`.
+   */
+  restoreProjectKnowledgeScope: (
+    projectId: string,
+    scope: ChatKnowledgeFilters | null,
+    tools?: string[] | null
+  ) => void;
   setProjectStreamTools: (tools: string[] | null) => void;
   setAgentContextDisplayName: (name: string | null) => void;
   setAgentContextAccess: (access: AgentSidebarRowMenuAccess | null) => void;
@@ -1437,7 +1453,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         activeSlotId: slotId,
         onlyMeChatIn: null,
         slots: {
-          ...state.slots,
+          ...(state.activeSlotId === slotId ? state.slots : leftSlots(state)),
           [slotId]: { ...existing, lastAccessedAt: Date.now() },
         },
         // Opening a chat is what reads it, whichever sidebar row the user used.
@@ -1525,7 +1541,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
   setPendingCodingEngine: (choice) => set({ pendingCodingEngine: choice }),
 
   // Leaving for another new chat lets a held `/engine` choice go with the chat it was made in.
-  clearActiveSlot: () => set({ activeSlotId: null, pendingCodingEngine: null, onlyMeChatIn: null }),
+  clearActiveSlot: () =>
+    set((state) => ({ slots: leftSlots(state), activeSlotId: null, pendingCodingEngine: null, onlyMeChatIn: null })),
 
   askAddressAgain: (convId) => set((state) => ({ addressAsk: { convId, n: (state.addressAsk?.n ?? 0) + 1 } })),
 
@@ -1904,9 +1921,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
           };
         }
       }
-      if (sameProject && state.projectStreamTools) {
+      if ((sameProject || restored) && state.projectStreamTools) {
         const catalog = new Set(scope.toolCatalogFullNames);
-        projectStreamTools = state.projectStreamTools.filter((fn) => catalog.has(fn));
+        // An empty catalog has not arrived yet: nothing to check the picked tools against.
+        projectStreamTools =
+          catalog.size > 0 ? state.projectStreamTools.filter((fn) => catalog.has(fn)) : state.projectStreamTools;
       }
       return {
         projectScope: scope,
@@ -1920,11 +1939,21 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
   setProjectKnowledgeScope: (scope) => set({ projectKnowledgeScope: scope }),
 
-  restoreProjectKnowledgeScope: (projectId, scope) =>
-    set((state) => ({
-      projectKnowledgeScope: scope,
-      projectKnowledgeScopeRestoredFor: state.projectScope?.projectId === projectId ? null : projectId,
-    })),
+  restoreProjectKnowledgeScope: (projectId, scope, tools) =>
+    set((state) => {
+      const loaded = state.projectScope?.projectId === projectId;
+      return {
+        projectKnowledgeScope: scope,
+        projectKnowledgeScopeRestoredFor: loaded ? null : projectId,
+        // Unsaid, this project's stay, loaded or handed over ahead of it; another project's never carry over.
+        projectStreamTools:
+          tools !== undefined
+            ? tools
+            : loaded || state.projectKnowledgeScopeRestoredFor === projectId
+              ? state.projectStreamTools
+              : null,
+      };
+    }),
 
   setProjectStreamTools: (tools) => set({ projectStreamTools: tools }),
 

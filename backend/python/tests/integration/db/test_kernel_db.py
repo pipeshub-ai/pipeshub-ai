@@ -35,6 +35,7 @@ from app.core.db import (
     UnsupportedIsolation,
     catalog,
     sql_lint,
+    uow,
 )
 from app.core.db import config as db_config
 from app.core.db.uow import connection_closed
@@ -249,7 +250,7 @@ async def test_prologue_failure_runs_no_statement_and_the_fence_stops_old_writer
         await db.run(fn)
     await admin.execute("GRANT pipeshub_query TO pipeshub_query_login WITH INHERIT FALSE, SET TRUE")
     assert body == []
-    # the profile moves on; this process's writes fail, its reads continue, a new process starts fine
+    # the profile moves on; this process's writes fail, its reads continue, a database it opens now is refused, a new process starts fine
     await admin.execute("UPDATE platform.deployment_profile SET epoch = 2")
     with as_org("aaaaaaaaaaaaaaaaaaaaaaaa"):
         with pytest.raises(ProfileEpochMismatch):
@@ -257,12 +258,49 @@ async def test_prologue_failure_runs_no_statement_and_the_fence_stops_old_writer
         assert body == []
         await db.run(fn)
         assert body == [1]
+    with pytest.raises(ProfileEpochMismatch, match="restart it"):
+        await make()
+    uow._boot_epoch.clear()                       # a new process pins the epoch it starts at
     fresh = await make()
     assert fresh.profile_epoch == 2
     with as_org("aaaaaaaaaaaaaaaaaaaaaaaa"):
         await fresh.run(fn, write=True)
     assert body == [1, 1]
     await admin.close()
+
+
+async def test_a_second_database_starts_at_its_own_epoch_and_each_is_refused_after_its_own_move(env, make) -> None:
+    # a second database (a separately configured vector store) has a profile of its own, so the epoch is pinned per database
+    other = f"{env.db}_b"
+    env.cluster.psql("postgres", f"CREATE DATABASE {other} TEMPLATE tpl")
+    env.cluster.psql(other, "UPDATE platform.deployment_profile SET epoch = 5")
+    second: list[KernelDB] = []
+
+    async def start_other() -> KernelDB:
+        db = KernelDB(DbConfig(service="query", dsn=env.dsn("query").replace(f"/{env.db}", f"/{other}")))
+        await db.start()
+        second.append(db)
+        return db
+
+    admin = await env.admin()
+    try:
+        port = env.start_bouncer()
+        assert (await make()).profile_epoch == 1
+        assert (await start_other()).profile_epoch == 5
+        assert (await make(port=port)).profile_epoch == 1          # through the pooler it is the same database, at the same pin
+        await admin.execute("UPDATE platform.deployment_profile SET epoch = 2")
+        for through in (None, port):
+            with pytest.raises(ProfileEpochMismatch, match="moved from epoch 1 to 2 after this process started: restart it"):
+                await make(port=through)
+        assert (await start_other()).profile_epoch == 5            # the other database did not move
+        env.cluster.psql(other, "UPDATE platform.deployment_profile SET epoch = 6")
+        with pytest.raises(ProfileEpochMismatch, match="moved from epoch 5 to 6"):
+            await start_other()
+    finally:
+        await admin.close()
+        for db in second:
+            await db.close()
+        env.cluster.psql("postgres", f"DROP DATABASE IF EXISTS {other} WITH (FORCE)")
 
 
 # ---- retries ------------------------------------------------------------------------------------------------

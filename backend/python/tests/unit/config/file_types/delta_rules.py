@@ -54,6 +54,9 @@ REASONS: dict[str, str] = {
                                  "capped plain text, not as a table (listed cell by cell below)",
     "sheets-reconciled": "csv, tsv, xlsx and xls are reconciled block by block: an update keeps the record's copy and "
                          "diffs it, so it no longer replaces the whole record (clears_embeddings_first is false)",
+    "raster-images": "gif, bmp and tiff (tif) are read by the image route where main stored them unread: the gate "
+                     "takes them, the dispatch reaches process_image, the parse format is the type's own, and the "
+                     "mime names the type's extension",
     "refused-before-dedup": "a CODE_FILE the code route refuses by its name (a .lock file) is refused where the twin would be "
                             "chosen, with the same status and reason the processor writes: the dispatch no longer hands it to "
                             "the code reader (legacy '-' for 'process_code_document'; the gate already refused it)",
@@ -63,9 +66,10 @@ REASONS: dict[str, str] = {
 GLOBAL_REASONS: dict[str, str] = {
     "ExtensionTypes": "new-type", "MimeTypes": "new-type",
     "EXCLUDABLE_FILE_EXTENSIONS": "filter-options", "file_extension_filter": "filter-options", "libreoffice_probe_inputs": "new-type",
-    "FILE_MIME_TYPES": "markdown-extension", "github.PREVIEW_RENDERABLE_EXTENSIONS": "markdown-extension",
+    "FILE_MIME_TYPES": "markdown-extension, raster-images", "github.PREVIEW_RENDERABLE_EXTENSIONS": "markdown-extension",
     "gitlab.PREVIEW_RENDERABLE_EXTENSIONS": "markdown-extension",
     "RECONCILIATION_ENABLED_EXTENSIONS": "sheets-reconciled", "RECONCILIATION_ENABLED_MIME_TYPES": "sheets-reconciled",
+    "WEB_FILE_TYPES": "raster-images",
 }
 
 # The only cells main already indexed (gate ok, a handler reached) whose decision may change, each
@@ -93,6 +97,16 @@ NEW_MIMES = frozenset({
 _XLSM_MIME = "application/vnd.ms-excel.sheet.macroenabled.12"
 _PPTM_MIME = "application/vnd.ms-powerpoint.presentation.macroenabled.12"
 _PPTM_COLUMNS = frozenset({"gate", "legacy", "parse_format", "kind"})
+RASTER_EXTENSIONS = {"gif": "gif", "bmp": "bmp", "tif": "tiff", "tiff": "tiff"}  # extension -> parse format
+RASTER_MIMES = {"image/gif": "gif", "image/bmp": "bmp", "image/tiff": "tiff"}  # mime -> parse format and hint
+
+
+def raster_extension_mime(extension: object) -> str | None:
+    """The mime a raster image's extension now maps to (FILE_MIME_TYPES, reason raster-images), else None."""
+    if not isinstance(extension, str):
+        return None
+    fmt = RASTER_EXTENSIONS.get(extension.strip().lstrip(".").lower())
+    return f"image/{fmt}" if fmt else None
 CODE_GRAMMARS = frozenset({"pyi", "mts", "cts", "scala", "groovy", "gradle", "lua"})
 
 COLUMNS = ("extension", "mime", "name", "record_type", "gate", "legacy", "parse_format",
@@ -265,6 +279,10 @@ def classify_cell(oracle: Oracle, row: list[Any], column: str, new: object) -> s
     e, m = _ext(ext), _mime(mime)
     name_ext = name.rsplit(".", 1)[-1].lower() if "." in name else None
     i = COLUMNS.index(column)
+    if e in RASTER_EXTENSIONS or m in RASTER_MIMES:
+        fmt = RASTER_EXTENSIONS.get(e) or RASTER_MIMES.get(m)  # type: ignore[call-overload]
+        want = {"gate": "ok", "legacy": "process_image", "parse_format": fmt}.get(column, new)
+        return "raster-images" if new == want else None
     if e in NEW_TYPES or m in NEW_MIMES or (
         name_ext in NEW_TYPES and (record_type == "CODE_FILE" or e in (None, "", "unknown"))
     ):
@@ -299,6 +317,8 @@ def classify_mime(oracle: Oracle, mime: str | None, new: object) -> str | None:
         return "xlsm-mime"
     if m in NEW_MIMES:
         return "new-type"
+    if m in RASTER_MIMES:
+        return "raster-images" if new == RASTER_MIMES[m] else None
     if isinstance(m, str) and m != mime and oracle.mimes.get(m) == new:
         return "any-spelling"
     return None

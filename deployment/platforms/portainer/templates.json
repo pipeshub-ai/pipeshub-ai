@@ -1,0 +1,64 @@
+{
+  "version": "2",
+  "templates": [
+    {
+      "type": 3,
+      "title": "PipesHub (community, untested)",
+      "description": "Enterprise search and AI agents. Create the administrator account before adding a proxy.",
+      "categories": [
+        "ai"
+      ],
+      "platform": "linux",
+      "repository": {
+        "url": "https://github.com/pipeshub-ai/pipeshub-ai",
+        "stackfile": "deployment/platforms/compose.yaml"
+      },
+      "env": [
+        {
+          "name": "SECRET_KEY",
+          "label": "SECRET_KEY (64 random letters and digits)"
+        },
+        {
+          "name": "PIPESHUB_SETUP_TOKEN",
+          "label": "PIPESHUB_SETUP_TOKEN (64 random letters and digits)"
+        },
+        {
+          "name": "MONGO_PASSWORD",
+          "label": "MONGO_PASSWORD (32 random letters and digits)"
+        },
+        {
+          "name": "REDIS_PASSWORD",
+          "label": "REDIS_PASSWORD (32 random letters and digits)"
+        },
+        {
+          "name": "NEO4J_PASSWORD",
+          "label": "NEO4J_PASSWORD (32 random letters and digits)"
+        },
+        {
+          "name": "QDRANT_API_KEY",
+          "label": "QDRANT_API_KEY (32 random letters and digits)"
+        },
+        {
+          "name": "FRONTEND_PUBLIC_URL",
+          "label": "Address people open. Change it only after your account exists",
+          "default": "http://localhost:3000"
+        },
+        {
+          "name": "TRUST_PROXY",
+          "label": "Set to 1 when you add an HTTPS proxy, together with the address above",
+          "default": ""
+        },
+        {
+          "name": "APP_BIND_ADDRESS",
+          "label": "Address the app port listens on",
+          "default": "127.0.0.1"
+        },
+        {
+          "name": "APP_PORT",
+          "label": "Port on that address",
+          "default": "3100"
+        }
+      ]
+    }
+  ]
+}
