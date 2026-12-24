@@ -30,7 +30,9 @@ RECORDS = ("hidden", "shown", "odd")
 
 async def _seed(p: PostgresGraphProvider, db: object, org: str) -> None:
     def record(key: str, link: str, **kw: object) -> dict:
-        return {"_key": key, "recordName": key, "connectorId": "app1", "orgId": org, "recordType": "FILE", "origin": "CONNECTOR",
+        # Records of the S3 app, named as its connector writes them (the link rule checks the name against the app).
+        return {"_key": key, "recordName": key, "connectorId": "app1", "connectorName": "S3", "orgId": org, "recordType": "FILE",
+                "origin": "CONNECTOR",
                 "mimeType": "application/pdf", "webUrl": link, **kw}
 
     with ctx(org):
@@ -65,6 +67,18 @@ async def test_a_listing_row_leaves_out_a_hidden_link_and_keeps_a_shown_one(worl
     assert rows["hidden"]["webUrl"] is None
     assert rows["odd"]["webUrl"] is None
     assert rows["shown"]["webUrl"] == SHOWN_LINK
+
+
+async def test_a_listing_row_carries_the_records_hide_flag_name_and_app(world) -> None:
+    """The service decides a row's link from the row (``answered_link``): the hide flag, the record's own source name
+    and its app travel with it, so a store that nulled no link would still give none for a record that hides it."""
+    p, org = world
+    with ctx(org):
+        page = await p.get_knowledge_hub_connector_page_v3(
+            app_id="app1", org_id=org, grantee_ids=["u1"], gated_app_ids=["app1"], granted_ids=list(RECORDS), limit=10)
+    rows = {r["id"]: r for r in page["rows"]}
+    assert (rows["hidden"]["hideWeburl"], rows["shown"]["hideWeburl"], rows["odd"]["hideWeburl"]) == (True, False, "yes")
+    assert {(r["connectorName"], r["connectorId"]) for r in rows.values()} == {("S3", "app1")}
 
 
 async def test_an_opened_node_leaves_out_a_hidden_link_and_keeps_a_shown_one(world) -> None:

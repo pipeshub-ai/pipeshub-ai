@@ -30,8 +30,10 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
     DataSourceEntitiesProcessor,
 )
 from app.connectors.core.base.data_processor.permission_sync_gate import (
+    LICENCE_MAX_AGE_SECONDS,
     OPEN_CONNECTOR_TYPES,
     PERMISSION_SYNC_LICENCE_KEY,
+    LicenceNotCheckedError,
     gated,
     permission_sync_licensed,
 )
@@ -127,7 +129,6 @@ def _no_writes(tx_store: AsyncMock) -> list[str]:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("value", "licensed"), [
-    (None, True),  # no licence config yet: nothing changes before licence keys exist
     (LICENSED, True),
     (UNLICENSED, False),
     ({}, False),
@@ -153,6 +154,7 @@ async def test_the_licence_is_read_from_the_config_store(value: object, licensed
     assert await permission_sync_licensed(config) is licensed
     assert config.get_config.await_args.args[0] == PERMISSION_SYNC_LICENCE_KEY
     assert config.get_config.await_args.kwargs["raise_on_error"] is True
+    assert config.get_config.await_args.kwargs["max_age_seconds"] == LICENCE_MAX_AGE_SECONDS
 
 
 @pytest.mark.asyncio
@@ -166,19 +168,15 @@ async def test_a_failed_licence_read_raises_and_is_not_remembered() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_missing_key_is_read_once_across_many_records() -> None:
-    """The config cache keeps no entry for a missing key; the gate remembers the answer itself."""
+async def test_a_licence_not_checked_yet_raises_and_writes_nothing() -> None:
+    """The first moments of a first start: neither copying access without a key nor limiting a licensed install."""
+    with pytest.raises(LicenceNotCheckedError):
+        await permission_sync_licensed(_config(None))
     proc, tx_store = _gate_processor(None)
-    records = []
-    for n in range(20):
-        record = _make_record(external_record_id=f"ext-{n}")
-        record.id = f"rec-{n}"
-        records.append((record, [Permission(type=PermissionType.READ, entity_type=EntityType.ORG)]))
-
-    await proc.on_new_records(records)
-
-    proc.config_service.get_config.assert_awaited_once()
-    tx_store.batch_upsert_records.assert_awaited()
+    record = _make_record(external_record_id="ext-1")
+    with pytest.raises(LicenceNotCheckedError):
+        await proc.on_new_records([(record, [Permission(type=PermissionType.READ, entity_type=EntityType.ORG)])])
+    tx_store.batch_upsert_records.assert_not_awaited()
 
 
 def test_the_open_types_are_storage_database_web_and_collections() -> None:
@@ -317,8 +315,8 @@ async def test_a_stored_org_limit_is_kept_not_narrowed() -> None:
 
 
 @pytest.mark.asyncio
-async def test_no_licence_config_changes_nothing_at_start() -> None:
-    proc, _ = _gate_processor(None)
+async def test_a_licensed_install_changes_nothing_at_start() -> None:
+    proc, _ = _gate_processor(LICENSED)
     assert await proc.apply_licence_gate(CONNECTOR, full_sync=True) is False
     proc.set_access_limit.assert_not_awaited()
     proc.data_store_provider.graph_provider.update_node.assert_not_awaited()
@@ -728,7 +726,7 @@ def _connector(proc: DataSourceEntitiesProcessor, *, writes: bool = True, covera
         if writes:
             proc._note_full_sync_seen(CONNECTOR, RECORDS, "r1")
         if skip_during_run:
-            proc.config_service = _config(UNLICENSED)  # a new answer: the old one is remembered
+            proc.config_service = _config(UNLICENSED)
             await proc.on_new_app_users([AppUser(
                 app_name=Connectors.JIRA, connector_id=CONNECTOR, source_user_id="s1", email="a@x.com", full_name="A",
             )])

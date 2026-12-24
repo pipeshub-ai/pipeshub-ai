@@ -975,17 +975,16 @@ class IdentityMixin(PgBase):
 
     async def remove_listed_authenticator_links(self, app_types: list[str]) -> tuple[list[dict], list[str]]:
         """Org by org, because every statement is bound to one org (RLS): one statement per org removes the links of the connector
-        instances of those app types. Every org is covered, inactive and external ones too: an external org can hold apps, and
-        a link left in it would keep granting the admin's records. A failing org is reported and the others still run; the
+        instances of those app types. Inactive orgs are covered too. An extracted (external) organization is not walked: it is a
+        node in its org's partition, whose statement already covers it. A failing org is reported and the others still run; the
         links already removed are answered either way, so the caller drops their caches."""
         require_system("remove_listed_authenticator_links")
         from app.core.org_context import for_org
 
         orgs: dict[str, None] = {}
-        for external in (False, True):
-            for org in await self.get_all_orgs(active=False, is_external=external, raise_on_error=True):
-                if org_id := org.get("_key") or org.get("id"):
-                    orgs[str(org_id)] = None
+        for org in await self.get_all_orgs(active=False, is_external=False, raise_on_error=True):
+            if org_id := org.get("_key") or org.get("id"):
+                orgs[str(org_id)] = None
         removed: list[dict] = []
         failed: list[str] = []
         for org_id in orgs:
