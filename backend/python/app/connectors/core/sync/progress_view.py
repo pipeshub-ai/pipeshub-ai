@@ -151,8 +151,10 @@ async def build_progress_view(
         span = now - first_finish if first_finish is not None else RATE_WINDOW_MS
         return _indexing_summary(counts, indexed_recently, span)
 
-    indexing = await _cached(("summary", connector_id), load_indexing)
     runs = parse_run_history(doc.get(ConnectorStateKeys.SYNC_RUNS))
+    # Part of the cache key: a count from before a run's last items must not say "up to date" once it has ended.
+    settled = f"{connector_id}:{runs[0].get('finishedAt') if runs else None}"
+    indexing = await _cached(("summary", settled), load_indexing)
     view: dict[str, Any] = {
         "connectorId": connector_id,
         "status": doc.get("status") or AppStatus.IDLE.value,
@@ -176,5 +178,5 @@ async def build_progress_view(
             result = await graph_provider.get_connector_stats(org_id, connector_id)
             return result.get("data") if result.get("success") else None
 
-        view["stats"] = await _cached(("stats", connector_id), load_stats)
+        view["stats"] = await _cached(("stats", settled), load_stats)
     return view

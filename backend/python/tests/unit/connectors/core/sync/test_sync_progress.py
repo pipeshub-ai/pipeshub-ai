@@ -18,7 +18,7 @@ import httplib2
 import httpx
 import pytest
 
-from app.config.constants.arangodb import AppStatus
+from app.config.constants.arangodb import AppStatus, ProgressStatus
 from app.connectors.core.base.connector.failure_notices import ReconnectRequiredError
 from app.connectors.core.constants import ConnectorStateKeys as Keys
 from app.connectors.core.constants import SyncRunOutcome
@@ -920,6 +920,15 @@ async def test_many_viewers_at_once_cost_one_count() -> None:
     views = await asyncio.gather(*(build_progress_view(gp, "org-1", "many-1") for _ in range(25)))
     assert len(views) == 25
     assert gp.count_connector_records_by_status.await_count == 1
+
+
+async def test_a_run_that_just_ended_is_not_read_with_a_count_from_before_its_last_items() -> None:
+    doc = {"id": "ended-1", "status": "SYNCING", "isActive": True, Keys.SYNC_RUNS: "[]"}
+    gp = _counting_provider(doc)
+    assert (await build_progress_view(gp, "org-1", "ended-1"))["indexing"]["waiting"] == 0
+    doc.update({"status": "IDLE", Keys.SYNC_RUNS: json.dumps([{"runId": "r1", "outcome": "succeeded", "finishedAt": 1}])})
+    gp.count_connector_records_by_status.return_value = {ProgressStatus.QUEUED.value: 13}
+    assert (await build_progress_view(gp, "org-1", "ended-1"))["indexing"]["waiting"] == 13
 
 
 def test_a_run_that_just_left_a_long_pause_is_not_stalled() -> None:
