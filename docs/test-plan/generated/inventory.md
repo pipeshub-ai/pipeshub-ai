@@ -702,6 +702,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/harness/test_content_store_contract.py` contract
 - `backend/python/tests/unit/harness/test_errux_conversation_deleted.py` unit
 - `backend/python/tests/unit/harness/test_journal_commit_bytes.py` unit
+- `backend/python/tests/unit/harness/test_journal_item_bounds.py` unit
 - `backend/python/tests/unit/harness/test_keyring_rotation.py` unit
 - `backend/python/tests/unit/harness/test_node_journal_client.py` unit
 - `backend/python/tests/unit/harness/test_node_journal_contract.py` contract
@@ -3080,6 +3081,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/agent_loop_lib/hooks/middleware/builtin/test_skill_preloading.py` unit
 - `backend/python/tests/unit/agent_loop_lib/hooks/middleware/builtin/test_supervisor_gate.py` unit
 - `backend/python/tests/unit/agent_loop_lib/hooks/middleware/builtin/test_tool_preloading.py` unit
+- `backend/python/tests/unit/agent_loop_lib/hooks/middleware/builtin/test_tool_preloading_rendered_pointers.py` unit
 - `backend/python/tests/unit/agent_loop_lib/hooks/middleware/builtin/test_tool_result_clearing.py` unit
 - `backend/python/tests/unit/agent_loop_lib/hooks/middleware/builtin/test_turn_guards.py` unit
 - `backend/python/tests/unit/agent_loop_lib/hooks/middleware/test_pipeline_errors.py` unit
@@ -3937,6 +3939,10 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/api/routes/test_record_access_reader.py` unit
 - `backend/python/tests/unit/api/routes/test_record_access_route.py` unit
 - `backend/python/tests/unit/api/routes/test_record_block_position.py` unit
+- `backend/python/tests/unit/api/routes/test_record_rows_controls.py` unit
+- `backend/python/tests/unit/api/routes/test_record_rows_cursor.py` unit
+- `backend/python/tests/unit/api/routes/test_record_rows_oracle.py` unit
+- `backend/python/tests/unit/api/routes/test_record_rows_route.py` unit
 - `backend/python/tests/unit/api/routes/test_records_read.py` unit
 - `backend/python/tests/unit/api/routes/test_retrieve.py` unit
 - `backend/python/tests/unit/api/routes/test_review_s5_probes.py` unit
@@ -3951,6 +3957,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/api/routes/test_search_people_hidden_counts.py` unit
 - `backend/python/tests/unit/api/routes/test_search_people_members.py` unit
 - `backend/python/tests/unit/api/routes/test_search_people_recent.py` unit
+- `backend/python/tests/unit/api/routes/test_search_rerank.py` unit
 - `backend/python/tests/unit/api/routes/test_search_same_answer.py` unit
 - `backend/python/tests/unit/api/routes/test_search_timeline.py` unit
 - `backend/python/tests/unit/api/routes/test_search_unindexed_matches.py` unit
@@ -5502,6 +5509,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/harness/engines/test_run01_research_scenario.py` unit
 - `backend/python/tests/unit/harness/engines/test_run01_research_scenario_docker.py` integration-docker `docker`
 - `backend/python/tests/unit/harness/test_citations.py` unit
+- `backend/python/tests/unit/harness/test_citations_failed_delta.py` unit
 - `backend/python/tests/unit/harness/test_citations_record_redacted.py` unit
 - `backend/python/tests/unit/harness_core/artifacts/test_memory_artifacts_contract.py` contract
 - `frontend/app/(main)/chat/components/message-area/__tests__/artifacts-panel-unavailable.test.tsx` unit
