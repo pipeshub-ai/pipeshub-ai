@@ -18,7 +18,7 @@ import asyncpg
 
 from app.config.constants.service import config_node_constants
 from app.core import org_context
-from app.core.db import CapabilityError, DbError
+from app.core.db import CapabilityError, DbError, WritesRefused
 from app.core.db.shared import acquire_db, release_db
 from app.modules.retrieval import degraded_notice
 from app.services.permissions.scope_fields import (
@@ -96,6 +96,8 @@ if TYPE_CHECKING:
     from app.core.db import KernelDB, Tx
 
 logger = create_logger("pgvector_service")
+# A claim refused for good on this connection: read-only transaction, insufficient privilege. Anything else is retried.
+_WRITE_REFUSED = frozenset({"25006", "42501"})
 
 _CAPABILITIES = VectorDBCapabilities(
     supports_sparse_vectors=True,
@@ -752,7 +754,9 @@ class PgVectorService(IVectorDBService):
                 try:
                     if not await validate.claim(self._db, t, q.org, space_id):
                         return                                             # another process runs it, or stored a verdict
-                except (DbError, asyncpg.PostgresError) as e:
+                except (WritesRefused, asyncpg.PostgresError) as e:
+                    if not isinstance(e, WritesRefused) and e.sqlstate not in _WRITE_REFUSED:
+                        raise                                              # a passing failure: the next verdict read claims again
                     self._hold(key, None, e)                               # a scan nobody can record would be repeated by every process
                     return
                 try:
@@ -761,7 +765,7 @@ class PgVectorService(IVectorDBService):
                 except (dense.Rejected, DbError):
                     return                                                 # no slot or no time: the claim holds the back-off
                 if mean is None:
-                    return
+                    return                                                 # no points (an index leg implies some): the claim's back-off stands
                 self._bq[key] = mean >= t.validate_floor
                 if mean < t.validate_floor:
                     logger.warning("bit HNSW + rerank finds %.3f of the exact neighbours in this embedding space (floor %.2f): "
@@ -778,7 +782,7 @@ class PgVectorService(IVectorDBService):
         check for ``check_backoff_s``, instead of scanning again at every verdict read."""
         backoff = self._cfg.search.check_backoff_s
         self._held[key] = (time.monotonic() + backoff, recall)
-        if log_once("pgvector.space_check.unrecorded"):
+        if log_once("pgvector.space_check.unrecorded", backoff):
             logger.warning("pgvector: this process cannot record the quantisation check (%s); it runs no check for %.0f s and %s serves",
                            type(error).__name__, backoff, "its own verdict" if recall is not None else "the stored verdict")
 
@@ -801,6 +805,7 @@ class PgVectorService(IVectorDBService):
             if mean is not None:
                 await validate.save(db, org, space.space_id, mean, samples)
                 self._bq[(org, space.space_id)] = mean >= t.validate_floor
+                self._held.pop((org, space.space_id), None)                # a verdict this process held must not replace the stored one
         return mean
 
 

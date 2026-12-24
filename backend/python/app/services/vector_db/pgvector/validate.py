@@ -37,7 +37,8 @@ _SAVE = ("/* pipeshub:pgvector.space_check_save */ INSERT INTO retrieval.space_c
          "VALUES ($1, $2, $3, $4, now(), 0, NULL) ON CONFLICT (org_id, space_id) DO UPDATE SET recall = EXCLUDED.recall, "
          "samples = EXCLUDED.samples, checked_at = EXCLUDED.checked_at, attempts = 0, next_try_at = NULL")
 # The row lock of ON CONFLICT DO UPDATE serialises processes that claim at once; its WHERE is the ``due`` of ``load`` re-read on the
-# latest row, so the loser gets no row back.
+# latest row, so the loser gets no row back. now() is the transaction start, so this needs check_backoff_s (at least 1 s) to outlast
+# the winner's one-statement claim.
 _CLAIM = ("/* pipeshub:pgvector.space_check_claim */ INSERT INTO retrieval.space_checks AS c (org_id, space_id, attempts, next_try_at) "
           "VALUES ($1, $2, 1, now() + make_interval(secs => $3)) ON CONFLICT (org_id, space_id) DO UPDATE SET "
           "attempts = c.attempts + 1, next_try_at = now() + make_interval(secs => $3 * (c.attempts + 1)) "

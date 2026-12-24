@@ -830,28 +830,34 @@ async def test_validating_a_space_takes_only_the_samples_the_leaf_can_afford(sea
     assert got["samples"] == got["saved"] == validate.samples_for(svc._cfg.search, 40_000_000) == 5      # a big leaf: the least, not the default 50
 
 
+def _read_only() -> Exception:
+    import asyncpg
+    return asyncpg.exceptions.ReadOnlySQLTransactionError("cannot execute INSERT in a read-only transaction")
+
+
 class _ChecksDB:
-    """The database behind a search process, as far as the quantisation check sees it: no verdict is stored yet, and the writes whose
-    tags are in ``refused`` fail as they do on a read-only connection."""
+    """The database behind a search process, as far as the quantisation check sees it: ``stored`` is the space's row (None: no verdict
+    yet; a row is always due), and the writes whose tags are in ``refused`` raise ``error()`` (default: as on a read-only connection)."""
 
     cfg = SimpleNamespace(pool_max=10)
 
-    def __init__(self, refused: set[str]) -> None:
-        self.refused, self.writes = refused, []
+    def __init__(self, refused: set[str], *, error=_read_only, stored: float | None = None) -> None:
+        self.refused, self.error, self.writes = refused, error, []
+        self.stored = None if stored is None else {"recall": stored, "checked_at": None, "next_try_at": None, "attempts": 0,
+                                                   "now": __import__("datetime").datetime.now(__import__("datetime").timezone.utc)}
 
     async def run(self, fn, **opts) -> object:
         db = self
 
         class Tx:
             async def fetchrow(self, sql, *args) -> object:
-                return None if "space_check_load" in sql else await self.write(sql, *args)
+                return db.stored if "space_check_load" in sql else await self.write(sql, *args)
 
             async def write(self, sql, *args) -> object:
                 tag = sql.split("pipeshub:pgvector.", 1)[1].split(" ", 1)[0]
                 db.writes.append(tag)
                 if tag in db.refused:
-                    import asyncpg
-                    raise asyncpg.exceptions.ReadOnlySQLTransactionError("cannot execute INSERT in a read-only transaction")
+                    raise db.error()
                 return {"claimed": True}
 
             execute = fetchval = write
@@ -878,10 +884,21 @@ def checker(searcher, monkeypatch) -> tuple[PgVectorService, list, object]:
     return svc, scans, dense.Query(ORG, 7, 5, 4, "cosine", "[1,0,0,0]", Scope(), 20)
 
 
+def _no_insert() -> Exception:
+    import asyncpg
+    return asyncpg.exceptions.InsufficientPrivilegeError("permission denied for table space_checks")
+
+
+def _writes_refused() -> Exception:
+    from app.core.db import WritesRefused
+    return WritesRefused("this process serves reads only")
+
+
 @pytest.mark.asyncio
-async def test_a_process_that_cannot_record_the_check_never_scans_and_backs_off_its_write(checker) -> None:
+@pytest.mark.parametrize("refusal", [_read_only, _no_insert, _writes_refused], ids=["read-only", "no-insert", "writes-refused"])
+async def test_a_process_that_cannot_record_the_check_never_scans_and_backs_off_its_write(checker, refusal) -> None:
     svc, scans, q = checker
-    svc._db = db = _ChecksDB({"space_check_claim", "space_check_save", "space_check_fail"})
+    svc._db = db = _ChecksDB({"space_check_claim", "space_check_save"}, error=refusal)
     for _ in range(3):                                                              # every verdict_ttl_s of a long-lived process
         await svc._check_space(q, 5, 1_000)
     assert scans == [] and len(db.writes) == 1                                      # no exact scan, and one refused write, not one a minute
@@ -891,10 +908,40 @@ async def test_a_process_that_cannot_record_the_check_never_scans_and_backs_off_
 
 
 @pytest.mark.asyncio
+async def test_a_claim_that_fails_for_a_passing_reason_does_not_hold_the_next_claim_off(checker) -> None:
+    from app.core.db import DbTimeout
+
+    svc, scans, q = checker
+    svc._db = db = _ChecksDB({"space_check_claim"}, error=lambda: DbTimeout("canceling statement due to statement timeout"))
+    for _ in range(2):
+        await svc._check_space(q, 5, 1_000)
+    assert scans == [] and db.writes == ["space_check_claim"] * 2                   # the next verdict read claims again: only a refusal holds
+
+
+@pytest.mark.asyncio
 async def test_a_verdict_that_cannot_be_saved_is_kept_by_the_process_and_not_checked_again(checker) -> None:
     svc, scans, q = checker
-    svc._db = _ChecksDB({"space_check_save", "space_check_fail"})
+    svc._db = _ChecksDB({"space_check_save"}, stored=0.99)                         # a due stored verdict above the floor
     for _ in range(3):
         await svc._check_space(q, 5, 1_000)
     assert scans == [5]                                                             # one check within the back-off, not one per minute
-    assert svc._bq[(ORG, 5)] is False                                               # its verdict (0.5, below the floor) serves this process
+    assert svc._bq[(ORG, 5)] is False                                               # its own newer verdict (0.5, below the floor) beats the stored 0.99
+
+
+@pytest.mark.asyncio
+async def test_a_check_run_on_demand_replaces_the_verdict_the_process_held(checker, monkeypatch) -> None:
+    from app.services.vector_db.pgvector import reads, validate
+
+    svc, _, q = checker
+    svc._db = _ChecksDB({"space_check_save"}, stored=0.99)
+    await svc._check_space(q, 5, 1_000)                                             # its own 0.5 is held: the save was refused
+    svc._db = _ChecksDB(set(), stored=0.99)
+
+    async def count(tx, org, coll, space) -> int:
+        return 1_000
+
+    monkeypatch.setattr(reads, "count", count)
+    monkeypatch.setattr(validate, "bit_recall", AsyncMock(return_value=0.99))
+    assert await svc.validate_space("records", ORG) == 0.99                         # stored this time
+    await svc._check_space(q, 5, 1_000)
+    assert svc._bq[(ORG, 5)] is True                                                # the stored on-demand verdict serves, not the held 0.5

@@ -349,6 +349,15 @@ async def test_four_search_processes_finding_the_check_due_run_it_once(store, mo
     assert row["recall"] >= 0.9 and row["attempts"] == 0 and row["next_try_at"] is None
 
 
+async def test_a_claim_after_a_peer_stored_a_verdict_is_refused(store) -> None:
+    q, space_id = await _index_query(store)
+    t = store._cfg.search
+    with org_scope(A):
+        assert (await validate.load(store._db, t, A, space_id)).due     # this process read "due" ...
+        await validate.save(store._db, A, space_id, 0.99, 5)             # ... a peer finished its check meanwhile ...
+        assert await validate.claim(store._db, t, A, space_id) is False  # ... so this one does not scan again
+
+
 async def test_a_read_only_search_process_never_runs_the_check_and_keeps_the_stored_verdict(store, monkeypatch) -> None:
     q, space_id = await _index_query(store)
     real, started = validate.bit_recall, []
