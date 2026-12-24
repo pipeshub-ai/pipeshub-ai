@@ -426,6 +426,15 @@ _ARTIFACT_DOC = {
 }
 
 
+def _reads(records: list[dict], artifact: dict | None) -> AsyncMock:
+    """``get_document`` answering each of ``records`` by key as still marked, and ``artifact`` for any artifact."""
+    by_key = {r.get("_key") or r.get("id"): {**r, "reason": PENDING_RECONCILE_REASON} for r in records}
+
+    async def get_document(key: str, collection: str, transaction: str | None = None, *, raise_on_error: bool = False) -> dict | None:
+        return by_key.get(key) if collection == "records" else artifact
+    return AsyncMock(side_effect=get_document)
+
+
 class TestReconcilePendingArtifacts:
 
     @pytest.mark.asyncio
@@ -481,7 +490,7 @@ class TestReconcilePendingArtifacts:
     async def test_no_artifact_doc_clears_stale_marker(self):
         gp = _make_graph_provider(
             get_documents_paginated=AsyncMock(return_value=[_PENDING_RECORD]),
-            get_document=AsyncMock(return_value=None),
+            get_document=_reads([_PENDING_RECORD], None),
         )
         bs = _make_blob_store()
         result = await reconcile_pending_artifacts(gp, bs, "org-1")
@@ -494,10 +503,13 @@ class TestReconcilePendingArtifacts:
     @pytest.mark.asyncio
     async def test_a_failed_artifact_read_keeps_the_marker(self) -> None:
         """An outage is not an absence: only a read that answers "no such artifact" clears the marker."""
-        async def get_document(key: str, collection: str, transaction: str | None = None, *, raise_on_error: bool = False) -> None:
-            """Answers nothing for a failed read it is not asked to raise for, as the providers do."""
+        async def get_document(key: str, collection: str, transaction: str | None = None, *, raise_on_error: bool = False) -> dict | None:
+            """Answers nothing for a failed artifact read it is not asked to raise for, as the providers do."""
+            if collection == "records":
+                return {**_PENDING_RECORD, "reason": PENDING_RECONCILE_REASON}
             if raise_on_error:
                 raise RuntimeError("graph down")
+            return None
         gp = _make_graph_provider(get_documents_paginated=AsyncMock(return_value=[_PENDING_RECORD]), get_document=get_document)
 
         assert await reconcile_pending_artifacts(gp, _make_blob_store(), "org-1") == 0
@@ -508,7 +520,7 @@ class TestReconcilePendingArtifacts:
     async def test_no_version_history_skips(self):
         gp = _make_graph_provider(
             get_documents_paginated=AsyncMock(return_value=[_PENDING_RECORD]),
-            get_document=AsyncMock(return_value=_ARTIFACT_DOC),
+            get_document=_reads([_PENDING_RECORD], _ARTIFACT_DOC),
         )
         bs = _make_blob_store(
             get_document_version_history=AsyncMock(return_value=None),
@@ -527,7 +539,7 @@ class TestReconcilePendingArtifacts:
 
         gp = _make_graph_provider(
             get_documents_paginated=AsyncMock(return_value=[_PENDING_RECORD]),
-            get_document=AsyncMock(return_value=_ARTIFACT_DOC),
+            get_document=_reads([_PENDING_RECORD], _ARTIFACT_DOC),
         )
         bs = _make_blob_store(
             get_document_version_history=AsyncMock(return_value=[
@@ -570,7 +582,7 @@ class TestReconcilePendingArtifacts:
         }
         gp = _make_graph_provider(
             get_documents_paginated=AsyncMock(return_value=[record]),
-            get_document=AsyncMock(return_value={"_key": "art-2", "versions": "[]"}),
+            get_document=_reads([record], {"_key": "art-2", "versions": "[]"}),
         )
         bs = _make_blob_store(
             get_document_version_history=AsyncMock(return_value=[{"version": 1}]),
@@ -590,7 +602,7 @@ class TestReconcilePendingArtifacts:
         r2 = {**_PENDING_RECORD, "_key": "art-2", "externalRecordId": "doc-2"}
         gp = _make_graph_provider(
             get_documents_paginated=AsyncMock(return_value=[r1, r2]),
-            get_document=AsyncMock(return_value=_ARTIFACT_DOC),
+            get_document=_reads([r1, r2], _ARTIFACT_DOC),
         )
         bs = _make_blob_store(
             get_document_version_history=AsyncMock(return_value=[{"version": 1}]),
@@ -614,7 +626,7 @@ class TestReconcilePendingArtifacts:
         }
         gp = _make_graph_provider(
             get_documents_paginated=AsyncMock(return_value=[record_no_version]),
-            get_document=AsyncMock(return_value=_ARTIFACT_DOC),
+            get_document=_reads([record_no_version], _ARTIFACT_DOC),
         )
         bs = _make_blob_store(
             get_document_version_history=AsyncMock(return_value=[{"version": 1}]),
@@ -653,7 +665,8 @@ class _OrgBoundGraph:
 
     async def get_document(self, key: str, collection: str, *, raise_on_error: bool = False) -> dict | None:
         self._bound()
-        return dict(self.artifacts[key]) if collection == "artifacts" and key in self.artifacts else None
+        docs = self.records if collection == "records" else self.artifacts
+        return dict(docs[key]) if key in docs else None
 
     async def update_node(self, key: str, collection: str, updates: dict) -> None:
         self._bound()
@@ -983,4 +996,98 @@ class TestTheRepairCompletesTheBumpThatFailed:
 
         assert await reconcile_pending_artifacts(graph, blob, self.ORG) == 0
         assert graph.nodes["artifacts"][artifact_id]["contentHash"] == "written-meanwhile"
+        assert graph.nodes["records"][artifact_id]["reason"] == PENDING_RECONCILE_REASON
+
+    def _manager(self, graph, blob) -> object:
+        from app.services.artifact_registry.access import AccessPolicy
+        from app.services.artifact_registry.versioning import VersionManager
+
+        return VersionManager(graph, blob, AccessPolicy(graph))
+
+    def _actor(self, run_id: str) -> object:
+        from app.services.artifact_registry.models import Actor
+
+        return Actor(org_id=self.ORG, user_id="user-1", run_id=run_id)
+
+    async def test_a_sweep_holding_a_marker_others_completed_and_bumped_past_leaves_their_versions(self, monkeypatch) -> None:
+        """The sweep reads the v2 marker; a write then completes v2 itself and bumps to v3 and v4; then the sweep acts on
+        the row it read. Version 3 still maps to its own bytes, and nothing is written."""
+        graph, blob, artifact_id = await self._bumps(monkeypatch, complete=0, fail_on="artifacts")
+        held = dict(graph.nodes["records"][artifact_id])
+        for n in (3, 4):
+            await self._manager(graph, blob).add_version(actor=self._actor(f"run-v{n}"), artifact_id=artifact_id,
+                                                         content=f"v{n}".encode())
+        # Version 1's mapping went with the first bump's failed write; the read path rebuilds it from the storage history.
+        before = {e["registryVersion"]: e["storageVersion"] for e in self._versions(graph, artifact_id)}
+        assert before == {2: 1, 3: 2, 4: 3}
+        artifact = dict(graph.nodes["artifacts"][artifact_id])
+        graph.get_documents_paginated = AsyncMock(return_value=[held])
+
+        assert await reconcile_pending_artifacts(graph, blob, self.ORG) == 0
+        assert graph.nodes["artifacts"][artifact_id] == artifact
+        record = graph.nodes["records"][artifact_id]
+        assert (record["version"], record.get("reason")) == (4, None)
+
+    async def test_a_marker_the_artifact_has_moved_past_is_cleared_and_the_artifact_untouched(self, monkeypatch) -> None:
+        """The record still says v2 is pending, but the artifact already holds v2..v4 (two bumps whose writes interleaved):
+        the repair maps nothing and clears the marker, which only held writes back."""
+        from app.services.artifact_registry.versioning import complete_pending_version
+
+        graph, blob, artifact_id = await self._bumps(monkeypatch, complete=0, fail_on="artifacts")
+        for n in (3, 4):
+            await self._manager(graph, blob).add_version(actor=self._actor(f"run-v{n}"), artifact_id=artifact_id,
+                                                         content=f"v{n}".encode())
+        graph.nodes["records"][artifact_id].update(version=2, reason=PENDING_RECONCILE_REASON)
+        artifact = dict(graph.nodes["artifacts"][artifact_id])
+
+        assert await complete_pending_version(graph_provider=graph, blob_store=blob, org_id=self.ORG,
+                                              record=dict(graph.nodes["records"][artifact_id])) is False
+        assert graph.nodes["artifacts"][artifact_id] == artifact
+        record = graph.nodes["records"][artifact_id]
+        assert (record["version"], record.get("reason")) == (2, None)
+
+    async def test_a_bump_that_lands_between_the_repairs_read_and_its_write_is_kept(self, monkeypatch) -> None:
+        """While the sweep fetches the bytes, a write completes v2 itself and bumps to v3: the sweep writes nothing."""
+        import app.agents.actions.util.blob_staging as staging
+
+        graph, blob, artifact_id = await self._bumps(monkeypatch, complete=0, fail_on="artifacts")
+        fetch, raced = staging.fetch_blob_bytes, []
+
+        async def fetch_while_bumped(**kw: object) -> bytes:
+            content = await fetch(**kw)
+            if not raced:
+                raced.append(True)
+                await self._manager(graph, blob).add_version(actor=self._actor("run-v3"), artifact_id=artifact_id,
+                                                             content=b"v3")
+            return content
+        monkeypatch.setattr(staging, "fetch_blob_bytes", fetch_while_bumped)
+
+        assert await reconcile_pending_artifacts(graph, blob, self.ORG) == 0
+        assert raced
+        assert {e["registryVersion"]: e["storageVersion"] for e in self._versions(graph, artifact_id)} == {2: 1, 3: 2}
+        record = graph.nodes["records"][artifact_id]
+        assert (record["version"], record.get("reason")) == (3, None)
+
+    async def test_bytes_uploaded_while_the_repair_fetches_them_are_not_stamped_on_the_pending_version(self, monkeypatch) -> None:
+        """A bump uploads v3 while the sweep fetches v2's bytes and its own graph write fails: the sweep fetched v3's
+        bytes, so it leaves v2 for the next pass rather than record v3's hash and size against it."""
+        import app.agents.actions.util.blob_staging as staging
+        from app.services.artifact_registry.versioning import compute_content_hash
+
+        graph, blob, artifact_id = await self._bumps(monkeypatch, complete=0, fail_on="artifacts")
+        fetch, raced = staging.fetch_blob_bytes, []
+        document_id = graph.nodes["records"][artifact_id]["externalRecordId"]
+
+        async def fetch_after_an_upload(**kw: object) -> bytes:
+            if not raced:
+                raced.append(True)
+                await blob.upload_artifact_version(org_id=self.ORG, document_id=document_id, file_name="r.txt",
+                                                   file_bytes=b"v3", content_type="text/plain")
+            return await fetch(**kw)
+        monkeypatch.setattr(staging, "fetch_blob_bytes", fetch_after_an_upload)
+
+        assert await reconcile_pending_artifacts(graph, blob, self.ORG) == 0
+        assert raced
+        assert all(e.get("contentHash") != compute_content_hash(b"v3") for e in self._versions(graph, artifact_id))
+        assert graph.nodes["artifacts"][artifact_id].get("contentHash") != compute_content_hash(b"v3")
         assert graph.nodes["records"][artifact_id]["reason"] == PENDING_RECONCILE_REASON
