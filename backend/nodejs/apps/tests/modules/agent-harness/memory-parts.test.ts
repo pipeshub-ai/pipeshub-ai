@@ -255,6 +255,37 @@ describe('memory parts (MEM-V2 V1.1 PR 3)', () => {
       expect((await registry.holdersOfSession(ORG, 's2')).map((h) => [h.authorId, h.suspended])).to.deep.equal([[OWNER, true]]);
     });
 
+    it('an erased member\'s turn that names nobody goes too, though the conversation is another\'s now', async () => {
+      const CAROL = '0000000000000000000000c1';
+      const erased = new Set<string>();
+      ingestion = new PartIngestion(store, registry, (_org, ids) => Promise.resolve(new Set(ids.filter((id) => erased.has(id)))));
+      const messages = turn('m1', 1000);
+      messages[0]!.authorUserId = CAROL;
+      store.sessions.set('s1', { messages });
+      await ingestion.syncSession(ORG, 's1');
+      // Registered as Carol's; the row itself doesn't say so.
+      delete messages[0]!.authorUserId;
+      erased.add(CAROL);
+      expect(await ingestion.syncSession(ORG, 's1')).to.deep.include({ removed: 1 });
+      expect((await registry.holdersOfSession(ORG, 's1')).map((h) => h.messageId)).to.deep.equal(['m1a']);
+    });
+
+    it('a copied question that an edit gave its author during the sync keeps its entry', async () => {
+      store.sessions.set('s1', { messages: turn('m1', 1000) });
+      await ingestion.syncSession(ORG, 's1');
+      const read = store.currentPartVersions.bind(store);
+      let reads = 0;
+      store.currentPartVersions = async (org, ids) => {
+        reads += 1;
+        const named = reads > 1;
+        return (await read(org, ids)).map((v) =>
+          v.messageId === 'm1q' ? { ...v, copied: true, ...(named ? { metadata: { partAuthorId: OWNER } } : {}) } : v,
+        );
+      };
+      expect(await ingestion.syncSession(ORG, 's1')).to.deep.include({ removed: 0 });
+      expect((await registry.holdersOfSession(ORG, 's1')).map((h) => h.messageId).sort()).to.deep.equal(['m1a', 'm1q']);
+    });
+
     it('erasedAuthorsVia: a person the user store no longer has live is erased; a non-person id never is', async () => {
       const [live, gone] = ['0000000000000000000000d1', '0000000000000000000000d2'];
       const asked: string[][] = [];

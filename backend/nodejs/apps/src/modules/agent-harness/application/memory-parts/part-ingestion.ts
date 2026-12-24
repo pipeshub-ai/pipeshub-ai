@@ -372,9 +372,7 @@ export class PartIngestion {
             orgId,
             w.state,
             erased,
-            w.holders
-              .filter((h) => leftOutHere.has(h.messageId))
-              .map((h) => h.messageId),
+            w.holders.filter((h) => leftOutHere.has(h.messageId)),
           )),
         ];
         const removed =
@@ -524,19 +522,21 @@ export class PartIngestion {
 
   /**
    * Of the rows this sync left out, those that still are: an edit since says whose words a row holds now, and the edit's
-   * own sync registers it.
+   * own sync registers it. A row that names nobody stays the author's it was registered with, as in the first look.
    */
   private async stillLeftOut(
     orgId: string,
     state: SessionState,
     erased: ReadonlySet<string>,
-    ids: readonly string[],
+    holders: readonly StoredHolder[],
   ): Promise<string[]> {
-    if (ids.length === 0) return [];
+    if (holders.length === 0) return [];
+    const authors = new Map(holders.map((h) => [h.messageId, h.authorId]));
+    const ids = [...authors.keys()];
     const now = new Set<string>();
     for (const v of await this.conversations.currentPartVersions(orgId, ids)) {
       if (v.removed) continue;
-      const r = registrationFrom(v, state, undefined);
+      const r = registrationFrom(v, state, authors.get(v.messageId));
       if (r !== null && !erased.has(r.part.authorId)) now.add(v.messageId);
     }
     return ids.filter((id) => !now.has(id));
