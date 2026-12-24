@@ -308,8 +308,12 @@ def fit_to_budget(result: dict[str, Any], max_chars: int = MAX_RESULT_CHARS) -> 
     return out
 
 
+RETRY_AFTER_S = 5
+
+
 def _response(payload: dict[str, Any], status_code: int = 200) -> JSONResponse:
-    return JSONResponse(fit_to_budget(payload), status_code=status_code)
+    headers = {"Retry-After": str(RETRY_AFTER_S)} if status_code == 503 else None
+    return JSONResponse(fit_to_budget(payload), status_code=status_code, headers=headers)
 
 
 async def _deps(request: Request) -> tuple["QueryAppContainer", "IGraphDBProvider", str, str]:
@@ -427,7 +431,12 @@ async def code_repos(request: Request) -> JSONResponse:
         container.logger().exception("code-graph repo listing failed")
         return _response({"error": "graph unavailable"}, 503)
     names = [r.name for r in repos]
-    store = BuildStateStore(graph_provider)
+    try:
+        states: dict[str, Any] | None = await BuildStateStore(graph_provider).read_many(
+            org_id, [r.group_id for r in repos])
+    except Exception:
+        container.logger().warning("code-graph build states unreadable", exc_info=True)
+        states = None
     out = []
     for r in repos:
         entry: dict[str, Any] = {
@@ -437,14 +446,16 @@ async def code_repos(request: Request) -> JSONResponse:
             "connector_id": r.connector_id,
             **({"indexed_commit": r.synced_commit} if r.synced_commit else {}),
         }
-        state = None
-        try:
-            state = await store.read(org_id, r.group_id)
-            entry["graph_status"] = (await reported_graph_status(graph_provider, org_id, r.group_id, state)).value
-        except Exception as exc:
-            log_failure(container.logger(), "code_graph.status_unreadable", exc, include_error_text=False,
-                        level=logging.WARNING, record_group_id=r.group_id)
+        state = None if states is None else states.get(r.group_id)
+        if states is None:
             entry["graph_status"] = "unknown"
+        else:
+            try:
+                entry["graph_status"] = (await reported_graph_status(graph_provider, org_id, r.group_id, state)).value
+            except Exception as exc:
+                log_failure(container.logger(), "code_graph.status_unreadable", exc, include_error_text=False,
+                            level=logging.WARNING, record_group_id=r.group_id)
+                entry["graph_status"] = "unknown"
         # A state that was read is still reported when only the indexing check failed.
         if state is not None and state.graph_commit:
             entry["graph_commit"] = state.graph_commit

@@ -1518,6 +1518,24 @@ The Compose files in this folder pass the setting on, except those for hot reloa
 the API another way. In the Helm chart it is `config.nodejsWorkers`: raise the pod's limits with
 it, or run more replicas of the app instead.
 
+### Many agents on the MCP code tools
+
+What bounds many agents calling the `pipeshub_code_*` tools at once:
+
+- `/mcp` admits `MAX_REQUESTS_PER_MINUTE` (default 1000) requests a minute **per account**, shared by every
+  agent signed in as that account, and counted in each Node process: N app replicas admit N times that.
+  Past it the client gets `429` with `Retry-After`. Agents that run under one account share the budget, so
+  give heavy automation its own account or raise the limit.
+- Each tool call waits at most 60 s for the query service, with no retry. When the graph cannot answer, the
+  tool result is an error whose JSON holds `retry_after_s`.
+- Tool calls run in the query service, so `QUERY_UVICORN_WORKERS` (above) sets how many run in parallel
+  on separate cores.
+- Each query worker remembers, for at most 30 s (`CODE_REPO_CACHE_TTL_S` in the query service's own
+  environment, which Compose does not forward; 0 turns it off, larger values read as 30), which code repositories a connector holds and whether a person may read a repository, so
+  repeated calls do not list the organisation's repositories again. It is dropped as soon as a permission
+  change moves the permission epochs, and is off without a shared epoch store. Every file and symbol a tool
+  returns is still access-checked on each call.
+
 ### Query-service flags
 
 | Variable | Values | Default |

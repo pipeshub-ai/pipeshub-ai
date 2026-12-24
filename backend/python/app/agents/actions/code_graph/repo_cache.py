@@ -1,0 +1,133 @@
+"""In-process memo of repo resolution for the code-graph routes: a connector's code groups, and whether a person can read a
+repo. Both are checked against the permission epochs (``app.services.permissions.epochs``) read from the shared store
+before every use, and neither is used more than ``TTL_S`` seconds after the read it came from started.
+
+What it never holds: anything from the caller's token (scopes, connected-app limit), the caller's connector list, or a
+per-record verdict of an answer. Those stay live on every call; the cached verdict only decides whether a repo name
+resolves, never what content is shown. No epoch store, an unreadable one, or a failed epoch move in this process within
+the last ``TTL_S`` turns it off.
+"""
+from __future__ import annotations
+
+import os
+import time
+from collections import OrderedDict
+from typing import TYPE_CHECKING, Any
+
+from app.services.cache import invalidation_hooks
+from app.services.permissions import epochs as epoch_keys
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
+
+def _ttl() -> float:
+    try:
+        ttl = float(os.getenv("CODE_REPO_CACHE_TTL_S", "30"))
+    except ValueError:
+        ttl = 30.0
+    # Never past 30 s: epochs.RETIRED_TTL_S assumes no epoch-keyed answer is relied on longer (Node's VERDICT_TTL_MS).
+    return min(max(ttl, 0.0), 30.0)
+
+
+TTL_S = _ttl()
+# Repos held across every connector's group list, and verdicts held: a few MB at most per worker.
+MAX_REPOS = 50_000
+MAX_VERDICTS = 20_000
+
+
+class _Lru:
+    """Entries keyed without the epochs (one per key, replaced when the epochs move), so memory stays bounded."""
+
+    def __init__(self, cap: int, size: Callable[[Any], int] = lambda _v: 1) -> None:
+        self.rows: OrderedDict[tuple, tuple[float, tuple, Any]] = OrderedDict()
+        self.cap, self.size, self.held = cap, size, 0
+
+    def get(self, key: tuple, stamp: tuple, now: float) -> tuple[bool, Any]:
+        hit = self.rows.get(key)
+        if hit is None or hit[1] != stamp or now - hit[0] >= TTL_S:
+            return False, None
+        self.rows.move_to_end(key)
+        return True, hit[2]
+
+    def put(self, key: tuple, stamp: tuple, started: float, value: Any) -> None:  # noqa: ANN401
+        size = self.size(value)
+        if size > self.cap:
+            return
+        if (old := self.rows.pop(key, None)) is not None:
+            self.held -= self.size(old[2])
+        self.rows[key] = (started, stamp, value)
+        self.held += size
+        while self.held > self.cap:
+            _, (_, _, dropped) = self.rows.popitem(last=False)
+            self.held -= self.size(dropped)
+
+
+class RepoResolutionCache:
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self.clock = clock
+        self.reset()
+
+    def reset(self) -> None:
+        self._groups = _Lru(MAX_REPOS, len)
+        self._verdicts = _Lru(MAX_VERDICTS)
+        self._failures_seen = (invalidation_hooks.epoch_bump_failures(), float("-inf"))
+
+    def _usable(self, now: float) -> bool:
+        if TTL_S <= 0:
+            return False
+        count = invalidation_hooks.epoch_bump_failures()
+        seen, at = self._failures_seen
+        if count != seen:
+            # A move this process could not make may be one an entry depends on: no entry for a whole TTL.
+            self._failures_seen = (count, now)
+            return False
+        return now - at >= TTL_S
+
+    async def epochs(self, org_id: str, user_id: str, connector_ids: list[str]) -> dict[str, int] | None:
+        """The epochs one resolution depends on, read before any load; None means nothing may be served from or stored in the cache."""
+        counters = invalidation_hooks.get_permission_epochs()
+        if counters is None or not self._usable(self.clock()):
+            return None
+        try:
+            keys = [epoch_keys.connector_epoch_key(org_id, c) for c in connector_ids]
+            keys.append(epoch_keys.principal_epoch_key(org_id, user_id))
+        except ValueError:
+            return None
+        values = await epoch_keys.read_values(counters, keys)
+        return None if values is None else dict(zip(keys, values, strict=True))
+
+    async def groups(self, org_id: str, connector_id: str, epochs: dict[str, int] | None,
+                     load: Callable[[], Awaitable[list[Any]]]) -> list[Any]:
+        """One connector's code groups; user-independent, so shared by everyone who sees the connector."""
+        if epochs is None:
+            return await load()
+        stamp = (epochs[epoch_keys.connector_epoch_key(org_id, connector_id)],)
+        key = (org_id, connector_id)
+        # The limit runs from before the load (and the epochs were read before it): the bound holds however long it takes.
+        started = self.clock()
+        ok, value = self._groups.get(key, stamp, started)
+        if ok:
+            return value
+        value = await load()  # a load that raises stores nothing: an outage is not an absence
+        self._groups.put(key, stamp, started, value)
+        return value
+
+    async def readable(self, org_id: str, user_id: str, connector_id: str, group_id: str,
+                       epochs: dict[str, int] | None, load: Callable[[], Awaitable[bool]]) -> bool:
+        """Whether ``user_id`` can read the repo, as ``load`` decides it."""
+        if epochs is None:
+            return await load()
+        stamp = (epochs[epoch_keys.connector_epoch_key(org_id, connector_id)],
+                 epochs[epoch_keys.principal_epoch_key(org_id, user_id)])
+        key = (org_id, user_id, connector_id, group_id)
+        started = self.clock()
+        ok, value = self._verdicts.get(key, stamp, started)
+        if ok:
+            return value
+        value = await load()
+        self._verdicts.put(key, stamp, started, value)
+        return value
+
+
+CACHE = RepoResolutionCache()

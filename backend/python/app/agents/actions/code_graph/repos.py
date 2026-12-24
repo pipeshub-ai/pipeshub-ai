@@ -29,6 +29,7 @@ from app.modules.code_graph.connectors import (
 from app.modules.code_graph.synced_commit import LAST_SYNCED_COMMIT
 
 from .ops import RecordAccess, _unwrap, repo_names
+from .repo_cache import CACHE
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
@@ -104,56 +105,69 @@ async def _code_connectors(graph_provider: "IGraphDBProvider", org_id: str, user
 
 
 async def _readable(
-    graph_provider: "IGraphDBProvider", org_id: str, repo: CodeRepo, access: RecordAccess,
-    gate: asyncio.Semaphore,
+    graph_provider: "IGraphDBProvider", org_id: str, user_id: str, repo: CodeRepo, access: RecordAccess,
+    gate: asyncio.Semaphore, epochs: "dict[str, int] | None",
 ) -> bool:
-    async with gate:
-        # Raises on a failed read: a repo is never dropped from the list because the graph did not answer.
-        ids = await graph_provider.sample_record_ids_in_group(
-            repo.group_id, repo.connector_id, org_id, RecordType.CODE_FILE.value, _ACCESS_SAMPLE,
+    async def load() -> bool:
+        async with gate:
+            # Raises on a failed read: a repo is never dropped from the list because the graph did not answer.
+            ids = await graph_provider.sample_record_ids_in_group(
+                repo.group_id, repo.connector_id, org_id, RecordType.CODE_FILE.value, _ACCESS_SAMPLE,
+            )
+            return bool(await access.readable(ids))
+    return await CACHE.readable(org_id, user_id, repo.connector_id, repo.group_id, epochs, load)
+
+
+async def _connector_groups(
+    graph_provider: "IGraphDBProvider", org_id: str, connector_id: str,
+) -> list[tuple[str, str, str | None]]:
+    """(group id, name, synced commit) of one connector's code groups; user-independent."""
+    groups = [
+        g for g in (
+            _unwrap(row) for row in await graph_provider.get_nodes_by_field_in(
+                collection=CollectionNames.RECORD_GROUPS.value, field_name="connectorId",
+                field_values=[connector_id],
+                return_fields=["_key", "orgId", "connectorId", "externalGroupId", LAST_SYNCED_COMMIT],
+                raise_on_error=True,
+            ) or []
         )
-        return bool(await access.readable(ids))
+        if g.get("orgId") == org_id and g.get("_key") and g.get("connectorId") == connector_id
+        and str(g.get("externalGroupId") or "").endswith(CODE_GROUP_SUFFIX)
+    ]
+    names = await repo_names(graph_provider, org_id, (g["_key"] for g in groups)) if groups else {}
+    return [(g["_key"], names.get(g["_key"]) or g["_key"], g.get(LAST_SYNCED_COMMIT) or None) for g in groups]
+
+
+async def _candidates_and_epochs(
+    graph_provider: "IGraphDBProvider", org_id: str, user_id: str,
+) -> tuple[list[CodeRepo], "dict[str, int] | None"]:
+    connectors = await _code_connectors(graph_provider, org_id, user_id)
+    if not connectors:
+        return [], None
+    epochs = await CACHE.epochs(org_id, user_id, sorted(connectors))
+    out: list[CodeRepo] = []
+    for cid in sorted(connectors):
+        rows = await CACHE.groups(org_id, cid, epochs, lambda cid=cid: _connector_groups(graph_provider, org_id, cid))
+        out += [CodeRepo(name=n, connector_id=cid, connector_name=connectors[cid], group_id=g, synced_commit=c)
+                for g, n, c in rows]
+    return out, epochs
 
 
 async def _candidates(
     graph_provider: "IGraphDBProvider", org_id: str, user_id: str,
 ) -> list[CodeRepo]:
     """Code repos in the caller's code connectors, before the per-repo access check."""
-    connectors = await _code_connectors(graph_provider, org_id, user_id)
-    if not connectors:
-        return []
-    groups = [
-        g for g in (
-            _unwrap(row) for row in await graph_provider.get_nodes_by_field_in(
-                collection=CollectionNames.RECORD_GROUPS.value, field_name="connectorId",
-                field_values=sorted(connectors),
-                return_fields=["_key", "orgId", "connectorId", "externalGroupId", LAST_SYNCED_COMMIT],
-                raise_on_error=True,
-            ) or []
-        )
-        if g.get("orgId") == org_id and g.get("_key") and g.get("connectorId") in connectors
-        and str(g.get("externalGroupId") or "").endswith(CODE_GROUP_SUFFIX)
-    ]
-    names = await repo_names(graph_provider, org_id, (g["_key"] for g in groups))
-    return [
-        CodeRepo(
-            name=names.get(g["_key"]) or g["_key"],
-            connector_id=g["connectorId"],
-            connector_name=connectors[g["connectorId"]],
-            group_id=g["_key"],
-            synced_commit=g.get(LAST_SYNCED_COMMIT) or None,
-        )
-        for g in groups
-    ]
+    return (await _candidates_and_epochs(graph_provider, org_id, user_id))[0]
 
 
 async def _keep_readable(
     graph_provider: "IGraphDBProvider", org_id: str, user_id: str, repos: list[CodeRepo],
+    epochs: "dict[str, int] | None" = None,
 ) -> list[CodeRepo]:
     access = RecordAccess(graph_provider, org_id, user_id)
     gate = asyncio.Semaphore(_ACCESS_CONCURRENCY)
     readable = await asyncio.gather(
-        *(_readable(graph_provider, org_id, r, access, gate) for r in repos)
+        *(_readable(graph_provider, org_id, user_id, r, access, gate, epochs) for r in repos)
     )
     return sorted((r for r, ok in zip(repos, readable) if ok),
                   key=lambda r: (r.name.casefold(), r.connector_name))
@@ -163,9 +177,8 @@ async def list_code_repos(
     graph_provider: "IGraphDBProvider", org_id: str, user_id: str,
 ) -> list[CodeRepo]:
     """Every code repo the caller can read, sorted by name."""
-    return await _keep_readable(
-        graph_provider, org_id, user_id, await _candidates(graph_provider, org_id, user_id),
-    )
+    candidates, epochs = await _candidates_and_epochs(graph_provider, org_id, user_id)
+    return await _keep_readable(graph_provider, org_id, user_id, candidates, epochs)
 
 
 def _matches(repo: CodeRepo, wanted: str) -> bool:
@@ -217,7 +230,7 @@ async def suggest_code_repos(
     """
     if not _fold(repo or ""):
         return []
-    candidates = await _candidates(graph_provider, org_id, user_id)
+    candidates, epochs = await _candidates_and_epochs(graph_provider, org_id, user_id)
     # A ``<connector>:`` qualifier names that connector's repos, as in `_matches`.
     connector, sep, rest = (repo or "").strip().partition(":")
     if sep and any(r.connector_name.casefold() == connector.casefold() for r in candidates):
@@ -232,7 +245,7 @@ async def suggest_code_repos(
     close = difflib.get_close_matches(wanted, by_key, n=_SUGGESTION_POOL, cutoff=_SUGGESTION_CUTOFF)
     # The budget is repos, not keys: one name synced by many connectors would otherwise check them all.
     pool = [r for key in close for r in by_key[key]][:_SUGGESTION_POOL]
-    readable = {r.group_id for r in await _keep_readable(graph_provider, org_id, user_id, pool)}
+    readable = {r.group_id for r in await _keep_readable(graph_provider, org_id, user_id, pool, epochs)}
     return [r for r in pool if r.group_id in readable]
 
 
@@ -257,12 +270,13 @@ async def matching_code_repos(
     if not (repo or "").strip():
         return []
 
+    candidates, epochs = await _candidates_and_epochs(graph_provider, org_id, user_id)
+
     async def readable(repos: list[CodeRepo]) -> list[CodeRepo]:
-        found = await _keep_readable(graph_provider, org_id, user_id, repos)
+        found = await _keep_readable(graph_provider, org_id, user_id, repos, epochs)
         return await keep(found) if keep and found else found
 
     # Only the repos the name picks pay for an access check.
-    candidates = await _candidates(graph_provider, org_id, user_id)
     named = [r for r in candidates if _matches(r, repo)]
     matches = await readable(named)
     exact = [r for r in matches if r.name.casefold() == repo.strip().strip("/").casefold()]

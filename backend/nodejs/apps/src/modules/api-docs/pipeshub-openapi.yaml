@@ -37078,6 +37078,9 @@ components:
             $ref: '#/components/schemas/ErrorResponse'
     CodeGraphUnavailable:
       description: The query service could not be reached, or could not check access or read the graph. Never an empty result.
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/Retry-After'
       content:
         application/json:
           schema:
@@ -112132,6 +112135,9 @@ paths:
         `code:read`.
         The repository check fails open: when the query service answers it with an error other
         than `401` or `403`, times out or cannot be reached, the tools are listed anyway.
+        A code-graph tool call whose answer was a `503` with a `Retry-After` (the graph could not
+        answer) is an error result whose JSON also holds `retry_after_s`, the seconds to wait. Each
+        tool call waits at most 60 s for the query service.
 
         An OAuth access token or personal access token that does not hold both `kb:write` and
         `kb:upload` is offered the read-only tools only; session tokens get every tool.
