@@ -107,10 +107,12 @@ def open_window(admin: psycopg.Connection, migrate: psycopg.Connection, backup: 
             time.sleep(0.1)
         else:
             raise Refused(f"{left} application session(s) could not be disconnected")
-        rels = [r for (r,) in migrate.execute("SELECT rel::text FROM kernel.rls_registry WHERE class NOT IN ('global', 'internal') ORDER BY 1")]
+        rels = migrate.execute(
+            "SELECT g.rel::text, n.nspname, c.relname FROM kernel.rls_registry g JOIN pg_class c ON c.oid = g.rel "
+            "JOIN pg_namespace n ON n.oid = c.relnamespace WHERE g.class NOT IN ('global', 'internal') ORDER BY 1").fetchall()
         with _backup_snapshot(backup, org):                 # the check again, with every emptiness probe
-            for rel in rels:
-                if backup.execute(sql.SQL("SELECT 1 FROM {} WHERE org_id = %s LIMIT 1").format(sql.SQL(rel)), (org,)).fetchone():
+            for rel, schema, name in rels:
+                if backup.execute(sql.SQL("SELECT 1 FROM {} WHERE org_id = %s LIMIT 1").format(sql.Identifier(schema, name)), (org,)).fetchone():
                     raise Refused(f"{rel} already has rows for {org}: a restore needs an empty org")
         # the server sees (and may log) a SCRAM verifier, never the password
         verifier = admin.pgconn.encrypt_password(password.encode(), s["restore"].encode(), b"scram-sha-256").decode()
@@ -126,10 +128,11 @@ def open_window(admin: psycopg.Connection, migrate: psycopg.Connection, backup: 
 def restore_sequences(migrate: psycopg.Connection, backup: psycopg.Connection) -> list[str]:
     """setval every column-owned sequence to the restored maximum (never backwards). Returns the sequences set."""
     owned = migrate.execute(
-        "SELECT s.oid::regclass::text, d.refobjid::regclass::text, a.attname, "
+        "SELECT s.oid::regclass::text, n.nspname, s.relname, tn.nspname, t.relname, a.attname, "
         "EXISTS (SELECT 1 FROM kernel.rls_registry g WHERE g.rel = d.refobjid AND g.class = 'global') FROM pg_class s "
         "JOIN pg_depend d ON d.objid = s.oid AND d.classid = 'pg_class'::regclass AND d.refclassid = 'pg_class'::regclass "
         "AND d.deptype IN ('a', 'i') JOIN pg_attribute a ON a.attrelid = d.refobjid AND a.attnum = d.refobjsubid "
+        "JOIN pg_class t ON t.oid = d.refobjid JOIN pg_namespace tn ON tn.oid = t.relnamespace "
         "JOIN pg_namespace n ON n.oid = s.relnamespace WHERE s.relkind = 'S' AND n.nspname NOT IN ('kernel', 'pg_catalog') "
         "AND NOT EXISTS (SELECT 1 FROM kernel.rls_registry g WHERE g.rel = d.refobjid AND g.class = 'internal') ORDER BY 1").fetchall()
     window = migrate.execute("SELECT org FROM kernel.restore_window").fetchone()
@@ -137,12 +140,13 @@ def restore_sequences(migrate: psycopg.Connection, backup: psycopg.Connection) -
         raise Refused("no restore window is open")
     done = []
     with _backup_snapshot(backup, window[0]):     # the restored org's rows are all read, or nothing is set
-        for seq, rel, col, is_global in owned:
+        for seq, seq_schema, seq_name, rel_schema, rel_name, col, is_global in owned:
             # a global table has no row security, so the migrator reads all of it; the backup login may be denied it
-            top = (migrate if is_global else backup).execute(sql.SQL("SELECT max({}) FROM {}").format(sql.Identifier(col), sql.SQL(rel))).fetchone()[0]
+            top = (migrate if is_global else backup).execute(sql.SQL("SELECT max({}) FROM {}").format(
+                sql.Identifier(col), sql.Identifier(rel_schema, rel_name))).fetchone()[0]
             if top is None:
                 continue
-            last, called = migrate.execute(sql.SQL("SELECT last_value, is_called FROM {}").format(sql.SQL(seq))).fetchone()
+            last, called = migrate.execute(sql.SQL("SELECT last_value, is_called FROM {}").format(sql.Identifier(seq_schema, seq_name))).fetchone()
             if top > last or not called:
                 migrate.execute("SELECT setval(%s::regclass, %s)", (seq, top))
                 done.append(seq)
