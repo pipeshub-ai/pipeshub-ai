@@ -8,7 +8,7 @@ import { requireScopes } from '../../../libs/middlewares/require-scopes.middlewa
 import { ValidationMiddleware } from '../../../libs/middlewares/validation.middleware';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
 import { createMulter } from '../../../libs/utils/multer.utils';
-import { requireLabsFlag } from '../../configuration_manager/utils/labs-flag';
+import { isLabsFlagOn } from '../../configuration_manager/utils/labs-flag';
 import { readStoredAiModelsConfig } from '../../configuration_manager/utils/util';
 import { AppConfig } from '../../tokens_manager/config/config';
 import {
@@ -17,6 +17,7 @@ import {
   listModels,
   OpenAICompatDeps,
   retrieveModel,
+  sendError,
 } from '../controller/openai_compat.controller';
 import {
   createFile,
@@ -83,15 +84,22 @@ export function createOpenAICompatRouter(container: Container): Router {
       : () => readStoredAiModelsConfig(keyValueStoreService),
   };
   const signIn = authMiddleware.authenticate.bind(authMiddleware);
-  const apiOn = requireLabsFlag(
-    'ENABLE_OPENAI_COMPATIBLE_API',
-    OPENAI_COMPATIBLE_API_DISABLED_MESSAGE,
-    true,
-  );
+  // Refused in the OpenAI error shape, which OpenAI clients read and every route here documents for 403.
+  const apiOn: RequestHandler = (_req, res, next) =>
+    void isLabsFlagOn('ENABLE_OPENAI_COMPATIBLE_API', true).then((on) =>
+      on
+        ? next()
+        : sendError(
+            res,
+            403,
+            OPENAI_COMPATIBLE_API_DISABLED_MESSAGE,
+            'openai_api_disabled',
+          ),
+    );
   // The flag is read after sign-in: a build with settings per workspace reads the caller's workspace.
   const authenticate: RequestHandler = (req, res, next) =>
     signIn(req, res, (error?: unknown) =>
-      error ? next(error) : void apiOn(req, res, next),
+      error ? next(error) : apiOn(req, res, next),
     );
   const guards = [
     authenticate,

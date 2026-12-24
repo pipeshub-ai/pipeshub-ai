@@ -10268,7 +10268,8 @@
       "effort": {
         "description": "Establecer el esfuerzo de razonamiento para tu próximo mensaje",
         "reason": {
-          "noEffort": "Este modelo no tiene ajuste de esfuerzo"
+          "noEffort": "Este modelo no tiene ajuste de esfuerzo",
+          "off": "Tu organización ha desactivado la elección del nivel de razonamiento"
         }
       },
       "stop": {

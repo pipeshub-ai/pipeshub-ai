@@ -10195,7 +10195,8 @@
       "effort": {
         "description": "Set the reasoning effort for your next message",
         "reason": {
-          "noEffort": "This model has no effort setting"
+          "noEffort": "This model has no effort setting",
+          "off": "Your organization has turned off choosing the reasoning effort"
         }
       },
       "stop": {

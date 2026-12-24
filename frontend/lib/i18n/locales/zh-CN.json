@@ -10066,7 +10066,8 @@
       "effort": {
         "description": "设置下一条消息的推理强度",
         "reason": {
-          "noEffort": "此模型没有强度设置"
+          "noEffort": "此模型没有强度设置",
+          "off": "你的组织已关闭推理强度选择"
         }
       },
       "stop": {

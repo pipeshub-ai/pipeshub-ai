@@ -1,5 +1,4 @@
 import { NextFunction, Request, Response } from 'express';
-import { ForbiddenError } from '../../../libs/errors/http.errors';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
 import { Logger } from '../../../libs/services/logger.service';
 import { loadConfigurationManagerConfig } from '../config/config';
@@ -96,17 +95,3 @@ export const scheduleReasoningEffortChoice = dropBodyFieldWhileLabsFlagOff(
   true,
   'input',
 );
-
-/** Refuses the request with 403 `message` while the flag is off. */
-export const requireLabsFlag =
-  (key: string, message: string, whenUnreadable: boolean) =>
-  async (_req: Request, _res: Response, next: NextFunction): Promise<void> => {
-    try {
-      if (!(await isLabsFlagOn(key, whenUnreadable))) {
-        throw new ForbiddenError(message);
-      }
-      next();
-    } catch (error) {
-      next(error);
-    }
-  };

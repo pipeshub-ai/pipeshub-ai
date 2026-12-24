@@ -10334,7 +10334,8 @@
       "effort": {
         "description": "Imposta l'impegno di ragionamento per il prossimo messaggio",
         "reason": {
-          "noEffort": "Questo modello non ha un'impostazione di impegno"
+          "noEffort": "Questo modello non ha un'impostazione di impegno",
+          "off": "La tua organizzazione ha disattivato la scelta del livello di ragionamento"
         }
       },
       "stop": {

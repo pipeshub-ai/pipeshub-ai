@@ -15,7 +15,6 @@ import { PLATFORM_FEATURE_FLAGS } from '../../../src/modules/configuration_manag
 import {
   isLabsFlagOn,
   reasoningEffortChoice,
-  requireLabsFlag,
   scheduleReasoningEffortChoice,
   setLabsFlagSettingsSource,
 } from '../../../src/modules/configuration_manager/utils/labs-flag';
@@ -23,7 +22,6 @@ import {
   createOpenAICompatRouter,
   OPENAI_COMPATIBLE_API_DISABLED_MESSAGE,
 } from '../../../src/modules/openai_compat/routes/openai_compat.routes';
-import { ForbiddenError } from '../../../src/libs/errors/http.errors';
 
 const OPENAI = 'ENABLE_OPENAI_COMPATIBLE_API';
 const REASONING = 'ENABLE_REASONING_EFFORT_CHOICE';
@@ -89,20 +87,6 @@ describe('Labs switches for the OpenAI-compatible API and the reasoning effort c
       expect(await isLabsFlagOn(OPENAI, false)).to.equal(false);
     });
 
-    it('the guard passes while on and refuses with 403 while off', async () => {
-      const guard = requireLabsFlag(OPENAI, 'off', true);
-      setLabsFlagSettingsSource(settingsSource(null));
-      const passed = sinon.spy();
-      await guard({} as never, {} as never, passed);
-      expect(passed.calledOnceWithExactly()).to.equal(true);
-
-      setLabsFlagSettingsSource(savedWith({ [OPENAI]: false }));
-      const refused = sinon.spy();
-      await guard({} as never, {} as never, refused);
-      const error = refused.firstCall.args[0];
-      expect(error).to.be.instanceOf(ForbiddenError);
-      expect(error.message).to.equal('off');
-    });
   });
 
   describe('the reasoning effort choice', () => {
@@ -228,7 +212,11 @@ describe('Labs switches for the OpenAI-compatible API and the reasoning effort c
         setLabsFlagSettingsSource(savedWith({ [OPENAI]: false }));
         const response = await call(method, path);
         expect(response.status).to.equal(403);
-        expect((await response.json()).message).to.equal(OPENAI_COMPATIBLE_API_DISABLED_MESSAGE);
+        expect((await response.json()).error).to.deep.include({
+          message: OPENAI_COMPATIBLE_API_DISABLED_MESSAGE,
+          code: 'openai_api_disabled',
+          type: 'invalid_request_error',
+        });
       });
 
       it(`${method} ${path} gets past the switch while it is on`, async () => {
