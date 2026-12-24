@@ -156,7 +156,7 @@ interface Ready {
 const FLUSH_MS = 5;
 const FLUSH_MAX = 100;
 /** Inside a container's stop grace period, with room for the reconciler and the erasure worker that stop after it. */
-export const STOP_START_WAIT_MS = 5_000;
+export const STOP_WAIT_MS = 5_000;
 
 /**
  * Follows `conversation-changes` in its own consumer group and brings the registry in line with each named
@@ -198,8 +198,8 @@ export class PartChangeConsumer {
     private readonly probe: () => Promise<void> = () => Promise.resolve(),
     /** Memory's chat nodes (CHAT-3): their tombstones; absent, nodes go only with the reconciliation. */
     private readonly chatNodes?: Pick<ChatNodeReconciler, 'removeIfGone'>,
-    /** The longest `stop()` waits for a start-up still in progress before it disconnects what is tracked. */
-    private readonly stopStartWaitMs = STOP_START_WAIT_MS,
+    /** The longest `stop()` waits, for a start-up still in progress and the disconnects together. */
+    private readonly stopWaitMs = STOP_WAIT_MS,
   ) {}
 
   /** Composition does not await `start()`: `stop()` waits for it, so a consumer it connects late is still let go. */
@@ -257,25 +257,44 @@ export class PartChangeConsumer {
     this.stopping = true;
     for (const listener of [...this.onStop]) listener();
     this.releaseReady();
-    // A setup command queued on a broker connection that is down can wait for ever (the streams clients retry without
-    // limit), so the wait for start-up is bounded; a setup that ends later lets its consumer go itself (`letGo`).
-    await this.boundedStartWait();
+    // One bound for the whole stop, so composition reaches the reconciler and erasure worker stops behind it. The
+    // streams clients retry without limit while the broker is down: a setup command, and a disconnect (which waits for
+    // its read loop's queued read), can then wait for ever. A setup that ends later lets its consumer go (`letGo`).
+    const deadline = Date.now() + this.stopWaitMs;
+    if (this.starting !== null)
+      await this.settlesBy(
+        this.starting.catch(() => undefined),
+        deadline,
+      );
     const consumers = this.consumers;
     this.consumers = [];
-    await Promise.all(
+    const disconnected = Promise.all(
       consumers.map((c) => c.disconnect().catch(() => undefined)),
     );
+    if (!(await this.settlesBy(disconnected, deadline)))
+      this.logger.warn(
+        'memory_parts.consumer_stop_timed_out',
+        harnessLogMeta('memory_parts.consumer_stop_timed_out', {
+          consumers: consumers.length,
+          waitMs: this.stopWaitMs,
+        }),
+      );
   }
 
-  private async boundedStartWait(): Promise<void> {
-    const starting = this.starting;
-    if (starting === null) return;
+  /** Whether `work` settled before `deadline`; it is not cancelled when it did not. */
+  private async settlesBy(
+    work: Promise<unknown>,
+    deadline: number,
+  ): Promise<boolean> {
     let timer: NodeJS.Timeout | undefined;
-    const bound = new Promise<void>((resolve) => {
-      timer = setTimeout(resolve, this.stopStartWaitMs);
+    const bound = new Promise<false>((resolve) => {
+      timer = setTimeout(
+        () => resolve(false),
+        Math.max(0, deadline - Date.now()),
+      );
     });
     try {
-      await Promise.race([starting.catch(() => undefined), bound]);
+      return await Promise.race([work.then(() => true), bound]);
     } finally {
       clearTimeout(timer);
     }

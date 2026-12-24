@@ -629,6 +629,34 @@ describe('memory parts (MEM-V2 V1.1 PR 3)', () => {
       expect(calls).to.deep.equal(['connect 0', 'disconnect 0', 'disconnect 0']);
     });
 
+    it('a stop does not wait for ever on a disconnect that never settles: every consumer is still disconnected, and the bound is logged once', async () => {
+      const calls: string[] = [];
+      const lines: Array<[string, Record<string, unknown> | undefined]> = [];
+      const fake = (i: number): IMessageConsumer =>
+        ({
+          connect: () => Promise.resolve(),
+          subscribe: () => Promise.resolve(),
+          consume: () => Promise.resolve(),
+          isConnected: () => false,
+          // A streams consumer whose read loop waits on a broker that is down: its disconnect never returns.
+          disconnect: () => (calls.push(`disconnect ${i}`), new Promise<void>(() => undefined)),
+        }) as unknown as IMessageConsumer;
+      const logger = { ...silentHarnessLogger, warn: (m: string, meta?: Record<string, unknown>) => void lines.push([m, meta]) };
+      const consumer = new PartChangeConsumer(
+        ingestion, fake, logger, 2, undefined, undefined, undefined, undefined, 20,
+      );
+      await consumer.start();
+      const outcome = await Promise.race([
+        consumer.stop().then(() => 'stopped'),
+        new Promise((resolve) => setTimeout(() => resolve('stop still waiting'), 1_000)),
+      ]);
+      expect(outcome).to.equal('stopped');
+      expect(calls).to.deep.equal(['disconnect 0', 'disconnect 1']);
+      expect(lines).to.deep.equal([
+        ['memory_parts.consumer_stop_timed_out', { event: 'memory_parts.consumer_stop_timed_out', consumers: 2, waitMs: 20 }],
+      ]);
+    });
+
     it('a stop cancels a batch waiting for the flush: nothing is applied after it', async () => {
       let synced = 0;
       const counting = { syncMany: async () => ((synced += 1), []) } as unknown as PartIngestion;
