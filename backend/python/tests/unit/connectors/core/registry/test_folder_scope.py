@@ -13,6 +13,7 @@ from app.connectors.core.registry.folder_scope import (
     FolderScope,
     clean_up_scope,
     folder_path_problems,
+    folder_record_name,
     listed_record_ids,
     remove_records_not_listed,
     remove_records_outside_scope,
@@ -344,6 +345,36 @@ class TestRemoveRecordsNotListed:
         assert listed_record_ids("b1", "a/b/") == {"b1/a", "b1/a/b", "b1/a/b/"}
         assert listed_record_ids("b1", "/top.txt") == {"b1/top.txt"}
         assert listed_record_ids("b1", "") == set()
+
+    def test_an_empty_segment_is_a_folder_of_its_own(self) -> None:
+        # The connectors store "double//slash.txt" under "double" -> "double/", so a full
+        # listing keeps both folders, or the sweep would delete the inner one every run.
+        assert listed_record_ids("b1", "double//slash.txt") == {
+            "b1/double", "b1/double/", "b1/double//slash.txt"}
+        assert listed_record_ids("b1", "a//b/") == {"b1/a", "b1/a/", "b1/a//b", "b1/a//b/"}
+
+    @pytest.mark.asyncio
+    async def test_the_folder_of_an_empty_segment_is_kept_by_the_sweep(self) -> None:
+        record = TestRemoveRecordsOutsideScope.record
+        processor = MagicMock()
+        processor.get_records_in_record_group = AsyncMock(return_value=[
+            record("outer", "b1/double", folder=True),
+            record("inner", "b1/double/", folder=True),
+            record("file", "b1/double//slash.txt"),
+        ])
+        processor.on_record_deleted = AsyncMock()
+
+        result = await remove_records_not_listed(
+            processor, "c", "b1", [""], listed_record_ids("b1", "double//slash.txt"), logging.getLogger("t"))
+
+        processor.on_record_deleted.assert_not_awaited()
+        assert result == CleanupResult(removed=0, failed=0)
+
+    def test_the_folder_of_an_empty_segment_has_a_name(self) -> None:
+        assert folder_record_name("a/b") == "b"
+        assert folder_record_name("a") == "a"
+        assert folder_record_name("double/") == "/"
+        assert folder_record_name("a//") == "/"
 
     @pytest.mark.asyncio
     async def test_removes_only_what_the_listed_prefix_no_longer_holds(self) -> None:

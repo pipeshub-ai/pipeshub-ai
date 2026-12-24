@@ -338,32 +338,37 @@ class TestS3CreateConnector:
 # Empty path segments
 # ===========================================================================
 class TestS3EmptyPathSegments:
-    """A key with an empty segment ("a//b") gets no folder for that segment."""
+    """A key with an empty segment ("double//slash.txt") keeps it as a folder named "/"."""
 
-    def test_folder_segments(self) -> None:
-        assert get_folder_path_segments_from_key("a//b/c") == ["a", "a/b"]
-        assert get_folder_path_segments_from_key("double//slash.txt") == ["double"]
-        assert get_folder_path_segments_from_key("a///b//c") == ["a", "a/b"]
+    KEYS = ["double//slash.txt", "a///b//c.txt", "a//b/", "a/b/c.txt"]
 
-    def test_parent_path(self) -> None:
-        assert get_parent_path_from_key("a//b/c") == "a/b"
-        assert get_parent_path_from_key("double//slash.txt") == "double"
+    def test_the_empty_segment_is_a_folder_of_the_key(self) -> None:
+        assert get_folder_path_segments_from_key("double//slash.txt") == ["double", "double/"]
+        assert get_parent_path_from_key("double//slash.txt") == "double/"
 
-    def test_leading_and_trailing_slash(self) -> None:
-        assert get_folder_path_segments_from_key("/a/b.txt") == ["a"]
-        assert get_folder_path_segments_from_key("a/b/") == ["a"]
-        assert get_parent_path_from_key("/a/b.txt") == "a"
-        assert get_parent_path_from_key("a/b/") == "a"
-        assert get_parent_path_from_key("/") is None
-
-    def test_full_listing_keeps_the_folders_and_not_the_nameless_one(self) -> None:
-        listed = listed_record_ids("bucket", "double//slash.txt")
-        assert {f"bucket/{s}" for s in get_folder_path_segments_from_key("double//slash.txt")} <= listed
-        assert "bucket/double//slash.txt" in listed
-        assert "bucket/double/" not in listed
+    @pytest.mark.parametrize("key", KEYS)
+    def test_a_full_listing_keeps_every_folder_the_key_implies(self, key: str) -> None:
+        implied = {f"bucket/{s}" for s in get_folder_path_segments_from_key(key)}
+        parent = get_parent_path_from_key(key)
+        assert implied | ({f"bucket/{parent}"} if parent else set()) <= listed_record_ids("bucket", key)
 
     @pytest.mark.asyncio
-    async def test_file_keeps_its_exact_key_under_the_named_folder(self, s3_connector) -> None:
+    async def test_the_empty_segment_folder_is_saved_with_a_name(self, s3_connector) -> None:
+        processor = s3_connector.data_entities_processor
+        processor.on_new_records = AsyncMock()
+        s3_connector._create_s3_permissions = AsyncMock(return_value=[])
+
+        await s3_connector._ensure_parent_folders_exist(
+            "bucket", get_folder_path_segments_from_key("double//slash.txt"))
+
+        saved = [call.args[0][0][0] for call in processor.on_new_records.await_args_list]
+        assert [(r.external_record_id, r.record_name, r.parent_external_record_id) for r in saved] == [
+            ("bucket/double", "double", None),
+            ("bucket/double/", "/", "bucket/double"),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_the_file_keeps_its_exact_key_under_that_folder(self, s3_connector) -> None:
         processor = s3_connector.data_entities_processor
         processor.get_record_by_external_id = AsyncMock(return_value=None)
         processor.get_record_by_external_revision_id = AsyncMock(return_value=None)
@@ -373,5 +378,5 @@ class TestS3EmptyPathSegments:
         )
 
         assert record.external_record_id == "bucket/double//slash.txt"
-        assert record.parent_external_record_id == "bucket/double"
+        assert record.parent_external_record_id == "bucket/double/"
         assert record.record_name == "slash.txt"

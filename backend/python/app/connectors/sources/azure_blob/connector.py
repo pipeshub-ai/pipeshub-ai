@@ -48,6 +48,7 @@ from app.connectors.core.registry.auth_builder import AuthBuilder, AuthType
 from app.connectors.core.registry.folder_scope import (
     FolderScope,
     clean_up_scope,
+    folder_record_name,
     listed_record_ids,
     path_in_container,
     recorded_record_ids,
@@ -164,9 +165,12 @@ def get_parent_path_from_blob_name(blob_name: str) -> str | None:
     """
     if not blob_name:
         return None
-    # A key may hold an empty segment ("a//b"), which is no folder; listed_record_ids skips it too.
-    parts = [p for p in blob_name.split("/") if p]
-    return "/".join(parts[:-1]) or None
+    # Remove leading slash and trailing slash (if present)
+    normalized_name = blob_name.lstrip("/").rstrip("/")
+    if not normalized_name or "/" not in normalized_name:
+        return None
+    parent_path = "/".join(normalized_name.split("/")[:-1])
+    return parent_path if parent_path else None
 
 
 def get_folder_path_segments_from_blob_name(blob_name: str) -> list[str]:
@@ -180,9 +184,13 @@ def get_folder_path_segments_from_blob_name(blob_name: str) -> list[str]:
         'a/b/c/file.txt' -> ['a', 'a/b', 'a/b/c']
         'file.txt'       -> []
     """
-    # A key may hold an empty segment ("a//b"), which is no folder; listed_record_ids skips it too.
-    parts = [p for p in blob_name.split("/") if p]
-    # The last part is the file (or folder blob); segments are the folder path prefix
+    if not blob_name:
+        return []
+    normalized = blob_name.lstrip("/").rstrip("/")
+    if not normalized or "/" not in normalized:
+        return []
+    parts = normalized.split("/")
+    # Last part is the file (or folder blob); segments are the folder path prefix
     return ["/".join(parts[:i]) for i in range(1, len(parts))]
 
 
@@ -1278,7 +1286,7 @@ class AzureBlobConnector(BaseConnector):
                     if self._is_folder_blob(blob_dict):
                         # A folder marker ('a/b/') or an ADLS Gen2 directory ('a/b') is the same
                         # folder record that the paths of its files imply (container/a/b).
-                        folder = "/".join(p for p in blob_name.split("/") if p)
+                        folder = blob_name.strip("/")
                         if folder and scope.includes_folder(f"{folder}/"):
                             listed |= listed_record_ids(container_name, folder)
                             judged = True
@@ -1470,7 +1478,7 @@ class AzureBlobConnector(BaseConnector):
                 f"{container_name}/{path_segments[i - 1]}" if i > 0 else None
             )
             parent_record_type = RecordType.FILE if parent_external_id else None
-            record_name = segment.split("/")[-1] if segment else segment
+            record_name = folder_record_name(segment)
             web_url = self._generate_web_url(container_name, segment + "/")
             stored = recorded is not None and external_id in recorded
             folder_record = FileRecord(

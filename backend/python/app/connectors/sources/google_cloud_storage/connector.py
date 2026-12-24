@@ -12,6 +12,7 @@ import re
 import uuid
 from collections.abc import Collection, Mapping
 from datetime import datetime, timezone
+from itertools import accumulate
 from logging import Logger
 from typing import Any
 from urllib.parse import unquote
@@ -51,6 +52,7 @@ from app.connectors.core.registry.auth_builder import (
 from app.connectors.core.registry.folder_scope import (
     FolderScope,
     clean_up_scope,
+    folder_record_name,
     listed_record_ids,
     path_in_container,
     recorded_record_ids,
@@ -237,9 +239,12 @@ def get_parent_path_from_key(key: str) -> str | None:
     """
     if not key:
         return None
-    # A key may hold an empty segment ("a//b"), which is no folder; listed_record_ids skips it too.
-    parts = [p for p in key.split("/") if p]
-    return "/".join(parts[:-1]) or None
+    # Remove leading slash and trailing slash (if present)
+    normalized_key = key.lstrip("/").rstrip("/")
+    if not normalized_key or "/" not in normalized_key:
+        return None
+    parent_path = "/".join(normalized_key.split("/")[:-1])
+    return parent_path if parent_path else None
 
 
 def get_folder_path_segments_from_key(key: str) -> list[str]:
@@ -253,10 +258,18 @@ def get_folder_path_segments_from_key(key: str) -> list[str]:
         'a/b/c/file.txt' -> ['a', 'a/b', 'a/b/c']
         'file.txt'       -> []
     """
-    # A key may hold an empty segment ("a//b"), which is no folder; listed_record_ids skips it too.
-    parts = [p for p in key.split("/") if p]
-    # The last part is the file (or folder key); segments are the folder path prefix
-    return ["/".join(parts[:i]) for i in range(1, len(parts))]
+    if not key:
+        return []
+
+    normalized = key.lstrip("/").rstrip("/")
+    if not normalized or "/" not in normalized:
+        return []
+
+    parts = normalized.split("/")
+    # The last part is the file (or folder key), so we only want to accumulate the directory parts.
+    if len(parts) <= 1:
+        return []
+    return list(accumulate(parts[:-1], lambda acc, part: f"{acc}/{part}"))
 
 
 def get_mimetype_for_gcs(key: str, *, is_folder: bool = False) -> str:
@@ -1306,7 +1319,7 @@ class GCSConnector(BaseConnector):
                 f"{bucket_name}/{path_segments[i - 1]}" if i > 0 else None
             )
             parent_record_type = RecordType.FILE if parent_external_id else None
-            record_name = segment.split("/")[-1] if segment else segment
+            record_name = folder_record_name(segment)
             web_url = self._generate_web_url(bucket_name, segment + "/")
 
             folder_record = FileRecord(

@@ -799,14 +799,25 @@ async def remove_records_outside_scope(
     )
 
 
+# The name of a folder for an empty key segment ("a//b" holds a folder "a/" inside "a"),
+# as the S3 console shows it; a record name may not be empty.
+EMPTY_SEGMENT_FOLDER_NAME = "/"
+
+
+def folder_record_name(folder_path: str) -> str:
+    """The record name of the folder at ``folder_path`` ("a/b" -> "b", "a/" -> "/")."""
+    return folder_path.split("/")[-1] or EMPTY_SEGMENT_FOLDER_NAME
+
+
 def listed_record_ids(container_name: str, path: str) -> set[str]:
     """The record ids a listed object keeps: its own and those of the folders above it.
 
     Folders are implicit in object keys, so ``a/b/c.txt`` keeps ``a`` and ``a/b``;
-    a folder object ``a/b/`` keeps both ``a/b/`` and ``a/b``.
+    a folder object ``a/b/`` keeps both ``a/b/`` and ``a/b``. An empty segment is a
+    folder of its own, as the connectors store it: ``a//b`` keeps ``a`` and ``a/``.
     """
     key = path.lstrip("/")
-    parts = [p for p in key.rstrip("/").split("/") if p]
+    parts = key.rstrip("/").split("/") if key.rstrip("/") else []
     ids = {f"{container_name}/{'/'.join(parts[:i])}" for i in range(1, len(parts) + 1)}
     if key:
         ids.add(f"{container_name}/{key}")
