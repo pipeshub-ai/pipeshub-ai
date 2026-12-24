@@ -12,6 +12,7 @@ import {
 } from '@/lib/store/feature-flags-store';
 import { LoadState } from '../../ai-accounts/components/load-state';
 import { SettingsSection } from '../../components/settings-section';
+import { SettingsPageContainer } from '../../components/settings-page-container';
 import type { MemoryFilter } from '../api';
 import { useMemoriesStore } from '../store';
 import { MemoryRow } from './memory-row';
@@ -42,7 +43,7 @@ export function MyMemories() {
 
   return (
     <Box style={{ height: '100%', overflowY: 'auto' }}>
-      <Box style={{ padding: '64px var(--workspace-gutter, 100px)', paddingBottom: 80, maxWidth: 1100 }}>
+      <SettingsPageContainer>
         <Box style={{ marginBottom: 'var(--space-6)' }}>
           <Flex align="center" gap="2">
             <Heading as="h1" size="5" weight="medium" style={{ color: 'var(--slate-12)' }}>
@@ -103,7 +104,7 @@ export function MyMemories() {
             }
           </LoadState>
         </SettingsSection>
-      </Box>
+      </SettingsPageContainer>
     </Box>
   );
 }

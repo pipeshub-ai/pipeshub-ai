@@ -5,9 +5,9 @@ the deck asks for, and the service's event loop must keep turning for everyone e
 lxml, Pillow) happen inside :func:`presentation_to_blocks`, so unpickling the function in a worker costs little.
 
 This is python-pptx, not Docling. Docling's PowerPoint backend is a python-pptx walk too, but importing it loads torch
-(10 to 20 s on a cold worker, about 1 GB resident), and on the same deck it drops SmartArt text that this reader keeps.
-Indexing borrows this reader's rows for scatter and bubble charts (``pptx_parser.powerpoint_format``). The drift test
-(``test_chat_presentation_fidelity.py``) pins that this reader keeps every piece of text the indexing path keeps.
+(10 to 20 s on a cold worker, about 1 GB resident). Indexing adds chart data and SmartArt text to Docling's reading
+with ``chart_smartart``, which loads Docling too; this reader keeps its own. The drift test (``test_chat_presentation_fidelity.py``) pins that this reader keeps every piece of
+text the indexing path keeps.
 
 Every refusal is a :class:`PresentationRefused` with a reason the route turns into a message. Nothing here names the
 file or logs its content.
@@ -479,7 +479,7 @@ def _chart(builder: _Builder, slide: int, chart: Any) -> None:  # noqa: ANN401
         builder.text(slide, f"[chart on slide {slide}]")
         return
     if any(isinstance(s, XySeries) for s in series):
-        builder.table(slide, xy_chart_rows(series))
+        _xy_chart(builder, slide, series)
         return
     names = [str(s.name or f"Series {i + 1}") for i, s in enumerate(series)]
     values = [_cached_points(s, "c:val") for s in series]
@@ -495,9 +495,9 @@ def _chart(builder: _Builder, slide: int, chart: Any) -> None:  # noqa: ANN401
     builder.table(slide, rows)
 
 
-def xy_chart_rows(series: list[Any]) -> list[list[str]]:
-    """A header, then one row per point: its series, X and Y, and a bubble's size. X values are not categories, so
-    python-pptx has no reader for them: they come from the series' cached points."""
+def _xy_chart(builder: _Builder, slide: int, series: list[Any]) -> None:
+    """One row per point: its series, X and Y, and a bubble's size. X values are not categories, so python-pptx has
+    no reader for them: they come from the series' cached points."""
     from pptx.chart.series import BubbleSeries
 
     sized = any(isinstance(s, BubbleSeries) for s in series)
@@ -510,7 +510,7 @@ def xy_chart_rows(series: list[Any]) -> list[list[str]]:
             [name, xs.get(index, ""), ys.get(index, ""), *([sizes.get(index, "")] if sized else [])]
             for index in range(_point_count(each, "c:yVal", ys))
         )
-    return rows
+    builder.table(slide, rows)
 
 
 def _cached_points(series: Any, tag: str) -> dict[int, str]:  # noqa: ANN401 - a python-pptx series

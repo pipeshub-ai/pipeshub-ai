@@ -76,10 +76,12 @@ from app.connectors.core.sync.resume_claim import (
     uncorrected_pod_clock_start,
 )
 from app.connectors.core.sync.sync_coordinator import (
+    SYNC_RUN_POD,
     connector_processes,
     executor_identity,
     get_coordinator,
     process_identity,
+    run_left_by_this_pod,
     set_coordinator,
 )
 from app.connectors.core.sync.sync_dispatcher import (
@@ -90,12 +92,14 @@ from app.connectors.core.sync.sync_dispatcher import (
 )
 from app.connectors.core.sync.sync_runner import (
     STALE_SYNC_REPAIR_INTERVAL_SEC,
+    SYNC_STOP_REQUESTED_FOR,
     drain_queued_syncs,
     join_cleanup_tasks,
     observe_pod_heartbeat,
     repair_stale_sync,
     resumes_interrupted_full_sync,
-    sync_progress_is_stale,
+    run_looks_dead,
+    stop_was_requested,
 )
 from app.connectors.core.sync.task_manager import (
     code_edge_build_task_manager,
@@ -351,6 +355,15 @@ async def _reset_org_stale_sync_state(graph_provider: IGraphDBProvider, logger: 
             # otherwise this would reset a sync running elsewhere to IDLE, and the
             # start guard would then read IDLE and let a second one begin.
             if connector_processes(max_connector_workers()) > 1 or sync_executor_enabled():
+                # A run this pod's earlier process started died with it: repaired now, not after the stale window, while
+                # its document still shows that run (a sync that started since keeps it).
+                workers, executor = max_connector_workers(), sync_executor_enabled()
+                left_here = [doc for doc in stuck if doc.get("id") and run_left_by_this_pod(doc, workers=workers, sync_executor=executor)]
+                if left_here:
+                    now = coordination_now_ms()
+                    gone = [doc["id"] for doc in left_here if await repair_stale_sync(graph_provider, doc["id"], doc, now)]
+                    logger.warning("Startup sweep: marked failed the syncs this pod's previous process left running", extra={"repaired": len(gone)})
+                    stuck = [doc for doc in stuck if doc not in left_here]
                 # A running sync moves its heartbeat every minute; only one that has not for the whole stale window is
                 # repaired, and only while its document still shows that run (a sync that started since keeps it).
                 await _note_pod_heartbeats(graph_provider, stuck, coordination_now_ms())
@@ -358,7 +371,7 @@ async def _reset_org_stale_sync_state(graph_provider: IGraphDBProvider, logger: 
                 logger.warning(
                     "Startup sweep: sync leases are unavailable, so only syncs with no progress for the stale window "
                     "were repaired",
-                    extra={"repaired": len(repaired), "left_running": len(stuck_keys) - len(repaired)},
+                    extra={"repaired": len(repaired), "left_running": len(stuck) - len(repaired)},
                 )
                 return
         if coordinator is not None:
@@ -380,6 +393,7 @@ async def _reset_org_stale_sync_state(graph_provider: IGraphDBProvider, logger: 
                 return
 
         now = coordination_now_ms()
+        stopped_keys = {doc["id"] for doc in stuck if doc.get("id") and stop_was_requested(doc)}
         payloads = [
             {
                 "id": key,
@@ -394,7 +408,8 @@ async def _reset_org_stale_sync_state(graph_provider: IGraphDBProvider, logger: 
                 ConnectorStateKeys.LAST_SYNC_SUMMARY: None,
                 # Every interrupted run is owed a resume, an incremental one too: with several
                 # processes booting, a peer's resume marker must not hide it (see ``resume_claim``).
-                ConnectorStateKeys.PENDING_RESYNC: True,
+                # Not when a person asked to stop that very run (``stop_was_requested``).
+                **({ConnectorStateKeys.PENDING_RESYNC: True} if key not in stopped_keys else {}),
                 **({ConnectorStateKeys.PENDING_FULL_SYNC: True} if key in full_sync_keys else {}),
             }
             for key in stuck_keys
@@ -423,7 +438,10 @@ async def _reset_org_stale_sync_state(graph_provider: IGraphDBProvider, logger: 
 
 
 _RUNNING_STATUSES = [AppStatus.SYNCING.value, AppStatus.FULL_SYNCING.value]
-_STALE_CHECK_FIELDS = ["id", "status", "orgId", "updatedAtTimestamp", ConnectorStateKeys.LAST_SYNC_STARTED_AT, HB_CLOCK, HB_SEEN_VALUE, HB_SEEN_AT]
+_STALE_CHECK_FIELDS = [
+    "id", "status", "orgId", "updatedAtTimestamp", ConnectorStateKeys.LAST_SYNC_STARTED_AT, HB_CLOCK, HB_SEEN_VALUE, HB_SEEN_AT, SYNC_RUN_POD,
+    SYNC_STOP_REQUESTED_FOR,
+]
 
 
 async def _note_pod_heartbeats(graph_provider: IGraphDBProvider, docs: list[dict], now_ms: int) -> None:
@@ -434,14 +452,18 @@ async def _note_pod_heartbeats(graph_provider: IGraphDBProvider, docs: list[dict
                 await observe_pod_heartbeat(graph_provider, doc["id"], doc, now_ms)
 
 
+def _progress_stale(doc: dict, now_ms: int, logger: logging.Logger) -> bool:
+    return run_looks_dead(doc, now_ms, logger, workers=max_connector_workers(), sync_executor=sync_executor_enabled())
+
+
 async def _repair_stale(graph_provider: IGraphDBProvider, logger: logging.Logger, docs: list[dict], *, requeue: bool = False) -> list[str]:
-    """Repair each running status in ``docs`` whose heartbeat has not moved for the stale window, only while its document
-    still shows that run (a sync that started since keeps it). Returns the connector ids repaired. ``requeue``: see
-    ``repair_stale_sync``."""
+    """Repair each running status in ``docs`` whose heartbeat has not moved for the stale window (``_progress_stale``), only
+    while its document still shows that run (a sync that started since keeps it). Returns the connector ids repaired.
+    ``requeue``: see ``repair_stale_sync``."""
     now = coordination_now_ms()
     return [
         doc["id"] for doc in docs
-        if doc.get("id") and sync_progress_is_stale(doc, now, logger)
+        if doc.get("id") and _progress_stale(doc, now, logger)
         and await repair_stale_sync(graph_provider, doc["id"], doc, now, requeue=requeue)
     ]
 
@@ -456,7 +478,7 @@ async def _repair_org_stale_syncs(graph_provider: IGraphDBProvider, logger: logg
     ), org_id)
     now = coordination_now_ms()
     await _note_pod_heartbeats(graph_provider, docs, now)
-    docs = [doc for doc in docs if doc.get("id") and sync_progress_is_stale(doc, now, logger)]
+    docs = [doc for doc in docs if doc.get("id") and _progress_stale(doc, now, logger)]
     coordinator = get_coordinator()
     if docs and coordinator is not None and getattr(coordinator, "reports_liveness", True):
         # As the start-up sweep does: a run that still holds its lease is alive even with no heartbeat (one started by a
@@ -1251,6 +1273,8 @@ async def start_messaging_producer(app_container: ConnectorAppContainer) -> None
 _REQUIRED_CONSUMERS = frozenset({"entity", "sync"})
 _RETRY_FIRST_DELAY_SECONDS = 5.0
 _RETRY_MAX_DELAY_SECONDS = 300.0
+# Down this many attempts in a row (about five minutes) is an outage, not a blip: one ERROR, the rest WARNING.
+_RETRY_ALERT_AT_ATTEMPT = 6
 
 # What /health reports. Started consumers are read live through is_running();
 # components still retrying or that failed outright are recorded here.
@@ -1275,8 +1299,11 @@ async def _keep_trying(name: str, attempt, logger: logging.Logger, first_error: 
             raise
         except Exception as e:
             _component_status[name] = {"state": "retrying", "attempts": attempts, "error": str(e)}
-            logger.error(f"{name} failed to start (attempt {attempts}); retrying in "
-                         f"{min(delay * 2, _RETRY_MAX_DELAY_SECONDS):.0f}s: {error_text(e)}")
+            logger.log(
+                logging.ERROR if attempts == _RETRY_ALERT_AT_ATTEMPT else logging.WARNING,
+                f"{name} failed to start (attempt {attempts}); retrying in "
+                f"{min(delay * 2, _RETRY_MAX_DELAY_SECONDS):.0f}s: {error_text(e)}",
+            )
             delay = min(delay * 2, _RETRY_MAX_DELAY_SECONDS)
             continue
         _component_status.pop(name, None)
@@ -1399,7 +1426,8 @@ async def start_kafka_consumers(app_container: ConnectorAppContainer, graph_prov
         try:
             await start_code_graph_consumer()
         except Exception as e:
-            logger.error(f"Code graph consumer failed to start: {error_text(e)}", exc_info=True)
+            # Attempt 1 of the retry below, which writes the one ERROR if the outage lasts.
+            logger.warning(f"Code graph consumer failed to start: {error_text(e)}", exc_info=True)
             _start_retrying("code_graph", start_code_graph_consumer, logger, e)
 
         logger.info(f"All {len(consumers)} consumers started successfully")
@@ -1763,6 +1791,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     except Exception as e:
         logger.error(f"Nextcloud user-app edges migration failed: {error_text(e)}", exc_info=True)
 
+    # Earlier returns of a restored user's collections left the heir able to read them.
+    try:
+        from app.migrations.returned_kb_members_migration import (
+            run_returned_kb_members_migration,
+        )
+
+        await run_returned_kb_members_migration(graph_provider, app_container.config_service(), logger)
+    except Exception as e:
+        logger.error(f"Returned collection members migration failed: {e}", exc_info=True)
+
     # Before syncs resume: earlier syncs linked the creator of a Gmail/Drive Workspace or Dropbox team connector to the admin account its credentials act as.
     try:
         from app.migrations.workspace_admin_link_migration import (
@@ -1885,7 +1923,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         try:
             await start_reconciler()
         except Exception as e:
-            logger.error(f"Failed to start code edge build reconciler: {error_text(e)}", exc_info=True)
+            # Attempt 1 of the retry below, which writes the one ERROR if the outage lasts.
+            logger.warning(f"Failed to start code edge build reconciler: {error_text(e)}", exc_info=True)
             _start_retrying("code_edge_reconciler", start_reconciler, logger, e)
 
         # Last: a large install takes a while, and lookups fall back meanwhile.

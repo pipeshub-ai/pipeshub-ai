@@ -17,7 +17,11 @@ from app.config.constants.arangodb import AppStatus
 from app.connectors.core.base.connector.connector_service import (
     ConnectorSyncSkippedError,
 )
+from app.connectors.core.base.data_processor.data_source_entities_processor import (
+    DataSourceEntitiesProcessor,
+)
 from app.connectors.core.constants import ConnectorStateKeys as Keys
+from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.core.sync.sync_coordinator import SyncLease
 from app.connectors.core.sync.sync_runner import run_sync_task
 
@@ -97,6 +101,21 @@ async def test_a_full_sync_clears_the_full_sync_it_owed_in_its_start_write(
         assert Keys.PENDING_FULL_SYNC not in start
     assert not [c for c in gp.update_node.await_args_list if Keys.PENDING_FULL_SYNC in c.args[2]
                 and c.args[2][Keys.PENDING_FULL_SYNC] is False]
+
+
+async def test_a_full_sync_that_read_only_part_of_the_source_is_recorded_as_partial() -> None:
+    """Each time, not only while a retry is owed: a source that keeps failing must not turn into a good run."""
+    connector = _connector(_ok)
+    connector.data_entities_processor = DataSourceEntitiesProcessor(_LOG, MagicMock(), MagicMock())
+    connector.full_sync_coverage = lambda: FullSyncCoverage(complete=False)
+
+    outcomes = []
+    for _ in range(3):
+        gp = _graph_provider()
+        await run_sync_task(connector, "c1", gp, _LOG, start_status=AppStatus.FULL_SYNCING.value)
+        outcomes.append(_idle_write(gp)[Keys.LAST_SYNC_OUTCOME])
+
+    assert outcomes == ["partial"] * 3
 
 
 async def test_a_stopped_run_is_recorded_as_stopped() -> None:
@@ -224,3 +243,62 @@ async def test_a_connector_that_reports_no_items_leaves_the_stored_ones() -> Non
     await run_sync_task(_connector(_ok), "c1", gp, _LOG)
 
     assert Keys.ACTION_ITEMS not in _idle_write(gp)
+
+
+async def test_eta_in_sync_summary(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A connector that reads version times gets what is still owed in the summary the run stores; others are unchanged."""
+    import json
+
+    from app.connectors.core.sync import sync_runner
+
+    seen: list[str] = []
+
+    async def fake_run(connector: object, connector_id: str, graph_provider: object, **_: object) -> dict:
+        seen.append(connector_id)
+        return {"pending": 7, "readsLastHour": 2, "etaMs": 86_400_000}
+
+    monkeypatch.setattr(sync_runner, "run_version_times", fake_run)
+    gp = _graph_provider()
+
+    async def summarised() -> None:
+        connector.last_sync_summary = {"pagesSaved": 3}
+
+    connector = _connector(summarised)
+    await run_sync_task(connector, "c1", gp, _LOG)
+    assert seen == ["c1"]
+    assert json.loads(_idle_write(gp)[Keys.LAST_SYNC_SUMMARY]) == {
+        "pagesSaved": 3, "versionTimes": {"pending": 7, "readsLastHour": 2, "etaMs": 86_400_000},
+    }
+
+
+async def test_a_connector_without_version_reads_keeps_its_summary_as_it_was() -> None:
+    import json
+
+    gp = _graph_provider()
+
+    async def summarised() -> None:
+        connector.last_sync_summary = {"pagesSaved": 3}
+
+    connector = _connector(summarised)
+    await run_sync_task(connector, "c1", gp, _LOG)
+    assert json.loads(_idle_write(gp)[Keys.LAST_SYNC_SUMMARY]) == {"pagesSaved": 3}
+
+
+async def test_the_version_time_reads_stop_when_the_lease_is_lost(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The reads after a sync run under the sync's lease: once it is lost (another run owns the connector) the runner is
+    told to stop before its next read, so two runners never read for one connector at once."""
+    from app.connectors.core.sync import sync_runner
+
+    lease = SyncLease("c1", "tok", 1)
+    answers: list[bool] = []
+
+    async def fake_run(connector: object, connector_id: str, graph_provider: object, **kwargs: object) -> dict:
+        should_stop = kwargs["should_stop"]
+        answers.append(should_stop())
+        lease.lost.set()
+        answers.append(should_stop())
+        return {"pending": 1, "readsLastHour": 1, "etaMs": 3_600_000}
+
+    monkeypatch.setattr(sync_runner, "run_version_times", fake_run)
+    await run_sync_task(_connector(_ok), "c1", _graph_provider(), _LOG, lease=lease, coordinator=AsyncMock())
+    assert answers == [False, True]

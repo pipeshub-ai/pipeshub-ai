@@ -151,7 +151,8 @@ describe('General settings page: Data Collection', () => {
     expect(calls(METRICS_URL)).toBe(2);
     expect(addToast).toHaveBeenCalledTimes(1);
     expect(addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'workspace.general.toasts.loadError' }));
-    expect(saveBarHidden()).toBe(true);
+    expect(screen.queryByRole('button', { name: /save/i })).toBeNull();
+    expect(screen.getByRole('button', { name: 'action.tryAgain' })).toBeTruthy();
   });
 
   it('saving the name and the data-collection switch together keeps the new values and raises no load error', async () => {

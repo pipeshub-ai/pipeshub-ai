@@ -17,6 +17,7 @@ from app.api.middlewares.request_log import (
     install_request_logging,
     mark_request_failure,
 )
+from app.api.middlewares.turn_gate import TurnGate
 from app.api.middlewares.websocket_auth import AuthenticateWebSockets
 from app.api.routes.chatbot import warm_up_entity_vector_store
 from app.api.routes.code_graph import router as code_graph_router
@@ -32,6 +33,7 @@ from app.api.routes.knowledge_publications import (
 from app.api.routes.knowledge_search import router as knowledge_search_router
 from app.api.routes.openai_models import router as openai_models_router
 from app.api.routes.record_access import router as record_access_router
+from app.api.routes.record_rows import router as record_rows_router
 from app.api.routes.records import router as records_router
 from app.api.routes.skills import router as skills_router
 from app.api.routes.speech import router as speech_router
@@ -78,6 +80,7 @@ from app.utils.gc_startup import freeze_startup_heap
 from app.utils.llm_api_mode_store import get_llm_api_mode_store
 from app.utils.log_redaction import log_safe_validation_errors
 from app.utils.logger import install_log_redaction
+from app.utils.loop_lag_monitor import loop_lag_monitor_from_env
 from app.utils.process_hardening import mark_process_non_dumpable
 from app.utils.route_template import route_template
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -555,14 +558,25 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     from app.containers.connector import kh_warm_before_serving
 
     await kh_warm_before_serving(graph_provider, logger)
+    # Record rows' reads planned and cached, at start and after a store restart, so a first answer does not run past its
+    # deadline; start-up waits a bounded time for the first run.
+    from app.modules.record_rows.warm import start_rows_warmup
+
+    app.state.rows_warmup_task = await start_rows_warmup(graph_provider, app_container.config_service(), logger)
     # Each answer allocates and drops many short-lived objects; a gen-0 threshold
     # of 10,000 (default 700) makes young collections rarer while generations 1
     # and 2 keep their default ratios.
     gc.set_threshold(10_000, 10, 10)
+    # Every chat shares this loop: a step that holds it makes every other request's awaits (a sign-in read's 1.5 s budget) look slow.
+    loop_lag_monitor = loop_lag_monitor_from_env(logger, "query-main")
+    if loop_lag_monitor is not None:
+        loop_lag_monitor.start()
 
     yield
     # Shutdown
     logger.info("Shutting down application")
+    if loop_lag_monitor is not None:
+        loop_lag_monitor.stop()
 
     from app.harness.inline import InlineClaimer
 
@@ -590,7 +604,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     # Cancel background warmup tasks if still running.
     for _warmup_attr in (
-        "embedding_warmup_task", "knn_warmup_task", "sandbox_warmup_task",
+        "embedding_warmup_task", "knn_warmup_task", "sandbox_warmup_task", "rows_warmup_task",
         "lexical_reconcile_task", "entity_store_warmup_task", "skills_seed_task",
         "sandbox_alert_task", "orphan_view_sweep_task",
     ):
@@ -766,6 +780,7 @@ def _replaying(messages: list[dict], receive: Callable) -> Callable:
     return replay
 
 
+app.add_middleware(TurnGate)      # inside sign-in: only a caller who may ask waits for a turn
 app.add_middleware(AuthenticateRequests)
 app.add_middleware(AuthenticateWebSockets, authenticate=authMiddleware, is_open=_is_open)
 
@@ -823,6 +838,7 @@ app.include_router(search_router, prefix="/api/v1")
 app.include_router(knowledge_search_router, prefix="/api/v1")
 app.include_router(entity_tools_router, prefix="/api/v1")
 app.include_router(records_router, prefix="/api/v1")
+app.include_router(record_rows_router, prefix="/api/v1")
 app.include_router(chatbot_router, prefix="/api/v1")
 app.include_router(speech_router, prefix="/api/v1")
 app.include_router(agent_router, prefix="/api/v1/agent")

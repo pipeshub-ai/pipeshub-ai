@@ -43,12 +43,6 @@ DOCLING_GROUP_BLOCK_TYPE = "groups"
 DOCLING_PAGE_BLOCK_TYPE = "pages"
 DOCLING_REF_NODE= "$ref"
 
-# A chart's points are cached in the file whether or not anyone could read them off the picture: enough rows for a
-# year of daily values, and a ceiling for a document that is all charts. Each row is one block and one vector.
-MAX_CHART_ROWS = 500
-MAX_CHART_CELLS = 10_000
-MAX_CHART_ROWS_PER_DOCUMENT = 5_000
-
 _ITEM_TYPES = (
     DOCLING_TEXT_BLOCK_TYPE,
     DOCLING_GROUP_BLOCK_TYPE,
@@ -105,20 +99,6 @@ def collect_reachable_table_refs(doc_dict: dict[str, Any]) -> list[str]:
     return table_refs
 
 
-
-
-def _chart_grid(item: dict[str, Any]) -> list[list[str]]:
-    """The data Docling read from a native chart, header row first with every column named; empty for a plain picture."""
-    data = ((item.get("meta") or {}).get("tabular_chart") or {}).get("chart_data") or {}
-    grid = normalize_grid(data.get("grid") or [])
-    if len(grid) < 2:
-        return []
-    header, *rows = grid
-    if any(row[0] for row in rows):
-        corner = header[0] or "Category"
-    else:  # no labels: a value is named by its position, as the chat reader does
-        corner, rows = "Point", [[str(n), *row[1:]] for n, row in enumerate(rows, start=1)]
-    return [[corner, *(name or f"Series {n}" for n, name in enumerate(header[1:], start=1))], *rows]
 
 
 def _is_speaker_notes(item: dict[str, Any], doc_dict: dict[str, Any]) -> bool:
@@ -366,29 +346,7 @@ class DoclingDocToBlocksConverter():
                     for ref in refs
                 ]
 
-        chart_rows_left = MAX_CHART_ROWS_PER_DOCUMENT
-
-        async def _handle_chart(item: dict[str, Any], grid: list[list[str]], doc_dict: dict[str, Any], parent_index: int | None, ref_path: str, level: int, doc: DoclingDocument) -> Block | BlockGroup | None:
-            """A native chart's data as a table, the form a deck attached to a chat has it in. No model call: the
-            header is known, and the chart's title says what the table is."""
-            nonlocal chart_rows_left
-            total = len(grid) - 1
-            kept = min(total, MAX_CHART_ROWS, max(1, MAX_CHART_CELLS // len(grid[0])), chart_rows_left)
-            if not kept:
-                note = f"Chart series: {', '.join(grid[0][1:])[:1000]} ({total} rows not included)"
-                return await _handle_text_block({**item, "text": note}, doc_dict, parent_index, ref_path, level, doc)
-            chart_rows_left -= kept
-            grid = grid[:kept + 1]
-            enrichment = header_first_table_enrichment(grid)
-            enrichment.summary = "Chart data" if kept == total else f"Chart data, the first {kept} of {total} rows"
-            table_enrichments[ref_path] = enrichment
-            data = {"grid": grid, "table_cells": grid, "num_rows": len(grid), "num_cols": len(grid[0])}
-            return await _handle_table_block({**item, "data": data}, doc_dict, parent_index, ref_path, level, doc)
-
-        async def _handle_image_block(item: dict[str, Any], doc_dict: dict[str, Any], parent_index: int | None, ref_path: str,level: int,doc: DoclingDocument) -> Block | BlockGroup | None:
-            chart_grid = _chart_grid(item)
-            if chart_grid and not item.get("image"):
-                return await _handle_chart(item, chart_grid, doc_dict, parent_index, ref_path, level, doc)
+        async def _handle_image_block(item: dict[str, Any], doc_dict: dict[str, Any], parent_index: int | None, ref_path: str,level: int,doc: DoclingDocument) -> Block:
             _captions = item.get("captions", [])
             _captions = _resolve_ref_list(_captions)
             _footnotes = item.get("footnotes", [])

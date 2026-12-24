@@ -17,6 +17,7 @@ from app.config.constants.arangodb import (
     AccessRule,
     CollectionNames,
     Connectors,
+    ProgressStatus,
 )
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.sync_point.sync_point import (
@@ -591,6 +592,8 @@ class ConfluenceDataCenterPermissionsMixin:
                         webpage_record = self._transform_to_webpage_record(item_data, record_type, api_base_url=api_base_url)
                         if not webpage_record:
                             continue
+                        if existing_record.indexing_status == ProgressStatus.AUTO_INDEX_OFF.value:
+                            webpage_record.indexing_status = existing_record.indexing_status  # an access change does not ask for indexing
 
                         # Fetch current permissions. None means unreadable — skip.
                         permissions = await self._fetch_page_permissions(item_id)
@@ -620,7 +623,7 @@ class ConfluenceDataCenterPermissionsMixin:
                 # Update batch in database
                 if records_with_permissions:
                     await self.data_entities_processor.on_new_records(records_with_permissions)
-                    self.logger.info(f"Updated permissions for {len(records_with_permissions)} content items")
+                    self.logger.debug(f"Updated permissions for {len(records_with_permissions)} content items")
 
             except Exception as batch_error:
                 self.logger.error(f"Failed to process titles batch: {error_text(batch_error)}")
@@ -688,7 +691,7 @@ class ConfluenceDataCenterPermissionsMixin:
 
                 if not response or response.status != HttpStatusCode.SUCCESS.value:
                     if response and response.status == HttpStatusCode.NOT_FOUND.value:
-                        self.logger.info(f"Content {content_id} not found (likely deleted), skipping permission sync")
+                        self.logger.debug(f"Content {content_id} not found (likely deleted), skipping permission sync")
                         continue
                     self.logger.warning(
                         f"Failed to fetch content {content_id}: "
@@ -720,6 +723,8 @@ class ConfluenceDataCenterPermissionsMixin:
                 webpage_record = self._transform_to_webpage_record(item_data, record_type)
                 if not webpage_record:
                     continue
+                if existing_record.indexing_status == ProgressStatus.AUTO_INDEX_OFF.value:
+                    webpage_record.indexing_status = existing_record.indexing_status  # an access change does not ask for indexing
 
                 # Fetch current permissions. None means unreadable — skip.
                 permissions = await self._fetch_page_permissions(content_id)
@@ -1233,7 +1238,7 @@ class ConfluenceDataCenterPermissionsMixin:
 
             # Save to database (empty members list)
             await self.data_entities_processor.on_new_user_groups([(pseudo_group, [])])
-            self.logger.info("Created a pseudo-group for a user without email")
+            self.logger.debug("Created a pseudo-group for a user without email")
 
             return pseudo_group
 

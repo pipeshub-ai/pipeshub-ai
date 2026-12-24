@@ -240,6 +240,7 @@ function PlusMenuRow({
       gap="3"
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
+      className="focus-ring-inset"
       role={onClick ? 'menuitem' : undefined}
       tabIndex={onClick && !disabled ? 0 : undefined}
       aria-disabled={disabled || undefined}
@@ -260,7 +261,6 @@ function PlusMenuRow({
         padding: '0 var(--space-2)',
         borderRadius: 'var(--radius-1)',
         backgroundColor: hovered && !disabled ? 'var(--olive-3)' : undefined,
-        outline: 'none',
         cursor: disabled ? 'not-allowed' : onClick ? 'pointer' : 'default',
         opacity: disabled ? 0.5 : 1,
       }}

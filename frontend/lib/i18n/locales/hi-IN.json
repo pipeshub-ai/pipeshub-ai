@@ -327,7 +327,7 @@
       "accessKeyPlaceholder": "एक्सेस की दर्ज करें",
       "secretKeyLabel": "गुप्त की (वैकल्पिक)",
       "secretKeyPlaceholder": "गुप्त की दर्ज करें",
-      "credentialsHint": "EC2/ECS इंस्टेंस IAM रोल से प्रमाणीकरण के लिए दोनों की खाली छोड़ें।",
+      "credentialsHint": "PipesHub जिस पॉड या इंस्टेंस (EKS, ECS या EC2) पर चलता है, उसका IAM रोल इस्तेमाल करने के लिए दोनों की खाली छोड़ें।",
       "credentialsPartialError": "एक्सेस की और गुप्त की दोनों दर्ज करें, या इंस्टेंस IAM रोल उपयोग करने के लिए दोनों खाली छोड़ें।",
       "bucketLabel": "Bucket*",
       "bucketPlaceholder": "Bucket दर्ज करें",
@@ -344,7 +344,17 @@
       "baseUrlLabel": "बेस URL (वैकल्पिक)",
       "baseUrlPlaceholder": "जैसे: http://localhost:3000/files",
       "saveSuccessFallback": "स्टोरेज कॉन्फ़िगरेशन सहेजा गया।",
-      "saveErrorFallback": "स्टोरेज कॉन्फ़िगरेशन सहेजा नहीं जा सका।"
+      "saveErrorFallback": "स्टोरेज कॉन्फ़िगरेशन सहेजा नहीं जा सका।",
+      "providerAzure": "Azure Blob Storage",
+      "storedSecretPlaceholder": "सहेजा गया। रखने के लिए खाली छोड़ें",
+      "credentialsLabel": "क्रेडेंशियल",
+      "credentialsKeepStored": "सहेजी गई एक्सेस की जोड़ी रखें",
+      "credentialsEnterNew": "नई एक्सेस की जोड़ी दर्ज करें",
+      "credentialsUseIamRole": "PipesHub जिस पॉड या इंस्टेंस (EKS, ECS या EC2) पर चलता है, उसका IAM रोल इस्तेमाल करें",
+      "credentialsNewPairPartialError": "एक्सेस की ID और सीक्रेट एक्सेस की दोनों दर्ज करें, या ऊपर IAM रोल चुनें।",
+      "credentialsKeptOnlyForSameBucket": "सहेजी गई की जोड़ी केवल उसी बकेट और क्षेत्र के लिए रखी जाती है जिनके साथ वह सहेजी गई थी। की फिर से दर्ज करें, या IAM रोल चुनें।",
+      "regionPlaceholder": "जैसे us-east-1",
+      "reloadFailed": "सहेजने के बाद सहेजी गई सेटिंग्स पढ़ी नहीं जा सकीं। फिर से सहेजने से पहले पेज फिर से लोड करें।"
     },
     "stepSmtp": {
       "stepName": "SMTP",
@@ -453,7 +463,8 @@
       "shared": "साझा"
     },
     "share": {
-      "title": "आर्टिफैक्ट साझा करें"
+      "title": "आर्टिफैक्ट साझा करें",
+      "sharedHint": "वे इसे तभी खोल सकते हैं जब हम पुष्टि कर सकें कि उनके पास उन सभी स्रोतों की पहुँच है जिनसे यह बनाया गया है।"
     },
     "emptyShared": "अभी तक आपके साथ कुछ साझा नहीं किया गया",
     "emptySharedHint": "आपके साथी जो आर्टिफैक्ट आपके साथ साझा करेंगे, वे यहाँ दिखाई देंगे।",
@@ -552,7 +563,7 @@
     "authors": "लेखक",
     "authorYou": "{{name}} (आप)",
     "authorUnlisted": "इस सूची से बाहर का व्यक्ति",
-    "authorsMinChars": "लोगों को खोजने के लिए कम से कम 2 अक्षर लिखें।",
+    "authorsMinChars": "लोगों को खोजने के लिए कम से कम 3 अक्षर लिखें।",
     "authorsNone": "कोई लेखक नहीं मिला। नाम का और हिस्सा लिखें।",
     "authorsError": "लोग लोड नहीं हो सके। फिर से कोशिश करें।",
     "authorsLimit": "आप अधिकतम {{max}} लेखकों के अनुसार फ़िल्टर कर सकते हैं। केवल पहले {{max}} का उपयोग होता है।",
@@ -644,10 +655,13 @@
     "bulkDeleteBody": "इसे पूर्ववत नहीं किया जा सकता। सभी चुने गए आइटम स्थायी रूप से हटा दिए जाएंगे।",
     "bulkDeleteConfirm_one": "{{count}} आइटम हटाएं",
     "bulkDeleteConfirm_other": "{{count}} आइटम हटाएं",
-    "replaceFileSupports": "समर्थित: केवल {{fileType}}",
+    "replaceFileLimits": "केवल .{{extension}} फ़ाइलें, {{maxMb}} MB तक",
+    "currentFile": "वर्तमान फ़ाइल",
+    "newFile": "नई फ़ाइल",
     "folderDetails": "फ़ोल्डर का विवरण"
   },
   "table": {
+    "clearSelection": "चयन हटाएँ",
     "fileName": "फ़ाइल नाम",
     "resizeColumn": "{{column}} कॉलम का आकार बदलें",
     "name": "नाम",
@@ -736,7 +750,6 @@
     "language": "भाषा",
     "english": "अंग्रेज़ी",
     "german": "जर्मन",
-    "rotateLandscape": "सर्वोत्तम अनुभव के लिए अपना डिवाइस घुमाएँ",
     "errorOccurred": "एक त्रुटि हुई। कृपया पुनः प्रयास करें।",
     "beta": {
       "label": "बीटा",
@@ -785,7 +798,8 @@
     "discard": "छोड़ें",
     "showDetails": "विवरण देखें",
     "clearAll": "सब हटाएँ",
-    "discardChanges": "बदलाव छोड़ें"
+    "discardChanges": "बदलाव छोड़ें",
+    "loadFailed": "यह लोड नहीं हो सका"
   },
   "units": {
     "bytes": "बाइट",
@@ -1045,7 +1059,8 @@
     "askAboutPaste": "चिपकाई गई सामग्री के बारे में पूछें...",
     "hints": {
       "sources": "किसी संग्रह या ऐप में खोजने के लिए @ लिखें",
-      "commands": "कमांड देखने के लिए / लिखें"
+      "commands": "कमांड देखने के लिए / लिखें",
+      "sourcesAndCommands": "किसी संग्रह या ऐप में खोजने के लिए @ लिखें, या कमांड देखने के लिए /"
     },
     "sendMessage": "संदेश भेजें",
     "quick": "त्वरित",
@@ -1216,6 +1231,7 @@
     "agentNameLoading": "लोड हो रहा है…",
     "sharedAgentChat": "साझा किया गया एजेंट चैट",
     "sharedAgentChatNotice": "जिन लोगों के साथ आप यह चैट साझा करते हैं, वे इसे पढ़ सकते हैं, लेकिन जब तक आप एजेंट भी उनके साथ साझा नहीं करते, वे एजेंट नहीं खोल सकते।",
+    "sharedChatNotice": "लोगों को कोई उत्तर तभी दिखता है, जब वे उसमें इस्तेमाल हुए सभी स्रोत खोल सकते हैं।",
     "moreAgents": "और एजेंट",
     "agentHeaderMenuAria": "एजेंट विकल्प",
     "agentMenuNewChat": "नया चैट",
@@ -1446,7 +1462,7 @@
     "deleteAgent": "एजेंट हटाएं",
     "deleteAgentConfirm": "इस एजेंट को हटाएं?",
     "deleteAgentDescription": "नाम वाला एजेंट",
-    "deleteAgentWarning": "Pipeshub से स्थायी रूप से हटा दिया जाएगा। इसका उपयोग करने वाली चैट अपेक्षित रूप से काम नहीं कर सकतीं।",
+    "deleteAgentWarning": "PipesHub से स्थायी रूप से हटा दिया जाएगा। इसके साथ की सभी चैट भी हटा दी जाएँगी, दूसरे लोगों की चैट भी।",
     "deleteChat": "हटाएं",
     "pin": "पिन करें",
     "unpin": "अनपिन करें",
@@ -1521,6 +1537,7 @@
         "noDescription": "कोई विवरण नहीं",
         "filesTitle": "फ़ाइलें",
         "filesSubtitle": "यहाँ की फ़ाइलें केवल इस प्रोजेक्ट के भीतर खोजी जाती हैं।",
+        "filesTeamEditorOnly": "आप एक टीम के ज़रिए संपादक हैं, इसलिए आप फ़ाइलें केवल देख सकते हैं। फ़ाइलें जोड़ने या हटाने के लिए, प्रोजेक्ट के मालिक से कहें कि वे आपको सीधे संपादक के रूप में जोड़ें।",
         "uploadFiles": "फ़ाइलें अपलोड करें",
         "uploading": "अपलोड हो रहा है…",
         "noFiles": "अभी तक कोई फ़ाइल नहीं",
@@ -2328,7 +2345,7 @@
       "people_other": "{{count}} लोग",
       "setCount_one": "{{count}} लगा",
       "setCount_other": "{{count}} लगे",
-      "peopleMinChars": "लोगों को खोजने के लिए कम से कम 2 अक्षर लिखें।",
+      "peopleMinChars": "लोगों को खोजने के लिए कम से कम 3 अक्षर लिखें।",
       "peopleNone": "कोई व्यक्ति नहीं मिला। नाम का और हिस्सा लिखें।",
       "peopleTypeMore": "कोई व्यक्ति नहीं मिला। नाम का हिस्सा खोजने के लिए कम से कम 3 अक्षर लिखें।",
       "peopleError": "लोग लोड नहीं हो सके।",
@@ -2379,7 +2396,8 @@
       "remove": "{{name}} से चुने गए टूल हटाएँ",
       "unknown": "टूल"
     },
-    "copyFailed": "कॉपी नहीं हो सका। टेक्स्ट चुनें और उसे खुद कॉपी करें।"
+    "copyFailed": "कॉपी नहीं हो सका। टेक्स्ट चुनें और उसे खुद कॉपी करें।",
+    "shareChat": "चैट साझा करें"
   },
   "workspaceMenu": {
     "appearance": "अपियरेंस",
@@ -2446,14 +2464,14 @@
         "reactivate": "फिर से सक्रिय करें",
         "deactivateTitle": "{{name}} को निष्क्रिय करें?",
         "deactivateStopsWork": "वे साइन इन नहीं कर पाएंगे, और कोई एजेंट उनके लिए जो भी काम कर रहा है वह अभी रुक जाएगा।",
-        "deactivatePausesSchedules": "उनके शेड्यूल और ट्रिगर रोक दिए जाते हैं।",
+        "deactivatePausesSchedules": "उनके शेड्यूल और ट्रिगर रोक दिए जाते हैं, और उनके व्यक्तिगत कनेक्टर बंद कर दिए जाते हैं।",
         "deactivateRevokesTokens": "उनके एक्सेस टोकन रद्द कर दिए जाते हैं। उनकी चैट और फ़ाइलें रखी जाती हैं।",
         "deactivateButton": "निष्क्रिय करें",
         "deactivateSuccess": "उपयोगकर्ता निष्क्रिय किया गया",
         "deactivateSuccessDescription": "{{name}} अब साइन इन नहीं कर सकते, और उनका काम रोक दिया गया",
         "deactivateError": "उपयोगकर्ता को निष्क्रिय नहीं किया जा सका",
         "reactivateTitle": "{{name}} को फिर से सक्रिय करें?",
-        "reactivateNothingRestarts": "वे फिर से साइन इन कर सकेंगे। जो रोका गया था वह फिर से शुरू नहीं होगा: उनके शेड्यूल तब तक रुके रहेंगे जब तक वे उन्हें फिर से शुरू न करें।",
+        "reactivateNothingRestarts": "वे फिर से साइन इन कर सकेंगे। जो रोका गया था वह फिर से शुरू नहीं होगा: उनके शेड्यूल और व्यक्तिगत कनेक्टर तब तक रुके रहेंगे जब तक वे उन्हें फिर से शुरू न करें।",
         "reactivateNewTokens": "उन्हें नए एक्सेस टोकन बनाने होंगे।",
         "reactivateButton": "फिर से सक्रिय करें",
         "reactivateSuccess": "उपयोगकर्ता फिर से सक्रिय किया गया",
@@ -2494,13 +2512,12 @@
         "name": "नाम",
         "email": "ईमेल",
         "role": "भूमिका",
-        "companyDesignation": "कंपनी पदनाम",
         "groupsCount": "समूहों की संख्या",
-        "teamsCount": "टीमों की संख्या",
         "status": "स्थिति",
         "lastActive": "अंतिम सक्रियता",
         "dateJoined": "शामिल होने की तिथि",
-        "invitedBy": "द्वारा आमंत्रित"
+        "notFound": "यह व्यक्ति नहीं मिला",
+        "notFoundDescription": "हो सकता है उन्हें हटा दिया गया हो। किसी और को खोजने के लिए सूची में खोजें।"
       },
       "roles": {
         "admin": "प्रशासक",
@@ -2590,7 +2607,13 @@
         "cancelPartialError_one": "{{count}} आमंत्रण रद्द नहीं किया जा सका",
         "cancelPartialError_other": "{{count}} आमंत्रण रद्द नहीं किए जा सके",
         "andMore_one": "और {{count}} अन्य",
-        "andMore_other": "और {{count}} अन्य"
+        "andMore_other": "और {{count}} अन्य",
+        "removeConfirmTitle_one": "{{count}} उपयोगकर्ता को हटाएं?",
+        "removeConfirmTitle_other": "{{count}} उपयोगकर्ताओं को हटाएं?",
+        "removeConfirmErases": "चुने गए लोगों की निजी चैट, अपलोड की गई फ़ाइलें, वर्कस्पेस, कोड सैंडबॉक्स और इंजन साइन-इन मिटा दिए जाते हैं। इसे वापस नहीं किया जा सकता।",
+        "cancelConfirmTitle_one": "{{count}} आमंत्रण रद्द करें?",
+        "cancelConfirmTitle_other": "{{count}} आमंत्रण रद्द करें?",
+        "cancelConfirmMessage": "चुने गए लोग मिले हुए आमंत्रण से अब शामिल नहीं हो सकेंगे।"
       },
       "inviteDisabledSmtp": "SMTP कॉन्फ़िगर नहीं है। उपयोगकर्ताओं को आमंत्रित करने से पहले ईमेल सेटिंग्स सेट करें।",
       "bulkLabel": "उपयोगकर्ता"
@@ -3044,12 +3067,15 @@
         "deleteTypedConfirmBodyLine1": "क्या आप वाकई {{name}} को हटाना चाहते हैं? इस क्रिया को पूर्ववत नहीं किया जा सकता।",
         "deleteTypedConfirmBodyLine2": "इस अनुप्रयोग से जुड़ा सारा डेटा स्थायी रूप से हटा दिया जाएगा।",
         "deleteTypedConfirmBodyLine3": "इसमें क्लाइंट क्रेडेंशियल, टोकन और कोई भी प्राधिकरण रिकॉर्ड शामिल हैं।",
+        "regenerateTypedConfirmBodyLine1": "क्या आप वाकई {{name}} के लिए नया क्लाइंट सीक्रेट बनाना चाहते हैं? इस क्रिया को पूर्ववत नहीं किया जा सकता।",
+        "regenerateTypedConfirmBodyLine2": "मौजूदा सीक्रेट और इस अनुप्रयोग के लिए जारी सभी एक्सेस और रिफ्रेश टोकन तुरंत काम करना बंद कर देंगे। अपने अनुप्रयोग में नया सीक्रेट अपडेट करें। उपयोगकर्ताओं को इसे फिर से अधिकृत करना पड़ सकता है।",
+        "regenerateConfirmAction": "नया सीक्रेट बनाएँ",
         "revokeTypedConfirmTitle": "सभी टोकन रद्द करें",
         "revokeTypedConfirmBodyLine1": "क्या आप वाकई {{name}} के लिए सभी टोकन रद्द करना चाहते हैं? इस क्रिया को पूर्ववत नहीं किया जा सकता।",
         "revokeTypedConfirmBodyLine2": "इस अनुप्रयोग के लिए जारी सभी एक्सेस और रिफ्रेश टोकन तुरंत अमान्य हो जाएँगे। उपयोगकर्ताओं को नए टोकन पाने के लिए फिर से अधिकृत होना होगा।",
         "suspendTypedConfirmTitle": "अनुप्रयोग निलंबित करें",
         "suspendTypedConfirmBodyLine1": "क्या आप वाकई {{name}} को निलंबित करना चाहते हैं? जब तक आप अनुप्रयोग को फिर सक्रिय नहीं करते, नए टोकन और उपयोग अवरुद्ध हो सकते हैं।",
-        "suspendTypedConfirmBodyLine2": "मौजूदा टोकन समाप्त या रद्द होने तक काम कर सकते हैं।",
+        "suspendTypedConfirmBodyLine2": "मौजूदा टोकन तुरंत काम करना बंद कर देते हैं। दोबारा सक्रिय करने के बाद लोगों को फिर से साइन इन करना होगा।",
         "suspendTypedConfirmAction": "अनुप्रयोग निलंबित करें",
         "suspendTypedConfirmSuspending": "निलंबित किया जा रहा है...",
         "suspendSuccessTitle": "अनुप्रयोग निलंबित",
@@ -3679,7 +3705,8 @@
         "memories": "मेमोरी",
         "aiSettings": "AI सेटिंग्स",
         "agentActivity": "एजेंट गतिविधि",
-        "license": "लाइसेंस"
+        "license": "लाइसेंस",
+        "storage": "स्टोरेज"
       }
     },
     "actions": {
@@ -3888,7 +3915,7 @@
     "general": {
       "subtitle": "आपकी कंपनी की सामान्य जानकारी",
       "companyProfile": "कंपनी प्रोफ़ाइल",
-      "logoLabel": "Logo",
+      "logoLabel": "लोगो",
       "logoDescription": "सुझाया गया आकार 256px × 256px है",
       "registeredName": "पंजीकृत नाम",
       "registeredNameDescription": "कंपनी का कानूनी नाम",
@@ -3903,20 +3930,20 @@
       "streetAddress": "सड़क का पता",
       "streetAddressDescription": "कंपनी के स्थान का पता",
       "streetAddressPlaceholder": "सड़क का पता",
-      "country": "Country",
-      "countryDescription": "Company's country",
+      "country": "देश",
+      "countryDescription": "कंपनी का देश",
       "countryPlaceholder": "उदा. United States",
-      "stateProvince": "State/Province",
+      "stateProvince": "राज्य/प्रांत",
       "stateProvinceDescription": "कंपनी का राज्य या प्रांत",
       "stateProvincePlaceholder": "उदा. California",
-      "city": "City",
-      "cityDescription": "Company's city",
+      "city": "शहर",
+      "cityDescription": "कंपनी का शहर",
       "cityPlaceholder": "उदा. San Francisco",
       "postalCode": "ज़िप/पिन कोड",
       "postalCodeDescription": "अपनी कंपनी का पिन कोड लिखें",
       "postalCodePlaceholder": "उदा. 94107",
       "dataCollection": "डेटा संग्रह सेटिंग्स",
-      "enableDataCollection": "Enable",
+      "enableDataCollection": "चालू करें",
       "dataCollectionDescription": "PipesHub विभिन्न व्यावसायिक उद्देश्यों के लिए व्यक्तिगत जानकारी एकत्र और संसाधित करता है।",
       "dataCollectionReason1": "हमारे उत्पादों के लिए ग्राहक सेवा और सहायता देने के लिए",
       "dataCollectionReason2": "मार्केटिंग संदेश भेजने के लिए",
@@ -3949,7 +3976,7 @@
       "discardDialog": {
         "title": "बदलाव छोड़ें?",
         "message": "बदलाव छोड़ने पर आपके संपादन सहेजे नहीं जाएँगे",
-        "confirm": "Discard",
+        "confirm": "छोड़ें",
         "cancel": "संपादन जारी रखें"
       },
       "edition": {
@@ -4106,7 +4133,7 @@
         }
       },
       "appliesNote": "बदलाव कुछ ही सेकंड में नए MCP अनुरोधों पर लागू होते हैं।",
-      "loadError": "MCP पहुँच सेटिंग लोड नहीं हो सकीं। फिर से कोशिश करने के लिए पेज रीलोड करें।",
+      "loadError": "MCP पहुँच सेटिंग लोड नहीं हो सकीं",
       "toasts": {
         "saveSuccess": "MCP पहुँच सेटिंग सहेजी गईं",
         "saveError": "MCP पहुँच सेटिंग सहेजी नहीं जा सकीं"
@@ -4167,13 +4194,10 @@
         "description": "चैट और ग्लोबल एजेंट इसी भाषा में उत्तर देते हैं। Agent Builder में बनाए गए एजेंट अपने निर्देशों का ही पालन करते हैं।",
         "default": "प्रश्न की भाषा के अनुसार (डिफ़ॉल्ट)"
       },
-      "fileUploadLimitPlaceholder": "max. 1000",
+      "fileUploadLimitPlaceholder": "max. 1024",
       "callout": "बदलाव Knowledge Hub और बैकएंड द्वारा लागू अन्य अपलोड सहित सभी फ़ाइल अपलोड पर तुरंत लागू होते हैं",
       "toasts": {
-        "saveSuccess": "फ़ाइल अपलोड सीमा सहेजी गई",
-        "saveSuccessDescription": "आप बाद में सीमा बदल सकते हैं",
-        "languageSaveSuccess": "उत्तर की भाषा सहेजी गई",
-        "languageSaveSuccessDescription": "नए उत्तर अगले संदेश से इसी भाषा में होंगे",
+        "saveSuccess": "Labs सेटिंग्स सहेजी गईं",
         "saveWarning": "सहेजा गया, एक चेतावनी के साथ",
         "saveError": "Failed updating labs settings",
         "discardSuccess": "बदलाव छोड़े गए",
@@ -4181,8 +4205,9 @@
       },
       "errors": {
         "fileSizeRequired": "कृपया फ़ाइल आकार सीमा दर्ज करें",
-        "fileSizeMax": "फ़ाइल आकार 1000 MB से अधिक नहीं हो सकता",
-        "fileSizeMin": "फ़ाइल आकार सीमा 0 से अधिक होनी चाहिए"
+        "fileSizeMax": "फ़ाइल आकार 1024 MB से अधिक नहीं हो सकता",
+        "fileSizeMin": "फ़ाइल आकार सीमा 0 से अधिक होनी चाहिए",
+        "fileSizeWhole": "MB में पूर्ण संख्या दर्ज करें"
       },
       "discardDialog": {
         "title": "बदलाव छोड़ें?",
@@ -4235,7 +4260,9 @@
       "methodsSubtitle": "एक या अधिक प्रमाणीकरण विधियाँ सक्षम करें। उपयोगकर्ता किसी भी सक्षम विधि से साइन इन कर सकते हैं।",
       "policyHeading": "प्रमाणीकरण विधि नीति",
       "policyDescription": "एक साथ कई विधियाँ सक्रिय हो सकती हैं। साइन इन करते समय उपयोगकर्ता किसी भी सक्षम विधि को चुन सकते हैं।",
-      "smtpWarning": "⚠ SMTP कॉन्फ़िगर नहीं है। वन-टाइम पासवर्ड प्रमाणीकरण के लिए SMTP आवश्यक है। इसे Workspace → Mail में कॉन्फ़िगर करें।",
+      "smtpWarning": "⚠ ईमेल सेट अप नहीं है या बंद है। वन-टाइम पासवर्ड प्रमाणीकरण के लिए ईमेल आवश्यक है। इसे Workspace → Mail में सेट अप करें या चालू करें।",
+      "loadError": "प्रमाणीकरण सेटिंग्स लोड नहीं हो सकीं। फिर से प्रयास करें।",
+      "multiStepNotice": "यहाँ साइन इन में एक से अधिक चरण हैं। यह पृष्ठ केवल एक चरण वाला साइन इन बदल सकता है, इसलिए संपादन बंद है। चरण बदलने के लिए API का उपयोग करें।",
       "loadingConfig": "कॉन्फ़िगरेशन लोड हो रहा है…",
       "toasts": {
         "configureSuccess": "{{label}} Auth सफलतापूर्वक कॉन्फ़िगर हुआ!",
@@ -4245,7 +4272,7 @@
         "saveError": "प्रमाणीकरण सेटिंग्स सहेजने में विफल"
       },
       "disabledReasons": {
-        "requiresSmtp": "SMTP कॉन्फ़िगरेशन आवश्यक है। पहले Mail सेटिंग्स में SMTP कॉन्फ़िगर करें।",
+        "requiresSmtp": "ईमेल आवश्यक है। पहले Mail सेटिंग्स में ईमेल सेट अप करें या उसे चालू करें।",
         "notConfigured": "सक्षम करने से पहले इस विधि को कॉन्फ़िगर करें।"
       },
       "badges": {
@@ -4414,13 +4441,13 @@
         "title": "कनेक्टर वर्तमान में सक्षम है",
         "message": "{{name}} वर्तमान में सक्षम है। {{action}} के लिए, इसे पहले स्वचालित रूप से अक्षम किया जाएगा। क्या आप आगे बढ़ना चाहते हैं?",
         "messageNoName": "यह कनेक्टर वर्तमान में सक्षम है। {{action}} के लिए, इसे पहले स्वचालित रूप से अक्षम किया जाएगा। क्या आप आगे बढ़ना चाहते हैं?",
+        "removeMessage": "{{name}} को अक्षम करके उसके सभी रिकॉर्ड के साथ हटा दिया जाएगा। इसे पूर्ववत नहीं किया जा सकता।",
         "proceed": "अक्षम करें और आगे बढ़ें",
         "proceeding": "अक्षम हो रहा है...",
         "cancel": "रद्द करें",
         "errorTitle": "कनेक्टर को अक्षम करने में विफल",
         "errorFallback": "कनेक्टर को अक्षम नहीं किया जा सका। कृपया पुनः प्रयास करें।",
         "actions": {
-          "removeInstance": "इस कनेक्टर इंस्टेंस को हटाना",
           "saveConfig": "कॉन्फ़िगरेशन परिवर्तन सहेजना",
           "saveAuth": "नए क्रेडेंशियल सहेजना"
         }
@@ -4609,7 +4636,8 @@
             "succeeded": "पूरा हुआ",
             "failed": "विफल",
             "stopped": "रोका गया",
-            "skipped": "छोड़ा गया"
+            "skipped": "छोड़ा गया",
+            "partial": "अधूरा"
           },
           "stopReason": {
             "max_pages": "अधिकतम पेज सीमा तक पहुँचा",
@@ -4627,6 +4655,8 @@
           "pruned": "{{count}} हटाए गए, अब साइट पर नहीं हैं",
           "sitemapUrls": "साइटमैप में {{count}} मिले",
           "resumed": "अधूरे सिंक को आगे बढ़ाया",
+          "versionTimesPending": "संस्करण तिथियाँ: {{count, number}} बाकी",
+          "versionTimesEta": "संस्करण तिथियाँ: {{count, number}} बाकी, लगभग {{days, number(style: unit; unit: day; unitDisplay: long)}} शेष",
           "lastSyncedWithOutcome": "{{time}} ({{outcome}})"
         }
       },
@@ -4678,6 +4708,8 @@
           "needsAuthTooltip": "कॉन्फ़िगरेशन सहेजी गई है, लेकिन इस इंस्टेंस को अभी भी प्रमाणीकरण चाहिए।",
           "ready": "पूर्ण",
           "readyTooltip": "कॉन्फ़िगरेशन पूर्ण और प्रमाणित है। सक्षम होने पर सिंक चल सकता है।",
+          "notTried": "सहेजा गया, अभी उपयोग नहीं हुआ",
+          "notTriedTooltip": "सेटिंग्स सहेजी गई हैं, लेकिन अभी तक किसी सिंक ने इनका उपयोग नहीं किया है। इन्हें जाँचने के लिए सिंक चालू करें।",
           "desktopOffline": "डेस्कटॉप ऑफ़लाइन",
           "desktopOfflineTooltip": "इस फ़ोल्डर की डेस्कटॉप ऐप कनेक्ट नहीं है। सिंक करने के लिए उसे उस मशीन पर खोलें।",
           "actionNeeded": "कार्रवाई आवश्यक",
@@ -5090,7 +5122,7 @@
         "refresh": {
           "label": "अनुमतियाँ",
           "succeeded": "आखिरी बार अपडेट: {{when}}।",
-          "failed": "पिछला अनुमति रीफ़्रेश विफल रहा, इसलिए स्रोत में हाल के बदलाव अभी लागू न हुए हों। दोबारा कोशिश करने के लिए \"अभी अनुमतियाँ सिंक करें\" चुनें।",
+          "failed": "पिछला अनुमति रीफ़्रेश विफल रहा, इसलिए स्रोत में हाल के बदलाव अभी लागू न हुए हों। दोबारा कोशिश करने के लिए \"Sync now\" चुनें।",
           "never": "अनुमतियाँ अभी रीफ़्रेश नहीं हुई हैं। पहला सिंक पूरा होने तक इस कनेक्टर की सामग्री छिपी रहेगी।",
           "running": "अभी अनुमतियाँ रीफ़्रेश हो रही हैं।",
           "incomplete": "पिछला अनुमति रीफ़्रेश अंत तक नहीं चला।"
@@ -5107,7 +5139,7 @@
           "label": "ध्यान देने योग्य ({{count}})",
           "none": "किसी चीज़ पर ध्यान देने की ज़रूरत नहीं है।",
           "warning": "{{container}} में {{items}} आइटम छिपे हैं। सिंक खाता इस कंटेनर की अनुमतियाँ नहीं पढ़ सकता।",
-          "fix": "समाधान: {{vendor}} में सिंक खाते को {{permission}} अनुमति दें, फिर \"अभी अनुमतियाँ सिंक करें\" चुनें।",
+          "fix": "समाधान: {{vendor}} में सिंक खाते को {{permission}} अनुमति दें, फिर \"Sync now\" चुनें।",
           "showAll": "{{count}} और दिखाएँ",
           "warningNoContainer": "कुछ आइटम छिपे हैं क्योंकि सिंक खाता उनकी अनुमतियाँ नहीं पढ़ सकता।",
           "rebuild": "इस कनेक्टर के अनुमति इंडेक्स को पूरी तरह फिर से बनाना होगा। तब तक खोज हर परिणाम की जाँच करती है, इसलिए इससे कुछ छिपा नहीं है।",
@@ -5691,12 +5723,12 @@
     },
     "mail": {
       "subtitle": "OTP और सूचनाओं के लिए ईमेल सर्वर कॉन्फ़िगरेशन",
-      "serverConfiguration": "Server Configuration",
+      "serverConfiguration": "सर्वर कॉन्फ़िगरेशन",
       "serverConfigurationDescription": "प्रमाणीकरण के लिए ईमेल और अन्य सर्वर सेटिंग्स कॉन्फ़िगर करें",
       "smtpLabel": "SMTP",
       "badges": {
-        "configured": "Configured",
-        "notConfigured": "Not Configured"
+        "configured": "कॉन्फ़िगर किया गया",
+        "notConfigured": "कॉन्फ़िगर नहीं है"
       },
       "errors": {
         "hostRequired": "SMTP होस्ट ज़रूरी है",
@@ -5711,24 +5743,24 @@
         "hostLabel": "SMTP होस्ट *",
         "hostHint": "आपके SMTP सर्वर का होस्टनेम",
         "hostPlaceholder": "email-smtp.ap-south-1.amazonaws.com",
-        "portLabel": "Port *",
+        "portLabel": "पोर्ट *",
         "portHint": "सामान्य पोर्ट: 25, 465, 587",
         "fromEmailLabel": "भेजने वाले का ईमेल पता *",
         "fromEmailHint": "वह ईमेल पता जो प्रेषक के रूप में दिखेगा",
         "fromEmailPlaceholder": "noreply@yourcompany.com",
-        "usernameLabel": "Username (optional)",
+        "usernameLabel": "उपयोगकर्ता नाम (वैकल्पिक)",
         "usernameHint": "SMTP प्रमाणीकरण के लिए उपयोगकर्ता नाम (यदि ज़रूरी हो)",
         "usernamePlaceholder": "SMTP उपयोगकर्ता नाम दर्ज करें",
-        "passwordLabel": "Password (optional)",
+        "passwordLabel": "पासवर्ड (वैकल्पिक)",
         "passwordHint": "SMTP प्रमाणीकरण के लिए पासवर्ड (यदि ज़रूरी हो)",
         "passwordPlaceholder": "••••••••••••••••••••"
       },
-      "title": "Mail",
-      "serverConfig": "Server Configuration",
+      "title": "मेल",
+      "serverConfig": "सर्वर कॉन्फ़िगरेशन",
       "serverConfigDescription": "प्रमाणीकरण के लिए ईमेल और अन्य सर्वर सेटिंग्स कॉन्फ़िगर करें",
       "smtp": "SMTP",
-      "notConfigured": "Not Configured",
-      "configured": "Configured",
+      "notConfigured": "कॉन्फ़िगर नहीं है",
+      "configured": "कॉन्फ़िगर किया गया",
       "panelTitle": "SMTP सेटिंग्स कॉन्फ़िगर करें",
       "infoBanner": "OTP प्रमाणीकरण और पासवर्ड रीसेट जैसी ईमेल-आधारित सुविधाओं के लिए SMTP कॉन्फ़िगरेशन ज़रूरी है। कृपया नीचे अपने ईमेल सर्वर का विवरण दर्ज करें।",
       "toasts": {
@@ -5742,14 +5774,14 @@
       "fields": {
         "host": "SMTP होस्ट *",
         "hostHint": "आपके SMTP सर्वर का होस्टनेम",
-        "port": "Port *",
+        "port": "पोर्ट *",
         "portHint": "सामान्य पोर्ट: 25, 465, 587",
         "fromEmail": "भेजने वाले का ईमेल पता *",
         "fromEmailHint": "वह ईमेल पता जो प्रेषक के रूप में दिखेगा",
-        "username": "Username (optional)",
+        "username": "उपयोगकर्ता नाम (वैकल्पिक)",
         "usernameHint": "SMTP प्रमाणीकरण के लिए उपयोगकर्ता नाम (यदि ज़रूरी हो)",
         "usernamePlaceholder": "SMTP उपयोगकर्ता नाम दर्ज करें",
-        "password": "Password (optional)",
+        "password": "पासवर्ड (वैकल्पिक)",
         "passwordHint": "SMTP प्रमाणीकरण के लिए पासवर्ड (यदि ज़रूरी हो)"
       },
       "turnedOff": "बंद",
@@ -5903,7 +5935,7 @@
       "discardDialog": {
         "title": "बदलाव छोड़ें?",
         "message": "बदलाव छोड़ने पर आपके संपादन सहेजे नहीं जाएँगे",
-        "confirm": "Discard",
+        "confirm": "छोड़ें",
         "cancel": "संपादन जारी रखें"
       },
       "general": {
@@ -5913,17 +5945,16 @@
         "fullName": "पूरा नाम",
         "fullNameDescription": "कृपया अपना पूरा नाम लिखें",
         "fullNamePlaceholder": "उदा. John Doe",
-        "designation": "Designation",
+        "designation": "पदनाम",
         "designationDescription": "कंपनी में आपकी नौकरी की भूमिका",
         "designationPlaceholder": "उदा. Co-Founder",
         "companyEmail": "कंपनी ईमेल",
         "companyEmailDescription": "कंपनी का मुख्य कार्य ईमेल",
-        "title": "General"
+        "title": "सामान्य"
       },
       "passwordSecurity": {
-        "title": "Password & security",
+        "title": "पासवर्ड और सुरक्षा",
         "accountPassword": "खाते का पासवर्ड",
-        "followEmailDescription": "अपना पासवर्ड सेट करना पूरा करने के लिए कृपया ईमेल में दिए निर्देशों का पालन करें",
         "changePassword": "पासवर्ड बदलें",
         "setPassword": "पासवर्ड सेट करें",
         "setPasswordDescription": "आपने अभी तक पासवर्ड सेट नहीं किया है। हम आपको पासवर्ड सेट करने का लिंक ईमेल करेंगे; अगर आपका वर्कस्पेस अनुमति देता है, तो आप ईमेल और पासवर्ड से भी साइन इन कर सकेंगे।",
@@ -5932,9 +5963,9 @@
         "setPasswordDialogConfirm": "पासवर्ड सेट करने का लिंक भेजें"
       },
       "rolesPermissions": {
-        "title": "Roles & permissions",
-        "role": "Role",
-        "groups": "Groups",
+        "title": "भूमिकाएँ और अनुमतियाँ",
+        "role": "भूमिका",
+        "groups": "समूह",
         "roleDescription": "PipesHub में आपकी भूमिका",
         "groupsDescription": "वे उपयोगकर्ता समूह जिनसे आप जुड़े हैं",
         "noGroups": "कोई उपयोगकर्ता समूह नहीं मिला"
@@ -5945,10 +5976,10 @@
         "validityNote": "कृपया जाँच लें कि नया कंपनी ईमेल पता मान्य है।",
         "emailLabel": "नया ईमेल पता दर्ज करें",
         "emailPlaceholder": "उदा. name@company.com",
-        "validating": "Validating…",
-        "validate": "Validate",
+        "validating": "जाँच हो रही है…",
+        "validate": "जाँचें",
         "validSuccess": "{{email}} मान्य है। सत्यापन लिंक पाने के लिए आगे बढ़ें।",
-        "sending": "Sending…",
+        "sending": "भेजा जा रहा है…",
         "sendVerification": "सत्यापन लिंक भेजें",
         "mailFailed": "{{email}} पर सत्यापन लिंक नहीं भेजा जा सका। कुछ मिनट बाद फिर से कोशिश करें।",
         "sendError": "सत्यापन लिंक नहीं भेजा जा सका। कृपया फिर से कोशिश करें।"
@@ -5998,10 +6029,10 @@
       "errors": {
         "nameHtml": "पूरे नाम में HTML टैग नहीं हो सकते"
       },
-      "title": "Profile",
+      "title": "प्रोफ़ाइल",
       "discardTitle": "बदलाव छोड़ें?",
       "discardMessage": "बदलाव छोड़ने पर आपके संपादन सहेजे नहीं जाएँगे",
-      "discardConfirm": "Discard",
+      "discardConfirm": "छोड़ें",
       "discardCancel": "संपादन जारी रखें",
       "deleteError": "चैट हटाई नहीं जा सकी",
       "assistantChat": "असिस्टेंट चैट",
@@ -6248,26 +6279,18 @@
         "connectors": "कनेक्टर्स",
         "toolsets": "एक्शन्स"
       },
-      "typeSelector": {
-        "connectorLabel": "कनेक्टर प्रकार",
-        "toolsetLabel": "एक्शन प्रकार",
-        "loading": "लोड हो रहा है…"
-      },
       "scope": {
         "team": "टीम",
         "personal": "व्यक्तिगत"
       },
       "loading": "लोड हो रहा है…",
       "search": {
-        "placeholder": "ऐप्स खोजें…"
+        "placeholder": "ऐप्स या सेवाएँ खोजें…"
       },
       "empty": {
-        "title": "{{typeLabel}} के लिए कोई OAuth ऐप नहीं",
-        "connectorDescription": "इस प्रकार के कनेक्टर्स को आपके क्रेडेंशियल से प्रमाणित करने के लिए एक OAuth ऐप जोड़ें।",
-        "connectorDescriptionPersonal": "इस कनेक्टर प्रकार को आपकी ओर से प्रमाणित करने के लिए एक OAuth ऐप जोड़ें।",
-        "toolsetDescription": "इस प्रकार के एक्शन्स को आपके क्रेडेंशियल से प्रमाणित करने के लिए एक OAuth ऐप जोड़ें।",
-        "noSearchResults": "आपकी खोज से मेल खाता कोई OAuth ऐप नहीं है।",
-        "addButton": "OAuth ऐप जोड़ें"
+        "title": "अभी कोई OAuth ऐप नहीं",
+        "description": "एक जोड़ें ताकि कनेक्टर्स और एक्शन्स आपके अपने क्रेडेंशियल से साइन इन कर सकें।",
+        "noSearchResults": "आपकी खोज से मेल खाता कोई OAuth ऐप नहीं है।"
       },
       "form": {
         "titleCreate": "{{typeName}} के लिए OAuth ऐप जोड़ें",
@@ -6304,16 +6327,27 @@
         "successMessage": "OAuth ऐप «{{name}}» हटा दी गई।"
       },
       "errors": {
+        "load": "OAuth ऐप्स लोड नहीं हो सके।",
         "loadTypes": "उपलब्ध OAuth ऐप प्रकार लोड करने में विफल।",
-        "loadConnectors": "कनेक्टर OAuth ऐप्स लोड करने में विफल।",
-        "loadToolsets": "एक्शन OAuth ऐप्स लोड करने में विफल।",
         "deleteGeneric": "OAuth ऐप हटाने में विफल।"
       },
       "card": {
         "default": "डिफ़ॉल्ट",
         "locked": "लॉक",
-        "edit": "संपादित करें",
-        "delete": "हटाएँ"
+        "inheritedStatus": "केवल पढ़ना",
+        "managedByParent": "इसे प्लेटफ़ॉर्म एडमिन ने सेट किया है। केवल वही इसे बदल सकते हैं।"
+      },
+      "usedFor": "किसके लिए",
+      "kind": {
+        "connector": "कनेक्टर",
+        "action": "कार्य"
+      },
+      "appCount_one": "{{count}} ऐप",
+      "appCount_other": "{{count}} ऐप्स",
+      "picker": {
+        "description": "वह सेवा चुनें जिसमें यह ऐप साइन इन करता है।",
+        "search": "सेवाएँ खोजें…",
+        "none": "आपकी खोज से मेल खाती कोई सेवा नहीं है।"
       }
     },
     "personalAccessTokens": {
@@ -6486,6 +6520,7 @@
         "createTitle": "नई Skill",
         "reviewTitle": "उम्मीदवार की समीक्षा और संपादन",
         "bodyHint": "वे निर्देश लिखें जिनका एजेंट इस skill का उपयोग करते समय पालन करेगा। markdown शीर्षक, सूचियाँ और कोड ब्लॉक उपयोग करें।",
+        "metadataHint": "इस टैब के सभी फ़ील्ड वैकल्पिक हैं।",
         "bodySourceMode": "markdown स्रोत के रूप में दिखाया गया: इस पाठ में ऐसा फ़ॉर्मेटिंग है जिसे एडिटर बदल देगा (जैसे तालिका, चित्र, कार्य सूची या HTML)। इसे ठीक वैसे ही सहेजा जाता है जैसे लिखा गया है।",
         "uploading": "अपलोड हो रहा है {{percent}}%",
         "creating": "बनाया जा रहा है…",
@@ -6985,7 +7020,7 @@
     "license": {
       "title": "लाइसेंस",
       "subtitle": "इस इंस्टॉलेशन के लिए Business लाइसेंस कुंजी इंस्टॉल करें और देखें कि उसमें क्या शामिल है।",
-      "loadFailed": "लाइसेंस की स्थिति लोड नहीं हो सकी। फिर से कोशिश करने के लिए पेज रीफ़्रेश करें।",
+      "loadFailed": "लाइसेंस की स्थिति लोड नहीं हो सकी।",
       "upgradeGrace": "यह इंस्टॉलेशन अपने स्रोतों से एक्सेस कॉपी करता है, जिसके लिए लाइसेंस कुंजी चाहिए। अनुमति सिंक {{date}} तक चालू रहेगा। इसे चालू रखने के लिए अनुमति सिंक वाली ऐसी कुंजी इंस्टॉल करें जो उस तारीख को भी लागू रहे।",
       "permissionSyncOff": "अनुमति सिंक बंद है। कंपनी-व्यापी कनेक्टर जो अपने स्रोत से एक्सेस कॉपी करते हैं, अब केवल उन्हें बनाने वाले व्यक्ति तक सीमित हैं। कुछ भी हटाया नहीं गया: अनुमति सिंक वाली कुंजी इंस्टॉल करें, और जब कोई पूरा सिंक कनेक्टर के पूरे स्रोत को पढ़ लेगा, तब उसका एक्सेस वापस आ जाएगा।",
       "statusTitle": "स्थिति",
@@ -7115,6 +7150,39 @@
           "generic": "कुछ गलत हो गया। फिर से कोशिश करें।"
         }
       }
+    },
+    "storage": {
+      "title": "स्टोरेज",
+      "subtitle": "PipesHub अपलोड की गई फ़ाइलें और उनके संस्करण कहाँ रखता है।",
+      "loading": "स्टोरेज सेटिंग्स लोड हो रही हैं",
+      "loadFailed": "स्टोरेज सेटिंग्स लोड नहीं हो सकीं।",
+      "retry": "फिर से कोशिश करें",
+      "currentTitle": "मौजूदा स्टोरेज",
+      "noneSaved": "अभी कोई स्टोरेज सहेजा नहीं गया है। जब तक आप एक नहीं सहेजते, फ़ाइलें लोकल स्टोरेज में जाती हैं।",
+      "notSet": "सेट नहीं",
+      "editTitle": "स्टोरेज बदलें",
+      "editDescription": "Amazon S3 सेटिंग्स सहेजने से पहले बकेट पर जाँची जाती हैं। सीक्रेट की कभी नहीं दिखाई जातीं; सहेजी गई की रखने के लिए सीक्रेट खाली छोड़ें।",
+      "save": "सहेजें",
+      "saving": "सहेजा जा रहा है…",
+      "saved": "स्टोरेज सेटिंग्स सहेजी गईं",
+      "summary": {
+        "provider": "प्रदाता",
+        "bucket": "बकेट",
+        "region": "क्षेत्र",
+        "credentials": "क्रेडेंशियल",
+        "iamRole": "पॉड या इंस्टेंस का IAM रोल",
+        "account": "खाता",
+        "connectionString": "कनेक्शन स्ट्रिंग (सहेजी गई)",
+        "container": "कंटेनर",
+        "mountName": "माउंट नाम",
+        "baseUrl": "बेस URL",
+        "accessKeyPair": "एक्सेस की जोड़ी (सहेजी गई)"
+      },
+      "switchDialog": {
+        "title": "फ़ाइलें कहाँ रखी जाती हैं, यह बदलें?",
+        "message": "पहले से अपलोड की गई फ़ाइलें जहाँ हैं वहीं रहती हैं: वे न ले जाई जाती हैं, न कॉपी होती हैं। नई फ़ाइलें नए स्टोरेज में जाती हैं, और मौजूदा स्टोरेज की फ़ाइलें तब तक PipesHub से खोली या डाउनलोड नहीं की जा सकतीं जब तक आप वापस उस पर न लौटें।",
+        "confirm": "स्टोरेज बदलें"
+      }
     }
   },
   "filePreview": {
@@ -7138,6 +7206,7 @@
     "resizePreview": "फ़ाइल पूर्वावलोकन पैनल का आकार बदलें",
     "viewCitations": "उद्धरण देखें",
     "preview": "पूर्वावलोकन",
+    "tooLarge": "यह फ़ाइल पूर्वावलोकन के लिए बहुत बड़ी है। इसे खोलने के लिए डाउनलोड करें।",
     "fileDetails": "फ़ाइल विवरण",
     "recordDetails": "रिकॉर्ड विवरण",
     "openNamedInSource": "{{name}} को स्रोत में खोलें"
@@ -7194,7 +7263,7 @@
     "remove": "हटाएं",
     "palette": "पैलेट",
     "addToCanvas": "कैनवास में जोड़ें",
-    "paletteDragHint": "कैनवास पर खींचें",
+    "paletteDragHint": "ब्लॉक को कैनवास पर खींचें, या उस पर पॉइंटर ले जाकर + पर क्लिक करें",
     "paletteTapHint": "कैनवास में ब्लॉक जोड़ने के लिए + पर टैप करें",
     "loadingAgent": "एजेंट लोड हो रहा है…",
     "agentLoadFailedTitle": "यह एजेंट लोड नहीं हो सका",
@@ -7271,7 +7340,7 @@
     "useAsDefault": "डिफ़ॉल्ट के रूप में उपयोग करें",
     "editSection": "अनुभाग संपादित करें",
     "showAll": "सभी दिखाएं ({{count}} पंक्तियाँ)",
-    "lineCount": "{{count}} पंक्तियाँ",
+    "lineCount": "पंक्तियाँ: {{count}}",
     "instructionsLabel": "निर्देश",
     "startingMessageLabel": "प्रारंभिक संदेश",
     "defaultReasoningEffortLabel": "डिफ़ॉल्ट रीज़निंग प्रयास",
@@ -7455,12 +7524,11 @@
     "dropOnlyOneToolGroup": "केवल एक {{type}} टूल समूह की अनुमति है। पहले मौजूदा नोड हटाएं।",
     "dropDuplicateConnector": "{{name}} पहले से ही इस एजेंट में जोड़ा गया है",
     "dropDuplicateKB": "{{name}} पहले से ही इस एजेंट में जोड़ा गया है",
+    "dropDuplicateModel": "{{name}} पहले से ही इस एजेंट में जोड़ा गया है",
     "dropDuplicateSkill": "{{name}} पहले से इस एजेंट में जोड़ी गई है",
     "toolsetStatusAuthenticated": "प्रमाणित और उपयोग के लिए तैयार",
     "toolsetStatusNeedsAuth": "कॉन्फ़िगर किया गया — प्रमाणित करने के लिए साइन इन करें",
     "toolsetStatusRegistry": "रजिस्ट्री सूची — आपके वर्कस्पेस के लिए कॉन्फ़िगर नहीं",
-    "sidebarCollapseTools": "टूल संकुचित करें",
-    "sidebarExpandTools": "टूल विस्तृत करें",
     "configureShort": "कॉन्फ़िगर करें",
     "authenticateShort": "प्रमाणित करें",
     "coreNodeTemplateDescription": "टूल, ज्ञान और मॉडल को समन्वयित करता है",
@@ -7759,6 +7827,10 @@
       "version": "संस्करण",
       "createdAt": "निर्माण तिथि",
       "updatedAt": "अद्यतन तिथि",
+      "versionDate": "संस्करण तिथि",
+      "documentDate": "दस्तावेज़ तिथि",
+      "statedByUser": "एक उपयोगकर्ता द्वारा बताई गई",
+      "statedByApp": "एक ऐप द्वारा बताई गई",
       "collection": "संग्रह",
       "permissions": "अनुमतियाँ",
       "noPermissions": "कोई अनुमति निर्धारित नहीं",
@@ -7807,7 +7879,8 @@
       }
     },
     "previewConversionFailed": "पूर्वावलोकन रूपांतरण विफल रहा। आप फिर भी फ़ाइल डाउनलोड कर सकते हैं।",
-    "missingRecordId": "रिकॉर्ड आईडी अनुपलब्ध"
+    "missingRecordId": "रिकॉर्ड आईडी अनुपलब्ध",
+    "deleteFailed": "यह रिकॉर्ड हटाया नहीं जा सका"
   },
   "oauthConsent": {
     "workspace": "वर्कस्पेस: {{name}}",
@@ -7925,6 +7998,9 @@
       "emailVerifiedDescription": "आपका ईमेल पता अपडेट किया गया। नए ईमेल से साइन इन करें।",
       "emailVerifyFailedTitle": "ईमेल सत्यापन विफल",
       "emailVerifyFailedDescription": "लिंक अमान्य या समयाप्त हो सकता है।",
+      "emailVerifyMissingToken": "यह लिंक अधूरा है। ईमेल में दिया गया पूरा लिंक खोलें।",
+      "emailVerifyLinkExpired": "यह लिंक पहले ही उपयोग हो चुका है या इसकी समय-सीमा समाप्त हो गई है। साइन इन करें, और यदि आपका ईमेल पता नहीं बदला है, तो अपनी प्रोफ़ाइल से बदलाव का फिर से अनुरोध करें।",
+      "emailVerifyEmailInUse": "इस ईमेल पते का उपयोग पहले से कोई दूसरा खाता कर रहा है। अपने मौजूदा पते से साइन इन करें और कोई दूसरा पता चुनें।",
       "samlErrorTitle": "SAML से लॉगइन में त्रुटि",
       "samlSignInFailedTitle": "साइन-इन विफल",
       "samlSignInFailedDescription": "SAML SSO पूरा नहीं हो सका। कृपया पुनः प्रयास करें।",
@@ -7938,7 +8014,9 @@
       "loadFailedDescription": "PipesHub साइन-इन विकल्प लोड करने के लिए सर्वर से कनेक्ट नहीं कर सका। अपना कनेक्शन या सर्वर पता जाँचें और फिर से प्रयास करें।",
       "retry": "फिर से प्रयास करें",
       "tabPassword": "पासवर्ड",
-      "tabEmailOtp": "ईमेल OTP"
+      "tabEmailOtp": "ईमेल OTP",
+      "notCompletedTitle": "साइन इन पूरा नहीं हुआ",
+      "notCompletedDescription": "यह पृष्ठ केवल साइन इन के दौरान काम करता है। साइन इन पृष्ठ पर वापस जाएँ और फिर से प्रयास करें।"
     },
     "common": {
       "signIn": "साइन इन",
@@ -8373,6 +8451,7 @@
       "uppercase": "पासवर्ड में एक बड़ा अक्षर होना चाहिए।",
       "number": "पासवर्ड में एक अंक होना चाहिए।",
       "symbol": "पासवर्ड में एक चिह्न होना चाहिए।",
+      "tooLong": "पासवर्ड बहुत लंबा है। अधिकतम 72 वर्ण उपयोग करें। मात्रा वाले अक्षर, अन्य लिपियाँ और इमोजी एक से अधिक गिने जाते हैं।",
       "mismatch": "पासवर्ड मेल नहीं खाते।"
     }
   },
@@ -8618,7 +8697,7 @@
       "emptyPrompt": "ऊपर कोई फ़ंक्शन, मेथड या क्लास खोजें और देखें कि उसे कौन कॉल करता है और वह किसे कॉल करता है।",
       "disclosure": "केवल वही दिखाता है जिस तक आपकी पहुँच है।",
       "legendInferred": "डैश वाली रेखा: अनुमानित लिंक",
-      "disabled": "कोड ग्राफ़ सक्षम नहीं है।",
+      "disabled": "नॉलेज ग्राफ़ बंद है। एडमिन इसे Labs में चालू कर सकता है।",
       "search": {
         "repo": "रिपॉज़िटरी",
         "repoPlaceholder": "रिपॉज़िटरी चुनें",
@@ -9193,7 +9272,6 @@
         "noSyscallFilter": "कोडिंग इंजन gVisor पर उसके अपने सिस्टम-कॉल फ़िल्टर के बिना चल रहे हैं — सुरक्षा की एक परत कम।",
         "syscallFilterGuide": "इसे कैसे चालू करें"
       },
-      "orgDescription": "वह इंजन जिसे एजेंट मोड की चैट कोड और फ़ाइल का काम सौंपती हैं, जब किसी व्यक्ति ने कोई दूसरा इंजन नहीं चुना हो।",
       "setup": {
         "title": "इंजन सेटअप",
         "count": "{{total}} में से {{ok}} तैयार",
@@ -9347,6 +9425,7 @@
       "title": "मेरे बारे में बातें याद रखें",
       "description": "चालू: एजेंट आपकी चैट में आपकी मेमोरी का उपयोग करते हैं और नई मेमोरी रखते हैं। बंद: दोनों में से कुछ नहीं। नीचे की मेमोरी तब तक रहती हैं जब तक आप उन्हें हटा नहीं देते।",
       "unavailable": "आपकी मेमोरी सेटिंग अभी पढ़ी नहीं जा सकती। थोड़ी देर में फिर से कोशिश करें।",
+      "unknownState": "अभी जाँच नहीं हो सकती",
       "failed": "आपकी मेमोरी सेटिंग सहेजी नहीं गई। थोड़ी देर में फिर से कोशिश करें।"
     },
     "filterLabel": "दिखाएँ",
@@ -9867,6 +9946,7 @@
       "credentialMissingMcp": "{{item}} आपके खाते से कनेक्ट नहीं है, इसलिए यह जवाब इसका उपयोग नहीं कर सका। इसे MCP सर्वर में कनेक्ट करें, फिर दोबारा पूछें।",
       "connectItem": "{{item}} कनेक्ट करें",
       "signinUnavailable": "इस सर्वर पर आपका Claude खाता अभी उपयोग नहीं हो सकता, इसलिए यह कार्य आपके संगठन के खाते से चला।",
+      "memoryUnavailable": "यह उत्तर शुरू होते समय आपकी मेमोरी जाँची नहीं जा सकी, इसलिए हो सकता है कि इसमें वह छूट गया हो जो आपने पहले बताया था।",
       "resumed": "यह काम बीच में रुक गया था (एक सर्वर फिर से शुरू हुआ) और जहाँ रुका था वहीं से आगे बढ़ा।",
       "dryRun": "यह एक ड्राई रन था: इस उत्तर में कुछ भी वास्तव में बदला, भेजा या हटाया नहीं गया।",
       "verified": "जाँचा गया: यह उत्तर अपनी जाँचों में पास हुआ।",
@@ -10255,6 +10335,7 @@
         "reason": {
           "noEngine": "कोडिंग इंजन चाहिए। पहले एक चुनें।",
           "orgOff": "आपके संगठन ने कोडिंग इंजन चालू नहीं किए हैं।",
+          "actionsOff": "आपके संगठन के लिए कार्रवाइयाँ बंद हैं।",
           "hasRepository": "यह चैट पहले से {{repo}} पर काम करती है। दूसरी रिपॉज़िटरी के लिए नई चैट शुरू करें।"
         }
       }
@@ -10735,7 +10816,7 @@
       "title": "संगठन हटाएँ",
       "deleteLabel": "{{org}} हटाएँ",
       "deleteButton": "संगठन हटाएँ…",
-      "descriptionNow": "{{org}} और उसका डेटा सभी के लिए तुरंत हटा देता है। इसे पूर्ववत नहीं किया जा सकता।",
+      "descriptionNow": "{{org}} तक सभी की पहुँच तुरंत बंद कर देता है। इसे पूर्ववत नहीं किया जा सकता। इसका डेटा बाद में मिटाया जाता है, और केवल तब जब इस सर्वर पर मिटाना चालू हो।",
       "deleteNow": "सभी तुरंत साइन आउट हो जाते हैं, और कोई इसे रद्द नहीं कर सकता।"
     },
     "dialog": {
@@ -10747,7 +10828,7 @@
       "failed": "संगठन हटाया नहीं जा सका",
       "nameMismatch": "आपका टाइप किया नाम मेल नहीं खाता। कुछ भी नहीं हटाया गया।",
       "typedMismatch": "संगठन के नाम से मेल नहीं खाता",
-      "deletedNow": "पुष्टि करते ही सभी साइन आउट हो जाएँगे और साइन इन नहीं कर पाएँगे, आप भी नहीं, और {{org}} व उसका डेटा तुरंत हटा दिया जाएगा। इसे पूर्ववत नहीं किया जा सकता।"
+      "deletedNow": "पुष्टि करते ही सभी साइन आउट हो जाएँगे और साइन इन नहीं कर पाएँगे, आप भी नहीं। इसे पूर्ववत नहीं किया जा सकता। {{org}} का सहेजा गया डेटा बाद में मिटाया जाता है: प्रतीक्षा अवधि (डिफ़ॉल्ट रूप से 30 दिन) के बाद, और केवल तब जब इस सर्वर पर मिटाना चालू हो।"
     }
   },
   "agentTransfer": {
@@ -12201,7 +12282,8 @@
       "createCollectionFirst": "पहले + से कलेक्शन बनाएँ, फिर उसमें फ़ाइलें अपलोड करें।",
       "createSchedule": "शेड्यूल बनाने के लिए नया शेड्यूल पर क्लिक करें।",
       "runSchedule": "इस शेड्यूल को आज़माने के लिए अभी चलाएँ पर क्लिक करें।",
-      "createScheduleFirst": "पहले नया शेड्यूल से एक शेड्यूल बनाएँ।"
+      "createScheduleFirst": "पहले नया शेड्यूल से एक शेड्यूल बनाएँ।",
+      "connectorPanel": "जो मांगा गया है उसे भरें, फिर आगे बढ़ने के लिए इसे दबाएँ।"
     },
     "back": "पीछे",
     "goals": {

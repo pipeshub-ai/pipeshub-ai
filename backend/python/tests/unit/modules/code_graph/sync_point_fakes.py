@@ -41,6 +41,13 @@ class FakeSyncPoints:
         assert (collection, field_name) == (CollectionNames.RECORDS.value, "_key")
         return [{"_key": key} for key in field_values if key in self.records]
 
+    async def delete_sync_points_by_connector_id(self, connector_id, transaction=None) -> tuple[int, bool]:
+        """A full sync's preparation: every point of the connector but those stored with ``keepOnFullSync``."""
+        gone = [k for k, p in self.points.items() if p.get("connectorId") == connector_id and p.get("keepOnFullSync") is not True]
+        for key in gone:
+            del self.points[key]
+        return len(gone), True
+
     async def remove_sync_point(self, key, collection, transaction=None) -> None:
         self.points.pop(key, None)
 

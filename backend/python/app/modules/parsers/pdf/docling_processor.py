@@ -174,7 +174,7 @@ def _build_converter() -> "DocumentConverter":
         WordFormatOption,
     )
 
-    from app.modules.parsers.pptx.pptx_parser import powerpoint_format
+    from app.modules.parsers.pptx.chart_smartart import pptx_format_option
 
     # Stage batch sizes and queue depth are held far below docling's defaults (4 / 100)
     # to cap how many pages the threaded pipeline keeps in flight, trading throughput
@@ -202,8 +202,8 @@ def _build_converter() -> "DocumentConverter":
         format_options={
             InputFormat.PDF: PdfFormatOption(pipeline_options=pipeline_options, backend=PyPdfiumDocumentBackend),
             InputFormat.DOCX: WordFormatOption(),
-            InputFormat.PPTX: powerpoint_format(),
             InputFormat.MD: MarkdownFormatOption(),
+            InputFormat.PPTX: pptx_format_option(),
         },
     )
 

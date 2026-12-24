@@ -7,31 +7,9 @@ from app.exceptions.indexing_exceptions import DocumentProcessingError
 from app.utils.lazy_heavy import require_off_loop
 
 if TYPE_CHECKING:
-    from docling.document_converter import DocumentConverter, PowerpointFormatOption
+    from docling.document_converter import DocumentConverter
 
     from app.models.blocks import BlocksContainer
-
-
-def powerpoint_format() -> "PowerpointFormatOption":
-    """Docling's PowerPoint reader, with the X values and bubble sizes of a chart it would keep only the Y values of."""
-    from docling.backend.mspowerpoint_backend import MsPowerpointDocumentBackend
-    from docling.backend.utils.charts import build_chart_table
-    from docling.document_converter import PowerpointFormatOption
-    from pptx.chart.series import XySeries
-
-    from app.modules.parsers.pptx.chat_presentation import xy_chart_rows
-
-    class PowerpointBackend(MsPowerpointDocumentBackend):
-        def _chart_to_table_data(self, chart, plots):  # noqa: ANN001, ANN202 - Docling's own hook
-            series = [each for _, plot in plots if plot is not None for each in plot.series]
-            if not any(isinstance(each, XySeries) for each in series):
-                return super()._chart_to_table_data(chart, plots)
-            (corner, *names), *rows = xy_chart_rows(series)
-            return build_chart_table(
-                [row[0] for row in rows], [(name, [row[i] for row in rows]) for i, name in enumerate(names, 1)], corner,
-            )
-
-    return PowerpointFormatOption(backend=PowerpointBackend)
 
 
 class PPTXParser:
@@ -49,8 +27,10 @@ class PPTXParser:
             from docling.datamodel.base_models import InputFormat
             from docling.document_converter import DocumentConverter
 
+            from app.modules.parsers.pptx.chart_smartart import pptx_format_option
+
             self._converter = DocumentConverter(
-                allowed_formats=[InputFormat.PPTX], format_options={InputFormat.PPTX: powerpoint_format()},
+                allowed_formats=[InputFormat.PPTX], format_options={InputFormat.PPTX: pptx_format_option()}
             )
         return self._converter
 

@@ -271,12 +271,11 @@ class CSVParser:
                 )
 
             if parse_pool.should_offload(len(content)):
-                tables = await self.read_tables_in_worker(text, record_name, **({"sniff": True} if private else {}))
+                tables = await self.read_tables_in_worker(text, record_name)
             else:
                 try:
                     # Sync CSV scan; keep large files off the event loop.
-                    # the sniff only in a Private mode: the cloud call stays as it was
-                    all_rows = await asyncio.to_thread(self.read_raw_rows, io.StringIO(text), *((True,) if private else ()))
+                    all_rows = await asyncio.to_thread(self.read_raw_rows, io.StringIO(text))
                 except Exception as e:
                     logger.warning("Could not read rows from CSV %s: %s", record_name, error_text(e))
                     all_rows = None
@@ -324,12 +323,10 @@ class CSVParser:
         """Parse CSV/TSV bytes into blocks without LLM enrichment.
 
         Assumes the first non-empty row of each detected table is a header row; ``private`` (a Private AI mode)
-        reads the header from the layout and another separator in a comma file, as indexing does.
+        reads the header from the layout, as indexing does.
         Caps data rows at ``max_rows`` across all tables to keep chat context bounded.
         """
-        all_rows = await asyncio.to_thread(
-            self.read_raw_rows, io.StringIO(decode_text(content)), *((True,) if private else ())
-        )
+        all_rows = await asyncio.to_thread(self.read_raw_rows, io.StringIO(decode_text(content)))
 
         if not all_rows:
             return BlocksContainer(blocks=[], block_groups=[])
@@ -338,7 +335,7 @@ class CSVParser:
         return self._build_basic_block_container_from_tables(tables, max_rows=max_rows, private=private)
 
     async def read_tables_in_worker(
-        self, content: bytes | str, record_name: str, *, sniff: bool = False,
+        self, content: bytes | str, record_name: str,
     ) -> list[dict[str, Any]] | None:
         """Rows and table boundaries, read in a parse worker process.
 
@@ -348,7 +345,7 @@ class CSVParser:
         """
         try:
             return await parse_pool.submit(
-                read_csv_tables, content, self.delimiter, self.quotechar, sniff,
+                read_csv_tables, content, self.delimiter, self.quotechar,
                 label=record_name, size=len(content), kind=ParseKind.CSV,
             )
         except DelimitedReadError as e:
@@ -474,7 +471,7 @@ class CSVParser:
             if total > len(row_indices):
                 block_groups[tg_idx].data[ROW_CAP_KEY] = row_cap_entry(table_idx, len(row_indices), total)
 
-        logger.info(
+        logger.debug(
             "Lightweight CSV parsing complete: %d blocks, %d block groups (max_rows=%d)",
             len(blocks),
             len(block_groups),
@@ -561,7 +558,7 @@ class CSVParser:
 
         return [row for _, row, _ in selected_rows]
 
-    def read_raw_rows(self, file_stream: TextIO, sniff: bool = False) -> List[List[str]]:  # noqa: FBT001, FBT002 - passed positionally to a thread or worker
+    def read_raw_rows(self, file_stream: TextIO) -> List[List[str]]:
         """
         Read CSV as raw list of lists without any processing.
 
@@ -571,7 +568,7 @@ class CSVParser:
         Returns:
             List of rows, where each row is a list of string values
         """
-        return table_detection.read_raw_rows(file_stream, self.delimiter, self.quotechar, sniff)
+        return table_detection.read_raw_rows(file_stream, self.delimiter, self.quotechar)
 
     def _is_empty_row(self, row: List[Any], start_col: Optional[int] = None, end_col: Optional[int] = None) -> bool:
         """
@@ -643,7 +640,7 @@ class CSVParser:
         Returns:
             List of concatenated header strings
         """
-        logger.info(f"Concatenating {len(multirow_headers)} header rows")
+        logger.debug(f"Concatenating {len(multirow_headers)} header rows")
         consolidated = []
 
         for col_idx in range(column_count):
@@ -709,7 +706,7 @@ class CSVParser:
 
         else:
             # Scenario 3: No headers - generate them using smart sampling
-            logger.info("No headers detected, generating with smart sampling")
+            logger.debug("No headers detected, generating with smart sampling")
 
             if len(raw_rows) > MAX_HEADER_GENERATION_ROWS:
                 sample_rows = self._select_representative_sample_rows(raw_rows)
@@ -790,7 +787,7 @@ class CSVParser:
 
             rows_text = "\n".join(rows_text_lines)
 
-            logger.info("Calling LLM for CSV header detection using Excel prompt")
+            logger.debug("Calling LLM for CSV header detection using Excel prompt")
             messages = self.excel_header_detection_prompt.format_messages(
                 rows_text=rows_text
             )
@@ -1105,13 +1102,13 @@ class CSVParser:
                 csv_result, line_numbers = await _off_loop_if_many_rows(
                     len(raw_rows), self._rows_to_dicts, raw_rows[skip:], decided["headers"], width, table["start_row"] + skip
                 )
-                logger.info(f"Table {table_idx + 1}: same shape as table {decided['index'] + 1}, its headers reused")
+                logger.debug(f"Table {table_idx + 1}: same shape as table {decided['index'] + 1}, its headers reused")
             else:
                 by_model = tables_for_llm < MAX_TABLES_FOR_LLM
                 if by_model:
                     tables_for_llm += 1
                     detection = await self.detect_headers_with_llm(raw_rows[:MAX_HEADER_DETECTION_ROWS], llm)
-                    logger.info(f"Table {table_idx + 1}: has_headers={detection.has_headers}, num_header_rows={detection.num_header_rows}")
+                    logger.debug(f"Table {table_idx + 1}: has_headers={detection.has_headers}, num_header_rows={detection.num_header_rows}")
                     csv_result, line_numbers = await self.process_table_with_header_info(
                         raw_rows, detection, table["start_row"], llm
                     )
@@ -1125,7 +1122,7 @@ class CSVParser:
                     csv_result, line_numbers = await _off_loop_if_many_rows(
                         len(raw_rows), self._rows_to_dicts, raw_rows[header_rows:], headers, width, table["start_row"] + header_rows
                     )
-                    logger.info(f"Table {table_idx + 1}: past {MAX_TABLES_FOR_LLM} tables, headers decided without the model")
+                    logger.debug(f"Table {table_idx + 1}: past {MAX_TABLES_FOR_LLM} tables, headers decided without the model")
                 if csv_result:
                     kinds = _column_kinds(raw_rows[header_rows:header_rows + MAX_HEADER_DETECTION_ROWS], width)
                     decided = {
@@ -1194,7 +1191,7 @@ class CSVParser:
                         for j, text in zip(batch, texts):
                             row_texts[j] = text
                 if len(pending) < len(csv_result):
-                    logger.info(
+                    logger.debug(
                         "Table rows: %d kept from the stored version, %d described", len(csv_result) - len(pending), len(pending)
                     )
                 # A row whose text is plain fallback gets no digest: the next update describes it again.
