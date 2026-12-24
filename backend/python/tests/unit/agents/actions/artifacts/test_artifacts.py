@@ -775,6 +775,48 @@ class TestRecordDownloadLinksAreRemembered:
         out = await self._connector_refusal(_upload_record(origin=OriginTypes.CONNECTOR), app_doc)
         assert "drive.example" not in out.error and "source_url" not in json.loads(out.error)
 
+    @pytest.mark.parametrize("record_fields, reason", [
+        ({"is_placeholder": True}, "placeholder"),
+        ({"record_type": RecordType.TICKET}, "not_a_file"),
+        ({"mime_type": "text/html", "is_file": True, "preview_renderable": False}, "not_a_file"),
+    ], ids=["placeholder", "not_a_file", "no_preview"])
+    @pytest.mark.parametrize("app_doc", [
+        AsyncMock(return_value=None),
+        AsyncMock(side_effect=TimeoutError("graph down")),
+    ], ids=["removed", "read_failed"])
+    @pytest.mark.parametrize("type_cached", [False, True], ids=["type_not_cached", "type_cached"])
+    async def test_a_record_refusal_for_an_app_not_known_keeps_its_reason_and_gives_no_source_link(
+        self, record_fields: dict, reason: str, app_doc: AsyncMock, type_cached: bool,
+    ) -> None:
+        """The record's own refusals come first, as before, but read the app too: a removed or unreadable app keeps no link."""
+        if type_cached:
+            remember_app_types({"conn-1": Connectors.GOOGLE_DRIVE.value})
+        out = await self._connector_refusal(_upload_record(origin=OriginTypes.CONNECTOR, **record_fields), app_doc)
+        assert out.end_fields["reason"] == reason
+        assert "drive.example" not in out.error and "source_url" not in json.loads(out.error)
+
+    async def test_a_placeholder_of_a_disabled_connector_keeps_its_reason_and_source_link(self) -> None:
+        disabled = AsyncMock(return_value={"_key": "conn-1", "type": Connectors.GOOGLE_DRIVE.value, "isActive": False})
+        out = await self._connector_refusal(_upload_record(origin=OriginTypes.CONNECTOR, is_placeholder=True), disabled)
+        assert out.end_fields["reason"] == "placeholder"
+        assert json.loads(out.error)["source_url"] == "https://drive.example/x"
+
+    @pytest.mark.parametrize("app_fields, record_fields, reason", [
+        ({"isActive": False, "recordsWhenOff": "hide", "adminOffAt": 1}, {}, "connector_disabled"),
+        ({"isActive": False, "recordsWhenOff": "hide", "adminOffAt": 1}, {"is_placeholder": True}, "placeholder"),
+        ({"isActive": False, "status": "DELETING"}, {"is_placeholder": True}, "placeholder"),
+    ], ids=["off_and_hidden", "off_and_hidden_placeholder", "deleting_placeholder"])
+    async def test_an_app_whose_records_are_hidden_gives_no_source_link(
+        self, app_fields: dict, record_fields: dict, reason: str,
+    ) -> None:
+        """An app the connector gate no longer serves hides its records, so a refusal read after it changed keeps no
+        link, even while its type is still cached; the refusal's reason is unchanged."""
+        remember_app_types({"conn-1": Connectors.GOOGLE_DRIVE.value})
+        app = AsyncMock(return_value={"_key": "conn-1", "type": Connectors.GOOGLE_DRIVE.value, **app_fields})
+        out = await self._connector_refusal(_upload_record(origin=OriginTypes.CONNECTOR, **record_fields), app)
+        assert out.end_fields["reason"] == reason
+        assert "drive.example" not in out.error and "source_url" not in json.loads(out.error)
+
     async def test_a_placeholder_refusal_still_gives_the_source_link(self) -> None:
         out = await self._connector_refusal(_upload_record(origin=OriginTypes.CONNECTOR, is_placeholder=True))
         assert json.loads(out.error)["source_url"] == "https://drive.example/x"
