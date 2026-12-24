@@ -2082,6 +2082,8 @@
       "keysHintTick": "↑ ↓ 移動 · Enter 選取 · Alt+Enter 勾選 · → 開啟來源 · Esc 關閉",
       "tooManySources": "一則訊息最多可指定 {{max}} 個來源。請移除一些後再傳送。",
       "projectFiles": "專案檔案",
+      "internalSearchOff": "內部搜尋已關閉，因此不會搜尋您選擇的來源。",
+      "internalSearchTurnOn": "開啟內部搜尋",
       "notInProject": "不在此專案中，因此不會傳送：{{names}}",
       "projectSourcesFailed": "部分專案來源無法載入。",
       "someSourcesNotSearched": "部分來源未被搜尋。開啟某個來源即可在其中搜尋。"
@@ -2120,6 +2122,8 @@
       "description": "請檢查連結，或詢問分享給你的人。",
       "back": "返回聊天"
     },
+    "loadOlderMessages": "載入較早的訊息",
+    "loadOlderMessagesFailed": "無法載入較早的訊息。請再試一次。",
     "latestMessages": "最新訊息",
     "questionRail": "此聊天中的問題",
     "sendFeedback": "傳送意見回饋",
@@ -2578,6 +2582,8 @@
         "userCount_other": "{{count}} 位使用者",
         "successDescriptionCount_other": "已邀請 {{count}} 位使用者",
         "alreadyMembersSkipped_other": "{{count}} 個地址已屬於成員，因此未向其傳送邀請。",
+        "noSeatsTitle": "並非所有人都已受邀",
+        "noSeatsDescription": "仍在清單中的地址沒有空閒席位。移除使用者或增加席位後，請重新傳送。",
         "alreadyMembersTitle": "已是成員 — 未傳送邀請",
         "alreadyMembersDescription_other": "所有地址都已屬於使用中的成員。",
         "importUnsupportedType": "只能匯入 .csv、.xlsx 和 .xls 檔案。",
@@ -6709,7 +6715,9 @@
         "title": "搜尋索引超出了向量資料庫的記憶體",
         "message": "搜尋索引需要約 {{needed}} GB 記憶體才能保持快速；向量資料庫只有約 {{available}} GB，因此搜尋會從磁碟讀取，多個搜尋同時執行時會更慢。",
         "messageHost": "搜尋索引需要約 {{needed}} GB 記憶體才能保持快速；執行向量資料庫的伺服器總共只有約 {{available}} GB，因此搜尋會從磁碟讀取，多個搜尋同時執行時會更慢。",
-        "guide": "向量資料庫容量規劃指南"
+        "guide": "向量資料庫容量規劃指南",
+        "layoutColdTitle": "部分搜尋索引從磁碟讀取",
+        "layoutColdMessage": "每次搜尋讀取的部分資料存放在磁碟上，因此搜尋比應有的速度慢。容量規劃指南說明了如何將其保留在記憶體中。"
       }
     },
     "tenants": {
@@ -7203,6 +7211,7 @@
       },
       "notForProduction": "不可用於正式環境",
       "unlimitedSeats": "不限",
+      "seatsInUse": "已使用 {{used}} / {{seats}}",
       "fields": {
         "type": "方案",
         "licensee": "授權對象",
@@ -7285,6 +7294,9 @@
         "seatsChanged": "席位已變更。",
         "seatsGoDown": "將於 {{date}} 減少到 {{seats}} 位使用者。在此之前，您已付費的席位維持不變。",
         "seatsHint": "增加使用者：立即收取剩餘週期的差額。減少使用者：從下次續訂起生效，不退款，也不折抵後續帳單。",
+        "seatsHintCancelled": "此訂閱將於 {{date}} 結束，因此沒有可讓較少使用者數生效的續訂。增加使用者：立即收取剩餘週期的差額。",
+        "seatsRenewalShort": "目前有 {{used}} 人佔用席位，但自 {{date}} 起僅涵蓋 {{seats}} 人。請在此之前移除使用者或選擇更大的數量。否則將無法新增使用者，付費功能也會在 14 天後停止。",
+        "seatsTooMany": "如需超過 {{max}} 位使用者，請寄電子郵件至 {{email}}。",
         "manageSubscription": "管理訂閱",
         "subscriptionLoadFailed": "無法讀取訂閱。這裡的金鑰仍可使用；請稍後再試。",
         "errors": {
@@ -7307,6 +7319,7 @@
           "seats_in_use": "已占用席位的人數超過該數量。請選擇更大的數字，或先移除部分人員。",
           "payment_failed": "信用卡遭拒，因此沒有任何變更。請在「管理訂閱」中更新信用卡。",
           "subscription_not_active": "訂閱未處於有效狀態。請先在「管理訂閱」中處理。",
+          "subscription_cancelled": "此訂閱已取消，因此沒有可讓較少使用者數生效的續訂。",
           "license_expired": "這裡的金鑰已到期。它會在下次每日更新時被取代，或開啟「管理訂閱」。",
           "license_revoked": "此訂閱已被撤銷。",
           "rate_limited": "請求過多。請等待一分鐘後再試。",
@@ -9579,6 +9592,9 @@
     "editedByYou": "由您編輯",
     "unknownOrigin": "這來自來源不明的內容。只有您能看到它，在您接受之前不會被使用。",
     "followedOutsideContent": "這是助理讀取了組織外部的內容（例如網頁或外部郵件）後提出的。接受之前，請確認這是您想要的。",
+    "targetChanged": "此項要更正的記憶在提出後已被更改。接受後，它將取代目前版本。",
+    "targetChangedTo": "此項要更正的記憶在提出後已被更改。接受後，它將取代目前版本：「{{content}}」。",
+    "targetDeleted": "此項要更正的記憶在提出後已被刪除。接受後，它將作為一則新記憶儲存。",
     "status": {
       "pending": "尚未審核",
       "proposed": "等待審核",
@@ -9615,7 +9631,8 @@
       "notReviewable": "這則記憶已審核過。",
       "policyInvalid": "請檢查記憶設定。",
       "replaceUnknown": "此處無法替換該記憶。",
-      "forgetNotApproved": "這則記憶沒有被忘記：無法確認你對該請求的核准。你可以在這裡刪除它。"
+      "forgetNotApproved": "這則記憶沒有被忘記：無法確認你對該請求的核准。你可以在這裡刪除它。",
+      "changed": "此記憶在這段期間已更改。請重新載入以查看目前版本。"
     },
     "notSaving": "持久化代理聊天關閉期間，代理不會儲存新的記憶。你仍可以在此檢視、編輯和刪除已儲存的內容。"
   },
@@ -11910,8 +11927,9 @@
     "graceKeyWithoutSync": "您的授權金鑰將於 {{start}} 生效，但不包含從資料來源複製存取權限。升級寬限期會讓全公司連接器繼續從資料來源複製存取權限，直至 {{date}}。之後，即使金鑰生效，它們也將僅限其建立者使用。不會刪除任何內容。",
     "graceKeyEnded": "您的授權金鑰已於 {{ended}} 到期。升級寬限期會讓全公司連接器繼續從資料來源複製存取權限，直至 {{date}}。之後如果沒有新金鑰，它們將僅限其建立者使用。不會刪除任何內容。",
     "openLicensePage": "開啟授權設定",
-    "seatsOver": "您的安裝有 {{used}} 位活躍使用者；您的授權涵蓋 {{seats}} 位。自 {{date}} 起將無法新增使用者，付費功能也會停止。",
-    "seatsRefusing": "您的安裝使用者數已超出授權範圍。在您移除使用者或安裝支援更多使用者的金鑰之前，無法新增使用者，付費功能也會停用。",
+    "seatsFull": "您的授權的 {{seats}} 個席位已全部使用（含已邀請和已停用的使用者）。如需新增其他人，請增加席位或移除使用者。",
+    "seatsOver": "您的安裝有 {{used}} 位使用者（含已邀請和已停用的使用者）；您的授權涵蓋 {{seats}} 位。目前無法新增使用者，付費功能將於 {{date}} 停止。",
+    "seatsRefusing": "您的安裝使用者數已超出授權範圍。在您移除使用者（停用使用者不會釋出席位）或安裝支援更多使用者的金鑰之前，無法新增使用者，付費功能也會停用。",
     "syncEndingKeyEnded": "您的授權金鑰已於 {{ended}} 到期。其寬限期會讓全公司連接器繼續從資料來源複製存取權限，直至 {{date}}。之後如果沒有新金鑰，它們將僅限其建立者使用。不會刪除任何內容。",
     "syncEndingKeyEnds": "您的授權金鑰將於 {{ended}} 到期。加上其寬限期，全公司連接器會繼續從資料來源複製存取權限，直至 {{date}}。之後如果沒有新金鑰，它們將僅限其建立者使用。不會刪除任何內容。"
   },
