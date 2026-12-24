@@ -5,6 +5,7 @@ upgraded and verified in one transaction (see env.py) ``autocommit_block`` is re
     with op.get_context().autocommit_block():
         ensure_index(op.get_bind(), "app.ix", "CREATE INDEX CONCURRENTLY ix ON app.t (org_id, k)")
 """
+import contextvars
 import re
 import time
 from collections.abc import Callable
@@ -74,7 +75,7 @@ def ensure_partitioned_index(conn: Connection, table: str, name: str, cols: str,
 
 def _build(conn: Connection, table: str, schema: str, idx: str, cols: str, u: str, w: str = "", *, blocking: bool = False, using: str = "") -> None:
     def run(sql: str) -> None:
-        # Online, a statement that takes the table's lock (SHARE for a plain build, which writers wait behind) gives up after 2 s and retries, so it
+        # Online, a statement that takes the table's lock (SHARE for a plain build, which writers wait behind) gives up after LOCK_WAIT and retries, so it
         # never queues writers behind a long transaction; in a revision the session's own lock_timeout applies (a retry cannot run in a failed transaction).
         if blocking:
             conn.exec_driver_sql(sql)
@@ -128,10 +129,22 @@ def _plain_if_empty(conn: Connection, table: str, plain: str) -> bool:
     return bool(empty)
 
 
-def _retry[T](conn: Connection, step: Callable[[], T], attempts: int = 3, backoff: float = 0.5) -> T:
-    """Run ``step`` under a 2 s lock_timeout; a lock timeout is retried with backoff."""
-    conn.exec_driver_sql("SET lock_timeout = '2s'")
+# How long one DDL statement waits for its lock, here and in a migration's session (env.py). Below the 2 s an application unit waits for
+# one: readers queued behind a waiting DDL statement wait at most this long, so their own lock wait never fires because of it.
+LOCK_WAIT = "1s"
+
+
+# Set by db.migrate around its online steps: a function (conn, step) that retries ``step``'s lock timeouts to the run's deadline instead
+# of ``attempts`` times, and names who held the lock.
+LOCK_RETRY: contextvars.ContextVar[Callable | None] = contextvars.ContextVar("ddl_lock_retry", default=None)
+
+
+def _retry[T](conn: Connection, step: Callable[[], T], attempts: int = 5, backoff: float = 0.5) -> T:
+    """Run ``step`` under a ``LOCK_WAIT`` lock_timeout; a lock timeout is retried with backoff (or as ``LOCK_RETRY`` says)."""
+    conn.exec_driver_sql(f"SET lock_timeout = '{LOCK_WAIT}'")
     try:
+        if (retry := LOCK_RETRY.get()) is not None:
+            return retry(conn, step)
         for i in range(attempts):
             try:
                 return step()

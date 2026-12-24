@@ -57,6 +57,7 @@
       "emptyDescriptionCanCreate": "您建立或可使用的代理會顯示在這裡。若要建立，請選取「新增代理」。",
       "searchPlaceholder": "搜尋代理…",
       "searchLabel": "搜尋代理",
+      "awaitingConfirmation": "等待管理員確認其工具的服務帳號代理：",
       "closeSearch": "關閉搜尋",
       "noSearchMatchesTitle": "沒有符合搜尋條件的代理",
       "noSearchMatchesDescription": "請嘗試其他搜尋字詞。"
@@ -4511,6 +4512,8 @@
         "confirming": "正在停用..."
       },
       "disabledSearchNotice": "此連接器中的記錄仍可搜尋，存取權限維持停用時的狀態。在 {{source}} 中對共用設定所做的變更，在重新啟用之前不會同步到 PipesHub。若要移除這些記錄，請刪除該連接器。",
+      "disabledHiddenNotice": "在您重新啟用此連接器之前，其記錄將從搜尋、聊天、Knowledge Hub 和 API 中隱藏。不會刪除任何內容。",
+      "disabledForSaveHiddenNotice": "儲存期間，此連接器的記錄在 30 分鐘內仍可搜尋。如果之後仍處於關閉狀態，在您重新啟用之前，其記錄將從搜尋、聊天、Knowledge Hub 和 API 中隱藏。不會刪除任何內容。",
       "fullSync": {
         "disabledTooltip": "請先停止進行中的同步，再開始完整同步"
       },
@@ -4740,6 +4743,8 @@
           "pruned": "已移除 {{count}} 個已不在網站上的頁面",
           "sitemapUrls": "在網站地圖中找到 {{count}} 個",
           "resumed": "已繼續未完成的同步",
+          "versionTimesPending": "版本日期：{{count, number}} 個待讀取",
+          "versionTimesEta": "版本日期：{{count, number}} 個待讀取，預計還需約 {{days, number(style: unit; unit: day; unitDisplay: long)}}",
           "lastSyncedWithOutcome": "{{time}}（{{outcome}}）"
         }
       },
@@ -4761,7 +4766,22 @@
         "syncInterval": "同步間隔",
         "syncIntervalHelper": "設定 {{name}} 資料的重新整理頻率",
         "removeInstance": "移除連接器執行個體",
-        "removeInstanceDescription": "永久移除此連接器執行個體並停止同步其資料。此操作無法復原。"
+        "removeInstanceDescription": "永久移除此連接器執行個體並停止同步其資料。此操作無法復原。",
+        "recordsWhenOff": {
+          "title": "此連接器關閉時",
+          "label": "此連接器關閉期間其記錄的處理方式",
+          "intro": "選擇此連接器關閉期間，使用者仍能從中找到哪些內容。",
+          "keep": {
+            "label": "保持記錄可搜尋",
+            "description": "記錄仍保留在搜尋、聊天和 Knowledge Hub 中，存取權限與關閉連接器時相同。在您重新啟用之前，{{source}} 中的共用變更不會同步到 PipesHub。"
+          },
+          "hide": {
+            "label": "隱藏記錄",
+            "description": "關閉連接器後，其記錄會立即隱藏。如果 {{source}} 不再接受連接器的登入，記錄會在 24 小時內保持可搜尋，之後隱藏，直到有人重新登入。僅為儲存設定變更而關閉時，記錄在 30 分鐘後才會隱藏。不會刪除任何內容，重新啟用後記錄會再次顯示。"
+          },
+          "adminOnly": "團隊連接器只有管理員可以變更此設定。",
+          "saveError": "無法儲存此設定。請再試一次。"
+        }
       },
       "instanceCard": {
         "recordsSelected": "已選取的記錄",
@@ -5478,6 +5498,7 @@
           "personal": "每人使用自己的憑證",
           "personalHint": "每個人用自己的憑證登入，只取得這些憑證擁有的權限。",
           "shared": "所有人共用一個憑證",
+          "sharedPeopleNotice": "透過任何代理使用此伺服器的每個人，都能看到此憑證所屬帳號可見的內容，包括其人員和群組清單。",
           "sharedHint": "你在下方新增一次。所有人都以它的權限操作。"
         },
         "advanced": "進階",
@@ -7445,6 +7466,13 @@
     "reconnectOAuth": "重新連接",
     "reauthenticateCta": "重新驗證",
     "agentCredentialScopeCallout": "這些憑證是為代理儲存的，而非個別使用者。此工具組執行時，所有使用此代理的人都會共用這些憑證。",
+    "agentCredentialPersonalSignInWarning": "如果使用某個人自己的帳號登入，所有使用此代理的人都能讀取該帳號可讀取的內容，包括私人頻道和私訊。在服務提供時，請使用應用程式或機器人憑證。",
+    "agentPeopleListsNotice": "列出人員、成員、群組或存取要求的工具不會隨動作一起加入。所有使用此代理的人都會以所連接帳號的身分看到這些清單，因此僅在確有需要時逐一加入。",
+    "agentToolsConfirmWaitingAdmin": "尚無管理員確認此代理的工具，因此其列出人員的工具已暫停。請檢查其工具和憑證，然後確認。",
+    "agentToolsConfirmWaitingMember": "尚無管理員確認此代理的工具，因此其列出人員的工具將暫停，直到管理員確認。",
+    "agentToolsConfirmButton": "確認工具",
+    "agentToolsConfirmed": "工具已確認",
+    "agentToolsConfirmFailed": "無法確認工具",
     "agentCredentialsFieldsHeading": "代理憑證",
     "credentialUpdateHint": "代理已通過驗證。輸入新的值並儲存即可更新已儲存的憑證。",
     "availableToolsHeading": "可用工具（{{count}}）",
@@ -7793,6 +7821,10 @@
       "version": "版本",
       "createdAt": "建立時間",
       "updatedAt": "更新時間",
+      "versionDate": "版本日期",
+      "documentDate": "文件日期",
+      "statedByUser": "由使用者指定",
+      "statedByApp": "由應用程式指定",
       "collection": "集合",
       "permissions": "權限",
       "noPermissions": "尚未指派任何權限",
@@ -9235,7 +9267,7 @@
         "unknown": "暫時無法檢查。點擊重新檢查再試一次。",
         "reason": {
           "code_execution_off": "此伺服器已關閉程式碼執行，因此程式設計引擎沒有沙箱。請依下方的解決方式開啟，或聯絡伺服器管理員。",
-          "no_sandbox_broker": "此伺服器不透過沙箱 broker 執行程式碼，而程式設計引擎需要它。",
+          "no_sandbox_broker": "此伺服器尚未設定沙箱 broker，而程式設計引擎需要它。",
           "needs_engine_sandbox": "需要先有引擎沙箱。",
           "broker_unreachable": "無法連線沙箱 broker。點擊重新檢查再試一次。如果此伺服器從未設定過程式設計引擎，由伺服器管理員透過 ./install.sh --enable-engines 開啟。",
           "broker_unreachable_short": "無法連線沙箱 broker。點擊重新檢查再試一次。"
