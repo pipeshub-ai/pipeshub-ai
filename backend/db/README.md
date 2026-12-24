@@ -122,8 +122,10 @@ wait until the upgrade commits. A lock timeout rolls the attempt back (on an exi
 and the runner tries again after 1, 2, 4 ... 30 s until `PG_MIGRATE_DDL_WAIT_S` (default 360, at least 1) has passed. No attempt starts
 after it. It then exits 7. First it names the sessions that still hold the lock: those that `pg_blocking_pids` reported for the last
 attempt's session and whose transaction is still open. Then, as seen blocking earlier, those that blocked an earlier attempt or have
-since ended their transaction. Each is given with its pid, login and application name, and how long it was seen blocking. It never
-names the query or the runner's own sessions. A long transaction on a
+since ended their transaction. Each is given with its pid, login and application name, and how long it was seen blocking. A prepared
+transaction (`PREPARE TRANSACTION`) has no session: it is named by its gid and xid. The report is read on a session of its own, whose
+statements stop after 3 s. If it has no answer within 2 s at the deadline, the run still stops: it then names nobody as still holding
+the lock and lists everything it saw as seen earlier. It never names the query or the runner's own sessions. A long transaction on a
 table the upgrade does not touch costs it nothing. An online index build (`CREATE INDEX CONCURRENTLY`) waits, without a limit, for every
 transaction older than its snapshot. Each progress line (every 10 s) names the sessions it waits for, which may hold no lock on the table
 at all.

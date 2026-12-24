@@ -169,6 +169,20 @@ BLOCKERS_SQL = ("SELECT b.pid, a.usename, a.application_name, (SELECT l.virtualx
                 "AND l.locktype = 'virtualxid' AND l.granted LIMIT 1) FROM pg_stat_activity w "
                 "CROSS JOIN LATERAL unnest(CASE WHEN w.wait_event_type = 'Lock' THEN pg_blocking_pids(w.pid) END) AS b(pid) "
                 "LEFT JOIN pg_stat_activity a ON a.pid = b.pid WHERE w.pid = %s")
+# pg_blocking_pids gives 0 for a prepared transaction: which ones hold a lock that the session ``%s`` waits for. A prepared transaction's
+# locks have no pid; its transactionid lock, under the same virtualtransaction, names it in pg_prepared_xacts (checked on 17 and 18).
+PREPARED_SQL = ("SELECT DISTINCT p.gid, p.transaction::text FROM pg_locks w JOIN pg_locks h ON h.granted AND h.pid IS NULL "
+                "AND h.locktype = w.locktype AND h.database IS NOT DISTINCT FROM w.database AND h.relation IS NOT DISTINCT FROM w.relation "
+                "AND h.page IS NOT DISTINCT FROM w.page AND h.tuple IS NOT DISTINCT FROM w.tuple "
+                "AND h.virtualxid IS NOT DISTINCT FROM w.virtualxid AND h.transactionid IS NOT DISTINCT FROM w.transactionid "
+                "AND h.classid IS NOT DISTINCT FROM w.classid AND h.objid IS NOT DISTINCT FROM w.objid "
+                "AND h.objsubid IS NOT DISTINCT FROM w.objsubid "
+                "JOIN pg_locks x ON x.pid IS NULL AND x.granted AND x.locktype = 'transactionid' "
+                "AND x.virtualtransaction = h.virtualtransaction "
+                "JOIN pg_prepared_xacts p ON p.transaction = x.transactionid WHERE w.pid = %s AND NOT w.granted")
+# At the deadline: which of those transactions are still open (``%s``: virtualxids, ``%s``: prepared transactions' xids).
+STILL_OPEN_SQL = ("SELECT 's' || virtualxid FROM pg_locks WHERE locktype = 'virtualxid' AND granted AND virtualxid = ANY(%s) "
+                  "UNION ALL SELECT 'p' || transaction::text FROM pg_prepared_xacts WHERE transaction::text = ANY(%s)")
 
 
 def _who(row: tuple) -> str:
@@ -177,64 +191,78 @@ def _who(row: tuple) -> str:
 
 
 class _Blockers:
-    """The transactions the upgrade's session waited for, sampled from a session of its own while the attempts run; the runner's own
-    sessions (``cfg.attributes["runner_pids"]``) are never named. ``attempt`` is the attempt running now, set by the caller."""
+    """The transactions the upgrade's session waited for, sampled by a worker with a session of its own while the attempts run; the
+    runner's own sessions (``cfg.attributes["runner_pids"]``) are never named. ``attempt`` is the attempt running now, set by the caller.
+    The worker owns its session: the caller never runs a statement on it or waits for it longer than ``FINAL_WAIT_S``."""
 
     POLL_S = 0.2
+    FINAL_WAIT_S = 2.0
+    STATEMENT_TIMEOUT = "3s"           # a read of the report that hangs ends here, and with it the worker
 
     def __init__(self, cfg: Config) -> None:
-        self.cfg, self.attempt, self.conn = cfg, 0, None
-        self.seen: dict[tuple, list] = {}          # (pid, virtualxid) -> [who, seconds seen blocking, last attempt it blocked]
-        self._stop = threading.Event()
-        self._thread = threading.Thread(target=self._poll, daemon=True)
+        self.cfg, self.attempt = cfg, 0
+        # (pid, "s" + virtualxid | "p" + prepared xid | None) -> [who, seconds seen blocking, last attempt it blocked]
+        self.seen: dict[tuple, list] = {}
+        self._lock = threading.Lock()                  # guards ``seen`` only, never held over a statement
+        self._stop, self._final_wanted, self._final_ready = threading.Event(), threading.Event(), threading.Event()
+        self._still_open: set | None = None
+        self._thread = threading.Thread(target=self._work, daemon=True)
 
     def __enter__(self) -> "_Blockers":
-        dsn = make_url(self.cfg.attributes["url"]).set(drivername="postgresql").render_as_string(hide_password=False)
-        try:
-            self.conn = psycopg.connect(dsn, autocommit=True, connect_timeout=10, **KEEPALIVES)
-            self._thread.start()
-        except Exception as exc:                    # naming is a report: the deadline bounds the run without it
-            log(f"the sessions holding a lock cannot be named ({type(exc).__name__})")
+        self._thread.start()
         return self
 
     def __exit__(self, *exc: object) -> None:
-        self._stop.set()
-        if self._thread.is_alive():
-            self._thread.join(timeout=5)
-        if self.conn is not None:
-            self.conn.close()
+        self._stop.set()                                # the worker closes its session when it sees this; nobody waits for it
 
-    def _poll(self) -> None:
+    def _work(self) -> None:
+        dsn = make_url(self.cfg.attributes["url"]).set(drivername="postgresql").render_as_string(hide_password=False)
         try:
-            own = {self.conn.info.backend_pid, *self.cfg.attributes.get("runner_pids", ())}
-            while not self._stop.wait(self.POLL_S):
-                if pid := self.cfg.attributes.get("upgrade_pid"):       # the backend of the attempt running now (env.py sets it)
-                    for row in self.conn.execute(BLOCKERS_SQL, (pid,)).fetchall():
-                        if row[0] not in own:
-                            w = self.seen.setdefault((row[0], row[3]), [_who(row), 0.0, 0])
-                            w[1] += self.POLL_S
-                            w[2] = self.attempt
-        except Exception as exc:
+            with psycopg.connect(dsn, autocommit=True, connect_timeout=10, options=f"-c statement_timeout={self.STATEMENT_TIMEOUT}",
+                                 **KEEPALIVES) as c:
+                own = {c.info.backend_pid, *self.cfg.attributes.get("runner_pids", ())}
+                while not self._stop.wait(self.POLL_S):
+                    if pid := self.cfg.attributes.get("upgrade_pid"):       # the backend of the attempt running now (env.py sets it)
+                        self._sample(c, pid, own)
+                if self._final_wanted.is_set():
+                    keys = list(self.seen)
+                    self._still_open = {r[0] for r in c.execute(STILL_OPEN_SQL, ([k[1][1:] for k in keys if k[1] and k[1][0] == "s"],
+                                                                                 [k[1][1:] for k in keys if k[1] and k[1][0] == "p"]))}
+                    self._final_ready.set()
+        except Exception as exc:                        # naming is a report: the deadline bounds the run without it
             log(f"the sessions holding a lock cannot be named ({type(exc).__name__})")
 
+    def _sample(self, c: psycopg.Connection, pid: int, own: set) -> None:
+        found = []
+        for row in c.execute(BLOCKERS_SQL, (pid,)).fetchall():
+            if row[0] == 0:
+                prepared = c.execute(PREPARED_SQL, (pid,)).fetchall()
+                found += [((0, "p" + xid), f"prepared transaction {gid!r} (xid {xid})") for gid, xid in prepared]
+                if not prepared:                        # ended since, or not identified: never named as holding the lock
+                    found.append(((0, None), "a prepared transaction"))
+            elif row[0] not in own:
+                found.append(((row[0], "s" + row[3] if row[3] else None), _who(row)))
+        with self._lock:
+            for key, who in found:
+                w = self.seen.setdefault(key, [who, 0.0, 0])
+                w[1] += self.POLL_S
+                w[2] = self.attempt
+
     def describe(self) -> str:
-        """Who still holds the lock: a transaction that blocked the last attempt and is still open now, read once more (its virtualxid
-        lock); the upgrade's session no longer waits, so pg_blocking_pids has nothing to say of it. Then the ones seen blocking before."""
+        """Who still holds the lock: a transaction that blocked the last attempt and is still open, read once more by the worker (the
+        upgrade's session no longer waits, so pg_blocking_pids has nothing to say of it). Then the ones seen blocking before. If the
+        worker has no answer within ``FINAL_WAIT_S``, nothing is claimed as still held."""
+        self._final_wanted.set()
         self._stop.set()
-        if self._thread.is_alive():
-            self._thread.join(timeout=5)
-        open_now: set = set()
-        try:
-            if self.conn is not None and (vxids := [k[1] for k in self.seen if k[1]]):
-                open_now = {v for (v,) in self.conn.execute("SELECT virtualxid FROM pg_locks WHERE locktype = 'virtualxid' AND granted "
-                                                            "AND virtualxid = ANY(%s)", (vxids,)).fetchall()}
-        except Exception as exc:
-            log(f"the sessions holding a lock cannot be read again ({type(exc).__name__})")
+        ready = self._final_ready.wait(self.FINAL_WAIT_S)
+        with self._lock:
+            seen = sorted(self.seen.items(), key=lambda kv: -kv[1][1])
+        still_open = (self._still_open or set()) if ready else set()
         now, before = [], []
-        for (pid, vxid), (who, secs, last) in sorted(self.seen.items(), key=lambda kv: -kv[1][1]):
-            held = last == self.attempt and (vxid in open_now or pid == 0)
-            (now if held else before).append(f"{who}, seen blocking for {secs:.0f}s")
-        text = "; ".join(now) if now else "sessions that could not be named"
+        for (_, ident), (who, secs, last) in seen:
+            (now if last == self.attempt and ident in still_open else before).append(f"{who}, seen blocking for {secs:.0f}s")
+        text = "; ".join(now) if now else ("sessions that could not be named" if ready else
+                                           "sessions that could not be read again at the deadline")
         return text + (f"; also seen blocking earlier, since ended or no longer in the way: {'; '.join(before)}" if before else "")
 
 
@@ -252,7 +280,9 @@ def _upgrade_with_retries(cfg: Config, target: str) -> None:
     last: Exception | None = None
     with _Blockers(cfg) as blockers:
         for attempt in itertools.count():
-            if attempt and time.monotonic() >= deadline:
+            if time.monotonic() >= deadline:        # before every attempt, the first too: setting up the report may take its time
+                if last is None:
+                    raise RunnerError(EXIT_DDL_LOCK, f"PG_MIGRATE_DDL_WAIT_S ({wait_s:g}s) had passed before the upgrade's first attempt")
                 raise RunnerError(EXIT_DDL_LOCK, f"a lock the upgrade needs was still held after {wait_s:g}s (PG_MIGRATE_DDL_WAIT_S) by "
                                   f"{blockers.describe()}. The revision waiting for it was rolled back: run the upgrade again once "
                                   "they end") from last
