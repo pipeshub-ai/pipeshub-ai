@@ -1,6 +1,8 @@
 import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
+import { Queue, Worker } from 'bullmq'
+import { Logger } from '../../../../src/libs/services/logger.service'
 import { ConnectorScheduleSweepService } from '../../../../src/modules/crawling_manager/services/connector_schedule_sweep'
 import * as scheduledConnectorsClient from '../../../../src/modules/crawling_manager/utils/scheduled_connectors_client'
 import { ScheduledConnectorRecord } from '../../../../src/modules/crawling_manager/utils/scheduled_connectors_client'
@@ -456,4 +458,43 @@ describe('ConnectorScheduleSweepService', () => {
     expect((sweeper as any).queue).to.be.null
     expect((sweeper as any).worker).to.be.null
   })
+
+  for (const source of ['queue', 'worker'] as const) {
+    it(`logs a Redis outage seen by the ${source} once at WARN, and once at ERROR when it lasts`, async () => {
+      sinon.stub(Queue.prototype, 'upsertJobScheduler').resolves()
+      sinon.stub(Queue.prototype, 'add').resolves()
+      sinon.stub(Worker.prototype, 'run').resolves()
+      const clock = sinon.useFakeTimers({ toFake: ['Date'] })
+      const lines: { level: string; meta: any }[] = []
+      for (const level of ['warn', 'error'] as const) {
+        sinon.stub(Logger.prototype, level).callsFake((message: string, meta?: any) => {
+          if (message === `Connector schedule sweep ${source} error`) lines.push({ level, meta })
+        })
+      }
+      await sweeper.start()
+      const emitter = (sweeper as any)[source]
+      // The fake client cannot answer BullMQ's own set-up; a quiet spell ends whatever that reported.
+      await new Promise((resolve) => setImmediate(resolve))
+      clock.tick(60_000)
+      lines.length = 0
+
+      const refused = new Error('connect ECONNREFUSED')
+      const failFor = (ms: number) => {
+        for (let t = 0; t < ms; t += 2_000) {
+          emitter.emit('error', refused)
+          clock.tick(2_000)
+        }
+      }
+
+      failFor(10_000)
+      expect(lines).to.deep.equal([{ level: 'warn', meta: { error: refused } }])
+
+      failFor(60_000)
+      expect(lines.map((l) => l.level)).to.deep.equal(['warn', 'error'])
+
+      clock.tick(60_000)
+      failFor(10_000)
+      expect(lines.map((l) => l.level)).to.deep.equal(['warn', 'error', 'warn'])
+    })
+  }
 })

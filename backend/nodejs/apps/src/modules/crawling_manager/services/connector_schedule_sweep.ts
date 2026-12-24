@@ -7,6 +7,7 @@ import { usesPgScheduler } from './crawling_pg';
 import { inject, injectable } from 'inversify';
 import { Logger } from '../../../libs/services/logger.service';
 import { RedisConfig } from '../../../libs/types/redis.types';
+import { oncePerOutage } from '../../../libs/utils/outage-level';
 import {
   runWithRequestContext,
   newSystemRoot,
@@ -138,11 +139,11 @@ export class ConnectorScheduleSweepService {
         concurrency: 1,
       });
       // BullMQ emits 'error' asynchronously; without a listener Node treats it as uncaught.
-      const logAsyncError = (message: string) => (error: unknown) => {
-        this.logger.error(message, {
-          error,
+      // The Redis client reconnects by itself, and every failed attempt is one of these events.
+      const logAsyncError = (message: string) =>
+        oncePerOutage((level, error) => {
+          this.logger[level](message, { error });
         });
-      };
       this.queue.on(
         'error',
         logAsyncError('Connector schedule sweep queue error'),
