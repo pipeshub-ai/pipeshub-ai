@@ -9441,7 +9441,7 @@ class IGraphDBProvider(ABC):
                 **({"timeout": timeout} if timeout is not None else {}),
             )
             # Inside the same guard: a chat that can't be asked, or an edition's ancestor read that fails, is a check that could not answer.
-            rows, undecided = await without_closed_chat_files(self, user_key, org_id, rows, transaction)
+            rows, undecided = await without_closed_chat_files(self, user_key, org_id, rows, transaction, timeout=timeout)
             rows = await with_ancestors(self, org_id, rows, scopes)
         except NotImplementedError:
             raise
