@@ -999,11 +999,19 @@ def _names_called(node: ast.AST) -> set[str]:
                 called.add(func.attr)
             elif isinstance(func, (ast.BoolOp, ast.IfExp)):
                 # A call of whichever check is given: ``(check or _check_user_is_admin)(...)``.
-                called.update(
-                    part.id for part in ast.walk(func)
-                    if isinstance(part, ast.Name) and part.id in PYTHON_ADMIN_CHECKS
-                )
+                called.update(_names_picked(func) & PYTHON_ADMIN_CHECKS)
     return called
+
+
+def _names_picked(expr: ast.expr) -> set[str]:
+    """The names an expression may evaluate to; the condition of an ``a if test else b`` is not one of them."""
+    if isinstance(expr, ast.Name):
+        return {expr.id}
+    if isinstance(expr, ast.IfExp):
+        return _names_picked(expr.body) | _names_picked(expr.orelse)
+    if isinstance(expr, ast.BoolOp):
+        return set().union(*map(_names_picked, expr.values))
+    return set()
 
 
 def _route_decorator(fn: ast.AST) -> tuple[str, str] | None:
