@@ -1,10 +1,11 @@
--- A chat upload stores a marker under /services/janitor/chatCancelledUploads/uploads/<org>/ before its first store write
--- (app/services/chat_attachments/cancelled.py::begin_upload), and an upload whose marker was not stored is refused:
---   written by query: the upload route creates the marker, names each stored file in it and deletes it once it has answered
---   settled by connectors: its chatCancelledUploads janitor task erases what an unfinished upload left (it writes every janitor key)
--- Without this grant, in enforce, every chat attachment was refused. Query already reads the prefix, which the upsert needs too, and
--- writes no other janitor key: the task states, the other tasks' intents and this task's own state stay the connectors service's.
--- This replaces platform.kv_may with platform_0026's definition plus query's writes to that prefix; nothing else changes.
+-- The attribute catalog's second store keeps its pages and pointers under /services/attributeCatalog/
+-- (app/modules/attributes/catalog_store.py::GenerationalCatalogStore), which platform_0013's matrix does not name:
+--   written by connectors: a sync saves its connector's catalog, the store deletes the generations no reader can still be on, and the
+--       org purge deletes the keys with the org's other keys (app/services/principal_lifecycle/org_purge.py::org_keyed_directories).
+-- Without it, in enforce, no catalog was saved there and the org purge could not remove one. Connectors and query already read the
+-- keys (they read every key but the Node API's own); no other service reads them.
+-- This replaces platform.kv_may with platform_0026's definition (the key fence and the memory index's watermarks) plus the connectors
+-- write to that prefix; nothing else changes.
 
 CREATE OR REPLACE FUNCTION platform.kv_may(p_key text, p_write boolean) RETURNS boolean
 LANGUAGE sql STABLE PARALLEL SAFE AS $$
@@ -32,6 +33,7 @@ SELECT CASE current_user
       OR pg_catalog.starts_with(p_key, '/services/memory_index/watermark/')
       OR p_key = '/services/keyFence' OR p_key OPERATOR(pg_catalog.~) '^/services/keyFence/live/[^/]+/connectors-'
       OR p_key = '/services/metricsCollection'
+      OR pg_catalog.starts_with(p_key, '/services/attributeCatalog/')
     ELSE NOT (p_key IN ('/services/smtp', '/services/slackBot') OR pg_catalog.starts_with(p_key, '/services/auth/')
               OR pg_catalog.starts_with(p_key, '/services/mcp/accessPolicy/') OR pg_catalog.starts_with(p_key, 'crawl:')) END
   WHEN 'pipeshub_query' THEN CASE WHEN p_write THEN
@@ -46,7 +48,6 @@ SELECT CASE current_user
       OR pg_catalog.starts_with(p_key, '/services/agentHarness/credentials/') OR p_key = '/services/agentHarness/credentialKeys'
       OR pg_catalog.starts_with(p_key, '/services/controlPlane/credentials/')
       OR p_key OPERATOR(pg_catalog.~) '^/services/keyFence/live/[^/]+/query-'
-      OR pg_catalog.starts_with(p_key, '/services/janitor/chatCancelledUploads/uploads/')
     ELSE NOT (p_key IN ('/services/smtp', '/services/slackBot') OR pg_catalog.starts_with(p_key, '/services/auth/')
               OR pg_catalog.starts_with(p_key, '/services/mcp/accessPolicy/') OR pg_catalog.starts_with(p_key, 'crawl:')) END
   WHEN 'pipeshub_indexing' THEN NOT platform.kv_admin_or_credential(p_key) AND (

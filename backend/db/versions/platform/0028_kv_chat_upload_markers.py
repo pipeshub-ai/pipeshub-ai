@@ -5,8 +5,8 @@ from pathlib import Path
 from alembic import op
 from db.lib.run_sql import run_sql
 
-revision = "platform_0027"
-down_revision = "platform_0026"
+revision = "platform_0028"
+down_revision = "platform_0027"
 branch_labels = None
 depends_on = None
 older_code_compatible = (
@@ -20,8 +20,8 @@ def upgrade():
 
 
 def downgrade():
-    """Restore platform.kv_may as platform_0026 defined it, read from that revision's own file."""
-    text = (Path(__file__).with_name("0026_kv_memory_watermarks.sql")).read_text(encoding="utf-8")
+    """Restore platform.kv_may as platform_0027 defined it, read from that revision's own file."""
+    text = (Path(__file__).with_name("0027_kv_attribute_catalog.sql")).read_text(encoding="utf-8")
     match = re.search(r"CREATE OR REPLACE FUNCTION platform\.kv_may\(p_key text, p_write boolean\).*?\$\$;", text, re.S)
-    assert match is not None, "platform_0026 no longer defines platform.kv_may"
+    assert match is not None, "platform_0027 no longer defines platform.kv_may"
     op.get_bind().connection.cursor().execute(match.group(0))
