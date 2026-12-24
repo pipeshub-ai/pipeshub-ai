@@ -14,8 +14,8 @@ import {
   parseSse,
   project,
   readJournal,
+  withoutPartsLeftOut,
 } from './support/durable'
-import type { AguiFrame } from '../../src/modules/agent-harness/projection/frames'
 import { registerUpstreams } from '../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../src/modules/tokens_manager/config/config'
 import { behindGuard, realGuards } from '../modules/enterprise_search/helpers/guarded-chat'
@@ -59,20 +59,6 @@ const askerReadsAll = (ai: FakeAIBackend): void => {
     status: 200,
     body: { accessible: call.body['recordIds'] ?? [], accessibleUrls: [], unmatchedUrls: call.body['webUrls'] ?? [] },
   }))
-}
-
-/**
- * The one difference in a closing state: the legacy relay leaves `parts` out of it unless everything the run read is
- * known and open to the asker (`checked-relay.ts`). The durable run sends them, and the saved answer carries them on
- * both. So they are taken off the durable closing state only where the legacy one has none; nothing else is let pass.
- */
-const withoutPartsLeftOut = (durable: AguiFrame[], legacy: AguiFrame[]): AguiFrame[] => {
-  const closing = (frames: AguiFrame[]) => frames.find((f) => (f.snapshot as { final?: boolean } | undefined)?.final === true)
-  const mine = closing(durable)
-  const theirs = closing(legacy)
-  if (mine === undefined || theirs === undefined || 'parts' in (theirs.snapshot as object)) return durable
-  const { parts: _parts, ...snapshot } = mine.snapshot as Record<string, unknown>
-  return durable.map((f) => (f === mine ? { ...f, snapshot } : f))
 }
 
 const regenerated = SCENARIOS.filter((s) => DURABLE_SCENARIOS.includes(s.name)).map((s) => ({

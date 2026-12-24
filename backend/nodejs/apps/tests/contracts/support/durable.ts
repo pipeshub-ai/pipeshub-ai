@@ -293,6 +293,20 @@ export function normalizeFrames(frames: AguiFrame[], opts: { goal?: string } = {
   }).filter((frame) => !(frame.type === 'TEXT_MESSAGE_CONTENT' && frame.delta === ''))
 }
 
+/**
+ * The one difference in a closing state: the legacy relay leaves `parts` out of it unless everything the run read is
+ * known and open to the asker (`checked-relay.ts`). The durable run sends them, and the saved answer carries them on
+ * both. So they are taken off the durable closing state only where the legacy one has none; nothing else is let pass.
+ */
+export function withoutPartsLeftOut(durable: AguiFrame[], legacy: AguiFrame[]): AguiFrame[] {
+  const closing = (frames: AguiFrame[]) => frames.find((f) => (f.snapshot as { final?: boolean } | undefined)?.final === true)
+  const mine = closing(durable)
+  const theirs = closing(legacy)
+  if (mine === undefined || theirs === undefined || 'parts' in (theirs.snapshot as object)) return durable
+  const { parts: _parts, ...snapshot } = mine.snapshot as Record<string, unknown>
+  return durable.map((f) => (f === mine ? { ...f, snapshot } : f))
+}
+
 /** The `data:` objects of an SSE body (legacy frames have no `id:` line, durable ones do). */
 export function parseSse(body: string): Array<{ id?: string; frame: AguiFrame }> {
   return body
