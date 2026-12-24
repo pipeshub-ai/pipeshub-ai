@@ -38,7 +38,7 @@ from app.agents.agent_loop.domain_agents import (
     plan_domain_agents,
     register_domain_agents,
 )
-from app.agents.agent_loop.loops.orchestrator import _domain_overview
+from app.agents.agent_loop.loops.orchestrator import _domain_overview, build_phase1_planning_instructions
 from tests.unit.agents.adapter.conftest import make_context
 from tests.unit.agents.adapter.support.scripted_transport import ScriptedTransport
 
@@ -236,6 +236,23 @@ class TestAvailabilityGating:
         assert "web_agent" not in top_names
         assert not registry.has("web_agent")
 
+    def test_no_coding_agent_without_a_sandbox_and_the_image_tool_stays_top_level(self) -> None:
+        """Offered for the image tool alone, the delegate took goals like "write the report to $OUTPUT_DIR"
+        and the answer promised a file nobody had written."""
+        reg = ToolRegistry()
+        for name in ("image_generator__generate_image", "artifacts__save_artifact"):
+            reg.register_tool(FakeTool(name))
+        assert "coding_agent" not in plan_domain_agents(reg).claims
+        names = _compose(reg)
+        assert not reg.has("coding_agent")
+        assert {"image_generator__generate_image", "artifacts__save_artifact"} <= set(names)
+
+    def test_the_coding_agent_has_the_image_tool_where_code_runs(self) -> None:
+        reg = ToolRegistry()
+        for name in ("run_code", "image_generator__generate_image"):
+            reg.register_tool(FakeTool(name))
+        assert plan_domain_agents(reg).claims["coding_agent"] == ["run_code", "image_generator__generate_image"]
+
     def test_both_available_when_both_tool_sets_are_loaded(self) -> None:
         registry = _full_registry()
         top_names = _compose(registry)
@@ -294,6 +311,27 @@ class TestDomainOverview:
 
         assert "- **jira** (group): `jira__search_issues`, `jira__create_issue`" in overview
         assert "- **mcp_lookup** (group): `mcp_lookup`" in overview
+
+
+class TestDeepModePlanning:
+    """The plan's file steps go to `coding_agent` only where that agent was built."""
+
+    @staticmethod
+    def _instructions(*tools: str) -> str:
+        reg = ToolRegistry()
+        for name in tools:
+            reg.register_tool(FakeTool(name))
+        _compose(reg)
+        agent = SimpleNamespace(runtime=SimpleNamespace(tool_registry=reg))
+        return build_phase1_planning_instructions(_domain_overview(agent))
+
+    def test_file_steps_name_the_coding_agent_where_code_runs(self) -> None:
+        text = self._instructions("run_code", "image_generator__generate_image")
+        assert "should use `coding_agent`" in text and "There is no `coding_agent` here" not in text
+
+    def test_file_steps_do_not_name_it_without_a_sandbox(self) -> None:
+        text = self._instructions("image_generator__generate_image", "artifacts__save_artifact")
+        assert "should use `coding_agent`" not in text and "There is no `coding_agent` here" in text
 
 
 class TestChildCitationHandoff:

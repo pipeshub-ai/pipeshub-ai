@@ -1,0 +1,60 @@
+"""The handler of ``Topic.MEMORY_INDEX_EVENTS``: one wake-up, one partition caught up.
+
+A wake-up is a ``StreamMessage`` whose payload is ``{"partitionKey"}`` (the org is the envelope's verified context) and nothing else; what changed is read from the authority, so a
+redelivered or reordered wake-up does the same work again and a lost one is made up by the next wake-up or pass.
+A malformed wake-up can never succeed and is dropped (``NonRetryableError``); a projection failure is logged once and
+raised, so the consumer retries it (messaging AGENTS.md).
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from app.core.org_context import for_org, peek
+from app.exceptions.non_retryable import NonRetryableError
+from app.modules.memory_index.items import PartitionKey
+from app.utils.error_class import log_failure
+
+if TYPE_CHECKING:
+    import logging
+
+    from app.modules.memory_index.projector import MemoryProjector
+    from app.services.messaging.config import StreamMessage
+
+
+VERIFIED_SOURCE = "envelope"  # OrgContext.source of a context the consumer verified from a signed envelope
+
+
+class MalformedWakeUp(NonRetryableError):
+    """A wake-up without a valid org or partition key."""
+
+
+class MemoryWakeUpHandler:
+    """A ``MessageHandler``: called with the consumer's ``StreamMessage``, whose payload is ``{"partitionKey"}``. The org is the
+    message's verified envelope context, never the unsigned ``orgId`` field nor the payload fallback."""
+
+    def __init__(self, projector: MemoryProjector, logger: logging.Logger) -> None:
+        self._projector = projector
+        self._logger = logger
+
+    async def __call__(self, message: StreamMessage) -> bool:
+        # Only a verified envelope names the org: the consumer's fallback reads the unsigned payload.orgId (legacy-payload).
+        # The indexing consumers attach it to the message; the generic consumers (Kafka, Redis Streams, PostgreSQL) bind it
+        # around the handler instead (message_log.bind_opened, bind_optional), leaving org_ctx unset.
+        ctx = message.org_ctx or peek()
+        org_id = getattr(ctx, "org_id", None)
+        if getattr(ctx, "source", None) != VERIFIED_SOURCE or not isinstance(org_id, str) or not org_id:
+            raise MalformedWakeUp("a memory wake-up carries a verified org")
+        payload = message.payload if isinstance(message.payload, dict) else {}
+        try:
+            partition = PartitionKey.parse(payload.get("partitionKey"))
+        except ValueError as e:
+            raise MalformedWakeUp("a memory wake-up names a valid partition") from e
+        with for_org(org_id, job="memory_projection"):
+            try:
+                result = await self._projector.catch_up(org_id, partition)
+            except Exception as e:
+                log_failure(self._logger, "memory_index.catch_up_failed", e, include_error_text=False, org_id=org_id)
+                raise
+        # An incomplete pass (a write that did not land, an item still changing) asks for the wake-up again.
+        return result.complete

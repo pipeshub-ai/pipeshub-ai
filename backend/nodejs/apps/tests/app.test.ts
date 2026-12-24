@@ -1226,7 +1226,7 @@ describe('Application', () => {
           send: sinon.stub(),
           json: sinon.stub(),
         };
-        layer.route.stack[0].handle({ path: reqPath }, res, () => {});
+        layer.route.stack[0].handle({ method: 'GET', path: reqPath }, res, () => {});
         return res;
       };
 
@@ -1264,6 +1264,28 @@ describe('Application', () => {
           });
         });
       }
+
+      it('answers JSON for every method on an unknown path and for a path that cannot be decoded', async () => {
+        const server = expressApp.listen(0, '127.0.0.1');
+        try {
+          await new Promise((resolve) => server.once('listening', resolve));
+          const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+          for (const [method, path, status] of [
+            ['POST', '/api/v1/does-not-exist', 404],
+            ['PUT', '/mcp/nope', 404],
+            ['DELETE', '/.well-known/nope', 404],
+            ['GET', '/api/v1/%', 400],
+            ['POST', '/api/v1/%', 400],
+          ] as const) {
+            const res = await fetch(origin + path, { method });
+            expect(res.status, `${method} ${path}`).to.equal(status);
+            expect(res.headers.get('content-type'), `${method} ${path}`).to.match(/application\/json/);
+            expect((await res.json()).error, `${method} ${path}`).to.have.property('message');
+          }
+        } finally {
+          server.close();
+        }
+      });
 
       for (const reqPath of ['/sign-in', '/mcp-servers', '/MCP-servers', '/api-toolsets', '/apiary']) {
         it(`still serves the root shell for ${reqPath}`, () => {

@@ -992,4 +992,4 @@ def test_the_knowledge_graph_is_refused_while_labs_has_it_off(monkeypatch) -> No
     graph = world()
     for res in (expand(graph, "ada", ["record:R1"]), search(graph, "ada", "Alpha"),
                 revalidate(graph, "ada", ["record:R1"]), access_path(graph, "ada", "record:R1")):
-        assert res.status_code == 403 and res.json()["detail"] == routes.KNOWLEDGE_OFF
+        assert res.status_code == 403 and res.json()["detail"] == routes.GRAPH_OFF

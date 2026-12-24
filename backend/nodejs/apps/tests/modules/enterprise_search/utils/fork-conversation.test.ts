@@ -1259,9 +1259,11 @@ describe('who a copied row is by', () => {
     store.addMessage(source, { messageType: 'tool_call', content: '', requestedBy: owner })
     // A row with no author stored is the owner's, the forker here.
     store.addMessage(source, { messageType: 'user_query', content: 'User selections:\n1. "Which deck?" → Board', answersCard: 'card' })
-    store.addMessage(source, { messageType: 'bot_response', requestedBy: owner, ...labelled('The board deck leads.') } as never)
+    // A service agent's run read these as the agent; each person's own answer is judged without them, a copy of another's is not.
+    const sourcesRead = { recordIds: ['rec-1'], complete: true, asAgent: true }
+    store.addMessage(source, { messageType: 'bot_response', requestedBy: owner, sourcesRead, ...labelled('The board deck leads.') } as never)
     store.addMessage(source, { messageType: 'user_query', content: 'And the budget?', authorUserId: bob })
-    const last = store.addMessage(source, { messageType: 'bot_response', requestedBy: bob, ...labelled('The budget is flat.') } as never)
+    const last = store.addMessage(source, { messageType: 'bot_response', requestedBy: bob, sourcesRead, ...labelled('The budget is flat.') } as never)
 
     const result = await copySessionUpToMessage(source, String(last._id), String(owner), String(orgId), { sessionType: 'chat' })
 
@@ -1274,5 +1276,7 @@ describe('who a copied row is by', () => {
     expect(byContent.get('The board deck leads.')).to.not.have.property('authorUserId')
     expect(String(byContent.get('The board deck leads.')?.requestedBy)).to.equal(String(owner))
     expect(byContent.get('And the budget?')).to.not.have.property('authorUserId')
+    expect(byContent.get('The board deck leads.')?.sourcesRead).to.deep.equal(sourcesRead)
+    expect(byContent.get('The budget is flat.')?.sourcesRead).to.deep.equal({ recordIds: ['rec-1'], complete: true })
   })
 })

@@ -177,3 +177,45 @@ async def test_revoke_instance_on_revokes_every_owner_of_that_instance_only(monk
         (ORG, "ts-1", "user:u1"): "revoked", (ORG, "ts-1", "user:_shared"): "revoked", (ORG, "ts-1", "agent:agent-1"): "revoked",
         (ORG, "ts-2", "user:u1"): "active", ("org-2", "ts-1", "user:u1"): "active",
     }
+
+
+async def test_on_an_update_that_a_sign_in_overtook_leaves_the_sign_ins_record(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A sign-in writes its tokens to the old path while an update built from the earlier record is in flight: the
+    update reads again and builds on the sign-in's record, instead of a binding over it that readers trust."""
+    monkeypatch.setenv(CONTROL_PLANE_CREDENTIALS, "true")
+    config, _, seam, _ = world()
+    config.values[OLD] = record("first-sign-in-token-0123456789ab", credentialVersion="a")
+    seen: list[str | None] = []
+
+    def change(current: Any) -> Any:  # noqa: ANN401
+        seen.append(current.get("credentialVersion"))
+        if len(seen) == 1:
+            config.values[OLD] = record("second-sign-in-token-0123456789a", credentialVersion="b")
+        return {**current, "isAuthenticated": True, "updatedAt": len(seen)}
+
+    assert await seam.update("toolset", ORG, "ts-1", "u1", change)
+
+    assert seen == ["a", "b"]
+    stored = await seam.load("toolset", ORG, "ts-1", "u1")
+    assert stored is not None
+    assert stored["credentialVersion"] == "b"
+    assert stored["auth"]["apiToken"] == "second-sign-in-token-0123456789a"
+
+
+async def test_on_an_update_that_keeps_losing_raises_a_conflict(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.config.configuration_service import ConfigConflict
+
+    monkeypatch.setenv(CONTROL_PLANE_CREDENTIALS, "true")
+    config, writer, seam, _ = world()
+    config.values[OLD] = record(credentialVersion="0")
+    count = 0
+
+    def change(current: Any) -> Any:  # noqa: ANN401
+        nonlocal count
+        count += 1
+        config.values[OLD] = record(credentialVersion=str(count))
+        return {**current, "updatedAt": count}
+
+    with pytest.raises(ConfigConflict):
+        await seam.update("toolset", ORG, "ts-1", "u1", change)
+    assert writer.find(ORG, "ts-1", "user:u1") is None

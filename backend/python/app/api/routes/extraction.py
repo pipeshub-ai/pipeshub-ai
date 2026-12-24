@@ -46,7 +46,12 @@ from app.services.messaging.error_classifier import is_budget_refusal
 from app.services.model_identity.propagation import scope_from_claims
 from app.services.model_identity.workload import Workload
 from app.utils.env_utils import env_positive_int
-from app.utils.error_class import classify_error, log_failure, model_key_level
+from app.utils.error_class import (
+    classify_error,
+    error_text,
+    log_failure,
+    model_key_level,
+)
 from app.utils.llm import LLMNotConfiguredError, LLMUnavailableError
 
 logger = logging.getLogger(__name__)
@@ -272,7 +277,7 @@ async def classify(
         except NonRetryableError as exc:
             # Not a 5xx: the client resends those, and this would refuse the
             # whole document again.
-            logger.warning("Classification for org '%s' was refused: %s", org_id, exc)
+            logger.warning("Classification for org '%s' was refused: %s", org_id, error_text(exc))
             return JSONResponse(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 content=ClassifyResponse(success=False, error=str(exc), usage=_usage_of(trace)).model_dump(),

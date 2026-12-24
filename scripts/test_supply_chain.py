@@ -784,10 +784,13 @@ class TestSecSc11ImagePins(SupplyChainCase):
         self.assertIn("debian:bookworm-slim is pinned by tag only", findings[0].message)
 
     def test_sec_sc_11_a_compose_image_through_a_default_is_resolved(self) -> None:
+        # A variable with no default is filled in where the file is deployed: its reference is kept as written.
         self.fx.write("deploy/docker-compose.yml", "services:\n  db:\n    image: mongo:${MONGO_TAG:-8.0.17}\n"
-                      "  app:\n    image: ${APP_IMAGE:?}\n")
+                      "  app:\n    image: ${APP_IMAGE:?}\n  web:\n    image: ${WEB_IMAGE}\n"
+                      "  cache:\n    image: redis@sha256:" + "0" * 64 + "${SUFFIX:+-x}\n")
         findings = self.assertOnly("IMAGE-PIN")
-        self.assertEqual([f.message.split(" ")[0] for f in findings], ["mongo:8.0.17"])
+        self.assertEqual([f.message.split(" ")[0] for f in findings],
+                         ["${APP_IMAGE:?}", "${WEB_IMAGE}", "mongo:8.0.17", "redis@sha256:" + "0" * 64 + "${SUFFIX:+-x}"])
 
     def test_sec_sc_11_a_listed_image_that_is_now_pinned_must_leave_the_list(self) -> None:
         self.fx.write("Dockerfile", "FROM pipeshubai/pipeshub-ai-base:runtime@sha256:" + "d" * 64 + "\nRUN npm ci --ignore-scripts\n")
@@ -828,6 +831,593 @@ class TestSecSc11ImagePins(SupplyChainCase):
         refs = sc.image_refs(self.fx.root)
         self.assertNotIn("build", refs)
         self.assertIn("pipeshubai/pipeshub-ai-base:runtime", refs)
+
+
+    def test_sec_sc_11_an_image_reference_is_reported_even_when_it_is_not_worked_out(self) -> None:
+        digest = "@sha256:" + "0" * 64
+        cases = {
+            # A build argument fills it in.
+            "ARG BASE\nFROM ${BASE}\n": "${BASE}",
+            # BuildKit gives FROM only the ARGs before the first FROM.
+            f"FROM debian:12{digest} AS a\nARG D={digest}\nFROM debian:12${{D}}\n": "debian:12",
+            # The builder's platform is not known here.
+            f"FROM debian:12{digest}${{TARGETARCH:+-arm}}\n": f"debian:12{digest}${{TARGETARCH:+-arm}}",
+            "FROM \\\n  debian:12\n": "debian:12",
+            # BuildKit pulls and runs the frontend a syntax directive names, and the image a RUN mount reads from.
+            f"# syntax=docker/dockerfile:1\nFROM debian:12{digest}\n": "docker/dockerfile:1",
+            f"FROM debian:12{digest}\nRUN --mount=type=bind,from=busybox:1,target=/b true\n": "busybox:1",
+            f'FROM debian:12{digest}\nRUN --mount="type=bind,target=/b,from=busybox:1" true\n': "busybox:1",
+            f"FROM debian:12{digest}\nCOPY --from=busybox:1 / /\n": "busybox:1",
+            "# escape=x\nFROM debian:12\n": "(a Dockerfile this does not read: invalid escape token 'x')",
+        }
+        for text, ref in cases.items():
+            with self.subTest(text=text):
+                self.fx.write("svc/Dockerfile", text)
+                self.assertIn(ref, sc.image_refs(self.fx.root))
+        # A stage, by name in any case or by index, is not an image.
+        self.fx.write("svc/Dockerfile", f"FROM debian:12{digest} AS b\nRUN --mount=type=bind,from=B,target=/b true\n"
+                      "COPY --from=0 / /\nCOPY --from=B / /\nFROM b\n")
+        self.assertEqual({ref for ref in sc.image_refs(self.fx.root) if "@sha256:" not in ref or "$" in ref},
+                         {"pipeshubai/pipeshub-ai-base:runtime"})
+
+    def test_sec_sc_11_a_syntax_directive_names_the_frontend_buildkit_forwards_to(self) -> None:
+        # parser.DetectSyntax, as builder/build.go forwards it: one leading #! line skipped, # or // as the prefix,
+        # the value cut at the first space.
+        digest = "@sha256:" + "0" * 64
+        base = f"FROM debian:12{digest}\n"
+        for text in (f"# syntax=docker/dockerfile:1 {digest}\n", "#!/usr/bin/env docker\n# syntax=docker/dockerfile:1\n",
+                     "// syntax=docker/dockerfile:1\n", "#SYNTAX = docker/dockerfile:1\n", "\ufeff# syntax=docker/dockerfile:1\n",
+                     "# escape=`\n#  syntax  =docker/dockerfile:1\n", "# syntax=docker/dockerfile:1\n# escape=x\n",
+                     '{"syntax": "docker/dockerfile:1"}'):
+            with self.subTest(text=text):
+                self.fx.write("svc/Dockerfile", text + (base if text[0] != "{" else ""))
+                self.assertIn("docker/dockerfile:1", sc.image_refs(self.fx.root))
+        # Only parser directives at the very top count, and a repeated one ends them.
+        for text in ("# a comment\n# syntax=docker/dockerfile:1\n", "\n# syntax=docker/dockerfile:1\n",
+                     "  # syntax=docker/dockerfile:1\n", "#!a\n#!b\n# syntax=docker/dockerfile:1\n",
+                     "# check=skip=all\n# check=skip=all\n# syntax=docker/dockerfile:1\n",
+                     # Go's JSON decoder refuses NaN, so the document is not read.
+                     '{"syntax": "docker/dockerfile:1", "x": NaN}'):
+            with self.subTest(text=text):
+                self.fx.write("svc/Dockerfile", text + (base if text[0] != "{" else ""))
+                self.assertFalse([ref for ref in sc.image_refs(self.fx.root) if "dockerfile:" in ref])
+
+    def test_sec_sc_11_a_compose_or_workflow_image_is_read_whole(self) -> None:
+        cases = {
+            "services:\n  app:\n    image: ${APP_IMAGE:?set APP_IMAGE first}\n": "${APP_IMAGE:?set APP_IMAGE first}",
+            "services:\n  app:\n    image: \"debian:12\"  # quoted\n": "debian:12",
+            "services:\n  app:\n    image: >-\n      debian:12\n": "(an image value this does not read: >-)",
+            "services:\n  app:\n    image: ${APP_IMAGE:-}\n": "${APP_IMAGE:-}",
+        }
+        for text, ref in cases.items():
+            with self.subTest(text=text):
+                self.fx.write("deploy/docker-compose.yml", text)
+                self.assertIn(ref, sc.image_refs(self.fx.root))
+        self.fx.write("deploy/docker-compose.yml", "services: {}\n")
+        # A job's container given as a string is its image; a matrix entry or a job named image is not one.
+        self.fx.write(".github/workflows/build.yml", "jobs:\n  image:\n    strategy:\n      matrix:\n        include:\n"
+                      "          - image: app\n    container: quay.io/pypa/manylinux_2_28_x86_64\n")
+        refs = sc.image_refs(self.fx.root)
+        self.assertIn("quay.io/pypa/manylinux_2_28_x86_64", refs)
+        self.assertEqual([ref for ref in refs if "app" in ref or "read" in ref], [])
+
+    def test_sec_sc_11_a_supplied_reference_is_listed_with_who_supplies_it(self) -> None:
+        self.fx.write("deploy/docker-compose.yml", "services:\n  app:\n    image: ${APP_IMAGE:?}\n")
+        self.assertIn("${APP_IMAGE:?} is pinned by tag only", self.assertOnly("IMAGE-PIN")[0].message)
+        path = self.fx.root / "contracts/supply-chain/image-pins.json"
+        pins = json.loads(path.read_text(encoding="utf-8"))
+        pins["tagOnly"].append({"ref": "${APP_IMAGE:?}", "category": "supplied", "files": ["deploy/docker-compose.yml"]})
+        path.write_text(json.dumps(pins), encoding="utf-8")
+        self.assertEqual(sc.run_checks(self.fx.root), [])
+        self.fx.write("deploy/docker-compose.yml", "services:\n  app:\n    image: debian:12\n")
+        pins["tagOnly"][-1]["ref"] = "debian:12"
+        path.write_text(json.dumps(pins), encoding="utf-8")
+        self.assertIn("debian:12 names its image", self.assertOnly("IMAGE-PIN")[0].message)
+
+class TestShippedImagesRefreshDebianPackages(SupplyChainCase):
+    """A shipped image on a digest-pinned Debian base upgrades the base layer's packages when it is built."""
+
+    BASE = "FROM python:3.12-slim@sha256:f77ac9e44ae96ef2c90b8053ea08c31f8be030f824196b0ae4db6d462c84e51f\n"
+
+    def test_an_install_without_an_upgrade_fails(self) -> None:
+        self.fx.write("deployment/sandbox/Dockerfile", self.BASE + textwrap.dedent("""\
+            RUN apt-get update --error-on=any && \\
+                apt-get install -y --no-install-recommends curl \\
+                && rm -rf /var/lib/apt/lists/*
+            # apt-get upgrade   (a comment is not a step)
+            """))
+        findings = self.assertOnly("IMAGE-OS-REFRESH")
+        self.assertEqual(findings[0].path, "deployment/sandbox/Dockerfile")
+
+    def test_an_upgrade_in_the_update_step_passes(self) -> None:
+        self.fx.write("deployment/sandbox/Dockerfile", self.BASE + textwrap.dedent("""\
+            RUN apt-get update --error-on=any && \\
+                apt-get upgrade -y --no-install-recommends && \\
+                apt-get install -y --no-install-recommends curl
+            """))
+        self.assertEqual(sc.run_checks(self.fx.root), [])
+
+    def test_a_simulated_upgrade_fails(self) -> None:
+        for upgrade in ("apt-get --simulate upgrade", "apt-get -s upgrade", "apt-get upgrade -s", "apt-get -sy upgrade",
+                        "apt-get --dry-run dist-upgrade", "apt-get --just-print upgrade", "apt-get -o APT::Get::Simulate=true upgrade",
+                        "apt-get upgrade -o APT::Get::Simulate=true", "apt-get upgrade --option APT::Get::Simulate=true",
+                        "apt-get upgrade --option=APT::Get::Simulate=1", "apt-get -oAPT::Get::Simulate=true upgrade",
+                        "apt-get upgrade -d", "apt-get --download-only upgrade", "apt-get -yd upgrade",
+                        "apt-get upgrade -o APT::Get::Download-Only=true", "apt-get --print-uris upgrade",
+                        'apt-get upgrade -o APT::Get::Simulate="true"', 'apt-get upgrade -o "APT::Get::Simulate=true"',
+                        "apt-get upgrade -o 'APT::Get::Simulate=true'", 'apt-get "--simulate" upgrade',
+                        "apt-get upgrade -o APT::Get::Simulate=enable", "apt-get upgrade -o APT::Get::Simulate=with",
+                        "apt-get upgrade -o APT::Get::Download-Only=Enable", "apt-get upgrade -o APT::Get::Print-URIs=with",
+                        "apt-get upgrade -o APT::Get::Simulate=01", "apt-get upgrade -o=APT::Get::Simulate=true",
+                        "apt-get -qo APT::Get::Simulate=true upgrade",
+                        # apt matches long names without regard to case, and takes a boolean after any word and a dash.
+                        "apt-get --Simulate upgrade", "apt-get --SIMULATE upgrade", "apt-get --Dry-Run upgrade",
+                        "apt-get --Download-Only upgrade", "apt-get --Print-URIs upgrade", "apt-get --Option=APT::Get::Simulate=true upgrade",
+                        "apt-get --enable-simulate upgrade", "apt-get --with-download-only upgrade", "apt-get --yes-s upgrade",
+                        "apt-get --Enable-Simulate upgrade"):
+            with self.subTest(upgrade=upgrade):
+                self.fx.write("deployment/sandbox/Dockerfile", self.BASE + f"RUN apt-get update --error-on=any && {upgrade} && apt-get install -y curl\n")
+                self.assertOnly("IMAGE-OS-REFRESH")
+
+    def test_a_simulated_update_does_not_count_as_the_update(self) -> None:
+        self.fx.write("deployment/sandbox/Dockerfile",
+                      self.BASE + "RUN apt-get update -o APT::Get::Simulate=true && apt-get upgrade -y\n")
+        self.assertOnly("IMAGE-OS-REFRESH")
+
+    def test_an_option_value_is_not_read_as_the_subcommand(self) -> None:
+        for run in ("apt-get -o Acquire::Retries=3 update --error-on=any && apt-get -y upgrade",
+                    "apt-get -t bookworm update --error-on=any && apt-get -t bookworm upgrade -y",
+                    "apt-get --option Acquire::Retries=3 update --error-on=any && apt-get --target-release=bookworm upgrade -y",
+                    "apt-get -c /etc/apt/x.conf update --error-on=any && apt-get -qy -o Dpkg::Options::=--force-confold dist-upgrade"):
+            with self.subTest(run=run):
+                self.fx.write("deployment/sandbox/Dockerfile", self.BASE + f"RUN {run}\n")
+                self.assertEqual(sc.run_checks(self.fx.root), [])
+
+    def test_an_upgrade_in_a_shell_comment_or_before_the_update_fails(self) -> None:
+        for run in ("RUN apt-get update --error-on=any && apt-get install -y curl # apt-get upgrade\n",
+                    "RUN apt-get update --error-on=any && \\\n    apt-get install -y curl # see below \\\n    && apt-get upgrade -y\n",
+                    "RUN apt-get upgrade -y && apt-get update --error-on=any\n"):
+            with self.subTest(run=run):
+                self.fx.write("deployment/sandbox/Dockerfile", self.BASE + run)
+                self.assertOnly("IMAGE-OS-REFRESH")
+
+    def refreshes(self, run: str) -> bool:
+        self.fx.write("deployment/sandbox/Dockerfile", self.BASE + f"RUN {run}\n")
+        return sc.check_os_refresh(self.fx.root) == []
+
+    def test_apt_get_counts_only_as_the_command_run(self) -> None:
+        for run in ("echo apt-get update && echo apt-get upgrade", "apt-get update && echo apt-get upgrade -y",
+                    'echo "&&" apt-get update ";" apt-get upgrade -y', "echo apt-get update \\&\\& apt-get upgrade -y",
+                    "apt-get update && xargs apt-get upgrade -y < /dev/null"):
+            with self.subTest(run=run):
+                self.assertFalse(self.refreshes(run))
+        for run in ("DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y",
+                    "env DEBIAN_FRONTEND=noninteractive apt-get update && env -u X apt-get upgrade -y",
+                    "sudo -E apt-get update && sudo -u root env A=1 /usr/bin/apt-get upgrade -y",
+                    "apt-get update >/dev/null 2>&1 && apt-get upgrade -y 2>&1 && apt-get install -y curl"):
+            with self.subTest(run=run):
+                self.assertTrue(self.refreshes(run))
+
+    def test_an_upgrade_that_can_run_after_a_failed_update_fails(self) -> None:
+        for run in ("apt-get update || apt-get upgrade -y", "true || apt-get update && apt-get upgrade -y",
+                    "apt-get update || true && apt-get upgrade -y", "apt-get update; apt-get upgrade -y",
+                    "apt-get update && apt-get upgrade -y &",
+                    "apt-get update | tee /tmp/log && apt-get upgrade -y", "set -e; apt-get update && true; apt-get upgrade -y",
+                    "set -e; set +e; apt-get update; apt-get upgrade -y", "set -e; apt-get update || true; apt-get upgrade -y",
+                    "set -e; set +e && true; apt-get update; apt-get upgrade -y",
+                    "set -e; true && set +o errexit; apt-get update; apt-get upgrade -y"):
+            with self.subTest(run=run):
+                self.assertFalse(self.refreshes(run))
+        self.assertFalse(sc._refreshes("apt-get update\napt-get upgrade -y"), "a newline separates like ;")
+        self.assertTrue(sc._refreshes("set -e\napt-get update\napt-get upgrade -y"))
+
+    def test_an_upgrade_the_shell_can_skip_while_the_step_succeeds_fails(self) -> None:
+        # An earlier good update does not help when the upgrade's own list can pass over it and the step still exits 0.
+        for run in ("set -o errexit; apt-get update; true || apt-get upgrade -y",
+                    "set -e; apt-get update; true || apt-get dist-upgrade -y",
+                    "set -e; apt-get update; apt-get install -y curl || apt-get upgrade -y",
+                    "set -e; apt-get update; false && apt-get upgrade -y; true",
+                    "false && apt-get update && apt-get upgrade -y; true",
+                    "apt-get install -y curl && apt-get update && apt-get upgrade -y; true",
+                    "apt-get update && apt-get upgrade -y; true",
+                    "apt-get update && apt-get upgrade -y; rm -rf /var/lib/apt/lists/*",
+                    "apt-get update && apt-get upgrade -y || true",
+                    "set -e; apt-get update; exit 0; apt-get upgrade -y",
+                    "apt-get update || exit 0; apt-get upgrade -y",
+                    "set -e; apt-get update; exec true; apt-get upgrade -y"):
+            with self.subTest(run=run):
+                self.assertFalse(self.refreshes(run))
+
+    def test_set_e_counts_only_as_an_option(self) -> None:
+        for run in ("set -- -e; apt-get update; apt-get upgrade -y", "set -x -- -e; apt-get update; apt-get upgrade -y",
+                    "set foo -e; apt-get update; apt-get upgrade -y", "set - -e; apt-get update; apt-get upgrade -y",
+                    "set -- -o errexit; apt-get update; apt-get upgrade -y",
+                    "set -e | true; apt-get update; apt-get upgrade -y"):
+            with self.subTest(run=run):
+                self.assertFalse(self.refreshes(run))
+
+    def test_a_step_with_shell_syntax_the_rule_does_not_read_fails(self) -> None:
+        # Here-document bodies, subshells, command substitutions, compound commands, traps, aliases and eval are not
+        # followed, so a step that uses them does not count, rather than be read as a plain list of commands.
+        for run in ("cat <<'EOF'\napt-get update && apt-get upgrade -y\nEOF", "cat <<EOF\napt-get update && apt-get upgrade -y\nEOF",
+                    "cat <<-EOF\napt-get update && apt-get upgrade -y\nEOF",
+                    "if false; then\napt-get update && apt-get upgrade -y\nfi",
+                    "while false; do apt-get update && apt-get upgrade -y; done",
+                    "(true; apt-get update && apt-get upgrade -y) || true",
+                    "{ true; apt-get update && apt-get upgrade -y; } || true",
+                    "echo $(true; apt-get update && apt-get upgrade -y)",
+                    'echo "$(true; apt-get update && apt-get upgrade -y)"',
+                    "echo `true; apt-get update && apt-get upgrade -y`",
+                    "! apt-get update && apt-get upgrade -y",
+                    "trap 'exit 0' EXIT; apt-get update && apt-get upgrade -y",
+                    "alias apt-get=true\napt-get update && apt-get upgrade -y",
+                    "eval 'exit 0'; apt-get update && apt-get upgrade -y",
+                    "f() { :; }; apt-get update && apt-get upgrade -y"):
+            with self.subTest(run=run):
+                self.assertFalse(sc._refreshes(run))
+
+    def test_a_builtin_run_through_command_counts_as_that_builtin(self) -> None:
+        for run in ("set -e; command set +e; apt-get update; apt-get upgrade -y",
+                    "set -e; command -p set +e; apt-get update; apt-get upgrade -y",
+                    "set -e; command -- set +o errexit; apt-get update; apt-get upgrade -y",
+                    "set -e; command command set +e; apt-get update; apt-get upgrade -y",
+                    "command eval 'exit 0'; apt-get update && apt-get upgrade -y",
+                    "command exec true; apt-get update && apt-get upgrade -y",
+                    "command exit 0; apt-get update && apt-get upgrade -y",
+                    "command -p exit 0; apt-get update && apt-get upgrade -y",
+                    "command -- return 0; apt-get update && apt-get upgrade -y",
+                    "command trap 'exit 0' EXIT; apt-get update && apt-get upgrade -y",
+                    "command alias apt-get=true\napt-get update && apt-get upgrade -y",
+                    "command . /dev/null; apt-get update && apt-get upgrade -y",
+                    "apt-get update && command -v apt-get upgrade -y", "apt-get update && command -V apt-get upgrade -y",
+                    "set -e; command -x set -e; apt-get update; apt-get upgrade -y",
+                    # Whether these run the builtin in the shell itself differs between dash and bash.
+                    "set -e; builtin set +e; apt-get update; apt-get upgrade -y",
+                    "set -e; time set +e; apt-get update; apt-get upgrade -y"):
+            with self.subTest(run=run):
+                self.assertFalse(sc._refreshes(run))
+        for run in ("command apt-get update && command apt-get upgrade -y",
+                    "command -p apt-get update && command -- apt-get upgrade -y",
+                    "command set -e; apt-get update; apt-get upgrade -y",
+                    "apt-get update && command apt-get upgrade -y || command exit 1"):
+            with self.subTest(run=run):
+                self.assertTrue(self.refreshes(run))
+
+    def test_an_upgrade_after_the_update_under_set_e_or_with_a_guard_after_it_passes(self) -> None:
+        for run in ("set -eux; apt-get update; apt-get upgrade -y", "set -euo pipefail; apt-get update; apt-get upgrade -y",
+                    "set -o errexit; apt-get update; apt-get upgrade -y",
+                    "set -e && apt-get update; apt-get upgrade -y", "set -e; true && apt-get update; apt-get upgrade -y",
+                    "set -e -- x; apt-get update; apt-get upgrade -y",
+                    "set -e; apt-get update; apt-get upgrade -y; true",
+                    "apt-get update && apt-get upgrade -y || exit 1", "apt-get update && apt-get upgrade -y || exit",
+                    "apt-get update || exit 1; apt-get upgrade -y",
+                    "apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*",
+                    "apt-get update && echo 'echo $(x) `y`' && apt-get upgrade -y"):
+            with self.subTest(run=run):
+                self.assertTrue(self.refreshes(run))
+
+    def test_an_upgrade_counts_only_when_it_succeeds(self) -> None:
+        for run in ("set -e; apt-get update; apt-get upgrade -y || true", "apt-get update && apt-get upgrade -y | tee /tmp/log",
+                    "set -e; apt-get update; apt-get upgrade -y | cat", "apt-get update && apt-get dist-upgrade -y || :"):
+            with self.subTest(run=run):
+                self.assertFalse(self.refreshes(run))
+        for run in ("set -e; apt-get update; apt-get upgrade -y | tee /tmp/log; apt-get upgrade -y",
+                    "apt-get update && apt-get upgrade -y >/tmp/log 2>&1 || exit 1"):
+            with self.subTest(run=run):
+                self.assertTrue(self.refreshes(run))
+
+    def test_a_redirection_can_fail_before_the_command_runs(self) -> None:
+        for run in ("true >/missing/out || exit 0; apt-get update && apt-get upgrade -y",
+                    ": 2>/missing/out || exit 0; apt-get update && apt-get upgrade -y",
+                    "set -e; set +e >/dev/null; apt-get update; apt-get upgrade -y",
+                    "set -e >/missing/out; apt-get update; apt-get upgrade -y",
+                    "exit 1 >/missing/out; true"):
+            with self.subTest(run=run):
+                self.assertFalse(self.refreshes(run))
+        for run in ("apt-get update >/dev/null 2>&1 && apt-get upgrade -y >/dev/null",
+                    "set -e; apt-get update; apt-get upgrade -y; true >/dev/null"):
+            with self.subTest(run=run):
+                self.assertTrue(self.refreshes(run))
+
+    def test_a_status_from_a_pipeline_of_several_commands_is_not_fixed(self) -> None:
+        # Under pipefail (set -o pipefail, or a bash SHELL with it) a failure early in the pipeline is its status.
+        for run in ("set -o pipefail; false | true || exit 0; apt-get update && apt-get upgrade -y",
+                    "false | true || exit 0; apt-get update && apt-get upgrade -y"):
+            with self.subTest(run=run):
+                self.assertFalse(self.refreshes(run))
+
+    def test_a_wrapper_option_that_may_not_run_the_command_does_not_count(self) -> None:
+        for run in ("apt-get update && env --help apt-get upgrade -y", "env --help apt-get update && env --help apt-get upgrade -y",
+                    "apt-get update && env --version apt-get upgrade -y", "apt-get update && env -S 'apt-get upgrade -y'",
+                    "apt-get update && sudo -l apt-get upgrade -y", "apt-get update && sudo --help apt-get upgrade -y",
+                    "apt-get update && sudo -V apt-get upgrade -y", "apt-get update && sudo -En apt-get upgrade -y"):
+            with self.subTest(run=run):
+                self.assertFalse(self.refreshes(run))
+        for run in ("env -i PATH=/usr/bin apt-get update && env -u X -C / apt-get upgrade -y",
+                    "sudo -E -u root apt-get update && sudo --preserve-env=PATH -uroot -n apt-get upgrade -y",
+                    "env -- apt-get update && sudo -- apt-get upgrade -y", "env --unset=X apt-get update && apt-get upgrade -y"):
+            with self.subTest(run=run):
+                self.assertTrue(self.refreshes(run))
+
+    def test_set_n_stops_the_step_and_an_unknown_set_option_is_not_read(self) -> None:
+        for run in ("set -n; apt-get update && apt-get upgrade -y", "set -o noexec; apt-get update && apt-get upgrade -y",
+                    "command set -n; apt-get update && apt-get upgrade -y", "set -en; apt-get update; apt-get upgrade -y",
+                    "set -t; apt-get update && apt-get upgrade -y", "set -o onecmd; apt-get update && apt-get upgrade -y",
+                    "set -k; apt-get update && apt-get upgrade -y", "set -o bogus; apt-get update && apt-get upgrade -y"):
+            with self.subTest(run=run):
+                self.assertFalse(self.refreshes(run))
+        for run in ("set -- -n; apt-get update && apt-get upgrade -y", "set +n; apt-get update && apt-get upgrade -y",
+                    "set -o; apt-get update && apt-get upgrade -y", "set -eu -o pipefail; apt-get update; apt-get upgrade -y"):
+            with self.subTest(run=run):
+                self.assertTrue(self.refreshes(run))
+
+    def test_each_o_of_a_set_cluster_takes_its_own_option_name(self) -> None:
+        for run in ("set -oo verbose noexec; apt-get update && apt-get upgrade -y",
+                    "set -oo errexit noexec; apt-get update && apt-get upgrade -y",
+                    "set -oo noglob noexec; apt-get update && apt-get upgrade -y",
+                    "set -oo allexport noexec; apt-get update && apt-get upgrade -y",
+                    "set -ooo nounset xtrace noexec; apt-get update && apt-get upgrade -y",
+                    "set -o verbose -o noexec; apt-get update && apt-get upgrade -y",
+                    "set -e; set +oo verbose errexit; apt-get update; apt-get upgrade -y",
+                    "set -oo verbose; apt-get update && apt-get upgrade -y"):
+            with self.subTest(run=run):
+                self.assertFalse(self.refreshes(run))
+        for run in ("set -oo xtrace errexit; apt-get update; apt-get upgrade -y",
+                    "set -o xtrace -o errexit; apt-get update; apt-get upgrade -y",
+                    "set +oo verbose noexec; apt-get update && apt-get upgrade -y",
+                    "set -o verbose +o noexec; apt-get update && apt-get upgrade -y"):
+            with self.subTest(run=run):
+                self.assertTrue(self.refreshes(run))
+
+    def test_an_exit_status_that_is_not_a_plain_number_is_any_status(self) -> None:
+        for run in ("exit \u00b2", "apt-get update && apt-get upgrade -y; exit \u00b2", "exit \u0661; apt-get upgrade -y"):
+            with self.subTest(run=run):
+                self.assertFalse(self.refreshes(run))
+        self.assertTrue(self.refreshes("apt-get update && apt-get upgrade -y || exit 1; exit 0"))
+
+    def test_a_parameter_expansion_as_the_command_or_a_set_word_is_not_read(self) -> None:
+        for run in ("set -e; x=+e; set $x; apt-get update; apt-get upgrade -y",
+                    'set -e; x=+e; set "$x"; apt-get update; apt-get upgrade -y',
+                    "set -e; x=+e; set ${x}; apt-get update; apt-get upgrade -y",
+                    "set -e; x=+e; command set $x; apt-get update; apt-get upgrade -y",
+                    "set -e; x=+e; set -- a $x; apt-get update; apt-get upgrade -y",
+                    "set -e; x=exit; $x 0; apt-get update && apt-get upgrade -y",
+                    "set -e; x=exit; ${x} 0; apt-get update && apt-get upgrade -y",
+                    'set -e; x=exit; "$x" 0; apt-get update && apt-get upgrade -y',
+                    "set -e; x=exit; command $x 0; apt-get update && apt-get upgrade -y"):
+            with self.subTest(run=run):
+                self.assertFalse(self.refreshes(run))
+        for run in ("set -e; set '$x'; apt-get update; apt-get upgrade -y", "set -e; set \\$x; apt-get update; apt-get upgrade -y",
+                    "apt-get update && echo $HOME && apt-get upgrade -y",
+                    "apt-get update && apt-get -o Dir::Cache=$cache upgrade -y", "A=$HOME apt-get update && apt-get upgrade -y"):
+            with self.subTest(run=run):
+                self.assertTrue(self.refreshes(run))
+
+    def test_a_hash_inside_quotes_or_a_word_is_not_a_comment(self) -> None:
+        for run in ("apt-get update && echo 'note # text' && apt-get upgrade -y",
+                    'apt-get update && echo "note # text" && apt-get upgrade -y',
+                    "apt-get update && apt-get -o Dir::Cache=/tmp/#cache upgrade -y",
+                    "apt-get update && echo \\# && apt-get upgrade -y"):
+            with self.subTest(run=run):
+                self.assertTrue(self.refreshes(run))
+        self.assertFalse(self.refreshes("apt-get update &&# apt-get upgrade -y"))
+        self.assertFalse(self.refreshes("apt-get update 'unclosed && apt-get upgrade -y"))
+
+    def test_run_flags_are_not_the_command(self) -> None:
+        self.assertTrue(self.refreshes("--mount=type=cache,target=/var/cache/apt --network=default apt-get update && "
+                                       "apt-get upgrade -y"))
+
+    def test_a_comment_line_inside_a_continued_step_is_dropped_before_the_join(self) -> None:
+        self.fx.write("deployment/sandbox/Dockerfile", self.BASE + textwrap.dedent("""\
+            RUN apt-get update --error-on=any && \\
+            # refresh the base layer
+                apt-get upgrade -y && apt-get install -y curl
+            """))
+        self.assertEqual(sc.run_checks(self.fx.root), [])
+
+    def test_an_upgrade_only_in_a_stage_the_image_does_not_build_on_fails(self) -> None:
+        self.fx.write("deployment/sandbox/Dockerfile", textwrap.dedent("""\
+            FROM node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS node-runtime
+            RUN apt-get update --error-on=any && apt-get upgrade -y
+            """) + self.BASE + "COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node\nRUN apt-get update --error-on=any && apt-get install -y curl\n")
+        self.assertOnly("IMAGE-OS-REFRESH")
+
+    def test_an_upgrade_in_the_stage_the_image_is_built_from_passes(self) -> None:
+        self.fx.write("deployment/sandbox/Dockerfile", self.BASE.replace("\n", " AS base\n") + textwrap.dedent("""\
+            RUN apt-get update --error-on=any && apt-get upgrade -y
+            FROM node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS node-runtime
+            FROM base
+            COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
+            """))
+        self.assertEqual(sc.run_checks(self.fx.root), [])
+
+
+    def test_a_here_document_body_is_not_a_step(self) -> None:
+        for body in ("COPY <<EOF /notes.txt\nRUN apt-get update --error-on=any && apt-get upgrade -y\nEOF\n",
+                     "COPY <<-'EOF' /notes.txt\nRUN apt-get update --error-on=any && apt-get upgrade -y\n\tEOF\n",
+                     "ADD <<A /a <<B /b\nx\nA\nRUN apt-get update --error-on=any && apt-get upgrade -y\nB\n",
+                     "RUN <<EOF\napt-get update --error-on=any && apt-get upgrade -y\nEOF\n"):
+            with self.subTest(body=body):
+                self.fx.write("deployment/sandbox/Dockerfile", self.BASE + body)
+                self.assertOnly("IMAGE-OS-REFRESH")
+        self.fx.write("deployment/sandbox/Dockerfile", self.BASE + "COPY <<EOF /notes.txt\nhello\nEOF\n"
+                      "RUN apt-get update --error-on=any && apt-get upgrade -y\n")
+        self.assertEqual(sc.run_checks(self.fx.root), [])
+
+    def test_a_from_line_names_its_stage_through_a_global_arg(self) -> None:
+        for ref in ("${BASE}", "$BASE", "${MISSING:-refreshed}"):
+            with self.subTest(ref=ref):
+                self.fx.write("deployment/sandbox/Dockerfile", "ARG BASE=refreshed\n" + self.BASE.replace("\n", " AS refreshed\n")
+                              + f"RUN apt-get update --error-on=any && apt-get upgrade -y\nFROM {ref}\n")
+                self.assertEqual(sc.run_checks(self.fx.root), [])
+        # ${VAR+word} and ${VAR:+word} give the word when VAR is set, so the image is the other stage.
+        for ref in ("${BASE:+stale}", "${BASE+stale}"):
+            with self.subTest(ref=ref):
+                self.fx.write("deployment/sandbox/Dockerfile", "ARG BASE=refreshed\n" + self.BASE.replace("\n", " AS refreshed\n")
+                              + "RUN apt-get update --error-on=any && apt-get upgrade -y\n"
+                              + self.BASE.replace("\n", " AS stale\n") + f"FROM {ref}\n")
+                self.assertOnly("IMAGE-OS-REFRESH")
+
+    def test_a_value_option_is_not_read_as_the_subcommand(self) -> None:
+        # Each of these takes the next word as its value (apt-private/private-cmndline.cc), so the subcommand is install.
+        for option in ("-S", "--snapshot", "--comment", "--Comment", "--solver", "--planner", "--with-source", "-e", "--error-on"):
+            with self.subTest(option=option):
+                self.assertNotEqual(sc._apt_get(["apt-get", option, "upgrade", "install", "curl"]), "upgrade")
+        self.assertEqual(sc._apt_get(["apt-get", "-y", "upgrade"]), "upgrade")
+        self.assertEqual(sc._apt_get(["apt-get", "-t", "-y", "upgrade"]), "upgrade", "a value never starts with -")
+        self.assertEqual(sc._apt_get(["apt-get", "--", "upgrade"]), "upgrade")
+
+    def test_a_from_line_with_a_parameter_operator_not_read_names_no_stage(self) -> None:
+        # BuildKit applies #, ##, %, %%, / and // to the ARG value; the stage they name is not worked out here.
+        for ref in ("${BASE#x}", "${BASE##*/}", "${BASE%x}", "${BASE%%-*}", "${BASE/refreshed/stale}", "${BASE//e/e}",
+                    "${BASE:-${OTHER#x}}"):
+            with self.subTest(ref=ref):
+                self.fx.write("deployment/sandbox/Dockerfile", "ARG BASE=refreshed\n" + self.BASE.replace("\n", " AS refreshed\n")
+                              + f"RUN apt-get update --error-on=any && apt-get upgrade -y\nFROM {ref}\n")
+                self.assertIn("IMAGE-OS-REFRESH", {f.rule for f in sc.run_checks(self.fx.root)})
+        self.assertEqual(sc._expand("${BASE%x}", {"BASE": "a"}), "${BASE%x}")
+        self.assertEqual(sc._expand("${BASE:-b}", {"BASE": "a"}), "a")
+
+    def test_an_arg_default_is_expanded_where_it_is_declared(self) -> None:
+        refreshed = self.BASE.replace("\n", " AS refreshedstale\n") + "RUN apt-get update --error-on=any && apt-get upgrade -y\n"
+        stale = self.BASE.replace("\n", " AS stale\n")
+        # An operator that reaches FROM through an ARG's value, at any depth, leaves the reference unread.
+        for args in ("ARG BASE=refreshedstale\nARG STAGE=${BASE#refreshed}\n",
+                     "ARG BASE=refreshedstale\nARG STAGE=${BASE/refreshedstale/stale}\n",
+                     "ARG BASE=refreshedstale\nARG S1=${BASE#refreshed}\nARG S2=${S1}\nARG STAGE=$S2\n",
+                     "ARG BASE=refreshedstale\nARG STAGE=${MISSING:-${BASE%x}}\n",
+                     # BuildKit expands a default when it reads the ARG, so a later ARG is not seen, and
+                     # neither is the ARG itself before it is set.
+                     "ARG STAGE=${BASE}\nARG BASE=refreshedstale\n", "ARG STAGE=${STAGE}\n",
+                     # A single-quoted default is the text as written.
+                     "ARG BASE=refreshedstale\nARG STAGE='${BASE}'\n"):
+            with self.subTest(args=args):
+                self.fx.write("deployment/sandbox/Dockerfile", args + refreshed + stale + "FROM ${STAGE}\n")
+                self.assertIn("IMAGE-OS-REFRESH", {f.rule for f in sc.run_checks(self.fx.root)})
+        for args in ("ARG BASE=refreshedstale\nARG STAGE=${BASE}\n", "ARG X=refreshedstale\nARG Y=${X}\nARG STAGE=${Y:-stale}\n",
+                     "ARG STAGE=refreshedstale\nARG STAGE=${STAGE}\n", "ARG BASE=refreshedstale\nARG STAGE=${MISSING:-${BASE}}\n",
+                     'ARG BASE=refreshedstale\nARG STAGE="${BASE}"\n'):
+            with self.subTest(args=args):
+                self.fx.write("deployment/sandbox/Dockerfile", args + refreshed + stale + "FROM ${STAGE}\n")
+                self.assertEqual(sc.run_checks(self.fx.root), [])
+        self.assertEqual(sc._expand("${A:-${B}}", {"B": "x"}), "x")
+        self.assertEqual(sc._expand("${A:+${B#x}}", {}), "${A:+${B#x}}", "an unread form counts even in a word not used")
+
+    def test_a_pinned_arg_cut_to_a_tag_is_not_taken_as_pinned(self) -> None:
+        digest = "sha256:" + "0" * 64
+        self.fx.write("deployment/sandbox/Dockerfile", f"ARG PINNED=python:3.12-slim@{digest}\nARG FLOATING=${{PINNED%@{digest}}}\n"
+                      "FROM ${FLOATING}\nRUN apt-get update --error-on=any && apt-get upgrade -y\n")
+        self.assertIn("${FLOATING}", {f.message.split(" ")[0] for f in sc.run_checks(self.fx.root) if f.rule == "IMAGE-PIN"})
+
+    def test_a_name_with_no_value_is_empty_and_the_rest_of_the_reference_is_kept(self) -> None:
+        # BuildKit gives "" for a name with no value (shell/lex.go processDollar; SkipUnsetEnv is only for RUN).
+        tag = self.BASE.split()[1].split("@")[0]
+        for ref in (f"{tag}${{TAG}}", f"{tag}${{UNSET:-$ALSO}}", f"{tag}$TAG", f"{tag}$1", f"{tag}${{10}}", f"{tag}$@"):
+            with self.subTest(ref=ref):
+                self.fx.write("deployment/sandbox/Dockerfile", f"FROM {ref}\nRUN apt-get update --error-on=any && apt-get upgrade -y\n")
+                self.assertEqual([f.message.split(" ")[0] for f in self.assertOnly("IMAGE-PIN")], [tag])
+        refreshed = self.BASE.replace("\n", " AS refreshed\n") + "RUN apt-get update --error-on=any && apt-get upgrade -y\n"
+        for ref in ("refreshed${UNSET}", "refreshed$1", "refreshed${UNSET:-$ALSO}", 're"fresh"\'ed\''):
+            with self.subTest(ref=ref):
+                self.fx.write("deployment/sandbox/Dockerfile", refreshed + self.BASE.replace("\n", " AS stale\n") + f"FROM {ref}\n")
+                self.assertEqual(sc.run_checks(self.fx.root), [])
+        self.fx.write("deployment/sandbox/Dockerfile", refreshed + self.BASE.replace("\n", " AS stale\n") + "FROM stale${UNSET}\n")
+        self.assertOnly("IMAGE-OS-REFRESH")
+
+    def test_an_arg_set_to_nothing_is_set(self) -> None:
+        refreshed = self.BASE.replace("\n", " AS refreshed\n") + "RUN apt-get update --error-on=any && apt-get upgrade -y\n"
+        stale = self.BASE.replace("\n", " AS refreshedstale\n")
+        for args in ("ARG TAG=\n", 'ARG TAG=""\n', "ARG TAG=''\n", "ARG TAG=x\nARG TAG=\n", "ARG TAG=\nARG TAG\n",
+                     "ARG A=1 TAG= B=2\n"):
+            with self.subTest(args=args):
+                self.fx.write("deployment/sandbox/Dockerfile", args + refreshed + stale + "FROM refreshed${TAG-stale}\n")
+                self.assertEqual(sc.run_checks(self.fx.root), [])
+        # :- takes an empty value as unset; an ARG with no value may be set by a build argument.
+        for args, ref in (("ARG TAG=\n", "refreshed${TAG:-stale}"), ("ARG TAG\n", "refreshed${TAG-stale}")):
+            with self.subTest(args=args, ref=ref):
+                self.fx.write("deployment/sandbox/Dockerfile", args + refreshed + stale + f"FROM {ref}\n")
+                self.assertIn("IMAGE-OS-REFRESH", {f.rule for f in sc.run_checks(self.fx.root)})
+
+    def test_a_dockerfile_is_split_into_steps_as_buildkit_splits_it(self) -> None:
+        refreshed = self.BASE.replace("\n", " AS refreshed\n")
+        step = "RUN apt-get update --error-on=any && apt-get upgrade -y"
+        for text in (
+                # With a backtick escape, a backslash does not continue the line, so the final stage is the second.
+                "# escape=`\n" + refreshed + step + " \\\n" + self.BASE,
+                # BuildKit's frontends differ on whether this opens a here-document.
+                self.BASE + "COPY << EOF /notes.txt\n" + step + "\nEOF\n",
+                # A stage is named in lower case and a FROM is matched as written.
+                refreshed + step + "\nFROM REFRESHED\n"):
+            with self.subTest(text=text):
+                self.fx.write("deployment/sandbox/Dockerfile", text)
+                self.assertIn("IMAGE-OS-REFRESH", {f.rule for f in sc.run_checks(self.fx.root)})
+        for text in ("# escape=`\n" + self.BASE + "RUN apt-get update --error-on=any && `\n    apt-get upgrade -y\n",
+                     self.BASE + "RUN apt-get update --error-on=any && \\\n\n    apt-get upgrade -y\n",
+                     self.BASE + "RUN apt-get update --error-on=any && \\\n  # a comment\n    apt-get upgrade -y\n",
+                     self.BASE + 'RUN --mount="type=cache,target=/var/cache/apt" --network=default ' + step[4:] + "\n",
+                     self.BASE + "COPY <<EOF /notes.txt\nFROM python:3.12-slim\nEOF\n" + step + "\n"):
+            with self.subTest(text=text):
+                self.fx.write("deployment/sandbox/Dockerfile", text)
+                self.assertEqual(sc.run_checks(self.fx.root), [])
+
+    def test_a_dockerfile_is_read_with_go_s_whitespace_case_and_lines(self) -> None:
+        step = "RUN apt-get update --error-on=any && apt-get upgrade -y"
+        # BuildKit splits lines at \n only, so this is one LABEL instruction and no step runs.
+        for sep in ("\x85", "\u2028", "\x1c", "\v"):
+            with self.subTest(sep=sep):
+                self.fx.write("deployment/sandbox/Dockerfile", self.BASE + f"LABEL note=x{sep}{step}\n")
+                self.assertOnly("IMAGE-OS-REFRESH")
+        # strings.ToLower gives i for U+0130, so FROM i names the stage.
+        self.fx.write("deployment/sandbox/Dockerfile", self.BASE.replace("\n", " AS \u0130\n") + step + "\nFROM i\n")
+        self.assertEqual(sc.run_checks(self.fx.root), [])
+        # An escape directive under a #! line is not one, so the backtick does not continue the line.
+        self.fx.write("deployment/sandbox/Dockerfile", "#!/usr/bin/env docker\n# escape=`\n" + self.BASE
+                      + "RUN apt-get update --error-on=any && `\n    apt-get upgrade -y\n")
+        self.assertOnly("IMAGE-OS-REFRESH")
+        # Another frontend reads the file its own way.
+        digest = "@sha256:" + "0" * 64
+        for syntax, ok in ((f"docker/dockerfile:1.29.0{digest}", True), (f"example/frontend:1{digest}", False)):
+            with self.subTest(syntax=syntax):
+                self.fx.write("deployment/sandbox/Dockerfile", f"# syntax={syntax}\n" + self.BASE + step + "\n")
+                self.assertEqual("IMAGE-OS-REFRESH" in {f.rule for f in sc.run_checks(self.fx.root)}, not ok)
+
+    def test_a_reference_left_with_a_parameter_is_not_taken_as_pinned(self) -> None:
+        digest = "sha256:" + "0" * 64
+        self.fx.write("deployment/sandbox/Dockerfile", f"ARG D={digest}\nFROM python@${{D%%x}}\n"
+                      "RUN apt-get update --error-on=any && apt-get upgrade -y\n")
+        self.assertIn("python@${D%%x}", {m for f in sc.run_checks(self.fx.root) if f.rule == "IMAGE-PIN" for m in [f.message.split(" ")[0]]})
+
+    def test_an_update_that_ignores_a_failed_index_fetch_fails(self) -> None:
+        # apt keeps the last of --error-on and -o APT::Update::Error-Mode, and a -c config file may set it too.
+        for update in ("apt-get update", "apt-get update --error-on=persistent", "apt-get update -o APT::Update::Error-Mode=persistent",
+                       "apt-get update --error-on=any --error-on=persistent", "apt-get update --error-on=any -o APT::Update::Error-Mode=",
+                       "apt-get update -o APT::Update::Error-Mode=any -o APT::Update::Error-Mode=persistent",
+                       "apt-get update --error-on=any --option=APT::Update::Error-Mode=persistent",
+                       "apt-get -oAPT::Update::Error-Mode=any update --error-on=persistent",
+                       "apt-get update --error-on=any -c /etc/apt/strict.conf",
+                       # The mode is case-sensitive: apt refuses ANY as an unknown mode, so the update always fails.
+                       "apt-get update --error-on=ANY", "apt-get update -o APT::Update::Error-Mode=Any",
+                       "apt-get update --error-on=any --Error-On=persistent", "apt-get update --error-on=any --Error-On persistent",
+                       "apt-get update --error-on=any --Option=APT::Update::Error-Mode=persistent",
+                       "apt-get update --error-on=any --OPTION APT::Update::Error-Mode=persistent",
+                       "apt-get update --error-on=any -e persistent", "apt-get update --error-on=any -epersistent",
+                       "apt-get update -e any -o APT::Update::Error-Mode=persistent", "apt-get update -e any --error-on persistent"):
+            with self.subTest(update=update):
+                self.fx.write("deployment/sandbox/Dockerfile", self.BASE + f"RUN {update} && apt-get upgrade -y\n")
+                self.assertOnly("IMAGE-OS-UPDATE")
+        for update in ("apt-get update --error-on=any", "apt-get --error-on any update", "apt-get update -o APT::Update::Error-Mode=any",
+                       "apt-get -oAPT::Update::Error-Mode=any update", "apt-get update --option=APT::Update::Error-Mode=any",
+                       "apt-get update --error-on=persistent --error-on=any", "apt-get update -o APT::Update::Error-Mode=persistent --error-on=any",
+                       "apt-get update -o=APT::Update::Error-Mode=any", "apt-get update --option APT::Update::Error-Mode=any",
+                       "apt-get update -qo APT::Update::Error-Mode=any", "apt-get update -o apt::update::error-mode=any",
+                       "apt-get update --error-on=any -o APT::Update::Error-Mode",
+                       # apt matches long option names without regard to case, and -e is --error-on.
+                       "apt-get update --Error-On=any", "apt-get update --ERROR-ON any", "apt-get update --OPTION APT::Update::Error-Mode=any",
+                       "apt-get update -e any", "apt-get update -eany", "apt-get update -e=any", "apt-get update -qe any",
+                       "apt-get update -e persistent --error-on=any", "apt-get update --error-on=persistent -e any"):
+            with self.subTest(update=update):
+                self.fx.write("deployment/sandbox/Dockerfile", self.BASE + f"RUN {update} && apt-get upgrade -y\n")
+                self.assertEqual(sc.run_checks(self.fx.root), [])
 
 
 class TestSecD11FetchedCode(SupplyChainCase):
@@ -1135,9 +1725,9 @@ class TestThisRepository(unittest.TestCase):
         self.assertEqual(findings, [], "\n".join(map(str, findings)))
 
     def test_every_image_copies_npm_from_a_stage_that_replaced_its_bundled_tar(self) -> None:
-        # npm's bundled tar is swapped in the node-runtime stage, so each image that copies npm from it (and the root
-        # Dockerfile, which copies npm again over the base) gets the pinned copy, and the stage proves npm still packs
-        # and installs with it.
+        # CVE-2026-140242: npm's bundled tar is swapped in the node-runtime stage, so each image that copies npm
+        # from it (and the root Dockerfile, which copies npm again over the base) gets the fixed copy, and the stage
+        # proves npm still packs and installs with it.
         copy = "COPY --from=node-runtime /usr/local/lib/node_modules/npm "
         dockerfiles = [p for p in sc._walk(REAL_REPO, pattern=re.compile(r"^Dockerfile"), skip_top=("docs",))
                        if copy in p.read_text(encoding="utf-8")]
@@ -1158,6 +1748,10 @@ class TestThisRepository(unittest.TestCase):
         self.assertIn(("torch", "2.13.0+cpu"), runtime)
         # R15-SC-4: round 14's direct pin (WP-66's tokenizer) is the version the lock installs.
         self.assertIn(("tiktoken", "0.14.0"), runtime)
+        # Fixed releases: oauthlib 4.0.1 (CVE-2026-49272), pyasn1 0.6.5 (CVE-2026-119194..119197).
+        versions = dict(runtime)
+        self.assertGreaterEqual(tuple(map(int, versions["oauthlib"].split("."))), (4, 0, 1))
+        self.assertGreaterEqual(tuple(map(int, versions["pyasn1"].split("."))), (0, 6, 5))
         self.assertFalse([k for k, _ in runtime if k.startswith("nvidia-")], "no CUDA libraries in the lock")
 
 

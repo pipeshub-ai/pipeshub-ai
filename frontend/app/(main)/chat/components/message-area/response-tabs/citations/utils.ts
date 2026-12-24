@@ -100,6 +100,15 @@ function unavailableCitation(citationId: string, chunkIndex: number, deleted = f
   };
 }
 
+/**
+ * A citation of a chat message (`sourceKind: chat`) holds no text and names no record the viewer opens: until the
+ * client resolves it to the message (CIT-6) it shows as unavailable, never as an empty record citation.
+ */
+function isChatCitation(metadata: unknown): boolean {
+  const kind = (metadata as { sourceKind?: unknown } | null | undefined)?.sourceKind;
+  return typeof kind === 'string' && kind.trim().toLowerCase() === 'chat';
+}
+
 export function buildCitationMapsFromApi(
   rawCitations: CitationApiResponse[]
 ): CitationMaps {
@@ -113,7 +122,7 @@ export function buildCitationMapsFromApi(
     const data = raw.citationData;
     // A citation of a deleted record shows as unavailable too (its text and name are gone), labelled as deleted.
     const deleted = data?.metadata?.recordDeleted === true;
-    if (data?.unavailable || deleted) {
+    if (data?.unavailable || deleted || isChatCitation(data?.metadata)) {
       if (typeof data.chunkIndex === 'number') {
         citations[citationId] = unavailableCitation(citationId, data.chunkIndex, deleted);
         citationsOrder[data.chunkIndex] = citationId;
@@ -214,7 +223,7 @@ export function buildCitationMapsFromStreaming(
 
   for (const raw of rawCitations) {
     const tempId = `streaming-${raw.chunkIndex}`;
-    if (raw.unavailable) {
+    if (raw.unavailable || isChatCitation(raw.metadata)) {
       if (typeof raw.chunkIndex === 'number') {
         citations[tempId] = unavailableCitation(tempId, raw.chunkIndex);
         citationsOrder[raw.chunkIndex] = tempId;
