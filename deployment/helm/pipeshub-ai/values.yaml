@@ -544,6 +544,13 @@ logging:
   nodeFiles:
     enabled: false
     path: /var/log/pipeshub/node
+  # Slow database calls: one db.query.slow log record each (docs/logging.md). Empty leaves each unset, so the code's
+  # default applies. The record names the statement by its template, never a value, unless parameters is true.
+  slowQuery:
+    ms: ""          # DB_SLOW_QUERY_MS (code default 500; 0 turns the records off)
+    level: ""       # DB_SLOW_QUERY_LEVEL: INFO or WARNING (unset: WARNING; the vector store's records INFO)
+    statement: ""   # DB_SLOW_QUERY_STATEMENT: off keeps only the statement's fingerprint
+    parameters: ""  # DB_SLOW_QUERY_PARAMETERS: true adds the bound values (the deployment's data; off by default)
 
 config:
   nodeEnv: "production"
@@ -1489,8 +1496,9 @@ vectorDb:
   indexingConcurrency: ""  # VECTOR_INDEXING_CONCURRENCY
   searchConcurrency: ""    # VECTOR_SEARCH_CONCURRENCY
   slowCallSeconds: ""      # VECTOR_SLOW_CALL_SECONDS
-  slowSearchMs: ""         # VECTOR_SLOW_SEARCH_MS
-  slowWriteMs: ""          # VECTOR_SLOW_WRITE_MS
+  # A call at least this long writes one db.query.slow log record (docs/logging.md); 0 turns it off.
+  slowSearchMs: ""         # VECTOR_SLOW_SEARCH_MS (code default 1000)
+  slowWriteMs: ""          # VECTOR_SLOW_WRITE_MS (code default 2000)
   qdrantOversampling: ""   # QDRANT_OVERSAMPLING
   # QDRANT_WAL_CAPACITY_MB: WAL segment size of each collection PipesHub creates (code default 32; entities takes
   # the smaller of this and 8). It replaces qdrant.env.QDRANT__STORAGE__WAL__WAL_CAPACITY_MB for those collections;
@@ -1788,6 +1796,20 @@ parsing:
   enabled: false
   replicas: 1
   port: 8092
+  # Where a record's paid model calls run. remoteLegacy (the default): in the parsing pod, as before. remotePaidCore: in
+  # the application pods' paid-call endpoint (port 8094, reached through the <fullname>-paid-calls Service), under
+  # a plan the application signs into the parse grant; a record the endpoint cannot take (no endpoints, an older
+  # application without the plan, a format that still makes its own calls) runs as before. Upgrade order: roll the
+  # application first (the endpoint and its Service selector ship in it), then set remotePaidCore. Rolling back is
+  # setting remoteLegacy; the cache keys are the same. Nothing else is accepted.
+  podMode: remoteLegacy
+  # The paid-call hop carries the parse grant, the run reference and page images across the pod network. With
+  # paidCalls.tlsSecretName set, the endpoint serves HTTPS and the parsing pods call https://<service> and check its
+  # certificate against the secret's ca.crt. The secret holds tls.crt, tls.key and ca.crt, in the release's namespace; the
+  # certificate must name the <fullname>-paid-calls Service (<name>, <name>.<namespace>.svc). Empty: plain HTTP, which is
+  # for a cluster whose pod network is already encrypted (a service mesh with mTLS, or an encrypting CNI).
+  paidCalls:
+    tlsSecretName: ""
   # Where the parsing pods reach the Node app (storage routes, configuration). Empty = this release's application
   # Service on 3001 (http://<fullname>:3001). Set it only for a Node app outside the release; the chart then adds
   # no egress rule to this release's application pods, so with networkPolicy enabled allow the address yourself in

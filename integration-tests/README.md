@@ -451,6 +451,24 @@ To run against your **local backend** (e.g. `localhost:3000`):
 
 Run: `pytest -m integration -v` (same command; `.env` with `PIPESHUB_TEST_ENV=local` selects local).
 
+### The licence
+
+The licence is always enforced: without one, a company-wide connector is limited to the person who created it. The
+integration stacks (`docker-compose.integration.neo4j.yml` and `.arango.yml`) trust the key behind
+[`helper/test_license.json`](helper/test_license.json), and the suite installs that licence at the start of a local run
+that has `PIPESHUB_TEST_USER_EMAIL` and `PIPESHUB_TEST_USER_PASSWORD`. A run with only `CLIENT_ID` and `CLIENT_SECRET` uses
+the licence its stack already has. The test licence turns on permission sync only, not SAML sign-in or live updates.
+
+To use it in a stack built from source (`docker-compose.build.neo4j.yml`, or the API run on its own), set the same public
+key in that stack's environment, start it again (with Compose, `docker compose ... up -d`; `restart` keeps the old
+environment), and paste the file's contents on **Workspace > License**:
+
+```bash
+PIPESHUB_LICENSE_PUBLIC_KEY=MCowBQYDK2VwAyEA0ZrEl5svKHzCtKDRh2JQBkOCI4kphPYVe0w+M+RYu5U=
+```
+
+Release images ignore this variable: they accept only keys from PipesHub.
+
 ---
 
 ## Sample data

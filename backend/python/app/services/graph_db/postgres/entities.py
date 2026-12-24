@@ -19,7 +19,6 @@ from app.modules.named_entities.graph_ops import (
 from app.modules.named_entities.keys import value_mention_key
 from app.services.graph_db.copy_fence import CopyFence, CopyFenceError
 from app.services.graph_db.postgres.base import (
-    _VALIDATOR,
     MENTIONS_BOUND,
     PgBase,
     _doc,
@@ -67,7 +66,7 @@ class EntityMixin(PgBase):
             return
         docs = [_node(n, _NE) for n in nodes]
         for d in docs:
-            _VALIDATOR.validate_node(_NE, d)
+            self._validator.validate_node(_NE, d)
         _own(docs, org)
         # a field set to None is not stored (``n += {x: null}``); a repeated id is created once, from its first document
         batch = {d["id"]: {k: v for k, v in d.items() if v is not None} for d in reversed(docs)}
@@ -84,7 +83,7 @@ class EntityMixin(PgBase):
             return
         aliases, normalized = aliases[:_ALIAS_CAP], normalized[:_ALIAS_CAP]
         now = get_epoch_timestamp_in_ms()
-        _VALIDATOR.validate_node_update(_NE, {"aliases": aliases, "normalizedAliases": normalized, "updatedAtTimestamp": now})
+        self._validator.validate_node_update(_NE, {"aliases": aliases, "normalizedAliases": normalized, "updatedAtTimestamp": now})
 
         async def go(tx: Tx) -> None:
             r = await tx.fetchrow("""/* pipeshub:graph.add_named_entity_aliases_lock */ SELECT doc FROM graph.nodes WHERE org_id = $1 AND coll = 'namedEntities'
@@ -131,7 +130,7 @@ class EntityMixin(PgBase):
         """Make ``docs`` the record's value rows: each replaced whole, the others of the record removed. Every row is checked first."""
         org = current_org_id()
         for d in docs:
-            _VALIDATOR.validate_node(_VALUES, d)
+            self._validator.validate_node(_VALUES, d)
         _own(docs, org)
         if any(d.get("recordId") != record_id for d in docs):      # a row of another record would be written over that record's row of the same id
             raise ValueError("a value row names a record other than the one being replaced")
@@ -167,7 +166,7 @@ class EntityMixin(PgBase):
                 docs = [{**{k: v for k, v in d.items() if k not in ("_key", "_id", "_rev", "id")}, "recordId": target_key,
                          "id": value_mention_key(target_key, str(d.get("kind") or ""), str(d.get("normKey") or ""))} for d in rows if d.get(_ORG) == value_org]
                 for d in docs:
-                    _VALIDATOR.validate_node(_VALUES, d)
+                    self._validator.validate_node(_VALUES, d)
             copied = await tx.fetchval("""/* pipeshub:graph.copy_named_entity_mentions */ WITH c AS (
                 INSERT INTO graph.edges AS t (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
                 SELECT e.org_id, 'mentionsEntity', 'records', $3, 'namedEntities', e.to_id, '', e.doc FROM graph.edges e
@@ -219,7 +218,7 @@ class EntityMixin(PgBase):
     async def mark_orphan_named_entities(self, org_id: str, now_ms: int, batch_size: int = 200) -> int:
         """Mark up to ``batch_size`` unmarked, unmerged nodes that no record mentions as orphaned at ``now_ms``."""
         org = current_org_id()
-        _VALIDATOR.validate_node_update(_NE, {"orphanedAt": now_ms})
+        self._validator.validate_node_update(_NE, {"orphanedAt": now_ms})
         return int(await self._q(lambda tx: tx.fetchval("""/* pipeshub:graph.mark_orphan_named_entities */ WITH b AS (
             SELECT n.id FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'namedEntities' AND n.doc->>'orgId' = $2
               AND n.doc->>'orphanedAt' IS NULL AND n.doc->>'mergedInto' IS NULL
@@ -256,7 +255,7 @@ class EntityMixin(PgBase):
         org = current_org_id()
         now = get_epoch_timestamp_in_ms()
         marker = _marker(org, org_id, record_id, attempts=attempts_so_far + 1, lastError=error[:200])
-        _VALIDATOR.validate_node(_RETRIES, marker)
+        self._validator.validate_node(_RETRIES, marker)
         due = now + int(min(PERSIST_RETRY_MAX_MS, PERSIST_RETRY_BASE_MS * 2.0 ** min(attempts_so_far, 64)))
         # one statement, so two first failures of a record count both: the second waits for the first's row and adds to it
         attempts = await self._q(lambda tx: tx.fetchval("""/* pipeshub:graph.schedule_named_entity_persist_retry */ INSERT INTO graph.nodes AS t (org_id, coll, id, doc)
@@ -274,7 +273,7 @@ class EntityMixin(PgBase):
         due time; a pending write retry becomes the job with its count reset."""
         org = current_org_id()
         marker = _marker(org, org_id, record_id, reextract=True)
-        _VALIDATOR.validate_node(_RETRIES, marker)
+        self._validator.validate_node(_RETRIES, marker)
         await self._q(lambda tx: tx.execute("""/* pipeshub:graph.schedule_named_entity_reextract */ INSERT INTO graph.nodes AS t (org_id, coll, id, doc)
             VALUES ($1, 'namedEntityPersistRetries', $2, $3::jsonb) ON CONFLICT (org_id, coll, id) DO UPDATE SET doc = t.doc || jsonb_build_object(
               'reextract', true, 'updatedAtTimestamp', $4::bigint,
@@ -286,7 +285,7 @@ class EntityMixin(PgBase):
         """Queue ``record_id``'s stored extraction to be written again, due now, counting no failure; a record with a pending marker keeps it."""
         org = current_org_id()
         marker = _marker(org, org_id, record_id, lastError="reproject")
-        _VALIDATOR.validate_node(_RETRIES, marker)
+        self._validator.validate_node(_RETRIES, marker)
         await self._q(lambda tx: tx.execute("""/* pipeshub:graph.schedule_named_entity_reproject */ INSERT INTO graph.nodes (org_id, coll, id, doc)
             VALUES ($1, 'namedEntityPersistRetries', $2, $3::jsonb) ON CONFLICT (org_id, coll, id) DO NOTHING""", org, record_id, _j({**marker, "id": record_id})), None, write=True)
 

@@ -9,7 +9,7 @@ from psycopg import errors as pg
 from db import vetted_harness
 from db.lib import fold
 
-from .conftest import run_migrate, start_migrate
+from .conftest import MIGRATE_TIMEOUT_S, run_migrate, start_migrate
 from .rls_fixture import ORG_A, ORG_B, uow
 
 BIGGER = ("points", "point_text", "point_groups", "group_members", "point_tombstones", "postings", "lexical_df_delta")
@@ -914,7 +914,7 @@ def test_the_upgrade_to_the_term_bounds_takes_its_locks_in_the_order_a_running_f
                 else:
                     raise AssertionError("the upgrade never waited for the fold")
             fold_tx.execute("DELETE FROM retrieval.lexical_term_delta WHERE org_id = %s", (ORG_A,))   # then FOLD_TERMS: no deadlock
-        out, _ = proc.communicate(timeout=120)
+        out, _ = proc.communicate(timeout=MIGRATE_TIMEOUT_S)
         assert proc.returncode == 0, out
     finally:
         if proc is not None and proc.poll() is None:      # a failure anywhere above: the upgrade never outlives the test
