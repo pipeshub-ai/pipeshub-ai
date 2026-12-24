@@ -2,7 +2,7 @@
 
 T_late begins (its snapshot is taken), T_holder writes a grant of the record under the lock and commits, then T_late writes under the lock.
 With the lock an empty update (``UPDATE … WITH {}``), T_late took it and wrote from its old snapshot: the grant twice, or a replace that
-left both sets. The lock replaces its document by itself (``_SAME_AGAIN``), so T_late conflicts, and its runner runs it again from a fresh
+left both sets. The lock replaces its document by itself (``_lock_docs_aql``), so T_late conflicts, and its runner runs it again from a fresh
 snapshot. Runs in backend-matrix's ArangoDB job. Environment: ARANGO_IT_URL, ARANGO_IT_PASSWORD.
 """
 from __future__ import annotations
