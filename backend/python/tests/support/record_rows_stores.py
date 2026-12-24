@@ -65,7 +65,8 @@ async def store_ask(provider: Any, ns: Namespace, user: str, body: dict[str, Any
 
 def _local(ns: Namespace, value: Any) -> Any:  # noqa: ANN401
     if isinstance(value, str):
-        return ns.local(value)
+        page = "/record/"  # a record's own page holds its id
+        return page + ns.local(value[len(page):]) if value.startswith(page) else ns.local(value)
     if isinstance(value, list):
         return [_local(ns, v) for v in value]
     if isinstance(value, dict):
