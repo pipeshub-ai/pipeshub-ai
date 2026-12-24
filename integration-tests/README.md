@@ -357,6 +357,9 @@ and then dispatches the workflow on that exact commit:
 gh workflow run integration-tests.yml -f commit_hash=<full 40-character SHA you reviewed> -f connectors=integration
 ```
 
+That runs every shard. A suite that runs by hand only (see above) is in none of them, so it
+needs its own dispatch on the same commit, with `-f connectors=<marker>`.
+
 The environment approval still applies. `commit_hash` must be a full SHA, so the
 run cannot pick up a commit pushed after the review. Review everything that runs,
 not only the tests: `conftest.py`, `pyproject.toml`, `package.json` scripts,

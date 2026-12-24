@@ -139,6 +139,9 @@ class TestGithubSimRecords:
 
         # A second link to the app, or one on another group, makes the connector's counts read zero.
         assert await w.graph.count_app_record_group_edges(cid) == 1
+        assert len(await w.graph.find_edges_between(
+            CollectionNames.RECORD_GROUPS.value, stored["org"].id, CollectionNames.APPS.value, cid,
+            CollectionNames.BELONGS_TO.value) or []) == 1, "the app's one link is not on the organisation's group"
         assert await edges("repo", "org", CollectionNames.BELONGS_TO) == 1
         assert await edges("repo", "org", CollectionNames.INHERIT_PERMISSIONS) == 0, \
             "the organisation's group holds every repository's grants: inheriting it leaks them"
