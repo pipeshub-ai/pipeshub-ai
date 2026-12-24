@@ -1,3 +1,5 @@
+import { allItRead } from './sources-read';
+
 /**
  * The sources of the earlier answers an answer's run was given as the chat's history (`sourcesGiven` on its row). An
  * answer may repeat, translate or sum up what an earlier one said without reading or citing anything itself, so it is
@@ -259,6 +261,34 @@ export function parseSourcesGiven(value: unknown): SourcesGiven | undefined {
     ...(given.memories === true && { memories: true as const }),
     complete: given.complete === true,
   };
+}
+
+/**
+ * Every record an answer's words may rest on: what its own run read and what the earlier answers it was given used, in
+ * any way. Undefined when either is not known in full, or names something other than a record.
+ */
+export function allBehind(row: {
+  sourcesRead?: unknown;
+  sourcesGiven?: unknown;
+}): string[] | undefined {
+  const read = allItRead(row.sourcesRead);
+  const given = parseSourcesGiven(row.sourcesGiven);
+  if (
+    read === undefined ||
+    given?.complete !== true ||
+    given.readCut === true ||
+    given.urls !== undefined
+  )
+    return undefined;
+  return [
+    ...new Set([
+      ...read,
+      ...given.recordIds,
+      ...(given.picked ?? []),
+      ...(given.unopened ?? []),
+      ...(given.read ?? []),
+    ]),
+  ];
 }
 
 /** `given` for a turn whose question picked `picks`, of which `closed` were not open to its asker as they asked. */

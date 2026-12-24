@@ -1871,6 +1871,7 @@
       "failed": "Die Nachricht konnte der laufenden Aufgabe nicht hinzugefügt werden. Senden Sie sie erneut, wenn die Aufgabe abgeschlossen ist.",
       "send": "Zur laufenden Aufgabe hinzufügen",
       "you": "Von Ihnen hinzugefügt",
+      "asker": "Von der Person hinzugefügt, die gefragt hat",
       "notTaken": "Die Aufgabe wurde beendet, bevor sie diese Nachricht verwenden konnte."
     },
     "continuePrivately": {

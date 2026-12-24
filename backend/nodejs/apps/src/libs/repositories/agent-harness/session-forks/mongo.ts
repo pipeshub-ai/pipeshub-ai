@@ -11,6 +11,9 @@ import {
   EXCLUDE_AGENT,
   ONLY_AGENT,
 } from '../../../../modules/enterprise_search/constants/constants';
+import { conversationExtensions } from '../../../../modules/enterprise_search/services/conversation/conversation-extensions';
+import { finishedReplies } from '../../../../modules/enterprise_search/utils/finished-replies';
+import { splitQuotedSelection } from '../../../../modules/enterprise_search/utils/quoted-selection';
 import { ChatSession } from '../../../../modules/enterprise_search/schema/chat.session.schema';
 import { ChatSessionMessage } from '../../../../modules/enterprise_search/schema/chat.session.message.schema';
 import {
@@ -20,6 +23,7 @@ import {
 import { MAJORITY_WRITE } from '../durable-transaction/mongo';
 import { AgentSessionForkModel } from './schema/session-forks.schema';
 import {
+  copiedParts,
   ForkCitationData,
   ForkCitationLink,
   ForkKey,
@@ -92,6 +96,36 @@ function senderOf(message: Json): StoredId {
   ) as StoredId;
 }
 
+/** What an answer's run replied before its last reply; none for a transcript that marks no last reply. */
+function earlierOf(message: Json): ForkSourceMessage['earlier'] {
+  const parts =
+    message['messageType'] === 'bot_response' && Array.isArray(message['parts'])
+      ? (message['parts'] as unknown[]).map((part) =>
+          isObject(part) ? part : null,
+        )
+      : [];
+  if (
+    !parts.some((part) => part?.['type'] === 'text' && part['isFinal'] === true)
+  )
+    return undefined;
+  const earlier = finishedReplies(parts).map((part) => {
+    const content = typeof part['content'] === 'string' ? part['content'] : '';
+    if (part['type'] === 'text') return { type: 'text' as const, content };
+    return {
+      type: 'user_input' as const,
+      content,
+      othersContent: conversationExtensions().views.addedText(
+        splitQuotedSelection(content).question,
+      ),
+      ...(typeof part['messageSeq'] === 'number' && {
+        messageSeq: part['messageSeq'],
+      }),
+      ...(typeof part['askedBy'] === 'string' && { askedBy: part['askedBy'] }),
+    };
+  });
+  return earlier.length > 0 ? earlier : undefined;
+}
+
 /** A copy is stored at its original's time: the same words said then, not new ones (MEM-V2 V1.1 contentKey). */
 export const copiedAt = (fields: {
   createdAt?: number;
@@ -136,6 +170,7 @@ export function sourceMessage(message: Json): ForkSourceMessage {
   }
   const sender = senderOf(message);
   const id = message['_id'] as StoredId;
+  const earlier = earlierOf(message);
   return {
     ...(id != null ? { id: String(id) } : {}),
     messageType: String(message['messageType']),
@@ -143,6 +178,7 @@ export function sourceMessage(message: Json): ForkSourceMessage {
     content: typeof message['content'] === 'string' ? message['content'] : '',
     citations,
     fields: fields,
+    ...(earlier !== undefined && { earlier }),
     label: parseTurnLabel(message['label']),
   };
 }
@@ -316,6 +352,7 @@ export class HarnessSessionForkStore implements SessionForkStore<Tx> {
           ({
             messageType: message.messageType,
             content: message.content,
+            ...copiedParts(message),
             ...message.fields,
             ...copiedAt(message.fields),
             citations: message.citations.map(({ data: _data, ...use }) => ({

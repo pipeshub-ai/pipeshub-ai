@@ -12,6 +12,7 @@
  * for them.
  */
 import { isChatCitation } from '../../../libs/repositories/conversation/citation-fields';
+import { LIVE_RECORD_ID_PREFIX } from '../projection/citation-source';
 import type { JournalEvent } from './journal';
 import { MEMORY_RECALLED_EVENT } from './memory';
 import type { SourcesGiven } from './sources-given';
@@ -427,4 +428,28 @@ export function withoutReadAsAgent(value: unknown): unknown {
   if (!isObject(value) || !('asAgent' in value)) return value;
   const { asAgent: _asAgent, ...rest } = value;
   return rest;
+}
+
+/**
+ * The records a run read, when its stored list says that it is all of them, the calls that name nothing counted;
+ * undefined for any other list, and for none. A live item is in no list that a reader can be checked against.
+ */
+export function allItRead(value: unknown): string[] | undefined {
+  if (
+    !isObject(value) ||
+    value.complete !== true ||
+    value.callsCounted !== true ||
+    !Array.isArray(value.recordIds)
+  )
+    return undefined;
+  const ids = value.recordIds as unknown[];
+  return ids.length <= MAX_SOURCES_READ &&
+    ids.every(
+      (id): id is string =>
+        typeof id === 'string' &&
+        id !== '' &&
+        !id.startsWith(LIVE_RECORD_ID_PREFIX),
+    )
+    ? ids
+    : undefined;
 }

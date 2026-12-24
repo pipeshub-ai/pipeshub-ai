@@ -88,6 +88,13 @@ import type { AppConfig } from '../../../../tokens_manager/config/config';
 import { knowledgeLimitOf } from '../../../../../libs/context/request-context';
 import { listsAllGiven } from '../../../../agent-harness/domain/sources-given';
 import { splitQuotedSelection } from '../../../utils/quoted-selection';
+import { allItRead } from '../../../../agent-harness/domain/sources-read';
+import {
+  afterLastInput,
+  finishedReplies,
+  isTakenInput,
+} from '../../../utils/finished-replies';
+import { conversationExtensions } from '../conversation-extensions';
 import { getConversationRepository } from '../../../../../libs/repositories/conversation';
 import { Logger } from '../../../../../libs/services/logger.service';
 import {
@@ -6700,6 +6707,171 @@ export function withoutSteps<T extends object>(
   return view as T;
 }
 
+/** The files of a message added to a run. */
+const filesOf = (part: Plain): Plain[] =>
+  Array.isArray(part.attachments)
+    ? (part.attachments as unknown[]).filter(isPlain)
+    : [];
+
+/** Whether a message added to `row`'s run is someone else's than `userId`: the row is a copy of that person's answer. */
+const addedByAnother = (row: Plain, userId: string): boolean =>
+  Array.isArray(row.parts) &&
+  (row.parts as unknown[]).some(
+    (part) =>
+      isPlain(part) &&
+      isTakenInput(part) &&
+      typeof part.askedBy === 'string' &&
+      part.askedBy !== userId,
+  );
+
+export interface EarlierRepliesOptions {
+  /** The chat's owner: rows from before authorship was stored are theirs. */
+  ownerId?: string;
+  known?: Readable;
+  appConfig?: AppConfig;
+  timeoutMs?: number;
+  deps?: Partial<VisibilityDeps>;
+}
+
+/**
+ * `views` of other people's answers, each with the replies its run finished before the last one and the messages its
+ * asker added, where `viewer` can open everything that run read. The run's list decides (`allItRead`), as it is stored:
+ * an answer with no such list stays as it is, with its last reply. So does one that is hidden or shown through a share,
+ * and one whose transcript marks no last reply. An added message is its asker's question: without an excerpt it quotes, and with the files the
+ * reader can open; it names who added it (`askedBy`).
+ *
+ * A copy of another person's answer is judged the same way when it is its reader's own row (`addedByAnother`).
+ */
+export async function withEarlierReplies<M extends object>(
+  viewer: Reader,
+  stored: readonly object[],
+  views: M[],
+  opts: EarlierRepliesOptions = {},
+): Promise<M[]> {
+  const rows = stored as ReadonlyArray<ReaderRow & Plain>;
+  const asked = views.flatMap((given, i) => {
+    const row = rows[i];
+    const view = given as Plain;
+    if (
+      row?.messageType !== 'bot_response' ||
+      view.messageType !== 'bot_response' ||
+      isPlain(view.answerHidden) ||
+      // Shared with them is the answer's text, and nothing else of the run.
+      view.sharedWithYou === true ||
+      row.sourceRemoved === true ||
+      !Array.isArray(view.parts) ||
+      !Array.isArray(row.parts)
+    )
+      return [];
+    const parts = (row.parts as unknown[]).map((part) =>
+      isPlain(part) ? part : null,
+    );
+    // Shown with its messages already: the reader's own, unless it is a copy of someone else's.
+    const whole = (view.parts as unknown[]).some(
+      (part) => isPlain(part) && isTakenInput(part),
+    );
+    return parts.some(isTakenInput) &&
+      parts.some((part) => part?.type === 'text' && part.isFinal === true) &&
+      (!whole || addedByAnother(row, viewer.userId))
+      ? [{ i, row, view, parts }]
+      : [];
+  });
+  if (asked.length === 0) return views;
+  const reads = await conversationExtensions()
+    .views.runReads(
+      asked.map(({ row }) => row),
+      viewer.orgId,
+    )
+    .catch(() => []);
+  const lists = asked.map((_, n) => allItRead(reads[n]));
+  const ids = new Set(
+    asked.flatMap(({ parts }, n) => {
+      const list = lists[n];
+      if (list === undefined) return [];
+      const files = parts.flatMap((part) =>
+        part !== null && isTakenInput(part) ? filesOf(part) : [],
+      );
+      return [...list, ...files.map((file) => file.recordId).filter(isText)];
+    }),
+  );
+  const open: ReadonlySet<string> =
+    ids.size === 0
+      ? ids
+      : await depsFor(viewer, { ...configured, ...opts.deps })
+          .readable(
+            viewer,
+            [...ids],
+            opts.timeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS,
+            opts.known,
+            opts.appConfig,
+          )
+          .then((answer) => answer.readable)
+          .catch(() => new Set<string>());
+  const out = [...views];
+  asked.forEach(({ i, row, view, parts }, n) => {
+    const last = afterLastInput(
+      (view.parts as unknown[]).map((part) => (isPlain(part) ? part : null)),
+    );
+    if (lists[n]?.every((id) => open.has(id)) !== true) {
+      const lastOnly: Plain = { ...view, parts: last };
+      out[i] = lastOnly as M;
+      return;
+    }
+    const by = rowAuthorOf(row, turnOwnerOf(row, opts.ownerId));
+    const earlier = finishedReplies(parts).flatMap((part): unknown[] => {
+      if (part.type === 'text') return othersTextPart(row, part);
+      const files = filesOf(part).filter(
+        (file) => isText(file.recordId) && open.has(file.recordId),
+      );
+      const askedBy = isText(part.askedBy) ? part.askedBy : by;
+      return [
+        {
+          type: part.type,
+          content: conversationExtensions().views.addedText(
+            withoutQuotedExcerpt(isText(part.content) ? part.content : ''),
+          ),
+          ...(part.messageSeq !== undefined && { messageSeq: part.messageSeq }),
+          ...(files.length > 0 && { attachments: files }),
+          ...(askedBy !== undefined && { askedBy }),
+        },
+      ];
+    });
+    const { activityWithheld, ...rest } = view;
+    // The messages are shown now: only what is still left out was withheld.
+    const withheld =
+      activityWithheld === true &&
+      holdsSteps({
+        ...row,
+        parts: parts.filter((part) => !isTakenInput(part)),
+      });
+    const whole: Plain = {
+      ...rest,
+      ...(withheld && { activityWithheld }),
+      parts: [...earlier, ...last],
+    };
+    out[i] = whole as M;
+  });
+  return out;
+}
+
+/** `view` with each message added to its run saying only whether `userId` added it: who else did is not told. */
+function withoutAskerIds<T extends object>(view: T, userId: string): T {
+  const parts = (view as Plain).parts;
+  if (
+    !Array.isArray(parts) ||
+    !parts.some((part) => isPlain(part) && 'askedBy' in part)
+  )
+    return view;
+  return {
+    ...view,
+    parts: (parts as unknown[]).map((part) => {
+      if (!isPlain(part) || !('askedBy' in part)) return part;
+      const { askedBy, ...rest } = part;
+      return { ...rest, askedByOther: idOf(askedBy) !== userId };
+    }),
+  };
+}
+
 export interface ReaderViewOptions extends VisibleRowsOptions {
   /** The chat's owner: rows from before authorship was stored are theirs. */
   ownerId?: string;
@@ -6740,7 +6912,8 @@ export const unlabelledAnswers = (
 /**
  * Rows as `viewer` may be given them: hidden rows as `hiddenRowFor`, someone else's failed run as `failedRowFor`, answers
  * shared with them as their text, every other row through the per-record view, with another person's steps left out. One
- * access request covers the reader check and the per-record view.
+ * access request covers the reader check and the per-record view; what the earlier replies of the answers shown need
+ * beside it is asked after it, and changes no verdict (`withEarlierReplies`).
  */
 export async function readerView<M extends object>(
   viewer: Reader,
@@ -6753,6 +6926,34 @@ export async function readerView<M extends object>(
     viewer.everyMember === true
       ? askingNothing(opts.known?.deadline)
       : (opts.known ?? newReadable());
+  const { rows: views, verdicts } = await rowViews(
+    viewer,
+    session,
+    rows,
+    opts,
+    known,
+  );
+  const shown = await withEarlierReplies(viewer, rows, views, {
+    ownerId: opts.ownerId ?? idOf(session?.userId),
+    known,
+    appConfig: opts.appConfig,
+    timeoutMs: opts.timeoutMs,
+    deps: opts.deps,
+  });
+  return {
+    rows: shown.map((view) => withoutAskerIds(view, viewer.userId)),
+    verdicts,
+  };
+}
+
+/** `readerView` before the earlier replies, with what the read has settled so far in `known`. */
+async function rowViews<M extends object>(
+  viewer: Reader,
+  session: ReaderSession | undefined,
+  rows: M[],
+  opts: ReaderViewOptions,
+  known: Readable,
+): Promise<{ rows: M[]; verdicts: Map<string, RowVerdict> }> {
   // One clock for the read: how each card stands is read as of now.
   const now = { ...configured, ...opts.deps }.now();
   // One deadline for the whole read: the label check and the per-record view ask within it, never twice.

@@ -23,6 +23,7 @@ import { AgentsApi } from '@/app/(main)/agents/api';
 import { ChatApi, type FeedbackPayload } from '../../api';
 import { buildChatHref } from '../../build-chat-url';
 import { useChatStore } from '../../store';
+import type { CitedAnswer } from '../../utils/cited-answer';
 import { modelDisplayLabel } from '../../utils/apply-conversation-model-info';
 import { useFeatureFlagsStore, selectProjectsEnabled } from '@/lib/store/feature-flags-store';
 import { answerSlotIdNow, useAnswerSlotId, useScopedSlotId } from './answer-slot-scope';
@@ -81,6 +82,8 @@ interface MessageActionsProps {
   compact?: boolean;
   /** The raw markdown content of the message */
   content: string;
+  /** What the run answered before `content`, each with its own citations: Copy takes them too, in order. */
+  earlierAnswers?: readonly CitedAnswer[];
   /** Citation maps for resolving [N] markers in copied markdown */
   citationMaps?: CitationMaps;
   /** Model info for displaying mode + model labels */
@@ -146,6 +149,8 @@ function resolveMarkdownCitations(text: string, citationMaps?: CitationMaps): st
   });
 }
 
+const joinAnswers = (texts: string[]): string => texts.filter((text) => text.trim() !== '').join('\n\n');
+
 async function submitFeedbackToApi(
   scopedSlotId: string | null,
   messageId: string,
@@ -201,6 +206,7 @@ function listForkedChat(result: { id: string; title: string; projectId?: string 
 
 export function MessageActions({
   content,
+  earlierAnswers,
   citationMaps,
   modelInfo,
   isStreaming = false,
@@ -490,16 +496,22 @@ export function MessageActions({
   );
 
   const handleCopyMarkdown = useCallback(() => {
-    const resolved = resolveMarkdownCitations(chatExtension.answer.toPlainText(content), citationMaps);
+    const resolved = joinAnswers([
+      ...(earlierAnswers ?? []).map((reply) =>
+        resolveMarkdownCitations(chatExtension.answer.toPlainText(reply.text), reply.citationMaps),
+      ),
+      resolveMarkdownCitations(chatExtension.answer.toPlainText(content), citationMaps),
+    ]);
     copyToClipboard(resolved, t('chat.copiedAsMarkdown'));
-  }, [content, citationMaps, copyToClipboard, t]);
+  }, [content, earlierAnswers, citationMaps, copyToClipboard, t]);
 
   const availableModels = useChatStore((s) => s.settings.availableModels);
 
   const handleCopyText = useCallback(() => {
-    const plainText = stripMarkdownAndCitations(chatExtension.answer.toPlainText(content));
+    const texts = [...(earlierAnswers ?? []).map((reply) => reply.text), content];
+    const plainText = stripMarkdownAndCitations(chatExtension.answer.toPlainText(joinAnswers(texts)));
     copyToClipboard(plainText, t('chat.copiedAsText'));
-  }, [content, copyToClipboard, t]);
+  }, [content, earlierAnswers, copyToClipboard, t]);
 
   // `/copy` and `/feedback` (SLASH2) act on the last answer with these same handlers; none while it streams.
   const actionsRef = useRef<HTMLDivElement>(null);

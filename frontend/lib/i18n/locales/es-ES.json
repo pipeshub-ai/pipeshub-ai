@@ -1897,6 +1897,7 @@
       "failed": "No se pudo añadir a la tarea en curso. Envíalo de nuevo cuando termine la tarea.",
       "send": "Añadir a la tarea en curso",
       "you": "Has añadido",
+      "asker": "Añadido por quien preguntó",
       "notTaken": "La tarea terminó antes de poder usar este mensaje."
     },
     "continuePrivately": {

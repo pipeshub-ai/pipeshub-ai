@@ -814,7 +814,12 @@ interface RefEntry {
 interface PartEntry {
   type?: string;
   isFinal?: boolean;
+  content?: unknown;
+  /** An answer a failed run gave before a message it then took (`IMessagePart.keptAnswer`). */
+  keptAnswer?: boolean;
+  answerHidden?: HiddenMarker;
   notFound?: unknown;
+  /** An added message (`user_input`): the files it named, and whether the run took it. */
   runId?: string;
   parentRunId?: string;
   parts?: unknown[];
@@ -1181,14 +1186,35 @@ const withoutRunIds = (
   return view;
 };
 
+const isKeptAnswer = (part: PartEntry | null): boolean =>
+  part?.type === 'text' &&
+  part.keptAnswer === true &&
+  typeof part.content === 'string' &&
+  part.content !== '';
+
+const hiddenText = (marker: HiddenMarker): string =>
+  marker === ANSWER_LOST ? ANSWER_LOST_TEXT : ANSWER_UNCONFIRMED_TEXT;
+
+/** A kept answer withheld as a hidden answer is; any other part as it is. */
+const withheldPart = (
+  part: PartEntry | null,
+  marker: HiddenMarker,
+): PartEntry | null =>
+  part !== null && isKeptAnswer(part)
+    ? {
+        ...part,
+        content: hiddenText(marker),
+        answerHidden: { ...marker },
+      }
+    : part;
+
 /** What the hidden answer keeps: who, when and which message, never what was said. */
 const hiddenAnswer = (
   m: object,
   marker: HiddenMarker,
 ): Record<string, unknown> => ({
   ...m,
-  content:
-    marker === ANSWER_UNCONFIRMED ? ANSWER_UNCONFIRMED_TEXT : ANSWER_LOST_TEXT,
+  content: hiddenText(marker),
   citations: [],
   attachments: [],
   referenceData: [],
@@ -1290,18 +1316,20 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       : undefined;
   };
 
-  // What another person's run read, cited or not: the answer may state any of it (`SourcesRead`).
-  const readOf = (m: M): { ids: string[]; unknown: boolean } => {
-    // A model's history is told every row as its sender's own, and one that names someone else is still theirs.
-    const whole =
-      judgedWhole(m) || (opts.agentReadsCount === true && ofAnother(m));
-    if (!isAnswer(m) || !whole) return { ids: [], unknown: false };
+  // Judged by all its run read. A model's history is told every row as its sender's own, and one that names someone else
+  // is still theirs.
+  const readWhole = (m: M): boolean =>
+    judgedWhole(m) || (opts.agentReadsCount === true && ofAnother(m));
+  // What a row's run read, cited or not: its text may state any of it (`SourcesRead`).
+  const readBy = (m: M): { ids: string[]; unknown: boolean } => {
     const stored = (m as { sourcesRead?: unknown }).sourcesRead;
-    // Its steps count beside its list, whenever it was stored: both must allow it.
+    // Its steps count beside its list, whenever it was stored: both must allow it. Not for the asker's own answers.
     // Where its label decided it, the same was asked there already, with what the label itself names taken into account.
+    const whole = readWhole(m);
     const asked =
+      whole &&
       opts.known?.heldAgainstSteps?.has(idOfValue(m._id) ?? '') === true;
-    const unnamed = !asked && usedUnnamed(m);
+    const unnamed = whole && !asked && usedUnnamed(m);
     const copied = (m as { copied?: unknown }).copied === true;
     // A copy made before copies kept what its run read and was given can't say either.
     if (copied && m.messageType === 'bot_response' && givenOf(m) === undefined)
@@ -1323,9 +1351,18 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     );
     return {
       ids: read.recordIds.filter((id) => !id.startsWith(LIVE_RECORD_ID_PREFIX)),
-      unknown: unnamed || live || (!read.complete && !asked),
+      // The asker's own live reads are theirs, as their live citations are.
+      unknown: unnamed || (live && whole) || (!read.complete && !asked),
     };
   };
+  const readOf = (m: M): { ids: string[]; unknown: boolean } =>
+    isAnswer(m) && readWhole(m) ? readBy(m) : { ids: [], unknown: false };
+  // The asker's own run that ended without citations keeps answers it gave before: they are judged by what the run read.
+  // An answer's text a redaction emptied has nothing to judge, and a row judged whole already is.
+  const keptReadOf = (m: M): { ids: string[]; unknown: boolean } =>
+    !readWhole(m) && (m.parts ?? []).some(isKeptAnswer)
+      ? readBy(m)
+      : { ids: [], unknown: false };
 
   // A model's history is judged as if every row were its sender's own: a row that names someone else is still theirs.
   const ofAnother = (m: M): boolean =>
@@ -1387,6 +1424,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     viewer,
     checked.flatMap((m) => [
       ...readOf(m).ids,
+      ...keptReadOf(m).ids,
       ...unshownOf(m),
       ...givenIds(m),
       ...(givenOf(m)?.picked ?? []),
@@ -1775,6 +1813,16 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     turnVerdict.set(0, ANSWER_UNCONFIRMED);
   if (opts.trailUnknown === true && !turnVerdict.has(turn))
     turnVerdict.set(turn, ANSWER_UNCONFIRMED);
+  const keptVerdict = (m: M): HiddenMarker | null => {
+    const { ids: read, unknown } = keptReadOf(m);
+    const asAgent = readForAsker(m);
+    const ids = read.filter((id) => asAgent?.has(id) !== true);
+    if (ids.some((id) => readable.asked.has(`i:${id}`) && !ok(id)))
+      return ANSWER_LOST;
+    const unverified =
+      unknown || ids.some((id) => !readable.asked.has(`i:${id}`));
+    return unverified && fresh?.(m) !== true ? ANSWER_UNCONFIRMED : null;
+  };
   // Another person's row, hidden or shown, names none of their runs.
   const hiddenFor = (m: M, v: HiddenMarker): M =>
     (isOthers(m) ? withoutRunIds(hiddenAnswer(m, v)) : hiddenAnswer(m, v)) as M;
@@ -1787,6 +1835,12 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       if (v !== undefined) return hiddenFor(m, v);
     }
     if (!isOthers(m)) {
+      const kept = keptVerdict(m);
+      if (kept !== null)
+        return {
+          ...m,
+          parts: (m.parts ?? []).map((p) => withheldPart(p, kept)),
+        };
       if (!m.citations) return m;
       return Object.assign({}, m, { citations: addProvenance(m.citations) });
     }

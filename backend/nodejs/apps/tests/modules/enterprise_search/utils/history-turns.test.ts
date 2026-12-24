@@ -224,6 +224,20 @@ describe('history turns: a durable answer steered while it ran (MG-3b)', () => {
     ])
   })
 
+  it("a copy of someone else's answer gives the model its last reply alone, however the message is marked", () => {
+    for (const mark of [{ askedBy: 'someone' }, { askedByOther: true }, { askedByOther: false }]) {
+      const turns = historyTurns(
+        answer([
+          { type: 'text', content: 'THE STORY' } as IMessagePart,
+          { ...input('Shorter.', 1), ...mark },
+          { type: 'text', content: 'The final answer.', isFinal: true } as IMessagePart,
+        ]),
+      )
+      expect(turns).to.have.length(1)
+      expect(JSON.stringify(turns)).to.not.match(/STORY|Shorter/)
+    }
+  })
+
   it('a message taken before the first model call, or two at one boundary, are consecutive user turns', () => {
     const turns = historyTurns(answer([input('first', 1), input('second', 2), { type: 'text', content: 'The final answer.', isFinal: true } as IMessagePart]))
     expect(turns.map((t) => [t.role, t.content])).to.deep.equal([

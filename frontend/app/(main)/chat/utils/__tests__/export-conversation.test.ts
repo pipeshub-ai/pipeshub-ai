@@ -156,6 +156,41 @@ describe('fetchAllConversationRows', () => {
 });
 
 describe('buildConversationMarkdown', () => {
+  it('an answer that replied more than once is exported with every reply in order, without the message added between', () => {
+    const twice = row({
+      _id: 'a1',
+      messageType: 'bot_response',
+      content: 'quince',
+      parts: [
+        { type: 'text', content: 'Let me search.' },
+        { type: 'tool_call', toolCallId: 't1', toolName: 'search', status: 'completed' },
+        { type: 'text', content: 'The story [2](/record/rec-2/preview#blockIndex=4), and a site [3](https://a.example/page).' },
+        { type: 'user_input', content: 'Now say quince', messageSeq: 1 },
+        { type: 'text', content: 'quince', isFinal: true },
+      ],
+      citations: [citation(2, 'Tales.pdf')],
+    });
+    expect(markdownOf([question('q1', 'A story'), twice])).toBe(
+      '# Quarterly revenue\n\n## You\n\nA story\n\n## Assistant\n\nThe story [2], and a site [3].\n\nquince\n\n**Sources**\n\n- [2] Tales.pdf\n- [3] [a.example](https://a.example/page)\n',
+    );
+  });
+
+  it('gives each page two replies link under the same number a number of its own', () => {
+    const twice = row({
+      _id: 'a1',
+      messageType: 'bot_response',
+      content: 'Later [1](https://b.example/late)',
+      parts: [
+        { type: 'text', content: 'First [1](https://a.example/early)' },
+        { type: 'user_input', content: 'And later?', messageSeq: 1 },
+        { type: 'text', content: 'Later [1](https://b.example/late)', isFinal: true },
+      ],
+    });
+    expect(markdownOf([question('q1', 'Q'), twice])).toBe(
+      '# Quarterly revenue\n\n## You\n\nQ\n\n## Assistant\n\nFirst [2]\n\nLater [1]\n\n**Sources**\n\n- [1] [b.example](https://b.example/late)\n- [2] [a.example](https://a.example/early)\n',
+    );
+  });
+
   it('writes the title, then each turn under its label, in order', () => {
     const md = markdownOf([question('q1', 'How did revenue change?'), answer('a1', 'It grew **12%**.')]);
 

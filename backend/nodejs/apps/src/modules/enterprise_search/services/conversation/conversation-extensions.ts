@@ -93,6 +93,13 @@ export interface ConversationViewExtension {
    * it is.
    */
   viewOthersRow<T extends object>(view: T, row: object): T;
+  /**
+   * What the run of each of `rows` read, as it is stored (`sourcesRead`), one for one: undefined for a row that says
+   * nothing of it. For the check of a reader alone, never part of a view. Left out, what the rows carry.
+   */
+  runReads(rows: readonly object[], orgId: string): Promise<unknown[]>;
+  /** The words of a message someone added to their run, as another reader is given them. Left out, as written. */
+  addedText(text: string): string;
 }
 
 /** What a conversation list adds to, or takes from, its rows. */
@@ -484,6 +491,11 @@ const defaults = (): ConversationExtensions => ({
     viewSources: (rows) => Promise.resolve(rows),
     rowShownTo: () => Promise.resolve(true),
     viewOthersRow: (view) => view,
+    runReads: (rows) =>
+      Promise.resolve(
+        rows.map((row) => (row as { sourcesRead?: unknown }).sourcesRead),
+      ),
+    addedText: (text) => text,
   },
   lists: {
     select: () => defaultListSelect(schemaExtensions),
