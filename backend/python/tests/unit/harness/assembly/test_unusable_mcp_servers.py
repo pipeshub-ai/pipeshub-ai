@@ -78,3 +78,21 @@ async def test_a_run_goes_on_without_a_server_it_may_not_use_and_says_nothing_of
     assert asked.await_args is not None
     assert asked.await_args.kwargs["agent"]["_key"] == w.AGENT
     assert bool(asked.await_args.kwargs["agent"]["isServiceAccount"]) is service_account
+
+
+async def test_a_server_it_may_not_use_that_lost_its_granted_tools_does_not_fail_the_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "app.edition_config.unusable_agent_mcp_server_ids", AsyncMock(return_value=frozenset({w.MCP}))
+    )
+    agent = w.agent_doc()
+    server = next(s for s in agent["mcpServers"] if s["instanceId"] == w.MCP)
+    server["tools"] = [tool for tool in server["tools"] if tool["name"] != "list_prs"]
+    port = ScriptedModelPort(ScriptedModel(ModelScript(id="t", turns=[Turn(reply=Reply(text="ok"))])))
+
+    runtime = await PipesHubRuntimeAssembler(w.Services(agent), model_factory=w.model_factory(port)).build(
+        w.claim(w.pinned_spec(tool_ids=[LIST_PRS], mcp=[w.MCP]))
+    )
+
+    assert runtime.tools is not None

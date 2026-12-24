@@ -617,22 +617,23 @@ async def _agent_environment(
         granted_toolsets,
         run.repository_toolset,
     )
-    mcp_servers = _narrow_mcp(
-        list((agent or {}).get("mcpServers") or []), granted_mcp, frozenset(run.mcp_at_first_use)
-    )
+    mcp_servers = list((agent or {}).get("mcpServers") or [])
     # The run is the person's it was admitted for; a service-account agent's actions use the connections stored
     # on the agent, and its knowledge is read as its bound account, else its creator (the agent route's rule).
     service_agent = bool(
         run.agent is not None and not system_assistant and agent and agent.get("isServiceAccount", False)
     )
     left_out: frozenset[str] = frozenset()
-    if mcp_servers and agent is not None and run.agent is not None and not system_assistant:
-        # Asked at every claim: a server the pin names may have been taken away since.
+    named = granted_mcp or run.mcp_at_first_use
+    if mcp_servers and named and agent is not None and run.agent is not None and not system_assistant:
+        # Asked at every claim: a server the pin names may have been taken away since. Before the narrowing, which drops
+        # a server that no longer has any of its granted tools: those must go too.
         usable = await usable_mcp_servers(
             mcp_servers, config_service, run.org_id, run.actor_id, agent=agent, agent_id=run.agent.agent_key,
         )
         left_out = frozenset(str(s.get("instanceId")) for s in mcp_servers if s not in usable)
         mcp_servers = usable
+    mcp_servers = _narrow_mcp(mcp_servers, granted_mcp, frozenset(run.mcp_at_first_use))
     knowledge_user_id = run.actor_id
     credential_owner = run.actor_id
     if service_agent and agent is not None and run.agent is not None:
