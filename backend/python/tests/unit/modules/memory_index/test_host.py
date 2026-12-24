@@ -11,6 +11,7 @@ from app.modules.memory_index import host as host_module
 from app.modules.memory_index.host import MemoryIndexHost
 from app.modules.memory_index.items import PartitionKey
 from app.modules.memory_index.projector import PassResult
+from tests.support.settle import settle
 
 ON, OFF = "a" * 24, "b" * 24
 P = PartitionKey("person", "u1")
@@ -21,6 +22,7 @@ class FakeProjector:
         self.embedder, self.sparse = embedder, kw.get("sparse")
         self.caught: list[tuple[str, PartitionKey]] = []
         self.ticks: list[list[str]] = []
+        self.ticked = kw.get("ticked") or asyncio.Event()
 
     async def catch_up(self, org_id: str, partition: PartitionKey) -> PassResult:
         self.caught.append((org_id, partition))
@@ -28,6 +30,7 @@ class FakeProjector:
 
     async def tick(self, orgs: list[str]) -> None:
         self.ticks.append(list(orgs))
+        self.ticked.set()
 
 
 class FakeIndex:
@@ -58,9 +61,10 @@ class FakeAuthority:
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     built: list[FakeProjector] = []
+    ticked = asyncio.Event()
 
     def projector(*a: object, **kw: object) -> FakeProjector:
-        built.append(FakeProjector(*a, **kw))
+        built.append(FakeProjector(*a, **kw, ticked=ticked))
         return built[-1]
 
     async def harness_on(config: object) -> bool:
@@ -87,7 +91,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     config = FakeConfig()
     host = MemoryIndexHost(retrieval=retrieval, config_service=config, authority=FakeAuthority(),  # type: ignore[arg-type]
                            logger=logging.getLogger("t"), sparse=sparse)
-    return SimpleNamespace(host=host, built=built, config=config, retrievals=retrievals, sparse_made=sparse_made)
+    return SimpleNamespace(host=host, built=built, config=config, retrievals=retrievals, sparse_made=sparse_made, ticked=ticked)
 
 
 async def _async(value: object) -> object:
@@ -133,7 +137,7 @@ async def test_a_failed_round_is_logged_once_and_the_loop_goes_on(world: SimpleN
 async def test_run_stops_when_asked_and_runs_a_round_on_time(world: SimpleNamespace) -> None:
     stopped = asyncio.Event()
     task = asyncio.create_task(world.host.run(stopped, first_wait_s=0.01))
-    await asyncio.sleep(0.1)
+    await settle(world.ticked.wait())
     stopped.set()
-    await asyncio.wait_for(task, 1)
+    await settle(task)
     assert world.built and world.built[0].ticks == [[ON]]
