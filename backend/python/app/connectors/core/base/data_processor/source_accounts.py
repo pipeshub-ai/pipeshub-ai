@@ -521,8 +521,8 @@ class SourceAccounts:
         tell the accounts apart (one unknown, both equal) neither is granted anything (``_dated``). A pair of two is the
         source saying who holds the address now. A pair already known as it is (the account this connector remembers
         for the address, or one of the live accounts holding it) costs nothing, so a page repeating known accounts reads
-        nothing; a dated pair still goes through while its account has no time noted. False as ``before_link``: the
-        stored links could not be read."""
+        nothing; a dated pair with a time still goes through while its account has no time noted. False as
+        ``before_link``: the stored links could not be read."""
         fresh: dict[tuple[str, str], SimpleNamespace] = {}
         for address, source_id, *at in accounts:
             if not address or not (account := _account_id(source_id)):
@@ -533,7 +533,7 @@ class SourceAccounts:
             if _bucket(email) in self._read and (
                     account in self._retired_of(email)
                     or (account in self._holders(email) | _holder_set(self._holder(email) or [])
-                        and (not dated or account in self._seen_of(email)))):
+                        and (not dated or as_of is None or account in self._seen_of(email)))):
                 continue
             known = fresh.setdefault((email, account), SimpleNamespace(
                 email=email, source_user_id=account, as_of=as_of, dated=dated))

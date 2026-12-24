@@ -1921,3 +1921,14 @@ async def test_a_holder_with_no_time_gets_one_from_its_own_dated_pair(world) -> 
     assert await restarted.before_grants([("guest@else.com", "ext-old", 1_000)])
     await restarted.ensure_loaded()
     assert restarted.holds("guest@else.com", "ext-new") and not restarted.holds("guest@else.com", "ext-old")
+
+
+@pytest.mark.asyncio
+async def test_a_holders_pair_with_no_time_reads_nothing_again(world) -> None:
+    """A holder's own pair whose time could not be read says nothing new: it costs no read, page after page."""
+    directory, accounts, _ = world
+    assert await accounts.before_grants([("guest@else.com", "ext-new", 2_000)])
+    reads = directory.processor.get_app_user_links.await_count
+    for _ in range(3):
+        assert await accounts.before_grants([("guest@else.com", "ext-new", None)])
+    assert directory.processor.get_app_user_links.await_count == reads
