@@ -84,7 +84,7 @@ VARIANTS=(
   "dind-run-cap|--set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany} --set config.sandboxMaxRunTimeoutS=900"
   "dind-live-off|--set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany} --set sandbox.dind.liveLimit.enabled=false"
   "dind-live-tuned|--set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany} --set sandbox.dind.liveLimit.memHigh=0.85 --set sandbox.dind.liveLimit.cpuThrottle=0.3 --set sandbox.capacity.memoryOvercommit=2"
-  "openshift|-f values-openshift.yaml ${INGRESS[*]} --set ingress.enabled=true"
+  "openshift|-f values-openshift.yaml ${INGRESS[*]} --set ingress.enabled=true --set persistence.accessModes={ReadWriteMany}"
   "k3s|-f values-k3s.yaml ${INGRESS[*]} --set ingress.enabled=true"
   "cloud|--set hardened=true -f values-cloud.yaml --set config.sandboxMode=e2b ${INGRESS[*]}"
   "cloud-kafka|--set hardened=true -f values-cloud.yaml --set config.sandboxMode=e2b --set messageBroker.type=kafka ${INGRESS[*]}"
@@ -408,7 +408,7 @@ fi
 
 # MongoDB topology per preset: data-bearing members, arbiters, and the
 # connection string the app gets. Local is a single-node replica set; the
-# harness preset (cloud) and EKS are three data members with no arbiter, and
+# harness preset (cloud), EKS and OpenShift are three data members with no arbiter, and
 # only arbiter-free sets get w=majority. The chart default keeps its PSA set.
 mongo_topology() { # variant, members, arbiters, "majority" | "no-majority"
   local doc="$OUT/$1.yaml" got
@@ -446,6 +446,7 @@ mongo_topology local-neo4j 1 0 majority
 mongo_topology local-arangodb 1 0 majority
 mongo_topology cloud 3 0 majority
 mongo_topology eks 3 0 majority
+mongo_topology openshift 3 0 majority
 mongo_topology defaults-dind 2 1 no-majority
 
 # D1: the Docker daemon (privileged DinD) lives in the sandbox-broker pod, never

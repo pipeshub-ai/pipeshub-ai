@@ -1,8 +1,8 @@
 # PipesHub-AI: OPENSHIFT preset (OpenShift / OKD 4.x). Not yet tested on a live platform.
 #
-# Platform settings only, for a new install: sizes and replica counts stay the chart's
-# (2 app replicas, so persistence needs a ReadWriteMany class; or add
-# --set replicaCount=1 --set 'persistence.accessModes={ReadWriteOnce}').
+# Platform settings, for a new install: sizes and replica counts stay the chart's, except
+# MongoDB (below). 2 app replicas, so persistence needs a ReadWriteMany class; or add
+# --set replicaCount=1 --set 'persistence.accessModes={ReadWriteOnce}'.
 # Do not layer it over values-cloud.yaml, which sets fixed user ids again.
 # Guide: docs/deployment/openshift.md
 #
@@ -21,6 +21,16 @@ global:
 config:
   # The code sandbox needs a Docker daemon (a privileged pod) or an off-cluster service.
   sandboxMode: "off"
+
+# ----- MongoDB: 3 data-bearing members (PSS), no arbiter -----
+# With an arbiter, MongoDB falls back to w:1 and an acknowledged write can roll back on
+# failover; three data members keep majority writes through one failure, so the chart
+# renders w=majority into MONGO_URI and durable agent runs can start. This stays on the
+# Bitnami subchart: the built-in StatefulSet sets fixed user ids, which restricted-v2 refuses.
+mongodb:
+  replicaCount: 3
+  arbiter:
+    enabled: false
 
 # The stores name no user or group id: OpenShift assigns them from the namespace's range.
 qdrant:
