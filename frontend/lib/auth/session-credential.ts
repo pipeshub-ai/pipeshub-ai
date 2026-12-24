@@ -135,11 +135,42 @@ export type AccessTokenAnswer =
   | { outcome: 'refused' }
   /**
    * No answer, or one that is known to be temporary (offline, server down, a 408, rate limited, too slow): the session
-   * may still be good. `retryAfterMs` is the server's `Retry-After`, when it sent one.
+   * may still be good. `retryAfterMs` is the server's `Retry-After`, when it sent one. `sentAt` is when the attempt
+   * left, set when the server may have renewed the session before the answer was lost.
    */
-  | { outcome: 'unreachable'; retryAfterMs?: number };
+  | { outcome: 'unreachable'; retryAfterMs?: number; sentAt?: number };
 
 type RefreshBody = { accessToken?: unknown; refreshToken?: unknown } | null;
+
+/** Requests that carry the session of whoever is signed in now; a sign-out or a sign-in cuts them off. */
+const sessionRequests = new Set<AbortController>();
+let sessionChanges = 0;
+
+/**
+ * The session these requests were for is over (sign-out), or replaced (a new sign-in). Cut off, a late answer cannot
+ * put the earlier cookie back; counted, so it is not written to the desktop's vault either.
+ */
+export function abandonSessionRequests(): void {
+  sessionChanges += 1;
+  for (const request of sessionRequests) request.abort();
+}
+
+/**
+ * Whether this answer to a refresh ends the session: a 401, or the 400, 403 and 404 this server gives a locked,
+ * refused or unknown account. Those name the server's own error code; without one they come from something in front
+ * of it (a proxy, a deploy) and say nothing about the session.
+ */
+async function endsSession(response: Response): Promise<boolean> {
+  if (response.status === 401) return true;
+  if (![400, 403, 404].includes(response.status)) return false;
+  try {
+    const body = (await response.json()) as { error?: { code?: unknown } } | null;
+    const code = body?.error?.code;
+    return typeof code === 'string' && code.startsWith('HTTP_');
+  } catch {
+    return false;
+  }
+}
 
 /** Counts refresh attempts, so a replacement token that arrives late is kept only while no later attempt has started. */
 let refreshGeneration = 0;
@@ -155,7 +186,9 @@ async function postRefresh(
   const generation = ++refreshGeneration;
   // One attempt may not hang the refresh: no answer within the limit counts as no answer.
   const controller = new AbortController();
+  sessionRequests.add(controller);
   const timer = setTimeout(() => controller.abort(), REFRESH_ATTEMPT_TIMEOUT_MS);
+  const sentAt = Date.now();
   try {
     let response: Response;
     try {
@@ -166,14 +199,19 @@ async function postRefresh(
         signal: controller.signal,
       });
     } catch {
-      return { outcome: 'unreachable' };
+      return { outcome: 'unreachable', sentAt };
     }
     // A 5xx, a 408 or the global limiter's 429 (it answers before authentication, keyed per IP) is no verdict on the session.
     if (isRetryableRefreshStatus(response.status)) {
       const retryAfterMs = parseRetryAfterMs(response.headers?.get?.('Retry-After'));
-      return retryAfterMs === null ? { outcome: 'unreachable' } : { outcome: 'unreachable', retryAfterMs };
+      return {
+        outcome: 'unreachable',
+        ...(retryAfterMs === null ? {} : { retryAfterMs }),
+        // The limiter answers before the session is touched; after a 5xx or a 408 it may have been renewed.
+        ...(response.status === 429 ? {} : { sentAt }),
+      };
     }
-    if (!response.ok) return { outcome: 'refused' };
+    if (!response.ok) return (await endsSession(response)) ? { outcome: 'refused' } : { outcome: 'unreachable', sentAt };
     // The server said yes and has already replaced the refresh token; a bearer client gets the replacement only in
     // this body, so cutting the read off would leave it holding the spent token, and its next refresh ends the session.
     // A separate, longer bound keeps a stalled body from holding the refresh lock; past it the read goes on.
@@ -204,10 +242,11 @@ async function postRefresh(
           })
           .catch(() => undefined);
       }
-      return { outcome: 'unreachable' };
+      return { outcome: 'unreachable', sentAt };
     }
-    return data === undefined ? { outcome: 'unreachable' } : answerFrom(data);
+    return data === undefined ? { outcome: 'unreachable', sentAt } : answerFrom(data);
   } finally {
+    sessionRequests.delete(controller);
     clearTimeout(timer);
   }
 }
@@ -235,6 +274,7 @@ async function oneRefreshAtATime<T>(work: () => Promise<T>): Promise<T> {
 
 /** Sends a refresh with the desktop's sealed token and seals the replacement before another window may read it. */
 async function desktopRefresh(vault: DesktopSessionBridge): Promise<AccessTokenAnswer> {
+  const changes = sessionChanges;
   let refreshToken: string | null = null;
   try {
     refreshToken = await vault.readRefreshToken();
@@ -242,7 +282,12 @@ async function desktopRefresh(vault: DesktopSessionBridge): Promise<AccessTokenA
     return { outcome: 'unreachable' };
   }
   if (!refreshToken) return { outcome: 'refused' };
+  if (changes !== sessionChanges) return { outcome: 'unreachable' };
+  // The replacement takes the place of the token it was asked with, and of nothing else: after a sign-out the vault is
+  // empty, after another sign-in it holds theirs (another window's too, which only the vault itself can tell).
   const keep = async (token: string) => {
+    const held = await vault.readRefreshToken().catch(() => refreshToken);
+    if (held !== refreshToken || changes !== sessionChanges) return;
     await vault.writeRefreshToken(token).catch(() => false);
   };
   const answer = await postRefresh({ headers: { Authorization: `Bearer ${refreshToken}` } }, keep);

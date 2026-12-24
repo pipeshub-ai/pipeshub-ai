@@ -41,9 +41,9 @@ import {
 } from '../controller/project.controller';
 import { requireProjectsEnabled } from '../utils/projects-feature';
 
-// The project list counts exactly the chats the project conversation list shows.
+// The project list counts exactly the chats the project conversation list shows: plain chats only, as agent chats
+// never go in a project (one left from before drops out).
 const PROJECT_CONVERSATIONS_SCOPE: ListScopeOptions = {
-  shareRows: 'extendedOnly',
   archived: 'exclude',
 };
 
@@ -81,7 +81,7 @@ export function createProjectsRouter(container: Container): Router {
     requireProjectsEnabled,
     requireScopes(OAuthScopeNames.PROJECT_READ),
     ValidationMiddleware.validate(listProjectsQuerySchema),
-    guards.listScope('any', PROJECT_CONVERSATIONS_SCOPE),
+    guards.listScope('chat', PROJECT_CONVERSATIONS_SCOPE),
     listProjects(appConfig),
   );
 
@@ -157,7 +157,7 @@ export function createProjectsRouter(container: Container): Router {
     requireProjectsEnabled,
     requireScopes(OAuthScopeNames.PROJECT_READ),
     ValidationMiddleware.validate(listProjectConversationsQuerySchema),
-    guards.listScope('any', PROJECT_CONVERSATIONS_SCOPE),
+    guards.listScope('chat', PROJECT_CONVERSATIONS_SCOPE),
     getProjectConversations(appConfig),
   );
 

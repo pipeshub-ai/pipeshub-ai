@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections import Counter
+from contextvars import ContextVar
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
@@ -20,6 +21,7 @@ from app.config.constants.arangodb import (
     RECONCILIATION_ENABLED_EXTENSIONS,
     RECONCILIATION_ENABLED_MIME_TYPES,
     CollectionNames,
+    Connectors,
     EventTypes,
     OriginTypes,
     ProgressStatus,
@@ -149,15 +151,47 @@ def resuming_enrichment(record: Mapping[str, Any]) -> bool:
     )
 
 
+INDEXED_REVISION_FIELD = "indexedRevisionId"
+
+#: Connectors whose externalRevisionId changes whenever the content does, and that publish an update only when it moved.
+#: Any other connector can send an update at an unchanged revision on purpose (comments, inlined images, a weak mtime),
+#: so its updates always run and the same-bytes check after the download decides.
+REVISION_TRACKS_CONTENT = frozenset({
+    Connectors.GOOGLE_DRIVE.value, Connectors.GOOGLE_DRIVE_WORKSPACE.value, Connectors.ONEDRIVE.value,
+    Connectors.SHAREPOINT_ONLINE.value, Connectors.DROPBOX.value, Connectors.DROPBOX_PERSONAL.value, Connectors.BOX.value,
+    Connectors.S3.value, Connectors.MINIO.value, Connectors.CLOUDFLARE_R2.value, Connectors.GCS.value,
+    Connectors.AZURE_BLOB.value,
+})
+
+
+def revision_indexed(payload: Mapping[str, Any], record: Mapping[str, Any]) -> bool:
+    """The record's current revision is the one its indexed copy was built from, and the event asks for nothing more.
+
+    Read from the graph, not the event: a connector writes the record before it publishes, so an older or repeated
+    event finds the newer revision there, and the event of that revision runs whatever came first."""
+    revision = record.get("externalRevisionId")
+    return (
+        record.get("connectorName") in REVISION_TRACKS_CONTENT
+        and isinstance(revision, str) and bool(revision)
+        and revision == record.get(INDEXED_REVISION_FIELD)
+        and not any(payload.get(k) for k in ("vectorDbOnly", "stages", "parseNow", "refreshPaidOutputs", "firstUse"))
+    )
+
+
 def already_indexed(event_type: str, payload: Mapping[str, Any], record: Mapping[str, Any]) -> bool:
     """The guard that stops a replayed newRecord from re-running the pipeline
-    over an indexed corpus; an explicit forceReindex opts out of it."""
-    return (
-        not payload.get("forceReindex")
-        and not enrichment_cut_short(record)
-        and event_type in (EventTypes.NEW_RECORD.value, EventTypes.REINDEX_RECORD.value)
-        and record.get("indexingStatus") == ProgressStatus.COMPLETED.value
-    )
+    over an indexed corpus; an explicit forceReindex opts out of it. An update
+    is skipped too when the revision it would index is already indexed
+    (``revision_indexed``), before anything is downloaded."""
+    if (
+        payload.get("forceReindex")
+        or enrichment_cut_short(record)
+        or record.get("indexingStatus") != ProgressStatus.COMPLETED.value
+    ):
+        return False
+    if event_type in (EventTypes.NEW_RECORD.value, EventTypes.REINDEX_RECORD.value):
+        return True
+    return event_type == EventTypes.UPDATE_RECORD.value and revision_indexed(payload, record)
 
 
 def auto_indexing_turned_off(
@@ -577,3 +611,21 @@ class GraphConnectorOffFilter:
                     len(reopened), e,
                 )
         return written - reopened
+
+
+# The revision a run indexes, read with the record before anything is downloaded, for the write that marks it indexed.
+# Never read after the download: the stamp must not name bytes newer than the ones indexed.
+_run_revision: ContextVar[tuple[str, str | None] | None] = ContextVar("indexed_revision_run", default=None)
+
+
+def begin_run_revision(record: Mapping[str, Any]) -> None:
+    record_id = record.get("_key") or record.get("id")
+    _run_revision.set((str(record_id), record.get("externalRevisionId")) if record_id else None)
+
+
+def indexed_revision_fields(record_id: str) -> dict[str, Any]:
+    """The field the COMPLETED write stores, when this run read its record's revision; nothing otherwise."""
+    run = _run_revision.get()
+    if run is None or run[0] != record_id:
+        return {}
+    return {INDEXED_REVISION_FIELD: run[1] if isinstance(run[1], str) and run[1] else None}

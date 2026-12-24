@@ -13,6 +13,7 @@ import aiohttp  # type: ignore
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
+from app import platform_events
 from app.config import file_types
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import (
@@ -80,6 +81,7 @@ from app.modules.indexing.connector_off_events import (
     SameBytesSkipPending,
     already_indexed,
     auto_indexing_turned_off,
+    begin_run_revision,
     connector_gated_event,
     connector_state,
     gating_connector_id,
@@ -151,6 +153,7 @@ from app.services.graph_db.common.record_visibility import (
     is_searchable_record,
 )
 from app.services.graph_db.common.utils import record_incarnation_write
+from app.services.graph_db.conditions import IS_NULL, NULL_OR_EQ, Cond, holds
 from app.services.graph_db.interface.graph_db_provider import (
     DUPLICATE_RECONCILE_PENDING_FIELD,  # noqa: F401 - imported from here by the record handler's tests
 )
@@ -174,6 +177,7 @@ from app.services.messaging.dependency_outage import (
     OUTAGE_SINCE_FIELD,
     DependencyUnavailableRequeue,
 )
+from app.services.messaging.download_stall import DownloadStalledRequeue
 from app.services.messaging.error_classifier import (
     MessageErrorClassifier,
     MessageErrorType,
@@ -227,12 +231,14 @@ from app.services.vector_db.strategy_resolver import (
     reset_strategy_cache,
     resolve_persisted_strategy_name,
 )
-from app.telemetry.modules.record_storage_metrics import (
-    record_delete_guard,
-    record_rejected_too_large,
+from app.utils.api_call import (
+    ApiCallError,
+    ApiCallTimedOut,
+    ResponseTooLargeError,
+    make_api_call,
 )
-from app.utils.api_call import ApiCallError, ResponseTooLargeError, make_api_call
-from app.utils.error_class import log_failure, quotes_content
+from app.utils.error_class import error_text, log_failure, quotes_content
+from app.utils.http_client_events import aiohttp_tracing
 from app.utils.indexing_timing import current_timeline, note, stage
 from app.utils.jwt import generate_jwt
 from app.utils.logging_fields import log_event
@@ -587,7 +593,7 @@ class RecordEventHandler(BaseEventService):
         except RedisAdvisoryDown:
             return None      # skipped inside the window of a failure that was already warned about
         except Exception as exc:
-            replay_set.REPLAY_SET_ERRORS.inc("read")
+            platform_events.emit("indexing.replay_set.failed", operation="read")
             self.logger.warning("Replay set not read for record %s: %s", record_id, type(exc).__name__)
             return None
 
@@ -598,7 +604,7 @@ class RecordEventHandler(BaseEventService):
         except RedisAdvisoryDown:
             return      # skipped inside the window of a failure that was already warned about
         except Exception as exc:
-            replay_set.REPLAY_SET_ERRORS.inc("forget")
+            platform_events.emit("indexing.replay_set.failed", operation="forget")
             self.logger.warning("Replay set not removed for record %s: %s", record_id, type(exc).__name__)
 
     def _replay_ref(self, payload: dict) -> replay_set.DeliveryRef:
@@ -759,6 +765,7 @@ class RecordEventHandler(BaseEventService):
             return
 
         claim: str | None = None
+        failed_set = False  # the swap to FAILED was made: the record's queued copies are due their turn
         try:
             record = await self.event_processor.graph_provider.get_document(
                 record_id,
@@ -794,7 +801,21 @@ class RecordEventHandler(BaseEventService):
             # finish it, and the stale scan would hand it back with a fresh retry budget, for ever.
             if current_status in self._IN_FLIGHT_STATUSES:
                 claim = await self._claim_if_orphaned(record_id)
-            orphaned = claim is not None
+            elif current_status == ProgressStatus.QUEUED.value and self.record_leases is not None and self.record_leases.bound:
+                # A QUEUED record can already be another delivery's (a PostgreSQL row dead-lettered on its claim lets the
+                # record's next message run, and it writes IN_PROGRESS only after its download): held, it is not ours to fail.
+                claim = await self._claim_if_orphaned(record_id)
+                if claim is None:
+                    self.logger.log(
+                        logging.DEBUG if quiet else logging.INFO,
+                        "Discarded message for record %s after %d attempt(s); another delivery holds it, leaving it "
+                        "QUEUED: %s",
+                        record_id,
+                        attempts,
+                        reason,
+                    )
+                    return
+            orphaned = claim is not None and current_status in self._IN_FLIGHT_STATUSES
             if (
                 message.eventType == EventTypes.UPDATE_RECORD.value
                 and current_status == ProgressStatus.COMPLETED.value
@@ -839,6 +860,7 @@ class RecordEventHandler(BaseEventService):
                 )
                 return
 
+            failed_set = True
             # The record is ours now (nothing else can swap out of FAILED), so
             # fill in the remaining fields through the usual writer, which also
             # preserves a completed extraction and mirrors parsingStatus.
@@ -873,19 +895,21 @@ class RecordEventHandler(BaseEventService):
             # FAILED is terminal, so this may have been the repo's last file:
             # without asking here, the repo waits for an unrelated change.
             await self._request_code_edge_build_if_repo_drained(record_id, record)
-            if orphaned:
-                # Its queued copies were parked behind it; the next one gets its turn.
-                await self._trigger_next_queued_duplicate(record_id, record.get("virtualRecordId"))
         except Exception as e:
             self.logger.error(
                 "Error while marking record %s FAILED after its message was "
                 "discarded (%s): %s",
                 record_id,
                 reason,
-                e,
+                error_text(e),
                 exc_info=True,
             )
         finally:
+            if failed_set:
+                # Its queued copies were parked behind it, whether it was in flight or handed back QUEUED (a hand-back
+                # that reached the backstop): FAILED is terminal, so the next one gets its turn, even when a step after
+                # the swap failed. It handles its own failures.
+                await self._trigger_next_queued_duplicate(record_id, record.get("virtualRecordId"))
             if claim is not None and self.record_leases is not None:
                 await self.record_leases.release(record_id, claim)
 
@@ -1041,7 +1065,7 @@ class RecordEventHandler(BaseEventService):
                 record_id, CollectionNames.RECORDS.value, marker_fields(status, rev, reason),
             )
         except Exception as exc:
-            self.logger.warning("Could not write parse-now status %s of record %s: %s", status.value, record_id, exc)
+            self.logger.warning("Could not write parse-now status %s of record %s: %s", status.value, record_id, error_text(exc))
 
     async def _parse_now_refusal(self, record: dict, payload: dict) -> tuple[str, bool] | None:
         """Why a parse-now event is not run, as (reason, whether it is just redundant); None to run it.
@@ -1130,7 +1154,7 @@ class RecordEventHandler(BaseEventService):
             self.logger.warning(
                 "Failed to propagate primary failure to queued duplicates for %s: %s",
                 record_id,
-                e,
+                error_text(e),
             )
 
     async def _delete_connector_entities(self, payload: dict) -> None:
@@ -1204,7 +1228,7 @@ class RecordEventHandler(BaseEventService):
                 except Exception as e:
                     # Only costs one redundant reconcile on the next event.
                     self.logger.warning(
-                        "Could not clear the reconcile flag on record %s: %s", record_id, e,
+                        "Could not clear the reconcile flag on record %s: %s", record_id, error_text(e),
                     )
                 return
         if await rearm_failed_reconcile(self.event_processor.graph_provider, self.logger, record_id):
@@ -1459,7 +1483,7 @@ class RecordEventHandler(BaseEventService):
                 },
             )
         except Exception as exc:
-            self.logger.warning(f"Could not record the rate-limit wait of record {record_id}; not handing it back: {exc}")
+            self.logger.warning(f"Could not record the rate-limit wait of record {record_id}; not handing it back: {error_text(exc)}")
             return False
         if not stored:
             # A store answers False for an update it did not apply: the bound is not there, so nothing would bound the record.
@@ -1479,7 +1503,7 @@ class RecordEventHandler(BaseEventService):
                 record_id, CollectionNames.RECORDS.value, {RATE_LIMITED_SINCE_MS_FIELD: None}
             )
         except Exception as exc:
-            self.logger.warning(f"Could not clear the rate-limit total of record {record_id}: {exc}")
+            self.logger.warning(f"Could not clear the rate-limit total of record {record_id}: {error_text(exc)}")
 
     @staticmethod
     def _handback_clock_ms(record: dict | None) -> int:
@@ -1512,7 +1536,7 @@ class RecordEventHandler(BaseEventService):
                 record_id, CollectionNames.RECORDS.value, {DEFERRED_UNTIL_FIELD: None}
             )
         except Exception as exc:
-            self.logger.warning(f"Could not clear the rate-limit wait of record {record_id}: {exc}")
+            self.logger.warning(f"Could not clear the rate-limit wait of record {record_id}: {error_text(exc)}")
 
     async def _enrichment_still_cut_short(self, record_id: str, *, unreadable: bool = True) -> bool:
         """Whether the record is indexed with its enrichment still running.
@@ -1529,7 +1553,7 @@ class RecordEventHandler(BaseEventService):
             )
         except Exception as e:
             self.logger.warning(
-                "Could not re-read record %s after its last attempt: %s", record_id, e,
+                "Could not re-read record %s after its last attempt: %s", record_id, error_text(e),
             )
             return unreadable
         return bool(current) and (
@@ -1556,7 +1580,7 @@ class RecordEventHandler(BaseEventService):
         except Exception as e:
             self.logger.error(
                 "Could not end the failed enrichment of record %s or release its copies; "
-                "leaving it for stale recovery: %s", record_id, e,
+                "leaving it for stale recovery: %s", record_id, error_text(e),
             )
         try:
             await self.event_processor.graph_provider.update_node(
@@ -1568,7 +1592,7 @@ class RecordEventHandler(BaseEventService):
                 },
             )
         except Exception as e:
-            self.logger.error("Could not hand record %s back to stale recovery: %s", record_id, e)
+            self.logger.error("Could not hand record %s back to stale recovery: %s", record_id, error_text(e))
         return False
 
     async def _entities_owed(self) -> bool:
@@ -1786,7 +1810,7 @@ class RecordEventHandler(BaseEventService):
             row = await graph.get_document(record_id, CollectionNames.RECORDS.value, raise_on_error=True)
             if row is None or not is_live_record(row):
                 return False
-        record_delete_guard("skipped_live")
+        platform_events.emit("record.delete_guard.applied", outcome="skipped_live")
         self.logger.info("deleteRecord %s is for an earlier life of a record that is live again; its id-keyed data is kept", record_id)
         return True
     async def _deindex_record(self, record_id: str, payload: dict) -> None:
@@ -1904,7 +1928,7 @@ class RecordEventHandler(BaseEventService):
             hold = messaging_env.stranded_record_republish_after_seconds > 0
             self.logger.warning(
                 "Could not read the indexing mode of connector %s (%s): %s",
-                connector_id, "left for the stranded sweep" if hold else "indexing the record", e,
+                connector_id, "left for the stranded sweep" if hold else "indexing the record", error_text(e),
             )
             return hold
 
@@ -1947,13 +1971,13 @@ class RecordEventHandler(BaseEventService):
             self.logger.info(f"Successfully triggered indexing for queued duplicate: {next_record_id}")
 
         except Exception as e:
-            self.logger.warning(f"Failed to trigger next queued duplicate: {str(e)}")
+            self.logger.warning(f"Failed to trigger next queued duplicate: {error_text(e)}")
             if not fail_copies_on_error:
                 return
             try:
                 await self.event_processor.graph_provider.update_queued_duplicates_status(record_id, ProgressStatus.FAILED.value, virtual_record_id)
             except Exception as e:
-                self.logger.warning(f"Failed to update queued duplicates status: {str(e)}")
+                self.logger.warning(f"Failed to update queued duplicates status: {error_text(e)}")
 
     async def _defer_rate_limited_record(
         self,
@@ -2051,7 +2075,7 @@ class RecordEventHandler(BaseEventService):
         except Exception as write_exc:
             self.logger.warning(
                 "Could not put rate-limited record %s back in line, so it takes the "
-                "ordinary retry path: %s", record_id, write_exc,
+                "ordinary retry path: %s", record_id, error_text(write_exc),
             )
             return None
         self.logger.log(
@@ -2077,7 +2101,7 @@ class RecordEventHandler(BaseEventService):
             self.logger.warning(
                 "Could not tell whether connector %s indexed anything since %s, so a "
                 "record waiting that long on its rate limit is failed: %s",
-                connector_id, since_ms, exc,
+                connector_id, since_ms, error_text(exc),
             )
             return False
 
@@ -2089,7 +2113,7 @@ class RecordEventHandler(BaseEventService):
             )
         except Exception as exc:
             # Left set, the fields cost at most one spare re-send by the sweep.
-            self.logger.warning("Could not clear the rate-limit wait of record %s: %s", record_id, exc)
+            self.logger.warning("Could not clear the rate-limit wait of record %s: %s", record_id, error_text(exc))
 
     @staticmethod
     def _blob_has_blocks(blob: dict) -> bool:
@@ -2114,7 +2138,7 @@ class RecordEventHandler(BaseEventService):
         except Exception as exc:
             self.logger.warning(
                 "Could not check which files of %s records still list; trying later: %s",
-                connector_id, exc,
+                connector_id, error_text(exc),
             )
             return set(), set(document_ids)
 
@@ -2131,7 +2155,7 @@ class RecordEventHandler(BaseEventService):
         except Exception as exc:
             self.logger.warning(
                 "Could not check which of %d files are still referenced; trying later: %s",
-                len(document_ids), exc,
+                len(document_ids), error_text(exc),
             )
             return set(), set(document_ids)
 
@@ -2504,7 +2528,7 @@ class RecordEventHandler(BaseEventService):
             for key in _INTENT_PAYLOAD_KEYS:
                 payload.pop(key, None)
             stamped = None
-            refresh_intent.REFRESH_INTENT_EVENTS.inc("demoted")
+            platform_events.emit("record.refresh_intent.changed", change="demoted")
         superseded: tuple[str, ...] = ()
         if (
             paid_cache_run.refresh_requested(payload) and payload.get(refresh_intent.FROM_INTENT_KEY) is not True
@@ -2536,7 +2560,7 @@ class RecordEventHandler(BaseEventService):
                 record_id, CollectionNames.RECORDS.value, refresh_intent.intent_fields(intent_id, now_ms),
                 {refresh_intent.ID_FIELD: expected},
             ):
-                refresh_intent.REFRESH_INTENT_EVENTS.inc("written")
+                platform_events.emit("record.refresh_intent.changed", change="written")
                 return intent_id
             latest = await graph.get_document(record_id, CollectionNames.RECORDS.value, raise_on_error=True)
             if latest is None:
@@ -2585,7 +2609,7 @@ class RecordEventHandler(BaseEventService):
             # replica reads the record, so a worker whose marker store is its own (Redis unreachable) still leaves the fact where the
             # others see it. The cache markers are the same fact for events of requests the record never held.
             if run.seen and await refresh_intent.clear_intent(graph, record_id, run.seen, {refresh_intent.DONE_ID_FIELD: run.seen}):
-                refresh_intent.REFRESH_INTENT_EVENTS.inc("cleared")
+                platform_events.emit("record.refresh_intent.changed", change="cleared")
             if run.refresh and run.intent_id and org_id:
                 cache = paid_cache_access.paid_cache_for(self.config_service, self.logger)
                 await cache.mark_refresh_done(str(org_id), record_id, run.intent_id)
@@ -2623,7 +2647,7 @@ class RecordEventHandler(BaseEventService):
                 topic=Topic.RECORD_EVENTS.value, event_type=event_type, payload=payload, key=str(record_id),
             ),
         )
-        refresh_intent.REFRESH_INTENT_EVENTS.inc("followup")
+        platform_events.emit("record.refresh_intent.changed", change="followup")
 
     async def _begin_orphan_guard(self, record_id: str, record: dict) -> DeliveryGuard | None:
         """The delivery's existence guard: the delete markers seen now (the watermarks), the record's creation time, and a
@@ -2717,6 +2741,10 @@ class RecordEventHandler(BaseEventService):
         # The Force reindex request this delivery serves, and whether the run reached an end that serves it.
         refresh_run: RefreshRun | None = None
         run_terminal = False
+        # The record's completion stamp when this delivery's run began: its final FAILED write is refused once another run
+        # has changed it (compared as a value, not as a time, so clocks of different pods never meet).
+        run_started_ms: int | None = None
+        run_seen_done: int | None = None
         # The record as read after the success branch's terminal status write: the edge-build request reuses it.
         final_row: dict | None = None
         # Nothing of an earlier delivery's run survives into this one.
@@ -3175,7 +3203,7 @@ class RecordEventHandler(BaseEventService):
                     f"The refresh completion marker of record {record_id} cannot be read", details={"record_id": record_id},
                 )
             if refresh_run is not None and state == "done":
-                refresh_intent.REFRESH_INTENT_EVENTS.inc("deduped")
+                platform_events.emit("record.refresh_intent.changed", change="deduped")
                 # The refresh ran: a stored copy of its id (a clear that did not land) goes now, so the sweep does not send it
                 # again and it does not age out as a request that was never served.
                 await self._clear_intent(record_id, refresh_run.intent_id)
@@ -3304,13 +3332,18 @@ class RecordEventHandler(BaseEventService):
                     )
                 note(outcome="skipped", reason="replayed" if replayed else "already_indexed")
                 if replayed:
-                    replay_set.REPLAYS_ACKNOWLEDGED.inc("indexing")
+                    platform_events.emit("indexing.replay.acknowledged", service="indexing")
                     self.logger.debug(f"Replay of a delivery that already completed record {record_id}: acknowledged")
                 else:
                     self.logger.debug(f"Indexing already done for record {record_id} with virtual_record_id {virtual_record_id}")
                 yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
                 yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
                 return
+            # Read before the download, so the COMPLETED write never names a revision newer than the bytes it indexed.
+            begin_run_revision({**record, "_key": record_id})
+            run_started_ms = get_epoch_timestamp_in_ms()
+            seen = record.get("lastIndexTimestamp")
+            run_seen_done = seen if isinstance(seen, int) and not isinstance(seen, bool) else None
 
             if event_type in (
                 EventTypes.NEW_RECORD.value, EventTypes.UPDATE_RECORD.value, EventTypes.REINDEX_RECORD.value
@@ -3743,6 +3776,10 @@ class RecordEventHandler(BaseEventService):
                         raise SpoolFullRequeue(
                             f"{record_id}: the indexing spool has no room", delay_s=REQUEUE_DELAY_S,
                         ) from full
+                    except ApiCallTimedOut as stalled:
+                        if resuming_enrichment or parse_now:
+                            raise  # a reader is waiting: the ordinary retry, not a wait of minutes
+                        raise DownloadStalledRequeue(f"{record_id}: the download from the connector stalled") from stalled
                     except ResponseTooLargeError:
                         await self._refuse_too_large(record_id, decision.limited_as)
                         yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
@@ -3867,7 +3904,7 @@ class RecordEventHandler(BaseEventService):
             precision_flipped = True
             error_msg = str(flip)
             last_exception = flip
-            self.logger.debug(f"Record {record_id} handed back: {flip}")
+            self.logger.debug(f"Record {record_id} handed back: {error_text(flip)}")
             raise
         except IndexingError as ie:
             flip = precision_flip_in(ie)
@@ -4113,7 +4150,7 @@ class RecordEventHandler(BaseEventService):
                     if (refusal := too_large_refusal(last_exception)) is not None:
                         # A metrics fault must not stop the record being marked FAILED.
                         with contextlib.suppress(Exception):
-                            record_rejected_too_large(refusal.status)
+                            platform_events.emit("record.storage.rejected_too_large", status=refusal.status)
                     try:
                         record = await self.__update_document_status(
                             record_id=record_id,
@@ -4126,6 +4163,7 @@ class RecordEventHandler(BaseEventService):
                                 else ProgressStatus.FAILED.value
                             ),
                             reason=user_reason,
+                            completion_seen=(run_seen_done,) if run_started_ms is not None else None,
                         )
                     except Exception as status_exc:
                         # A status-write failure here must not replace the
@@ -4257,8 +4295,13 @@ class RecordEventHandler(BaseEventService):
         indexing_status: str,
         extraction_status: str,
         reason: str | None = None,
+        completion_seen: tuple[int | None] | None = None,
     ) -> dict|None:
-        """Update document status in database"""
+        """Update document status in database.
+
+        With ``completion_seen`` (the record's ``lastIndexTimestamp`` when the run began, in a 1-tuple) the write is
+        refused when that stamp has changed since: a run that stalled past its lease must not mark FAILED a record a
+        newer run of it has indexed meanwhile."""
         record = await self.event_processor.graph_provider.get_document(
             record_id, CollectionNames.RECORDS.value
         )
@@ -4289,6 +4332,23 @@ class RecordEventHandler(BaseEventService):
         if messaging_env.record_deferral_fields_write and record.get(RATE_LIMITED_SINCE_MS_FIELD) is not None:
             updates[RATE_LIMITED_SINCE_MS_FIELD] = None
 
+        if completion_seen is not None:
+            # In the write itself, not only on the read above: a newer run that completes between the two must not be overwritten.
+            (seen,) = completion_seen
+            unchanged = Cond("lastIndexTimestamp", IS_NULL) if seen is None else Cond("lastIndexTimestamp", NULL_OR_EQ, seen)
+            if not holds(unchanged, record):
+                self.logger.info("Record %s was indexed by a newer run; its status is left as it is", record_id)
+                return None
+            if not await self.event_processor.graph_provider.update_node_fields_if(
+                record_id,
+                CollectionNames.RECORDS.value,
+                shape_status_write(updates),
+                [unchanged],
+            ):
+                self.logger.info("Record %s was indexed by a newer run (or is gone); its status is left as it is", record_id)
+                return None
+            self.logger.debug(f"Updated document status for record {record_id}")
+            return record
         success = await self.event_processor.graph_provider.update_node(
             record_id,
             CollectionNames.RECORDS.value,
@@ -4340,7 +4400,7 @@ class RecordEventHandler(BaseEventService):
             sink = BodySink(size_hint=size_hint)
             total_size = 0
             try:
-                async with aiohttp.ClientSession(timeout=timeout) as session:
+                async with aiohttp.ClientSession(**aiohttp_tracing("storage"), timeout=timeout) as session:
                     try:
                         async with session.get(signed_url) as response:
                             if response.status != HttpStatusCode.SUCCESS.value:
@@ -4408,7 +4468,7 @@ class RecordEventHandler(BaseEventService):
                 sink.discard()
                 error_type = type(e).__name__
                 self.logger.warning(
-                    f"Download attempt {attempt + 1} failed with {error_type}: {str(e)}. "
+                    f"Download attempt {attempt + 1} failed with {error_type}: {error_text(e)}. "
                     f"Retrying in {delay} seconds..."
                 )
 

@@ -57,7 +57,6 @@ NOT_LOGGED: dict[str, str] = {
     "remove_dangling_team_edges": _EDGES,
     "remove_grants_on_records_owned_by": _EDGES + " (permission)",
     "remove_sync_point": "sync points",
-    "remove_unlinked_user_access_to_connector": _EDGES + " (permission)",
     "remove_user_access_to_connector": _EDGES + " (permission)",
     "remove_user_access_to_record": _EDGES + " (permission)",
     "replace_record_entity_relations": _EDGES + " (entityRelations)",

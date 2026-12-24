@@ -53,7 +53,8 @@ IMAGE_LINE = re.compile(r"^\s+(?:-\s+)?image:\s*\"?([^\"\s]+)\"?\s*$", re.M)
 def compose_env(service: str) -> dict[str, str]:
     raw = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"][service]["environment"]
     if isinstance(raw, list):
-        return dict(entry.split("=", 1) for entry in raw)
+        # A bare NAME passes the variable only when it is set: it carries no value to read here.
+        return dict(entry.split("=", 1) for entry in raw if "=" in entry)
     return {k: str(v) for k, v in raw.items()}
 
 

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, TypedDict
 
+from app.modules.attributes.canonical import Case, keyword_set
 from app.modules.retrieval.record_fields import field, role_edges
 from app.modules.retrieval.record_query.model import (
     AnyOf,
@@ -37,7 +38,7 @@ from app.modules.retrieval.record_query.model import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
 
     from app.modules.retrieval.record_query.model import RecordQuery
 
@@ -104,8 +105,10 @@ class Pushdown(TypedDict, total=False):
       Project node stores a ``stateCategory`` outside it is dropped, every
       other record (none stored, no such node) passes.
     - ``lists``: a record whose Ticket node stores ``property`` with none of
-      ``values`` (compared upper case; an empty list too) is dropped, every
-      other record (property absent, no Ticket node) passes.
+      ``values`` (an empty list too) is dropped, every other record (property
+      absent, no Ticket node) passes. A stored value is compared trimmed and
+      upper case; one outside printable ASCII always passes, as a store cannot
+      put it in the evaluator's canonical form (NFC, Unicode case mapping).
     - ``walk``: only the records walked from ``ids`` (``extensions.Walk``)
       are candidates; the provider returns the walk's edges with them.
     - ``attributes``: a record whose claim maps (``sourceAttributes``,
@@ -139,6 +142,12 @@ class Pushdown(TypedDict, total=False):
 
 
 _LIST_FIELDS = {"source": "sources", "record_type": "record_types"}
+
+
+def _keywords(values: Sequence[str]) -> list[str]:
+    """The evaluator's canonical keywords of the asked values, upper case: a store comparing anything looser would drop
+    a record the evaluator counts (a padded or decomposed value). Every field pushed this way is a ``VALUE`` field."""
+    return sorted({k.upper() for k in keyword_set(list(values), Case.UPPER)})
 _WINDOW_FIELDS = ("created", "updated")
 
 
@@ -217,14 +226,14 @@ def _push(cond: object, out: dict[str, Any]) -> None:
         out.setdefault("containers", []).append(list(cond.in_))
     elif isinstance(cond, FieldCondition) and cond.field in _LIST_FIELDS and cond.in_:
         key = _LIST_FIELDS[cond.field]
-        values = [v.upper() for v in cond.in_]
+        values = _keywords(cond.in_)
         # Two conditions on one field must both hold: keep what they share.
         out[key] = sorted(set(out[key]) & set(values)) if key in out else values
     elif isinstance(cond, FieldCondition) and cond.field == "state_category" and cond.in_:
         out.setdefault("state_categories", []).append(list(dict.fromkeys(cond.in_)))
     elif isinstance(cond, FieldCondition) and field(cond.field).multi and cond.in_:
         out.setdefault("lists", []).append(PushedList(
-            property=str(field(cond.field).property), values=sorted({v.upper() for v in cond.in_}),
+            property=str(field(cond.field).property), values=_keywords(cond.in_),
         ))
     elif isinstance(cond, FieldCondition) and cond.field in _WINDOW_FIELDS:
         start, end = cond.bounds_ms()

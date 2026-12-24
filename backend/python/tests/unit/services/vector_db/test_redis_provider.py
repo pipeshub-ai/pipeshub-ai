@@ -23,6 +23,7 @@ from app.services.vector_db.models import (
 from app.services.vector_db.redis.config import RedisVectorConfig
 from app.services.vector_db.redis.redis_vector import RedisVectorService, _check_version
 from tests.support.redis_schema import with_schema
+from tests.unit.services.vector_db.redis_mocks import holding
 
 # ---------------------------------------------------------------------------
 # Version check helper
@@ -64,7 +65,7 @@ def redis_config() -> RedisVectorConfig:
 
 @pytest.fixture
 def mock_redis_client() -> AsyncMock:
-    client = AsyncMock()
+    client = holding(AsyncMock())
     client.ping = AsyncMock(return_value=True)
     client.info = AsyncMock(return_value={"redis_version": "8.4.0"})
     client.execute_command = AsyncMock()
@@ -464,7 +465,7 @@ def _make_redis_service() -> RedisVectorService:
     from app.services.vector_db.redis.redis_vector import RedisVectorService
     svc = RedisVectorService.__new__(RedisVectorService)
     svc.config = MagicMock()
-    svc.client = MagicMock()
+    svc.client = holding(MagicMock())
     svc.client.pipeline = MagicMock()
     svc.client.execute_command = AsyncMock()
     svc.client.delete = AsyncMock()
@@ -970,6 +971,21 @@ class TestPerLoopClients:
         svc = with_schema(RedisVectorService(redis_config))
 
         with patch(_GET_PROVIDER, return_value=provider), pytest.raises(ResponseError):
+            await svc.connect()
+
+        assert plain.closed_on is asyncio.get_running_loop() and search.closed_on is asyncio.get_running_loop()
+        assert svc.client is None and svc.search_client is None
+
+    @pytest.mark.asyncio
+    async def test_a_connect_cancelled_during_a_ping_closes_both_clients(self, redis_config) -> None:
+        """Cancellation is not an Exception: the clients built for the connect are closed on it too, since none is stored yet."""
+        plain, search = _recording_redis_client(), _recording_redis_client()
+        search.ping = AsyncMock(side_effect=asyncio.CancelledError())
+        provider = MagicMock()
+        provider.create_client = MagicMock(side_effect=lambda options: search if options.protocol == 3 else plain)
+        svc = with_schema(RedisVectorService(redis_config))
+
+        with patch(_GET_PROVIDER, return_value=provider), pytest.raises(asyncio.CancelledError):
             await svc.connect()
 
         assert plain.closed_on is asyncio.get_running_loop() and search.closed_on is asyncio.get_running_loop()

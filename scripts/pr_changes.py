@@ -135,6 +135,9 @@ CHECKS: dict[str, tuple[str, ...]] = {
         "deployment/neo4j/**",
         "deployment/docker-compose/neo4j/**",
         "deployment/helm/pipeshub-ai/files/neo4j-memory-entrypoint.sh",
+        # test_pipe_readers_under_pipefail.py reads the root installer and every deployment shell script.
+        "install.sh",
+        "deployment/**/*.sh",
         ".github/workflows/unit-test.yml",
     ),
     # main.yml
@@ -245,8 +248,11 @@ INTEGRATION_HELPERS = (
     f"{PYTHON}/tests/permissions/linked_readers.py",
     f"{PYTHON}/tests/permissions/kh_stub_worlds.py",
     f"{PYTHON}/tests/permissions/limit_reach.py",
+    f"{PYTHON}/tests/permissions/pinned_scope.py",
     f"{PYTHON}/tests/permissions/test_access_limit_flip.py",
     f"{PYTHON}/tests/permissions/test_access_limit_reach.py",
+    f"{PYTHON}/tests/permissions/test_app_level_search_every_path.py",
+    f"{PYTHON}/tests/permissions/test_app_level_read_scale.py",
     # The connector gate cost test (tests/integration/connector_gate_cost) reuses the permission suite's stores and worlds.
     f"{PYTHON}/tests/permissions/conftest.py",
     f"{PYTHON}/tests/permissions/layers.py",
@@ -254,6 +260,8 @@ INTEGRATION_HELPERS = (
     f"{PYTHON}/tests/unit/services/cache/test_accessible_records_cache.py",
     f"{PYTHON}/tests/cleanup_contract/**",
     f"{PYTHON}/tests/permissions/scenarios/**",
+    # The synthetic world generator (tests/integration/graph_db/postgres/test_worldgen_pg.py).
+    f"{PYTHON}/tests/worldgen/**",
     # The harness lanes the integration suites drive (the durable stack, the tool matrix, the egress stack).
     f"{PYTHON}/tests/harness_replay/search.py",
     f"{PYTHON}/tests/harness_replay/world.py",
@@ -295,6 +303,7 @@ MATRIX_PYTHON = (
     # Which test files each suite runs.
     "scripts/integration_discovery.py",
     "scripts/graph_shards.py",
+    "scripts/gitlab_shards.py",
 ) + INTEGRATION_HELPERS + PYTHON_PACKAGING
 
 for _suite in ("messaging", "vector", "kv", "graph", "gitlab"):
@@ -499,7 +508,7 @@ CONNECTOR_CODE_MARKERS: dict[str, tuple[str, ...]] = {
     **{
         name: ()
         for name in (
-            "airtable", "asana", "bitbucket", "clickhouse", "clickup", "cloudflare_r2", "databricks", "discord",
+            "airtable", "asana", "bitbucket", "box_personal", "clickhouse", "clickup", "cloudflare_r2", "databricks", "discord",
             "dropbox_individual", "evernote", "freshdesk", "hackernews", "lattice", "linkedin",
             "lumos", "monday", "pagerduty", "posthog", "redshift", "trello", "workday",
         )

@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import { Request, Response } from 'express';
 import { Readable } from 'stream';
 
@@ -10,7 +11,7 @@ import {
   listCollectionFiles,
   uploadFile,
 } from '../utils/collections';
-import { asString, recordIdFromFileId } from '../utils/openai-format';
+import { asString, recordIdFromFileId, toFileId } from '../utils/openai-format';
 import { fileObject, listPage, listParams } from '../utils/openai-objects';
 import { ApiCaller } from '../utils/pipeshub-api';
 import {
@@ -75,6 +76,9 @@ export const createFile =
         file.originalname,
         new Uint8Array(file.buffer),
         file.mimetype,
+        // A folder of its own, as one place takes a name once. The record id is not known
+        // yet; a random one keeps the folder in the form a vector store never reads as an old copy.
+        toFileId(randomUUID()),
       );
       const info = await getFile(caller, recordId);
       res

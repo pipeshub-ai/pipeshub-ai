@@ -36,6 +36,16 @@ describe('toast onClose through the host: what the reader pressed is the reason'
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it('a link action ends the toast too, so focus left on the link cannot hold it up', async () => {
+    const onClose = vi.fn();
+    render(<ToastContainer />);
+    act(() => { toast.info('Asha shared a chat with you', { onClose, action: { label: 'Open chat', href: '#chat' } }); });
+    const link = await screen.findByRole('link', { name: 'Open chat' });
+    act(() => link.focus());
+    fireEvent.click(link);
+    expect(onClose.mock.calls).toEqual([['action']]);
+  });
+
   it('an action that dismisses its own toast still ends it as `action`, once, after the action', async () => {
     const order: string[] = [];
     const onClose = vi.fn((reason: string) => order.push(`close:${reason}`));

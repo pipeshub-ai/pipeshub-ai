@@ -196,19 +196,19 @@ def spy_opensearch(svc: IVectorDBService, monkeypatch: pytest.MonkeyPatch, taken
 
 
 def spy_redis(svc: IVectorDBService, monkeypatch: pytest.MonkeyPatch, taken: list[bool]) -> list[str]:
-    client = svc.search_client
-    original = client.execute_command
+    # A search leg runs through ``_bounded_search`` on a held pool connection, not the client's ``execute_command``.
+    original = svc._bounded_search
     profiled: list[str] = []
 
-    async def spy(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+    async def spy(*args: Any) -> Any:  # noqa: ANN401
         if args and args[0] == "FT.SEARCH" and "KNN" in str(args[2]):
             taken.append("HYBRID_POLICY ADHOC_BF" in args[2])
             if not profiled:
-                profile = await original("FT.PROFILE", args[1], "SEARCH", "QUERY", *args[2:])
+                profile = await svc.search_client.execute_command("FT.PROFILE", args[1], "SEARCH", "QUERY", *args[2:])
                 profiled.append(repr(profile))
-        return await original(*args, **kwargs)
+        return await original(*args)
 
-    monkeypatch.setattr(client, "execute_command", spy)
+    monkeypatch.setattr(svc, "_bounded_search", spy)
     return profiled
 
 

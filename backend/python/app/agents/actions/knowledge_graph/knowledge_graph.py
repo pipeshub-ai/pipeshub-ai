@@ -59,7 +59,7 @@ from app.utils.chat_helpers import (
     keep_row_summaries_inside_connection,
     resolve_frontend_url,
 )
-from app.utils.error_class import log_failure
+from app.utils.error_class import error_text, log_failure
 from app.utils.record_access import knowledge_user_id_of
 
 from .catalog import ConnectorCatalog
@@ -80,17 +80,23 @@ from .ops.record_query import work_guide as _record_work_guide
 from .ops.results import result_text, search_result_summary
 from .ops.scope import (
     NODE_NOT_FOUND_MESSAGE,
+    OUTSIDE_FILTERS_MESSAGES,
     _has_selection,
     browsable_app_ids,
+    ids_by_turn_dates,
+    ids_by_turn_filters,
+    ids_refused_by_turn_filters,
     ids_within_scope,
     navigation_nameable_ids,
+    outside_filters_message,
     resolve_scope,
     selection_browse_refusal,
+    turn_dates_of,
     turn_picked_sources,
 )
 from .ops.search_budget import RESPONSE_FORMATS
 from .ops.time_range import records_only, time_range_to_kh_filters
-from .ops.turn_people import ids_by_turn_people, turn_people_clauses
+from .ops.turn_people import gate_once_per_call, ids_by_turn_people, turn_people_clauses
 from .resolver import RecordResolver
 from .views import (
     render_lookup_result_with_ids,
@@ -479,6 +485,7 @@ class KnowledgeGraph:
         args_summary=_navigate_args_summary,
         result_summary=_navigate_result_summary,
     )
+    @gate_once_per_call
     async def navigate(
         self,
         node_id: str | None = None,
@@ -642,21 +649,32 @@ class KnowledgeGraph:
                 # copy is named so the miss is not a broken tool.
                 inside = await ids_within_scope(
                     state, graph_provider, user_key, org_id,
-                    [match.id for match in result.matches],
+                    [match.id for match in result.matches], with_dates=True,
                 )
                 chosen = next((match for match in result.matches if match.id in inside), None)
                 if chosen is None:
                     # A connected app's limit is the most it may learn about: a copy
                     # beyond it reads exactly like no copy at all. So does a copy
                     # outside the turn's people, which may not be named.
-                    if connection_sources_of(state.get("filters")) is not None or turn_people_clauses(state) is not None:
+                    if turn_people_clauses(state) is not None or turn_dates_of(state) is not None:
+                        # A copy the person can open that only the turn's people or dates leave out is said to be.
+                        refused = await ids_refused_by_turn_filters(
+                            state, graph_provider, user_key, org_id, [match.id for match in result.matches],
+                        )
+                        if refused:
+                            return True, outside_filters_message(state)
+                    if (
+                        connection_sources_of(state.get("filters")) is not None
+                        or turn_people_clauses(state) is not None
+                        or turn_dates_of(state) is not None
+                    ):
                         return False, _no_readable_match(node_id)
                     return True, _copies_outside_selection(node_id, result.matches)
                 node_id = chosen.id
 
         refusal = await selection_browse_refusal(state, graph_provider, user_key, org_id, node_id)
         if refusal:
-            return False, refusal
+            return refusal in OUTSIDE_FILTERS_MESSAGES, refusal
 
         navigator = GraphNavigator(
             graph_provider=graph_provider,
@@ -712,13 +730,14 @@ class KnowledgeGraph:
                 view.breadcrumbs = [crumb for crumb in view.breadcrumbs if crumb.id in ancestors]
             view.rows = [row for row in view.rows if row.id in rows]
             view.related = [row for row in view.related if row.id in related]
-            held = (
-                await ids_by_turn_people(state, graph_provider, org_id, [view.current.id])
-                if view.current and view.current.id else None
-            )
-            if held is not None and view.current.id not in held:
-                # The turn's people hold for the node opened too: a record outside them reads as one that does not exist.
-                return False, NODE_NOT_FOUND_MESSAGE
+            current = [view.current.id] if view.current and view.current.id else []
+            held = await ids_by_turn_people(state, graph_provider, org_id, current) if current else None
+            dated = await ids_by_turn_dates(state, graph_provider, org_id, current) if current else None
+            if any(kept is not None and current[0] not in kept for kept in (held, dated)):
+                # The turn's people and dates hold for the node opened too. The listing opened it as the reader; the
+                # person the run acts for may not open it, and then it reads as not there.
+                refused = await ids_refused_by_turn_filters(state, graph_provider, user_key, org_id, current)
+                return (True, outside_filters_message(state)) if refused else (False, NODE_NOT_FOUND_MESSAGE)
             if turn_people_clauses(state) is not None and view.pagination is not None:
                 # shortcut: the people are applied to the page the listing read (at most 200 rows, page numbers up to
                 # 50), not pushed into get_nodes, so its totals and positions count records outside them. They are not
@@ -726,8 +745,8 @@ class KnowledgeGraph:
                 view.rows_filtered = True
             view.rows, unnamed_sources = _nameable_rows(state, view.rows)
             limit_sources = connection_sources_of(state.get("filters"))
-            # The turn's people hold for the names in the node's text and the rows' summaries too.
-            people = lambda ids: ids_by_turn_people(state, graph_provider, org_id, ids)  # noqa: E731
+            # The turn's people and dates hold for the names in the node's text and the rows' summaries too.
+            people = lambda ids: ids_by_turn_filters(state, graph_provider, org_id, ids)  # noqa: E731
             await keep_context_blocks_inside_connection(
                 [(view.current.id if view.current else None, view)], graph_provider,
                 knowledge_user_id_of(state), org_id, limit_sources, admit_ids=people,
@@ -737,7 +756,7 @@ class KnowledgeGraph:
                 admit_ids=people,
             )
         except ListingFailedError as exc:
-            logger.warning("navigate listing failed for node_id=%s: %s", node_id, exc)
+            logger.warning("navigate listing failed for node_id=%s: %s", node_id, error_text(exc))
             if exc.status_code == HTTPStatus.UNPROCESSABLE_ENTITY:
                 return False, (
                     f"Listing failed: {exc} knowledgegraph__list_files with a name query, "
@@ -836,6 +855,7 @@ class KnowledgeGraph:
         args_summary=_lookup_args_summary,
         result_summary=_lookup_result_summary,
     )
+    @gate_once_per_call
     async def lookup_record(
         self,
         identifiers: list[str] | str,
@@ -904,7 +924,7 @@ class KnowledgeGraph:
             frontend_url=await resolve_frontend_url(state.get("config_service")),
             excluded_app_ids=excluded_app_ids(state),
             # A match outside what the turn is limited to is not a match, and must not end the search.
-            within_scope=lambda ids: ids_within_scope(state, graph_provider, user_key, org_id, ids),
+            within_scope=lambda ids: ids_within_scope(state, graph_provider, user_key, org_id, ids, with_dates=True),
         )
 
         try:
@@ -914,10 +934,28 @@ class KnowledgeGraph:
         except Exception:
             logger.exception("lookup_record resolve_many failed for %s", idents)
             return False, _NOT_FOUND_MSG
+        # A match the user can open that only the turn's people or dates leave out is said to be outside them,
+        # as fetch_record and navigate say, not "not found".
+        outside_filters: list[str] = []
+        if resolver.left_out and result.not_found_identifiers:
+            try:
+                refused = await ids_refused_by_turn_filters(
+                    state, graph_provider, user_key, org_id,
+                    [i for ids in resolver.left_out.values() for i in ids],
+                )
+            except Exception as exc:
+                # Only the explanation needs this check: the misses read as not found, the matches are still shown.
+                log_failure(logger, "lookup_record.filter_explanation_failed", exc, include_error_text=False)
+                refused = set()
+            outside_filters = [
+                ident for ident in result.not_found_identifiers
+                if refused.intersection(resolver.left_out.get(ident.strip(), ()))
+            ]
+            result.not_found_identifiers = [i for i in result.not_found_identifiers if i not in outside_filters]
         await keep_context_blocks_inside_connection(
             [(m.id, m) for m in result.matches], graph_provider, knowledge_user_id_of(state), org_id,
             connection_sources_of(state.get("filters")),
-            admit_ids=lambda ids: ids_by_turn_people(state, graph_provider, org_id, ids),
+            admit_ids=lambda ids: ids_by_turn_filters(state, graph_provider, org_id, ids),
         )
 
         # TEMPORARY token-savings experiment (opt-in, disabled by default —
@@ -929,6 +967,8 @@ class KnowledgeGraph:
             state, graph_provider, org_id, {m.id: context_facts(m.context_block) for m in result.matches},
         )
         text, emitted = render_lookup_result_with_ids(result, record_id_shortener, cite_refs)
+        if outside_filters:
+            text = "\n".join([*filter(None, [text]), *(f"{ident}: {outside_filters_message(state)}" for ident in outside_filters)])
         remember_record_ids(
             state,
             emitted,
@@ -960,7 +1000,7 @@ class KnowledgeGraph:
             "  • A record whose content is not indexed yet has no text to search. When its name "
             "matches the query it is listed after the content blocks, in a block of its own, "
             "labelled 'content not indexed yet'. Unless its note says its content cannot be read, read "
-            "it with fetch_record before answering from it (the first read can take up to a minute); "
+            "it with fetch_record before answering from it (the first read can take a minute or more); "
             "use only its name and link when that read says it cannot be read.\n\n"
             "When to combine with other tools:\n"
             "  - Call navigate() on any returned Record ID to see its children, siblings, "
@@ -2005,6 +2045,7 @@ class KnowledgeGraph:
             _list_files_result_summary(args, result)
         ),
     )
+    @gate_once_per_call
     async def list_files(
         self,
         query: str | None = None,
@@ -2237,13 +2278,16 @@ def _find_records_by_entity_result_summary(args: dict[str, Any], result: "ToolRe
 def _failed_if_error(result: Any) -> Any:  # noqa: ANN401 - passes the op's own result through
     """The search ops report a failure as a JSON payload with status "error". Return it as a failed call
     (the agent loop records it as an error; the model still gets the same text). One the model caused
-    carries ``invalid_call``, so the person reads that the agent can try again, not that the tool failed."""
+    carries ``invalid_call``, so the person reads that the agent can try again, not that the tool failed; one the
+    search service answered (it has a ``status_code``) carries that service's message, written for people."""
     if isinstance(result, str):
         from app.agents.actions.util.tool_summaries import parse_json_maybe
         parsed = parse_json_maybe(result)
         if isinstance(parsed, dict) and parsed.get("status") == "error":
             if parsed.get("error_code") == INVALID_CALL:
                 return ToolOutput(success=False, error=result, error_code=INVALID_CALL)
+            if "status_code" in parsed:
+                return ToolOutput(success=False, error=result, public_reason=parsed.get("message"))
             return False, result
     return result
 

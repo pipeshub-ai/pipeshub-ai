@@ -1,0 +1,9 @@
+# Reviewed HIGH/CRITICAL Trivy config findings in the 'dind' profile render (chart_config_gate.py).
+# <check ID> <Kind>/<name>[/<container>] <justification>
+# A finding not listed fails the security gate; a line whose finding is gone fails it too.
+KSV-0109 ConfigMap/pipeshub-ai-mongodb-scripts not a secret: the MongoDB subchart's startup scripts only name the password variables ($MONGODB_ROOT_PASSWORD), whose values come from a Secret; keep while the subchart ships these scripts.
+KSV-0014 Deployment/pipeshub-ai-sandbox-broker/dind Docker-in-Docker writes its image and container store under its root filesystem; goes with the privileged mode when the sandbox runtime changes.
+KSV-0017 Deployment/pipeshub-ai-sandbox-broker/dind Docker-in-Docker runs the code sandbox and needs privileged mode; to be removed when the sandbox moves to a runtime that needs no privileged container.
+KSV-0014 StatefulSet/pipeshub-ai-neo4j/neo4j writes to its root filesystem at run time (config, temp or cache files); to be fixed by readOnlyRootFilesystem with emptyDir mounts for the writable paths in the secure-by-default chart work.
+KSV-0014 StatefulSet/pipeshub-ai-qdrant/qdrant writes to its root filesystem at run time (config, temp or cache files); to be fixed by readOnlyRootFilesystem with emptyDir mounts for the writable paths in the secure-by-default chart work.
+KSV-0014 StatefulSet/pipeshub-ai-qdrant/qdrant-storage-guard writes to its root filesystem at run time (config, temp or cache files); to be fixed by readOnlyRootFilesystem with emptyDir mounts for the writable paths in the secure-by-default chart work.

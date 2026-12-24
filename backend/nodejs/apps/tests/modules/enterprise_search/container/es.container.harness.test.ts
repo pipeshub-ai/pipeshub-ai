@@ -10,10 +10,34 @@ import { Container } from 'inversify';
 import { EnterpriseSearchAgentContainer } from '../../../../src/modules/enterprise_search/container/es.container';
 import { KeyValueStoreService } from '../../../../src/libs/services/keyValueStore.service';
 import * as composition from '../../../../src/modules/agent-harness/composition';
+import * as controlPlaneEvents from '../../../../src/modules/agent-harness/adapters/messaging/control-plane-event-broker';
 import * as redisProviders from '../../../../src/libs/services/redis/connectionProviderFactory';
 import * as messageBroker from '../../../../src/libs/services/message-broker.factory';
 import { TokenScopes } from '../../../../src/libs/enums/token-scopes.enum';
 import jwt from 'jsonwebtoken';
+import { InMemoryErasureJobStore } from '../../../../src/modules/agent-harness/adapters/in-memory-session-erasure';
+import { ImmediateOrgErasureSteps } from '../../../../src/modules/agent-harness/application/org-erasure-steps';
+import {
+  SessionErasureRunner,
+  SessionErasureWorker,
+} from '../../../../src/modules/agent-harness/application/session-erasure';
+import { createErasureSteps } from '../../../../src/modules/agent-harness/application/session-erasure-steps';
+import { PrincipalErasureRunner } from '../../../../src/modules/agent-harness/application/principal-erasure';
+import {
+  ORG_ERASURE_STEPS,
+  type PrincipalErasureJob,
+} from '../../../../src/modules/agent-harness/domain/principal-erasure';
+import {
+  ERASURE_BACKOFF_MAX_MS,
+  ERASURE_STEPS,
+  erasureBackoffMs,
+} from '../../../../src/modules/agent-harness/domain/session-erasure';
+import { CONVERSATION_TYPES } from '../../../../src/modules/enterprise_search/services/conversation/conversation.types';
+import {
+  admittedWithoutCheck,
+  chatReadersAmong,
+  useChatReaders,
+} from '../../../../src/modules/enterprise_search/utils/chat-section-change';
 
 const HARNESS_ENV = [
   'REPLICA_SET_AVAILABLE',
@@ -147,6 +171,34 @@ describe('EnterpriseSearchAgentContainer with the agent harness', () => {
     ]);
   });
 
+  it('asks the guards bound when a change is sent who of the people it reached can read the chat', async () => {
+    sinon.stub(KeyValueStoreService, 'getInstance').returns(fakeKv() as never);
+    sinon.stub(composition, 'startSessionErasureServices').resolves();
+    const container = await EnterpriseSearchAgentContainer.initialize(cmConfig, appConfig);
+    try {
+      const ann = '6b0e00000000000000000003';
+      const bob = '6b0e00000000000000000004';
+      const chat = { orgId: '6b0e00000000000000000001', conversationId: '6b0e00000000000000000005' };
+      const readersAmong = sinon.stub().resolves([bob]);
+      // A guard bound after start-up, as another policy rebinds it, is the one asked.
+      container.rebind(CONVERSATION_TYPES.ConversationGuards).toConstantValue({ readersAmong } as never);
+      expect(await chatReadersAmong(chat, [ann, bob])).to.deep.equal([bob]);
+      expect(readersAmong.firstCall.args).to.deep.equal([chat, [ann, bob]]);
+      // When that check fails after a share, the same guards say who the share alone admits.
+      const admittedByShare = sinon.stub().returns([ann]);
+      container.rebind(CONVERSATION_TYPES.ConversationGuards).toConstantValue({ readersAmong, admittedByShare } as never);
+      const shared = { isArchived: false };
+      expect(admittedWithoutCheck(shared, [ann, bob])).to.deep.equal([ann]);
+      expect(admittedByShare.firstCall.args).to.deep.equal([shared, [ann, bob]]);
+      // Guards that cannot say tell nobody.
+      container.rebind(CONVERSATION_TYPES.ConversationGuards).toConstantValue({} as never);
+      expect(admittedWithoutCheck(shared, [ann, bob])).to.deep.equal([]);
+      expect(await chatReadersAmong(chat, [ann, bob])).to.deep.equal([]);
+    } finally {
+      useChatReaders(undefined);
+    }
+  });
+
   it('fails startup when the configuration store cannot be reached', async () => {
     const down = new Error('etcd down');
     sinon
@@ -197,5 +249,190 @@ describe('EnterpriseSearchAgentContainer with the agent harness', () => {
     setInstance(container);
     await EnterpriseSearchAgentContainer.dispose();
     expect(() => EnterpriseSearchAgentContainer.getInstance()).to.throw();
+  });
+});
+
+describe('EnterpriseSearchAgentContainer: what erasure asks Redis for', () => {
+  const NOW = 1_900_000_000_000;
+  const FAILURES = 6;
+  let env: NodeJS.ProcessEnv;
+
+  beforeEach(() => {
+    env = {
+      ...process.env,
+      SECRET_KEY: '82caea2952e4c88729a5665d901f67aaab60ec12d7e52de6be6a11ec2f23a1c2',
+      REPLICA_SET_AVAILABLE: 'true',
+      AGENT_HARNESS_RELAY_ENABLED: 'true',
+      AGENT_HARNESS_WORKER_ENABLED: 'true',
+    };
+    delete env.REDIS_MODE;
+    sinon.stub(process, 'env').value(env);
+    redisProviders.resetRedisProviderRegistry();
+  });
+
+  afterEach(() => {
+    sinon.restore();
+    redisProviders.resetRedisProviderRegistry();
+    setInstance(undefined);
+  });
+
+  /** What the container hands the harness, with the harness's infrastructure on and its services left stopped. */
+  const wired = async () => {
+    sinon.stub(KeyValueStoreService, 'getInstance').returns(fakeKv() as never);
+    sinon.stub(composition, 'prepareAgentHarnessStore').resolves();
+    sinon.stub(composition, 'prepareAgentHarnessAuthority').resolves();
+    sinon.stub(composition, 'startAgentHarnessBackgroundServices');
+    sinon.stub(composition, 'startSessionErasureServices').resolves();
+    sinon.stub(composition, 'startScheduleServices').resolves();
+    sinon.stub(controlPlaneEvents, 'controlPlaneEventBroker').returns(null as never);
+    const bind = sinon.spy(composition, 'bindAgentHarness');
+    await EnterpriseSearchAgentContainer.initialize(cmConfig, appConfig);
+    return bind.firstCall.args[1];
+  };
+
+  const unreachableRedis = () => {
+    const down = () => Promise.reject(new Error('connect ECONNREFUSED'));
+    sinon.stub(redisProviders, 'getRedisProvider').returns({
+      isCluster: false,
+      keyNamespace: '',
+      getClient: () => ({ del: down, scan: down }),
+    } as never);
+  };
+
+  /** A job that failed at `live_bus` several times, and the worker over the wired live_bus step. */
+  const stuckSessionJob = async (deps: Awaited<ReturnType<typeof wired>>) => {
+    let now = NOW;
+    const jobs = new InMemoryErasureJobStore(() => now);
+    await jobs.enqueue({ orgId: 'org-1', sessionId: 'ses-1', reason: 'user_delete', by: 'p_owner' });
+    let job = (await jobs.claimDue('before', 60_000))!;
+    for (const next of ERASURE_STEPS.slice(1, ERASURE_STEPS.indexOf('live_bus') + 1)) {
+      await jobs.advance(job, {}, next, 60_000);
+      job = (await jobs.find('org-1', 'ses-1'))!;
+    }
+    for (let failure = 1; failure <= FAILURES; failure += 1) {
+      await jobs.reschedule(job, now + erasureBackoffMs(failure), { errorType: 'Error' });
+      now += erasureBackoffMs(failure);
+      if (failure < FAILURES) job = (await jobs.claimDue('before', 60_000))!;
+    }
+    const ran: string[] = [];
+    const liveBusStep = createErasureSteps({
+      liveBus: deps.erasure!.liveBus,
+      runs: { runsOf: () => Promise.resolve([{ runId: 'run-1', status: 'completed', revision: 1, harnessMajor: 2 }]) },
+    } as never).find((eraser) => eraser.step === 'live_bus')!;
+    const worker = new SessionErasureWorker({
+      jobs,
+      runner: new SessionErasureRunner({
+        jobs,
+        erasers: ERASURE_STEPS.map((step) => ({
+          step,
+          erase: (current, context) => {
+            ran.push(step);
+            return step === 'live_bus'
+              ? liveBusStep.erase(current, context as never)
+              : Promise.resolve({ kind: 'done' as const });
+          },
+        })),
+        conversations: { state: () => Promise.resolve('deleted' as const) },
+      }),
+      lease: { tryAcquire: () => Promise.resolve(true), release: () => Promise.resolve() },
+      holderId: 'after',
+    });
+    return { jobs, worker, ran, find: () => jobs.find('org-1', 'ses-1'), now: () => now };
+  };
+
+  /** An org's erasure job stopped at its Redis step, and the runner over the wired org Redis eraser. */
+  const stuckOrgJob = (deps: Awaited<ReturnType<typeof wired>>) => {
+    let stored: PrincipalErasureJob | null = {
+      kind: 'org',
+      orgId: 'org-1',
+      userId: null,
+      by: 'p_admin',
+      step: 'redis',
+      requestedAt: NOW,
+      auditRetentionDays: 0,
+      auditRemoveAfter: null,
+      cursor: null,
+      transfers: [],
+      journaled: 0,
+      counts: {},
+      extension: null,
+      failures: FAILURES,
+      nextAttemptAt: NOW,
+      lastErrorType: 'Error',
+    };
+    const org = { destroyDataKeys: sinon.stub().resolves(1), eraseAudit: sinon.stub().resolves(1) };
+    const runner = new PrincipalErasureRunner({
+      jobs: {
+        due: () => Promise.resolve(stored === null ? [] : [stored]),
+        writeProgress: (next: PrincipalErasureJob) => {
+          stored = next;
+          return Promise.resolve(true);
+        },
+        remove: () => {
+          stored = null;
+          return Promise.resolve();
+        },
+      } as never,
+      orgSteps: new ImmediateOrgErasureSteps({ org, redis: deps.erasure!.orgRedis ?? null } as never),
+      recorder: null,
+      unsent: null,
+      transaction: (work) => work(undefined),
+    });
+    return { runner, org, stored: () => stored };
+  };
+
+  for (const mode of ['postgres', 'inprocess']) {
+    describe(`REDIS_MODE=${mode}`, () => {
+      beforeEach(() => {
+        env.REDIS_MODE = mode;
+      });
+
+      it('hands erasure no Redis eraser, and leaves the live streams as they were', async () => {
+        const deps = await wired();
+        expect(deps.erasure!.liveBus).to.equal(null);
+        expect(deps.erasure!.orgRedis).to.equal(undefined);
+        expect(deps.liveBus).to.not.equal(null);
+        expect(deps.wakeup).to.not.equal(null);
+      });
+
+      it('a chat erasure that already failed several times at live_bus completes at its next attempt', async () => {
+        const job = await stuckSessionJob(await wired());
+        expect(await job.find()).to.include({ step: 'live_bus', status: 'pending', failures: FAILURES });
+        expect(await job.worker.tick()).to.equal(1);
+        expect(await job.find()).to.include({ step: null, status: 'completed', failures: 0 });
+        expect(job.ran).to.deep.equal(ERASURE_STEPS.slice(ERASURE_STEPS.indexOf('live_bus')));
+      });
+
+      it('an organization erasure stopped at its Redis step runs to the end', async () => {
+        const job = stuckOrgJob(await wired());
+        expect(await job.runner.tick(NOW)).to.equal(
+          ORG_ERASURE_STEPS.length - ORG_ERASURE_STEPS.indexOf('redis'),
+        );
+        expect(job.stored()).to.equal(null);
+        expect(job.org.destroyDataKeys.calledOnceWith('org-1')).to.equal(true);
+        expect(job.org.eraseAudit.calledOnceWith('org-1')).to.equal(true);
+      });
+    });
+  }
+
+  it('a configured Redis that cannot be reached keeps the chat erasure at live_bus, to be retried', async () => {
+    unreachableRedis();
+    const job = await stuckSessionJob(await wired());
+    expect(await job.worker.tick()).to.equal(1);
+    expect(await job.find()).to.include({
+      step: 'live_bus',
+      status: 'pending',
+      failures: FAILURES + 1,
+      nextAttemptAt: job.now() + ERASURE_BACKOFF_MAX_MS,
+    });
+    expect(job.ran).to.deep.equal(['live_bus']);
+  });
+
+  it('a configured Redis that cannot be reached keeps the organization erasure at its Redis step, to be retried', async () => {
+    unreachableRedis();
+    const job = stuckOrgJob(await wired());
+    expect(await job.runner.tick(NOW)).to.equal(0);
+    expect(job.stored()).to.include({ step: 'redis', failures: FAILURES + 1 });
+    expect(job.org.destroyDataKeys.called).to.equal(false);
   });
 });

@@ -134,7 +134,7 @@ def test_a_query_reads_aliases_as_stored_and_pushes_the_record_type_down() -> No
     assert query.where[1].in_ == ["not_started", "in_progress"]
     assert query.aggregate.field == "points" and query.group_by.field == "release"
     assert query.describe == ["state_category"] and query.sort == "target_date desc"
-    assert pushdown(query) == {"record_types": ["TICKET", "TICKET"], "state_categories": [["not_started", "in_progress"]],
+    assert pushdown(query) == {"record_types": ["TICKET"], "state_categories": [["not_started", "in_progress"]],
                                "lists": [{"property": "iterations", "values": ["S1"]}]}
 
 

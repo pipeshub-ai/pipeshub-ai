@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.models.source_dates import DATED_ONLY_TIME_RANGE_KEY, upload_times_undated
 from app.services.graph_db.record_choice import keep_smallest
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     import logging
@@ -201,6 +202,11 @@ async def rows_within(
 READ_BUDGET_FACTOR = 2
 
 
+class ReadBudgetExceeded(Exception):
+    """A bounded read had more records left to decide than its budget allows: the caller answers incomplete (``record_filter_readable``
+    answers ``([], False)``), never a partial list read as complete."""
+
+
 async def bounded_vrids(
     walks: list[Callable[[], Awaitable[list[DatedRow]]]],
     time_range: Mapping[str, Any] | None,
@@ -249,6 +255,6 @@ async def read_within(
     except Exception as exc:
         if raise_on_error:
             raise
-        logger.error("Shared dated permission read %s failed: %s", key, exc)
+        logger.error("Shared dated permission read %s failed: %s", key, error_text(exc))
         return {}
     return virtual_ids_in_range(rows, time_range)

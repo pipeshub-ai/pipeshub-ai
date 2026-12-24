@@ -6,7 +6,7 @@ as READS: a method added to the interface fails ``test_attr_rev_writer_classific
   ``records`` and on a type collection (``tickets``): both bump the record (``test_claim_writes_real_backends.py``).
 - ``RECORD_WRITERS``: write a record by purpose. Run on a real store on a record, which is bumped.
 - ``STORE_BUMPED``: may write a record's properties, with no recipe here. ArangoDB's computed values and PostgreSQL's
-  trigger (graph_0042) bump every write of a record in the store; Neo4j has no such hook, so
+  trigger (graph_0045) bump every write of a record in the store; Neo4j has no such hook, so
   ``test_every_neo4j_record_write_bumps_it`` checks each of its statements that writes a Record.
 - ``NOT_A_NODE_PROPERTY_WRITE``: take a ``collection`` but write no node properties (edges, deletes) or no record or type
   row (sync points, taxonomy, apps).
@@ -47,7 +47,9 @@ NOT_A_NODE_PROPERTY_WRITE = frozenset("""
     delete_edges_to_groups delete_edges_touching_nodes delete_node_if_match delete_nodes delete_nodes_and_edges delete_nodes_if
     delete_orphan_nodes delete_record_entity_relations ensure_app_membership ensure_taxonomy_hierarchy_edge
     migrate_legacy_relation_edge move_taxonomy_edges remove_nodes_by_field remove_sync_point replace_edges_to
-    replace_record_entity_relations update_edge update_sync_point_if upsert_authenticated_as upsert_sync_point
+    replace_record_entity_relations replace_records_entity_relations update_edge update_sync_point_if upsert_authenticated_as
+    upsert_sync_point
+    create_sync_point_if_absent
 """.split())
 
 NO_RECORD_WRITE = frozenset("""
@@ -70,7 +72,7 @@ NO_RECORD_WRITE = frozenset("""
     page_entity_index_source permission_hierarchy_view permission_stamp_graph purge_deletion_log purge_trash_kept_record_groups
     reap_stale_external_app_relations relink_classified_departments remove_authenticated_as remove_dangling_team_edges
     remove_grants_on_records_owned_by remove_kb_permission remove_listed_authenticator_links
-    remove_unlinked_user_access_to_connector remove_user_access_to_connector remove_user_access_to_record
+    remove_user_access_to_connector remove_user_access_to_record
     replace_named_entity_values replace_record_permissions restore_external_memberships rollback_transaction
     set_directory_link split_link_edges stage_state_compare_and_set stage_state_create stage_state_get
     stage_states_delete_for_virtual_records stage_states_delete_unheld_revisions stage_states_for_revision stage_states_stale

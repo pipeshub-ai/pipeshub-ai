@@ -67,6 +67,7 @@ export async function enforceDataEdition(
       return null;
     }
     if (
+      // secret-writes: not a configuration key (the edition stamp, plain text by the key registry, never a secret)
       await store.compareAndSet<string>(DATA_EDITION_KEY, null, DATA_EDITION)
     ) {
       logger.info('data_edition.stamped', { edition: DATA_EDITION });

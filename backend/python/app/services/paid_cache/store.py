@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 import aiohttp
 from yarl import URL
 
+from app import platform_events
 from app.config.constants.http_status_code import HttpStatusCode
 from app.config.constants.service import Routes
 from app.modules.artifacts.models import SignedFileUrl
@@ -31,7 +32,6 @@ from app.modules.transformers.blob_storage import (
     get_shared_session,
 )
 from app.services.paid_cache import call_failures
-from app.telemetry.backend import METRICS_BACKEND
 
 if TYPE_CHECKING:
     from app.modules.transformers.blob_storage import BlobStorage
@@ -61,25 +61,6 @@ PURGE_BATCH_TIMEOUT_S = 60.0
 #: missing, up to the cap. Short on purpose: the route arrives with a storage upgrade, and the per-id loop is only slower.
 BATCH_REPROBE_BASE_S = 30.0
 BATCH_REPROBE_MAX_S = 300.0
-
-#: Calls to the storage service that failed with the optional cache's failure kept from the indexing brake (a wrong
-#: endpoint or a blocked network path shows here and nowhere else).
-CACHE_CALLS_FAILED = METRICS_BACKEND.counter(
-    "pipeshub_paid_cache_storage_calls_failed_total",
-    "Paid-result storage calls that failed after their retries (not reported to the indexing brake), by reason: connect, "
-    "timeout, or disconnect (the connection dropped or the body broke off or arrived malformed)",
-    ["reason"],
-)
-PURGE_REQUESTS = METRICS_BACKEND.counter(
-    "pipeshub_paid_purge_storage_requests_total",
-    "Storage-service requests made to purge paid-result folders, by route (batch carries up to 100 records, record one)",
-    ["route"],
-)
-PURGE_RECORDS = METRICS_BACKEND.counter(
-    "pipeshub_paid_purge_records_total",
-    "Paid-result folders purged, by the route that purged them and the outcome",
-    ["route", "outcome"],
-)
 
 
 class PaidResultStoreError(Exception):
@@ -230,7 +211,7 @@ class NodePaidResultStore:
 
     async def _retry(self, what: str, attempt: Callable[[], Awaitable[Any]], *, idempotent: bool = True) -> Any:  # noqa: ANN401
         """Every storage request of this client goes through here. The cache is optional: a transport failure that
-        outlasts the retries is counted (``call_failures``, ``CACHE_CALLS_FAILED``) and raised, but is not reported to the
+        outlasts the retries is counted (``call_failures``, ``paid_result.storage_call.failed``) and raised, but is not reported to the
         indexing brake as storage being down."""
         try:
             return await self._blob_storage._with_storage_retry(what, attempt, idempotent=idempotent, report_downstream=False)
@@ -238,7 +219,7 @@ class NodePaidResultStore:
             reason = call_failures.reason_for(error)
             if reason is not None:
                 call_failures.record(error)
-                CACHE_CALLS_FAILED.inc(reason)
+                platform_events.emit("paid_result.storage_call.failed", reason=reason)
             raise
 
     async def _reach(self, url: str) -> str:
@@ -434,13 +415,13 @@ class NodePaidResultStore:
                         )
                 except Exception as exc:
                     outcomes.update(dict.fromkeys(chunk, exc))
-                    PURGE_RECORDS.inc("batch", "failed", value=float(len(chunk)))
+                    platform_events.emit("paid_result.purge.completed", route="batch", outcome="failed", count=float(len(chunk)))
                     continue
             outcomes.update(await self._purge_one_by_one(org_id, chunk))
         return outcomes
 
     async def _purge_chunk(self, org_id: str, chunk: list[str]) -> dict[str, BaseException | None]:
-        PURGE_REQUESTS.inc("batch")          # counted when sent: a probe the storage service answers 404 is a request too
+        platform_events.emit("paid_result.purge.requested", route="batch")          # counted when sent: a probe the storage service answers 404 is a request too
         # The deadline is for the whole call, retries included (the per-request timeout alone is reset by each retry).
         body = await asyncio.wait_for(
             self._call(
@@ -461,8 +442,8 @@ class NodePaidResultStore:
             # An id the reply leaves out, or does not confirm, is not purged: it is a failure to repeat.
             outcomes[rid] = None if answered.get(rid) else PaidResultStoreError("batch purge did not confirm the record")
         done = sum(1 for e in outcomes.values() if e is None)
-        PURGE_RECORDS.inc("batch", "purged", value=float(done))
-        PURGE_RECORDS.inc("batch", "failed", value=float(len(chunk) - done))
+        platform_events.emit("paid_result.purge.completed", route="batch", outcome="purged", count=float(done))
+        platform_events.emit("paid_result.purge.completed", route="batch", outcome="failed", count=float(len(chunk) - done))
         return outcomes
 
     async def _purge_one_by_one(self, org_id: str, chunk: list[str]) -> dict[str, BaseException | None]:
@@ -471,14 +452,14 @@ class NodePaidResultStore:
 
         async def one(rid: str) -> None:
             async with gate:
-                PURGE_REQUESTS.inc("record")
+                platform_events.emit("paid_result.purge.requested", route="record")
                 try:
                     await self.purge_record(org_id, rid)
                     outcomes[rid] = None
-                    PURGE_RECORDS.inc("record", "purged")
+                    platform_events.emit("paid_result.purge.completed", route="record", outcome="purged")
                 except Exception as exc:
                     outcomes[rid] = exc
-                    PURGE_RECORDS.inc("record", "failed")
+                    platform_events.emit("paid_result.purge.completed", route="record", outcome="failed")
 
         await asyncio.gather(*(one(rid) for rid in chunk))
         return outcomes

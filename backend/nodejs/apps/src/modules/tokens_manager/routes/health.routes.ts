@@ -7,8 +7,11 @@ import { MongoService } from '../../../libs/services/mongo.service';
 import { defaultRedisMode } from '../../../libs/services/redis/connectionProviderFactory';
 import { ICacheService } from '../../../libs/services/cache/cacheService.interface';
 import { TokenEventProducer } from '../services/token-event.producer';
-import { Logger }  from '../../../libs/services/logger.service';
+import { Logger } from '../../../libs/services/logger.service';
 import { classifyError } from '../../../libs/utils/error-class';
+import { OutageLevel } from '../../../libs/utils/outage-level';
+import { detachedInterval } from '../../../libs/context/orgContext';
+import { probeServiceHealth } from './health-ready.route';
 import { safeCause } from '../../../libs/errors/backend-error';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
 import axios from 'axios';
@@ -31,6 +34,22 @@ import {
 } from '../../storage/utils/replicas';
 import { isUserOrgAdmin } from '../../user_management/services/user-admin.service';
 import { updateChecker } from '../../../libs/utils/update-check.utils';
+import {
+  oneClickUpgrade,
+  requestUpgrade,
+} from '../../../libs/utils/update-helper.utils';
+import {
+  BadRequestError,
+  ConflictError,
+} from '../../../libs/errors/http.errors';
+import { ValidationMiddleware } from '../../../libs/middlewares/validation.middleware';
+import { requireSessionAuth } from '../../../libs/middlewares/require-session-auth.middleware';
+import { z } from 'zod';
+
+// "Upgrade now" names a release, nothing else; the handler then checks it is the one on offer.
+const upgradeRequestSchema = z.object({
+  body: z.object({ version: z.string().regex(/^\d+\.\d+\.\d+$/) }).strict(),
+});
 import {
   hardenedProfile,
   SecurityProfile,
@@ -71,7 +90,7 @@ const MIN_CONNECTOR_PROBE_MS = 250;
 const SERVICE_HEALTH_TIMEOUT_MS = 8000;
 
 // The memory report reads every vector collection's configuration and Qdrant's
-// telemetry, which took about 12s on a loaded instance. Not a probe target.
+// own usage report, which took about 12s on a loaded instance. Not a probe target.
 const VECTOR_MEMORY_TIMEOUT_MS = 20000;
 
 // The graph and vector stores are probed through the connector service. When
@@ -97,8 +116,87 @@ const probeFailure = (error: unknown): Record<string, unknown> =>
       };
 
 const logger = Logger.getInstance({
-  service: 'HealthStatus'
+  service: 'HealthStatus',
 });
+
+// The services the container's own health check requires. One down this long (as long as the container's start period,
+// so a normal start never alerts) is one ERROR: its own outage lines are warnings, so nothing else would page.
+const ALERTING_SERVICES = new Set([
+  'query',
+  'connector',
+  'indexing',
+  'docling',
+]);
+const SERVICE_DOWN_ALERT_MS = 5 * 60_000;
+
+/** One ERROR per outage of an alerting service, once it has stayed down `SERVICE_DOWN_ALERT_MS`. */
+const downAlerter = () => {
+  const outages = new Map<string, OutageLevel>();
+  return (services: Record<string, string>): void => {
+    for (const [service, state] of Object.entries(services)) {
+      if (!ALERTING_SERVICES.has(service)) continue;
+      let outage = outages.get(service);
+      if (!outage) {
+        outage = new OutageLevel(SERVICE_DOWN_ALERT_MS, { seesRecovery: true });
+        outages.set(service, outage);
+      }
+      if (state === 'healthy') outage.recovered();
+      else if (outage.failed() === 'error') {
+        logger.error('health.service.down', {
+          service,
+          state,
+          down_s: Math.round(outage.downMs() / 1000),
+        });
+      }
+    }
+  };
+};
+
+// How often the Node process asks the alerting services for their health itself: no probe is relied on to call a route
+// (Helm probes other paths, and the dashboard asks only while a tab is open).
+export const SERVICE_WATCH_INTERVAL_MS = 30_000;
+
+/** Probes query, connector, indexing and docling every `intervalMs`, and writes one ERROR per outage that lasts
+ * `SERVICE_DOWN_ALERT_MS`. The timer does not keep the process alive; stop it with `clearInterval`. */
+export function watchServiceOutages(
+  appConfig: AppConfig,
+  intervalMs = SERVICE_WATCH_INTERVAL_MS,
+): NodeJS.Timeout {
+  const note = downAlerter();
+  const doclingBackend = process.env.DOCLING_BACKEND;
+  const urls: Record<string, string> = {
+    query: `${appConfig.aiBackend}/health`,
+    connector: `${appConfig.connectorBackend}/health`,
+    indexing: `${appConfig.indexingBackend}/health`,
+    docling: `${doclingBackend !== undefined && doclingBackend !== '' ? doclingBackend : 'http://localhost:8081'}/health`,
+  };
+  let running = false;
+  return detachedInterval(
+    () => {
+      if (running) return; // a probe slower than the interval: never two at once
+      running = true;
+      void Promise.all(
+        Object.entries(urls).map(async ([service, url]) => {
+          // Readiness's probe: no proxy, no redirect, no retry, and serving includes a connector service answering 200
+          // `degraded` while it syncs.
+          const serving = await probeServiceHealth(
+            url,
+            SERVICE_HEALTH_TIMEOUT_MS,
+          );
+          return [service, serving ? 'healthy' : 'unhealthy'] as const;
+        }),
+      )
+        .then((states) => {
+          note(Object.fromEntries(states));
+        })
+        .finally(() => {
+          running = false;
+        });
+    },
+    intervalMs,
+    { name: 'service-outage-watch' },
+  );
+}
 
 type CheckState = 'healthy' | 'unhealthy' | 'unknown';
 
@@ -313,18 +411,21 @@ const wantsDetail = (res: Response): boolean => {
 
 export function createHealthRouter(
   container: Container,
-  configurationManagerContainer: Container
+  configurationManagerContainer: Container,
 ): Router {
   const router = Router();
   const redis = container.get<ICacheService>(TYPES.RedisService);
-  const tokenEventProducer = container.get<TokenEventProducer>(TYPES.TokenEventProducer);
+  const tokenEventProducer = container.get<TokenEventProducer>(
+    TYPES.TokenEventProducer,
+  );
   // Not bound when the document store is PostgreSQL.
   const mongooseService = container.isBound(TYPES.MongoService)
     ? container.get<MongoService>(TYPES.MongoService)
     : null;
-  const keyValueStoreService = configurationManagerContainer.get<KeyValueStoreService>(
-    TYPES.KeyValueStoreService,
-  );
+  const keyValueStoreService =
+    configurationManagerContainer.get<KeyValueStoreService>(
+      TYPES.KeyValueStoreService,
+    );
 
   const appConfig = container.get<AppConfig>('AppConfig');
   const authMiddleware = container.get<AuthMiddleware>('AuthMiddleware');
@@ -346,7 +447,8 @@ export function createHealthRouter(
       if (fresh && Object.keys(fresh).length > 0) {
         return {
           dataStoreType: fresh.dataStoreType || undefined,
-          messageBrokerType: fresh.messageBrokerType || appConfig.deployment.messageBrokerType,
+          messageBrokerType:
+            fresh.messageBrokerType || appConfig.deployment.messageBrokerType,
           kvStoreType: fresh.kvStoreType || appConfig.deployment.kvStoreType,
           vectorDbType: fresh.vectorDbType || undefined,
           readFailed,
@@ -379,7 +481,62 @@ export function createHealthRouter(
     async (_req, res, next) => {
       try {
         res.set('Cache-Control', 'no-store');
-        res.status(200).json(await updateChecker.status(build.version));
+        const status = await updateChecker.status(build.version);
+        const oneClick = status.enabled
+          ? await oneClickUpgrade()
+          : { available: false, requested: false, report: null };
+        res.status(200).json({ ...status, oneClick });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  // "Upgrade now": leaves the release for the host helper (scripts/pipeshub-updater.sh), which checks it again and
+  // runs ./install.sh --upgrade. Only the release the notice offers is accepted.
+  router.post(
+    '/updates/upgrade',
+    authMiddleware.authenticate.bind(authMiddleware),
+    // It runs install.sh on the host: a signed-in admin only, never a token.
+    requireSessionAuth,
+    requireScopes(OAuthScopeNames.CONFIG_WRITE),
+    platformAdminCheck,
+    ValidationMiddleware.validate(upgradeRequestSchema),
+    async (req, res, next) => {
+      try {
+        const body: unknown = req.body;
+        const version =
+          body !== null &&
+          typeof body === 'object' &&
+          'version' in body &&
+          typeof body.version === 'string'
+            ? body.version
+            : '';
+        const status = await updateChecker.status(build.version);
+        if (!status.updateAvailable || status.latest?.version !== version) {
+          throw new BadRequestError(
+            'Only the release the update notice offers can be installed.',
+          );
+        }
+        const oneClick = await oneClickUpgrade();
+        if (!oneClick.available) {
+          throw new ConflictError(
+            'One-click upgrades are not set up on this install. Run the upgrade command instead.',
+          );
+        }
+        if (oneClick.requested || oneClick.report?.state === 'running') {
+          throw new ConflictError('An upgrade is already under way.');
+        }
+        // Another admin's request landed between the check above and this exclusive create.
+        try {
+          await requestUpgrade(version);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+            throw new ConflictError('An upgrade is already under way.');
+          }
+          throw error;
+        }
+        res.status(202).json({ requested: version });
       } catch (error) {
         next(error);
       }
@@ -409,14 +566,20 @@ export function createHealthRouter(
           : deployment.messageBrokerType === 'postgres'
             ? 'PostgreSQL queue'
             : 'Kafka';
-      const graphDbName = deployment.dataStoreType === 'arangodb' ? 'ArangoDB' : deployment.dataStoreType === 'postgres' ? 'PostgreSQL' : 'Neo4j';
+      const graphDbName =
+        deployment.dataStoreType === 'arangodb'
+          ? 'ArangoDB'
+          : deployment.dataStoreType === 'postgres'
+            ? 'PostgreSQL'
+            : 'Neo4j';
       const vectorDbNames: Record<string, string> = {
         qdrant: 'Qdrant',
         opensearch: 'OpenSearch',
         redis: 'Redis',
         pgvector: 'pgvector',
       };
-      const vectorDbName = vectorDbNames[deployment.vectorDbType || ''] || 'VectorDB';
+      const vectorDbName =
+        vectorDbNames[deployment.vectorDbType || ''] || 'VectorDB';
 
       // One value for the row name and the published mode the page draws its logo from.
       const redisMode = defaultRedisMode().toLowerCase();
@@ -694,13 +857,19 @@ export function createHealthRouter(
       const aiHealthUrl = `${appConfig.aiBackend}/health`;
       const connectorHealthUrl = `${appConfig.connectorBackend}/health`;
       const indexingHealthUrl = `${appConfig.indexingBackend}/health`;
-      const doclingBackend = process.env.DOCLING_BACKEND || 'http://localhost:8081';
+      const doclingBackend =
+        process.env.DOCLING_BACKEND || 'http://localhost:8081';
       const doclingHealthUrl = `${doclingBackend}/health`;
-      const embeddingBackend = (process.env.EMBEDDING_SERVER_URL || 'http://localhost:8002').replace(/\/v1\/?$/, '');
+      const embeddingBackend = (
+        process.env.EMBEDDING_SERVER_URL || 'http://localhost:8002'
+      ).replace(/\/v1\/?$/, '');
       const embeddingHealthUrl = `${embeddingBackend}/health`;
-      const parsingServicesEnabled = (process.env.USE_PARSING_SERVICE || '').toLowerCase() === 'true';
-      const parsingBackend = process.env.PARSING_SERVICE_URL || 'http://localhost:8092';
-      const extractionBackend = process.env.EXTRACTION_SERVICE_URL || 'http://localhost:8093';
+      const parsingServicesEnabled =
+        (process.env.USE_PARSING_SERVICE || '').toLowerCase() === 'true';
+      const parsingBackend =
+        process.env.PARSING_SERVICE_URL || 'http://localhost:8092';
+      const extractionBackend =
+        process.env.EXTRACTION_SERVICE_URL || 'http://localhost:8093';
 
       const probe = { timeout: SERVICE_HEALTH_TIMEOUT_MS };
       const baseSettled = Promise.allSettled([
@@ -717,7 +886,8 @@ export function createHealthRouter(
           ])
         : null;
 
-      const [aiResp, connectorResp, indexingResp, doclingResp, embeddingResp] = await baseSettled;
+      const [aiResp, connectorResp, indexingResp, doclingResp, embeddingResp] =
+        await baseSettled;
 
       const isServiceHealthy = (res: PromiseSettledResult<any>) =>
         res.status === 'fulfilled' &&
@@ -754,8 +924,12 @@ export function createHealthRouter(
       };
       if (parsingSettled) {
         const [parsingResp, extractionResp] = await parsingSettled;
-        services.parsing = isServiceHealthy(parsingResp) ? 'healthy' : 'unhealthy';
-        services.extraction = isServiceHealthy(extractionResp) ? 'healthy' : 'unhealthy';
+        services.parsing = isServiceHealthy(parsingResp)
+          ? 'healthy'
+          : 'unhealthy';
+        services.extraction = isServiceHealthy(extractionResp)
+          ? 'healthy'
+          : 'unhealthy';
       }
 
       const details: Record<string, string> = {};

@@ -110,6 +110,7 @@ IMPLEMENTATION_FILES: Final = frozenset({
     "utils/custom_embeddings.py",
     "utils/embedding_server_client.py",
     "utils/embedding_response_adapter.py",
+    "utils/model_call_events.py",
     "services/llm_gateway/embed_rate.py",
     "services/vector_db/sparse_embeddings.py",
 })

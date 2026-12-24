@@ -14,6 +14,7 @@ import time
 import uuid
 from typing import TYPE_CHECKING
 
+from app import platform_events
 from app.core.org_context import bind, spawn_detached
 from app.services.graph_db.postgres import connector_stats
 from app.services.graph_db.postgres.kg import (
@@ -28,7 +29,6 @@ from app.services.graph_db.postgres.kg import (
 )
 from app.services.graph_db.postgres.kg.drainer import PAGE, _ctx, drain_or_retry, lag
 from app.services.pg_runtime import PgListener
-from app.telemetry.backend import METRICS_BACKEND
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -41,7 +41,6 @@ CHANNELS = ("pipeshub_kg_changes", "pipeshub_kg_restamp")
 RECHECK_S = 0.3
 STOP_TIMEOUT_S = 10.0                              # how long stop() lets the pass in flight end before it cancels it
 MAX_DOUBLINGS = 8                                  # RECHECK_S * 2**8 is past any sensible poll interval
-LOOP_FAILED = METRICS_BACKEND.counter("pipeshub_kg_worker_loop_failed_total", "Iterations of the projection worker's loop that raised and were continued", ["where"])
 
 
 class KgWorker:
@@ -165,7 +164,7 @@ class KgWorker:
             try:
                 stuck = await self._once(stuck)
             except Exception:
-                LOOP_FAILED.inc("worker")
+                platform_events.emit("knowledge_graph.worker.iteration_failed", stage="worker")
                 logger.exception("kg worker iteration failed; continuing")
                 with contextlib.suppress(asyncio.TimeoutError):
                     await asyncio.wait_for(self._stop.wait(), self._poll)
@@ -178,7 +177,7 @@ class KgWorker:
                 for org in await self._orgs():
                     await net.verify_due(self._db, org, self._verify_states, self._stop)
             except Exception:
-                LOOP_FAILED.inc("verify")
+                platform_events.emit("knowledge_graph.worker.iteration_failed", stage="verify")
                 logger.exception("kg verify iteration failed; continuing")
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(self._stop.wait(), net.verify_rest(time.monotonic() - t0))
@@ -190,7 +189,7 @@ class KgWorker:
             try:
                 orgs = await self._orgs()
             except Exception:
-                LOOP_FAILED.inc("depth")
+                platform_events.emit("knowledge_graph.worker.iteration_failed", stage="depth")
                 logger.exception("kg depth iteration failed; continuing")
                 orgs = []
             for org in orgs:
@@ -199,7 +198,7 @@ class KgWorker:
                 try:                                       # as in run_once: one org's failure holds up no other org
                     made += await depth.run_due(self._db, org, self._depth_state, self._stop)
                 except Exception:
-                    LOOP_FAILED.inc("depth")
+                    platform_events.emit("knowledge_graph.worker.iteration_failed", stage="depth")
                     logger.exception("kg depth recompute failed for an org; retrying")
             if not made:
                 await self._pause(self._poll)
@@ -212,7 +211,7 @@ class KgWorker:
             try:
                 orgs = await self._orgs()
             except Exception:
-                LOOP_FAILED.inc("bootstrap")
+                platform_events.emit("knowledge_graph.worker.iteration_failed", stage="bootstrap")
                 logger.exception("kg bootstrap iteration failed; continuing")
                 orgs = []
             for org in orgs:
@@ -221,7 +220,7 @@ class KgWorker:
                 try:                                       # as in run_once: one org's failure holds up no other org
                     made += await bootstrap.bring_to_enforce(self._db, org, self._due, self._stop, self._turns)
                 except Exception:
-                    LOOP_FAILED.inc("bootstrap")
+                    platform_events.emit("knowledge_graph.worker.iteration_failed", stage="bootstrap")
                     logger.exception("kg bootstrap failed for an org; retrying")
             if not made:
                 await self._pause(self._poll)

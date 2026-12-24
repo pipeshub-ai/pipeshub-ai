@@ -29,6 +29,7 @@ import asyncio
 import contextlib
 import copy
 import logging
+import re
 import uuid
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -543,7 +544,9 @@ def _holds(g: Graph, name: str, pushed: Pushdown, within: list[dict[str, list[st
         return False
     for entry in pushed.get("lists", []):
         stored = ticket.get(entry["property"])
-        if stored is not None and not any(v.upper() in entry["values"] for v in stored):
+        # Trimmed and upper case; a value outside printable ASCII is one the store cannot judge, so it passes.
+        if stored is not None and not any(not re.fullmatch(r"[ -~]*", v) or v.strip(" ").upper() in entry["values"]
+                                          for v in stored):
             return False
     if not all(_entity_holds(g, name, e) or (waiting and e["type"] in CLASSIFIED_ENTITY_TYPES)
                for e in pushed.get("entities", [])):

@@ -1,9 +1,12 @@
 import { describe, it, expect } from 'vitest';
+import { processMarkdownContent } from '../process-markdown-content';
 import { repairStreamingMarkdown, settledAnswerText, withoutUndefinedFootnotes } from '../repair-streaming-markdown';
 
 describe('repairStreamingMarkdown', () => {
-  it('converts escaped newlines to real newlines', () => {
-    expect(repairStreamingMarkdown('line one\\nline two')).toBe('line one\nline two');
+  it('keeps a backslash and an n as written: code, a Windows path, a formula', () => {
+    const content = 'Use `"\\n".join(lines)` for C:\\new\\notes.txt when \\(a \\ne 0\\).';
+    expect(repairStreamingMarkdown(content)).toBe(content);
+    expect(processMarkdownContent(content)).toBe(content);
   });
 
   it('returns empty/falsy content unchanged', () => {
@@ -48,11 +51,6 @@ describe('repairStreamingMarkdown', () => {
   it('leaves plain prose (no leading pipe) untouched', () => {
     const content = 'Just a partial sentence still bei';
     expect(repairStreamingMarkdown(content)).toBe(content);
-  });
-
-  it('handles escaped newlines feeding into a partial table row', () => {
-    const content = '| Col1 | Col2 |\\n| --- | --- |\\n| a | b';
-    expect(repairStreamingMarkdown(content)).toBe('| Col1 | Col2 |\n| --- | --- |');
   });
 
   it('does not touch a partial row while a fence is still open (fence repair takes precedence)', () => {
@@ -111,6 +109,19 @@ describe('settledAnswerText', () => {
     const tidiedPart = `Ships Tuesday [1]${url(1)}. `;
     const text = `${tidiedPart}QA signs [source](ref4) off`;
     expect(settledAnswerText(text, tidiedPart.length)).toBe(`${tidiedPart}QA signs off`);
+  });
+
+  it('leaves out "source" written in the answer\'s language, as the server does', () => {
+    expect(settledAnswerText('QA signs [fonte](ref4) off', 0)).toBe('QA signs off');
+    expect(settledAnswerText('QA signs [출처](ref4) off', 0)).toBe('QA signs off');
+    expect(settledAnswerText('QA signs [fonte 3](ref4) off', 0)).toBe('QA signs off');
+  });
+
+  it('rejects a long label that only starts like a citation word without stalling', () => {
+    const label = `fonte${' '.repeat(3000)}x`;
+    const started = performance.now();
+    expect(settledAnswerText(`QA signs [${label}](ref4) off`, 0)).toContain('fonte');
+    expect(performance.now() - started).toBeLessThan(1000);
   });
 
   it('keeps a descriptive label as the words the server leaves in the sentence, once', () => {

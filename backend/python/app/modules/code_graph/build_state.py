@@ -50,6 +50,9 @@ __all__ = [
 
 SYNC_POINT_SUFFIX = "code-edge-build"
 SYNC_POINT_TYPE = "codeEdgeBuild"
+# A full sync that finds nothing changed re-indexes nothing, so nobody would ask for the build again: the repo's edges
+# stay, and so does the state that says they are built.
+_KEPT = {"keepOnFullSync": True}
 # A request younger than this still has its message in flight (the publish
 # dedupe window in edge_build_trigger is the same length).
 REQUEST_IN_FLIGHT_MS = 60_000
@@ -400,7 +403,7 @@ class BuildStateStore:
         before = await self.read_or_empty(org_id, record_group_id)
         generation = before.generation
         if generation <= 0:
-            # No state, or none that counts: a full sync deletes a connector's sync points, this one with them, while the
+            # No state, or none that counts: the state can be gone (a full sync used to delete it) while the
             # repo's edges stay. The counter starts above what those edges already say, or every edge the earlier builds
             # wrote would outrank the next builds.
             generation = await self._highest_edge_generation(org_id, record_group_id)
@@ -408,6 +411,7 @@ class BuildStateStore:
             "edgeBuildStatus": BuildOutcome.BUILDING.value,
             "edgeBuildLeaseToken": lease_token,
             "edgeBuildGeneration": generation + 1,
+            **_KEPT,
         }
         key = sync_point_key_for(record_group_id)
         if before.generation <= 0 and before.lease_token is None and not await self._graph.get_sync_point(
@@ -568,7 +572,7 @@ class BuildStateStore:
         await self._graph.upsert_sync_point(
             sync_point_key=sync_point_key_for(record_group_id),
             sync_point_data={"orgId": org_id, "connectorId": connector_id,
-                             "syncDataPointType": SYNC_POINT_TYPE, **data},
+                             "syncDataPointType": SYNC_POINT_TYPE, **_KEPT, **data},
             collection=CollectionNames.SYNC_POINTS.value,
         )
 

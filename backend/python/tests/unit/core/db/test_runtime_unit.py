@@ -16,6 +16,7 @@ import yaml
 
 from app.core import org_context
 from app.core.db import (
+    CachedPlanInvalidated,
     CommitOutcomeUnknown,
     ConnectionLost,
     DbConfig,
@@ -67,6 +68,12 @@ def test_config_validates_and_derives_from_the_pooler() -> None:
     for pooler in ("pgbouncer_txn", "azure_pgbouncer", "pgbouncer_session"):
         assert DbConfig(service="query", dsn="x", pooler=pooler).statement_cache_size == 0
     assert DbConfig(service="query", dsn="x", pooler="none").statement_cache_size == 100  # only a direct connection
+
+
+def test_a_pooler_that_tracks_prepared_statements_keeps_the_cache_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    for value, size in (("1", 100), ("true", 100), ("0", 0), ("", 0)):
+        monkeypatch.setenv("PG_POOLER_PREPARED", value)
+        assert DbConfig(service="query", dsn="x").statement_cache_size == size
     assert DbConfig(service="whatever", dsn="x").timeout_class == "api"
     assert "x@h" not in repr(DbConfig(service="query", dsn="postgresql://x:secret@h/db"))
     for bad in ({"service": "Bad Name; drop"}, {"dsn": ""}, {"pooler": "pgpool"}):
@@ -198,6 +205,7 @@ def test_request_id_is_sanitised() -> None:
     [
         (_pg(asyncpg.SerializationError, "40001"), SerializationConflict),
         (_pg(asyncpg.DeadlockDetectedError, "40P01"), DeadlockDetected),
+        (_pg(asyncpg.InvalidCachedStatementError, "0A000"), CachedPlanInvalidated),
         (_pg(asyncpg.QueryCanceledError, "57014"), DbTimeout),
         (_pg(asyncpg.LockNotAvailableError, "55P03"), LockTimeout),
         (_pg(asyncpg.ConnectionDoesNotExistError, "08003"), ConnectionLost),
@@ -285,6 +293,42 @@ async def test_serialization_and_deadlock_retry_then_succeed(no_sleep) -> None:
     db = _FakeDb([SerializationConflict("a"), DeadlockDetected("b"), None])
     assert await db.run(_body) == "ok" and db.attempts == 3
     assert len(no_sleep) == 2 and 0.01 <= no_sleep[0] < 0.02 and 0.02 <= no_sleep[1] < 0.04  # jittered exponential, 10 ms base
+
+
+async def test_a_cached_statement_a_schema_change_outdated_is_retried_like_a_conflict(no_sleep) -> None:
+    db = _FakeDb([CachedPlanInvalidated("p"), CachedPlanInvalidated("p"), None])
+    assert await db.run(_body) == "ok" and db.attempts == 3
+    db = _FakeDb([CachedPlanInvalidated("p")] * 4 + [None])
+    with pytest.raises(CachedPlanInvalidated):
+        await db.run(_body)
+    assert db.attempts == 4
+
+
+@pytest.mark.parametrize("error", [CachedPlanInvalidated("p"), SerializationConflict("s")])
+async def test_a_unit_that_met_an_outdated_statement_drops_its_connection(error: Exception) -> None:
+    """Its server connection behind a pooler still holds the outdated statement: the client leaves inside the transaction, so the pooler closes it."""
+    class Con:
+        terminated = False
+
+        def is_closed(self) -> bool:
+            return False
+
+        def terminate(self) -> None:
+            self.terminated = True
+
+    class Txn:
+        rolled_back = False
+
+        async def rollback(self) -> None:
+            self.rolled_back = True
+
+    con, txn = Con(), Txn()
+    try:
+        raise error
+    except Exception:
+        await KernelDB._abort(KernelDB.__new__(KernelDB), con, txn, SimpleNamespace(discard=False))  # type: ignore[arg-type]
+    dropped = isinstance(error, CachedPlanInvalidated)
+    assert (con.terminated, txn.rolled_back) == (dropped, not dropped)
 
 
 async def test_retries_stop_after_three(no_sleep) -> None:
@@ -671,10 +715,10 @@ def test_metric_names_do_not_collide_with_the_other_telemetry_modules() -> None:
     import pkgutil
 
     import app.core.db.uow  # noqa: F401
-    import app.telemetry.modules as modules
+    import app.plugins.telemetry.modules as modules
 
     for m in pkgutil.iter_modules(modules.__path__):
-        importlib.import_module(f"app.telemetry.modules.{m.name}")
+        importlib.import_module(f"app.plugins.telemetry.modules.{m.name}")
 
 
 def test_statements_that_change_the_units_identity_are_refused_at_runtime() -> None:
@@ -1321,3 +1365,65 @@ async def test_an_allowed_write_runs_where_writes_are_refused_and_every_other_wr
     with pytest.raises(ValueError, match="not an allowed write"):
         with allowed_write("kg.records"):
             pytest.fail("an unnamed write is never allowed")
+
+
+# ---- db.pool.sampled: the pool's size, read when a connection is handed out -----------------------------------------
+
+async def test_the_pool_size_is_announced_when_a_connection_is_handed_out() -> None:
+    from unittest.mock import AsyncMock, MagicMock
+
+    from app.core.db.config import TIMEOUT_CLASSES
+    from tests.support.platform_event_capture import captured_events, facts
+
+    pool = MagicMock(acquire=AsyncMock(side_effect=lambda **_k: MagicMock()), release=AsyncMock())
+    pool.get_size.return_value, pool.get_idle_size.return_value, pool.get_max_size.return_value = 7, 2, 20
+
+    async def open_once() -> None:
+        try:
+            async with _db()._open(pool, role="r", org_id="", request_id="q", klass=next(iter(TIMEOUT_CLASSES)), write=False):
+                pass
+        except Exception:  # a mocked connection may not open a unit; the pool was read before it
+            pass
+
+    await open_once()
+    pool.get_size.assert_not_called()  # nobody listened: the pool is not asked
+
+    with captured_events("db.pool.sampled") as events:
+        await open_once()
+
+    assert facts(events, "db.pool.sampled") == [{"service": _db().cfg.service, "pool_size": 7, "pool_idle": 2, "pool_max": 20}]
+
+
+async def test_a_reserved_lane_read_takes_the_reserved_pool_and_no_other_read_does(monkeypatch: pytest.MonkeyPatch) -> None:
+    from contextlib import asynccontextmanager
+
+    from app.core.db.uow import reserved_lane
+    db = _db()
+    main, reserved = object(), object()
+    db._pool, db._reserved_pool, db._home_loop = main, reserved, asyncio.get_running_loop()  # type: ignore[assignment]
+    used: list[object] = []
+
+    @asynccontextmanager
+    async def fake_open(pool: object, **_kw: object):  # noqa: ANN202
+        used.append(pool)
+        yield None
+    monkeypatch.setattr(db, "_open", fake_open)
+    async with db.runtime_uow():
+        pass
+    with reserved_lane():
+        async with db.runtime_uow():
+            pass
+    async with db.runtime_uow():
+        pass
+    assert used == [main, reserved, main]
+
+
+@pytest.mark.parametrize(("dsn", "database", "want"), [
+    ("postgresql://u:p@bouncer:6432/pipeshub?sslmode=require", "pipeshub_signin", "postgresql://u:p@bouncer:6432/pipeshub_signin?sslmode=require"),
+    ("postgresql://u:p@bouncer:6432/pipeshub", "", ""),
+    ("host=bouncer dbname=pipeshub", "pipeshub_signin", ""),
+])
+def test_the_reserved_lane_reaches_the_named_database_as_the_same_login(monkeypatch: pytest.MonkeyPatch, dsn: str, database: str, want: str) -> None:
+    monkeypatch.setenv("PG_CORE_URL", dsn)
+    monkeypatch.setenv("PG_RESERVED_DATABASE", database)
+    assert DbConfig.from_env("query").reserved_dsn == want
