@@ -1018,7 +1018,7 @@ components:
         features:
           type: array
           items: { type: string }
-          description: What the license turns on. A key with no `features` list at all gets its plan's (`permissionSync` and `sso` for every plan today); a key that has the list, a special deal, gets exactly what it names, so an empty list turns nothing on.
+          description: What the license turns on. A key with no `features` list at all gets its plan's (`permissionSync`, `sso` and `liveUpdates` for every plan today); a key that has the list, a special deal, gets exactly what it names, so an empty list turns nothing on.
         url: { type: string, nullable: true }
         notForProduction:
           type: boolean
@@ -2689,7 +2689,7 @@ components:
               reasonCode:
                 type: string
                 enum: [code_execution_off, no_sandbox_broker, needs_engine_sandbox, broker_unreachable]
-                description: "Why, where the state alone does not say. code_execution_off (engine_sandbox): SANDBOX_MODE is blank or not a recognised mode, so code execution is off. no_sandbox_broker (engine_sandbox): SANDBOX_MODE runs code without the sandbox broker. needs_engine_sandbox (engine_runs, isolation, images): waits on engine_sandbox and carries no fix of its own. broker_unreachable (engine_sandbox, isolation, images; unknown): the sandbox broker could not be reached"
+                description: "Why, where the state alone does not say. code_execution_off (engine_sandbox): SANDBOX_MODE is blank or not a recognised mode, so code execution is off. no_sandbox_broker (engine_sandbox): SANDBOX_MODE runs code without the sandbox broker, or no address is set for one. needs_engine_sandbox (engine_runs, isolation, images): waits on engine_sandbox and carries no fix of its own. broker_unreachable (engine_sandbox, isolation, images; unknown): the sandbox broker could not be reached"
               engines:
                 type: array
                 maxItems: 32
@@ -6623,6 +6623,7 @@ components:
             tool (Pre-approved for allow, Deny for deny).
     McpToolRules:
       type: object
+      required: [tools]
       properties:
         tools:
           type: object
@@ -10630,6 +10631,33 @@ components:
           type: integer
           format: int64
           description: Source last modified timestamp (from connector)
+        sourceVersionTimestamp:
+          type: integer
+          format: int64
+          nullable: true
+          description: |
+            When the source system saved the content version this record holds: a
+            file version, a revision, a commit, or an object's content write, in
+            epoch milliseconds. Present only while it is known for the content the
+            record holds now; absent when the source keeps no such time or it has not
+            been read yet for this content.
+        statedDocumentDate:
+          type: string
+          format: date
+          nullable: true
+          description: |
+            Knowledge-base uploads only: a calendar day the uploader stated for the
+            document, as YYYY-MM-DD. Stored as the epoch milliseconds of 00:00 UTC of
+            that day and formatted here in UTC, so it is the same day in every time
+            zone. A statement, not a time the source recorded. Absent when no date was
+            stated.
+        statedDocumentDateVia:
+          type: string
+          nullable: true
+          enum: [user, app, null]
+          description: |
+            How statedDocumentDate was stated: `user` through a person's session or
+            personal access token, `app` through an app or service token.
         processingStartedAt:
           type: integer
           format: int64
@@ -10930,6 +10958,33 @@ components:
               description: |
                 With sourceTimestampOrigin `content`: what had set the upload's
                 values (`upload` or `file`).
+            sourceVersionTimestamp:
+              type: integer
+              format: int64
+              nullable: true
+              description: |
+                When the source system saved the content version this record holds: a
+                file version, a revision, a commit, or an object's content write, in
+                epoch milliseconds. Present only while it is known for the content the
+                record holds now; absent when the source keeps no such time or it has not
+                been read yet for this content.
+            statedDocumentDate:
+              type: string
+              format: date
+              nullable: true
+              description: |
+                Knowledge-base uploads only: a calendar day the uploader stated for the
+                document, as YYYY-MM-DD. Stored as the epoch milliseconds of 00:00 UTC of
+                that day and formatted here in UTC, so it is the same day in every time
+                zone. A statement, not a time the source recorded. Absent when no date was
+                stated.
+            statedDocumentDateVia:
+              type: string
+              nullable: true
+              enum: [user, app, null]
+              description: |
+                How statedDocumentDate was stated: `user` through a person's session or
+                personal access token, `app` through an app or service token.
             connectorId:
               type: string
             connectorName:
@@ -14607,8 +14662,10 @@ components:
         `query` starting with `/name`; text that names none of the caller's
         commands is sent as text. Errors (HTTP 400/404) carry `code`:
         `command_not_found`, `command_argument_missing`,
-        `command_argument_invalid` or `command_too_long`, and `names` for the
-        arguments at fault.
+        `command_argument_invalid`, `command_too_long` or
+        `command_not_approved` (the safety check held the skill back), and
+        `names` for the arguments at fault. HTTP 503 means the command can't
+        be expanded or its skill can't be checked right now; send it again.
       required:
         - name
       properties:
@@ -21733,6 +21790,13 @@ components:
           nullable: true
           allOf: [{ $ref: '#/components/schemas/AgentVersionSummary' }]
           description: The version this save published; null for a draft save or a failed publish
+        toolsConfirmed:
+          type: boolean
+          description: >-
+            Present when an org admin changed a service account agent's tools: whether that save also confirmed
+            them. `false`: the tools were saved but not confirmed. Any earlier confirmation stays, so the tools
+            that list people and that it covers still run; those it does not cover stay held until an admin
+            confirms the agent (`POST /toolsets/agents/{agentKey}/tool-confirmation`).
 
     AgentDeleteResponse:
       type: object
@@ -23599,6 +23663,16 @@ components:
             Set when only some people may open the connector: CREATOR its creator,
             ORG the members of its organization. A member is never listed a limited
             connector its limit refuses; an admin sees every one with this field.
+        recordsWhenOff:
+          type: string
+          enum: [keep, hide]
+          description: |
+            What the connector's records do while it is off. `keep`: they stay searchable, with the
+            access they had when it went off. `hide`: an admin turning it off hides them at once;
+            credentials the source rejected keep them searchable for 24 hours, then hide them until
+            someone signs in again; a connector turned off only to save its configuration keeps them
+            searchable. Nothing is deleted either way. A new connector starts with `hide`; one created
+            before this setting existed reads as `keep`.
         status:
           type: string
           description: Lifecycle status, for example SYNCING or DELETING
@@ -24126,6 +24200,14 @@ components:
           type: boolean
           description: When turning sync on, start from scratch
           default: false
+        forConfigSave:
+          type: boolean
+          default: false
+          description: |
+            Turning sync off only so a configuration change can be saved. This off's own marker hides nothing
+            for 30 minutes, whatever `recordsWhenOff` says; after that, a connector still off is treated as
+            turned off, and `recordsWhenOff` applies. It does not override another reason to hide: with `hide`,
+            a connector an admin turned off, or whose sign-in was rejected more than a day ago, stays hidden.
         deviceId:
           type: string
           minLength: 1
@@ -30317,6 +30399,17 @@ components:
                 type: string
               description:
                 type: string
+              tags:
+                type: array
+                description: The tool's tags; `people` (`resolve` or `enumerate`) says whether it finds or lists people.
+                items:
+                  type: object
+                  additionalProperties: false
+                  properties:
+                    key:
+                      type: string
+                    value:
+                      type: string
         isConfigured:
           type: boolean
         isAuthenticated:
@@ -33547,6 +33640,17 @@ components:
                             type: string
                           description:
                             type: string
+                          tags:
+                            type: array
+                            description: The tool's tags; `people` (`resolve` or `enumerate`) says whether it finds or lists people.
+                            items:
+                              type: object
+                              additionalProperties: false
+                              properties:
+                                key:
+                                  type: string
+                                value:
+                                  type: string
                     isConfigured:
                       type: boolean
                     isAuthenticated:
@@ -60246,10 +60350,14 @@ paths:
       summary: Purge a temporary conversation
       description: |
         Hard-deletes a temporary chat the caller owns: the session, its
-        messages, its citations and its artifacts. A normal conversation
-        answers `400`. Used when the user leaves a temporary chat; a TTL
-        sweeper also attempts deletion after `expiresAt` (and may retry if
-        side-effect cleanup fails).
+        messages, its citations, its artifacts and the files its messages
+        carry. A file another conversation still carries stays, and so does
+        one that cannot be shown to be the caller's upload. A file uploaded
+        but never sent is removed by a separate clean-up. A normal
+        conversation answers `400`. Used when the user leaves a temporary
+        chat. If deleting a file fails, the request fails and the chat
+        stays, so it can be sent again; a sweeper also deletes the chat after
+        `expiresAt`, and tries again while a file fails.
       operationId: purgeTemporaryConversation
       x-pipeshub-sdk: true
       security:
@@ -67738,9 +67846,12 @@ paths:
       summary: Create agent conversation with streaming response
       description: |
         Start a new conversation with the specified agent and stream the AI
-        response as Server-Sent Events (SSE). The first user message is saved
-        and forwarded to the upstream agent backend; subsequent tokens, tool
-        calls, and lifecycle events are emitted on the open SSE connection.
+        response as Server-Sent Events (SSE). The caller's access to the agent
+        is checked first; a refusal is a JSON error before the stream opens
+        and saves no conversation or message.
+        Then the first user message is saved and forwarded to the upstream
+        agent backend; subsequent tokens, tool calls, and lifecycle events are
+        emitted on the open SSE connection.
 
         AG-UI is the sole wire protocol. The request must include
         `chatMode`; see `AgentStreamSSEEvent` for the event vocabulary. The
@@ -67771,10 +67882,16 @@ paths:
       responses:
         '200':
           description: |
-            SSE stream (text/event-stream). The conversation is saved and
-            announced (`CUSTOM` `conversation_created`) before the agent is
-            looked up, so an unknown `agentKey` or any later failure still
-            answers 200 and ends the stream with a `RUN_ERROR` frame.
+            SSE stream (text/event-stream). Checks run before the stream opens
+            and save no conversation or message: an `agentKey` the caller may
+            not use is a 404, and an agent check that cannot be answered is a
+            503. Once the stream
+            opens, the conversation is saved and announced (`CUSTOM`
+            `conversation_created`), so any later failure still answers 200 and
+            ends the stream with a `RUN_ERROR` frame. Saving the conversation
+            can itself fail after the stream opens: that stream ends with
+            `RUN_ERROR` and has no `conversation_created` frame, so only that
+            frame says a conversation was saved.
           content:
             text/event-stream:
               schema:
@@ -67810,7 +67927,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Where the agent harness serves the chat, no agent with this key is one the caller may use ("Agent not found") (`HTTP_NOT_FOUND`). Returned before the SSE stream opens.
+          description: No agent with this key is one the caller may use ("Agent not found"; a missing agent and one the caller cannot see answer alike, and no conversation is created) (`HTTP_NOT_FOUND`). Returned before the SSE stream opens.
           content:
             application/json:
               schema:
@@ -67827,6 +67944,9 @@ paths:
           description: |
             The server is shutting down and starts no new answers. Retry after the
             `Retry-After` seconds; another server takes the request.
+            Also returned, without `Retry-After`, when the agent's access check
+            cannot be answered: no conversation or message is saved, so the
+            request can be sent again.
           headers:
             Retry-After:
               schema:
@@ -69999,6 +70119,10 @@ paths:
 
         **How a turn runs**
 
+        0. The caller's access to the agent is checked. A refusal (404, or
+           503 when the agent check cannot be
+           answered) saves no conversation or message and sends no
+           `X-Conversation-Id`.
         1. The user's message is saved (in its own short transaction on a
            replica set).
         2. The AI backend runs the same agent-loop pipeline as the `/stream`
@@ -70096,11 +70220,12 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: |
-            The AI backend has no agent with this key
-            or the caller has no access to it (an agent not shared with a
-            member is not a 403):
-            that turn fails after the user message is saved, the conversation is
-            kept with status `Failed`, and `X-Conversation-Id` names it.
+            No agent with this key is one the caller may use (an agent not shared
+            with a member is not a 403, and a missing agent answers alike). It is
+            refused before a conversation is saved, so none is created. An agent
+            removed while the turn runs fails it after the user message is saved:
+            the conversation is kept with status `Failed`, and
+            `X-Conversation-Id` names it.
           headers:
             X-Conversation-Id:
               $ref: '#/components/headers/X-Conversation-Id'
@@ -70195,6 +70320,9 @@ paths:
             starting). The conversation is marked `Failed`; that save is best
             effort, so if it fails the conversation keeps its previous status.
             Sending the message again may repeat work the AI service had started.
+            When the agent's access check cannot be answered, the request is
+            refused before a conversation is saved: none is created, no
+            `X-Conversation-Id` is sent, and it can be sent again.
             The same status, with `Retry-After`, while the server is shutting
             down: it starts no new answers, and another server takes the request
             after that many seconds.
@@ -74177,6 +74305,105 @@ paths:
         '503':
           $ref: '#/components/responses/StoreUnavailable'
 
+  /connectors/{connectorId}/records-when-off:
+    put:
+      tags:
+        - Connector Instances
+      summary: Set what a connector's records do while it is off
+      description: |
+        Choose whether the connector's records stay searchable (`keep`) or are hidden (`hide`) while the
+        connector is off. See `recordsWhenOff` on the connector instance for what each value does. The
+        change applies to the next search, chat, Knowledge Hub or API read. Who may turn the connector on
+        or off may change this: an admin for a team connector, the creator for a personal one.
+
+        `hide` hides a connector for a recorded reason: an admin turned it off, its sign-in was rejected,
+        or it was turned off for a configuration save. A connector that was already off with none of them
+        recorded (turned off before this setting existed, or by an older release during an upgrade) keeps
+        serving its records under `hide`; turning its sync off again records the admin's off and hides it.
+      operationId: updateConnectorRecordsWhenOff
+      security:
+        - bearerAuth: []
+        - oauth2: [connector:sync]
+      parameters:
+        - name: connectorId
+          in: path
+          required: true
+          schema:
+            type: string
+          description: Unique connector instance ID. An ID that matches no instance is a `404`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [recordsWhenOff]
+              properties:
+                recordsWhenOff:
+                  type: string
+                  enum: [keep, hide]
+      responses:
+        '200':
+          description: Saved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  connector:
+                    type: object
+                    properties:
+                      _key:
+                        type: string
+                        description: Connector instance ID
+                      recordsWhenOff:
+                        type: string
+                        enum: [keep, hide]
+        '400':
+          description: '`recordsWhenOff` is missing or not `keep` or `hide`'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            The OAuth token lacks the `connector:sync` scope (the one the on/off toggle needs), or the
+            caller may not change this connector (a member and a team connector, or someone else's
+            personal connector).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Connector not found, or not visible to the caller
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: The connector is locked by a running operation (a sync starting, or a deletion)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: The setting could not be saved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/StoreUnavailable'
+
   # -------------------- Connector Configuration --------------------
   /connectors/{connectorId}/config:
     get:
@@ -77402,6 +77629,221 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /toolsets/agents/{agentKey}/tool-confirmation:
+    get:
+      tags:
+        - Toolset Instances
+      summary: Get whether an admin confirmed an agent's tools
+      description: |-
+        Whether an org admin has confirmed a service account agent's tools. Agents saved before this rule, and agents
+        whose tools no admin has set, wait for one confirmation; until then their tools that list people, members,
+        groups, sharees, roles or access requests are held. Any caller who can see the agent may read it.
+      operationId: getAgentToolConfirmation
+      security:
+        - bearerAuth: []
+        - oauth2: [agent:read]
+      parameters:
+        - name: agentKey
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The agent's confirmation
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [serviceAccount, confirmed, adminOnly]
+                properties:
+                  serviceAccount:
+                    type: boolean
+                    description: Whether the agent is a service account agent, whose tools run with its own credentials.
+                  confirmed:
+                    type: boolean
+                    description: |-
+                      Whether an org admin has confirmed the tools the agent selects now. A confirmation covers the
+                      tools selected when it was given, so a tool added since makes this false again. Always true for
+                      an agent that is not a service account agent. Tools that list people, members, groups,
+                      sharees, roles or access requests run only once an admin confirmed them.
+                  confirmedAt:
+                    type: integer
+                    nullable: true
+                    description: When the agent was confirmed (epoch milliseconds), or null.
+                  adminOnly:
+                    type: boolean
+                    description: Whether only an org admin sets a service account agent's credentials and tool list.
+        '400':
+          description: |-
+            The path value contains `/`, `\`, `?`, `#`, `%` or a control character, or is `.` or `..`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: |-
+            Missing or invalid bearer token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |-
+            The caller's OAuth access token does not carry the `agent:read` scope.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: |-
+            No agent with this key that the caller can see (`Agent not found.`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |-
+            The confirmation could not be read; retry.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    post:
+      tags:
+        - Toolset Instances
+      summary: Confirm a service account agent's tools
+      description: |-
+        An org admin confirms a service account agent's tools: its tools that list people, members, groups, sharees,
+        roles or access requests then run, for everyone who uses the agent, with the agent's own credentials. The
+        caller's live role decides; a role that cannot be read is a 503, never a confirmation. A request body is not
+        read.
+      operationId: confirmAgentTools
+      security:
+        - bearerAuth: []
+        - oauth2: [agent:write]
+      parameters:
+        - name: agentKey
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The agent is confirmed
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [serviceAccount, confirmed, adminOnly]
+                properties:
+                  serviceAccount:
+                    type: boolean
+                    description: Whether the agent is a service account agent, whose tools run with its own credentials.
+                  confirmed:
+                    type: boolean
+                    description: |-
+                      Whether an org admin has confirmed the agent's tools. Always true for an agent that is not a
+                      service account agent. While false, the agent's tools that list people, members, groups, sharees,
+                      roles or access requests are not offered to its runs.
+                  confirmedAt:
+                    type: integer
+                    nullable: true
+                    description: When the agent was confirmed (epoch milliseconds), or null.
+                  adminOnly:
+                    type: boolean
+                    description: Whether only an org admin sets a service account agent's credentials and tool list.
+        '400':
+          description: |-
+            The agent is not a service account agent. The path value contains `/`, `\`, `?`, `#`, `%` or a control character, or is `.` or `..`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: |-
+            Missing or invalid bearer token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |-
+            The caller is not an org admin (`Only an organization admin can confirm a service account agent's tools.`), or the OAuth access token does not carry the `agent:write` scope.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: |-
+            No agent with this key that the caller can see (`Agent not found.`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |-
+            The caller's role could not be read, or the confirmation could not be saved; retry.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /toolsets/agents-awaiting-confirmation:
+    get:
+      tags:
+        - Toolset Instances
+      summary: List service account agents waiting for an admin's confirmation
+      description: |-
+        For an org admin: the service account agents whose tools no admin has confirmed yet (see
+        `POST /toolsets/agents/{agentKey}/tool-confirmation`).
+      operationId: listAgentsAwaitingConfirmation
+      security:
+        - bearerAuth: []
+        - oauth2: [agent:read]
+      responses:
+        '200':
+          description: The agents waiting
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [agents]
+                properties:
+                  agents:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [agentKey, name]
+                      properties:
+                        agentKey:
+                          type: string
+                        name:
+                          type: string
+        '401':
+          description: |-
+            Missing or invalid bearer token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |-
+            The caller is not an org admin, or the OAuth access token does not carry the `agent:read` scope.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |-
+            The caller's role, the agents or the confirmations could not be read; retry.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /toolsets/agents/{agentKey}/instances/{instanceId}/oauth/authorize:
     get:
       tags:
@@ -80409,7 +80851,14 @@ paths:
                   - tools
         '400':
           description: |
-            Bad request — a path id contains characters that are not allowed in an id (for example `/`, `?`, `#`, `%`). This check runs before authentication
+            Bad request, one of:
+            - The MCP server could not be reached (including a host name that doesn't resolve) or answered
+              with an error other than a sign-in request, or a sign-in couldn't be renewed because its
+              provider is down, rate-limiting or busy. `error.reasonCode` says why: `unreachable`, `timeout`
+              or `refused` (the MCP runner or hub refused it). Only the service's own fixed sentences are
+              passed on; any other text is replaced by a fixed sentence.
+            - A path id contains characters that are not allowed in an id (for example `/`, `?`, `#`, `%`).
+              This check runs before authentication.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -80464,18 +80913,13 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '502':
           description: |
-            An MCP server that could not be reached (including a host name that doesn't resolve) or answered
-            with an error other than a sign-in request, or a sign-in that couldn't be renewed because its
-            provider is down, rate-limiting or busy (`HTTP_BAD_GATEWAY`). Only the service's own fixed
-            sentences are passed on; any other text is replaced by a fixed sentence. `error.reasonCode` says why: `unreachable`, `timeout`
-            or `refused` (the MCP runner or hub refused it). A 502 without a `reasonCode` is a failure inside
-            PipesHub or, during a token refresh, at the server's sign-in provider.
+            The connectors service itself failed (`HTTP_BAD_GATEWAY`, no `error.reasonCode`).
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '504':
-          description: The MCP server or its sign-in provider didn't answer in time; the message says what to do.
+          description: The connectors service didn't answer in time; the message says what to do.
           content:
             application/json:
               schema:
@@ -80546,6 +80990,7 @@ paths:
       tags:
         - MCP Server Instances
       summary: Set my tool rules for an MCP server (my assistant chats)
+      description: Replaces every rule the caller saved for this server. An empty `tools` object clears them.
       operationId: updateMyMcpToolRules
       security:
         - bearerAuth: []
@@ -80599,7 +81044,7 @@ paths:
         '409':
           $ref: '#/components/responses/ConfigConflict'
         '422':
-          description: A rule or a tool name isn't valid, or more than 500 tools have one
+          description: '`tools` is missing, a rule or a tool name isn''t valid, or more than 500 tools have one'
           content:
             application/json:
               schema:
@@ -81039,6 +81484,11 @@ paths:
           description: |
             The instance doesn't use OAuth, or its OAuth endpoints are unknown
 
+            Dynamic client registration with the OAuth provider failed, the server's sign-in address is not
+            a web address, or its provider doesn't support PKCE with S256. `error.reasonCode` says which:
+            `dcr_failed`, `sign_in_address_invalid` or `pkce_unsupported`. Only the service's own fixed
+            sentences are passed on; any other text is replaced by a fixed sentence.
+
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
             application/json:
@@ -81090,9 +81540,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '502':
           description: |
-            Dynamic client registration with the OAuth provider failed, or the server's sign-in address is
-            not a web address or its provider doesn't support PKCE with S256 (`HTTP_BAD_GATEWAY`). Only
-            the service's own fixed sentences are passed on; any other text is replaced by a fixed sentence.
+            The connectors service itself failed (`HTTP_BAD_GATEWAY`, no `error.reasonCode`).
           content:
             application/json:
               schema:
@@ -81128,6 +81576,7 @@ paths:
             - the caller has no stored OAuth credentials for this instance. This includes an instance id that does not exist: the instance is never looked up, so an unknown id is this `400` (its message names the internal credential store path), not a `404`
             - the stored credentials have no refresh token or token URL
             - no OAuth client can be resolved for the instance
+            - the token endpoint could not be reached (including a host name that doesn't resolve) or answered with an error other than a rejected refresh token. `error.reasonCode` is then `unreachable`, or `auth_expired` when the provider refused the renewal. Only the service's own fixed sentences are passed on; any other text is replaced by a fixed sentence
             - a path id contains characters that are not allowed in an id (for example `/`, `?`, `#`, `%`). This check runs before authentication
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
@@ -81175,9 +81624,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '502':
           description: |
-            A token endpoint that could not be reached (including a host name that doesn't resolve) or that
-            answered with an error other than a rejected refresh token (`HTTP_BAD_GATEWAY`). Only the
-            service's own fixed sentences are passed on; any other text is replaced by a fixed sentence.
+            The connectors service itself failed (`HTTP_BAD_GATEWAY`, no `error.reasonCode`).
           content:
             application/json:
               schema:
@@ -81981,6 +82428,11 @@ paths:
             The instance doesn't use OAuth, or its OAuth endpoints are unknown, or the agent is not a
             service account (`Per-agent MCP servers credentials only apply to service account agents. ...`)
 
+            Dynamic client registration with the OAuth provider failed, the server's sign-in address is not
+            a web address, or its provider doesn't support PKCE with S256. `error.reasonCode` says which:
+            `dcr_failed`, `sign_in_address_invalid` or `pkce_unsupported`. Only the service's own fixed
+            sentences are passed on; any other text is replaced by a fixed sentence.
+
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
             application/json:
@@ -82034,9 +82486,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '502':
           description: |
-            Dynamic client registration with the OAuth provider failed, or the server's sign-in address is
-            not a web address or its provider doesn't support PKCE with S256 (`HTTP_BAD_GATEWAY`). Only
-            the service's own fixed sentences are passed on; any other text is replaced by a fixed sentence.
+            The connectors service itself failed (`HTTP_BAD_GATEWAY`, no `error.reasonCode`).
           content:
             application/json:
               schema:
@@ -98563,6 +99013,61 @@ paths:
         '404': { description: Run not found in the token tenant }
         '409': { description: "Stale attempt, or a claim-checked payload is missing (the run was failed)" }
 
+  /agent-harness/internal/runs/{runId}/live:
+    post:
+      tags: [Agent Harness Internal]
+      summary: Post a run's live frames (internal)
+      operationId: internalAgentHarnessPublishLiveFrames
+      x-internal: true
+      description: >-
+        The worker's coalesced answer text (`live`) or command output (`activity`), on an install without a Redis
+        server; this process keeps them in memory for the streams it serves. Served only where the claim names the
+        `live_frames` feature. The run and the organization are the attempt token's. A malformed post is refused
+        whole. Once the run ended, only its `followups` frames are kept; the journal supplies anything that was not taken.
+      security:
+        - harnessAttemptToken: []
+      parameters:
+        - { name: runId, in: path, required: true, schema: { type: string, maxLength: 128 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [attemptId, fence, channel, frames]
+              properties:
+                attemptId: { type: string, minLength: 1, maxLength: 256 }
+                fence: { type: integer, minimum: 0 }
+                channel: { type: string, enum: [live, activity] }
+                frames:
+                  type: array
+                  minItems: 1
+                  maxItems: 200
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [v, f, a, n, k, d]
+                    properties:
+                      v: { type: string, maxLength: 8, description: Wire version }
+                      f: { type: string, pattern: '^\d{1,15}$', description: "Fence; the attempt token's" }
+                      a: { type: string, pattern: '^\d{1,15}$', description: Model attempt }
+                      n: { type: string, pattern: '^\d{1,15}$', description: Position within the model attempt }
+                      k: { type: string, maxLength: 64, description: Frame kind }
+                      d: { type: string, maxLength: 524288, description: The frame's data as JSON }
+      responses:
+        '200':
+          description: How many frames were kept; once the run ended only its `followups` frames, none once its chat was erased
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [accepted]
+                properties:
+                  accepted: { type: integer, minimum: 0 }
+        '400': { description: "A malformed, unknown or oversized frame, or too many" }
+        '401': { description: "Missing, invalid or expired attempt token, or one for another run, attempt or fence" }
+        '413': { description: Body over 1 MB }
   /agent-harness/internal/runs/{runId}/followups:
     post:
       tags: [Agent Harness Internal]

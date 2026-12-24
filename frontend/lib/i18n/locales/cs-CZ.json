@@ -57,6 +57,7 @@
       "emptyDescriptionCanCreate": "Zde se zobrazí agenti, které vytvoříte nebo můžete používat. Nového vytvoříte tlačítkem Nový agent.",
       "searchPlaceholder": "Hledat agenty…",
       "searchLabel": "Hledat agenty",
+      "awaitingConfirmation": "Agenti se servisním účtem, jejichž nástroje musí potvrdit správce:",
       "closeSearch": "Zavřít hledání",
       "noSearchMatchesTitle": "Vašemu hledání neodpovídají žádní agenti",
       "noSearchMatchesDescription": "Zkuste hledat jinak."
@@ -4686,6 +4687,8 @@
         "confirming": "Zakazování..."
       },
       "disabledSearchNotice": "Záznamy z tohoto konektoru zůstanou prohledávatelné s přístupem, jaký měly v okamžiku zakázání. Změny sdílení v {{source}} se do PipesHub nedostanou, dokud jej znovu nepovolíte. Chcete-li záznamy odstranit, smažte konektor.",
+      "disabledHiddenNotice": "Záznamy tohoto konektoru budou skryty ve vyhledávání, chatu, Knowledge Hubu a API, dokud ho znovu nezapnete. Nic se nemaže.",
+      "disabledForSaveHiddenNotice": "Záznamy tohoto konektoru zůstanou při ukládání 30 minut vyhledatelné. Pokud bude potom stále vypnutý, skryjí se ve vyhledávání, chatu, Knowledge Hubu a API, dokud ho znovu nezapnete. Nic se nesmaže.",
       "fullSync": {
         "disabledTooltip": "Před spuštěním úplné synchronizace zastavte běžící synchronizaci"
       },
@@ -4917,6 +4920,8 @@
           "pruned": "Odstraněno, již nejsou na webu: {{count}}",
           "sitemapUrls": "Nalezeno v sitemapách: {{count}}",
           "resumed": "Navázáno na nedokončenou synchronizaci",
+          "versionTimesPending": "Data verzí: {{count, number}} čeká",
+          "versionTimesEta": "Data verzí: {{count, number}} čeká, zbývá přibližně {{days, number(style: unit; unit: day; unitDisplay: long)}}",
           "lastSyncedWithOutcome": "{{time}} ({{outcome}})"
         }
       },
@@ -4938,7 +4943,22 @@
         "syncInterval": "Interval synchronizace",
         "syncIntervalHelper": "Nastavte, jak často se mají data {{name}} obnovovat",
         "removeInstance": "Odebrat instanci konektoru",
-        "removeInstanceDescription": "Trvale odebere tuto instanci konektoru a zastaví synchronizaci jejích dat. Tuto akci nelze vrátit zpět."
+        "removeInstanceDescription": "Trvale odebere tuto instanci konektoru a zastaví synchronizaci jejích dat. Tuto akci nelze vrátit zpět.",
+        "recordsWhenOff": {
+          "title": "Když je tento konektor vypnutý",
+          "label": "Co se děje se záznamy tohoto konektoru, když je vypnutý",
+          "intro": "Zvolte, co z tohoto konektoru půjde najít, když je vypnutý.",
+          "keep": {
+            "label": "Ponechat záznamy vyhledatelné",
+            "description": "Záznamy zůstanou ve vyhledávání, chatu a Knowledge Hubu s přístupem, který měly při vypnutí konektoru. Změny sdílení v {{source}} se do PipesHubu nedostanou, dokud ho znovu nezapnete."
+          },
+          "hide": {
+            "label": "Skrýt záznamy",
+            "description": "Vypnutím konektoru se jeho záznamy okamžitě skryjí. Pokud {{source}} přestane přijímat přihlášení konektoru, záznamy zůstanou vyhledatelné 24 hodin a pak se skryjí, dokud se někdo znovu nepřihlásí. Vypnutí jen kvůli uložení změn konfigurace je skryje až po 30 minutách. Nic se nemaže a po zapnutí se znovu zobrazí."
+          },
+          "adminOnly": "U týmového konektoru to může změnit jen administrátor.",
+          "saveError": "Nastavení se nepodařilo uložit. Zkuste to znovu."
+        }
       },
       "instanceCard": {
         "recordsSelected": "Vybrané záznamy",
@@ -5847,6 +5867,7 @@
           "personal": "Každý používá své vlastní",
           "personalHint": "Každý se přihlásí svými přihlašovacími údaji a získá jen přístup, který mají.",
           "shared": "Jeden sdílený přihlašovací údaj pro všechny",
+          "sharedPeopleNotice": "Každý, kdo tento server používá prostřednictvím jakéhokoli agenta, vidí to, co vidí účet těchto přihlašovacích údajů, včetně jeho seznamů osob a skupin.",
           "sharedHint": "Přidáte ho jednou níže. Všichni pak jednají s jeho přístupem."
         },
         "advanced": "Pokročilé",
@@ -7854,6 +7875,13 @@
     "reconnectOAuth": "Znovu připojit",
     "reauthenticateCta": "Znovu ověřit",
     "agentCredentialScopeCallout": "Tyto přihlašovací údaje jsou uloženy pro agenta, nikoli pro jednotlivé uživatele. Při spuštění této sady nástrojů je sdílí každý, kdo tohoto agenta používá.",
+    "agentCredentialPersonalSignInWarning": "Pokud se přihlásíte vlastním účtem konkrétní osoby, každý, kdo tohoto agenta používá, může číst to, co může číst tento účet, včetně soukromých kanálů a přímých zpráv. Kde to služba nabízí, použijte přihlašovací údaje aplikace nebo bota.",
+    "agentPeopleListsNotice": "Nástroje, které vypisují osoby, členy, skupiny nebo žádosti o přístup, se s akcí nepřidávají. Každý, kdo tohoto agenta používá, vidí tyto seznamy jako připojený účet; přidávejte je po jednom, jen pokud je to záměr.",
+    "agentToolsConfirmWaitingAdmin": "Nástroje tohoto agenta zatím nepotvrdil žádný správce, proto jsou jeho nástroje vypisující osoby pozastaveny. Zkontrolujte nástroje a přihlašovací údaje a poté potvrďte.",
+    "agentToolsConfirmWaitingMember": "Nástroje tohoto agenta zatím nepotvrdil žádný správce, proto jsou jeho nástroje vypisující osoby pozastaveny, dokud to správce neudělá.",
+    "agentToolsConfirmButton": "Potvrdit nástroje",
+    "agentToolsConfirmed": "Nástroje potvrzeny",
+    "agentToolsConfirmFailed": "Nástroje se nepodařilo potvrdit",
     "agentCredentialsFieldsHeading": "Přihlašovací údaje agenta",
     "credentialUpdateHint": "Agent je ověřen. Zadejte nové hodnoty a uložením aktualizujte uložené přihlašovací údaje.",
     "availableToolsHeading": "Dostupné nástroje ({{count}})",
@@ -8208,6 +8236,10 @@
       "version": "Verze",
       "createdAt": "Vytvořeno",
       "updatedAt": "Aktualizováno",
+      "versionDate": "Datum verze",
+      "documentDate": "Datum dokumentu",
+      "statedByUser": "uvedeno uživatelem",
+      "statedByApp": "uvedeno aplikací",
       "collection": "Kolekce",
       "permissions": "Oprávnění",
       "noPermissions": "Nejsou přiřazena žádná oprávnění",
@@ -9690,7 +9722,7 @@
         "unknown": "Teď to nešlo zkontrolovat. Zkuste to znovu tlačítkem Zkontrolovat znovu.",
         "reason": {
           "code_execution_off": "Spouštění kódu je na tomto serveru vypnuté, takže enginy pro kód nemají sandbox. Zapněte ho podle postupu níže, nebo požádejte správce serveru.",
-          "no_sandbox_broker": "Tento server spouští kód bez sandbox brokeru, a enginy pro kód ho potřebují.",
+          "no_sandbox_broker": "Na tomto serveru není nastavený sandbox broker a enginy pro kód ho potřebují.",
           "needs_engine_sandbox": "Nejdřív je potřeba sandbox enginů.",
           "broker_unreachable": "Nepodařilo se spojit se sandbox brokerem. Zkuste to znovu tlačítkem Zkontrolovat znovu. Pokud enginy pro kód na tomto serveru nikdy nastavené nebyly, zapne je jeho správce příkazem ./install.sh --enable-engines.",
           "broker_unreachable_short": "Nepodařilo se spojit se sandbox brokerem. Zkuste to znovu tlačítkem Zkontrolovat znovu."

@@ -34,6 +34,7 @@ from app.services.graph_db.interface.graph_db_provider import (
     WAITING_RECORD_STATUSES,
     WAITING_SPLIT_KINDS,
     WaitingRecordPage,
+    record_projection,
 )
 from app.services.graph_db.postgres.base import (
     _VALIDATOR,
@@ -46,6 +47,7 @@ from app.services.graph_db.postgres.base import (
     _node,
     _pgbool,
     _sync_code_file_scope,
+    _timeout_ms,
 )
 from app.utils import error_class
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -335,15 +337,22 @@ class RecordsMixin(PgBase):
             return set()
 
     async def get_records_by_record_ids(self, record_ids: list[str], org_id: str, visibility: RecordVisibility = RecordVisibility.LIVE, *,
-                                        raise_on_error: bool = False) -> list[dict[str, Any]]:
+                                        raise_on_error: bool = False, fields: Sequence[str] | None = None,
+                                        timeout: float | None = None) -> list[dict[str, Any]]:
         org = current_org_id()
+        wanted = record_projection(fields)
         if not record_ids:
             return []
+        # The fields as bound values, never query text: NULL reads the whole document.
+        keys = None if wanted is None else ["id", *wanted]
         try:
-            rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.get_records_by_record_ids */ SELECT n.doc FROM graph.nodes n
+            rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.get_records_by_record_ids */ SELECT CASE WHEN $5::text[] IS NULL THEN n.doc
+                ELSE (SELECT coalesce(jsonb_object_agg(k, n.doc->k), '{}'::jsonb) FROM unnest($5::text[]) AS k WHERE n.doc ? k) END AS doc
+                FROM graph.nodes n
                 WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = ANY($2::text[]) AND n.doc->>'orgId' = $3
                 AND ($4::int = 0 OR coalesce((n.doc->>'isDeleted')::boolean, false) = ($4::int = 2))""",
-                                                      org, list(record_ids), org_id, _vis(visibility)), None)
+                                                      org, list(record_ids), org_id, _vis(visibility), keys), None,
+                                 timeout_ms=_timeout_ms(timeout))
             return [_rec(r["doc"]) for r in rows]
         except Exception as e:
             if raise_on_error:

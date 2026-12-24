@@ -264,6 +264,15 @@ app_schema = {
             "enabledAtTimestamp": {"type": ["number", "null"]},
             # Moves with every sync toggle, whose events carry the value (_handle_app_disabled). Incremented in AQL, which computes in doubles.
             "toggleSeq": {"type": ["number", "null"]},
+            # The toggleSeq of the last turn-on whose appEnabled was published (toggle_connector_instance).
+            "handedOffSeq": {"type": ["number", "null"]},
+            # app.services.graph_db.common.app_visibility: what an off connector's records do ("keep" served, "hide" not; absent:
+            # made before the setting, kept), when an admin turned it off, when its credentials were found revoked, and when it
+            # was turned off for a configuration save.
+            "recordsWhenOff": {"type": ["string", "null"]},
+            "adminOffAt": {"type": ["number", "null"]},
+            "credentialsRevokedAt": {"type": ["number", "null"]},
+            "configSaveOffAt": {"type": ["number", "null"]},
             "vectorMembershipBackfilled": {"type": "boolean", "default": False},
             # app.modules.retrieval.record_query.role_carriers: "RECORD_TYPE:EDGE_TYPE" pairs the
             # connector's records carry. They are exact for the person-role edge types and writer protocol
@@ -280,6 +289,10 @@ app_schema = {
             "roleCarriersClaim": {"type": ["string", "null"]},
             "roleCarriersClaimUntil": {"type": ["number", "null"]},
             "vectorMembershipBackfillAfterKey": {"type": ["string", "null"]},
+            # The version-time runner's scan cursor, its end, and the connector drained once.
+            "versionTimeMarkAfterKey": {"type": ["string", "null"]},
+            "versionTimeMarkDone": {"type": "boolean"},
+            "versionTimeBackfilled": {"type": "boolean"},
             "vectorMembershipBackfillFailures": {"type": ["integer", "null"]},
             "vectorMembershipBackfillAttempts": {"type": ["integer", "null"]},
             "vectorMembershipBackfillVrids": {"type": ["integer", "null"]},
@@ -392,9 +405,9 @@ app_schema = {
     "message": "Document does not match the app schema.",
 }
 
-# Raised by one with every change to ``app_schema`` (8: bootResumeToken; 9: syncStartClock, syncStartedAtStore (the round-14 rule); 10: + syncStartedAtStoreFor, syncHeartbeatClock, syncHeartbeatSeen, syncHeartbeatSeenAt; 11: + failedSyncsInARow; 12: + syncRunPod, syncStopRequestedFor; 13: + syncProgress, syncRuns, lastSyncError, awaitingFirstSync, readyAtTimestamp); applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
+# Raised by one with every change to ``app_schema`` (8: bootResumeToken; 9: syncStartClock, syncStartedAtStore (the round-14 rule); 10: + syncStartedAtStoreFor, syncHeartbeatClock, syncHeartbeatSeen, syncHeartbeatSeenAt; 11: + failedSyncsInARow; 12: + syncRunPod, syncStopRequestedFor; 13: + versionTimeMarkAfterKey, versionTimeMarkDone, versionTimeBackfilled; 14: + recordsWhenOff, adminOffAt, credentialsRevokedAt, configSaveOffAt, handedOffSeq; 15: + syncProgress, syncRuns, lastSyncError, awaitingFirstSync, readyAtTimestamp); applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-APP_SCHEMA_GENERATION = 13
+APP_SCHEMA_GENERATION = 15
 app_schema["rule"]["$comment"] = f"pipeshub-app-schema gen={APP_SCHEMA_GENERATION}"
 
 # Record schema for ArangoDB
@@ -439,6 +452,16 @@ record_schema = {
             "uploadSourceCreatedAtTimestamp": {"type": ["number", "null"]},
             "uploadSourceLastModifiedTimestamp": {"type": ["number", "null"]},
             "uploadSourceTimestampOrigin": {"type": "string", "pattern": "^[a-z_]{1,32}$"},
+            # The source's time for the content version held, the externalRevisionId it was read for, and the marker of
+            # a read still owed (app.models.source_dates). Null removes them.
+            "sourceVersionTimestamp": {"type": ["number", "null"]},
+            "sourceVersionRevisionId": {"type": ["string", "null"]},
+            "sourceVersionPendingAt": {"type": ["number", "null"]},
+            # Knowledge-base uploads: a day the uploader stated (epoch ms at 00:00 UTC of the day, so a multiple of a day),
+            # who stated it, and through a person or an app.
+            "statedDocumentTimestamp": {"type": ["number", "null"], "multipleOf": 86400000},
+            "statedDocumentDateBy": {"type": ["string", "null"]},
+            "statedDocumentDateVia": {"enum": ["user", "app", None]},
             "isDeleted": {"type": "boolean", "default": False},
             "isArchived": {"type": "boolean", "default": False},
             "isVLMOcrProcessed": {"type": ["boolean", "null"], "default": False},
@@ -631,6 +654,9 @@ record_schema = {
             "embedSeconds": {"type": ["number", "null"]},
             "embedUncounted": {"type": ["number", "null"]},
             "embedDone": {"type": ["number", "null"]},
+            # Only while an artifact's record is PENDING_RECONCILE: the run that wrote the version the marker carries ("" for
+            # none), for the repair's bookkeeping entry; cleared with the marker.
+            "pendingVersionRunId": {"type": ["string", "null"]},
         },
         "required": [
             "recordName",
@@ -649,7 +675,7 @@ record_schema = {
 # Raised by one with every change to ``record_schema``. A process applies its own schema only while the live
 # collection's generation is lower, so an older image cannot narrow a newer one without being re-widened.
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-RECORD_SCHEMA_GENERATION = 19
+RECORD_SCHEMA_GENERATION = 21
 record_schema["rule"]["$comment"] = f"pipeshub-record-schema gen={RECORD_SCHEMA_GENERATION}"
 
 

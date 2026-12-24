@@ -1435,7 +1435,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
 
         total = 0
         while frontier:
-            self.logger.info(f"Placeholder sweep: backfilling {len(frontier)} ancestor stub(s)")
+            self.logger.debug(f"Placeholder sweep: backfilling {len(frontier)} ancestor stub(s)")
             results = await self._fetch_ancestor_level(org_id, frontier)
 
             backfills: list[tuple[Record, list[Permission]]] = []
@@ -1650,7 +1650,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 if app_users:
                     await self._save_app_users(app_users)
                     total_synced += len(app_users)
-                    self.logger.info(f"Synced {len(app_users)} users (batch starting at {start})")
+                    self.logger.debug(f"Synced {len(app_users)} users (batch starting at {start})")
 
                 # Cloud's /search/user has no next link and its totalSize is the page size, and a
                 # page can come back short before the end, so only an empty page ends the list.
@@ -1926,7 +1926,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                             )
                         
                         linked_count += 1
-                        self.logger.info(f"Linked platform user {email} via Jira (accountId={account_id})")
+                        self.logger.debug(f"Linked platform user {email} via Jira (accountId={account_id})")
                 
                 except Exception as save_err:
                     log_skipped_part(self.logger, save_err, f"Failed to save batch of linked users: {save_err}")
@@ -2166,7 +2166,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 # Save batch to database
                 if record_groups_with_permissions:
                     await self.data_entities_processor.on_new_record_groups(record_groups_with_permissions)
-                    self.logger.info(f"Synced batch of {len(record_groups_with_permissions)} spaces")
+                    self.logger.debug(f"Synced batch of {len(record_groups_with_permissions)} spaces")
 
                 # Extract next cursor from _links.next
                 next_url = response_data.get("_links", {}).get("next")
@@ -2210,7 +2210,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         """
         saved: set[str] = set()
         try:
-            self.logger.info(f"Starting folder synchronization for space {space_key}...")
+            self.logger.debug(f"Starting folder synchronization for space {space_key}...")
             
             # Get last sync checkpoint
             sync_point_key = generate_record_sync_point_key(
@@ -2219,7 +2219,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             last_sync_data = await self.pages_sync_point.read_sync_point(sync_point_key)
             last_sync_time = last_sync_data.get("last_sync_time") if last_sync_data else None
             if last_sync_time:
-                self.logger.info(f"🔄 Incremental sync: Fetching folders modified after {last_sync_time}")
+                self.logger.debug(f"🔄 Incremental sync: Fetching folders modified after {last_sync_time}")
 
             # Build date filter parameters from sync filters
             modified_filter = self.sync_filters.get(SyncFilterKey.MODIFIED)
@@ -2239,13 +2239,13 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             filter_modified_after = modified_after
             modified_after = listing_modified_after(filter_modified_after, last_sync_time, TIME_OFFSET_HOURS)
             if filter_modified_after and last_sync_time:
-                self.logger.info(f"🔄 Using latest modified_after: {modified_after} (filter: {filter_modified_after}, checkpoint: {last_sync_time} less {TIME_OFFSET_HOURS}h)")
+                self.logger.debug(f"🔄 Using latest modified_after: {modified_after} (filter: {filter_modified_after}, checkpoint: {last_sync_time} less {TIME_OFFSET_HOURS}h)")
             elif filter_modified_after:
-                self.logger.info(f"🔍 Using filter: Fetching folders modified after {modified_after}")
+                self.logger.debug(f"🔍 Using filter: Fetching folders modified after {modified_after}")
             elif last_sync_time:
-                self.logger.info(f"🔄 Incremental sync: Fetching folders modified after {modified_after}")
+                self.logger.debug(f"🔄 Incremental sync: Fetching folders modified after {modified_after}")
             else:
-                self.logger.info(f"🆕 Full sync: Fetching all folders (first time)")
+                self.logger.debug(f"🆕 Full sync: Fetching all folders (first time)")
 
             # Pagination variables — v1 content/search may use start (offset) or cursor
             batch_size = 50
@@ -2356,7 +2356,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 if records_with_permissions:
                     await self.data_entities_processor.on_new_records(records_with_permissions)
                     saved.update(str(r.external_record_id) for r, _ in records_with_permissions)
-                    self.logger.info(f"Synced batch of {len(records_with_permissions)} folders")
+                    self.logger.debug(f"Synced batch of {len(records_with_permissions)} folders")
                 await self._save_batch_checkpoint(
                     sync_point_key, items_data, nothing_skipped=listing_complete, field="last_sync_time",
                     current=last_sync_time,
@@ -2388,9 +2388,9 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             elif total_synced > 0:
                 current_sync_time = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
                 await self.pages_sync_point.update_sync_point(sync_point_key, {"last_sync_time": current_sync_time})
-                self.logger.info(f"Updated folders sync checkpoint to {current_sync_time}")
+                self.logger.debug(f"Updated folders sync checkpoint to {current_sync_time}")
 
-            self.logger.info(f"✅ Folder sync complete. Folders: {total_synced}, Permissions: {total_permissions_synced}")
+            self.logger.debug(f"✅ Folder sync complete. Folders: {total_synced}, Permissions: {total_permissions_synced}")
             return saved
 
         except Exception as e:
@@ -2426,7 +2426,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         page_writes = PageWrites(self.logger)
 
         try:
-            self.logger.info(f"Starting {content_type} synchronization for space {space_key}...")
+            self.logger.debug(f"Starting {content_type} synchronization for space {space_key}...")
             # Get indexing filter settings based on content type (default=True means index if not configured)
             content_ids_filter = None
             if record_type == RecordType.CONFLUENCE_PAGE:
@@ -2448,7 +2448,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 content_ids_operator_str = content_ids_operator.value if hasattr(content_ids_operator, 'value') else str(content_ids_operator)
                 if content_ids:
                     action = "Excluding" if content_ids_operator_str == "not_in" else "Including"
-                    self.logger.info(f"🔍 Filter: {action} {content_type}s by IDs: {content_ids}")
+                    self.logger.debug(f"🔍 Filter: {action} {content_type}s by IDs: {content_ids}")
 
             # Get last sync checkpoint (use content_type as suffix)
             sync_point_key = generate_record_sync_point_key(
@@ -2459,11 +2459,11 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             # Where an unfinished full listing stopped; a full listing keeps no checkpoint until it ends.
             full_resume_after = None if last_sync_time else (last_sync_data or {}).get("full_resume_after")
             if full_resume_after:
-                self.logger.info(f"🔁 Resuming the full {content_type} listing after {full_resume_after}")
+                self.logger.debug(f"🔁 Resuming the full {content_type} listing after {full_resume_after}")
                 # What the earlier part read is not seen by this run, so a full sync must not unlink it.
                 self._sync_read_incomplete = True
             if last_sync_time:
-                self.logger.info(f"🔄 Incremental sync: Fetching {content_type}s modified after {last_sync_time}")
+                self.logger.debug(f"🔄 Incremental sync: Fetching {content_type}s modified after {last_sync_time}")
 
             # Build date filter parameters from sync filters
             # Get modified filter
@@ -2487,21 +2487,21 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 filter_modified_after, last_sync_time or full_resume_after, TIME_OFFSET_HOURS
             )
             if filter_modified_after and last_sync_time:
-                self.logger.info(f"🔄 Using latest modified_after: {modified_after} (filter: {filter_modified_after}, checkpoint: {last_sync_time} less {TIME_OFFSET_HOURS}h)")
+                self.logger.debug(f"🔄 Using latest modified_after: {modified_after} (filter: {filter_modified_after}, checkpoint: {last_sync_time} less {TIME_OFFSET_HOURS}h)")
             elif filter_modified_after:
-                self.logger.info(f"🔍 Using filter: Fetching {content_type}s modified after {modified_after}")
+                self.logger.debug(f"🔍 Using filter: Fetching {content_type}s modified after {modified_after}")
             elif last_sync_time:
-                self.logger.info(f"🔄 Incremental sync: Fetching {content_type}s modified after {modified_after}")
+                self.logger.debug(f"🔄 Incremental sync: Fetching {content_type}s modified after {modified_after}")
             else:
-                self.logger.info(f"🆕 Full sync: Fetching all {content_type}s (first time)")
+                self.logger.debug(f"🆕 Full sync: Fetching all {content_type}s (first time)")
 
             # Log other filters if set
             if modified_before:
-                self.logger.info(f"🔍 Filter: Fetching {content_type}s modified before {modified_before}")
+                self.logger.debug(f"🔍 Filter: Fetching {content_type}s modified before {modified_before}")
             if created_after:
-                self.logger.info(f"🔍 Filter: Fetching {content_type}s created after {created_after}")
+                self.logger.debug(f"🔍 Filter: Fetching {content_type}s created after {created_after}")
             if created_before:
-                self.logger.info(f"🔍 Filter: Fetching {content_type}s created before {created_before}")
+                self.logger.debug(f"🔍 Filter: Fetching {content_type}s created before {created_before}")
 
             # Pagination variables
             # v1 content/search may use offset (start) or cursor depending on Confluence version
@@ -2945,9 +2945,9 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                     await self.pages_sync_point.update_sync_point(
                         sync_point_key, {"last_sync_time": current_sync_time, "full_resume_after": ""}
                     )
-                    self.logger.info(f"Updated {content_type}s sync checkpoint to {current_sync_time}")
+                    self.logger.debug(f"Updated {content_type}s sync checkpoint to {current_sync_time}")
 
-            self.logger.info(f"✅ {content_type.capitalize()} sync complete. {content_type.capitalize()}s: {total_synced}, Attachments: {total_attachments_synced}, Permissions: {total_permissions_synced}")
+            self.logger.debug(f"✅ {content_type.capitalize()} sync complete. {content_type.capitalize()}s: {total_synced}, Attachments: {total_attachments_synced}, Permissions: {total_permissions_synced}")
             return ContentListing(
                 full=not last_sync_time, complete=listing_complete, seen=frozenset(seen),
                 checkpoint_key=sync_point_key, checkpoint_time=current_sync_time,
@@ -3005,7 +3005,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             ):
                 records.append(record)
         if records:
-            self.logger.info(f"Re-indexing {len(records)} pages and blog posts in space {space_key} whose comments changed")
+            self.logger.debug(f"Re-indexing {len(records)} pages and blog posts in space {space_key} whose comments changed")
             await self._fix_legacy_mime_types(records)
             await self.data_entities_processor.reindex_existing_records(records)
             await self._drop_legacy_comment_records(self._saved_as_blocks(records, every_page=True))
@@ -3086,7 +3086,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 )
                 complete = complete and result.complete
             if ids:
-                self.logger.info(f"Synced {len(ids)} {kind}s in space {space_key} again: their attachments changed")
+                self.logger.debug(f"Synced {len(ids)} {kind}s in space {space_key} again: their attachments changed")
         if complete:
             await self.pages_sync_point.update_sync_point(key, {"checked_at": searched_at})
         else:
@@ -3116,7 +3116,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         """Save one listing page's records, then move the listing's checkpoint past them."""
         if records_with_permissions:
             await save_synced_records(self.data_entities_processor, records_with_permissions)
-            self.logger.info(f"Synced batch of {len(records_with_permissions)} items ({content_type}s + attachments)")
+            self.logger.debug(f"Synced batch of {len(records_with_permissions)} items ({content_type}s + attachments)")
             await self._drop_legacy_comment_records(self._saved_as_blocks(r for r, *_ in records_with_permissions))
         if move_checkpoint:
             await self._save_batch_checkpoint(
@@ -3179,7 +3179,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         """One space's folders, pages and blog posts, then what left it."""
         space_key = space.short_name
 
-        self.logger.info(f"Syncing folders for space: {space.name} ({space_key})")
+        self.logger.info(f"Syncing space: {space.name} ({space_key})")
         await self._remove_folders_gone(space, await self._sync_folders(space_key))
 
         try:
@@ -3194,7 +3194,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             )
 
         for record_type in (RecordType.CONFLUENCE_PAGE, RecordType.CONFLUENCE_BLOGPOST):
-            self.logger.info(f"Syncing {record_type.value} records for space: {space.name} ({space_key})")
+            self.logger.debug(f"Syncing {record_type.value} records for space: {space.name} ({space_key})")
             listing = await self._sync_content(space_key, record_type, defer_checkpoint=True)
             settled = await self._remove_content_gone_from_source(space, record_type, listing)
             if settled:
@@ -3271,7 +3271,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                     self.data_entities_processor.note_kept_records(self.connector_id, kept)
         doomed = [r for r in stored if r.external_record_id not in existing]
         if doomed:
-            self.logger.info(
+            self.logger.debug(
                 f"Removing {len(doomed)} {record_type.value} records the account can no longer find "
                 f"in space {space.short_name}"
             )
@@ -3306,7 +3306,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                         settled = False
                     left_out = [r for r in stored if r.external_record_id in excluded]
                     if left_out:
-                        self.logger.info(
+                        self.logger.debug(
                             f"Removing {len(left_out)} {record_type.value} records the sync filters now leave out "
                             f"in space {space.short_name}"
                         )
@@ -3350,7 +3350,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             if not result.complete:
                 failed.update(chunk)
         if moved:
-            self.logger.info(f"Synced {len(moved)} pages in space {space.short_name} again: their parent changed")
+            self.logger.debug(f"Synced {len(moved)} pages in space {space.short_name} again: their parent changed")
         # A failed page is left out, so the next sync tries it again.
         remembered = {i: parent for i, parent in listed_differs.items() if i not in failed}
         await self.pages_sync_point.update_sync_point(key, {"differs": json.dumps(remembered, sort_keys=True)})
@@ -3416,7 +3416,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         unseen = sorted(unstored - not_returned)
         if not unseen:
             return True
-        self.logger.info(
+        self.logger.debug(
             f"Syncing {len(unseen)} {record_type.value} items space {space.short_name} lists but PipesHub does not hold"
         )
         complete = True
@@ -3714,7 +3714,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 if data.get("status") in ("trashed", "deleted") or moved:
                     gone.append(folder)
         if gone:
-            self.logger.info(f"Removing {len(gone)} folders space {space.short_name} no longer has")
+            self.logger.debug(f"Removing {len(gone)} folders space {space.short_name} no longer has")
             if not await self._delete_content_records(gone):
                 self._note_problem(
                     f"Space {space.short_name}: couldn't remove some deleted folders; the next sync tries again",
@@ -3743,7 +3743,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         ]
         if not gone:
             return
-        self.logger.info(f"Removing {len(gone)} attachments page {page_id} no longer has")
+        self.logger.debug(f"Removing {len(gone)} attachments page {page_id} no longer has")
         if not await self._delete_content_records(gone):
             self._note_problem(
                 f"Space {space_key}: couldn't remove some deleted attachments; the next sync tries again", unread=False
@@ -3788,7 +3788,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 for child in owned:
                     await self.data_entities_processor.on_record_deleted(child.id)
                 if owned:
-                    self.logger.info(f"Removed {len(owned)} comment records of page {page_id}: its blocks hold them")
+                    self.logger.debug(f"Removed {len(owned)} comment records of page {page_id}: its blocks hold them")
             except Exception as e:
                 # shortcut: not retried; the page is blocks now, so these stay until the page is deleted.
                 self.logger.warning(f"Could not remove the old comment records of page {page_id}: {e}")
@@ -3901,7 +3901,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
 
     async def _remove_space(self, space_id: str, records: list[Record]) -> bool:
         """Delete one space's records, clear its checkpoints, then drop the space; True if all of it worked."""
-        self.logger.info(f"Removing space {space_id} and its {len(records)} records: this sync no longer lists it")
+        self.logger.debug(f"Removing space {space_id} and its {len(records)} records: this sync no longer lists it")
         try:
             group = await self.data_entities_processor.get_record_group_by_external_id(self.connector_id, space_id)
         except Exception as e:
@@ -4906,7 +4906,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 connector=self.display_name,
             )
         try:
-            self.logger.info(f"📥 Streaming record: {record.record_name} ({record.external_record_id})")
+            self.logger.debug(f"📥 Streaming record: {record.record_name} ({record.external_record_id})")
 
             if record.record_type in [RecordType.CONFLUENCE_PAGE, RecordType.CONFLUENCE_BLOGPOST]:
                 # Check if this is a legacy record with HTML mime type
@@ -6479,10 +6479,10 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         """
         try:
             if not records:
-                self.logger.info("No records to reindex")
+                self.logger.debug("No records to reindex")
                 return
 
-            self.logger.info(f"Starting reindex for {len(records)} Confluence records")
+            self.logger.debug(f"Starting reindex for {len(records)} Confluence records")
 
             # Ensure external clients are initialized
             if not self.external_client or not self.data_source:
@@ -6493,6 +6493,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             org_id = self.data_entities_processor.org_id
             updated_records = []
             non_updated_records = []
+            gone = 0
             for record in records:
                 try:
                     updated_record_data = await self._check_and_fetch_updated_record(org_id, record)
@@ -6502,12 +6503,18 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                     else:
                         non_updated_records.append(record)
                 except GoneAtSource:
-                    # Re-indexing it would only fail; the next sync's removal scan deletes it.
-                    self.logger.info(f"Not re-indexing {record.external_record_id}: it is gone from Confluence")
+                    # Re-indexing it would only fail; a later sync's removal scan deletes it (an attachment's, when its page is read).
+                    self.logger.debug(f"Not re-indexing {record.external_record_id}: it is gone from Confluence")
+                    gone += 1
                     continue
                 except Exception as e:
                     log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
                     continue
+            if gone:
+                self.logger.debug(
+                    "Not re-indexing records Confluence no longer has; a later sync removes them",
+                    extra={"records_gone": gone},
+                )
 
             # Update DB and publish updateRecord events for records that changed at source
             if updated_records:
@@ -6521,7 +6528,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                             updated_record, list(permissions or [])
                         )
 
-                self.logger.info(f"Published update events for {len(updated_records)} records that changed at source")
+                self.logger.debug(f"Published update events for {len(updated_records)} records that changed at source")
 
             # Reindex non-updated records (preserving existing mime types)
             if non_updated_records:
@@ -6531,7 +6538,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 
                 if all_reindex_records:
                     await self.data_entities_processor.reindex_existing_records(all_reindex_records)
-                    self.logger.info(f"Published reindex events for {len(all_reindex_records)} non-updated records")
+                    self.logger.debug(f"Published reindex events for {len(all_reindex_records)} non-updated records")
             # Every re-indexed page: comment indexing may have just been turned on for pages already stored as blocks.
             await self._drop_legacy_comment_records(
                 self._saved_as_blocks([r for r, _ in updated_records] + non_updated_records, every_page=True)
@@ -6612,7 +6619,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 self.logger.debug(f"Page {page_id} has not changed at source (version {current_version})")
                 return None
 
-            self.logger.info(f"Page {page_id} has changed at source (version {record.external_revision_id} -> {current_version})")
+            self.logger.debug(f"Page {page_id} has changed at source (version {record.external_revision_id} -> {current_version})")
 
             # Transform page to WebpageRecord with existing record context
             webpage_record = self._transform_to_webpage_record(
@@ -6679,7 +6686,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 self.logger.debug(f"Blogpost {blogpost_id} has not changed at source (version {current_version})")
                 return None
 
-            self.logger.info(f"Blogpost {blogpost_id} has changed at source (version {record.external_revision_id} -> {current_version})")
+            self.logger.debug(f"Blogpost {blogpost_id} has changed at source (version {record.external_revision_id} -> {current_version})")
 
             # Transform blogpost to WebpageRecord with existing record context
             webpage_record = self._transform_to_webpage_record(
@@ -6761,7 +6768,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 self.logger.debug(f"Attachment {attachment_id} has not changed at source (version {current_version})")
                 return None
 
-            self.logger.info(f"Attachment {attachment_id} has changed at source (version {record.external_revision_id} -> {current_version})")
+            self.logger.debug(f"Attachment {attachment_id} has changed at source (version {record.external_revision_id} -> {current_version})")
 
             # Get space_id from parent page or use existing
             parent_space_id = record.external_record_group_id
@@ -7290,7 +7297,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 self.logger.debug(f"Comment {record.external_record_id} has not changed at source (version {current_version})")
                 return None
             
-            self.logger.info(f"Comment {record.external_record_id} has changed at source (version {record.external_revision_id} -> {current_version})")
+            self.logger.debug(f"Comment {record.external_record_id} has changed at source (version {record.external_revision_id} -> {current_version})")
             
             # A reply's parent is its parent comment, so the page comes from the payload.
             page_id = comment_data.get("pageId") or comment_data.get("blogPostId")
@@ -7359,7 +7366,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             
             if is_page_or_blogpost and has_html_mime:
                 self._now_blocks[record.external_record_id] = record.record_type
-                self.logger.info(
+                self.logger.debug(
                     f"Detected legacy HTML mime type for {record.record_type.value} "
                     f"{record.record_name} ({record.external_record_id}), updating to BLOCKS"
                 )
@@ -7373,9 +7380,9 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         
         # Persist the mime type updates to database
         if records_to_fix:
-            self.logger.info(f"Updating {len(records_to_fix)} legacy records to application/blocks mime type")
+            self.logger.debug(f"Updating {len(records_to_fix)} legacy records to application/blocks mime type")
             await self.data_entities_processor.batch_upsert_records(records_to_fix)
-            self.logger.info(f"Successfully updated mime types for {len(records_to_fix)} records")
+            self.logger.debug(f"Successfully updated mime types for {len(records_to_fix)} records")
         
         return records_to_fix, records_ok
     

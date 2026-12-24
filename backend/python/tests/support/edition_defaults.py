@@ -236,12 +236,6 @@ def agent_context_extras(*, owner_key: str) -> dict[str, object]:
 WORKER_SETTINGS_PER_ORG = False
 
 
-def extra_app_schema_pins() -> dict[int, str]:
-    """App schema rule hashes, by generation, that this build adds to the shared pins
-    (tests/unit/schema/test_record_schema_generation.py). Here there are none."""
-    return {}
-
-
 def waiting_status_writers_extra() -> tuple[dict[tuple[str, str], str], frozenset[tuple[str, str]]]:
     """Writers of QUEUED/NOT_STARTED this build adds to ``tests/unit/test_waiting_status_writers_stamp_the_clock.py``: those
     that set no ``queuedAtTimestamp`` ((path under ``app/``, function) -> why), and those that set it. Here none."""
