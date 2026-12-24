@@ -312,6 +312,8 @@ export const PG_ORG_TABLE_COVERAGE: Readonly<
   memories: 'principals',
   // ADR-MEM-03 D4: erased with the person, the conversation and the org by the memory store's own hooks, as memories are.
   memory_tombstones: 'principals',
+  // ON DELETE CASCADE from harness.memories: gone whenever the memory store erases its memories.
+  memory_cited_records: 'principals',
   // MEM-V2 V1.1: the parts registry, erased with the org by its own principal eraser (`agentMemoryParts`).
   memory_part_holders: 'principals',
   memory_parts: 'principals',

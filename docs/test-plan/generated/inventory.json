@@ -4042,6 +4042,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/harness/assembly/test_cache_principal.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/harness/assembly/test_chat.py",
      "level": "unit",
      "markers": []
@@ -5555,6 +5560,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/harness_core/context/test_quoted_selection.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/harness_core/context/test_quoting_property.py",
      "level": "unit",
      "markers": []
@@ -5943,6 +5953,11 @@
     },
     {
      "path": "backend/python/tests/unit/harness_core/models/test_c13_04_open_models.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/harness_core/models/test_call_cache_salt.py",
      "level": "unit",
      "markers": []
     },
@@ -8218,7 +8233,7 @@
   {
    "id": "MEM",
    "name": "Governed memory",
-   "status": "built, off by default (policy unset)",
+   "status": "built; with no policy bound every org runs personal memory (user, auto) wherever the harness is on",
    "unmatchedTestGlobs": [
     "backend/python/tests/integration/graph_db/memory_chat_nodes_contract.py",
     "backend/python/tests/fixtures/memory/chat_nodes_sync_request.json",
@@ -8257,6 +8272,11 @@
      "markers": []
     },
     {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-admission.bench.ts",
+     "level": "perf",
+     "markers": []
+    },
+    {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-admission.test.ts",
      "level": "unit",
      "markers": []
@@ -8267,7 +8287,17 @@
      "markers": []
     },
     {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-citing-limit.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-controller.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-docs-truth.test.ts",
      "level": "unit",
      "markers": []
     },
@@ -16863,6 +16893,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_tool_records_accumulation.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_turn_filters_by_id.py",
      "level": "unit",
      "markers": []
@@ -17943,6 +17978,16 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/agents/agent_loop/prompt_cache/test_cache_isolation.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/agents/agent_loop/prompt_cache/test_cache_principal.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/agents/agent_loop/prompt_cache/test_g52_date_line_cache.py",
      "level": "unit",
      "markers": []
@@ -17989,6 +18034,11 @@
     },
     {
      "path": "backend/python/tests/unit/agents/agent_loop/protocol/test_stream_collector_label.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/agents/agent_loop/skills/test_assigned_skill_creation.py",
      "level": "unit",
      "markers": []
     },
@@ -18936,6 +18986,11 @@
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_agent_api_toolsets.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/api/routes/test_agent_cache_principal.py",
      "level": "unit",
      "markers": []
     },
@@ -21182,6 +21237,11 @@
     },
     {
      "path": "frontend/app/(main)/chat/__tests__/request-extras.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/chat/__tests__/resume-after-flags.test.ts",
      "level": "unit",
      "markers": []
     },
@@ -27201,6 +27261,11 @@
      "markers": []
     },
     {
+     "path": "deployment/helm/tests/test_compose_env_parity.py",
+     "level": "deployment",
+     "markers": []
+    },
+    {
      "path": "deployment/helm/tests/test_connector_cache.py",
      "level": "deployment",
      "markers": []
@@ -27376,6 +27441,11 @@
      "markers": []
     },
     {
+     "path": "deployment/helm/tests/test_store_tls.py",
+     "level": "deployment",
+     "markers": []
+    },
+    {
      "path": "deployment/helm/tests/test_workload_selectors.py",
      "level": "deployment",
      "markers": []
@@ -27498,9 +27568,16 @@
    "id": "ART",
    "name": "Artifacts and citations",
    "status": "built",
-   "unmatchedTestGlobs": [],
+   "unmatchedTestGlobs": [
+    "backend/nodejs/apps/tests/stores/contract/citation-verification.contract.ts"
+   ],
    "unmatchedSourceGlobs": [],
    "testFiles": [
+    {
+     "path": "backend/nodejs/apps/tests/libs/repositories/citation-verification-writers.test.ts",
+     "level": "unit",
+     "markers": []
+    },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/citation-source.test.ts",
      "level": "unit",

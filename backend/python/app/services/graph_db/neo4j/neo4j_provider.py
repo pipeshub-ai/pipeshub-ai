@@ -356,6 +356,7 @@ from app.services.graph_db.errors import (
 from app.services.graph_db.interface.graph_db_provider import (
     ACCESS_WALK_MAX_DEPTH,
     CLASSIFY_OWED_FIELD,
+    CONNECTOR_DECLARATION_FIELD,
     CONTAINER_SCOPE_FILTER_KEYS,
     DUPLICATE_RECONCILE_ATTEMPTS_FIELD,
     DUPLICATE_RECONCILE_DUE_AT_FIELD,
@@ -401,6 +402,7 @@ from app.services.graph_db.neo4j.index_retirement import (
     UnknownFleet,
     allowed_by_fleet,
     drop_retired,
+    still_there,
     without_retired,
 )
 from app.services.graph_db.neo4j.kh_scope import by_id as _cypher_by_id
@@ -2309,13 +2311,6 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         )
 
 
-        # SINGLE: duplicateReconcilePending. The reconcile retry sweep looks for
-        # the few records with it set; unindexed that is a label scan per tick.
-        indexes.append(
-            "CREATE INDEX record_duplicate_reconcile_pending IF NOT EXISTS "
-            "FOR (n:Record) ON (n.duplicateReconcilePending, n.duplicateReconcileDueAt)"
-        )
-
         # SINGLE: indexingStatus (pipeline queries)
         indexes.append(
             "CREATE INDEX record_indexing_status IF NOT EXISTS "
@@ -2574,8 +2569,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             "FOR (n:Message) ON (n.threadId)"
         )
 
-        # COMPOSITE: Record recordType + externalGroupId (for channel-based message queries)
-        # Pattern: MATCH (r:Record {recordType: "MESSAGE", externalGroupId: $channelId})
+        # COMPOSITE: Record recordType + externalGroupId, for the messages of one channel (`get_slack_message_records_in_span`).
+        # Without it that reads every record of the connector.
         indexes.append(
             "CREATE INDEX record_message_channel IF NOT EXISTS "
             "FOR (n:Record) ON (n.recordType, n.externalGroupId)"
@@ -2694,6 +2689,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             # id. Keyed on the flag, not on the free-text reason: the index holds only the parked rows (a record carries a reason of ~250
             # bytes on any failure, and every status change of such a record re-keyed the reason index).
             "CREATE INDEX record_parked_flag IF NOT EXISTS FOR (n:Record) ON (n.connectorId, n.indexingStatus, n.parkedWhileOff, n.id)",
+            # The few records whose duplicate reconcile is pending, read by the retry sweep every minute. Keyed on the flag alone: the sweep
+            # counts a missing due time as due, and an index on both holds no node without one, so Neo4j read every record instead.
+            "CREATE INDEX record_duplicate_reconcile_flag IF NOT EXISTS FOR (n:Record) ON (n.duplicateReconcilePending)",
         ]
 
     async def _await_indexes_online(self, seconds: int = 20) -> None:
@@ -3004,9 +3002,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             retiring = await allowed_by_fleet(self.fleet_verdict, self.logger)
             await self._apply_schema(without_retired(self._generate_performance_indexes(), retiring), "performance indexes")
             await self._apply_schema(self._generate_replacement_indexes(), "replacement indexes")
-            if retiring:        # only a drop needs the replacements online; with nothing to retire the wait would only delay the start
+            # Only a drop needs the replacements online: with no retired index left in the store the wait would only delay the start.
+            if await still_there(self.client, retiring, self.logger):
                 await self._await_indexes_online()
-            await drop_retired(self.client, retiring, self.logger, self.fleet_verdict)
+                await drop_retired(self.client, retiring, self.logger, self.fleet_verdict)
             await self._apply_schema(
                 self._generate_fulltext_indexes(), "full-text indexes", failure_level=logging.DEBUG,
             )
@@ -10979,7 +10978,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
                 hops = clamp_hops(ACCESS_WALK_MAX_DEPTH)
 
-                def reached(hint: str, inherits: str) -> str:
+                # Named apart from the other `reached` calls in the application: the vocabulary scan matches a parameter's callers by name.
+                def pinned_rows(hint: str, inherits: str) -> str:
                     return f"""
                     UNWIND $vrids AS v
                     MATCH (r:Record {{virtualRecordId: v}})
@@ -10998,7 +10998,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     arms.append("AND EXISTS { (r)-[:BELONGS_TO]->(kh_dg:RecordGroup) WHERE kh_dg.id IN $declaredScope }")
                 rows = []
                 for inherits in arms:
-                    rows += await self._execute_hinted(reached(_VRID_COPIES_HINT, inherits), reached("", inherits), pinned, None,
+                    rows += await self._execute_hinted(pinned_rows(_VRID_COPIES_HINT, inherits), pinned_rows("", inherits), pinned, None,
                                                        index=_VRID_COPIES_INDEX, warning=_VRID_COPIES_HINT_WARNING) or []
                 if decide is None:
                     return smallest_per_virtual_id((r["virtualId"], r["recordId"]) for r in rows or [])
@@ -26684,6 +26684,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                                    lambda: self._kh_v3_name_matches(org_id, search, state=state, transaction=None))
                 if transaction is None else self._kh_v3_name_matches(org_id, search, state=state, transaction=transaction)
             )
+        elif not start_is_app and flatten and filters.get("search_query"):
+            name_matches = await self._kh_v3_names_below(
+                start_id, app_id, org_id, filters["search_query"], max_depth, state=state, transaction=transaction)
 
         def stub_way(v: str, reached: str) -> str:
             """Whether a readable node lies below the stub ``v`` by the browse rule: a path of hierarchy hops, each of which passes it, ending at a
@@ -26869,7 +26872,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             MATCH (kh_x:Record|RecordGroup {id: kh_pid})
             RETURN collect(kh_x) AS kh_placed
         }"""
-        if name_matches is not None:
+        if name_matches is not None and start_is_app:
             scope = self._kh_v3_name_first_scope(state=state)
         elif start_is_app and flatten:
             # A RECORD_GROUP_LEVEL group wins inside its scope. The walk still
@@ -27369,6 +27372,22 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             if split:
                 walk_below = f"""{LISTED.format(name="rawNodes")}
             WITH app, start, rawNodes"""
+            elif name_matches is not None:
+                # A name search: the walk below, read from each match up to the start instead of from the start down to
+                # every node, each step under the same rule, so it lists the same nodes. It stops at the start. The end
+                # is compared after: bound in the pattern, the planner may walk down from it.
+                walk_below = f"""CALL (app, start, appOpensEverything, fromApp) {{
+                UNWIND $kh_candidates AS kh_cid
+                {_cypher_by_id("kh_n", "Record|RecordGroup", "kh_cid")}
+                WITH app, start, appOpensEverything, fromApp, kh_n
+                WHERE EXISTS {{ MATCH (kh_n)
+                  ((ca)<-[kh_rd:NODE_RELATION]-(pa)
+                   WHERE kh_rd.relationshipType {hierarchy} AND ca <> start
+                     AND ({child_rule("ca", "pa")})
+                  ){depth} (kh_top) WHERE kh_top = start }}
+                RETURN collect(DISTINCT kh_n) AS rawNodes
+            }}
+            WITH app, start, fromApp, appOpensEverything, rawNodes"""
             else:
                 walk_below = f"""OPTIONAL MATCH (start)
                   ((pa)-[kh_rd:NODE_RELATION]->(ca)
@@ -27774,26 +27793,60 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         return page
 
     async def _kh_v3_name_matches(
-        self, org_id: str, search: str, *, state: bool, transaction: str | None,
+        self, org_id: str, search: str, *, state: bool, transaction: str | None, app_id: str | None = None,
     ) -> list[str] | None:
         """The org's live records and groups whose name holds ``search``, read as
         the listing's name filter reads it, or None past ``_KH_NAME_FIRST_MAX``.
-        Any connector may list them: the walks, not the connectorId, place a node."""
+        Any connector may list them: the walks, not the connectorId, place a node.
+        ``app_id`` keeps to that connector's, for a walk that passes no other's."""
         name = "kh_c.khSortName" if state else "coalesce(kh_c.name, kh_c.recordName, kh_c.groupName)"
         binds = name_query_params(search)
         file = f" OR {cypher_file_name(name, 'kh_c.id')}" if "kh_ext" in binds else ""
         rows = await self._kh_query(f"""
         MATCH (kh_c:Record|RecordGroup)
-        WHERE kh_c.orgId = $org_id
+        WHERE kh_c.orgId = $org_id{"" if app_id is None else " AND kh_c.connectorId = $app_id"}
           AND NOT {self._kh_deleted("kh_c", state=state)}
           AND ({cypher_name_key(name)} CONTAINS $kh_search{file})
         WITH kh_c.id AS kh_name_matches LIMIT $kh_cap
         RETURN collect(kh_name_matches) AS ids
         """, parameters={
             "org_id": org_id, **binds, "kh_cap": self._KH_NAME_FIRST_MAX + 1,
+            **({} if app_id is None else {"app_id": app_id}),
         }, txn_id=transaction)
         ids = (rows or [{}])[0].get("ids") or []
         return None if len(ids) > self._KH_NAME_FIRST_MAX else ids
+
+    async def _kh_v3_names_below(
+        self, start_id: str, app_id: str, org_id: str, search: str, max_depth: int, *, state: bool, transaction: str | None,
+    ) -> list[str] | None:
+        """The name matches a name search inside a group or folder walks up from, or None when the walk down is the cheaper
+        one: few nodes below the start, or few for each match. Everything the walk below a start passes is of its App
+        (`_cypher_read_by_app`), so only that App's names are read. The walk up from a match is the walk down reversed,
+        bound and all, so it serves any depth."""
+        if not await self._kh_v3_many_below(start_id, self._KH_NAME_FIRST_MIN_BELOW, max_depth, transaction):
+            return None
+        matches = await (
+            self._kh_v3_shared(("name-matches", org_id, search.lower(), state, app_id),
+                               lambda: self._kh_v3_name_matches(org_id, search, state=state, transaction=None, app_id=app_id))
+            if transaction is None else self._kh_v3_name_matches(
+                org_id, search, state=state, transaction=transaction, app_id=app_id)
+        )
+        enough = len(matches or ()) * self._KH_NAME_FIRST_BELOW_PER_MATCH
+        if enough > self._KH_NAME_FIRST_MIN_BELOW and not await self._kh_v3_many_below(start_id, enough, max_depth, transaction):
+            return None
+        return matches
+
+    async def _kh_v3_many_below(self, start_id: str, many: int, max_depth: int, transaction: str | None) -> bool:
+        """Whether ``many`` nodes or more hang at most ``max_depth`` hops below a group or folder. No access rule is read,
+        and the walk ends at that many. A node with several ways down to it counts once per way: the count only picks
+        which of two walks answers."""
+        rows = await self._kh_query(f"""
+        MATCH (kh_s:Record|RecordGroup {{id: $start_id}})
+              ((kh_bp)-[kh_br:NODE_RELATION]->(kh_bc) WHERE kh_br.relationshipType IN ['PARENT_CHILD', 'ATTACHMENT']){{1,{clamp_hops(max_depth, floor=1)}}} (kh_b)
+        WITH kh_b LIMIT $kh_cap
+        RETURN count(*) AS below
+        """, parameters={"start_id": start_id, "kh_cap": many}, txn_id=transaction)
+        return int((rows or [{}])[0].get("below") or 0) >= many
 
     def _kh_v3_name_first_scope(self, *, state: bool) -> str:
         """``allNodes`` for a name search over the whole connector: the arms of the
@@ -29766,6 +29819,33 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         )
         version = role_carriers_version()
         return {r["id"]: frozenset(r["carriers"]) if r["version"] == version else None for r in rows or []}
+
+    async def get_connector_declarations(self, org_id: str, app_ids: list[str]) -> dict[str, str | None]:
+        """See :meth:`IGraphDBProvider.get_connector_declarations`."""
+        if not app_ids:
+            return {}
+        try:
+            rows = await self.client.execute_query(
+                f"MATCH (a:App) WHERE a.id IN $app_ids AND {self._APP_OF_ORG} "
+                f"RETURN a.id AS id, a.{CONNECTOR_DECLARATION_FIELD} AS text",
+                parameters={"app_ids": list(app_ids), "org_id": org_id},
+            )
+        except Exception as e:
+            raise GraphQueryError("Could not read connector declarations") from e
+        return {r["id"]: r["text"] for r in rows or []}
+
+    async def set_connector_declaration(self, org_id: str, app_id: str, declaration: str) -> bool | None:
+        """See :meth:`IGraphDBProvider.set_connector_declaration`."""
+        rows = await self.client.execute_query(
+            f"""
+            MATCH (a:App {{id: $app_id}}) WHERE {self._APP_OF_ORG}
+            WITH a, coalesce(a.{CONNECTOR_DECLARATION_FIELD} <> $text, true) AS changed
+            FOREACH (_ IN CASE WHEN changed THEN [1] ELSE [] END | SET a.{CONNECTOR_DECLARATION_FIELD} = $text)
+            RETURN changed
+            """,
+            parameters={"app_id": app_id, "org_id": org_id, "text": declaration},
+        )
+        return bool(rows[0]["changed"]) if rows else None
 
     @staticmethod
     def _role_carrier_page(hint: str) -> str:

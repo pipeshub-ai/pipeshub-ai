@@ -27,6 +27,7 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
 
 ORG = "o"
+GONE_RUN = gone.run  # the real pass; the rig fakes it
 
 
 class _NoUow:
@@ -334,3 +335,28 @@ async def test_a_notification_during_the_org_listing_has_the_next_call_read_agai
     await w._orgs()
     await w._orgs()
     assert provider.get_all_orgs.await_count == 2
+
+
+async def test_a_sweep_the_org_lock_holds_back_waits_for_the_poll_not_the_recheck(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A sweep after a purge runs every pass only while its pages run: one whose org another unit holds cannot run, so the worker
+    tries again at the poll, not every recheck, and it does not rest past the poll either."""
+    monkeypatch.setattr(gone, "run", GONE_RUN)
+    monkeypatch.setattr(gone, "purge_apps", AsyncMock(return_value=0))
+    held = AsyncMock(return_value=None)                                  # another unit holds the org
+    monkeypatch.setattr(gone, "sweep", held)
+    gone._fast.add(ORG)
+    rig.worker.start()
+    await asyncio.sleep(60)
+    assert rig.worker.passes <= 60 / rig.worker._poll + 2, rig.worker.passes   # was a pass every recheck (about 200)
+    assert held.await_count >= 60 / rig.worker._poll - 2, held.await_count     # and it keeps trying at the poll
+    assert ORG in gone._fast                                             # the sweep is still owed
+
+
+async def test_a_notification_ends_the_verifiers_rest(rig: Rig) -> None:
+    """A connector enforced while the periodic verify rests is found within its floor, not at the end of the long rest."""
+    rig.worker.start()
+    await asyncio.sleep(20)                                              # resting: the listeners are trusted
+    seen = len(rig.calls["verify"])
+    rig.listeners[0].on_notify("")
+    await asyncio.sleep(net.verify_rest(0.0) + 0.01)
+    assert len(rig.calls["verify"]) == seen + 1, rig.since_start("verify")

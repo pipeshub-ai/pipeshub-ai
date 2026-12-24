@@ -1979,12 +1979,11 @@
       "name": "Governed memory",
       "group": "run-path",
       "owner": "HL",
-      "status": "built, off by default (policy unset)",
+      "status": "built; with no policy bound every org runs personal memory (user, auto) wherever the harness is on",
       "responsibilities": "Memories per actor (and agent), labelled and access-checked; proposals and review; settlement after commit (durable via sweeper); rendering band",
       "interfaces": [
         "MemoryService",
         "MemoryStore",
-        "/api/v1/agent-harness/admin/memory-policy",
         "memory routes"
       ],
       "depends": [
@@ -2716,7 +2715,7 @@
         "vendor_rules.json + .sig",
         "model-account routes",
         "AGENT_HARNESS_OFFERING",
-        "/api/v1/agent-harness/engine-accounts",
+        "/api/v1/agent-harness/engine-accounts/*",
         "vendor_hosts.json + .sig",
         "Redis harness:signin:* (sign-in relay)",
         "ModelPlacementSource (AGENT_HARNESS_MODEL_PLACEMENT)",
@@ -2927,7 +2926,6 @@
         "retention sweeper",
         "erasure-backfill-cli plan|execute|status",
         "session.erased",
-        "/admin/session-retention",
         "snapshots.ttlDays",
         "RegionPort / HarnessEdition.region",
         "RunPlacement (AGENT_HARNESS_RUN_PLACEMENT)",
@@ -3685,7 +3683,9 @@
         "backend/nodejs/apps/src/modules/agent-harness/ports/artifact-access.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/support/citations.ts",
         "backend/nodejs/apps/src/modules/enterprise_search/adapters/harness-artifact-copier.ts",
-        "backend/python/harness_core/testing/contracts/artifacts.py"
+        "backend/python/harness_core/testing/contracts/artifacts.py",
+        "backend/nodejs/apps/src/libs/repositories/citation-verification/*.ts",
+        "backend/nodejs/apps/src/modules/enterprise_search/schema/citation.verification.schema.ts"
       ],
       "tests": [
         "backend/python/tests/unit/harness/artifacts/**",
@@ -3712,7 +3712,9 @@
         "backend/nodejs/apps/tests/modules/enterprise_search/controller/es_controller.sec4-viewer-shaping.test.ts",
         "frontend/app/components/file-preview/renderers/__tests__/pdf-renderer.fit-width.test.tsx",
         "backend/python/tests/unit/harness/engines/test_run01_research_scenario.py",
-        "backend/python/tests/unit/harness/engines/test_run01_research_scenario_docker.py"
+        "backend/python/tests/unit/harness/engines/test_run01_research_scenario_docker.py",
+        "backend/nodejs/apps/tests/stores/contract/citation-verification.contract.ts",
+        "backend/nodejs/apps/tests/libs/repositories/citation-verification-writers.test.ts"
       ]
     },
     {
