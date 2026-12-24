@@ -181,10 +181,17 @@ async def test_a_reindex_in_claims_mode_leaves_the_issue_changed_for_the_sync_th
     rc._stored_below(connector, {})
     rc._reindexable(connector, rc._issue([]))
     stored = rc._stored_issue().model_copy(update={"source_attributes": stored_values})
+    connector._retry_in_next_sync = AsyncMock()
     result = await connector._check_and_fetch_updated_issue(stored, {})
     assert result is not None
     assert result[0].source_updated_at == (1 if claims else READ_AT)
     assert result[0].source_version == READ_AT
+    # The next sync's JQL keeps its date window, which the issue's new `updated` may fall outside: only the retry
+    # list, which ignores that window, is sure to bring it back to the claim writer.
+    if claims:
+        connector._retry_in_next_sync.assert_awaited_once_with("PROJ", "100")
+    else:
+        connector._retry_in_next_sync.assert_not_awaited()
 
 
 def test_in_claims_mode_the_upsert_records_the_source_version_and_leaves_the_map_to_the_claim_writer(
@@ -217,15 +224,20 @@ def test_a_claims_upsert_with_no_version_stamp_records_its_source_time_not_the_w
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("claims_on")
-@pytest.mark.parametrize(("full", "failed", "state"), [({"P1"}, [], cov.INDEXED), (set(), [], cov.BUILDING),
-                                                        ({"P1"}, ["KEY"], cov.BUILDING)])
-async def test_chunk_one_is_indexed_only_after_a_full_read_of_every_project(full: set, failed: list, state: str) -> None:
+@pytest.mark.parametrize(("full", "failed", "incomplete", "state"), [
+    ({"P1"}, [], [], cov.INDEXED), (set(), [], [], cov.BUILDING), ({"P1"}, ["KEY"], [], cov.BUILDING),
+    # a new project's pass that skipped an issue or got a partial search returns normally but did not read every issue
+    ({"P1"}, [], ["KEY"], cov.BUILDING),
+])
+async def test_chunk_one_is_indexed_only_after_a_full_read_of_every_project(
+        full: set, failed: list, incomplete: list, state: str) -> None:
     connector = await _loaded()
 
     class _Group:
         external_group_id = "P1"
 
-    await connector._record_attribute_coverage([(_Group(), None)], {"full_sync_project_ids": full, "failed_project_keys": failed})
+    await connector._record_attribute_coverage([(_Group(), None)], {
+        "full_sync_project_ids": full, "failed_project_keys": failed, "incomplete_project_keys": incomplete})
     stored = await cov.CoverageStore(connector.config_service).load("org-cov-1", "conn-jira-cov")
     assert set(stored.values()) == {state}
 
@@ -287,3 +299,20 @@ async def test_a_field_new_to_the_fetched_set_on_an_incremental_sync_is_building
     assert stored.pop(newcomer) == cov.BUILDING
     assert len(stored) == MAX_FETCHED_ATTRIBUTES - 1
     assert set(stored.values()) == {cov.INDEXED}
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("claims_on")
+async def test_a_stored_issue_rewritten_by_a_close_keeps_the_version_its_claims_were_read_at() -> None:
+    """A stored record read back without its ``sourceVersion`` fell back to ``source_updated_at``, which the close sets to
+    0, so every chunk read at an older version looked current."""
+    from app.ee.permission_sync.jira_issue_security import close_stored_issue
+
+    built = _ticket("t1", {"k": 1}, updated=42, stored=5)
+    stored = TicketRecord.from_arango_record(built.to_arango_record(), built.to_arango_base_record())
+    assert stored.source_version == 42
+    processor = AsyncMock()
+    await close_stored_issue(processor, stored)
+    written = processor.on_new_records.await_args.args[0][0][0]
+    assert written.source_updated_at == 0
+    assert written.to_arango_base_record()["sourceVersion"] == 42
