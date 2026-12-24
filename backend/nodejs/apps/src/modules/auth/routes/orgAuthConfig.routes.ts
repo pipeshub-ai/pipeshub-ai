@@ -52,7 +52,7 @@ export const signInMethodRenamed = (type: string, now: string): string =>
 export const signInMethodUnsupported = (type: string): string =>
   `"${type}" sign-in isn't supported. Use password, email OTP, Google or Microsoft sign-in instead.`;
 export const signInMethodUnavailable = (type: string): string =>
-  `"${type}" sign-in is not available: the license key here does not cover it. Choose another method, or enter a license key that covers it.`;
+  `"${type}" sign-in is not available: the license here does not cover it, or this installation has more users than its license covers. Choose another method, or check the License page.`;
 export const SAML_KEPT_IN_ONE_STEP =
   'This workspace has SAML single sign-on saved, which is held back until a license key covers SSO. While it is held back, the sign-in policy can be changed only when it is one step, before and after the change, so SAML stays exactly where it was. Save a one-step policy, or enter a license key that covers SSO first.';
 export const SAML_IN_MULTI_STEP_POLICY =
