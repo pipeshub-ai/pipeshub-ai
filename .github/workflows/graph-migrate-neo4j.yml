@@ -14,6 +14,7 @@ on:
       - 'main'
     paths:
       - 'backend/python/app/migrations/graph_to_pg/**'
+      - 'backend/python/app/services/graph_db/memory_collections.py'
       - 'backend/python/app/migrations/code_path_scope_migration.py'
       - 'backend/python/tests/integration/graph_to_pg/**'
       - 'backend/python/app/services/graph_db/postgres/**'
