@@ -593,8 +593,6 @@ def _aql_kb_edge_role_ok(edge: str) -> str:
 _TEAM_GRANT_ROLE_AQL = aql_team_grant_role("team_grant", "team_member")
 
 _WRITE_CONFLICT_ATTEMPTS = 6
-# A lock document written as it is stored, with a new revision (``_app_lock_aql``).
-_SAME_AGAIN = 'REPLACE {doc} WITH UNSET({doc}, "_id", "_key", "_rev") IN {coll} OPTIONS {{ skipDocumentValidation: true }}'
 # The lock document of each node a grant is written into: an app's is itself; a node of a connector's, its app; any other (a team, an agent,
 # a node without a connector), its org's; a node with no document (grants can outlive it), the bound org's.
 _LOCK_NODES_AQL = """
@@ -617,11 +615,13 @@ _LOCK_POLL_MAX = 0.5
 
 def _lock_docs_aql(orgs: str, apps: str) -> str:
     """Two LETs, ``lock_orgs`` and ``lock_apps``, that write the org and app documents of the keys ``orgs`` and ``apps`` (AQL
-    expressions) in one order, orgs then apps, each by key, and return the keys written."""
-    o, a = CollectionNames.ORGS.value, CollectionNames.APPS.value
+    expressions) in one order, orgs then apps, each by key, and return the keys written. Each document is replaced by itself, as it is
+    stored, which gives it a new revision (``_app_lock_aql`` says why)."""
     return f"""
-            LET lock_orgs = (FOR k IN {orgs} SORT k FOR d IN {o} FILTER d._key == k {_SAME_AGAIN.format(doc="d", coll=o)} RETURN NEW._key)
-            LET lock_apps = (FOR k IN {apps} SORT k FOR d IN {a} FILTER d._key == k {_SAME_AGAIN.format(doc="d", coll=a)} RETURN NEW._key)"""
+            LET lock_orgs = (FOR k IN {orgs} SORT k FOR d IN {CollectionNames.ORGS.value} FILTER d._key == k
+                             REPLACE d WITH UNSET(d, "_id", "_key", "_rev") IN {CollectionNames.ORGS.value} OPTIONS {{ skipDocumentValidation: true }} RETURN NEW._key)
+            LET lock_apps = (FOR k IN {apps} SORT k FOR d IN {CollectionNames.APPS.value} FILTER d._key == k
+                             REPLACE d WITH UNSET(d, "_id", "_key", "_rev") IN {CollectionNames.APPS.value} OPTIONS {{ skipDocumentValidation: true }} RETURN NEW._key)"""
 _PERM = CollectionNames.PERMISSION.value
 _F = TypeVar("_F")
 
@@ -2920,7 +2920,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         """A transaction that holds the lock documents ``lost`` (ids). While another transaction holds one, this one is aborted at once
         and begun again after a jittered wait, for up to ``_LOCK_WAIT_SECONDS``; then the conflict is raised for the caller's retry, and
         its next transaction asks again. Each try begins first, so the snapshot of the one handed out is newer than the last holder's
-        commit, and a holder that commits between the begin and the lock makes the lock conflict (``_SAME_AGAIN``)."""
+        commit, and a holder that commits between the begin and the lock makes the lock conflict (``_lock_docs_aql``)."""
         orgs = sorted(i.split("/", 1)[1] for i in lost if i.startswith(f"{CollectionNames.ORGS.value}/"))
         apps = sorted(i.split("/", 1)[1] for i in lost if i.startswith(f"{CollectionNames.APPS.value}/"))
         began = time.monotonic()
