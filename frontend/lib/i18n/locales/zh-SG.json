@@ -344,7 +344,7 @@
       "accessKeyPlaceholder": "输入 Access Key",
       "secretKeyLabel": "Secret Key（可选）",
       "secretKeyPlaceholder": "输入 Secret Key",
-      "credentialsHint": "两个密钥均留空即可使用 EC2/ECS 实例 IAM 角色进行认证。",
+      "credentialsHint": "两个密钥均留空，即使用 PipesHub 所在 Pod 或实例（EKS、ECS 或 EC2）的 IAM 角色。",
       "credentialsPartialError": "请同时填写 Access Key 和 Secret Key，或将两者均留空以使用实例 IAM 角色。",
       "bucketLabel": "存储桶*",
       "bucketPlaceholder": "输入存储桶名称",
@@ -361,7 +361,17 @@
       "baseUrlLabel": "基础 URL（可选）",
       "baseUrlPlaceholder": "例如：http://localhost:3000/files",
       "saveSuccessFallback": "存储配置已保存。",
-      "saveErrorFallback": "无法保存存储配置。"
+      "saveErrorFallback": "无法保存存储配置。",
+      "providerAzure": "Azure Blob 存储",
+      "storedSecretPlaceholder": "已保存。留空即保留",
+      "credentialsLabel": "凭据",
+      "credentialsKeepStored": "保留已保存的访问密钥对",
+      "credentialsEnterNew": "输入新的访问密钥对",
+      "credentialsUseIamRole": "使用 PipesHub 所在 Pod 或实例（EKS、ECS 或 EC2）的 IAM 角色",
+      "credentialsNewPairPartialError": "请同时输入访问密钥 ID 和私密访问密钥，或在上方选择 IAM 角色。",
+      "credentialsKeptOnlyForSameBucket": "已保存的密钥对仅对保存时的存储桶和区域有效。请重新输入密钥，或选择 IAM 角色。",
+      "regionPlaceholder": "例如 us-east-1",
+      "reloadFailed": "保存后无法读取已保存的设置。请先重新加载页面，再次保存。"
     },
     "stepSmtp": {
       "stepName": "SMTP",
@@ -469,7 +479,8 @@
       "shared": "共享"
     },
     "share": {
-      "title": "分享产物"
+      "title": "分享产物",
+      "sharedHint": "只有在我们能确认对方有权访问生成此文件所用的全部内容时，对方才能打开它。"
     },
     "emptyShared": "暂无与你共享的内容",
     "emptySharedHint": "队友与你共享的产物会显示在这里。",
@@ -3043,6 +3054,9 @@
         "deleteTypedConfirmBodyLine1": "确定要删除 {{name}} 吗？此操作无法撤销。",
         "deleteTypedConfirmBodyLine2": "与此应用关联的所有数据将被永久删除。",
         "deleteTypedConfirmBodyLine3": "这包括客户端凭据、令牌以及所有授权记录。",
+        "regenerateTypedConfirmBodyLine1": "确定要为 {{name}} 生成新的客户端密钥吗？此操作无法撤销。",
+        "regenerateTypedConfirmBodyLine2": "当前密钥以及为此应用签发的所有访问令牌和刷新令牌将立即失效。请在您的应用中更新为新密钥。用户可能需要重新授权。",
+        "regenerateConfirmAction": "生成新密钥",
         "revokeTypedConfirmTitle": "撤销所有令牌",
         "revokeTypedConfirmBodyLine1": "确定要撤销 {{name}} 的所有令牌吗？此操作无法撤销。",
         "revokeTypedConfirmBodyLine2": "为此应用签发的所有访问令牌和刷新令牌将立即失效。用户需要重新授权才能获取新令牌。",
@@ -3777,7 +3791,8 @@
         "memories": "记忆",
         "aiSettings": "AI 设置",
         "agentActivity": "智能体活动",
-        "license": "许可证"
+        "license": "许可证",
+        "storage": "存储"
       }
     },
     "actions": {
@@ -4727,6 +4742,8 @@
           "pruned": "已移除 {{count}} 个已不在网站上的页面",
           "sitemapUrls": "在站点地图中找到 {{count}} 个",
           "resumed": "已继续未完成的同步",
+          "versionTimesPending": "版本日期：{{count, number}} 个待读取",
+          "versionTimesEta": "版本日期：{{count, number}} 个待读取，预计还需约 {{days, number(style: unit; unit: day; unitDisplay: long)}}",
           "lastSyncedWithOutcome": "{{time}}（{{outcome}}）"
         }
       },
@@ -7120,6 +7137,39 @@
           "generic": "出了点问题。请重试。"
         }
       }
+    },
+    "storage": {
+      "title": "存储",
+      "subtitle": "PipesHub 存放上传文件及其版本的位置。",
+      "loading": "正在加载存储设置",
+      "loadFailed": "无法加载存储设置。",
+      "retry": "重试",
+      "currentTitle": "当前存储",
+      "noneSaved": "尚未保存存储。保存之前，文件存放在本地存储中。",
+      "notSet": "未设置",
+      "editTitle": "更改存储",
+      "editDescription": "Amazon S3 设置在保存前会针对存储桶进行检查。私密密钥从不显示；留空即保留已保存的密钥。",
+      "save": "保存",
+      "saving": "正在保存…",
+      "saved": "存储设置已保存",
+      "summary": {
+        "provider": "提供方",
+        "bucket": "存储桶",
+        "region": "区域",
+        "credentials": "凭据",
+        "iamRole": "Pod 或实例的 IAM 角色",
+        "account": "账户",
+        "connectionString": "连接字符串（已保存）",
+        "container": "容器",
+        "mountName": "挂载名称",
+        "baseUrl": "基础 URL",
+        "accessKeyPair": "访问密钥对（已保存）"
+      },
+      "switchDialog": {
+        "title": "更改文件的存储位置？",
+        "message": "已上传的文件保留在原处，不会被移动或复制。新文件将存入新的存储；在切换回当前存储之前，当前存储中的文件无法在 PipesHub 中打开或下载。",
+        "confirm": "更改存储"
+      }
     }
   },
   "filePreview": {
@@ -7762,6 +7812,10 @@
       "version": "版本",
       "createdAt": "创建时间",
       "updatedAt": "更新时间",
+      "versionDate": "版本日期",
+      "documentDate": "文档日期",
+      "statedByUser": "由用户指定",
+      "statedByApp": "由应用指定",
       "collection": "集合",
       "permissions": "权限",
       "noPermissions": "未分配任何权限",
@@ -9323,6 +9377,7 @@
       "title": "记住关于我的事情",
       "description": "开启：智能体在你的对话中使用你的记忆并保存新的记忆。关闭：两者都不做。下面的记忆会一直保留，直到你删除它们。",
       "unavailable": "暂时无法读取你的记忆设置。请稍后再试。",
+      "unknownState": "暂时无法检查",
       "failed": "你的记忆设置未能保存。请稍后再试。"
     },
     "filterLabel": "显示",
@@ -9843,6 +9898,7 @@
       "credentialMissingMcp": "您的账户尚未连接 {{item}}，因此此回答无法使用它。请在 MCP 服务器中连接后再提问。",
       "connectItem": "连接 {{item}}",
       "signinUnavailable": "此服务器尚无法使用您的 Claude 账号，因此该任务使用了组织的账号。",
+      "memoryUnavailable": "此回答开始时无法检查您的记忆，因此可能遗漏了您之前告诉过它的内容。",
       "resumed": "此任务曾被中断（服务器重启），已从中断处继续。",
       "dryRun": "这是一次试运行：此回答中的任何内容都没有真正被更改、发送或删除。",
       "verified": "已检查：此回答通过了检查。",
@@ -12127,7 +12183,8 @@
       "createCollectionFirst": "先用“+”创建一个集合，再向其中上传文件。",
       "createSchedule": "点击“新建计划任务”来创建。",
       "runSchedule": "点击“立即运行”来试一下这个计划任务。",
-      "createScheduleFirst": "先用“新建计划任务”创建一个计划任务。"
+      "createScheduleFirst": "先用“新建计划任务”创建一个计划任务。",
+      "connectorPanel": "填写所需内容，然后点击此按钮继续。"
     },
     "back": "返回",
     "goals": {

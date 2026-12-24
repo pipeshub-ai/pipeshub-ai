@@ -1016,12 +1016,17 @@ class RetrievalService:
         except Exception as exc:  # the shadow must never cost a search
             self.logger.warning("acl shadow comparison not started: %s", type(exc).__name__)
 
-    async def evidence_plan(self, org_id: str, query: str) -> "EvidencePlan | None":
+    async def evidence_plan(self, org_id: str, query: str, limit: int | None = None) -> "EvidencePlan | None":
         """How the chat path should rerank and cut this query's results; None (today's behaviour) outside a Private
-        mode. Raises what chat raises when the org's mode cannot be read: nothing is sent while it is unknown."""
+        mode, unless the deployment names a rerank service and the org's admin turned ``ENABLE_SEARCH_RERANK`` on
+        (then the ``limit`` results the caller asked for are reordered). Raises what chat raises when the org's mode
+        cannot be read: nothing is sent while it is unknown."""
         from app.ai_mode.probe import CapsBudgetProbe
         from app.modules.reranker.factory import reranker_for_class
-        from app.modules.retrieval.evidence_plan import evidence_plan_for
+        from app.modules.retrieval.evidence_plan import (
+            evidence_plan_for,
+            hosted_reranker,
+        )
 
         if self._ai_mode_resolver is None:
             from app.ai_mode.runtime import shared_resolver
@@ -1031,7 +1036,8 @@ class RetrievalService:
         resolved = await self._ai_mode_resolver.resolve_for_chat(org_id)
         return await evidence_plan_for(
             resolved, query, reranker_for=lambda cls: reranker_for_class(cls, self.config_service),
-            probe=CapsBudgetProbe(self.config_service),
+            probe=CapsBudgetProbe(self.config_service), limit=limit,
+            standard_reranker=lambda: hosted_reranker(self.config_service),
         )
 
     @property
@@ -1737,6 +1743,8 @@ class RetrievalService:
         scope_flights: ScopeFlights | None = None,
         code_vector_scope: str | None = None,
         evidence_for: str | None = None,
+        *,
+        hosted_rerank: bool = True,
     ) -> dict[str, Any]:
         """Perform semantic search on records the given user may access (graph permission checks).
 
@@ -1754,6 +1762,8 @@ class RetrievalService:
         ``evidence_for``: the question the results will be evidence for (the chat path). In a Private mode the
         search then returns the first stage's readable passages and, under ``evidencePlan``, how the context
         builder is to rerank and cut them; elsewhere it changes nothing.
+        ``hosted_rerank``: False from a caller that will not use the standard mode's rerank plan (a search over
+        several sources, one call each), so no such plan is made and the search fetches only what was asked for.
 
         An edition's narrowing whose ids do not fit one query (``VectorNarrowing.chunks``) makes this run the search once per chunk, inside one deadline
         (``NARROWING_REQUEST_SECONDS``), and merge the answers; each chunk is a full search under the same permission filter."""
@@ -1764,7 +1774,8 @@ class RetrievalService:
                 "people_self_user_id": people_self_user_id, "scope_flights": scope_flights,
                 "code_vector_scope": code_vector_scope,
                 # Only when set, so a search without it makes the calls it always made.
-                **({"evidence_for": evidence_for} if evidence_for else {})}
+                **({"evidence_for": evidence_for} if evidence_for else {}),
+                **({} if hosted_rerank else {"hosted_rerank": False})}
         deadline = started + _NARROWING_REQUEST_SECONDS
         # The first chunk runs inside the same deadline as the others, but only once the narrowing is known to be chunked (the sink says so):
         # a search without chunks keeps its own timing.
@@ -1848,6 +1859,7 @@ class RetrievalService:
         scope_flights: ScopeFlights | None = None,
         code_vector_scope: str | None = None,
         evidence_for: str | None = None,
+        hosted_rerank: bool = True,
         _narrowing: VectorNarrowing | None = None,
         _chunk_sink: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
@@ -1874,7 +1886,9 @@ class RetrievalService:
             # retrieved context and no visible error.
             if limit is None:
                 limit = DEFAULT_SEARCH_LIMIT
-            evidence_plan = await self.evidence_plan(org_id, evidence_for) if evidence_for else None
+            # Without a limit no hosted plan is made (``evidence_plan_for``); a Private mode's plan does not read it.
+            plan_limit = limit if hosted_rerank else None
+            evidence_plan = await self.evidence_plan(org_id, evidence_for, plan_limit) if evidence_for else None
             if evidence_plan is not None:
                 # The first stage is a count of readable passages: the permission filter below fills it.
                 limit = max(limit, evidence_plan.search_limit)
@@ -4197,7 +4211,7 @@ class RetrievalService:
 
         # The same query is searched with the same vector for a while (see
         # query_embedding_cache): a remote model's vectors vary slightly per call.
-        cache: QueryEmbeddingCache | None = getattr(self, "_query_embeddings", None)
+        cache: QueryEmbeddingCache[float] | None = getattr(self, "_query_embeddings", None)
         instructed = [instruct_query(dense_embeddings, query) for query in queries]
 
         async def embed(text: str) -> list[float]:

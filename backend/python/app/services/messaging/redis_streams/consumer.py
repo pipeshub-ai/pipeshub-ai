@@ -79,28 +79,24 @@ class RedisStreamsConsumer(IMessagingConsumer):
         self.capacity_gate: "Callable[[], bool] | None" = None
 
     async def initialize(self) -> None:
-        try:
-            # Dedicated (non-shared) client: XREADGROUP BLOCK holds the
-            # connection for up to `block_ms`, which would starve any other
-            # caller of a pooled/shared client.
-            self.redis = self._provider.create_client(
-                ClientOptions(
-                    decode_responses=True,
-                    blocking=True,
-                    # One connection is parked in XREADGROUP BLOCK for up to
-                    # `block_ms` at a time; XACK/XAUTOCLAIM run on the same
-                    # client and must not queue behind it. Sized off the same
-                    # knob the lease/retry pools use rather than ClientOptions'
-                    # conservative default.
-                    max_connections=messaging_env.concurrency_redis_max_connections,
-                )
+        # Dedicated (non-shared) client: XREADGROUP BLOCK holds the
+        # connection for up to `block_ms`, which would starve any other
+        # caller of a pooled/shared client.
+        self.redis = self._provider.create_client(
+            ClientOptions(
+                decode_responses=True,
+                blocking=True,
+                # One connection is parked in XREADGROUP BLOCK for up to
+                # `block_ms` at a time; XACK/XAUTOCLAIM run on the same
+                # client and must not queue behind it. Sized off the same
+                # knob the lease/retry pools use rather than ClientOptions'
+                # conservative default.
+                max_connections=messaging_env.concurrency_redis_max_connections,
             )
-            await self.redis.ping()
-            await self._join()
-            self.logger.info("Successfully initialized Redis Streams consumer")
-        except Exception as e:
-            self.logger.error("Failed to create consumer: %s", error_text(e))
-            raise
+        )
+        await self.redis.ping()
+        await self._join()
+        self.logger.info("Successfully initialized Redis Streams consumer")
 
     async def _join(self) -> None:
         """Makes the group on each topic, from the head: a new group sees what is retained."""
@@ -146,18 +142,14 @@ class RedisStreamsConsumer(IMessagingConsumer):
         self,
         message_handler: MessageHandler,
     ) -> None:
-        try:
-            self.running = True
-            self.message_handler = message_handler
+        self.running = True
+        self.message_handler = message_handler
 
-            if not self.redis:
-                await self.initialize()
+        if not self.redis:
+            await self.initialize()
 
-            self.consume_task = spawn_detached(self._consume_loop())
-            self.logger.info("Started Redis Streams consumer task")
-        except Exception as e:
-            self.logger.error("Failed to start Redis Streams consumer: %s", error_text(e))
-            raise
+        self.consume_task = spawn_detached(self._consume_loop())
+        self.logger.info("Started Redis Streams consumer task")
 
     async def stop(
         self,

@@ -336,7 +336,7 @@
       "accessKeyPlaceholder": "Ingresa la clave de acceso",
       "secretKeyLabel": "Clave secreta (opcional)",
       "secretKeyPlaceholder": "Ingresa la clave secreta",
-      "credentialsHint": "Deja ambas claves vacías para autenticarte con el rol de IAM de la instancia EC2/ECS.",
+      "credentialsHint": "Deja ambas claves en blanco para usar el rol de IAM del pod o la instancia donde se ejecuta PipesHub (EKS, ECS o EC2).",
       "credentialsPartialError": "Introduce la clave de acceso y la clave secreta juntas, o deja ambas vacías para usar el rol de IAM de la instancia.",
       "bucketLabel": "Bucket*",
       "bucketPlaceholder": "Ingresa el bucket",
@@ -353,7 +353,17 @@
       "baseUrlLabel": "URL base (opcional)",
       "baseUrlPlaceholder": "ej: http://localhost:3000/files",
       "saveSuccessFallback": "Configuración de almacenamiento guardada.",
-      "saveErrorFallback": "No se pudo guardar la configuración de almacenamiento."
+      "saveErrorFallback": "No se pudo guardar la configuración de almacenamiento.",
+      "providerAzure": "Azure Blob Storage",
+      "storedSecretPlaceholder": "Guardada. Déjala en blanco para conservarla",
+      "credentialsLabel": "Credenciales",
+      "credentialsKeepStored": "Conservar el par de claves de acceso guardado",
+      "credentialsEnterNew": "Introducir un nuevo par de claves de acceso",
+      "credentialsUseIamRole": "Usar el rol de IAM del pod o la instancia donde se ejecuta PipesHub (EKS, ECS o EC2)",
+      "credentialsNewPairPartialError": "Introduce el ID de la clave de acceso y la clave de acceso secreta, o elige el rol de IAM arriba.",
+      "credentialsKeptOnlyForSameBucket": "El par de claves guardado solo se conserva para el bucket y la región con los que se guardó. Vuelve a introducir las claves o elige el rol de IAM.",
+      "regionPlaceholder": "p. ej., us-east-1",
+      "reloadFailed": "No se pudo leer la configuración guardada después de guardar. Recarga la página antes de volver a guardar."
     },
     "stepSmtp": {
       "stepName": "SMTP",
@@ -463,7 +473,8 @@
       "shared": "Compartidos"
     },
     "share": {
-      "title": "Compartir artefacto"
+      "title": "Compartir artefacto",
+      "sharedHint": "Solo podrán abrirlo si podemos confirmar que tienen acceso a todo lo que se usó para crearlo."
     },
     "emptyShared": "Aún no se ha compartido nada contigo",
     "emptySharedHint": "Los artefactos que tus compañeros compartan contigo aparecerán aquí.",
@@ -3118,6 +3129,9 @@
         "deleteTypedConfirmBodyLine1": "¿Seguro que desea eliminar {{name}}? Esta acción no se puede deshacer.",
         "deleteTypedConfirmBodyLine2": "Se eliminarán de forma permanente todos los datos asociados a esta aplicación.",
         "deleteTypedConfirmBodyLine3": "Esto incluye credenciales de cliente, tokens y cualquier registro de autorización.",
+        "regenerateTypedConfirmBodyLine1": "¿Seguro que desea generar un nuevo secreto del cliente para {{name}}? Esta acción no se puede deshacer.",
+        "regenerateTypedConfirmBodyLine2": "El secreto actual y todos los tokens de acceso y actualización emitidos para esta aplicación dejarán de funcionar de inmediato. Actualice su aplicación con el nuevo secreto. Es posible que los usuarios deban volver a autorizarla.",
+        "regenerateConfirmAction": "Generar nuevo secreto",
         "revokeTypedConfirmTitle": "Revocar todos los tokens",
         "revokeTypedConfirmBodyLine1": "¿Seguro que desea revocar todos los tokens de {{name}}? Esta acción no se puede deshacer.",
         "revokeTypedConfirmBodyLine2": "Todos los tokens de acceso y actualización emitidos para esta aplicación dejarán de ser válidos de inmediato. Los usuarios deberán volver a autorizar para obtener tokens nuevos.",
@@ -3755,7 +3769,8 @@
         "memories": "Recuerdos",
         "aiSettings": "Ajustes de IA",
         "agentActivity": "Actividad de agentes",
-        "license": "Licencia"
+        "license": "Licencia",
+        "storage": "Almacenamiento"
       }
     },
     "actions": {
@@ -4708,6 +4723,8 @@
           "pruned": "{{count}} eliminadas, ya no están en el sitio",
           "sitemapUrls": "{{count}} encontradas en sitemaps",
           "resumed": "Continuó una sincronización sin terminar",
+          "versionTimesPending": "Fechas de versión: {{count, number}} pendientes",
+          "versionTimesEta": "Fechas de versión: {{count, number}} pendientes, quedan aprox. {{days, number(style: unit; unit: day; unitDisplay: long)}}",
           "lastSyncedWithOutcome": "{{time}} ({{outcome}})"
         }
       },
@@ -7240,6 +7257,39 @@
           "generic": "Algo ha salido mal. Inténtalo de nuevo."
         }
       }
+    },
+    "storage": {
+      "title": "Almacenamiento",
+      "subtitle": "Dónde guarda PipesHub los archivos subidos y sus versiones.",
+      "loading": "Cargando la configuración de almacenamiento",
+      "loadFailed": "No se pudo cargar la configuración de almacenamiento.",
+      "retry": "Reintentar",
+      "currentTitle": "Almacenamiento actual",
+      "noneSaved": "Aún no hay almacenamiento guardado. Los archivos van al almacenamiento local hasta que guardes uno.",
+      "notSet": "Sin definir",
+      "editTitle": "Cambiar almacenamiento",
+      "editDescription": "La configuración de Amazon S3 se comprueba contra el bucket antes de guardarse. Las claves secretas nunca se muestran; deja un secreto en blanco para conservar el guardado.",
+      "save": "Guardar",
+      "saving": "Guardando…",
+      "saved": "Configuración de almacenamiento guardada",
+      "summary": {
+        "provider": "Proveedor",
+        "bucket": "Bucket",
+        "region": "Región",
+        "credentials": "Credenciales",
+        "iamRole": "Rol de IAM del pod o la instancia",
+        "account": "Cuenta",
+        "connectionString": "Cadena de conexión (guardada)",
+        "container": "Contenedor",
+        "mountName": "Nombre del montaje",
+        "baseUrl": "URL base",
+        "accessKeyPair": "Par de claves de acceso (guardado)"
+      },
+      "switchDialog": {
+        "title": "¿Cambiar dónde se guardan los archivos?",
+        "message": "Los archivos ya subidos se quedan donde están: no se mueven ni se copian. Los archivos nuevos van al nuevo almacenamiento, y los del almacenamiento actual no se pueden abrir ni descargar desde PipesHub hasta que vuelvas a él.",
+        "confirm": "Cambiar almacenamiento"
+      }
     }
   },
   "filePreview": {
@@ -7886,6 +7936,10 @@
       "version": "Versión",
       "createdAt": "Creado el",
       "updatedAt": "Actualizado el",
+      "versionDate": "Fecha de versión",
+      "documentDate": "Fecha del documento",
+      "statedByUser": "indicada por un usuario",
+      "statedByApp": "indicada por una aplicación",
       "collection": "Colección",
       "permissions": "Permisos",
       "noPermissions": "Sin permisos asignados",
@@ -9496,6 +9550,7 @@
       "title": "Recordar cosas sobre mí",
       "description": "Activado: los agentes usan tus recuerdos en tus chats y guardan otros nuevos. Desactivado: no hacen ninguna de las dos cosas. Los recuerdos de abajo se quedan hasta que los elimines.",
       "unavailable": "No se puede leer tu ajuste de memoria en este momento. Inténtalo de nuevo en un momento.",
+      "unknownState": "No se puede comprobar ahora",
       "failed": "No se ha guardado tu ajuste de memoria. Inténtalo de nuevo en un momento."
     },
     "filterLabel": "Mostrar",
@@ -10026,6 +10081,7 @@
       "credentialMissingMcp": "{{item}} no está conectado a tu cuenta, así que esta respuesta no pudo usarlo. Conéctalo en Servidores MCP y vuelve a preguntar.",
       "connectItem": "Conectar {{item}}",
       "signinUnavailable": "Tu cuenta de Claude aún no se puede usar en este servidor, así que esta tarea se ejecutó con la cuenta de tu organización.",
+      "memoryUnavailable": "No se pudo comprobar tu memoria al empezar esta respuesta, así que puede que no tenga en cuenta lo que le dijiste antes.",
       "resumed": "Esta tarea se interrumpió (se reinició un servidor) y continuó desde donde se había detenido.",
       "dryRun": "Esto fue una simulación: nada de esta respuesta se cambió, envió ni eliminó realmente.",
       "verified": "Comprobado: esta respuesta pasó sus comprobaciones.",
@@ -12457,7 +12513,8 @@
       "createCollectionFirst": "Crea primero una colección con + y luego sube archivos a ella.",
       "createSchedule": "Haz clic en Nueva programación para crear una.",
       "runSchedule": "Haz clic en Ejecutar ahora para probar esta programación.",
-      "createScheduleFirst": "Crea primero una programación con Nueva programación."
+      "createScheduleFirst": "Crea primero una programación con Nueva programación.",
+      "connectorPanel": "Rellena lo que se pide y pulsa este botón para continuar."
     },
     "back": "Atrás",
     "goals": {

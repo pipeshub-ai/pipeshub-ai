@@ -6,11 +6,11 @@ import {
 } from '../../../libs/errors/http.errors';
 import { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
 import { SessionRunService } from '../application/session-run-service';
-import { HarnessNotFoundError } from '../domain/errors';
 import { SessionExecutionScope } from '../ports/chat-session-repository';
 import { framesOf } from '../projection/frame-version';
 import { RunStreamService } from '../projection/stream-service';
 import type { RunWatchRegistry } from '../application/run-end-notices';
+import { transportError } from './errors';
 import { identityString } from './request-identity';
 import { responseSink, writeSseHead } from './sse';
 
@@ -59,11 +59,7 @@ export class RunStreamController {
         req.params['runId'] as string,
       );
     } catch (error) {
-      next(
-        error instanceof HarnessNotFoundError
-          ? new NotFoundError('Agent run not found')
-          : error,
-      );
+      next(transportError(error));
       return;
     }
     if (
