@@ -565,6 +565,10 @@ services:
       - SEARCH_DIVERSITY_WINDOW=${SEARCH_DIVERSITY_WINDOW:-}
       - SEARCH_DIVERSITY_PER_SOURCE=${SEARCH_DIVERSITY_PER_SOURCE:-}
       - SEARCH_DIVERSITY_POOL=${SEARCH_DIVERSITY_POOL:-}
+      # on: filter searches by connector and collection (faster at very large scale);
+      # blank keeps the record-scoped path, whose ranking ignores records the user cannot open.
+      # Read at start-up: a change needs the container recreated.
+      - SEARCH_CONTAINER_FILTER=${SEARCH_CONTAINER_FILTER:-}
 
       # Storage config
       - BLOB_STORAGE_COMPRESSION=${BLOB_STORAGE_COMPRESSION:-false}
@@ -641,6 +645,12 @@ services:
       - EMBEDDING_SERVER_RUNTIME=${EMBEDDING_SERVER_RUNTIME:-}
       - EMBEDDING_SERVER_MAX_SEQ_LENGTH=${EMBEDDING_SERVER_MAX_SEQ_LENGTH:-}
       - EMBEDDING_SERVER_RERANK_THREADS=${EMBEDDING_SERVER_RERANK_THREADS:-}
+      # Optional hosted reranker for search outside the Private AI modes; unused until an admin turns on
+      # "Rerank Search Results" in Labs. Empty: none.
+      - RERANKER_URL=${RERANKER_URL:-}
+      - RERANKER_MODEL=${RERANKER_MODEL:-}
+      - RERANKER_API_KEY=${RERANKER_API_KEY:-}
+      - RERANKER_WIRE_FORMAT=${RERANKER_WIRE_FORMAT:-}
       # Threads one OpenVINO embed runs on (empty: as OMP_NUM_THREADS).
       - EMBEDDING_SERVER_THREADS=${EMBEDDING_SERVER_THREADS:-}
       # Request size caps (HTTP 413 over a cap); empty keeps the defaults.
@@ -1126,7 +1136,7 @@ services:
   postgres:
     <<: *hardened
     profiles: ["postgres"]
-    image: ${PG_IMAGE:-pipeshubai/postgres}:${PG_MAJOR:-18}-${PG_IMAGE_REV:-7}
+    image: ${PG_IMAGE:-pipeshubai/postgres}:${PG_MAJOR:-18}-${PG_IMAGE_REV:-8}
     # The postmaster must not be PID 1: it reaps orphaned exec processes (the healthcheck's pg_isready), and any one that
     # exits non-zero, as pg_isready does when the server is slow to answer, makes it restart every backend.
     init: true
@@ -1194,7 +1204,7 @@ services:
   pgbouncer:
     <<: *hardened
     profiles: ["postgres"]
-    image: ${PG_IMAGE:-pipeshubai/postgres}:${PG_MAJOR:-18}-${PG_IMAGE_REV:-7}
+    image: ${PG_IMAGE:-pipeshubai/postgres}:${PG_MAJOR:-18}-${PG_IMAGE_REV:-8}
     user: postgres
     # One descriptor per client (max_client_conn 1000 in postgres/pgbouncer.ini) and per server connection: the runtime's
     # default soft limit of 1024 refuses clients before max_client_conn does.
