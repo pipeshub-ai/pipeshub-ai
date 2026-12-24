@@ -283,7 +283,7 @@ const newWorld = (): World => {
     clock: { now: () => world.now },
   });
   // P7.3: governed memory as Node serves it to workers. The run's person may read record `r1` (the memory contract's
-  // FACT) and no other, so a memory drawn from another record is withheld.
+  // FROM_RECORD) and no other, so a memory drawn from another record is not found.
   world.memoryStore = new InMemoryMemoryStore();
   world.memoryPolicy = MEMORY_OFF;
   world.memories = new MemoryService({
