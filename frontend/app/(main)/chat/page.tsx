@@ -8,6 +8,7 @@ import { CHAT_TOP_FADE_HEIGHT_PX, CHAT_TOP_FADE_INSET, ChatFrameTopContext } fro
 import { AgentNotFound } from './components/agent-not-found';
 import { useDemoDataActive, useDemoDataStatus } from '@/app/(main)/workspace/connectors/demo-data/use-demo-data';
 import { DemoDataRemovalNotice } from '@/app/(main)/workspace/connectors/demo-data/components';
+import { SourcesSettingUpNotice } from './components/sources-setting-up-notice';
 import { AgentChatHeader, chatSlots, chatExtension } from '@/config';
 import { ChatTitleBar } from './components/chat-title-bar';
 import { useLingeringValue } from '@/lib/hooks/use-lingering-value';
@@ -28,7 +29,6 @@ import { ChatApi } from '@/chat/api';
 import { resumeActiveDurableRunForSlot } from '@/chat/streaming';
 import { buildChatHref, chatHrefWithProject } from '@/chat/build-chat-url';
 import {
-  clearTemporaryChatPurgePending,
   clearTemporaryChatSession,
   consumeTemporaryChatPurgePending,
   markTemporaryChatPurgePending,
@@ -36,6 +36,7 @@ import {
   temporaryChatIdToPurgeOnNavigate,
   writeTemporaryChatSession,
 } from '@/chat/utils/temporary-chat-session';
+import { deleteTemporaryChat } from '@/chat/utils/delete-temporary-chat';
 import { useAuthStore } from '@/config';
 import { restoreSession } from '@/lib/store/auth-store';
 import {
@@ -425,11 +426,8 @@ function ChatContent() {
       const projectIdInUrl = !agentIdInUrl && rawProjectInUrl?.trim() ? rawProjectInUrl : null;
 
       const leaving = store.activeSlotId ? store.slots[store.activeSlotId] : null;
-      if (leaving?.isTemporaryChat && leaving.convId) {
-        clearTemporaryChatSession();
-        clearTemporaryChatPurgePending(leaving.convId);
-        void ChatApi.purgeTemporaryConversation(leaving.convId).catch(() => undefined);
-        toast.info(i18n.t('chat.temporaryChatDeleted'));
+      if (store.activeSlotId && leaving?.isTemporaryChat && leaving.convId) {
+        deleteTemporaryChat(store.activeSlotId, leaving.convId);
       } else if (leaving?.isTemporaryChat) {
         clearTemporaryChatSession();
       }
@@ -690,12 +688,7 @@ function ChatContent() {
       conversationId,
       scopedNewChat: Boolean(agentId || projectId),
     });
-    if (leavingTempId) {
-      clearTemporaryChatSession();
-      clearTemporaryChatPurgePending(leavingTempId);
-      void ChatApi.purgeTemporaryConversation(leavingTempId).catch(() => undefined);
-      toast.info(i18n.t('chat.temporaryChatDeleted'));
-    }
+    if (store.activeSlotId && leavingTempId) deleteTemporaryChat(store.activeSlotId, leavingTempId);
 
     if (!conversationId) {
       const activeSlot = store.activeSlotId ? store.slots[store.activeSlotId] : null;
@@ -1726,6 +1719,10 @@ function ChatContent() {
       )}
       {showChatInput && <ChatInputWrapper />}
       {showComposerSkeleton && <ComposerSkeleton />}
+      {/* A new chat shows it under the greeting; a phone keeps the room for the conversation. */}
+      {!showNewChatView && showChatInput && !isMobile && (
+        <SourcesSettingUpNotice style={{ marginTop: 'var(--space-2)' }} />
+      )}
       {conversationAccess.readOnlyNote && (
         <SharedReadOnlyNote ownerName={sharedByName} onNewChat={() => useCommandStore.getState().dispatch('newChat')} />
       )}
@@ -2003,6 +2000,7 @@ function ChatContent() {
                   // switch: others may still show it, and its sample accounts can sign in.
                   <DemoDataRemovalNotice isAdmin={isAdmin} style={{ marginTop: 'var(--space-5)' }} />
                 )}
+                {showChatInput && <SourcesSettingUpNotice style={{ marginTop: 'var(--space-3)' }} />}
                 {demoDataActive && showChatInput && !demoHidden && (
                   <DemoSuggestions isAdmin={isAdmin} isMobile={isMobile} onPick={handleSuggestionClick} />
                 )}
