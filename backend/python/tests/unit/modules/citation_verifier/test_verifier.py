@@ -555,6 +555,26 @@ class TestEdges:
         assert (await one(cite(externalRevisionId="etag-1", quote={"exact": LONG, "suffix": "Minutes."}), source)).status == "verified"
         assert (await one(cite(externalRevisionId="etag-1", quote={"exact": LONG, "suffix": "Elsewhere."}), source)).status == "moved"
 
+    async def test_among_matches_the_context_cannot_tell_apart_the_cited_block_wins(self) -> None:
+        # No usable token or hash: whole-block quotes in b0 and in the cited b1 are both in context.
+        short = "Revenue grew 12% in Q3."
+        source = FakeSource()
+        source.put("rec-1", [block("b0", short), block("b1", short)])
+        result = await one(cite(externalRevisionId=None, blockHash=None, quote={"exact": short}), source)
+        assert (result.status, steps(result)[-1]) == ("verified", ("quote", True))
+        # A long quote found with no context anywhere: the cited block's occurrence still wins.
+        source.put("rec-1", [block("b0", f"A. {LONG}"), block("b1", f"B. {LONG}")])
+        assert (await one(cite(externalRevisionId=None, blockHash=None), source)).status == "verified"
+        # The negative control: with the quote only in another block, it moved.
+        source.put("rec-1", [block("b0", short), block("b1", OTHER)])
+        assert (await one(cite(externalRevisionId=None, blockHash=None, quote={"exact": short}), source)).status == "moved"
+
+    async def test_a_context_that_picks_another_block_still_wins_over_the_cited_one(self) -> None:
+        source = FakeSource()
+        source.put("rec-1", [block("b0", f"{LONG} Elsewhere."), block("b1", f"{LONG} Minutes.", hashed="re-saved")])
+        cited = cite(externalRevisionId=None, blockHash=None, quote={"exact": LONG, "suffix": "Elsewhere."})
+        assert (await one(cited, source)).status == "moved"
+
     @pytest.mark.parametrize(("length", "status"), [(39, "unverifiable"), (40, "moved"), (41, "moved")])
     async def test_the_context_free_bound(self, length: int, status: str) -> None:
         quote = ("abcdefghij" * 5)[:length]

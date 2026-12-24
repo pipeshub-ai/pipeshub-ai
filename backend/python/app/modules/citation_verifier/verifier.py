@@ -183,9 +183,9 @@ class _Located:
     inside_block: bool
 
 
-def _locate(quote: Mapping[str, Any], record: _Text) -> _Located | None | bool:
-    """The match the quote's context picks; None when the quote is not in the text; False when it is, but too short
-    to be told from the same words elsewhere without the context it was cut with."""
+def _locate(quote: Mapping[str, Any], record: _Text, cited_block: object = None) -> _Located | None | bool:
+    """The match the quote's context picks, the one inside the cited block first; None when the quote is not in the text;
+    False when it is, but too short to be told from the same words elsewhere without the context it was cut with."""
     exact = _normalizer.normalize(quote.get("exact") or "")
     prefix = _normalizer.normalize(quote.get("prefix") or "")
     suffix = _normalizer.normalize(quote.get("suffix") or "")
@@ -213,11 +213,19 @@ def _locate(quote: Mapping[str, Any], record: _Text) -> _Located | None | bool:
         before, after = text[:at].rstrip(), text[at + len(exact):].lstrip()
         return (not prefix or before.endswith(prefix)) and (not suffix or after.startswith(suffix))
 
-    chosen = next((m for m in matches if in_context(m)), None)
+    def in_cited_block(at: int) -> bool:
+        span = span_of(at)
+        return span is not None and span[2] == cited_block and at + len(exact) <= span[1]
+
+    def first_of(candidates: list[int]) -> int | None:
+        # Matches the context cannot tell apart are equally the quote: the one where the citation says it is wins.
+        return next((m for m in candidates if in_cited_block(m)), candidates[0] if candidates else None)
+
+    chosen = first_of([m for m in matches if in_context(m)])
     if chosen is None:
         if len(exact) < MIN_CONTEXT_FREE_QUOTE:
             return False
-        chosen = matches[0]
+        chosen = first_of(matches)
     span = span_of(chosen)
     if span is None:
         return None
@@ -339,7 +347,7 @@ async def _verify(citation: Mapping[str, Any], reads: _Reads, revision: Callable
 
         if quote is None:
             return result(UNVERIFIABLE, token)
-        located = _locate(quote, await reads.text_of(record_id))
+        located = _locate(quote, await reads.text_of(record_id), cited_block)
         if located is False:
             checks.append(("quote", False))
             return result(UNVERIFIABLE, token)
