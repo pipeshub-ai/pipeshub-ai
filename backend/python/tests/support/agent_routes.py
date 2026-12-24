@@ -216,6 +216,11 @@ class InMemoryGraph:
             if f"apps/{key}" in granted
         ]
 
+    async def get_gated_apps(self, user_key: str, org_id: str, transaction: str | None = None) -> list[dict]:
+        """The apps of ``org_id`` the user holds a grant on."""
+        self._enter("get_gated_apps", user_key, org_id)
+        return [a for a in await self.get_user_apps(user_key) if a.get("orgId") == org_id]
+
     async def check_agent_permission(self, agent_id: str, user_id: str, org_id: str, transaction: str | None = None, *, raise_on_error: bool = False) -> dict | None:
         self._enter("check_agent_permission", agent_id, user_id, org_id)
         agent = self.nodes.get(AGENTS, {}).get(agent_id)

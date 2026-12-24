@@ -938,6 +938,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/harness/assembly/test_opik.py` unit
 - `backend/python/tests/unit/harness/assembly/test_owd14_pinned_agent_version.py` unit
 - `backend/python/tests/unit/harness/assembly/test_owd16_principal_workspace.py` unit
+- `backend/python/tests/unit/harness/assembly/test_own_collection_names.py` unit
 - `backend/python/tests/unit/harness/assembly/test_parity.py` unit
 - `backend/python/tests/unit/harness/assembly/test_pinned_history_assembly.py` unit
 - `backend/python/tests/unit/harness/assembly/test_pipeshub_port_contracts.py` contract
@@ -3796,6 +3797,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/api/routes/test_agent_mcp_attachment_trust.py` unit
 - `backend/python/tests/unit/api/routes/test_agent_mcp_tool_selection.py` unit
 - `backend/python/tests/unit/api/routes/test_agent_names_route.py` unit
+- `backend/python/tests/unit/api/routes/test_agent_own_collection_names.py` unit
 - `backend/python/tests/unit/api/routes/test_agent_personal_mcp_servers.py` unit
 - `backend/python/tests/unit/api/routes/test_agent_personal_toolsets.py` unit
 - `backend/python/tests/unit/api/routes/test_agent_preflight.py` unit

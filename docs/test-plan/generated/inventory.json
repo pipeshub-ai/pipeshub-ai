@@ -4250,6 +4250,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/harness/assembly/test_own_collection_names.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/harness/assembly/test_parity.py",
      "level": "unit",
      "markers": []
@@ -18825,6 +18830,11 @@
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_agent_names_route.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/api/routes/test_agent_own_collection_names.py",
      "level": "unit",
      "markers": []
     },

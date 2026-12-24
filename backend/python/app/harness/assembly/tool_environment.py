@@ -684,9 +684,15 @@ async def _agent_environment(
     # As chat_stream: a limited connector the caller cannot open is named by its id on the prompt, and gets no config
     # (its sync filters' labels would name it). shortcut: a durable run carries no request role, so an org admin is
     # weighed as a member here and sees the id; read the role into RunContext if admins need the names.
-    from app.modules.agents.knowledge_scope import hide_limited_names
+    from app.modules.agents.knowledge_scope import (
+        hide_closed_own_collections,
+        hide_limited_names,
+    )
 
     hidden = await hide_limited_names(graph, agent_knowledge, run.actor_id, run.org_id, logger, is_admin=False)
+    await hide_closed_own_collections(
+        graph, [((agent or {}).get("createdBy"), agent_knowledge)], user_info["_key"], run.org_id, logger,
+    )
     connector_ids = [k["connectorId"] for k in agent_knowledge if k.get("connectorId") and k["connectorId"] not in hidden]
     web_search_config = (
         await resolve_web_search(config_service, logger, provider=web_provider)

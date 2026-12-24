@@ -412,6 +412,30 @@ async def hide_names_the_viewer_cannot_open(
     return {str(k.get("connectorId")) for k in refused}
 
 
+async def hide_closed_own_collections(
+    graph_provider: IGraphDBProvider, agents: Iterable[tuple[object, Sequence[object]]], user_key: str, org_id: str,
+    logger: Logger,
+) -> None:
+    """Show, in place, the id instead of the name of every collection the viewer can no longer open in an agent they made
+    themselves. ``agents``: each agent's ``createdBy`` with its knowledge. A failed lookup opens nothing, so it hides the
+    name. An admin is asked too: the role alone opens no collection. The titles saved in ``filters`` stay: the viewer chose
+    them, and a save would lose them. Agents made by others are left as they are."""
+    mine = [
+        k for created_by, knowledge in agents if user_key and created_by == user_key
+        for k in knowledge or [] if isinstance(k, dict) and _is_collection(k)
+    ]
+    if not mine:
+        return
+    try:
+        opens = {str(a.get("_key") or a.get("id")) for a in await graph_provider.get_gated_apps(user_key, org_id)}
+    except Exception as e:
+        error_class.log_failure(logger, "agent.route.failed", e, op="read_open_collections", include_error_text=False)
+        opens = set()
+    for k in mine:
+        if str(k.get("connectorId") or "") not in opens:
+            k["name"] = k["displayName"] = k.get("connectorId")
+
+
 async def with_current_limits(graph_provider: IGraphDBProvider, knowledge: Sequence[object]) -> None:
     """Set, in place, each source's ``accessLimit`` to its connector's as it is now. A published version (and so an export
     of one) froze the limit its sources had then; a connector limited since must be weighed as it is. A connector that
@@ -665,6 +689,7 @@ __all__ = [
     "AgentScope",
     "UnreadableSourceLimitError",
     "admit_caller_project_collections",
+    "hide_closed_own_collections",
     "hide_gone_nodes",
     "hide_names_the_viewer_cannot_open",
     "keep_gone_nodes",
