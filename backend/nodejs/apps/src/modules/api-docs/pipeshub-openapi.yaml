@@ -23772,7 +23772,7 @@ components:
           nullable: true
           enum: [succeeded, partial, failed, stopped, skipped]
           description: >-
-            How the last sync run ended. `partial`: a full sync ran to the end, but could not read all of the source or
+            How the last sync run ended. `partial`: the sync ran to the end, but could not read all of the source or
             could not remove what is gone there.
         lastSyncSummary:
           type: object

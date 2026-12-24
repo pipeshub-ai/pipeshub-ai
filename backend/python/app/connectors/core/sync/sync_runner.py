@@ -1682,6 +1682,10 @@ async def run_sync_task(
                 )
             # Also when no full sync is owed for it: on a retry that skipped the same part again, or when every bucket was refused.
             source_read_in_part = not _full_sync_coverage(connector, seen).complete
+        elif seen is None:
+            # A quick sync too: one that could not read part of the source must not be shown as up to date.
+            coverage = _full_sync_coverage(connector)
+            source_read_in_part = not coverage.complete if coverage.read_failed is None else coverage.read_failed
         if not (lease is not None and (lease.stop_requested.is_set() or lease.lost.is_set())):
             # Version times still owed are read after every sync, within their own budget; this never fails the run.
             # Under the sync's lease: once it is lost or a stop is asked, no further read is made.
