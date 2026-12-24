@@ -87,7 +87,9 @@ class DbConfig:
     pooler: Pooler = "pgbouncer_txn"
     pool_max: int = 10
     jobs_pool_max: int = 3
-    pool_idle_seconds: float = 180.0  # an idle connection above pool_min is closed after this: under the 4-minute idle timeout of cloud load balancers
+    # Under the 4-minute idle timeout of cloud load balancers: an idle connection above pool_min is closed after this, and one at the
+    # floor is pinged before a unit uses it (pool.went_silent).
+    pool_idle_seconds: float = 180.0
     pool_min: int = 1  # connections a pool keeps open when idle; 0 lets an idle process hold none
     strict: bool = True
     fence: bool = True  # write UoWs assert the deployment-profile epoch read at start

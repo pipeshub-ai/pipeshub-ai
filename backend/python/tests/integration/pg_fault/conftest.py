@@ -56,6 +56,7 @@ class Toxiproxy:
 
     def __init__(self, api: int) -> None:
         self.api = api
+        self.upstreams: dict[str, int] = {}  # proxy name -> the port it forwards to
 
     def call(self, method: str, path: str, body: dict | None = None) -> object:
         req = urllib.request.Request(f"http://127.0.0.1:{self.api}{path}", method=method,
@@ -67,6 +68,7 @@ class Toxiproxy:
     def proxy(self, name: str, upstream: int) -> int:
         """A proxy that forwards a free local port to ``upstream``; returns the port."""
         port = _free_port(64000)
+        self.upstreams[name] = upstream
         self.call("POST", "/proxies", {"name": name, "listen": f"127.0.0.1:{port}", "upstream": f"127.0.0.1:{upstream}", "enabled": True})
         return port
 

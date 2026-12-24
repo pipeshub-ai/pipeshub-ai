@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import threading
+import time
 from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
@@ -1026,6 +1027,102 @@ def test_close_terminates_closed_loop_pools_and_leaves_a_running_loops_to_that_l
     assert threading.get_ident() not in _FakePool.threads and t.ident in _FakePool.threads   # the live loop ran it (call_soon_threadsafe)
     assert db._side_pools == {}
     live.close()
+
+
+class _Idle:
+    """A pooled connection idle for ``idle_s`` whose ping (``SELECT 1`` with its own timeout) gets a reply or not."""
+
+    def __init__(self, idle_s: float, *, answers: bool) -> None:
+        self.idle_since, self.answers = time.monotonic() - idle_s, answers
+        self.pinged = self.terminated = self.released = 0
+        self.ran: list[str] = []
+
+    def transaction(self, **_: object) -> _Idle:
+        return self
+
+    async def rollback(self) -> None:
+        return None
+
+    async def execute(self, sql: str, *args: object) -> str:  # a read unit's BEGIN + prologue, then its COMMIT
+        self.ran.append(sql.split()[0].upper())
+        return "OK"
+
+    async def fetchval(self, sql: str, *args: object, timeout: float | None = None) -> object:
+        if timeout is not None:  # the pool's ping: the unit's own statements carry no timeout of their own
+            self.pinged += 1
+            if not self.answers:
+                raise TimeoutError
+            return 1
+        self.ran.append(sql)
+        return 2
+
+    def is_in_transaction(self) -> bool:
+        return True
+
+    def is_closed(self) -> bool:
+        return bool(self.terminated)
+
+    def terminate(self) -> None:
+        self.terminated += 1
+
+
+class _TwoConnections:
+    def __init__(self, *cons: _Idle) -> None:
+        self.free = list(cons)
+
+    async def acquire(self, timeout: float) -> _Idle:
+        return self.free.pop(0)
+
+    async def release(self, con: _Idle) -> None:
+        con.released += 1
+
+
+@pytest.mark.parametrize(("idle_s", "answers", "replaced"), [
+    (181, False, True),     # idle past the limit, the path dropped it: replaced before the unit
+    (181, True, False),     # idle past the limit, still answers: used
+    (10, False, False),     # idle under the limit: no ping
+])
+async def test_a_long_idle_connection_that_does_not_answer_a_ping_is_replaced_before_the_unit(
+        idle_s: float, answers: bool, replaced: bool) -> None:
+    from app.core.db.pool import PING_S
+
+    db = KernelDB(DbConfig(service="query", dsn="postgresql://x@h/db"))
+    db._home_loop = asyncio.get_running_loop()
+    old, fresh = _Idle(idle_s, answers=answers), _Idle(0, answers=True)
+    db._pool = _TwoConnections(old, fresh)
+    with org_context.bind(org_context.OrgContext("a" * 24, None, "job", "job:t", "r")):
+        assert await db.run(lambda tx: tx.fetchval("SELECT 2")) == 2
+    used = fresh if replaced else old
+    assert used.ran == ["BEGIN", "SELECT 2", "COMMIT"] and used.released == 1
+    assert (fresh if used is old else old).ran == []
+    assert (old.pinged, old.terminated, old.released) == ((1, 1, 1) if replaced else (int(idle_s > 180), 0, 1))
+    assert fresh.pinged == 0 and PING_S <= 2
+
+
+async def test_every_long_idle_connection_that_does_not_answer_is_replaced_until_one_does() -> None:
+    db = KernelDB(DbConfig(service="query", dsn="postgresql://x@h/db"))
+    db._home_loop = asyncio.get_running_loop()
+    dead, also_dead, fresh = _Idle(181, answers=False), _Idle(500, answers=False), _Idle(0, answers=False)
+    db._pool = _TwoConnections(dead, also_dead, fresh)
+    with org_context.bind(org_context.OrgContext("a" * 24, None, "job", "job:t", "r")):
+        assert await db.run(lambda tx: tx.fetchval("SELECT 2")) == 2
+    assert [(c.pinged, c.terminated) for c in (dead, also_dead, fresh)] == [(1, 1), (1, 1), (0, 0)]  # a new connection is not pinged
+    assert fresh.ran == ["BEGIN", "SELECT 2", "COMMIT"]
+
+
+async def test_a_unit_cancelled_during_the_ping_drops_that_connection() -> None:
+    """Its reply may still come, so the connection is not handed out again (terminating it frees its pool slot)."""
+    class _CancelledPing(_Idle):
+        async def fetchval(self, sql: str, *args: object, timeout: float | None = None) -> object:
+            raise asyncio.CancelledError
+
+    db = KernelDB(DbConfig(service="query", dsn="postgresql://x@h/db"))
+    db._home_loop = asyncio.get_running_loop()
+    con = _CancelledPing(181, answers=True)
+    db._pool = _TwoConnections(con)
+    with org_context.bind(org_context.OrgContext("a" * 24, None, "job", "job:t", "r")), pytest.raises(asyncio.CancelledError):
+        await db.run(lambda tx: tx.fetchval("SELECT 2"))
+    assert (con.terminated, con.ran) == (1, [])
 
 
 def test_an_idle_pooled_connection_is_closed_before_a_load_balancer_drops_it(monkeypatch: pytest.MonkeyPatch) -> None:

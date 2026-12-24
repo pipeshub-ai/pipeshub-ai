@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import asyncpg
 
 from app.core.db.errors import ConnectionLost, TooManyConnections
@@ -9,6 +11,7 @@ from app.utils import error_class
 
 _LOST_STATES = frozenset({"57P01", "57P02", "57P03", "25P03"})
 _TOO_MANY_CONNECTIONS = "53300"
+PING_S = 2.0  # how long a long-idle connection may take to answer a ping before it is replaced
 
 
 class PooledConnection(asyncpg.Connection):
@@ -20,8 +23,36 @@ class PooledConnection(asyncpg.Connection):
     buggy caller leaves behind.
     """
 
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        super().__init__(*args, **kwargs)  # type: ignore[arg-type]
+        self.idle_since = time.monotonic()  # when it was opened or last went back to the pool (``reset``)
+
     def get_reset_query(self) -> str:
         return ""
+
+    async def reset(self, *, timeout: float | None = None) -> None:
+        self.idle_since = time.monotonic()
+        await super().reset(timeout=timeout)
+
+
+async def went_silent(con: asyncpg.Connection, idle_s: float) -> bool:
+    """True for a connection idle for ``idle_s`` or more that does not answer a ``SELECT 1`` within PING_S.
+
+    A load balancer or NAT past its idle timeout (4 minutes by default on Azure Load Balancer) drops a flow without a reset, and
+    asyncpg keeps the pool's floor (``min_size``) open however long it is idle; the unit's BEGIN would then wait the whole reply
+    bound and fail. A ping that waits in the pooler's queue only costs PING_S.
+    """
+    since = getattr(con, "idle_since", None)  # not a float: not a PooledConnection (a test double)
+    if not idle_s or not isinstance(since, float) or time.monotonic() - since < idle_s:
+        return False
+    try:
+        await con.fetchval("SELECT 1", timeout=PING_S)
+    except Exception:  # no reply in time, or any error: the connection is not handed to the unit
+        return True
+    except BaseException:  # cancelled mid-ping: its reply may still come, so it is not reused (terminate frees its pool slot)
+        con.terminate()
+        raise
+    return False
 
 
 async def create_pool(

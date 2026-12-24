@@ -56,8 +56,10 @@ result = await db.run(fn, write=True)            # re-runs fn on 40001 / 40P01 a
   pooler's queue, which a re-run only lengthens. After they answered, the unit holds a server connection, so the path is dead and
   the usual rule applies (COMMIT not sent; idempotent, or none of the unit's own statements answered), as in Node. A pooled
   connection above `PG_POOL_MIN` idle for `PG_POOL_IDLE_SECONDS` (180 s) is closed, before the 4-minute idle timeout of common
-  cloud load balancers drops it without a reset. asyncpg keeps the `PG_POOL_MIN` floor open however long it is idle: behind such a
-  path, set `PG_POOL_MIN=0`.
+  cloud load balancers drops it without a reset. asyncpg keeps the `PG_POOL_MIN` floor open however long it is idle, so a
+  connection idle that long is first asked `SELECT 1` (`pool.went_silent`, `PING_S` = 2 s): no reply or an error, and it is
+  terminated and the unit takes the next one (a newly opened connection is not pinged). Nothing of the unit has been sent, so
+  this is not a re-run of it.
 * **Capabilities** (`capabilities.py`, `backend/db/capabilities.yaml`): floors and tested-up-to versions as data.
 * **Catalog and lints** (`catalog.py`, `sql_lint.py`): tag every statement `/* pipeshub:<module>.<fn> */`; record with
   `catalog.recording()`, export JSON, and run `explain_gate` in tests; `sql_lint.scan_paths` flags session SQL,

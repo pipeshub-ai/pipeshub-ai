@@ -11,12 +11,14 @@ from __future__ import annotations
 
 import asyncio
 import time
+from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING
 
 import pytest
 
 from app.core.db import ConnectionLost, DbConfig, KernelDB, PoolTimeout
 from app.core.db.config import TIMEOUT_CLASSES
+from app.core.db.pool import PING_S
 from app.core.org_context import OrgContext, bind
 from tests.integration.pg_fault.load import until
 
@@ -31,6 +33,7 @@ ORG = "c0" * 12
 REPLY_S = TIMEOUT_CLASSES["query"].reply_ms / 1000
 HUNG_S = REPLY_S + 45       # the test's own cap: a unit still waiting by then hangs
 FAST_S = 3.0                # a refused or reset connection is reported at once
+IDLE_S = 2.0                # the idle limit of ``idle_db``
 
 
 def _org() -> object:
@@ -61,9 +64,22 @@ async def _fails(work: object) -> tuple[BaseException, float]:
 
 @pytest.fixture(params=["server", "pooler"])
 async def db(request: pytest.FixtureRequest, env: Env, toxiproxy: Toxiproxy) -> AsyncIterator[KernelDB]:
-    direct = request.param == "server"
+    async with _through_proxy(env, toxiproxy, direct=request.param == "server") as kdb:
+        yield kdb
+
+
+@pytest.fixture(params=["server", "pooler"])
+async def idle_db(request: pytest.FixtureRequest, env: Env, toxiproxy: Toxiproxy) -> AsyncIterator[KernelDB]:
+    """With a short idle limit: connections above the pool's floor close after IDLE_S, and one idle that long is pinged."""
+    async with _through_proxy(env, toxiproxy, direct=request.param == "server", pool_idle_seconds=IDLE_S) as kdb:
+        yield kdb
+
+
+@asynccontextmanager
+async def _through_proxy(env: Env, toxiproxy: Toxiproxy, *, direct: bool, **cfg: object) -> AsyncIterator[KernelDB]:
     port = toxiproxy.proxy("pg", env.cluster.port if direct else env.start_bouncer(pool_size=4))
-    kdb = KernelDB(DbConfig(service="query", dsn=env.dsn("query", port), pooler="none" if direct else "pgbouncer_txn", pool_max=4))
+    kdb = KernelDB(DbConfig(service="query", dsn=env.dsn("query", port), pooler="none" if direct else "pgbouncer_txn", pool_max=4,
+                            **cfg))  # type: ignore[arg-type]
     await kdb.start()
     try:
         # through the proxy, this test's own database on this test's own server
@@ -144,3 +160,24 @@ async def test_a_slow_path_with_work_inside_the_statement_budget_still_succeeds(
     took = time.monotonic() - t0
     print(f"slow: succeeded after {took:.1f}s")
     assert took >= work_s + 2 * latency_ms / 1000, "the latency toxic did not slow the unit: the fault was not injected"
+
+
+async def test_a_pooled_connection_whose_path_was_dropped_while_idle_is_replaced_before_the_unit(
+        idle_db: KernelDB, toxiproxy: Toxiproxy, env: Env) -> None:
+    """A load balancer or NAT past its idle timeout drops the flow of a pooled connection without a reset, and asyncpg keeps the
+    pool's floor connection however long it sits idle. A connection idle past the limit is pinged first: no reply within PING_S,
+    and the unit runs on a fresh connection instead of waiting the reply bound on the dead one."""
+    db = idle_db
+    await asyncio.sleep(IDLE_S + 0.5)                               # the pool's floor connection sits idle past the limit
+    for stream in ("upstream", "downstream"):                       # its path now drops everything; nothing closes it
+        toxiproxy.toxic("pg", "timeout", stream, timeout=0)
+    fresh = env.dsn("query", toxiproxy.proxy("pg2", toxiproxy.upstreams["pg"]))
+    db._pool.set_connect_args(fresh, **db._pool._connect_kwargs)    # a new connection takes a new, healthy path
+    t0 = time.monotonic()
+    with _org():
+        async with asyncio.timeout(HUNG_S):
+            got = await db.run(lambda tx: tx.fetchval("SELECT current_database() || ':' || current_setting('port')"))
+    took = time.monotonic() - t0
+    print(f"idle connection on a dropped path: succeeded after {took:.1f}s (ping bound {PING_S:.0f}s, reply bound {REPLY_S:.0f}s)")
+    assert got == f"{env.db}:{env.cluster.port}"
+    assert PING_S - 0.5 <= took <= PING_S + FAST_S, "the unit did not wait for the ping, or waited for more than the ping"

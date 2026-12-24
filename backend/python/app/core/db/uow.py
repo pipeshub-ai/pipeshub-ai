@@ -62,7 +62,7 @@ from app.core.db.errors import (
     UowUsageError,
     WritesRefused,
 )
-from app.core.db.pool import connect_failure, create_pool, lost_state
+from app.core.db.pool import connect_failure, create_pool, lost_state, went_silent
 from app.utils import db_query_log, error_class, graph_call_metrics
 
 logger = logging.getLogger(__name__)
@@ -800,6 +800,11 @@ class KernelDB:
         t_start = time.perf_counter()
         try:
             con = await pool.acquire(timeout=(pool_wait_ms or statement_ms) / 1000)
+            # Not a re-run of the unit: nothing of it was sent. Ends: a replaced connection comes back newly opened, so is not pinged.
+            while await went_silent(con, self.cfg.pool_idle_seconds):
+                _terminate(con)
+                await self._release(pool, con)
+                con = await pool.acquire(timeout=(pool_wait_ms or statement_ms) / 1000)
         except TimeoutError as e:
             raise PoolTimeout("no pooled connection became free in time") from e
         except (OSError, asyncpg.PostgresError) as e:  # the OS or the server refused a new connection
