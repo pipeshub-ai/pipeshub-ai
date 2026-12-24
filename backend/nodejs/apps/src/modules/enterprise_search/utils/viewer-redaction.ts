@@ -3290,6 +3290,7 @@ export const citesRecord = (row: object): boolean =>
  * later answer took from them. Its label says so where it has one; without one, its steps do, each of them known. A step
  * of any other kind (a connector action, code, a sub-agent, an engine's work), one left out, a live item, and a list
  * that is incomplete or missing beside a source are all unnamed. So is a copy with no label: what it had is not known.
+ * A failed or stopped answer is judged the same way where its list was stored with its calls counted.
  */
 export const namesAllItRead = (row: object): boolean => {
   const m = row as ViewerMessage & {
@@ -3318,7 +3319,12 @@ export const namesAllItRead = (row: object): boolean => {
       !usedUnnamed(m)
     );
   }
-  if (m.copied === true || m.messageType === 'error' || m.status === 'stopped')
+  if (m.copied === true) return false;
+  // One that was cut short may not keep all its steps: its lists must speak for the calls themselves.
+  if (
+    (m.messageType === 'error' || m.status === 'stopped') &&
+    read?.callsCounted !== true
+  )
     return false;
   const saysGiven = saysRead && (m.sourcesGiven ?? null) !== null;
   return (m.parts ?? []).every((part) => {

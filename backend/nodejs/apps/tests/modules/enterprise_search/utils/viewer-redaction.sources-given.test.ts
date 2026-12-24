@@ -894,6 +894,60 @@ describe('an answer is judged by the sources of the answers it was given', () =>
 
     const old = (seq: number, over: Record<string, unknown> = {}): Row[] => [ask(seq), answer(seq + 1, { ...OLD, ...over })]
 
+    describe('a failed or a stopped answer that kept its lists', () => {
+      const COUNTED = { ...NONE, callsCounted: true }
+      const failed = { ...FAILED, runId: 'run-1', sourcesRead: COUNTED }
+      const stopped = { runId: 'run-1', status: 'stopped', citations: [], parts: [SEARCH, TEXT], sourcesRead: { ...FROM_1, callsCounted: true } }
+      const READS_1 = { sourcesRead: FROM_1, parts: [SEARCH, TEXT] }
+      const cut = (seq: number, over: Record<string, unknown>): Row[] => [ask(seq), answer(seq + 1, over)]
+
+      it('is judged by them, as a finished one is, in an older chat and in a new one', async () => {
+        for (const [why, over] of Object.entries({
+          'a failure': failed,
+          'a failure in a table': { ...failed, sourcesGiven: null, label: null, status: null, copied: null },
+          'stopped while it was thinking': { ...STOPPED_EARLY, runId: 'run-1', sourcesRead: COUNTED },
+          'stopped after a search it cites nothing of': stopped,
+        })) {
+          for (const first of [old(1), cut(1, READS_1)]) {
+            const lists = { sourcesGiven: await given(first) }
+            for (const chat of [[...first, ...cut(3, { ...over, ...lists })], [...cut(1, over), ...first.map((m) => ({ ...m, seq: (m.seq as number) + 2, _id: `later-${String(m.seq)}` }) as Row)]]) {
+              const rows = await followed(chat, 2)
+              expect(await hidden(CAROL, settled('rec-1'), rows), why).to.deep.equal([undefined, undefined, undefined, undefined])
+              expect((await hidden(CAROL, settled(), rows)).slice(-2), why).to.deep.equal([LOST, LOST])
+            }
+          }
+        }
+      })
+
+      it('closes what follows to a reader who can’t open a source it names', async () => {
+        for (const over of [failed, stopped]) {
+          const rows = await followed([...old(1), ...cut(3, { ...over, sourcesRead: { recordIds: ['rec-2'], complete: true, callsCounted: true }, sourcesGiven: await given(old(1)) })], 2)
+          expect((await hidden(CAROL, settled('rec-1', 'rec-2'), rows)).slice(-2)).to.deep.equal([undefined, undefined])
+          expect((await hidden(CAROL, settled('rec-1'), rows)).slice(-2)).to.deep.equal([LOST, LOST])
+        }
+      })
+
+      it('closes what follows where they don’t say all', async () => {
+        for (const [why, over] of Object.entries({
+          'no list of what it read': { sourcesRead: undefined },
+          'a list that is cut': { sourcesRead: { ...FROM_1, complete: false, callsCounted: true } },
+          'a list that did not count its calls': { sourcesRead: FROM_1 },
+          'a live item': { sourcesRead: { recordIds: ['live:1'], complete: true, callsCounted: true } },
+          'a cut list of what it was given': { sourcesGiven: { ...FROM_1, complete: false } },
+          'it was given what nothing names': { sourcesGiven: { ...FROM_1, readCut: true } },
+          'a connector': { parts: [step('jira__search_issues'), TEXT] },
+          'steps left out': { activityWithheld: true },
+          'a copy': { copied: true },
+          'results it was given': { earlierResults: true, sourcesGiven: undefined },
+        })) {
+          for (const base of [failed, stopped]) {
+            const rows = await followed([...cut(1, READS_1), ...cut(3, { ...base, sourcesGiven: FROM_1, ...over })])
+            expect((await hidden(CAROL, settled('rec-1'), rows)).at(-1), why).to.not.equal(undefined)
+          }
+        }
+      })
+    })
+
     it('a citation whose row is gone leaves it unknown', async () => {
       setConversationRepository({ listRedactedRecordIds: sinon.stub().resolves([]), getCitations: sinon.stub().resolves([]), sourcesReadOf: async () => new Map() } as never)
       const kept = await given(old(1, { citations: [{ citationId: 'gone' }] }))
@@ -1012,6 +1066,8 @@ describe('an answer is judged by the sources of the answers it was given', () =>
       'a citation with no list': { citations: [cite('rec-1')] },
       'a copy with no label': { copied: true, sourcesRead: NONE },
       'a stopped answer': { status: 'stopped', sourcesRead: NONE },
+      'a failure': { messageType: 'error', sourcesRead: NONE },
+      'a stopped copy': { status: 'stopped', copied: true, sourcesRead: { ...NONE, callsCounted: true } },
     }))
       expect(named(over), why).to.equal(false)
   })
