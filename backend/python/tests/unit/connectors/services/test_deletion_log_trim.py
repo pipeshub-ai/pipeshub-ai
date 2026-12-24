@@ -15,6 +15,8 @@ from app.core.org_context import current_org_id
 from app.services.graph_db.deletion_log import RETENTION_S
 from tests.support.log_capture import failure_line
 
+STORE_DOWN = "store down"
+
 if TYPE_CHECKING:
     import pytest
 
@@ -46,7 +48,8 @@ class Graph:
         assert current_org_id() == org_id
         self.calls.append((org_id, before_ms, limit))
         if org_id in self.failing:
-            raise RuntimeError("store down")
+            # Raised from a name: the logged stack quotes this source line, which must not carry the text it checks for.
+            raise RuntimeError(STORE_DOWN)
         n = min(limit, self.rows[org_id])
         self.rows[org_id] -= n
         return n
@@ -78,7 +81,7 @@ async def test_one_org_failing_leaves_the_others_trimmed(caplog: pytest.LogCaptu
         out = await _trimmer(graph, Lock()).tick()
     assert out == {"orgs": 2, "removed": 3, "failed": 1}
     # One text-free failure line: no error_message field, no exc_info, and the error's text in no field or stack.
-    failure_line(caplog.records, "deletion_log.trim.org_failed", "internal", logging.ERROR, "store down")
+    failure_line(caplog.records, "deletion_log.trim.org_failed", "internal", logging.ERROR, STORE_DOWN)
 
 
 async def test_a_replica_that_does_not_lead_trims_nothing() -> None:

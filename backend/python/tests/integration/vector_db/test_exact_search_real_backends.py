@@ -134,7 +134,7 @@ def missed(store: str, c: Corpus, vrids: list[str], query: np.ndarray, got: list
 
 
 @pytest.mark.parametrize("store", sorted(TIE))
-def test_the_oracle_never_takes_a_low_replacement_of_the_kth_point_for_a_tie(store: str) -> None:
+async def test_the_oracle_never_takes_a_low_replacement_of_the_kth_point_for_a_tie(store: str) -> None:
     ids = [f"p{i}" for i in range(K + 2)]
     angles = [0.05 * i for i in range(K + 1)] + [1.5]
     c = Corpus(points=[], vectors={pid: np.array([np.cos(a), np.sin(a)]) for pid, a in zip(ids, angles, strict=True)},

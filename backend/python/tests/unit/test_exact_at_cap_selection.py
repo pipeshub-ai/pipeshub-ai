@@ -3,31 +3,44 @@ store jobs select by store name (``-k qdrant``), which matches the rows' class n
 
 from __future__ import annotations
 
-import os
-import subprocess
-import sys
-from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
-_ROOT = Path(__file__).resolve().parents[2]
-_MODULE = "tests/integration/vector_db/test_exact_search_real_backends.py"
+from tests.integration.vector_db import test_exact_search_real_backends as exact
+from tests.support.exact_at_cap import GATE_ENV, MARKER, deselect_exact_at_cap
 
 
-def _collected(store: str, gate: str | None) -> list[str]:
-    env = {k: v for k, v in os.environ.items() if k != "EXACT_AT_CAP_GATE"}
-    if gate is not None:
-        env["EXACT_AT_CAP_GATE"] = gate
-    out = subprocess.run(
-        [sys.executable, "-m", "pytest", "--collect-only", "-q", "-o", "addopts=", "-p", "no:cacheprovider", _MODULE,
-         "-m", "integration and not redis_restart and not stress and not resume_gate", "-k", store],
-        cwd=_ROOT, env=env, capture_output=True, text=True, timeout=120, check=False,
-    )
-    assert out.returncode in (0, 5), out.stdout + out.stderr
-    return [line for line in out.stdout.splitlines() if "::" in line]
+class _Item:
+    def __init__(self, name: str, marked: bool) -> None:
+        self.name, self._marked = name, marked
+
+    def get_closest_marker(self, name: str) -> Any:  # noqa: ANN401
+        return object() if self._marked and name == MARKER else None
 
 
-@pytest.mark.parametrize("store", ["qdrant", "opensearch", "redis"])
-def test_a_store_job_collects_no_at_cap_row_without_the_gate(store: str) -> None:
-    assert not [n for n in _collected(store, None) if "AtCap" in n]
-    assert [n for n in _collected(store, "1") if "AtCap" in n]
+def _config(deselected: list[Any]) -> Any:  # noqa: ANN401
+    return SimpleNamespace(hook=SimpleNamespace(pytest_deselected=lambda items: deselected.extend(items)))
+
+
+def test_every_at_cap_class_carries_the_marker() -> None:
+    classes = [c for name, c in vars(exact).items() if name.endswith("AtCap") and isinstance(c, type)]
+    assert {c.__name__ for c in classes} >= {"TestQdrantAtCap", "TestOpenSearchAtCap", "TestRedisAtCap"}
+    for cls in classes:
+        assert MARKER in {m.name for m in cls.pytestmark}, cls.__name__
+        assert "skipif" not in {m.name for m in cls.pytestmark}, f"{cls.__name__} would be a skip, which fails a store job"
+
+
+@pytest.mark.parametrize(("gate", "kept"), [(None, ["small"]), ("0", ["small"]), ("1", ["small", "at_cap"])])
+def test_the_rows_are_deselected_unless_the_gate_is_on(
+    monkeypatch: pytest.MonkeyPatch, gate: str | None, kept: list[str],
+) -> None:
+    if gate is None:
+        monkeypatch.delenv(GATE_ENV, raising=False)
+    else:
+        monkeypatch.setenv(GATE_ENV, gate)
+    items, deselected = [_Item("small", False), _Item("at_cap", True)], []
+    deselect_exact_at_cap(_config(deselected), items)  # type: ignore[arg-type]
+    assert [i.name for i in items] == kept
+    assert [i.name for i in deselected] == ([] if gate == "1" else ["at_cap"])
