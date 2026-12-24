@@ -67,6 +67,7 @@ export type ConnectorType =
   | 'gitlab'
   | 'github'
   | 'servicenow'
+  | 'taskade'
   | 'todoist'
   | 'zendesk'
   | 'zammad'
@@ -193,6 +194,7 @@ export const CONNECTOR_ICONS: Record<ConnectorType, { svg: string | null; fallba
   'linear': { svg: svg('linear'), fallback: 'view_kanban', needDarkModeInvert: true },
   'monday': { svg: svg('monday'), fallback: 'view_kanban' },
   'servicenow': { svg: svg('servicenow'), fallback: 'build' },
+  'taskade': { svg: svg('taskade'), fallback: 'checklist' },
   'todoist': { svg: svg('todoist'), fallback: 'checklist' },
   'zendesk': { svg: svg('zendesk'), fallback: 'support' },
   'zammad': { svg: svg('zammad'), fallback: 'support_agent' },
@@ -299,6 +301,7 @@ const FUZZY_MATCH_RULES: Array<[string, ConnectorType, boolean?]> = [
   ['gitlab', 'gitlab'], ['slack', 'slack'],
   ['servicenow', 'servicenow'], ['service-now', 'servicenow'],
   ['zendesk', 'zendesk'], ['zammad', 'zammad'],
+  ['taskade', 'taskade'],
   // Databases
   ['snowflake', 'snowflake'], ['postgresql', 'postgresql'], ['postgres', 'postgresql'],
   ['mariadb', 'mariadb'], ['airtable', 'airtable'],

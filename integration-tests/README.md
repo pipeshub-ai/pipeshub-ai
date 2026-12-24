@@ -314,12 +314,12 @@ live in `scripts/shard_durations.json`; refresh them from a recent nightly's
 check runs in CI through `python3 -m unittest discover -s scripts`.
 
 Some suites are in no shard and run only when you pick their marker in *Run workflow*
-(`HELD_OUT_CONNECTORS` in `scripts/shard_balance.py`, left out of `core` by name). Four of them, `servicenow`,
-`gitlab`, `zendesk` and `google_drive_individual`, test against a live vendor account, and one that lapses fails
+(`HELD_OUT_CONNECTORS` in `scripts/shard_balance.py`, left out of `core` by name). Five of them, `servicenow`,
+`gitlab`, `zendesk`, `google_drive_individual` and `taskade`, test against a live vendor account, and one that lapses fails
 every test of the suite with no change of ours. The nightly covers the first three against simulators instead
 (`servicenow_sim`, `gitlab_sim`, `zendesk_sim`); run the live ones by hand when you change how we call the vendor.
 A connector whose only suite is held out counts as uncovered in `scripts/connector_coverage.py`, today Google
-Drive personal.
+Drive personal and Taskade.
 
 **Which shards a pull request runs.** A pull request runs only the shards its
 changed files can affect. `scripts/pr_changes.py` decides, and the `changes`

@@ -510,7 +510,7 @@ CONNECTOR_CODE_MARKERS: dict[str, tuple[str, ...]] = {
         for name in (
             "airtable", "asana", "bitbucket", "box_personal", "clickhouse", "clickup", "cloudflare_r2", "databricks", "discord",
             "dropbox_individual", "evernote", "freshdesk", "hackernews", "lattice", "linkedin",
-            "lumos", "monday", "pagerduty", "posthog", "redshift", "trello", "workday",
+            "lumos", "monday", "pagerduty", "posthog", "redshift", "taskade", "trello", "workday",
         )
     },
     "azure": ("azure_blob", "azure_files"),
@@ -573,6 +573,8 @@ CONNECTOR_TEST_MARKERS: dict[str, tuple[str, ...]] = {
     "cifs": (),
     # Marked snowflake, which no shard selects: it needs a live account.
     "snowflake": (),
+    # Marked taskade, which no shard selects: a live account, on dispatch only.
+    "taskade": (),
     # Marked slack_sim, which no shard selects: it runs on dispatch only.
     "slack": (),
 }

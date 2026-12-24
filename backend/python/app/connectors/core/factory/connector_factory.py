@@ -102,6 +102,7 @@ from app.connectors.sources.slack.individual.connector import SlackIndividualCon
 from app.connectors.sources.slack.team.connector import SlackConnector
 from app.connectors.sources.smb.connector import SmbConnector
 from app.connectors.sources.snowflake.connector import SnowflakeConnector
+from app.connectors.sources.taskade.connector import TaskadeConnector
 from app.connectors.sources.web.connector import WebConnector
 from app.connectors.sources.zammad.connector import ZammadConnector
 from app.connectors.sources.zendesk.connector import ZendeskConnector
@@ -163,6 +164,7 @@ class ConnectorFactory:
         "azurefiles": AzureFilesConnector,
         "postgresql": PostgreSQLConnector,
         "linear": LinearConnector,
+        "taskade": TaskadeConnector,
         "notion": NotionConnector,
         "notionpersonal": NotionPersonalConnector,
         "zammad": ZammadConnector,
