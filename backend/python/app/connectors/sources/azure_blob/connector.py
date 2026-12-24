@@ -545,10 +545,12 @@ class AzureBlobConnector(BaseConnector):
                 new_or_changed.append((record, permissions))
                 continue
             moves.append((moved_from, record, permissions))
-            # A move keeps the stored status and publishes nothing for unchanged content. A blob never
-            # indexed (it was in the Archive tier, or its event was not sent) is saved as usual after it.
+            # A move keeps the stored status and publishes nothing for unchanged content. A blob not indexed
+            # yet is saved as usual after it when that is wrong now: its event was not sent, it left the
+            # Archive tier, or it is queued but can no longer be read or is not to be indexed.
             if stored.indexing_status == ProgressStatus.NOT_STARTED.value or (
-                stored.indexing_status == off and record.indexing_status != off
+                stored.indexing_status in (off, ProgressStatus.QUEUED.value)
+                and stored.indexing_status != record.indexing_status
             ):
                 unindexed.append((record, permissions))
         # on_new_records finds no record at the new name, so it would leave the moved one in its

@@ -3307,6 +3307,31 @@ class TestObjectStoreMoveWorkflow:
         assert (off, published) == ((True, False) if tier == "Archive" else (False, True))
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("now", ["still indexed", "archived", "files are not indexed"])
+    async def test_a_queued_blob_that_moved_is_not_indexed_when_it_must_not_be(self, processor, graph_store, now) -> None:
+        connector = self._azure(processor)
+        processor.messaging_producer.send_messages = AsyncMock(side_effect=lambda _topic, messages: [True] * len(messages))
+        stored, permissions = await connector._process_azure_blob(self._blob("a.txt"), "docs")
+        await connector._save([(stored, permissions)])
+        doc = graph_store.get_node(CollectionNames.RECORDS.value, stored.id)
+        assert doc["indexingStatus"] == ProgressStatus.QUEUED.value, "the scenario did not happen"
+        processor.messaging_producer.send_messages.reset_mock()
+        connector._reset_run_state()
+
+        if now == "files are not indexed":
+            connector.indexing_filters = MagicMock(is_enabled=MagicMock(return_value=False))
+        tier = "Archive" if now == "archived" else "Hot"
+        moved, permissions = await connector._process_azure_blob(self._blob("b.txt", blob_tier=tier), "docs")
+        assert moved.id == stored.id, "the scenario did not happen: not taken for a move"
+        await connector._save([(moved, permissions)])
+
+        doc = graph_store.get_node(CollectionNames.RECORDS.value, stored.id)
+        assert doc["externalRecordId"] == "docs/b.txt"
+        expected = ProgressStatus.QUEUED if now == "still indexed" else ProgressStatus.AUTO_INDEX_OFF
+        assert doc["indexingStatus"] == expected.value
+        assert not {"newRecord", "updateRecord"} & set(self._events(processor)), "a queued blob was sent a second time"
+
+    @pytest.mark.asyncio
     async def test_a_failed_move_does_not_lose_that_the_blob_can_be_read_now(self, processor, graph_store) -> None:
         connector = self._azure(processor)
         await connector._save([await connector._process_azure_blob(self._blob("a.txt", blob_tier="Archive"), "docs")])
