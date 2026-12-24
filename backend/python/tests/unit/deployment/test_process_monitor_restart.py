@@ -30,10 +30,10 @@ def _definitions() -> str:
     text = SCRIPT.read_text()
     parts = re.findall(r"^(?:RESTART_\w+=.*|declare -A RESTART_.*)$", text, re.M)
     assert parts, "restart backoff settings not found in process_monitor.sh"
-    for name in ("log", "stop_child", "keep_running"):
-        m = re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", text, re.S | re.M)
-        assert m, f"{name} not found in process_monitor.sh"
-        parts.append(m.group(0))
+    for name in ("log", "keep_running"):
+        assert re.search(rf"^{name}\(\) \{{$", text, re.M), f"{name} not found in process_monitor.sh"
+    # Every function the script defines (definitions only: nothing runs), so the helpers keep_running calls come along.
+    parts += re.findall(r"^\w+\(\) \{\n.*?^\}\n", text, re.S | re.M)
     return "\n".join(parts)
 
 
@@ -115,6 +115,34 @@ done
     assert 20 <= attempts[3] - attempts[2] <= 20 + TICK
 
 
+def test_a_good_restart_then_persistent_failure_keeps_backing_off() -> None:
+    script = _definitions() + """
+starts=0
+start_a() {
+    echo "ATTEMPT a $t"
+    starts=$((starts + 1))
+    if [ "$starts" -eq 1 ]; then sleep 600 & A_PID=$!; return 0; fi
+    A_PID=""
+    return 1
+}
+A_PID=""
+for t in $(seq 0 5 1300); do
+    SECONDS=$t
+    if [ "$t" -eq 5 ]; then kill "$A_PID"; wait "$A_PID" 2>/dev/null || true; fi
+    keep_running "Service A" A_PID start_a
+done
+"""
+    out = _bash(script)
+    assert out.returncode == 0, out.stdout
+    attempts = _attempts(out.stdout, "a")
+    assert attempts[0] == 0
+    gaps = _gaps(attempts)
+    # The good start at 0 is not "up 600 s" once a later restart failed: the waits keep growing and stay at 300 s.
+    assert len(gaps) >= 6, out.stdout
+    for gap, wait in zip(gaps, [20, 40, 80, 160, 300, 300, 300]):
+        assert wait <= gap <= wait + TICK, (gaps, out.stdout)
+
+
 def test_a_process_a_failed_restart_left_running_is_stopped_before_the_next_try() -> None:
     script = _definitions() + """
 DRAIN_WAIT_S=1
@@ -128,6 +156,28 @@ if kill -0 "$H_PID" 2>/dev/null; then echo "STILL RUNNING"; else echo "STOPPED";
     assert out.returncode == 0, out.stdout
     assert "STOPPED" in out.stdout
     assert "Hung service did not come back healthy" in out.stdout
+
+
+def test_children_a_stopped_service_leaves_behind_are_stopped_too(tmp_path: Path) -> None:
+    child_pid = tmp_path / "child.pid"
+    script = _definitions() + f"""
+DRAIN_WAIT_S=1
+start_h() {{
+    echo "ATTEMPT h $SECONDS"
+    # A server whose worker ignores SIGTERM and outlives it, as a uvicorn worker holding the port could.
+    bash -c '(trap "" TERM; exec sleep 600) & echo $! > {child_pid}; trap "exit 0" TERM; sleep 600 & wait' & H_PID=$!
+    until [ -s {child_pid} ]; do sleep 0.05; done
+    return 1
+}}
+H_PID=""
+SECONDS=0
+keep_running "Server" H_PID start_h
+child=$(cat {child_pid})
+if kill -0 "$child" 2>/dev/null; then echo "CHILD RUNNING"; else echo "CHILD STOPPED"; fi
+"""
+    out = _bash(script)
+    assert out.returncode == 0, out.stdout
+    assert "CHILD STOPPED" in out.stdout
 
 
 def test_a_process_that_honours_sigterm_is_stopped_with_it() -> None:
@@ -175,6 +225,7 @@ _STUB = """#!/bin/bash
 # Stands in for node and python. The connector stub exits at once while the "broken" flag exists.
 case "$*" in *app.capacity*) exit 0 ;; esac
 case "$*" in *app.connectors_main*) [ -e __DIR__/broken ] && exit 1; echo $$ > __DIR__/connector.pid ;; esac
+case "$0" in */node) case "$*" in *dist/index.js*) echo $$ > __DIR__/node.pid ;; esac ;; esac
 echo "START $(basename "$0") $*" >> __DIR__/services.log
 trap 'echo "TERM $(basename "$0") $*" >> __DIR__/services.log; exit 0' TERM
 sleep 600 &
@@ -202,7 +253,8 @@ def test_the_monitor_keeps_the_other_services_when_a_restarted_one_never_turns_h
     curl.write_text(f'#!/bin/sh\n[ ! -e "{tmp_path}/broken" ]\n')
     curl.chmod(0o755)
     script = tmp_path / "process_monitor.sh"
-    script.write_text(SCRIPT.read_text().replace("/app/", f"{tmp_path}/app/"))
+    # A 1 s first wait, so several retries happen within the test (the schedule itself is tested above).
+    script.write_text(SCRIPT.read_text().replace("/app/", f"{tmp_path}/app/").replace("RESTART_BASE_S=20", "RESTART_BASE_S=1"))
     out = tmp_path / "monitor.out"
     env = {"PATH": f"{tmp_path}/bin:/usr/bin:/bin", "HOME": str(tmp_path), "CHECK_INTERVAL": "1",
            "AGENT_HARNESS_WORKER_ENABLED": "false", "MODEL_GATEWAY_ENABLED": "false", "STARTUP_POLL_SECONDS": "1"}
@@ -211,13 +263,20 @@ def test_the_monitor_keeps_the_other_services_when_a_restarted_one_never_turns_h
                                    start_new_session=True)
     try:
         assert _wait_for(lambda: "Beginning monitoring cycle" in out.read_text(), SETTLE_S), out.read_text()
+        node = int((tmp_path / "node.pid").read_text())
         (tmp_path / "broken").touch()
         os.kill(int((tmp_path / "connector.pid").read_text()), signal.SIGKILL)
-        assert _wait_for(lambda: "Connector did not come back healthy" in out.read_text(), SETTLE_S), out.read_text()
-        # a few more checks pass with the connector still in its backoff
-        assert _wait_for(lambda: out.read_text().count("is not running!") >= 1, SETTLE_S)
-        time.sleep(3)
+
+        def failed_tries() -> int:
+            return out.read_text().count("ERROR: Connector (PID:")
+
+        # Three failed restarts of the connector, or the monitor gone: whichever comes first.
+        _wait_for(lambda: monitor.poll() is not None or failed_tries() >= 3, SETTLE_S * 2)
         assert monitor.poll() is None, out.read_text()
+        assert failed_tries() >= 3, out.read_text()
+        assert out.read_text().count("Connector did not come back healthy") >= 3
+        assert int((tmp_path / "node.pid").read_text()) == node  # Node never restarted
+        os.kill(node, 0)
         assert "TERM " not in (tmp_path / "services.log").read_text()  # nothing else was stopped
     finally:
         with contextlib.suppress(ProcessLookupError):
