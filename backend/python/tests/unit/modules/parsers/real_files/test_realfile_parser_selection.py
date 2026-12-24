@@ -134,7 +134,7 @@ EXPECTED_DEFAULT_PARSER = {
     "blocks": "BlocksParser",
     "sql_table": "SQLTableParser",
     "sql_view": "SQLViewParser",
-    **dict.fromkeys(("png", "jpg", "jpeg", "webp", "svg", "heic", "heif"), "ImageParser"),
+    **dict.fromkeys(("png", "jpg", "jpeg", "webp", "svg", "gif", "bmp", "tiff", "tif", "heic", "heif"), "ImageParser"),
     "odt": "DocParser",
     "rtf": "DocParser",
     "docm": "OoxmlPackageParser",

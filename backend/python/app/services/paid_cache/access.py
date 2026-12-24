@@ -6,9 +6,10 @@ a request body. A call with no such context (a chat upload, a query) has no key,
 """
 
 import asyncio
+import contextlib
 import logging
 import threading
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, TypeVar
 
@@ -178,6 +179,20 @@ def set_ambient_cache(cache: "PaidResultCache | NullPaidResultCache | None") -> 
 T = TypeVar("T")
 
 
+#: Awaited with the call's kind before the site's ``call()`` runs, on every call that reaches the provider (a miss, and a
+#: call with no cache at all). The trusted core binds it to count the grant's spend; nothing else sets it.
+_miss_hook: ContextVar[Callable[[str], Awaitable[None]] | None] = ContextVar("paid_cache_miss_hook", default=None)
+
+
+@contextlib.contextmanager
+def bound_miss_hook(hook: Callable[[str], Awaitable[None]]) -> Iterator[None]:
+    token = _miss_hook.set(hook)
+    try:
+        yield
+    finally:
+        _miss_hook.reset(token)
+
+
 async def cached_model_call(
     kind: str,
     *,
@@ -198,6 +213,14 @@ async def cached_model_call(
     record in flight, or no cache, this is just ``call()``. ``config_service`` names the storage the cache
     uses; without it the ambient cache (``remember_cache``) is used.
     """
+    hook = _miss_hook.get()
+    if hook is not None:
+        paid_call = call
+
+        async def call() -> T | None:
+            await hook(kind)
+            return await paid_call()
+
     cache = paid_cache_for(config_service) if config_service is not None else ambient_cache()
     key = None if cache is None else cache_key(
         kind, llm=llm, prompt=template_text_of(template), input_digest=sha256_hex(rendered), params=params,
