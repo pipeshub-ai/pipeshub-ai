@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import os
 import socket
@@ -263,6 +264,61 @@ async def test_pr3_with_redis_the_store_is_redis(monkeypatch: pytest.MonkeyPatch
     assert isinstance(store, RedisEgressStateStore)
     assert isinstance(state_sealer(), StateSealer)
     await client.aclose()
+
+
+# --- the sealing keys on the sandbox plane ------------------------------------------------------------------
+
+
+PROXY_DOCUMENT = "/services/agentHarness/components/egressProxy"
+
+
+class ComponentConfig(FakeConfig):
+    """The proxy's own document as the store answers it: a value, absent (``None``), or an outage."""
+
+    def __init__(self, document: object) -> None:
+        self.document = document
+
+    async def get_config(self, key: str, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        if key != PROXY_DOCUMENT:
+            return await super().get_config(key, *args, **kwargs)
+        if isinstance(self.document, Exception):
+            raise self.document
+        return self.document
+
+
+@pytest.fixture
+def sandbox_plane(no_redis: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("SECRET_KEY")
+    monkeypatch.setenv("PIPESHUB_COMPONENT", "egress-proxy")
+    monkeypatch.setenv("PIPESHUB_COMPONENT_KEY", hashlib.sha256(b"proxy key").hexdigest())
+
+
+async def test_an_unreadable_store_is_not_read_as_keys_not_published(sandbox_plane: None) -> None:
+    config = ComponentConfig(ConnectionError("store down"))
+    with pytest.raises(ConnectionError):
+        await egress_state.component_sealing_keys(config)  # type: ignore[arg-type]
+    with pytest.raises(ConnectionError):
+        await egress_state.durable_state(config)  # type: ignore[arg-type]
+
+
+async def test_the_proxy_does_not_start_without_credential_keys_it_could_not_read(
+    sandbox_plane: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AGENT_HARNESS_STATE_URL", "http://127.0.0.1:1")
+    config = ComponentConfig(ConnectionError("store down"))
+    with pytest.raises(ConnectionError):
+        await create_service(config, clock=ManualClock(), ids=RandomIds())  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("document", [None, {}, {"egressSealing": None}])
+async def test_keys_not_published_yet_are_empty(sandbox_plane: None, document: object) -> None:
+    assert await egress_state.component_sealing_keys(ComponentConfig(document)) == ((), ())  # type: ignore[arg-type]
+
+
+async def test_published_keys_are_read_state_then_credentials(sandbox_plane: None) -> None:
+    config = ComponentConfig({"egressSealing": {"state": ["aa" * 32], "credentials": ["bb" * 32, "cc" * 32]}})
+    keys = await egress_state.component_sealing_keys(config)  # type: ignore[arg-type]
+    assert keys == ((b"\xaa" * 32,), (b"\xbb" * 32, b"\xcc" * 32))
 
 
 # --- PR-4 ------------------------------------------------------------------------------------------------

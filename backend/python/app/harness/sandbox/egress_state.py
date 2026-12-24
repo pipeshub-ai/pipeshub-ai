@@ -14,7 +14,7 @@ import os
 from typing import TYPE_CHECKING, cast
 
 from app.harness.access.redis_client import harness_redis
-from app.utils.encryption.component_key import component_identity
+from app.utils.encryption.component_key import COMPONENT_DOCUMENTS, component_identity
 from app.utils.encryption.secret_key_ring import deployment_ring, secret_key_configured
 from app.utils.env_flags import EGRESS_STATE_REQUIRED, env_flag
 from harness_core.logs import HarnessLog
@@ -111,13 +111,15 @@ def state_sealer() -> StateSealer | None:
 
 async def component_sealing_keys(config_service: ConfigurationService) -> tuple[tuple[bytes, ...], tuple[bytes, ...]]:
     """On the sandbox plane (ADR-KEY-02): the egress sealing keys Node derived from the ``SECRET_KEY`` ring and sealed
-    for this proxy, state keys then credential keys, each the writer's first; empty until Node has published them."""
-    from app.harness.credential_roles import ComponentCredentials
+    for this proxy, state keys then credential keys, each the writer's first; empty until Node has published them.
 
+    Read only while the proxy starts, so an unreadable store raises and stops the start: taken for "not published", it
+    would leave a proxy that refuses every sealed credential until someone restarts it."""
     identity = component_identity()
     if identity is None:
         return (), ()
-    sealing = (await ComponentCredentials(config_service, identity[0]).document()).get("egressSealing")
+    document = await config_service.get_config(COMPONENT_DOCUMENTS[identity[0]], raise_on_error=True)
+    sealing = cast("dict[str, object]", document).get("egressSealing") if isinstance(document, dict) else None
     if not isinstance(sealing, dict):
         return (), ()
 
