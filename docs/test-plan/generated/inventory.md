@@ -79,7 +79,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - **TGW**: tests ['backend/python/tests/unit/sources/client/saferetry_fakes.py', 'backend/python/tests/unit/harness/recs_audit/__init__.py']; source ['backend/nodejs/apps/src/modules/control-plane/domain/write-identity.ts']
 - **MCP**: tests ['backend/python/tests/unit/api/routes/sec5_mcp_world.py']; source []
 - **TSC**: tests ['backend/nodejs/apps/tests/modules/control-plane/support/binding-world.ts', 'backend/nodejs/apps/tests/modules/control-plane/support/binding-vault-cli.ts', 'backend/nodejs/apps/src/modules/agent-harness/domain/run-token-standing.ts', 'backend/python/tests/support/regex_linearity.py', 'backend/python/harness_core/archive_reader.py', 'backend/nodejs/apps/src/modules/agent-harness/adapters/etcd/etcd-component-roles.ts']; source []
-- **MEM**: tests ['backend/nodejs/apps/tests/modules/agent-harness/fixtures/memory-recall-golden.json', 'backend/nodejs/apps/tests/modules/agent-harness/fixtures/memory-recall-slices.v1.json', 'backend/nodejs/apps/tests/modules/agent-harness/support/memory-recall-*.ts', 'backend/python/tests/support/memory_index_contract.py', 'backend/python/tests/support/memory_authority.py', 'backend/nodejs/apps/tests/modules/agent-harness/support/memory-parts-e2e.ts']; source []
+- **MEM**: tests ['backend/python/tests/integration/graph_db/memory_chat_nodes_contract.py', 'backend/python/tests/fixtures/memory/chat_nodes_sync_request.json', 'backend/nodejs/apps/tests/modules/agent-harness/fixtures/memory-recall-golden.json', 'backend/nodejs/apps/tests/modules/agent-harness/fixtures/memory-recall-slices.v1.json', 'backend/nodejs/apps/tests/modules/agent-harness/support/memory-recall-*.ts', 'backend/python/tests/support/memory_index_contract.py', 'backend/python/tests/support/memory_authority.py', 'backend/nodejs/apps/tests/modules/agent-harness/support/memory-parts-e2e.ts']; source []
 - **APR**: tests ['frontend/app/(main)/workspace/approvals/**/*.test.ts*', 'backend/python/tests/unit/harness/security/acl_canary.py']; source []
 - **EGR**: tests ['backend/nodejs/apps/tests/modules/control-plane/r38egress-relay-sites.test.ts']; source []
 - **WSP**: tests ['backend/nodejs/apps/tests/modules/agent-harness/support/slash2-workspace-world.ts']; source []
@@ -1724,8 +1724,10 @@ Globs in the component map that match nothing. A test glob here names a planned 
 
 ### MEM Governed memory
 
+- `backend/nodejs/apps/tests/modules/agent-harness/chat-nodes.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/chat-records.boundary.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/chat-records.test.ts` unit
+- `backend/nodejs/apps/tests/modules/agent-harness/connector-chat-nodes.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/mem04-forget-route-limits.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/memory-admission.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/memory-check-unavailable.test.ts` unit
@@ -1752,12 +1754,17 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/nodejs/apps/tests/modules/agent-harness/support/memory-store-contract.ts` contract
 - `backend/nodejs/apps/tests/modules/agent-harness/support/part-registry-contract.ts` contract
 - `backend/nodejs/apps/tests/modules/agent-harness/turn-memories-controller.test.ts` unit
+- `backend/python/tests/integration/graph_db/postgres/test_memory_chat_nodes.py` integration `integration`
+- `backend/python/tests/integration/graph_db/postgres/test_memory_chat_nodes_route_pg.py` integration `integration`
+- `backend/python/tests/integration/graph_db/test_memory_chat_nodes_real_backends.py` integration `integration`
 - `backend/python/tests/integration/vector_db/test_memory_index_real_stores.py` integration `integration`
 - `backend/python/tests/integration/vector_db/test_pgvector_memory_columns.py` integration `integration`
 - `backend/python/tests/unit/harness/test_mem02_incidental_facts.py` unit `memory_extraction`
 - `backend/python/tests/unit/harness/test_mem03_recall_memories.py` unit
 - `backend/python/tests/unit/harness/test_mem04_forget_memory.py` unit
 - `backend/python/tests/unit/harness/test_memories.py` unit
+- `backend/python/tests/unit/harness/test_memory_chat_nodes_route.py` unit
+- `backend/python/tests/unit/harness/test_memory_graph.py` unit
 - `backend/python/tests/unit/harness_core/memories/test_compiler_band.py` unit
 - `backend/python/tests/unit/harness_core/memories/test_recall.py` unit
 - `backend/python/tests/unit/harness_core/memories/test_render.py` unit

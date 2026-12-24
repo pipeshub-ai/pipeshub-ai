@@ -95178,6 +95178,125 @@ paths:
           description: The body names anything but one user id
         '503':
           description: Some keys could not be erased yet; call again
+  /entity/internal/memory/chat-nodes:
+    get:
+      tags:
+        - Entity
+      summary: List the org's chat-record nodes in memory's graph collection (internal)
+      description: |
+        Internal service-to-service call from Node's memory reconciliation (memory v2 CHAT-3).
+        The ids of the token's org's chat-record nodes in memory's own graph collection, in key
+        order, a page after `after`. The service JWT must include `memory:graph`; the org is
+        taken from that token.
+      operationId: listMemoryChatNodes
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: after
+          in: query
+          required: false
+          schema:
+            type: string
+            pattern: '^chat:[A-Za-z0-9_-]{1,128}$'
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 1000
+      responses:
+        '200':
+          description: A page of node ids
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - ids
+                properties:
+                  ids:
+                    type: array
+                    items:
+                      type: string
+        '401':
+          description: The service token names no org
+        '403':
+          description: Service token missing memory:graph
+        '422':
+          description: A query value is not a chat record id or a page size
+        '503':
+          description: The graph could not be read; call again
+    post:
+      tags:
+        - Entity
+      summary: Write and remove the org's chat-record nodes in memory's graph collection (internal)
+      description: |
+        Internal service-to-service call from Node's memory reconciliation (memory v2 CHAT-3).
+        Writes a node of kind `chat` (record id and dates only, no content and no edge) for each
+        entry of `put`, and removes the token's org's nodes named in `remove`. The service JWT
+        must include `memory:graph`; the org is taken from that token, never the body.
+      operationId: syncMemoryChatNodes
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                put:
+                  type: array
+                  maxItems: 500
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required:
+                      - recordId
+                    properties:
+                      recordId:
+                        type: string
+                        pattern: '^chat:[A-Za-z0-9_-]{1,128}$'
+                      createdAt:
+                        type: integer
+                        nullable: true
+                      lastActivityAt:
+                        type: integer
+                        nullable: true
+                remove:
+                  type: array
+                  maxItems: 500
+                  items:
+                    type: string
+                    pattern: '^chat:[A-Za-z0-9_-]{1,128}$'
+      responses:
+        '200':
+          description: The nodes are written and removed
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - put
+                  - removed
+                properties:
+                  put:
+                    type: integer
+                    minimum: 0
+                  removed:
+                    type: integer
+                    minimum: 0
+        '401':
+          description: The service token names no org
+        '403':
+          description: Service token missing memory:graph
+        '422':
+          description: The body names anything but chat record ids and dates
+        '503':
+          description: The graph did not confirm the write; call again
   /connectors/internal/all-scheduled:
     get:
       tags:
