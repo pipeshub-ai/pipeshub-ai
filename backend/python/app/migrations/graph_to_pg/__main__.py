@@ -99,8 +99,22 @@ def read_accept(path: str | None) -> frozenset[tuple[str, str, str]]:
     return frozenset(tuple(r[k] for k in keys) for r in rows)
 
 
+async def _arango(logger: logging.Logger) -> tuple[Any, Any]:
+    from app.config.configuration_service import ConfigurationService
+    from app.config.providers.encrypted_store import EncryptedKeyValueStore
+    from app.migrations.graph_to_pg.readers.arango import ArangoReader
+    from app.services.graph_db.arango.arango_http_provider import (
+        ArangoHTTPProvider,
+    )
+
+    source = ArangoHTTPProvider(logger, ConfigurationService(logger=logger, key_value_store=EncryptedKeyValueStore(logger=logger)))
+    if not await source.connect():
+        raise RuntimeError("the ArangoDB graph is unreachable")
+    return ArangoReader(source.http_client), source
+
+
 #: DATA_STORE -> builder of (reader, provider) of that store; the provider's ``disconnect`` closes it.
-SOURCES: dict[str, Callable[[logging.Logger], Awaitable[tuple[Any, Any]]]] = {}      # each store's reader registers here
+SOURCES: dict[str, Callable[[logging.Logger], Awaitable[tuple[Any, Any]]]] = {"arangodb": _arango}
 
 
 async def deployment(logger: logging.Logger) -> Stores:
