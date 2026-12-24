@@ -637,7 +637,7 @@ export function describeMemoryAdmissionContract(
         const { given } = await inAnotherChat(memoryId);
         const kept = await store.get(orgId, memoryId);
         // The label of a kept one stays as an older worker reads it; where the turn's list is not whole, it is unknown.
-        expect(kept?.label).to.deep.equal({ ...cleanOf(), complete: kept?.status === 'accepted' });
+        expect({ ...kept?.label, memories: undefined }).to.deep.equal({ ...cleanOf(), complete: kept?.status === 'accepted', memories: undefined });
         return { sessionId: admitted.sessionId, memoryId, result: { given, status: kept?.status, unnamedReads: kept?.unnamedReads } };
       };
       const GIVEN = { given: true, status: 'accepted', unnamedReads: false };

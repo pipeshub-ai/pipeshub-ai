@@ -586,7 +586,7 @@ export function describeCollaboratorTurnsContract(
                         memoryId,
                         scope: 'session',
                         kind: 'fact',
-                        label: { complete: true, sources: [] },
+                        label: { complete: true, sources: [], unnamedReads: false },
                       })),
                       chars: 10,
                       truncated: false,
