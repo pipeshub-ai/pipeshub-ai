@@ -48,6 +48,12 @@ class TestSourcesRead:
         assert sources_read(final_results=[{"content": "text"}, _BLOCK]) == {"recordIds": [_PRIVATE], "complete": False}
         assert sources_read(tool_records=["bare"]) == {"recordIds": [], "complete": False}
 
+    def test_a_chat_message_leaves_it_incomplete_and_is_never_listed_as_a_record(self) -> None:
+        for kind in ("chat", " Chat "):
+            chat = {"metadata": {"recordId": "chat-1", "sourceKind": kind}}
+            assert sources_read(final_results=[chat, _BLOCK]) == {"recordIds": [_PRIVATE], "complete": False}
+            assert sources_read(tool_records=[chat]) == {"recordIds": [], "complete": False}
+
     def test_past_the_cap_it_is_incomplete(self) -> None:
         read = sources_read(known_record_ids=[f"r{i:05d}" for i in range(MAX_SOURCES_READ + 1)])
         assert read is not None
@@ -61,6 +67,11 @@ class TestSourcesRead:
         }
         assert sources_read_of_state({}) is None
         assert sources_read_of_state(None) is None
+
+    def test_says_when_a_service_agent_read_it_as_itself(self) -> None:
+        state = {"known_record_ids": {"rec-d"}, "user_id": "asker", "knowledge_user_id": "agent-account"}
+        assert sources_read_of_state({**state, "service_agent": True}) == {"recordIds": ["rec-d"], "complete": True, "asAgent": True}
+        assert sources_read_of_state(state) == {"recordIds": ["rec-d"], "complete": True}
 
     def test_reading_the_state_leaves_it_as_the_model_had_it(self) -> None:
         # It only describes what was read: the tool state the model's next call is built from stays as it was.

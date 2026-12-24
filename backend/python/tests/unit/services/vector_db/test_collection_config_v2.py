@@ -1,5 +1,6 @@
 """CollectionConfig v2: quantization encodings, memory tiers, the operator knobs, and how each store maps or refuses them."""
 
+import asyncio
 import logging
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
@@ -337,6 +338,56 @@ class TestQdrantCreate:
             await svc.create_collection("c", CollectionConfig(tiers=StorageTiers(hnsw=MemoryTier.CACHED)))
         assert not isinstance(raised.value, UnsupportedStorageLayout)
         svc.client.create_collection.assert_not_awaited()
+
+    async def test_a_create_asks_a_recovered_server_inside_the_search_backoff(self) -> None:
+        """A failed read backs searches off for a while; a create still asks, since the layout it picks is kept."""
+        svc = _qdrant(None)
+        svc._version, svc._version_expires_at = None, 0.0
+        assert await svc._server_version() is None  # a search's read failed: searches now back off
+        svc.client.info = AsyncMock(return_value=SimpleNamespace(version="1.20.2"))
+        await svc.create_collection("c", CollectionConfig(embedding_size=8))
+        turbo = svc.client.create_collection.call_args.kwargs["quantization_config"]
+        assert isinstance(turbo, TurboQuantization)
+        assert svc.client.info.await_count == 1
+        await svc.create_collection("c2", CollectionConfig(tiers=StorageTiers(hnsw=MemoryTier.CACHED)))
+        assert svc.client.info.await_count == 1  # the release it read now serves the next create too
+
+    async def test_a_chosen_tier_is_not_refused_inside_the_search_backoff(self) -> None:
+        svc = _qdrant(None)
+        svc._version, svc._version_expires_at = None, 0.0
+        assert await svc._server_version() is None
+        svc.client.info = AsyncMock(return_value=SimpleNamespace(version="1.20.2"))
+        await svc.create_collection("c", CollectionConfig(tiers=StorageTiers(hnsw=MemoryTier.CACHED)))
+        svc.client.create_collection.assert_awaited_once()
+
+    async def test_a_create_does_not_put_the_short_search_bound_on_its_version_read(self, monkeypatch) -> None:
+        """A slow but healthy server would otherwise get the int8 fallback for good. With no bound at all a bounded read
+        would give up at once; the reply comes only on the loop's next turn."""
+        monkeypatch.setattr(q, "_SERVER_VERSION_READ_TIMEOUT_SECONDS", 0)
+        svc = _qdrant(None)
+        replied = asyncio.Event()
+
+        async def slow_info() -> SimpleNamespace:
+            asyncio.get_running_loop().call_soon(replied.set)
+            await replied.wait()
+            return SimpleNamespace(version="1.20.2")
+
+        svc.client.info = AsyncMock(side_effect=slow_info)
+        await svc.create_collection("c", CollectionConfig(embedding_size=8))
+        assert isinstance(svc.client.create_collection.call_args.kwargs["quantization_config"], TurboQuantization)
+
+    async def test_a_create_asks_again_once_the_release_it_knew_has_expired(self, monkeypatch) -> None:
+        """Upgraded in place: a search's failed read must not stretch the old release over a create."""
+        clock = [1000.0]
+        monkeypatch.setattr(q.time, "monotonic", lambda: clock[0])
+        svc = _qdrant("1.18.3")
+        assert await svc._server_version() == (1, 18, 3)
+        clock[0] += q._SERVER_VERSION_TTL_SECONDS + 1
+        svc.client.info = AsyncMock(side_effect=RuntimeError("restarting"))
+        assert await svc._server_version() == (1, 18, 3)  # a search keeps the old release and backs off
+        svc.client.info = AsyncMock(return_value=SimpleNamespace(version="1.20.2"))
+        await svc.create_collection("c", CollectionConfig(embedding_size=8))
+        assert isinstance(svc.client.create_collection.call_args.kwargs["quantization_config"], TurboQuantization)
 
     async def test_a_chosen_tier_is_sent_once_the_version_reads(self) -> None:
         svc = _qdrant("1.20.2")

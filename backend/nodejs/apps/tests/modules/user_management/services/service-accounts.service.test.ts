@@ -8,6 +8,7 @@ import { Users } from '../../../../src/modules/user_management/schema/users.sche
 import { UserGroups } from '../../../../src/modules/user_management/schema/userGroup.schema';
 import { setUserRepository } from '../../../../src/libs/repositories/user';
 import { setGroupRepository } from '../../../../src/libs/repositories/group';
+import { setProjectRepository } from '../../../../src/libs/repositories/project';
 
 /** The account as main's user and group repositories hold it: removal marks it deleted there. */
 const storesHold = (account: { isDeleted: boolean }): void => {
@@ -44,6 +45,7 @@ describe('ServiceAccountsService', () => {
     sinon.restore();
     setUserRepository();
     setGroupRepository();
+    setProjectRepository();
   });
 
   describe('create', () => {
@@ -604,11 +606,31 @@ describe('ServiceAccountsService', () => {
       const events = { start: sinon.stub().resolves(), stop: sinon.stub().resolves(), publishEvent: sinon.stub().resolves() };
       const service = new ServiceAccountsService(events as any, null, null, { handOverUser } as any);
       storesHold(account);
+      setProjectRepository({ transferOwner: async () => [] } as never);
 
       await service.remove(orgId, id, 'admin-1');
 
       expect(handOverUser.calledOnceWith(orgId, id, 'admin-1')).to.be.true;
       expect(account.isDeleted).to.equal(true);
+    });
+
+    it('hands what the account made to the admin who removes it, as for a removed person', async () => {
+      const { service, events } = makeService();
+      const account = { _id: id, orgId, email: `svc-x-${orgId}@service.pipeshub.internal`, isDeleted: false };
+      storesHold(account);
+      const transferOwner = sinon.stub().callsFake(async () => {
+        expect(account.isDeleted).to.equal(false);
+        return ['p1'];
+      });
+      setProjectRepository({ transferOwner } as never);
+
+      await service.remove(orgId, id, 'admin-1');
+
+      expect(transferOwner.firstCall.args.slice(0, 3)).to.deep.equal([orgId, id, 'admin-1']);
+      expect(events.publishEvent.firstCall.args[0]).to.deep.include({
+        eventType: 'userDeleted',
+        payload: { orgId, userId: id, email: account.email, reason: 'delete', heirUserId: 'admin-1' },
+      });
     });
 
     it("ER-3: erases the account's model keys before it is marked deleted", async () => {

@@ -12,7 +12,7 @@ the others decides how long the whole nightly takes.
 Run: python3 scripts/shard_balance.py --check
 Rebalance: move markers between the CONN_SHARD_* lines until this reports even
 shards, using the measured minutes in scripts/shard_durations.json. Refresh
-those minutes from a recent nightly's reports-both-<shard> artifacts.
+those minutes from a recent nightly's reports-neo4j-<shard> and reports-arango-<shard> artifacts.
 """
 
 from __future__ import annotations

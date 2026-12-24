@@ -11,6 +11,8 @@ import { KeyValueStoreService } from '../../../../src/libs/services/keyValueStor
 import { KB_UPLOAD_LIMITS } from '../../../../src/modules/knowledge_base/constants/kb.constants';
 import * as configurationUtil from '../../../../src/modules/configuration_manager/utils/util';
 import { FileProcessorService } from '../../../../src/libs/middlewares/file_processor/fp.service';
+import { SetupRequiredError } from '../../../../src/libs/errors/setup-required.error';
+import { configPaths } from '../../../../src/modules/configuration_manager/paths/paths';
 
 describe('Knowledge Base Routes', () => {
   let container: Container;
@@ -416,6 +418,54 @@ describe('Knowledge Base Routes', () => {
       await dynamicUpload({ headers: {} }, mockRes(), next);
 
       expect(next.calledOnceWithExactly(setupError)).to.be.true;
+    });
+  });
+  describe('GET /upload-readiness', () => {
+    const BARE = JSON.stringify({ storageType: 'local' });
+    const SAVED = JSON.stringify({ storageType: 'local', local: '{}' });
+    const ask = async (query: Record<string, unknown>) => {
+      const res = mockRes();
+      const next = sinon.stub();
+      // Plain stand-ins for the request and response, which the handler's types call classes.
+      const handle = findHandler('/upload-readiness', 'get') as unknown as (
+        req: unknown,
+        res: unknown,
+        next: unknown,
+      ) => Promise<void>;
+      await handle({ query }, res, next);
+      return { res, next };
+    };
+
+    it('names everything an upload lacks at once, before any file is sent', async () => {
+      sinon.stub(configurationUtil, 'readStoredAiModelsConfig').resolves(null);
+      mockKeyValueStore.get.callsFake(async (key: string) =>
+        key === configPaths.storageService ? BARE : null,
+      );
+      const { next } = await ask({ kind: 'files', name: ['a.pdf', 'b.png'] });
+      const error: unknown = next.firstCall.args[0];
+      expect(error).to.be.instanceOf(SetupRequiredError);
+      expect([...((error as SetupRequiredError).publicDetails?.missing as string[])].sort()).to.deep.equal(['embedding', 'llm', 'storage']);
+    });
+
+    it('asks for the model too when the button is pressed before any file is picked', async () => {
+      sinon.stub(configurationUtil, 'readStoredAiModelsConfig').resolves(null);
+      mockKeyValueStore.get.callsFake(async (key: string) =>
+        key === configPaths.storageService ? SAVED : null,
+      );
+      const { next } = await ask({ kind: 'files' });
+      const error: unknown = next.firstCall.args[0];
+      expect(error).to.be.instanceOf(SetupRequiredError);
+      expect([...((error as SetupRequiredError).publicDetails?.missing as string[])].sort()).to.deep.equal(['embedding', 'llm']);
+    });
+
+    it('asks a chat attachment for its storage alone, and lets it go once that is chosen', async () => {
+      sinon.stub(configurationUtil, 'readStoredAiModelsConfig').resolves(null);
+      mockKeyValueStore.get.callsFake(async (key: string) =>
+        key === configPaths.storageService ? SAVED : null,
+      );
+      const { res, next } = await ask({ kind: 'attachment', name: 'photo.png' });
+      expect(next.called).to.be.false;
+      expect(res.json.firstCall.args[0]).to.deep.equal({ ready: true });
     });
   });
 });
