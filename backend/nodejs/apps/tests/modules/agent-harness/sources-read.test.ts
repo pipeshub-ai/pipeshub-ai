@@ -113,7 +113,7 @@ describe('sourcesRead: what a durable run read', () => {
       it('a memory beside the entry a worker leaves for what it could not name: its records are listed, the list stays incomplete', () => {
         const cut = recorded('r', { callId: 'c2', toolRecords: [{ id: 'rec-a', trimmed: true }, { trimmed: true }] });
         for (const told of [given, found])
-          expect(sourcesReadOfRun([told(label(PRIVATE)), cut], 'r')).to.deep.equal({ recordIds: ['rec-a', PRIVATE].sort(), complete: false });
+          expect(sourcesReadOfRun([told(label(PRIVATE)), cut], 'r')).to.deep.equal({ recordIds: ['rec-a', PRIVATE].sort(), complete: false, told: [PRIVATE] });
         // The entry alone, with nothing else named, is never "read nothing".
         expect(sourcesReadOfRun([given(label()), recorded('r', { toolRecords: [{ trimmed: true }] })], 'r')).to.deep.equal({ recordIds: [], complete: false });
       });
