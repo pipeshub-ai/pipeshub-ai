@@ -34077,9 +34077,11 @@ paths:
                       - unsupported
                     description: |
                       `insufficient` when the estimate exceeds the memory Qdrant has and
-                      the index is at least 1 GiB; `layout_cold` when it fits but part of
-                      what every search reads (a quantized copy or an HNSW graph) is held
-                      in Qdrant's cold memory tier, so searches read it from disk;
+                      the index is at least 1 GiB; `layout_cold` when it is not `insufficient`
+                      but part of what every search reads (a quantized copy or an HNSW graph)
+                      is held in Qdrant's cold memory tier, so searches read it from disk (a
+                      placement warning: below 1 GiB a shortfall is not reported, so it does
+                      not say the index fits);
                       `unknown` when the memory Qdrant has is not known well enough to say
                       it is enough.
                   neededBytes:

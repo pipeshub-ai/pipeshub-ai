@@ -79,7 +79,7 @@ question set is the fairer test before ruling W out.
 | Write-path payload indexes (`blockId`, `contentRev`, `embedKey`, `embedEpoch`, `embedPrecision`) | Cold, which is in place | Pinned: about 1.5 GB of staging's 3.6 GB of payload indexes, for fields no search filters on |
 | Filter payload indexes (`orgId`, `virtualRecordId`, `connectorIds`, `recordGroupIds`, `rootRecordGroupIds`) | Pinned | Cold would add disk reads to filtered searches. Scoped and permission-filtered retrieval filters on `virtualRecordId` (`retrieval_service.py`, `selection_scope.py`) |
 | Existing deployments | Their quantization is never changed. A TurboQuant or binary collection's copy and graph are placed for the budget's tier (below), which can rewrite it once after the upgrade if they were cold. An int8 or unquantized collection is left as it is; when it does not fit, the decision log says how to requantize it | A forced migration at upgrade rebuilds every collection at once and changes its recall, and pinning a large collection blindly can be killed for lack of memory |
-| New collections | The balanced layout on Qdrant 1.19+ when no layout setting is set; int8 on an older or unreadable server. A chosen quantization without a tier is pinned with the graph cached | A quantization alone leaving the copy and graph cold: Qdrant places an untiered copy with the on-disk originals, so every query read both from disk (measured on a 3.7M-point install: 1 MB of 2,014 MB of codes in memory) |
+| New collections | The balanced layout on Qdrant 1.19+ when no layout setting is set; int8 on an older or unreadable server. A chosen TurboQuant or binary quantization without a tier is pinned with the graph cached; a chosen int8 copy is cached, since the autotuner never moves it | A quantization alone leaving the copy and graph cold: Qdrant places an untiered copy with the on-disk originals, so every query read both from disk (measured on a 3.7M-point install: 1 MB of 2,014 MB of codes in memory) |
 | Point policy | A | C loses ranking precision (above) |
 
 ## Self-correction: the layout autotuner
@@ -106,7 +106,8 @@ when it has one and the host's RAM when it does not, and PipesHub cannot tell th
 | 4 `all_cold` | cold | cold | cold | search filter indexes |
 
 "Fits" is 1.2 × that part of the working set + Qdrant's base + one segment of it, which is what a rewrite holds
-twice while it runs: a step never needs more than the budget. A tier heavier than a collection's current one needs
+twice while it runs: a step fits the budget at the size the report measured (growth until the next report is not
+counted, so keep headroom for it). A tier heavier than a collection's current one needs
 10% to spare, so a store near a line is not rewritten back and forth. Figures per million points:
 [vector-db-sizing.md](./vector-db-sizing.md#ram-per-million-points). The search filter indexes are never moved
 cold: filtered search reads them on every query.
@@ -183,7 +184,9 @@ placement, a `hint` (the 1-bit option, or what to do past the budget) and the re
   collection, during which searches are served from the segments not yet rebuilt. If it does not fit, it moves to
   the tier that does.
 - **Growing past the budget:** the next report moves down one tier at a time: copy cached, then write-path indexes
-  cold, then everything cold. Search slows; Qdrant is not killed.
+  cold, then everything cold. Search slows. This is best effort: what is ingested between reports (hourly by
+  default) and while a rewrite runs grows the pinned copy before the next report sees it, so keep headroom under
+  `QDRANT_MEMORY_LIMIT` for that growth.
 - **Not Qdrant, or Qdrant older than 1.19:** reports only.
 
 ## Speed levers that are not layout

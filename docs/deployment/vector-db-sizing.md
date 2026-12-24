@@ -94,14 +94,17 @@ to them by itself; the autotuner names them in its log when a smaller tier is ch
 
 ### The memory budget
 
-`QDRANT_MEMORY_LIMIT` is the budget. With the autotuner on (the default), Qdrant's
-memory stays under it as the corpus grows: the autotuner keeps the heaviest tier
-whose part of the working set fits, and moves to the next one as points are added.
-It counts one segment being rewritten next to its old copy, so a move never needs
-more than the budget while it runs, and it moves back up only with 10% to spare.
-Past the budget search gets **slower, not killed**: from tier 2 on nothing pinned
-grows with the corpus except the payload indexes, and what does not fit is read
-from disk. Qdrant: "if you store half as many vectors in RAM, search latency will
+`QDRANT_MEMORY_LIMIT` is the budget. With the autotuner on (the default), it
+reconciles the layout with the budget after each memory report (hourly by
+default): it keeps the heaviest tier whose part of the working set fit at that
+report, and moves to the next one as points are added. It counts one segment
+being rewritten next to its old copy, so a move planned from a report fits the
+budget at that report's size, and it moves back up only with 10% to spare. This
+is best effort, not a hard bound: points ingested between reports, and while a
+move's rewrite runs, grow the pinned structures before the next report sees them,
+so leave headroom under the limit for that growth. From tier 2 on nothing pinned
+grows with the corpus except the payload indexes, so past the budget search gets
+slower, and what does not fit is read from disk. Qdrant: "if you store half as many vectors in RAM, search latency will
 roughly double" (capacity guide).
 
 ### When to shard
@@ -433,8 +436,9 @@ page cache (`memory: pinned`, or the older `always_ram: true`). They then never
 leave memory, but that memory cannot be reclaimed: if the limit is too small,
 Qdrant is killed for running out of memory instead of slowing down. The default
 layout pins the 2-bit codes on purpose, because at 384 bytes a point at 1536
-dimensions they are small, and the autotuner moves them to `cached` before they
-outgrow `QDRANT_MEMORY_LIMIT`. With the autotuner off (`VECTOR_STORAGE_AUTOTUNE=off`)
+dimensions they are small, and the autotuner moves them to `cached` at the first
+report that finds them outgrowing `QDRANT_MEMORY_LIMIT`; keep headroom for what is
+ingested between reports. With the autotuner off (`VECTOR_STORAGE_AUTOTUNE=off`)
 or a tier set by hand, size the limit with the tables above.
 
 Changing a tier with Qdrant's update-collection API makes Qdrant rebuild every

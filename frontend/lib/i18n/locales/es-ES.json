@@ -6248,7 +6248,7 @@
         "messageHost": "El índice de búsqueda necesita unos {{needed}} GB de memoria para ser rápido; el servidor de la base de datos vectorial solo tiene unos {{available}} GB en total, así que las búsquedas leen del disco y van aún más lentas cuando se ejecutan varias a la vez.",
         "guide": "Guía de dimensionamiento de la base de datos vectorial",
         "layoutColdTitle": "Parte del índice de búsqueda se lee desde el disco",
-        "layoutColdMessage": "El índice de búsqueda cabe en la memoria de la base de datos vectorial, pero parte de lo que lee cada búsqueda se guarda en disco, así que las búsquedas son más lentas de lo necesario. La guía de dimensionamiento explica cómo mantenerlo en memoria."
+        "layoutColdMessage": "Parte de lo que lee cada búsqueda se guarda en disco, así que las búsquedas son más lentas de lo necesario. La guía de dimensionamiento explica cómo mantenerla en memoria."
       }
     },
     "tenants": {
