@@ -124,7 +124,9 @@ class ChangeFeed(Protocol):
 
     async def acked(self) -> Point: ...  # where a restarted copy goes on from
 
-    def keys_since(self, point: Point, until: Point) -> AsyncIterator[Change]: ...  # acked ones included; raises FeedHeldBack short of until
+    # acked ones included; raises FeedHeldBack short of until. ``until`` is a real position the caller read (a start point, a fence),
+    # not an end-of-feed sentinel: open transactions keep the feed short of a sentinel for as long as any runs, so it would always raise.
+    def keys_since(self, point: Point, until: Point) -> AsyncIterator[Change]: ...
 
     async def armed(self, epoch: int) -> BarrierReport: ...
 

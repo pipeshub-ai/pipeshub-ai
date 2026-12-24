@@ -58,6 +58,7 @@ for _m in _MIXINS:
 
 
 class PostgresGraphProvider(*_MIXINS, PgBase, IGraphDBProvider):
+    captures_writes = False      # the copy's target, never its source
     transaction_sees_later_commits = True      # write transactions are read committed
     ENTITY_INDEX_PAGE_ORDER = "c"      # records page in byte order (the vetted connector page), not the database's default collation
     record_rows_max = 10_000      # its listing reads more per readable document than the other stores (record rows' "too broad" bound)

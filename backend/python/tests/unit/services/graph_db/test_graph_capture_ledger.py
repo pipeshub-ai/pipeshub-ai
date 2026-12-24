@@ -137,3 +137,20 @@ def test_a_ticket_begun_on_another_thread_during_a_floor_read_is_kept() -> None:
     assert not reader.is_alive() and not writer.is_alive()
     assert floors == [0]  # unlocked, the rebuild fails ("set changed size during iteration") or drops the new ticket
     assert begun and begun[0] in ledger._tickets  # a lost ticket would stop holding the floor
+
+
+def test_settled_tickets_leave_the_ledger_without_a_floor_read() -> None:
+    ledger = Ledger(30.0, clock=lambda: 1000.0)
+    for n in range(1000):
+        ticket = ledger.begin(None)
+        ledger.recorded(ticket, [n])
+        ledger.settle(ticket, "done")
+    for n in range(1000, 1010):
+        ticket = ledger.begin("t1")
+        ledger.recorded(ticket, [n])
+        ledger.settle(ticket, "done")
+    held = ledger.begin(None)
+    ledger.settle(held, "unknown")
+    assert len(ledger._tickets) == 11  # the transaction's ten and the one held for the write timeout
+    ledger.end_transaction("t1", "done")
+    assert ledger._tickets == {held}
