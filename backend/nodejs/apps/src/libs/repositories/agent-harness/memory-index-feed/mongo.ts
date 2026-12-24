@@ -5,6 +5,7 @@ import type {
   FeedPage,
   MemoryIndexFeed,
 } from '../../../../modules/agent-harness/ports/memory-index-feed';
+import { pageAsOf } from '../../../../modules/agent-harness/domain/memory-index';
 import { AgentMemoryIndexFeedModel } from './schema/memory-index-feed.schema';
 
 const rowId = (orgId: string, partitionKey: string, contentKey = ''): string =>
@@ -91,32 +92,37 @@ export class MongoMemoryIndexFeed implements MemoryIndexFeed {
     return row?.seq ?? 0;
   }
 
-  async since(
+  since(
     orgId: string,
     partitionKey: string,
     after: number,
     limit: number,
   ): Promise<FeedPage | null> {
-    const head = await AgentMemoryIndexFeedModel.findById(
-      rowId(orgId, partitionKey),
-      { seq: 1, floor: 1 },
-    ).lean();
-    const seq = head?.seq ?? 0;
-    if (after < (head?.floor ?? 0) || after > seq) return null;
-    if (after === seq) return { seq, contentKeys: [] };
-    const rows = await AgentMemoryIndexFeedModel.find(
-      {
-        orgId,
-        partitionKey,
-        seq: { $gt: after, $lte: seq },
-        contentKey: { $ne: '' },
+    return pageAsOf(
+      after,
+      limit,
+      async () => {
+        const head = await AgentMemoryIndexFeedModel.findById(
+          rowId(orgId, partitionKey),
+          { seq: 1, floor: 1 },
+        ).lean();
+        return { seq: head?.seq ?? 0, floor: head?.floor ?? 0 };
       },
-      { contentKey: 1, _id: 0 },
-    )
-      .limit(limit + 1)
-      .lean<Array<{ contentKey: string }>>();
-    if (rows.length > limit) return null;
-    return { seq, contentKeys: rows.map((r) => r.contentKey).sort() };
+      async (from, seq, max) => {
+        const rows = await AgentMemoryIndexFeedModel.find(
+          {
+            orgId,
+            partitionKey,
+            seq: { $gt: from, $lte: seq },
+            contentKey: { $ne: '' },
+          },
+          { contentKey: 1, _id: 0 },
+        )
+          .limit(max)
+          .lean<Array<{ contentKey: string }>>();
+        return rows.map((r) => r.contentKey);
+      },
+    );
   }
 
   async eraseOrg(orgId: string): Promise<number> {

@@ -68,3 +68,10 @@ async def test_a_partition_delete_whose_watermark_cannot_go_keeps_its_points() -
     with for_org(w.org, job="t"), pytest.raises(ConfigKeyNotDeletedError):
         await w.index.delete_partition(w.org, PERSON)
     assert await w.held(PERSON) == {"item-1": "v1"}   # a retry still finds the partition through its points
+
+
+async def test_orgs_are_every_org_a_watermark_or_generation_is_held_for() -> None:
+    marks = ProjectionWatermarks(InMemoryConfigService())
+    await marks.advance("memory", "o1", P, Watermark("e", 3, 100), full=True)
+    await marks.begin_reset("memory", "o2")
+    assert await marks.orgs() == {"o1", "o2"}

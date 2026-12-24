@@ -62,6 +62,14 @@ class ProjectionWatermarks:
         n = raw.get("n", 0) if isinstance(raw.get("n"), int) else 0
         return n, raw.get("resetting") is True
 
+    async def orgs(self) -> set[str]:
+        """Every org a watermark is held for: the orgs whose index may hold points, whatever the parts registry still holds.
+        An outage raises (``ConfigStoreUnavailable``), never an empty set."""
+        # shortcut: lists one key per partition of every org each round; keep an org-level key if the listing gets slow.
+        keys = await self._config.list_keys_in_directory(WATERMARK_DIRECTORY)
+        return {org for key in keys if key.startswith(WATERMARK_DIRECTORY)
+                for org in [key[len(WATERMARK_DIRECTORY):].split("/", 1)[0]] if org}
+
     async def generation(self, collection: str, org_id: str) -> int:
         return (await self.generation_state(collection, org_id))[0]
 

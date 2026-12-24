@@ -57,6 +57,16 @@ async def test_read_gives_live_parts_split_into_passages_with_speaker_time_and_t
     assert json.loads(request.content) == {"partitionKey": "person:u1", "itemIds": [K1, K2]}
 
 
+async def test_origins_measured_in_utf16_by_node_are_code_points_here() -> None:
+    # "I 😀 Pune": Node's text.length is 9 (the emoji is two UTF-16 units), Python's len is 8.
+    text = "I \U0001F600 Pune"
+    body = {"items": [{"itemId": K1, "version": "v1", "text": text, "speaker": "user", "saidAt": SAID,
+                       "origins": [{"start": 0, "end": 4, "origin": "pasted"}, {"start": 4, "end": 9, "origin": "unknown"}]}]}
+    authority, _ = _authority(lambda r: httpx.Response(200, json=body))
+    item = (await authority.read(ORG, P, [K1]))[K1]
+    assert item.origins == ((0, 3, "pasted"), (3, 8, "unknown"))
+
+
 async def test_changes_listing_partitions_owners_and_orgs() -> None:
     def answer(r: httpx.Request) -> httpx.Response:
         path = r.url.path.rsplit("/", 1)[-1]

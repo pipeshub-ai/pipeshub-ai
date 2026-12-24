@@ -41,6 +41,19 @@ def _version(node_version: str) -> str:
     return f"{node_version}.{PASSAGE_VERSION}"
 
 
+def _code_point(text: str, utf16_offset: object) -> object:
+    """Node measures an origin in UTF-16 code units (``text.length``), Python in code points: a character past U+FFFF
+    is two of the one and one of the other. An offset inside such a pair moves to the end of the pair."""
+    if not isinstance(utf16_offset, int) or isinstance(utf16_offset, bool):
+        return utf16_offset  # left for MemoryItem to refuse
+    units = 0
+    for index, char in enumerate(text):
+        if units >= utf16_offset:
+            return index
+        units += 2 if ord(char) > 0xFFFF else 1
+    return len(text) if units >= utf16_offset else utf16_offset
+
+
 def _item(partition: PartitionKey, raw: object) -> MemoryItem | None:
     if not isinstance(raw, dict):
         raise MemoryAuthorityUnavailable("Node answered a part that is not an object")
@@ -50,7 +63,8 @@ def _item(partition: PartitionKey, raw: object) -> MemoryItem | None:
     if not text:
         return None
     origins = tuple(
-        (o["start"], o["end"], o["origin"]) for o in raw.get("origins") or () if isinstance(o, dict)
+        (_code_point(text, o["start"]), _code_point(text, o["end"]), o["origin"])
+        for o in raw.get("origins") or () if isinstance(o, dict)
     )
     try:
         return MemoryItem(

@@ -48,9 +48,13 @@ class FakeEmbeddings:
 class FakeConfig:
     def __init__(self) -> None:
         self.model = "openai"
+        self.watermark_keys: list[str] = []
 
     async def get_config(self, key: str, **kw: object) -> dict:
         return {"embedding": [{"provider": self.model, "isDefault": True, "configuration": {"model": "m1"}}]}
+
+    async def list_keys_in_directory(self, directory: str) -> list[str]:
+        return [k for k in self.watermark_keys if k.startswith(directory)]
 
 
 class FakeAuthority:
@@ -141,3 +145,67 @@ async def test_run_stops_when_asked_and_runs_a_round_on_time(world: SimpleNamesp
     stopped.set()
     await settle(task)
     assert world.built and world.built[0].ticks == [[ON]]
+
+
+async def test_stop_cancels_the_rounds_and_closes_the_authority_when_the_consumer_stop_raises(caplog: pytest.LogCaptureFixture) -> None:
+    from app.modules.memory_index.host import MemoryIndexServices
+
+    class BrokenConsumer:
+        async def stop(self) -> None:
+            raise RuntimeError("broker gone")
+
+    class Authority:
+        closed = False
+
+        async def aclose(self) -> None:
+            self.closed = True
+
+    authority = Authority()
+    services = MemoryIndexServices(host=None, authority=authority)  # type: ignore[arg-type]
+    round_running = asyncio.create_task(asyncio.Event().wait())
+    with caplog.at_level(logging.WARNING):
+        await services.stop(BrokenConsumer(), (round_running,), logging.getLogger("t"))
+    assert round_running.cancelled() and authority.closed
+    assert any("memory_index.consumer_stop_failed" in r.getMessage() for r in caplog.records)
+
+
+async def test_a_new_client_for_the_same_model_replaces_the_old_one_without_a_rebuild(world: SimpleNamespace) -> None:
+    await world.host.catch_up(ON, P)
+    [projector] = world.built
+    first = projector.embedder.client
+    await world.host.catch_up(ON, P)  # the retrieval service built a new client (a new key): it is the one used now
+    assert len(world.built) == 1 and projector.embedder.client is not first
+
+
+async def test_a_model_changed_while_its_client_was_built_is_read_again(world: SimpleNamespace) -> None:
+    retrieval = await world.host._retrieval()
+    real = retrieval.get_embedding_model_instance
+    calls = []
+
+    def switching() -> object:
+        calls.append(1)
+        if len(calls) == 1:
+            world.config.model = "azureOpenAI"  # the admin changed the default between the label read and the client build
+        return real()
+
+    retrieval.get_embedding_model_instance = switching
+
+    async def same() -> SimpleNamespace:
+        return retrieval
+
+    world.host._retrieval = same
+    await world.host.catch_up(ON, P)
+    assert len(calls) == 2 and world.built[0].embedder.model == "azureOpenAI:m1"
+
+
+async def test_the_round_reaches_an_org_the_registry_no_longer_lists_while_the_index_holds_its_watermarks(world: SimpleNamespace) -> None:
+    # Its last conversation was erased and the mark of that change was lost: only its own reconcile can remove its points.
+    from app.modules.memory_index.watermarks import WATERMARK_DIRECTORY
+
+    async def none() -> list[str]:
+        return []
+
+    world.host._authority.orgs = none
+    world.config.watermark_keys = [f"{WATERMARK_DIRECTORY}{ON}/memory/p/person/u1", f"{WATERMARK_DIRECTORY}{OFF}/memory/generation"]
+    await world.host.round()
+    assert [p.ticks for p in world.built] == [[[ON]]]

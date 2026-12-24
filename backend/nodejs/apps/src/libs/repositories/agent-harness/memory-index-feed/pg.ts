@@ -2,6 +2,7 @@ import type {
   FeedPage,
   MemoryIndexFeed,
 } from '../../../../modules/agent-harness/ports/memory-index-feed';
+import { pageAsOf } from '../../../../modules/agent-harness/domain/memory-index';
 import { orgOrJobsUnit } from '../pg-documents/org-or-jobs';
 import { rowRegion, type PgKernelTx } from '../pg-documents/pg';
 
@@ -94,27 +95,35 @@ export class PgMemoryIndexFeed implements MemoryIndexFeed {
     after: number,
     limit: number,
   ): Promise<FeedPage | null> {
-    return this.unit(orgId, false, async (k) => {
-      const { rows: head } = await k.query<{
-        seq: string | number;
-        floor: string | number;
-      }>(
-        `/* pipeshub:harness.memory_index_feed_head */ SELECT seq, floor FROM harness.memory_index_feed
-          WHERE org_id = $1 AND partition_key = $2 AND content_key = ''`,
-        [orgId, partitionKey],
-      );
-      const seq = Number(head[0]?.seq ?? 0);
-      if (after < Number(head[0]?.floor ?? 0) || after > seq) return null;
-      if (after === seq) return { seq, contentKeys: [] };
-      const { rows } = await k.query<{ content_key: string }>(
-        `/* pipeshub:harness.memory_index_feed_since */ SELECT content_key FROM harness.memory_index_feed
-          WHERE org_id = $1 AND partition_key = $2 AND content_key <> '' AND seq > $3 AND seq <= $4
-          ORDER BY content_key LIMIT $5`,
-        [orgId, partitionKey, after, seq, limit + 1],
-      );
-      if (rows.length > limit) return null;
-      return { seq, contentKeys: rows.map((r) => r.content_key) };
-    });
+    return this.unit(orgId, false, (k) =>
+      pageAsOf(
+        after,
+        limit,
+        async () => {
+          const { rows } = await k.query<{
+            seq: string | number;
+            floor: string | number;
+          }>(
+            `/* pipeshub:harness.memory_index_feed_head */ SELECT seq, floor FROM harness.memory_index_feed
+              WHERE org_id = $1 AND partition_key = $2 AND content_key = ''`,
+            [orgId, partitionKey],
+          );
+          return {
+            seq: Number(rows[0]?.seq ?? 0),
+            floor: Number(rows[0]?.floor ?? 0),
+          };
+        },
+        async (from, seq, max) => {
+          const { rows } = await k.query<{ content_key: string }>(
+            `/* pipeshub:harness.memory_index_feed_since */ SELECT content_key FROM harness.memory_index_feed
+              WHERE org_id = $1 AND partition_key = $2 AND content_key <> '' AND seq > $3 AND seq <= $4
+              ORDER BY content_key LIMIT $5`,
+            [orgId, partitionKey, from, seq, max],
+          );
+          return rows.map((r) => r.content_key);
+        },
+      ),
+    );
   }
 
   eraseOrg(orgId: string): Promise<number> {

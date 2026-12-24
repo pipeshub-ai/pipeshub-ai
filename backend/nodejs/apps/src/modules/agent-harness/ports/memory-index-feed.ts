@@ -42,3 +42,9 @@ export interface MemoryIndexFeed {
   /** The org's erasure: every row of the org. How many rows went. */
   eraseOrg(orgId: string): Promise<number>;
 }
+
+/** The partition row: its sequence, and the sequence of its last reset (0 before any). */
+export interface FeedHead {
+  seq: number;
+  floor: number;
+}

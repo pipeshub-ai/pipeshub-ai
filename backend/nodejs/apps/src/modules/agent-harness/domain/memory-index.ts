@@ -8,6 +8,7 @@ import type { NewOutboxEvent } from '../../../libs/repositories/outbox/types';
 import type { PartOriginRange, PartRow, PartSpeaker } from './memory-parts';
 import { partHashOf, partitionKeyOf } from './memory-parts';
 import type { StoredHolder } from '../ports/part-registry';
+import type { FeedHead, FeedPage } from '../ports/memory-index-feed';
 
 /** The `eventType` of a projector wake-up (`app/modules/memory_index/wakeup.py`). */
 export const MEMORY_INDEX_WAKE = 'memory_index.changed';
@@ -94,4 +95,33 @@ export function memoryIndexWakeUp(
     attempts: 0,
     nextAttemptAt: now,
   };
+}
+
+const PAGE_TRIES = 3;
+
+/**
+ * `since` over two reads that do not share a snapshot (PostgreSQL read committed, MongoDB): the head is read again after
+ * the contents, and a page whose head moved meanwhile is read again. A mark that moved a content past the head between
+ * the two reads would otherwise leave it out of a page that claims that head. Still moving after a few tries: null.
+ */
+export async function pageAsOf(
+  after: number,
+  limit: number,
+  readHead: () => Promise<FeedHead>,
+  readContents: (
+    after: number,
+    seq: number,
+    limit: number,
+  ) => Promise<string[]>,
+): Promise<FeedPage | null> {
+  for (let attempt = 0; attempt < PAGE_TRIES; attempt += 1) {
+    const { seq, floor } = await readHead();
+    if (after < floor || after > seq) return null;
+    if (after === seq) return { seq, contentKeys: [] };
+    const contentKeys = await readContents(after, seq, limit + 1);
+    if ((await readHead()).seq !== seq) continue;
+    if (contentKeys.length > limit) return null;
+    return { seq, contentKeys: [...contentKeys].sort() };
+  }
+  return null;
 }

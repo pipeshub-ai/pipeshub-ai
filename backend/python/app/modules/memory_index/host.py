@@ -48,12 +48,12 @@ class ConfiguredMemoryEmbedder:
     """``MemoryEmbedder`` over the deployment's default embedding model (LangChain ``Embeddings``)."""
 
     def __init__(self, embeddings: Any, model: str, dimension: int) -> None:  # noqa: ANN401 - LangChain Embeddings
-        self._embeddings = embeddings
+        self.client = embeddings
         self.model = model
         self.dimension = dimension
 
     async def embed(self, texts: Sequence[str]) -> list[list[float]]:
-        return [list(v) for v in await self._embeddings.aembed_documents(list(texts))]
+        return [list(v) for v in await self.client.aembed_documents(list(texts))]
 
 
 class MemoryIndexHost:
@@ -73,21 +73,33 @@ class MemoryIndexHost:
         self._authority = authority
         self._logger = logger
         self._sparse = sparse
-        self._built: tuple[str, MemoryProjector] | None = None
+        self._built: tuple[ConfiguredMemoryEmbedder, MemoryProjector] | None = None
         self._lock = asyncio.Lock()
 
-    async def _projector(self) -> MemoryProjector:
-        retrieval = await self._retrieval()
+    async def _model(self) -> str:
         ai_models = await self._config.get_config(config_node_constants.AI_MODELS.value, use_cache=True, raise_on_error=True)
         configs = (ai_models or {}).get("embedding") or []
         chosen = next((c for c in configs if c.get("isDefault", False)), configs[0] if configs else None)
-        model = embedding_identity(chosen) or "default"
-        async with self._lock:
-            if self._built is not None and self._built[0] == model:
-                return self._built[1]
+        return embedding_identity(chosen) or "default"
+
+    async def _projector(self) -> MemoryProjector:
+        retrieval = await self._retrieval()
+        # The retrieval service's client follows the configuration (a new key or endpoint builds a new one), so it is asked
+        # for every time. The model it serves is read before and after: a default changed in between is read again, so a
+        # client is never labelled with another model's name.
+        for _ in range(3):
+            model = await self._model()
             embeddings = await retrieval.get_embedding_model_instance()
-            if embeddings is None:
-                raise RuntimeError("no embedding model")
+            if await self._model() == model:
+                break
+        else:
+            raise RuntimeError("the default embedding model kept changing")
+        if embeddings is None:
+            raise RuntimeError("no embedding model")
+        async with self._lock:
+            if self._built is not None and self._built[0].model == model:
+                self._built[0].client = embeddings  # same model, maybe new credentials: same vectors, current client
+                return self._built[1]
             [probe] = await embeddings.aembed_documents(["dimension probe"])
             index = MemoryIndex(
                 retrieval.vector_db_service,
@@ -96,11 +108,11 @@ class MemoryIndexHost:
                 ProjectionWatermarks(self._config),
             )
             sparse = await self._sparse() if self._sparse is not None and index.keeps_sparse else None
+            embedder = ConfiguredMemoryEmbedder(embeddings, model, len(probe))
             projector = MemoryProjector(
-                index, self._authority, ConfiguredMemoryEmbedder(embeddings, model, len(probe)),
-                ProjectionWatermarks(self._config), self._logger, sparse=sparse,
+                index, self._authority, embedder, ProjectionWatermarks(self._config), self._logger, sparse=sparse,
             )
-            self._built = (model, projector)
+            self._built = (embedder, projector)
             return projector
 
     async def _on(self, org_id: str) -> bool:
@@ -121,7 +133,10 @@ class MemoryIndexHost:
     async def round(self) -> None:
         """One reconcile round over the orgs the parts registry holds whose harness is on. A failure is logged, once."""
         try:
-            orgs = [org for org in await self._authority.orgs() if await self._on(org)]
+            # The registry's orgs, and the orgs the index holds watermarks for: an org whose last conversation went, with its
+            # mark lost, still has points, and only its own reconcile (registry and index partitions together) removes them.
+            listed = set(await self._authority.orgs()) | await ProjectionWatermarks(self._config).orgs()
+            orgs = [org for org in sorted(listed) if await self._on(org)]
             for org in orgs:
                 async with self._as_indexing(org):
                     await (await self._projector()).tick([org])
@@ -154,6 +169,21 @@ class MemoryIndexServices:
     def __init__(self, host: MemoryIndexHost, authority: NodeMemoryAuthority) -> None:
         self.host = host
         self.authority = authority
+
+    async def stop(self, consumer: Any, tasks: Sequence[asyncio.Task[object]], logger: logging.Logger) -> None:  # noqa: ANN401 - a broker consumer
+        """Each step runs even when the one before it raised: a round still running must not outlive the authority's client."""
+        try:
+            if consumer is not None:
+                await consumer.stop()
+        except Exception as e:
+            log_failure(logger, "memory_index.consumer_stop_failed", e, include_error_text=False)
+        for task in tasks:
+            _ = task.cancel()
+        _ = await asyncio.gather(*tasks, return_exceptions=True)
+        try:
+            await self.authority.aclose()
+        except Exception as e:
+            log_failure(logger, "memory_index.authority_close_failed", e, include_error_text=False)
 
 
 def memory_index_host(

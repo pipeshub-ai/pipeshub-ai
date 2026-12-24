@@ -395,14 +395,7 @@ async def run_worker(
         except Exception as exc:
             log.warning("worker.hints_stop_failed", errorType=type(exc).__name__)
         if memory is not None:
-            try:
-                if memory_consumer is not None:
-                    await memory_consumer.stop()
-                for task in memory_tasks:
-                    _ = task.cancel()
-                await memory.authority.aclose()
-            except Exception as exc:
-                log.warning("worker.memory_index_stop_failed", errorType=type(exc).__name__)
+            await memory.stop(memory_consumer, memory_tasks, logger)
         await serving.aclose()
         await revocations.stop()
         await plugin_host.stop()
