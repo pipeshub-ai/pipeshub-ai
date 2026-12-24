@@ -2398,12 +2398,14 @@ describe('Chat page — a project chat opens in its project', () => {
     await waitFor(() => expect(getProject).toHaveBeenCalledWith('p-1', expect.anything()));
     expect(routerReplace).not.toHaveBeenCalled();
 
-    // Moved out of its project from the row's menu while open.
+    // Moved out of its project from the row's menu while open. Whoever reads the chat from then on is told so.
+    fetchConversation.mockResolvedValue(chatIn(null));
     act(() => useChatStore.getState().moveConversationToProject('conv-1', null));
     await waitFor(() => expect(routerReplace).toHaveBeenCalledWith('/chat/?conversationId=conv-1'));
     follow(rerender, '/chat/?conversationId=conv-1');
 
     // Moved into another project, then opened from that project's rail: it stays there.
+    fetchConversation.mockResolvedValue(chatIn('p-2'));
     act(() => useChatStore.getState().moveConversationToProject('conv-1', 'p-2'));
     await waitFor(() => expect(routerReplace).toHaveBeenLastCalledWith('/chat/?projectId=p-2&conversationId=conv-1'));
     window.history.replaceState(null, '', '/chat/?projectId=p-2&conversationId=conv-1');
@@ -2412,7 +2414,8 @@ describe('Chat page — a project chat opens in its project', () => {
     const calls = routerReplace.mock.calls.length;
     await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
     expect(routerReplace).toHaveBeenCalledTimes(calls);
-    expect(fetchConversation).toHaveBeenCalledTimes(1);
+    // The history (a read that names no page) is loaded once.
+    expect(fetchConversation.mock.calls.filter(([, page]) => page === undefined)).toHaveLength(1);
   });
 
   describe.each([
@@ -2452,6 +2455,7 @@ describe('Chat page — a project chat opens in its project', () => {
         useChatStore.getState().setProjectStreamTools([`tool.${from}`]);
       });
 
+      fetchConversation.mockResolvedValue(chatIn(to));
       act(() => useChatStore.getState().moveConversationToProject('conv-1', to));
       const href = `/chat/?projectId=${to}&conversationId=conv-1`;
       await waitFor(() => expect(routerReplace).toHaveBeenLastCalledWith(href));
