@@ -29,6 +29,7 @@ from app.models.blocks import (
     BlocksContainer,
     SemanticMetadata,
 )
+from app.models.citation_source import is_live_record_id
 from app.models.source_dates import SOURCE_TIMESTAMP_ORIGIN_FIELD, RecordDates
 from app.models.stamps import StampedOnce
 from app.models.work_state import StateCategory, state_category_of
@@ -230,6 +231,14 @@ def record_page(record_id: str) -> str:
     return f"/record/{record_id}"
 
 
+def own_page(record_id: object) -> str | None:
+    """The record's own page, or None when there is none to give: no id, or a live record (read from its source by a
+    tool and never saved, so the app has no page for it)."""
+    if not record_id or not isinstance(record_id, str) or is_live_record_id(record_id):
+        return None
+    return record_page(record_id)
+
+
 def answered_link(
     web_url: str | None, hide_weburl: object, connector_name: object, node_id: str | None, *, connector_id: object,
     is_record: bool = True,
@@ -239,7 +248,7 @@ def answered_link(
     if hide_weburl or not web_url:
         return None
     if not keeps_source_link(connector_name, connector_id):
-        return record_page(node_id) if is_record and node_id else None
+        return own_page(node_id) if is_record else None
     return web_url if isinstance(web_url, str) else None
 
 
@@ -247,7 +256,7 @@ def stored_link_fields(doc: dict[str, Any], record_id: str) -> dict[str, Any]:
     """A record document's ``webUrl`` and ``hideWeburl`` as answered to a reader: the record's page, hidden, when the
     record hides its link or its source may not keep it; its own otherwise."""
     if hides_web_url(doc.get("hideWeburl"), doc.get("connectorName"), doc.get("connectorId")):
-        return {"webUrl": record_page(record_id), "hideWeburl": True}
+        return {"webUrl": own_page(record_id), "hideWeburl": True}
     return {"webUrl": doc.get("webUrl"), "hideWeburl": False}
 
 
@@ -260,8 +269,9 @@ def shown_web_url(
     if hide_weburl:
         return None
     if not keeps_source_link(connector_name, connector_id):
+        page = own_page(record_id)
         # Relative when the app's address is unknown: the page is the app's own, never a guessed host.
-        return (resolve_weburl(record_page(record_id), frontend_url) or record_page(record_id)) if record_id else None
+        return (resolve_weburl(page, frontend_url) or page) if page else None
     return resolve_weburl(web_url, frontend_url)
 
 
