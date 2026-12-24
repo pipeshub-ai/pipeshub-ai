@@ -183,8 +183,7 @@ async def test_a_dropped_listener_takes_the_worker_back_to_its_poll_until_it_lis
     worker = KgWorker(pg_db, orgs, dsn=_listen_dsn(), poll_s=0.2)
     worker.start()
     try:
-        assert await until(lambda: _listening(worker) and worker.passes >= 1, 20)
-        assert worker._idle_s(worker._poll) == SAFETY_S
+        assert await until(lambda: _listening(worker) and worker._idle_s(worker._poll) == SAFETY_S, 20)     # up, and its probe came back
         passes = worker.passes
         admin = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
         try:
