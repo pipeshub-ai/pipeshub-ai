@@ -1953,47 +1953,17 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect(await users.getServiceAccount(org, human._id)).to.equal(null);
     });
 
-    it('restore: only a removed service account, disabled and marked until finished', async () => {
+    it('a removed account keeps its address to itself; the next one of the name is another record', async () => {
       const org = await fx.newOrg();
-      const s = await mkSvc(org);
-      const input = { fullName: 'again', description: undefined, restoreOpId: uniq('op'), role: 'member' as const };
-      expect(await users.restoreServiceAccount(org, s._id, input)).to.equal(null); // still live
-      await users.markDeleted(org, s._id);
-      expect(await users.restoreServiceAccount(await fx.newOrg(), s._id, input)).to.equal(null);
-      const r = await users.restoreServiceAccount(org, s._id, input);
-      expect(r).to.include({ isDeleted: false, isDisabled: true, fullName: 'again', restoreOpId: input.restoreOpId });
-      expect(r!.description).to.equal(undefined); // old text cleared
-      expect(r!.deletedBy).to.equal(undefined);
-      // while restoring, enabling is refused
-      expect(await users.enableServiceAccount(org, s._id)).to.equal(false);
-      // a different attempt cannot finish it
-      expect(await users.finishServiceAccountRestore(s._id, 'someone-else')).to.equal(null);
-      const fin = await users.finishServiceAccountRestore(s._id, input.restoreOpId);
-      expect(fin).to.include({ isDisabled: false });
-      expect(fin!.restoreOpId).to.equal(undefined);
-      expect(await users.finishServiceAccountRestore(s._id, input.restoreOpId)).to.equal(null);
-    });
-
-    it('restore keeps a new description when one is given', async () => {
-      const org = await fx.newOrg();
-      const s = await mkSvc(org);
-      await users.markDeleted(org, s._id);
-      const r = await users.restoreServiceAccount(org, s._id, { fullName: 'n', description: 'fresh', restoreOpId: uniq('op'), role: 'member' });
-      expect(r!.description).to.equal('fresh');
-    });
-
-    it('abort puts a restore back only for the attempt that started it', async () => {
-      const org = await fx.newOrg();
-      const s = await mkSvc(org);
-      await users.markDeleted(org, s._id);
-      const op = uniq('op');
-      await users.restoreServiceAccount(org, s._id, { fullName: 'n', restoreOpId: op, role: 'member' });
-      await users.abortServiceAccountRestore(s._id, 'other-attempt');
-      expect((await users.getAny(org, s._id))!.isDeleted).to.equal(false);
-      await users.abortServiceAccountRestore(s._id, op);
-      const after = await users.getAny(org, s._id);
-      expect(after!.isDeleted).to.equal(true);
-      expect(after!.restoreOpId).to.equal(undefined);
+      const old = await mkSvc(org);
+      await users.markDeleted(org, old._id);
+      const err = await users.create(org, { email: old.email, fullName: 'svc', kind: 'service' }).then(() => null, (e: unknown) => e);
+      expect(err).to.be.instanceOf(UniqueConstraintError);
+      const next = await users.create(org, { email: old.email.replace('@', '.2@'), fullName: 'svc', kind: 'service' });
+      expect(next._id).to.not.equal(old._id);
+      expect(next.description).to.equal(undefined);
+      expect((await users.listServiceAccounts(org)).map((r) => r._id)).to.deep.equal([next._id]);
+      expect(await users.getAny(org, old._id)).to.include({ isDeleted: true, email: old.email });
     });
 
     it('enable and update change a live service account', async () => {

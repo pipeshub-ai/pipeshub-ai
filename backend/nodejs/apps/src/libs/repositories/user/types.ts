@@ -156,14 +156,6 @@ export interface MemberSummaryDto {
   email?: string;
 }
 
-export interface RestoreServiceAccountInput {
-  fullName: string;
-  /** `undefined` clears the stored text. */
-  description?: string;
-  restoreOpId: string;
-  role: UserRole;
-}
-
 /**
  * The admin-role lease a `withAdminLease` callback runs under. Nothing stops a holder
  * whose lease expired, so a write that removes an admin confirms the lease first.
@@ -488,18 +480,6 @@ export interface UserRepository {
   correctEmail(id: string, email: string): Promise<void>;
 
   // --- service accounts (same table, `kind: 'service'`)
-  restoreServiceAccount(
-    orgId: string,
-    id: string,
-    input: RestoreServiceAccountInput,
-  ): Promise<UserDto | null>;
-  /** Puts a half-restored account back; only when `restoreOpId` still marks this attempt. */
-  abortServiceAccountRestore(id: string, restoreOpId: string): Promise<void>;
-  /** Re-enables a restored account; null when something else moved it on. */
-  finishServiceAccountRestore(
-    id: string,
-    restoreOpId: string,
-  ): Promise<UserDto | null>;
   /** Enable a service account unless a restore is in flight. */
   enableServiceAccount(orgId: string, id: string): Promise<boolean>;
   /** False when no live service account matched (it was deleted since it was read): nothing was written. */

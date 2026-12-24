@@ -24,7 +24,6 @@ import type {
   AdminLease,
   DirectoryQuery,
   MemberSummaryDto,
-  RestoreServiceAccountInput,
   UserAccountState,
   UserAuthSnapshot,
   UserDto,
@@ -1348,73 +1347,6 @@ export class MongoUserRepository implements UserRepository {
 
   async correctEmail(id: string, email: string): Promise<void> {
     await Users.updateOne({ _id: id }, { $set: { email } });
-  }
-
-  async restoreServiceAccount(
-    orgId: string,
-    id: string,
-    input: RestoreServiceAccountInput,
-  ): Promise<UserDto | null> {
-    const restored = await Users.findOneAndUpdate(
-      // Narrowed so the update cannot land on another org's row even if the
-      // record changed underneath us.
-      // Never once its erasure has started.
-      {
-        _id: id,
-        orgId,
-        kind: 'service',
-        isDeleted: true,
-        'purge.requestedAt': { $exists: false },
-      },
-      {
-        $set: {
-          fullName: input.fullName,
-          kind: 'service',
-          role: input.role,
-          // Restored disabled, and enabled only once the old tokens are gone.
-          isDisabled: true,
-          isDeleted: false,
-          restoreOpId: input.restoreOpId,
-          // A description the caller did give.
-          ...(input.description === undefined
-            ? {}
-            : { description: input.description }),
-        },
-        $unset: {
-          deletedBy: '',
-          deletedAt: '',
-          purge: '',
-          // One they did not. Setting a field to undefined is a no-op in
-          // Mongoose, so writing `description: undefined` would leave the
-          // deleted account's old text in place.
-          ...(input.description === undefined ? { description: '' } : {}),
-        },
-      },
-      { returnDocument: 'after' },
-    ).exec();
-    return restored ? dto(restored) : null;
-  }
-
-  async abortServiceAccountRestore(
-    id: string,
-    restoreOpId: string,
-  ): Promise<void> {
-    await Users.updateOne(
-      { _id: id, restoreOpId },
-      { $set: { isDeleted: true }, $unset: { restoreOpId: '' } },
-    ).exec();
-  }
-
-  async finishServiceAccountRestore(
-    id: string,
-    restoreOpId: string,
-  ): Promise<UserDto | null> {
-    const finished = await Users.findOneAndUpdate(
-      { _id: id, restoreOpId, isDeleted: false },
-      { $set: { isDisabled: false }, $unset: { restoreOpId: '' } },
-      { returnDocument: 'after' },
-    ).exec();
-    return finished ? dto(finished) : null;
   }
 
   async enableServiceAccount(orgId: string, id: string): Promise<boolean> {

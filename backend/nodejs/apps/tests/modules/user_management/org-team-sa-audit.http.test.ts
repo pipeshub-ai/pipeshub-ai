@@ -94,7 +94,6 @@ describe('org, team and service-account audit lines (HTTP)', function () {
   let keys: Row[];
   let logo: Row | null;
   let publishFails: boolean;
-  let revokeFails: boolean;
   let createRace: boolean;
   let restoreInFlight: boolean;
   let activeKeys: number | undefined;
@@ -155,7 +154,6 @@ describe('org, team and service-account audit lines (HTTP)', function () {
     backend.reset();
     logo = { logo: 'bG9nbw==' };
     publishFails = false;
-    revokeFails = false;
     createRace = false;
     restoreInFlight = false;
     activeKeys = undefined;
@@ -186,15 +184,8 @@ describe('org, team and service-account audit lines (HTTP)', function () {
         if (createRace) throw new UniqueConstraintError('users', { key: 'email' });
         const u = { _id: oid(), orgId: o, isDeleted: false, ...f }; users.push(u); return { ...u };
       },
-      restoreServiceAccount: async (o: string, id: string, f: Row) => {
-        const u = users.find((x) => x._id === id && x.orgId === o && x.isDeleted);
-        if (!u) return null;
-        Object.assign(u, { fullName: f.fullName, description: f.description, restoreOpId: f.restoreOpId, isDeleted: false, isDisabled: true });
-        return { ...u };
-      },
-      abortServiceAccountRestore: async (id: string) => { const u = users.find((x) => x._id === id); if (u) u.isDeleted = true; },
-      finishServiceAccountRestore: async (id: string) => { const u = users.find((x) => x._id === id && !x.isDeleted); if (!u) return null; u.isDisabled = false; return { ...u }; },
       getAny: async (o: string, id: string) => users.find((u) => u._id === id && u.orgId === o) ?? null,
+      listServiceAccounts: async (o: string) => users.filter((u) => u.orgId === o && u.kind === 'service' && !u.isDeleted),
       getServiceAccount: async (o: string, id: string) => { const u = liveSa(o, id); return u ? { ...u } : null; },
       getLiveFields: async (o: string, id: string) => liveSa(o, id),
       enableServiceAccount: async (o: string, id: string) => { const u = liveSa(o, id); if (!u || restoreInFlight) return false; u.isDisabled = false; return true; },
@@ -232,7 +223,7 @@ describe('org, team and service-account audit lines (HTTP)', function () {
       generateTokens: async () => { const t = { accessTokenId: oid(), accessToken: RAW_KEY }; keys.push({ id: t.accessTokenId, live: true }); return t; },
       countActiveAccessTokensForUser: async () => activeKeys ?? keys.filter((t) => t.live).length,
       revokeAccessTokenById: async (id: string) => { const t = keys.find((x) => x.id === id && x.live); if (t) t.live = false; return Boolean(t); },
-      revokeEveryTokenForUser: async () => { if (revokeFails) throw new Error('token store down'); },
+      revokeEveryTokenForUser: async () => undefined,
       revokeDelegatedTokensForActor: async () => 0,
       revokeAllTokensForApp: async () => undefined,
     };
@@ -502,20 +493,14 @@ describe('org, team and service-account audit lines (HTTP)', function () {
       expectNoPrivateData([SLUG]);
     });
 
-    it('S1b a deleted account brought back by name → service_account.create reason=restore', async () => {
+    it('S1b the name of a deleted account → service_account.create, target = the new account', async () => {
       await create();
       const id = saId();
       users.find((u) => u._id === id)!.isDeleted = true;
       expect((await create()).status).to.equal(201);
-      expect(audits()).to.deep.equal([{ event: 'service_account.create', outcome: 'success', reason: 'restore', actor: ada._id, target: id }]);
-    });
-
-    it('S1c [guard] a restore whose old keys cannot be revoked is undone → 500, no success line', async () => {
-      await create();
-      users.find((u) => u._id === saId())!.isDeleted = true;
-      revokeFails = true;
-      expect((await create()).status).to.equal(500);
-      expect(audits()).to.deep.equal([]);
+      const made = users.find((u) => u.kind === 'service' && !u.isDeleted)!._id;
+      expect(made).to.not.equal(id);
+      expect(audits()).to.deep.equal([{ event: 'service_account.create', outcome: 'success', actor: ada._id, target: made }]);
     });
 
     it('S2 a taken name → service_account.create failure name_taken', async () => {

@@ -114,9 +114,8 @@ live in one shared place and both call it. Otherwise a delegated token carrying
 for the rest of its five minutes after the permission behind it was withdrawn.
 
 Disabling a service account also revokes the tokens it obtained, rather than
-leaving them to be refused one by one. Deleting one empties its allow-list, so
-restoring the account under the same name does not bring back a list of people
-somebody else can now become.
+leaving them to be refused one by one. Deleting one empties its allow-list. An
+account made later under the same name is a new one and starts with an empty list.
 
 ## What it does not do
 

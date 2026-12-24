@@ -651,3 +651,82 @@ async def a_collection_that_does_not_come_back_is_closed_to_the_restored_person(
             assert kept in (await graph.get_knowledge_hub_access_v3(heir, org_id))["gated_app_ids"]
         finally:
             await graph.delete_nodes_and_edges([kept, back], apps)
+
+
+async def a_service_account_of_a_used_name_gets_nothing(graph: Any, org_id: str, other_org: str) -> None:  # noqa: ANN401
+    """The graph user of an earlier service account is still there with all it was given, at the very address the new
+    account of its name has. The new account gets a graph user of its own and none of it; the earlier one and the other
+    organisation's, live or deleted, stay as they are."""
+    run = uuid.uuid4().hex[:10]
+    address = f"svc-sync{run}-{org_id}@service.pipeshub.internal".lower()
+    events = _worker(graph)
+
+    async def user(user_id: str) -> dict:
+        (found,) = await graph.get_nodes_by_filters(CollectionNames.USERS.value, {"userId": user_id}, raise_on_error=True)
+        return found
+
+    def key_of(node: dict) -> str:
+        return node.get("id") or node.get("_key")
+
+    async def added(org: str, user_id: str, email: str, **extra: Any) -> str:  # noqa: ANN401
+        assert await events.process_event(
+            "userAdded", {"orgId": org, "userId": user_id, "email": email, "fullName": user_id, "syncAction": "none", **extra},
+        )
+        return key_of(await user(user_id))
+
+    async def org_with_an_account(org: str, name: str) -> tuple[str, str, str]:
+        """A person's collection shared with a service account at `address`: the collection, the account and its key."""
+        assert await events.process_event("orgCreated", {"orgId": org, "accountType": "business", "registeredName": name})
+        owner = f"uid-{name}-{run}"
+        await added(org, owner, f"{owner}@example.com")
+        (kb,) = await graph.get_nodes_by_filters(
+            CollectionNames.APPS.value,
+            {"createdBy": owner, "orgId": org, "type": Connectors.KNOWLEDGE_BASE.value},
+            raise_on_error=True,
+        )
+        account = f"sa-{name}-{run}"
+        key = await added(org, account, address, kind="service")
+        await graph.batch_create_edges([{
+            "from_id": key, "from_collection": CollectionNames.USERS.value,
+            "to_id": key_of(kb), "to_collection": CollectionNames.APPS.value,
+            "externalPermissionId": "", "type": "USER", "role": "WRITER",
+            "createdAtTimestamp": 1, "updatedAtTimestamp": 1, "lastUpdatedTimestampAtSource": 1,
+        }], CollectionNames.PERMISSION.value)
+        assert await graph.get_user_kb_permission(key_of(kb), key) == "WRITER"
+        return key_of(kb), account, key
+
+    async def state(kb: str, account: str, key: str) -> tuple:
+        node = await user(account)
+        return key_of(node), node["email"], node["orgId"], node.get("isActive"), await graph.get_user_kb_permission(kb, key)
+
+    def in_org(org: str) -> Any:  # noqa: ANN401
+        return bind(OrgContext(org, None, "job", "job:test", "t"))
+
+    with patch("app.services.messaging.kafka.handlers.entity.notify_principals_changed", AsyncMock()):
+        with in_org(other_org):
+            theirs = await org_with_an_account(other_org, "theirs")
+            their_state = await state(*theirs)
+        with in_org(org_id):
+            kb, account, old_key = await org_with_an_account(org_id, "ours")
+
+        for round_, active in enumerate((True, False)):
+            for org, key in ((org_id, old_key), (other_org, theirs[2])):
+                with in_org(org):
+                    await graph.batch_upsert_nodes(
+                        [{"id": key, "isActive": active, "updatedAtTimestamp": 2}], CollectionNames.USERS.value,
+                    )
+            with in_org(org_id):
+                old_state = await state(kb, account, old_key)
+                new_key = await added(org_id, f"sa-new{round_}-{run}", address, kind="service")
+                node = await user(f"sa-new{round_}-{run}")
+                assert (node["orgId"], node["email"], node["kind"], node["isActive"]) == (org_id, address, "service", True)
+                assert new_key not in (old_key, theirs[2])
+                assert await graph.get_user_kb_permission(kb, new_key) is None
+                assert await graph.get_user_kb_permission(theirs[0], new_key) is None
+                assert await state(kb, account, old_key) == old_state
+                # Delivered again: still the same graph user, still nothing of the old one's.
+                assert await added(org_id, f"sa-new{round_}-{run}", address, kind="service") == new_key
+                assert await graph.get_user_kb_permission(kb, new_key) is None
+            with in_org(other_org):
+                assert await graph.get_user_kb_permission(theirs[0], new_key) is None
+                assert await state(*theirs) == (*their_state[:3], active, their_state[4])

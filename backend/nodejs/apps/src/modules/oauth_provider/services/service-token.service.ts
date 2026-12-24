@@ -425,10 +425,7 @@ export class ServiceTokenService {
   /**
    * Revoke every token a service account holds.
    *
-   * Called when the account is deleted, and again if it is later restored.
-   * Restoring reuses the original record, so without this a token issued
-   * before the deletion would start working again the moment the name was
-   * reused — by whoever reused it, who may not be the person who held it.
+   * Called when the account is deleted.
    *
    * Deliberately does not check whether the account is enabled, or whether it
    * still exists: it is called precisely at the moments it does not.
@@ -442,17 +439,15 @@ export class ServiceTokenService {
     // before the rule against service accounts minting their own, or an
     // access token from an app it was once pointed at, is stored under a
     // different clientId. Leaving those alive is exactly the failure this
-    // method exists to prevent, since restoring the account reuses the
-    // record and they would start working again for whoever reused the name.
+    // method exists to prevent.
     await this.oauthTokenService.revokeEveryTokenForUser(serviceAccountId);
 
     // And the tokens that act as this account without being stored against
     // it. A client_credentials token is minted with no userId at all — the
     // identity is resolved per request from the application's
     // tokenIdentityUserId — so it is invisible to the revocation above while
-    // authenticating as this account all the same. Deleting or restoring the
-    // account has to reach those too, or an old bearer would come back to
-    // life along with the name.
+    // authenticating as this account all the same. Deleting the account has
+    // to reach those too.
     const actingClientIds =
       await getOAuthAppRepository().listClientIdsActingAs(serviceAccountId);
 
@@ -469,9 +464,7 @@ export class ServiceTokenService {
         serviceAccountId,
       );
 
-    // And the allow-list itself. Same reasoning as the tokens: restoring
-    // reuses the original record, so a list of people this account could
-    // become would otherwise come back to life under whoever reused the name.
+    // And the allow-list itself.
     await this.delegationService.revokeAllForServiceAccount(
       orgId,
       serviceAccountId,

@@ -143,7 +143,7 @@ export const USER_SPEC: Spec = {
     'listLiveByIds', 'listNamesByIds', 'listAllLive', 'listSummariesByIds', 'listWithGroups', 'listByEmails', 'listAdminIds', 'listServiceAccounts',
     'getServiceAccount', 'serviceAccountIdsAmong', 'countActiveAdmins', 'countLive', 'emailTakenByOther', 'hasRemovedAccount', 'create', 'createMany', 'updateProfile', 'markDeleted',
     'restoreByEmails', 'setOpenRestore', 'promoteToAdmin', 'setRole', 'lockOrgAdminChanges', 'withAdminLease', 'deleteRemoved', 'listRemovedIdsByEmail', 'releaseRemovedAddress', 'setDisabledByEmailDomain',
-    'restoreServiceAccount', 'enableServiceAccount', 'updateServiceAccount', 'listRemovedSincePage',
+    'enableServiceAccount', 'updateServiceAccount', 'listRemovedSincePage',
   ]),
   listDirectory: { org: 0, as: 'anyone' },
   changeEmail: { as: self },

@@ -424,10 +424,7 @@ export class DelegationService {
   /**
    * Remove every delegation a service account holds.
    *
-   * Called when the account is deleted, and again if it is later restored,
-   * mirroring token revocation: restoring reuses the original record, so
-   * without this an allow-list built for one purpose would come back to life
-   * under whoever reused the name.
+   * Called when the account is deleted, mirroring token revocation.
    */
   async revokeAllForServiceAccount(
     orgId: string,
