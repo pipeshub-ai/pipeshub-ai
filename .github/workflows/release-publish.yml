@@ -696,7 +696,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-verify-${{ matrix.deploy }}-${{ matrix.arch }}${{ matrix.graph && format('-{0}', matrix.graph) || '' }}
+          name: release-verify-${{ matrix.deploy }}-${{ matrix.arch }}${{ matrix.graph && format('-{0}', matrix.graph) || '' }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/diag
           if-no-files-found: ignore
 
@@ -1570,6 +1570,19 @@ jobs:
           root="$(offline_bundle_trusted_root "$m")"
           test -n "$root"
           verify_offline_bundle_signature "$m" "$root"
+
+      # The command operators run: a missing or other key stops the release before the bundle is attached.
+      - name: Check the bundle with the published key
+        if: vars.RELEASE_SIGNING == 'key'
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          m="$RUNNER_TEMP/bundle/pipeshub-offline-${VERSION}-${ARCH}.manifest"
+          cosign verify-blob --offline --new-bundle-format --bundle "${m}.sigstore.json" \
+            --trusted-root deployment/docker-compose/sigstore-trusted-root.json \
+            --key docs/agent-harness-v2/guides/release-cosign.pub "$m"
 
       - name: Attach the bundle to the release
         env:

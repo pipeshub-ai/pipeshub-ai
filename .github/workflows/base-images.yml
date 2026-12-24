@@ -209,6 +209,7 @@ jobs:
           name: base-digest-${{ matrix.tag }}
           path: ${{ runner.temp }}/${{ matrix.tag }}.digest
           if-no-files-found: error
+          overwrite: true
 
   # Writes one file through the API, holding only the repository and three sha256 digests.
   propose:

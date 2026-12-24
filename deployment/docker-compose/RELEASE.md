@@ -193,6 +193,10 @@ cosign verify ghcr.io/pipeshub-ai/charts/pipeshub-ai:<version> \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
+That is for a keyless release, the default. For a key-signed one, replace both `--certificate-` options with
+`--key release-cosign.pub`, the file at `docs/agent-harness-v2/guides/release-cosign.pub` on github.com at the
+release's tag.
+
 Before unpacking an offline bundle's deploy archive on a host (the installer is inside it), follow
 [the air-gapped install guide](../../docs/agent-harness-v2/guides/air-gapped-install.md#docker-compose): it checks the
 trusted root against a value published outside the bundle, then the manifest's signature, then the archive. Read it on

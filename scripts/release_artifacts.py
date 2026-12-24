@@ -39,6 +39,10 @@ RELEASED = ("pipeshubai/pipeshub-ai", "pipeshubai/pipeshub-sandbox", "pipeshubai
 # --- preflight -------------------------------------------------------------------------------------------------
 
 
+# Committed exactly while releases are signed with a key: operators take it from here at the release's tag.
+PUBLIC_KEY = Path("docs/agent-harness-v2/guides/release-cosign.pub")
+
+
 def has_required_reviewer(environment: object) -> bool:
     if not isinstance(environment, dict):
         return False
@@ -81,7 +85,7 @@ def chart_version_problems(version: str, repo: Path = REPO) -> list[str]:
 
 
 def preflight(version: str, promote: bool, ref_type: str, ref_name: str, signing: str,
-              environment: object, rulesets: object) -> list[str]:
+              environment: object, rulesets: object, public_key: bool = False) -> list[str]:
     """Why this run may not go ahead; empty when it may. A stable release that publishes moves :latest, so it must be
     signed; any run that signs must wait for a person."""
     stable = promote and "-" not in version
@@ -104,6 +108,10 @@ def preflight(version: str, promote: bool, ref_type: str, ref_name: str, signing
         problems.append("Nothing is signed: no active tag ruleset that restricts creating and updating v* tags "
                         f"({', '.join(TAG_PATTERNS)}) can be read. Without one, anyone who can push a tag can sign as "
                         "this workflow. Create it first (docs/agent-harness-v2/RELEASE-CHECKLIST.md).")
+    if signs and (signing == "key") != public_key:
+        problems.append(f"{PUBLIC_KEY.as_posix()} must hold the release's public key when RELEASE_SIGNING is key, and "
+                        "must not exist when it is keyless: it is how people installing a release know what to verify "
+                        "it with (docs/agent-harness-v2/RELEASE-CHECKLIST.md).")
     return problems
 
 
@@ -125,7 +133,8 @@ def _preflight_command() -> int:
     env = os.environ
     environment = (_json_values(env.get("ENVIRONMENT_JSON", "")) or [None])[0]
     problems = preflight(env["VERSION"], env.get("PROMOTE") == "true", env.get("REF_TYPE", ""), env.get("REF_NAME", ""),
-                         env.get("SIGNING", ""), environment, _json_values(env.get("TAG_RULESETS_JSON", "")))
+                         env.get("SIGNING", ""), environment, _json_values(env.get("TAG_RULESETS_JSON", "")),
+                         (REPO / PUBLIC_KEY).is_file())
     if env.get("REF_TYPE") == "tag":
         problems += chart_version_problems(env["VERSION"])
     for problem in problems:

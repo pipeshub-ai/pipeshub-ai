@@ -94,6 +94,7 @@ jobs:
           path: backend/db/released_heads.json
           if-no-files-found: error
           retention-days: 1
+          overwrite: true
 
   # No checkout: it writes through the API. released_heads.json is checked to be only a release name and epochs; in
   # Chart.yaml, read from the API, only the two version lines change.

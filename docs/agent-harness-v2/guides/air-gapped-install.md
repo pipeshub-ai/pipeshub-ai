@@ -55,14 +55,19 @@ github.com from a connected machine, at the tag of the release you are installin
 Then run this in the folder, with the root SHA-256, version and architecture filled in. It needs `cosign` (v2.4 or
 newer, checked against its published checksum) on the `PATH`, and stops at the first check that fails:
 
+Releases are signed keyless. One signed with a key instead has `release-cosign.pub` beside this page at its tag:
+download it from github.com to a place outside the bundle's folder, and use the `--key` line below.
+
 ```bash
 root_sha256=<the SHA-256 above, from github.com>
 m=pipeshub-offline-<version>-<arch>.manifest
 deploy=pipeshub-offline-<version>-<arch>-deploy.tar.gz
+signer=(--certificate-identity-regexp '^https://github\.com/pipeshub-ai/pipeshub-ai/\.github/workflows/release-publish\.yml@refs/tags/v[0-9]'
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com)
+# signer=(--key /path/to/release-cosign.pub)
 echo "$root_sha256  sigstore-trusted-root.json" | sha256sum -c - \
   && cosign verify-blob --offline --new-bundle-format --bundle "$m.sigstore.json" --trusted-root sigstore-trusted-root.json \
-    --certificate-identity-regexp '^https://github\.com/pipeshub-ai/pipeshub-ai/\.github/workflows/release-publish\.yml@refs/tags/v[0-9]' \
-    --certificate-oidc-issuer https://token.actions.githubusercontent.com "$m" \
+    "${signer[@]}" "$m" \
   && grep -q "^file $deploy " "$m" \
   && awk -v f="$deploy" '$1 == "file" && $2 == f { print $3 "  " $2 }' "$m" | sha256sum -c - \
   && tar -xzf "$deploy"
@@ -75,14 +80,16 @@ Then `cd deployment/docker-compose` and run:
 ./install.sh --offline-bundle /media/pipeshub/pipeshub-offline-<version>-amd64.manifest
 ```
 
+For a key-signed release, put `PIPESHUB_IMAGE_PUBKEY=/path/to/release-cosign.pub` before that command.
+
 Before anything is loaded, the installer checks the manifest's signature offline: it was signed by
 `release-publish.yml` at a version tag (keyless Sigstore), and the transparency-log proof in the `.sigstore.json` is
 checked against the Sigstore trusted root the installer pins by SHA-256. Then each part's SHA-256 against the
 signed manifest, then `docker load`, then that every image the manifest names is present. Any failure stops the
 install with what to do; nothing is loaded or started. `--offline-bundle` implies `--no-pull` and takes the version
 from the manifest. `PIPESHUB_IMAGE_VERIFY=warn` does not skip the signature here (the release signs every bundle it
-publishes); `off` skips it and still checks the checksums. A bundle you built and signed yourself is checked with
-`PIPESHUB_IMAGE_PUBKEY`.
+publishes); `off` skips it and still checks the checksums. A key-signed release, or a bundle you built and signed yourself, is checked with
+`PIPESHUB_IMAGE_PUBKEY` instead of the keyless identity.
 
 With `--no-pull` (or `PIPESHUB_NO_PULL=1`) the installer uses the images already on the host instead of refreshing
 them, and an upgrade keeps the sandbox image you set. Docker still pulls an image the install names and the host
