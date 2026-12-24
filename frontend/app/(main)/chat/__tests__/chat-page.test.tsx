@@ -615,6 +615,19 @@ describe('Chat page — opening a conversation', () => {
       expect(useChatStore.getState().getSlotByConvId('conv-1')).toBeNull();
     });
 
+    it('keeps the stream of an answer being regenerated: it may still wait for the name of the run to stop', async () => {
+      const closeButton = await openByAddress();
+      const store = useChatStore.getState();
+      const abortController = new AbortController();
+      act(() => store.updateSlot(store.activeSlotId as string, {
+        isStreaming: true, routePending: true, runId: 'run-1', regenerateMessageId: 'a1', abortController,
+      }));
+      fireEvent.click(closeButton);
+      expect(purgeTemporaryConversation.mock.calls).toEqual([['conv-1']]);
+      expect(abortController.signal.aborted).toBe(false);
+      expect(useChatStore.getState().getSlotByConvId('conv-1')?.slot.temporaryChatDeleted).toBe(true);
+    });
+
     it('is deleted by leaving it when this tab started it', async () => {
       writeTemporaryChatSession('conv-1');
       await openByAddress();

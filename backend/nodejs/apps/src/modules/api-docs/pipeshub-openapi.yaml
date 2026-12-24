@@ -59403,8 +59403,8 @@ paths:
                       isTemporary:
                         type: boolean
                         description: |
-                          `true` on a temporary chat: it is in no list and is deleted after a day at
-                          the latest. Absent on any other conversation.
+                          `true` on a temporary chat: it is in no list, and once it is a day old the
+                          server's clean-up deletes it. Absent on any other conversation.
                       forkedFrom:
                         $ref: '#/components/schemas/ConversationForkOrigin'
                       forks:
@@ -60102,8 +60102,8 @@ paths:
       description: |
         Hard-deletes a temporary chat the caller owns: the session, its
         messages, its citations, its artifacts and the files its messages
-        carry. A file another conversation still carries stays, and so does
-        one that cannot be shown to be the caller's upload. A file uploaded
+        carry. A file that another conversation, not deleted, still carries
+        stays, and so does one that cannot be shown to be the caller's upload. A file uploaded
         but never sent is removed by a separate clean-up. A normal
         conversation answers `400`. Used when the user leaves a temporary
         chat. The request asks for an answer still being written to stop and

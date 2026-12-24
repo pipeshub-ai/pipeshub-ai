@@ -2514,7 +2514,8 @@ export async function streamRegenerateForSlot(
   }
   resolvedModel ??= { modelKey: '', modelName: '', modelFriendlyName: '' };
   // Closed while the list was on its way.
-  if (useChatStore.getState().slots[slotId]?.temporaryChatDeleted) return;
+  const slotNow = useChatStore.getState().slots[slotId];
+  if (!slotNow || slotNow.temporaryChatDeleted) return;
 
   const abortController = new AbortController();
   const runId = generateRunId();

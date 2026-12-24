@@ -1741,7 +1741,8 @@ function ChatContent() {
     // New chat deletes one that was started here; one opened by its address is deleted by this button alone.
     if (!current.isTemporaryChat) deleteTemporaryChat(slotId);
     useCommandStore.getState().dispatch('newChat');
-    if (!current.isTemporaryChat) store.evictSlot(slotId);
+    // An answer being regenerated may still wait for the frame that names the run to stop: the stream needs its slot.
+    if (!current.isTemporaryChat && !current.regenerateMessageId) store.evictSlot(slotId);
   };
 
   // ── Chat column body (shared between split-pane and full-width modes) ──────

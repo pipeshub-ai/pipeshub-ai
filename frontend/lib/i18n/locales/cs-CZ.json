@@ -1269,7 +1269,7 @@
     "temporaryChatClose": "Zavřít dočasný chat",
     "temporaryChatDeleted": "Dočasný chat byl smazán",
     "temporaryChatDeleteFailed": "Dočasný chat se nepodařilo smazat",
-    "temporaryChatDeleteFailedDescription": "Smaže se při příštím otevření aplikace, nejpozději po 24 hodinách.",
+    "temporaryChatDeleteFailedDescription": "Zkusíme to znovu při příštím otevření aplikace a po 24 hodinách.",
     "temporaryChatNoticeSaved": "Neobjeví se v historii ani ve vyhledávání a nelze jej sdílet, připnout ani rozvětvit.",
     "temporaryChatNoticeDeleted": "Smaže se po zavření, nejpozději po 24 hodinách. Obnovení stránky ho zachová.",
     "temporaryChatPlaceholder": "Zeptejte se na cokoli. Tento chat se neuloží",

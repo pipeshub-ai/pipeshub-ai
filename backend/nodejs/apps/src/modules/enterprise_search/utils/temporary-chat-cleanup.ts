@@ -1,11 +1,19 @@
 import { handleBackendError } from '../../../libs/errors/backend-error';
+import { InternalServerError } from '../../../libs/errors/http.errors';
+import {
+  markClientSafe,
+  serverFailureMessage,
+} from '../../../libs/errors/reader-friendly';
 import { Logger } from '../../../libs/services/logger.service';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
 import { eraseConversationAttachments } from '../../agent-harness/application/conversation-attachments';
 import { deleteConversationArtifactsOwnedBy } from '../../artifacts/services/conversation-artifacts.service';
 import { AppConfig } from '../../tokens_manager/config/config';
 import { ATTACHMENT_ERASE_PAGE } from '../../agent-harness/domain/session-erasure';
-import { HarnessArtifactEraser } from '../adapters/harness-artifact-eraser';
+import {
+  ArtifactErasureFailedError,
+  HarnessArtifactEraser,
+} from '../adapters/harness-artifact-eraser';
 
 const logger = Logger.getInstance({ service: 'Temporary Chat Cleanup' });
 // The query service's erase route refuses a whole page for a longer id. A message may name one, but no upload has it.
@@ -63,6 +71,17 @@ export async function deleteTemporaryChatAttachments(
       );
     }
   } catch (error: unknown) {
+    // Passed on, a 404 (no such route there) would read as the purge's own: the chat is gone.
+    if (
+      error instanceof ArtifactErasureFailedError &&
+      error.statusCode === 404
+    ) {
+      throw markClientSafe(
+        new InternalServerError(
+          serverFailureMessage('delete the files of this chat'),
+        ),
+      );
+    }
     throw handleBackendError(error, 'delete the files of this chat', {
       credential: 'service',
     });

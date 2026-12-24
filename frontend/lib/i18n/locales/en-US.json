@@ -1233,7 +1233,7 @@
     "temporaryChatClose": "Close temporary chat",
     "temporaryChatDeleted": "Temporary chat deleted",
     "temporaryChatDeleteFailed": "Couldn't delete the temporary chat",
-    "temporaryChatDeleteFailedDescription": "It's deleted the next time you open the app, and in any case after 24 hours.",
+    "temporaryChatDeleteFailedDescription": "We'll try again the next time you open the app, and after 24 hours.",
     "temporaryChatNoticeSaved": "It won't appear in your chat history or search, and it can't be shared, pinned or forked.",
     "temporaryChatNoticeDeleted": "It's deleted when you close it, and in any case after 24 hours. A refresh keeps it.",
     "temporaryChatPlaceholder": "Ask anything. This chat won't be saved",

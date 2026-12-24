@@ -1212,7 +1212,7 @@
     "temporaryChatClose": "अस्थायी चैट बंद करें",
     "temporaryChatDeleted": "अस्थायी चैट हटा दी गई",
     "temporaryChatDeleteFailed": "अस्थायी चैट हटाई नहीं जा सकी",
-    "temporaryChatDeleteFailedDescription": "अगली बार ऐप खोलने पर यह हट जाएगी, और अधिकतम 24 घंटे बाद भी।",
+    "temporaryChatDeleteFailedDescription": "अगली बार ऐप खोलने पर और 24 घंटे बाद हम फिर से कोशिश करेंगे।",
     "temporaryChatNoticeSaved": "यह आपके चैट इतिहास या खोज में नहीं दिखेगी, और इसे साझा, पिन या फ़ोर्क नहीं किया जा सकता।",
     "temporaryChatNoticeDeleted": "बंद करने पर यह हट जाती है, और अधिकतम 24 घंटे बाद भी। पेज रीफ़्रेश करने पर यह बनी रहती है।",
     "temporaryChatPlaceholder": "कुछ भी पूछें। यह चैट सहेजी नहीं जाएगी",

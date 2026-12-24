@@ -986,6 +986,16 @@ describe('a run left over from before a refresh is still in progress', () => {
     expect(slot?.isStreaming).toBe(false);
   });
 
+  it('does not regenerate in a chat that was closed and let go while the model list was on its way', async () => {
+    const regenerate = vi.spyOn(ChatApi, 'streamRegenerate').mockReturnValue(new Promise(() => {}) as never);
+    seedSlot({ isStreaming: false, runId: null });
+    const run = streamRegenerateForSlot(SLOT_ID, 'msg-1');
+    useChatStore.getState().evictSlot(SLOT_ID);
+    await run;
+    expect(regenerate).not.toHaveBeenCalled();
+    regenerate.mockRestore();
+  });
+
   it('does not start a second run for a regenerate', async () => {
     seedSlot({ isStreaming: false, runId: null, remoteRunInProgress: true });
 

@@ -1251,7 +1251,7 @@
     "temporaryChatClose": "Chiudi chat temporanea",
     "temporaryChatDeleted": "Chat temporanea eliminata",
     "temporaryChatDeleteFailed": "Impossibile eliminare la chat temporanea",
-    "temporaryChatDeleteFailedDescription": "Verrà eliminata alla prossima apertura dell'app e comunque dopo 24 ore.",
+    "temporaryChatDeleteFailedDescription": "Riproveremo alla prossima apertura dell'app e dopo 24 ore.",
     "temporaryChatNoticeSaved": "Non comparirà nella cronologia delle chat né nella ricerca, e non può essere condivisa, fissata o duplicata.",
     "temporaryChatNoticeDeleted": "Viene eliminata quando la chiudi e comunque dopo 24 ore. Un aggiornamento della pagina la mantiene.",
     "temporaryChatPlaceholder": "Chiedi qualsiasi cosa. Questa chat non verrà salvata",
