@@ -2,15 +2,14 @@
 
 The oracle is a small hand-written one in the shape of the simulator's ``GET /_sim/github/expected``: one private
 repository (owner and a team member read it, a member with no grant does not) with an issue, a pull request, a file and a
-folder, a public repository with an issue, an upload on the private issue, and a deleted repository. Each negative control
-plants one fault into PipesHub's answer and must be caught.
+folder, a public repository with an issue, an upload on the private issue, and a deleted repository. GitHub shows the
+public one to everybody, also to an account outside the organisation, which the connector does not list. Each negative
+control plants one fault into PipesHub's answer and must be caught.
 """
 
 from __future__ import annotations
 
-import pytest
 from connectors.github_teams.sim_world import (
-    KNOWN_GAPS,
     Scope,
     Truth,
     call_problems,
@@ -20,30 +19,35 @@ from connectors.github_teams.sim_world import (
 
 PRIV, PUB, GONE = 1004, 1005, 1006
 CREATOR = "creator@x.example"
-EMAILS = {"admin": "admin@x.example", "alice": "alice@x.example", "bob": "bob@x.example", "nogh": "nogh@x.example",
-          CREATOR: CREATOR}
+EMAILS = {"admin": "admin@x.example", "alice": "alice@x.example", "bob": "bob@x.example", "olga": "olga@out.example",
+          "stranger": "stranger@y.example", "nogh": "nogh@x.example", CREATOR: CREATOR}
 
 
 def _repo(rid: int, name: str, readers: list[str], public: bool = False, deleted: bool = False) -> dict:
-    return {"id": rid, "key": name, "full_name": f"acme/{name}", "readers": readers, "public": public, "deleted": deleted}
+    return {"id": rid, "key": name, "full_name": f"acme/{name}", "owner": "acme", "readers": readers, "public": public,
+            "deleted": deleted}
 
 
+ANYONE = ["admin", "alice", "bob", "olga", "stranger"]
 ORACLE = {
     "sync_account": "admin",
-    "users": [{"login": k, "email": v, "corporate_email": None} for k, v in EMAILS.items() if k in ("admin", "alice", "bob")],
-    "repos": [_repo(PRIV, "widgets", ["admin", "alice"]), _repo(PUB, "open", ["admin", "alice", "bob"], public=True),
+    "users": [{"login": k, "email": EMAILS[k], "corporate_email": None} for k in ANYONE],
+    "orgs": [{"login": "acme", "members": {"admin": "admin", "alice": "member", "bob": "member"},
+              "outside_collaborators": ["olga"]},
+             {"login": "elsewhere", "members": {"stranger": "admin"}, "outside_collaborators": []}],
+    "repos": [_repo(PRIV, "widgets", ["admin", "alice"]), _repo(PUB, "open", ANYONE, public=True),
               _repo(GONE, "gone", ["admin"], deleted=True)],
     "issues": [
         {"repo_id": PRIV, "kind": "issue", "number": 1, "live": True, "public": False, "readers": ["admin", "alice"]},
         {"repo_id": PRIV, "kind": "pull", "number": 2, "live": True, "public": False, "readers": ["admin", "alice"]},
         {"repo_id": PRIV, "kind": "issue", "number": 3, "live": False, "public": False, "readers": ["admin", "alice"]},
-        {"repo_id": PUB, "kind": "issue", "number": 1, "live": True, "public": True, "readers": ["admin", "alice", "bob"]},
+        {"repo_id": PUB, "kind": "issue", "number": 1, "live": True, "public": True, "readers": ANYONE},
         {"repo_id": GONE, "kind": "issue", "number": 1, "live": True, "public": False, "readers": ["admin"]},
     ],
     "files": [
         {"repo_id": PRIV, "branch": "main", "default_branch": True, "path": "src/app.py", "public": False, "readers": ["admin", "alice"]},
         {"repo_id": PRIV, "branch": "release", "default_branch": False, "path": "src/rel.py", "public": False, "readers": ["admin", "alice"]},
-        {"repo_id": PUB, "branch": "main", "default_branch": True, "path": "README.md", "public": True, "readers": ["admin", "alice", "bob"]},
+        {"repo_id": PUB, "branch": "main", "default_branch": True, "path": "README.md", "public": True, "readers": ANYONE},
     ],
     "uploads": [{"url": "https://github.com/user-attachments/assets/a1", "owners": [{"repo_id": PRIV, "kind": "issue", "number": 1}]}],
 }
@@ -70,7 +74,8 @@ def _readable(records: list[dict], who: dict[str, set[str]]) -> dict[str, set[st
 
 
 PRIV_ALL = {"1004/issues/1", "1004/pull/2", "/1004/blob/src/app.py", "/1004/tree/src", URL}
-WHO = {"admin": PRIV_ALL, "alice": PRIV_ALL, "bob": set(), "nogh": set(), CREATOR: PRIV_ALL}
+WHO = {"admin": PRIV_ALL, "alice": PRIV_ALL, "bob": set(), "olga": set(), "stranger": set(), "nogh": set(), CREATOR: PRIV_ALL}
+PUB_ALL = {"1005/issues/1", "/1005/blob/README.md"}
 
 
 def _run(records: list[dict], who: dict[str, set[str]], scope: Scope | None = None) -> list[dict]:
@@ -138,20 +143,23 @@ def test_a_repository_outside_the_scope_is_stale() -> None:
     assert {p["record"] for p in _run(rec, {**WHO}) if p["type"] == "STALE"} == {"1005/issues/1", "/1005/blob/README.md"}
 
 
-def test_public_content_without_a_github_account_is_the_known_gap() -> None:
+def test_public_content_is_for_the_accounts_the_connector_lists() -> None:
     rec = _records(repos={"1005"})
     scope = Scope(repos={"acme/open"}, creator=CREATOR)
-    who = {"admin": {"1005/issues/1", "/1005/blob/README.md"}, "alice": {"1005/issues/1", "/1005/blob/README.md"},
-           "bob": {"1005/issues/1", "/1005/blob/README.md"}, CREATOR: {"1005/issues/1", "/1005/blob/README.md"},
-           "nogh": {"1005/issues/1", "/1005/blob/README.md"}}
-    types = {p["type"] for p in _run(rec, who, scope)}
-    assert types == {"LEAK:public-without-account"} and set(types) <= set(KNOWN_GAPS)
+    listed = {"admin": PUB_ALL, "alice": PUB_ALL, "bob": PUB_ALL, "olga": PUB_ALL, CREATOR: PUB_ALL}
+    assert _run(rec, {**listed, "stranger": set(), "nogh": set()}, scope) == []
+
+    refused = _run(rec, {**listed, "olga": set(), "stranger": set(), "nogh": set()}, scope)
+    assert {(p["type"], p["user"]) for p in refused} == {("DENIED", EMAILS["olga"])}
+
+    opened = _run(rec, {**listed, "stranger": PUB_ALL, "nogh": PUB_ALL}, scope)
+    assert {(p["type"], p["user"]) for p in opened} == {("LEAK", EMAILS["stranger"]), ("LEAK", EMAILS["nogh"])}
 
 
 def test_personal_connector_is_read_by_the_creator_alone() -> None:
     rec = _priv_records()
     scope = Scope(repos=set(SCOPE_PRIV), creator=CREATOR, personal=True)
-    only_creator = {"admin": set(), "alice": set(), "bob": set(), "nogh": set(), CREATOR: PRIV_ALL}
+    only_creator = {**dict.fromkeys(WHO, set()), CREATOR: PRIV_ALL}
     assert _run(rec, only_creator, scope) == []
     assert {p["type"] for p in _run(rec, WHO, scope)} == {"LEAK"}
 
@@ -170,8 +178,3 @@ def test_calls_to_other_hosts_and_a_token_at_the_storage_host_are_caught() -> No
     kinds = [(p["type"], p["host"]) for p in call_problems(calls)]
     assert kinds == [("SIM_HOST", "evil.example"), ("SIM_TOKEN_LEAK", "private-user-images.githubusercontent.com"),
                      ("SIM_TOKEN_LEAK", "github.com")]
-
-
-@pytest.mark.parametrize("gap", sorted(KNOWN_GAPS))
-def test_every_known_gap_names_an_open_pull_request(gap: str) -> None:
-    assert KNOWN_GAPS[gap].startswith("#")

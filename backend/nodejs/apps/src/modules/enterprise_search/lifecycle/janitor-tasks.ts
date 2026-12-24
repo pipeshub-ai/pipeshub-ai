@@ -159,6 +159,23 @@ export function defaultPurgeSteps(
 }
 
 /**
+ * A conversation's artifacts whoever made them, then its storage folders, with the org's service tokens. False when
+ * artifacts are left after `ARTIFACT_PAGES_PER_SESSION` pages: the caller keeps the chat and calls again later.
+ */
+export async function eraseStoredOutputs(
+  steps: Pick<ConversationPurgeSteps, 'artifacts' | 'purgeFolders'>,
+  chat: { orgId: string; ownerId?: string; id: string },
+): Promise<boolean> {
+  for (let page = 0; ; page += 1) {
+    if (page === ARTIFACT_PAGES_PER_SESSION) return false;
+    const erased = await steps.artifacts.eraseConversation(chat.orgId, chat.id);
+    if (!erased.remaining) break;
+  }
+  await steps.purgeFolders(chat.orgId, chat.ownerId, chat.id);
+  return true;
+}
+
+/**
  * The conversation eraser of the agent harness's session erasure: the chat's storage folders and Slack thread links
  * go first, as in the purge's own path, since no harness step reaches them.
  */
@@ -261,15 +278,7 @@ export function createConversationPurgeTask(
         (await steps.handToHarness(session))
       )
         return true;
-      for (let page = 0; ; page += 1) {
-        if (page === ARTIFACT_PAGES_PER_SESSION) return false;
-        const erased = await steps.artifacts.eraseConversation(
-          session.orgId,
-          session.id,
-        );
-        if (!erased.remaining) break;
-      }
-      await steps.purgeFolders(session.orgId, session.ownerId, session.id);
+      if (!(await eraseStoredOutputs(steps, session))) return false;
       await steps.slackThreads.deleteByConversationIds(session.orgId, [
         session.id,
       ]);
