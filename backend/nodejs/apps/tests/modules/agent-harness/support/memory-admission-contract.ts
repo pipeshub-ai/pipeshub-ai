@@ -257,6 +257,7 @@ export function describeMemoryAdmissionContract(
         access: new SharedCitationService(records),
         runs: backend.executionStore,
         journal: h.service,
+        // As deployed: the worker's fetch re-checks with a short-lived credential of the run's person.
         actors: { authorize: async (_org, actorId) => ({ authorization: `Bearer ${actorId}` }) },
       });
       settling = [];
@@ -498,6 +499,11 @@ export function describeMemoryAdmissionContract(
       expect((await memories.recallForRun(orgId, agentRun.run.runId)).map((m) => m.memoryId)).to.deep.equal([
         agentMemory.memoryId,
       ]);
+      // Looked up: one that doesn't say whether its label leaves a read out passes for its owner alone, as one that says so.
+      const unsaid = { scope: 'agent' as const, agentKey: 'agent-1', content: 'The office is in Berlin.' };
+      const own = await seed({ ...unsaid, ownerId: alice, unnamedReads: undefined });
+      for (const unnamedReads of [undefined, true]) await seed({ ...unsaid, ownerId: bob, unnamedReads });
+      expect((await memories.searchForRun(orgId, agentRun.run.runId, 'Berlin office')).map((m) => m.memoryId)).to.deep.equal([own.memoryId]);
       await cancel(agentRun.run);
       const chat = await send(alice);
       expect(await pinOf(chat)).to.deep.equal({ recalled: [], writeScopes: ['user', 'session'] });
