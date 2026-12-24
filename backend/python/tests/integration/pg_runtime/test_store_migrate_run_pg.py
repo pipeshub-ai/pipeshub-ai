@@ -166,6 +166,11 @@ async def test_an_older_leader_on_the_same_server_session_cannot_roll_the_genera
         b._con = None                                      # a closes the shared connection
 
 
+def _server_port(url: str) -> int:
+    """The server port ``url`` names, with libpq's default when it names none."""
+    return urlsplit(asyncpg_url(url)).port or 5432
+
+
 @pytest.fixture
 def pooled_url(url: str, tmp_path: Path) -> Iterator[str]:
     """``url`` through our own PgBouncer in transaction mode, on a free port, in front of the same server."""
@@ -176,7 +181,7 @@ def pooled_url(url: str, tmp_path: Path) -> Iterator[str]:
     port = free_port()
     (tmp_path / "users.txt").write_text(f'"{u.username}" "{u.password or ""}"\n')   # trust: the user must be listed; its password logs in to the server
     (tmp_path / "pgb.ini").write_text(f"""[databases]
-* = host={u.hostname} port={u.port or 5432}
+* = host={u.hostname} port={_server_port(url)}
 [pgbouncer]
 listen_addr = 127.0.0.1
 listen_port = {port}
@@ -209,7 +214,7 @@ async def test_a_migrate_url_through_a_transaction_pooler_is_refused_before_the_
     probe = await asyncpg.connect(pooled_url)
     try:
         assert await probe.fetchval("SELECT pg_backend_pid()") != probe.get_server_pid()     # the bouncer answers with its own key
-        assert await probe.fetchval("SELECT current_setting('port')::int") == urlsplit(asyncpg_url(url)).port   # our server, behind it
+        assert await probe.fetchval("SELECT current_setting('port')::int") == _server_port(url)   # our server, behind it
     finally:
         await probe.close()
     jobs = "SELECT count(*) FROM platform.jobs WHERE kind = $1"
