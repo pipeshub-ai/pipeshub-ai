@@ -329,6 +329,7 @@ class PgVectorService(IVectorDBService):
         must_not: dict[str, FilterValue] | None = None,
         min_should_match: int | None = None,
         max_values: dict[str, int] | None = None,
+        ranges: Mapping[str, tuple[int | None, int | None]] | None = None,
         **filters: FilterValue,
     ) -> FilterExpression:
         return build_filter_expression(
@@ -337,7 +338,7 @@ class PgVectorService(IVectorDBService):
             should=should,
             must_not=must_not,
             min_should_match=min_should_match,
-            max_values=max_values,
+            max_values=max_values, ranges=ranges,
             extra_kwargs=filters or None,
             build_conditions=build_generic_conditions,
         )

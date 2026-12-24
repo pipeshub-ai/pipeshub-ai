@@ -121,7 +121,7 @@ class TestRetrieveStorage:
     async def test_another_incomplete_reason_does_not_hide_the_storage_one(self) -> None:
         other = "Part of this search could not run in full, so this search may have missed documents."
         _, body, _, _ = await _retrieve(RetrieveQuery(query="rollback"), _results(
-            _hit("r1", 4, "Roll back."), searchIncomplete=other, message=STORAGE_INCOMPLETE_MESSAGE,
+            _hit("r1", 4, "Roll back."), searchIncomplete=other, message=STORAGE_INCOMPLETE_MESSAGE, storageIncomplete=True,
         ))
         assert body["incomplete"] is True
         assert body["message"] == f"{STORAGE_INCOMPLETE_MESSAGE} {other}"
@@ -131,6 +131,7 @@ class TestRetrieveStorage:
         nothing = {
             "searchResults": [], "records": [], "status": Status.ACCESSIBLE_RECORDS_NOT_FOUND.value, "status_code": 404,
             "message": f"{STORAGE_INCOMPLETE_MESSAGE} none", "searchIncomplete": STORAGE_INCOMPLETE_MESSAGE,
+            "storageIncomplete": True,
         }
         status, body, _, _ = await _retrieve(RetrieveQuery(query="rollback", filters={"apps": ["wiki"]}), nothing)
         assert status == 200 and body["incomplete"] is True

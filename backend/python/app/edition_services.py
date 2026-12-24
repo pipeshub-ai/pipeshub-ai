@@ -350,6 +350,12 @@ def configure_app(app: "FastAPI", service: str) -> None:
     pass
 
 
+def paid_call_scope(claims: "Mapping[str, Any]") -> "contextlib.AbstractAsyncContextManager[None]":
+    """Around one paid call at the paid-call endpoint, given the parse grant's verified claims: an edition may bind per-call
+    context before the call and settle after it, whether it succeeds or fails. OSS: nothing."""
+    return contextlib.nullcontext()
+
+
 def extra_retained_streams() -> tuple[str, ...]:
     """Streams an edition produces beyond ``Topic`` and the Node topics, for the Redis Streams trimmer. OSS: none."""
     return ()
