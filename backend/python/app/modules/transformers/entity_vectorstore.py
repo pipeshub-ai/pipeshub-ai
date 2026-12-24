@@ -80,6 +80,7 @@ from app.services.vector_db.collection_pin import (
     STAMP_TAG,
     CollectionPinStore,
 )
+from app.services.vector_db.collection_registry import sets_ollama_dimension
 from app.services.vector_db.const.const import (
     CONNECTOR_IDS_FIELD,
     EMBED_EPOCH_FIELD,
@@ -356,8 +357,8 @@ class EntityVectorStore:
     rebuilt when the embedding config changes (``_ensure_initialized``).
     """
 
-    # Set while ``reset_collection`` runs: the explicit rebuild moves the index to the
-    # configured Ollama width; every other path keeps the width the collection has.
+    # Set while ``_ensure_initialized(configured_width=True)`` builds the model: the explicit rebuild
+    # moves the index to the configured Ollama width; every other path keeps the width it has.
     _adopt_configured_width = False
 
     def __init__(
@@ -432,7 +433,7 @@ class EntityVectorStore:
     # Initialisation (lazy, and again when the embedding config changes)
     # ------------------------------------------------------------------
 
-    async def _ensure_initialized(self, *, recreate: bool = False) -> None:
+    async def _ensure_initialized(self, *, recreate: bool = False, configured_width: bool = False) -> None:
         """Initialise embeddings and the collection for the configured model.
 
         Called on every write, search and fingerprint read. It re-reads the
@@ -446,9 +447,13 @@ class EntityVectorStore:
         rebuild leader passes it (``EntityIndexRebuilder.tick``). It also
         skips the retry window, since the leader is the one that clears the
         mismatch. Without it such a store drops only a collection holding no
-        entities (``_recreate_mismatched``)."""
+        entities (``_recreate_mismatched``).
+
+        ``configured_width`` builds an Ollama model again at its saved
+        dimension, even when the settings did not change: only
+        ``reset_collection`` passes it (see ``_build_dense_embeddings``)."""
         read = await self._read_embedding_config()
-        if self._is_current(read):
+        if self._is_current(read) and not (configured_width and self._sets_ollama_dimension(read)):
             # A pin saved after the client was built binds it from the next call on (MG-15).
             await require_embeddings_placement(self.config_service, self._embedding_entry)
             return
@@ -456,7 +461,7 @@ class EntityVectorStore:
             # Read again: a re-initialisation that held the lock meanwhile may
             # already have a newer config than the one read above.
             read = await self._read_embedding_config()
-            if self._is_current(read):
+            if self._is_current(read) and not (configured_width and self._sets_ollama_dimension(read)):
                 return
             if read is None:
                 raise VectorStoreError(
@@ -480,6 +485,7 @@ class EntityVectorStore:
                     self.collection_name, self._fingerprint(),
                 )
             self._invalidate()
+            self._adopt_configured_width = configured_width
             try:
                 await self._init_embeddings(embedding_configs)
                 if self._shared_collection is not None:
@@ -498,6 +504,7 @@ class EntityVectorStore:
                 self._init_failed_hash = config_hash
                 raise
             finally:
+                self._adopt_configured_width = False
                 # A write that started while the attributes were being
                 # replaced must not land (see ``_upsert_batch``).
                 self._generation += 1
@@ -508,6 +515,11 @@ class EntityVectorStore:
 
     def _is_current(self, read: tuple[str, list[dict[str, Any]] | None] | None) -> bool:
         return self._initialized and (read is None or read[0] == self._config_hash)
+
+    @staticmethod
+    def _sets_ollama_dimension(read: tuple[str, list[dict[str, Any]] | None] | None) -> bool:
+        configs = read[1] if read is not None else None
+        return bool(configs) and sets_ollama_dimension(next((c for c in configs if c.get("isDefault")), configs[0]))
 
     def _invalidate(self) -> None:
         self._initialized = False
@@ -807,18 +819,13 @@ class EntityVectorStore:
                     self._sparse_embedder = embedder
 
     async def _build_dense_embeddings(self, config: dict[str, Any]) -> Any:  # noqa: ANN401
-        configuration = config.get("configuration") or {}
-        if (
-            config["provider"] == "ollama"
-            and not self._adopt_configured_width
-            and configuration.get("dimensions") not in (None, "", 0)
-        ):
+        if sets_ollama_dimension(config) and not self._adopt_configured_width:
             # The entity index has its own lifecycle and can still be at the
             # old width after the record collections have been migrated.
             info = await self.vector_db_service.get_collection_info(self.collection_name)
             if info.exists and info.dense_dimension is not None:
                 config = {**config, "configuration": {
-                    **configuration, "dimensions": info.dense_dimension,
+                    **config["configuration"], "dimensions": info.dense_dimension,
                 }}
         return await build_embeddings(self.config_service, config, sdk_retries=INDEXING_SDK_RETRIES)
 
@@ -928,17 +935,9 @@ class EntityVectorStore:
         name = self._shared_collection
         if name is None:
             return False
-        # The rebuild is the one place the index may leave the width it has: re-initialise at the
-        # configured Ollama width so the empty collection is created with it. Afterwards the
-        # collection holds that width, which every other store then follows.
-        self._adopt_configured_width = True
-        try:
-            async with self._init_lock:
-                self._invalidate()
-                self._init_failed_at = None
-            await self._ensure_initialized(recreate=True)
-        finally:
-            self._adopt_configured_width = False
+        # The rebuild is the one place the index may leave the width it has: the empty collection is
+        # created at the configured Ollama width, which every other store then follows.
+        await self._ensure_initialized(recreate=True, configured_width=True)
 
         async def drop_and_create() -> None:
             info = await self.vector_db_service.get_collection_info(name)

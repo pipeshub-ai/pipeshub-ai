@@ -155,7 +155,10 @@ from app.services.vector_db import membership_seq
 from app.services.vector_db.collection_epoch import POINT_EPOCH, Fence
 from app.services.vector_db.collection_locator import VirtualRecordCollectionLocator
 from app.services.vector_db.collection_pin import IMAGE_TAG, CollectionPinStore
-from app.services.vector_db.collection_registry import CollectionRegistry
+from app.services.vector_db.collection_registry import (
+    CollectionRegistry,
+    sets_ollama_dimension,
+)
 from app.services.vector_db.const.const import (
     CONTENT_REV_FIELD,
     VIRTUAL_RECORD_ID_FIELD,
@@ -3166,16 +3169,29 @@ class VectorStore(Transformer):
             # Limits take effect without waiting for a record: re-read them on the home loop, never rebuilding a client.
             embed_admission.post_limits_refresh()
 
-    async def get_embedding_model_instance(self) -> bool:
+    async def get_embedding_model_instance(self, *, rebuild: bool = False) -> bool:
         """Initialise dense embeddings.
 
         Collection creation is deferred to ``_ensure_collection`` at the point
         a record is actually indexed, since the target collection can depend
         on that record's org/connector under a non-default CollectionStrategy.
 
+        ``rebuild`` is for the explicit rebuild only: it is about to drop the
+        records collections, so a saved Ollama dimension is the target width,
+        whatever width those collections have. Other models are not affected.
+
         Returns True if multimodal embedding is active.
         """
         self.logger.debug("Getting embedding model")
+
+        if rebuild:
+            # Raises when the settings cannot be read: collections are not recreated at a guessed width.
+            saved: list[dict[str, Any]] = (
+                await load_ai_models(self.config_service, raise_on_error=True)
+            ).get("embedding") or []
+            if saved and sets_ollama_dimension(next((c for c in saved if c.get("isDefault")), saved[0])):
+                async with self._embedding_model_lock:
+                    return await self._build_embedding_model(saved, embedding_client_key(saved), rebuild=True)
 
         # Nothing changed since the last look (no change event, inside the safety net): the settings are not read at all. The
         # placement pin is another setting and is asked again for every record.
@@ -3265,20 +3281,6 @@ class VectorStore(Transformer):
         self._embedding_entry = entry
         self._embedding_checked_at = time.monotonic()
 
-    async def rebuild_embedding_model_instance(self) -> bool:
-        """Build the dense client at the width the settings ask for, ignoring the existing collections.
-
-        For the explicit rebuild only: it is about to drop the records collections, so the
-        configured Ollama width is the target. Any other path keeps resolving against the
-        collections that exist (``_ollama_width_changed`` rebuilds the client once they change).
-        """
-        ai_models = await load_ai_models(self.config_service)
-        embedding_configs: list[dict[str, Any]] = ai_models.get("embedding") or []
-        async with self._embedding_model_lock:
-            return await self._build_embedding_model(
-                embedding_configs, embedding_client_key(embedding_configs), rebuild=True
-            )
-
     async def _ollama_width_changed(self, embedding_configs: List[dict] | None) -> bool:
         """Whether the cached Ollama client no longer matches the collections' width.
 
@@ -3289,7 +3291,7 @@ class VectorStore(Transformer):
         if self.embedding_provider != "ollama" or not embedding_configs:
             return False
         config = next((c for c in embedding_configs if c.get("isDefault")), embedding_configs[0])
-        if config.get("provider") != "ollama":
+        if not sets_ollama_dimension(config):
             return False
         try:
             resolved = await self.collection_registry.resolve_embedding_config(config)
@@ -3327,7 +3329,7 @@ class VectorStore(Transformer):
                 (c for c in embedding_configs if c.get("isDefault")), embedding_configs[0]
             )
             provider = config["provider"]
-            if provider == "ollama":
+            if sets_ollama_dimension(config):
                 config = await self.collection_registry.resolve_embedding_config(config, rebuild=rebuild)
             configuration = config["configuration"]
             locality = config.get("locality")

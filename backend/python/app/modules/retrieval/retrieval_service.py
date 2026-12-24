@@ -150,7 +150,10 @@ from app.services.model_identity.workload import Workload
 from app.services.permissions import access_status
 from app.services.spend_guard.retry_policy import RetryKind
 from app.services.vector_db.code_scope import summary_only_for_code
-from app.services.vector_db.collection_registry import CollectionRegistry
+from app.services.vector_db.collection_registry import (
+    CollectionRegistry,
+    sets_ollama_dimension,
+)
 from app.services.vector_db.const.const import (
     CONNECTOR_IDS_FIELD,
     RECORD_GROUP_IDS_FIELD,
@@ -1150,7 +1153,7 @@ class RetrievalService:
         saved settings, so the settings hash cannot tell. The registry memoises the resolution for a
         short time; a failed read keeps the client.
         """
-        if not selected_config or selected_config.get("provider") != "ollama":
+        if not selected_config or not sets_ollama_dimension(selected_config):
             return False
         try:
             resolved = await self.collection_registry.resolve_embedding_config(selected_config)
@@ -1218,7 +1221,7 @@ class RetrievalService:
                     is_local = True
                 else:
                     provider = selected_config["provider"]
-                    if provider == "ollama":
+                    if sets_ollama_dimension(selected_config):
                         selected_config = await self.collection_registry.resolve_embedding_config(selected_config)
                     self.logger.info(f"Using embedding provider: {provider}")
                     # A client with a limit does not repeat a throttled request inside its SDK: the retry loop

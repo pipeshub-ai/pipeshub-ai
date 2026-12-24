@@ -101,6 +101,15 @@ _INDEX_RETRY_JITTER = 0.5
 _INDEX_OBSERVATION_TTL_SECONDS = 600.0
 
 
+def sets_ollama_dimension(config: dict[str, Any]) -> bool:
+    """Whether ``config`` is an Ollama model with a saved output dimension.
+
+    That setting used to be ignored, so the collections can have another width. The client then follows them
+    until an explicit rebuild (``CollectionRegistry.resolve_embedding_config``); no other model needs that.
+    """
+    return config.get("provider") == "ollama" and (config.get("configuration") or {}).get("dimensions") not in (None, "", 0)
+
+
 @dataclass(frozen=True)
 class _ExistenceEntry:
     """A cached "this collection exists" observation.
@@ -349,13 +358,12 @@ class CollectionRegistry:
         about to be dropped, so the configured width is the target and is
         returned untouched.
         """
-        configuration = config.get("configuration") or {}
-        if rebuild or config.get("provider") != "ollama" or configuration.get("dimensions") in (None, "", 0):
+        if rebuild or not sets_ollama_dimension(config):
             return config
         dimension = await self._existing_records_dimension()
         if dimension is None:
             return config
-        return {**config, "configuration": {**configuration, "dimensions": dimension}}
+        return {**config, "configuration": {**config["configuration"], "dimensions": dimension}}
 
     async def _existing_records_dimension(self) -> int | None:
         """The single width of the existing records collections, or None.

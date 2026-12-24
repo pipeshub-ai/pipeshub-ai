@@ -200,7 +200,7 @@ async def test_rebuild_embeds_at_the_configured_width(monkeypatch) -> None:
     store._ensure_sparse_embeddings = AsyncMock()
     store._embedding_model_lock = asyncio.Lock()
 
-    await store.rebuild_embedding_model_instance()
+    await store.get_embedding_model_instance(rebuild=True)
     assert store.embedding_size == 512  # not the 768 of the collections about to be dropped
 
 
@@ -217,16 +217,24 @@ async def test_entity_reset_moves_the_index_to_the_configured_width(monkeypatch)
         return MagicMock()
 
     monkeypatch.setattr(module, "build_embeddings", build)
-    store = module.EntityVectorStore.__new__(module.EntityVectorStore)
-    store.config_service = make_config_service()
-    store.vector_db_service = _widths([768])
-    store.collection_name = "entities"
+    monkeypatch.setattr(module, "require_embeddings_placement", AsyncMock())
+    store = module.EntityVectorStore(
+        logger=MagicMock(), config_service=make_config_service(), vector_db_service=_widths([768]),
+        collection_name="entities",
+    )
+    store._capabilities = MagicMock(supports_sparse_vectors=False)
+    store._read_embedding_config = AsyncMock(return_value=("saved-config", [config]))
+    store._embedding_dimension = AsyncMock(side_effect=lambda: built[-1])
+    store._init_collection = AsyncMock()
+    store._under_recreate_lock = AsyncMock()
+
+    await store._ensure_initialized()
+    await store._ensure_initialized(recreate=True)
+    assert built == [768]  # ordinary paths follow the width the index has, and keep the client
+
+    assert await store.reset_collection()
+    assert built == [768, 512]  # the rebuild moves it to the configured width, with the settings unchanged
+    assert store._embedding_size == 512
 
     await store._build_dense_embeddings(config)
-    assert built == [768]  # ordinary paths follow the width the index has
-    store._adopt_configured_width = True
-    try:
-        await store._build_dense_embeddings(config)
-    finally:
-        store._adopt_configured_width = False
-    assert built == [768, 512]  # the rebuild leader moves it to the configured width
+    assert built == [768, 512, 768]  # and only the rebuild does
