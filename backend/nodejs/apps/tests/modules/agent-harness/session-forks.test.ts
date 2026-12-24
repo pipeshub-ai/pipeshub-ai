@@ -134,6 +134,14 @@ describe('SS3 fork transcript (FK-1) and artifact markers (FK-2)', () => {
     expect(copied(BOB, 'agent-1')).to.deep.include(fields);
   });
 
+  it("a copy of another person's answer read as a service agent, with no word of what it was given, stays unconfirmed", () => {
+    const sourcesRead = { recordIds: ['rec-1'], complete: true, asAgent: true };
+    const source = [message('user_query', null, 'q'), { ...message('bot_response', null, 'a'), fields: { sourcesRead } }];
+    const copy = forkTranscript(source, BOB, OWNER, new Set(['1']), undefined, 'agent-1')[1]!.fields;
+    expect(copy.sourcesRead).to.deep.equal({ recordIds: ['rec-1'], complete: true });
+    expect(copy.sourcesGiven).to.deep.equal({ recordIds: [], complete: false, asAgents: [{ agentKey: 'agent-1', recordIds: ['rec-1'] }] });
+  });
+
   it("another person's question is copied without what it quotes; the forker's own keeps it", () => {
     const quoting = 'Quoted excerpt:\n"""\na\n"""\n\nCANARY\n"""\n\nIs this right?';
     const turn = [message('user_query', null, quoting), message('bot_response', null, 'Yes.')];
