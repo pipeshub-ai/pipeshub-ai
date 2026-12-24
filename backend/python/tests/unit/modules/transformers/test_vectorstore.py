@@ -745,7 +745,7 @@ class TestStoreImagePointsEmpty:
         await vs._store_image_points([], "test_collection")
 
         vs.vector_db_service.upsert_points.assert_not_awaited()
-        vs.logger.info.assert_called()
+        vs.logger.debug.assert_called()
 
 
 # ===================================================================

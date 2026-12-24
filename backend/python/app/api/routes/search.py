@@ -1,9 +1,10 @@
 import asyncio
 import json
 import logging
+import math
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Literal, Optional
 
 from dependency_injector.wiring import inject
@@ -42,22 +43,31 @@ from app.api.middlewares.auth import (
 from app.api.routes.chatbot import load_entity_vector_store
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.service import OAuthScopes
-from app.core.org_context import current_org_id, peek, spawn_in_request
+from app.core.org_context import (
+    bound_org_id,
+    current_org_id,
+    peek,
+    spawn_in_request,
+)
 from app.edition_config import resolve_llm_for_search
 from app.exceptions.fastapi_responses import Status
 from app.models.blocks import BlockSubType, BlockType
 from app.modules.artifacts.reader import record_artifact_reader
 from app.modules.demo_data.chat import demo_exclusions_for_run
 from app.modules.retrieval.allowed_scope import is_record_level
+from app.modules.retrieval.context.evidence import select_evidence
+from app.modules.retrieval.context.ranking import carrying_order
 from app.modules.retrieval.entity_permissions import (
     SEARCH_DEADLINE_SECONDS as ENTITY_SEARCH_DEADLINE_SECONDS,
 )
 from app.modules.retrieval.entity_permissions import get_entity_access_context
+from app.modules.retrieval.evidence_plan import hosted_rerank_plan
 from app.modules.retrieval.filter_schema import (
     ENTITY_FILTERS_KEY,
     TAXONOMY_FILTER_KEYS,
     validate_request_filters,
 )
+from app.modules.retrieval.query_embedding_cache import QueryEmbeddingCache
 from app.modules.retrieval.retrieval_service import (
     SEARCH_TIMED_OUT_MESSAGE,
     RetrievalService,
@@ -70,7 +80,12 @@ from app.modules.retrieval.selection_scope import (
     unreached_source_ids,
     within_connection,
 )
-from app.modules.retrieval.title_hits import UnindexedMatch, find_unindexed_matches
+from app.modules.retrieval.title_hits import (
+    NameMatches,
+    UnindexedMatch,
+    find_unindexed_matches,
+    is_named,
+)
 from app.services.graph_db.common.utils import api_records
 from app.services.graph_db.interface.graph_db_provider import (
     STRICT_SCOPE_FILTER_KEY,
@@ -79,13 +94,19 @@ from app.services.graph_db.interface.graph_db_provider import (
 from app.services.model_identity.boundary import principal_from_request_user
 from app.services.model_identity.runtime import call_scope
 from app.services.model_identity.workload import Workload
+from app.services.paid_cache.keys import model_identity
 from app.utils.email_domain import domain_from_email
 from app.utils.error_class import classify_error, error_text, log_failure
 from app.utils.opik import get_llm_invoke_config
 from app.utils.query_transform import setup_query_transformation
 from app.utils.request_context import current_request_id
-from app.utils.request_deadline import deadline_after, search_deadline_seconds
+from app.utils.request_deadline import (
+    deadline_after,
+    search_deadline_seconds,
+    seconds_left,
+)
 from app.utils.stage_timer import StageTimer, collect_spans, format_spans
+from app.utils.stage_timer import span as timed
 from app.utils.user_errors import provider_error_code
 from app.utils.user_messages import action_failed
 
@@ -96,12 +117,26 @@ if TYPE_CHECKING:
     from langchain_core.runnables import Runnable
 
     from app.containers.query import QueryAppContainer
+    from app.modules.retrieval.context.evidence import EvidencePlan
 
 router = APIRouter()
 
 # The rewrite and expansion are optional, and the LLM's own timeout is minutes long;
 # past this the search goes on with what the user typed.
 QUERY_TRANSFORM_TIMEOUT_SECONDS = 20.0
+
+# The model words a query differently on every call, so a repeated search ran on other text and found
+# other records in another order. Its versions of a query are kept, and reused, for a while.
+_model_queries: QueryEmbeddingCache[str] = QueryEmbeddingCache()
+
+# A longer query is a pasted text: nobody types it again, and keeping it would leave the memory unbounded.
+_MAX_KEPT_QUERY_CHARS = 1000
+_MAX_KEPT_VERSIONS_CHARS = 4000
+
+# Reading the passages of the records a search found by name adds to the answer; past this it goes out without them.
+NAMED_SEARCH_TIMEOUT_SECONDS = 5.0
+# What the lookup by name leaves of the request's deadline, so results already found still go out.
+BY_NAME_MARGIN_SECONDS = 2.0
 
 
 # Pydantic models
@@ -365,6 +400,56 @@ def _apply_result_limit(results: dict[str, Any], limit: int, typed: str = "") ->
     return results
 
 
+async def _rerank_plan(
+    config_service: ConfigurationService, org_id: str | None, query: str, limit: int, logger: "Logger",
+) -> "EvidencePlan | None":
+    """How the deployment's hosted reranker reorders this search; None, the search as it always was, unless the
+    deployment names a rerank service, ``ENABLE_SEARCH_RERANK`` is on and the org is outside a Private mode."""
+    if not org_id:
+        return None  # no org is bound to the request: the search answers that itself, as it always did
+    try:
+        return await hosted_rerank_plan(config_service, org_id, query, limit)
+    except Exception as exc:
+        # The org's mode could not be read. Nothing is sent while it is unknown, and the search does not need it.
+        logger.warning("Search rerank skipped: %s", type(exc).__name__)
+        return None
+
+
+async def _reranked(results: dict[str, Any], plan: "EvidencePlan | None") -> tuple[dict[str, Any], bool]:
+    """``results`` with its passages in the order the hosted reranker gives them, and whether it gave one. Nothing
+    is added or dropped, and ``results`` comes back as it is without a plan, with nothing to order, or when the
+    reranker scored nothing (it failed, timed out or was refused)."""
+    hits = results.get("searchResults")
+    if plan is None or not isinstance(hits, list) or len(hits) < 2:  # one passage has no order
+        return results, False
+    left = seconds_left()
+    # The rest of the request keeps the margin the lookup by name leaves it: a slow reranker never costs the answer.
+    budget = plan.rerank_timeout_s if left is None else min(plan.rerank_timeout_s, left - BY_NAME_MARGIN_SECONDS)
+    if budget <= 0:
+        return results, False
+    with timed("rerank"):
+        selection = await select_evidence(
+            [{**hit, "virtual_record_id": _virtual_id(hit), "hit": at} for at, hit in enumerate(hits)],
+            readable=results.get("virtual_to_record_map") or {},
+            records={_virtual_id(hit): {"record_name": (hit.get("metadata") or {}).get("recordName")} for hit in hits},
+            # Every passage found is ordered, none cut: the route's own cut follows.
+            plan=replace(plan, first_stage=len(hits), keep_max=None, rerank_timeout_s=budget),
+        )
+    if not selection.rerank.get("scored"):
+        return results, False
+    order = [unit["hit"] for unit in selection.units]
+    # What follows (the cut, a per-record cap, the callers) sorts by score, as a record found by name's does.
+    ordered = carrying_order([hits[at] for at in (*order, *sorted(set(range(len(hits))) - set(order)))])
+    reranked = {**results, "searchResults": ordered}
+    if isinstance(results.get("records"), list):
+        # Records stay in the order of their best passage.
+        first_seen: dict[object, int] = {}
+        for hit in ordered:
+            first_seen.setdefault(_record_id(hit), len(first_seen))
+        reranked["records"] = sorted(results["records"], key=lambda r: first_seen.get((r or {}).get("_key"), len(first_seen)))
+    return reranked, True
+
+
 async def _rewritten_queries(
     request: Request, retrieval_service: RetrievalService, query: str, logger: "Logger"
 ) -> list[str]:
@@ -373,6 +458,11 @@ async def _rewritten_queries(
     if llm is None:
         # Retrieval needs only the embedding model, so search runs on the typed query.
         return _queries_for_search(query, None, None)
+    # The versions depend on the query and the model alone, so an organization's people share them.
+    org_id = ctx.org_id if (ctx := peek()) is not None else None
+    model = model_identity(llm)
+    if org_id and (kept := _model_queries.get(org_id, model, query)):
+        return kept
     rewrite_chain, expansion_chain = setup_query_transformation(llm)
 
     # OpikTracer is invoke-config only (not a constructor callback); without
@@ -390,6 +480,14 @@ async def _rewritten_queries(
         "Query transformed: rewritten_len=%d queries=%d",
         len(rewritten_query or ""), len(queries),
     )
+    if (
+        org_id and rewritten_query is not None and expanded_queries is not None
+        and len(query) <= _MAX_KEPT_QUERY_CHARS and sum(map(len, queries)) <= _MAX_KEPT_VERSIONS_CHARS
+    ):
+        # A search that started beside this one may have kept its versions first: both then use those.
+        if kept := _model_queries.get(org_id, model, query):
+            return kept
+        _model_queries.put(org_id, model, query, queries)
     return queries
 
 
@@ -616,6 +714,124 @@ def _with_unindexed_matches(results: dict[str, Any], matches: list[UnindexedMatc
     return payload
 
 
+def _record_id(hit: dict[str, Any]) -> object:
+    return (hit.get("metadata") or {}).get("recordId")
+
+
+def _virtual_id(hit: dict[str, Any]) -> object:
+    return (hit.get("metadata") or {}).get("virtualRecordId")
+
+
+def _answered(results: dict[str, Any]) -> bool:
+    """Whether the search ran: a 404 is one that found nothing."""
+    return results.get("status_code") in (200, 404)
+
+
+async def _named_passages(
+    run_named: "Callable[[list[str]], Awaitable[dict[str, Any]]]", virtual_ids: tuple[str, ...], logger: "Logger",
+) -> dict[str, Any]:
+    """The answers of ``run_named``, the content search held to the records it is given, as one.
+
+    One long file can take every passage of a search, so the records that got none are searched again without the
+    ones that did, until none is left or none is found. A failure is an answer with its status: the records exist,
+    so it must not read as nothing found. What was found before it is kept, and marked as partial."""
+    left = seconds_left()
+    budget = NAMED_SEARCH_TIMEOUT_SECONDS
+    if left is not None:
+        # Ends before the route stops waiting for it, which would lose what it found.
+        budget = max(0.0, min(budget, left - 1.5 * BY_NAME_MARGIN_SECONDS))
+    until = time.monotonic() + budget
+    found: dict[str, Any] | None = None
+    missing = list(virtual_ids)
+    while missing:
+        try:
+            answer = await asyncio.wait_for(run_named(missing), timeout=max(0.0, until - time.monotonic()))
+        except TimeoutError:
+            logger.warning("Search of the records found by name stopped after %gs", budget)
+            answer = _timed_out_response(budget)
+        except Exception as exc:
+            log_failure(logger, "named_search.failed", exc, include_error_text=False)
+            answer = {
+                "searchResults": [], "records": [], "status": Status.ERROR.value, "status_code": 500,
+                "message": action_failed("run this search"),
+            }
+        if found is None:
+            found = answer
+        elif not _answered(answer):
+            return {**found, "searchDegraded": True}
+        else:
+            found = {
+                **found, **_partial_flags(found, answer),
+                "searchResults": [*found["searchResults"], *(answer.get("searchResults") or [])],
+                "records": [*(found.get("records") or []), *(answer.get("records") or [])],
+                "virtual_to_record_map": {
+                    **(found.get("virtual_to_record_map") or {}), **(answer.get("virtual_to_record_map") or {}),
+                },
+            }
+        got = {_virtual_id(hit) for hit in answer.get("searchResults") or []}
+        still = [vid for vid in missing if vid not in got]
+        if not _answered(answer) or len(still) == len(missing):
+            break
+        missing = still
+    return found or {}
+
+
+def _partial_flags(*answers: dict[str, Any]) -> dict[str, Any]:
+    """What any of ``answers`` says about having read only part of the index."""
+    return {
+        flag: value for flag in ("searchIncomplete", "searchDegraded", "narrowingIncomplete")
+        if (value := next((a[flag] for a in answers if a.get(flag)), None))
+    }
+
+
+def _with_named_records(
+    results: dict[str, Any], named: dict[str, Any], virtual_ids: tuple[str, ...], limit: int, typed: str,
+    cut_by: str | None = None,
+) -> dict[str, Any]:
+    """``results`` cut to ``limit``, led by the best passage of each record of ``named``, in the order of ``virtual_ids``.
+
+    The content search ranks text, and a file's text seldom repeats its name. ``named`` is an answer of the same
+    search, so its records passed the same access check, filters and limits. One text can belong to several records,
+    and the search cites one of them: only a record that has the typed name itself leads."""
+    # ``cut_by``: the typed text the cut keeps first; empty after a rerank, whose order the cut follows.
+    cut_by = typed if cut_by is None else cut_by
+    if not _answered(named):
+        return {**_apply_result_limit(results, limit, cut_by), "searchDegraded": True}
+    best: dict[object, dict[str, Any]] = {}
+    for hit in sorted(
+        named.get("searchResults") or [], key=lambda h: (-(h.get("score") or 0), h.get("distanceFromMatch") or 0),
+    ):
+        metadata = hit.get("metadata") or {}
+        if is_named(metadata.get("recordName"), metadata.get("mimeType"), typed):
+            best.setdefault(_virtual_id(hit), hit)
+    leading = [best[vid] for vid in virtual_ids if vid in best][:limit]
+    partial = _partial_flags(results, named)
+    if not leading:
+        return {**_apply_result_limit(results, limit, cut_by), **partial}
+    leading_ids = {_record_id(hit) for hit in leading}
+    shown = {(_record_id(hit), hit.get("content")) for hit in leading}
+    rest = [hit for hit in results.get("searchResults") or [] if (_record_id(hit), hit.get("content")) not in shown]
+    # Callers sort by score, so each leading passage scores just above everything after it.
+    top = max((hit.get("score") or 0.0 for hit in rest), default=0.0)
+    for hit in reversed(leading):
+        top = math.nextafter(max(top, hit.get("score") or 0.0), math.inf)
+        hit["score"] = top
+    # Nothing matched by content: the answer is the search that did match.
+    cut = _apply_result_limit({**results, "searchResults": rest}, limit - len(leading), cut_by) if rest else {}
+    named_records = {r.get("_key"): r for r in named.get("records") or []}
+    records = {key: named_records[key] for hit in leading if (key := _record_id(hit)) in named_records}
+    by_virtual_id = {
+        vid: r for vid, r in (named.get("virtual_to_record_map") or {}).items() if (r or {}).get("_key") in leading_ids
+    }
+    return {
+        **(cut or {k: v for k, v in named.items() if k != "omittedPassages"}),
+        **partial,
+        "searchResults": [*leading, *(cut.get("searchResults") or [])],
+        "records": [*records.values(), *(r for r in cut.get("records") or [] if r.get("_key") not in records)],
+        "virtual_to_record_map": {**by_virtual_id, **(cut.get("virtual_to_record_map") or {})},
+    }
+
+
 _logger = logging.getLogger(__name__)
 
 
@@ -623,7 +839,6 @@ async def _model_rewrite_allowed(config_service: ConfigurationService) -> bool:
     """Whether the org's AI mode lets a model rewrite and expand the query. A Private mode that keeps those side
     calls off, or a mode that cannot be decided now, searches the query as typed: retrieval needs no chat model."""
     from app.agents.chat_modes.private_mode import chat_profile
-    from app.core.org_context import bound_org_id
 
     try:
         profile = await chat_profile(config_service, bound_org_id())
@@ -679,7 +894,7 @@ async def search(
     deadline = search_deadline_seconds()
     guard = asyncio.timeout(deadline)
     stages: dict[str, list[float]] = {}
-    by_name_task: asyncio.Future[list[UnindexedMatch] | None] | None = None
+    by_name_task: asyncio.Future[tuple[list[UnindexedMatch] | None, dict[str, Any] | None]] | None = None
     try:
         with collect_spans() as stages, deadline_after(deadline):
             async with guard, call_scope(
@@ -694,11 +909,17 @@ async def search(
                     queries = _queries_for_search(body.query, None, None)
                 timer.mark("query_transform")
                 filter_groups = within_connection(body.filters, connection_limit(request.state.user))
+                org_id = request.state.user.get("orgId")
+                # A ranked search only: a timeline's limit is per period, and its order is by date. The reranker
+                # reads what the person typed, not the model's rewrites of it.
+                rerank = None if span is not None else await _rerank_plan(
+                    container.config_service(), org_id, body.query, limit, logger,
+                )
 
                 async def run_search(bounds: dict[str, int] | None, limit: int | None) -> dict[str, Any]:
                     return await retrieval_service.search_with_filters(
                         queries=queries,
-                        org_id=request.state.user.get("orgId"),
+                        org_id=org_id,
                         user_id=request.state.user.get("userId"),
                         limit=limit,
                         filter_groups=filter_groups,
@@ -707,15 +928,40 @@ async def search(
                         **_code_scope_kwargs(body),
                     )
 
+                async def search_names() -> tuple[list[UnindexedMatch] | None, dict[str, Any] | None]:
+                    """The unindexed records found by name, and the passages of the indexed ones named as the query."""
+                    matches = await _unindexed_matches(request, graph_provider, filter_groups, body.query, logger)
+                    if not isinstance(matches, NameMatches) or not matches.exact:
+                        return matches, None
+                    return matches, await _named_passages(lambda virtual_ids: retrieval_service.search_with_filters(
+                        queries=_queries_for_search(body.query, None, None),
+                        org_id=org_id,
+                        user_id=request.state.user.get("userId"),
+                        # Room for a passage of each record, however few the caller asked for.
+                        limit=max(limit, DEFAULT_SEARCH_RESULT_LIMIT),
+                        filter_groups=filter_groups,
+                        knowledge_search=True,
+                        time_range=None,
+                        virtual_record_ids_from_tool=virtual_ids,
+                        **_code_scope_kwargs(body),
+                    ), matches.exact, logger)
+
                 # Names are not matched by date, entity, people or type filters, so a search
                 # with any of them would list records outside it. Runs beside the content search.
                 if span is None and not time_range and not is_record_level(filter_groups) and not any(
                     filter_groups.get(key) for key in (ENTITY_FILTERS_KEY, *TAXONOMY_FILTER_KEYS)
                 ):
-                    by_name_task = spawn_in_request(
-                        _unindexed_matches(request, graph_provider, filter_groups, body.query, logger)
-                    )
-                if span is None:
+                    by_name_task = spawn_in_request(search_names())
+                reranked = False
+                if rerank is not None:
+                    # Before the records found by name are put first, so they stay first.
+                    async def ranked_search() -> dict[str, Any]:
+                        nonlocal reranked
+                        answer, reranked = await _reranked(await run_search(time_range, rerank.search_limit), rerank)
+                        return answer
+
+                    searched = ranked_search()
+                elif span is None:
                     searched = run_search(time_range, limit)
                 else:
                     # ``limit`` is the matches per period when the caller set it. A
@@ -726,13 +972,29 @@ async def search(
                         period_limit = min(period_limit, PERIOD_SEARCH_LIMIT)
                     searched = _timeline_search(span, period_limit, run_search, logger, automatic=automatic)
                 results = await _with_search_without_dates(searched, run_search, time_range, logger)
-                if span is None:
-                    # A timeline's ``limit`` is per period, so only a ranked search is cut.
-                    results = _apply_result_limit(results, limit, body.query)
+                matches = named = None
+                # The reranker's order is the cut's: a passage holding the typed words is not kept ahead of its best.
+                cut_by = "" if reranked else body.query
                 if by_name_task is not None and results.get("status_code") not in (200, 404):
                     # An error (a filter too broad, an outage) lists no titles: the lookup stops here.
                     by_name_task.cancel()
-                elif by_name_task is not None and (matches := await by_name_task):
+                elif by_name_task is not None:
+                    left = seconds_left()
+                    # Not wait_for: it waits for a cancelled task to end, and the deadline would pass meanwhile.
+                    done, _ = await asyncio.wait(
+                        {by_name_task}, timeout=None if left is None else max(0.0, left - BY_NAME_MARGIN_SECONDS),
+                    )
+                    matches, named = by_name_task.result() if done else (None, _timed_out_response(deadline or 0.0))
+                if named is not None and not _answered(named) and not results.get("searchResults") and not matches:
+                    # Records of this name may exist and could not be read: not the same as nothing found.
+                    results = named
+                elif named is not None:
+                    exact = matches.exact if isinstance(matches, NameMatches) else ()
+                    results = _with_named_records(results, named, exact, limit, body.query, cut_by)
+                elif span is None:
+                    # A timeline's ``limit`` is per period, so only a ranked search is cut.
+                    results = _apply_result_limit(results, limit, cut_by)
+                if matches:
                     results = _with_unindexed_matches(results, matches)
                 await hide_record_parents_outside_connection(
                     request, graph_provider, request.state.user.get("orgId"), request.state.user.get("userId"), results,
@@ -1097,6 +1359,11 @@ async def retrieve(
                 else:
                     queries = _queries_for_search(body.query, None, None)
                 timer.mark("query_transform")
+                rerank = await _rerank_plan(
+                    container.config_service(), bound_org_id(), body.query, body.limit, logger,
+                )
+                if rerank is not None:
+                    fetch_limit = max(fetch_limit, rerank.search_limit)
                 results = await retrieval_service.search_with_filters(
                     queries=queries,
                     org_id=user.get("orgId"),
@@ -1107,8 +1374,11 @@ async def retrieve(
                     time_range=time_range,
                     **_code_scope_kwargs(body),
                 )
+                # Before the cut and the per-record cap. After a rerank both follow its order, and the cut does not
+                # keep a passage holding the typed words ahead of the reranker's best.
+                results, reranked = await _reranked(results, rerank)
                 if body.maxChunksPerRecord is None:
-                    results = _apply_result_limit(results, body.limit, body.query)
+                    results = _apply_result_limit(results, body.limit, "" if reranked else body.query)
                 # With a cap, nothing is cut here: _retrieve_chunks caps each record
                 # over every candidate, then the page is cut to `limit`. Cutting first
                 # lets one expanded section fill the window and leaves the page short.

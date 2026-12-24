@@ -241,7 +241,7 @@ def _downscale_base64_image(
         img.save(buf, format=pil_fmt, **save_kwargs)
         new_b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
 
-        logger.info("Resized image from %dx%d to %dx%d for LLM", w, h, new_w, new_h)
+        logger.debug("Resized image from %dx%d to %dx%d for LLM", w, h, new_w, new_h)
         return f"data:{mime};base64,{new_b64}"
     except Exception as exc:
         logger.warning("Failed to downscale base64 image: %s", error_text(exc))
@@ -547,7 +547,7 @@ class DocumentExtraction(Transformer):
                 shard_key=record.id,
             )
         except LLMNotConfiguredError as e:
-            self.logger.info("Extraction skipped for record %s: %s", record.id, error_text(e))
+            self.logger.debug("Extraction skipped for record %s: %s", record.id, error_text(e))
             record.semantic_metadata = None
             ctx.extraction_skip_reason = str(e)
             return
@@ -582,7 +582,7 @@ class DocumentExtraction(Transformer):
                     }
                     increment = count_tokens(candidate["text"])
                     if total_tokens + increment > MAX_TOKENS:
-                        self.logger.info("Content exceeds %d tokens (%d). Truncating to head.", MAX_TOKENS, total_tokens + increment)
+                        self.logger.debug("Content exceeds %d tokens (%d). Truncating to head.", MAX_TOKENS, total_tokens + increment)
                         break
                     content.append(candidate)
                     total_tokens += increment
@@ -590,7 +590,7 @@ class DocumentExtraction(Transformer):
                 # Respect provider limits on images per request
                 if image_count >= MAX_IMAGES:
                     if not image_cap_logged:
-                        self.logger.info("Reached image cap of %d. Skipping additional images.", MAX_IMAGES)
+                        self.logger.debug("Reached image cap of %d. Skipping additional images.", MAX_IMAGES)
                         image_cap_logged = True
                     continue
                 if is_multimodal_llm:
@@ -650,7 +650,7 @@ class DocumentExtraction(Transformer):
                     }
                     increment = count_tokens(candidate["text"])
                     if total_tokens + increment > MAX_TOKENS:
-                        self.logger.info("Content exceeds %d tokens (%d). Truncating to head.", MAX_TOKENS, total_tokens + increment)
+                        self.logger.debug("Content exceeds %d tokens (%d). Truncating to head.", MAX_TOKENS, total_tokens + increment)
                         break
                     content.append(candidate)
                     total_tokens += increment
@@ -664,7 +664,7 @@ class DocumentExtraction(Transformer):
                     }
                     increment = count_tokens(code_text)
                     if total_tokens + increment > MAX_TOKENS:
-                        self.logger.info("Content exceeds %d tokens (%d). Truncating to head.", MAX_TOKENS, total_tokens + increment)
+                        self.logger.debug("Content exceeds %d tokens (%d). Truncating to head.", MAX_TOKENS, total_tokens + increment)
                         break
                     content.append(candidate)
                     total_tokens += increment
@@ -805,7 +805,7 @@ class DocumentExtraction(Transformer):
             allow_remote_image_uri=allow_remote_image_uri,
         )
         if len(content) == 0:
-            self.logger.info("No content to process in document extraction")
+            self.logger.debug("No content to process in document extraction")
             return None
         instructions = self.render_prompt(departments)
         document = [
@@ -920,7 +920,7 @@ class DocumentExtraction(Transformer):
                 self.logger.error("Fallback summary returned empty response")
                 return None
 
-            self.logger.info("Fallback summary obtained successfully")
+            self.logger.debug("Fallback summary obtained successfully")
             # Only the summary is known. None lists and no category tell the graph
             # writer to keep the record's existing edges instead of clearing them.
             return SemanticMetadata(summary=summary_text, categories=[])
@@ -944,7 +944,7 @@ class DocumentExtraction(Transformer):
     ) -> SemanticMetadata | None:
         if not file_types.classifies(record_name):
             return None  # indexed for search only (a .log/.cfg): no model call, on any path
-        self.logger.info("Processing blocks for semantic metadata extraction")
+        self.logger.debug("Processing blocks for semantic metadata extraction")
         code = await self._classify_code(blocks, block_groups, record_type)
         if code is not _NOT_CODE:
             return code
@@ -968,14 +968,14 @@ class DocumentExtraction(Transformer):
             return _NOT_CODE
         summary_block = find_code_summary_block(blocks)
         if summary_block is None:
-            self.logger.info("Record flagged as code has no summary block; using document extraction")
+            self.logger.debug("Record flagged as code has no summary block; using document extraction")
             return _NOT_CODE
         summary_data = summary_block.data if isinstance(summary_block.data, dict) else {}
         skip_reason = code_classification_skip_reason(
             summary_data.get("file_path"), BlocksContainer(blocks=blocks, block_groups=block_groups or [])
         )
         if skip_reason:
-            self.logger.info("Skipping LLM classification of code file: %s", skip_reason)
+            self.logger.debug("Skipping LLM classification of code file: %s", skip_reason)
             return None
         return await self.process_code_document(blocks, summary_block, block_groups)
 
@@ -1014,7 +1014,7 @@ class DocumentExtraction(Transformer):
             self._prepare_code_content, blocks, summary_block, context_length, block_groups
         )
         if not content:
-            self.logger.info("No content to process in code extraction")
+            self.logger.debug("No content to process in code extraction")
             return None
         messages = [HumanMessage(content=[
             {"type": "text", "text": filled_prompt},
@@ -1134,7 +1134,7 @@ class DocumentExtraction(Transformer):
             header_added = add("## Symbols")
             for section in symbol_sections if header_added else ():
                 if not add(section):
-                    self.logger.info(
+                    self.logger.debug(
                         "Code content exceeds %d tokens. Truncating symbol list.",
                         MAX_TOKENS,
                     )
