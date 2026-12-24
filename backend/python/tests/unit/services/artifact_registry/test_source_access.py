@@ -242,6 +242,90 @@ async def test_record_details_the_check_of_every_record_route(world: World) -> N
     assert details is not None and SERVED_VERSION not in details
 
 
+async def _details(world: World, artifact_id: str, user_id: str = "maker", org_id: str = ORG) -> dict:
+    """The record details route's answer."""
+    from app.connectors.api import router
+
+    request = MagicMock()
+    user = {"userId": user_id, "orgId": org_id}
+    request.state.user.get = lambda key, default=None: user.get(key, default)
+    with (
+        patch.object(router, "refuse_hidden_demo_record", AsyncMock()),
+        patch.object(router, "refuse_outside_connection", AsyncMock()),
+        patch.object(router, "hide_record_parents_from_reader", AsyncMock()),
+        patch.object(router, "hide_record_parents_outside_connection", AsyncMock()),
+        patch.object(router, "hide_source_paths"),
+        patch.object(router, "stage_summaries", AsyncMock(return_value=[
+            SimpleNamespace(model_dump=lambda **_: {"stage": "of the newest version"}),
+        ])),
+        patch.object(router, "_publication_raw_read", AsyncMock(side_effect=HTTPException(404, "Record not found"))),
+    ):
+        return await router.get_record_by_id(artifact_id, request, graph_provider=world.graph, x_record_content_open=None)
+
+
+# What the stored record says of its newest version's content, a field no list names yet among them.
+OF_THE_NEWEST = {
+    "virtualRecordId": "vr-2", "contentRev": "0123456789abcdef", "md5Checksum": "md5-2", "summaryDocumentId": "sum-2",
+    "externalRevisionId": "rev-2", "indexingStatus": "COMPLETED", "extractionStatus": "COMPLETED", "reason": "of v2",
+    "isLatestVersion": True, "lastIndexTimestamp": 2, "aFieldAddedLater": "of v2",
+}
+
+
+async def _two_versions(world: World) -> str:
+    """Version 1 made from `other`, version 2 from `src`: who can't open `src` may open version 1 only."""
+    report = await world.make(["other"])
+    assert await world.make(["src"], content=b"longer v2") == report
+    world.graph.nodes[RECORDS][report] |= OF_THE_NEWEST | {"mimeType": "text/x-of-v2"}
+    await world.give(report)
+    return report
+
+
+@pytest.mark.parametrize("user_id", ["maker", "reader"])
+async def test_record_details_tell_of_an_older_version_only_what_is_its_own(world: World, user_id: str) -> None:
+    report = await _two_versions(world)
+    world.lose(user_id=user_id)
+    stored = world.graph.nodes[RECORDS][report]
+    answer = await _details(world, report, user_id)
+    record = answer["record"]
+    assert (record["version"], record["sizeInBytes"], record["mimeType"]) == (1, len(b"v1"), "text/markdown")
+    assert (record["recordName"], record["externalRecordId"]) == ("report.md", stored["externalRecordId"])
+    assert (record["indexingStatus"], record["extractionStatus"]) == ("NOT_STARTED", "NOT_STARTED")
+    assert not (OF_THE_NEWEST.keys() - {"indexingStatus", "extractionStatus"}) & record.keys()
+    assert record["updatedAtTimestamp"] == record["sourceLastModifiedTimestamp"] == stored["createdAtTimestamp"]
+    assert answer["stageStates"] == []
+
+
+@pytest.mark.parametrize("user_id", ["maker", "reader"])
+async def test_record_details_tell_who_may_open_the_newest_version_all_of_it(world: World, user_id: str) -> None:
+    answer = await _details(world, await _two_versions(world), user_id)
+    assert answer["record"].items() >= (OF_THE_NEWEST | {"version": 2, "mimeType": "text/x-of-v2"}).items()
+    assert answer["stageStates"] == [{"stage": "of the newest version"}]
+
+
+async def test_record_details_leave_a_type_that_was_not_recorded_empty(world: World) -> None:
+    report = await _two_versions(world)
+    world.lose()
+    world.graph.nodes[ARTIFACTS][report]["versions"] = None
+    record = (await _details(world, report))["record"]
+    assert (record["version"], record["sizeInBytes"], record["mimeType"]) == (1, None, None)
+
+
+async def test_record_details_are_not_found_for_a_person_of_another_org(world: World) -> None:
+    report = await _two_versions(world)
+    world.graph.add_user("outsider")
+    world.graph.access.user("outsider", "org-2")
+    with pytest.raises(HTTPException) as refused:
+        await _details(world, report, "outsider", "org-2")
+    assert refused.value.status_code == 404
+
+
+async def test_no_version_of_a_file_made_in_a_chat_gets_a_virtual_record(world: World) -> None:
+    """A virtual record names no version, so a file read by one could not be held to the version a person may open."""
+    report = await world.make(["other"])
+    assert await world.make(["src"], content=b"v2") == report
+    assert not world.graph.nodes[RECORDS][report].get("virtualRecordId")
+
+
 # ---- the registry, which the model's tools and staged inputs read through ----
 
 
