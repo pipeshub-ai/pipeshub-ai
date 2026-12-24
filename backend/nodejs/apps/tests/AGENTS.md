@@ -9,7 +9,7 @@ Repo-wide rules are in the root [AGENTS.md](../../../../AGENTS.md). Setup, the n
 ```mermaid
 flowchart LR
   Rc[".mocharc.yaml<br/>require: global mocks and hooks<br/>spec: tests/**/*.test.ts"] --> Unit["npm test<br/>c8 + mocha, 4 parallel workers"]
-  Unit --> UT["unit-test.yml<br/>nodejs-unit-tests (Node 22, 24): test:coverage-gate<br/>redis-cluster job: whole suite, serial"]
+  Unit --> UT["unit-test.yml<br/>nodejs-unit-tests (Node 22, 24): test:coverage-gate<br/>redis-cluster-node-tests: whole suite, serial, in two halves"]
   Itest["*.itest.ts<br/>real MongoDB, PostgreSQL, MinIO, Azurite"] -->|"mocha --no-config, npm run test:pg*"| WF["storage-backends.yml, pg-stores.yml,<br/>pg-runtime.yml, node-pg-runtime.yml,<br/>docstore-migrate.yml"]
   WF --> Skip["scripts/assert_no_skips.py<br/>a skip fails each of these jobs"]
 ```
@@ -104,7 +104,7 @@ From `backend/nodejs/apps`:
 npm test                                   # whole unit suite, 4 workers
 npm run test:ci                            # npm test, test:itest (MONGO_IT_URI, REDIS_IT_URL), then the coverage gate
 npx cross-env TS_NODE_PROJECT=tsconfig.test.json mocha --grep 'describe or it text'
-npx cross-env TS_NODE_PROJECT=tsconfig.test.json mocha --no-parallel   # serial, as the redis-cluster job runs it
+npx cross-env TS_NODE_PROJECT=tsconfig.test.json mocha --no-parallel   # serial, as redis-cluster-node-tests runs it (in two halves)
 ```
 
 One file only (the `require` list from `.mocharc.yaml`, without its `spec`):

@@ -1006,6 +1006,41 @@ jobs:
       - name: No skipped Redis Cluster tests
         run: python3 scripts/assert_no_skips.py "$RUNNER_TEMP/redis-cluster-junit.xml" --min-tests 1
 
+      - name: Dump Redis Cluster logs
+        if: always()
+        working-directory: deployment/docker-compose
+        run: docker compose -f integration/docker-compose.integration.redis-cluster.yml logs --no-color
+
+      - name: Tear down Redis Cluster
+        if: always()
+        working-directory: deployment/docker-compose
+        run: docker compose -f integration/docker-compose.integration.redis-cluster.yml down -v
+
+  # The whole Node suite against the cluster, beside the job above rather than after it. Serial on purpose: only a serial
+  # run shows a hook one file leaks into the others (tests/root-hooks.guard.test.ts). Two halves, tests/modules and
+  # everything else; the test files directly under tests/, that guard among them, run in both.
+  redis-cluster-node-tests:
+    name: redis-cluster-node-tests (${{ matrix.half }})
+    needs: changes
+    if: needs.changes.outputs.redis_cluster == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        half: [modules, rest]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Start Redis Cluster
+        working-directory: deployment/docker-compose
+        run: |
+          ../../.github/scripts/docker_pull_retry.sh --compose integration/docker-compose.integration.redis-cluster.yml
+          docker compose -f integration/docker-compose.integration.redis-cluster.yml up -d --wait
+
       - name: Set up Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -1031,13 +1066,18 @@ jobs:
       - name: Run Node test suite against the cluster
         working-directory: backend/nodejs/apps
         env:
+          HALF: ${{ matrix.half }}
           REDIS_MODE: cluster
           REDIS_CLUSTER_ENDPOINTS: 127.0.0.1:17000,127.0.0.1:17001,127.0.0.1:17002
           TS_NODE_PROJECT: tsconfig.test.json
           # One process loads every spec (the parallel jobs split them over workers), and its peak is close to
           # V8's default heap on the runner: the run died at "heap out of memory" near 3.9 GB. The runner has 16 GB.
           NODE_OPTIONS: --max-old-space-size=8192
-        run: npx mocha --no-parallel
+          IGNORE: ${{ matrix.half == 'modules' && 'tests/!(modules)/**' || 'tests/modules/**' }}
+        run: |
+          ignore=(--ignore "$IGNORE")
+          if [ "$HALF" = modules ]; then ignore+=(--ignore 'ee/tests/**'); fi
+          npx mocha --no-parallel "${ignore[@]}"
 
       - name: Dump Redis Cluster logs
         if: always()
