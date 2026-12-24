@@ -238,6 +238,8 @@ The backup vault must be in the cluster's region. [Configure it](https://learn.m
 
 Snapshots are crash-consistent and each disk is taken on its own. For a consistent set, stop writes first. Uploaded files are in your S3 bucket, not in these backups; protect them there. A restore without the matching `secret-key` cannot read the key-value store. Test a restore before you rely on it.
 
+Before you start PipesHub on an **empty or replaced database**, set `enabled: false` under `httpRoute` again and run the install command. A new database has no administrator, so with the route on, the first visitor could become it. Sign in and check the accounts, as after a first install, before you turn the route back on.
+
 ## 11. Remove everything
 
 The storage classes keep disks and file shares when claims are deleted. Delete the Gateway first: that releases the load balancer. The disks and shares live in the cluster's node resource group (`MC_...`) and go with the cluster. **This destroys the data, and every restore point of the file share**, because Azure keeps those in the share's own storage account. If you need its files, copy them elsewhere first. Disk restore points and the Key Vault copy of the secrets are separate and stay.

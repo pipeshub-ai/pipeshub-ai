@@ -269,6 +269,8 @@ gcloud filestore backups create "pipeshub-files-$(date +%Y%m%d)" --region="$REGI
 
 Snapshots are crash-consistent and each disk is taken on its own. For a consistent set, stop writes first. Uploaded files are in your S3 bucket, not in these backups; protect them there. A restore without the matching `secret-key` cannot read the key-value store. Test a restore before you rely on it.
 
+Before you start PipesHub on an **empty or replaced database**, set `enabled: false` under `httpRoute` again and run the install command. A new database has no administrator, so with the route on, the first visitor could become it. Sign in and check the accounts, as after a first install, before you turn the route back on.
+
 ## 12. Remove everything
 
 The storage classes keep disks and file shares when claims are deleted, so they are removed by hand, and they cost money until then. Delete the Gateway first: that releases the load balancer.

@@ -1986,8 +1986,8 @@ it lists no ports, or a TCP port entry (an omitted protocol is TCP) with no port
 other than the app's other ports (a named port matches the selected pod's port of that name: `backend` is 3001, and a name
 the chart does not declare may be a sidecar's); a UDP or SCTP entry does not reach the app's TCP port.
 It admits the range when it has no `from`, or a peer with only empty selectors, or an ipBlock that overlaps a trusted CIDR
-(its `except` is not read) or cannot be read. networkPolicy.ingressControllers peers, which the app policy admits on 3001,
-are read the same way. Empty when there is none.
+(its `except` is not read) or cannot be read. networkPolicy.ingressControllers peers and, with the route on, httpRoute.proxies
+peers, which the app policy admits on 3001, are read the same way. Empty when there is none.
 */}}
 {{- define "pipeshub-ai.openAppIngressRule" -}}
 {{- $trusted := list -}}
@@ -2052,15 +2052,21 @@ are read the same way. Empty when there is none.
 {{- end -}}
 {{- end -}}
 {{- end -}}
-{{- /* networkPolicy.ingressControllers render as peers on 3001 and 8088: read them as sources the same way. */ -}}
-{{- range $i, $peer := (.Values.networkPolicy.ingressControllers | default list) -}}
+{{- /* networkPolicy.ingressControllers, and httpRoute.proxies while the route is on, render as peers on 3001 and 8088: read
+them as sources the same way. */ -}}
+{{- $peerLists := list (dict "name" "networkPolicy.ingressControllers" "peers" .Values.networkPolicy.ingressControllers) -}}
+{{- if (.Values.httpRoute).enabled -}}
+{{- $peerLists = append $peerLists (dict "name" "httpRoute.proxies" "peers" .Values.httpRoute.proxies) -}}
+{{- end -}}
+{{- range $list := $peerLists -}}
+{{- range $i, $peer := ($list.peers | default list) -}}
 {{- if not $found -}}
 {{- if not (kindIs "map" $peer) -}}
-{{- $found = printf "networkPolicy.ingressControllers[%d]" $i -}}
+{{- $found = printf "%s[%d]" $list.name $i -}}
 {{- else if $peer.ipBlock -}}
 {{- $block := include "pipeshub-ai.cidrBits" (toString (dig "cidr" "" $peer.ipBlock)) -}}
 {{- if not $block -}}
-{{- $found = printf "networkPolicy.ingressControllers[%d]" $i -}}
+{{- $found = printf "%s[%d]" $list.name $i -}}
 {{- else -}}
 {{- $b := splitList "/" $block -}}
 {{- range $trusted -}}
@@ -2068,13 +2074,14 @@ are read the same way. Empty when there is none.
 {{- if eq (len (first $t)) (len (first $b)) -}}
 {{- $m := min (atoi (last $t)) (atoi (last $b)) -}}
 {{- if eq (substr 0 (int $m) (first $t)) (substr 0 (int $m) (first $b)) -}}
-{{- $found = printf "networkPolicy.ingressControllers[%d]" $i -}}
+{{- $found = printf "%s[%d]" $list.name $i -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
 {{- else if eq (include "pipeshub-ai.peerSelectsAll" $peer) "true" -}}
-{{- $found = printf "networkPolicy.ingressControllers[%d]" $i -}}
+{{- $found = printf "%s[%d]" $list.name $i -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -3065,7 +3072,8 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: /root/.cache/ms-playwright
 
             {{- $trustProxy := .Values.trustProxy | default (ternary "1" "" .Values.ingress.enabled) }}
-            {{- if and (not $trustProxy) (.Values.httpRoute).enabled }}
+            {{- /* An explicit 0 or false trusts no proxy: only an unset value falls back to the route's. */}}
+            {{- if and (.Values.httpRoute).enabled (not $trustProxy) (or (kindIs "invalid" .Values.trustProxy) (eq (toString .Values.trustProxy) "")) }}
             {{- $trustProxy = .Values.httpRoute.trustProxy }}
             {{- end }}
             {{- if $trustProxy }}

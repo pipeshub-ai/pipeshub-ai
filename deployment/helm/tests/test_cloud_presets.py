@@ -70,8 +70,9 @@ def app_ingress(rendered: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for policy in of(rendered, "NetworkPolicy"):
         if policy["spec"]["podSelector"].get("matchLabels", {}).get("app.kubernetes.io/component") == "main":
             for rule in policy["spec"].get("ingress") or []:
-                if any(p.get("port") == 3001 for p in rule.get("ports", [])):
-                    found += rule.get("from", [])
+                # A rule without ports covers every port, and one without `from` admits every source.
+                if not rule.get("ports") or any(p.get("port", 3001) == 3001 for p in rule["ports"]):
+                    found += rule.get("from") or [{"any": "source"}]
     return found
 
 
@@ -269,10 +270,19 @@ class Presets(ChartBuilt):
                 self.assertEqual(of(private, "HTTPRoute") + of(private, "Ingress"), [])
                 self.assertNotIn("TRUST_PROXY", app_env(private))
                 self.assertTrue(of(private, "NetworkPolicy"))
-                self.assertEqual(app_ingress(private), [])
+                own = one(private, "NetworkPolicy")["spec"]["podSelector"]["matchLabels"]
+                self.assertEqual(app_ingress(private), [{"podSelector": {"matchLabels": own}}],
+                                 "only the app's own replicas")
+                for rule in ("{}", '{"ports":[{"port":3001}]}'):
+                    opened = docs("-f", str(CHART / f"values-{cloud}.yaml"), *OPERATOR, *HARDENED,
+                                  "--set-json", f"networkPolicy.ingress=[{rule}]")
+                    self.assertIn({"any": "source"}, app_ingress(opened))
 
     def test_the_operators_own_proxy_count_wins(self) -> None:
         self.assertEqual(app_env(preset("gke", "--set-string", "trustProxy=3"))["TRUST_PROXY"], "3")
+        for none in ("0", "false"):  # numbers and booleans, as a values file gives them: trust no proxy
+            with self.subTest(none=none):
+                self.assertNotIn("TRUST_PROXY", app_env(preset("gke", "--set", f"trustProxy={none}")))
 
 
 class Guides(ChartBuilt):
