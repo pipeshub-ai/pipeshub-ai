@@ -47,6 +47,7 @@ const row = (over: Record<string, unknown> = {}): Row => ({
   requestedBy: DANA,
   citations: [],
   sourcesRead: { recordIds: ['r-1', 'r-2'], complete: true },
+  sourcesGiven: undefined,
   parts: [
     { type: 'text', content: 'Carol earns 185k.', keptAnswer: true },
     { type: 'user_input', content: 'And Bob?', messageSeq: 1 } as never,
