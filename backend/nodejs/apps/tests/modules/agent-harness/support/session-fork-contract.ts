@@ -32,6 +32,8 @@ import { InMemoryRecordReadAccess } from '../../../../src/modules/agent-harness/
 import { EnvelopeCipher } from '../../../../src/modules/agent-harness/application/envelope-cipher';
 import { HarnessLogger } from '../../../../src/modules/agent-harness/application/harness-log';
 import { SessionForkService } from '../../../../src/modules/agent-harness/application/session-fork-service';
+import { OwnRunViews } from '../../../../src/modules/agent-harness/application/own-answers';
+import { SessionWorkspaceService } from '../../../../src/modules/agent-harness/application/session-workspace-service';
 import { SessionWorkspaceKeys } from '../../../../src/modules/agent-harness/application/session-workspace-keys';
 import { SharedArtifactService } from '../../../../src/modules/agent-harness/application/shared-artifacts';
 import { MemoryHolderFixture } from './memory-holders';
@@ -760,6 +762,29 @@ export function describeSessionForkContract<Tx>(
       expect(forked.counts.files).to.equal(1);
       const copied = (await workspaceFiles(world.backend, s.orgId, forked.sessionId))!;
       expect(copied.files.map((file) => file.path)).to.deep.equal(['mine.txt']);
+    });
+
+    it('a file written by a run whose answer the chat hides from its owner is not in the copy', async () => {
+      for (const shows of [false, true]) {
+        const s = await aliceAndBob(world);
+        // `seedWorkspace` writes it as this run's.
+        await seedWorkspace(world.backend, s.orgId, s.sessionId, [{ path: 'facts.txt', text: 'the facts' }]);
+        const runId = `run-${s.sessionId}`;
+        const views = new OwnRunViews(
+          { get: async (orgId: string, id: string) => (id === runId ? { orgId, runId, sessionId: s.sessionId, actorId: s.alice, status: 'completed' } : null) } as never,
+          () => async ({ userId }) => ({ shown: new Set(shows && userId === s.alice ? [runId] : []), absent: new Set() }),
+        );
+        const files = new SessionWorkspaceService({ findStreamAccess: async () => ({ audience: 'owner' }) } as never, world.backend.workspaceService, undefined, undefined, undefined, views);
+        const forked = await forkAs(world, s, s.alice, 'key-1', {
+          workspaces: {
+            service: world.backend.workspaceService,
+            objects: new WorkspaceObjectResealer(world.backend.keys, world.backend.objects),
+            shown: files.shownFiles.bind(files),
+          },
+        });
+        const copied = await workspaceFiles(world.backend, s.orgId, forked.sessionId);
+        expect(copied?.files.map((file) => file.path) ?? []).to.deep.equal(shows ? ['facts.txt'] : []);
+      }
     });
 
     it('FK-14: a workspace over the fork limit is refused (WORKSPACE_TOO_LARGE), nothing written', async () => {

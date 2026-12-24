@@ -34,10 +34,14 @@
  * views' `viewOthersRow`, given the row as this view leaves it (by default nothing
  * more); any steps it gives back are cut again.
  */
+import { mapWithConcurrency } from '../../../libs/utils/concurrency.util';
 import { appliedFiltersFor } from '../../../libs/utils/applied-filters';
 import { withheldCitation } from '../../agent-harness/projection/citation-access';
 import { sharedNotFound } from '../../agent-harness/projection/audiences';
-import { LIVE_RECORD_ID_PREFIX } from '../../agent-harness/projection/citation-source';
+import {
+  LIVE_RECORD_ID_PREFIX,
+  type CheckedSource,
+} from '../../agent-harness/projection/citation-source';
 import {
   madeWithin,
   parseSourcesRead,
@@ -318,6 +322,8 @@ export interface Readable {
   provenance: Map<string, Provenance>;
   /** Records whose provenance was already put to the query service. */
   provenanceAsked: Set<string>;
+  /** What the check of its label (`labelVerdicts`) said of an answer already asked about in this read, by its id. */
+  byLabel?: Map<string, HiddenMarker | null>;
   /** Put to the query service in this read and not answered yet: a check running beside it waits for that answer. */
   pending?: Map<string, Promise<Readable>>;
 }
@@ -1175,6 +1181,176 @@ const hiddenAnswer = (
   answerHidden: { ...marker },
 });
 
+/** For a reader, the sources each kept memory was learned from, or null for one they may not have; rejects on an outage. */
+export type HeldSources = (
+  reader: { orgId: string; userId: string; sessionId: string },
+  memoryIds: readonly string[],
+) => Promise<Map<string, CheckedSource[] | null>>;
+/** Whether a memory reached an ended run, by its journal; rejects on an outage. */
+export type MemoryReached = (orgId: string, runId: string) => Promise<boolean>;
+let heldSources: HeldSources | undefined;
+let memoryReached: MemoryReached | undefined;
+export const configureHeldSources = (
+  ask: HeldSources | undefined,
+  ofRun?: MemoryReached,
+): void => {
+  heldSources = ask;
+  memoryReached = ofRun;
+};
+
+/** Journals of older answers' runs read at once. */
+const RUN_JOURNAL_READS = 8;
+
+/**
+ * Of `rows`, another person's answers a memory may have reached, those the reader may not have: the memories an
+ * answer's stored label names must each be the reader's own, or learned in a chat they may open from sources they may
+ * open. Where the label can't name them, nothing can tell. The answer says so in the words it does for any source.
+ */
+const labelVerdicts = async <M extends ViewerMessage>(
+  appConfig: AppConfig,
+  viewer: Viewer,
+  rows: readonly M[],
+  opts: RedactOptions<M>,
+): Promise<Map<M, HiddenMarker>> => {
+  const { known } = opts;
+  const settled = known?.byLabel ?? new Map<string, HiddenMarker | null>();
+  if (known) known.byLabel = settled;
+  const out = new Map<M, HiddenMarker>();
+  // An answer with no place in a chat (a live one's) has no label to look up: its run alone tells.
+  const chats = new Map<string | undefined, M[]>();
+  const settle = (m: M, verdict: HiddenMarker | null): void => {
+    const id = idOfValue(m._id);
+    if (id !== undefined) settled.set(id, verdict);
+    if (verdict !== null) out.set(m, verdict);
+  };
+  for (const m of rows) {
+    const row = m as { runId?: unknown; sourcesGiven?: unknown };
+    const reached = reachedByMemory(m);
+    // One whose lists were kept says so itself; only a harness run is given a memory.
+    if (
+      !reached &&
+      ((row.sourcesGiven ?? null) !== null || (row.runId ?? null) === null)
+    )
+      continue;
+    const before = settled.get(idOfValue(m._id) ?? '');
+    if (before !== undefined) {
+      if (before !== null) out.set(m, before);
+      continue;
+    }
+    const chat =
+      idOfValue((m as { sessionId?: unknown }).sessionId) ?? opts.sessionId;
+    const place = seqOf(m) === undefined ? undefined : chat;
+    if (reached && place === undefined) settle(m, ANSWER_LOST);
+    else chats.set(place, [...(chats.get(place) ?? []), m]);
+  }
+  for (const [sessionId, answers] of chats) {
+    try {
+      const labelOf = (row: object): unknown =>
+        (row as { label?: unknown }).label ?? undefined;
+      const seqs = answers
+        .filter((m) => labelOf(m) === undefined)
+        .map((m) => seqOf(m) ?? 0);
+      const stored =
+        sessionId === undefined || seqs.length === 0
+          ? []
+          : await getConversationRepository().listMessages(sessionId, {
+              orgId: viewer.orgId,
+              withLabels: true,
+              afterSeq: Math.min(...seqs) - 1,
+              maxSeq: Math.max(...seqs),
+              messageTypes: ['bot_response', 'error'],
+            });
+      const labels = new Map(
+        [...stored.map((row) => row.dto), ...answers].flatMap((row) =>
+          labelOf(row) === undefined
+            ? []
+            : [[seqOf(row), parseTurnLabel(labelOf(row))] as const],
+        ),
+      );
+      const named = new Map<M, string[]>();
+      const older: M[] = [];
+      for (const m of answers) {
+        const label = labels.get(seqOf(m) ?? 0);
+        const memories = label?.memories ?? [];
+        if (label?.complete === true && memories.length > 0)
+          named.set(m, memories);
+        else if (listsSayMemory(m)) settle(m, ANSWER_LOST);
+        else older.push(m);
+      }
+      // Kept before a label or a list named memories, so the run's own journal tells.
+      const ofRun = memoryReached;
+      if (older.length > 0 && ofRun === undefined) throw new Error('not_asked');
+      const reachedRuns = await mapWithConcurrency(
+        older,
+        RUN_JOURNAL_READS,
+        async (m) => {
+          const { runId } = m as { runId?: string | null };
+          // Only a harness answer has a label, and one that names no run has nothing else to tell by.
+          return runId == null || ofRun?.(viewer.orgId, runId);
+        },
+      );
+      older.forEach((m, i) =>
+        settle(m, reachedRuns[i] === false ? null : ANSWER_LOST),
+      );
+      if (named.size === 0 || sessionId === undefined) continue;
+      if (heldSources === undefined || known?.askNoOne === true)
+        throw new Error('not_asked');
+      const held = await heldSources(
+        { orgId: viewer.orgId, userId: viewer.userId, sessionId },
+        [...new Set([...named.values()].flat())],
+      );
+      const learnedFrom = (m: M): Array<CheckedSource | null> =>
+        (named.get(m) ?? []).flatMap((id) => held.get(id) ?? [null]);
+      // No record check decides a live item for this view.
+      const recordOf = (source: CheckedSource | null): string | undefined =>
+        source === null || source.kind === 'live' ? undefined : source.recordId;
+      const ids = [...named.keys()].flatMap((m) =>
+        learnedFrom(m).flatMap((source) => recordOf(source) ?? []),
+      );
+      const readable =
+        ids.length > 0
+          ? await readableRecordIds(
+              appConfig,
+              viewer,
+              ids,
+              [],
+              known,
+              opts.timeoutMs,
+            )
+          : undefined;
+      for (const m of named.keys()) {
+        const records = learnedFrom(m).map(recordOf);
+        if (
+          records.some(
+            (id) =>
+              id === undefined ||
+              (readable?.asked.has(`i:${id}`) === true &&
+                !readable.ids.has(id)),
+          )
+        )
+          settle(m, ANSWER_LOST);
+        else
+          settle(
+            m,
+            records.every((id) => readable?.ids.has(id ?? '') === true)
+              ? null
+              : ANSWER_UNCONFIRMED,
+          );
+      }
+    } catch (error) {
+      logger.warn('conversation.answer_label_check_failed', {
+        org_id: viewer.orgId,
+        session_id: sessionId,
+        error_type: error instanceof Error ? error.name : typeof error,
+      });
+      for (const m of answers)
+        if (!settled.has(idOfValue(m._id) ?? '') && !out.has(m))
+          settle(m, ANSWER_UNCONFIRMED);
+    }
+  }
+  return out;
+};
+
 /**
  * Hides, for `viewer`, every answer that used a record they cannot read, and
  * redacts what they cannot read in the messages of conversations they do not
@@ -1632,6 +1808,22 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
         fresh?.(m) !== true);
     return unconfirmed ? ANSWER_UNCONFIRMED : null;
   });
+  const byLabel = await labelVerdicts(
+    appConfig,
+    viewer,
+    messages.filter(
+      (m, i) =>
+        isAnswer(m) &&
+        answerVerdict[i] === null &&
+        fresh?.(m) !== true &&
+        (isOthers(m) || (opts.agentReadsCount === true && ofAnother(m))),
+    ),
+    opts,
+  );
+  if (byLabel.size > 0)
+    messages.forEach((m, i) => {
+      answerVerdict[i] ??= byLabel.get(m) ?? null;
+    });
   // The viewer's own answer from before `sourcesGiven` was stored, which names no source or can't say what its run read,
   // and one given more than could be kept: it may repeat what an answer of theirs before it said, so it is unconfirmed once one of those is hidden from them.
   const mayRepeat = (m: M): boolean =>
@@ -2719,6 +2911,37 @@ export const historyForModel = async <M extends ViewerMessage>(
 const PICKS_CHECK_MS = 5000;
 
 /**
+ * Of `answers`, those a memory reached, or may have: what was kept with an older one doesn't say, so its run's journal
+ * does. One that can't be told counts, since the answer given its text would otherwise say nothing of it for good.
+ */
+const memoryGivers = async (
+  orgId: string,
+  answers: readonly ViewerMessage[],
+): Promise<Set<ViewerMessage>> => {
+  const reached = await mapWithConcurrency(
+    answers,
+    RUN_JOURNAL_READS,
+    async (m) => {
+      const row = m as ViewerMessage & {
+        copied?: boolean;
+        label?: unknown;
+        runId?: string | null;
+        sourcesGiven?: unknown;
+      };
+      if (reachedByMemory(m)) return true;
+      if (row.sourcesGiven != null) return false;
+      if (row.runId == null) return row.copied === true || row.label != null;
+      try {
+        return (await memoryReached?.(orgId, row.runId)) !== false;
+      } catch {
+        return true;
+      }
+    },
+  );
+  return new Set(answers.filter((_m, i) => reached[i]));
+};
+
+/**
  * What the answers among `given` used, for the answer their history is given to (`SourcesGiven`): what the check above
  * judges each by. `given` is what the model gets of `stored`, the same rows as they are stored; one a check withheld, or
  * one a deleted record emptied, gave nothing. What an earlier run read without citing it, or as a service agent, is told
@@ -2764,6 +2987,7 @@ export const sourcesGivenBy = async (
   }
   const brought = broughtByAsker(rows);
   const isTold = new Set(answers);
+  const ofMemory = await memoryGivers(viewer.orgId, answers);
   // The files of every question the model gets, also one whose answer it doesn't.
   const parts: SourcesGiven[] = [
     {
@@ -2839,7 +3063,7 @@ export const sourcesGivenBy = async (
     if (mine)
       part.recordIds.push(...readUnshown(m, brought, opts.agentChat === true));
     if (!namesAllItRead(m) || hasUnnamedResults(m)) part.readCut = true;
-    if (reachedByMemory(m)) part.memories = true;
+    if (ofMemory.has(m)) part.memories = true;
     const read = parseSourcesRead((m as { sourcesRead?: unknown }).sourcesRead);
     if (read !== undefined) {
       const ids = read.recordIds.filter(
@@ -2971,21 +3195,22 @@ const WORDS: ReadonlySet<string> = new Set([
   'context_compacted',
 ]);
 
+/** Whether an answer's lists say a memory reached its run, or an answer it was given. */
+const listsSayMemory = (row: object): boolean => {
+  const m = row as { sourcesRead?: unknown; sourcesGiven?: unknown };
+  return (
+    parseSourcesRead(m.sourcesRead)?.memories === true ||
+    parseSourcesGiven(m.sourcesGiven)?.memories === true
+  );
+};
+
 /**
  * Whether a memory reached an answer's run, or that of an earlier answer it was given. No list of sources names a
  * memory, so such an answer is not judged by its lists alone.
  */
 export const reachedByMemory = (row: object): boolean => {
-  const m = row as {
-    label?: unknown;
-    sourcesRead?: unknown;
-    sourcesGiven?: unknown;
-  };
-  if (
-    parseSourcesRead(m.sourcesRead)?.memories === true ||
-    parseSourcesGiven(m.sourcesGiven)?.memories === true
-  )
-    return true;
+  const m = row as { label?: unknown; sourcesGiven?: unknown };
+  if (listsSayMemory(row)) return true;
   // An answer from before its lists said so tells by its label, where it was read with it; an incomplete one names none.
   if ((m.label ?? null) === null) return false;
   const label = parseTurnLabel(m.label);

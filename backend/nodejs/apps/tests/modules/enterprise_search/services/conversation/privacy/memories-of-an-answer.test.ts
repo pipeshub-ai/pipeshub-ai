@@ -1,0 +1,254 @@
+import 'reflect-metadata';
+import { expect } from 'chai';
+import sinon from 'sinon';
+import { registerUpstreams } from '../../../../../../src/libs/http/upstream-call';
+import { setConversationRepository } from '../../../../../../src/libs/repositories/conversation';
+import { SharedCitationService } from '../../../../../../src/modules/agent-harness/application/shared-citations';
+import { answersShownTo } from '../../../../../../src/modules/enterprise_search/adapters/shown-answers';
+import {
+  configureVisibility,
+  readerView,
+  resetVisibility,
+} from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/visibility';
+import { accessCheckBreakers } from '../../../../../../src/modules/enterprise_search/utils/access-check-breaker';
+import {
+  configureHeldSources,
+  historyForModel,
+  redactMessagesFor,
+  sourcesGivenBy,
+  viewerOf,
+} from '../../../../../../src/modules/enterprise_search/utils/viewer-redaction';
+import { registerAppUpstreams } from '../../../../../../src/modules/tokens_manager/config/config';
+import { ExecutionService } from '../../../../../../src/modules/agent-harness/application/execution-service';
+import { MemoryHolderFixture } from '../../../../agent-harness/support/memory-holders';
+import { FakeAIBackend } from '../../../controller/chat-test-harness';
+
+/**
+ * Another person's answer whose stored label names memories: each must be the reader's, or learned in a chat they may
+ * open from sources they may open. The words are those of any other hidden answer.
+ */
+
+const ORG = 'aaaaaaaaaaaaaaaaaaaaaaaa';
+const CHAT = 'bbbbbbbbbbbbbbbbbbbbbbbb';
+const DANA = 'd00000000000000000000001';
+const CAROL = 'c00000000000000000000002';
+const SAID = 'Your launch moved to March.';
+const appConfig = { aiBackend: 'http://ai.test', iamBackend: 'http://iam.test', jwtSecret: 'test-jwt-secret', scopedJwtSecret: 'test-scoped-secret' } as never;
+
+type Fields = Record<string, unknown>;
+const none = { recordIds: [], complete: true };
+const indexed = (recordId: string) => ({ kind: 'indexed' as const, recordId });
+const naming = (...memories: string[]) => ({ complete: true, sources: [], ...(memories.length > 0 && { memories }) });
+
+describe("another person's answer whose label names memories", () => {
+  let rows: Array<Fields & { _id: string; seq: number }>;
+  let world: MemoryHolderFixture;
+  let labelReads: number;
+  let isDown: boolean;
+  /** The runs whose own journal says a memory reached them, and those it was asked of. */
+  let given: Set<string>;
+  let asked: string[];
+
+  const add = (messageType: string, over: Fields): void => {
+    const seq = rows.length + 1;
+    rows.push({ _id: String(seq).padStart(24, '0'), sessionId: CHAT, orgId: ORG, seq, messageType, content: 'a question', citations: [], parts: [], requestedBy: DANA, createdAt: new Date(seq * 1000), ...over });
+  };
+  /** One turn of a durable run; `label` is stored with it and only a read that asks for labels gets it. */
+  const turn = (label: unknown, over: Fields = {}): void => {
+    add('user_query', {});
+    add('bot_response', { content: SAID, runId: `run-${String(rows.length)}`, label, sourcesRead: { ...none, callsCounted: true, memories: true }, sourcesGiven: none, ...over });
+  };
+  const withoutLabel = <R extends Fields>(row: R): R => {
+    const { label: _label, ...rest } = structuredClone(row);
+    return rest as unknown as R;
+  };
+  const read = async (userId: string, page = rows): Promise<Fields[]> =>
+    ((await readerView(viewerOf(userId, ORG) as never, { _id: CHAT, orgId: ORG, userId: DANA, sharedWith: [{ userId: CAROL }] } as never, page.map(withoutLabel) as never, { ownerId: DANA })).rows as unknown as Fields[])
+      .filter((r) => r.messageType === 'bot_response');
+  const reasons = (answers: Fields[]): string[] => answers.map((r) => (r.answerHidden as { reason: string } | undefined)?.reason ?? 'open');
+  /** The last answer as Carol gets it, wherever she or a model of hers is given it; every place says the same. */
+  const last = async (): Promise<string> => {
+    const whole = await read(CAROL);
+    const said = reasons(whole).at(-1) ?? 'none';
+    const isOpen = said === 'open';
+    if (!isOpen) expect(JSON.stringify(whole.at(-1))).to.not.match(/launch|memor/i);
+    expect(reasons(await read(CAROL, rows.slice(-2))).at(-1), 'the newest page').to.equal(said);
+    const id = rows.at(-1)?._id ?? '';
+    expect((await answersShownTo(() => appConfig)({ orgId: ORG, sessionId: CHAT, actorId: CAROL })).has(id), 'in a copy').to.equal(isOpen);
+    const next = await historyForModel(appConfig, viewerOf(CAROL, ORG), rows.map(withoutLabel) as never);
+    expect((next.at(-1) as unknown as Fields).content, "her next turn's model").to.equal(isOpen ? SAID : '');
+    return said;
+  };
+
+  beforeEach(async () => {
+    rows = [];
+    labelReads = 0;
+    isDown = false;
+    world = new MemoryHolderFixture();
+    await world.keep(ORG, 'm-private', DANA, 'dana-private');
+    await world.keep(ORG, 'm-settings', DANA, null);
+    await world.keep(ORG, 'm-here', DANA, CHAT);
+    await world.keep(ORG, 'm-carols', CAROL, 'carol-private');
+    await world.keep(ORG, 'm-open-file', DANA, CHAT, { complete: true, sources: [indexed('rec-open')] });
+    await world.keep(ORG, 'm-closed-file', DANA, CHAT, { complete: true, sources: [indexed('rec-closed')] });
+    await world.keep(ORG, 'm-carries', DANA, CHAT, naming('m-private'));
+    await world.keep(ORG, 'm-unknown', DANA, CHAT, { complete: false, sources: [] });
+    const service = new SharedCitationService(null, undefined, world.access);
+    given = new Set();
+    asked = [];
+    configureHeldSources(
+      (reader, ids) => service.heldSources(reader, ids),
+      async (_orgId, runId) => {
+        asked.push(runId);
+        if (isDown) throw new Error('journal down');
+        return given.has(runId);
+      },
+    );
+    accessCheckBreakers.reset();
+    resetVisibility();
+    configureVisibility({ appConfig: () => appConfig });
+    registerAppUpstreams(appConfig);
+    const backend = new FakeAIBackend();
+    backend.install();
+    backend.replyWith(/\/api\/v1\/chat\/records\/access$/, ({ body }) =>
+      isDown
+        ? { status: 503, body: {} }
+        : { status: 200, body: { accessible: (body.recordIds as string[]).filter((id) => id === 'rec-open'), deleted: [], published: [], accessibleUrls: [], unmatchedUrls: [] } },
+    );
+    setConversationRepository({
+      findHarnessSession: async () => ({ session: { userId: DANA, initiator: DANA, isShared: true, sharedWith: [{ userId: CAROL }] }, sessionType: 'chat', nextSeq: 999 }),
+      listMessages: async (_id: string, q: { maxSeq?: number; afterSeq?: number; order?: string; limit?: number; withLabels?: boolean; messageTypes?: string[] }) => {
+        if (q.withLabels === true) labelReads += 1;
+        const kept = rows.filter((r) => r.seq <= (q.maxSeq ?? Infinity) && r.seq > (q.afterSeq ?? 0) && (q.messageTypes?.includes(r.messageType as string) ?? true));
+        return (q.order === 'desc' ? kept.reverse() : kept).slice(0, q.limit ?? 9999).map((dto) => ({ dto: q.withLabels === true ? structuredClone(dto) : withoutLabel(dto) }));
+      },
+      listMessageLabels: async () => new Map(),
+      listRedactedRecordIds: async () => [],
+      sourcesReadOf: async () => new Map(),
+    } as never);
+  });
+  afterEach(() => {
+    setConversationRepository();
+    configureHeldSources(undefined);
+    registerUpstreams({});
+    resetVisibility();
+    sinon.restore();
+  });
+
+  const CASES: Array<[string, unknown, string]> = [
+    ['learned in a private chat of its asker', naming('m-private'), 'no_access'],
+    ['kept in no chat', naming('m-settings'), 'no_access'],
+    ['deleted since', naming('m-gone'), 'no_access'],
+    ['learned from a closed file', naming('m-closed-file'), 'no_access'],
+    ['that carries one from a private chat', naming('m-carries'), 'no_access'],
+    ['whose own sources are not known', naming('m-unknown'), 'no_access'],
+    ['of which only one is closed', naming('m-here', 'm-private'), 'no_access'],
+    ['its label cannot name', { complete: false, sources: [] }, 'no_access'],
+    ['learned in the chat being read', naming('m-here'), 'open'],
+    ["the reader's own", naming('m-carols'), 'open'],
+    ['learned from an open file', naming('m-open-file'), 'open'],
+  ];
+  for (const [what, label, shown] of CASES)
+    it(`${shown === 'open' ? 'is shown' : 'is hidden from another reader'}: a memory ${what}`, async () => {
+      turn(label);
+      expect(await last()).to.equal(shown);
+      expect(reasons(await read(DANA)), 'its asker').to.deep.equal(['open']);
+      // As an earlier release stored it: only the label says so.
+      if (label !== CASES[7]?.[1]) {
+        Object.assign(rows.at(-1) as Fields, { sourcesRead: none, sourcesGiven: undefined });
+        expect(await last(), 'without lists').to.equal(shown);
+      }
+    });
+
+  it('opens once the reader may open the chat it was learned in', async () => {
+    turn(naming('m-private'));
+    world.opens(CAROL, 'dana-private');
+    expect(await last()).to.equal('open');
+  });
+
+  it('what follows a hidden one is hidden with it', async () => {
+    turn(naming('m-private'));
+    turn(naming(), { sourcesRead: none });
+    expect(reasons(await read(CAROL))).to.deep.equal(['no_access', 'no_access']);
+    expect(reasons(await read(DANA))).to.deep.equal(['open', 'open']);
+  });
+
+  it('while the memories or their files cannot be checked it is unconfirmed', async () => {
+    turn(naming('m-here'));
+    world.failing = true;
+    expect(await last()).to.equal('access_check_unavailable');
+    world.failing = false;
+    rows = [];
+    turn(naming('m-open-file'));
+    isDown = true;
+    expect(await last()).to.equal('access_check_unavailable');
+  });
+
+  describe('kept before a label or a list named memories, so only its run can tell', () => {
+    const old = (label: unknown): void => turn(label, { sourcesRead: none, sourcesGiven: undefined });
+    for (const [what, label] of [['whole', naming()], ['not whole', { complete: false, sources: [] }], ['absent', undefined]] as const)
+      it(`its label ${what}: hidden when a memory reached the run, shown when none did`, async () => {
+        old(label);
+        expect(await last()).to.equal('open');
+        given.add(String(rows.at(-1)?.runId));
+        expect(await last()).to.equal('no_access');
+        expect(reasons(await read(DANA)), 'its asker').to.deep.equal(['open']);
+        isDown = true;
+        expect(await last()).to.equal('access_check_unavailable');
+      });
+
+    for (const [what, label] of [['not whole', { complete: false, sources: [] }], ['not to be read', { sources: 'x' }], ['whole', naming()]] as const)
+      it(`one that names no run, with a label ${what}, is hidden: nothing else can tell`, async () => {
+        // Only a copy leaves its run behind; without the mark the row is one no writer makes.
+        for (const copied of what === 'whole' ? [true] : [true, undefined]) {
+          turn(label, { runId: undefined, copied, sourcesRead: undefined, sourcesGiven: undefined });
+          const [shown] = await redactMessagesFor(appConfig, viewerOf(CAROL, ORG), [structuredClone(rows.at(-1))] as never[], () => DANA, { sessionId: CHAT });
+          expect((shown as Fields | undefined)?.answerHidden, `copied: ${String(copied)}`).to.not.equal(undefined);
+          if (copied) expect(await last()).to.not.equal('open');
+        }
+      });
+
+    it("an ordinary chat's answer, which names a run too and was given no memory, stays open to the others", async () => {
+      const runs = Object.assign(Object.create(ExecutionService.prototype) as ExecutionService, { store: { get: async () => null }, runEvents: async () => [] });
+      configureHeldSources(undefined, (orgId, runId) => runs.memoryReached(orgId, runId));
+      turn(undefined, { sourcesRead: undefined, sourcesGiven: undefined });
+      expect(await last()).to.equal('open');
+    });
+
+    it("the next answer, given its text, says a memory reached it; also when that can't be told", async () => {
+      old(naming());
+      const saidOf = async (): Promise<unknown> => (await sourcesGivenBy(viewerOf(DANA, ORG), rows, rows)).memories;
+      expect(await saidOf()).to.equal(undefined);
+      given.add(String(rows.at(-1)?.runId));
+      expect(await saidOf()).to.equal(true);
+      given.clear();
+      isDown = true;
+      expect(await saidOf()).to.equal(true);
+    });
+
+    it('is asked of no run whose lists were kept', async () => {
+      turn(naming(), { sourcesRead: none });
+      expect(await last()).to.equal('open');
+      expect(asked).to.deep.equal([]);
+    });
+  });
+
+  it('a page of 50 answers costs one read of labels, one of memories and one per chat they were learned in', async () => {
+    const memories: string[] = [];
+    for (let i = 0; i < 20; i += 1) {
+      memories.push(`m-${String(i)}`);
+      await world.keep(ORG, `m-${String(i)}`, DANA, `other-${String(i % 5)}`);
+      world.opens(CAROL, `other-${String(i % 5)}`);
+    }
+    for (let i = 0; i < 50; i += 1) turn(naming(...memories));
+    const byIds = sinon.spy(world.access.memories, 'byIds');
+    expect(reasons(await read(CAROL)).every((r) => r === 'open')).to.equal(true);
+    expect([labelReads, byIds.callCount, world.sessionReads.length]).to.deep.equal([1, 1, 5]);
+  });
+
+  it('answers no memory reached cost nothing more', async () => {
+    for (let i = 0; i < 3; i += 1) turn(naming(), { sourcesRead: none });
+    expect(reasons(await read(CAROL))).to.deep.equal(['open', 'open', 'open']);
+    expect([labelReads, world.sessionReads.length]).to.deep.equal([0, 0]);
+  });
+});

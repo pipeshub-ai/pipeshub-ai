@@ -46,7 +46,7 @@ const ownerOf = (m: ViewerMessage): string | undefined =>
 const step = (toolName: string) => ({ type: 'tool_call', toolCallId: 't1', toolName, status: 'completed' })
 
 describe('an answer is judged by the sources of the answers it was given', () => {
-  beforeEach(() => setConversationRepository({ listRedactedRecordIds: sinon.stub().resolves([]) } as never))
+  beforeEach(() => setConversationRepository({ listRedactedRecordIds: sinon.stub().resolves([]), listMessages: sinon.stub().resolves([]) } as never))
   afterEach(() => {
     setConversationRepository()
     sinon.restore()

@@ -40,6 +40,8 @@ import {
   harnessOrgStops,
   prepareAgentHarnessAuthority,
   prepareAgentHarnessStore,
+  runMemoryCheck,
+  sharedCitations,
   startAgentHarnessBackgroundServices,
   startSessionErasureServices,
   startScheduleServices,
@@ -161,6 +163,7 @@ import { useChatReaders } from '../utils/chat-section-change';
 import { RepositoryConversationHistory } from '../services/conversation/persistence/message-history';
 import { ConversationTurnDeps } from '../services/conversation/turn/turn-deps';
 import { configureVisibility } from '../services/conversation/privacy/visibility';
+import { configureHeldSources } from '../utils/viewer-redaction';
 
 const loggerConfig = {
   service: 'Enterprise Search Service',
@@ -194,6 +197,18 @@ export class EnterpriseSearchAgentContainer {
     configureVisibility({
       appConfig: () => container.get<AppConfig>('AppConfig'),
     });
+    configureHeldSources(
+      async (reader, memoryIds) => {
+        const citations = sharedCitations(container);
+        if (citations === undefined) throw new Error('not_configured');
+        return citations.heldSources(reader, memoryIds);
+      },
+      async (orgId, runId) => {
+        const check = runMemoryCheck(container);
+        if (check === undefined) throw new Error('not_configured');
+        return check(orgId, runId);
+      },
+    );
     // Initialize and bind services
     await this.initializeServices(container, appConfig);
 

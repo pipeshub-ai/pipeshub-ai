@@ -1672,10 +1672,13 @@ export class ExecutionService {
     const own =
       (await this.sourcesRead(run, events)) ?? readNothingOf(events, run.runId);
     const read =
-      own !== undefined &&
-      ((label.memories?.length ?? 0) > 0 ||
-        (await this.hasMemory(run.orgId, events, run.runId)))
-        ? { ...own, memories: true as const }
+      (label.memories?.length ?? 0) > 0 ||
+      (await this.hasMemory(run.orgId, events, run.runId))
+        ? // Said also of a run that can't tell what it read.
+          {
+            ...(own ?? { recordIds: [], complete: false }),
+            memories: true as const,
+          }
         : own;
     if (transcript.kind !== 'answer') {
       return {
@@ -1737,6 +1740,18 @@ export class ExecutionService {
       );
     }
     return sourcesReadOfRun(events, runId, children);
+  }
+
+  /**
+   * For an ended run whose answer was kept before its lists said so (`SourcesRead.memories`): whether a memory reached
+   * it. Yes for one whose journal is gone; rejects when that can't be read now. A run this service doesn't have is an
+   * ordinary chat's, which is given no memory: a run's own record goes only when its whole org is erased, chats too
+   * (a chat's erasure and the retention sweep keep it), and is carried with its chat to another store or a backup.
+   */
+  async memoryReached(orgId: string, runId: string): Promise<boolean> {
+    if ((await this.store.get(orgId, runId)) === null) return false;
+    const events = await this.runEvents(orgId, runId);
+    return events.length === 0 || (await this.hasMemory(orgId, events, runId));
   }
 
   /** Whether a memory reached `runId` or a sub-agent of it; yes where that can't be read. */
