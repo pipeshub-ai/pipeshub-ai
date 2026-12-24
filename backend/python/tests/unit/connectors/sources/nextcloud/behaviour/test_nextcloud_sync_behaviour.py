@@ -1221,6 +1221,57 @@ class TestIncrementalSync:
         assert db.by_name("minutes.txt").parent_external_record_id == old.file_id
         assert "other.txt" not in db.names() or db.by_name("other.txt").parent_external_record_id != old.file_id
 
+    async def test_a_subfolder_that_leaves_the_tree_while_it_is_read_is_placed_by_its_own_move(
+            self, server, db, store) -> None:
+        # Its new parent is outside the walk, and the index still has that path's last occupant.
+        connector = await synced(server, db, store)
+        server.move_in("Handover", {"Old/minutes.txt": b"minutes"})
+        old = server.nodes["Handover/Old"]
+        last_docs = server.nodes["Docs"]
+        list_subfolder = connector._list_subfolder
+
+        async def moved_out_before_it_is_listed(user_id: str, folder: dict) -> Any:  # noqa: ANN401
+            if folder.get("file_id") == old.file_id and "Handover/Old" in server.nodes:
+                server.move("Docs", "Gone")
+                server.add_folder("Docs")
+                server.move("Handover/Old", "Docs/Old")
+            return await list_subfolder(user_id, folder)
+
+        connector._list_subfolder = moved_out_before_it_is_listed
+
+        await sync(connector)
+
+        assert "Old" not in db.names() or db.by_name("Old").parent_external_record_id != last_docs.file_id
+
+        await sync(connector)
+
+        assert db.by_name("Old").parent_external_record_id == server.nodes["Docs"].file_id
+        assert db.path_of("minutes.txt") == "Docs/Old/minutes.txt"
+
+    async def test_a_new_folder_whose_save_raises_after_it_is_stored_is_listed_by_the_retry(
+            self, server, db, store) -> None:
+        connector = await synced(server, db, store)
+        handover = server.move_in("Handover", {"plan.txt": b"plan"})
+        processor = connector.data_entities_processor
+        on_new_records = processor.on_new_records
+        raised: list[str] = []
+
+        async def stored_then_raises(records: list, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            result = await on_new_records(records, *args, **kwargs)
+            if not raised and any(r.external_record_id == handover.file_id for r, _ in records):
+                raised.append(handover.file_id)
+                raise RuntimeError("a callback after the commit failed")
+            return result
+
+        processor.on_new_records = stored_then_raises
+
+        await sync(connector)
+        assert raised and "plan.txt" not in db.names()
+
+        await sync(connector)
+
+        assert db.path_of("plan.txt") == "Handover/plan.txt"
+
     async def test_a_change_to_a_stored_folder_does_not_list_its_contents(self, server, db, store) -> None:
         connector = await synced(server, db, store)
         before = len(server.calls("PROPFIND"))

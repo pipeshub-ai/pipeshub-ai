@@ -2435,6 +2435,7 @@ class NextcloudConnector(BaseConnector):
             # paths, it would look already stored and its contents would not be listed.
             for path in sorted(file_paths, key=get_path_depth):
                 walking_contents = False
+                new_folder = False
                 folder_id = ""
                 # The folders an earlier attempt saved without all their contents at this path.
                 owed_ids = {i for i in owed.get(path, ()) if i}
@@ -2486,7 +2487,6 @@ class NextcloudConnector(BaseConnector):
                     file_path_map = await self._build_path_to_external_id_map(entries)
                     path_to_external_id.update(file_path_map)
 
-                    new_folder = False
                     # Process each entry
                     for entry in entries:
                         if found_ids is not None and entry.get('file_id'):
@@ -2509,7 +2509,11 @@ class NextcloudConnector(BaseConnector):
                             elif record_update:
                                 # For incremental sync: send new records immediately, handle updates separately
                                 if record_update.is_new and record_update.record:
-                                    new_folder = bool(entry.get('is_collection'))
+                                    if entry.get('is_collection'):
+                                        # Owed its contents from here on: the save below can raise
+                                        # after the record is stored, and a retry finds it stored.
+                                        new_folder = True
+                                        folder_id = str(entry.get('file_id') or '')
                                     await self.data_entities_processor.on_new_records(
                                         [(record_update.record, record_update.new_permissions or [])],
                                     )
@@ -2551,7 +2555,7 @@ class NextcloudConnector(BaseConnector):
                 except Exception as e:
                     log_skipped_part(self.logger, e, f"Error processing modified file {path}: {e}")
                     failed[path] = str(e) or type(e).__name__
-                    if walking_contents and unfinished_subtrees is not None:
+                    if (walking_contents or new_folder) and unfinished_subtrees is not None:
                         unfinished_subtrees.add((path, folder_id))
 
             if moved_away:
@@ -2651,10 +2655,16 @@ class NextcloudConnector(BaseConnector):
             entry_path, entry_id = entry.get('path', '').rstrip('/'), str(entry.get('file_id') or '')
             if entry_id and ids_at.setdefault(entry_path, entry_id) != entry_id:
                 return f"two folders were listed at {entry_path} while it was read"
-        below = self._sort_entries_by_hierarchy(entries[1:])
-        path_to_external_id.update(await self._build_path_to_external_id_map(below))
         if found_ids is not None:
-            found_ids.update(str(e['file_id']) for e in below if e.get('file_id'))
+            found_ids.update(str(e['file_id']) for e in entries[1:] if e.get('file_id'))
+        # A folder that moved out of this one while it was read is left to its own move activity,
+        # which reads each folder above it from Nextcloud. Saved here, its new parent would be
+        # looked up by path in the index, which may still hold that path's last occupant.
+        root = entries[0].get('path', '').rstrip('/') + '/' if entries else ''
+        below = self._sort_entries_by_hierarchy(
+            [e for e in entries[1:] if e.get('path', '').startswith(root)]
+        )
+        path_to_external_id.update(await self._build_path_to_external_id_map(below))
 
         failed_entries: list[str] = []
         batch: list[tuple[FileRecord, list[Permission]]] = []
