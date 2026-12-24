@@ -43,7 +43,7 @@ import {
   UserTurn,
 } from '../../../../modules/agent-harness/ports/conversation-writer';
 import type { StoredAnswer } from '../../../../modules/agent-harness/domain/started-actions';
-import { isAnswerRow } from './answer-rows';
+import { isAnswerRow, withAsker } from './answer-rows';
 import { hostRowFields } from '../../../../modules/agent-harness/application/host-answer-fields';
 import { pinsHistory } from '../../../../modules/agent-harness/domain/admission';
 
@@ -134,7 +134,9 @@ export class HarnessConversationWriter implements ConversationWriter<Tx> {
       answerId,
       asMongoTx(txHandle),
     );
-    return found != null && isAnswerRow(found.messageType) ? found : null;
+    return found != null && isAnswerRow(found.messageType)
+      ? withAsker(ref, found, asMongoTx(txHandle))
+      : null;
   }
 
   async retractLastAnswer(

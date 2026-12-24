@@ -17,7 +17,8 @@ import { HarnessConflictError, HarnessNotFoundError } from '../../../src/modules
 import { inlineContent } from '../../../src/modules/agent-harness/projection/timeline';
 import { admittedHistory, contractClock, ContractHarness, createContractHarness } from './support/execution-store-contract';
 import { connectHarnessMongo, disconnectHarnessMongo, mongoBackend, resetHarnessMongo } from './support/harness-mongo';
-import { describeRegenerateAddedMessages } from './support/regenerate-added-messages-contract';
+import { mongoCollaboratorBackend } from './support/collaborator-mongo';
+import { describeRegenerateAddedMessages, describeRegenerateInSharedChat } from './support/regenerate-added-messages-contract';
 import { HARNESS_ENABLED } from './support/rollout';
 import { workerEvent } from './support/journal-fixtures';
 import { describeRegenerateActionContract } from './support/regenerate-action-contract';
@@ -266,6 +267,11 @@ describe('UX3 durable regenerate on a MongoDB replica set', function () {
 });
 
 describeRegenerateAddedMessages('mongo', (clock, options) => mongoBackend({ clock, ...options }), {
+  before: connectHarnessMongo,
+  after: disconnectHarnessMongo,
+});
+
+describeRegenerateInSharedChat('mongo', mongoCollaboratorBackend, {
   before: connectHarnessMongo,
   after: disconnectHarnessMongo,
 });

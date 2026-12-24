@@ -79,7 +79,7 @@ export interface ConversationWriter<Tx = unknown> {
 
   /**
    * The answer `answerId` of this conversation in this org, null when it is
-   * none: the run that wrote it and its steps. Asked before anything about
+   * none: the run that wrote it, its steps and who asked for it. Asked before anything about
    * the conversation's runs, so an id from elsewhere is not found rather than told the conversation's state (QA-26).
    * The error row a failed run left in its place is an answer too.
    */

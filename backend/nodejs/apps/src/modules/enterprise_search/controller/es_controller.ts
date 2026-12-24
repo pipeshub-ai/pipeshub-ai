@@ -149,6 +149,7 @@ import {
 import {
   DEFAULT_CHECK_TIMEOUT_MS,
   idOf as idOfValue,
+  rowAuthorOf,
   includableRows,
   readerView,
   repliedRowOf,
@@ -196,6 +197,7 @@ import type { AgentErasureQueue } from '../../agent-harness/ports/agent-erasures
 import { AGENT_DELETE_CONFIRM_AFTER_MS } from '../../agent-harness/domain/session-erasure';
 import { revokeDeletedConversationAccess } from '../lifecycle/access-revocation';
 import { principalRefFor } from '../../agent-harness/domain/run-spec';
+import { addedMessagesRefusal } from '../../agent-harness/application/ask-again';
 import { refuseRepeatedAction } from '../../agent-harness/application/started-actions';
 import { resolvedProxyHeaders } from '../../agent-harness/transport/resolved-turn-header';
 import {
@@ -2951,8 +2953,11 @@ async function regenerateAnswersInternal(
             cardEdit?.intermediateIds.includes(row._id) && hasAddedMessage(row),
         ))
     ) {
-      throw new BadRequestError(
-        "You added messages while this answer was being written, so it can't be generated again. Ask a new question instead.",
+      const askedBy = [lastBot, userQuery]
+        .map((asked) => rowAuthorOf(asked, idOfValue(asked.senderId)))
+        .find((asker) => asker !== undefined);
+      throw addedMessagesRefusal(
+        (askedBy ?? String(conversation.userId)) === String(userId),
       );
     }
     // A question after the newest answer has none of its own (a run that never got to answer), so

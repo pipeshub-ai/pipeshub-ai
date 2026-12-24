@@ -34,7 +34,7 @@ import type {
   UserTurn,
 } from '../../../../modules/agent-harness/ports/conversation-writer';
 import type { StoredAnswer } from '../../../../modules/agent-harness/domain/started-actions';
-import { isAnswerRow } from './answer-rows';
+import { isAnswerRow, withAsker } from './answer-rows';
 import { appendAccountedPg, lockAccounted } from '../history-source/pg';
 import { hasValidIds, sessionIs } from '../chat-session-repository/pg';
 import { runFailureFields, withHostFields } from './mongo';
@@ -114,7 +114,9 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
       answerId,
       tx,
     );
-    return found != null && isAnswerRow(found.messageType) ? found : null;
+    return found != null && isAnswerRow(found.messageType)
+      ? withAsker(ref, found, tx)
+      : null;
   }
 
   async retractLastAnswer(

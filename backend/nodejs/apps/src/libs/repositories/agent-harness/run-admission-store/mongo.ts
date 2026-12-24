@@ -109,6 +109,7 @@ import {
   UserTurn,
 } from '../../../../modules/agent-harness/ports/conversation-writer';
 import type { StoredAnswer } from '../../../../modules/agent-harness/domain/started-actions';
+import { assertMayAskAgain } from '../../../../modules/agent-harness/application/ask-again';
 import { refuseRepeatedAction } from '../../../../modules/agent-harness/application/started-actions';
 import { runExists } from '../execution/mongo';
 import { HistorySource } from '../../../../modules/agent-harness/ports/history-source';
@@ -365,6 +366,12 @@ export class MongoRunAdmissionStore
               mongoTx(mongoSession),
             );
             if (replaced === null) throw new HarnessNotFoundError();
+            assertMayAskAgain(replaced, {
+              actorId: command.actorId,
+              harnessMajor: command.harnessMajor,
+              ownerId: binding.ownerId,
+              role,
+            });
           }
           const active = await AgentRunModel.findOne({
             activeSessionKey: activeSessionKey(command.orgId, sessionId),
@@ -640,7 +647,7 @@ export class MongoRunAdmissionStore
         );
         if (requires !== undefined) run.requires = requires;
         // The messages added to the replaced answer wait on this run, in the unit that removed them.
-        const again = queuedAgain(run, run.harnessMajor === 2 ? added : []);
+        const again = queuedAgain(run, added);
         Object.assign(run, again.fields);
         if (command.resolved !== undefined) {
           // The linearisation point (02-lld §6.3): a control-plane write committed after the pin was read refuses it.

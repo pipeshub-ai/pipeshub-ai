@@ -3617,6 +3617,8 @@ components:
             UX3. Regenerate the conversation's last answer: in the admission's transaction that answer and
             its question leave the conversation, and the question as stored (not `query`) is asked again.
             The messages added while the answer was written wait on the new run, in their order.
+            Someone the conversation is shared with regenerates only an answer they asked for; any other is 404.
+            400 when the answer has messages another person added, or a run of this version can't be given them.
             Only on an existing session; 409 HTTP_AGENT_HARNESS_REGENERATE_NOT_LAST when `messageId` is not
             the last answer, 409 HTTP_AGENT_HARNESS_RUN_ACTIVE while a run is active.
           properties:

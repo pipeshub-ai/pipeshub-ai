@@ -99,6 +99,7 @@ import {
   UserTurn,
 } from '../../../../modules/agent-harness/ports/conversation-writer';
 import type { StoredAnswer } from '../../../../modules/agent-harness/domain/started-actions';
+import { assertMayAskAgain } from '../../../../modules/agent-harness/application/ask-again';
 import { refuseRepeatedAction } from '../../../../modules/agent-harness/application/started-actions';
 import { pgRunExists } from '../execution/pg';
 import { HistorySource } from '../../../../modules/agent-harness/ports/history-source';
@@ -411,6 +412,12 @@ export class PgRunAdmissionStore
           tx,
         );
         if (replaced === null) throw new HarnessNotFoundError();
+        assertMayAskAgain(replaced, {
+          actorId: command.actorId,
+          harnessMajor: command.harnessMajor,
+          ownerId: binding.ownerId,
+          role,
+        });
       }
       const active = await this.activeRun(k, command.orgId, sessionId, true);
       if (active !== null) {
@@ -648,7 +655,7 @@ export class PgRunAdmissionStore
     );
     if (requires !== undefined) run.requires = requires;
     // The messages added to the replaced answer wait on this run, in the unit that removed them.
-    const again = queuedAgain(run, run.harnessMajor === 2 ? added : []);
+    const again = queuedAgain(run, added);
     Object.assign(run, again.fields);
     if (command.resolved !== undefined) {
       // The linearisation point (02-lld §6.3): a control-plane write committed after the pin was read refuses it.

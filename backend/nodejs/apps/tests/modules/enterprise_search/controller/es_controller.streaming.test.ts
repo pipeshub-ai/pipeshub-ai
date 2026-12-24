@@ -979,6 +979,39 @@ describe('es_controller streaming answers', () => {
     })
   }
 
+  for (const named of ['the answer', 'only the question'] as const) {
+    it(`regenerateAnswers: messages another person added keep the answer, ${named} naming them`, async () => {
+      const store = new InMemoryChatStore()
+      const ai = new FakeAIBackend()
+      store.install()
+      ai.install()
+      const session = store.addSession({ orgId: ORG, userId: OWNER, initiator: OWNER, title: 'Leave', sessionType: 'chat' } as never)
+      const asker = new Types.ObjectId()
+      store.addMessage(session, { messageType: 'user_query', content: 'What is the leave policy?', senderId: asker } as never)
+      const bot = store.addMessage(session, {
+        messageType: 'bot_response', content: 'Ten days.',
+        parts: [{ type: 'user_input', content: 'And for contractors?', messageSeq: 1 }],
+        ...(named === 'the answer' ? { senderId: asker } : {}),
+      } as never)
+      const res = new FakeSSEResponse()
+
+      await asOwner(() => controllerModule.regenerateAnswers(appConfig, turnDeps())(
+        withOwnerGrant({
+          headers: {}, params: { conversationId: String(session._id), messageId: String(bot._id) },
+          body: {}, query: {}, user: { userId: OWNER, orgId: ORG }, context: {},
+        }) as never,
+        res as never,
+      ))
+      await settle()
+
+      expect(res.eventsOf('RUN_ERROR')[0]?.data.message).to.equal(
+        "Someone else added messages while this answer was being written, so you can't generate it again. Ask a new question instead.",
+      )
+      expect(ai.streamCalls).to.deep.equal([])
+      expect(store.messagesOf(session._id)).to.have.length(2)
+    })
+  }
+
   it('regenerateAgentAnswers: a reply to an approval card is not regenerated, whatever was answered', async () => {
     const store = new InMemoryChatStore()
     const ai = new FakeAIBackend()
