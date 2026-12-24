@@ -9,8 +9,8 @@ because node-pg reads ``sslmode`` differently.
 * No ``sslmode`` in the URL means ``PGSSLMODE``, and without that ``prefer``, which falls back to plaintext. ``allow`` and
   ``prefer`` may connect without TLS, so they warn.
 * One reading of the URL's parts (``_tokens``) serves every check. What drivers, or SQLAlchemy in front of them, read
-  differently is ``unknown`` and warns, whatever sslmode says: a service (the URL's or ``PGSERVICE``), a ``%`` in the host part
-  or in a query key, a stray ``@``, a repeated query key, a fragment. Only then does an explicit
+  differently is ``unknown`` and warns, whatever sslmode says: a control character or edge whitespace, a service (the URL's or
+  ``PGSERVICE``), a ``%`` in the host part or in a query key, a stray ``@``, a repeated query key, a fragment. Only then does an explicit
   ``sslmode=require``/``verify-ca``/``verify-full`` (TLS) or ``disable`` in the URL or ``PGSSLMODE`` decide. A target this
   module does not model (``hostaddr``, a parse it cannot follow) is ``unknown`` too, unless that sslmode decided.
 * An explicit ``sslmode=disable`` is the URL's own choice: it is logged once at info, never as a warning.
@@ -39,11 +39,12 @@ _TLS_MODES = ("require", "verify-ca", "verify-full")
 WARNING = ("%s may connect to a non-local PostgreSQL server without TLS; a later release will refuse it. Add ?sslmode=verify-full "
            "(with sslrootcert=<CA file> when the server's CA is private), add ?sslmode=disable to keep this connection in plaintext "
            "on a private network, or set PG_ALLOW_PLAINTEXT=1 for every connection")
-UNKNOWN = ("%s: cannot tell whether this connection uses TLS; give the URL a plain host, no service and one sslmode=require "
-           "(or sslmode=disable for an in-network server)")
+UNKNOWN = ("%s: cannot tell whether this connection uses TLS; give the URL a plain host with no service and a single sslmode=require "
+           "(or sslmode=disable for an in-network server), or set PG_ALLOW_PLAINTEXT=1 to accept the connection as it is")
 # Every environment variable this module reads; the tests clear exactly these.
 ENV_VARS = ("PGHOST", "PGHOSTADDR", "PGSSLMODE", "PGSERVICE", "PG_ALLOW_PLAINTEXT")
 _SCHEME = re.compile(r"postgres(?:ql)?(?:\+\w+)?://", re.IGNORECASE)
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")  # Unicode Cc, as pool.ts's \p{Cc}
 # Callers rebuild configs on every use; without this the same line repeats many times per process.
 _SEEN: set[tuple[str, str, str]] = set()
 _SEEN_LOCK = threading.Lock()
@@ -57,20 +58,22 @@ class _Url(NamedTuple):
     hostspec: str            # the authority after its userinfo, split at the first "@" as asyncpg and libpq do
     keys: list[str]          # the query keys as written, in order
     query: dict[str, str]    # the query, decoded
-    odd: bool                # an "@" past the userinfo separator, or a fragment (libpq keeps "#" in the value)
+    odd: bool                # a control character or edge whitespace, an "@" past the userinfo separator, or a fragment
 
 
 def _tokens(url: str) -> _Url | None:
     """The one reading of a URL's parts that every check shares, or None for what is not a PostgreSQL URL."""
-    m = _SCHEME.match(url)
+    # recognised without control characters and edge whitespace, which then make it odd: drivers strip them unevenly
+    core = _CONTROL.sub("", url).strip()
+    m = _SCHEME.match(core)
     if not m:
         return None
-    rest, fragment, _ = url[m.end():].partition("#")
+    rest, fragment, _ = core[m.end():].partition("#")
     rest, _, query = rest.partition("?")
     netloc = rest.partition("/")[0]
     keys = [p.partition("=")[0] for p in query.split("&")] if query else []
     return _Url(netloc.partition("@")[2] if "@" in netloc else netloc, keys, dict(parse_qsl(query, keep_blank_values=True)),
-                bool(fragment) or url.count("@") > ("@" in netloc))
+                core != url or bool(fragment) or url.count("@") > ("@" in netloc))
 
 
 def _hidden(t: _Url, env: Mapping[str, str]) -> bool:

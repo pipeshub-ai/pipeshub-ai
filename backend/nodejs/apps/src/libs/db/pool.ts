@@ -33,15 +33,17 @@ interface UrlParts {
   keys: string[];
   /** The query, decoded. */
   query: URLSearchParams;
-  /** An "@" past the userinfo separator, or a fragment (libpq keeps "#" in the value). */
+  /** A control character or edge whitespace, an "@" past the userinfo separator, or a fragment (libpq keeps "#"). */
   odd: boolean;
 }
 
 /** The one reading of a URL's parts that every check shares, or undefined for what is not a PostgreSQL URL. */
 function tokens(url: string): UrlParts | undefined {
-  const m = /^postgres(ql)?:\/\//i.exec(url);
+  // recognised without control characters and edge whitespace, which then make it odd: drivers strip them unevenly
+  const core = url.replace(/\p{Cc}/gu, '').trim();
+  const m = /^postgres(ql)?:\/\//i.exec(core);
   if (!m) return undefined;
-  const rest = url.slice(m[0].length);
+  const rest = core.slice(m[0].length);
   const hash = rest.indexOf('#');
   const beforeHash = hash < 0 ? rest : rest.slice(0, hash);
   const q = beforeHash.indexOf('?');
@@ -54,7 +56,8 @@ function tokens(url: string): UrlParts | undefined {
     keys:
       query !== '' ? query.split('&').map((p) => p.split('=')[0] ?? '') : [],
     query: new URLSearchParams(query),
-    odd: hash >= 0 || url.split('@').length - 1 > (at < 0 ? 0 : 1),
+    odd:
+      core !== url || hash >= 0 || url.split('@').length - 1 > (at < 0 ? 0 : 1),
   };
 }
 
@@ -136,7 +139,7 @@ export function notePlaintext(label: string, url: string): void {
     );
   else if (state === 'unknown')
     log.warn(
-      `PostgreSQL URL of ${label}: cannot tell whether this connection uses TLS; set sslmode=require (or sslmode=disable for an in-network server) to say so`,
+      `PostgreSQL URL of ${label}: cannot tell whether this connection uses TLS; give the URL a plain host with no service and a single sslmode=require (or sslmode=disable for an in-network server), or set PG_ALLOW_PLAINTEXT=1 to accept the connection as it is`,
     );
   else log.warn(plaintextRemoteWarning(label, url) as string);
 }
