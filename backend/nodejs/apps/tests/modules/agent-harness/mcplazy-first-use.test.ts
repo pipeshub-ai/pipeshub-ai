@@ -112,7 +112,7 @@ describe('R26-LAZY: admission lists no MCP server for a worker that lists at fir
   });
   const mcpOf = (tools?: string[]) => {
     const base = run([MCP_FIRST_USE_FEATURE]);
-    const input = { ...base.input, ...(tools === undefined ? {} : { tools }) };
+    const input = { ...base.input!, ...(tools === undefined ? {} : { tools }) };
     const spec = resolveRunSpec({ run: { ...base, input }, agentDefinition: everyTool, via: 'session' }, DURABLE);
     const ext = spec.extensions?.['x.pipeshub'] as { mcp: Array<Record<string, unknown>> };
     return { mcp: ext.mcp.map((server) => [server['instanceId'], server['tools']]), tools: spec.grants.tools.map((t) => t.toolId) };
