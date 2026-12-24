@@ -36,6 +36,9 @@ from app.connectors.core.base.connector.connector_service import (
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
+from app.connectors.core.base.data_processor.permission_sync_gate import (
+    LicenceNotCheckedError,
+)
 from app.connectors.core.base.data_store.graph_data_store import (
     ensure_written,
     is_retryable,
@@ -1257,6 +1260,25 @@ def _announce_sync_end(
     )
 
 
+# On the first start of a version with licences, syncs can start before the backend's first licence check.
+_LICENCE_ANSWER_TRIES = 24
+_LICENCE_ANSWER_WAIT_S = 5.0
+
+
+async def _licence_gate_once_checked(
+    gate: DataSourceEntitiesProcessor, connector_id: str, lease: SyncLease | None, *, full_sync: bool, can_lift: bool
+) -> bool:
+    """``apply_licence_gate``, waiting for the backend's first licence answer unless the run is asked to stop."""
+    for _ in range(_LICENCE_ANSWER_TRIES):
+        try:
+            return await gate.apply_licence_gate(connector_id, full_sync=full_sync, can_lift=can_lift)
+        except LicenceNotCheckedError:
+            if lease is not None and (lease.stop_requested.is_set() or lease.lost.is_set()):
+                raise
+        await asyncio.sleep(_LICENCE_ANSWER_WAIT_S)
+    return await gate.apply_licence_gate(connector_id, full_sync=full_sync, can_lift=can_lift)
+
+
 async def run_sync_task(
     connector: "BaseConnector",
     connector_id: str,
@@ -1387,7 +1409,9 @@ async def run_sync_task(
                 can_lift = _reads_whole_source(_full_sync_coverage(connector))
             except Exception:  # read again after the run, where it decides; here it only spares futile full syncs
                 can_lift = True
-            lifts_limit = await gate.apply_licence_gate(connector_id, full_sync=full_sync, can_lift=can_lift)
+            lifts_limit = await _licence_gate_once_checked(
+                gate, connector_id, lease, full_sync=full_sync, can_lift=can_lift
+            )
         else:
             lifts_limit = False
         incomplete: IncompleteSyncError | None = None
@@ -1564,10 +1588,13 @@ async def run_sync_task(
                 # (stop_requested, which also covers one still winding down when
                 # the shutdown arrived) and a run that raised are not: neither
                 # should start again on its own at the next boot.
+                # And a full sync the backend never gave a licence answer for: a MANUAL connector has no next run to
+                # make it good, so it is re-issued (each try waits _LICENCE_ANSWER_TRIES before it fails).
                 full_sync_still_requested=(
-                    stopped
-                    and not failed
-                    and getattr(coordinator, "shutting_down", False) is True
+                    (
+                        (stopped and not failed and getattr(coordinator, "shutting_down", False) is True)
+                        or (full_sync and isinstance(error, LicenceNotCheckedError))
+                    )
                     and not (lease is not None and lease.stop_requested.is_set())
                 ),
                 scope_generation=scope_generation,

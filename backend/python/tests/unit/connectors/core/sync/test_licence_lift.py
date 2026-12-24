@@ -15,6 +15,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.config.constants.arangodb import CollectionNames
+from app.connectors.core.base.data_processor.permission_sync_gate import (
+    LicenceNotCheckedError,
+)
 from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.sync import licence_lift
 from app.connectors.core.sync.licence_lift import (
@@ -147,7 +150,7 @@ async def test_a_sync_that_starts_between_the_read_and_the_write_keeps_its_statu
     assert tries == {}, "no full sync was queued by this pass"
 
 
-async def _run_watch(licensed: list[bool], queue: AsyncMock, lapse: AsyncMock | None = None) -> None:
+async def _run_watch(licensed: list[bool | Exception], queue: AsyncMock, lapse: AsyncMock | None = None) -> None:
     """Drive watch_licence through one check per answer in ``licensed``."""
     sleeps = 0
 
@@ -368,6 +371,19 @@ async def test_an_unlicensed_first_check_runs_one_limiting_pass() -> None:
     lapse = AsyncMock(return_value=True)
     await _run_watch([False, False], AsyncMock(return_value=True), lapse)
     lapse.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", [True, False])
+async def test_a_licence_not_checked_yet_neither_queues_nor_limits_until_it_is(answer: bool) -> None:
+    queue, lapse = AsyncMock(return_value=True), AsyncMock(return_value=True)
+    not_yet = LicenceNotCheckedError("not yet")
+    await _run_watch([not_yet, not_yet], queue, lapse)
+    queue.assert_not_awaited()
+    lapse.assert_not_awaited()
+
+    await _run_watch([not_yet, answer], queue, lapse)
+    assert (queue.await_count, lapse.await_count) == ((1, 0) if answer else (0, 1))
 
 
 @pytest.mark.asyncio

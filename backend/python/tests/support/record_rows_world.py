@@ -67,6 +67,8 @@ def enrich_record(props: dict[str, Any]) -> dict[str, Any]:
         # a crowd record lands anywhere in a wider span: before, among and after the readable ones
         "sourceLastModifiedTimestamp": BASE_MS + (h % (400 if crowd else 120) - (140 if crowd else 0)) * DAY_MS,
         "sourceCreatedAtTimestamp": BASE_MS - (h % 300) * DAY_MS,
+        # DRIVE keeps its links; ONEDRIVE's spell folders, so a row gives the record's page
+        "connectorName": "DRIVE" if h % 3 else "ONEDRIVE",
         "webUrl": f"https://source.example.test/{local}",
         "sizeInBytes": h % 10_000,
     }
@@ -245,6 +247,11 @@ class RowsGraph:
         wanted = None if fields is None else {*record_projection(fields), *RECORD_KEY_FIELDS}
         return [{k: v for k, v in {"_key": r, **self.records[r]}.items() if wanted is None or k in wanted} for r in record_ids
                 if r in self.records and self.records[r].get("orgId") == org_id and not self.records[r].get("isDeleted")]
+
+    async def get_document(self, document_key: str, collection: str, *_: object, **__: object) -> dict[str, Any] | None:
+        await self._enter("get_document", key=document_key, collection=collection)
+        app = self.apps.get(document_key) if collection == "apps" else None
+        return None if app is None else {"_key": document_key, **app}
 
     async def get_org_apps(self, org_id: str, *, active_only: bool = True, app_type: str | None = None,
                            raise_on_error: bool = False, app_ids: list[str] | None = None) -> list[dict]:

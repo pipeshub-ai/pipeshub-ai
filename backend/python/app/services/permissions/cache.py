@@ -1,4 +1,11 @@
-"""`ViewerScopeCache`: Redis, keyed by (org, user, acl_version). A prefilter input only; it never admits.
+"""`ViewerScopeCache`: Redis, keyed by (org, user, acl_version).
+
+What a cached entry may decide. In search it is a prefilter input only: every hit is checked against the graph after. A
+record index count has no such check, so there the cached scopes **do** admit, and only for a connector `currency.app_is_served`
+accepts: current, no pending root and no sync running, since a sync moves the version only when it ends. Every other connector's matches
+are undecided and admitted by the graph. What is left is a permission change outside a sync (sharing in PipesHub, a group edit) whose bump
+did not land: the entry TTL bounds it, in both directions (a revoked grant may still admit, a new one may under-count), at most
+``TTL_SECONDS`` here and ``PG_TTL_SECONDS`` with ``REDIS_MODE=postgres``.
 
 The ACL version is a counter per organisation plus one global counter (for events that name no organisation);
 their sum, tagged with the identity of the Redis server(s) holding them, is the version. The counters live on the main

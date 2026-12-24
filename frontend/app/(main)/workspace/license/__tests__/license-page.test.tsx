@@ -113,11 +113,11 @@ describe('License page: status', () => {
     expect(screen.getByText('Unlimited')).toBeTruthy();
   });
 
-  it('with enforcement off and no key: permission sync on, no grace, the trial started here, no outside link', async () => {
+  it('with no key: permission sync off, no grace, the trial started here, no outside link', async () => {
+    api.getStatus.mockResolvedValue(view({ permissionSync: { allowed: false, until: null } }));
     renderPage();
     expect(await screen.findByText('No license key')).toBeTruthy();
-    expect(screen.getByText('On')).toBeTruthy();
-    expect(screen.getByText(/doesn't require a license key yet/)).toBeTruthy();
+    expect(screen.getByText('Off')).toBeTruthy();
     expect(screen.queryByText(/Permission sync stays on until/)).toBeNull();
     expect(screen.getByRole('button', { name: 'Start 14-day trial' })).toBeTruthy();
     expect(document.querySelector('a')).toBeNull();
