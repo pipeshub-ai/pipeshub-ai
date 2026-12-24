@@ -1,0 +1,38 @@
+# Your own Redis (6.2 or later, or a managed one) instead of the bundled one, which then does not start. Set in .env
+#
+#   REDIS_HOST=redis.example.com
+#   # REDIS_PORT=6379   REDIS_USERNAME=   REDIS_PASSWORD=...
+#   REDIS_TLS_ENABLED=true              or false: then the password crosses the network unencrypted
+#   # REDIS_TLS_CA_PATH=/etc/pipeshub/store-ca/redis-ca.pem     a private CA: put the file in ./store-ca (STORE_CA_DIR)
+#
+# then either
+#
+#   PIPESHUB_COMPOSE_OVERRIDES=docker-compose.external-redis.yml ./install.sh      (with .env already holding the values)
+#   docker compose -f docker-compose.yml -f docker-compose.external-redis.yml -p pipeshub-ai up -d
+#
+# Set the server's eviction policy to noeviction: it holds the configuration and the message queues. NO DATA IS COPIED:
+# an install that already runs the bundled Redis keeps its settings and queues there (volume redis_data).
+#
+# Not with the `sandbox-broker` profile (SANDBOX_MODE=broker): the egress proxy is on internal networks only and cannot
+# reach a server outside the project, so Compose refuses to render that combination. Use SANDBOX_MODE=docker with the
+# `sandbox` profile.
+#
+# With docker-compose.parsing.yml, add docker-compose.external-redis.parsing.yml after both.
+#
+# Needs Docker Compose v2.24.4 or later.
+
+services:
+  # Kept in the project under a profile nothing turns on, so other files that name it still render.
+  redis:
+    profiles: [bundled-redis]
+
+  pipeshub-ai:
+    environment:
+      - REDIS_HOST=${REDIS_HOST:?Set REDIS_HOST in .env to the address of your Redis}
+      - REDIS_TLS_ENABLED=${REDIS_TLS_ENABLED:?Set REDIS_TLS_ENABLED in .env to true, or to false for a Redis without TLS}
+    volumes:
+      - ${STORE_CA_DIR:-./store-ca}:/etc/pipeshub/store-ca:ro,z
+    depends_on:
+      redis:
+        condition: service_healthy
+        required: false

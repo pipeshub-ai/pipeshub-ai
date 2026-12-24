@@ -1,0 +1,9 @@
+# The parsing container on an external Redis with a private CA: the same CA folder as the app.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.parsing.yml -f docker-compose.external-redis.yml \
+#     -f docker-compose.external-redis.parsing.yml -p pipeshub-ai up -d
+
+services:
+  parsing:
+    volumes:
+      - ${STORE_CA_DIR:-./store-ca}:/etc/pipeshub/store-ca:ro,z

@@ -1,0 +1,8 @@
+# The HTTPS front of docker-compose.https.yml. PUBLIC_HOST is the DNS name people open: Caddy gets and renews its
+# certificate by itself (from Let's Encrypt), and redirects HTTP to HTTPS. `localhost` or an IP
+# address gets a certificate from Caddy's own CA, which browsers do not trust until you install it.
+# Websockets and streamed (server-sent event) answers pass through as they are, and Caddy puts no limit on the size of
+# an upload; the app applies its own.
+{$PUBLIC_HOST} {
+	reverse_proxy pipeshub-ai:3000
+}

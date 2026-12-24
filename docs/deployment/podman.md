@@ -21,6 +21,8 @@ ta
 s/^(COMPOSE_PROFILES=.*),$/\1/
 s/^SANDBOX_MODE=.*/SANDBOX_MODE=/' .env
 mkdir -p updates/inbox updates/outbox
+# Podman has no `local` log driver, which the Compose files default to:
+grep -q '^LOG_DRIVER=' .env || printf '\nLOG_DRIVER=k8s-file\n' >> .env
 ```
 
 Now edit `.env`:
@@ -65,10 +67,13 @@ exist; leave it out of the command if you do not run the local model server.
 
 ## Logs
 
-With the default `k8s-file` driver the logs of the app and the sandbox services are capped at `LOG_MAX_SIZE` (20 MB).
-The databases and other services use Podman's own default, set with `log_size_max` in `containers.conf`. Podman, up to at least
-6.2, ignores `LOG_MAX_FILE`, and [conmon](https://github.com/containers/conmon) older than 2.2 empties the file when it
-reaches the cap, so no older lines are kept. Set `LOG_DRIVER=journald` to keep history under the journal's retention.
+`LOG_DRIVER` in `.env` (`k8s-file` or `journald`) is the log driver of the app, the bundled databases and queues, the
+sandbox services and the HTTPS proxy. `postgres`, `pgbouncer`, `pipeshub-migrate`, `pg-backup`, `pipeshub-placement`,
+`pipeshub-fold`, `pipeshub-upkeep`, `postgres-exporter`, `pgbouncer-exporter`, `prometheus` and `grafana` set none and
+keep Podman's own driver and limits. With `k8s-file` each log is capped
+at `LOG_MAX_SIZE` (20 MB). Podman, up to at least 6.2, ignores `LOG_MAX_FILE`, and
+[conmon](https://github.com/containers/conmon) older than 2.2 empties the file when it reaches the cap, so no older lines
+are kept. Set `LOG_DRIVER=journald` to keep history under the journal's retention.
 
 ## First sign-in
 
@@ -84,7 +89,6 @@ Only if you try code execution on a test machine, in `.env`:
 | --- | --- |
 | `DOCKER_SOCKET` | the API socket, default `/run/podman/podman.sock` |
 | `DOCKER_GID` | `stat -c %g /run/podman/podman.sock` |
-| `LOG_DRIVER` | `k8s-file` (default) or `journald` |
 
 ## Limits
 

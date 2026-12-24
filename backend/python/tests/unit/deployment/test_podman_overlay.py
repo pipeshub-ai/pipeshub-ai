@@ -31,7 +31,8 @@ STACKS = (
     ("agent-harness", "monitoring", "monitoring-postgres"), ("egress-tunnels",), ("secret-key-file",),
     ("postgres-docstore",), ("docstore-shadow",), ("postgres-docstore", "postgres-graph"), ("parsing",),
     ("postgres-only",), ("postgres-docstore", "postgres-backup"), ("postgres-only", "postgres-backup"),
-    ("mongo-app-user",),
+    ("mongo-app-user",), ("https",), ("external-mongodb",), ("external-redis",), ("external-qdrant",), ("external-neo4j",),
+    ("parsing", "external-redis", "external-redis.parsing"), ("postgres-only", "parsing", "postgres-only.parsing"),
 )
 NOT_OVERLAYS = {"podman", "build.neo4j", "prod-legacy", "sandbox-legacy"}
 
