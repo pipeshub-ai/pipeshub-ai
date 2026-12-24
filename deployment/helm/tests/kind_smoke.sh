@@ -100,8 +100,9 @@ esac
 ROLLOUT_SCALE_ARGS=(
   --set replicaCount=2 --set persistence.enabled=false
   --set resources.requests.cpu=200m --set sandbox.dind.resources.requests.cpu=100m
-  # No rollingUpdate override: the chart rolls the app surge-first (pipeshub-ai.appRollout), so a rollout runs at most
-  # three app pods (two plus one surge pod) and never fewer than two Ready.
+  # The chart rolls surge first (pipeshub-ai.appRollout), so a third app pod runs during the rollout. The runner has 16 GB:
+  # each app container is held to 3Gi (values-local.yaml allows 6Gi), so three pods and their 1Gi DinD sidecars stay inside it.
+  --set resources.requests.memory=512Mi --set resources.limits.memory=3Gi
 )
 if [[ "${SMOKE_ROLLOUT:-}" == "1" && "$KIND_NODES" -lt 2 ]]; then KIND_NODES=2; fi
 
