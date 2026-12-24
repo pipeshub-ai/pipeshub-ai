@@ -760,10 +760,10 @@ class RSSConnector(BaseConnector):
             # The whole record is written back, so a date the feed does not give keeps the
             # stored one: each date is read from its own field, not filled in from the other.
             source_created_at = (
-                self._parse_feed_timestamp(entry.get("published_parsed")) or stored.source_created_at
+                self._own_feed_timestamp(entry, "published_parsed") or stored.source_created_at
             )
             source_updated_at = (
-                self._parse_feed_timestamp(entry.get("updated_parsed")) or stored.source_updated_at
+                self._own_feed_timestamp(entry, "updated_parsed") or stored.source_updated_at
             )
         else:
             content_bytes = content_text.encode("utf-8")
@@ -807,11 +807,10 @@ class RSSConnector(BaseConnector):
             # a dot reads as a new file type) that would find no article to read.
             # An id that is a URL or URN is shared by every feed of the connector; only the
             # feed the record was synced from may change it without reading its article.
-            if (
-                metadata_updates is not None
-                and stored.external_record_group_id == feed_url
-                and self._feed_metadata_changed(file_record, stored)
-            ):
+            if stored.external_record_group_id != feed_url:
+                # Left for the record's own feed, which may come later in this sync.
+                self.processed_urls.discard(entry_key)
+            elif metadata_updates is not None and self._feed_metadata_changed(file_record, stored):
                 metadata_updates.append(file_record)
             return None
 
@@ -948,6 +947,11 @@ class RSSConnector(BaseConnector):
             return parsed.netloc or url
         except Exception:
             return url
+
+    def _own_feed_timestamp(self, entry: dict, key: str) -> Optional[int]:
+        """The date in ``entry[key]`` alone: feedparser's ``get("updated_parsed")``
+        answers the publication date when the entry has no update date."""
+        return self._parse_feed_timestamp(entry[key]) if key in entry else None
 
     def _parse_feed_timestamp(self, time_struct) -> Optional[int]:
         """Convert a feedparser time.struct_time to epoch timestamp in milliseconds."""

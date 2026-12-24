@@ -7,6 +7,7 @@ and ``on_new_records`` rewrites an existing record only when its revision change
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import feedparser
 import pytest
 from fastapi import HTTPException
 
@@ -94,6 +95,17 @@ async def _sync(conn: RSSConnector, *entries: dict, feed_url: str = FEED) -> Non
          patch.object(conn, "_fetch_and_parse_feed", new_callable=AsyncMock,
                       return_value=_feed(*entries)):
         await conn._process_feed(feed_url, [])
+
+
+def _parsed_entry(title: str, pub_date: str) -> dict:
+    """An entry as feedparser gives it, with a publication date and no update date."""
+    rss = (
+        '<?xml version="1.0"?><rss version="2.0"><channel><title>Blog</title><item>'
+        f"<guid>urn:post-1</guid><title>{title}</title>"
+        f"<link>https://blog.example.com/post-1</link><pubDate>{pub_date}</pubDate>"
+        "<description>The same body.</description></item></channel></rss>"
+    )
+    return feedparser.parse(rss).entries[0]
 
 
 class TestRetitledEntry:
@@ -327,3 +339,36 @@ class TestArticleThatDoesNotLoad:
         assert store.metadata_updates == []
         new_records.assert_not_called()
 
+    @pytest.mark.asyncio
+    async def test_a_parsed_entry_without_an_update_date_keeps_the_stored_one(self) -> None:
+        store = FakeRecordStore()
+        conn = await self._synced(store, _entry("Post") | {"published_parsed": JAN_1, "updated_parsed": FEB_1})
+
+        await self._sync_with_failing_article(
+            conn, store, _parsed_entry("Retitled", "Thu, 01 Jan 2026 00:00:00 GMT"))
+
+        after = store.by_external_id["urn:post-1"]
+        assert after.record_name == "Retitled"
+        assert (after.source_created_at, after.source_updated_at) == (JAN_1_MS, FEB_1_MS)
+
+    @pytest.mark.asyncio
+    async def test_another_feed_read_first_in_the_same_sync_does_not_hold_back_the_update(self) -> None:
+        store = FakeRecordStore()
+        conn = await self._synced(store, _entry("Post"))
+        other_feed = "https://other.example.com/rss"
+        feeds = {other_feed: _feed(_entry("Other feed's title", link="https://other.example.com/post-1")),
+                 FEED: _feed(_entry("Retitled"))}
+
+        conn.processed_urls.clear()
+        with patch.object(conn, "_fetch_article_content", new_callable=AsyncMock,
+                          side_effect=HTTPException(status_code=404)), \
+             patch.object(conn, "create_record_group", new_callable=AsyncMock), \
+             patch.object(conn, "_fetch_and_parse_feed", new_callable=AsyncMock,
+                          side_effect=lambda url, *a, **k: feeds[url]):
+            # One sync reads every feed with the same set of handled ids.
+            await conn._process_feed(other_feed, [])
+            await conn._process_feed(FEED, [])
+
+        after = store.by_external_id["urn:post-1"]
+        assert (after.record_name, after.external_record_group_id) == ("Retitled", FEED)
+        assert store.metadata_updates == ["urn:post-1"]
