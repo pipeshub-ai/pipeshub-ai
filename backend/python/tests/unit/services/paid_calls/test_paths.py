@@ -178,14 +178,5 @@ async def test_a_remote_record_is_bound_for_the_parsers_and_unbound_after(monkey
     assert current_remote_record() is None
 
 
-async def test_a_route_whose_parser_makes_its_own_calls_is_always_legacy(monkeypatch: pytest.MonkeyPatch) -> None:
-    core_mode(monkeypatch)
-    with paths.legacy_only():
-        _, record = await opened()
-    assert record is None and path_stats() == {"legacy:route": 1}
-    _, record = await opened()                              # outside the block the same record is remote again
-    assert record is not None
-
-
 def test_table_plan_values_are_what_the_issuer_signs() -> None:
     assert {p.value for p in TablesPlan} == {"allowed", "plain"}

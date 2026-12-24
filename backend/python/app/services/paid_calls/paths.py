@@ -5,11 +5,10 @@ remote manifest):
 
 * ``podMode=remoteLegacy`` (the default): every record is legacy and nothing changes.
 * ``podMode=remotePaidCore``: **every** record whose grant carries a valid ``caps`` is remote, whatever its format and
-  whether or not it will make a paid call (a text file can hold a table), when the endpoint accepts the run. Three
+  whether or not it will make a paid call (a text file can hold a table), when the endpoint accepts the run. Two
   reasons keep a record legacy (``InProcessPaidCalls`` semantics, the tripwire lifted for the record, the route's own
-  charge on), and each is counted: the grant has no usable ``caps`` (an old issuer), the plan's OCR route is one core
-  does not serve yet (``azure_di``, ``gpu_local``: any record, since a text PDF can hold a textless page), or the route declares itself legacy
-  (``legacy_only``).
+  charge on), and each is counted: the grant has no usable ``caps`` (an old issuer), or the plan's OCR route is one core
+  does not serve yet (``azure_di``, ``gpu_local``: any record, since a text PDF can hold a textless page).
 
 A record that opened remote retries the endpoint and then fails transient (``PaidCallsUnavailable``); it does not fall
 back.
@@ -18,11 +17,9 @@ back.
 from __future__ import annotations
 
 import collections
-import contextlib
 import ipaddress
 import logging
 import os
-from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -39,7 +36,7 @@ from app.services.paid_calls.pod_mode import PodMode, pod_mode
 from app.services.paid_calls.remote import NoEndpoints, RemotePaidCalls, dns_resolver
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Mapping
+    from collections.abc import Callable, Mapping
 
 logger = logging.getLogger(__name__)
 
@@ -48,20 +45,6 @@ DEFAULT_PAID_CALLS_URL = "http://localhost:8094"
 
 #: The OCR routes core serves. ``azure_di`` waits for the rebase on the OCR resolver; ``gpu_local`` stays legacy.
 _CORE_OCR_ROUTES = frozenset({OcrRoute.VLM, OcrRoute.CPU_LOCAL, OcrRoute.REFUSED, OcrRoute.NONE})
-
-_legacy_only: ContextVar[bool] = ContextVar("paid_calls_legacy_only", default=False)
-
-
-@contextlib.contextmanager
-def legacy_only() -> Iterator[None]:
-    """A route whose parser makes its own paid calls (not yet behind ``PaidCalls``) opens every record on the legacy path
-    for as long as this is held, whatever the record's plan says."""
-    token = _legacy_only.set(True)
-    try:
-        yield
-    finally:
-        _legacy_only.reset(token)
-
 
 #: Records by path and reason since start (for the health endpoint and the fallback metric).
 _paths: collections.Counter[tuple[str, str]] = collections.Counter()
@@ -121,9 +104,6 @@ async def open_remote_record(
 ) -> RemoteRecord | None:
     """The record's remote run, or ``None`` when the record is legacy (the reason is counted)."""
     if pod_mode() is not PodMode.REMOTE_PAID_CORE:
-        return None
-    if _legacy_only.get():
-        _note(PathKind.LEGACY, "route")
         return None
     try:
         grant = read_claims(claims)
