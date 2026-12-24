@@ -20,7 +20,13 @@ from app.api.record_parents import hide_record_parents_from_reader
 from app.config.constants.arangodb import Connectors, OriginTypes
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.models import entities
-from app.models.entities import FileRecord, RecordType, keeps_source_link, shown_web_url
+from app.models.entities import (
+    SOURCE_PATH_AS_STORED,
+    FileRecord,
+    RecordType,
+    keeps_source_link,
+    shown_web_url,
+)
 from tests.support.log_capture import failure_line
 
 # app > drive > root > hidden > visible > file
@@ -255,10 +261,49 @@ async def test_a_link_the_record_hides_is_its_page_even_for_a_source_that_keeps_
 
 
 @pytest.mark.asyncio
-async def test_a_container_level_source_keeps_its_stored_path() -> None:
-    details = _details(Connectors.LOCAL_FS.value)
-    told = await _run(_graph({"file"}), details)
-    assert (told["path"], told["localFsRelativePath"]) == ("/drive/root:/Hidden Name/Visible", "Hidden Name/Visible")
+@pytest.mark.parametrize("connector", sorted(SOURCE_PATH_AS_STORED))
+async def test_a_source_that_keeps_its_links_answers_its_stored_path_only_to_a_reader_of_its_container(connector: str) -> None:
+    """An item can be shared without its folders on any source (a Nextcloud or Dropbox share, a repository file, a
+    bucket object): a reader of the file alone is told a path from their own trail; a reader of the record's
+    container gets the stored path, which some readers open locally."""
+    told = await _run(_graph({"file"}, app_type=connector), _details(connector))
+    assert (told["path"], told["localFsRelativePath"]) == ("/", None), told
+    with_folders = await _run(_graph({"file", "visible", "hidden", "root"}, app_type=connector), _details(connector))
+    # The trail of a reader of every folder but not the drive: no drive, and not the stored path.
+    assert with_folders["path"].endswith("/Hidden Name/Visible") and not with_folders["path"].startswith(("/drive", "/Ops")), with_folders
+    full = await _run(_graph({"file", "visible", "hidden", "root", "drive"}, app_type=connector), _details(connector))
+    assert (full["path"], full["localFsRelativePath"]) == ("/drive/root:/Hidden Name/Visible", "Hidden Name/Visible"), full
+
+
+@pytest.mark.asyncio
+async def test_a_reader_of_the_root_group_but_not_the_records_own_group_is_not_told_the_stored_path() -> None:
+    # The stored path names folders of the record's own group: the decision reads the stored groups, not the ones
+    # already cleared for the reader, or a denied group would drop out and the root group alone would decide.
+    nextcloud = Connectors.NEXTCLOUD.value
+    details = _details(nextcloud)
+    details["record"] |= {"recordGroupId": "inner", "externalGroupId": "ext-inner"}
+    told = await _run(_graph({"file", "visible", "hidden", "root", "drive"}, app_type=nextcloud), details)
+    assert told["recordGroupId"] is None and told["rootRecordGroupId"] == "drive", told
+    assert told["localFsRelativePath"] is None and told["path"] != "/drive/root:/Hidden Name/Visible", told
+
+
+@pytest.mark.asyncio
+async def test_a_stored_source_name_that_is_not_the_apps_keeps_no_stored_path() -> None:
+    # A record of a OneDrive app that holds a container-level source's name: the app decides, as for the link.
+    full = await _run(_graph({"file", "visible", "hidden", "root", "drive"}), _details(Connectors.NEXTCLOUD.value))
+    assert full["path"] == "/Ops Drive/Hidden Name/Visible", full
+
+
+@pytest.mark.asyncio
+async def test_a_hidden_folder_changes_nothing_a_container_level_sources_file_only_reader_is_told() -> None:
+    readable = {"file", "visible", "root"}
+    nextcloud = Connectors.NEXTCLOUD.value
+    with_hidden = await _run(_graph(readable, app_type=nextcloud), _details(nextcloud))
+    details = _details(nextcloud)
+    for holder in (details["record"], details["record"]["fileRecord"]):
+        holder["webUrl"] = holder["webUrl"].replace("Hidden Name/", "")
+    details["record"]["fileRecord"]["path"] = "/drive/root:/Visible"
+    assert with_hidden == await _run(_graph(readable, app_type=nextcloud), details)
 
 
 @pytest.mark.asyncio
