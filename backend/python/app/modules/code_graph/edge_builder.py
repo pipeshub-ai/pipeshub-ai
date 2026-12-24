@@ -1298,6 +1298,8 @@ class _Builder:
                             confidence=confidence, line=fact.get("line"), resolution=resolution,
                             context=fact.get("context"),
                         )
+                elif not _is_external(resolution) and binding_links.link_module_member(self, block_id, fact, record_id):
+                    pass  # `from pkg import _core; _core.add()`: a pybind11 module of a repo package (no source file)
                 elif _is_external(resolution) or not self.index.candidates(name):
                     # `resp.json()` on a third-party object -- the method name
                     # exists nowhere in the repo.

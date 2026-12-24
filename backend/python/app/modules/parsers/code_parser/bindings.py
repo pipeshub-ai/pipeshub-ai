@@ -6,7 +6,8 @@ registers) and ``bound:<key>`` on a declaration (a Java ``native`` method, a ``.
 registration (``m.def("add", &add)``) is a BINDS fact on the module block: its key in ``context``, the C++ target in
 ``to_name`` (``qualified_prefix`` the class of ``&Pet::bark``), resolved at edge build.
 
-Keys: ``jni:<package>.<Outer$Inner>.<method>``; ``py:<module>[.<submodule>][.<Class>].<name>``, where the module is
+Keys: ``jni:<package>.<Outer$Inner>.<method>`` (plus ``(<simple param types>)`` for a long-form name and, on a
+`native`, as a second word); ``py:<module>[.<submodule>][.<Class>].<name>``, where the module is
 the extension module's own name (``PYBIND11_MODULE(_core, m)``: ``_core``, whatever package it is installed in).
 """
 from __future__ import annotations
@@ -21,7 +22,7 @@ from app.modules.parsers.code_parser.models import (
     Relation,
 )
 
-__all__ = ["BINDS_MARK", "BOUND_MARK", "binding_key_of", "jni_demangle", "mark_bindings"]
+__all__ = ["BINDS_MARK", "BOUND_MARK", "binding_key_of", "jni_demangle", "jni_signature", "mark_bindings"]
 
 BINDS_MARK = "binds:"
 BOUND_MARK = "bound:"
@@ -52,12 +53,10 @@ def binding_key_of(word: str) -> str | None:
     return None
 
 
-def jni_demangle(name: str) -> str | None:
-    """`Java_com_ex_1ample_Calc_00024Inner_add__II` -> `com.ex_ample.Calc$Inner.add` (JNI short name: the `__<sig>`
-    overload suffix is dropped, so every overload binds)."""
-    if not name.startswith("Java_"):
-        return None
-    body, out, i = name[5:], [], 0
+def _jni_unescape(body: str, separator: str) -> tuple[str | None, int]:
+    """A JNI-mangled run up to its `__` (or the end): `_1` `_`, `_2` `;`, `_3` `[`, `_0xxxx` a character, `_` the
+    separator. Returns (text or None when malformed, where the run stopped)."""
+    out, i = [], 0
     while i < len(body):
         ch = body[i]
         if ch == "_" and body[i + 1:i + 2] == "_":
@@ -67,20 +66,87 @@ def jni_demangle(name: str) -> str | None:
             if esc == "0":
                 code = body[i + 2:i + 6]
                 if len(code) != 4 or not all(c in "0123456789abcdefABCDEF" for c in code):
-                    return None
+                    return None, i
                 out.append(chr(int(code, 16)))
                 i += 6
                 continue
             out.append({"1": "_", "2": ";", "3": "["}[esc])
             i += 2
             continue
-        out.append("." if ch == "_" else ch)
+        out.append(separator if ch == "_" else ch)
         i += 1
     try:  # `_0d83d_0de00` is one non-BMP character as a UTF-16 pair; a lone half cannot be stored
-        key = "".join(out).encode("utf-16", "surrogatepass").decode("utf-16")
+        return "".join(out).encode("utf-16", "surrogatepass").decode("utf-16"), i
     except UnicodeError:
+        return None, i
+
+
+def jni_demangle(name: str) -> str | None:
+    """`Java_com_ex_1ample_Calc_00024Inner_add__II` -> `com.ex_ample.Calc$Inner.add` (the `__<sig>` overload suffix
+    is read by ``jni_signature``)."""
+    if not name.startswith("Java_"):
         return None
-    return key if "." in key.strip(".") and not key.startswith(".") and not key.endswith(".") else None
+    key, _ = _jni_unescape(name[5:], ".")
+    return key if key and "." in key.strip(".") and not key.startswith(".") and not key.endswith(".") else None
+
+
+_JNI_PRIMITIVES = {"Z": "boolean", "B": "byte", "C": "char", "S": "short", "I": "int", "J": "long", "F": "float",
+                   "D": "double"}
+
+
+def jni_signature(name: str) -> str | None:
+    """The parameter types of a long-form JNI name, as simple names: `..add__Ljava_lang_String_2_3I` ->
+    `(String,int[])`; `..add__` -> `()`. None for a short name or a malformed signature."""
+    if not name.startswith("Java_"):
+        return None
+    _, stop = _jni_unescape(name[5:], ".")
+    rest = name[5 + stop:]
+    if not rest.startswith("__"):
+        return None
+    descriptor, _ = _jni_unescape(rest[2:], "/")
+    if descriptor is None:
+        return None
+    params, i = [], 0
+    while i < len(descriptor):
+        dims = 0
+        while descriptor[i:i + 1] == "[":
+            dims, i = dims + 1, i + 1
+        if descriptor[i:i + 1] == "L":
+            end = descriptor.find(";", i)
+            if end < 0:
+                return None
+            # `Lcom/ex/Outer$Inner;` -> `Inner`, as the Java source writes it (`Outer.Inner` or `Inner`).
+            simple, i = descriptor[i + 1:end].rpartition("/")[2].rpartition("$")[2], end + 1
+        elif descriptor[i:i + 1] in _JNI_PRIMITIVES:
+            simple, i = _JNI_PRIMITIVES[descriptor[i]], i + 1
+        else:
+            return None
+        params.append(simple + "[]" * dims)
+    return f"({','.join(params)})"
+
+
+_GENERIC_ARGS = re.compile(r"<[^<>]*>")
+
+
+def _java_signature(head: str) -> str | None:
+    """`int open(final String path, int... flags)` -> `(String,int[])`, the form ``jni_signature`` gives. Simple type
+    names, as a JNI descriptor's class names are matched by their last segment."""
+    if "(" not in head:
+        return None
+    params = head.split("(", 1)[1].rsplit(")", 1)[0]
+    while _GENERIC_ARGS.search(params):
+        params = _GENERIC_ARGS.sub("", params)
+    out = []
+    for param in params.split(","):
+        # The last two words are the type and the name: `final`, `@NonNull` before them do not matter.
+        words = re.sub(r"\s*\[\s*\]", "[]", param.replace("...", "[]")).split()
+        if not words:
+            continue
+        if len(words) < 2:
+            return None
+        type_, name = words[-2], words[-1]
+        out.append(type_.replace("[]", "").rpartition(".")[2] + "[]" * (type_.count("[]") + name.count("[]")))
+    return f"({','.join(out)})"
 
 
 def _innermost(parsed: ParsedFile, offset: int) -> int | None:
@@ -107,7 +173,8 @@ def _java(parsed: ParsedFile, src: bytes) -> None:
         if sym.kind != "method" or not sym.name:
             continue
         # `@SuppressWarnings("x") native int f(...)`: an annotation's arguments come before the parameters.
-        head = _ANNOTATION_ARGS.sub(" ", _COMMENTS.sub(" ", sym.text)).split("(", 1)[0]
+        text = _ANNOTATION_ARGS.sub(" ", _COMMENTS.sub(" ", sym.text))
+        head = text.split("(", 1)[0]
         if not _NATIVE.search(head):
             continue
         # Nested classes are `Outer$Inner` in a JNI name (`_00024`).
@@ -115,6 +182,9 @@ def _java(parsed: ParsedFile, src: bytes) -> None:
         method = sym.name.rpartition(".")[2]
         key = ".".join(p for p in (package, owner, method) if p)
         _add_word(parsed, i, f"{BOUND_MARK}jni:{key}")
+        # A long-form C name (`..open__Ljava_lang_String_2I`) names one overload: its key carries the signature.
+        if signature := _java_signature(text.split(")", 1)[0] + ")"):
+            _add_word(parsed, i, f"{BOUND_MARK}jni:{key}{signature}")
 
 
 def _jni_impls(parsed: ParsedFile) -> None:
@@ -123,8 +193,8 @@ def _jni_impls(parsed: ParsedFile) -> None:
                 or STATIC in sym.modifiers or DECLARATION in sym.modifiers:
             continue
         key = jni_demangle(sym.name or "")
-        if key:
-            _add_word(parsed, i, f"{BINDS_MARK}jni:{key}")
+        if key:   # the short form binds every overload of the name, the long form the one its signature names
+            _add_word(parsed, i, f"{BINDS_MARK}jni:{key}{jni_signature(sym.name or '') or ''}")
 
 
 def _statement(body: str, start: int) -> str:

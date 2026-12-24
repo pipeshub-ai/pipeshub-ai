@@ -5,7 +5,7 @@ Eleven tools over the blocks + recordLinks graph the indexing pipeline builds:
   query_code_graph    — module structure, and the symbols a directory or file holds
   get_neighbour       — what reaches a file or symbol, and what it reaches
   read_code           — source for a symbol, a line range, or a whole file
-  find_symbol_path    — how two same-language symbols are connected
+  find_symbol_path    — how two symbols are connected (across languages through a binding)
   search_code         — definitions by name, or lines by text or regex
   search_semantic     — code by what it does, in plain words
   outline             — a file's definitions with signatures and line ranges

@@ -118,7 +118,10 @@ async def find_symbol_path_impl(
         graph_provider, org_id, access, end)
 
     def implementations(keys: list[str]) -> Awaitable[tuple[dict[str, str], bool]]:
-        return _override_closure(graph_provider, org_id, access, keys, "inbound")
+        # A call to a Java `native` / `.pyi` declaration runs its C/C++ implementation (inbound BINDS), as a call to
+        # a base method runs an override.
+        return _override_closure(graph_provider, org_id, access, keys, "inbound",
+                                 relations=(RecordRelations.OVERRIDES.value, RecordRelations.BINDS.value))
 
     if start_key == target_key:
         edges, capped, calls_capped = [], False, False
@@ -239,10 +242,10 @@ async def _unproven_note(
 
     Only readable callers count: "something calls it" from a hidden file would reveal that file.
     """
-    async def probe(relation: str) -> str:
+    async def probe(relation: str, direction: str = "inbound") -> str:
         """"linked" (a readable edge), "unknown" (the scan limit hit before one was read) or "none"."""
         rows, _, spent = await _readable_neighbour_rows(
-            graph_provider, org_id, access, [target_key], [relation], "inbound",
+            graph_provider, org_id, access, [target_key], [relation], direction,
             page=_CALLER_PROBE, budget=_CALLER_SCAN_LIMIT, want=1,
             accept=lambda r: r.get("collection") == _BLOCKS and bool(r.get("key")),
         )
@@ -261,6 +264,12 @@ async def _unproven_note(
         reason = ("Nothing in the graph calls the second symbol directly, and the scan limit was reached "
                   "before it could tell whether anything hands it over as a value; calls the graph could "
                   "not link (on values of unknown type, through getattr or callbacks) can join them. ")
+    elif await probe(RecordRelations.BINDS.value, "outbound") != "none":
+        # A JNI / pybind11 implementation: calls reach it through the declaration it implements.
+        reason = ("Nothing in the graph calls the second symbol directly, but it implements a declaration in "
+                  "another language (BINDS, an inferred binding), and calls to that declaration reach it; no "
+                  "linked chain joins the first symbol to that declaration, though calls the graph could not link "
+                  "(on values of unknown type, through getattr or callbacks) can. ")
     else:
         reason = ("Nothing in the graph calls the second symbol, so every call to it is one the graph "
                   "could not link (through getattr, a callback, or a value of unknown type), and this "
@@ -544,12 +553,14 @@ def _explain_hop(src: dict[str, Any], dst: dict[str, Any], edge: dict[str, str],
     head, tail = (src, dst) if edge.get("direction") != "inbound" else (dst, src)
     verb = _HOP_VERBS.get(edge.get("relation") or "", (edge.get("relation") or "").lower())
     if edge.get("relation") == RecordRelations.CALLS.value \
-            and lang_family(head.get("language")) != lang_family(tail.get("language")):
+            and lang_family(head.get("language")) != lang_family((of or tail).get("language")):
         # The builder never links a call across languages by name: only a binding (pybind11) does, by convention.
         verb = "calls, across languages (inferred binding),"
     if of is not None:
+        across = " across languages (inferred binding)" \
+            if lang_family(of.get("language")) != lang_family(tail.get("language")) else ""
         return (f"{head.get('qualifiedName')} {verb} {of.get('qualifiedName')}, "
-                f"implemented by {tail.get('qualifiedName')}")
+                f"implemented{across} by {tail.get('qualifiedName')}")
     return f"{head.get('qualifiedName')} {verb} {tail.get('qualifiedName')}"
 
 

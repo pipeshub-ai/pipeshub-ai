@@ -15,7 +15,7 @@ from app.agents.actions.code_graph.ops import (
     CROSS_FILE_RELATIONS,
     HERITAGE_RELATIONS,
 )
-from app.agents.actions.code_graph.path import _explain_hop
+from app.agents.actions.code_graph.path import _explain_hop, find_symbol_path_impl
 from app.agents.actions.code_graph.results import without_marker
 
 from .conftest import BLOCKS, CONN, ORG, USER, QueryGraphProvider, _block
@@ -144,6 +144,54 @@ async def test_a_sibling_overload_impl_is_not_a_dependent(monkeypatch) -> None:
     g = _graph(*tb.JNI, ("k_c2", "k_decl", "BINDS", {"binding": "jni"}))
     files = _files(await _impact(g))
     assert "jni/calc2.c" not in files
+
+
+async def _path(g, a, b, **kw) -> dict:
+    return await find_symbol_path_impl(graph_provider=g, connector_id=CONN, org_id=ORG, user_id=USER, file_path_a=a[0],
+                                       qualified_name_a=a[1], file_path_b=b[0], qualified_name_b=b[1], **kw)
+
+
+TWICE, IMPL = ("src/Use.java", "method:Use.twice"), ("jni/calc.c", "function:Java_com_example_Calc_add")
+
+
+async def test_a_directed_path_crosses_from_a_native_declaration_to_its_c_implementation() -> None:
+    """QA issue 3: a call to the declaration runs the implementation, as a call to a base runs an override."""
+    out = await _path(_graph(*JNI), TWICE, IMPL)
+    assert out["found"] is True and "reversed" not in out
+    hop, = out["hops"]
+    assert (hop["relation"], hop["via"]) == ("CALLS", "implementation")
+    assert hop["explain"] == ("method:Use.twice calls method:Calc.add, implemented across languages (inferred binding) by "
+                              "function:Java_com_example_Calc_add")
+
+
+async def test_a_directed_path_crosses_from_a_stub_to_its_cpp_implementation(monkeypatch) -> None:
+    monkeypatch.setattr(tb, "SYMBOLS", {
+        "k_impl": ("rec-i", "src/impl.cpp", "function", "dot", None),
+        "k_stub": ("rec-s", "geom/_geom.pyi", "function", "dot", ["bound:py:_geom.dot"]),
+        "k_run": ("rec-r", "geom/api.py", "function", "similarity", None),
+    })
+    g = _graph(("k_impl", "k_stub", "BINDS", {"binding": "py"}), ("k_run", "k_stub", "CALLS"))
+    out = await _path(g, ("geom/api.py", "function:similarity"), ("src/impl.cpp", "function:dot"))
+    assert out["found"] is True and "reversed" not in out and [h["to"]["qualified_name"] for h in out["hops"]] == ["function:dot"]
+
+
+async def test_a_hidden_implementation_is_no_path() -> None:
+    out = await _path(_graph(*JNI, deny=["rec-c"]), TWICE, IMPL)
+    assert out["found"] is False
+
+
+async def test_the_miss_note_names_the_binding_when_the_target_implements_a_declaration(monkeypatch) -> None:
+    monkeypatch.setattr(tb, "SYMBOLS", {**SYMBOLS, "k_other": ("rec-o", "src/Other.java", "method", "Other.run", None)})
+    out = await _path(_graph(*JNI), ("src/Other.java", "method:Other.run"), IMPL)
+    assert out["found"] is False
+    assert "implements a declaration in another language (BINDS" in out["note"]
+    assert "Nothing in the graph calls the second symbol, so" not in out["note"]
+
+
+async def test_the_miss_note_without_a_binding_is_unchanged(monkeypatch) -> None:
+    monkeypatch.setattr(tb, "SYMBOLS", {**SYMBOLS, "k_other": ("rec-o", "src/Other.java", "method", "Other.run", None)})
+    out = await _path(_graph(("k_twice", "k_decl", "CALLS")), ("src/Other.java", "method:Other.run"), IMPL)
+    assert out["note"].startswith("Nothing in the graph calls the second symbol, so")
 
 
 def test_a_call_across_language_families_says_inferred_binding() -> None:

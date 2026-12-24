@@ -227,3 +227,42 @@ async def test_split_layout_impl_binds_the_stub_its_python_callers_call(graph, i
 
     assert {(path(e["_from"]), path(e["_to"])) for e in graph.code_edges("BINDS")} == {("src/impl.cpp", "example.pyi")}
     assert ("pkg/run.py", "example.pyi") in {(path(e["_from"]), path(e["_to"])) for e in graph.code_edges("CALLS")}
+
+
+FASTMATH = b"double clamp(double v) { return v; }\nPYBIND11_MODULE(_fastmath, m) {\n  m.def(\"clamp\", &clamp);\n}\n"
+MODULE_FORMS = [b"from geom import _fastmath\n\ndef f(v):\n    return _fastmath.clamp(v)\n",
+                b"from geom import _fastmath as fm\n\ndef f(v):\n    return fm.clamp(v)\n",
+                b"from . import _fastmath\n\ndef f(v):\n    return _fastmath.clamp(v)\n",
+                b"import geom._fastmath\n\ndef f(v):\n    return geom._fastmath.clamp(v)\n"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("py", MODULE_FORMS, ids=["from-pkg", "from-pkg-alias", "from-dot", "import-dotted"])
+async def test_a_module_object_of_a_repo_package_reaches_its_extension(graph, index_file, py) -> None:
+    """QA issue 1: the package has an `__init__.py`, so the import resolves into the repo and the call was counted
+    unresolved, never reaching the binding hook."""
+    await index_file("init", "geom/__init__.py", b"", "python")
+    await index_file("cpp", "src/fastmath.cpp", FASTMATH, "cpp")
+    await index_file("py", "geom/util.py", py, "python")
+    result = await build_code_graph_edges(graph_provider=graph, org_id=ORG_ID, record_group_id=GROUP_ID, facts_source=graph)
+    assert _binding_calls(graph) == {("function:f", "function:clamp", "py:_fastmath.clamp")}
+    assert result.unresolved == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("py", [MODULE_FORMS[0], MODULE_FORMS[3]], ids=["from-pkg", "import-dotted"])
+async def test_a_module_object_of_a_library_package_is_not_the_repos_extension(graph, index_file, py) -> None:
+    await index_file("cpp", "src/fastmath.cpp", FASTMATH, "cpp")
+    await index_file("py", "app/util.py", py, "python")
+    await _build(graph)
+    assert _binding_calls(graph) == set()
+
+
+@pytest.mark.asyncio
+async def test_a_value_the_package_defines_is_no_extension_module(graph, index_file) -> None:
+    await index_file("init", "geom/__init__.py", b"class _Fast:\n    def clamp(self, v):\n        return v\n\n_fastmath = _Fast()\n",
+                     "python")
+    await index_file("cpp", "src/fastmath.cpp", FASTMATH, "cpp")
+    await index_file("py", "geom/util.py", MODULE_FORMS[0], "python")
+    await _build(graph)
+    assert _binding_calls(graph) == set()

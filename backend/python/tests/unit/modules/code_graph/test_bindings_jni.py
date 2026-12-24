@@ -4,7 +4,7 @@ import pytest
 from app.agents.actions.code_graph.neighbours import IMPACT_RELATIONS
 from app.agents.actions.code_graph.ops import CROSS_FILE_RELATIONS, HERITAGE_RELATIONS
 from app.modules.code_graph.edge_builder import build_code_graph_edges
-from app.modules.parsers.code_parser.bindings import jni_demangle
+from app.modules.parsers.code_parser.bindings import jni_demangle, jni_signature
 
 from .conftest import GROUP_ID, ORG_ID
 from .test_import_binding import _build
@@ -47,14 +47,35 @@ async def test_c_impl_binds_java_native_inferred(graph, index_file) -> None:
     assert (doc["confidence"], doc["resolution"], doc.get("context")) == ("INFERRED", "binding", "jni:com.example.Calc.add")
 
 
+OVERLOADS = (b"package com.example;\nclass Calc {\n  native int add(int a, int b);\n  native long add(long a, long b);\n"
+             b"  native int add(final java.lang.String s, int[] more);\n}\n")
+
+
 @pytest.mark.asyncio
-async def test_overloaded_natives_all_bind_from_short_and_long_names(graph, index_file) -> None:
-    java = (b"package com.example;\nclass Calc {\n  native int add(int a, int b);\n  native long add(long a, long b);\n}\n")
-    await index_file("j", "src/Calc.java", java, "java")
-    await index_file("c", "jni/calc.c", b"int Java_com_example_Calc_add__JJ(void *e, void *s, long a, long b) { return 0; }\n", "c")
+@pytest.mark.parametrize("c_name,bound", [
+    ("Java_com_example_Calc_add", {"method:Calc.add", "method:Calc.add#2", "method:Calc.add#3"}),   # short: every one
+    ("Java_com_example_Calc_add__JJ", {"method:Calc.add#2"}),
+    ("Java_com_example_Calc_add__II", {"method:Calc.add"}),
+    ("Java_com_example_Calc_add__Ljava_lang_String_2_3I", {"method:Calc.add#3"}),
+    ("Java_com_example_Calc_add__JI", set()),                       # no overload takes (long, int)
+], ids=["short", "JJ", "II", "String-int[]", "no-match"])
+async def test_a_long_form_name_binds_only_the_overload_its_signature_names(graph, index_file, c_name, bound) -> None:
+    """QA issue 2: the long form carries the argument types and picks one overload; the short form binds them all."""
+    await index_file("j", "src/Calc.java", OVERLOADS, "java")
+    await index_file("c", "jni/calc.c", f"int {c_name}(void *e, void *s) {{ return 0; }}\n".encode(), "c")
     await _build(graph)
-    targets = [e["_to"] for e in graph.code_edges("BINDS")]
-    assert len(targets) == 2 and len(set(targets)) == 2  # both overloads, as JNI cannot tell them apart by the short key
+    assert {decl for _, decl in _binds(graph)} == bound
+
+
+@pytest.mark.parametrize("name,sig", [
+    ("Java_com_example_Calc_add", None), ("Java_a_B_f__", "()"), ("Java_a_B_f__II", "(int,int)"),
+    ("Java_a_B_f___3B_3_3Ljava_lang_Object_2", "(byte[],Object[][])"), ("Java_a_B_f__La_B_00024Inner_2ZCSFD",
+                                                                         "(Inner,boolean,char,short,float,double)"),
+    ("Java_a_B_f__Ljava_1x_Y_2", "(Y)"), ("Java_a_B_f__Q", None), ("Java_a_B_f__Ljava_lang", None),
+    ("Java_a_B_f___3", None),
+])
+def test_jni_signature(name, sig) -> None:
+    assert jni_signature(name) == sig
 
 
 @pytest.mark.asyncio
@@ -149,3 +170,13 @@ async def test_an_unrelated_edit_writes_no_binding_edge_owned_by_a_file_not_re_r
     result = await build_code_graph_edges(graph_provider=graph, org_id=ORG_ID, record_group_id=GROUP_ID,
                                           touched_record_ids={"u"}, facts_source=graph)
     assert result.edges_by_type.get("BINDS", 0) == 0 and len(_binds(graph)) == 1
+
+
+@pytest.mark.parametrize("head,sig", [
+    ("native int open(String path)", "(String)"), ("native void h()", "()"),
+    ("native void g(java.util.Map<String, List<Integer>> m, String... rest)", "(Map,String[])"),
+    ("native void k(@NonNull B.Inner x, int a[], final byte[][] b)", "(Inner,int[],byte[][])"),
+])
+def test_java_native_signature(head, sig) -> None:
+    from app.modules.parsers.code_parser.bindings import _java_signature
+    assert _java_signature(head) == sig

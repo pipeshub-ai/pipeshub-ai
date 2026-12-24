@@ -32,7 +32,7 @@ if TYPE_CHECKING:
     from app.modules.code_graph.symbol_index import SymbolIndex
 
 __all__ = ["BIND_REF", "BIND_TARGET", "RESOLUTION_BINDING", "binding_refs", "changed_bindings", "link_bindings", "link_call",
-           "registration_partners"]
+           "link_module_member", "registration_partners"]
 
 RESOLUTION_BINDING = "binding"
 # A file's referencedNames entry for a binding key it holds (block_projection), and the changedNames entry a change
@@ -166,6 +166,29 @@ def link_call(builder: _Builder, block_id: str, ref: ExternalRef, fact: dict[str
         _count(builder, key)
         return True
     return False
+
+
+def link_module_member(builder: _Builder, block_id: str, fact: dict[str, Any], record_id: str) -> bool:
+    """A Python member call on a module of a repo package that has no source file (an extension module), which the
+    build would count unresolved: `from pkg import _core; _core.add()` / `from . import _core` (a name the package's
+    `__init__.py` does not define) and `import pkg._core; pkg._core.add()` (an in-repo specifier no file holds).
+    Both name a package of this repo, so the in-repo check holds by construction. True when linked."""
+    # edge_builder imports this module, so its ExternalRef is read at call time.
+    from app.modules.code_graph.edge_builder import ExternalRef
+
+    if builder.index.family_by_block[block_id] != _PY:
+        return False
+    call_file = builder.index.file_by_record[record_id] or ""
+    prefix = fact.get("qualifiedPrefix") or fact.get("receiver") or ""
+    name = fact.get("toName") or ""
+    module = builder.module_bindings.get(call_file, {}).get(prefix)
+    if isinstance(module, ExternalRef):
+        ref = module.member(name)
+    elif imported := builder.value_imports.get(call_file, {}).get(prefix):
+        ref = ExternalRef("", name, imported[1])   # inside = the module's own name: key `py:_core.add`
+    else:
+        return False
+    return bool(ref.inside) and link_call(builder, block_id, ref, fact)
 
 
 # The changedNames entry naming a registration's C++ target (`&add`) that was added or removed: the files defining it
