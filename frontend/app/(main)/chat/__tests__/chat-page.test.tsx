@@ -431,6 +431,38 @@ describe('Chat page — new chat', () => {
     expect(window.localStorage.getItem('pipeshub:member-welcome:seen:admin-1')).toBeNull();
   });
 
+  it('does not promise a member their own access in the chat of a service agent, and keeps the line for a chat where it holds', async () => {
+    const member = (text: string) => text.startsWith('Ask about your team\'s docs, tickets and conversations.');
+    const seen = 'pipeshub:member-welcome:seen:member-1';
+    window.localStorage.removeItem(seen);
+    useUserStore.setState({
+      profile: {
+        userId: 'member-1', firstName: 'Sam', lastName: null, fullName: 'Sam', email: 'sam@acme.test',
+        isAdmin: false, avatarUrl: null, hasLoggedIn: true,
+      },
+    });
+    getAgent.mockResolvedValue({
+      agent: { _key: 'agent-s', name: 'Service bot', startMessage: 'I am a service agent.', isServiceAccount: true, toolsets: [] },
+      toolFullNames: [],
+    });
+    renderPage('agentId=agent-s');
+    // Nor while the page does not know yet what kind of agent it is.
+    expect(screen.queryByText(member)).toBeNull();
+    await screen.findByText('I am a service agent.');
+    expect(screen.queryByText(member)).toBeNull();
+    expect(window.localStorage.getItem(seen)).toBeNull();
+    cleanup();
+
+    getAgent.mockResolvedValue({
+      agent: { _key: 'agent-o', name: 'Own bot', startMessage: 'I search as you.', toolsets: [] },
+      toolFullNames: [],
+    });
+    renderPage('agentId=agent-o');
+    await screen.findByText('I search as you.');
+    expect(await screen.findByText(member)).toBeTruthy();
+    expect(window.localStorage.getItem(seen)).toBe('1');
+  });
+
   it('falls back to the email name, then to a neutral greeting', () => {
     useUserStore.setState({
       profile: {

@@ -5,6 +5,7 @@ The interleaving itself, on each graph store: tests/integration/graph_db/test_re
 from __future__ import annotations
 
 import contextlib
+import logging
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock
@@ -19,10 +20,14 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
     ReindexSuperseded,
     unless_synced_since,
 )
-from app.connectors.core.sync.run_context import held_permission_skips
+from app.connectors.core.sync.run_context import (
+    held_permission_skips,
+    withhold_from_reindex,
+)
 from app.connectors.core.sync.sync_runner import _run_sync_alone
 from app.connectors.services.event_service import EventService
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from tests.support.log_capture import failure_line
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -245,6 +250,105 @@ async def test_a_failed_batch_whose_requeue_also_fails_still_lets_the_walk_go_on
     with pytest.raises(ReindexBatchesFailed):
         await EventService._reindex_batches(service, connector, "drive", "c5", "o1", None, None, 0, None, ["FAILED"])
     assert connector.reindex_records.await_count == 2
+
+
+async def test_a_superseded_batch_whose_requeue_fails_lets_the_walk_go_on_and_fails_the_run() -> None:
+    from app.connectors.services.event_service import ReindexBatchesFailed
+
+    graph = AsyncMock(get_document=AsyncMock(side_effect=[{**IDLE, "status": AppStatus.SYNCING.value}, IDLE]))
+    graph.get_records_by_status = AsyncMock(side_effect=[[_record(f"a{i}") for i in range(100)], [_record("b0")]])
+    cause = ConnectionError("store down")
+    graph.get_typed_records_batch = AsyncMock(side_effect=cause)
+    refused, _, _ = _processor(unchanged=True)
+    seen: list[str] = []
+
+    async def reindex_records(records: list) -> None:
+        seen.append(records[0].id)
+        if records[0].id == "a0":
+            await _write(refused)
+
+    service = SimpleNamespace(graph_provider=graph, logger=MagicMock())
+    with pytest.raises(ReindexBatchesFailed) as raised:
+        await EventService._reindex_batches(
+            service, SimpleNamespace(reindex_records=reindex_records, data_entities_processor=MagicMock()),
+            "drive", "c5", "o1", None, None, 0, None, ["FAILED"],
+        )
+    assert seen == ["a0", "b0"]
+    assert raised.value.failed_batches == 1 and raised.value.__cause__ is cause
+
+
+def _stored(rows: dict) -> object:
+    """``get_typed_records_batch`` over ``rows``: only the ids asked for."""
+    async def read(ids: list[str], **_: object) -> dict:
+        return {i: rows[i] for i in ids if i in rows}
+    return read
+
+
+@pytest.mark.parametrize("superseded", [False, True])
+async def test_a_record_the_connector_withheld_is_not_requeued_by_the_batch_recovery(superseded: bool) -> None:
+    """A record the connector left NOT_STARTED on purpose (GitHub: an issue that moved) stays unqueued this round,
+    whether the batch failed or a sync superseded it."""
+    app = {**IDLE, "status": AppStatus.SYNCING.value} if superseded else IDLE
+    graph = AsyncMock(get_document=AsyncMock(return_value=app))
+    graph.get_records_by_status = AsyncMock(return_value=[_record("moved"), _record("changed")])
+    left = SimpleNamespace(id="changed", indexing_status="NOT_STARTED")
+    moved = SimpleNamespace(id="moved", indexing_status="NOT_STARTED")
+    graph.get_typed_records_batch = AsyncMock(side_effect=_stored({"changed": left, "moved": moved}))
+    processor = MagicMock(reindex_existing_records=AsyncMock(return_value=["changed"]))
+    refused, _, _ = _processor(unchanged=True)
+
+    async def reindex_records(records: list) -> None:
+        withhold_from_reindex("moved")
+        if superseded:
+            await _write(refused)
+        raise RuntimeError("write failed")
+
+    service = SimpleNamespace(graph_provider=graph, logger=MagicMock())
+    with contextlib.suppress(Exception):
+        await EventService._reindex_batches(
+            service, SimpleNamespace(reindex_records=reindex_records, data_entities_processor=processor),
+            "github", "c7", "o1", None, None, 0, None, ["FAILED"],
+        )
+    processor.reindex_existing_records.assert_awaited_once_with([left])
+
+
+async def test_a_withheld_record_a_sync_wrote_since_is_requeued_by_the_batch_recovery() -> None:
+    """The connector withheld a record from the batch, then a sync wrote a newer version of it and its indexing event
+    was lost: the batch's recovery hands that newer version on, as it does any other record a sync left NOT_STARTED."""
+    graph = AsyncMock(get_document=AsyncMock(return_value={**IDLE, "status": AppStatus.SYNCING.value}))
+    graph.get_records_by_status = AsyncMock(return_value=[SimpleNamespace(**vars(_record("moved")), version=3)])
+    newer = SimpleNamespace(id="moved", indexing_status="NOT_STARTED", version=4)
+    graph.get_typed_records_batch = AsyncMock(side_effect=_stored({"moved": newer}))
+    processor = MagicMock(reindex_existing_records=AsyncMock(return_value=["moved"]))
+    refused, _, _ = _processor(unchanged=True)
+
+    async def reindex_records(records: list) -> None:
+        withhold_from_reindex("moved")
+        await _write(refused)
+
+    service = SimpleNamespace(graph_provider=graph, logger=MagicMock())
+    await EventService._reindex_batches(
+        service, SimpleNamespace(reindex_records=reindex_records, data_entities_processor=processor),
+        "github", "c7", "o1", None, None, 0, None, ["FAILED"],
+    )
+    processor.reindex_existing_records.assert_awaited_once_with([newer])
+
+
+async def test_a_failed_batch_logs_how_many_recovery_events_reached_the_broker(caplog: pytest.LogCaptureFixture) -> None:
+    from app.connectors.services import event_service
+
+    graph = AsyncMock(get_document=AsyncMock(return_value=IDLE))
+    graph.get_records_by_status = AsyncMock(return_value=[_record("r1")])
+    graph.get_typed_records_batch = AsyncMock(return_value={"r1": SimpleNamespace(id="r1", indexing_status="NOT_STARTED")})
+    processor = MagicMock(reindex_existing_records=AsyncMock(return_value=[]))  # the broker refused the event
+    connector = SimpleNamespace(reindex_records=AsyncMock(side_effect=RuntimeError("source down")), data_entities_processor=processor)
+    with caplog.at_level(logging.DEBUG), pytest.raises(event_service.ReindexBatchesFailed):
+        await EventService._reindex_batches(
+            SimpleNamespace(graph_provider=graph, logger=logging.getLogger("test.reindex_batch_failed")), connector,
+            "drive", "c8", "o1", None, None, 0, None, ["FAILED"],
+        )
+    fields = failure_line(caplog.records, "reindex.batch_failed", "internal", logging.ERROR, "source down")
+    assert fields["requeued"] == 0
 
 
 @pytest.mark.parametrize("soft_delete", [False, True])

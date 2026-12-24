@@ -263,6 +263,21 @@ function newIdempotencyKey(): string {
 }
 
 /**
+ * What a run is told of an attached file. The upload's answer says more (how the file was parsed), which the run route
+ * refuses, as it does a null.
+ */
+const RUN_ATTACHMENT_FIELDS = ['recordId', 'recordName', 'mimeType', 'extension', 'virtualRecordId', 'source'] as const;
+
+function runAttachments(attachments: AttachmentRef[]): NonNullable<AgentRunAdmissionInput['attachments']> {
+  return attachments.map(
+    (file) =>
+      Object.fromEntries(
+        RUN_ATTACHMENT_FIELDS.filter((field) => file[field] != null).map((field) => [field, file[field]]),
+      ) as unknown as NonNullable<AgentRunAdmissionInput['attachments']>[number],
+  );
+}
+
+/**
  * The durable admission body for a turn, from the request its stream would
  * send: an agent's filters always carry both lists (none means "no knowledge
  * scope"), a plain chat's only when set, as the legacy bodies do.
@@ -282,7 +297,7 @@ function durableAdmissionInput(
       : {}),
     ...(request.agentStreamTools !== undefined ? { tools: request.agentStreamTools } : {}),
     ...(request.agentCapabilities ? { agentCapabilities: request.agentCapabilities } : {}),
-    ...(request.attachments?.length ? { attachments: request.attachments } : {}),
+    ...(request.attachments?.length ? { attachments: runAttachments(request.attachments) } : {}),
     modelKey: request.modelKey,
     modelName: request.modelName,
     modelFriendlyName: request.modelFriendlyName || request.modelName,

@@ -493,7 +493,7 @@ class Zendesk:
                 required=False
             )
         ],
-        tags=[Tag(key="category", value="customer_support"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
+        tags=[Tag(key="category", value="customer_support"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="enumerate")],
     )
     def list_users(
         self,
@@ -535,7 +535,7 @@ class Zendesk:
                 required=True
             )
         ],
-        tags=[Tag(key="category", value="customer_support"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
+        tags=[Tag(key="category", value="customer_support"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="resolve")],
     )
     async def get_user(self, user_id: str) -> Tuple[bool, str]:
         """Get a specific user"""

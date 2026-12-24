@@ -1952,6 +1952,7 @@
         "backend/python/tests/unit/harness_core/skills/**",
         "backend/python/tests/unit/harness/skills/**",
         "backend/python/tests/unit/harness/assembly/test_durable_skill_learning.py",
+        "backend/python/tests/unit/agents/agent_loop/skills/test_run_skill_trust.py",
         "backend/python/tests/unit/agents/agent_loop/skills/test_skill_visibility.py",
         "backend/python/tests/unit/agents/agent_loop/skills/test_qafix4_pptx_skill.py",
         "backend/python/tests/unit/api/routes/test_skill_candidate_approval.py",
@@ -1978,12 +1979,11 @@
       "name": "Governed memory",
       "group": "run-path",
       "owner": "HL",
-      "status": "built, off by default (policy unset)",
+      "status": "built; with no policy bound every org runs personal memory (user, auto) wherever the harness is on",
       "responsibilities": "Memories per actor (and agent), labelled and access-checked; proposals and review; settlement after commit (durable via sweeper); rendering band",
       "interfaces": [
         "MemoryService",
         "MemoryStore",
-        "/api/v1/agent-harness/admin/memory-policy",
         "memory routes"
       ],
       "depends": [
@@ -2000,6 +2000,11 @@
         "backend/nodejs/apps/src/modules/agent-harness/domain/memory-tombstones.ts",
         "backend/nodejs/apps/src/modules/agent-harness/domain/chat-records.ts",
         "backend/nodejs/apps/src/modules/agent-harness/application/chat-records.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/ports/chat-nodes.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/adapters/in-memory-chat-nodes.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/adapters/connector-chat-nodes.ts",
+        "backend/python/app/harness/memory_graph.py",
+        "backend/python/app/services/graph_db/memory_collections.py",
         "backend/nodejs/apps/src/modules/agent-harness/transport/turn-memories-controller.ts",
         "backend/nodejs/apps/src/libs/repositories/agent-harness/memory/mongo.ts",
         "backend/nodejs/apps/src/modules/agent-harness/transport/memory-*.ts",
@@ -2011,6 +2016,8 @@
         "backend/python/harness_core/testing/contracts/memories.py",
         "backend/nodejs/apps/src/libs/repositories/agent-harness/memory/index.ts",
         "backend/nodejs/apps/src/libs/repositories/agent-harness/memory/pg.ts",
+        "backend/python/app/modules/memory_index/*.py",
+        "backend/python/app/services/vector_db/memory_fields.py",
         "backend/nodejs/apps/src/modules/agent-harness/application/memory-parts/*.ts",
         "backend/nodejs/apps/src/modules/agent-harness/domain/memory-parts.ts",
         "backend/nodejs/apps/src/modules/agent-harness/ports/part-registry.ts",
@@ -2019,6 +2026,15 @@
       "tests": [
         "backend/nodejs/apps/tests/modules/agent-harness/memory*.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/chat-records*.test.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/chat-nodes.test.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/connector-chat-nodes.test.ts",
+        "backend/python/tests/unit/harness/test_memory_graph.py",
+        "backend/python/tests/unit/harness/test_memory_chat_nodes_route.py",
+        "backend/python/tests/integration/graph_db/memory_chat_nodes_contract.py",
+        "backend/python/tests/integration/graph_db/test_memory_chat_nodes_real_backends.py",
+        "backend/python/tests/integration/graph_db/postgres/test_memory_chat_nodes.py",
+        "backend/python/tests/integration/graph_db/postgres/test_memory_chat_nodes_route_pg.py",
+        "backend/python/tests/fixtures/memory/chat_nodes_sync_request.json",
         "backend/nodejs/apps/tests/modules/agent-harness/mem04-forget-route-limits.test.ts",
         "backend/python/tests/unit/harness/test_mem04_forget_memory.py",
         "backend/nodejs/apps/tests/modules/agent-harness/turn-memories-controller.test.ts",
@@ -2031,6 +2047,12 @@
         "backend/python/tests/unit/harness/test_mem03_recall_memories.py",
         "backend/python/tests/unit/harness/test_mem02_incidental_facts.py",
         "frontend/app/(main)/workspace/memories/**/*.test.ts*",
+        "backend/python/tests/unit/modules/memory_index/test_*.py",
+        "backend/python/tests/support/memory_index_contract.py",
+        "backend/python/tests/support/memory_authority.py",
+        "backend/python/tests/integration/vector_db/test_memory_index_real_stores.py",
+        "backend/python/tests/unit/services/vector_db/test_memory_collection_type.py",
+        "backend/python/tests/integration/vector_db/test_pgvector_memory_columns.py",
         "backend/nodejs/apps/tests/modules/agent-harness/support/memory-parts-e2e.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/support/part-registry-contract.ts"
       ]
@@ -2573,6 +2595,7 @@
       "tests": [
         "backend/python/tests/unit/harness_core/workspace/**",
         "backend/nodejs/apps/tests/modules/agent-harness/owd16-principal-workspaces.test.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/owner-change-workspace.test.ts",
         "backend/python/tests/unit/harness/test_sandbox_workspace*.py",
         "backend/python/tests/unit/harness/test_virtual_fs.py",
         "backend/python/tests/unit/harness/test_node_workspace_contract.py",
@@ -2692,7 +2715,7 @@
         "vendor_rules.json + .sig",
         "model-account routes",
         "AGENT_HARNESS_OFFERING",
-        "/api/v1/agent-harness/engine-accounts",
+        "/api/v1/agent-harness/engine-accounts/*",
         "vendor_hosts.json + .sig",
         "Redis harness:signin:* (sign-in relay)",
         "ModelPlacementSource (AGENT_HARNESS_MODEL_PLACEMENT)",
@@ -2903,7 +2926,6 @@
         "retention sweeper",
         "erasure-backfill-cli plan|execute|status",
         "session.erased",
-        "/admin/session-retention",
         "snapshots.ttlDays",
         "RegionPort / HarnessEdition.region",
         "RunPlacement (AGENT_HARNESS_RUN_PLACEMENT)",
@@ -3661,7 +3683,9 @@
         "backend/nodejs/apps/src/modules/agent-harness/ports/artifact-access.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/support/citations.ts",
         "backend/nodejs/apps/src/modules/enterprise_search/adapters/harness-artifact-copier.ts",
-        "backend/python/harness_core/testing/contracts/artifacts.py"
+        "backend/python/harness_core/testing/contracts/artifacts.py",
+        "backend/nodejs/apps/src/libs/repositories/citation-verification/*.ts",
+        "backend/nodejs/apps/src/modules/enterprise_search/schema/citation.verification.schema.ts"
       ],
       "tests": [
         "backend/python/tests/unit/harness/artifacts/**",
@@ -3688,7 +3712,9 @@
         "backend/nodejs/apps/tests/modules/enterprise_search/controller/es_controller.sec4-viewer-shaping.test.ts",
         "frontend/app/components/file-preview/renderers/__tests__/pdf-renderer.fit-width.test.tsx",
         "backend/python/tests/unit/harness/engines/test_run01_research_scenario.py",
-        "backend/python/tests/unit/harness/engines/test_run01_research_scenario_docker.py"
+        "backend/python/tests/unit/harness/engines/test_run01_research_scenario_docker.py",
+        "backend/nodejs/apps/tests/stores/contract/citation-verification.contract.ts",
+        "backend/nodejs/apps/tests/libs/repositories/citation-verification-writers.test.ts"
       ]
     },
     {
