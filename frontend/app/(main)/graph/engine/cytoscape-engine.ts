@@ -100,6 +100,8 @@ export function buildStyle(theme: EngineTheme = LIGHT): StylesheetJson {
     })),
     // The UML marks: a hollow triangle for "is a kind of", a diamond for "is part of".
     { selector: 'edge[family = "types"]', style: { 'target-arrow-fill': 'hollow', 'arrow-scale': 1.3 } },
+    // Matched by naming convention across languages, never proven: dashed.
+    { selector: 'edge[family = "binds"]', style: { 'target-arrow-fill': 'hollow', 'arrow-scale': 1.3, 'line-style': 'dashed' } },
     { selector: 'edge[family = "members"]', style: { 'target-arrow-shape': 'diamond', width: 1.2 } },
     { selector: 'edge[inferred = 1]', style: { 'line-style': 'dashed' } },
     { selector: 'edge.named, edge:selected', style: { label: 'data(verb)', width: 2.6 } },

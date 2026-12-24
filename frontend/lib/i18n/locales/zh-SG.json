@@ -9231,20 +9231,23 @@
       "calls": "调用",
       "types": "继承",
       "imports": "导入",
-      "members": "成员"
+      "members": "成员",
+      "binds": "绑定"
     },
     "group": {
       "in": {
         "calls": "被调用于",
         "types": "子类型和重写",
         "imports": "被导入于",
-        "members": "所属"
+        "members": "所属",
+        "binds": "被其他语言绑定"
       },
       "out": {
         "calls": "调用",
         "types": "扩展、实现、重写",
         "imports": "导入",
-        "members": "成员"
+        "members": "成员",
+        "binds": "绑定到其他语言"
       }
     },
     "link": {
@@ -9267,6 +9270,10 @@
       "OVERRIDES": {
         "out": "重写",
         "in": "被重写"
+      },
+      "BINDS": {
+        "out": "绑定 (推断)",
+        "in": "被绑定 (推断)"
       },
       "IMPORTS": {
         "out": "导入",

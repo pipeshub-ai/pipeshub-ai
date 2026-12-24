@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 from app.agents.agent_loop.public_error import public_error
 from app.config.constants.arangodb import RecordRelations
 from app.modules.code_graph.symbol_index import OVERRIDING_KINDS
+from app.modules.parsers.code_parser.bindings import BINDS_MARK
 from app.modules.parsers.code_parser.models import FILLER_KINDS
 
 from .ops import (
@@ -23,8 +24,8 @@ from .ops import (
     _degrees,
     _key_of,
     _readable_block_records,
+    _readable_block_rows,
     _readable_blocks,
-    _readable_kinds,
     _readable_neighbour_rows,
     _readable_only,
     _readable_pages,
@@ -86,8 +87,15 @@ async def _readable_rows(
     return rows, incomplete
 
 
+def _binds_marked(block: dict[str, Any]) -> bool:
+    """A block the parser marked as a binding's implementation (a JNI C function): it has BINDS edges to step
+    through. Only these are looked up beyond methods, so a repo with no bindings pays no query for its functions."""
+    return any(isinstance(w, str) and w.startswith(BINDS_MARK) for w in block.get("modifiers") or ())
+
+
 async def _override_closure(
     graph_provider: IGraphDBProvider, org_id: str, access: RecordAccess, keys: list[str], direction: str,
+    *, relations: tuple[str, ...] = (RecordRelations.OVERRIDES.value,), bound: set[str] | None = None,
 ) -> tuple[dict[str, str], bool]:
     """The methods OVERRIDES reaches from the blocks in *keys*, transitively, each mapped to the block of *keys*
     it was reached from, nearest level first: ``outbound`` the bases they override or implement, ``inbound`` the
@@ -104,8 +112,9 @@ async def _override_closure(
     for _ in range(_OVERRIDE_LEVELS):
         if not level:
             break
-        rows, spent = await _readable_rows(graph_provider, org_id, access, sorted(level),
-                                           RecordRelations.OVERRIDES.value, direction)
+        rows, _over, spent = await _readable_neighbour_rows(
+            graph_provider, org_id, access, sorted(level), list(relations), direction,
+            page=_HOP_ROW_LIMIT, budget=_HOP_SCAN_LIMIT, node_collection=_BLOCKS)
         incomplete = incomplete or spent
         reached: dict[str, str] = {}
         for row in rows:
@@ -113,6 +122,8 @@ async def _override_closure(
             if row.get("collection") == _BLOCKS and key and key not in seen and back in level:
                 seen.add(key)
                 reached[key] = level[back]
+                if bound is not None and row.get("relationshipType") == RecordRelations.BINDS.value:
+                    bound.add(key)
         found.update(reached)
         level = reached
     return found, incomplete
@@ -520,12 +531,18 @@ async def walk_neighbours(
     stones: dict[str, str] = {}
     implementations_omitted = 0
     kind_of: dict[str, str | None] = {k: a.get("kind") for a in anchors if (k := a.get("_key") or a.get("id"))}
+    marked = {k for a in anchors if (k := a.get("_key") or a.get("id")) and _binds_marked(a)}
+    # Stones reached through BINDS (a JNI implementation's Java declaration), named in `via_binding`.
+    binding_stones: set[str] = set()
     for hop in range(1, depth + 1):
         if not frontier:
             break
-        overriding = [k for k in frontier if kind_of.get(k) in _MAY_OVERRIDE]
+        overriding = [k for k in frontier if kind_of.get(k) in _MAY_OVERRIDE or k in marked]
         if override_bases and overriding:
-            bases, spent = await _override_closure(graph_provider, org_id, access, overriding, "outbound")
+            closure = (RecordRelations.OVERRIDES.value, RecordRelations.BINDS.value) \
+                if marked.intersection(overriding) else (RecordRelations.OVERRIDES.value,)
+            bases, spent = await _override_closure(graph_provider, org_id, access, overriding, "outbound",
+                                                   relations=closure, bound=binding_stones)
             incomplete = incomplete or spent
             for base, child in bases.items():
                 if base not in visited:
@@ -557,7 +574,8 @@ async def walk_neighbours(
             if not key:
                 continue
             back = row.get("anchorKey")
-            if back in stones and (row.get("relationshipType") in _BUILT_ON or key in anchor_names):
+            if back in stones and (row.get("relationshipType") in _BUILT_ON
+                                   or row.get("relationshipType") == RecordRelations.BINDS.value or key in anchor_names):
                 # A base's other implementations are siblings, not dependents; the anchor is not its own caller.
                 continue
             origin = origin_of.get(back, back)
@@ -573,6 +591,8 @@ async def walk_neighbours(
             row["_via"] = back
             if back in stones:
                 row["_stone"] = back
+                if back in binding_stones:
+                    row["_stone_binds"] = True
             rows.append(row)
             if row.get("collection") == _BLOCKS and key not in visited:
                 visited.add(key)
@@ -604,8 +624,10 @@ async def walk_neighbours(
         # The next hop starts only from what the caller can read: rows reached
         # through a hidden file would show what that file calls (S-7).
         if hop < depth and next_frontier:
-            readable_next = await _readable_kinds(graph_provider, org_id, access, next_frontier)
-            kind_of.update(readable_next)
+            readable_next = await _readable_block_rows(graph_provider, org_id, access, next_frontier,
+                                                       extra_fields=["kind", "modifiers"])
+            kind_of.update({k: r.get("kind") for k, r in readable_next.items()})
+            marked.update(k for k, r in readable_next.items() if _binds_marked(r))
             next_frontier = [k for k in next_frontier if k in readable_next]
         frontier = next_frontier
 
@@ -794,7 +816,8 @@ async def get_neighbour_impl(
                     ref["via"] = f"{via.get('filePath')}#{via.get('qualifiedName')}"
             stone = stone_blocks.get(row.get("_stone")) if row.get("_stone") else None
             if stone is not None:
-                ref["via_override"] = f"{stone.get('filePath')}#{stone.get('qualifiedName')}"
+                ref["via_binding" if row.get("_stone_binds") else "via_override"] = \
+                    f"{stone.get('filePath')}#{stone.get('qualifiedName')}"
             if row.get("_impl_of"):
                 # Not an edge of its own: the callee's implementation, so `of` names the method the call names. Past
                 # hop 1 `via` keeps the hop path every row there has; `of` alone marks the implementation.
@@ -806,6 +829,9 @@ async def get_neighbour_impl(
                 ref["line"] = row.get("line")
             if row.get("confidence"):
                 ref["confidence"] = row.get("confidence")
+            if row.get("binding"):
+                # A link across languages matched by convention (jni, py): inferred, not a proven call.
+                ref["binding"] = row.get("binding")
             neighbors.append(ref)
         return neighbors, total, present
 
@@ -910,6 +936,8 @@ IMPACT_RELATIONS = [
     RecordRelations.INHERITS.value,
     RecordRelations.IMPLEMENTS.value,
     RecordRelations.OVERRIDES.value,
+    # A Java `native` method's (or a `.pyi` stub's) implementation in another language depends on it.
+    RecordRelations.BINDS.value,
 ]
 DEFAULT_IMPACT_DEPTH = 2
 # An inbound call walk stays narrow enough for five levels; get_neighbour's any-edge walk does not.
@@ -1036,8 +1064,10 @@ def _by_file(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if row.get("relation") in _BUILT_ON and row.get("qualified_name") not in entry.get("built_on", ()):
             # A subclass, implementation or override: affected, but not a caller.
             entry.setdefault("built_on", []).append(row.get("qualified_name"))
-        if row.get("via_override"):
-            # Reached through the declared method it calls: says why a caller of the interface is listed.
-            entry.setdefault("via_override", {}).setdefault(row.get("qualified_name"), row["via_override"])
+        for via in ("via_override", "via_binding"):
+            if row.get(via):
+                # Reached through the declared method it calls (an interface's, or a binding's declaration in another
+                # language): says why that caller is listed.
+                entry.setdefault(via, {}).setdefault(row.get("qualified_name"), row[via])
         entry["nearest_hop"] = min(entry["nearest_hop"], row.get("hop") or 1)
     return sorted(by_file.values(), key=lambda f: (f["nearest_hop"], f["file_path"]))

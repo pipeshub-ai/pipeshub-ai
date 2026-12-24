@@ -9466,20 +9466,23 @@
       "calls": "Chiamate",
       "types": "Ereditarietà",
       "imports": "Importazioni",
-      "members": "Membri"
+      "members": "Membri",
+      "binds": "Binding"
     },
     "group": {
       "in": {
         "calls": "Chiamato da",
         "types": "Sottotipi e override",
         "imports": "Importato da",
-        "members": "Appartiene a"
+        "members": "Appartiene a",
+        "binds": "Collegato da un altro linguaggio"
       },
       "out": {
         "calls": "Chiama",
         "types": "Estende, implementa, sovrascrive",
         "imports": "Importa",
-        "members": "Membri"
+        "members": "Membri",
+        "binds": "Collegato a un altro linguaggio"
       }
     },
     "link": {
@@ -9502,6 +9505,10 @@
       "OVERRIDES": {
         "out": "sovrascrive",
         "in": "sovrascritto da"
+      },
+      "BINDS": {
+        "out": "collega (dedotto)",
+        "in": "collegato da (dedotto)"
       },
       "IMPORTS": {
         "out": "importa",

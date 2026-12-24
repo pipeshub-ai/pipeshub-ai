@@ -9501,20 +9501,23 @@
       "calls": "Volání",
       "types": "Dědičnost",
       "imports": "Importy",
-      "members": "Členové"
+      "members": "Členové",
+      "binds": "Vazby"
     },
     "group": {
       "in": {
         "calls": "Volá ho",
         "types": "Podtypy a přepsání",
         "imports": "Importuje ho",
-        "members": "Patří do"
+        "members": "Patří do",
+        "binds": "Vázáno z jiného jazyka"
       },
       "out": {
         "calls": "Volá",
         "types": "Rozšiřuje, implementuje, přepisuje",
         "imports": "Importuje",
-        "members": "Členové"
+        "members": "Členové",
+        "binds": "Vázáno na jiný jazyk"
       }
     },
     "link": {
@@ -9537,6 +9540,10 @@
       "OVERRIDES": {
         "out": "přepisuje",
         "in": "přepsán v"
+      },
+      "BINDS": {
+        "out": "váže (odvozeno)",
+        "in": "vázáno z (odvozeno)"
       },
       "IMPORTS": {
         "out": "importuje",

@@ -53,7 +53,9 @@ __all__ = ["EDGE_RULES_VERSION", "EMBED_UNITS_VERSION", "LANGUAGE_PARSER_VERSION
 # A Python class field's facts in a lambda or comprehension body carry nestedScope.
 # A chained receiver (`self.engine.power`) is typed as a call on it is; a property decorator imported under an
 # alias (`cached_property as fcp`) makes an accessor.
-PARSER_VERSION = "2026.12.13"
+# 2026.12.24: binding words (CG13): `bound:jni:<key>` on a Java `native` method, `binds:jni:<key>` on a C/C++ `Java_..`
+# function, `bound:py:<key>` on a `.pyi` definition; a pybind11/nanobind `m.def("n", &f)` is a resident BINDS fact.
+PARSER_VERSION = "2026.12.24"
 
 # One language's own parser version, keyed by its lang_config name: a date like PARSER_VERSION, since readers
 # compare stamps as three integers (symbol_index._version). A language's effective version is the later of this
@@ -125,6 +127,7 @@ def parser_version_for(language: str | None) -> str:
 # `Outer`, a bare name only a top-level type).
 # 2026.12.24 (shared with the tsconfig paths change): a repository connector's tsconfig/jsconfig is read from
 # its stored lines (its `paths` and `baseUrl` apply).
+# 2026.12.24: BINDS edges (JNI, pybind11 to a `.pyi`) and binding CALLS into a pybind11 module, always INFERRED.
 EDGE_RULES_VERSION = "2026.12.24"
 
 # What a code record embeds besides its blocks (class header units, the residue unit). It is folded into code

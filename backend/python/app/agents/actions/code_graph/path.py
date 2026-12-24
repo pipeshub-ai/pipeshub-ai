@@ -530,6 +530,7 @@ _HOP_VERBS = {
     RecordRelations.INHERITS.value: "inherits from",
     RecordRelations.IMPLEMENTS.value: "implements",
     RecordRelations.OVERRIDES.value: "overrides",
+    RecordRelations.BINDS.value: "implements, across languages (inferred binding),",
     RecordRelations.CONTAINS.value: "contains",
     RecordRelations.METHOD.value: "has method",
     RecordRelations.DEFINES.value: "defines",
@@ -542,6 +543,10 @@ def _explain_hop(src: dict[str, Any], dst: dict[str, Any], edge: dict[str, str],
     call names."""
     head, tail = (src, dst) if edge.get("direction") != "inbound" else (dst, src)
     verb = _HOP_VERBS.get(edge.get("relation") or "", (edge.get("relation") or "").lower())
+    if edge.get("relation") == RecordRelations.CALLS.value \
+            and lang_family(head.get("language")) != lang_family(tail.get("language")):
+        # The builder never links a call across languages by name: only a binding (pybind11) does, by convention.
+        verb = "calls, across languages (inferred binding),"
     if of is not None:
         return (f"{head.get('qualifiedName')} {verb} {of.get('qualifiedName')}, "
                 f"implemented by {tail.get('qualifiedName')}")

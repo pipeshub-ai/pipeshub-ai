@@ -9293,20 +9293,23 @@
       "calls": "Aufrufe",
       "types": "Vererbung",
       "imports": "Importe",
-      "members": "Mitglieder"
+      "members": "Mitglieder",
+      "binds": "Bindungen"
     },
     "group": {
       "in": {
         "calls": "Aufgerufen von",
         "types": "Untertypen und Überschreibungen",
         "imports": "Importiert von",
-        "members": "Gehört zu"
+        "members": "Gehört zu",
+        "binds": "Aus einer anderen Sprache gebunden"
       },
       "out": {
         "calls": "Ruft auf",
         "types": "Erweitert, implementiert, überschreibt",
         "imports": "Importiert",
-        "members": "Mitglieder"
+        "members": "Mitglieder",
+        "binds": "An eine andere Sprache gebunden"
       }
     },
     "link": {
@@ -9329,6 +9332,10 @@
       "OVERRIDES": {
         "out": "überschreibt",
         "in": "überschrieben von"
+      },
+      "BINDS": {
+        "out": "bindet (abgeleitet)",
+        "in": "gebunden von (abgeleitet)"
       },
       "IMPORTS": {
         "out": "importiert",

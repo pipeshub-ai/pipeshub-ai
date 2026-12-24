@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames, RecordRelations
 from app.core.org_context import spawn_in_request
+from app.modules.code_graph import bindings as binding_links
 from app.modules.code_graph.build_cost import BuildCosts, prefer_full
 from app.modules.code_graph.family_rules import FamilyRules, rules_for
 from app.modules.code_graph.guards import (
@@ -94,6 +95,7 @@ _BLOCK_SCAN_FIELDS = [
 _INDIRECT = RecordRelations.INDIRECT_CALL.value
 # Both resolve by the call ladder; an indirect call never takes the bare-name guess, a class or a field.
 _CALL_RELATIONS = {RecordRelations.CALLS.value, _INDIRECT}
+_BINDS = RecordRelations.BINDS.value
 # The parser's context for `TABLE[k]()`: one site naming every value of a table.
 _DISPATCH = "dispatch"
 # A repeated definition's `#n` (`method:S.Copy#2`, an overload).
@@ -137,6 +139,8 @@ RESOLUTION_EXTENSION = "extension-method"
 RESOLUTION_CALLBACK = "callback-property"
 # `serverLog(...)` through `#define serverLog(...) _serverLog(...)`: the one repo function the macro expands to.
 RESOLUTION_WRAPPER = "wrapper"
+# A cross-language binding (bindings.py): the edge carries `binding` (its kind) and the matched key as `context`.
+RESOLUTION_BINDING = binding_links.RESOLUTION_BINDING
 # How deep a wrapper macro's nested macros are expanded, at resolution and when selecting re-resolved files.
 _MAX_MACRO_DEPTH = 8
 
@@ -228,6 +232,9 @@ class EdgeBuildResult:
     ambiguous_skipped: int = 0
     # Calls through a function-like macro that expands to no single repo function: no edge.
     wrappers_unresolved: int = 0
+    # Binding edges written, by kind (jni, py), and binding keys left unlinked for having ends in more than one file.
+    binding_edges: dict[str, int] = field(default_factory=dict)
+    bindings_ambiguous: int = 0
     external_nodes: int = 0
     edges_written: int = 0
     edges_removed: int = 0
@@ -260,6 +267,8 @@ class EdgeBuildResult:
             "unresolved": self.unresolved,
             "ambiguous_skipped": self.ambiguous_skipped,
             "wrappers_unresolved": self.wrappers_unresolved,
+            "binding_edges": self.binding_edges,
+            "bindings_ambiguous": self.bindings_ambiguous,
             "external_nodes": self.external_nodes,
             "edges_written": self.edges_written,
             "edges_removed": self.edges_removed,
@@ -885,7 +894,7 @@ class _Builder:
         dedup = (from_key, to_key, relation)
         if dedup in self.edges or dedup in self.written_from_elsewhere:
             return
-        if relation == _INDIRECT:  # a value may run later, or never: whatever rung found it
+        if relation == _INDIRECT or resolution == RESOLUTION_BINDING:  # may run later or never / matched by convention
             confidence = CONFIDENCE_INFERRED
             if context:
                 self.edge_context[dedup] = context
@@ -936,6 +945,7 @@ class _Builder:
         context = self.edge_context.get(key)
         return {
             **({"context": context} if context else {}),
+            **({"binding": context.partition(":")[0]} if context and resolution == RESOLUTION_BINDING else {}),
             "_from": from_key,
             "_to": to_key,
             "relationshipType": relation,
@@ -1209,8 +1219,8 @@ class _Builder:
             relation = fact.get("relation")
             if relation == _LEGACY_EXTENDS:
                 relation = RecordRelations.INHERITS.value
-            if relation in _MODULE_RELATIONS or relation == RecordRelations.IMPORTS.value:
-                continue
+            if relation in _MODULE_RELATIONS or relation in (RecordRelations.IMPORTS.value, _BINDS):
+                continue  # a BINDS fact is a registration the binding table reads (bindings.py), not a reference
             name = fact.get("toName") or ""
             if not name:
                 continue
@@ -1288,7 +1298,7 @@ class _Builder:
                     # `resp.json()` on a third-party object -- the method name
                     # exists nowhere in the repo.
                     self.result.external_refs += 1
-                    self._note_external(block_id, relation, resolution)
+                    self._note_external(block_id, relation, resolution, fact)
                 else:
                     self.result.unresolved += 1
                 continue
@@ -1373,7 +1383,7 @@ class _Builder:
                     type_args=fact.get("typeArgs"), caller=block_id, line=fact.get("line"),
                 )
             if not target:
-                self._note_external(block_id, relation, resolution)
+                self._note_external(block_id, relation, resolution, fact)
                 continue
             heritage = self._heritage_relation(relation, block_id, target)
             self._add_edge(
@@ -1397,9 +1407,12 @@ class _Builder:
             self._add_edge(source, target, RecordRelations.CALLS.value, confidence=CONFIDENCE_INFERRED, line=line,
                            resolution=RESOLUTION_WRAPPER)
 
-    def _note_external(self, block_id: str, relation: str, resolution: object) -> None:
-        """A call into a library this file imports by name."""
+    def _note_external(self, block_id: str, relation: str, resolution: object, fact: dict | None = None) -> None:
+        """A call into a library this file imports by name, unless the library is an extension module the repo
+        builds (a pybind11 module): then a binding CALLS edge to the implementation."""
         if relation == RecordRelations.CALLS.value and _is_external(resolution) and resolution.specifier:
+            if binding_links.link_call(self, block_id, resolution, fact):
+                return
             self.external_refs_by_block.setdefault(block_id, set()).add(str(resolution))
 
     def _flooded_dispatch_sites(self, work: list[tuple[str, dict]]) -> set[tuple[str, int | None]]:
@@ -1532,6 +1545,9 @@ class _Builder:
                 self._add_edge(self._block_key(block_id), self._block_key(target), RecordRelations.OVERRIDES.value,
                                confidence=CONFIDENCE_EXTRACTED, line=None, resolution=RESOLUTION_TYPE)
         self.resolving = None
+        # Every build path (whole, incremental, sliced, bounded) ends a unit of records here, so the binding edges they own
+        # are written here too.
+        binding_links.link_bindings(self, records)
 
     def _class_body_name(self, block_id: str, name: str, fact: dict) -> str | None:
         """A bare name in a Python class body (a field's value, a decorator of a method) reads the class namespace
@@ -4347,7 +4363,7 @@ def _select_reresolve_set(index: SymbolIndex, touched: set[str] | None,
             if record_id not in selected and not changed_names.isdisjoint(names):
                 selected.add(record_id)
         selected |= _transitive_includers(index, changed_names)
-    return selected
+    return selected | binding_links.registration_partners(index, selected, changed_names)
 
 
 def _go_package_importers(index: SymbolIndex, imports: ImportResolution, touched: set[str] | None) -> set[str]:

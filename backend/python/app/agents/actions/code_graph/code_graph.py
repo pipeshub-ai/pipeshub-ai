@@ -675,12 +675,12 @@ class CodeGraph:
         path="/tools/codegraph/get_neighbour",
         short_description=(
             "Walk a symbol's edges: CALLS, INDIRECT_CALL, METHOD/CONTAINS, INHERITS/"
-            "IMPLEMENTS, OVERRIDES, IMPORTS_FROM. A read shows none of these."
+            "IMPLEMENTS, OVERRIDES, BINDS, IMPORTS_FROM. A read shows none of these."
         ),
         description=(
             "Use for the structure one hop around a file or symbol: METHOD/CONTAINS (its "
             "class), CALLS, INDIRECT_CALL, INHERITS/IMPLEMENTS, "
-            "OVERRIDES, IMPORTS_FROM. A read shows none of these. For what a change "
+            "OVERRIDES, BINDS, IMPORTS_FROM. A read shows none of these. For what a change "
             "breaks, use impact.\n\n"
             "Give it something you already hold — a `record_id`, a `file_path` on its "
             "own, or `(file_path, qualified_name)`; omit `qualified_name` to walk every "
@@ -984,14 +984,15 @@ class CodeGraph:
 
     @tool(
         path="/tools/codegraph/find_symbol_path",
-        short_description="Trace how two symbols in the same language are connected",
+        short_description="Trace how two symbols are connected",
         description=(
             "Use when you hold both ends and ask how the first reaches the second. "
             "Walks every edge type (calls, imports, inheritance, containment), not just "
             "calls, each the way it points.\n\n"
             "Returns the path hop by hop, each hop with an `explain` sentence. If only "
             "the second reaches the first, that path is returned with `reversed: true`.\n\n"
-            "Only edges the parser could prove — one language and one repository. "
+            "Only edges the parser could prove, in one repository, plus inferred jni and "
+            "pybind11 bindings between languages (said in the hop's `explain`). "
             "Two layers talking over HTTP have no path here. Read the route handler "
             "instead.\n\n"
             "With one end only, get_neighbour from it (and from the far end) usually "
@@ -1338,7 +1339,7 @@ class CodeGraph:
             "the nearest hop (`impacted_files`). Symbols that build on it rather than call "
             "it are also named in each file's `built_on`; `edge_types=['CALLS']` follows "
             "calls only (callers, their callers, ...). Callers typed as an interface or "
-            "base it implements are reached too (`via_override`); files importing what is "
+            "base it implements are reached too (`via_override`; jni: `via_binding`); files importing what is "
             "reached have `via: \"imports\"`. Test code it reaches is listed apart "
             "in `impacted_tests`; `include_tests=true` merges it into `impacted_files`. "
             "Only edges the parser could prove; `coverage` says when a language has none. "
@@ -1429,14 +1430,15 @@ class CodeGraph:
         partial = False
         try:
             up = await get_neighbour_impl(**common, file_path=path, qualified_name=qualified_name,
-                                          direction="outbound", edge_types=["OVERRIDES"],
+                                          direction="outbound", edge_types=["OVERRIDES", "BINDS"],
                                           depth=_DISPATCH_BASES)
             if up.get("error"):
                 self._log.warning("codegraph: overridden methods of %s unavailable: %s",
                                   qualified_name, up["error"])
             partial = bool(up.get("error") or up.get("truncated"))
             bases = [(n["file_path"], n["qualified_name"]) for n in up.get("neighbors") or []
-                     if n.get("relation") == "OVERRIDES" and n.get("file_path") and n.get("qualified_name")]
+                     if n.get("relation") in ("OVERRIDES", "BINDS") and n.get("file_path") and n.get("qualified_name")]
+            through: dict[str, Any] = {}
             for base_path, base_name in bases:
                 walk = await get_neighbour_impl(**common, file_path=base_path, qualified_name=base_name,
                                                 direction="inbound", edge_types=["CALLS"], depth=1)

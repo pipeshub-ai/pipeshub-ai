@@ -9293,20 +9293,23 @@
       "calls": "Calls",
       "types": "Inheritance",
       "imports": "Imports",
-      "members": "Members"
+      "members": "Members",
+      "binds": "Bindings"
     },
     "group": {
       "in": {
         "calls": "Called by",
         "types": "Subtypes and overrides",
         "imports": "Imported by",
-        "members": "Belongs to"
+        "members": "Belongs to",
+        "binds": "Bound from another language"
       },
       "out": {
         "calls": "Calls",
         "types": "Extends, implements, overrides",
         "imports": "Imports",
-        "members": "Members"
+        "members": "Members",
+        "binds": "Bound to another language"
       }
     },
     "link": {
@@ -9329,6 +9332,10 @@
       "OVERRIDES": {
         "out": "overrides",
         "in": "overridden by"
+      },
+      "BINDS": {
+        "out": "binds (inferred)",
+        "in": "bound by (inferred)"
       },
       "IMPORTS": {
         "out": "imports",

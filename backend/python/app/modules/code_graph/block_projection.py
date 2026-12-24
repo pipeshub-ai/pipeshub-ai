@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames, RecordRelations
+from app.modules.code_graph.bindings import binding_refs, changed_bindings
 from app.modules.code_graph.family_rules import rules_for
 from app.modules.code_graph.guards import lang_family
 from app.modules.code_graph.module_refs import includes_changed_ref, module_ref
@@ -65,6 +66,8 @@ RESIDENT_RELATIONS = frozenset({
     RecordRelations.INHERITS.value,
     RecordRelations.IMPLEMENTS.value,
     RecordRelations.RE_EXPORTS.value,
+    # A pybind11 registration: the binding table is the whole repo's on every build (code_graph/bindings.py).
+    RecordRelations.BINDS.value,
 })
 # A module specifier (`.base`, `shopkit.pricing`) never matches a defined symbol
 # name, so the per-file name list keeps only its last segment: the module's own
@@ -259,7 +262,12 @@ def _referenced_names(container: BlocksContainer, file_path: str | None = None) 
     receivers = rules_for(lang_family(None, file_path)).implicit_member_receivers
     for item in (*container.block_groups, *container.blocks):
         meta = item.code_metadata
+        if meta:
+            names.update(binding_refs(meta.modifiers, meta.pending_edges))
         for fact in (meta.pending_edges if meta else None) or ():
+            if fact.get("relation") == RecordRelations.BINDS.value:
+                names.add(fact.get("toName") or "")  # the C++ target `&add` names, as a call would
+                continue
             receiver_type = fact.get("receiverType")
             if isinstance(receiver_type, str) and receiver_type.startswith("=") \
                     and rules_for(lang_family(meta.language, file_path)).typed_receiver_chains:
@@ -542,7 +550,8 @@ async def write_code_file_blocks_to_graph(
         name for key, name in (*before.items(), *after.items())
         if name and key[1] != "file_summary" and (key not in before or key not in after)
     } | changed_macros(existing, docs) | _changed_linkage(existing, docs) | _changed_member_types(existing, docs) \
-        | changed_includes(context.file_path, existing, docs) | changed_folder_scope(context.file_path, existing, docs)
+        | changed_includes(context.file_path, existing, docs) | changed_folder_scope(context.file_path, existing, docs) \
+        | changed_bindings(existing, docs)
 
     # referencedNames is written to the codeFiles node, not a block. The edge
     # builder queries it alongside filePath, avoiding a block-scan join.

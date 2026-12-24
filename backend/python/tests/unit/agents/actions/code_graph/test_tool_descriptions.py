@@ -126,7 +126,7 @@ class TestReadCode:
 class TestFindSymbolPath:
     def test_it_warns_that_cross_language_pairs_have_no_path(self) -> None:
         d = _meta("find_symbol_path").description
-        assert "one language and one repository" in d
+        assert "in one repository, plus inferred jni and pybind11 bindings between languages" in d
         assert "Read the route handler instead" in d
 
 

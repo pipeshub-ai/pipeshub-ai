@@ -22,7 +22,7 @@ import { groupKey, layoutAnchorGroups } from '../model/group-placement';
 import { displayLabels } from '../model/labels';
 
 // The server's ALLOWED_EDGE_TYPES (CODE_RELATIONS in backend/python/app/agents/actions/code_graph/ops.py).
-const SERVER_TYPES = ['CONTAINS', 'DEFINES', 'METHOD', 'CALLS', 'INDIRECT_CALL', 'IMPORTS', 'IMPORTS_FROM', 'RE_EXPORTS', 'EXPORTS', 'INHERITS', 'IMPLEMENTS', 'OVERRIDES'];
+const SERVER_TYPES = ['CONTAINS', 'DEFINES', 'METHOD', 'CALLS', 'INDIRECT_CALL', 'IMPORTS', 'IMPORTS_FROM', 'RE_EXPORTS', 'EXPORTS', 'INHERITS', 'IMPLEMENTS', 'OVERRIDES', 'BINDS'];
 
 const lookup = (key: string): unknown => key.split('.').reduce<unknown>((node, part) => (node as Record<string, unknown> | undefined)?.[part], en);
 
@@ -49,9 +49,9 @@ describe('families', () => {
 
   it('toggle a family on and off, writing the default set as no filter at all', () => {
     const withMembers = toggleFamily([], 'members');
-    expect(enabledFamilies(withMembers)).toEqual(['calls', 'types', 'imports', 'members']);
+    expect(enabledFamilies(withMembers)).toEqual(['calls', 'types', 'binds', 'imports', 'members']);
     expect(toggleFamily(withMembers, 'members')).toEqual([]);
-    expect(enabledFamilies(toggleFamily([], 'imports'))).toEqual(['calls', 'types']);
+    expect(enabledFamilies(toggleFamily([], 'imports'))).toEqual(['calls', 'types', 'binds']);
   });
 
   it('keep the types a link named for a family that stays on', () => {

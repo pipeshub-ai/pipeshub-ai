@@ -60,6 +60,15 @@ record_links_schema = {
     "message": "Document does not match the record links schema.",
 }
 
+# Raised by one with every change to the rule of ``node_relations_schema`` / ``record_links_schema`` (a relation added to
+# ``RecordRelations`` changes both enums). Applied as ``RECORD_SCHEMA_GENERATION`` is: an older start that puts its narrower
+# enum back (which refuses a whole edge batch, not only the new type's edges) is widened again by a newer process's poll.
+# tests/unit/schema/test_record_schema_generation.py pins both hashes. 1: + BINDS.
+NODE_RELATIONS_SCHEMA_GENERATION = 1
+node_relations_schema["rule"]["$comment"] = f"pipeshub-node-relations-schema gen={NODE_RELATIONS_SCHEMA_GENERATION}"
+RECORD_LINKS_SCHEMA_GENERATION = 1
+record_links_schema["rule"]["$comment"] = f"pipeshub-record-links-schema gen={RECORD_LINKS_SCHEMA_GENERATION}"
+
 entity_relations_schema = {
     "rule": {
         "type": "object",

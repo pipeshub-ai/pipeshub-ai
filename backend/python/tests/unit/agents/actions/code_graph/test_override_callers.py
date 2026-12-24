@@ -16,7 +16,7 @@ async def test_an_overrides_callers_include_the_callers_of_the_method_it_overrid
 
     async def neighbours(**kwargs) -> dict:
         asked.append((kwargs["qualified_name"], kwargs["direction"], tuple(kwargs["edge_types"])))
-        if kwargs["edge_types"] == ["OVERRIDES"]:
+        if kwargs["edge_types"] == ["OVERRIDES", "BINDS"]:
             return {"neighbors": [{"file_path": "src/animal.py", "qualified_name": "method:Animal.speak",
                                    "relation": "OVERRIDES"}]}
         return {"neighbors": [{"file_path": "src/zoo.py", "qualified_name": "function:feed", "line": 9}]}
@@ -26,7 +26,7 @@ async def test_an_overrides_callers_include_the_callers_of_the_method_it_overrid
                          "graph_provider": FakeGraphProvider(), "blob_store": object()})
     out = await tool._with_dispatch({"neighbors": []}, CONN, "src/dog.py", None, "method:Dog.speak",
                                     include_tests=False)
-    assert asked == [("method:Dog.speak", "outbound", ("OVERRIDES",)),
+    assert asked == [("method:Dog.speak", "outbound", ("OVERRIDES", "BINDS")),
                      ("method:Animal.speak", "inbound", ("CALLS",))]
     assert out["through_overridden_methods"]["by_base"] == {
         "src/animal.py::method:Animal.speak": [{"file_path": "src/zoo.py", "qualified_name": "function:feed",
@@ -61,7 +61,7 @@ async def test_the_answer_stands_when_the_overridden_methods_cannot_be_walked(mo
 
 async def test_a_base_whose_walk_fails_is_left_out_not_reported_empty(monkeypatch) -> None:
     async def neighbours(**kwargs) -> dict:
-        if kwargs["edge_types"] == ["OVERRIDES"]:
+        if kwargs["edge_types"] == ["OVERRIDES", "BINDS"]:
             return {"neighbors": [{"file_path": "src/animal.py", "qualified_name": "method:Animal.speak",
                                    "relation": "OVERRIDES"},
                                   {"file_path": "src/pet.py", "qualified_name": "method:Pet.speak",
@@ -80,7 +80,7 @@ async def test_a_base_whose_walk_fails_is_left_out_not_reported_empty(monkeypatc
 
 async def test_the_answer_stands_when_the_override_walk_returns_an_error(monkeypatch) -> None:
     async def neighbours(**kwargs) -> dict:
-        assert kwargs["edge_types"] == ["OVERRIDES"], "no base walk after the override walk failed"
+        assert kwargs["edge_types"] == ["OVERRIDES", "BINDS"], "no base walk after the override walk failed"
         return {"error": "walk failed"}
 
     monkeypatch.setattr(cg, "get_neighbour_impl", neighbours)

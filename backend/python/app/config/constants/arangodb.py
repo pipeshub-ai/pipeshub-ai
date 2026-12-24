@@ -838,6 +838,9 @@ class RecordRelations(Enum):
     # A function named as a value (a callback, a table entry, a returned handler):
     # it may run later, which is not a call, so it is never written as CALLS.
     INDIRECT_CALL = "INDIRECT_CALL"
+    # An implementation in one language bound to its declaration in another (a JNI C function to its Java
+    # `native` method, a pybind11-registered C++ function to its `.pyi` stub): inferred, never a proven call.
+    BINDS = "BINDS"
     IMPORTS = "IMPORTS"            # file -> imported symbol
     IMPORTS_FROM = "IMPORTS_FROM"  # file -> imported module file
     RE_EXPORTS = "RE_EXPORTS"

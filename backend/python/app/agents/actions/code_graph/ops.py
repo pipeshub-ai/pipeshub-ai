@@ -86,6 +86,9 @@ CROSS_FILE_RELATIONS = [
     # abstract method, so without this an inbound walk from a concrete
     # implementation finds no callers at all.
     RecordRelations.OVERRIDES.value,
+    # An implementation in one language bound to its declaration in another (JNI, pybind11): inferred, walked like
+    # OVERRIDES, never heritage.
+    RecordRelations.BINDS.value,
 ]
 
 # Heritage subset of CROSS_FILE — what a type is built on. Named for callers

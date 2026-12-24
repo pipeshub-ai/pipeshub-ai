@@ -9231,20 +9231,23 @@
       "calls": "呼叫",
       "types": "繼承",
       "imports": "匯入",
-      "members": "成員"
+      "members": "成員",
+      "binds": "綁定"
     },
     "group": {
       "in": {
         "calls": "被呼叫於",
         "types": "子類型與覆寫",
         "imports": "被匯入於",
-        "members": "所屬"
+        "members": "所屬",
+        "binds": "被其他語言綁定"
       },
       "out": {
         "calls": "呼叫",
         "types": "擴充、實作、覆寫",
         "imports": "匯入",
-        "members": "成員"
+        "members": "成員",
+        "binds": "綁定到其他語言"
       }
     },
     "link": {
@@ -9267,6 +9270,10 @@
       "OVERRIDES": {
         "out": "覆寫",
         "in": "被覆寫"
+      },
+      "BINDS": {
+        "out": "綁定 (推斷)",
+        "in": "被綁定 (推斷)"
       },
       "IMPORTS": {
         "out": "匯入",

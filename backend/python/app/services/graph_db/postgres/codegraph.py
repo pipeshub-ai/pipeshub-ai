@@ -120,7 +120,7 @@ def _neighbour(r: Any, key: str, coll: str) -> dict[str, Any]:  # noqa: ANN401
     d = _doc(r["doc"])
     return {"collection": coll, "key": key, "relationshipType": r["rel"], "sourceLineNumber": d.get("sourceLineNumber"),
             "sourceColumnNumber": d.get("sourceColumnNumber"), "provenance": d.get("provenance"), "line": d.get("line"),
-            "confidence": d.get("confidence")}
+            "confidence": d.get("confidence"), "binding": d.get("binding")}
 
 
 

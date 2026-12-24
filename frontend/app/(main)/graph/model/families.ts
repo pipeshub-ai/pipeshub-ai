@@ -3,24 +3,26 @@ import type { TFunction } from 'i18next';
 // The kinds of link the explorer tells apart, in one place: the canvas, the chips, the details panel and the
 // table all read these, so a colour, a word or a grouping cannot drift between them.
 
-export type Family = 'calls' | 'types' | 'imports' | 'members';
+export type Family = 'calls' | 'types' | 'binds' | 'imports' | 'members';
 
 /** Which end of a link the anchor is: `in` is a link that points at it (its callers), `out` one it makes. */
 export type Side = 'in' | 'out';
 
 /** In the order the groups are stacked and the chips are listed. */
-export const FAMILIES: readonly Family[] = ['calls', 'types', 'imports', 'members'];
+export const FAMILIES: readonly Family[] = ['calls', 'types', 'binds', 'imports', 'members'];
 
 /** Every edge type the server may show (the graph view's ALLOWED_EDGE_TYPES), by family. */
 export const FAMILY_TYPES: Record<Family, readonly string[]> = {
   calls: ['CALLS', 'INDIRECT_CALL'],
   types: ['INHERITS', 'IMPLEMENTS', 'OVERRIDES'],
+  // An implementation in one language bound to its declaration in another (JNI, pybind11): inferred, drawn like OVERRIDES.
+  binds: ['BINDS'],
   imports: ['IMPORTS', 'IMPORTS_FROM', 'EXPORTS', 'RE_EXPORTS'],
   // How a class names its members and a file its definitions: structure, not behaviour, so off unless asked for.
   members: ['METHOD', 'DEFINES', 'CONTAINS'],
 };
 
-export const DEFAULT_FAMILIES: readonly Family[] = ['calls', 'types', 'imports'];
+export const DEFAULT_FAMILIES: readonly Family[] = ['calls', 'types', 'binds', 'imports'];
 
 export const SIDES: readonly Side[] = ['in', 'out'];
 
@@ -34,6 +36,7 @@ export const familyOf = (type: string): Family | null => FAMILY_OF[type] ?? null
 export const FAMILY_HUE: Record<Family, string> = {
   calls: 'violet',
   types: 'orange',
+  binds: 'orange',
   imports: 'blue',
   members: 'gray',
 };
