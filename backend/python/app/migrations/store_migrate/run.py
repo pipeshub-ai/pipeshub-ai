@@ -127,11 +127,16 @@ class JobsRunStore:
         self._io = asyncio.Lock()          # one statement at a time on the leader's connection (the watchdog shares it)
         self.backend_pid: int | None = None
         self._leads = False
+        self._closing = False              # set by close(): nothing connects again, and the watchdog stops without firing
 
     async def _c(self) -> asyncpg.Connection:
         if self._con is None:
+            if self._closing:
+                raise LeadershipLost("the run store is closed")
             con = await asyncpg.connect(self._url)
             try:
+                if self._closing:
+                    raise LeadershipLost("the run store was closed while it connected")
                 pid = await con.fetchval(_PID)
                 # a pooler or proxy answers the startup with its own key, so the PID there is not the backend's
                 if pid != con.get_server_pid():
@@ -144,9 +149,10 @@ class JobsRunStore:
         return self._con
 
     async def close(self) -> None:
-        self._leads = False
-        if self._con is not None:
+        self._closing, self._leads = True, False
+        async with self._io:               # after the statement in hand (the watchdog's too), so nothing reconnects
             con, self._con = self._con, None
+        if con is not None:
             await con.close(timeout=5)
 
     async def attach(self, scope_id: str, *, start: dict[str, Any] | None = None) -> Run:
@@ -155,6 +161,7 @@ class JobsRunStore:
         async with self._io:
             if self._leads:
                 raise RuntimeError("this store already leads the run")
+            self._closing = False
             con = await self._c()
             try:
                 if not await con.fetchval(_LOCK, RUN_LOCK):
@@ -210,15 +217,20 @@ class JobsRunStore:
             raise RunEnded(f"the store move's job {job} is no longer running")
 
     async def watch(self, *, on_lost: Callable[[], None] = _fail_stop, every: float = 5.0) -> None:
-        """Until the lock is gone: then ``on_lost`` (by default the process ends at once, with ``EX_TEMPFAIL``)."""
+        """Until the lock is gone: then ``on_lost`` (by default the process ends at once, with ``EX_TEMPFAIL``). Returns without it
+        once the store is closed: the process let the lock go."""
         while True:
             await asyncio.sleep(every)
+            if self._closing:
+                return
             try:
                 async with asyncio.timeout(max(every, 1.0)):    # a write stalled on the connection counts as lost too
                     async with self._io:
                         held = await (await self._c()).fetchval(_IS_HELD, RUN_LOCK)
-            except (asyncpg.PostgresError, asyncpg.InterfaceError, ConnectionError, OSError, TimeoutError):
+            except (asyncpg.PostgresError, asyncpg.InterfaceError, ConnectionError, OSError, TimeoutError, LeadershipLost):
                 held = False
+            if self._closing:
+                return
             if not held:
                 on_lost()
                 return

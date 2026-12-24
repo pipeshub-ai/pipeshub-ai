@@ -3,7 +3,9 @@
 
 Each step saves ``entering`` with the position it goes to, runs its act on every stage (the document store's first), then saves the
 new position. Acts are idempotent: a resumed run runs the act it was entering again. The document store's flip is the exception: a
-run resumed at it, or in the online window, first asks the document store what happened (``machine.docs_decision``).
+run resumed at it, or in the online window, first asks the document store what happened (``machine.docs_decision``). A failed step
+saves the step that undoes it as ``entering`` with the failure, and a thaw in place first saves the stages still to thaw
+(``to_thaw``), so a run that dies at either point undoes it on resume before it goes forward.
 """
 from __future__ import annotations
 
@@ -34,6 +36,7 @@ if TYPE_CHECKING:
 
 S = State
 MAX_TRIES = 3                      # a step that fails this often in a row blocks the run (needs_operator)
+_THAW = "thaw"                     # the tries of a thaw in place (after a failed freeze, or on resume), counted like a step's
 # How long before the cut-over's own freeze budget (``--max-freeze``) the run's window must end. The run checks its deadline just
 # before the flip line, so what must fit in the margin is only what can come after that check and before the cut-over reads the
 # line: the line's write and read (milliseconds), a stall of either process's event loop or garbage collector (seconds), and a step
@@ -103,7 +106,9 @@ class Stage(Protocol):
 
     async def verify_final(self) -> None: ...
 
-    async def probe(self) -> None: ...          # raises when a fence it set no longer holds
+    # Raises when a fence it set no longer holds, read from the store itself, never from this process: a resumed run's graph switch
+    # relies on it, and a fence that lapsed (its session gone) sends the graph round its re-fence, drain and re-verify again.
+    async def probe(self) -> None: ...
 
     async def thaw(self) -> None: ...
 
@@ -120,6 +125,10 @@ class DocsStage(Stage, Protocol):
     async def flip(self, job: int, gen: int) -> None: ...   # returns once the flip committed
 
     async def finish_retire(self) -> None: ...
+
+
+def _entering(p: Position) -> dict[str, Any]:
+    return {"state": str(p.state), "docs_flipped": p.docs_flipped, "graph_switched": p.graph_switched}
 
 
 def save_position(run: Run, p: Position) -> None:
@@ -143,11 +152,16 @@ def _check_row(g: dict[str, Any], p: Position) -> None:
         if not isinstance(entering, dict):
             raise TypeError(f"entering is {entering!r}, not a position")
         to = State(entering["state"])
+        if to is S.NEEDS_OPERATOR:                   # blocking is saved at once, never entered: a resume would run it as an act
+            raise ValueError("entering needs_operator is not a step a run enters")
         if not can_move(p, to, docs_flipped=_flag(entering, "docs_flipped"), graph_switched=_flag(entering, "graph_switched")):
             raise ValueError(f"entering {entering!r} is not a step from {p.state}")
     tries = g.get("tries", {})
     if not isinstance(tries, dict) or any(not isinstance(k, str) or type(v) is not int or v < 0 for k, v in tries.items()):
         raise TypeError(f"tries is {tries!r}, not counts by step")
+    thaw = g.get("to_thaw", [])
+    if not isinstance(thaw, list) or any(not isinstance(name, str) for name in thaw):
+        raise TypeError(f"to_thaw is {thaw!r}, not the names of the stages still to thaw")
     until = g.get("window_until")
     if until is not None and (isinstance(until, bool) or not isinstance(until, (int, float))):
         raise TypeError(f"window_until is {until!r}, not a time")
@@ -164,7 +178,7 @@ def load_position(run: Run) -> Position:
         return p
     except (KeyError, ValueError, TypeError) as e:
         saved = {k: g.get(k) for k in ("mode", "state", "docs_flipped", "graph_switched", "blocked_at", "docs_epoch", "entering",
-                                       "tries", "window_until")}
+                                       "tries", "window_until", "to_thaw")}
         raise RunCorrupt(
             f"store move job {run.job}: its saved position {saved} is not one a run can be in ({e}); nothing was changed. "
             f"Compare the stores with `status`, then end job {run.job}, or set its position by hand to the one the stores show."
@@ -256,7 +270,7 @@ class Orchestrator:
         key, g = f"{p.state}>{dst}", self._run.progress
         if dst is S.FROZEN and p.mode is Mode.ONLINE:
             g["window_until"] = self._now() + self._window_s
-        g["entering"] = {"state": str(nxt.state), "docs_flipped": nxt.docs_flipped, "graph_switched": nxt.graph_switched}
+        g["entering"] = _entering(nxt)
         await self._store.save(self._run)
         self._flip_sent = False
         try:
@@ -329,9 +343,29 @@ class Orchestrator:
                     raise WindowExpired("the online window's deadline passed while a stage asked to wait") from e
                 await self._sleep(self._retry_every)
 
-    async def _thaw_in_place(self) -> None:
-        for s in self._stages:                              # document store first
-            await s.thaw()
+    async def _thaw_listed(self, p: Position) -> Position:
+        """Thaw in place, document store first, the stages the row lists in ``to_thaw``, then drop the list. The list is saved
+        before each try, so a run that dies here thaws them on resume before anything freezes again. A failed try counts; the last
+        blocks the run with the list kept."""
+        g = self._run.progress
+        tries = g.setdefault("tries", {})
+        while True:
+            await self._store.save(self._run)
+            try:
+                for s in self._stages:
+                    if s.name in g["to_thaw"]:
+                        await s.thaw()
+                        g["to_thaw"].remove(s.name)
+            except Exception as e:  # recorded and counted like a failed step; a crash is not caught
+                n = tries[_THAW] = tries.get(_THAW, 0) + 1
+                self._run.note("failure", state=str(p.state), dst=_THAW, error=type(e).__name__, at=self._now())
+                if n >= MAX_TRIES:
+                    return await self._commit(p, move(p, S.NEEDS_OPERATOR))
+                await self._sleep(self._retry_every)
+                continue
+            del g["to_thaw"]
+            tries.pop(_THAW, None)
+            return p
 
     async def _failed(self, p: Position, nxt: Position, key: str, e: Exception) -> Position:
         g = self._run.progress
@@ -345,13 +379,18 @@ class Orchestrator:
             if p.docs_flipped or p.state is S.NEEDS_OPERATOR:
                 return p
         else:
-            if p.mode is Mode.ONLINE and nxt.state is S.FROZEN:
-                await self._thaw_in_place()                 # undo what the failed freeze froze before trying again
+            if p.mode is Mode.ONLINE and nxt.state is S.FROZEN:   # undo what the failed freeze froze before trying again
+                g["to_thaw"] = [s.name for s in self._stages]
+                if (p := await self._thaw_listed(p)).state is S.NEEDS_OPERATOR:
+                    return p
             target = on_failure(p)
-            await self._store.save(self._run)
             # Thaw in the window, or the graph's re-fence after the docs flip. When the failed step was that target itself, it is
             # retried only within its tries, so the recursion is at most MAX_TRIES deep.
-            if target is not p.state and (target is not nxt.state or n < MAX_TRIES):
+            undo = target is not p.state and (target is not nxt.state or n < MAX_TRIES)
+            if undo:                                        # saved with the failure: a run that dies before the undo resumes into it
+                g["entering"] = _entering(move(p, target))
+            await self._store.save(self._run)
+            if undo:
                 if target is nxt.state:
                     await self._sleep(self._retry_every)
                 p = await self._step(p, target, {})
@@ -364,12 +403,16 @@ class Orchestrator:
         return p
 
     async def _reconcile(self, p: Position) -> Position:
-        """A resumed run near the docs flip, or in the online window, first squares itself with the document store."""
-        if p.docs_flipped:
-            return p
-        entering = self._run.progress.get("entering")
+        """A resumed run near the docs flip, or in the online window, first squares itself with the document store. After the docs
+        flip, a step the graph was entering is run again before ``_next`` picks one: it may be the re-fence after a failed switch."""
+        g = self._run.progress
+        entering = g.get("entering")
         to = State(entering["state"]) if entering else None
-        window = p.mode is Mode.ONLINE and (p.state in WINDOW or p.state is S.THAWING or to in WINDOW)
+        if p.docs_flipped:
+            if to is not None and not p.graph_switched:
+                return await self._step(p, to, {"graph_switched": _flag(entering, "graph_switched")})
+            return p
+        window = p.mode is Mode.ONLINE and (p.state in WINDOW or p.state is S.THAWING or to in WINDOW or "to_thaw" in g)
         return await self._reconcile_docs(p) if p.state is S.VERIFIED_FINAL or window else p
 
     async def _reconcile_docs(self, p: Position) -> Position:
@@ -395,8 +438,11 @@ class Orchestrator:
         if action in (DocsAction.THAW, DocsAction.NONE):
             if self._in_window(p):
                 return await self._step(p, S.THAWING, {})
-            if action is DocsAction.THAW and p.mode is Mode.ONLINE:
-                await self._thaw_in_place()                 # frozen by a step that never committed: undo it in place
+            g = self._run.progress
+            if action is DocsAction.THAW and p.mode is Mode.ONLINE:   # frozen by a step that never committed: undo it in place
+                g["to_thaw"] = [s.name for s in self._stages]
+            if "to_thaw" in g:                              # a thaw left pending runs before anything freezes again
+                p = await self._thaw_listed(p)
             await self._store.save(self._run)
             return p
         return await self._commit(p, move(p, S.NEEDS_OPERATOR))
