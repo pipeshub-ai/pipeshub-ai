@@ -939,6 +939,7 @@ export function describeMemoryAdmissionContract(
         memoryOff.add(alice);
         await finish(claimed, cleanOf());
         memoryOff.delete(alice);
+        expect(await store.list(orgId, { runId: a.run.runId, limit: 10 }), 'the proposal is discarded').to.deep.equal([]);
         expect(await askInB(CASES[0]!.ask)).to.deep.equal([]);
       });
     });
