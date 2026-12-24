@@ -2624,6 +2624,10 @@ export function uniqueAttachmentFiles<T extends { recordId: string }>(
   });
 }
 
+/** Whether messages were added while the answer was written: they are in the chat only in its row. */
+const hasAddedMessage = (row: Pick<IMessage, 'parts'>): boolean =>
+  (row.parts ?? []).some((part) => part.type === 'user_input');
+
 /** A row of the turn being regenerated, as the lean reads return it. */
 type TurnRow = IMessage & { _id: string; seq: number };
 
@@ -2914,10 +2918,11 @@ async function regenerateAnswersInternal(
     // before it, so an edit goes to that question and the whole card turn is asked again.
     // Whether the request is an edit is decided by the caller; a missing question only matters then.
     const looksLikeCardAnswer = isAskUserQuestionAnswer(userQuery.content);
+    const cardTurn = looksLikeCardAnswer
+      ? await rowsOf({ maxSeq: lastBot.seq - 1 }, -1, REGENERATE_TURN_ROWS)
+      : [];
     const behindCard = looksLikeCardAnswer
-      ? findQuestionBehindCard(
-          await rowsOf({ maxSeq: lastBot.seq - 1 }, -1, REGENERATE_TURN_ROWS),
-        )
+      ? findQuestionBehindCard(cardTurn)
       : null;
     // Only a stored card makes a card turn: a question the reader typed with the same first words has none.
     const cardEdit = behindCard?.hasCard ? behindCard : null;
@@ -2935,6 +2940,20 @@ async function regenerateAnswersInternal(
         REGENERATE_TURN_ROWS,
       ))
         await refuseRepeatedAction(deps.runJournal?.(), row.orgId, reply, tx);
+    }
+    // This loop asks one question again: the messages added to its answer, or to an earlier reply of the card
+    // turn that is asked again whole, would leave the chat with it.
+    if (
+      hasAddedMessage(lastBot) ||
+      (!replacementAnswers &&
+        cardTurn.some(
+          (row) =>
+            cardEdit?.intermediateIds.includes(row._id) && hasAddedMessage(row),
+        ))
+    ) {
+      throw new BadRequestError(
+        "You added messages while this answer was being written, so it can't be generated again. Ask a new question instead.",
+      );
     }
     // A question after the newest answer has none of its own (a run that never got to answer), so
     // the answer found here belongs to an older question than the last one.

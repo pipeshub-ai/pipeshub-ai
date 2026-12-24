@@ -3616,6 +3616,7 @@ components:
           description: >-
             UX3. Regenerate the conversation's last answer: in the admission's transaction that answer and
             its question leave the conversation, and the question as stored (not `query`) is asked again.
+            The messages added while the answer was written wait on the new run, in their order.
             Only on an existing session; 409 HTTP_AGENT_HARNESS_REGENERATE_NOT_LAST when `messageId` is not
             the last answer, 409 HTTP_AGENT_HARNESS_RUN_ACTIVE while a run is active.
           properties:
@@ -15039,6 +15040,10 @@ components:
         Request body for regenerating an AI response. All fields are optional;
         when omitted the model selection and execution context from the
         original message are reused.
+
+        Messages added while the answer was written are asked again with the
+        question by a durable run. Any other run, and an edit, asks one question
+        only: there such an answer is refused and the chat stays as it was.
 
         Supported fields:
         - `attachments` — optional files of the edited question, replacing the

@@ -1,6 +1,7 @@
 import type { RunCommand } from '../domain/commands';
 import { HarnessRun } from '../domain/execution';
 import type { StoredAnswer } from '../domain/started-actions';
+import type { AddedMessage } from '../domain/steering';
 import type { TurnLabel } from '../domain/turn-labels';
 import type { AccountedConversation } from '../domain/session-import';
 
@@ -20,6 +21,11 @@ export interface UserTurn {
   command?: RunCommand;
   /** Fields the host of a pinned turn stores on its question (`TurnRowFields.question`); never the harness's own. */
   hostFields?: Record<string, unknown>;
+}
+
+/** The turn a regenerate took back: its question, and the messages added while it was answered, in their order. */
+export interface RetractedTurn extends UserTurn {
+  added: AddedMessage[];
 }
 
 export type ConversationStatus = 'Complete' | 'Failed';
@@ -86,7 +92,8 @@ export interface ConversationWriter<Tx = unknown> {
   /**
    * Regenerate (UX3): when `answerId` is the conversation's last answer,
    * removes that turn (its question, the answer and any rows between) and
-   * returns the question as stored, to be asked again. Null otherwise; nothing
+   * returns the question as stored, to be asked again, with the messages
+   * added to it (`added`), which wait on the new run. Null otherwise; nothing
    * is removed. Not an accounted harness write, so the next import realigns
    * the journal's history to the conversation (MG-2c).
    * That answer may be the error row a failed run left in its place.
@@ -95,7 +102,7 @@ export interface ConversationWriter<Tx = unknown> {
     ref: ConversationRef,
     answerId: string,
     tx: Tx,
-  ): Promise<UserTurn | null>;
+  ): Promise<RetractedTurn | null>;
 
   /**
    * Persists the final answer for a completed run. False when the run's

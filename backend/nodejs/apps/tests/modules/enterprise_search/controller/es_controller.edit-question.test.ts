@@ -60,6 +60,8 @@ function editFlow(options: {
   unansweredQuestion?: string
   /** The card's answers sent a second time, after the reply to the first send. */
   answersSentTwice?: boolean | string
+  /** A message added while the reply that asked the card was written. */
+  addedBeforeCard?: string
 }): Flow {
   return {
     name: 'regenerateAnswers (edited question)',
@@ -104,6 +106,7 @@ function editFlow(options: {
           messageType: 'bot_response',
           content: 'Which one do you enjoy?',
           ...(turn === 'card-on-reply' ? { tools: [{ toolName: 'ask_user_question' }] } : {}),
+          ...(options.addedBeforeCard ? { parts: [{ type: 'user_input', content: options.addedBeforeCard, messageSeq: 1 }] } : {}),
         } as never)
         if (turn !== 'card-on-reply') {
           store.addMessage(session, {
@@ -617,6 +620,19 @@ describe('es_controller editing the last question', () => {
           .to.deep.equal([FIRST_QUESTION, 'Tool approval: allow once', CARD_ANSWERS])
       })
     })
+
+    for (const edit of [undefined, 'What changed in v2?']) {
+      it(`keeps the turn when a message was added before its card, ${edit ? 'edited' : 'not edited'}`, async () => {
+        const run = await startStream(editFlow({ edit, turn: 'card', addedBeforeCard: 'And the older ones?' }), controllerModule, undefined, { wait: false })
+        const before = rowsOf(run)
+        await run.done
+        await settle()
+
+        expect(run.res.eventsOf('RUN_ERROR')[0]?.data.message).to.match(/You added messages while this answer was being written/)
+        expect(run.ai.streamCalls).to.deep.equal([])
+        expect(rowsOf(run)).to.deep.equal(before)
+      })
+    }
 
     it('refuses an edit when the turn also answered an approval card', async () => {
       const run = await startStream(editFlow({ edit: 'What changed in v2?', turn: 'card-after-approval' }), controllerModule, undefined, { wait: false })

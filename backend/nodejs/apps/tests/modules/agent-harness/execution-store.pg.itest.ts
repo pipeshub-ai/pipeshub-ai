@@ -73,6 +73,7 @@ import {
 } from './support/collaborator-turns-contract';
 import { describeMemoryAdmissionContract } from './support/memory-admission-contract';
 import { describeRegenerateActionContract } from './support/regenerate-action-contract';
+import { describeRegenerateAddedMessages } from './support/regenerate-added-messages-contract';
 import { PgMemoryStore } from '../../../src/libs/repositories/agent-harness/memory/pg';
 
 /** Each memory store method takes the org as its first argument. */
@@ -312,6 +313,10 @@ for (const bin of pgBins()) {
       };
 
       describeExecutionStoreContract('postgres', (clock, options) =>
+        pgBackend(clock, options),
+      );
+
+      describeRegenerateAddedMessages('postgres', (clock, options) =>
         pgBackend(clock, options),
       );
 

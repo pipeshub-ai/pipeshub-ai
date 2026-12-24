@@ -24,6 +24,7 @@ interface Row {
   content: string;
   modelInfo?: { chatMode: string };
   attachments?: unknown[];
+  parts?: unknown[];
 }
 
 const question = (n: number, content: string): Row => ({
@@ -96,5 +97,29 @@ describe('Try again on a failed answer, as the PostgreSQL conversation writer ta
     ]);
     expect(await writer.retractLastAnswer(ref, id(2), TX)).to.equal(null);
     expect(held).to.have.length(4);
+  });
+
+  it('the messages added while the answer was written come with the question, taken or not, each with its files', async () => {
+    const file = { recordId: 'rec-1', recordName: 'policy.pdf' };
+    chat([
+      question(1, 'What is the leave policy?'),
+      {
+        ...row(2, 'error', FAILED),
+        parts: [
+          { type: 'user_input', content: 'And for contractors?', messageSeq: 1, attachments: [file] },
+          { type: 'text', content: 'Ten days.' },
+          { type: 'user_input', content: 'And in 2025?', messageSeq: 2, consumed: false },
+        ],
+      },
+    ]);
+    expect((await writer.retractLastAnswer(ref, id(2), TX))?.added).to.deep.equal([
+      { query: 'And for contractors?', attachments: [file] },
+      { query: 'And in 2025?', attachments: [] },
+    ]);
+  });
+
+  it('an answer nothing was added to has none', async () => {
+    chat([question(1, 'What is the leave policy?'), row(2, 'bot_response', 'Twenty-five days.')]);
+    expect((await writer.retractLastAnswer(ref, id(2), TX))?.added).to.deep.equal([]);
   });
 });

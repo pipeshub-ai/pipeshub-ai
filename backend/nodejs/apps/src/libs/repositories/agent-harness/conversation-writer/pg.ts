@@ -24,10 +24,12 @@ import { NotFoundError } from '../../../errors/http.errors';
 import type { HarnessRun } from '../../../../modules/agent-harness/domain/execution';
 import type { TurnLabel } from '../../../../modules/agent-harness/domain/turn-labels';
 import type { AccountedConversation } from '../../../../modules/agent-harness/domain/session-import';
+import { addedMessages } from '../../../../modules/agent-harness/domain/steering';
 import type {
   ConversationRef,
   ConversationStatus,
   ConversationWriter,
+  RetractedTurn,
   RunTranscript,
   UserTurn,
 } from '../../../../modules/agent-harness/ports/conversation-writer';
@@ -119,7 +121,7 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
     ref: ConversationRef,
     answerId: string,
     tx: Tx,
-  ): Promise<UserTurn | null> {
+  ): Promise<RetractedTurn | null> {
     if (!hasValidIds(answerId)) return null;
     const repo = getConversationRepository();
     const tail = (
@@ -157,6 +159,7 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
         Record<string, unknown>
       >,
       ...(question.command ? { command: question.command } : {}),
+      added: addedMessages(tail[answerAt].parts),
     };
   }
 

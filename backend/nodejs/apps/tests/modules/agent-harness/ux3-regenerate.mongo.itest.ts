@@ -17,6 +17,7 @@ import { HarnessConflictError, HarnessNotFoundError } from '../../../src/modules
 import { inlineContent } from '../../../src/modules/agent-harness/projection/timeline';
 import { admittedHistory, contractClock, ContractHarness, createContractHarness } from './support/execution-store-contract';
 import { connectHarnessMongo, disconnectHarnessMongo, mongoBackend, resetHarnessMongo } from './support/harness-mongo';
+import { describeRegenerateAddedMessages } from './support/regenerate-added-messages-contract';
 import { HARNESS_ENABLED } from './support/rollout';
 import { workerEvent } from './support/journal-fixtures';
 import { describeRegenerateActionContract } from './support/regenerate-action-contract';
@@ -262,4 +263,9 @@ describe('UX3 durable regenerate on a MongoDB replica set', function () {
     expect((refused as HarnessConflictError).code).to.equal('REGENERATE_NOT_LAST');
     expect(await messages(first.sessionId)).to.deep.equal(before);
   });
+});
+
+describeRegenerateAddedMessages('mongo', (clock, options) => mongoBackend({ clock, ...options }), {
+  before: connectHarnessMongo,
+  after: disconnectHarnessMongo,
 });

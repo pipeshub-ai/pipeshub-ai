@@ -940,6 +940,45 @@ describe('es_controller streaming answers', () => {
     expect(ai.streamCalls).to.deep.equal([])
   })
 
+  for (const [name, agent, consumed] of [
+    ['regenerateAnswers: a message added while the answer was written', false, undefined],
+    ['regenerateAnswers: one the answer ended before', false, false],
+    ['regenerateAgentAnswers: a message added while the answer was written', true, undefined],
+  ] as Array<[string, boolean, false | undefined]>) {
+    it(`${name} keeps the answer as it is`, async () => {
+      const store = new InMemoryChatStore()
+      const ai = new FakeAIBackend()
+      store.install()
+      ai.install()
+      const session = store.addSession({
+        orgId: ORG, userId: OWNER, initiator: OWNER, title: 'Leave', sessionType: agent ? 'agent' : 'chat',
+        ...(agent ? { agentKey: AGENT_KEY, conversationSource: 'agent_chat' } : {}),
+      } as never)
+      store.addMessage(session, { messageType: 'user_query', content: 'What is the leave policy?' })
+      const bot = store.addMessage(session, {
+        messageType: 'bot_response', content: 'Ten days.',
+        parts: [{ type: 'user_input', content: 'And for contractors?', messageSeq: 1, ...(consumed === false ? { consumed } : {}) }],
+      } as never)
+      const res = new FakeSSEResponse()
+      const regenerate = agent ? controllerModule.regenerateAgentAnswers : controllerModule.regenerateAnswers
+
+      await asOwner(() => regenerate(appConfig, turnDeps())(
+        withOwnerGrant({
+          headers: {}, params: { conversationId: String(session._id), messageId: String(bot._id), ...(agent ? { agentKey: AGENT_KEY } : {}) },
+          body: {}, query: {}, user: { userId: OWNER, orgId: ORG }, context: {},
+        }) as never,
+        res as never,
+      ))
+      await settle()
+
+      expect(res.eventsOf('RUN_ERROR')[0]?.data.message).to.equal(
+        "You added messages while this answer was being written, so it can't be generated again. Ask a new question instead.",
+      )
+      expect(ai.streamCalls).to.deep.equal([])
+      expect(store.messagesOf(session._id).map((m) => m.content)).to.deep.equal(['What is the leave policy?', 'Ten days.'])
+    })
+  }
+
   it('regenerateAgentAnswers: a reply to an approval card is not regenerated, whatever was answered', async () => {
     const store = new InMemoryChatStore()
     const ai = new FakeAIBackend()
