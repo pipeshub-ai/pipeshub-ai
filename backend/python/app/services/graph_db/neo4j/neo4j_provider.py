@@ -30056,7 +30056,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             params[f"lists_{i}"] = [str(v).upper() for v in entry["values"]]
             where.append(
                 f"NOT EXISTS {{ MATCH (rec)-[:IS_OF_TYPE]->(t:Ticket) WHERE t.{prop} IS NOT NULL "
-                f"AND none(v IN t.{prop} WHERE toUpper(toString(v)) IN $lists_{i}) }}"
+                f"AND none(v IN t.{prop} WHERE NOT toString(v) =~ '[ -~]*' "
+                f"OR toUpper(trim(toString(v))) IN $lists_{i}) }}"
             )
 
         seed = record_query_seed(pushed)

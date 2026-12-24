@@ -26820,7 +26820,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             bind_vars[f"lists_{i}"] = [str(v).upper() for v in entry["values"]]
             where.append(f"""LENGTH(FOR t IN 1..1 OUTBOUND rec {is_of_type}
                         FILTER IS_SAME_COLLECTION("{tickets}", t) AND IS_ARRAY(t.{prop})
-                            AND (t.{prop}[* RETURN UPPER(TO_STRING(CURRENT))] NONE IN @lists_{i})
+                            AND LENGTH(t.{prop}[* FILTER NOT REGEX_TEST(TO_STRING(CURRENT), "^[ -~]*$")
+                                OR UPPER(TRIM(TO_STRING(CURRENT))) IN @lists_{i}]) == 0
                         LIMIT 1 RETURN 1) == 0""")
 
         seed = record_query_seed(pushed)
