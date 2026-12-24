@@ -3433,6 +3433,23 @@ export function describeConversationContract(fx: ConversationFixture): void {
         }
       });
 
+      it('an answer whose run was given its chat’s turns keeps an unknown label; what the next one is given is named by its lists', async () => {
+        const org = fx.newId(), user = fx.newId();
+        const none = { recordIds: [], complete: true };
+        const next = async (sourcesRead: object): Promise<boolean> => {
+          const session = await open(org, user);
+          await repo.appendMessages(session._id, org, [
+            userMsg('6 times 7'),
+            botMsg('42', { label: { complete: false, sources: [] }, parts: [], sourcesRead, sourcesGiven: none } as unknown as Partial<NewMessage>),
+          ]);
+          const rows = (await repo.listMessages(session._id, { orgId: org, withLabels: true })).map(({ dto }) => dto);
+          return (await sourcesGivenBy(viewerOf(user, org), rows, rows, { ownerId: user })).readCut !== true;
+        };
+        expect(await next({ ...none, callsCounted: true })).to.equal(true);
+        expect(await next(none), 'its calls were not counted').to.equal(false);
+        expect(await next({ ...none, callsCounted: true, complete: false }), 'not all it read is named').to.equal(false);
+      });
+
       it('a fork of a redacted citation copies it redacted', async () => {
         const w = await world();
         await repo.redactRecordText(w.org, ['gone']);

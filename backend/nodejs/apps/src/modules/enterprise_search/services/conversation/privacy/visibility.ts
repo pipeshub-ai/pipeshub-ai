@@ -82,6 +82,8 @@ import {
   type ViewerMessage,
 } from '../../../utils/viewer-redaction';
 import type { AppConfig } from '../../../../tokens_manager/config/config';
+import { knowledgeLimitOf } from '../../../../../libs/context/request-context';
+import { listsAllGiven } from '../../../../agent-harness/domain/sources-given';
 import { splitQuotedSelection } from '../../../utils/quoted-selection';
 import { getConversationRepository } from '../../../../../libs/repositories/conversation';
 import { Logger } from '../../../../../libs/services/logger.service';
@@ -7128,6 +7130,57 @@ const reasonOfView = (view: Plain): 'sources' | 'unnamed' => {
     : 'sources';
 };
 
+/** An answer hidden from the reader before the one looked at, and whether that one's own lists may still decide it. */
+interface HiddenEarlier {
+  verdict: Extract<Verdict, 'hidden' | 'unchecked'>;
+  /**
+   * A later answer is judged by what it was given (`sourcesGiven`), not by what came before it. Only while every
+   * answer hidden so far was hidden for a source: those are what the lists name.
+   */
+  bySource: boolean;
+}
+
+/**
+ * Whether `row`, from the first hidden answer on, holds something no later answer's list can speak for: an answer
+ * hidden for anything but a source, or one that does not say what it was given; a question that quotes an answer, or
+ * answers a card, and so holds words no list names the source of.
+ */
+const leavesUnlisted = (
+  row: ReaderRow,
+  hidden: { verdict: Verdict; reason: string } | undefined,
+): boolean => {
+  if (row.messageType === 'user_query')
+    return (
+      answersACard(row) ||
+      (row.replyTo ?? null) !== null ||
+      (typeof row.content === 'string' && row.content.startsWith(QUOTE_HEADER))
+    );
+  if (!isLabelledType(row)) return false;
+  return (
+    !listsAllGiven((row as { sourcesGiven?: unknown }).sourcesGiven) ||
+    (hidden !== undefined &&
+      (hidden.verdict === 'unchecked' ||
+        hidden.reason === 'unnamed' ||
+        agentUsersOnlyOf(row).length > 0))
+  );
+};
+
+/** `before`, once `row` was looked at too. */
+const hiddenUpTo = (
+  before: HiddenEarlier | undefined,
+  row: ReaderRow,
+  hidden: { verdict: 'hidden' | 'unchecked'; reason: string } | undefined,
+): HiddenEarlier | undefined => {
+  if (before === undefined && hidden === undefined) return undefined;
+  return {
+    verdict:
+      before?.verdict === 'hidden' || hidden?.verdict === 'hidden'
+        ? 'hidden'
+        : 'unchecked',
+    bySource: before?.bySource !== false && !leavesUnlisted(row, hidden),
+  };
+};
+
 /** Whether something this read asked the access service got no answer, so what it left unknown may be known later. */
 const checkFailedIn = (known: Readable): boolean =>
   (known.unsettled?.size ?? 0) > 0 || (known.publishedUnread?.size ?? 0) > 0;
@@ -7150,7 +7203,8 @@ async function hiddenBefore(
     sessionId: string | undefined;
     timeoutMs: number | undefined;
   },
-): Promise<Extract<Verdict, 'hidden' | 'unchecked'> | undefined> {
+): Promise<HiddenEarlier | undefined> {
+  const unknown: HiddenEarlier = { verdict: 'unchecked', bySource: false };
   const deadline =
     ctx.known.deadline ??
     Date.now() + (ctx.timeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS);
@@ -7175,7 +7229,7 @@ async function hiddenBefore(
         ].filter((row) => placeOf(row) !== undefined),
       ];
     } catch {
-      return 'unchecked';
+      return unknown;
     }
   }
   const upTo =
@@ -7196,7 +7250,7 @@ async function hiddenBefore(
       ctx.deps.rowsUpTo(viewer.orgId, sessionId, upTo, EARLIER_ROWS_MAX + 1),
     );
   } catch {
-    return 'unchecked';
+    return unknown;
   }
   const earlier = read
     .filter(
@@ -7208,7 +7262,7 @@ async function hiddenBefore(
   const judged = cut
     ? earlier.slice(earlier.length - EARLIER_ROWS_MAX)
     : earlier;
-  if (!judged.some(isLabelledType)) return cut ? 'unchecked' : undefined;
+  if (!judged.some(isLabelledType)) return cut ? unknown : undefined;
   let viewed: ReaderRow[];
   try {
     viewed = await ctx.deps.perRecordView(viewer, judged, ctx.ownerId, {
@@ -7219,25 +7273,32 @@ async function hiddenBefore(
       ...(ctx.appConfig !== undefined && { appConfig: ctx.appConfig }),
     });
   } catch {
-    return 'unchecked';
+    return unknown;
   }
   const failed = checkFailedIn(ctx.known);
-  let out: Extract<Verdict, 'hidden' | 'unchecked'> | undefined = cut
-    ? 'unchecked'
-    : undefined;
+  let out = cut ? unknown : undefined;
   viewed.forEach((view, i) => {
     const row = judged[i];
-    if (!row || !isLabelledType(row)) return;
+    if (!row) return;
+    if (!isLabelledType(row)) {
+      out = hiddenUpTo(out, row, undefined);
+      return;
+    }
     // Another person's answer given results nothing names the sources of is hidden from the reader as `withoutLabels` hides it.
     const seen = hiddenByView(view as Plain);
-    const hidden =
+    const isUnnamed =
       hasUnnamedResults(row) &&
       answerOfAnother(row, viewer, ctx.ownerId) &&
-      !(seen === 'unchecked' && failed)
-        ? 'hidden'
-        : seen;
-    if (hidden === 'hidden' || (hidden === 'unchecked' && out === undefined))
-      out = hidden;
+      !(seen === 'unchecked' && failed);
+    const hidden = isUnnamed ? 'hidden' : seen;
+    out = hiddenUpTo(
+      out,
+      row,
+      hidden && {
+        verdict: hidden,
+        reason: isUnnamed ? 'unnamed' : reasonOfView(view as Plain),
+      },
+    );
   });
   return out;
 }
@@ -7259,7 +7320,7 @@ function withoutLabels<M extends object>(
   verdicts: Map<string, RowVerdict>,
   ctx: {
     ownerId: string | undefined;
-    before: Extract<Verdict, 'hidden' | 'unchecked'> | undefined;
+    before: HiddenEarlier | undefined;
     /** The chat read is an agent's thread, where another person's failed run hides as any answer does. */
     agentThread: boolean;
     now: number;
@@ -7268,9 +7329,15 @@ function withoutLabels<M extends object>(
   },
 ): M[] {
   let before = ctx.before;
+  // A token limited to some sources also closes an answer that names none, which no later list tells of.
+  const isLimited = knowledgeLimitOf(viewer.userId) !== undefined;
   return shown.map((view, i) => {
     const row = rows[i];
-    if (!row || !isLabelledType(row)) return view;
+    if (!row) return view;
+    if (!isLabelledType(row)) {
+      before = hiddenUpTo(before, row, undefined);
+      return view;
+    }
     const another = answerOfAnother(row, viewer, ctx.ownerId);
     // A hidden answer was lost only by the person whose turn it was.
     const hiddenFor = {
@@ -7292,8 +7359,15 @@ function withoutLabels<M extends object>(
       if (hasUnnamedResults(row)) {
         hidden = 'hidden';
         reason = 'unnamed';
-      } else if (before === 'hidden' || viewed === undefined) {
-        hidden = before;
+      } else if (
+        (before?.verdict === 'hidden' || viewed === undefined) &&
+        !(
+          before?.bySource === true &&
+          !isLimited &&
+          listsAllGiven(row.sourcesGiven)
+        )
+      ) {
+        hidden = before?.verdict;
         reason = 'parent';
       }
     }
@@ -7313,8 +7387,7 @@ function withoutLabels<M extends object>(
     if (another && row.messageType === 'error' && !ctx.agentThread)
       out = failedRowFor(row) as M;
     // An answer hidden from the reader, whoever asked it, went to every later run as history.
-    if (hidden === 'hidden' || (hidden === 'unchecked' && before === undefined))
-      before = hidden;
+    before = hiddenUpTo(before, row, hidden && { verdict: hidden, reason });
     return out;
   });
 }

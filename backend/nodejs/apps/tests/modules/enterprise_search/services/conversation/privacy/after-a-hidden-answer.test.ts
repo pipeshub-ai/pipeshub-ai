@@ -1,0 +1,382 @@
+import 'reflect-metadata';
+import { expect } from 'chai';
+import sinon from 'sinon';
+import { runWithRequestContext, setContextIdentity, setContextKnowledgeLimit } from '../../../../../../src/libs/context/request-context';
+import { registerUpstreams } from '../../../../../../src/libs/http/upstream-call';
+import { setConversationRepository } from '../../../../../../src/libs/repositories/conversation';
+import { withLaterAnswer, withSourcesLeft } from '../../../../../../src/modules/agent-harness/domain/sources-given';
+import { answersShownTo } from '../../../../../../src/modules/enterprise_search/adapters/shown-answers';
+import {
+  configureVisibility,
+  readerView,
+  resetVisibility,
+} from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/visibility';
+import { accessCheckBreakers } from '../../../../../../src/modules/enterprise_search/utils/access-check-breaker';
+import { sourcesGivenBy, viewerOf } from '../../../../../../src/modules/enterprise_search/utils/viewer-redaction';
+import { registerAppUpstreams } from '../../../../../../src/modules/tokens_manager/config/config';
+import { FakeAIBackend } from '../../../controller/chat-test-harness';
+
+/**
+ * Another person's answer that comes after one hidden from the reader. Its run may have been given the hidden answer, so
+ * it is judged by the list of what it was given. The list speaks of sources only: where the earlier answer is hidden for
+ * another reason, or anything between them says no list, the later answer is hidden with it.
+ */
+
+const ORG = 'aaaaaaaaaaaaaaaaaaaaaaaa';
+const CHAT = 'bbbbbbbbbbbbbbbbbbbbbbbb';
+const DANA = 'd00000000000000000000001';
+const CAROL = 'c00000000000000000000002';
+const OPEN = 'rec-open';
+const CLOSED = 'rec-closed';
+const appConfig = {
+  aiBackend: 'http://ai.test',
+  iamBackend: 'http://iam.test',
+  jwtSecret: 'test-jwt-secret',
+  scopedJwtSecret: 'test-scoped-secret',
+} as never;
+
+type Fields = Record<string, unknown>;
+type Row = Fields & { _id: string; seq: number; messageType: string };
+const cite = (recordId: string) => ({
+  citationId: `c-${recordId}`,
+  citationData: { _id: `c-${recordId}`, chunkIndex: 1, metadata: { recordId } },
+});
+const list = (...recordIds: string[]) => ({ recordIds, complete: true });
+const step = (toolName: string) => ({ type: 'tool_call', toolCallId: 't', toolName, args: '{}', status: 'completed' });
+
+/** How each loop stores an answer whose own sources are all named. */
+const LOOPS = {
+  /** A durable run given its chat's earlier turns: its label is stored unknown for them. */
+  'the harness on': (recordIds: string[]): Fields => ({
+    runId: 'run-1',
+    label: { complete: false, sources: [] },
+    sourcesRead: { ...list(...recordIds), callsCounted: true },
+  }),
+  'the harness off': (recordIds: string[]): Fields => ({ sourcesRead: list(...recordIds) }),
+};
+
+for (const [loop, stored] of Object.entries(LOOPS)) {
+  describe(`an answer after one hidden from its reader, with ${loop}`, () => {
+    let rows: Row[];
+    let opens: Record<string, string[]>;
+    let deleted: string[];
+    let silent: string[];
+
+    const add = (messageType: string, over: Fields = {}): void => {
+      const seq = rows.length + 1;
+      rows.push({
+        _id: String(seq).padStart(24, '0'),
+        sessionId: CHAT,
+        orgId: ORG,
+        seq,
+        messageType,
+        content: `row ${String(seq)}`,
+        citations: [],
+        parts: [],
+        requestedBy: DANA,
+        createdAt: new Date(seq * 1000),
+        ...over,
+      });
+    };
+    const ask = (over: Fields = {}): void => add('user_query', over);
+    const say = (read: string[], given: unknown, over: Fields = {}): void =>
+      add('bot_response', { ...stored(read), citations: read.map(cite), sourcesGiven: given, ...over });
+    /** A first turn from the closed file, as its answer is stored now; `over` changes that answer. */
+    const closedTurn = (over: Fields = {}): void => {
+      ask();
+      say([CLOSED], list(), over);
+    };
+
+    let owner: string;
+    /** Set for a chat its reader reads through a project, with no share of their own. */
+    let project: Fields | undefined;
+    const read = async (userId: string, page: Row[] = rows): Promise<Fields[]> =>
+      (
+        await readerView(
+          viewerOf(userId, ORG) as never,
+          { _id: CHAT, orgId: ORG, userId: owner, sharedWith: [DANA, CAROL].map((id) => ({ userId: id })), ...project } as never,
+          structuredClone(page),
+          { ownerId: owner },
+        )
+      ).rows as unknown as Fields[];
+    const reasonOf = (row: Fields | undefined): string =>
+      (row?.answerHidden as { reason: string } | undefined)?.reason ?? 'open';
+    const answers = async (userId: string): Promise<string[]> =>
+      (await read(userId)).filter((r) => r.messageType === 'bot_response').map(reasonOf);
+    /** The last answer as Carol reads it: on one page with the rest, and alone with its question on the newest page. */
+    const last = async (): Promise<string> => {
+      const whole = reasonOf((await read(CAROL)).at(-1));
+      expect(reasonOf((await read(CAROL, rows.slice(-2))).at(-1)), 'on a page of its own').to.equal(whole);
+      // A copy takes what the page shows.
+      const copied = await answersShownTo(() => appConfig)({ orgId: ORG, sessionId: CHAT, actorId: CAROL });
+      expect(copied.has(rows.at(-1)?._id ?? ''), 'in a copy').to.equal(whole === 'open');
+      return whole;
+    };
+
+    beforeEach(() => {
+      rows = [];
+      owner = DANA;
+      project = undefined;
+      deleted = [];
+      silent = [];
+      opens = { [DANA]: [OPEN, CLOSED], [CAROL]: [OPEN] };
+      accessCheckBreakers.reset();
+      resetVisibility();
+      configureVisibility({ appConfig: () => appConfig });
+      registerAppUpstreams(appConfig);
+      const backend = new FakeAIBackend();
+      backend.install();
+      backend.replyWith(/\/api\/v1\/chat\/records\/access$/, ({ body, headers }) => {
+        const token = String((headers as Fields).authorization ?? (headers as Fields).Authorization ?? '');
+        const claims = JSON.parse(Buffer.from(token.split('.')[1] ?? '', 'base64url').toString() || '{}') as { userId?: string };
+        const asked = body.recordIds as string[];
+        if (asked.some((id) => silent.includes(id))) return { status: 503, body: {} };
+        return {
+          status: 200,
+          body: {
+            accessible: asked.filter((id) => !deleted.includes(id) && opens[claims.userId ?? '']?.includes(id)),
+            deleted: asked.filter((id) => deleted.includes(id)),
+            published: [],
+            accessibleUrls: [],
+            unmatchedUrls: [],
+          },
+        };
+      });
+      setConversationRepository({
+        findHarnessSession: async () => ({
+          session: { userId: owner, initiator: owner, isShared: true, sharedWith: [{ userId: CAROL }], ...project },
+          sessionType: 'chat',
+          nextSeq: 99,
+        }),
+        listMessages: async (_id: string, q: { maxSeq?: number; order?: string; limit?: number }) => {
+          const upTo = rows.filter((r) => r.seq <= (q.maxSeq ?? Infinity));
+          return (q.order === 'desc' ? upTo.reverse() : upTo).slice(0, q.limit ?? 999).map((dto) => ({ dto: structuredClone(dto) }));
+        },
+        listMessageLabels: async () => new Map(),
+        listRedactedRecordIds: async () => [],
+      } as never);
+    });
+    afterEach(() => {
+      setConversationRepository();
+      registerUpstreams({});
+      resetVisibility();
+      sinon.restore();
+    });
+
+    describe('opens where its list names all it was given and the reader opens all of that', () => {
+      it('one that read nothing and one from another open file, for the asker too', async () => {
+        closedTurn();
+        ask();
+        say([], list());
+        expect(await last()).to.equal('open');
+        ask();
+        say([OPEN], list());
+        expect(await last()).to.equal('open');
+        expect(await answers(CAROL)).to.deep.equal(['no_access', 'open', 'open']);
+        opens[DANA] = [OPEN];
+        expect(await answers(DANA)).to.deep.equal(['no_longer_accessible', 'open', 'open']);
+      });
+
+      it('after the file was deleted too', async () => {
+        closedTurn();
+        ask();
+        say([OPEN], list());
+        deleted = [CLOSED];
+        expect(await answers(CAROL)).to.deep.equal(['no_access', 'open']);
+        expect((await answers(DANA)).at(-1)).to.equal('open');
+      });
+
+      it('for who came to the chat only after the file was deleted and all of it was asked, through a project', async () => {
+        closedTurn();
+        for (const from of [[], [OPEN], []]) {
+          ask();
+          say(from, list());
+        }
+        deleted = [CLOSED];
+        project = { projectId: 'cccccccccccccccccccccccc', projectVisibility: 'project', sharedWith: [], isShared: false };
+        expect(await answers(CAROL)).to.deep.equal(['no_access', 'open', 'open', 'open']);
+        expect(await last()).to.equal('open');
+      });
+
+      it('and follows the reader: closed with a file it was given, open again with it', async () => {
+        closedTurn();
+        ask();
+        say([], list(CLOSED));
+        for (const [may, expected] of [
+          [[OPEN], 'no_access'],
+          [[OPEN, CLOSED], 'open'],
+          [[OPEN], 'no_access'],
+        ] as const) {
+          opens[CAROL] = [...may];
+          expect(await last(), may.join()).to.equal(expected);
+        }
+      });
+
+      it('for whoever the chat was handed to as well, and for nobody else sooner', async () => {
+        closedTurn();
+        ask();
+        say([], list(CLOSED));
+        ask();
+        say([OPEN], list());
+        owner = CAROL;
+        expect(await answers(CAROL)).to.deep.equal(['no_access', 'no_access', 'open']);
+        expect(await last()).to.equal('open');
+        expect(await answers(DANA)).to.deep.equal(['open', 'open', 'open']);
+      });
+
+      it('with the list its run was given worked out from the rows', async () => {
+        ask();
+        say([OPEN], list());
+        closedTurn();
+        // The asker lost the file as well: their run was given everything but that answer.
+        const viewer = viewerOf(DANA, ORG);
+        ask();
+        const given = await sourcesGivenBy(viewer, rows, rows.filter((r) => r.seq !== 4), { ownerId: DANA });
+        expect(given.readCut, 'all it was given is named').to.equal(undefined);
+        say([], given);
+        expect(await last()).to.equal('open');
+        // Given that answer, it is judged by the closed file.
+        rows.at(-1)!.sourcesGiven = await sourcesGivenBy(viewer, rows.slice(0, -1), rows.slice(0, -1), { ownerId: DANA });
+        expect(await last()).to.equal('no_access');
+      });
+    });
+
+    describe('is hidden with it', () => {
+      const GIVEN: Array<[string, unknown]> = [
+        ['given the closed answer', list(CLOSED)],
+        ['given one that read the closed file without citing it', { ...list(), read: [CLOSED] }],
+        ['given a question that picked the closed file', { ...list(), picked: [CLOSED] }],
+        ['given a question that picked it while it was closed to the asker', { ...list(), unopened: [CLOSED] }],
+        ['given something its list does not name', { ...list(), readCut: true }],
+        ['given more than is kept', { recordIds: [], tooMany: true, readCut: true, complete: false }],
+        ['given a source its list lost', { recordIds: [], complete: false }],
+        ['with no list', undefined],
+        ['with an empty column for a list', null],
+        ['with a list that cannot be read', {}],
+        ['that took in an answer which came while its run was checked', withLaterAnswer(list())],
+        ['that a regeneration made of the closed one', withSourcesLeft(list(), list(CLOSED) as never)],
+      ];
+      for (const [what, given] of GIVEN)
+        it(`one ${what}`, async () => {
+          closedTurn();
+          ask();
+          say([], given);
+          expect(await last()).to.not.equal('open');
+        });
+
+      it('its plain repeat, and that one said again two turns later', async () => {
+        closedTurn();
+        ask();
+        say([], list(CLOSED));
+        ask();
+        say([OPEN], list());
+        ask();
+        say([], list(CLOSED, OPEN));
+        expect(await answers(CAROL)).to.deep.equal(['no_access', 'no_access', 'open', 'no_access']);
+        // The asker's own answers given the file go with it as before.
+        opens[DANA] = [OPEN];
+        expect(await answers(DANA)).to.deep.equal(['no_longer_accessible', 'no_longer_accessible', 'open', 'no_longer_accessible']);
+      });
+
+      it('one from a memory of the closed file', async () => {
+        closedTurn();
+        ask();
+        say([], list(), stored([CLOSED]));
+        expect(await last()).to.equal('no_access');
+      });
+
+      const OWN: Array<[string, Fields]> = [
+        ['does not say what it read', { sourcesRead: undefined }],
+        ['read something it does not name, as an old file of the workspace', { sourcesRead: { recordIds: [], complete: false, callsCounted: true }, parts: [step('run_code')] }],
+        ['used a tool that names nothing', { sourcesRead: list(), parts: [step('mcp_tracker__list')] }],
+        ['was stopped before it said what it was given', { status: 'stopped', sourcesGiven: undefined, sourcesRead: undefined }],
+      ];
+      for (const [what, over] of OWN)
+        it(`one that ${what}`, async () => {
+          closedTurn();
+          ask();
+          say([], list(), over);
+          expect(await last()).to.not.equal('open');
+        });
+
+      it('one after an answer stored without a list, whether that one is hidden itself or not', async () => {
+        closedTurn({ sourcesGiven: undefined });
+        ask();
+        say([OPEN], list());
+        expect(await last(), 'the hidden one has none').to.equal('no_access');
+
+        rows = [];
+        closedTurn();
+        ask();
+        // The reader's own answer is not hidden with an earlier one; it says nothing of what it was given.
+        say([OPEN], undefined, { requestedBy: CAROL });
+        ask();
+        say([OPEN], list());
+        expect(await last(), 'one between them has none').to.equal('no_access');
+      });
+
+      it('one after an answer hidden because what it used is not known', async () => {
+        closedTurn({ citations: [], sourcesRead: list(), label: undefined, parts: [step('mcp_tracker__list')] });
+        ask();
+        say([OPEN], list());
+        expect((await answers(CAROL))[0]).to.equal('sources_not_known');
+        expect(await last()).to.not.equal('open');
+      });
+
+      it('one after an answer that could not be checked', async () => {
+        closedTurn();
+        ask();
+        say([OPEN], list());
+        silent = [CLOSED];
+        expect(await last()).to.not.equal('open');
+      });
+
+      it("one after an answer kept to an agent's users", async () => {
+        closedTurn({ agentUsersOnly: ['agent-1'] });
+        ask();
+        say([OPEN], list());
+        expect(await last()).to.equal('no_access');
+      });
+
+      for (const [what, question] of [
+        ['quotes an answer', { content: 'Quoted excerpt:\n"""\nthe closed words\n"""\n\nsay it in French' }],
+        ['replies to an answer', { replyTo: { messageId: '2'.padStart(24, '0'), excerpt: 'the closed words' } }],
+        ['answers a question card', { content: 'User selections:\nWhich one?: the closed words' }],
+        ['decides an approval card', { content: 'Tool approval: allow' }],
+      ] as Array<[string, Fields]>)
+        it(`one after a question that ${what}, also a turn later`, async () => {
+          closedTurn();
+          ask(question);
+          say([], list());
+          expect(await last()).to.equal('no_access');
+          ask();
+          say([OPEN], list());
+          expect(await last(), 'a turn later').to.equal('no_access');
+        });
+
+      it('any, for a token limited to some sources', async () => {
+        // An answer that names no source is closed to such a token, and no later list tells of it.
+        ask();
+        say([], list());
+        ask();
+        say([OPEN], list());
+        expect(await answers(CAROL)).to.deep.equal(['open', 'open']);
+        const limited = await runWithRequestContext({ rootId: 'r' }, () => {
+          setContextIdentity({ userId: CAROL, orgId: ORG });
+          setContextKnowledgeLimit({ apps: ['app-1'], recordGroups: [], records: [] });
+          return answers(CAROL);
+        });
+        expect(limited).to.deep.equal(['no_access', 'no_access']);
+      });
+    });
+
+    it("a question's own words are shown as they were asked", async () => {
+      closedTurn();
+      ask({ content: 'is the closed word right?' });
+      say([], list(CLOSED));
+      const seen = await read(CAROL);
+      expect(seen[2]?.content).to.equal('is the closed word right?');
+      expect(reasonOf(seen[3])).to.equal('no_access');
+    });
+  });
+}

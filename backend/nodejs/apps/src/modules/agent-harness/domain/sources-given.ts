@@ -46,6 +46,16 @@ export interface SourcesGiven {
   complete: boolean;
 }
 
+/** Whether a stored list names every source of the earlier answers its run was given, for a reader who did not ask. */
+export const listsAllGiven = (value: unknown): boolean => {
+  const given = parseSourcesGiven(value);
+  return (
+    given?.complete === true &&
+    given.tooMany !== true &&
+    (given.readCut !== true || given.allNamed === true)
+  );
+};
+
 /** Ids and addresses an answer keeps at most; past it only the first ids are (`tooMany`), and it is unconfirmed for others. */
 export const MAX_SOURCES_GIVEN = 2000;
 /** Ids kept at most of what counts for everyone but the asker (`read`). */

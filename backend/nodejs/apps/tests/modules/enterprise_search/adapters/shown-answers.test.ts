@@ -93,19 +93,22 @@ describe('the answers a copy of a chat may take', () => {
     sinon.restore();
   });
 
-  it('without a tool call: an answer from two files, one of them closed to the reader, is not among them, nor any after it', async () => {
+  it('without a tool call: an answer from two files, one of them closed to the reader, is not among them, nor any after it that was given it', async () => {
     rows = [
       row(1, 'user_query'),
       row(2, 'bot_response', { ...NO_TOOL, citations: [cite('rec-open')], sourcesRead: read('rec-open'), sourcesGiven: read() }),
       row(3, 'user_query'),
       row(4, 'bot_response', { ...NO_TOOL, citations: [cite('rec-open'), cite('rec-closed')], sourcesRead: read('rec-open', 'rec-closed'), sourcesGiven: read() }),
       row(5, 'user_query'),
-      // As the page has it for anyone but its asker: an answer after a hidden one is hidden with it.
-      row(6, 'bot_response', { ...NO_TOOL, citations: [cite('rec-open')], sourcesRead: read('rec-open'), sourcesGiven: read() }),
+      // As its run is given the chat: both answers before it, so the closed file with them.
+      row(6, 'bot_response', { ...NO_TOOL, citations: [cite('rec-open')], sourcesRead: read('rec-open'), sourcesGiven: read('rec-closed', 'rec-open') }),
+      row(7, 'user_query'),
+      // The asker had lost the file as they asked: this run was given neither answer that used it.
+      row(8, 'bot_response', { ...NO_TOOL, citations: [cite('rec-open')], sourcesRead: read('rec-open'), sourcesGiven: read('rec-open') }),
     ];
-    expect(await shownTo(CAROL)).to.deep.equal([2]);
+    expect(await shownTo(CAROL)).to.deep.equal([2, 8]);
     readable[CAROL]!.push('rec-closed');
-    expect(await shownTo(CAROL)).to.deep.equal([2, 4, 6]);
+    expect(await shownTo(CAROL)).to.deep.equal([2, 4, 6, 8]);
   });
 
   it('nor one that cites only the open file and was given the closed one', async () => {

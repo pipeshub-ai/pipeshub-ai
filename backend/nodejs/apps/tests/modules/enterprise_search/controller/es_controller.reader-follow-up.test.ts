@@ -356,6 +356,34 @@ describe('a follow-up built on answers hidden from a reader, in a build whose an
     }
   })
 
+  it('an answer after a hidden one goes by the list of what its run was given, on whichever page it is read', async () => {
+    const none = { recordIds: [], complete: true }
+    const from = (id: string) => ({ recordIds: [id], complete: true })
+    const listed = (content: string, read: any, given: any, citations: unknown[] = []) => ({ ...answer(content, citations), sourcesRead: read, sourcesGiven: given })
+    const chat = (given: unknown): any[] =>
+      [
+        question('What is the code word in the first closed collection?'),
+        listed(`The code word is ${FIRST_SECRET} [1].`, from(REC_FIRST), none, [citation(REC_FIRST, FIRST_SECRET)]),
+        question('Say again what you just said.'),
+        listed(`It is ${FIRST_SECRET}.`, none, from(REC_FIRST)),
+        question('What is 7 times 6?'),
+        listed('42.', none, given),
+      ].map((row, i) => ({ _id: nextId(), sessionId: SESSION, orgId: ORG, seq: i + 1, createdAt: new Date(Date.UTC(2026, 10, 27, 15, i)), ...row }))
+    stubAccess()
+    stubChat([])
+    for (const [given, last] of [[none, undefined], [from(REC_FIRST), 'no_access'], [undefined, 'no_access'], [{ ...none, readCut: true }, 'sources_not_known']] as const) {
+      storeReads(chat(given))
+      const why = JSON.stringify(given)
+      for (const query of [{}, { page: '1', limit: '2' }]) {
+        const messages = await readAs(READER_B, query as Record<string, string>)
+        expect(JSON.stringify(messages), why).to.not.contain(FIRST_SECRET)
+        expect(answersOf(messages).at(-1).answerHidden?.reason, `${why} ${JSON.stringify(query)}`).to.equal(last)
+      }
+      expect(answersOf(await readAs(READER_B)).slice(0, 2).map((m) => m.answerHidden?.reason), why).to.deep.equal(['no_access', 'no_access'])
+      expect(answersOf(await readAs(OWNER)).at(-1).content, why).to.equal('42.')
+    }
+  })
+
   it('stays hidden when it is on an earlier page than the answers that follow it', async () => {
     stubAccess()
     stubChat(givenChat(true))

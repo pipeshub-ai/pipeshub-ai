@@ -46,6 +46,7 @@ import {
 import { parseTurnLabel } from '../../agent-harness/domain/turn-labels';
 import {
   joinSourcesGiven,
+  listsAllGiven,
   parseSourcesGiven,
   sourcesGivenToOthers,
   withPicksClosed,
@@ -2875,7 +2876,8 @@ export const sourcesGivenBy = async (
     }
     if (mine)
       part.recordIds.push(...readUnshown(m, brought, opts.agentChat === true));
-    if (!namesAllItRead(m) || hasUnnamedResults(m)) part.readCut = true;
+    if (!(namesAllItRead(m) || namesOwnReads(m)) || hasUnnamedResults(m))
+      part.readCut = true;
     const read = parseSourcesRead((m as { sourcesRead?: unknown }).sourcesRead);
     if (read !== undefined) {
       const ids = read.recordIds.filter(
@@ -3056,13 +3058,7 @@ const WORDS: ReadonlySet<string> = new Set([
  */
 export const hasUnnamedResults = (row: object): boolean => {
   const m = row as { earlierResults?: unknown; sourcesGiven?: unknown };
-  if (m.earlierResults !== true) return false;
-  const given = parseSourcesGiven(m.sourcesGiven);
-  return (
-    given?.complete !== true ||
-    (given.readCut === true && given.allNamed !== true) ||
-    given.tooMany === true
-  );
+  return m.earlierResults === true && !listsAllGiven(m.sourcesGiven);
 };
 
 /**
@@ -3222,6 +3218,31 @@ const usedUnnamed = (m: ViewerMessage): boolean => {
   if ((m as { activityWithheld?: unknown }).activityWithheld === true)
     return !counted;
   return stepsUseUnnamed(m.parts ?? [], counted);
+};
+/**
+ * Whether an answer stored with an unknown label names all its own run read all the same. The label of a run that was
+ * given its chat's earlier turns is stored unknown for what those held (`hostRowFields`); `sourcesRead` was held against
+ * the run's own label first (`withCallsCounted`), and `sourcesGiven` speaks for the earlier turns. Without that list
+ * nothing does.
+ */
+const namesOwnReads = (m: ViewerMessage): boolean => {
+  const row = m as {
+    sourcesRead?: unknown;
+    sourcesGiven?: unknown;
+    label?: unknown;
+    status?: unknown;
+  };
+  const read = parseSourcesRead(row.sourcesRead);
+  return (
+    parseTurnLabel(row.label)?.complete === false &&
+    read?.complete === true &&
+    read.callsCounted === true &&
+    !read.recordIds.some((id) => id.startsWith(LIVE_RECORD_ID_PREFIX)) &&
+    parseSourcesGiven(row.sourcesGiven) !== undefined &&
+    m.messageType !== 'error' &&
+    row.status !== 'stopped' &&
+    !usedUnnamed(m)
+  );
 };
 
 /** Whether a stored step asked for records by people: several of one name are then listed, with no record beside them. */

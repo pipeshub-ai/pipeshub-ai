@@ -739,6 +739,31 @@ describe('an answer is judged by the sources of the answers it was given', () =>
       })
     })
 
+    it('an answer whose run was given its chat’s turns is stored with an unknown label: its own lists name all of it, or it is not known', async () => {
+      const next = async (over: Record<string, unknown>) => {
+        const row = answer(2, {
+          label: { complete: false, sources: [] },
+          sourcesRead: { ...FROM_1, callsCounted: true },
+          sourcesGiven: NONE,
+          ...over,
+        })
+        return (await sourcesGivenBy(viewerOf(DANA, ORG), [ask(1), row], [ask(1), row], { ownerId: DANA })).readCut
+      }
+      expect(await next({})).to.equal(undefined)
+      for (const over of [
+        { sourcesRead: FROM_1 },
+        { sourcesRead: undefined },
+        { sourcesRead: { ...FROM_1, callsCounted: true, complete: false } },
+        { sourcesRead: { recordIds: ['live:1'], complete: true, callsCounted: true } },
+        { sourcesGiven: undefined },
+        { sourcesGiven: { ...NONE, readCut: true } },
+        { parts: [step('mcp_tracker__list')], sourcesRead: FROM_1 },
+        { status: 'stopped' },
+        { messageType: 'error' },
+      ])
+        expect(await next(over), JSON.stringify(over)).to.equal(true)
+    })
+
     it('results an earlier answer was given with no whole list, or a reference no record is known for, are not named', async () => {
       const noList = answer(2, { sourcesRead: NONE, earlierResults: true })
       const cutList = answer(2, { sourcesRead: NONE, earlierResults: true, sourcesGiven: { ...NONE, readCut: true } })
