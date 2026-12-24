@@ -18,7 +18,10 @@ import {
   NotFoundError,
 } from '../../../libs/errors/http.errors';
 import { refuseRepeatedAction } from '../../agent-harness/application/started-actions';
-import type { StoredAnswer } from '../../agent-harness/domain/started-actions';
+import {
+  withFailedTries,
+  type StoredAnswer,
+} from '../../agent-harness/domain/started-actions';
 import type { ConversationTurnDeps } from '../services/conversation/turn/turn-deps';
 import { CONVERSATION_STATUS } from '../constants/constants';
 import { Logger } from '../../../libs/services/logger.service';
@@ -116,7 +119,10 @@ const refuseActedFrom = async (
       await refuseRepeatedAction(
         runJournal?.(),
         c.orgId,
-        dto as unknown as StoredAnswer,
+        withFailedTries(
+          dto as unknown as StoredAnswer & { _id: string },
+          c.conversationErrors,
+        ),
       );
     }
     if (rows.length < 200) return;

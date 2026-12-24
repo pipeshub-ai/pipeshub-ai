@@ -214,7 +214,11 @@ import { AGENT_DELETE_CONFIRM_AFTER_MS } from '../../agent-harness/domain/sessio
 import { revokeDeletedConversationAccess } from '../lifecycle/access-revocation';
 import { principalRefFor } from '../../agent-harness/domain/run-spec';
 import { addedMessagesRefusal } from '../../agent-harness/application/ask-again';
-import { refuseRepeatedAction } from '../../agent-harness/application/started-actions';
+import {
+  ranApprovedCall,
+  refuseRepeatedAction,
+} from '../../agent-harness/application/started-actions';
+import { withFailedTries } from '../../agent-harness/domain/started-actions';
 import { resolvedProxyHeaders } from '../../agent-harness/transport/resolved-turn-header';
 import {
   scheduledConversationOrigin,
@@ -3035,7 +3039,14 @@ async function regenerateAnswersInternal(
         'Can only regenerate the last message in the conversation',
       );
     }
-    await refuseRepeatedAction(deps.runJournal?.(), row.orgId, lastBot, tx);
+    const refuseIfActed = (answer: TurnRow): Promise<void> =>
+      refuseRepeatedAction(
+        deps.runJournal?.(),
+        row.orgId,
+        withFailedTries(answer, row.conversationErrors),
+        tx,
+      );
+    await refuseIfActed(lastBot);
 
     const [userQuery] = await rowsOf(
       { messageTypes: ['user_query'], maxSeq: lastBot.seq - 1 },
@@ -3075,7 +3086,7 @@ async function regenerateAnswersInternal(
         -1,
         REGENERATE_TURN_ROWS,
       ))
-        await refuseRepeatedAction(deps.runJournal?.(), row.orgId, reply, tx);
+        await refuseIfActed(reply);
     }
     // This loop asks one question again: the messages added to its answer, or to an earlier reply of the card
     // turn that is asked again whole, would leave the chat with it.
@@ -3289,6 +3300,9 @@ async function regenerateAnswersInternal(
       ...sentRunId(req.body),
       ...(regenGuest !== undefined && { respondingAgentKey: regenGuest }),
       replaces: messageId,
+      ranAction: () =>
+        ranApprovedCall(contentAccumulator.getParts()) ||
+        ranApprovedCall(completeData?.parts),
       ...(editedQuery !== null && { editedQuestion: editedQuery }),
       // Its question's: what the turn is kept to holds for every row it writes again.
       ...(userQuery.agentUsersOnly !== undefined && {

@@ -6,11 +6,13 @@
 import { randomUUID } from 'node:crypto';
 import { expect } from 'chai';
 import { makeOrgContext, runWithOrgContext } from '../../../../src/libs/context/orgContext';
+import { getConversationRepository } from '../../../../src/libs/repositories/conversation';
 import { BadRequestError, ConflictError } from '../../../../src/libs/errors/http.errors';
 import {
   type ActionJournal,
   refuseRepeatedAction,
 } from '../../../../src/modules/agent-harness/application/started-actions';
+import { RAN_ACTION } from '../../../../src/modules/agent-harness/domain/started-actions';
 import { HarnessRun, StoreClock } from '../../../../src/modules/agent-harness/domain/execution';
 import { contractClock, ContractBackend, ContractHarness, createContractHarness } from './execution-store-contract';
 import { workerEvent } from './journal-fixtures';
@@ -155,6 +157,22 @@ export function describeRegenerateActionContract(
       });
       expect(result).to.equal('durable');
       expect(after.map((row) => row.type)).to.deep.equal(['user_query']);
+    });
+
+    it('is refused when a try of the chat loop acted and failed since: the answer it left says nothing of it', async () => {
+      const failedTry = (metadata: Map<string, unknown>) => async (run: HarnessRun, rowId: string) => {
+        await backend.renameRun(run.orgId, run.sessionId, rowId, randomUUID());
+        await runWithOrgContext(makeOrgContext({ orgId: run.orgId, userId: run.actorId, kind: 'user', source: 'jwt' }), () =>
+          getConversationRepository().patchTurnSession(run.sessionId, run.orgId, {
+            lastActivityAt: Date.now(),
+            appendError: { message: 'It failed.', errorType: 'auth_error', messageId: rowId, metadata },
+          }),
+        );
+      };
+      const acted = await again([], { before: failedTry(new Map([[RAN_ACTION, true]])) });
+      expect(acted.result).to.be.instanceOf(BadRequestError);
+      expect(acted.after).to.deep.equal(acted.before);
+      expect((await again([], { before: failedTry(new Map()) })).result, 'one that did not act').to.equal('durable');
     });
 
     it('goes ahead when the run only read or worked in its own sandbox', async () => {

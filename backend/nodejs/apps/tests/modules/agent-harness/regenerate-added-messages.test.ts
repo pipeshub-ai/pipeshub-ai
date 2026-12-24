@@ -72,6 +72,7 @@ const chat = (names: { question?: string; answer?: string }, added: boolean): vo
     ...by(names.answer),
   };
   setConversationRepository({
+    findLive: async () => null,
     findMessage: async (sessionId: string, orgId: string, id: string) =>
       sessionId === SESSION && orgId === ORG && id === ANSWER ? answer : null,
     listMessages: async (sessionId: string, q: { orgId: string; maxSeq?: number }) =>

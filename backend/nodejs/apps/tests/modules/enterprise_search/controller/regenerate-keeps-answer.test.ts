@@ -5,6 +5,7 @@ import sinon from 'sinon'
 import * as controller from '../../../../src/modules/enterprise_search/controller/es_controller'
 import { CHAT_ERROR_MESSAGES } from '../../../../src/modules/enterprise_search/utils/chat-error-messages'
 import { conversationExtensions } from '../../../../src/modules/enterprise_search/services/conversation/conversation-extensions'
+import { replaceMessageWithError } from '../../../../src/modules/enterprise_search/utils/utils'
 import { resetActiveRunsForTests, stopAllRuns } from '../../../../src/modules/enterprise_search/utils/active-runs'
 import Citation from '../../../../src/modules/enterprise_search/schema/citation.schema'
 import { DETACHED_RUN_MAX_MS } from '../../../../src/modules/enterprise_search/utils/stream-lifecycle'
@@ -221,6 +222,87 @@ describe('a regenerate that fails keeps the stored answer', () => {
       })
     })
   }
+
+  for (const agent of [false, true]) {
+    const failed: Array<[string, (w: ReturnType<typeof world>) => unknown]> = [
+      ['the server shuts down', () => stopAllRuns(5_000)],
+      ['the stream ends without an answer', (w) => w.ai.finish()],
+      [
+        'the run ends in an error answer',
+        (w) => {
+          w.ai.send('RUN_FINISHED', { runId: 'run-root', result: { answer: 'The provider rejected the key.', citations: [], errorCode: 'auth_error', answerMatchType: 'Error', parts: [{ type: 'tool_call', toolCallId: 'c1', toolName: 'jira__create_issue', status: 'completed', approved: true }] } })
+          w.ai.finish()
+        },
+      ],
+    ]
+    for (const [how, fail] of failed) {
+      it(`${agent ? 'an agent' : 'a chat'}: a failed try that ran an approved action is not made again (${how})`, async () => {
+        const w = world(agent)
+        await w.regenerate()
+        w.half()
+        w.ai.send('TOOL_CALL_START', { runId: 'run-root', toolCallId: 'c1', toolCallName: 'jira__create_issue', approved: true })
+        await settle()
+        await fail(w)
+        await settle(20)
+        resetActiveRunsForTests()
+
+        const again = await w.regenerate()
+
+        expect(again.eventsOf('RUN_ERROR').map((e) => String(e.data.message)).join(), 'the second try is refused').to.contain('ran an action')
+      })
+    }
+
+    it(`${agent ? 'an agent' : 'a chat'}: a failed try that ran an approved action is not made again (a time limit)`, async () => {
+      const w = world(agent)
+      const { turns } = conversationExtensions()
+      const streamFor = turns.streamFor.bind(turns)
+      sinon.stub(turns, 'streamFor').callsFake((...args) => Object.assign(Object.create(streamFor(...args) as object) as ReturnType<typeof streamFor>, { runLimits: () => ({ maxMs: 1_000 }) }))
+      const clock = sinon.useFakeTimers({ now: Date.now(), toFake: ['setInterval', 'clearInterval', 'Date'] })
+      const first = await w.regenerate()
+      // No text: the time limit has a branch of its own for that.
+      if (agent) w.half()
+      w.ai.send('TOOL_CALL_START', { runId: 'run-root', toolCallId: 'c1', toolCallName: 'jira__create_issue', approved: true })
+      await settle()
+      asOwnerRequest(() => clock.tick(10_000))
+      await settle(20)
+      clock.restore()
+      expect(first.eventsOf('RUN_ERROR').map((e) => e.data.message)).to.deep.equal([CHAT_ERROR_MESSAGES.timedOut])
+
+      const again = await w.regenerate()
+
+      expect(again.eventsOf('RUN_ERROR').map((e) => String(e.data.message)).join(), 'the second try is refused').to.contain('ran an action')
+    })
+
+    it(`${agent ? 'an agent' : 'a chat'}: a failed try whose action was only asked for, or not allowed, may be made again`, async () => {
+      const w = world(agent)
+      await w.regenerate()
+      w.half()
+      w.ai.send('TOOL_CALL_START', { runId: 'run-root', toolCallId: 'c1', toolCallName: 'jira__create_issue' })
+      w.ai.send('TOOL_CALL_RESULT', { runId: 'run-root', toolCallId: 'c1', content: 'Denied', status: 'blocked' })
+      w.ai.finish()
+      await settle(20)
+
+      const again = await w.regenerate()
+
+      expect(again.eventsOf('RUN_ERROR')).to.deep.equal([])
+      expect(w.status().status).to.equal('Inprogress')
+      w.ai.finish()
+      await settle(20)
+    })
+  }
+
+  it("another person's failed try that acted is kept without its reason, which the owner is not to read", async () => {
+    const w = world(false)
+    const other = new Types.ObjectId()
+    await replaceMessageWithError(w.status() as never, w.botId, 'It read the plan of Q4.', null, 'auth_error', undefined, undefined, { requestedBy: other, ranAction: () => true })
+
+    const [error, ...more] = JSON.parse(JSON.stringify(w.status().conversationErrors)) as Row[]
+    expect(more).to.deep.equal([])
+    expect(error).to.deep.include({ message: CHAT_ERROR_MESSAGES.interrupted, messageId: w.botId, requestedBy: String(other) })
+    expect(JSON.stringify(w.status())).to.not.contain('Q4')
+    const again = await w.regenerate()
+    expect(String(again.eventsOf('RUN_ERROR')[0]?.data.message)).to.contain('ran an action')
+  })
 
   it('the error frame checks the kept answer for its reader, as an earlier answer is', async () => {
     const w = world(false)

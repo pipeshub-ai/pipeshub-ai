@@ -21,6 +21,8 @@ export interface TurnRun {
   readonly respondingAgentKey?: string;
   /** A regeneration: the id of the answer row this turn writes its new answer over (same `_id`), for those who watch it. */
   readonly replaces?: string;
+  /** A regeneration: whether it carried out an action so far, which a failure that leaves the old answer must tell of. */
+  readonly ranAction?: () => boolean;
   /** A regeneration that edits its question: the new question, saved with the new answer and shown with it meanwhile. */
   readonly editedQuestion?: string;
   /** The turn's model was given what earlier turns' tools returned (`givesEarlierResults`): every row it writes says so. */

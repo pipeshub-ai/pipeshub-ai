@@ -2,7 +2,10 @@ import {
   idOf,
   rowAuthorOf,
 } from '../../../../modules/enterprise_search/services/conversation/privacy/visibility';
-import type { StoredAnswer } from '../../../../modules/agent-harness/domain/started-actions';
+import {
+  withFailedTries,
+  type StoredAnswer,
+} from '../../../../modules/agent-harness/domain/started-actions';
 import type { ConversationRef } from '../../../../modules/agent-harness/ports/conversation-writer';
 import { getConversationRepository, type MessageDto } from '../../conversation';
 import type { Tx } from '../../uow';
@@ -24,7 +27,7 @@ const namedOn = (row: MessageDto): string | undefined =>
 
 /**
  * `answer` with who asked for it: whom its row names, else (the row of a run that failed names nobody) whom its
- * question names. Neither names the chat's owner.
+ * question names. Neither names the chat's owner. Also with what failed tries to generate it again did.
  */
 export const withAsker = async (
   ref: ConversationRef,
@@ -46,5 +49,13 @@ export const withAsker = async (
     );
     if (question !== undefined) askedBy = namedOn(question.dto);
   }
-  return { ...answer, ...(askedBy !== undefined ? { askedBy } : {}) };
+  // The reference does not say which kind of chat it is; an id is only ever of one.
+  const repo = getConversationRepository();
+  const chat =
+    (await repo.findLive({ kind: 'chat' }, ref.sessionId, ref.orgId, tx)) ??
+    (await repo.findLive({ kind: 'agent' }, ref.sessionId, ref.orgId, tx));
+  return {
+    ...withFailedTries(answer, chat?.conversationErrors),
+    ...(askedBy !== undefined ? { askedBy } : {}),
+  };
 };

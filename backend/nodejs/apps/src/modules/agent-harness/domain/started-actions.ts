@@ -18,7 +18,34 @@ export interface StoredAnswer {
   parts?: StoredStep[] | null;
   /** Who asked for it; absent: the chat's owner. */
   askedBy?: string;
+  /** A failed try to generate it again, which left it as it was, carried out an action (`withFailedTries`). */
+  actedSince?: boolean;
 }
+
+/** In the metadata of a chat's stored failure: the try to generate its message again carried out an action first. */
+export const RAN_ACTION = 'ranAction';
+
+/** A chat's stored failure, as far as it tells of an action. */
+interface StoredFailure {
+  messageId?: unknown;
+  metadata?: ReadonlyMap<string, unknown> | Readonly<Record<string, unknown>>;
+}
+
+/** `answer` with what the chat's stored failures tell of tries to generate it again: its own row says nothing of them. */
+export const withFailedTries = (
+  answer: StoredAnswer & { _id: unknown },
+  failures: readonly StoredFailure[] | null | undefined,
+): StoredAnswer =>
+  (failures ?? []).some(
+    ({ messageId, metadata }) =>
+      String(messageId) === String(answer._id) &&
+      (metadata instanceof Map
+        ? metadata.get(RAN_ACTION)
+        : (metadata as Record<string, unknown> | undefined)?.[RAN_ACTION]) ===
+        true,
+  )
+    ? { ...answer, actedSince: true }
+    : answer;
 
 /** Node's fact in a run's journal that an approval made a schedule. */
 export const SCHEDULE_CREATED_EVENT = 'x.pipeshub.schedule.created';

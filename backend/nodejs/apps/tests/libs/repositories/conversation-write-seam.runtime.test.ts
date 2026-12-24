@@ -71,6 +71,7 @@ const fakeRepository = () => {
       return messages.map((m, i) => ({ ...m, _id: `m${String(i)}`, seq: 3 + i }));
     },
     findMessage: async () => rows[1],
+    findLive: async () => null,
     listMessages: async () => [...rows].reverse().map((dto) => ({ dto })),
     deleteMessages: async (ids: string[]) => {
       writes.push('deleteMessages');

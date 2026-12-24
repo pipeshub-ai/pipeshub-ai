@@ -46,6 +46,7 @@ const row = (n: number, messageType: 'bot_response' | 'error', content: string):
 const chat = (rows: Row[]): Row[] => {
   const held = [...rows];
   const repository = {
+    findLive: async () => null,
     findMessage: async (sessionId: string, orgId: string, messageId: string) =>
       sessionId === SESSION && orgId === ORG ? (held.find((r) => r._id === messageId) ?? null) : null,
     listMessages: async (sessionId: string, q: { orgId: string; limit?: number; order?: 'asc' | 'desc' }) => {
