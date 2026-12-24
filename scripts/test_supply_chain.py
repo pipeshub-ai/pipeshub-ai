@@ -1736,9 +1736,11 @@ class TestThisRepository(unittest.TestCase):
             text = path.read_text(encoding="utf-8")
             stage = re.search(r"^FROM [^\n]* AS node-runtime\n(.*?)(?=^FROM )", text, re.M | re.S)
             self.assertIsNotNone(stage, path)
-            self.assertIn("npm pack --silent tar@7.5.24", stage.group(1), path)
-            self.assertIn("node_modules/npm/node_modules/tar", stage.group(1), path)
-            self.assertIn("npm ci --ignore-scripts --offline", stage.group(1), path)
+            # Instructions only: the commands must run, not appear in a comment.
+            run = "\n".join(line for line in stage.group(1).splitlines() if not line.lstrip().startswith("#"))
+            self.assertIn("npm pack --silent tar@7.5.24", run, path)
+            self.assertIn("node_modules/npm/node_modules/tar", run, path)
+            self.assertIn("npm ci --ignore-scripts --offline", run, path)
 
     def test_sec_sc_07_the_runtime_lock_keeps_the_existing_pins(self) -> None:
         locks, _ = sc.load_locks(REAL_REPO)
