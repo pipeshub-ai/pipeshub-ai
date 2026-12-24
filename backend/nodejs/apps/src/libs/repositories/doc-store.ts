@@ -30,7 +30,8 @@ export function unitsAreAtomic(rsAvailable: boolean): boolean {
 
 /** The newest revisions of each schema branch this code needs. */
 const CONVERSATION_EPOCH = 21;
-const CONTENT_EPOCH = 4;
+// content_0006 (projects.access_mark) is read by this code
+const CONTENT_EPOCH = 6;
 // conversation_0005-0021 (message labels, answer shares, chat lifecycle, citation references, unavailable tools, authorship and removal, answer closures, temporary chats, record references, redacted records, content revisions, memory switch, share seams, redaction version, agent chats in projects index, own chats in a project, citation verifications) and platform_data_0012 (notification dedupe key) are read by this code
 const PLATFORM_DATA_EPOCH = 12;
 const IDENTITY_EPOCH = 6;
