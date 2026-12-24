@@ -1,0 +1,131 @@
+import 'reflect-metadata'
+import { expect } from 'chai'
+import sinon from 'sinon'
+import * as controllerModule from '../../../../src/modules/enterprise_search/controller/es_controller'
+import type { JournalEvent } from '../../../../src/modules/agent-harness/domain/journal'
+import type { ActionJournal } from '../../../../src/modules/agent-harness/application/started-actions'
+import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
+import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
+import { behindGuard, realGuards } from '../helpers/guarded-chat'
+import { turnDeps } from '../helpers/turn-deps'
+import { ORG, OWNER, appConfig, finalAnswer, startStream, type Flow, type StreamHandler } from './streaming-flows'
+import { settle } from './chat-test-harness'
+
+const ACTED = 'run-acted'
+const READ = 'run-read'
+const CARD_ANSWERS = 'User selections:\n1. "What do you enjoy?" → Pop'
+
+/** The journal of two runs of this chat's organisation: one created an issue, one only read. */
+const journal: ActionJournal<unknown> = {
+  readRun: async (orgId, runId, afterSeq) => {
+    if (orgId !== String(ORG) || afterSeq > 0 || (runId !== ACTED && runId !== READ)) return []
+    const effect = runId === ACTED ? 'write' : 'read'
+    return [
+      { type: 'run.admitted', runId, seq: 1, data: {} },
+      { type: 'tool.intent', runId, seq: 2, data: { invocationId: 't1.0', effect, sink: { egress: 'external' } } },
+    ] as unknown as JournalEvent[]
+  },
+}
+
+type Row = Record<string, unknown>
+
+/** The last answer asked again by today's loop; `card`: the turn went through a question card, answered. */
+const flow = (options: { bot: Row; card?: Row; body?: Row; bound?: boolean }): Flow => ({
+  name: 'regenerateAnswers (an answer a run wrote)',
+  handler: (c) =>
+    behindGuard(
+      realGuards(),
+      'regenerate',
+      c.regenerateAnswers(appConfig, turnDeps(options.bound === false ? {} : { runJournal: () => journal as never })) as StreamHandler,
+    ) as StreamHandler,
+  prepare: (store) => {
+    const session = store.addSession({ orgId: ORG, userId: OWNER, initiator: OWNER, title: 'Issues', sessionType: 'chat' })
+    store.addMessage(session, { messageType: 'user_query', content: 'Create the issue' })
+    if (options.card) {
+      store.addMessage(session, {
+        messageType: 'bot_response',
+        content: 'Which one do you enjoy?',
+        tools: [{ toolName: 'ask_user_question' }],
+        ...options.card,
+      } as never)
+      store.addMessage(session, { messageType: 'user_query', content: CARD_ANSWERS })
+    }
+    const bot = store.addMessage(session, { messageType: 'bot_response', content: 'Created it.', ...options.bot } as never)
+    store.writes.length = 0
+    return {
+      params: { conversationId: String(session._id), messageId: String(bot._id) },
+      body: options.body ?? {},
+      existing: session,
+      replacedMessageId: String(bot._id),
+    }
+  },
+  aiPath: '/api/v1/chat/stream',
+  agent: false,
+  regenerate: true,
+})
+
+const start = async (options: Parameters<typeof flow>[0]) => {
+  const run = await startStream(flow(options), controllerModule, undefined, { wait: false })
+  await settle()
+  return run
+}
+
+const refused = async (options: Parameters<typeof flow>[0], words: RegExp): Promise<void> => {
+  const run = await start(options)
+  expect(run.res.eventsOf('RUN_ERROR')[0]?.data.message).to.match(words)
+  expect(run.ai.streamCalls, 'nothing is asked').to.deep.equal([])
+  const rows = run.messages().filter((m) => m.removedAt == null)
+  expect(rows.at(-1), 'the answer stays').to.include({ content: 'Created it.' })
+  expect(rows[0]).to.include({ content: 'Create the issue' })
+}
+
+const askedAgain = async (options: Parameters<typeof flow>[0]): Promise<void> => {
+  const run = await start(options)
+  expect(run.ai.streamCalls).to.have.length(1)
+  run.ai.send('RUN_FINISHED', finalAnswer('Again.'))
+  run.ai.finish()
+  await run.res.ended
+  await run.done
+  await settle()
+}
+
+const ACTION = /ran an action you approved/
+const UNKNOWN = /couldn't check whether this reply ran an action/
+
+describe('es_controller: an answer a run wrote, generated again', () => {
+  beforeEach(() => registerAppUpstreams(appConfig))
+  afterEach(() => {
+    registerUpstreams({})
+    sinon.restore()
+  })
+
+  it('is refused when the run acted, regenerated or edited, though its saved steps do not say so', async () => {
+    await refused({ bot: { runId: ACTED, parts: [{ type: 'tool_call', toolName: 'jira_create_issue' }] } }, ACTION)
+    sinon.restore()
+    await refused({ bot: { runId: ACTED }, body: { query: 'Create another issue' } }, ACTION)
+  })
+
+  it('is refused when the answer was stopped or failed after the action', async () => {
+    await refused({ bot: { runId: ACTED, status: 'stopped' } }, ACTION)
+    sinon.restore()
+    await refused({ bot: { runId: ACTED, messageType: 'error' } }, ACTION)
+  })
+
+  it('is refused when the journal is not there or was never bound', async () => {
+    await refused({ bot: { runId: 'run-unknown' } }, UNKNOWN)
+    sinon.restore()
+    await refused({ bot: { runId: READ }, bound: false }, UNKNOWN)
+  })
+
+  it('goes ahead when the run only read, and for an answer of no run', async () => {
+    await askedAgain({ bot: { runId: READ } })
+    sinon.restore()
+    await askedAgain({ bot: {}, bound: false })
+  })
+
+  it('an edit that asks a question card’s turn again is refused for what the turn did before the card', async () => {
+    await refused({ bot: { runId: READ }, card: { runId: ACTED }, body: { query: 'Create another issue' } }, ACTION)
+    sinon.restore()
+    await askedAgain({ bot: { runId: READ }, card: { runId: READ }, body: { query: 'Create another issue' } })
+  })
+})

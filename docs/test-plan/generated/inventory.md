@@ -469,6 +469,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/nodejs/apps/tests/modules/agent-harness/qa8-routing-vectors.http.test.ts` component
 - `backend/nodejs/apps/tests/modules/agent-harness/qa8-routing-vectors.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/r34-keyword-search-budget.test.ts` unit
+- `backend/nodejs/apps/tests/modules/agent-harness/regenerate-after-action.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/resolved-turn.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/secaz07-idor-sweep.mongo.itest.ts` integration
 - `backend/nodejs/apps/tests/modules/agent-harness/session-auth-failure-limit.test.ts` unit
@@ -483,6 +484,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/nodejs/apps/tests/modules/agent-harness/slash2-session-usage.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/steering-sender.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/steering.http.test.ts` component
+- `backend/nodejs/apps/tests/modules/agent-harness/support/regenerate-action-contract.ts` contract
 - `backend/nodejs/apps/tests/modules/agent-harness/support/routing-decider-contract.ts` contract
 - `backend/nodejs/apps/tests/modules/agent-harness/syncmain3-run-filters.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/ux3-admission-placement.test.ts` unit

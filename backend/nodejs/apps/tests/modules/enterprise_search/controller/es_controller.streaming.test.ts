@@ -1064,13 +1064,6 @@ describe('es_controller streaming answers', () => {
     expect(controllerModule.isAskUserQuestionAnswer(undefined)).to.equal(false)
   })
 
-  it('ranApprovedCall finds the mark at any depth, and only that', () => {
-    expect(controllerModule.ranApprovedCall([{ type: 'tool_call', approved: true } as never])).to.equal(true)
-    expect(controllerModule.ranApprovedCall([{ type: 'text', parts: [{ type: 'tool_call', approved: true }] } as never])).to.equal(true)
-    expect(controllerModule.ranApprovedCall([{ type: 'tool_call' } as never])).to.equal(false)
-    expect(controllerModule.ranApprovedCall(undefined)).to.equal(false)
-  })
-
   it('regenerateAnswers: only the last answer of the conversation can be regenerated', async () => {
     const store = new InMemoryChatStore()
     const ai = new FakeAIBackend()

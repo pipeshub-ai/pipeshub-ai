@@ -47,6 +47,10 @@ const corpora = (): Array<{ dir: string; manifest: Manifest }> =>
 const partsOf = (events: readonly JournalEvent[], runId: string): unknown[] =>
   (buildCompletion(foldTimeline(events, runId)) as { parts?: unknown[] } | null)?.parts ?? []
 
+/** A part as the recording build wrote it: that a step was an action (`approved`) is said since. */
+const asRecorded = (parts: unknown[]): unknown[] =>
+  (parts as Array<Record<string, unknown>>).map(({ approved: _approved, ...part }) => part)
+
 describe('contract: replay compatibility, release N read by this build (RU-3c)', () => {
   const found = corpora()
 
@@ -62,12 +66,12 @@ describe('contract: replay compatibility, release N read by this build (RU-3c)',
         it(`${name}: projects to the parts recorded with it`, () => {
           const journal = readJson(path.join(dir, 'journals', `${name}.journal.json`)) as GoldenJournal
           const recorded = (readJson(partsFile) as { parts: unknown[] }).parts
-          expect(partsOf(journal.events, journal.runId)).to.deep.equal(recorded)
+          expect(asRecorded(partsOf(journal.events, journal.runId))).to.deep.equal(recorded)
           const frames = project(journal, journalOnlySteps(journal))
           const final = frames.find(
             (f) => f.frame.type === 'STATE_SNAPSHOT' && (f.frame.snapshot as Record<string, unknown>).final === true,
           )
-          expect((final?.frame.snapshot as { parts?: unknown[] } | undefined)?.parts ?? []).to.deep.equal(recorded)
+          expect(asRecorded((final?.frame.snapshot as { parts?: unknown[] } | undefined)?.parts ?? [])).to.deep.equal(recorded)
         })
       }
 

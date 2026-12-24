@@ -1649,6 +1649,15 @@ export function agentErasureQueue(
     : null;
 }
 
+/** The journal the conversation module asks what the run behind an answer did; absent: the harness was never bound. */
+export function runJournal(
+  container: Container,
+): Pick<JournalStore<StoreSession>, 'readRun'> | undefined {
+  return container.isBound(AGENT_HARNESS_DATA_KEYS)
+    ? container.get<HarnessJournal>(AGENT_HARNESS_DATA_KEYS).store
+    : undefined;
+}
+
 /** G-15: where the conversation module's feedback routes link a rating to its run; absent: not linked. */
 export function runFeedback(
   container: Container,

@@ -19,6 +19,8 @@ import { admittedHistory, contractClock, ContractHarness, createContractHarness 
 import { connectHarnessMongo, disconnectHarnessMongo, mongoBackend, resetHarnessMongo } from './support/harness-mongo';
 import { HARNESS_ENABLED } from './support/rollout';
 import { workerEvent } from './support/journal-fixtures';
+import { describeRegenerateActionContract } from './support/regenerate-action-contract';
+import { SessionEventModel } from '../../../src/libs/repositories/agent-harness/journal/schema/journal.schema';
 
 const V2 = { ...HARNESS_ENABLED, harnessMajor: 2 as const };
 
@@ -32,6 +34,19 @@ describe('UX3 durable regenerate on a MongoDB replica set', function () {
   after(disconnectHarnessMongo);
   beforeEach(resetHarnessMongo);
   afterEach(() => sinon.restore());
+
+  describeRegenerateActionContract('mongo replica set', (clock) => ({
+    ...mongoBackend({ clock }),
+    rows: async (_orgId, sessionId) =>
+      ((await sessionMessages(sessionId)) as Array<IMessage & { _id: unknown }>).map((m) => ({
+        id: String(m._id),
+        type: m.messageType,
+        content: m.content,
+      })),
+    dropJournal: async (orgId, runId) => {
+      await SessionEventModel.deleteMany({ orgId, runId });
+    },
+  }));
 
   const harness = (): ContractHarness => {
     const clock = contractClock();

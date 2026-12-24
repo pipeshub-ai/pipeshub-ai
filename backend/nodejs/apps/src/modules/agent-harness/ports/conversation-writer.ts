@@ -1,5 +1,6 @@
 import type { RunCommand } from '../domain/commands';
 import { HarnessRun } from '../domain/execution';
+import type { StoredAnswer } from '../domain/started-actions';
 import type { TurnLabel } from '../domain/turn-labels';
 import type { AccountedConversation } from '../domain/session-import';
 
@@ -71,12 +72,16 @@ export interface ConversationWriter<Tx = unknown> {
   ): Promise<string>;
 
   /**
-   * Whether `answerId` is an answer of this conversation in this org. Asked
-   * before anything about the conversation's runs, so an id from elsewhere is
-   * not found rather than told the conversation's state (QA-26).
+   * The answer `answerId` of this conversation in this org, null when it is
+   * none: the run that wrote it and its steps. Asked before anything about
+   * the conversation's runs, so an id from elsewhere is not found rather than told the conversation's state (QA-26).
    * The error row a failed run left in its place is an answer too.
    */
-  hasAnswer(ref: ConversationRef, answerId: string, tx: Tx): Promise<boolean>;
+  findAnswer(
+    ref: ConversationRef,
+    answerId: string,
+    tx: Tx,
+  ): Promise<StoredAnswer | null>;
 
   /**
    * Regenerate (UX3): when `answerId` is the conversation's last answer,

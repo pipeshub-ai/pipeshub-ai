@@ -1,0 +1,236 @@
+/** Which answers are not generated again: those whose run started an action, as its journal says (`refuseRepeatedAction`). */
+import { expect } from 'chai';
+import { BadRequestError, ConflictError } from '../../../src/libs/errors/http.errors';
+import {
+  type ActionJournal,
+  ranApprovedCall,
+  refuseRepeatedAction,
+} from '../../../src/modules/agent-harness/application/started-actions';
+import type { JournalEvent } from '../../../src/modules/agent-harness/domain/journal';
+import { type StoredAnswer, SCHEDULE_CREATED_EVENT } from '../../../src/modules/agent-harness/domain/started-actions';
+import { transportError } from '../../../src/modules/agent-harness/transport/errors';
+import { foldTimeline } from '../../../src/modules/agent-harness/projection/timeline';
+import { buildParts } from '../../../src/modules/agent-harness/projection/transcript';
+import { ActivityJournal } from './support/activity-journal';
+
+const ORG = 'org-ux5';
+const RUN = 'run-ux5';
+const OUT = { egress: 'external', argsLeaveBoundary: true };
+const IN = { egress: 'none', argsLeaveBoundary: false };
+
+const run = (id = RUN): ActivityJournal => {
+  const journal = new ActivityJournal(id);
+  journal.add('run.admitted', {}, 'node');
+  return journal;
+};
+
+const intent = (journal: ActivityJournal, data: Record<string, unknown>, invocationId = 't1.0'): ActivityJournal => {
+  journal.add('tool.intent', { invocationId, toolId: 'tool', argsDigest: 'd', ...data });
+  return journal;
+};
+
+const over = (...journals: ActivityJournal[]): ActionJournal<unknown> => {
+  const all: JournalEvent[] = journals.flatMap((journal) => journal.events);
+  return {
+    readRun: async (orgId, runId, after, limit, options) =>
+      all
+        .filter((e) => e.orgId === orgId && e.runId === runId && e.seq > after)
+        .filter((e) => options?.types?.includes(e.type) !== false)
+        .slice(0, limit),
+  };
+};
+
+const verdict = async (
+  journal: ActionJournal<unknown> | undefined,
+  answer: StoredAnswer = { runId: RUN },
+  orgId = ORG,
+): Promise<unknown> => refuseRepeatedAction(journal, orgId, answer).then(() => 'again', (error: unknown) => error);
+
+const refuses = async (...args: Parameters<typeof verdict>): Promise<void> => {
+  const error = await verdict(...args);
+  expect(error).to.be.instanceOf(BadRequestError);
+  expect((error as Error).message).to.match(/ran an action you approved/);
+};
+
+const cannotTell = async (...args: Parameters<typeof verdict>): Promise<void> => {
+  const error = await verdict(...args);
+  expect(error).to.be.instanceOf(ConflictError);
+  expect((error as Error).message).to.match(/couldn't check whether this reply ran an action/);
+  expect(transportError(error), 'the client is told this, not a general failure').to.equal(error);
+};
+
+describe('an answer that carried out an action is not generated again', () => {
+  for (const status of ['ok', 'error', 'timeout']) {
+    it(`a write counts, its outcome being ${status}`, () =>
+      refuses(over(intent(run(), { effect: 'write', sink: OUT }).outcome('t1.0', status))));
+  }
+
+  it('a write whose outcome nobody knows counts: the run was stopped or lost after it started', () =>
+    refuses(over(intent(run(), { effect: 'write', sink: OUT }))));
+
+  it('a write counts whether a person was asked just now or an earlier choice let it through', async () => {
+    const asked = run();
+    asked.held('i-1', {}).decided('i-1', 'approved');
+    await refuses(over(intent(asked, { effect: 'write', sink: OUT })));
+    // Nobody is asked, and the journal holds the intent alone.
+    await refuses(over(intent(run(), { effect: 'write', sink: OUT }).outcome('t1.0')));
+  });
+
+  it('code that reaches outside the sandbox counts; code in the own sandbox does not', async () => {
+    await refuses(over(intent(run(), { effect: 'execute', sink: OUT })));
+    await refuses(over(intent(run(), { effect: 'execute' })));
+    expect(await verdict(over(intent(run(), { effect: 'execute', sink: IN })))).to.equal('again');
+    expect(await verdict(over(intent(run(), { effect: 'execute', sink: OUT, allowedBy: 'own_sandbox' })))).to.equal('again');
+  });
+
+  const SELF = { egress: 'self', argsLeaveBoundary: false };
+
+  for (const toolId of [
+    'pipeshub@artifacts/save_artifact',
+    'pipeshub@artifacts/update_artifact',
+    'pipeshub@artifacts/promote_artifact',
+    'pipeshub@image_generator/generate_image',
+    'pipeshub@sql/execute_sql_query',
+  ]) {
+    it(`a write that stays in the chat does not count: ${toolId}`, async () => {
+      expect(await verdict(over(intent(run(), { toolId, effect: 'write', sink: SELF }).outcome('t1.0')))).to.equal('again');
+    });
+  }
+
+  for (const toolId of [
+    'drive@inst-1/create_folder',
+    'pipeshub@memory/forget_memory',
+    'pipeshub@skills/skill_manage',
+    'pipeshub@schedules/update',
+    'pipeshub@git/open_pull_request',
+    'pipeshub@artifacts/another_tool',
+    // The same words from a server or a connector are not PipesHub's own tool.
+    'mcp@inst-1/save_artifact',
+    'artifacts@inst-1/save_artifact',
+  ]) {
+    it(`a write that is not a chat file counts: ${toolId}`, () =>
+      refuses(over(intent(run(), { toolId, effect: 'write', sink: SELF }))));
+  }
+
+  it('a memory the model notes by itself does not count', async () => {
+    const noted = intent(run(), { toolId: 'pipeshub@memory/remember', effect: 'workspace', sink: IN });
+    expect(await verdict(over(noted))).to.equal('again');
+  });
+
+  it('packages for the own sandbox do not count, code that reaches the network does', async () => {
+    const code = { effect: 'execute', sink: OUT };
+    expect(await verdict(over(intent(run(), { toolId: 'pipeshub@sandbox/install_packages', ...code })))).to.equal('again');
+    await refuses(over(intent(run(), { toolId: 'pipeshub@sandbox/run_code', ...code })));
+  });
+
+  it('an agent working inside the run counts by what it could do; the coding agent has nothing that leaves the chat', async () => {
+    const handOff = { effect: 'execute', sink: OUT };
+    expect(await verdict(over(intent(run(), { toolId: 'pipeshub@agents/coding_agent', ...handOff })))).to.equal('again');
+    await refuses(over(intent(run(), { toolId: 'pipeshub@agents/researcher', ...handOff })));
+  });
+
+  it('an erased journal cannot say what was done', async () => {
+    const journal = intent(run(), { effect: 'read', sink: OUT });
+    for (const event of journal.events) event.erased = true;
+    await cannotTell(over(journal));
+  });
+
+  it('a website the person allowed the run to send to counts, one they declined does not', async () => {
+    const asked = (decision: string, toolId = 'pipeshub@egress/site_upload'): ActivityJournal => {
+      const journal = run();
+      journal.add('interaction.explained', { interactionId: 'i-1', toolId });
+      journal.add('interaction.resolved', { interactionId: 'i-1', decision }, 'node');
+      return journal;
+    };
+    await refuses(over(asked('approved')));
+    expect(await verdict(over(asked('denied')))).to.equal('again');
+    // Any other approved call says by its own intent whether it was made.
+    expect(await verdict(over(asked('approved', 'jira@inst-1/create_issue')))).to.equal('again');
+  });
+
+  it('a schedule the person approved counts', async () => {
+    const journal = run();
+    journal.add(SCHEDULE_CREATED_EVENT, {}, 'node');
+    await refuses(over(journal));
+  });
+
+  it("a child run's action counts, however deep", async () => {
+    const parent = run();
+    parent.add('child.spawned', { childRunId: 'child-1' }, 'node');
+    const child = run('child-1');
+    child.add('child.spawned', { childRunId: 'child-2' }, 'node');
+    expect(await verdict(over(parent, child, run('child-2')))).to.equal('again');
+    await refuses(over(parent, child, intent(run('child-2'), { effect: 'write', sink: OUT })));
+    await cannotTell(over(parent, child));
+  });
+
+  it('an action past the first page of the journal counts', async () => {
+    const journal = run();
+    for (let n = 0; n < 1_100; n += 1) intent(journal, { effect: 'read', sink: IN }, `r.${String(n)}`);
+    expect(await verdict(over(journal))).to.equal('again');
+    await refuses(over(intent(journal, { effect: 'write', sink: OUT }, 'last')));
+  });
+
+  it('reads, the run’s own workspace, a denied call and a call only held do not count', async () => {
+    const journal = intent(intent(run(), { effect: 'read', sink: OUT }, 'a'), { effect: 'workspace', sink: IN }, 'b');
+    journal.denied('c', 'interaction_denied').held('i-1', {});
+    expect(await verdict(over(journal))).to.equal('again');
+  });
+
+  it('a call a dry run recorded and never made does not count', async () => {
+    const journal = intent(run(), { effect: 'write', sink: OUT });
+    journal.add('tool.outcome', { invocationId: 't1.0', status: 'ok', shadow: { wouldAsk: true } });
+    expect(await verdict(over(journal))).to.equal('again');
+    await refuses(over(intent(journal, { effect: 'write', sink: OUT }, 't1.1')));
+  });
+
+  it('a journal that is missing, fails to open or was never bound refuses', async () => {
+    await cannotTell(over());
+    await cannotTell(over(new ActivityJournal(RUN).turn(1, [])));
+    await cannotTell(undefined);
+    await cannotTell({
+      readRun: async () => {
+        throw new Error('sealed');
+      },
+    });
+  });
+
+  it("another organisation's journal is not read as this one's", () => cannotTell(over(run()), { runId: RUN }, 'org-other'));
+
+  it('an answer of no run goes by its own steps', async () => {
+    const parts = [{ type: 'sub_agent', parts: [{ type: 'tool_call', approved: true }] }] as never;
+    await refuses(undefined, { parts });
+    expect(await verdict(undefined, { parts: [{ type: 'tool_call' }] as never })).to.equal('again');
+    expect(await verdict(undefined, {})).to.equal('again');
+  });
+});
+
+it('ranApprovedCall finds the mark at any depth, and only that', () => {
+  expect(ranApprovedCall([{ type: 'tool_call', approved: true } as never])).to.equal(true);
+  expect(ranApprovedCall([{ type: 'text', parts: [{ type: 'tool_call', approved: true }] } as never])).to.equal(true);
+  expect(ranApprovedCall([{ type: 'tool_call' } as never])).to.equal(false);
+  expect(ranApprovedCall(undefined)).to.equal(false);
+});
+
+describe('the saved step of an action says so', () => {
+  const part = (journal: ActivityJournal): Record<string, unknown> => {
+    const found = buildParts(foldTimeline(journal.events, RUN)).find((saved) => saved['type'] === 'tool_call');
+    if (found === undefined) expect.fail('no tool call in the answer');
+    return found;
+  };
+  const called = (data: Record<string, unknown>): ActivityJournal =>
+    intent(run().turn(1, [{ callId: 'c1', name: 'jira_create_issue', args: {} }]), data);
+
+  it('a write is marked approved, also when an earlier choice let it through and nobody was asked', () => {
+    expect(part(called({ effect: 'write', sink: OUT }))['approved']).to.equal(true);
+  });
+
+  it('a read, a file made for the chat, code in the own sandbox and a dry run’s call are not', () => {
+    expect(part(called({ toolId: 'pipeshub@artifacts/save_artifact', effect: 'write', sink: IN }))).to.not.have.property('approved');
+    expect(part(called({ effect: 'read', sink: OUT }))).to.not.have.property('approved');
+    expect(part(called({ effect: 'execute', sink: IN }))).to.not.have.property('approved');
+    const dry = called({ effect: 'write', sink: OUT });
+    dry.add('tool.outcome', { invocationId: 't1.0', status: 'ok', shadow: { wouldAsk: true } });
+    expect(part(dry)).to.not.have.property('approved');
+  });
+});

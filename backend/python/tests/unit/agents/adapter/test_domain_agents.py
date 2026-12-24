@@ -1183,3 +1183,20 @@ class TestAgentToolShareParentResults:
 
         assert captured["goal"].description == "compute 2 + 2"
         assert captured["staged"] is None
+
+
+def test_the_coding_agent_has_no_tool_that_acts_outside_the_chat() -> None:
+    """The API takes a hand-off to `coding_agent` for one that changes nothing outside the chat, and lets its answer be
+    generated again (`STAYS_IN_CHAT_TOOLS` in the harness's `started-actions.ts`). A tool that writes elsewhere, or
+    an agent that has one, must not be added here without taking `coding_agent` out of that list."""
+    by_name = {definition.name: definition for definition in DOMAIN_AGENT_DEFINITIONS}
+    coding = by_name["coding_agent"]
+
+    assert coding.tool_names == {
+        "run_code", "install_packages", "read_sandbox_file", "image_generator__generate_image",
+    }
+    assert not coding.app_names
+    assert coding.delegate_agents == ("web_agent",)
+    assert by_name["web_agent"].tool_names == {"dynamic__web_search", "dynamic__fetch_url"}
+    assert not by_name["web_agent"].app_names
+    assert not by_name["web_agent"].delegate_agents

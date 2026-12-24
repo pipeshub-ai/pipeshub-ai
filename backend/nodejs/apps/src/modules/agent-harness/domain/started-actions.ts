@@ -1,0 +1,96 @@
+import type { IMessagePart } from '../../enterprise_search/types/conversation.interfaces';
+import type { JournalEvent } from './journal';
+
+/** The answer to be generated again, as it is stored. */
+export interface StoredAnswer {
+  /** The run that wrote it; today's loop names none. */
+  runId?: string | null;
+  parts?: IMessagePart[] | null;
+}
+
+/** Node's fact in a run's journal that an approval made a schedule. */
+export const SCHEDULE_CREATED_EVENT = 'x.pipeshub.schedule.created';
+
+/** What a run's journal is read for to know whether it started an action. */
+export const STARTED_ACTION_EVENTS: readonly string[] = [
+  'run.admitted',
+  'tool.intent',
+  'child.spawned',
+  'interaction.explained',
+  'interaction.resolved',
+  SCHEDULE_CREATED_EVENT,
+];
+
+/** Sending to a website from a run's sandbox: the approval opens the site and the code sends, so no call says it. */
+const SITE_UPLOAD_TOOL = 'pipeshub@egress/site_upload';
+
+/** Whether a person allowed the run to send to a website. */
+export function openedSite(events: readonly JournalEvent[]): boolean {
+  const cards = new Set(
+    events
+      .filter(
+        (event) =>
+          event.type === 'interaction.explained' &&
+          event.data?.['toolId'] === SITE_UPLOAD_TOOL,
+      )
+      .map((event) => event.data?.['interactionId']),
+  );
+  return events.some(
+    (event) =>
+      event.type === 'interaction.resolved' &&
+      event.data?.['decision'] === 'approved' &&
+      cards.has(event.data['interactionId']),
+  );
+}
+
+/**
+ * PipesHub's own tools whose write or code stays with the answer, so making it again repeats nothing outside the chat:
+ * the files it makes for the chat, a database query (it only reads, and saves its rows as a file of the chat), packages
+ * for the run's own sandbox, and the coding agent, which has only the sandbox, images and the web to read. That agent
+ * works inside its parent's run, whose journal holds the hand-off alone, so any other such agent counts by what it
+ * could do. By full id, which no connector's or MCP server's tool can have.
+ */
+const STAYS_IN_CHAT_TOOLS: ReadonlySet<unknown> = new Set([
+  'pipeshub@artifacts/save_artifact',
+  'pipeshub@artifacts/update_artifact',
+  'pipeshub@artifacts/promote_artifact',
+  'pipeshub@image_generator/generate_image',
+  'pipeshub@sql/execute_sql_query',
+  'pipeshub@sandbox/install_packages',
+  'pipeshub@agents/coding_agent',
+]);
+
+/**
+ * Whether a call's `tool.intent` is an action's: it writes, or it runs something that reaches outside the run's own
+ * sandbox, and its result does not stay with the answer. The intent is journaled once the call is allowed and right
+ * before it is made, so a call that was denied or never answered has none, and one that failed, or whose outcome nobody
+ * knows, has one. Who allowed it, a person now or a choice saved earlier, makes no difference.
+ */
+export function startsAction(
+  intent: Readonly<Record<string, unknown>>,
+): boolean {
+  const { effect, sink, allowedBy, toolId } = intent;
+  if (effect === 'read' || effect === 'workspace') return false;
+  if (STAYS_IN_CHAT_TOOLS.has(toolId)) return false;
+  if (effect !== 'execute') return true;
+  const egress = (sink as { egress?: unknown } | null | undefined)?.egress;
+  return egress !== 'none' && allowedBy !== 'own_sandbox';
+}
+
+/** The calls (`invocationId`) a run's intents say were actions. */
+export const actionsIn = (events: readonly JournalEvent[]): unknown[] =>
+  events
+    .filter(
+      (event) => event.type === 'tool.intent' && startsAction(event.data ?? {}),
+    )
+    .map((event) => event.data?.['invocationId']);
+
+/** The calls a dry run recorded and never made (G-03). */
+export const callsNeverMade = (
+  outcomes: readonly JournalEvent[],
+): ReadonlySet<unknown> =>
+  new Set(
+    outcomes
+      .filter((event) => (event.data?.['shadow'] ?? null) !== null)
+      .map((event) => event.data?.['invocationId']),
+  );

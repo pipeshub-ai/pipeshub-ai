@@ -71,6 +71,7 @@ import {
   describeCollaboratorTurnsContract,
 } from './support/collaborator-turns-contract';
 import { describeMemoryAdmissionContract } from './support/memory-admission-contract';
+import { describeRegenerateActionContract } from './support/regenerate-action-contract';
 import { PgMemoryStore } from '../../../src/libs/repositories/agent-harness/memory/pg';
 
 /** Each memory store method takes the org as its first argument. */
@@ -369,6 +370,24 @@ for (const bin of pgBins()) {
         };
       };
       describeCollaboratorTurnsContract('postgres', pgCollaborators);
+      describeRegenerateActionContract('postgres', (clock) => ({
+        ...pgBackend(clock),
+        rows: async (_orgId, sessionId) =>
+          (
+            await stack.admin((c) =>
+              c.query<{ id: string; type: string; content: string }>(
+                `SELECT id::text AS id, message_type AS type, content FROM conversation.chat_messages
+                  WHERE session_id = $1 AND removed_at IS NULL ORDER BY seq`,
+                [sessionId],
+              ),
+            )
+          ).rows,
+        dropJournal: async (orgId, runId) => {
+          await stack.admin((c) =>
+            c.query(`DELETE FROM harness.session_events WHERE org_id = $1 AND run_id = $2`, [orgId, runId]),
+          );
+        },
+      }));
       // The PostgreSQL admission store's own shared decision (a shared context, a chat others read), not the in-memory one.
       describeMemoryAdmissionContract('postgres admission and memory', pgCollaborators, async () =>
         scopedStore(new PgMemoryStore(), MEMORY_ORG_ARGS),

@@ -238,7 +238,10 @@ function normalizeValue(value: unknown, ids: Map<string, string>, key?: string):
   }
   if (Array.isArray(value)) return value.map((item) => normalizeValue(item, ids))
   if (value !== null && typeof value === 'object') {
-    return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, normalizeValue(v, ids, k)]))
+    const fields = Object.entries(value as Record<string, unknown>)
+    // A second additive difference: a durable call that acted says so (`approved`); the goldens' loop marked none.
+    const compared = 'toolCallId' in value ? fields.filter(([k]) => k !== 'approved') : fields
+    return Object.fromEntries(compared.map(([k, v]) => [k, normalizeValue(v, ids, k)]))
   }
   return value
 }
@@ -273,7 +276,7 @@ export function normalizeFrames(frames: AguiFrame[], opts: { goal?: string } = {
     let shaped: AguiFrame = frame
     if (frame.type === 'TEXT_MESSAGE_CONTENT') shaped = { ...frame, delta: stripModelAuthoredMarkers(String(frame.delta)) }
     if (frame.type === 'RUN_FINISHED') shaped = { type: 'RUN_FINISHED', result: '<conversation>' }
-    // The one additive difference: the owner's first frame names its run (LAT1), which a legacy turn has none of.
+    // An additive difference: the owner's first frame names its run (LAT1), which a legacy turn has none of.
     if (frame.type === 'CUSTOM' && frame.name === 'conversation_created') {
       const value = { ...(frame.value as Record<string, unknown>) }
       delete value['runId']

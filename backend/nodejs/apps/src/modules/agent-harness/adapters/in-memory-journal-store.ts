@@ -8,7 +8,7 @@ import {
   PreparedJournalAppend,
 } from '../domain/journal';
 import type { StoredEventContent } from '../ports/journal-record-index';
-import { JournalStore } from '../ports/journal-store';
+import { JournalStore, RunReadOptions } from '../ports/journal-store';
 import {
   PayloadOwner,
   PayloadReferences,
@@ -145,6 +145,7 @@ export class InMemoryJournalStore implements JournalStore<unknown> {
     runId: string,
     afterSeq: number,
     limit: number,
+    options?: RunReadOptions<unknown>,
   ): Promise<JournalEvent[]> {
     const matching = [...this.streams.values()]
       .flat()
@@ -152,7 +153,8 @@ export class InMemoryJournalStore implements JournalStore<unknown> {
         (event) =>
           event.orgId === orgId &&
           event.runId === runId &&
-          event.seq > afterSeq,
+          event.seq > afterSeq &&
+          options?.types?.includes(event.type) !== false,
       )
       .sort((left, right) => left.seq - right.seq);
     return structuredClone(matching.slice(0, limit));

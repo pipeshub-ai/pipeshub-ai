@@ -648,6 +648,8 @@
         "LAB"
       ],
       "source": [
+        "backend/nodejs/apps/src/modules/agent-harness/application/started-actions.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/domain/started-actions.ts",
         "backend/nodejs/apps/src/modules/enterprise_search/controller/es_controller.ts",
         "backend/nodejs/apps/src/modules/enterprise_search/routes/es.routes.ts",
         "backend/nodejs/apps/src/libs/repositories/agent-harness/session-fields/mongo.ts",
@@ -723,6 +725,8 @@
         "backend/nodejs/apps/tests/modules/agent-harness/session-auth-failure-limit.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/surface-route.http.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/ux3-regenerate.mongo.itest.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/regenerate-after-action.test.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/support/regenerate-action-contract.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/ux3-admission-placement.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/harness-rollout.test.ts",
         "backend/nodejs/apps/tests/modules/enterprise_search/controller/es_controller.*streaming*.ts",

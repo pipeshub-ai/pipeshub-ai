@@ -7,7 +7,10 @@ import {
   JournalEvent,
   PreparedJournalAppend,
 } from '../../../../modules/agent-harness/domain/journal';
-import { JournalStore } from '../../../../modules/agent-harness/ports/journal-store';
+import {
+  JournalStore,
+  RunReadOptions,
+} from '../../../../modules/agent-harness/ports/journal-store';
 import {
   SessionEventDocument,
   SessionEventModel,
@@ -161,9 +164,19 @@ export class MongoJournalStore implements JournalStore<Tx> {
     runId: string,
     afterSeq: number,
     limit: number,
+    options?: RunReadOptions<Tx | ClientSession>,
   ): Promise<JournalEvent[]> {
-    const events = await this.durableRead(
-      SessionEventModel.find({ orgId, runId, seq: { $gt: afterSeq } }),
+    const session = asMongoSession(options?.tx);
+    const query = SessionEventModel.find({
+      orgId: eq(orgId),
+      runId: eq(runId),
+      seq: { $gt: afterSeq },
+      ...(options?.types !== undefined && {
+        type: { $in: [...options.types] },
+      }),
+    });
+    const events = await (
+      session ? query.session(session) : this.durableRead(query)
     )
       .sort({ seq: 1 })
       .limit(limit)

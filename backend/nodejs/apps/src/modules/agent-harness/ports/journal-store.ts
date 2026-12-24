@@ -23,6 +23,13 @@ export const validatingPreparer: JournalPreparer = {
   },
 };
 
+export interface RunReadOptions<Tx> {
+  /** Only events of these types; all, by default. */
+  types?: readonly string[];
+  /** The transaction to read in; absent: what is committed. */
+  tx?: Tx;
+}
+
 /**
  * The typed session journal (`sessionEvents`). Appends run inside the
  * caller's commit transaction and allocate a gap-free `seq` per stream there;
@@ -48,5 +55,6 @@ export interface JournalStore<Tx> {
     runId: string,
     afterSeq: number,
     limit: number,
+    options?: RunReadOptions<Tx>,
   ): Promise<JournalEvent[]>;
 }

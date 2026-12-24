@@ -1024,7 +1024,7 @@ for (const bin of pgBins()) {
         });
       });
 
-      it('regenerate: hasAnswer, and retracting the last answer removes its turn and returns the question', async () => {
+      it('regenerate: findAnswer, and retracting the last answer removes its turn and returns the question', async () => {
         const org = hexOrg(),
           owner = hexOrg();
         const sessionId = await newSession(org, owner);
@@ -1085,26 +1085,26 @@ for (const bin of pgBins()) {
           .filter(([, type]) => type === 'bot_response')
           .map(([id]) => String(id));
         expect(
-          await transactAs((tx) => lean.hasAnswer(ref, lastAnswer!, tx), org),
-        ).to.equal(true);
+          await transactAs((tx) => lean.findAnswer(ref, lastAnswer!, tx), org),
+        ).to.not.equal(null);
         expect(
           await transactAs(
-            (tx) => lean.hasAnswer(ref, String(ids[0]![0]), tx),
+            (tx) => lean.findAnswer(ref, String(ids[0]![0]), tx),
             org,
           ),
           'a question is no answer',
-        ).to.equal(false);
+        ).to.equal(null);
         expect(
           await transactAs(
             (tx) =>
-              lean.hasAnswer(
+              lean.findAnswer(
                 { orgId: org, sessionId: hexOrg() },
                 lastAnswer!,
                 tx,
               ),
             org,
           ),
-        ).to.equal(false);
+        ).to.equal(null);
         expect(
           await transactAs(
             (tx) => lean.retractLastAnswer(ref, firstAnswer!, tx),
@@ -1187,8 +1187,8 @@ for (const bin of pgBins()) {
         const failed = rows[3]![0]!;
         const earlier = rows[1]![0]!;
         expect(
-          await transactAs((tx) => lean.hasAnswer(ref, failed, tx), org),
-        ).to.equal(true);
+          await transactAs((tx) => lean.findAnswer(ref, failed, tx), org),
+        ).to.not.equal(null);
         expect(
           await transactAs(
             (tx) => lean.retractLastAnswer(ref, earlier, tx),

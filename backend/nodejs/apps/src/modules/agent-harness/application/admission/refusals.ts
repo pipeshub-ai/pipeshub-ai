@@ -1,3 +1,4 @@
+import { BadRequestError } from '../../../../libs/errors/http.errors';
 import {
   HarnessConflictError,
   HarnessEngineProfileRefusedError,
@@ -61,6 +62,7 @@ export const asRefusal = (error: unknown): AdmissionRefusal =>
 
 /** A refusal admission explains to the caller (warning); anything else failed (error). */
 export const isKnownRefusal = (error: unknown): boolean =>
+  error instanceof BadRequestError ||
   error instanceof HarnessModelAccessRefusedError ||
   error instanceof HarnessEngineProfileRefusedError ||
   error instanceof HarnessQuotaExceededError ||

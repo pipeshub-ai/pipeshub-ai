@@ -31,6 +31,7 @@ import type {
   RunTranscript,
   UserTurn,
 } from '../../../../modules/agent-harness/ports/conversation-writer';
+import type { StoredAnswer } from '../../../../modules/agent-harness/domain/started-actions';
 import { isAnswerRow } from './answer-rows';
 import { appendAccountedPg, lockAccounted } from '../history-source/pg';
 import { hasValidIds, sessionIs } from '../chat-session-repository/pg';
@@ -99,19 +100,19 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
     return stored._id;
   }
 
-  async hasAnswer(
+  async findAnswer(
     ref: ConversationRef,
     answerId: string,
     tx: Tx,
-  ): Promise<boolean> {
-    if (!hasValidIds(answerId)) return false;
+  ): Promise<StoredAnswer | null> {
+    if (!hasValidIds(answerId)) return null;
     const found = await getConversationRepository().findMessage(
       ref.sessionId,
       ref.orgId,
       answerId,
       tx,
     );
-    return found != null && isAnswerRow(found.messageType);
+    return found != null && isAnswerRow(found.messageType) ? found : null;
   }
 
   async retractLastAnswer(

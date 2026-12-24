@@ -96,7 +96,6 @@ import {
   IChatSessionDocument,
   IMessage,
   IMessageDocument,
-  IMessagePart,
   TurnSession,
 } from '../types/conversation.interfaces';
 import { IConversation } from '../types/conversation.interfaces';
@@ -197,6 +196,7 @@ import type { AgentErasureQueue } from '../../agent-harness/ports/agent-erasures
 import { AGENT_DELETE_CONFIRM_AFTER_MS } from '../../agent-harness/domain/session-erasure';
 import { revokeDeletedConversationAccess } from '../lifecycle/access-revocation';
 import { principalRefFor } from '../../agent-harness/domain/run-spec';
+import { refuseRepeatedAction } from '../../agent-harness/application/started-actions';
 import { resolvedProxyHeaders } from '../../agent-harness/transport/resolved-turn-header';
 import {
   scheduledConversationOrigin,
@@ -2627,16 +2627,6 @@ export function uniqueAttachmentFiles<T extends { recordId: string }>(
   });
 }
 
-/** Whether a reply's transcript holds a tool call a person approved (`IMessagePart.approved`). */
-export function ranApprovedCall(
-  parts: IMessagePart[] | undefined | null,
-): boolean {
-  return (parts ?? []).some(
-    (part) =>
-      (part.type === 'tool_call' && part.approved === true) ||
-      ranApprovedCall(part.parts),
-  );
-}
 /** A row of the turn being regenerated, as the lean reads return it. */
 type TurnRow = IMessage & { _id: string; seq: number };
 
@@ -2908,11 +2898,7 @@ async function regenerateAnswersInternal(
         'Can only regenerate the last message in the conversation',
       );
     }
-    if (ranApprovedCall(lastBot.parts)) {
-      throw new BadRequestError(
-        'This reply ran an action you approved. Regenerating it could run that action again, so ask again instead.',
-      );
-    }
+    await refuseRepeatedAction(deps.runJournal?.(), row.orgId, lastBot, tx);
 
     const [userQuery] = await rowsOf(
       { messageTypes: ['user_query'], maxSeq: lastBot.seq - 1 },
@@ -2939,6 +2925,20 @@ async function regenerateAnswersInternal(
     // Only a stored card makes a card turn: a question the reader typed with the same first words has none.
     const cardEdit = behindCard?.hasCard ? behindCard : null;
     const editBlocked = looksLikeCardAnswer && behindCard === null;
+    // Unless only the card's answers change, the whole card turn is asked again: its earlier replies count too.
+    if (cardEdit && !replacementAnswers) {
+      const { seq } = cardEdit.question as TurnRow;
+      for (const reply of await rowsOf(
+        {
+          messageTypes: ['bot_response', 'error'],
+          afterSeq: seq,
+          maxSeq: lastBot.seq - 1,
+        },
+        -1,
+        REGENERATE_TURN_ROWS,
+      ))
+        await refuseRepeatedAction(deps.runJournal?.(), row.orgId, reply, tx);
+    }
     // A question after the newest answer has none of its own (a run that never got to answer), so
     // the answer found here belongs to an older question than the last one.
     const newerQuestion =

@@ -106,6 +106,8 @@ import {
   ConversationWriter,
   UserTurn,
 } from '../../../../modules/agent-harness/ports/conversation-writer';
+import type { StoredAnswer } from '../../../../modules/agent-harness/domain/started-actions';
+import { refuseRepeatedAction } from '../../../../modules/agent-harness/application/started-actions';
 import { HistorySource } from '../../../../modules/agent-harness/ports/history-source';
 import { JournalEventInput } from '../../../../modules/agent-harness/domain/journal';
 import {
@@ -315,6 +317,7 @@ export class MongoRunAdmissionStore
         let previousConversations: Array<Record<string, unknown>> = [];
         let imported: ImportPlan | null = null;
         let binding: SessionBinding | null = null;
+        let replaced: StoredAnswer | null = null;
         // The session's counters and ledger as this transaction leaves them: the turn's write needs no read of it.
         let accounted: AccountedConversation = {
           lastSeq: 0,
@@ -352,15 +355,13 @@ export class MongoRunAdmissionStore
           );
           if (binding === null) throw new HarnessNotFoundError();
           accounted = binding.accounted;
-          if (
-            command.regenerate !== undefined &&
-            !(await this.conversations.hasAnswer(
+          if (command.regenerate !== undefined) {
+            replaced = await this.conversations.findAnswer(
               { orgId: command.orgId, sessionId },
               command.regenerate.messageId,
               mongoTx(mongoSession),
-            ))
-          ) {
-            throw new HarnessNotFoundError();
+            );
+            if (replaced === null) throw new HarnessNotFoundError();
           }
           const active = await AgentRunModel.findOne({
             activeSessionKey: activeSessionKey(command.orgId, sessionId),
@@ -440,7 +441,13 @@ export class MongoRunAdmissionStore
             ? { command: command.input.command }
             : {}),
         };
-        if (command.regenerate !== undefined) {
+        if (command.regenerate !== undefined && replaced !== null) {
+          await refuseRepeatedAction(
+            this.journal,
+            command.orgId,
+            replaced,
+            mongoTx(mongoSession),
+          );
           const asked = await this.conversations.retractLastAnswer(
             { orgId: command.orgId, sessionId },
             command.regenerate.messageId,

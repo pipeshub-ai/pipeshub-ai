@@ -32,6 +32,7 @@ import {
   ERASURE_STEPS,
   erasureBackoffMs,
 } from '../../../../src/modules/agent-harness/domain/session-erasure';
+import type { ConversationTurnDeps } from '../../../../src/modules/enterprise_search/services/conversation/turn/turn-deps';
 import { CONVERSATION_TYPES } from '../../../../src/modules/enterprise_search/services/conversation/conversation.types';
 import {
   admittedWithoutCheck,
@@ -109,6 +110,14 @@ describe('EnterpriseSearchAgentContainer with the agent harness', () => {
     expect(erasure.calledOnce).to.equal(true);
     expect(erasure.firstCall.args[0]).to.equal(container);
     expect(EnterpriseSearchAgentContainer.getInstance()).to.equal(container);
+  });
+
+  it("gives the turn handlers the journal of the runs that wrote a chat's answers, with the harness off too", async () => {
+    sinon.stub(KeyValueStoreService, 'getInstance').returns(fakeKv() as never);
+    sinon.stub(composition, 'startSessionErasureServices').resolves();
+    const container = await EnterpriseSearchAgentContainer.initialize(cmConfig, appConfig);
+    const deps = container.get<ConversationTurnDeps>(CONVERSATION_TYPES.ConversationTurnDeps);
+    expect(deps.runJournal?.()?.readRun).to.be.a('function');
   });
 
   it("hands the harness adapters that read the app config when used, so a refreshed config reaches them", async () => {

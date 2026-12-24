@@ -619,6 +619,8 @@ describe('agent-harness projection: RunProjector', () => {
         args: '{"query": "paid leave"}',
         status: 'completed',
         runId: base.runId,
+        // The recorded search is an undeclared tool's, which counts as a write.
+        approved: true,
         argsSummary: 'Search Docs: "paid leave"',
         resultPreview: '{"query": "paid leave", "hits": [{"title": "Leave policy", "excerpt": "25 days of paid leave."}]}',
         resultSummary: (head.find((e) => e.type === 'x.pipeshub.tool.result_presented')!.data as Record<string, unknown>)['resultSummary'],

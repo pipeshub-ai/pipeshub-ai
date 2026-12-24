@@ -120,6 +120,8 @@ export function toolPart(call: CallView, runId: string): MessagePart {
   if (call.status === 'blocked' && call.blockedBy !== undefined) {
     part['blockedBy'] = call.blockedBy;
   }
+  // As today's loop marks a call that ran on a person's approval: the page offers no Regenerate or Edit beside it.
+  if (call.acts === true && call.shadow === undefined) part['approved'] = true;
   // G-03: a dry run's call, recorded as what the run would have done and never made.
   if (call.shadow !== undefined) part['dryRun'] = { ...call.shadow };
   Object.assign(part, failureFields(call));

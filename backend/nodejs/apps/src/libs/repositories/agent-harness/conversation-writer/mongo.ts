@@ -40,6 +40,7 @@ import {
   RunTranscript,
   UserTurn,
 } from '../../../../modules/agent-harness/ports/conversation-writer';
+import type { StoredAnswer } from '../../../../modules/agent-harness/domain/started-actions';
 import { isAnswerRow } from './answer-rows';
 import { hostRowFields } from '../../../../modules/agent-harness/application/host-answer-fields';
 import { pinsHistory } from '../../../../modules/agent-harness/domain/admission';
@@ -119,19 +120,19 @@ export class HarnessConversationWriter implements ConversationWriter<Tx> {
     return messageId.toString();
   }
 
-  async hasAnswer(
+  async findAnswer(
     ref: ConversationRef,
     answerId: string,
     txHandle: Tx | ClientSession,
-  ): Promise<boolean> {
-    if (!Types.ObjectId.isValid(answerId)) return false;
+  ): Promise<StoredAnswer | null> {
+    if (!Types.ObjectId.isValid(answerId)) return null;
     const found = await getConversationRepository().findMessage(
       ref.sessionId,
       ref.orgId,
       answerId,
       asMongoTx(txHandle),
     );
-    return found != null && isAnswerRow(found.messageType);
+    return found != null && isAnswerRow(found.messageType) ? found : null;
   }
 
   async retractLastAnswer(

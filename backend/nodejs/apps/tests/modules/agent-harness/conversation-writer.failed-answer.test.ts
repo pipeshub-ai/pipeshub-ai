@@ -70,9 +70,9 @@ describe('Try again on a failed answer, as the PostgreSQL conversation writer ta
 
   it("a failed run's error row is an answer a regenerate may name; a question is not", async () => {
     chat([question(1, 'What is the leave policy?'), row(2, 'bot_response', 'Twenty-five days.'), question(3, 'And for contractors?'), row(4, 'error', FAILED)]);
-    expect(await writer.hasAnswer(ref, id(4), TX), 'the error row').to.equal(true);
-    expect(await writer.hasAnswer(ref, id(2), TX), 'an answer').to.equal(true);
-    expect(await writer.hasAnswer(ref, id(3), TX), 'a question').to.equal(false);
+    expect(await writer.findAnswer(ref, id(4), TX), 'the error row').to.not.equal(null);
+    expect(await writer.findAnswer(ref, id(2), TX), 'an answer').to.not.equal(null);
+    expect(await writer.findAnswer(ref, id(3), TX), 'a question').to.equal(null);
   });
 
   it('the newest answer being a failure, its turn is taken back and its question is asked again', async () => {
