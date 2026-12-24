@@ -976,6 +976,7 @@
       "collectionExists": "Sie haben bereits eine Sammlung namens \"{{name}}\". Wählen Sie einen anderen Namen."
     },
     "sourcesNotReady": "Einige Quellen werden noch vorbereitet und sind noch nicht aufgeführt ({{count}}). Versuchen Sie es gleich noch einmal.",
+    "fewerThanOverview": "Diese Liste ist kürzer als die Zahl beim Connector, weil einige Datensätze an Orten liegen, die Ihr Konto nicht öffnen kann.",
     "sourcePreparing": "Diese Quelle wird vorbereitet… Ihre Einträge erscheinen hier gleich.",
     "selectionActionsNotice": "Zuerst indexieren",
     "selectionActionsNoticeEnterprise": "Auszuwählen, welche markierten Elemente zuerst indexiert werden, ist Teil der Enterprise Edition.",
@@ -2022,6 +2023,7 @@
       "downloadFile": "{{name}} herunterladen"
     },
     "deleteChatArtifactsNote": "Dateien, die der Assistent in diesem Chat erstellt hat, werden ebenfalls gelöscht.",
+    "sourcesSettingUp": "Wird noch eingerichtet: {{sources}}. Antworten enthalten eventuell noch nicht alles aus diesen Quellen.",
     "noResultsFor": "Keine Ergebnisse für „{{query}}“",
     "matchedByName": "Nach Name gefunden",
     "contentNotIndexedYet": "Inhalt noch nicht indexiert",
@@ -2821,13 +2823,13 @@
           "included": "Enthalten",
           "notIncluded": "Nicht enthalten",
           "communityHas": {
-            "permissionSync": "Nach einer Übergangsfrist von 21 Tagen, sobald Lizenzschlüssel erforderlich sind, auf den Ersteller des Connectors beschränkt",
+            "permissionSync": "Auf den Ersteller des Connectors beschränkt",
             "samlSso": "Passwort, Einmalcode per E-Mail, Google und Microsoft",
             "scim": "Manuelle Benutzerverwaltung",
             "collaborativeChat": "Einen Chat zum Lesen teilen",
             "groups": "Teams",
             "oidc": "Google und Microsoft",
-            "personalConnectors": "Nach einer Übergangsfrist von 21 Tagen, sobald Lizenzschlüssel erforderlich sind, bis zu 5 Personen pro App"
+            "personalConnectors": "Bis zu 5 Personen pro App"
           }
         },
         "faq": {
@@ -3272,6 +3274,8 @@
         "indexingRoleDescription": "Modell für Dokumentzusammenfassung, Klassifizierung und Datenextraktion während der Indizierung. Ein kleineres, kostengünstigeres Modell reduziert Kosten.",
         "indexingRoleAssigned": "Verwende {{model}} für die Indizierung",
         "indexingRoleFallback": "Nicht gesetzt – fällt auf Ihr Abfragemodell zurück.",
+        "noImageReader": "Kein konfiguriertes Modell kann Bilder lesen, daher beschreibt kein Modell Bilder und liest keine gescannten Seiten oder Bilddateien. Fügen Sie ein Modell mit aktiviertem Multimodal hinzu und wählen Sie es als Indexierungsmodell.",
+        "imageReaderOther": "Bilder und gescannte Seiten liest {{model}}, weil das Indexierungsmodell keine Bilder lesen kann.",
         "requiredHint": "Bitte wählen Sie das Verhalten des Indizierungsmodells, um fortzufahren.",
         "useDefaultModel": "Wie Abfragemodell",
         "selectModel": "Modell auswählen",
@@ -5042,6 +5046,177 @@
             "message_exclude": "Kein Ordner, den dieser Connector synchronisiert, passt zu {{values}}, daher schließt es nichts aus. Prüfen Sie die Schreibweise im Filter „Folders“.",
             "title_several_exclude": "{{count}} Ordnermuster ohne Treffer",
             "message_several_exclude": "Kein Ordner, den dieser Connector synchronisiert, passt zu {{values}}, daher schließen sie nichts aus. Prüfen Sie die Schreibweise im Filter „Folders“."
+          }
+        }
+      },
+      "progress": {
+        "label": "Status",
+        "removing": "Dieser Konnektor wird entfernt…",
+        "off": "Aus. Es wird nichts synchronisiert.",
+        "queued": "Wartet auf einen freien Synchronisierungsplatz",
+        "notSyncedYet": "Noch nicht synchronisiert",
+        "noSyncRecorded": "Durchsuchbar · der Verlauf beginnt mit der nächsten Synchronisierung",
+        "upToDate": "Aktuell",
+        "upToDateAgo": "Aktuell · synchronisiert {{time}}",
+        "withFailures": "{{base}} · nicht indiziert: {{n, number}}",
+        "lastFailed": "Letzte Synchronisierung fehlgeschlagen: {{reason}}",
+        "skipped": "Letzte Synchronisierung übersprungen: Die Desktop-App war nicht verbunden",
+        "stopped": "Letzte Synchronisierung wurde vor dem Ende angehalten",
+        "partial": "Letzte Synchronisierung abgeschlossen, aber nicht alles wurde erfasst",
+        "stoppedAfterFailure": "Letzte Synchronisierung wurde angehalten. Die davor ist fehlgeschlagen: {{reason}}",
+        "approximate": "Diese Synchronisierung ist zu groß, um jedes Element genau zu zählen. Deshalb werden keine Zahlen angezeigt.",
+        "viewRecords": "Datensätze anzeigen",
+        "run": {
+          "starting": "Lesen aus {{source}} wird gestartet",
+          "people": "Personen und Gruppen werden aus {{source}} gelesen",
+          "containers": "Zu lesende Bereiche in {{source}} werden ermittelt · Orte bisher: {{containers, number}}",
+          "content": "Lesen aus {{source}} · gefunden: {{found, number}} · neu oder geändert: {{changed, number}}",
+          "finishing": "Abschluss: Was {{source}} nicht mehr enthält, wird entfernt",
+          "units": "Lesen aus {{source}} · {{unitName}}: {{done, number}} von {{total, number}} · gefunden: {{found, number}}",
+          "ofTotal": "Lesen aus {{source}} · {{found, number}} von {{total, number}}",
+          "throttled": "Pausiert: {{source}} hat um langsameres Lesen gebeten · weiter ca. {{time}}",
+          "stalled": "Seit {{n, number}} Min. kein Fortschritt. Die Quelle ist eventuell langsam oder nicht erreichbar."
+        },
+        "indexing": {
+          "left": "Wird durchsuchbar gemacht · verbleibend: {{n, number}}",
+          "leftWithEta": "Wird durchsuchbar gemacht · verbleibend: {{n, number}} · {{eta}}",
+          "inLine": "Warten auf Indizierung: {{n, number}}. Derzeit wird keines davon indiziert.",
+          "inLineHelp": "Die Indizierung wird mit anderen Konnektoren geteilt. Diese Elemente warten möglicherweise, bis andere Aufgaben erledigt sind."
+        },
+        "eta": {
+          "underMinute": "weniger als eine Minute",
+          "minutes": "ca. {{n, number}} Min.",
+          "hours": "ca. {{n, number}} Std.",
+          "longer": "mehrere Stunden",
+          "unknown": "Noch keine Schätzung"
+        },
+        "duration": {
+          "underMinute": "unter einer Minute",
+          "minutes": "{{n, number}} Min."
+        },
+        "stage": {
+          "reading": "Lesen aus {{source}}"
+        },
+        "count": {
+          "found": "Gefunden",
+          "changed": "Neu oder geändert",
+          "unchanged": "Unverändert",
+          "removed": "Entfernt",
+          "filtered": "Durch Filter ausgeschlossen",
+          "failed": "Nicht indiziert"
+        },
+        "units": {
+          "user": "Personen",
+          "mailbox": "Postfächer",
+          "drive": "Laufwerke",
+          "site": "Websites",
+          "bucket": "Buckets",
+          "share": "Freigaben",
+          "channel": "Kanäle",
+          "space": "Bereiche",
+          "project": "Projekte",
+          "repository": "Repositorys",
+          "table": "Tabellen",
+          "feed": "Feeds",
+          "page": "Seiten",
+          "container": "Container",
+          "folder": "Ordner",
+          "item": "Elemente"
+        },
+        "attention": {
+          "title": "Erfordert Aufmerksamkeit"
+        },
+        "records": {
+          "title": "Datensätze",
+          "viewAll": "Alle Datensätze anzeigen",
+          "searchable": "Durchsuchbar",
+          "ofTotal": "von {{total, number}} Datensätzen",
+          "indexing": "Wird indiziert",
+          "notIndexed": "Nicht indiziert",
+          "byType": "Nach Typ",
+          "showDetails": "Details anzeigen",
+          "hideDetails": "Details ausblenden"
+        },
+        "actions": {
+          "syncNow": "Jetzt synchronisieren",
+          "reindexFailed": "Fehlgeschlagene neu indizieren ({{n, number}})",
+          "manualIndex": "Manuell indizieren ({{n, number}})"
+        },
+        "list": {
+          "showAll": "Alle {{n, number}} anzeigen",
+          "showFewer": "Weniger anzeigen"
+        },
+        "notIndexed": {
+          "title": "Nicht indiziert – wegen Einstellungen oder der Art des Inhalts"
+        },
+        "status": {
+          "FAILED": "Konnte nicht indiziert werden",
+          "ENABLE_MULTIMODAL_MODELS": "Benötigt ein KI-Modell, das Bilder lesen kann",
+          "AUTO_INDEX_OFF": "Nur manuelle Indizierung",
+          "FILE_TYPE_NOT_SUPPORTED": "Dateityp nicht unterstützt",
+          "EMPTY": "Leer",
+          "SKIPPED": "Übersprungen",
+          "PAUSED": "Pausiert",
+          "PASSWORD_PROTECTED": "Passwortgeschützt"
+        },
+        "history": {
+          "title": "Letzte Synchronisierungen",
+          "full": "Vollständige Synchronisierung",
+          "quick": "Synchronisierung",
+          "line": "{{kind}} · {{trigger}} · {{time}}",
+          "counts": "gefunden: {{found, number}} · neu oder geändert: {{changed, number}}",
+          "removed": "entfernt: {{removed, number}}"
+        },
+        "trigger": {
+          "manual": "manuell gestartet",
+          "schedule": "geplant",
+          "enable": "Konnektor eingeschaltet",
+          "startup": "nach einem Neustart",
+          "resume": "nach einem Neustart fortgesetzt",
+          "follow_up": "angefordert, während eine andere Synchronisierung lief",
+          "unknown": "gestartet"
+        },
+        "error": {
+          "detail": "Details: {{detail}}",
+          "auth": {
+            "title": "{{source}} hat die Anmeldung abgelehnt",
+            "action": "Verbinden Sie das Konto in den Einstellungen dieses Konnektors erneut. Wenn es weiterhin fehlschlägt, muss eventuell ein Admin die App oder ihre Berechtigungen genehmigen."
+          },
+          "permission": {
+            "title": "PipesHub hat keinen Zugriff auf einen Teil von {{source}}",
+            "action": "Geben Sie dem verbundenen Konto Zugriff auf alles, was dieser Konnektor lesen soll, und synchronisieren Sie dann erneut."
+          },
+          "rate_limit": {
+            "title": "{{source}} hat die Lesegeschwindigkeit begrenzt",
+            "action": "Im Moment ist nichts zu tun: Die nächste Synchronisierung macht weiter. Wenn das häufiger passiert, synchronisieren Sie seltener."
+          },
+          "network": {
+            "title": "{{source}} war nicht erreichbar",
+            "action": "Prüfen Sie, ob {{source}} von dort erreichbar ist, wo PipesHub läuft, und synchronisieren Sie dann erneut."
+          },
+          "source_unavailable": {
+            "title": "Bei {{source}} ist ein Problem aufgetreten",
+            "action": "Das ist meist nur vorübergehend. Synchronisieren Sie in ein paar Minuten erneut."
+          },
+          "not_found": {
+            "title": "Etwas, das dieser Konnektor liest, gibt es in {{source}} nicht mehr",
+            "action": "Prüfen Sie die Einstellungen des Konnektors: Ein ausgewählter Ordner, eine Website oder ein Projekt wurde eventuell entfernt oder umbenannt."
+          },
+          "config": {
+            "title": "Die Einstellungen des Konnektors müssen geprüft werden",
+            "action": "Öffnen Sie die Einstellungen des Konnektors, prüfen Sie Adresse und Optionen und synchronisieren Sie dann erneut."
+          },
+          "incomplete": {
+            "title": "Ein Teil von {{source}} konnte nicht gelesen werden",
+            "action": "Alles andere wurde synchronisiert. Die nächste Synchronisierung versucht den fehlenden Teil erneut."
+          },
+          "interrupted": {
+            "title": "PipesHub wurde während der Synchronisierung neu gestartet",
+            "action": "Die Synchronisierung läuft von selbst erneut: zum nächsten geplanten Termin oder sofort, wenn es eine vollständige Synchronisierung war."
+          },
+          "unknown": {
+            "title": "Etwas ist schiefgelaufen",
+            "action": "Synchronisieren Sie erneut. Wenn es weiterhin fehlschlägt, prüfen Sie die Einstellungen des Konnektors oder wenden Sie sich an Ihren Admin."
           }
         }
       },
@@ -7070,7 +7245,6 @@
       },
       "on": "Ein",
       "off": "Aus",
-      "notEnforced": "Diese Version verlangt noch keinen Lizenzschlüssel, daher bleibt die Berechtigungssynchronisierung aktiv. Die SAML-Anmeldung braucht einen Schlüssel, der sie enthält.",
       "installTitle": "Lizenzschlüssel installieren",
       "installDescription": "Fügen Sie den Inhalt Ihrer Lizenzschlüsseldatei ein oder laden Sie die Datei hoch. Welcher Schlüssel gerade verwendet wird, zeigt der Status auf dieser Seite.",
       "keyLabel": "Lizenzschlüssel",
@@ -11852,8 +12026,8 @@
     "graceKeyWithoutSync": "Ihr Lizenzschlüssel gilt ab {{start}}, umfasst aber nicht das Übernehmen von Zugriffsrechten aus Quellen. Dank der Kulanzzeit nach dem Upgrade übernehmen unternehmensweite Connectors bis {{date}} weiter Zugriffsrechte aus ihren Quellen. Danach werden sie auf die Personen beschränkt, die sie erstellt haben, auch nach dem Start des Schlüssels. Es wird nichts gelöscht.",
     "graceKeyEnded": "Ihr Lizenzschlüssel ist am {{ended}} abgelaufen. Dank der Kulanzzeit nach dem Upgrade übernehmen unternehmensweite Connectors bis {{date}} weiter Zugriffsrechte aus ihren Quellen. Danach werden sie ohne neuen Schlüssel auf die Personen beschränkt, die sie erstellt haben. Es wird nichts gelöscht.",
     "openLicensePage": "Lizenzeinstellungen öffnen",
-    "seatsOver": "Ihre Installation hat {{used}} aktive Benutzer; Ihre Lizenz deckt {{seats}} ab. Neue Benutzer können bis zum {{date}} hinzugefügt werden.",
-    "seatsRefusing": "Ihre Installation hat mehr Benutzer, als die Lizenz abdeckt. Neue Benutzer können erst hinzugefügt werden, wenn Sie Benutzer entfernen oder einen Schlüssel für mehr Benutzer installieren.",
+    "seatsOver": "Ihre Installation hat {{used}} aktive Benutzer; Ihre Lizenz deckt {{seats}} ab. Ab dem {{date}} können keine neuen Benutzer mehr hinzugefügt werden, und die kostenpflichtigen Funktionen werden abgeschaltet.",
+    "seatsRefusing": "Ihre Installation hat mehr Benutzer, als die Lizenz abdeckt. Es können keine neuen Benutzer hinzugefügt werden, und die kostenpflichtigen Funktionen sind abgeschaltet, bis Sie Benutzer entfernen oder einen Schlüssel für mehr Benutzer installieren.",
     "syncEndingKeyEnded": "Ihr Lizenzschlüssel ist am {{ended}} abgelaufen. Dank seiner Kulanzzeit übernehmen unternehmensweite Konnektoren bis {{date}} weiter Zugriffsrechte aus ihren Quellen. Danach werden sie ohne neuen Schlüssel auf die Personen beschränkt, die sie erstellt haben. Es wird nichts gelöscht.",
     "syncEndingKeyEnds": "Ihr Lizenzschlüssel läuft am {{ended}} ab. Mit seiner Kulanzzeit übernehmen unternehmensweite Konnektoren bis {{date}} weiter Zugriffsrechte aus ihren Quellen. Danach werden sie ohne neuen Schlüssel auf die Personen beschränkt, die sie erstellt haben. Es wird nichts gelöscht."
   },

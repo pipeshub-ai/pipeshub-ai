@@ -123,6 +123,7 @@ from app.connectors.core.base.connector.connector_service import (
     ConnectorInitError,
     action_items_json,
     dispose_connector,
+    init_connector,
 )
 from app.connectors.core.base.connector.instance_lock import connector_init_lock
 from app.connectors.core.base.connector.stream_purpose import streaming_for_indexing
@@ -189,6 +190,7 @@ from app.connectors.core.registry.folder_scope import (
 from app.connectors.core.registry.sync_field_validation import (
     sync_custom_field_problems,
 )
+from app.connectors.core.sync.progress_view import build_progress_view
 from app.connectors.core.sync.sync_coordinator import (
     connector_processes,
     get_coordinator,
@@ -228,6 +230,7 @@ from app.connectors.services.vector_store_rebuild import (
 from app.connectors.sources.atlassian.core.auth_fields import (
     apply_confluence_jira_scope,
 )
+from app.core import org_context
 from app.core.org_context import bound_org_id, current_org_id, system
 from app.core.org_jobs import for_each_org, of_org
 from app.core.signed_url import SIGNED_URL_PURPOSE, SignedUrlHandler
@@ -348,7 +351,7 @@ from app.utils.egress_ips import get_egress_ips
 from app.utils.email_domain import domain_from_email
 from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.error_class import log_failure
-from app.utils.fetch_full_record import _fetch_multiple_records_impl, storage_failed
+from app.utils.fetch_full_record import _fetch_multiple_records_impl
 from app.utils.filename_utils import upload_extension
 from app.utils.http_client_events import aiohttp_tracing
 from app.utils.jwt import generate_jwt
@@ -391,6 +394,7 @@ from app.utils.user_lookup import (
     get_user_or_503,
     raise_if_unavailable,
     read_or_503,
+    refuse_failed_record_read,
 )
 from app.utils.user_messages import (
     DATABASE_UNREACHABLE,
@@ -3108,8 +3112,7 @@ async def get_record_content(
             preparing = unindexed.get("preparing")
             body = {"content": f"{unindexed['context']}\n\n{not_indexed_note(unindexed['status'], preparing=preparing, waited=unindexed.get('waited'))}"}
             return {**body, "preparing": True} if preparing == "waiting" else body
-        if storage_failed(result, record_id):
-            raise HTTPException(status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail="Failed to fetch record content")
+        refuse_failed_record_read(result, record_id)
         return {"content": "No record found"}
 
     try:
@@ -4013,6 +4016,32 @@ async def get_connector_stats_endpoint(
     except Exception as e:
         logger.error(f"Error getting connector stats: {str(e)}")
         raise HTTPException(status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail=action_failed("load connector activity")) from e
+
+@router.get("/api/v1/progress", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ, OAuthScopes.KB_READ))])
+async def get_connector_progress_endpoint(
+    request: Request,
+    connector_id: str,
+    detail: Literal["summary", "full"] = "summary",
+    graph_provider: IGraphDBProvider = Depends(get_graph_provider),
+) -> dict[str, Any]:
+    """What a connector or collection is doing: the running sync, its last runs, and indexing."""
+    logger = request.app.container.logger()
+    try:
+        org_id = org_context.current_org_id()
+        await authorize_connector_stats(
+            request, graph_provider, request.app.state.connector_registry, connector_id, org_id
+        )
+        view = await build_progress_view(graph_provider, org_id, connector_id, detail=detail)
+        if view is None:
+            raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail=f"Connector {connector_id} not found")
+        return {"success": True, "data": view}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error getting connector progress: {str(e)}")
+        raise HTTPException(
+            status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail=action_failed("load connector progress")
+        ) from e
 
 @router.post(
     "/api/v1/record-groups/{record_group_id}/reindex",
@@ -10023,7 +10052,7 @@ async def _build_and_store_connector(
         # Initialize connector
         logger.info(f"Calling init() for connector {connector_id}")
         try:
-            is_initialized = await connector.init()
+            is_initialized = await init_connector(connector)
         except Exception as init_error:
             # A half-initialised connector can own open clients (e.g. an HTTP session).
             with contextlib.suppress(Exception):

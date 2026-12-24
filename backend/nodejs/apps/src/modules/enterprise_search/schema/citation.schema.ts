@@ -3,6 +3,7 @@ import {
   assertNotCitationUpsert,
   CITATION_VERIFICATION_FIELDS,
   cleanCitation,
+  CHAT_TEXT,
   cleanCitationUpdate,
   isChatCitation,
   logDroppedCitationFields,
@@ -219,10 +220,7 @@ const citationSchema = new Schema<ICitation, ICitationModel>(
  * metadata except the record redaction, which writes a whitelist (record-redaction.ts).
  */
 const GUARDED = [
-  ...CITATION_VERIFICATION_FIELDS,
-  'blockText',
-  'recordName',
-  'sourceKind',
+  ...new Set([...CITATION_VERIFICATION_FIELDS, ...CHAT_TEXT, 'sourceKind']),
 ];
 
 /** A citation document, cleaned in place. */

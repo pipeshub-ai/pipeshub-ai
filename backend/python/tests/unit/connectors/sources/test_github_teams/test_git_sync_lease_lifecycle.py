@@ -26,6 +26,7 @@ from app.connectors.core.base.content_cache.owner import (
     new_owner,
     reader_owner_file,
 )
+from tests.support.eventually import until
 from tests.support.git_sync_rig import git as run_git
 from tests.support.setpriv import needs_setpriv
 from tests.unit.connectors.sources.test_github_teams.test_git_sync_account_callers import (
@@ -179,7 +180,8 @@ async def test_the_drain_gives_the_lease_back_when_it_fails(rig3, host: str, how
             await asyncio.sleep(0)
             if maya.key_of(1) in maya._reading:
                 break
-        maya._reading[maya.key_of(1)].cancel()
+        maya._reading[maya.key_of(1)].cancel()  # before the drain's first step: its own cleanup never runs
+        assert await until(fut.done), f"{how}: the read waited READ_FETCH_S for a drain that never started"
         out = await fut
     else:
         out = await maya.fetch_blobs(s1.repo(), {late: ["d/late.py"]})

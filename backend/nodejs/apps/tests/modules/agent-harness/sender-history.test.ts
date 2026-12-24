@@ -118,6 +118,17 @@ describe("a turn whose sender can't open a source of an earlier answer now", () 
     });
     expect(check.calledOnceWithExactly({ orgId: 'org-1', actorId: 'user-1', picks: { filters: { kb: ['kb-1'] } } })).to.equal(true);
     expect(run.sourcesGiven).to.deep.equal(given);
+    // What it searches counts, whatever the question shows as picked.
+    const appliedFilters = { kb: [] };
+    await submit('second', {
+      input: { query: 'second', recordIds: [], filters: { kb: ['kb-1'] }, appliedFilters, attachments: [], model: { chatMode: 'auto' } },
+    });
+    expect(check.lastCall.args[0].picks).to.deep.equal({ appliedFilters, filters: { kb: ['kb-1'] } });
+    // So does a record named beside the filters.
+    await submit('third', {
+      input: { query: 'third', recordIds: ['rec-1'], filters: {}, attachments: [], model: { chatMode: 'auto' } },
+    });
+    expect(check.lastCall.args[0].picks).to.deep.equal({ filters: {}, recordIds: ['rec-1'] });
   });
 
   it('a new chat whose host pinned earlier turns, and a `/run`, say nothing of what they were given', async () => {
