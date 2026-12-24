@@ -44,6 +44,8 @@ on:
       - 'backend/python/tests/integration/pg_runtime/**'
       - 'backend/python/tests/integration/pg_fault/**'
       - 'backend/python/app/services/graph_db/postgres/**'
+      # The capture feed the graph copy reads (graph_db/postgres/test_capture_feed_pg.py).
+      - 'backend/python/app/services/graph_db/capture/**'
       # Memory's chat nodes in its own graph collection (tests/integration/graph_db/*memory_chat_nodes*).
       - 'backend/python/app/harness/memory_graph.py'
       - 'backend/python/app/services/graph_db/memory_collections.py'
