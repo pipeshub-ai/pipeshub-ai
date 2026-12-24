@@ -246,7 +246,7 @@ chatSessionSchema.index(
   },
 );
 chatSessionSchema.index(
-  { expiresAt: 1 },
+  { expiresAt: 1, _id: 1 },
   { partialFilterExpression: { isTemporary: true } },
 );
 // Only live agent chats still in a project, which none should be: the start-up move-out pages them by id on every

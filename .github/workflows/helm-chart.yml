@@ -24,6 +24,8 @@ on:
       - 'deployment/helm/**'
       - 'deployment/neo4j/**'
       - 'deployment/docker-compose/neo4j/**'
+      # test_compose_env_parity.py reads it: a variable Compose adds must reach the chart too.
+      - 'deployment/docker-compose/docker-compose.yml'
       - '.github/workflows/helm-chart.yml'
   schedule:
     - cron: '0 7 * * 1'
@@ -56,7 +58,7 @@ jobs:
   check:
     name: Lint and validate every configuration
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
