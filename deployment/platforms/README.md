@@ -10,6 +10,11 @@ up becomes its administrator. So no template here creates a public address. The 
 `127.0.0.1:3100` only; you create your account through an SSH tunnel, and only then add a domain or a proxy. Each
 guide has these steps in order. Do not add a domain before your account exists, even behind a long first start.
 
+An SSH tunnel does not reserve that port for you: until your account exists, anyone who can log in to the server, and
+any program on it, can sign up first. Deploy on a server that only you use, and create the account as soon as the app
+answers. If the instance already has an account that you did not create, delete the deployment and its volumes and start
+again.
+
 Use Docker Engine 28 or newer: [older releases](https://docs.docker.com/engine/network/port-publishing/) let
 machines on the same network segment reach ports published to localhost.
 
