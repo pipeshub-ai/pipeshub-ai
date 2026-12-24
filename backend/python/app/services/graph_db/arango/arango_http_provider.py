@@ -213,7 +213,10 @@ from app.services.graph_db.arango.explorer import ArangoExplorerMixin
 from app.services.graph_db.arango.permission_scopes import ArangoHierarchyView
 from app.services.graph_db.arango.permission_stamps import ArangoStampGraph
 from app.services.graph_db.arango.record_schema_guard import RecordSchemaGuard
-from app.services.graph_db.common.app_visibility import aql_app_not_deleting
+from app.services.graph_db.common.app_visibility import (
+    aql_app_not_deleting,
+    aql_app_served,
+)
 from app.services.graph_db.common.cascade_retry import (
     CASCADE_ATTEMPTS,
     CONNECTOR_DELETE_BASE_SECONDS,
@@ -22996,13 +22999,13 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 FILTER DOCUMENT(kh_link._to).state != 'withdrawn'      // a withdrawn SourceAccount links nobody
                 LET linked = DOCUMENT("{CollectionNames.APPS.value}", kh_link.connectorId)
                 FILTER linked != null AND {aql_app_in_org("linked", org)} AND linked.accessLimit == null
-                    AND {aql_app_not_deleting("linked")}
+                    AND {aql_app_served("linked")}
                 RETURN linked._key
         )
         LET kh_limited_apps = !kh_user_ok ? [] : (
             FOR kh_lim IN {CollectionNames.APPS.value}
                 FILTER kh_lim.accessLimit != null AND {aql_app_in_org("kh_lim", org)}
-                    AND {aql_app_not_deleting("kh_lim")}
+                    AND {aql_app_served("kh_lim")}
                 FILTER {_aql_limit_admits("kh_lim", "u")}
                 RETURN kh_lim._key
         )
@@ -23019,7 +23022,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                         RETURN r._to))
                     LET gated = DOCUMENT(app_handle)
                     FILTER gated != null AND {aql_app_in_org("gated", org)} AND gated.accessLimit == null
-                        AND {aql_app_not_deleting("gated")}
+                        AND {aql_app_served("gated")}
                     RETURN gated._key
         )
         """
@@ -26825,7 +26828,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             bind_vars[f"lists_{i}"] = [str(v).upper() for v in entry["values"]]
             where.append(f"""LENGTH(FOR t IN 1..1 OUTBOUND rec {is_of_type}
                         FILTER IS_SAME_COLLECTION("{tickets}", t) AND IS_ARRAY(t.{prop})
-                            AND (t.{prop}[* RETURN UPPER(TO_STRING(CURRENT))] NONE IN @lists_{i})
+                            AND LENGTH(t.{prop}[* FILTER NOT REGEX_TEST(TO_STRING(CURRENT), "^[ -~]*$")
+                                OR UPPER(TRIM(TO_STRING(CURRENT))) IN @lists_{i}]) == 0
                         LIMIT 1 RETURN 1) == 0""")
 
         seed = record_query_seed(pushed)
@@ -31794,6 +31798,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 FILTER (LENGTH(@source_ids) == 0 AND NOT_NULL(app.isHidden, false) == false)
                     OR app._key IN @source_ids
                 FILTER app._key NOT IN @exclude_app_ids
+                // Only a connector the gate serves (not deleting, not hidden while off), so hidden ones take no search slots
+                FILTER {aql_app_served("app")}
                 COLLECT key = app._key INTO grouped KEEP app
                 LET a = grouped[0].app
                 RETURN {{

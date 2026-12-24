@@ -626,10 +626,15 @@ export function serveFileFromLocalStorage(
   try {
     fd = fs.openSync(filePath, fs.constants.O_RDONLY);
   } catch (err) {
+    // Only a path that is not there is a missing file. Any other failure (EACCES, EMFILE, EIO) is the disk
+    // failing us, a 500 like any failed vendor read: a 404 would tell the reader the document is gone.
+    const code = (err as NodeJS.ErrnoException).code;
     throw withCause(
-      new NotFoundError(
-        `File not found or not accessible: ${document.documentName}${document.extension}`,
-      ),
+      code === 'ENOENT' || code === 'ENOTDIR'
+        ? new NotFoundError(
+            `File not found: ${document.documentName}${document.extension}`,
+          )
+        : new InternalServerError('The file could not be read from storage'),
       storageCause(err),
     );
   }

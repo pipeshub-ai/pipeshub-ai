@@ -129,6 +129,7 @@ from app.modules.retrieval.source_diversity import (
 from app.modules.transformers.blob_storage import (
     BlobStorage,
     StorageDocumentNotFoundError,
+    StorageLookupUnavailableError,
 )
 from app.services.graph_db.common.record_filter_spec import PeopleSpec
 from app.services.graph_db.interface.graph_db_provider import (
@@ -352,6 +353,45 @@ def _fanout_concurrency() -> int:
 SEARCH_FANOUT_CONCURRENCY = _fanout_concurrency()
 
 
+def _container_filter_enabled() -> bool:
+    """``SEARCH_CONTAINER_FILTER``: the container filter is used only when this is ``on``.
+
+    Read once at import, from the deployment's environment. Unset, any other value or a failed read keeps
+    the record-scoped path: it ranks only records the user can open, so results do not depend on records
+    they cannot. The container filter is faster at very large scale, but ranks candidates that the access
+    check then drops.
+    """
+    return _container_filter_value() == "on"
+
+
+def _container_filter_value() -> str:
+    try:
+        return os.getenv("SEARCH_CONTAINER_FILTER", "").strip().lower()
+    except Exception:  # a failed read counts as unset: the record-scoped path
+        return ""
+
+
+def _container_filter_ignored() -> bool:
+    """Set to something other than ``on``: start-up warns that the value was ignored."""
+    return _container_filter_value() not in ("", "on")
+
+
+SEARCH_CONTAINER_FILTER = _container_filter_enabled()
+_SEARCH_CONTAINER_FILTER_IGNORED = _container_filter_ignored()
+
+
+def _log_scope_path(logger: logging.Logger) -> None:
+    """Once per process, at start-up: which search path is in force. Never the variable's value."""
+    from app.utils.logging_fields import log_event, log_once
+
+    if not log_once("search.scope_path"):
+        return
+    path = "container" if SEARCH_CONTAINER_FILTER else "record_scoped"
+    log_event(logger, "search.scope_path", path=path)
+    if _SEARCH_CONTAINER_FILTER_IGNORED and not SEARCH_CONTAINER_FILTER:
+        log_event(logger, "search.scope_path.value_ignored", level=logging.WARNING, path=path)
+
+
 # One retry. A shortfall the first over-fetch did not cover is rare by design;
 # a user who can see a sliver of a huge record-level group would never converge,
 # and an uncapped loop turns a recall problem into a latency one as well.
@@ -527,6 +567,8 @@ class _QueryPlan:
         reasons = self.degraded_reasons - _COMPLETE_DEGRADED_REASONS
         if reasons & _OUT_OF_TIME_REASONS:
             return SEARCH_DEGRADED_MESSAGE
+        if _STORAGE_UNAVAILABLE in reasons:
+            return SEARCH_STORAGE_UNAVAILABLE_MESSAGE
         return SEARCH_PARTIAL_MESSAGE if reasons else None
 
 # User-facing guidance when the graph/permissions yield no searchable corpus
@@ -565,6 +607,11 @@ SEARCH_INDEX_UNREACHABLE_MESSAGE = (
 # The store refused a filter listing more records than one search sends (``FilterTooLarge``); nothing was searched.
 FILTER_TOO_LARGE_MESSAGE = (
     "This search covers too many records to filter at once. Narrow it: choose fewer sources or add a filter."
+)
+# The same refusal on the record-scoped path, whose filter lists every record in the search's scope (SEARCH_CONTAINER_FILTER).
+RECORD_SCOPE_TOO_LARGE_MESSAGE = (
+    "This search covers more records than the search index takes in one record-scoped search, so no results are shown. "
+    "Narrow it (choose fewer sources or add a filter), or ask an admin to set SEARCH_CONTAINER_FILTER=on."
 )
 EMBEDDER_MISMATCH_MESSAGE = (
     "Search can't run because the knowledge base was indexed with a different embedding model than the one now "
@@ -609,6 +656,12 @@ SEARCH_DEGRADED_MESSAGE = (
 SEARCH_PARTIAL_MESSAGE = (
     "Part of this search could not run in full, so this search may have missed documents."
 )
+# ... or storage could not say whether a matching document's stored text exists (its mapping could not be read), so that document is left out.
+SEARCH_STORAGE_UNAVAILABLE_MESSAGE = (
+    "Some matching documents could not be read just now, so they are left out and this search may have "
+    "missed documents."
+)
+_STORAGE_UNAVAILABLE = "storage_unavailable"
 _OUT_OF_TIME_REASONS = frozenset({"timeout", "admission", "overload"})
 # Flagged but complete: with the bit index off pgvector reads exactly (or the index with a deeper rerank), and misses nothing a full search finds.
 _COMPLETE_DEGRADED_REASONS = frozenset({"quantization"})
@@ -970,6 +1023,7 @@ class RetrievalService:
             f"supports_sparse={self._capabilities.supports_sparse_vectors}, "
             f"supports_text_search={self._capabilities.supports_server_side_text_search}"
         )
+        _log_scope_path(self.logger)
 
     def _build_shadow(self, graph_provider: IGraphDBProvider) -> object | None:
         """The shadow comparator in shadow mode, else None. An invalid setting raises ValueError here, at start-up, naming the setting."""
@@ -1998,6 +2052,10 @@ class RetrievalService:
                 code_vector_scope=code_vector_scope,
             )
             if permission_filter is None:
+                if containers is None and narrowing is not None and accessible_virtual_id_to_record_id:
+                    # The user reads records and the narrowing shares none of them: on the container route this is a search
+                    # that matched nothing, so it answers the same here, not "no documents are available to you".
+                    return empty(NO_RELEVANT_DOCUMENTS_MESSAGE, Status.EMPTY_RESPONSE)
                 return empty(ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE, Status.ACCESSIBLE_RECORDS_NOT_FOUND)
             filter, scope_virtual_ids = permission_filter
             if use_containers and self._planner is not None and self.vector_db_service.supports_scope_filter:
@@ -2301,6 +2359,8 @@ class RetrievalService:
             mail_record_ids_to_fetch = []
             result_to_record_map = {}  # Map result index to record_id for later URL assignment
             virtual_record_id_to_record = {}
+            # Records whose stored content could not be read: they are left out of the page, so they are not listed as found either.
+            unreadable_record_ids: set[str] = set()
             new_type_results = []
             final_search_results = []
             for idx, result in enumerate(search_results):
@@ -2374,6 +2434,16 @@ class RetrievalService:
                                         # Its stored text is gone (a restored database, a lost file): the other hits still answer.
                                         self.logger.warning("Search left out record %s: its stored content is missing", record_id)
                                         virtual_record_id_to_record[virtual_id] = None
+                                        unreadable_record_ids.add(record_id)
+                                    except StorageLookupUnavailableError as exc:
+                                        # Unknown, not gone: one record's storage outage leaves it out of the page, which says so.
+                                        log_failure(self.logger, "search.record_storage_unavailable", exc, level=logging.ERROR,
+                                                    include_error_text=False, record_id=record_id)
+                                        virtual_record_id_to_record[virtual_id] = None
+                                        unreadable_record_ids.add(record_id)
+                                        plan.degraded = True
+                                        plan.degraded_reasons.add(_STORAGE_UNAVAILABLE)
+                                        degraded_notice.note(_STORAGE_UNAVAILABLE)
                                 if virtual_record_id_to_record[virtual_id] is None:
                                     continue
                                 new_type_results.append(result)
@@ -2560,7 +2630,7 @@ class RetrievalService:
             records = [
                 record_id_to_record_map[record_id]
                 for record_id in unique_record_ids
-                if record_id in record_id_to_record_map
+                if record_id in record_id_to_record_map and record_id not in unreadable_record_ids
             ]
 
             # The score of the hit on each matched passage of an expanded section.
@@ -2723,6 +2793,8 @@ class RetrievalService:
             )
         except FilterTooLarge as exc:
             log_event(self.logger, "search.filter_too_large", level=logging.WARNING, store=exc.store, values=exc.count, cap=exc.cap)
+            if not SEARCH_CONTAINER_FILTER:
+                return self._create_empty_response(RECORD_SCOPE_TOO_LARGE_MESSAGE, Status.RECORD_SCOPE_TOO_LARGE)
             return self._create_empty_response(FILTER_TOO_LARGE_MESSAGE, Status.INVALID_FILTER)
         except FilterFieldNotIndexed as exc:
             if "metadata_unitKind" not in exc.fields:      # any other missing field is the failure it always was
@@ -3086,8 +3158,9 @@ class RetrievalService:
         # A container scope cannot leave one app out, so an exclusion keeps the
         # record-id path. So does a scope the container filter recently could
         # not serve (``narrow_access_memo``): the record-id path is the exact
-        # one, so preferring it never widens what a search may return.
-        if excluded or prefer_record_ids:
+        # one, so preferring it never widens what a search may return. Unless
+        # the deployment turned the container filter on, every search takes it.
+        if excluded or prefer_record_ids or not SEARCH_CONTAINER_FILTER:
             return None, await _legacy(), user
 
         # Recognised locally, without asking the graph: no container expresses a
@@ -4476,6 +4549,7 @@ class RetrievalService:
             Status.EMPTY_RESPONSE: 200,  # OK but no results found
             Status.PERMISSION_CHECK_UNAVAILABLE: 503,  # graph could not adjudicate
             Status.INVALID_FILTER: 422,  # the gateway passes the message through on a 422
+            Status.RECORD_SCOPE_TOO_LARGE: 422,
             Status.SEARCH_INDEX_UNAVAILABLE: 503,  # vector store timed out or unreachable
             # 503 so every caller that reads a failed search by its status code keeps doing so, and the gateway
             # passes the message through.

@@ -6,12 +6,14 @@ from __future__ import annotations
 import asyncio
 import gc
 import threading
+import time
 
 import pytest
 
 from harness_core.testing.virtual_time import VirtualTimeLoop, on_virtual_time
 from tests.support import settle as settle_module
 from tests.support.cpu_budget import thread_cpu
+from tests.support.eventually import until
 from tests.support.settle import settle
 
 
@@ -58,6 +60,30 @@ async def test_settle_ends_a_hang_with_a_timeout(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(settle_module, "SETTLE_S", 0.01)
     with pytest.raises(TimeoutError):
         await settle(asyncio.Event().wait())
+
+
+async def test_until_ends_an_async_check_still_pending_at_its_timeout() -> None:
+    never = asyncio.Event()
+
+    async def check() -> bool:
+        await never.wait()
+        return True
+
+    started = time.monotonic()
+    assert await settle(until(check, timeout=0.2)) is False       # settle ends a hang: the check is bounded, not the test
+    assert time.monotonic() - started >= 0.2
+
+
+async def test_until_awaits_an_async_check_and_polls_a_sync_one() -> None:
+    calls: list[int] = []
+
+    async def check() -> bool:
+        calls.append(1)
+        return len(calls) >= 3
+
+    assert await until(check) is True and len(calls) == 3
+    assert await until(lambda: True) is True
+    assert await until(lambda: False, timeout=0.05) is False
 
 
 @on_virtual_time
