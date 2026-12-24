@@ -14,6 +14,9 @@ from app.modules.code_graph.bounded_build import (
 )
 from app.modules.code_graph.build_budget import WaitingOnMemory
 from app.modules.code_graph.build_state import (
+    GAP_SAMPLE_MAX,
+    STUCK_AFTER_HOURS,
+    STUCK_AFTER_MS,
     BuildOutcome,
     BuildStateStore,
     needs_full_build,
@@ -202,19 +205,33 @@ class CodeEdgeBuildRunner:
         group = await self._graph_provider.get_document(
             record_group_id, CollectionNames.RECORD_GROUPS.value, raise_on_error=True) or {}
         graph_commit = group.get(LAST_SYNCED_COMMIT) or None
-        if await edge_build_trigger.group_has_unfinished_records(
-            self._graph_provider,
-            org_id,
-            record_group_id,
-        ):
-            self._log.info(
-                "Code edge build for org=%s record_group=%s deferred: files are still "
-                "indexing; the last of them asks again", org_id, record_group_id,
-            )
-            await self._state.settle_deferred(org_id, record_group_id, lease_token=token,
-                                              now_ms=_now_ms())
-            platform_events.emit("code_graph.build.settled", outcome="waiting_on_indexing")
-            return False, _now_ms(), start.request_id
+        unfinished = await edge_build_trigger.count_unfinished_records(self._graph_provider, org_id, record_group_id)
+        if unfinished:
+            now = _now_ms()
+            # Measured on this service's own clock across its deferred checks: the count has not moved since ``since``.
+            since = start.unfinished_since if start.unfinished == unfinished and start.unfinished_since is not None else now
+            known_stuck = bool(start.stuck_files) and unfinished <= start.stuck_files
+            held = now - since >= STUCK_AFTER_MS
+            # Built around only while they are a small share: an indexing outage must not build every repo from a few files.
+            too_many = (not known_stuck and held and unfinished > max(
+                20, await edge_build_trigger.count_records(self._graph_provider, org_id, record_group_id) // 10))
+            if not known_stuck and (not held or too_many):
+                self._log.info(
+                    "Code edge build for org=%s record_group=%s deferred: files are still "
+                    "indexing; the last of them asks again", org_id, record_group_id,
+                )
+                await self._state.settle_deferred(
+                    org_id, record_group_id, lease_token=token, now_ms=now, unfinished=unfinished, since=since,
+                    error=(f"{unfinished} file(s) stuck in indexing for over {STUCK_AFTER_HOURS} h; "
+                           "too many to build without") if too_many else None)
+                platform_events.emit("code_graph.build.settled", outcome="waiting_on_indexing")
+                return False, now, start.request_id
+            self._log.warning("code_edge_build.built_around_stuck_records",
+                              extra={"org_id": org_id, "record_group_id": record_group_id, "stuck_records": unfinished})
+        failed, gap_sample = await edge_build_trigger.record_gaps(
+            self._graph_provider, org_id, connector_id, record_group_id, stuck=unfinished, limit=GAP_SAMPLE_MAX)
+        gaps = {"failed": failed, "stuck": unfinished, "gap_sample": gap_sample}
+        outcome = "partial" if failed or unfinished else "ready"
 
         # Read before the watermark query: a record updated in between is
         # invisible now and would otherwise also fall below the next run.
@@ -234,9 +251,9 @@ class CodeEdgeBuildRunner:
             if not touched_record_ids and not deleted.keys and not start.skipped:
                 await self._state.settle_built(
                     org_id, record_group_id, lease_token=token, start=start,
-                    started_at_ms=started_at_ms, advance_watermark=False, full=False, graph_commit=graph_commit,
+                    started_at_ms=started_at_ms, advance_watermark=False, full=False, graph_commit=graph_commit, **gaps,
                 )
-                platform_events.emit("code_graph.build.settled", outcome="ready")
+                platform_events.emit("code_graph.build.settled", outcome=outcome)
                 return True, started_at_ms, start.request_id
 
         self._log.info(
@@ -288,7 +305,7 @@ class CodeEdgeBuildRunner:
             org_id, record_group_id, lease_token=token, start=start,
             started_at_ms=started_at_ms, advance_watermark=not result.facts_missing,
             full=touched_record_ids is None or result.full, result=result, skipped=result.skipped_files,
-            graph_commit=None if result.facts_missing else graph_commit,
+            graph_commit=None if result.facts_missing else graph_commit, **gaps,
         )
         if settled and not result.facts_missing:
             # Kept while the watermark stays: the next build covers the same
@@ -296,7 +313,7 @@ class CodeEdgeBuildRunner:
             await deleted_files.forget(self._graph_provider, deleted.keys, self._log)
         platform_events.emit(
             "code_graph.build.settled",
-            outcome="partial" if result.skipped_files else "ready",
+            outcome="partial" if result.skipped_files else outcome,
             mode="full" if touched_record_ids is None or result.full else "incremental",
             duration_seconds=result.duration_s,
             edges_by_relation=dict(result.edges_by_type),

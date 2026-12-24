@@ -3030,6 +3030,8 @@ An extraEnv entry of the same name wins. */}}
             {{- end }}
             - name: CODE_EDGE_BUILD_MAX_FAILURES
               value: {{ .Values.config.codeEdgeBuildMaxFailures | quote }}
+            - name: CODE_EDGE_BUILD_STUCK_AFTER_HOURS
+              value: {{ .Values.config.codeEdgeBuildStuckAfterHours | quote }}
             - name: CODE_GRAPH_ENABLED
               value: {{ .Values.config.codeGraphEnabled | quote }}
             - name: CODE_GRAPH_BACKFILL

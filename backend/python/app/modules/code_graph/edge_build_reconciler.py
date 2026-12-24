@@ -27,7 +27,11 @@ from app.modules.code_graph.connectors import (
     NORMALIZED_CODE_TYPES,
     normalize_connector_type,
 )
-from app.modules.code_graph.edge_build_trigger import group_has_unfinished_records
+from app.modules.code_graph.edge_build_trigger import (
+    count_unfinished_records,
+    group_has_unfinished_records,
+    records_updated_since,
+)
 from app.modules.code_graph.version import EDGE_RULES_VERSION
 from app.utils.env_config import env_seconds
 from app.utils.error_class import log_failure
@@ -45,6 +49,7 @@ __all__ = [
     "reconcile_forever",
     "reconcile_once",
     "request_due_full_rebuilds",
+    "request_held_builds",
     "request_missing_builds",
 ]
 
@@ -166,6 +171,41 @@ async def request_due_full_rebuilds(
     return requested
 
 
+async def request_held_builds(
+    graph_provider: IGraphDBProvider,
+    log: Logger,
+    *,
+    now_ms: int | None = None,
+) -> int:
+    """Owe a build for every built repo, not owed one, that has unfinished records.
+
+    Its last finished file saw them and asked for nothing, so without this nobody measures how long they stay unfinished and the
+    repo's edges wait on a record that never finishes. Records a build already went ahead without owe one only when something else
+    changed since.
+    """
+    now_ms = int(time.time() * 1000) if now_ms is None else now_ms
+    store = BuildStateStore(graph_provider, log)
+    requested = 0
+
+    async def request_org(org_id: str) -> None:
+        nonlocal requested
+        for build in await store.all(org_id):
+            state, group_id = build.state, build.record_group_id
+            if state.pending or state.last_build is None:
+                continue
+            if not await group_has_unfinished_records(graph_provider, org_id, group_id):
+                continue
+            if state.stuck_files and await count_unfinished_records(graph_provider, org_id, group_id) <= state.stuck_files \
+                    and not await records_updated_since(graph_provider, org_id, group_id, state.last_build):
+                continue
+            await store.mark_requested(build.org_id, build.connector_id, group_id, now_ms)
+            requested += 1
+    await for_each_org(graph_provider, "code_edge_held_build", request_org, log)
+    if requested:
+        log.info("Requested code edge builds for %d repo(s) held by unfinished records", requested)
+    return requested
+
+
 async def request_missing_builds(
     graph_provider: IGraphDBProvider,
     log: Logger,
@@ -174,9 +214,9 @@ async def request_missing_builds(
 ) -> int:
     """Owe a build for every indexed repo that has no build state at all.
 
-    A build is asked for when a file finishes indexing, so a repo whose files are all done and whose state is gone (an
-    earlier release's full sync deleted it) or was never written would wait until its next change. The build leaves a
-    state behind, so a repo is asked for here once.
+    A build is asked for when the last file finishes indexing, so a repo whose state is gone (an earlier release's full sync
+    deleted it) or was never written would wait until its next change, and one with a file that never finishes for ever. The
+    build leaves a state behind (deferred while files index), so a repo is asked for here once.
     """
     now_ms = int(time.time() * 1000) if now_ms is None else now_ms
     store = BuildStateStore(graph_provider, log)
@@ -203,11 +243,12 @@ async def request_missing_builds(
             if (not group_id or group_id in known or org_of(group) != org_id
                     or not str(group.get("externalGroupId") or "").endswith(CODE_GROUP_SUFFIX)):
                 continue
-            # Nothing indexed yet, or still indexing: the last file to finish asks.
+            # Nothing indexed yet: the first file to finish asks. Still indexing is owed anyway: a file that never finishes is
+            # never the last to, and the build's deferral is what measures how long it has been stuck.
             if not await graph_provider.count_nodes_by_filters(
                 CollectionNames.RECORDS.value, {"orgId": org_id, "recordGroupId": group_id},
                 {"indexingStatus": [ProgressStatus.COMPLETED.value]},
-            ) or await group_has_unfinished_records(graph_provider, org_id, group_id):
+            ):
                 continue
             await store.mark_requested(org_id, group["connectorId"], group_id, now_ms)
             requested += 1
@@ -237,6 +278,7 @@ async def reconcile_forever(
         try:
             await request_missing_builds(graph_provider, log)
             await request_due_full_rebuilds(graph_provider, log)
+            await request_held_builds(graph_provider, log)
             await reconcile_once(graph_provider, event_service, log)
         except asyncio.CancelledError:
             raise

@@ -877,6 +877,7 @@ config:
   codeEdgeBuildChunkFiles: ""  # (2000)
   codeGraphScratchDir: ""  # (a folder under the service data directory)
   codeEdgeBuildMaxFailures: ""  # (6)
+  codeEdgeBuildStuckAfterHours: ""  # (6) unchanged hours of files still indexing before the edge build goes ahead without them
   codeGraphEnabled: "true"  # false: code indexed for search, no blocks or edges
   codeGraphBackfill: "false"  # true: re-index repos of an older code-graph version on start
   governorIndexHeadroom: ""           # (2.0) in-flight records per parse slot

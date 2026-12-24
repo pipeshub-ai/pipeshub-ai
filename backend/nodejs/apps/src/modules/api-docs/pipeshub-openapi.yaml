@@ -103069,6 +103069,24 @@ paths:
                         last_error:
                           type: string
                           description: Why the last build failed. Absent when it did not.
+                        missing_files:
+                          type: object
+                          additionalProperties: false
+                          required: [failed, stuck, sample]
+                          description: Present while `graph_status` is `partial` because code files are missing from the graph for good, until a later build finds them indexed.
+                          properties:
+                            failed:
+                              type: integer
+                              description: Code files whose indexing failed; edges into or out of them are missing.
+                            stuck:
+                              type: integer
+                              description: Files that stayed unfinished in indexing for longer than the stuck threshold; the build went ahead without them.
+                            sample:
+                              type: array
+                              maxItems: 5
+                              description: Up to five of those files' paths, ordered by record key.
+                              items:
+                                type: string
                   truncated:
                     type: boolean
                     description: Present and `true` when trailing repositories were dropped to keep the answer under the size cap.

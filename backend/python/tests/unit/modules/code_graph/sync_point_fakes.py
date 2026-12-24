@@ -26,6 +26,11 @@ class FakeSyncPoints:
         assert collection == CollectionNames.RECORDS.value
         return self.unfinished
 
+    async def count_nodes_by_filters(self, collection, filters=None, in_filters=None, transaction=None) -> int:
+        """The unfinished count is 1 while ``unfinished``; no record is FAILED."""
+        assert collection == CollectionNames.RECORDS.value
+        return int(self.unfinished and "QUEUED" in (in_filters or {}).get("indexingStatus", []))
+
     async def get_document(self, document_key, collection, transaction=None, *, raise_on_error=False) -> dict | None:
         if collection == CollectionNames.RECORD_GROUPS.value:
             return self.record_groups.get(document_key)

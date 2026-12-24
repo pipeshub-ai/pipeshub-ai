@@ -605,6 +605,8 @@ export interface CodeGraphRepo {
   graph_status: CodeGraphStatus;
   last_built_at?: number;
   last_error?: string;
+  /** While partial: code files the graph leaves out (failed or stuck in indexing), with up to five paths. */
+  missing_files?: { failed: number; stuck: number; sample: string[] };
 }
 
 export type CodeGraphStatus =

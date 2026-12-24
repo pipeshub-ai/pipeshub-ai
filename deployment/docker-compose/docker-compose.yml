@@ -679,6 +679,7 @@ services:
       - PIPESHUB_DATA_DIR=${PIPESHUB_DATA_DIR:-/data/pipeshub}
       - CODE_GRAPH_SCRATCH_DIR=${CODE_GRAPH_SCRATCH_DIR:-}
       - CODE_EDGE_BUILD_MAX_FAILURES=${CODE_EDGE_BUILD_MAX_FAILURES:-}
+      - CODE_EDGE_BUILD_STUCK_AFTER_HOURS=${CODE_EDGE_BUILD_STUCK_AFTER_HOURS:-}
       # Worker processes that parse large text, code and CSV files off the
       # indexing event loop. Empty derives it from the CPU limit (1 on a
       # 4-CPU host, at most 4); 0 parses in threads instead.

@@ -45,7 +45,11 @@ from app.agents.agent_loop.public_error import PUBLIC_ERROR_KEY
 from app.api.connection_limit import groups_outside_limit
 from app.api.middlewares.auth import connection_limit, require_scopes
 from app.config.constants.service import OAuthScopes
-from app.modules.code_graph.build_state import BuildStateStore, reported_graph_status
+from app.modules.code_graph.build_state import (
+    BuildStateStore,
+    GraphStatus,
+    reported_graph_status,
+)
 from app.modules.transformers.blob_storage import BlobStorage
 from app.utils.error_class import log_failure
 
@@ -499,11 +503,17 @@ async def code_repos(request: Request) -> JSONResponse:
             entry["graph_status"] = "unknown"
         else:
             try:
-                entry["graph_status"] = (await reported_graph_status(graph_provider, org_id, r.group_id, state)).value
+                status = await reported_graph_status(graph_provider, org_id, r.group_id, state)
+                entry["graph_status"] = status.value
             except Exception as exc:
                 log_failure(container.logger(), "code_graph.status_unreadable", exc, include_error_text=False,
                             level=logging.WARNING, record_group_id=r.group_id)
                 entry["graph_status"] = "unknown"
+            else:
+                # Gaps an earlier build left are not this status's: shown only while the repo is partial.
+                if state is not None and status is GraphStatus.PARTIAL and (state.failed_files or state.stuck_files):
+                    entry["missing_files"] = {"failed": state.failed_files, "stuck": state.stuck_files,
+                                              "sample": [str(g.get("path", "")) for g in state.gap_sample]}
         # A state that was read is still reported when only the indexing check failed.
         if state is not None and state.graph_commit:
             entry["graph_commit"] = state.graph_commit
