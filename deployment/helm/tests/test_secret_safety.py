@@ -397,6 +397,15 @@ class BundledStoresUseTheAppPasswords(unittest.TestCase):
                 data = {e["secretKey"]: e["remoteRef"]["key"] for e in external["spec"]["data"]}
                 self.assertEqual({k: data.get(k) for k in expected}, expected)
 
+    def test_the_external_secret_holds_what_mongodb_reads_under_a_templated_name(self) -> None:
+        name = APP_SECRET.replace("ci-", "{{ .Release.Name }}-", 1)
+        self.assertNotEqual(name, APP_SECRET)
+        # Not store_refs: Helm applies --set after --set-json, so its plain name would win.
+        rendered = docs(*NO_PASSWORDS, *EXTERNAL, "--set", f"redis.auth.existingSecret={APP_SECRET}",
+                        "--set-json", f'mongodb.auth.existingSecret="{name}"')
+        (external,) = [d for d in rendered if d["kind"] == "ExternalSecret"]
+        self.assertIn("mongodb-root-password", [e["secretKey"] for e in external["spec"]["data"]])
+
     def held(self, user: str, password: str, root: str, secret: str = "mysec") -> dict[str, str]:
         return {"mysec.mongodb-username": user, "mysec.mongodb-password": password,
                 f"{secret}.mongodb-root-password": root, "mysec.redis-password": "r", f"{secret}.redis-password": "r"}
@@ -482,6 +491,14 @@ class BundledStoresUseTheAppPasswords(unittest.TestCase):
         self.assertEqual(helm(*given).returncode, 0, helm(*given).stderr)
         self.assertEqual(self.live(app, *given).returncode, 0)
         self.assertNotEqual(self.live({**app, "mysec.mongodb-password": "other"}, *given).returncode, 0)
+
+    def test_store_secret_names_are_resolved_as_the_subcharts_resolve_them(self) -> None:
+        existing = ["--set", "secretManagement.existingSecrets.enabled=true",
+                    "--set", "secretManagement.existingSecrets.appSecretName=ci-logins"]
+        templated = [a for store in ("mongodb", "redis")
+                     for a in ("--set-json", f'{store}.auth.existingSecret="{{{{ .Release.Name }}}}-logins"')]
+        rendered = docs(*NO_PASSWORDS, *existing, *templated, "--set", "redis.auth.existingSecretPasswordKey=pw")
+        self.assert_one_reference(rendered, "ci-logins", "pw")
 
     def test_a_single_application_user_keeps_its_password_key_and_counts_in_the_check(self) -> None:
         user = ["--set", "mongodb.auth.username=app", "--set", "mongodb.auth.database=es"]
