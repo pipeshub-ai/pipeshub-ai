@@ -4629,6 +4629,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/app/(main)/chat/utils/__tests__/pinned-conversations.test.ts` unit
 - `frontend/app/(main)/chat/utils/__tests__/process-markdown-content.test.ts` unit
 - `frontend/app/(main)/chat/utils/__tests__/project-mention-scope.test.ts` unit
+- `frontend/app/(main)/chat/utils/__tests__/purge-temporary-chat.test.ts` unit
 - `frontend/app/(main)/chat/utils/__tests__/queued-send.test.ts` unit
 - `frontend/app/(main)/chat/utils/__tests__/quoted-selection.test.ts` unit
 - `frontend/app/(main)/chat/utils/__tests__/recent-sources.test.ts` unit
