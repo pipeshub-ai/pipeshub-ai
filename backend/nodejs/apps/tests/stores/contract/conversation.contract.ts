@@ -1129,6 +1129,18 @@ export function describeConversationContract(fx: ConversationFixture): void {
       ]);
     });
 
+    it('listAttachmentsAndCitedRecords says who added a file to a question, where it is noted', async () => {
+      const org = fx.newId(), user = fx.newId(), editor = fx.newId();
+      const s = await open(org, user);
+      const [question] = await repo.appendMessages(s._id, org, [{ ...userMsg('q'), attachments: [{ recordId: 'r1' }] } as NewMessage]);
+      const stored = async () => (await repo.listAttachmentsAndCitedRecords(s._id)).at(-1)!;
+      expect(await stored()).to.not.have.property('filesPutBy');
+      await repo.updateUserQueryContent(question!._id, org, s._id, 'edited', { attachments: ['r1', 'r2'].map((recordId) => ({ recordId, recordName: 'f' })), putBy: editor });
+      expect((await stored()).filesPutBy).to.deep.include({ recordId: 'r2', userId: editor });
+      expect((await stored()).filesPutBy!.find((f) => f.recordId === 'r1')?.userId).to.equal(user);
+      expect((await repo.listMessages(s._id, { orgId: org })).pop()!.dto).to.not.have.property('filesPutBy');
+    });
+
     it('replaceMessage keeps id and seq; deleteMessages and appendFeedback', async () => {
       const org = fx.newId(), user = fx.newId();
       const s = await open(org, user);

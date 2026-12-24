@@ -1659,13 +1659,15 @@ describe('Enterprise Search Controller', () => {
       sinon.stub(ChatSession, 'findOne').returns(findOneChain as any)
       restoreIfStubbed(ChatSessionMessage, 'countDocuments')
       sinon.stub(ChatSessionMessage, 'countDocuments').resolves(40)
-      stubGetMessages(ChatSessionMessage, [
+      const messages = [
         {
           messageType: 'user_query',
           content: 'old ss',
           attachments: [{ recordId: 'att-old' }],
         },
-      ])
+      ]
+      stubGetMessages(ChatSessionMessage, messages)
+      sinon.stub(getConversationRepository(), 'listAttachmentsAndCitedRecords').resolves(messages)
       stubUsersFindForSharedBy()
 
       useConversationExtensions({ acl: testAcl })
