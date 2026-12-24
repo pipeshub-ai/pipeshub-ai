@@ -31,8 +31,9 @@ Release 1.3.0 makes whoever signs up first the administrator, so do the steps in
 
    Open <http://localhost:3000> and create the administrator account.
 7. **Only after the account exists**, add a domain for the service `pipeshub`, container port 3000, with **HTTPS**
-   and a certificate. Set `FRONTEND_PUBLIC_URL` to that `https://` address and redeploy. If you change the domain
-   later, change the variable too.
+   and a certificate. Set `FRONTEND_PUBLIC_URL` to that `https://` address and `TRUST_PROXY` to `1`, then redeploy.
+   Without `TRUST_PROXY`, all visitors share one sign-in limit. If you change the domain later, change
+   `FRONTEND_PUBLIC_URL` too.
 
 ## Why isolation is required
 

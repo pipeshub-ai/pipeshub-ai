@@ -41,7 +41,8 @@ services:
       PIPESHUB_SETUP_TOKEN: ${PIPESHUB_SETUP_TOKEN:?set a random string of 32 or more letters and digits}
       FRONTEND_PUBLIC_URL: ${FRONTEND_PUBLIC_URL:-http://localhost:3000}
       ALLOWED_ORIGINS: ${FRONTEND_PUBLIC_URL:-http://localhost:3000}
-      TRUST_PROXY: ${TRUST_PROXY:-1}
+      # Set to 1 together with the public address. Until a proxy is in front, the app must not believe X-Forwarded-For.
+      TRUST_PROXY: ${TRUST_PROXY:-}
       # For releases after 1.3.0. Release 1.3.0 does not read it, so it hardens nothing there.
       PIPESHUB_HARDENED: "true"
 

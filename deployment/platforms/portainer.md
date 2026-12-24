@@ -23,9 +23,11 @@ so do the steps in this order.
 
    Open <http://localhost:3000> and create the administrator account.
 6. **Only after the account exists**, set up an HTTPS reverse proxy to `127.0.0.1:3100`, set
-   `FRONTEND_PUBLIC_URL` to its `https://` address, and redeploy. If the proxy runs on another machine, set
-   `APP_BIND_ADDRESS` to the private address it connects to. Docker's published ports bypass host firewalls such
-   as `ufw`.
+   `FRONTEND_PUBLIC_URL` to its `https://` address and `TRUST_PROXY` to `1`, and redeploy. Without `TRUST_PROXY`, all
+   visitors share one sign-in limit. Keep the proxy on this server. If it must run on another machine, connect
+   the two through an encrypted tunnel such as WireGuard and set `APP_BIND_ADDRESS` to this server's tunnel address: the
+   app itself speaks plain HTTP, and a private address does not encrypt it.
+   Docker's published ports bypass host firewalls such as `ufw`.
 
 Portainer's [template documentation](https://docs.portainer.io/advanced/app-templates/format) (read 2026-12-24)
 names Compose format "2" for this template type. It has not been tried on a running Portainer. Both options read

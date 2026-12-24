@@ -72,7 +72,7 @@
      "SECRET_KEY": "s3nt-SECRET_KEY",
      "SLACK_SIGNING_SECRET": "",
      "TELEMETRY_COLLECTION_FLAG": "",
-     "TRUST_PROXY": "1"
+     "TRUST_PROXY": ""
     },
     "extra_hosts": [
      "host.docker.internal=host-gateway"
@@ -466,6 +466,11 @@
       "default": "http://localhost:3000",
       "label": "Address people open. Change it only after your account exists",
       "name": "FRONTEND_PUBLIC_URL"
+     },
+     {
+      "default": "",
+      "label": "Set to 1 when you add an HTTPS proxy, together with the address above",
+      "name": "TRUST_PROXY"
      },
      {
       "default": "127.0.0.1",

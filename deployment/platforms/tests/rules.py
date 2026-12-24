@@ -75,7 +75,8 @@ def compose_config(path, env):
 
 
 def normalise(node):
-    """Drops what differs between Compose releases: nulls, empty containers and `required: true`."""
+    """Drops what differs between Compose releases: nulls, empty containers and `required: true`. An empty entrypoint or
+    command stays: it replaces the image's own."""
     if isinstance(node, dict):
         items = (
             (k, normalise(v))
@@ -83,7 +84,7 @@ def normalise(node):
             # Extension fields do nothing in Compose.
             if not (k == "required" and v is True) and not str(k).startswith("x-")
         )
-        return {k: v for k, v in items if v is not None and v != {} and v != []}
+        return {k: v for k, v in items if v is not None and v != {} and (v != [] or k in ("entrypoint", "command"))}
     if isinstance(node, list):
         return [normalise(v) for v in node]
     return str(node) if type(node) is int else node

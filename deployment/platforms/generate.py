@@ -161,6 +161,7 @@ def portainer():
     env += [
         {"name": "FRONTEND_PUBLIC_URL", "label": "Address people open. Change it only after your account exists",
          "default": "http://localhost:3000"},
+        {"name": "TRUST_PROXY", "label": "Set to 1 when you add an HTTPS proxy, together with the address above", "default": ""},
         {"name": "APP_BIND_ADDRESS", "label": "Address the app port listens on", "default": "127.0.0.1"},
         {"name": "APP_PORT", "label": "Port on that address", "default": "3100"},
     ]

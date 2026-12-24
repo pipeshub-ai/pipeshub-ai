@@ -22,7 +22,8 @@ Release 1.3.0 makes whoever signs up first the administrator, so do the steps in
 
    Open <http://localhost:3000> and create the administrator account.
 6. **Only after the account exists**, add a domain to the `pipeshub` service with HTTPS and its port
-   (`https://pipeshub.example.com:3000`), set `FRONTEND_PUBLIC_URL` to `https://pipeshub.example.com`, and redeploy.
+   (`https://pipeshub.example.com:3000`), set `FRONTEND_PUBLIC_URL` to `https://pipeshub.example.com` and `TRUST_PROXY` to
+   `1`, and redeploy. Without `TRUST_PROXY`, all visitors share one sign-in limit.
 
 Variable names follow Coolify's [Docker Compose documentation](https://coolify.io/docs/knowledge-base/docker/compose)
 (read 2026-12-24): `SERVICE_PASSWORD_<ID>` is 32 characters and `SERVICE_PASSWORD_64_<ID>` is 64. The same page

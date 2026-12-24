@@ -26,5 +26,7 @@ do the steps in this order.
 
    Open <http://localhost:3000> and create the administrator account.
 6. **Only after the account exists**, put a reverse proxy with a certificate in front of `127.0.0.1:3100`, set
-   `FRONTEND_PUBLIC_URL` to its `https://` address, and deploy again. Set `APP_BIND_ADDRESS` only if the proxy is on
-   another machine.
+   `FRONTEND_PUBLIC_URL` to its `https://` address and `TRUST_PROXY` to `1`, and deploy again. Without `TRUST_PROXY`,
+   all visitors share one sign-in limit. Keep the proxy on this server. If it must run on another machine, connect
+   the two through an encrypted tunnel such as WireGuard and set `APP_BIND_ADDRESS` to this server's tunnel address: the
+   app itself speaks plain HTTP, and a private address does not encrypt it.

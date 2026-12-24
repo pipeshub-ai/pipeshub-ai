@@ -110,6 +110,8 @@ class Guides(unittest.TestCase):
                     self.assertGreaterEqual(at, 0, f"missing or out of order: {mark}")
                     positions.append(at)
                     start = at
+                # The template trusts no proxy, so the step that adds one must say so.
+                self.assertIn("`TRUST_PROXY` to", text[start:], "the proxy step does not set TRUST_PROXY")
 
     def test_no_variant_publishes_a_public_address(self):
         for name in COMPOSE_FILES:
