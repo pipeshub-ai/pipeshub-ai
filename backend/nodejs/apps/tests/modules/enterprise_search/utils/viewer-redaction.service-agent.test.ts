@@ -180,7 +180,7 @@ describe("the per-record view of a service agent's answer, read by its asker", (
         const told = async (citations: unknown[], opens: string[]) => {
           const known = knownFor(opens)
           const rows = [plain, read({ citations, sourcesRead: both })]
-          return (await historyForModel(appConfig, viewerOf(ASKER, ORG), rows, known)).at(-1)?.content
+          return (await historyForModel(appConfig, viewerOf(ASKER, ORG), rows, known, { agentKey: SVC })).at(-1)?.content
         }
         for (const citations of [[], citing(NOT_LABELLED)]) {
           expect(await told(citations, [])).to.equal('')
