@@ -11,6 +11,7 @@
  * Methods are use cases, not filters. Who may do what (owner, shared member, project-visible) is decided inside the implementation.
  */
 import type {
+  FilePutBy,
   IAIModel,
   IAppliedFilters,
   IChatAttachmentRef,
@@ -28,6 +29,25 @@ import type { SettledApproval } from './record-redaction';
 /** Plain chats and agent chats share one collection; an agent scope may name the agent. */
 export type SessionScope =
   { kind: 'chat' } | { kind: 'agent'; agentKey?: string };
+
+/** The connector name of a file someone attached to a chat, as records and citations carry it. */
+export const CHAT_ATTACHMENT_CONNECTOR = 'ATTACHMENTS';
+
+/** A chat attachment or a file made in a chat, as `listOwnedChatsHolding` is asked about it. */
+export interface ChatFileRef {
+  recordId: string;
+  ownerId: string;
+  /** The chat a made file was made in. */
+  conversationId?: string;
+}
+
+/** A chat that holds some of the files asked about (`listOwnedChatsHolding`). */
+export interface ChatHoldingFiles {
+  sessionId: string;
+  /** Set for an agent's chat. */
+  agentKey?: string;
+  recordIds: string[];
+}
 
 export type AccessLevel = 'read' | 'write';
 
@@ -328,6 +348,7 @@ export interface SessionDetailDto {
   projectVisibility?: 'private' | 'project';
   metadata?: Map<string, unknown> | Record<string, unknown>;
   agentKey?: string;
+  isTemporary?: boolean;
   /** The session's change counter as read before the rows: a change that lands meanwhile moves it past this value. */
   rev: number;
 }
@@ -523,6 +544,15 @@ export interface NewMessage extends Omit<IMessage, 'citations'> {
     excerpt?: string;
     context?: string;
   }>;
+  /** Who put files on the question when that is not its writer; stored, never read back with the row. */
+  filesPutBy?: FilePutBy[];
+}
+
+/** The files an edit gives a question. */
+export interface QuestionFiles {
+  attachments: IChatAttachmentRef[];
+  /** Who puts them there; or, to put an earlier version back, who had put each (`whoPutQuestionFiles`). */
+  putBy: string | readonly FilePutBy[];
 }
 
 export interface CitationDto {
@@ -683,6 +713,12 @@ export interface ContentMatches {
 }
 
 export interface AttachmentsAndCitedRecords {
+  messageType?: string;
+  senderId?: string;
+  authorUserId?: string;
+  requestedBy?: string;
+  /** Who put each file there, where it was not the message's author: for the server only, never in an answer. */
+  filesPutBy?: FilePutBy[];
   attachments?: Array<{ recordId?: string }>;
   citations?: Array<{
     citationId?:
@@ -862,6 +898,22 @@ export class SessionExistsError extends Error {
   constructor(readonly id: string) {
     super('A conversation with this id already exists');
     this.name = 'SessionExistsError';
+  }
+}
+
+/**
+ * `currentPartVersions` on a store that reads the text and the conversation state apart (MongoDB): some rows kept
+ * changing across every try, so no version of theirs could be paired with a state. Not an outage: `settled` are the
+ * rows that held still, each paired with its state; `unsettledIds` the ones left out. A reader that must not serve a
+ * row it could not pin (the serve gate) lets it propagate; one that omits and counts such a row may use both.
+ */
+export class PartVersionsUnsettledError extends Error {
+  constructor(
+    readonly settled: PartVersionDto[],
+    readonly unsettledIds: string[],
+  ) {
+    super('Message revisions kept moving while their conversations were read');
+    this.name = 'PartVersionsUnsettledError';
   }
 }
 
@@ -1532,17 +1584,24 @@ export interface ConversationRepository {
     sessionId?: string,
   ): Promise<number>;
   /**
-   * Rewrites a stored `user_query` row of the session (an edited question): only `content`, and `attachments` when given
-   * (omitted keeps the stored files); stamped. Mentions and seq stay. Null when the id is not a live question of that session.
+   * Rewrites a stored `user_query` row of the session (an edited question): only `content`, and its files when given
+   * (omitted keeps the stored ones); stamped. A file the question did not have counts as put there by the editor. Mentions and seq stay. Null when the id is not a live question of that session.
    */
   updateUserQueryContent(
     messageId: string,
     orgId: string,
     sessionId: string,
     content: string,
-    attachments?: IChatAttachmentRef[],
+    files?: QuestionFiles,
     tx?: Tx,
   ): Promise<MessageDto | null>;
+  /** Who put each file on a live question there; none for an id that is no live question of that session. */
+  whoPutQuestionFiles(
+    orgId: string,
+    sessionId: string,
+    messageId: string,
+    tx?: Tx,
+  ): Promise<FilePutBy[]>;
   /**
    * Records one user's feedback, replacing the entry the same `feedbackProvider` gave before; not stamped (a reader
    * only sees their own). The message after the change. A store that projects per row returns it without the fields
@@ -1977,6 +2036,16 @@ export interface ConversationRepository {
     orgId: string,
     recordIds: readonly string[],
   ): Promise<Map<string, string>>;
+  /**
+   * The chats, not deleted, that hold one of `files` for its owner now, each with the ones it holds: the owner sent a
+   * message that attaches the file, or an answer in a chat of theirs cites it as a chat attachment (their own copy of a
+   * chat keeps the citation alone), or it was made in a chat of theirs. A chat handed over from them (`transferOwners`)
+   * counts for what it held by then. A row anyone else sent opens nothing, whatever id it names.
+   */
+  listOwnedChatsHolding(
+    orgId: string,
+    files: readonly ChatFileRef[],
+  ): Promise<ChatHoldingFiles[]>;
   /** The titles of the org's chats among `ids` (plain and agent chats alike) that are not deleted, by id; for display only. */
   listTitles(
     orgId: string,
@@ -1989,9 +2058,16 @@ export interface ConversationRepository {
     orgId: string,
     userId: string,
   ): Promise<Array<{ sessionId: string; shared: boolean }>>;
+  /** Up to `limit` sessions, not deleted, that were `userId`'s and are someone else's now (`transferOwners`), by id. */
+  listTakenFrom(
+    orgId: string,
+    userId: string,
+    limit: number,
+  ): Promise<string[]>;
   /**
    * The sessions `fromUserId` owns among `ids` become `toUserId`'s (owner and initiator) and `toUserId` no longer
    * holds a share of them; the ids moved. In a transaction, a session another transfer moved first is not among them.
+   * Each keeps whose it was and up to which row, for its files (`listOwnedChatsHolding`).
    */
   transferOwners(
     orgId: string,

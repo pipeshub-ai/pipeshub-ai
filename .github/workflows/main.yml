@@ -431,6 +431,10 @@ jobs:
         if: steps.changes.outputs.changed == 'true'
         run: bash deployment/docker-compose/tests/updater_test.sh
 
+      - name: Backup and restore tests
+        if: steps.changes.outputs.changed == 'true'
+        run: python3 deployment/docker-compose/tests/pipeshub_backup_test.py
+
       # install.sh promises bash 3.2 (macOS /bin/bash), which the runner does not have. bash 3.2 cannot parse a
       # `case` inside `$( )` whose patterns have no leading "(", and one such line stopped every macOS install
       # before it printed anything: parse the scripts that promise 3.2 with 3.2 itself.
@@ -609,7 +613,7 @@ jobs:
         run: npm ci --ignore-scripts --no-audit --no-fund
 
       - name: Test the coverage script
-        run: python3 -m unittest discover -s scripts -p 'test_*.py'
+        run: python3 scripts/run_script_tests.py
 
       # Fails if a harness file has no component, the gap totals are stale, or the generated test inventory is committed.
       # The inventory is built here instead; HEAD^1 is the branch the pull request merges into, and the tests lost

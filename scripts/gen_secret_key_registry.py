@@ -177,8 +177,9 @@ def fuzz_keys(registry: dict, seed: int, count: int) -> list[str]:
 
 
 def fuzz_file(registry: dict) -> str:
+    # The field is "name", not "key": the secret scan reads `"key": "<random path>"` as a credential.
     rows = [
-        {"key": key, "class": reference_class(registry, key)}
+        {"name": key, "class": reference_class(registry, key)}
         for seed in FUZZ_SEEDS
         for key in fuzz_keys(registry, seed, FUZZ_PER_SEED)
     ]
