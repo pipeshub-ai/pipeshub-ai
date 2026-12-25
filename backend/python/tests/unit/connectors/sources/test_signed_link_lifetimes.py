@@ -52,22 +52,37 @@ async def test_record_token_link_is_one_hour() -> None:
     assert 0 < claims["exp"] - claims["iat"] <= HOUR
 
 
+_UNITS = {"days": 86400, "hours": 3600, "minutes": 60, "seconds": 1, "weeks": 604800}
+
+
+def _is_now(node: ast.AST) -> bool:
+    """``datetime.now(...)``, ``datetime.utcnow()`` or ``time.time()``: the moment the link's time is counted from."""
+    return isinstance(node, ast.Call) and ast.unparse(node.func).split(".")[-2:] in (
+        ["datetime", "now"], ["datetime", "utcnow"], ["time", "time"],
+    )
+
+
 def _constant(node: ast.AST, names: dict[str, ast.AST]) -> float | None:
-    """Seconds of a literal, a product, a timedelta or a module constant; `now + x` counts x. None when it cannot be read."""
+    """Seconds of a literal, a module constant, a timedelta, and their sums and products; ``now + x`` counts x.
+
+    None for anything else, any part of it included: what cannot be read is refused."""
     if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
         return float(node.value)
     if isinstance(node, ast.Name) and node.id in names:
         return _constant(names[node.id], {k: v for k, v in names.items() if k != node.id})
-    if isinstance(node, ast.BinOp):
-        left, right = _constant(node.left, names), _constant(node.right, names)
-        if isinstance(node.op, ast.Mult) and left is not None and right is not None:
-            return left * right
-        if isinstance(node.op, ast.Add):
-            return right
+    if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Mult)):
+        adding = isinstance(node.op, ast.Add)
+        left, right = (
+            0.0 if adding and _is_now(part) else _constant(part, names) for part in (node.left, node.right)
+        )
+        if left is None or right is None:
+            return None
+        return left + right if adding else left * right
     if isinstance(node, ast.Call) and getattr(node.func, "id", getattr(node.func, "attr", "")) == "timedelta":
-        unit = {"days": 86400, "hours": 3600, "minutes": 60, "seconds": 1, "weeks": 604800}
-        parts = [(_constant(k.value, names), unit[k.arg]) for k in node.keywords if k.arg in unit]
-        return sum(v * u for v, u in parts) if parts and all(v is not None for v, _ in parts) else None
+        if node.args or not node.keywords or any(k.arg not in _UNITS for k in node.keywords):
+            return None
+        parts = [(_constant(k.value, names), _UNITS[k.arg]) for k in node.keywords]
+        return sum(v * u for v, u in parts) if all(v is not None for v, _ in parts) else None
     return None
 
 
@@ -156,6 +171,34 @@ def test_no_caller_signs_a_file_link_for_more_than_an_hour() -> None:
 )
 def test_the_check_catches_a_longer_or_unstated_lifetime(source: str) -> None:
     assert _too_long(source)[0] != []
+
+
+@pytest.mark.parametrize(
+    "lifetime",
+    [
+        "3600 + 300",
+        "HOUR_ + 300",
+        "300 + HOUR_",
+        "60 * 60 + 1",
+        "1800 + (1200 + 900)",
+        "configured() + 60",
+        "60 + configured()",
+        "datetime.now(timezone.utc) + timedelta(hours=1) + timedelta(seconds=1)",
+        "timedelta(minutes=59) + timedelta(minutes=2)",
+        "timedelta(1)",
+        "timedelta(hours=1, **more)",
+    ],
+)
+def test_the_check_adds_both_sides_and_refuses_what_it_cannot_read(lifetime: str) -> None:
+    assert _too_long(f"HOUR_ = 3600\ns.generate_blob_sas(expiry={lifetime})")[0] != []
+
+
+@pytest.mark.parametrize(
+    "lifetime",
+    ["1800 + 1800", "HALF + HALF", "datetime.now(timezone.utc) + timedelta(hours=1)", "datetime.utcnow() + timedelta(minutes=30)"],
+)
+def test_the_check_lets_up_to_an_hour_through(lifetime: str) -> None:
+    assert _too_long(f"HALF = 1800\ns.generate_blob_sas(expiry={lifetime})")[0] == []
 
 
 def test_a_snowflake_stage_link_is_signed_in_one_place() -> None:

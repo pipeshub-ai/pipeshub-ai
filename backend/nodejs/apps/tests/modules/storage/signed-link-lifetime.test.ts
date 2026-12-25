@@ -5,6 +5,7 @@ import { readdirSync, readFileSync } from 'fs'
 import { join, relative, sep } from 'path'
 import sinon from 'sinon'
 import mongoose from 'mongoose'
+import { ContainerClient } from '@azure/storage-blob'
 import { ValidationMiddleware } from '../../../src/libs/middlewares/validation.middleware'
 import { ValidationError } from '../../../src/libs/errors/validation.error'
 import { StorageController } from '../../../src/modules/storage/controllers/storage.controller'
@@ -36,8 +37,6 @@ const azure = (): StorageServiceInterface => {
     azureBlobConnectionString: `DefaultEndpointsProtocol=https;AccountName=account;AccountKey=${Buffer.alloc(32, 1).toString('base64')};EndpointSuffix=core.windows.net`,
     containerName: 'container',
   })
-  // The container check is a request to the store.
-  sinon.stub(adapter as any, 'waitForContainer').resolves()
   return adapter
 }
 
@@ -69,6 +68,8 @@ describe('Signed storage links: at most one hour', () => {
   let clock: sinon.SinonFakeTimers
   beforeEach(() => {
     clock = sinon.useFakeTimers({ now: NOW, toFake: ['Date'] })
+    // An Azure adapter checks its container as it is built, a request to the store.
+    sinon.stub(ContainerClient.prototype, 'createIfNotExists').resolves({ succeeded: false } as any)
   })
   afterEach(() => {
     clock.restore()
