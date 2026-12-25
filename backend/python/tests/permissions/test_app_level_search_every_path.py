@@ -209,6 +209,38 @@ async def collection_walk_findings(provider: Any, layer: Any, org_of: Any = None
     return found
 
 
+async def granted_mid_walk_findings(provider: Any, layer: Any, monkeypatch: pytest.MonkeyPatch) -> list[str]:  # noqa: ANN401
+    """A's gate opens between the enumeration's gate read and the walk's own: the enumeration reads nothing of A, so the walk
+    must read A's records itself rather than take them as already listed."""
+    w = worlds()["filed_and_walked"]
+    enumerating = [False]
+    enumerated: list[Any] = []
+    gate, enumerate_ = provider.get_gated_apps, provider._accessible_virtual_ids
+
+    async def gated_before_the_grant(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        apps = await gate(*args, **kwargs)
+        return [a for a in apps if not enumerating[0] or str(a.get("_key") or a.get("id")) != ns.id("A")]
+
+    async def enumeration(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        enumerating[0] = True
+        try:
+            enumerated.append(found := await enumerate_(*args, **kwargs))
+            return found
+        finally:
+            enumerating[0] = False
+
+    try:
+        await layer.preload([w])
+        ns = Namespace(layer._prefix[w])
+        monkeypatch.setattr(provider, "get_gated_apps", gated_before_the_grant)
+        monkeypatch.setattr(provider, "_accessible_virtual_ids", enumeration)
+        found = await walk_findings(provider, "granted mid-walk", w, layer._prefix[w], exact=False)
+        assert enumerated and not any(enumerated[0]), f"the enumeration still read A: {enumerated}"
+        return found
+    finally:
+        await layer.release([w])
+
+
 async def _date_and_file_neo4j(settings: dict, prefix: str) -> None:
     """Every record of the world dated and filed under one category, so a filtered read keeps all of them."""
     driver = AsyncGraphDatabase.driver(settings["uri"], auth=(settings["username"], settings["password"]))
@@ -303,6 +335,16 @@ async def test_neo4j_the_record_filter_walk_holds_what_the_access_check_admits_o
 
 async def test_arango_the_record_filter_walk_holds_what_the_access_check_admits_of_a_collection(arango_provider, arango_settings) -> None:
     found = await collection_walk_findings(arango_provider, arango_layer(arango_provider, arango_settings))
+    assert not found, "\n".join(found)
+
+
+async def test_neo4j_the_record_filter_walk_reads_an_app_the_enumeration_did_not_list(neo4j_provider, neo4j_settings, monkeypatch) -> None:
+    found = await granted_mid_walk_findings(neo4j_provider, neo4j_layer(neo4j_provider, neo4j_settings), monkeypatch)
+    assert not found, "\n".join(found)
+
+
+async def test_arango_the_record_filter_walk_reads_an_app_the_enumeration_did_not_list(arango_provider, arango_settings, monkeypatch) -> None:
+    found = await granted_mid_walk_findings(arango_provider, arango_layer(arango_provider, arango_settings), monkeypatch)
     assert not found, "\n".join(found)
 
 
