@@ -74,6 +74,21 @@ def test_each_identifier_class_contradicts_only_within_its_class(
     assert _whole_read_target(request_text, _order(order), titles) == expected
 
 
+@pytest.mark.parametrize(("request_text", "title", "contradicts"), [
+    # A fiscal year written with two digits or four is one year.
+    ("Summarize the FY2026 budget", "Budget FY26", False), ("Summarize the FY26 budget", "Budget FY2026", False),
+    ("Summarize the fy2026 budget", "Budget FY26", False), ("Summarize the FY26 budget", "Budget FY27", True),
+    ("Summarize the FY2026 budget", "Budget FY27", True), ("Summarize the FY26 budget", "Budget FY2027", True),
+])
+def test_a_fiscal_year_in_two_or_four_digits_is_the_same_year(request_text: str, title: str, contradicts: bool) -> None:
+    from app.agents.chat_modes.setup import _contradicted
+
+    titles = {"a": title, "b": "Travel Policy"}
+    assert bool(_contradicted(request_text, titles)) is contradicts
+    expected = (None, "named_absent") if contradicts else ("a", "named")
+    assert _whole_read_decision(request_text, _order("6A2B"), titles) == expected
+
+
 @pytest.mark.parametrize(("request_text", "titles"), [
     # A bare number is a count or a page as often as a name: "3" and "Report 7" contradict nothing.
     ("Summarize the SOC 3 report", {"a": "SOC 7 Report", "b": "Travel Policy"}),
@@ -103,6 +118,46 @@ def test_the_quarter_exception_still_applies_after_the_veto() -> None:
 
 def test_named_absent_is_a_reason() -> None:
     assert "named_absent" in WHOLE_READ_REASONS
+
+
+def test_the_file_name_typed_exactly_is_read_by_its_exact_name() -> None:
+    titles = {"a": Q4_24, "b": Q3_23, "c": Q3_24}
+    assert _whole_read_decision(FILE, _order("5A2B1C"), titles) == ("c", "exact_name")
+
+
+@pytest.mark.parametrize(("request_text", "titles", "order", "expected"), [
+    # A quoted title wins over a longer title holding the same words and most passages.
+    ('Summarize "HR Policy"', {"a": "HR Policy Guide", "b": "HR Policy"}, "6A2B", "b"),
+    # A file name with spaces in it, given whole.
+    ("Summarize Board Pack Notes.pdf", {"a": "Harbourline Services Overview", "b": "Board Pack Notes.pdf"}, "6A2B", "b"),
+    # The stored extension left out.
+    ("Summarize Q3-2024-Board-Pack please", {"a": Q4_24, "c": Q3_24}, "6A2C", "c"),
+])
+def test_a_quoted_or_file_name_shaped_title_given_exactly_is_read(
+    request_text: str, titles: dict[str, str], order: str, expected: str,
+) -> None:
+    assert _whole_read_decision(request_text, _order(order), titles) == (expected, "exact_name")
+
+
+def test_an_upload_stored_without_its_extension_is_named_exactly_only_by_its_own_type() -> None:
+    titles, order = {"a": "Harbourline Services Overview", "c": "Q3-2024-Board-Pack"}, _order("6A2C")
+    assert _whole_read_decision(FILE, order, titles, {"c": "application/pdf"}) == ("c", "exact_name")
+    assert _whole_read_decision("Summarize Q3-2024-Board-Pack.docx", order, titles, {"c": "application/pdf"})[1] != (
+        "exact_name"
+    )
+
+
+@pytest.mark.parametrize("request_text", [
+    'Compare "HR Policy" with "Travel Policy"', "Summarize Board Pack Notes.pdf and the Harbourline overview",
+])
+def test_an_exact_name_reads_nothing_when_the_request_asks_for_two_documents(request_text: str) -> None:
+    titles = {"a": "Harbourline Services Overview", "b": "Board Pack Notes.pdf", "c": "HR Policy", "d": "Travel Policy"}
+    assert _whole_read_target(request_text, _order("4A2B2C2D"), titles) is None
+
+
+def test_titles_given_exactly_alike_are_judged_as_alike() -> None:
+    titles = {"a": "HR Policy", "b": "HR Policy", "c": "Travel Policy"}
+    assert _whole_read_decision('Summarize "HR Policy"', _order("6A2B1C"), titles)[1] != "exact_name"
 
 
 # The differential grid: title sets with and without identifiers, requests stating them in file, spoken and plain
@@ -138,7 +193,7 @@ def _grid() -> list[tuple[str, list[str], dict[str, str]]]:
 
 
 def changed_decisions() -> list[tuple[str, dict[str, str], str, tuple[str | None, str], tuple[str | None, str]]]:
-    """Every grid case whose decision the veto changed: (request, titles, order, before, after)."""
+    """Every grid case whose decision the veto or an exact name changed: (request, titles, order, before, after)."""
     from app.agents.chat_modes.setup import _ranked_decision
 
     out = []
@@ -151,11 +206,14 @@ def changed_decisions() -> list[tuple[str, dict[str, str], str, tuple[str | None
 
 
 def test_the_veto_only_turns_a_contradicted_read_into_none_or_the_record_the_request_states() -> None:
-    from app.agents.chat_modes.setup import _contradicted
+    from app.agents.chat_modes.setup import _contradicted, _exact_records
 
     changes = changed_decisions()
     assert changes, "the grid exercises the veto"
     for request, titles, _, before, after in changes:
+        if after[1] == "exact_name":
+            assert _exact_records(request, titles, {}) == {after[0]}
+            continue
         dropped = _contradicted(request, titles)
         assert dropped, f"a decision changed with no title contradicting the request: {request!r} {titles}"
         assert after[0] not in dropped, "a contradicting title is never read"
@@ -164,11 +222,15 @@ def test_the_veto_only_turns_a_contradicted_read_into_none_or_the_record_the_req
         assert after[1] in WHOLE_READ_REASONS
 
 
-def test_nothing_changes_where_no_title_contradicts_the_request() -> None:
-    from app.agents.chat_modes.setup import _contradicted, _ranked_decision
+def test_nothing_changes_where_no_title_contradicts_the_request_or_is_given_exactly() -> None:
+    from app.agents.chat_modes.setup import (
+        _contradicted,
+        _exact_records,
+        _ranked_decision,
+    )
 
     for request, records, titles in _grid():
-        if not _contradicted(request, titles):
+        if not _contradicted(request, titles) and not _exact_records(request, titles, {}):
             assert _whole_read_decision(request, records, titles) == _ranked_decision(request, records, titles)
 
 

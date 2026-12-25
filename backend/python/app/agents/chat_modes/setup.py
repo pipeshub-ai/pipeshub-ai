@@ -80,6 +80,7 @@ from app.modules.demo_data.chat import (
     note_org_real_data,
 )
 from app.modules.retrieval.provenance import note_retrieved_by
+from app.modules.retrieval.title_hits import is_named
 from app.modules.retrieval.turn_filters import TURN_TIME_RANGE_KEY
 from app.services.featureflag.platform_settings import response_language
 from app.utils.chat_helpers import CitationRefMapper, ImageBudget
@@ -807,6 +808,7 @@ _QUARTER_WORD_RE: Final = re.compile(r"q[1-4]")
 WHOLE_READ_REASONS: Final = frozenset({
     "no_passages", "compares", "named_tie_off_ranking", "named_lead_too_small", "contained_title_joined",
     "named_joined", "named", "named_off_ranking", "unnamed_split", "unnamed_share", "named_absent",
+    "exact_name",
 })
 # Every way of writing a quarter is one word, "q1" to "q4": "Q3", "third quarter" and "3rd quarter" name the same
 # quarter, and no other quarter. An ordinal is a quarter only before "quarter" ("the 3rd report" is not one). A title
@@ -973,6 +975,28 @@ def _naming_strength(words: set[str]) -> int:
     return sum(3 if _QUARTER_WORD_RE.fullmatch(word) else 2 for word in words)
 
 
+# A word typed as a file name: an extension, or a "-", "_" or "." inside it ("Q3-2024-Board-Pack.pdf", "v2.1").
+_FILE_SHAPED_RE: Final = re.compile(r"\w[-_.]\w")
+_SPAN_EDGES: Final = ".,;:!?()[]\"'\u2018\u2019\u201c\u201d"
+# Reasons that say the request asks for more than one document: an exact name of one of them reads none.
+_TWO_DOCUMENTS: Final = frozenset({"compares", "named_joined", "contained_title_joined"})
+
+
+def _exact_records(request: str, titles: Mapping[str, str], mimes: Mapping[str, str]) -> set[str]:
+    """The records whose title the request gives exactly (`title_hits.is_named`): as a quoted term, or as a run of
+    words that ends in one typed as a file name ("the Board Pack 2024.pdf" gives "Board Pack 2024.pdf"), no longer
+    than the longest title."""
+    if not titles:
+        return set()
+    spans = {next(group for group in m.groups() if group) for m in _QUOTED.finditer(request)}
+    words = request.split()
+    longest = max(len(title.split()) for title in titles.values())
+    for end, word in enumerate(words, 1):
+        if _FILE_SHAPED_RE.search(word):
+            spans.update(" ".join(words[start:end]).strip(_SPAN_EDGES) for start in range(max(0, end - longest), end))
+    return {record for record, title in titles.items() if any(is_named(title, mimes.get(record), s) for s in spans)}
+
+
 def _whole_read_target(request: str, records: list[str], titles: Mapping[str, str] | None = None) -> str | None:
     """The record `_whole_read_decision` reads whole, or None."""
     return _whole_read_decision(request, records, titles)[0]
@@ -989,7 +1013,8 @@ _CODE_RE: Final = regex.compile(r"(\p{L}+)\d+")
 def _identifiers(text: str) -> dict[str, set[str]]:
     """The identifiers ``text`` states, by class (a code's class is its series)."""
     found: dict[str, set[str]] = {}
-    for word in _word_list(text):
+    for raw in _word_list(text):
+        word = raw
         if _QUARTER_WORD_RE.fullmatch(word):
             kind = "quarter"
         elif _YEAR_RE.fullmatch(word):
@@ -998,6 +1023,8 @@ def _identifiers(text: str) -> dict[str, set[str]]:
             kind = "version"
         elif code := _CODE_RE.fullmatch(word):
             kind = "code:" + code.group(1)
+            if kind == "code:fy" and _YEAR_RE.fullmatch(raw[2:]):
+                word = "fy" + raw[-2:]  # "FY2026" and "FY26" are one fiscal year
         else:
             continue
         found.setdefault(kind, set()).add(word)
@@ -1020,6 +1047,20 @@ def _contradicted(request: str, titles: Mapping[str, str]) -> dict[str, set[str]
 
 
 def _whole_read_decision(
+    request: str, records: list[str], titles: Mapping[str, str] | None = None, mimes: Mapping[str, str] | None = None,
+) -> tuple[str | None, str]:
+    """The one record whose title the request gives exactly (`_exact_records`, ``exact_name``), unless the request
+    asks for more than one document; otherwise `_vetoed_decision`. Several titles given exactly are alike, and
+    `_vetoed_decision` judges them as such."""
+    target, reason = _vetoed_decision(request, records, titles)
+    exact = _exact_records(request, dict(titles or {}), mimes or {}) if records else set()
+    # The veto can hide a join (an absent second document): the request is judged against every title too.
+    if len(exact) == 1 and not {reason, _ranked_decision(request, records, titles)[1]} & _TWO_DOCUMENTS:
+        return exact.pop(), "exact_name"
+    return target, reason
+
+
+def _vetoed_decision(
     request: str, records: list[str], titles: Mapping[str, str] | None = None,
 ) -> tuple[str | None, str]:
     """`_ranked_decision` with the titles that contradict an identifier the request states (`_contradicted`) out of
@@ -1135,6 +1176,17 @@ def _share_target(records: list[str]) -> tuple[str | None, str]:
     if held < _TARGET_SHARE * len(records) or (counts and 2 * counts[0] > held):
         return None, "unnamed_split"
     return top, "unnamed_share"
+
+
+def _unit_mimes(units: list[dict[str, Any]], records: Mapping[str, Any]) -> dict[str, str]:
+    """Each retrieved record's mime type, by record id: an upload's name is stored without its extension."""
+    mimes: dict[str, str] = {}
+    for unit in units:
+        record_id = (unit.get("metadata") or {}).get("recordId")
+        mime = (records.get(unit.get("virtual_record_id") or "") or {}).get("mime_type")
+        if record_id and mime:
+            mimes.setdefault(str(record_id), str(mime))
+    return mimes
 
 
 def _unit_records(units: list[dict[str, Any]]) -> list[str]:
@@ -1467,7 +1519,7 @@ def _apply_private_prefetch(
         if fixed_tools and context.needs_whole_document:
             # Judged on the whole retrieval, before the evidence gives way to the read.
             unit_records = _unit_records(units)
-            target, reason = _whole_read_decision(goal.request_text(), unit_records, titles)
+            target, reason = _whole_read_decision(goal.request_text(), unit_records, titles, _unit_mimes(units, records))
             decided = target
         ordered, lead = units, 1
         if target:
