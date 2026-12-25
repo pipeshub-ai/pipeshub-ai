@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import botocore.exceptions
 import httpx
 import openai
 import pytest
@@ -368,6 +369,8 @@ async def test_a_query_embedding_that_takes_too_long_answers_503_try_again(
     VoyageAPIError("x", status_code=504),
     requests.exceptions.ConnectTimeout("connect timed out"),
     requests.exceptions.ReadTimeout("read timed out"),
+    botocore.exceptions.ConnectTimeoutError(endpoint_url="http://embeddings.test"),
+    botocore.exceptions.ReadTimeoutError(endpoint_url="http://embeddings.test"),
 ])
 def test_a_timeout_of_the_providers_own_client_counts_too(error: Exception) -> None:
     with pytest.raises(retrieval.QueryEmbeddingTimedOutError), retrieval._naming_provider_failures():

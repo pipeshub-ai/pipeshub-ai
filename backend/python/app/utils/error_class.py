@@ -242,6 +242,7 @@ def _classify_link(link: BaseException) -> str | None:
     if isinstance(link, (TimeoutError, *_types("httpx", "TimeoutException"), *_types("aiohttp", "ServerTimeoutError"),
                          *_types("openai", "APITimeoutError"), *_types("redis.exceptions", "TimeoutError"),
                          *_types("requests.exceptions", "Timeout"),
+                         *_types("botocore.exceptions", "ConnectTimeoutError", "ReadTimeoutError"),
                          *_types("aiokafka.errors", "KafkaTimeoutError", "RequestTimedOutError"))):
         return "timeout"
     if isinstance(link, (*OUR_BUGS, *_types("pydantic", "ValidationError"))):
