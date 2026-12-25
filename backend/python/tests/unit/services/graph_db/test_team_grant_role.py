@@ -25,6 +25,7 @@ from app.services.graph_db.common.team_grant_role import (
     team_level,
 )
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+from app.services.graph_db.postgres import kb as postgres_kb
 
 CYPHER_RULE = cypher_team_grant_role("team_grant", "team_member", "kb")
 AQL_RULE = aql_team_grant_role("team_grant", "team_member", "kb")
@@ -66,6 +67,7 @@ class TestTheRule:
         assert '((team_grant != null AND kb.isHidden != null AND kb.isHidden != false) ? "READER" : team_member.role)' in AQL_RULE
         assert sql_is_project_files("k.doc") == (
             "(coalesce(k.doc->'isHidden', 'false'::jsonb) NOT IN ('false'::jsonb, 'null'::jsonb))")
+        assert sql_is_project_files("k.doc") in postgres_kb._LIST_PERMISSIONS       # written out there, as every statement is
 
     @pytest.mark.parametrize(("stored", "level"), [
         (None, None), ("", None), ("READER", "READER"), ("WRITER", "WRITER"), ("OWNER", "WRITER"), ("COMMENTER", "READER"),
