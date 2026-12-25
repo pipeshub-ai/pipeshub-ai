@@ -16,9 +16,17 @@ _SYNC = "sync points hold a connector's cursor"
 _OWED = "the owed-enrichment markers and due times of a duplicate copy: kg holds no field of them"
 _STATUS = "indexing and extraction status fields: kg.record_state, written by the indexing role"
 _ENTITY = "entity and taxonomy collections and their enrichment edges"
+_LINK_KEYS = "link keys, link states, their edges and a record's link digests and join-pending flag: kg holds none of them"
 _NAMED = "entityRelations edges (a record and the people and organizations it names): not part of the access data"
 
 WRITERS: dict[str, tuple[str, str]] = {
+    # link keys, link states and their edges (linkKeys, linkStates, linkRefs), a record's link digests, and the address-matched
+    # links derived from them: kg holds no field of the first three nor of the digests
+    "replace_record_refs": (NO_PROJECTION, _LINK_KEYS),
+    "attach_link_keys": (NO_PROJECTION, _LINK_KEYS),
+    "set_link_eligibility": (NO_PROJECTION, _LINK_KEYS),
+    "finish_key_probe": (NO_PROJECTION, _LINK_KEYS),
+    "materialise_links": (PROJECTED, ""),
     "backfill_block_name_folded": (NO_PROJECTION, _CODE),
     # code files are not access data; a record group's repoKey is not a projected field (kg.proj_doc), so its capture logs no change
     "backfill_code_path_scope": (PROJECTED, ""),
@@ -95,6 +103,7 @@ WRITERS: dict[str, tuple[str, str]] = {
     "record_purge_failure": (NO_PROJECTION, "purge attempt counters of a trashed record"),
     "update_nodes_if": (PROJECTED, ""),
     "compare_and_set_nodes": (PROJECTED, ""),
+    "write_resolved_values": (NO_PROJECTION, "the rv column of a record's row, outside doc: kg projects doc alone"),
     "delete_org_data_page": (PROJECTED, ""),
     "delete_nodes_if": (PROJECTED, ""),
     "retag_push_record": (NO_PROJECTION, "the external revision tag of a pushed record: not an access field"),
