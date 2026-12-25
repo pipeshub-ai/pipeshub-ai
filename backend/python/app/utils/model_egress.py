@@ -259,17 +259,28 @@ def _is_this_server(host: str, infos: list[tuple[Any, ...]] | None) -> bool:
     return any((getattr(ip, "ipv4_mapped", None) or ip).is_loopback for ip in addresses)
 
 
+# Lookups still waiting for an answer, so that requests for one hanging name share a thread.
+_pending_lookups: dict[str, tuple[threading.Thread, list[list[tuple[Any, ...]]]]] = {}
+_pending_lookups_lock = threading.Lock()
+
+
 def _lookup_within(host: str, seconds: float | None) -> list[tuple[Any, ...]] | None:
     """This server's lookup of *host*; None when it has no answer within *seconds* (None: no limit)."""
-    found: list[list[tuple[Any, ...]]] = []
-
     def resolve() -> None:
-        with contextlib.suppress(OSError, UnicodeError):
-            found.append(socket.getaddrinfo(host, None, type=socket.SOCK_STREAM))
+        try:
+            with contextlib.suppress(OSError, UnicodeError):
+                found.append(socket.getaddrinfo(host, None, type=socket.SOCK_STREAM))
+        finally:
+            with _pending_lookups_lock:
+                _pending_lookups.pop(host, None)
 
-    # getaddrinfo cannot be interrupted: a daemon thread is left behind rather than waited for.
-    worker = threading.Thread(target=resolve, daemon=True)
-    worker.start()
+    with _pending_lookups_lock:
+        if host in _pending_lookups:
+            worker, found = _pending_lookups[host]
+        else:
+            # getaddrinfo cannot be interrupted: a daemon thread is left behind rather than waited for.
+            worker, found = _pending_lookups[host] = threading.Thread(target=resolve, daemon=True), []
+            worker.start()
     worker.join(seconds)
     return found[0] if found else None
 

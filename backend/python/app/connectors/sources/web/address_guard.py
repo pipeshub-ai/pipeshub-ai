@@ -31,6 +31,7 @@ from aiohttp.helpers import strip_auth_from_url
 from aiohttp.resolver import DefaultResolver
 from yarl import URL
 
+from app.agents.mcp.url_guard import PROXY_ALLOWED_HOSTS_ENV, proxy_sends_name
 from app.sources.client.http.address_guard import (
     AddressNotAllowedError,
     check_url_allowed,
@@ -266,6 +267,22 @@ async def _guard_request(
     return await handler(request)
 
 
+def _check_listed_hop(url: str, host: str) -> None:
+    """A WEB_CONNECTOR_ALLOWED_HOSTS host about to go to the proxy. Unlike ``check_proxied_target``,
+    a host that doesn't resolve here is refused unless the proxy may resolve it: unresolved, it could
+    be a cloud metadata address."""
+    try:
+        _resolve_allowed_host(url)
+    except socket.gaierror as e:
+        if not proxy_sends_name(host):
+            raise UnsafeAddressError(
+                f"{host!r} can't be looked up on this server. To let the proxy look it up, add it to "
+                f"{PROXY_ALLOWED_HOSTS_ENV}."
+            ) from e
+    except ValueError as e:
+        raise UnsafeAddressError(f"{url!r} has an invalid port or address") from e
+
+
 async def _check_proxied_hop(
     request: aiohttp.ClientRequest, handler: aiohttp.ClientHandlerType, *, public_only: bool,
     operator_hosts: bool, guard: aiohttp.ClientMiddlewareType,
@@ -280,7 +297,7 @@ async def _check_proxied_hop(
     if request.proxy is not None or host in env_proxy_hosts():
         try:
             if operator_hosts and is_allowed_host(host):
-                await asyncio.to_thread(check_proxied_target, str(request.url))
+                await asyncio.to_thread(_check_listed_hop, str(request.url), host)
             else:
                 await asyncio.to_thread(
                     check_url_allowed, str(request.url), allow_private=False if public_only else None,

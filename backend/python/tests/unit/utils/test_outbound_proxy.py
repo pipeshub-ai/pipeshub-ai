@@ -20,6 +20,7 @@ import threading
 import time
 import traceback
 from pathlib import Path
+from types import SimpleNamespace
 
 import boto3
 import certifi
@@ -31,9 +32,12 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
+from yarl import URL
 
 from app.connectors.sources.web import address_guard
 from app.services.model_identity.transport.private_client import private_copy
+from app.sources.client.azure.guarded_transport import guarded_transport
+from app.sources.client.minio.minio import _GuardedAIOHTTPSession
 from app.utils import streaming
 from app.utils.model_egress import (
     EndpointRefused,
@@ -403,6 +407,67 @@ def test_listing_a_metadata_address_does_not_open_it_behind_the_proxy(proxy: _Pr
     answer = _guarded(proxy, [(target, BLOCKED)], WEB_CONNECTOR_ALLOWED_HOSTS=target.split("/")[2])[0]
     assert answer.startswith("error")
     assert proxy.seen == []
+
+
+async def _hop(client: str, url: str) -> str:
+    """*url* through the request checks a connector's client runs on a proxied hop."""
+    async def handler(request: object) -> str:
+        return "sent"
+
+    session = None
+    if client == "web":
+        kwargs = address_guard.guarded_session_kwargs(operator_proxy=True, allow_private=False)
+        session, (check,) = kwargs["connector"], kwargs["middlewares"]
+    elif client == "azure":
+        transport = guarded_transport(public_only=False)
+        session, (check,) = transport.session, transport.session._middlewares
+    else:
+        check = _GuardedAIOHTTPSession(allow_private=False, operator_hosts=client == "minio")._middleware
+    try:
+        return await check(SimpleNamespace(url=URL(url), proxy=URL("http://proxy:3128")), handler)
+    except address_guard.UnsafeAddressError as e:
+        return f"error: {e}"
+    finally:
+        if session is not None:
+            await session.close()
+
+
+@pytest.fixture
+def listed_hosts(monkeypatch: pytest.MonkeyPatch):  # noqa: ANN201
+    """Two hosts in WEB_CONNECTOR_ALLOWED_HOSTS behind a proxy: one resolves here to a private address."""
+    def lookup(host, port, *args, **kwargs):  # noqa: ANN202
+        if host == "wiki.external.test":
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.5", port or 0))]
+        raise socket.gaierror(socket.EAI_NONAME, "unknown")
+
+    monkeypatch.setattr(socket, "getaddrinfo", lookup)
+    monkeypatch.setenv("PIPESHUB_HTTP_PROXY", "http://proxy:3128")
+    monkeypatch.setenv("HTTP_PROXY", "http://proxy:3128")
+    monkeypatch.setenv("PIPESHUB_BLOCK_PRIVATE_ADDRESSES", "true")
+    monkeypatch.delenv("PIPESHUB_PROXY_ALLOWED_HOSTS", raising=False)
+    monkeypatch.setenv("WEB_CONNECTOR_ALLOWED_HOSTS", "wiki.external.test,nodns.external.test")
+    address_guard._allowed_hosts.cache_clear()
+    yield
+    address_guard._allowed_hosts.cache_clear()
+
+
+@pytest.mark.parametrize("client", ["web", "azure", "minio"])
+async def test_a_team_client_keeps_the_listed_hosts_behind_the_proxy(listed_hosts: None, client: str) -> None:
+    assert await _hop(client, "http://wiki.external.test/") == "sent"
+
+
+async def test_a_personal_client_ignores_the_listed_hosts(listed_hosts: None) -> None:
+    assert (await _hop("minio-personal", "http://wiki.external.test/")).startswith("error")
+
+
+@pytest.mark.parametrize("client", ["web", "azure", "minio"])
+async def test_a_listed_host_that_does_not_resolve_here_must_also_be_proxy_resolved(
+    listed_hosts: None, monkeypatch: pytest.MonkeyPatch, client: str,
+) -> None:
+    url = "http://nodns.external.test/"
+    assert "PIPESHUB_PROXY_ALLOWED_HOSTS" in await _hop(client, url)
+    monkeypatch.setenv("PIPESHUB_PROXY_ALLOWED_HOSTS", "nodns.external.test")
+    assert await _hop(client, url) == "sent"
 
 
 @pytest.mark.parametrize("listed", [False, True])
@@ -943,6 +1008,16 @@ async def test_a_hanging_lookup_counts_as_no_answer_after_the_connect_timeout(
     assert hanging_dns.seen == ([f"GET {url} HTTP/1.1"] if listed else [])
 
 
+def test_requests_waiting_on_one_hanging_name_share_one_lookup(hanging_dns: _Proxy) -> None:
+    client = httpx.Client(timeout=0.2)
+    guard_httpx_client(client, "http://shared.slow.test/v1")
+    before = threading.active_count()
+    for _ in range(5):
+        with pytest.raises(httpx.ConnectError):
+            client.get("http://shared.slow.test/v1")
+    assert threading.active_count() == before + 1
+
+
 def test_bedrock_does_not_wait_for_a_hanging_lookup(hanging_dns: _Proxy) -> None:
     url = "http://model.slow.test"
     client = boto3.client(
@@ -1065,6 +1140,13 @@ def test_requests_keeps_what_curls_variable_made_it_trust(tmp_path: Path) -> Non
     for name in ("REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"):
         merged = Path(out[name]).read_text()
         assert ca.read_text().strip() in merged and curls.read_text().strip() in merged, name
+
+
+def test_an_unreadable_curl_bundle_is_reported_under_its_own_name_only(tmp_path: Path, caplog) -> None:
+    ca, _, _ = _certificates(tmp_path)
+    out = settings({"PIPESHUB_CA_CERT_FILE": str(ca), "CURL_CA_BUNDLE": str(tmp_path)})
+    assert out["REQUESTS_CA_BUNDLE"] == out["CURL_CA_BUNDLE"] == out["SSL_CERT_FILE"]
+    assert "CURL_CA_BUNDLE" in caplog.text and "REQUESTS_CA_BUNDLE" not in caplog.text
 
 
 def test_an_unreadable_library_bundle_does_not_stop_the_start(tmp_path: Path, caplog) -> None:
