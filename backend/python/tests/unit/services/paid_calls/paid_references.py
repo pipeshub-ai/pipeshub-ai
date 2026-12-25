@@ -14,9 +14,12 @@ that only shrinks. A new reference anywhere in the closure fails until it moves 
 from __future__ import annotations
 
 import ast
-from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 BACKEND = Path(__file__).resolve().parents[4]
 APP = BACKEND / "app"
