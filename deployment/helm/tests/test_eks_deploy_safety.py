@@ -1098,7 +1098,7 @@ class Bucket(EksCase):
         self.assertGreaterEqual(len(promises), 4, promises)
         for sentence in promises:
             with self.subTest(sentence=sentence):
-                self.assertRegex(sentence, "30 days after the first `?--purge")
+                self.assertRegex(sentence, "for 30 days from when its deletion is first scheduled, and another `?--purge`? does not extend that")
         self.assertNotIn("deletes the key for good", guide)
         self.assertIn("secretsmanager:RestoreSecret", guide)
 

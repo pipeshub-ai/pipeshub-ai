@@ -99,8 +99,9 @@ Options:
   --purge                  With --destroy, also delete this cluster's database disks,
                            snapshots, backup vault, saved secret-key, and the
                            default bucket pipeshub-<cluster>-<account>-<region>.
-                           The saved key can be restored for 30 days after the
-                           first --purge; a repeat does not extend that.
+                           The saved key can be restored for 30 days from when its
+                           deletion is first scheduled, and another --purge does
+                           not extend that.
                            A different --bucket is refused. Implies --destroy.
                            The KMS key is kept. Not allowed with --existing-cluster
   -y, --yes                Do not ask for confirmation
