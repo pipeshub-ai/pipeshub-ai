@@ -41,8 +41,8 @@ durable engine runs cover coding-agent work.
 org's Labs flag `ENABLE_AGENT_HARNESS` ("Agent harness") on, the operator's env kill switch `AGENT_HARNESS_KILL_SWITCH` off, and the
 chat's model family allowed. The Labs flag is off until an org admin turns it on. All the others hold at defaults on
 Compose, and on Helm with `values-cloud.yaml`,
-`values-eks.yaml`, `values-aks.yaml`, `values-gke.yaml`, `values-k3s.yaml` or `values-local.yaml`. They do not hold on
-Helm's own `values.yaml`, nor with `values-openshift.yaml`, which keeps its MongoDB: two data members and an arbiter,
+`values-eks.yaml`, `values-aks.yaml`, `values-gke.yaml`, `values-k3s.yaml`, `values-openshift.yaml` or
+`values-local.yaml`. They do not hold on Helm's own `values.yaml`: its MongoDB is two data members and an arbiter,
 so the journal probe answers `arbiter` and durable chat stays off there (chat runs on today's loop). A request whose chat mode the durable loop does not run (`planExecute`, Universal Agent Mode, project chats)
 stays on legacy.
 
@@ -62,7 +62,7 @@ the Labs flag gets it. When the journal keeps it off, `GET /api/v1/health` says 
 | Helm, `values-aks.yaml` | `majority` | on |
 | Helm, `values-gke.yaml` | `majority` | on |
 | Helm, `values-k3s.yaml` | `majority` | on |
-| Helm, `values-openshift.yaml` | `arbiter` | off |
+| Helm, `values-openshift.yaml` | `majority` | on |
 
 Helm's own `values.yaml` keeps its arbiter for now (STATUS: deferred Helm items); install with one of the other
 presets, or set `mongodb.replicaCount=3` and `mongodb.arbiter.enabled=false`, for durable chat.
@@ -719,6 +719,7 @@ so C-16 can tell "not a flag" from "forgotten".
 | `DOCKER_PROXY_PORT` | env | address from main (#3782): the Docker policy proxy's listen port (docker mode only) |
 | `DOCKER_PROXY_UPSTREAM` | env | address from main (#3782): the Docker daemon the policy proxy forwards to (docker mode only) |
 | `DOCKER_PROXY_LOG_LEVEL` | env | tuning from main (#3782): the Docker policy proxy's log level |
+| `DOCKER_PROXY_LOG_DRIVER` | env | tuning: the log driver the Docker policy proxy gives a sandbox that names none (default local; the Podman overlay sets json-file); refused at start unless it is on the proxy's allow list |
 | `DOCKER_PROXY_TOKEN` | env | credential (SEC-A-04): the app's legacy executor's credential at the Docker policy proxy; unset on the compatibility profile (R51-COMPAT, ADR-OPS-07), the executor calls without one, as main did |
 | `AGENT_HARNESS_INTERNAL_PORT` | env | address (H6): the port on which Node alone serves /api/v1/agent-harness/internal/* (default 3002); never published; AGENT_HARNESS_STATE_URL points at it |
 | `AGENT_HARNESS_INTERNAL_HOST` | env | address (H6): the host Node's internal listener binds (default 0.0.0.0, for Compose's sandbox plane; Helm binds 127.0.0.1) |

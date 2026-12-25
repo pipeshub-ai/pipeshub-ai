@@ -275,6 +275,12 @@ export async function startCrossTenantRig(tenants: readonly Tenant[]): Promise<C
     auditNames: { members: new HarnessMemberProfiles(), chats: new HarnessChatTitles() },
     approvalSettings: { document: approvals },
     memory: { policies: createMemoryPolicyStore(store, platformCipher) },
+    // Binds the memory index authority, so its worker-only routes are mounted and swept; the rig starts no consumer.
+    memoryParts: {
+      consumer: () => {
+        throw new Error('the cross-tenant rig starts no part consumer');
+      },
+    },
     modelAccounts: new ModelAccountVault(kv, platformCipher),
     modelAccess: { models: new InMemoryConfiguredModels() },
     codingEnginePreferences: new MongoCodingEnginePreferences(),

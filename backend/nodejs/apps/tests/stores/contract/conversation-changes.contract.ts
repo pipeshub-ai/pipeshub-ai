@@ -752,6 +752,23 @@ export function describeConversationChangeContract(fx: ConversationChangeFixture
         }
       });
 
+      it('an owner hand-over that lands while the read is under way pairs the new owner with the author it recorded', async () => {
+        const w = await chat();
+        const heir = fx.newId();
+        const read = await fx.betweenReads(
+          () => repo.currentPartVersions(w.org, [w.question, w.answer]),
+          async () => {
+            expect(await repo.transferOwners(w.org, [w.s._id], w.user, heir)).to.deep.equal([w.s._id]);
+          },
+        );
+        expect(read).to.have.length(2);
+        for (const v of read) {
+          // A row naming no author is registered under the owner beside it unless it carries the recorded one.
+          expect(v.session.ownerId, v.messageType).to.equal(heir);
+          expect((v.metadata as Record<string, unknown> | undefined)?.partAuthorId, v.messageType).to.equal(w.user);
+        }
+      });
+
       it("answers the org's messages only, and leaves out unknown and malformed ids", async () => {
         const a = await chat(), b = await chat();
         const got = await repo.currentPartVersions(a.org, [a.question, a.answer, b.answer, fx.newId(), 'not-an-id', a.answer]);

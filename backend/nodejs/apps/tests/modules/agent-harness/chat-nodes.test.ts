@@ -128,6 +128,25 @@ describe('memory chat nodes (CHAT-3, CHAT-4)', () => {
     expect(calls.map((c) => (c.remove > 0 ? 'r' : 'p')).join('')).to.equal('rrrrrppp');
   });
 
+  it('a pass told to stop writes nothing more and reports nothing; one stopped before it starts reads nothing', async () => {
+    const chats: Record<string, FakeChat> = {};
+    for (let i = 0; i < 1250; i += 1) chats[`s${String(i).padStart(5, '0')}`] = { owner: 'u1' };
+    const { store } = world(chats);
+    const nodes = new InMemoryChatNodes();
+    let writes = 0;
+    const sync = nodes.sync.bind(nodes);
+    nodes.sync = (org, put, remove) => { writes += 1; return sync(org, put, remove); };
+    const reconciler = new ChatNodeReconciler({ conversations: store, allowance: allowing(), nodes });
+    // Three batches of writes are due; the stop comes after the first.
+    expect(await reconciler.reconcileOrg(ORG, () => writes >= 1)).to.equal(null);
+    expect(writes).to.equal(1);
+    let reads = 0;
+    const listed = store.listSessionIdsAfter.bind(store);
+    store.listSessionIdsAfter = (...args: Parameters<typeof listed>) => { reads += 1; return listed(...args); };
+    expect(await reconciler.reconcileOrg(ORG, () => true)).to.equal(null);
+    expect([reads, writes]).to.deep.equal([0, 1]);
+  });
+
   it('QA-C34-3: a write the graph refuses never holds a removal, and each call stands alone; the pass still fails', async () => {
     const { store } = world({ a: { owner: 'u1' } });
     const nodes = new InMemoryChatNodes();
