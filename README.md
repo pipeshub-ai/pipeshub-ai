@@ -156,7 +156,7 @@ Want the same retrieval inside your own code, or behind a search box for your te
 
 - 📝 **Explainable Answers:** PipesHub delivers grounded answers with precise block citations to the original documents.
 - 🔒 **Permission-Aware Search:** Enforces source-level access controls so users only see what they're authorized to.
-- 🧠 **Bring Your Own Model, Fully Self-Hostable:** Any LLM provider, deployed in your VPC. Your documents and index stay in the stores you run; questions and retrieved text go to the model provider you choose. Usage telemetry is on by default; set `TELEMETRY_COLLECTION_FLAG=false` to turn it off.
+- 🧠 **Bring Your Own Model, Fully Self-Hostable:** Any LLM provider, deployed in your VPC. Your documents and index are kept in the stores you run. The models you choose receive document text while it is indexed, and your questions with the text retrieved for them; run those models locally to keep that text on your own servers. Usage telemetry is on by default; set `TELEMETRY_COLLECTION_FLAG=false` to turn it off.
 
 **Connected to your systems**
 
