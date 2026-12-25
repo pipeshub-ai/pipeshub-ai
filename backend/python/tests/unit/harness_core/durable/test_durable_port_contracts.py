@@ -33,15 +33,6 @@ from harness_core.kernel.durable.transcript import NoNoteResolver, PlainImported
 from harness_core.kernel.fold import RunState
 from harness_core.logs import HarnessLog
 from harness_core.memories.memory import InMemoryMemorySource
-from harness_core.memories.recall import (
-    HEADER_REF,
-    MEMORY_SLOT,
-    MemoryContextHost,
-    MemoryContextShaper,
-    MemoryNoteResolver,
-    MemoryRecallStep,
-    memory_ref,
-)
 from harness_core.memories.packet import (
     PACKET_HEADER,
     PACKET_HEADER_REF,
@@ -55,6 +46,15 @@ from harness_core.memories.packet import (
     RoutedNoteResolver,
     SearchFound,
     render_passage,
+)
+from harness_core.memories.recall import (
+    HEADER_REF,
+    MEMORY_SLOT,
+    MemoryContextHost,
+    MemoryContextShaper,
+    MemoryNoteResolver,
+    MemoryRecallStep,
+    memory_ref,
 )
 from harness_core.memories.render import HEADER, render_entry
 from harness_core.memories.types import RecalledMemory
