@@ -8,6 +8,7 @@ before the folder-name plan test).
 """
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import os
 from typing import TYPE_CHECKING
@@ -137,6 +138,28 @@ async def test_only_active_users_count_as_owners(w: World) -> None:
     assert await w.p.count_kb_owners("kb1", besides=["nobody"]) == 3
     with other_org():
         assert await w.p.count_kb_owners("kb1", besides=["off"]) == 0
+
+
+async def test_a_limit_and_a_change_of_owners_take_turns_so_an_owner_stays(w: World) -> None:
+    await users(w, "a", "b")
+    await kb(w, isHidden=True)
+    for who in ("a", "b"):
+        await grant(w, who, "OWNER")
+    txn = await w.p.begin_transaction(read=[], write=[], explicit=True)
+    try:
+        # "a" gives up the role: the collection is locked, and "b" is counted as the owner who stays.
+        assert await w.p.update_node_fields_if_match("kb1", "apps", {}, {"type": "KB"}, transaction=txn)
+        assert await w.p.count_kb_owners("kb1", txn, besides=["a"]) == 1
+        limit = asyncio.create_task(w.p.limit_project_files_access("kb1", w.org, {"uid-a": "OWNER"}, []))
+        done, _ = await asyncio.wait({limit}, timeout=1)
+        assert not done, "the limit judged the owners while they were being changed"
+        assert (await w.p.update_kb_permission("kb1", "a", ["a"], [], "READER", transaction=txn))["success"]
+        await w.p.commit_transaction(txn)
+    except BaseException:
+        await w.p.rollback_transaction(txn)
+        raise
+    assert await asyncio.wait_for(limit, 30) == {"closed": 0, "lowered": 0, "ownersLeft": 1}
+    assert await w.p.count_kb_owners("kb1") == 1
 
 
 async def test_grants_never_reach_a_record_that_is_not_a_collection_or_another_org(w: World) -> None:

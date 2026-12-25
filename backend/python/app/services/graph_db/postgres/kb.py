@@ -164,14 +164,15 @@ class KbMixin(PgBase):
 
     async def limit_project_files_access(self, kb_id: str, org_id: str, users: Mapping[str, str], team_ids: Collection[str],
                                          transaction: str | None = None) -> dict[str, int] | None:
-        """See the interface. The grants are row-locked before they are judged, so a change made meanwhile is seen."""
+        """See the interface. The collection is row-locked first, as a change of its owners locks it, then its grants, before they are judged: so a
+        change made meanwhile is seen, and one that comes after counts the owners this leaves."""
         org = current_org_id()
         if org_id != org:
             return None
 
         async def go(tx: Tx) -> dict[str, int] | None:
-            if not await tx.fetchval("""/* pipeshub:graph.limit_project_files_collection */ SELECT EXISTS (SELECT 1 FROM graph.nodes k
-                    WHERE k.org_id = $1 AND k.coll = 'apps' AND k.id = $2 AND k.doc->>'type' = $3 AND k.doc->'isHidden' = 'true'::jsonb)""", org, kb_id, _KB):
+            if not await tx.fetchval("""/* pipeshub:graph.limit_project_files_collection */ SELECT 1 FROM graph.nodes k
+                    WHERE k.org_id = $1 AND k.coll = 'apps' AND k.id = $2 AND k.doc->>'type' = $3 AND k.doc->'isHidden' = 'true'::jsonb FOR UPDATE OF k""", org, kb_id, _KB):
                 return None
             rows = await tx.fetch("""/* pipeshub:graph.limit_project_files_held */ SELECT e.from_coll, e.from_id, e.ekey, e.doc->>'role' AS role,
                     (SELECT CASE WHEN n.coll = 'users' THEN n.doc->>'userId' ELSE n.id END FROM graph.nodes n
