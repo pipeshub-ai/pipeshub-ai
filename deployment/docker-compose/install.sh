@@ -1339,6 +1339,24 @@ no_broker_override() { pg_only_override || [[ "${PIPESHUB_COMPOSE_OVERRIDES:-}" 
 # the installer's maintenance of it, even with its old volume still there.
 external_store_override() { [[ "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *"docker-compose.external-$1.yml"* ]]; } # args: store
 
+# Said in the run that moves a store to the operator's server: nothing is copied, and the bundled volume stays. The
+# files the app container was created from tell which run that is; with no container, the list .env had before this one.
+warn_moved_stores() {
+  local files pair store volume
+  files="$(docker ps -a --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
+    --filter "label=com.docker.compose.service=pipeshub-ai" \
+    --format '{{.Label "com.docker.compose.project.config_files"}}' 2>/dev/null | sed -n 1p)" || files=""
+  [[ -n "$files" ]] || files="$_saved_overrides"
+  for pair in mongodb:mongodb_data redis:redis_data qdrant:qdrant_storage neo4j:neo4j_data; do
+    store="${pair%%:*}" volume="${PROJECT_NAME}_${pair#*:}"
+    external_store_override "$store" && [[ "$files" != *"docker-compose.external-${store}.yml"* ]] \
+      && volume_exists "$volume" || continue
+    warn "${store} now comes from your server and its data is not moved: the bundled data stays in the volume ${volume}."
+    [[ "$store" != mongodb ]] \
+      || warn "Accounts are in MongoDB: on an empty server PipesHub starts empty and the first account created is its administrator. Creating it asks for PIPESHUB_SETUP_TOKEN, except on images of release 1.3.0 and earlier, where anyone who reaches the sign-up page can."
+  done
+}
+
 # The opt-in PostgreSQL profiles are not derived from a selector: keep the ones already set (in the shell or in the saved .env), and
 # postgres and postgres-migrate whenever the document-store override is in use, since it depends on services of both. The backup
 # service has the postgres profile, so its override turns it on too: the server would archive with nothing taking backups.
@@ -3699,6 +3717,17 @@ if [[ "$COMPOSE_VERSION" != "unknown" ]]; then
   fi
 fi
 
+# !override and !reset came with 2.24.4; an older Compose merges what they should replace, and the app port the HTTPS
+# file moves to 127.0.0.1 would stay open without TLS. A version that is not a number (a source build) is not refused.
+_compose_number="${COMPOSE_VERSION#v}"; _compose_number="${_compose_number%%[-+]*}"
+if ! $FLAG_STOP && ! $FLAG_UNINSTALL && [[ "$_compose_number" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+    && ! semver_gte "$_compose_number" 2.24.4; then
+  for _file in "${COMPOSE_FILES[@]}"; do
+    [[ "$_file" == -f ]] || ! grep -qE '^[^#]*!(override|reset)' "$_file" 2>/dev/null \
+      || die "${_file##*/} needs Docker Compose 2.24.4 or later (this is ${COMPOSE_VERSION}). Upgrade Docker Compose and run ./install.sh again."
+  done
+fi
+
 # compose.yml must be present
 if [[ ! -f "$COMPOSE_FILE" ]]; then
   die "docker-compose.yml not found at $COMPOSE_FILE. Run this script from the deployment/docker-compose/ directory."
@@ -5939,7 +5968,7 @@ redis_volume_unused() {
 # backups folder, then redis-check-aof cuts it at the first bad entry. What is cut is lost, so --yes never does it.
 # Returns 0 when it repaired the log, so the caller can retry the start.
 repair_redis_aof() {
-  if $REDIS_AOF_HEAL_TRIED; then return 1; fi
+  if $REDIS_AOF_HEAL_TRIED || external_store_override redis; then return 1; fi
   local id started logs image volume report line file size cut backup reply
   id="$(docker ps -aq --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
     --filter "label=com.docker.compose.service=redis" 2>/dev/null | sed -n 1p)" || id=""
@@ -7275,7 +7304,9 @@ remove_withdrawn_containers() { # args: [before-start]
       # --build has not built yet: nothing goes for images that do not exist.
       ! $_USE_BUILD || docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" build \
         || die "Fix the build error above and re-run install.sh. Nothing was removed."
-      RELEASED_NOTE="The ${svc} container was removed before the start, because it held a port this run publishes: HTTPS is off. To get it back, move APP_PORT off 80 and 443 and add docker-compose.https.yml to PIPESHUB_COMPOSE_OVERRIDES."
+      RELEASED_NOTE="The ${svc} container was removed before the start, because it held a port this run publishes."
+      [[ "$svc" != caddy ]] \
+        || RELEASED_NOTE+=" HTTPS is off. To get it back, move APP_PORT off 80 and 443 and add docker-compose.https.yml to PIPESHUB_COMPOSE_OVERRIDES."
       warn "$RELEASED_NOTE"
     fi
     # shellcheck disable=SC2086 # one id per line
@@ -7315,6 +7346,7 @@ prepare_mongo_for_launch() {
 if ! docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" config -q; then
   die "Compose cannot read this configuration (its message is above). This run pulled and started nothing; a stack that is already running is left as it is."
 fi
+warn_moved_stores
 
 if $_USE_BUILD; then
   $FLAG_UPGRADE && info "Rebuilding image from source for tag: ${IMAGE_TAG:-local}..."
