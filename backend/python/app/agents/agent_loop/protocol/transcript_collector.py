@@ -49,14 +49,14 @@ from app.utils.citations import (
 )
 from app.web.own_files import hide_storage_signatures
 
-# Matches [text](url) where text is NOT purely digits (already-numbered
-# citations are left alone) and the target is a citation reference:
+# Matches [text](url) where text is NOT one or two digits (already-numbered
+# citations are left alone; a longer number is a figure, "[527](ref1) tickets") and the target is a citation reference:
 #   - tiny ref:   [source](ref5)  or  [source](https://ref5.xyz)  -> group "ref"
 #   - record URL: [source](https://host/record/{uuid}/preview#blockIndex=N)  -> group "record"
 # The tiny-ref path is the primary one (TINY_URL_THRESHOLD=0 aliases all URLs).
 # One pattern, so a link sees every earlier one already rewritten.
 _NON_NUMBERED_CITATION_LINK_RE = re.compile(
-    r'\[(?!\d+\])([^\]]*)\]\(('
+    r'\[(?!\d{1,2}\])([^\]]*)\]\(('
     r'(?:https?://)?ref(?P<ref>\d+)(?:\.xyz/?)?[^)]*'
     r'|[^)]*\/record\/(?P<record>[a-f0-9-]+)[^)]*'
     r')\)'
@@ -337,7 +337,7 @@ class TranscriptCollector(EventEmitter):
         citation number so the frontend renders badges, not raw links.
 
         Already-numbered links ``[N](url)`` are left untouched (the negative
-        lookahead ``(?!\\d+\\])`` skips them).  The full normalization at the
+        lookahead ``(?!\\d{1,2}\\])`` skips them).  The full normalization at the
         end may reassign numbers for cross-part consistency — that's fine;
         the persisted data always uses the final numbering.
         """
