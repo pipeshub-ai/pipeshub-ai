@@ -251,6 +251,19 @@ class TestSeveralCollections:
         assert result.capped == [True]
 
     @pytest.mark.asyncio
+    async def test_a_merge_the_limit_trims_is_capped_though_no_collection_was_full(self) -> None:
+        # Each collection returns two distinct records under a limit of three: neither is full, the merge keeps three.
+        db = _vector_db(sparse=False, text=True, batches=[])
+        db.query_nearest_points = AsyncMock(side_effect=[
+            [[_point("vr-a", "p99 a1"), _point("vr-a", "p99 a2")]], [[_point("vr-b", "p99 b1"), _point("vr-b", "p99 b2")]],
+        ])
+
+        result = await self._svc(db).search_lexical(["p99"], "u1", "o1", limit=3)
+
+        assert len(result.hits[0]) == 3
+        assert result.capped == [True]
+
+    @pytest.mark.asyncio
     async def test_a_collection_that_failed_is_counted_and_the_rest_kept(self) -> None:
         db = _vector_db(sparse=False, text=True, batches=[])
         db.query_nearest_points = AsyncMock(side_effect=[RuntimeError("shard down"), [[_point("vr-b", "p99")]]])

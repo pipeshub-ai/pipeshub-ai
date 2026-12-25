@@ -59,6 +59,7 @@ from app.connectors.core.base.sync_point.sync_point import (
     SyncPoint,
 )
 from app.connectors.core.constants import CONNECTOR_EMAIL_IDENTITY_INFO, IconPaths
+from app.connectors.core.interfaces.connector.declaration import ConnectorDeclaration
 from app.connectors.core.registry.auth_builder import (
     AuthBuilder,
     AuthType,
@@ -111,6 +112,7 @@ from app.connectors.sources.linear.cycles import (
     cycles_sync_point_key,
     sync_team_cycles,
 )
+from app.connectors.sources.linear.declaration import LINEAR_DECLARATION
 from app.connectors.sources.linear.listing_checkpoint import (
     ListingCheckpoint,
     ListingRun,
@@ -586,6 +588,9 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
 
     def _notification_title(self, event: str) -> str:
         return f"{self.connector_instance_name or 'Linear'} connector {event}"
+
+    def connector_declaration(self) -> ConnectorDeclaration | None:
+        return LINEAR_DECLARATION
 
     async def init(self) -> bool:
         """

@@ -3,6 +3,10 @@ import { randomUUID } from 'crypto';
 import { activeOrgIds } from '../../../libs/repositories/agent-harness/active-orgs';
 import { createLeaderLease } from '../../../libs/repositories/agent-harness/leader-lease';
 import { createPartRegistry } from '../../../libs/repositories/agent-harness/memory-parts';
+import { createMemoryIndexFeed } from '../../../libs/repositories/agent-harness/memory-index-feed';
+import { getOutboxRepository } from '../../../libs/repositories/outbox';
+import { MemoryIndexAuthority } from '../application/memory-index/memory-index-authority';
+import { MemoryIndexMarks } from '../application/memory-index/memory-index-marks';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
 import { getOrgRepository } from '../../../libs/repositories/org';
 import { getUserRepository } from '../../../libs/repositories/user';
@@ -34,10 +38,18 @@ export const erasedAuthorsVia =
     return new Set(people.filter((id) => !live.has(id)));
   };
 
-/** The parts layer's background work: the change consumer and the hourly reconciler. Started with the harness. */
+/** The memory index's marks over the deployment's feed and outbox (MEM-V2 V1.3). */
+export const createMemoryIndexMarks = (): MemoryIndexMarks =>
+  new MemoryIndexMarks(createMemoryIndexFeed(), getOutboxRepository());
+
+/**
+ * The parts layer's background work (the change consumer and the hourly reconciler, started with the harness) and the
+ * memory index's authority, read by the projector through the worker-only routes.
+ */
 export interface MemoryPartServices {
   consumer: PartChangeConsumer;
   reconciler: PartReconciler;
+  index: MemoryIndexAuthority;
 }
 
 export const bindMemoryParts: HarnessBinder = ({
@@ -51,12 +63,17 @@ export const bindMemoryParts: HarnessBinder = ({
   container
     .bind<MemoryPartServices>(AGENT_HARNESS_MEMORY_PARTS)
     .toDynamicValue(() => {
-      const registry = createPartRegistry();
+      const feed = createMemoryIndexFeed();
+      // Every write of the registry marks what it changed in its own unit.
+      const registry = createPartRegistry(
+        new MemoryIndexMarks(feed, getOutboxRepository()),
+      );
       const conversations = getConversationRepository();
+      const erasedAuthors = erasedAuthorsVia(getUserRepository);
       const ingestion = new PartIngestion(
         conversations,
         registry,
-        erasedAuthorsVia(getUserRepository),
+        erasedAuthors,
       );
       const log = logger ?? silentHarnessLogger;
       const chatNodes =
@@ -93,6 +110,12 @@ export const bindMemoryParts: HarnessBinder = ({
           holderId: `${hostname()}:${String(process.pid)}:${randomUUID()}`,
           logger: log,
           ...(chatNodes !== undefined ? { chatNodes } : {}),
+        }),
+        index: new MemoryIndexAuthority({
+          registry,
+          conversations,
+          feed,
+          erasedAuthors,
         }),
       };
     })

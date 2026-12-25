@@ -24,6 +24,8 @@ from pathlib import Path
 import psycopg
 from psycopg import sql
 
+from db import tls
+
 SERVICES = ("node", "connectors", "indexing", "query", "kv")   # kv: key-value table only, for the processes that just read configuration
 PASSWORD_VARS = {"pipeshub_migrate": "PG_MIGRATE_PASSWORD", "pipeshub_jobs": "PG_JOBS_PASSWORD",
                  "pipeshub_backup": "PG_BACKUP_PASSWORD", **{f"pipeshub_{s}_login": f"PG_{s.upper()}_PASSWORD" for s in SERVICES}}
@@ -154,6 +156,7 @@ def main(argv: list[str]) -> int:
     if not url:
         print("bootstrap_roles: PG_ADMIN_URL is not set", file=sys.stderr)
         return 2
+    tls.note_plaintext("PG_ADMIN_URL", url)
     schemas = argv[1].split(",") if len(argv) == 2 and argv[0] == "--vetted" else []
     if argv and not schemas:
         print("usage: python -m db.bootstrap_roles [--vetted schema,schema]   (PG_BOOTSTRAP_EXTENSIONS=vector,pg_trgm installs extensions)", file=sys.stderr)

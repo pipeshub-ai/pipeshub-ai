@@ -25,6 +25,7 @@ from typing import Protocol
 # Re-exported: pack contract 1.0 and its callers import these names from here.
 from app.modules.attributes.definition import (
     ANY_SOURCE,
+    ORG_SCOPE,
     AttributeDefinition,
     AttributeType,
     Visibility,
@@ -64,9 +65,11 @@ def _score(query: list[str], phrase: str, d: AttributeDefinition) -> float:
     words found only in the field id or description. Zero: some query word is nowhere."""
     label_words = _tokens(d.label)
     label = " ".join(label_words)
-    if phrase == label or phrase in (" ".join(_tokens(a)) for a in d.aliases):
+    # Hidden aliases (old labels, source clause names) match like aliases; only what is shown leaves them out.
+    names = (*d.aliases, *d.hidden_aliases)
+    if phrase == label or phrase in (" ".join(_tokens(a)) for a in names):
         return 100.0
-    named = label_words + [w for a in d.aliases for w in _tokens(a)]
+    named = label_words + [w for a in names for w in _tokens(a)]
     other = _tokens(d.field_id) + _tokens(d.description)
     hits = 0.0
     in_label = 0
@@ -101,11 +104,12 @@ class AttributeCatalog:
 
     def visible(self, readable_connectors: Iterable[str]) -> list[AttributeDefinition]:
         """Definitions whose values the asker could see on some record: from a connector they read
-        (or a pack's attribute, whose values sit on records of those connectors), never a restricted or row-only
-        one, which stay hidden from everyone until their grant source exists."""
+        (or a pack's or the org's attribute, whose values sit on records of those connectors: the projector applies
+        both scopes to every connector), never a restricted or row-only one, which stay hidden from everyone until
+        their grant source exists."""
         readable = set(readable_connectors)
         return [d for d in self.definitions.values()
-                if not d.fails_closed and (d.connector_id in readable or d.connector_id == ANY_SOURCE)]
+                if not d.fails_closed and (d.connector_id in readable or d.connector_id in (ANY_SOURCE, ORG_SCOPE))]
 
     def search(self, text: str, readable_connectors: Iterable[str], *, limit: int = MAX_MATCHES) -> list[AttributeMatch]:
         query = _tokens(text)

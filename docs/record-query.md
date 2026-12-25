@@ -99,6 +99,45 @@ the model: the find_records description, `describe`, the "unknown field"
 message, the record index and domain-pack aliases list `FIELDS` only, and
 only the exact name reaches an internal field.
 
+**Adding a field, a record type or a store fragment.** Each has one place
+to be registered; the engine gains no branch for one field, one record type
+or one connector.
+
+- A field is a `RecordField` in `record_fields.FIELDS`. Its `store` and
+  `property` say which node holds it; `row_key` names the key the record
+  query row carries it under when the providers rename the property (the
+  row's `createdAt` is `Record.sourceCreatedAtTimestamp`). The evaluator
+  (`evaluate.field_value`, through `stored_value`) and the agent's row view
+  (`engine.row_view`) read a field only through the registry, and a unit test
+  checks that each provider's row builds the key the registry names. Only a
+  derived field (`deal_outcome`, `resolution_days`) or one whose stored text
+  needs reading (`close_date`, `state_category`) has its own branch in
+  `field_value`.
+- A record type is a `RecordTypeSpec` in `record_types.RECORD_TYPES`: its
+  family (work or content) and the typed node it is stored with. Every set
+  of record types the fields and conditions use (`TICKET_TYPES`,
+  `PROJECT_TYPES`, `WORK_ITEM_TYPES`, `CONTENT_TYPES`, ...) is derived from
+  that table; a hand-written list of record types under `record_query/` or
+  in `record_fields.py` fails a unit test.
+- A store fragment (the text of one rule in Cypher, AQL or SQL) is a method
+  of the `RecordQueryFragments` protocol in
+  `app/services/graph_db/common/record_query_fragments.py`, built by each
+  dialect's builder, and named in its `KINDS` as one of two kinds. A key
+  fragment (`live_record`) takes only the alias and narrows a scan, so a
+  query built from key fragments returns record ids and sort keys, never a
+  record's property. A fact fragment (`admitted_records`) reads record
+  facts and takes `admitted: AdmittedIds`, keyword only, required, never
+  defaulted: the access check's proof for exactly the ids it binds, so no
+  fact is read for a record the check has not admitted; a unit test holds
+  every method to its kind. No fragment restates who may read what. A
+  fragment writes only a plain identifier (an alias, a parameter name) into
+  its statement and binds every id as a parameter. A store difference is a per-dialect constant there, never a store-name
+  branch in shared code. Existing inline fragments move there when a change
+  touches them.
+- No connector name appears in code under `record_query/` (a unit test reads
+  its string literals): a difference between sources is declared by the
+  connector or registered, never branched on by name.
+
 **List fields** (`labels`, `component`, `release`, `iteration`): `in`
 matches when any stored value is wanted, case-insensitively; a ticket
 carrying none is a miss, one stored before the property existed is unknown.
@@ -129,7 +168,10 @@ upper case, and keeps a record with a stored value outside printable ASCII,
 whose canonical form it cannot compute (NFC, Unicode case mapping), so a
 padded or decomposed label is never pruned while the evaluator counts it.
 PostgreSQL does not serve the scan yet (`NotImplementedInPostgres`). A negated
-condition, or one inside `any_of`, pushes nothing. The prune is a
+condition, or one inside `any_of`, pushes nothing; the one exception is
+an `any_of` whose every branch needs an attribute key, pushed as
+`any_attributes` (the claim maps hold one of the keys, or were never read).
+The prune is a
 per-candidate check on the type node of records the indexed conditions
 already selected, so no index on `stateCategory` is added: the scan is
 driven from `Record`, never seeded from `Ticket`.
@@ -161,7 +203,7 @@ person; a node without one is a person on its own
 nodes of those people before pushdown, inside the user's org only (an id of
 another org stays as given and matches nothing); the id `me` is the user
 asking. `group_by` person groups by person, keyed by one of their ids and
-labelled "Name (email)". `search_entities` returns one hit per person with
+labelled by the person label rule below. `search_entities` returns one hit per person with
 `entityIds` listing the nodes it found, and `find_records_by_entity` on a
 person lists every node's records. Outsiders are people the same way
 members are: the entity index rebuild projects `person` nodes (org pass
@@ -170,16 +212,45 @@ person path in both providers (membership, listing, the access-checked walk,
 record query) reads `users` and `person` alike, each node gated to the org.
 Like a member, an outsider is found only through a record the user can open.
 
+**Person labels.** `person_identity.label_for(person, viewer)` is the only
+place a person becomes text: `Person.label`, `group_by` person groups
+(`evaluate.groups`), `find_records_by_person` (`people._label`) and the
+`people` argument's replies (`people_args`) all call it. A member is their
+name, with their email only while the install shows emails (`HIDE_EMAIL` is
+not exactly `true`, read by `app/utils/hide_email.py` as Node reads it). A
+non-member is their name and "not a member", never an email, whatever their
+node holds: a Person node merges identities from several sources and does not
+record which record supplied its email, so no access rule could allow it. An
+email is shown only as a field of an admitted record, under that record's
+field visibility. When two shown people have the same label,
+`labels_for` adds the apps their shown records come from (the admitted rows
+only, named by `context.app_names`); when they are still equal, their id,
+which the person condition takes back as `person.ids`. Never an email, never
+a count of records the user cannot see. With emails hidden a member's email
+is no match key either (`find_users(match_email=False)`, and the `people`
+argument's name rules): `me` still resolves, and an email typed for a
+non-member is still looked up (the reply names them only through readable
+records and prints no address).
+
 **A link to a record the user cannot read is a link to none.** The engine runs the
 access check on every `linked_to` id before pushdown and keeps only the readable
 ones, so the scan is never seeded from one it must not name: the answer is the
 one for an id that exists nowhere, and the records linking to it cannot tell it
 exists.
 
-**Unknown is never "no".** A record whose connector did not supply a field
-neither matches nor fails a condition on it: the engine counts it as
-`unknown` for that field and reports the count. A derived field is unknown
-when any input is.
+**No value is a miss; not written yet is unknown.** A field the sync writes
+(a ticket's due date, priority or status, a deal's amount) that holds no
+value means the record has none: a miss for any value or range, counted in
+`lacking` and named ("N lack due"), and a match for `missing` and under
+`not`. So a ticket with no due date is never a possible match for "past
+due", and a negated condition that admits it says so ("3 with no due"),
+counted in `included_without_value`. A record is unknown for the field only
+while its value cannot be known yet: its type node (ticket, deal, project)
+is not written, a derived field's input node is not written
+(`resolution_days` reads the ticket, `deal_outcome` the deal;
+`DERIVED_INPUT_NODE`), a list field was stored before the property existed,
+or the state category (said apart by raw status). Unknown is counted as
+`unknown`, said on its own line apart from `lacking`, and is never "no".
 
 **Not classified yet is unknown too.** Topics, categories, subcategories,
 departments, languages and an organisation's `MENTIONS` edges are written by
@@ -236,7 +307,8 @@ user asking, an email or a full name goes through the provider's
 people found are probed with a one-record person listing in the condition's
 role. One person with a readable record: the condition takes all their
 nodes and the result says who they are. Several: the reply lists them to
-pick by email, never a guess; the query does not run. None, for a person
+pick by email (while the install shows emails) or by the id shown with
+namesakes, never a guess; the query does not run. None, for a person
 every match needs (top level, or in `all_of` from there): the reply says so
 and points at search. None, inside `any_of` or `not`: the condition matches
 nothing (`NO_PERSON_ID`), the rest of the query runs, and the result says the
@@ -284,6 +356,10 @@ need named entities on (`KnowledgeGraphPolicy.named_entities`).
 - When records not classified yet or failed outnumber the matches (over half
   of matches plus those), one line says the answer is mostly unknown and a
   classification pass would make it exact.
+- `lacking`: `{field: count}` of admitted candidates ruled out only because they
+  hold no value for the field.
+- `included_without_value`: `{field: count}` of matches a negated condition
+  admitted only because they hold no value for the field.
 - `unknown`: `{field: count}` of admitted candidates a condition could not judge;
   `classification` counts records not classified yet, `classification_failed`
   those whose classification failed.
@@ -304,6 +380,44 @@ need named entities on (`KnowledgeGraphPolicy.named_entities`).
 - The recall check's line: possible matches, or why it did not run, and
   the judge's verdicts on them (below).
 
+## Permissions
+
+A record the asker cannot read never reaches a total, a group, a value list, a
+row, a name or a note, on any route. How that holds:
+
+- **One authority.** The access check (`entity_permissions.admitted_node_ids`,
+  reached through `admit`) is the only code that says a user may read a
+  record. No query builder re-states the rule: a second copy is a second
+  place for a permission bug.
+- **Order: scan (keys), admit, decide, read.** The scan
+  (`get_record_query_candidates`) runs over records the asker may not read
+  and returns ids, sort keys and walk edges only. Each window of ids then
+  goes through the check, and only the admitted ids are read and evaluated;
+  every count, group and line is computed over those rows.
+- **A store may narrow before the check, never admit.** Pushed conditions
+  (record types, containers, state categories, list values, attributes, a
+  walk's roots) prune the scan. That is safe because the scan returns keys
+  only and the check runs on everything the scan returns: a wrong prune
+  costs recall, never access.
+- **Facts take the proof.** `entity_permissions.AdmittedIds` holds the ids the
+  check admitted for one asker in one org. Only `admit()` builds one, and
+  `AdmittedIds.for_system_job` for a job with no asker (the record index
+  backfill, which stores each record's access payload for every later read
+  to check). Every provider method and fragment that returns record facts
+  takes `admitted: AdmittedIds`, required, and no bare ids, and checks its
+  org. In `record_query_fragments.py` a key fragment builds part of a scan
+  and returns no property; a fact fragment takes the proof.
+- **Failure is an error.** A failed or timed-out grants read, check or scan
+  raises and the tool gives its fixed failure line, never an empty answer
+  and never "allowed". Ids not checked when the deadline passes are not
+  admitted.
+
+Unit tests read the source and fail the build on an `AdmittedIds` built
+outside `entity_permissions.py`, `for_system_job` outside its allowlist, a
+fact read under `record_query/` or the knowledge-graph tools without
+`admitted`, and a grant term in the fragment builders. **A new read of record
+facts takes `AdmittedIds`.**
+
 ## Provider contract
 
 Two calls. The engine scans once, decides access, then reads rows by id:
@@ -311,9 +425,14 @@ Two calls. The engine scans once, decides access, then reads rows by id:
 `get_record_query_candidates(org_id, *, connector_ids, pushdown, scan_cap,
 timeout_seconds, within)` returns `RecordCandidates(keys, capped)`:
 
-- Candidates are records in `org_id`, in `connector_ids`, not deleted, not
-  placeholders (the `_ENTITY_CANDIDATE_RECORD_FILTER` rules), narrowed by
-  `within` exactly as `get_permitted_entity_records` narrows them.
+- Candidates are the queryable records in `org_id` and `connector_ids`:
+  not deleted, not a placeholder, not an internal record, whatever their
+  indexing (`*_queryable_record` in `graph_db/common/record_visibility.py`),
+  narrowed by `within` exactly as `get_permitted_entity_records` narrows
+  them. Fields and grants are written by sync, and `check_access` decides
+  every candidate, so a record counts before its text is indexed, and a
+  record whose text can never be indexed (failed, unsupported, empty) still
+  counts. Search keeps its own searchable gate.
 - Every pushed-down condition is evaluated inside the query.
 - One query per call, run once per record query: at most `scan_cap` rows
   are read (`capped` says the cap was hit) and returned as keys only,
@@ -335,14 +454,15 @@ timeout_seconds, within)` returns `RecordCandidates(keys, capped)`:
 - The query is built from fixed fragments with parameters; no caller text
   reaches Cypher or AQL.
 
-`get_record_query_rows(org_id, *, record_ids, pushdown, timeout_seconds)`
-returns the rows of ids the access check already admitted, read in windows
-of `WINDOW` ids. Rows carry: `_key`, `externalRecordId`, `recordName`, `recordType`,
+`get_record_query_rows(org_id, *, admitted, pushdown, timeout_seconds)`
+returns the rows of the ids in `admitted`, the access check's proof
+(Permissions, below), read in windows of `WINDOW` ids; a proof for another
+org is refused. Rows carry: `_key`, `externalRecordId`, `recordName`, `recordType`,
 `connectorName`, `connectorId`, `recordGroupId`, `webUrl`, created/updated
 timestamps, the ticket fields (with `stateCategory`, `type`, `labels`,
 `milestone`, `fixVersions`, `components`, `iterations`, `iterationIds`, `storyPoints`),
 `project` (status, priority, leadName, health, progress, startAt,
-targetAt, completedAt, stateCategory, from the Project type node), the deal fields, `people: [{role, id, name, email}]`,
+targetAt, completedAt, stateCategory, from the Project type node), the deal fields, `people: [{role, id, collection, name, email}]` (`collection` `users` for a member, `person` for an outsider),
 `organizations: [{id, name}]`, `links: [{id, relation}]`, `extractionStatus`,
 the fields first use needs (`indexingStatus`, `virtualRecordId`,
 `contentRev`, `mimeType`), and `entities: [{type, id}]`, the query's
@@ -358,6 +478,192 @@ records, with `walk_capped` when the cap stopped it. Neo4j walks level by
 level, never a variable-length path (a diamond costs one read per level);
 ArangoDB runs one breadth-first traversal with PRUNE. Neither decides
 access: the engine prunes the walk.
+
+## Attributes: a source's own fields
+
+A field name with a `/` is an attribute key from the attribute catalog
+(`<connector id>/<field id>`, for example a Jira custom field). It is used
+wherever a declared field is: `where` (`in`, `from`/`to`, `missing: true` or
+`false`), `group_by` (keyword and enum keys), `aggregate` (number keys) and
+`describe`. Code: `record_query/attributes.py` (binding, each row's resolved
+value, summaries) and `agents/actions/knowledge_graph/ops/record_attributes.py`
+(the catalog view, the holder check, `describe` and the hints).
+
+- **Found, never listed.** The catalog reaches the model only through
+  `describe: ["<a name>"]`, which searches it by name among the sources the
+  asker reads and shows at most five attributes, each with its key and at
+  most ten values counted over the records the asker can open (or the
+  range, for numbers and dates). Only attributes a readable record holds
+  are ranked and cut to five (checked a hundred names to a scan, over the
+  records holding any of them), and the spelling fallback runs when none of
+  those matches the name: an attribute only hidden records hold never
+  pushes one out or stands in for one.
+- **One answer for a key the asker cannot see.** A key of a source the asker
+  does not read, a restricted or row-only one, one that does not exist, and
+  one no readable record holds all answer the same `No attribute "<key>" on
+  records you can open` line. When a query names several such keys, the
+  line names the first one in query order (`where`, `group_by`,
+  `aggregate`, `describe`) that no readable record holds, so which key it
+  names never tells a key that exists from one that does not. A readable
+  record holds a key only when its own stored claims name it with a value:
+  a record where the key is unknown (its values still being read) is no
+  evidence, since that makes it unknown on every record of the connector.
+  The last is checked lazily: a scan of the asker's whole scope for one holder, skipped
+  when a positive condition on the key already matched, and tried first
+  under the question's own conditions that read no attribute (a project, a
+  person, a date range), where a readable holder proves the key visible. A
+  misuse of a key (a range on a keyword, a sum of a date, a group on a
+  number) names its label and type, so it is answered only after that check:
+  before, the key answers as one that does not exist. No count of candidates
+  stops the check, so its answer never depends on how many records the asker
+  cannot read hold the key. It ends at the first readable holder, when the
+  candidates run out (only then "no such attribute"), or at the deadline
+  ("not found on the records you can open that were checked; narrow the
+  question…", never remembered). The question and all its checks share one
+  deadline. With very many hidden holders newer than any readable one the
+  check runs to that deadline; listing the asker's readable records first is
+  the planned answer to that. The check reads no coverage and no stored
+  catalog (`Catalog.holder_binding`): whether a readable record holds a key
+  is read from its stored claims, which neither changes.
+- **A failed read says so only for a key the asker holds.** When a
+  coverage read or a catalog confirm fails, the holder check runs over
+  every key the question names first; its "no such attribute" or "not
+  found on the records … that were checked" is the answer, and "could not
+  be checked" / "could not be read" is said only once a readable record
+  holds every key. So a key no readable record names answers the same with
+  or without the failure; the failure is logged either way
+  (`record_query.coverage_unreadable`, `record_query.catalog_unconfirmed`).
+  Each of those reads waits at most `COVERAGE_READ_SECONDS` (2 s, one KV
+  document), never the question's whole deadline, so the holder check keeps
+  its time. One case is left: when very many records the asker cannot read
+  name a key and none they can read does, the check can reach the deadline
+  and answer "not found on the records you can open that were checked"
+  where a key that does not exist answers "no such attribute". Answering
+  "does not exist" at the deadline would wrongly deny an asker who holds
+  the key in a large scope, and scanning without a bound is worse; it
+  closes when the holder check is served by a reader that filters by access
+  in the store.
+- **The process cache finds; the store decides.** The catalog each process
+  keeps for `CATALOG_CACHE_SECONDS` (60 s) only finds candidates. Before a
+  definition's label, type or values are used, the question re-reads the
+  current pointer of that key's scope (`GenerationalCatalogStore.load_scopes`
+  on the cache's own store: one uncached KV read per scope, for the scopes
+  of the keys the question binds and of the at most five name hits
+  `describe` is about to show; the generation behind an unchanged pointer
+  is immutable and comes from memory). A field closed or removed since the
+  catalog was cached answers as one that never existed, in the same
+  question, in every process; a scope that differs from the cached copy
+  drops the org's cached catalog. A pointer that cannot be read fails the
+  question as above and never falls back to the cached copy. A question
+  that names no attribute reads nothing, and domain-pack attributes come
+  from the process and need no confirm. What can still be up to 60 s late
+  is finding a field by name or key that was added or opened after the
+  catalog was cached: that is the side that fails closed.
+- **Values are exact.** `in` compares the stored value, trimmed, case
+  included; enum labels are read as their option ids. When nothing matched,
+  the answer lists the values that exist in the asker's scope.
+- **A key answers only once it is indexed.** A key its connector's values
+  pass reads answers only while the key's coverage
+  (`/services/attributeCoverage/`) is `indexed`, meaning every record of
+  the connector was read with it. Any other state, no entry and no coverage
+  document make the key unknown on every record of that connector, never
+  absent and never a value, and the answer says its values are still being
+  read. Coverage is read once per connector of the keys the question binds;
+  a failed read fails the question ("could not be checked - try again",
+  after the holder check above), never read as nothing indexed. The key's values
+  chunk is the one stored on its definition, else chunk 1; the reader never
+  works out a chunk from a key's place in a list.
+- **Resolved per row.** A value is known only when the record's values chunk
+  was read at the record's current source version (`valuesAsOf`,
+  `sourceVersion`); a map written with the record holds both at once. A
+  stale or never-read value is unknown: counted apart, never a match and
+  never missing. A record of another connector is outside the key: never
+  missing. A value from extraction answers only for keys that take one, and
+  the total is then labelled `includes_extracted_values`. Claim maps never
+  leave the engine: a row carries only the bound keys' values.
+- **Relative dates.** A date bound may be `now` or `today` with an offset:
+  `today` moves by days or weeks (`today-1d`, `today+2w`), `now` also by
+  hours (`now-24h`); `today-1h` is refused. A bound is read once per
+  request at its own time and in the asker's time zone. `today` is the
+  asker's calendar date. A calendar date (a due date stored as its UTC
+  midnight in `due`, `start_date`, `target_date` or `close_date`, or a DATE
+  key whose source wrote a bare `YYYY-MM-DD`) is compared with that date as a written date is; a time (`created`,
+  `updated`, a due time) with the asker's local day as instants. Comparing a
+  calendar date with local instants would move it a day for anyone west of
+  UTC. Past due is `{"field": "due", "to": "today-1d"}`. The answer names the
+  time it read them at.
+- **The scan's prune.** A key condition that must hold (top level, not
+  `missing: true`) on an indexed key is pushed as
+  `attributes: [{needle, values, chunk}]`. A store drops a record only when
+  the evaluator's verdict for it is provably false: its source claim text
+  lacks `"<key>":` or, for `in`, every value in lower case (ASCII values
+  only; any other value prunes by the key alone), its extracted claim text
+  does not name the key, and its stored text shows its stamp of the key's
+  chunk equals its `sourceVersion` (`stamp_current` in
+  `record_query_fragments.py`, one text per dialect: `"<chunk>":<version>`
+  followed by `,` or `}`, or no source version with the chunk stamped, or a
+  map written with the record). A stale, never-read or unprovable stamp
+  keeps the record, so it reaches the evaluator and counts as unknown. A
+  key with no connector value (`chunk` null) prunes by its claims alone. An
+  `any_of` of key conditions pushes each key the same way
+  (`any_attributes`). A holder check (`run_record_query(...,
+  holders_only=True)`) pushes `{needle, values: [], chunk: null}` for every
+  key it checks, whatever the key's coverage: only a value or the record's
+  own claims naming the key count there, and both need the key in the
+  claim text, so the check reads only those records and never scans every
+  readable record of a connector whose key is still being read. The prune
+  only ever keeps too much; the evaluator decides.
+- **Exact from the graph.** Every key is answered from the graph, so totals
+  are exact over what the asker reads. A read from the index of resolved
+  values comes once that index has a reader.
+
+## Connector declarations
+
+An absent edge or property cannot tell "this record has no assignee" from "this source never stores an
+assignee", or "no sub-items" from "this source keeps a sprint's issues in a property, not under it". Each
+connector instance therefore declares what it writes, so the engine can read that declaration instead of
+guessing from the graph. Connectors store their declarations today; query evaluation (`run_record_query`)
+does not read them yet.
+
+- **The type** is `ConnectorDeclaration` in
+  `app/connectors/core/interfaces/connector/declaration.py`. Per record type it holds the person roles
+  (`entityRelations` edge types) the connector writes, roles it declares not applicable with the closest
+  role there is, normalised fields filled from named source fields (`derived_from`, in the order the
+  connector reads them: the first is the primary), source values stored as no value, and how the members
+  of a root record are stored: `parent_child` (PARENT_CHILD edges), `link:<relation>` (one record link,
+  one hop, in a declared direction) or `property:<property>` (the members' stored property holds the
+  root's external id or name).
+- **Two numbers.** `schema` is the shape of the stored document; a reader that does not know it treats
+  the connector as undeclared. `version` is the connector's mapping; every role, field and membership
+  records the version that last changed it (`since`), so a mapping change marks only what it changed.
+  A declaration describes only what the connector writes today.
+- **Validation** (`ConnectorDeclaration.validate`) refuses a role that is not a person role, a field the
+  field registry does not have or that does not apply to the record type, a membership kind the
+  contract does not have, a link relation that is not a record link (PARENT_CHILD is its own kind), a
+  property no registered field stores, a part declared twice, text that is not valid Unicode, and a
+  declaration past `MAX_DECLARATION_BYTES`. A stored value of the wrong JSON type (a string where a list
+  or a true/false belongs, `true` for a number) makes the document unreadable.
+- **Written by the connector.** `BaseConnector.connector_declaration()` returns it (None declares nothing
+  and leaves what is stored); the base class stores it on the connector's node at setup
+  (`init_connector`), at the start of each sync run, and when a connector calls `publish_declaration`
+  after it learns part of it from the source (a Jira site's story point fields). The write is one
+  conditional update that writes nothing when the text is unchanged, and a failure never stops setup or
+  the sync.
+- **Keyed by connector id**, never by connector type: two Jira sites have different field ids.
+- **Schema only, readable by every user of the connector.** A declaration holds record types, roles,
+  mechanisms, registered field names, source field ids and names, no-value tokens and versions; never a
+  record, a record id, a value a record holds, a count, a person or a container name. The stored form
+  admits no other key (`parse_declaration` reads a document with one as undeclared) and its free text is
+  bounded (`MAX_NAME_CHARS`).
+- **Read** with one `get_connector_declarations(org_id, app_ids)` call for every connector in scope,
+  filtered by `orgId` in the store, then `parse_declaration` for each. A reader passes only connector ids
+  already in the asker's scope, never one a client supplied. A declaration this build cannot read
+  (another schema, a key outside the schema, a part the registries do not know) reads as undeclared; a
+  failed read raises `GraphQueryError` and is never read as undeclared, since undeclared changes which
+  default answers.
+
+Adding a declaration to a connector: return it from `connector_declaration`, keep it to what the
+connector writes, and pin it with a test (the Jira and Linear tests are the reference).
 
 ## Added conditions and aggregates
 
@@ -410,9 +716,9 @@ group.
   folders, a mail's attachments. No new edge, index or schema.
 - **What counts as inside.** Content only: files and folders, web, Confluence
   and SharePoint pages, SharePoint lists and libraries, Notion databases,
-  links and code files (`CONTENT_RECORD_TYPES`). A comment, message, ticket,
-  pull request or any other record below a page is not inside it, and the
-  walk does not pass through one.
+  links and code files (the content family, `record_types.CONTENT_TYPES`).
+  A comment, message, ticket, pull request or any other record below a page
+  is not inside it, and the walk does not pass through one.
 - **Permissions.** The root is read through the access check: one the user
   cannot open reads as an id that names nothing, and no walk starts. The
   engine prunes the walk at every record the user cannot open, so a
@@ -605,6 +911,73 @@ would need parsing anyway. One batched call has one round trip, a fixed
 input size, and a reply checked against a schema; a candidate that needs
 more reading is still possible, and the agent can `fetch` it.
 
+## Text: what no filter covers
+
+A question is a filter plus the words no field covers. `find_records` takes
+them in its top-level `text`: `about` (a topic or wording, up to 300
+characters) ranks the matches, and `phrases` (up to 5 exact strings the user
+typed) are each counted. `text` inside a condition is refused, with the rule.
+The filter alone decides the total and the groups; nothing in `text` ever
+changes them (`record_query/text_step.py`, run by `ops/record_query.py`
+after the engine, on the first page only).
+
+- **Ranking.** The engine's matches give the virtual records to search.
+  When their points (`count_points` over that filter) are within the vector
+  store's exact-scan cap (`IVectorDBService.exact_search_max_points`:
+  Qdrant 100k, OpenSearch 40k, Redis 20k, pgvector the smaller of four
+  times its exact tier and 100k), the hybrid search runs inside them with
+  `HybridSearchRequest.exact`, which scans every admitted point instead of
+  walking the approximate index (`ranked_within: filter`). Above the cap,
+  when the store has more points than it scans exactly
+  (`ExactSearchRefused` with reason `too_many`), or when the engine's total is
+  approximate, one search over the user's scope keeps the hits among the
+  matches (`top_passages`, depth 300); none kept says to narrow the filter. A
+  store too busy to count or scan in its budget (reason `busy`, or a point
+  count that failed) says nothing about the size: the ranking does not run
+  and nobody is told to narrow. pgvector reuses a count that ran out of time
+  for an exact search only for 5 seconds (`EXACT_ASSUMED_REUSE_S`). A ranking
+  is an order, never a count.
+- **Phrases.** Each phrase's most specific word is looked up in the keyword
+  index, always narrowed to the matches (in parts of at most the store's
+  exact-scan cap of records, whichever path ranks), and every passage returned is checked for
+  the whole phrase on word boundaries (case-insensitive, whitespace
+  collapsed, NFC). A lookup that comes back full is split in halves and
+  retried, dropping records already verified, until none is full or 32
+  lookups are spent (`MAX_PHRASE_LOOKUPS`). Otherwise the count is "at
+  least", with the reason (words too common, lookups spent, a lookup full,
+  partial, failed, or no keyword index). Whether a lookup came back full is
+  decided before the access check, so it is read only from lookups narrowed
+  to the matches: with no filter a phrase count is always "at least" (and
+  counts each text once).
+- **Not searchable.** Matches search cannot read yet are counted in exact
+  parts: still indexing (not started, queued, in progress), not being
+  indexed (failed, unsupported, empty, off, paused, skipped: none of which
+  indexing reaches on its own), and, when any, those with no indexing
+  status, which are neither. Indexing never changes the total,
+  groups or aggregates. Without `text`, one line after the total says how
+  many of the matches are not searchable yet. With `text`, the answer says
+  on how many of the matches text was checked, and each phrase count is
+  stated among those. When none is searchable the text step does not run
+  and says so, never "0 contain". A classification-only condition on a
+  record that will never have text is unknown under its own reason, and
+  such a record is not handed to first-use classification.
+- **Deadline.** The text step has 4 seconds (`TEXT_DEADLINE_SECONDS`). A
+  search that times out, fails or answers partially leaves the ranking
+  out and says so; the total stands.
+- **Text alone** (no `where`, no sources) ranks the records the user can open and is
+  not a count; grouping, aggregates other than count, `describe` and
+  `cursor` are refused with it. The ranking keeps to the conversation's
+  people and dates, as the search tool does. A phrase lookup over every
+  record cannot (the keyword index takes neither), so under them a phrase is
+  not counted, and the answer says to add a condition. With a condition the
+  lookups are narrowed to the matches, which already keep to both.
+
+The total and each phrase count carry their class
+(`record_query/number_class.py`): `exact` (a filter's total), `contains` (a
+phrase's text test), `about` (a judged count), `computed` (arithmetic over
+exact numbers) and `includes_extracted_values`. A word the registry has no
+field for comes back with the hint to pass it as `text.about`.
+
 ## Settings and the request's policy
 
 `KnowledgeGraphPolicy` is decided once per request from `KNOWLEDGE_GRAPH_TOOLS`,
@@ -732,4 +1105,5 @@ request's `KnowledgeGraphPolicy` turns record query off there whatever the
 Labs flag says, so `find_records` is never offered where every call of it
 would fail, and the merged listing tools stay as they are. A person's nodes
 (`get_person_nodes`, one person per email) are served on all three stores,
-so search and the person listings behave the same everywhere.
+so search and the person listings behave the same everywhere. Connector declarations (`get_connector_declarations`,
+`set_connector_declaration`) are served on all three stores too.
