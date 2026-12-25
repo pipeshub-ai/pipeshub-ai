@@ -7243,13 +7243,21 @@ record_previous_image() {
 # A service this run's files no longer run keeps the container an earlier run started, ports and all: `up` leaves it.
 # The HTTPS proxy goes when its file does, and the sandbox broker's services when the files rule the broker out. A caddy
 # that docker-compose.https.yml did not create is the operator's own and stays, and so do volumes.
-remove_withdrawn_containers() {
-  local services svc ids
+# With "before-start": only those holding a host port this run publishes, which the start would otherwise fail on, on
+# every run. The rest wait for a start that succeeded, so a failed one does not also take HTTPS away.
+RELEASED_NOTE=""
+remove_withdrawn_containers() { # args: [before-start]
+  local services svc ids wanted="" id
   local -a withdrawn=(caddy)
   ! no_broker_override || withdrawn+=(sandbox-broker egress-proxy)
   services="$(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" config --services 2>/dev/null)" \
     || return 0
   [[ -n "$services" ]] || return 0
+  if [[ "${1:-}" == before-start ]]; then
+    wanted="$(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" config 2>/dev/null \
+      | sed -n 's/^ *published: "\{0,1\}\([0-9][0-9]*\)"\{0,1\}$/\1/p')" || return 0
+    [[ -n "$wanted" ]] || return 0
+  fi
   for svc in "${withdrawn[@]}"; do
     ! grep -qxF -- "$svc" <<<"$services" || continue
     ids="$(docker ps -a --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
@@ -7257,7 +7265,19 @@ remove_withdrawn_containers() {
       --format '{{.ID}} {{.Label "com.docker.compose.project.config_files"}}' 2>/dev/null)" || ids=""
     [[ "$svc" != caddy ]] || ids="$(sed -n '/docker-compose\.https\.yml/p' <<<"$ids")"
     ids="$(cut -d' ' -f1 <<<"$ids")"
+    if [[ -n "$wanted" ]]; then
+      ids="$(for id in $ids; do
+        ! docker port "$id" 2>/dev/null | sed 's/.*://' | grep -xF -f <(printf '%s\n' "$wanted") >/dev/null || echo "$id"
+      done)"
+    fi
     [[ -n "$ids" ]] || continue
+    if [[ -n "$wanted" ]]; then
+      # --build has not built yet: nothing goes for images that do not exist.
+      ! $_USE_BUILD || docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" build \
+        || die "Fix the build error above and re-run install.sh. Nothing was removed."
+      RELEASED_NOTE="The ${svc} container was removed before the start, because it held a port this run publishes: HTTPS is off. To get it back, move APP_PORT off 80 and 443 and add docker-compose.https.yml to PIPESHUB_COMPOSE_OVERRIDES."
+      warn "$RELEASED_NOTE"
+    fi
     # shellcheck disable=SC2086 # one id per line
     if docker rm -f $ids >/dev/null 2>&1; then info "Removed the ${svc} container: this run's Compose files do not run it."
     else warn "Could not remove the ${svc} container, which this run's Compose files do not run; remove it with docker rm -f."; fi
@@ -7323,7 +7343,9 @@ if $_USE_BUILD; then
   if $ENGINES_REQUESTED; then engines_prepare_for_launch build; fi
   prefetch_private_models --build
   prepare_local_model_server
+  remove_withdrawn_containers before-start
   if ! compose_up_with_mongo_heal "up --build" --build; then
+    [[ -z "$RELEASED_NOTE" ]] || warn "$RELEASED_NOTE"
     die "Fix the error above and re-run install.sh."
   fi
 else
@@ -7393,7 +7415,9 @@ else
   prefetch_private_models
   info "Starting containers..."
   prepare_local_model_server
+  remove_withdrawn_containers before-start
   if ! compose_up_with_mongo_heal "up"; then
+    [[ -z "$RELEASED_NOTE" ]] || warn "$RELEASED_NOTE"
     update_helper --remove-if-off
     die "Fix the error above and re-run install.sh."
   fi

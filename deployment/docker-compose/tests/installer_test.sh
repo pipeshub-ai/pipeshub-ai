@@ -1321,6 +1321,52 @@ STUB
     "$(awk '/compose_up_with_mongo_heal "up/{up=NR} /^remove_withdrawn_containers$/{at=NR} END{print (up && at>up) ? "yes" : "no"}' "$INNER_INSTALLER")" "yes"
 )
 
+# A withdrawn HTTPS proxy still holds 80 and 443: when the new files publish one of them it has to go before the start,
+# which would otherwise fail on it on every run. The whole installer, against a Docker that refuses the bind as the daemon does.
+(
+  for case in "prebuilt:80" "build:443" "elsewhere:3000"; do
+    mode="${case%%:*}"; port="${case#*:}"
+    work="$TMP_ROOT/withdrawn-port-$mode"; mkdir -p "$work/bin" "$work/deployment/docker-compose"; dir="$work/deployment/docker-compose"
+    cp "$INNER_INSTALLER" "$dir/install.sh"; cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$dir/"
+    cat >"$work/bin/docker" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$STATE/log"
+case "$*" in
+  "compose version --short") echo 2.34.0 ;;
+  compose*"config --services"*) echo pipeshub-ai ;;
+  compose*" config") printf '    ports:\n      - mode: ingress\n        published: "%s"\n' "$PUBLISHED" ;;
+  ps*"service=caddy"*) [[ ! -e "$STATE/caddy" ]] || echo "c4ddy /x/docker-compose.yml,/x/docker-compose.https.yml" ;;
+  "port c4ddy") printf '80/tcp -> 0.0.0.0:80\n443/tcp -> [::]:443\n' ;;
+  "rm -f c4ddy") rm -f "$STATE/caddy" ;;
+  compose*" up -d"*)
+    if [[ -e "$STATE/caddy" && ( "$PUBLISHED" == 80 || "$PUBLISHED" == 443 ) ]]; then echo "port is already allocated" >&2; exit 1; fi
+    [[ -z "${UP_FAILS:-}" ]] || exit 1 ;;
+  "volume inspect"*) exit 1 ;;
+esac
+exit 0
+STUB
+    chmod +x "$work/bin/docker"; : >"$work/Dockerfile"  # what --build looks for
+    printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nMONGO_PASSWORD=m\nREDIS_PASSWORD=r\nNEO4J_PASSWORD=n\nAPP_PORT=%s\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j\n' "$port" >"$dir/.env"
+    flags=(--upgrade --yes); [[ "$mode" != build ]] || flags+=(--build)
+    launch() { (cd "$dir" && env -u PIPESHUB_COMPOSE_OVERRIDES PATH="$work/bin:$PATH" STATE="$work" PUBLISHED="$port" PIPESHUB_UPDATE_HELPER=off PIPESHUB_GVISOR=skip PIPESHUB_IMAGE_VERIFY=off HEALTH_WAIT_SECS=1 "$@" bash ./install.sh "${flags[@]}" 2>&1 </dev/null); }
+    : >"$work/caddy"; : >"$work/log"
+    out="$(launch UP_FAILS=1)"
+    if [[ "$mode" == elsewhere ]]; then
+      check_exact "a proxy holding no needed port survives a failed start" "$([[ -e "$work/caddy" ]] && echo kept || echo gone)" "kept"
+    else
+      check "a failed start after freeing port $port says HTTPS is off ($mode)" "$out" "HTTPS is off"
+      out="$(launch)"
+      check_exact "and no second run trips over the proxy ($mode)" "$(printf '%s' "$out" | grep -c 'already allocated')" "0"
+    fi
+    : >"$work/caddy"; : >"$work/log"
+    out="$(launch)"
+    check_exact "moving from HTTPS to port $port starts ($mode)" "$(printf '%s' "$out" | grep -cE 'already allocated|docker compose up.*failed')" "0"
+    check_exact "and the proxy is gone ($mode)" "$([[ -e "$work/caddy" ]] && echo kept || echo gone)" "gone"
+    [[ "$mode" != build ]] || check_exact "the images are built before the proxy goes" \
+      "$(awk '/^compose .* build/ && !b {b=NR} /^rm -f c4ddy/ {r=NR} END {print (b && r>b) ? "yes" : "no"}' "$work/log")" "yes"
+  done
+)
+
 # Coding engines run only in the broker's sandboxes: an install moved to files without it stops saying they are on.
 (
   work="$TMP_ROOT/engines-external-redis"; mkdir -p "$work"
