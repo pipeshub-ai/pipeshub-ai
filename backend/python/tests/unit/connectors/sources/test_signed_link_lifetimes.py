@@ -20,7 +20,7 @@ def _query(url: str) -> dict[str, str]:
 
 
 @pytest.mark.asyncio
-async def test_gcs_link_says_one_hour():
+async def test_gcs_link_says_one_hour() -> None:
     from google.cloud import storage
     from google.oauth2 import service_account
 
@@ -42,7 +42,7 @@ async def test_gcs_link_says_one_hour():
 
 
 @pytest.mark.asyncio
-async def test_record_token_link_is_one_hour():
+async def test_record_token_link_is_one_hour() -> None:
     from app.core.signed_url import SignedUrlConfig, SignedUrlHandler
 
     config_service = MagicMock(get_config=AsyncMock(return_value={"connectors": {"endpoint": "http://c"}}))
@@ -124,7 +124,7 @@ def _too_long(source: str) -> tuple[list[str], int]:
     return wrong, calls
 
 
-def test_no_caller_signs_a_file_link_for_more_than_an_hour():
+def test_no_caller_signs_a_file_link_for_more_than_an_hour() -> None:
     """Every call outside the SDK wrappers (``app/sources``) that signs a link states at most an hour."""
     seen, wrong = 0, []
     for path in APP.rglob("*.py"):
@@ -154,11 +154,11 @@ def test_no_caller_signs_a_file_link_for_more_than_an_hour():
         "async def presigned_url(self, path, expiration_s=7200): ...",
     ],
 )
-def test_the_check_catches_a_longer_or_unstated_lifetime(source: str):
+def test_the_check_catches_a_longer_or_unstated_lifetime(source: str) -> None:
     assert _too_long(source)[0] != []
 
 
-def test_a_snowflake_stage_link_is_signed_in_one_place():
+def test_a_snowflake_stage_link_is_signed_in_one_place() -> None:
     """``GET_PRESIGNED_URL`` is SQL, which the call check cannot see."""
     users = {
         path.relative_to(APP).as_posix()
