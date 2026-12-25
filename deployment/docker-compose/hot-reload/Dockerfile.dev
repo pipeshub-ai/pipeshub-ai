@@ -8,7 +8,7 @@ ARG PYTHON_DEPS_BASE=build-base
 # -----------------------------------------------------------------------------
 # Stage 1: Build Base - Contains all build tools (NOT in final image)
 # -----------------------------------------------------------------------------
-FROM node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS node-runtime
+FROM node:24-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS node-runtime
 # npm 11.21.3 bundles tar 7.5.22; 7.5.24 (same dependencies) fixes CVE-2026-140242 in the archives npm and npx
 # unpack. Swapped here, in the stage every image copies npm from, so no copy of npm keeps the old tar.
 # The pack and install at the end prove that npm still packs and unpacks archives with it.
@@ -90,7 +90,7 @@ RUN if python3 -m pip show -q unclecode-litellm 2>/dev/null; then \
 # -----------------------------------------------------------------------------
 # Stage 3: Node.js Backend (DEV - keep devDependencies for nodemon + ts-node)
 # -----------------------------------------------------------------------------
-FROM node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS nodejs-backend
+FROM node:24-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS nodejs-backend
 WORKDIR /app/backend
 
 COPY backend/nodejs/apps/package*.json ./
@@ -109,7 +109,7 @@ COPY backend/nodejs/apps/src ./src
 # Stage 4: Frontend (DEV - source + deps; compose runs Next.js dev server)
 # Memory optimization: NODE_OPTIONS for heap limit set via docker-compose env
 # -----------------------------------------------------------------------------
-FROM node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS frontend-dev
+FROM node:24-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS frontend-dev
 WORKDIR /app/frontend
 
 COPY frontend/package*.json ./
