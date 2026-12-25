@@ -64,7 +64,14 @@ describe('outbound calls behind a forward proxy', () => {
   ): Promise<string> => {
     const { stdout } = await run(
       process.execPath,
-      ['-r', 'ts-node/register', '-e', script],
+      [
+        '-r',
+        'ts-node/register',
+        '-r',
+        './tests/helpers/offline-child.ts',
+        '-e',
+        script,
+      ],
       {
         env: {
           PATH: process.env.PATH,
@@ -111,6 +118,31 @@ describe('outbound calls behind a forward proxy', () => {
         HTTP_PROXY: 'http://proxy:3128',
       }),
     ).to.deep.equal({});
+  });
+
+  it('keeps the child processes off the network', async function () {
+    this.timeout(120000);
+    const stdout = await child(
+      `
+        const net = require('net');
+        const dns = require('dns');
+        const dial = new Promise((resolve) => {
+          net.connect(9, '192.0.2.1').on('error', (e) => resolve(e.message));
+        });
+        const name = new Promise((resolve) => {
+          dns.lookup('api.external.test', (e) => resolve(e && e.message));
+        });
+        Promise.all([dial, name]).then((answers) => {
+          console.log(JSON.stringify(answers));
+          process.exit(0);
+        });
+      `,
+      {},
+    );
+    expect(JSON.parse(stdout)).to.deep.equal([
+      'unit tests do not reach the network: 192.0.2.1:9',
+      'getaddrinfo ENOTFOUND api.external.test',
+    ]);
   });
 
   it('sends a custom agent through the proxy, except NO_PROXY suffixes', async function () {

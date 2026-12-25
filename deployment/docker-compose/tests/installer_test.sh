@@ -2242,10 +2242,19 @@ eval "$(grep -E '^CA_BUNDLE_PY=' "$INNER_INSTALLER")"
     check "DER certificate is written as PEM" "$(cat "$d/out4.pem")" "-----BEGIN CERTIFICATE-----"
   fi
 
+  CA_DIR="$d"
+  printf 'first CA\n' >"$d/custom-ca.pem"
   write_ca_compose_file "$d/compose.ca.yml"
+  first="$(grep -F 'com.pipeshub.ca-checksum=' "$d/compose.ca.yml")"
+  printf 'second CA\n' >"$d/custom-ca.pem"
+  write_ca_compose_file "$d/compose.ca.yml"
+  second="$(grep -F 'com.pipeshub.ca-checksum=' "$d/compose.ca.yml")"
+  [[ -n "$first" && "$first" != "$second" ]] && pass "a changed CA changes the container config" \
+    || fail "a changed CA changes the container config"
   compose="$(cat "$d/compose.ca.yml")"
   check "compose sets SSL_CERT_FILE to the bundle" "$compose" "SSL_CERT_FILE=/etc/pipeshub/certs/ca-bundle.pem"
   check "compose sets REQUESTS_CA_BUNDLE to the bundle" "$compose" "REQUESTS_CA_BUNDLE=/etc/pipeshub/certs/ca-bundle.pem"
+  check "compose names the CA file for the application" "$compose" "PIPESHUB_CA_CERT_FILE=/etc/pipeshub/certs/custom-ca.pem"
   check "compose gives Node only the extra CAs" "$compose" "NODE_EXTRA_CA_CERTS=/etc/pipeshub/certs/custom-ca.pem"
   check "compose mounts the certs read-only" "$compose" "./certs:/etc/pipeshub/certs:ro"
   [[ "$compose" == *$'\n  parsing:'* ]] && fail "compose names no parsing service without one" \

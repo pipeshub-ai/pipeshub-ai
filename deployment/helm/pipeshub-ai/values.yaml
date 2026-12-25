@@ -379,7 +379,8 @@ extraEnvFrom: []
 # behave as before (only part of the traffic uses them, and the log says so). Setting either sends all of
 # it through the proxy: a bad value stops the start; each wins over its own variable only (with only
 # httpsProxy set, plain http calls still use an HTTP_PROXY injected into the pod: set httpProxy too or
-# remove it); an unusable standard variable is ignored with a warning; and the hosts in noProxy, NO_PROXY
+# remove it); an unusable standard variable stops the start if neither httpProxy nor httpsProxy covers its
+# scheme, else it is ignored with a warning; and the hosts in noProxy, NO_PROXY
 # and no_proxy add up (* alone turns the proxy off; an entry that is part of a URL is left out). Python's
 # urllib and some Google Node libraries do not exempt IPv6 metadata addresses; no cloud credential lookup
 # uses them that way.

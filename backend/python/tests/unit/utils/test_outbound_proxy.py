@@ -40,7 +40,7 @@ from app.connectors.sources.web import address_guard
 from app.services.model_identity.transport.private_client import private_copy
 from app.sources.client.azure.guarded_transport import guarded_transport
 from app.sources.client.minio.minio import _GuardedAIOHTTPSession
-from app.utils import streaming
+from app.utils import model_egress, streaming
 from app.utils.model_egress import (
     EndpointRefused,
     guard_botocore_client,
@@ -529,6 +529,25 @@ def test_proxy_credentials_are_not_logged(proxy: _Proxy) -> None:
     assert secret not in done.stdout + done.stderr
 
 
+@pytest.mark.parametrize("client", ["httplib2", "requests"])
+def test_the_proxy_gets_the_decoded_password(client: str) -> None:
+    sent: list[str] = []
+
+    def handle(conn: socket.socket) -> None:
+        head = _head(conn)
+        sent.extend(re.findall(rb"(?i)proxy-authorization: basic (\S+)", head))
+        if head.startswith(b"CONNECT"):
+            conn.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+            _head(conn)
+        conn.sendall(_REPLY)
+
+    server = _Server(handle)
+    url = f"http://us%40er:p%40ss%3Aw%23rd@127.0.0.1:{server.port}"
+    assert _get({"PIPESHUB_HTTP_PROXY": url}, [(client, "http://api.external.test/")]) == ["ok"]
+    assert {base64.b64decode(value) for value in sent} == {b"us@er:p@ss:w#rd"}
+    server.close()
+
+
 def test_process_monitor_exports_the_settings_before_the_services_start() -> None:
     script = (REPO / "deployment" / "process_monitor.sh").read_text()
     block = script[script.index('outbound_settings=""'):script.index('done <<< "$outbound_settings"')]
@@ -1014,11 +1033,14 @@ def test_bedrock_with_an_empty_endpoint_leaves_the_lookup_to_the_proxy(behind_pr
 
 @pytest.fixture
 def hanging_dns(behind_proxy: _Proxy, monkeypatch: pytest.MonkeyPatch):  # noqa: ANN201
-    """Lookups of *.slow.test do not answer until the test is over."""
+    """Lookups of *.slow.test do not answer until the test is over; the fixture lists the names asked for."""
     release, lookup = threading.Event(), socket.getaddrinfo
+    behind_proxy.hung = []
 
     def hang(host, *args, **kwargs):  # noqa: ANN202
-        if (host.decode() if isinstance(host, bytes) else str(host)).endswith(".slow.test"):
+        name = host.decode() if isinstance(host, bytes) else str(host)
+        if name.endswith(".slow.test"):
+            behind_proxy.hung.append(name)
             release.wait(20)
         return lookup(host, *args, **kwargs)
 
@@ -1084,11 +1106,24 @@ async def test_the_time_spent_looking_a_name_up_comes_off_the_connect_timeout(
 def test_requests_waiting_on_one_hanging_name_share_one_lookup(hanging_dns: _Proxy) -> None:
     client = httpx.Client(timeout=0.2)
     guard_httpx_client(client, "http://shared.slow.test/v1")
-    before = threading.active_count()
     for _ in range(5):
         with pytest.raises(httpx.ConnectError):
             client.get("http://shared.slow.test/v1")
-    assert threading.active_count() == before + 1
+    assert hanging_dns.hung == ["shared.slow.test"]
+
+
+def test_lookups_of_many_hanging_names_are_bounded(hanging_dns: _Proxy, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(model_egress, "_MAX_PENDING_LOOKUPS", 2, raising=False)
+    # A lookup an earlier test left hanging counts too.
+    monkeypatch.setattr(model_egress, "_pending_lookups", {})
+    for number in range(5):
+        url = f"http://many{number}.slow.test/v1"
+        client = httpx.Client(timeout=0.2)
+        guard_httpx_client(client, url)
+        with pytest.raises(httpx.ConnectError, match="can't be looked up"):
+            client.get(url)
+    assert hanging_dns.hung == ["many0.slow.test", "many1.slow.test"]
+    assert hanging_dns.seen == []
 
 
 def test_a_lookup_thread_that_cannot_start_does_not_break_later_requests(
@@ -1138,7 +1173,7 @@ _METADATA_URLS = (
 @pytest.mark.parametrize("env", [
     {"PIPESHUB_HTTP_PROXY": "http://proxy.test:3128"},
     {"PIPESHUB_HTTPS_PROXY": "http://proxy.test:3128", "HTTP_PROXY": "http://other.test:3128"},
-    {"PIPESHUB_HTTP_PROXY": "http://proxy.test:3128", "HTTPS_PROXY": "https://proxy.test:1080"},
+    {"PIPESHUB_HTTP_PROXY": "http://proxy.test:3128", "HTTPS_PROXY": "proxy.test:1080"},  # a standard one, completed
 ])
 def test_no_client_asks_the_proxy_for_cloud_credentials(env: dict[str, str]) -> None:
     code = textwrap.dedent("""
@@ -1371,9 +1406,15 @@ def test_routes_with_standard_variables_only_are_as_before_and_ours_take_them_ov
 
     # One product variable beside them: https goes to it from every client, and plain http takes the
     # standard value only when that is usable.
-    routes, extra = _routes("after", {**standard, "PIPESHUB_HTTPS_PROXY": _OURS})
     usable = {"host": "proxy.test:80", "host-port": "proxy.test:3128", "url-no-port": "proxy.test:80",
               "url": "proxy.test:3128", "cases-differ": "lower.test:2"}.get(case)
+    if usable is None and case not in ("none", "false"):
+        # It names a proxy for plain http that not every client can use: going direct would drop it.
+        with pytest.raises(ValueError, match="PIPESHUB_HTTP_PROXY is not set"):
+            settings({**standard, "PIPESHUB_HTTPS_PROXY": _OURS})
+        routes, extra = {}, {"guarded": [True]}
+    else:
+        routes, extra = _routes("after", {**standard, "PIPESHUB_HTTPS_PROXY": _OURS})
     for client, (http, https) in routes.items():
         assert "ours.test:3128" in https, client
         assert (usable in http) if usable else http == "direct", (client, http)
@@ -1407,10 +1448,30 @@ def test_one_line_says_what_does_not_use_a_standard_proxy(env: dict[str, str], n
 
 
 def test_an_ignored_standard_value_is_cleared_and_named(caplog) -> None:
-    out = settings({"PIPESHUB_HTTPS_PROXY": _OURS, "HTTP_PROXY": f"socks5://svc:{_CANARY}@o.test:1"})
-    assert out["HTTP_PROXY"] == out["http_proxy"] == ""
-    logged_line(caplog.records, logging.WARNING, "HTTP_PROXY is ignored")
+    both = {"PIPESHUB_HTTP_PROXY": _OURS, "PIPESHUB_HTTPS_PROXY": _OURS}
+    out = settings({**both, "ALL_PROXY": f"socks5://svc:{_CANARY}@o.test:1"})
+    assert out["ALL_PROXY"] == out["all_proxy"] == ""
+    logged_line(caplog.records, logging.WARNING, "ALL_PROXY is ignored")
     assert_not_logged(caplog.records, _CANARY)
+
+
+@pytest.mark.parametrize(("ours", "theirs", "missing"), [
+    ("PIPESHUB_HTTP_PROXY", "HTTPS_PROXY", "PIPESHUB_HTTPS_PROXY"),
+    ("PIPESHUB_HTTPS_PROXY", "http_proxy", "PIPESHUB_HTTP_PROXY"),
+    ("PIPESHUB_HTTP_PROXY", "ALL_PROXY", "PIPESHUB_HTTPS_PROXY"),
+])
+@pytest.mark.parametrize("value", [f"https://svc:{_CANARY}@o.test:1", f"socks5://svc:{_CANARY}@o.test:1", "squid"])
+def test_a_product_variable_for_one_scheme_does_not_drop_the_other_schemes_proxy(
+    ours: str, theirs: str, missing: str, value: str,
+) -> None:
+    with pytest.raises(ValueError, match=f"{missing} is not set") as refused:
+        settings({ours: _OURS, theirs: value})
+    assert theirs in str(refused.value) and _CANARY not in str(refused.value)
+
+
+def test_an_unused_all_proxy_is_ignored_when_each_scheme_has_a_proxy() -> None:
+    out = settings({"PIPESHUB_HTTPS_PROXY": _OURS, "HTTP_PROXY": "http://o.test:1", "ALL_PROXY": "socks5://o.test:1"})
+    assert out["ALL_PROXY"] == ""
 
 
 @pytest.mark.parametrize("raw", [

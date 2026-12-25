@@ -241,6 +241,10 @@ def managed(env: MutableMapping[str, str]) -> bool:
     return any((env.get(f"PIPESHUB_{name}") or "").strip() for name in _PROXY_NAMES)
 
 
+# Values that say "no proxy" rather than name one.
+_NO_PROXY_WORDS = frozenset({"0", "direct", "false", "no", "none", "null", "off"})
+
+
 def _managed_proxies(env: MutableMapping[str, str]) -> dict[str, str]:
     """The value of each proxy variable, in both spellings."""
     out: dict[str, str] = {}
@@ -257,6 +261,11 @@ def _managed_proxies(env: MutableMapping[str, str]) -> dict[str, str]:
                 "* + , ; = in a user name or password must be percent-encoded."
             )
         out[name] = out[name.lower()] = value
+    # Schemes with no proxy of their own, which ALL_PROXY therefore serves.
+    uncovered = [
+        name for name in _PROXY_NAMES
+        if name not in out and not any((env.get(s) or "").strip() for s in (name, name.lower()))
+    ]
     for name in (*_PROXY_NAMES, "ALL_PROXY"):
         if name in out:
             continue
@@ -266,6 +275,13 @@ def _managed_proxies(env: MutableMapping[str, str]) -> dict[str, str]:
             continue
         full = _completed(env[source].strip())
         if full is None:
+            serves = [name] if name in _PROXY_NAMES else uncovered
+            if serves and env[source].strip().lower() not in _NO_PROXY_WORDS:
+                raise ValueError(
+                    f"{source} is not a proxy URL every client can use, and PIPESHUB_{serves[0]} is not set: "
+                    f"ignoring it would send that traffic past your proxy. Set PIPESHUB_{serves[0]} as "
+                    f"http://[user:password@]host:port, or unset {source}."
+                )
             logger.warning(
                 "%s is ignored: it is not a proxy URL every client can use. "
                 "Write it as http://[user:password@]host:port.", source,
@@ -372,6 +388,25 @@ def _keep_botocore_direct() -> None:
     ProxyConfiguration.proxy_url_for = proxy_url_for  # type: ignore[method-assign]
 
 
+def _decode_httplib2_proxy_credentials() -> None:
+    """httplib2 (Google API clients) sends a user name and password as the URL writes them, percent-encoded;
+    every other client decodes them first."""
+    import httplib2
+
+    original = httplib2.proxy_info_from_url
+    if getattr(original, "_pipeshub_decoded", False):
+        return
+
+    def proxy_info_from_url(url: str, method: str = "http", noproxy: str | None = None) -> httplib2.ProxyInfo:
+        info = original(url, method, noproxy)
+        info.proxy_user = info.proxy_user and unquote(info.proxy_user)
+        info.proxy_pass = info.proxy_pass and unquote(info.proxy_pass)
+        return info
+
+    proxy_info_from_url._pipeshub_decoded = True  # type: ignore[attr-defined]
+    httplib2.proxy_info_from_url = proxy_info_from_url
+
+
 def _keep_socks_unavailable() -> None:
     """PySocks is installed for the managed mode. Without it, httplib2 and requests treat the standard
     proxy variables differently, and that must not change for an install that does not opt in."""
@@ -404,6 +439,7 @@ def configure_outbound() -> None:
     if managed(os.environ):
         _keep_proxy_password_out_of_errors()
         _keep_botocore_direct()
+        _decode_httplib2_proxy_credentials()
         _trust_env_by_default()
     elif any((os.environ.get(name) or "").strip() for name in _STANDARD_SPELLINGS):
         _keep_socks_unavailable()

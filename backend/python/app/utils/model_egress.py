@@ -263,6 +263,8 @@ def _is_this_server(host: str, infos: list[tuple[Any, ...]] | None) -> bool:
 # Lookups still waiting for an answer, so that requests for one hanging name share a thread.
 _pending_lookups: dict[str, tuple[threading.Thread, list[list[tuple[Any, ...]]]]] = {}
 _pending_lookups_lock = threading.Lock()
+# During a DNS outage each new name would otherwise keep a thread; past this many, a name has no answer.
+_MAX_PENDING_LOOKUPS = 64
 
 
 def _lookup_within(host: str, seconds: float | None) -> list[tuple[Any, ...]] | None:
@@ -278,6 +280,8 @@ def _lookup_within(host: str, seconds: float | None) -> list[tuple[Any, ...]] | 
     with _pending_lookups_lock:
         if host in _pending_lookups:
             worker, found = _pending_lookups[host]
+        elif len(_pending_lookups) >= _MAX_PENDING_LOOKUPS:
+            return None
         else:
             # getaddrinfo cannot be interrupted: a daemon thread is left behind rather than waited for.
             worker, found = threading.Thread(target=resolve, daemon=True), []
