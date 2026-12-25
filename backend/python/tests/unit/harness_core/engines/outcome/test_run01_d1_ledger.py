@@ -170,6 +170,16 @@ def test_a_source_s_ref_is_kept_whole_or_becomes_the_tool_and_a_digest() -> None
     assert all(re.fullmatch(r"web:[0-9a-f]{64}", str(ref)) for ref in refs) and refs[0] != refs[1]
 
 
+def test_a_fact_with_text_the_event_cannot_hold_is_still_recorded() -> None:
+    link = "https://example.com/\ud800"
+    source = fact_wire(SourceGathered(link, "web" * 100, link, "A \ud800 page"))
+    refused = fact_wire(SaveRefused("no \ud800 file"))
+    json.dumps([source, refused], ensure_ascii=False).encode("utf-8")
+    assert "url" not in source and source["title"] == "A ? page" and refused["reason"] == "no ? file"
+    assert source["tool"] == ("web" * 100)[:256]
+    assert re.fullmatch(r"(web){85}w:[0-9a-f]{64}", str(source["ref"]))
+
+
 def test_run01_d1_outcome_2_the_settled_and_recorded_events_match_their_schemas() -> None:
     from app.harness.contracts.generated.pipeshub.events.x_pipeshub_outcome_recorded import (
         PipeshubOutcomeRecordedEvent,
