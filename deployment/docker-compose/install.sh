@@ -144,12 +144,9 @@ _env_advice() { # args: file key
 # "lenient" (for stopping and removing, which only need Compose to read the project) leaves such a line to Compose, and
 # "append" reads a file whose lines follow the last one's.
 load_env_file() { # args: file [lenient|append]
-  local _le_locale="${LC_ALL-}" _le_locale_set="${LC_ALL+set}"
+  local LC_ALL=C
   [[ "${2:-}" == append ]] || _ENV_SEEN=" "
-  LC_ALL=C
   _env_read "$@"
-  # A file that sets LC_ALL itself has the last word.
-  [[ "${LC_ALL-}" != C ]] || { if [[ -n "$_le_locale_set" ]]; then LC_ALL="$_le_locale"; else unset LC_ALL; fi; }
 }
 
 _env_read() { # args: file [lenient|append]
