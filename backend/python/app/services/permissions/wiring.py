@@ -51,16 +51,17 @@ async def register_permission_epochs(config_service: ConfigurationService, logge
         logger.warning("permission epochs not registered: %s", type(exc).__name__)
 
 
-async def register_scope_generation(config_service: ConfigurationService, logger: logging.Logger) -> None:
+async def register_scope_generation(config_service: ConfigurationService, logger: logging.Logger, *, serving_switch: bool = True) -> None:
     """Move the scope generation when the scope fields were switched on after being off (see `generation`). With the fields off and
-    never enabled this reads one config key and writes nothing."""
+    never enabled this reads one config key and writes nothing. A maintenance command passes ``serving_switch=False``
+    (`generation.init_scope_generation`)."""
     from .generation import init_scope_generation
     from .mode import scope_fields_enabled
     from .pending import require_filter_terms
 
     if scope_fields_enabled():
         require_filter_terms()  # raises: a service must not start registering roots that no filter can hide
-    await init_scope_generation(config_service, logger)
+    await init_scope_generation(config_service, logger, serving_switch=serving_switch)
 
 
 class _ScopesAtUse:
