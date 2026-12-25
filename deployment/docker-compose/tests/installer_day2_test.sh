@@ -444,6 +444,9 @@ python3 -I -c 'import json,sys; json.loads(sys.argv[1])' "$out" 2>/dev/null && p
 for s in mongopw123 redispw123 neo4jpw123 abcdefghijklmnopqrstuvwxyz0123456789; do refute "no $s in it" "$out" "$s"; done
 rc=0; out="$(cd "$work" && HEALTHY=0 bash ./install.sh --status --json </dev/null 2>/dev/null)" || rc=$?
 check_exact "unhealthy: 1" "$rc $(printf '%s' "$out" | grep -o '"healthy":false')" '1 "healthy":false'
+work="$TMP_ROOT/copyleft"; new_install "$work"; cp "$work/.env" "$work/.env.pipeshub-previous"
+rc=0; out="$(cd "$work" && bash ./install.sh --status --json </dev/null 2>/dev/null)" || rc=$?
+check_exact "a half-saved .env: could not tell" "$rc $out" '4 {"installed":true,"healthy":null,"dockerAnswers":null}'
 work="$TMP_ROOT/none"; mkdir -p "$work"; cp "$INSTALLER" "$COMPOSE_DIR/docker-compose.yml" "$work/"
 rc=0; out="$(cd "$work" && bash ./install.sh --status --json </dev/null 2>/dev/null)" || rc=$?
 check_exact "not installed: 3" "$rc $out" '3 {"installed":false}'
@@ -721,7 +724,14 @@ chmod 600 "$work/pipeshub/.env"
 work="$TMP_ROOT/unread"; new_install "$work"; chmod 000 "$work/.env"
 run_in "$work" --yes; check "the installer" "$rc:$out" "Cannot read"; refute "starts nothing" "$(cat "$DOCKER_LOG")" " up "
 rc=0; out="$(cd "$work" && bash ./install.sh --status --json </dev/null 2>/dev/null)" || rc=$?
-check_exact "--status --json still answers in JSON" "$rc $out" '1 {"installed":true,"healthy":false,"dockerAnswers":false}'
+check_exact "--status --json: could not tell, not unhealthy" "$rc $out" '4 {"installed":true,"healthy":null,"dockerAnswers":null}'
+run_in "$work" --status
+check "--status says why" "$rc:$out" "4:"
+check "and to use sudo" "$out" "with sudo"
+run_in "$work" --logs; check_exact "--logs: status 1" "$rc" 1
+cp "$ROOT_INSTALLER" "$TMP_ROOT/one-line.sh"  # away from a checkout, it looks only at PIPESHUB_DIR
+rc=0; out="$(PIPESHUB_DIR="$work" bash "$TMP_ROOT/one-line.sh" --status --json </dev/null 2>/dev/null)" || rc=$?
+check_exact "the one-line installer answers the same" "$rc $out" '4 {"installed":true,"healthy":null,"dockerAnswers":null}'
 cp "$COMPOSE_DIR/rollback.sh" "$work/"; rc=0; out="$(cd "$work" && bash ./rollback.sh 1.0.0 </dev/null 2>&1)" || rc=$?
 check "rollback.sh" "$rc:$out" "Cannot read"
 chmod 600 "$work/.env"
@@ -738,7 +748,8 @@ for args in "--status --json" "--status" "--logs" "--support-bundle"; do
   # shellcheck disable=SC2086
   out="$(cd "$work" && PATH="$deny:$PATH" bash ./install.sh $args </dev/null 2>/dev/null)" || rc=$?
   check_exact "$args: sudo only with -n" "$(grep -cv '^-n ' "$TMP_ROOT/sudo.log")" 0
-  [[ "$args" != "--status --json" ]] || check "and it reports that Docker does not answer" "$rc $out" '"dockerAnswers":false'
+  [[ "$args" != "--status --json" ]] || check "and it reports that Docker does not answer" "$rc $out" '4 {"installed":true,"healthy":null,"dockerAnswers":false,'
+  [[ "$args" != "--status" ]] || check_exact "--status without Docker: could not tell" "$rc" 4
 done
 printf '#!/bin/sh\necho "$*" >>"%s/sudo.log"\nexit 0\n' "$TMP_ROOT" >"$deny/sudo"; : >"$TMP_ROOT/sudo.log"
 (cd "$work" && PATH="$deny:$PATH" bash ./install.sh --status </dev/null >/dev/null 2>&1) || true

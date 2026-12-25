@@ -50,8 +50,8 @@ For the standard interactive install, see the [Deployment Guide in the main READ
 | `--upgrade` | Pull or rebuild images and recreate containers; data is preserved |
 | `--rotate-signing-secrets` | Replace the JWT, scoped JWT and cookie signing secrets. Every session, refresh token, password-reset link, in-flight service token, personal access token and OAuth access token stops working; users create new personal access tokens. Needs an existing `.env`; combine with `--upgrade` to rotate during an image refresh |
 | `--stop` | Stop the running stack; data is preserved |
-| `--status` | Show the version, the containers and the services' health. Exit status 0 healthy, 1 not healthy (or Docker does not answer), 3 not installed here |
-| `--status --json` | The same as one JSON object for scripts: `installed`, `healthy`, `dockerAnswers`, `project`, `directory`, `imageTag`, `filesRelease`, `containers`, `services`. No setting's value is in it |
+| `--status` | Show the version, the containers and the services' health. Exit status 0 healthy, 1 not healthy, 3 not installed here, 4 could not tell (`.env` cannot be read, or Docker does not answer) |
+| `--status --json` | The same as one JSON object for scripts: `installed`, `healthy` (`null` when it could not tell), `dockerAnswers`, `project`, `directory`, `imageTag`, `filesRelease`, `containers`, `services`. No setting's value is in it |
 | `--logs [SERVICE]` | The last 200 log lines of every service, or of one (for example `pipeshub-ai`) |
 | `--support-bundle` | Write `pipeshub-support-<time>.tar.gz` into the folder you run it from: versions, services, images, container states and restart counts, health, and the names of the settings in `.env`. Only settings that name a choice (such as `DATA_STORE`) show their value; every other one shows as set or empty. Logs and the rendered Compose configuration are left out, since they can hold anything: read logs with `--logs` and attach what you have checked. Nothing is sent anywhere |
 | `--allow-http` | Accept a public URL that is plain `http://` (see [Remote access and HTTPS](#remote-access-and-https)) |
@@ -249,7 +249,8 @@ running containers have in single quotes. Any command that was asked for a versi
 the one saved.
 
 A run with `sudo` leaves `.env` readable by root only, so later runs of the one-line installer and `rollback.sh` need
-`sudo` too; `--status`, `--logs` and `--support-bundle` never ask for a password. If you edit `IMAGE_TAG` in `.env` to a
+`sudo` too. So do `--status`, `--logs` and `--support-bundle`: they never ask for a password, so without one they stop
+(`--status` with exit status 4). If you edit `IMAGE_TAG` in `.env` to a
 release other than the one running, `./install.sh` stops and names the command (`--upgrade --version X.Y.Z`).
 
 The next `./install.sh` or `./install.sh --upgrade` on a stack that still uses the old pinned names (`container_name: pipeshub-ai`, network `pipeshub-ai_network`) recreates every container. Data volumes are unchanged (they key off the Compose project name).

@@ -454,14 +454,20 @@ finish_cut_swap() { # args: install-folder
 }
 # ── end of the shared part ────────────────────────────────────────────────────
 
+# Ends a run that cannot read this install. --status then exits 4 with "healthy": null, so that a monitor does not take
+# "could not tell" for an app that is down.
+die_unread() { # args: message, then the run's arguments
+  local message="$1"; shift
+  case " $* " in *" --status "*) ;; *) die "$message" ;; esac
+  [[ " $* " != *" --json "* ]] || echo '{"installed":true,"healthy":null,"dockerAnswers":null}'
+  error "$message"; exit 4
+}
+
 if [[ -e "$ENV_FILE" && ! -r "$ENV_FILE" ]]; then
   case " $* " in
     *" --help "*|*" -h "*) ;;
     *)
-      if [[ " $* " == *" --status "* && " $* " == *" --json "* ]]; then
-        echo '{"installed":true,"healthy":false,"dockerAnswers":false}'; exit 1
-      fi
-      die "Cannot read ${ENV_FILE} (a run with sudo leaves it owned by root). Nothing was changed. Run this again with sudo." ;;
+      die_unread "Cannot read ${ENV_FILE} (a run with sudo leaves it owned by root). Nothing was changed. Run this again with sudo." "$@" ;;
   esac
 fi
 
@@ -474,7 +480,7 @@ env_copy_left() {
   printf '%s is left from a save of %s that could not be finished. Compare the two files, keep the whole one as %s, delete %s, then %s.' \
     "$copy" "$ENV_FILE" "$ENV_FILE" "$copy" "${1:-run again}"
 }
-if _copy_steps="$(env_copy_left)"; then die "$_copy_steps"; fi
+if _copy_steps="$(env_copy_left)"; then die_unread "$_copy_steps" "$@"; fi
 COMPOSE_FILE="${SCRIPT_DIR}/docker-compose.yml"
 # The KEY=value assignments of an env file, one per line, the blanks and an `export ` in front dropped (`. .env` and
 # Compose both read an indented line as an assignment). The lines inside a quoted value that runs over several lines
@@ -772,7 +778,7 @@ Options:
       --stop           Stop the running stack (data preserved)
       --uninstall      Stop and remove ALL data volumes (irreversible)
       --status         Show the version, the containers and whether the app is healthy. Exits 0 healthy, 1 not
-                       healthy (or Docker does not answer), 3 not installed here.
+                       healthy, 3 not installed here, 4 could not tell (.env cannot be read, or Docker does not answer).
       --json           With --status: one JSON object, holding no setting's value
       --logs [SERVICE] Show the last 200 log lines, of every service or of one (e.g. pipeshub-ai)
       --support-bundle Write pipeshub-support-<time>.tar.gz here: versions, services, images, container states and
@@ -4367,7 +4373,7 @@ show_status() {
   printf 'Image tag:       %s\n' "$(env_unquoted IMAGE_TAG latest)"
   [[ ! -f "$RELEASE_MARKER" ]] || printf 'Files release:   %s\n' "$(sed -n 1p "$RELEASE_MARKER")"
   printf '\n'
-  day2_compose ps -a || die "Docker did not answer (output above)."
+  day2_compose ps -a || { error "Docker did not answer (output above)."; return 4; }
   printf '\n'
   health="$(day2_compose exec -T pipeshub-ai curl -sf --max-time 10 http://localhost:3000/api/v1/health/services 2>/dev/null)" || health=""
   if [[ -n "$health" ]]; then printf 'Services: %s\n' "$health"; fi
@@ -4381,7 +4387,7 @@ json_string() { # args: value -> a quoted JSON string
 }
 
 # One JSON object for scripts. It names the version, the containers and each service's health, and no setting's value.
-# Returns 0 healthy, 1 not healthy or Docker not answering.
+# Returns 0 healthy, 1 not healthy, 4 when Docker does not answer ("healthy" is then null).
 status_json() {
   local rows line svc state containers="" health services="" healthy=false docker_ok=true rc=1
   rows="$(docker ps -a --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
@@ -4394,7 +4400,8 @@ status_json() {
   for line in $(printf '%s' "$health" | grep -oE '"[A-Za-z_]+": *"(healthy|unhealthy)"' | tr -d ' '); do
     services="${services:+$services,}$line"
   done
-  if app_is_healthy >/dev/null; then healthy=true; rc=0; fi
+  if ! $docker_ok; then healthy=null; rc=4
+  elif app_is_healthy >/dev/null; then healthy=true; rc=0; fi
   printf '{"installed":true,"healthy":%s,"dockerAnswers":%s,"project":%s,"directory":%s,"imageTag":%s,"filesRelease":%s,"containers":[%s],"services":{%s}}\n' \
     "$healthy" "$docker_ok" "$(json_string "$PROJECT_NAME")" "$(json_string "$SCRIPT_DIR")" \
     "$(json_string "$(env_unquoted IMAGE_TAG latest)")" "$(json_string "$(sed -n 1p "$RELEASE_MARKER" 2>/dev/null)")" \
@@ -4462,14 +4469,14 @@ if $FLAG_STATUS || $FLAG_LOGS || $FLAG_SUPPORT_BUNDLE; then
     exit 3
   fi
   [[ -f "$ENV_FILE" ]] || die "PipesHub is not installed in ${SCRIPT_DIR} (no .env)."
-  command -v docker >/dev/null 2>&1 || die "Docker is not installed."
+  command -v docker >/dev/null 2>&1 || die_unread "Docker is not installed." "$@"
   [[ ! -f "$CA_COMPOSE_FILE" ]] || COMPOSE_FILES+=(-f "$CA_COMPOSE_FILE")
   PROJECT_NAME="$(resolve_project_name)"
   require_valid_project_name "$PROJECT_NAME"
   if $FLAG_STATUS && $FLAG_JSON; then
-    status_json || exit 1
+    status_json || exit $?
   elif $FLAG_STATUS; then
-    show_status || exit 1
+    show_status || exit $?
   elif $FLAG_LOGS; then
     day2_compose logs --tail 200 ${LOGS_SERVICE:+"$LOGS_SERVICE"}
   else
