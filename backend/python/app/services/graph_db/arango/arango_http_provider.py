@@ -716,16 +716,28 @@ def _aql_log_removed(collection: str, old: str = "OLD", *, suffix: str = "") -> 
                       deletedAt: DATE_NOW() }} INTO {DELETION_LOG})""" + _aql_remove_record_values(collection, old, suffix=suffix)
 
 
+#: The field of a ``recordValues`` tombstone (the Unix time in seconds its record was deleted), and how long the TTL index
+#: keeps it: far longer than one write of resolved values (at most ``attr_rev.FEED_PAGE_MAX`` rows) takes.
+_RECORD_VALUES_GONE_AT = "goneAt"
+RECORD_VALUES_TOMBSTONE_TTL_S = 600
+
+
 def _aql_remove_record_values(collection: str, old: str = "OLD", *, suffix: str = "") -> str:
-    """AQL that removes the resolved values (``attr_rev.RECORD_VALUES``) of the record ``old`` names, for a statement that just
-    removed it, so they commit or roll back with it. Part of ``_aql_log_removed``; on its own where a purge logs one row for the
-    whole connector instead of a row per node. Empty for any other collection, and while the release switch is off: nothing writes
-    resolved values before the change feed that switch starts."""
+    """AQL that replaces the resolved values (``attr_rev.RECORD_VALUES``) of the record ``old`` names with a tombstone, for a
+    statement that just removed it, so they commit or roll back with it. Part of ``_aql_log_removed``; on its own where a purge
+    logs one row for the whole connector instead of a row per node. Empty for any other collection, and while the release switch
+    is off: nothing writes resolved values before the change feed that switch starts.
+
+    A tombstone, not a removal: ``write_resolved_values`` only reads the record, so a delete that committed after that read
+    would not conflict with it and its values would outlive the record. Writing the values' key, present or not, makes the two
+    statements meet as a write-write conflict; the loser runs again and sees the other's commit. The TTL index removes the
+    tombstone (``RECORD_VALUES_TOMBSTONE_TTL_S``)."""
     if not attr_rev.ATTR_REV_WRITE or collection != CollectionNames.RECORDS.value:
         return ""
     return f"""
         LET valuesRemoved{suffix} = (FOR gone IN ({old} == null ? [] : [{old}])
-            FOR rv IN {attr_rev.RECORD_VALUES} FILTER rv._key == gone._key REMOVE rv IN {attr_rev.RECORD_VALUES})"""
+            LET tombstone = {{orgId: gone.orgId, connectorId: gone.connectorId, {_RECORD_VALUES_GONE_AT}: DATE_NOW() / 1000}}
+            UPSERT {{_key: gone._key}} INSERT MERGE(tombstone, {{_key: gone._key}}) REPLACE tombstone IN {attr_rev.RECORD_VALUES})"""
 
 
 def _aql_bump_typed_record(collection: str, new: str = "NEW") -> str:
@@ -1548,6 +1560,8 @@ _WAITING_PAGE_FIELDS = ["orgId", "connectorId", "indexingStatus", "_key"]
 # Fixed names, so that an index rebuilt after a drop is the one the hint names (an unnamed index gets a new generated name on every build). An install that
 # already has the index keeps the name it has: `_index_name_by_fields` finds it by definition.
 _WAITING_PAGE_INDEX_NAME = "records_waiting_page"
+_CHANGE_FEED_FIELDS = ("orgId", "connectorId", "changedAt", "_key")
+_CONNECTOR_KEY_FIELDS = ("connectorId", "_key")
 # The three kinds of waiting record the stranded-record sweep seeks apart; fixed names, so a seek can force its index by name.
 # {name: (fields, sparse)}. The due and deferral indexes are DENSE: on 3.12 a sparse persistent index is used only when every one of its fields is tested by equality, and
 # their seeks need a range on the clock; a dense index holds every record, which costs a little on each write (measured in the pull request). The upload index is sparse (every
@@ -2511,6 +2525,15 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             name=_WAITING_PAGE_INDEX_NAME,
         )
 
+        # COMPOUND: the record index's change feed reads a connector's records past its cursor on (changedAt, _key); _key trails
+        # so a run of records sharing one changedAt is read in the index's order. An upgraded install builds it over every record.
+        await self.http_client.ensure_persistent_index(
+            CollectionNames.RECORDS.value,
+            list(_CHANGE_FEED_FIELDS),
+            name="records_org_connector_changed",
+            in_background=True,
+        )
+
         # COMPOUNDS: the three kinds of waiting record the stranded-record sweep seeks apart (see the Neo4j indexes of the same names).
         for name, (fields, sparse) in _WAITING_SPLIT_INDEXES.items():
             await self.http_client.ensure_persistent_index(CollectionNames.RECORDS.value, fields, name=name, sparse=sparse)
@@ -3040,6 +3063,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         if not await self.http_client.ensure_persistent_index(attr_rev.RECORD_VALUES, ["orgId", "connectorId"],
                                                               name="record_values_org_connector"):
             raise RuntimeError("the record values index could not be created")
+        await self.http_client.ensure_ttl_index(attr_rev.RECORD_VALUES, _RECORD_VALUES_GONE_AT, RECORD_VALUES_TOMBSTONE_TTL_S,
+                                                name="record_values_tombstone_ttl")
         self.__dict__["_record_values_ready"] = True
 
     async def _with_added(self, read: list[str], write: list[str]) -> tuple[list[str], list[str]]:
@@ -16410,6 +16435,120 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                                     op="delete_connector_sync_edges", connector_id=connector_id)
             return (0, False)
 
+    async def _projector_scan_hint(self, fields: Sequence[str]) -> str:
+        """The forced hint of a projector scan. Without its index the planner filters and sorts the connector's records
+        before ``LIMIT`` on every page, so the scan waits for the index instead (``GraphIndexNotReady``)."""
+        hint = await self._records_index_hint(list(fields))
+        if not hint:
+            raise GraphIndexNotReady("the index of the projector scan is not there: the scan is skipped for this pass")
+        return hint
+
+    async def _projector_scan(self, fields: Sequence[str], query: str, bind: dict[str, Any]) -> Any:  # noqa: ANN401
+        try:
+            return await self.http_client.execute_aql(query, bind)
+        except Exception as e:
+            if getattr(e, "error_num", None) == self._FORCED_HINT_REFUSED:
+                self._forget_records_index(list(fields))
+                raise GraphIndexNotReady("the index of the projector scan is gone: the scan is skipped for this pass") from e
+            raise
+
+    async def get_records_changed_since(self, org_id: str, connector_id: str, *, since_ms: int,
+                                        after: tuple[int, str] | None, limit: int) -> list[dict[str, Any]]:
+        """See :meth:`IGraphDBProvider.get_records_changed_since`: ranges of the (orgId, connectorId, changedAt, _key) index read in
+        its own order. A cursor at or past ``since_ms`` is two ranges, the rest of its own ``changedAt`` past its key and then the
+        later times: as one filter with an OR the optimizer reads two ranges and sorts what they return."""
+        n = attr_rev.feed_page(limit)
+        hint = await self._projector_scan_hint(_CHANGE_FEED_FIELDS)
+        page = f"""
+                FOR r IN @@records {hint}
+                    FILTER r.orgId == @org_id AND r.connectorId == @connector_id AND RANGE_FILTER
+                    SORT r.orgId, r.connectorId, r.changedAt, r._key
+                    LIMIT @limit
+                    RETURN {{_key: r._key, attrRev: r.attrRev, changedAt: r.changedAt}}"""
+        bind: dict[str, Any] = {"@records": CollectionNames.RECORDS.value, "org_id": org_id, "connector_id": connector_id, "limit": n}
+        if after is None or int(after[0]) < int(since_ms):
+            query = page.replace("RANGE_FILTER", "r.changedAt >= @since")
+            bind["since"] = int(since_ms)
+        else:
+            query = f"""
+            LET run = ({page.replace("RANGE_FILTER", "r.changedAt == @after_at AND r._key > @after_key")})
+            LET later = ({page.replace("RANGE_FILTER", "r.changedAt > @after_at")})
+            FOR row IN SLICE(APPEND(run, later), 0, @limit) RETURN row"""
+            bind |= {"after_at": int(after[0]), "after_key": str(after[1])}
+        rows = await self._projector_scan(_CHANGE_FEED_FIELDS, query, bind)
+        return [dict(r) for r in rows or []]
+
+    async def get_connector_record_keys(self, org_id: str, connector_id: str, *, after_key: str | None,
+                                        limit: int) -> list[dict[str, Any]]:
+        """See :meth:`IGraphDBProvider.get_connector_record_keys`: a range of the (connectorId, _key) index in its own order."""
+        n = attr_rev.feed_page(limit)
+        hint = await self._projector_scan_hint(_CONNECTOR_KEY_FIELDS)
+        rows = await self._projector_scan(
+            _CONNECTOR_KEY_FIELDS,
+            f"""
+            FOR r IN @@records {hint}
+                FILTER r.connectorId == @connector_id AND r._key > @after_key AND r.orgId == @org_id
+                SORT r.connectorId, r._key
+                LIMIT @limit
+                RETURN {{_key: r._key, attrRev: r.attrRev, changedAt: r.changedAt}}
+            """,
+            {"@records": CollectionNames.RECORDS.value, "org_id": org_id, "connector_id": connector_id,
+             "after_key": after_key or "", "limit": n},
+        )
+        return [dict(r) for r in rows or []]
+
+    async def write_resolved_values(self, org_id: str, rows: Sequence[attr_rev.ResolvedValuesRow]) -> list[str]:
+        """See :meth:`IGraphDBProvider.write_resolved_values`: one ``recordValues`` document per record, upserted in the statement
+        that reads the record's ``attrRev``; the ``records`` document is only read, so no computed value fires. Two writers of
+        one document meet as a write-write conflict, and so do this write and a delete of the record (it writes a tombstone
+        there); the client runs the loser again. A claim write that commits after the read leaves values of the revision
+        before it, which no reader takes (``attr_rev.current_values``) and the next projection replaces. A tombstone is
+        replaced only when the record is there again: the delete removed the record and wrote it in one statement."""
+        ordered = attr_rev.resolved_values_batch(rows)
+        if not ordered:
+            return []
+        await self._ensure_record_values()
+        written = await self.http_client.execute_aql(
+            """
+            FOR row IN @rows
+                LET r = DOCUMENT(@@records, row.k)
+                FILTER r != null AND r.orgId == @org_id AND r.connectorId == row.c
+                    AND (IS_NUMBER(r.attrRev) ? r.attrRev : 0) == row.n
+                LET held = DOCUMENT(@@values, row.k)
+                FILTER held == null OR held[@gone_at] != null
+                    OR ((held.rvFence == null OR held.rvFence <= row.v.rvFence)
+                        AND (held.rvHash != row.v.rvHash OR held.rvFence % 4294967296 != row.n))
+                UPSERT {_key: row.k}
+                    INSERT MERGE(row.v, {_key: row.k, orgId: @org_id, connectorId: row.c})
+                    REPLACE MERGE(row.v, {orgId: @org_id, connectorId: row.c})
+                    IN @@values OPTIONS {keepNull: true}
+                RETURN row.k
+            """,
+            {"@records": CollectionNames.RECORDS.value, "@values": attr_rev.RECORD_VALUES, "org_id": org_id,
+             "gone_at": _RECORD_VALUES_GONE_AT,
+             "rows": [{"k": row.key, "c": row.connector_id, "n": row.attr_rev, "v": row.stored()} for row in ordered]},
+        )
+        return list(written or [])
+
+    async def read_resolved_values(self, org_id: str, keys: Sequence[str]) -> dict[str, dict[str, Any]]:
+        """See :meth:`IGraphDBProvider.read_resolved_values`."""
+        if not keys:
+            return {}
+        await self._ensure_record_values()
+        rows = await self.http_client.execute_aql(
+            """
+            FOR v IN DOCUMENT(@@values, @keys)
+                FILTER v.orgId == @org_id AND v.rvHash != null
+                LET r = DOCUMENT(@@records, v._key)
+                FILTER r != null AND r.orgId == @org_id
+                RETURN {key: v._key, attrRev: r.attrRev, v: KEEP(v, @names)}
+            """,
+            {"@values": attr_rev.RECORD_VALUES, "@records": CollectionNames.RECORDS.value, "keys": sorted(set(keys)),
+             "org_id": org_id, "names": list(attr_rev.RESOLVED_VALUE_PROPERTIES)},
+        )
+        found = ((r["key"], {name: r["v"].get(name) for name in attr_rev.RESOLVED_VALUE_PROPERTIES}, r["attrRev"]) for r in rows or [])
+        return {key: values for key, values, rev in found if attr_rev.current_values(values, rev)}
+
     async def read_deletion_log(self, org_id: str, *, since_ms: int, limit: int,
                                 after_row: str | None = None) -> list[dict[str, Any]]:
         """See :meth:`IGraphDBProvider.read_deletion_log`: keyset on (deletedAt, _key); ``rowId`` is the row's ``_key``."""
@@ -18285,65 +18424,72 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             return
 
         owns_transaction = transaction is None
-        txn = transaction
         deleting_records = collection == CollectionNames.RECORDS.value
         type_collections = self._record_type_collections() if deleting_records else []
-        try:
-            self.logger.debug(f"Starting deletion of nodes {keys} from '{collection}' and their edges in graph '{graph_name}'.")
 
-            edge_collections = await self._edge_collections_of_graph(graph_name)
-            # recordLinks is not always its own graph edge definition on a database
-            # created before that collection existed. A node-wide delete still has
-            # to remove those edges, and the transaction has to cover the collection.
-            edge_collections = list(dict.fromkeys(
-                c for listed in edge_collections for c in self._logical_edge_collections(listed)
-            ))
+        # A transaction of its own is run again from a fresh one after a write conflict: a record's REMOVE also writes the
+        # tombstone of its resolved values, so a concurrent write of those values meets it as one (errorNum 1200). Every step
+        # removes by filter or skips what is gone, so a rerun is safe. In a caller's transaction the conflict is the caller's.
+        async def once() -> None:
+            txn = transaction
+            try:
+                self.logger.debug(f"Starting deletion of nodes {keys} from '{collection}' and their edges in graph '{graph_name}'.")
 
-            if owns_transaction:
-                txn = await self.begin_transaction(
-                    read=[],
-                    write=[collection, *edge_collections, *type_collections],
+                edge_collections = await self._edge_collections_of_graph(graph_name)
+                # recordLinks is not always its own graph edge definition on a database
+                # created before that collection existed. A node-wide delete still has
+                # to remove those edges, and the transaction has to cover the collection.
+                edge_collections = list(dict.fromkeys(
+                    c for listed in edge_collections for c in self._logical_edge_collections(listed)
+                ))
+
+                if owns_transaction:
+                    txn = await self.begin_transaction(
+                        read=[],
+                        write=[collection, *edge_collections, *type_collections],
+                    )
+
+                isoftype_targets: list[dict] = []
+                if deleting_records:
+                    isoftype_targets = await self._collect_isoftype_targets_for_keys(txn, keys)
+
+                # Construct the full node IDs to match against _from and _to fields
+                node_ids = [f"{collection}/{key}" for key in keys]
+
+                await self.http_client.execute_aql(
+                    f"{self._remove_edges_aql(edge_collections, '@node_ids')}\nRETURN 1",
+                    bind_vars={"node_ids": node_ids},
+                    txn_id=txn,
                 )
 
-            isoftype_targets: list[dict] = []
-            if deleting_records:
-                isoftype_targets = await self._collect_isoftype_targets_for_keys(txn, keys)
+                self.logger.debug(f"Successfully ran edge cleanup for nodes: {keys}")
 
-            # Construct the full node IDs to match against _from and _to fields
-            node_ids = [f"{collection}/{key}" for key in keys]
+                if deleting_records:
+                    if isoftype_targets:
+                        await self._delete_isoftype_targets_from_collected(
+                            txn, isoftype_targets, edge_collections, raise_on_error=True
+                        )
+                    await self._delete_type_docs_matching_record_keys(txn, keys)
 
-            await self.http_client.execute_aql(
-                f"{self._remove_edges_aql(edge_collections, '@node_ids')}\nRETURN 1",
-                bind_vars={"node_ids": node_ids},
-                txn_id=txn,
-            )
+                # Delete the nodes themselves
+                await self.delete_nodes(keys, collection, txn)
 
-            self.logger.debug(f"Successfully ran edge cleanup for nodes: {keys}")
+                if owns_transaction:
+                    await self.commit_transaction(txn)
+                    txn = None
 
-            if deleting_records:
-                if isoftype_targets:
-                    await self._delete_isoftype_targets_from_collected(
-                        txn, isoftype_targets, edge_collections, raise_on_error=True
-                    )
-                await self._delete_type_docs_matching_record_keys(txn, keys)
+                self.logger.debug(f"Successfully deleted {len(keys)} nodes and their associated edges from '{collection}'")
 
-            # Delete the nodes themselves
-            await self.delete_nodes(keys, collection, txn)
+            except Exception:
+                if owns_transaction and txn is not None:
+                    try:
+                        await self.rollback_transaction(txn)
+                    except Exception as rb_err:
+                        error_class.log_failure(self.logger, "graph.provider.step_failed", rb_err, include_error_text=False,
+                                                op="delete_nodes_and_edges", step="rollback")
+                raise
 
-            if owns_transaction:
-                await self.commit_transaction(txn)
-                txn = None
-
-            self.logger.debug(f"Successfully deleted {len(keys)} nodes and their associated edges from '{collection}'")
-
-        except Exception:
-            if owns_transaction and txn is not None:
-                try:
-                    await self.rollback_transaction(txn)
-                except Exception as rb_err:
-                    error_class.log_failure(self.logger, "graph.provider.step_failed", rb_err, include_error_text=False,
-                                            op="delete_nodes_and_edges", step="rollback")
-            raise
+        await self._retry_write_conflicts(once, transaction)
 
     async def delete_node_if_match(
         self,
@@ -21491,92 +21637,99 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             return {"purged": [], "kept": []}
         edge_collections = await self._get_all_edge_collections()
         node_collections = [CollectionNames.RECORDS.value, *set(RECORD_TYPE_COLLECTION_MAPPING.values())]
-        txn_id = transaction
-        if transaction is None:
-            # Exclusive on the containment edges: a snapshot cannot see a child
-            # edge another transaction adds, and adding one writes nothing this
-            # REMOVE conflicts with. Every sync transaction declares that
-            # collection at its begin, so it waits for this one, or this one for it.
-            txn_id = await self._begin_purge_transaction(
-                read=[*edge_collections, *node_collections, CollectionNames.APPS.value],
-                write=[*edge_collections, *node_collections],
-                exclusive=[CollectionNames.NODE_RELATIONS.value],
-            )
-        try:
-            # Checked inside the transaction. A restore of the record that commits
-            # after its snapshot conflicts with the REMOVE below, which aborts the
-            # purge rather than delete a live record. Any child, trashed or not,
-            # keeps it: restoring a child writes only the child.
-            due = await self.execute_query(
-                """
-                FOR key IN @keys
-                    LET rec = DOCUMENT(@records, key)
-                    FILTER rec != null AND rec.orgId == @org_id
-                    LET app = DOCUMENT(CONCAT(@apps, "/", rec.connectorId))
-                    LET due = rec.isDeleted == true
-                        AND rec.deletedAtTimestamp != null AND rec.deletedAtTimestamp <= @cutoff
-                        AND (rec.purgeAttempts == null OR rec.purgeAttempts < @max_attempts)
-                        AND (app == null OR app.status != @deleting)
-                        AND LENGTH(
-                            FOR child, e IN 1..1 OUTBOUND rec._id @@node_relations
-                                FILTER e.relationshipType IN @containment AND child != null AND IS_SAME_COLLECTION(@records, child)
-                                LIMIT 1
-                                RETURN 1
-                        ) == 0
-                    LET targets = !due ? [] : (
-                        FOR e IN @@is_of_type
-                            FILTER e._from == rec._id
-                            LET t = DOCUMENT(e._to)
-                            FILTER t != null
-                            RETURN {
-                                collection: PARSE_IDENTIFIER(e._to).collection,
-                                key: PARSE_IDENTIFIER(e._to).key,
-                                full_id: e._to,
-                                doc: t
-                            }
-                    )
-                    RETURN { record: rec, type_target: FIRST(targets), type_targets: targets, due: due }
-                """,
-                bind_vars={
-                    "keys": keys_in,
-                    "org_id": org_id,
-                    "cutoff": deleted_before,
-                    "max_attempts": max_attempts,
-                    "containment": list(_CONTAINMENT_RELATIONS),
-                    "deleting": APP_STATUS_DELETING,
-                    "records": CollectionNames.RECORDS.value,
-                    "apps": CollectionNames.APPS.value,
-                    "@node_relations": CollectionNames.NODE_RELATIONS.value,
-                    "@is_of_type": CollectionNames.IS_OF_TYPE.value,
-                },
-                transaction=txn_id,
-            ) or []
-            kept = [row["record"]["_key"] for row in due if not row["due"]]
-            due = [row for row in due if row["due"]]
-            keys = [row["record"]["_key"] for row in due]
-            # Read before the edges go below.
-            taxonomy_refs = await deleted_record_taxonomy_refs(self, [row["record"] for row in due], self.logger)
-            if keys:
-                _, failed_edges = await self._delete_edges_by_node_ids(
-                    txn_id, [f"{CollectionNames.RECORDS.value}/{k}" for k in keys], edge_collections
-                )
-                if failed_edges:
-                    raise RuntimeError(f"Could not remove the edges of purged records from {failed_edges}")
-                targets = self._isoftype_targets_of(due)
-                if targets:
-                    await self._delete_isoftype_targets_from_collected(txn_id, targets, edge_collections)
-                await self._delete_type_docs_matching_record_keys(txn_id, keys)
-                removed, failed_batches = await self._delete_nodes_by_keys(
-                    txn_id, keys, CollectionNames.RECORDS.value
-                )
-                if failed_batches or removed != len(keys):
-                    raise RuntimeError(f"Removed {removed} of {len(keys)} purged records")
+        # In its own transaction a write conflict is run again from a fresh one, which reads what is due again: a restore that
+        # committed first leaves its record kept, and a record's resolved values written meanwhile (the REMOVE tombstones them)
+        # no longer collide. In a caller's transaction the conflict is raised, as it came, for the caller to run again.
+        async def once() -> tuple[list[dict[str, Any]], list[str], dict[str, Any]]:
+            txn_id = transaction
             if transaction is None:
-                await self.commit_transaction(txn_id)
-        except Exception:
-            if transaction is None and txn_id:
-                await self.rollback_transaction(txn_id)
-            raise
+                # Exclusive on the containment edges: a snapshot cannot see a child
+                # edge another transaction adds, and adding one writes nothing this
+                # REMOVE conflicts with. Every sync transaction declares that
+                # collection at its begin, so it waits for this one, or this one for it.
+                txn_id = await self._begin_purge_transaction(
+                    read=[*edge_collections, *node_collections, CollectionNames.APPS.value],
+                    write=[*edge_collections, *node_collections],
+                    exclusive=[CollectionNames.NODE_RELATIONS.value],
+                )
+            try:
+                # Checked inside the transaction. A restore of the record that commits
+                # after its snapshot conflicts with the REMOVE below, which aborts the
+                # purge rather than delete a live record. Any child, trashed or not,
+                # keeps it: restoring a child writes only the child.
+                due = await self.execute_query(
+                    """
+                    FOR key IN @keys
+                        LET rec = DOCUMENT(@records, key)
+                        FILTER rec != null AND rec.orgId == @org_id
+                        LET app = DOCUMENT(CONCAT(@apps, "/", rec.connectorId))
+                        LET due = rec.isDeleted == true
+                            AND rec.deletedAtTimestamp != null AND rec.deletedAtTimestamp <= @cutoff
+                            AND (rec.purgeAttempts == null OR rec.purgeAttempts < @max_attempts)
+                            AND (app == null OR app.status != @deleting)
+                            AND LENGTH(
+                                FOR child, e IN 1..1 OUTBOUND rec._id @@node_relations
+                                    FILTER e.relationshipType IN @containment AND child != null AND IS_SAME_COLLECTION(@records, child)
+                                    LIMIT 1
+                                    RETURN 1
+                            ) == 0
+                        LET targets = !due ? [] : (
+                            FOR e IN @@is_of_type
+                                FILTER e._from == rec._id
+                                LET t = DOCUMENT(e._to)
+                                FILTER t != null
+                                RETURN {
+                                    collection: PARSE_IDENTIFIER(e._to).collection,
+                                    key: PARSE_IDENTIFIER(e._to).key,
+                                    full_id: e._to,
+                                    doc: t
+                                }
+                        )
+                        RETURN { record: rec, type_target: FIRST(targets), type_targets: targets, due: due }
+                    """,
+                    bind_vars={
+                        "keys": keys_in,
+                        "org_id": org_id,
+                        "cutoff": deleted_before,
+                        "max_attempts": max_attempts,
+                        "containment": list(_CONTAINMENT_RELATIONS),
+                        "deleting": APP_STATUS_DELETING,
+                        "records": CollectionNames.RECORDS.value,
+                        "apps": CollectionNames.APPS.value,
+                        "@node_relations": CollectionNames.NODE_RELATIONS.value,
+                        "@is_of_type": CollectionNames.IS_OF_TYPE.value,
+                    },
+                    transaction=txn_id,
+                ) or []
+                kept = [row["record"]["_key"] for row in due if not row["due"]]
+                due = [row for row in due if row["due"]]
+                keys = [row["record"]["_key"] for row in due]
+                # Read before the edges go below.
+                taxonomy_refs = await deleted_record_taxonomy_refs(self, [row["record"] for row in due], self.logger)
+                if keys:
+                    _, failed_edges = await self._delete_edges_by_node_ids(
+                        txn_id, [f"{CollectionNames.RECORDS.value}/{k}" for k in keys], edge_collections
+                    )
+                    if failed_edges:
+                        raise RuntimeError(f"Could not remove the edges of purged records from {failed_edges}")
+                    targets = self._isoftype_targets_of(due)
+                    if targets:
+                        await self._delete_isoftype_targets_from_collected(txn_id, targets, edge_collections)
+                    await self._delete_type_docs_matching_record_keys(txn_id, keys)
+                    removed, failed_batches = await self._delete_nodes_by_keys(
+                        txn_id, keys, CollectionNames.RECORDS.value, raise_on_error=True
+                    )
+                    if failed_batches or removed != len(keys):
+                        raise RuntimeError(f"Removed {removed} of {len(keys)} purged records")
+                if transaction is None:
+                    await self.commit_transaction(txn_id)
+            except Exception:
+                if transaction is None and txn_id:
+                    await self.rollback_transaction(txn_id)
+                raise
+            return due, kept, taxonomy_refs
+
+        due, kept, taxonomy_refs = await self._retry_write_conflicts(once, transaction)
         purged = [
             await self._trash_purge_row(
                 row["record"], (row.get("type_target") or {}).get("doc"), taxonomy_refs.get(row["record"]["_key"]),
