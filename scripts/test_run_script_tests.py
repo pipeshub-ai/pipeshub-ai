@@ -17,6 +17,7 @@ class RunScriptTests(unittest.TestCase):
             scripts = Path(tmp) / "scripts"
             scripts.mkdir()
             for name, text in files.items():
+                (scripts / name).parent.mkdir(exist_ok=True)
                 (scripts / name).write_text(text, encoding="utf-8")
             out = io.StringIO()
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
@@ -35,7 +36,8 @@ class RunScriptTests(unittest.TestCase):
         self.assertIn("1 failed", out)
 
     def test_a_file_that_does_not_import_or_runs_nothing_fails_the_run(self):
-        for text in ("import no_such_module\n", "x = 1\n"):
+        skipped = PASSING.replace("    def", "    @unittest.skip('no')\n    def")
+        for text in ("import no_such_module\n", "x = 1\n", "import unittest\nraise unittest.SkipTest('no')\n", skipped):
             code, out = self.run_files({"test_one.py": PASSING, "test_empty.py": text})
             self.assertEqual(code, 1, out)
 
@@ -49,6 +51,22 @@ class RunScriptTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("boom", out)
         self.assertEqual(self.run_files({name: "import no_such_module\n"})[0], 1)
+
+    def test_a_file_that_skips_some_tests_passes(self):
+        code, out = self.run_files({"test_one.py": PASSING.replace("    def test_a", "    @unittest.skip('no')\n    def test_a")})
+        self.assertEqual(code, 0, out)
+
+    def test_a_slow_file_that_cannot_be_listed_runs_whole_and_shows_why(self):
+        code, out = self.run_files({min(run_script_tests.PER_TEST_FILES): "print('gone', flush=True)\nimport os\nos._exit(3)\n", "test_two.py": PASSING})
+        self.assertEqual(code, 1)
+        self.assertIn("gone", out)
+        self.assertIn("test_two.py", out)
+
+    def test_a_test_file_in_a_package_is_refused(self):
+        code, out = self.run_files({"test_one.py": PASSING, "pkg/__init__.py": "", "pkg/test_in.py": PASSING})
+        self.assertEqual(code, 1)
+        self.assertIn("pkg/test_in.py", out)
+        self.assertEqual(self.run_files({"test_one.py": PASSING, "plain/test_in.py": PASSING})[0], 0)
 
     def test_the_slow_files_exist(self):
         for name in run_script_tests.PER_TEST_FILES:
