@@ -3498,11 +3498,11 @@ echo "== The installer says that backups are off, and where to turn them on =="
   check_exact "the end of the install prints it" "$(grep -c '^backup_notice$' "$INNER_INSTALLER")" "1"
 )
 
-echo "== PostgreSQL and its helpers have the app's log limit =="
+echo "== PostgreSQL and its helpers have the app's log driver and limit =="
 if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
   : >"$TMP_ROOT/pgbackrest.env"
   for v in ADMIN NODE CONNECTORS INDEXING QUERY JOBS MIGRATE BACKUP KV; do echo "PG_${v}_PASSWORD=x"; done >"$TMP_ROOT/log-limit.env"
-  printf 'LOG_MAX_SIZE=7m\nLOG_MAX_FILE=3\nPGBACKREST_ENV_FILE=%s\n' "$TMP_ROOT/pgbackrest.env" >>"$TMP_ROOT/log-limit.env"
+  printf 'LOG_DRIVER=json-file\nLOG_MAX_SIZE=7m\nLOG_MAX_FILE=3\nPGBACKREST_ENV_FILE=%s\n' "$TMP_ROOT/pgbackrest.env" >>"$TMP_ROOT/log-limit.env"
   limits="$(cd "$COMPOSE_DIR" && env -i PATH="$PATH" HOME="${HOME:-/tmp}" COMPOSE_PROFILES='*' docker compose --env-file "$TMP_ROOT/log-limit.env" -p logs \
     -f docker-compose.yml -f docker-compose.postgres-only.yml -f docker-compose.postgres-backup.yml config --format json | python3 -c '
 import json, sys
@@ -3511,7 +3511,7 @@ for name, s in json.load(sys.stdin)["services"].items():
     print(name, log.get("driver"), opt.get("max-size"), opt.get("max-file"))')"
   for svc in pipeshub-ai postgres pgbouncer pipeshub-migrate pipeshub-placement pipeshub-fold pipeshub-upkeep postgres-exporter \
              pgbouncer-exporter pg-backup; do
-    check_exact "$svc" "$(grep "^$svc " <<<"$limits")" "$svc local 7m 3"
+    check_exact "$svc" "$(grep "^$svc " <<<"$limits")" "$svc json-file 7m 3"
   done
 else
   pass "log limits (skipped: no docker compose here)"
