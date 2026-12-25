@@ -3,6 +3,7 @@ import importlib.util
 import json
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 import psycopg
@@ -99,7 +100,7 @@ def test_released_heads_records_the_tree_heads(tmp_path):
     out = tmp_path / "released_heads.json"
     released_heads.write("v9.9.9", out)
     heads, _ = epoch_lint.expected_heads(locations.version_locations())
-    assert json.loads(out.read_text()) == {"release": "v9.9.9", "epochs": {b: e for b, (e, _) in heads.items()}}
+    assert json.loads(out.read_text()) == {"release": "v9.9.9", "epochs": {b: e for b, (e, _) in heads.items()}, "edited": []}   # the edits ship
     assert released_heads.check(out) == ""
     # a pre-release or hotfix tag names another release with the same heads
     out.write_text(json.dumps({**json.loads(out.read_text()), "release": "v9.9.10-rc.1"}))
@@ -115,42 +116,141 @@ def test_release_tags_sort_by_semver():
     assert sorted(tags, key=released_heads.tag_order) == ["v1.2.0", "v1.3.0-beta", "v1.3.0-rc.2", "v1.3.0-rc.10", "v1.3.0", "v1.10.0"]
 
 
-def test_check_release_compares_the_file_with_the_tags_it_names_and_the_newest(tmp_path, monkeypatch):
-    """``--check-release``: the epochs are the heads of the release the file names and of the newest release tag, read from git."""
-    monkeypatch.setattr(locations, "extra_locations", lambda: [])
-    db, branch = tmp_path / "backend" / "db", tmp_path / "backend" / "db" / "versions" / "a"
-    branch.mkdir(parents=True)
+def test_newest_tag_is_the_semver_newest_and_the_ci_step_asks_the_module():
+    """One ordering of tags: the CI step that picks which tags to fetch asks ``--newest-tag``, which ``check_release`` uses too."""
+    names = ["v1.3.0", "v1.4.0-alpha.10", "v1.4.0-alpha.beta", "nightly", "v1.4"]
+    assert released_heads.newest_tag(names) == "v1.4.0-alpha.beta"   # a numeric identifier sorts below an alphanumeric one
+    assert released_heads.newest_tag(["nightly"]) is None
+    run = subprocess.run([sys.executable, "-m", "db.released_heads", "--newest-tag"], input="\n".join(names) + "\n", text=True,
+                         capture_output=True, cwd=locations.BACKEND_DIR, check=True)
+    assert run.stdout == "v1.4.0-alpha.beta\n"
+    workflow = locations.BACKEND_DIR.parent / ".github" / "workflows" / "db-migrations.yml"
+    if workflow.is_file():
+        step = next(s for job in yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"].values() for s in job["steps"]
+                    if "--check-release" in s.get("run", ""))
+        assert "--newest-tag" in step["run"] and "sort -V" not in step["run"]
 
+
+def _repo(tmp_path):
+    """A git repository at ``tmp_path`` with ``backend/db`` in it: (git, db dir)."""
     def git(*args):
         subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
                         "-c", "tag.gpgsign=false", *args], check=True, capture_output=True)
+    git("init", "-q")
+    return git, tmp_path / "backend" / "db"
+
+
+def _write_rev(d: Path, branch: str, n: int, body: str = "") -> Path:
+    d.mkdir(parents=True, exist_ok=True)
+    down = f'"{branch}_{n - 1:04d}"' if n > 1 else "None"
+    (f := d / f"{n:04d}_x.py").write_text(f'revision = "{branch}_{n:04d}"\ndown_revision = {down}\n{body}')
+    return f
+
+
+def _recorded(db: Path, release: str, epochs: dict, edited=()) -> str:
+    (db / "released_heads.json").write_text(json.dumps({"release": release, "epochs": epochs, "edited": sorted(edited)}))
+    return released_heads.check_release(db)
+
+
+def test_check_release_compares_the_file_with_the_tags_it_names_and_the_newest(tmp_path):
+    """``--check-release``: the epochs are the heads of the release the file names and of the newest release tag, read from git."""
+    git, db = _repo(tmp_path)
+    branch = db / "versions" / "a"
 
     def rev(n):
-        down = f'"a_{n - 1:04d}"' if n > 1 else "None"
-        (branch / f"{n:04d}_x.py").write_text(f'revision = "a_{n:04d}"\ndown_revision = {down}\n')
+        _write_rev(branch, "a", n)
         git("add", ".")
         git("commit", "-qm", f"a_{n:04d}")
 
-    def recorded(release, a):
-        (db / "released_heads.json").write_text(json.dumps({"release": release, "epochs": {"a": a}}))
-        return released_heads.check_release(db)
-
-    git("init", "-q")
     rev(1)
     git("tag", "v1.0.0")
-    assert recorded("v1.0.0", 1) == ""
-    assert "v1.0.0 ships {'a': 1}" in recorded("v1.0.0", 2)
+    assert _recorded(db, "v1.0.0", {"a": 1}) == ""
+    assert "v1.0.0 ships {'a': 1}" in _recorded(db, "v1.0.0", {"a": 2})
     rev(2)
     git("tag", "v1.1.0")
-    assert "v1.1.0 ships {'a': 2}" in recorded("v1.0.0", 1)        # the named release is honest, a newer one shipped since
-    assert "v1.1.0 ships {'a': 2}" in recorded("v1.1.0", 1)
-    assert recorded("v1.1.0", 2) == ""
-    assert recorded("v1.2.0", 2) == ""                              # written for a release not tagged yet: the release workflow checks its tree
-    assert "v1.0.5" in recorded("v1.0.5", 2)                       # older than the newest tag and not one
+    assert "v1.1.0 ships {'a': 2}" in _recorded(db, "v1.0.0", {"a": 1})      # the named release is honest, a newer one shipped since
+    assert "v1.1.0 ships {'a': 2}" in _recorded(db, "v1.1.0", {"a": 1})
+    assert _recorded(db, "v1.1.0", {"a": 2}) == ""
+    assert _recorded(db, "v1.2.0", {"a": 2}) == ""                            # written for a release not tagged yet: the release workflow checks its tree
+    assert "v1.0.5" in _recorded(db, "v1.0.5", {"a": 2})                     # older than the newest tag and not one
     rev(3)
     git("tag", "v1.2.0-rc.1")
-    assert "v1.2.0-rc.1 ships {'a': 3}" in recorded("v1.1.0", 2)
-    assert recorded("v1.2.0-rc.1", 3) == ""
+    assert "v1.2.0-rc.1 ships {'a': 3}" in _recorded(db, "v1.1.0", {"a": 2})
+    assert _recorded(db, "v1.2.0-rc.1", {"a": 3}) == ""
+
+
+def test_check_release_reads_the_branches_from_the_tags_own_tree(tmp_path):
+    """The branches a tag ships are its own: its versions/ directories and the extra locations its edition.py lists, even when
+    the checkout lists them no more."""
+    git, db = _repo(tmp_path)
+    edition = tmp_path / "backend" / "python" / "app" / "edition.py"
+    edition.parent.mkdir(parents=True)
+    edition.write_text('EXTRA_MIGRATION_LOCATIONS: list[str] = [\n    "db/extra/b",\n    "backend/db/extra/gone",\n]\n')
+    _write_rev(db / "versions" / "a", "a", 1)
+    _write_rev(db / "versions" / "c", "c", 1)
+    _write_rev(db / "extra" / "b", "b", 1)
+    git("add", ".")
+    git("commit", "-qm", "r")
+    git("tag", "v1.0.0")
+    edition.write_text("EXTRA_MIGRATION_LOCATIONS: list[str] = []\n")      # the checkout no longer lists b, nor has c
+    for f in [*(db / "versions" / "c").iterdir()]:
+        f.unlink()
+    (db / "versions" / "c").rmdir()
+    assert released_heads.tag_release("v1.0.0", db)[0] == {"a": 1, "b": 1, "c": 1}
+    assert "v1.0.0 ships {'a': 1, 'b': 1, 'c': 1}" in _recorded(db, "v1.0.0", {"a": 1})
+    assert _recorded(db, "v1.0.0", {"a": 1, "b": 1, "c": 1}, edited=["c_0001"]) == ""   # c's file is gone from the checkout
+    edition.unlink()
+    git("add", "-A")
+    git("commit", "-qm", "no edition file, no c")
+    git("tag", "v1.0.1")
+    assert released_heads.tag_release("v1.0.1", db)[0] == {"a": 1}
+    edition.write_text('EXTRA_MIGRATION_LOCATIONS = ["db/extra/" + "b"]\n')
+    git("add", ".")
+    git("commit", "-qm", "computed")
+    git("tag", "v1.0.2")
+    with pytest.raises(ValueError, match="EXTRA_MIGRATION_LOCATIONS"):    # a value only running the file would give: never guessed
+        released_heads.tag_release("v1.0.2", db)
+
+
+def test_check_release_holds_the_edited_list_to_the_revisions_that_differ_from_the_named_release(tmp_path):
+    """A revision the named release shipped is exempt from the lints only while it is that release's copy: ``edited`` lists the ones
+    changed since, and the check fails on one changed and unlisted, or listed and unchanged."""
+    git, db = _repo(tmp_path)
+    a = db / "versions" / "a"
+    one = _write_rev(a, "a", 1)
+    two = _write_rev(a, "a", 2)
+    (sql := a / "0002_x.sql").write_text("SELECT 1;\n")
+    git("add", ".")
+    git("commit", "-qm", "r")
+    git("tag", "v1.0.0")
+    assert _recorded(db, "v1.0.0", {"a": 2}) == ""
+    assert "a_0002" in _recorded(db, "v1.0.0", {"a": 2}, edited=["a_0002"])              # listed, unchanged: the list is stale
+    one.write_text(one.read_text() + "ONLINE_INDEXES = []\n")
+    assert "a_0001" in _recorded(db, "v1.0.0", {"a": 2})                                 # changed, not listed
+    assert _recorded(db, "v1.0.0", {"a": 2}, edited=["a_0001"]) == ""
+    sql.write_text("SELECT 2;\n")
+    assert "a_0002" in _recorded(db, "v1.0.0", {"a": 2}, edited=["a_0001"])              # a .sql counts as its revision
+    assert _recorded(db, "v1.0.0", {"a": 2}, edited=["a_0001", "a_0002"]) == ""
+    assert two.is_file()
+
+
+def test_lint_reads_a_released_revision_that_was_edited_since(tmp_path, monkeypatch):
+    """A released revision is exempt only while it is the release's copy: one ``released_heads.json`` lists as edited is linted."""
+    py = tmp_path / "0003_x.py"
+    py.write_text('revision = "graph_0003"\n' + _BUILD)
+    assert lint.lint_revision(py, {"graph": 3}) == []
+    assert lint.lint_revision(py, {"graph": 3}, {"graph_0003"})
+    sql = py.with_suffix(".sql")
+    sql.write_text("DO $$ BEGIN EXECUTE 'SELECT 1'; END $$;\n")
+    fmt = tmp_path / "0004_y.py"
+    fmt.write_text('revision = "graph_0004"\n\n\ndef upgrade():\n    op.execute(f"SELECT {n}")\n')
+    monkeypatch.setattr(lint, "_released", lambda: {"graph": 4})
+    assert not any("runs in the upgrade" in m for m in lint.lint_file(sql))
+    assert not any("formatted-sql" in m for m in lint.portable_ratchet([fmt], root_of=lambda f: None))
+    monkeypatch.setattr(lint, "_edited", lambda: frozenset({"graph_0003", "graph_0004"}))
+    assert any("runs in the upgrade" in m for m in lint.lint_file(sql))
+    assert any("formatted-sql" in m for m in lint.portable_ratchet([fmt], root_of=lambda f: None))
+    assert lint.main([str(py)]) == 1
 
 
 def test_shipped_branches_pass_both_lints():
@@ -358,11 +458,11 @@ def test_formatted_sql_fails_the_ratchet_beyond_its_baseline(tmp_path):
 def test_no_unshipped_revision_builds_sql_by_formatting_beyond_the_baseline():
     root = (Path(lint.__file__).parent / "versions").resolve()
     base = json.loads((root / lint.BASELINE).read_text())
-    released = lint._released()
+    released, edited = lint._released(), lint._edited()
     over = {}
     for f in sorted(root.glob("*/[0-9]*.py")):
         text = f.read_text(encoding="utf-8")
-        n = 0 if lint._shipped(text, released) else len(lint.formatted_sql(text))
+        n = 0 if lint._shipped(text, released, edited) else len(lint.formatted_sql(text))
         if n > (allowed := base.get(str(f.relative_to(root)), {}).get("formatted-sql", 0)):
             over[f.name] = (n, allowed)
     assert over == {}

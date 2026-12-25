@@ -125,14 +125,14 @@ jobs:
       - name: Released heads are those of the release they name and of the newest release
         # The lints exempt revisions up to released_heads.json, so a file left behind a release lints shipped revisions as new ones. The nightly
         # run on main catches it the day after a tag. The checkout has no tags: fetch the named and the newest one, each at depth 1 (only
-        # their trees are read). sort -V orders a pre-release below its release once its '-' reads as '~'.
+        # their trees are read). The newest is the module's, so this step and the check order tags one way.
         if: ${{ matrix.shard == 'rls' && matrix.pg == '17' }}
         working-directory: backend
         run: |
           set -euo pipefail
-          tags=$(git ls-remote --tags --refs origin 'v*' | sed 's#.*refs/tags/##' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$')
+          tags=$(git ls-remote --tags --refs origin 'v*' | sed 's#.*refs/tags/##')
           named=$(python -c "import json; print(json.load(open('db/released_heads.json'))['release'])")
-          newest=$(printf '%s\n' $tags | sed 's/-/~/' | sort -V | tail -1 | sed 's/~/-/')
+          newest=$(printf '%s\n' $tags | python -m db.released_heads --newest-tag)
           for t in $(printf '%s\n' "$newest" "$named" | sort -u); do
             if printf '%s\n' $tags | grep -qxF "$t"; then git fetch -q --no-tags --depth=1 origin tag "$t"; fi
           done

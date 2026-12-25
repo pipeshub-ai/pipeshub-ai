@@ -12,5 +12,16 @@
     "platform": 10,
     "platform_data": 5,
     "retrieval": 6
-  }
+  },
+  "edited": [
+    "conversation_0002",
+    "graph_0014",
+    "graph_0015",
+    "graph_0016",
+    "graph_0017",
+    "graph_0018",
+    "kg_0019",
+    "kg_0020",
+    "platform_data_0005"
+  ]
 }
