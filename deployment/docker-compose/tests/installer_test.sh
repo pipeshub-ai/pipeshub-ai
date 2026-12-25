@@ -1043,7 +1043,8 @@ echo "== scripts/pipeshub-compose.sh reads the saved override list as install.sh
   cp "$COMPOSE_DIR/scripts/pipeshub-compose.sh" "$work/scripts/"
   printf '#!/bin/sh\necho "$COMPOSE_FILE"\n' >"$work/bin/docker"; chmod +x "$work/bin/docker"
   for line in 'PIPESHUB_COMPOSE_OVERRIDES=a.yml:b.yml' 'PIPESHUB_COMPOSE_OVERRIDES="a.yml:b.yml"' \
-    "PIPESHUB_COMPOSE_OVERRIDES='a.yml:b.yml'" 'export PIPESHUB_COMPOSE_OVERRIDES=a.yml:b.yml'; do
+    "PIPESHUB_COMPOSE_OVERRIDES='a.yml:b.yml'" 'export PIPESHUB_COMPOSE_OVERRIDES=a.yml:b.yml' \
+    '  PIPESHUB_COMPOSE_OVERRIDES=a.yml:b.yml' 'PIPESHUB_COMPOSE_OVERRIDES=a.yml:b.yml # ours' 'PIPESHUB_COMPOSE_OVERRIDES="a.yml:b.yml" # ours'; do
     printf 'PIPESHUB_COMPOSE_OVERRIDES=old.yml\n%s\n' "$line" >"$work/.env"
     check_exact "reads $line" "$(env -u COMPOSE_FILE PATH="$work/bin:$PATH" bash "$work/scripts/pipeshub-compose.sh" ps)" "docker-compose.yml:a.yml:b.yml"
   done

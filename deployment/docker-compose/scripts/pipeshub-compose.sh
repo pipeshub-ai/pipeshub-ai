@@ -6,9 +6,14 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [ -z "${COMPOSE_FILE:-}" ] && [ -f .env ] && ! grep -q '^COMPOSE_FILE=' .env; then
-  # Read as install.sh reads it: the last line, with or without `export`, a pair of quotes around the value or none.
-  overrides="$(sed -nE 's/^(export[[:space:]]+)?PIPESHUB_COMPOSE_OVERRIDES=//p' .env | tail -1)"
-  case "$overrides" in \"*\" | \'*\') overrides="${overrides:1:${#overrides}-2}" ;; esac
+  # Read as install.sh reads it (env_assignments, _unquote): the last line, indented or exported too, without its quotes
+  # or a comment after the value.
+  overrides="$(sed -nE 's/^[[:space:]]*(export[[:space:]]+)?PIPESHUB_COMPOSE_OVERRIDES=//p' .env | tail -1)"
+  case "$overrides" in
+    \"*\"*) overrides="${overrides#\"}"; overrides="${overrides%%\"*}" ;;
+    \'*\'*) overrides="${overrides#\'}"; overrides="${overrides%%\'*}" ;;
+    *) overrides="${overrides%%[[:space:]]#*}"; overrides="${overrides%"${overrides##*[![:space:]]}"}" ;;
+  esac
   if [ -n "$overrides" ]; then export COMPOSE_FILE="docker-compose.yml:$overrides"; fi
 fi
 exec docker compose "$@"

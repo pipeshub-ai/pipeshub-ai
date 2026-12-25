@@ -7733,7 +7733,9 @@ backup_notice() {
   if [[ "$overrides" == *docker-compose.postgres-* || ",${COMPOSE_PROFILES:-}," == *,postgres,* ]]; then
     printf "  To turn them on for PostgreSQL, see \"Backups and point-in-time restore\" in\n  %s/postgres/README.md\n" "$docs"
   else
-    printf "  To back up your data, use scripts/pipeshub-backup.sh. See\n  %s/BACKUP.md\n" "$docs"
+    # The one-line installer does not download the script.
+    [[ ! -f scripts/pipeshub-backup.sh ]] || printf "  To back up your data, use scripts/pipeshub-backup.sh.\n"
+    printf "  To set up backups, see\n  %s/BACKUP.md\n" "$docs"
   fi
 }
 
