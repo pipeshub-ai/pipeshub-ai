@@ -13,6 +13,7 @@ import * as composition from '../../../../src/modules/agent-harness/composition'
 import * as controlPlaneEvents from '../../../../src/modules/agent-harness/adapters/messaging/control-plane-event-broker';
 import * as redisProviders from '../../../../src/libs/services/redis/connectionProviderFactory';
 import * as messageBroker from '../../../../src/libs/services/message-broker.factory';
+import * as citationTriggers from '../../../../src/modules/enterprise_search/services/citation-verification-triggers';
 import { TokenScopes } from '../../../../src/libs/enums/token-scopes.enum';
 import jwt from 'jsonwebtoken';
 import { InMemoryLiveBus } from '../../../../src/modules/agent-harness/adapters/in-memory-live-bus';
@@ -86,9 +87,12 @@ describe('EnterpriseSearchAgentContainer with the agent harness', () => {
     sinon.stub(process, 'env').value(env);
   });
 
-  afterEach(() => {
-    sinon.restore();
+  afterEach(async () => {
+    // Without a container, quiesce stops only the recordIndexed subscriber initialize started: with no broker here it
+    // retries until stopped, and its warnings would land in later files' log assertions.
     setInstance(undefined);
+    await EnterpriseSearchAgentContainer.quiesce();
+    sinon.restore();
   });
 
   it('composes the harness, starts session erasure, and opens no Redis while the harness is off', async () => {
@@ -137,6 +141,9 @@ describe('EnterpriseSearchAgentContainer with the agent harness', () => {
     const createConsumer = sinon
       .stub(messageBroker, 'createDedicatedMessageConsumer')
       .returns(consumer as never);
+    const citationConsumer = sinon
+      .stub(messageBroker, 'createCitationVerifyMessageConsumer')
+      .returns({ connect: () => new Promise(() => undefined) } as never);
     const bind = sinon.spy(composition, 'bindAgentHarness');
 
     await EnterpriseSearchAgentContainer.initialize(cmConfig, config as never);
@@ -186,6 +193,40 @@ describe('EnterpriseSearchAgentContainer with the agent harness', () => {
       redis: { maxDeliveries: 120, readCount: 1 },
       postgresOwnGroup: true,
     });
+    // MEM-V2-CIT-3b: the recordIndexed subscriber reads in a work-queue group of its own, started with the switch on.
+    expect(citationConsumer.calledOnce).to.equal(true);
+  });
+
+  it('MEM-V2-CIT-3b: initializing again stops the recordIndexed subscriber the last start began, and quiesce stops the last', async () => {
+    sinon.stub(KeyValueStoreService, 'getInstance').returns(fakeKv() as never);
+    sinon.stub(composition, 'startSessionErasureServices').resolves();
+    sinon.stub(messageBroker, 'createCitationVerifyMessageConsumer').throws(new Error('no broker here'));
+    sinon.stub(citationTriggers.RecordIndexedSubscriber.prototype, 'startWithRetry').resolves();
+    const stop = sinon.spy(citationTriggers.RecordIndexedSubscriber.prototype, 'stop');
+    const started = citationTriggers.RecordIndexedSubscriber.prototype.startWithRetry as sinon.SinonStub;
+
+    await EnterpriseSearchAgentContainer.initialize(cmConfig, appConfig);
+    await EnterpriseSearchAgentContainer.initialize(cmConfig, appConfig);
+    expect(started.callCount).to.equal(2);
+    expect(stop.thisValues, 'the first subscriber is stopped').to.include(started.thisValues[0]);
+    expect(stop.thisValues, 'the running one is kept').to.not.include(started.thisValues[1]);
+
+    setInstance(undefined);
+    await EnterpriseSearchAgentContainer.quiesce();
+    expect(stop.thisValues).to.include(started.thisValues[1]);
+  });
+
+  it('MEM-V2-CIT-3b: switched off, no recordIndexed consumer starts and its group is dropped', async () => {
+    (process.env as Record<string, string>)['AGENT_HARNESS_WORKER_ENABLED'] = 'false';
+    sinon.stub(KeyValueStoreService, 'getInstance').returns(fakeKv() as never);
+    sinon.stub(composition, 'startSessionErasureServices').resolves();
+    const citationConsumer = sinon.stub(messageBroker, 'createCitationVerifyMessageConsumer');
+    const drop = sinon.stub(citationTriggers, 'dropCitationVerifyGroup').resolves();
+
+    await EnterpriseSearchAgentContainer.initialize(cmConfig, appConfig);
+
+    expect(citationConsumer.called).to.equal(false);
+    expect(drop.calledOnce).to.equal(true);
   });
 
   it('asks the guards bound when a change is sent who of the people it reached can read the chat', async () => {

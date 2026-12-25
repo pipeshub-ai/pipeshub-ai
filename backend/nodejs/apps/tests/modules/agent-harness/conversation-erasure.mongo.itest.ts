@@ -35,6 +35,8 @@ import { ChatAnswerClosure } from '../../../src/modules/enterprise_search/schema
 import { MongoConversationRepository } from '../../../src/libs/repositories/conversation/mongo';
 import type { AnswerClosureDoc } from '../../../src/libs/repositories/conversation/types';
 import { hex } from './support/erasure-backfill-contract';
+import { MongoCitationVerificationStore } from '../../../src/libs/repositories/citation-verification/mongo';
+import { unverified, type CitationVerificationResult } from '../../../src/libs/repositories/citation-verification';
 
 registerHarnessModels([Citation] as unknown as Array<Model<never>>);
 
@@ -119,6 +121,23 @@ describe('Conversation erasure ports on a MongoDB replica set', function () {
       attachments,
       removedIn: removedAttachmentsIn,
     };
+  });
+
+  it('CIT-3b: an erased conversation takes the verification rows of the citations it erases, and no other org\'s', async () => {
+    await empty();
+    const [org, session, other] = [hex(), hex(), hex()];
+    await seedMongoConversations([{ orgId: org, sessionId: session, deleted: true, marked: true, messages: 1, citations: 2 }]);
+    const ids = (await Citation.find({ 'metadata.orgId': org }, { _id: 1 }).lean()).map((c) => String(c._id));
+    expect(ids).to.have.length(2);
+    const store = new MongoCitationVerificationStore();
+    const verified = (citationId: string): CitationVerificationResult => ({
+      citationId, status: 'verified', verifiedRevision: null, checks: [], policy: { mode: 'on_event', maxAgeMs: null },
+    });
+    for (const [o, id] of [[org, ids[0]!], [org, ids[1]!], [other, ids[0]!]] as const)
+      expect(await store.recordVerification(o, verified(id), unverified(id, 'on_event'))).to.equal(true);
+    await new HarnessConversationEraser(new FakeChatAttachments()).erase(org, session);
+    expect((await store.getVerifications(org, ids)).size).to.equal(0);
+    expect((await store.getVerifications(other, ids)).size).to.equal(1);
   });
 
   it('QA15G-8: an upload another live conversation still carries is kept, and that conversation, read as the conversation route reads it, shows it as before', async () => {

@@ -66,7 +66,7 @@ ALLOWED: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {
         PROJECTION,
         ("'webUrl'",),
     ),
-    ('modules/record_rows/engine.py', 'compute_rows'): (
+    ('modules/record_rows/engine.py', '_compute_rows'): (
         PROJECTION,
         ("'webUrl'", "'webUrl'"),
     ),

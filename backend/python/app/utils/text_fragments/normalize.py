@@ -22,7 +22,8 @@ class TextNormalizer:
     """Brings text to the form a browser's find-in-page sees: NFC, plain spaces, no invisibles."""
 
     def normalize(self, text: str) -> str:
-        text = unicodedata.normalize("NFC", text).translate(_INVISIBLE)
+        # Invisibles go first: one between a letter and its combining mark would block NFC, and a second pass compose it.
+        text = unicodedata.normalize("NFC", text.translate(_INVISIBLE))
         # str.split() with no argument splits on every Unicode whitespace
         # (NBSP, thin space, line separators), collapsing runs.
         return " ".join(text.split())

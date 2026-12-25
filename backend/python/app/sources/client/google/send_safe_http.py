@@ -27,7 +27,7 @@ from app.sources.client.http.send_ambiguity import (
     is_unsafe,
     settle_failed_send,
 )
-from app.sources.client.resilience import parse_retry_after
+from app.sources.client.resilience import parse_retry_after, report_source_answered
 
 if TYPE_CHECKING:
     from http.client import HTTPConnection
@@ -77,6 +77,7 @@ class SendSafeHttp(httplib2.Http):
             super().request(uri, method, body, headers, redirections, connection_type),  # pyright: ignore[reportUnknownMemberType]
         )
         status = response.status
+        report_source_answered(status)
         if google_throttled(status, content):
             # Every attempt passes here, googleapiclient's own retries included, on the worker thread the
             # call runs on; the account it spends (a sync's, an agent tool call's) backs off as a whole (G-31).

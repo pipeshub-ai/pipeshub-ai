@@ -1287,6 +1287,21 @@ describe('Application', () => {
         }
       });
 
+      it("sends a browser that opens a page's data address to the page", async () => {
+        const server = expressApp.listen(0, '127.0.0.1');
+        try {
+          await new Promise((resolve) => server.once('listening', resolve));
+          const res = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/login/index.txt`, {
+            headers: { Accept: 'text/html,application/xhtml+xml' },
+            redirect: 'manual',
+          });
+          expect(res.status).to.equal(302);
+          expect(res.headers.get('location')).to.equal('./');
+        } finally {
+          server.close();
+        }
+      });
+
       for (const reqPath of ['/sign-in', '/mcp-servers', '/MCP-servers', '/api-toolsets', '/apiary']) {
         it(`still serves the root shell for ${reqPath}`, () => {
           const res = callFallback(reqPath);
@@ -1301,6 +1316,22 @@ describe('Application', () => {
   // start()
   // =========================================================================
   describe('start()', () => {
+    it('should prepare the setup token before it listens', async () => {
+      const app = new Application();
+      (app as any).logger = mockLogger;
+      const announce = sandbox.stub(app as any, 'announceSetupToken').resolves();
+      const server = (app as any).server as http.Server;
+      const listen = sandbox.stub(server, 'listen').callsFake((...args: any[]) => {
+        args[args.length - 1]();
+        return server;
+      });
+
+      await app.start();
+
+      expect(announce.calledOnce).to.be.true;
+      expect(announce.calledBefore(listen)).to.be.true;
+    });
+
     it('should start the server on the configured port', async () => {
       const app = new Application();
       // Stub the logger on the instance

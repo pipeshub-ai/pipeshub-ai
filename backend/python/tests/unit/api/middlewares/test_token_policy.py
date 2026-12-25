@@ -39,6 +39,8 @@ class TestAcceptedServiceScopes:
                 "capabilities:read",
                 # Node's control plane (CPD-11): a user's teams and roles.
                 "directory:read",
+                # Node's citation checks (MEM-V2-CIT-3b): one org's citations against their sources.
+                "citation:verify",
                 "fetch:config",
                 "document:parse",
                 "document:classify",
@@ -62,6 +64,7 @@ class TestAcceptedServiceScopes:
             TokenScopes.CALLER_ROLE,
             TokenScopes.CAPABILITIES_SYNC,
             TokenScopes.CONVERSATION_ATTACHMENT_REFS,
+            TokenScopes.CONVERSATION_FILE_READERS,
             TokenScopes.CONVERSATION_PURGE,
             TokenScopes.PROJECT_PURGE,
         ],
