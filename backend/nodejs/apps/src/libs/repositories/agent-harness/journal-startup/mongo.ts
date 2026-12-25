@@ -12,7 +12,7 @@ import { JournalCapability } from '../../../../modules/agent-harness/config';
 import { AgentRunModel } from '../execution/schema/execution.schema';
 import { HARNESS_MIGRATIONS, migrateHarnessIndexes } from '../migrations/mongo';
 import type { HarnessMigration } from '../../../utils/mongo-index-migration';
-import { mongoHello } from '../../mongo';
+import { mongoHello, mongoReplicaSetConfig } from '../../mongo';
 import { docStore } from '../../store-select';
 
 /** The pre-P0.6 idempotency namespace; admission receipts replaced it. */
@@ -149,9 +149,6 @@ export async function migrateHarnessStore(
   return { droppedIndexes, createdIndexes, orphanedDispatchRows };
 }
 
-/** MongoDB's code for a command the login may not run. */
-const UNAUTHORIZED = 13;
-
 interface ReplicaSetMember {
   arbiterOnly?: boolean;
   votes?: number;
@@ -162,28 +159,32 @@ interface ReplicaSetMember {
  * `hello`, cannot be elected) while fewer than three data members vote. One
  * member down may then leave no primary.
  *
- * `replSetGetConfig` gives the exact votes; a login without the privilege to
- * run it (an app login with readWrite on one database) gets `Unauthorized`,
- * and only then does `hello` decide. `hello.hosts` lists the members that can
- * be elected, each of which votes, so three of them prove three voters;
- * `hello.passives` lists the data members with priority 0. It cannot show
- * votes, so two electable members plus a priority-0 member that votes is
- * refused there too, and a hidden member without a vote is not seen.
+ * `replSetGetConfig` gives the exact votes. When the server refuses it (a
+ * login without the privilege gets `Unauthorized`; a MongoDB-compatible
+ * service may not offer it) or its reply has no member list, `hello` decides:
+ * `hello.hosts` lists the members that can be elected, each of which votes,
+ * so three of them prove three voters; `hello.passives` lists the data
+ * members with priority 0. It cannot show votes, so two electable members
+ * plus a priority-0 member that votes is refused there too, and a hidden
+ * member without a vote is not seen. Only an error that is not the server's
+ * answer (the network) fails the probe.
  */
 async function lacksSpareVote(db: Db, hello: Record<string, unknown>): Promise<boolean> {
-  let members: ReplicaSetMember[];
+  let members: unknown;
   try {
-    const reply = await db.admin().command({ replSetGetConfig: 1 });
-    members = (reply['config'] as { members: ReplicaSetMember[] }).members;
+    const reply = await mongoReplicaSetConfig(db);
+    members = (reply['config'] as { members?: unknown } | undefined)?.members;
   } catch (error) {
-    if (!(error instanceof MongoServerError && error.code === UNAUTHORIZED)) throw error;
+    if (!(error instanceof MongoServerError)) throw error;
+  }
+  if (!Array.isArray(members)) {
     const count = (key: string): number => {
       const hosts = hello[key] as unknown;
       return Array.isArray(hosts) ? hosts.length : 0;
     };
     return count('passives') > 0 && count('hosts') < 3;
   }
-  const data = members.filter((m) => m.arbiterOnly !== true);
+  const data = (members as ReplicaSetMember[]).filter((m) => m.arbiterOnly !== true);
   const voting = data.filter((m) => (m.votes ?? 1) > 0).length;
   return voting < data.length && voting < 3;
 }

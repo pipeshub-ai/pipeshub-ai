@@ -50,7 +50,7 @@ const fakeDb = (
       if (!('replSetGetConfig' in cmd)) return hello;
       if (config instanceof Error) throw config;
       if (config === undefined) throw unauthorized();
-      return { config };
+      return 'members' in config ? { config } : {};
     }),
   }),
   collection: sinon.stub().returns({ updateOne }),
@@ -367,7 +367,23 @@ describe('agent harness store preparation', () => {
         });
       });
 
-      it('any other replSetGetConfig error is not read as either answer: the probe fails', async () => {
+      it('a server that refuses replSetGetConfig otherwise, or answers without members, leaves hello to decide', async () => {
+        // A MongoDB-compatible service may not offer the command at all.
+        const notFound = new MongoServerError({ code: 59, codeName: 'CommandNotFound', errmsg: 'no such command' });
+        for (const config of [notFound, {} as { members: [] }]) {
+          const hello = { setName: 'rs0', hosts: ['m0', 'm1', 'm2'], passives: ['m3'] };
+          expect(await probeJournalDurability(fakeDb(hello, write(), config) as never)).to.deep.equal({
+            durable: true,
+            reason: 'majority',
+          });
+          expect(await probeJournalDurability(fakeDb(twoPlusOne, write(), config) as never)).to.deep.equal({
+            durable: false,
+            reason: 'passive_member',
+          });
+        }
+      });
+
+      it('a network error from replSetGetConfig is not read as either answer: the probe fails', async () => {
         const db = fakeDb(twoPlusOne, write(), new MongoNetworkError('closed'));
         let thrown: unknown;
         await probeJournalDurability(db as never).catch((error: unknown) => (thrown = error));
