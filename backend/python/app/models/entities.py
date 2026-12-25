@@ -650,6 +650,10 @@ class Record(StampedOnce):
     # Set by the processor when this write decides the version time: its three keys are then written even as null, so a
     # stale stored pair or marker is removed (the upserts merge). Otherwise they are written only once set.
     _version_time_written: bool = PrivateAttr(default=False)
+    # Set by the link write path (``prepare_record_links``) on the record it prepared: the link digests are written
+    # only then. A record that was only read from the store carries the digests it read, and putting them back could
+    # undo a save that committed new link facts after the read.
+    _link_digests_written: bool = PrivateAttr(default=False)
 
     @field_validator("stated_document_at")
     @classmethod
@@ -681,6 +685,10 @@ class Record(StampedOnce):
     is_internal: bool = Field(default=False, description="Flag indicating if record is internal")
     is_placeholder: bool = Field(default=False, description="Stub parent created for a not-yet-synced or out-of-scope ancestor; reconciled when the real record syncs")
     push_origin: bool = Field(default=False, description="Created by an API push; indexing never fetches a remote image for it")
+    # Digests of where the record lives and what it refers to (record_refs); a save whose digests did not change writes
+    # no link fact. Internal: never returned by an API.
+    link_keys_digest: str | None = Field(default=None, description="Digest of the link keys the record lives at")
+    link_refs_digest: str | None = Field(default=None, description="Digest of the references the record stores")
 
     # Processing flags
     is_vlm_ocr_processed: bool | None = Field(default=False, description="Flag indicating if VLM OCR processing has been used to process the record")
@@ -770,6 +778,9 @@ class Record(StampedOnce):
 
     def mark_version_time_written(self) -> None:
         self._version_time_written = True
+
+    def mark_link_digests_written(self) -> None:
+        self._link_digests_written = True
 
     def _format_person(self, name: str | None, email: str | None) -> str:
         """Helper to format a person with name and/or email"""
@@ -937,6 +948,13 @@ class Record(StampedOnce):
         # Written only when set: an older Arango schema rejects the key, even as false.
         if self.push_origin:
             base[PUSH_ORIGIN_FIELD] = True
+        # Omitted unless the link write path prepared this record and set them, so every other writer leaves the
+        # stored digests (Neo4j `SET n +=`), including one that read them before a newer save.
+        if self._link_digests_written:
+            if self.link_keys_digest is not None:
+                base["linkKeysDigest"] = self.link_keys_digest
+            if self.link_refs_digest is not None:
+                base["linkRefsDigest"] = self.link_refs_digest
         # None leaves what is stored (the writer did not read the source's fields); an empty mapping clears it.
         if SOURCE_ATTRIBUTES_WRITE and self.source_attributes is not None:
             if writes_claims(self.connector_name):
@@ -1058,6 +1076,8 @@ class Record(StampedOnce):
             uploaded_by=arango_base_record.get("uploadedBy"),
             source_timestamp_origin=arango_base_record.get(SOURCE_TIMESTAMP_ORIGIN_FIELD),
             push_origin=arango_base_record.get(PUSH_ORIGIN_FIELD) is True,
+            link_keys_digest=arango_base_record.get("linkKeysDigest"),
+            link_refs_digest=arango_base_record.get("linkRefsDigest"),
             **Record.delete_state_from_arango(arango_base_record),
             **Record.dates_from_arango(arango_base_record),
         )
