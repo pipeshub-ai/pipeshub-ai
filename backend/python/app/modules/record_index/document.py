@@ -110,11 +110,15 @@ class _Builder:
                     continue
             elif attr_type is AttributeType.DATE:
                 ms = epoch_ms(v)
-                if ms is not None:
+                # Qdrant and Redis compare a date as a double, and the document's canonical digest has no exact number
+                # for an integer past 2**53, so such a date (beyond any calendar) is unreadable, not filterable.
+                if ms is not None and abs(ms) <= _MAX_EXACT_MS:
                     self.date.append({ELEMENT_KEY: key, ELEMENT_VALUE: ms})
                     continue
             self.notes.unreadable_values += 1
 
+
+_MAX_EXACT_MS = 2**53
 
 #: Types stored as exact keywords: an enum's option id, a person's or record's source form, as given.
 _KEYWORD_TYPES = frozenset({AttributeType.KEYWORD, AttributeType.ENUM, AttributeType.PERSON, AttributeType.REFERENCE})

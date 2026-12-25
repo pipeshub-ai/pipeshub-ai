@@ -23,6 +23,7 @@ from app.modules.attributes.values_pass import (
 from app.modules.record_index.projection import project_record
 from app.services.graph_db import attr_rev
 from app.services.vector_db.record_index import ATTRIBUTE_PART_FIELDS, fence_of
+from harness_core.contracts.canonical_json import canonical_sha256
 
 ORG, CONN = "org-1", "conn-a"
 
@@ -123,6 +124,20 @@ def test_the_hashes_are_stable_and_follow_the_content() -> None:
     assert a.rv.rv_hash == b.rv.rv_hash != c.rv.rv_hash
     later = _project(_node(sourceAttributes={TEAM.key: "Core"}), epoch=1)
     assert later.document.fence > a.document.fence and later.document.doc_hash == a.document.doc_hash
+
+
+def test_the_hashes_are_canonical_digests_of_what_they_cover() -> None:
+    p = _project(_node(sourceAttributes={TEAM.key: "Équipe", POINTS.key: 5}))
+    covered = {k: v for k, v in p.document.attributes.items() if k not in ("fence", "attrRev", "projEpoch", "doc_hash")}
+    assert p.document.doc_hash == canonical_sha256(covered)[:32]
+    assert p.rv.rv_hash == canonical_sha256(p.rv.values)[:32]
+
+
+def test_a_date_past_two_to_the_53_is_unreadable_and_the_record_still_projects() -> None:
+    p = _project(_node(sourceAttributes={DUE.key: 2**53 + 1, TEAM.key: "Core"}), _row(createdAt=2**60 + 1))
+    assert p.rv.values["rv_dv"] == []
+    assert all(abs(e["v"]) <= 2**53 for e in p.document.attributes["attr_date"])
+    assert p.notes.unreadable_values == 2 and p.document.doc_hash
 
 
 def test_a_definition_flipped_to_row_only_changes_the_hash_at_the_same_fence() -> None:
