@@ -427,6 +427,9 @@ class _Flags:
         self.values[key] = value
         return True
 
+    async def update_config(self, key: str, mutate) -> bool:
+        return await self.set_config(key, mutate(await self.get_config(key)))
+
     async def compare_and_set_config(self, key, expected, new) -> bool:
         # The connector processor keeps per-connector state by compare-and-set (SourceAccounts).
         if await self.get_config(key) != expected:
