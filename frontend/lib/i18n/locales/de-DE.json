@@ -1618,6 +1618,7 @@
         "visibilityPrivateOwner": "Privat für den Eigentümer",
         "toolsStatusNone": "Keine aktiviert",
         "toolsSubtitle": "Chats in diesem Projekt können nur die hier angehakten Tools verwenden.",
+        "toolUnavailable": "Ein Tool, das du nicht verwenden kannst",
         "toolKind": {
           "read": "Liest Daten",
           "write": "Nimmt Änderungen vor",
@@ -2018,6 +2019,11 @@
     "mentionYourApps": "Ihre Apps",
     "mentionCollections": "Sammlungen",
     "sourceUnavailable": "Eine Quelle, die du nicht öffnen kannst",
+    "notSentChatChanged": "Deine Frage wurde nicht gesendet, weil sich der Chat inzwischen geändert hat. Stell sie noch einmal in dem Chat, zu dem sie gehört.",
+    "nothingOpen": {
+      "picked": "Du kannst keine der Quellen öffnen, auf die dieser Chat beschränkt ist. Wähle andere Quellen aus oder entferne diese, um in allem zu fragen, was du öffnen kannst.",
+      "question": "Du kannst keine der Quellen öffnen, in denen diese Frage gestellt wurde. Wähle andere Quellen aus und frag dann noch einmal."
+    },
     "sourceLoading": "Wird geladen…",
     "mentionBack": "Zurück",
     "mentionRemove": "{{name}} entfernen",
@@ -2473,6 +2479,7 @@
         "removeUserThisOrg": "dieser Organisation",
         "removeUserErases": "Private Chats, hochgeladene Dateien, Arbeitsbereiche, Code-Sandboxes und Engine-Anmeldungen dieser Person werden gelöscht. Das lässt sich nicht rückgängig machen.",
         "removeUserSharedChats": "Chats, die die Person mit anderen geteilt hat, werden nicht gelöscht. Sie gehen an einen Admin über, damit die anderen sie behalten.",
+        "removeUserTeams": "Ist die Person die einzige aktive Eigentümerin eines Teams, wird ein Admin Eigentümer.",
         "removeUserDeleteData": "Auch ihre Daten löschen",
         "removeUserDeleteDataHint": "Wissensdatenbanken, Agenten, Vorlagen, Skills und Projekte, auf die nur diese Person zugreifen konnte, werden beim endgültigen Entfernen des Kontos gelöscht, statt an Sie überzugehen. Alles, was mit anderen geteilt wurde, geht weiterhin an einen Admin.",
         "removeButton": "Entfernen",
@@ -2611,7 +2618,10 @@
         "invalidBlocksSend_other": "{{count}} ungültige Adressen sind rot markiert. Korrigieren oder entfernen Sie sie, um Einladungen zu senden.",
         "warnMember": "{{email}} ist bereits Mitglied, daher wird an diese Adresse keine Einladung gesendet.",
         "warnInvited": "{{email}} wurde bereits eingeladen. Beim erneuten Senden wird die Einladung noch einmal verschickt.",
-        "warnMany": "Einige Adressen sind bereits Mitglieder oder wurden schon eingeladen. Mitglieder werden übersprungen, ausstehende Einladungen erneut gesendet."
+        "warnMany": "Einige Adressen sind bereits Mitglieder oder wurden schon eingeladen. Mitglieder werden übersprungen, ausstehende Einladungen erneut gesendet.",
+        "warnRemoved": "{{email}} wurde aus diesem Workspace entfernt. Eine Einladung stellt das alte Konto und alle dafür noch aufbewahrten Daten wieder her.",
+        "warnErasing": "{{email}} wird gerade endgültig gelöscht und kann im Moment nicht eingeladen werden. Entfernen Sie diese Adresse aus der Liste oder versuchen Sie es später erneut.",
+        "warnManyRemoved": "Einige Adressen gehören zu entfernten Personen. Einladungen stellen deren alte Konten und alle dafür noch aufbewahrten Daten wieder her. Mitglieder werden übersprungen, ausstehende Einladungen erneut gesendet."
       },
       "bulk": {
         "resendInvite": "Einladung erneut senden",
@@ -8560,7 +8570,7 @@
       "about": "Eine Erinnerung über dich",
       "here": "Eine Erinnerung aus dieser Unterhaltung",
       "unknown": "Eine deiner Erinnerungen",
-      "note": "Sie wird nicht mehr verwendet und auch nicht durch eine Erwähnung erneut gespeichert, es sei denn, du behältst sie."
+      "note": "Die Erinnerung wird dadurch gelöscht. Wenn das Thema in einem Chat wieder vorkommt, kann sie erneut gespeichert werden."
     }
   },
   "codeTaskCard": {
@@ -9711,7 +9721,7 @@
     },
     "confirmDelete": {
       "title": "Diese Erinnerung löschen?",
-      "message": "Sie wird jetzt gelöscht und von keinem späteren Lauf mehr verwendet."
+      "message": "Sie wird jetzt gelöscht. Wenn das Thema in einem Chat wieder vorkommt, kann sie erneut gespeichert werden."
     },
     "refusal": {
       "notFound": "Diese Erinnerung existiert nicht mehr.",
