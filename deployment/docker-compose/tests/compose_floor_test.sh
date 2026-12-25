@@ -40,10 +40,14 @@ if ! reason="$(available)"; then echo "SKIP $reason"; exit 0; fi
 
 if [[ ! -x "$BIN" ]]; then
   mkdir -p "$CACHE/v$MIN"
-  curl -fsSL --retry 3 -o "$BIN.part" "https://github.com/docker/compose/releases/download/v$MIN/docker-compose-linux-x86_64"
-  echo "$PINNED_SHA256  $BIN.part" | sha256sum -c --quiet
-  chmod +x "$BIN.part"
-  mv "$BIN.part" "$BIN"
+  # A name of this run's own, beside $BIN so the mv is a rename: a run sharing the cache never publishes a file it did not check.
+  part="$(mktemp "$BIN.part.XXXXXX")"
+  trap 'rm -f "$part"' EXIT
+  curl -fsSL --retry 3 -o "$part" "https://github.com/docker/compose/releases/download/v$MIN/docker-compose-linux-x86_64"
+  echo "$PINNED_SHA256  $part" | sha256sum -c --quiet
+  chmod 755 "$part"
+  mv -f "$part" "$BIN"
+  trap - EXIT
 fi
 # A cached file is checked as well: the cache is not trusted more than the download.
 echo "$PINNED_SHA256  $BIN" | sha256sum -c --quiet
