@@ -1224,6 +1224,8 @@
     "temporaryChatTooltip": "Temporären Chat starten. Er wird nicht in Verlauf oder Suche gespeichert.",
     "temporaryChatClose": "Temporären Chat schließen",
     "temporaryChatDeleted": "Temporärer Chat gelöscht",
+    "temporaryChatDeleteFailed": "Temporärer Chat konnte nicht gelöscht werden",
+    "temporaryChatDeleteFailedDescription": "Wir versuchen es erneut, wenn Sie die App das nächste Mal öffnen, und nach 24 Stunden.",
     "temporaryChatNoticeSaved": "Er erscheint weder im Verlauf noch in der Suche und kann nicht geteilt, angeheftet oder abgezweigt werden.",
     "temporaryChatNoticeDeleted": "Er wird beim Schließen gelöscht, spätestens nach 24 Stunden. Beim Neuladen bleibt er erhalten.",
     "temporaryChatPlaceholder": "Frag etwas. Dieser Chat wird nicht gespeichert",
@@ -8157,6 +8159,9 @@
     "signUp": {
       "title": "Loslegen",
       "subtitle": "Willkommen bei Pipeshub – legen wir los!",
+      "setupTokenLabel": "Einrichtungstoken*",
+      "setupTokenPlaceholder": "Einrichtungstoken einfügen",
+      "setupTokenHint": "Weist nach, dass Sie diesen Server betreiben. Das Installationsprogramm zeigt es am Ende an; unter Kubernetes ist es der Schlüssel setup-token im Secret der App. Wenn Sie PIPESHUB_SETUP_TOKEN gesetzt haben, ist es dieser Wert; andernfalls schreibt die App es bei jedem Start in ihr Protokoll, bis das erste Konto existiert (suchen Sie nach \"Setup token\").",
       "firstNameLabel": "Vorname*",
       "lastNameLabel": "Nachname*",
       "orgNameLabel": "Organisationsname*",
@@ -8190,6 +8195,8 @@
       "emailFailedToast": "Organisation erstellt",
       "emailFailedDescription": "Wir konnten die Verifizierungs-E-Mail nicht senden. Bitte wenden Sie sich an den Support.",
       "errors": {
+        "setupTokenRequired": "Das Einrichtungstoken ist erforderlich.",
+        "setupTokenInvalid": "Dieses Einrichtungstoken ist nicht korrekt.",
         "firstNameRequired": "Vorname ist erforderlich.",
         "lastNameRequired": "Nachname ist erforderlich.",
         "orgNameRequired": "Organisationsname ist erforderlich.",

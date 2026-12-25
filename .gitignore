@@ -139,6 +139,10 @@ deployment/docker-compose/docker-compose.ca.yml
 deployment/docker-compose/.env.bak.*
 deployment/docker-compose/.env.pipeshub-previous
 deployment/docker-compose/backups/
+deployment/docker-compose/.env.restoring
+deployment/docker-compose/*.before-restore-*
+deployment/docker-compose/.backup.lock/
+deployment/docker-compose/.restore-incomplete
 deployment/docker-compose/.engines-src/
 # One-click upgrades: the helper's folders, log, lock and watcher output
 deployment/docker-compose/updates/
