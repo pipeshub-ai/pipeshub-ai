@@ -6,8 +6,8 @@ import { Writable } from 'stream'
 import { inspect } from 'util'
 import { expect } from 'chai'
 import sinon from 'sinon'
-import { Storage } from '@google-cloud/storage'
-import { PassThroughClient } from 'google-auth-library'
+import { File, Storage } from '@google-cloud/storage'
+import { GoogleAuth, PassThroughClient } from 'google-auth-library'
 import GoogleCloudStorageAdapter from '../../../../src/modules/storage/providers/gcs.provider'
 import { gcsClient, gcsUploadRetry, parseServiceAccountKey, writeGcsObject } from '../../../../src/modules/storage/utils/gcs-client.util'
 import { checkGcsAccess } from '../../../../src/modules/storage/utils/gcs-health-check.util'
@@ -15,6 +15,7 @@ import {
   MultipartUploadError,
   StorageConfigurationError,
   StorageDownloadError,
+  StorageError,
   StorageUrlParseError,
 } from '../../../../src/libs/errors/storage.errors'
 import { Logger } from '../../../../src/libs/services/logger.service'
@@ -309,6 +310,24 @@ describe('GoogleCloudStorageAdapter', () => {
       expect(await run(file)).to.equal('noIdentity')
     })
 
+    // The real library signs here, so these see what it makes of a failed signature.
+    for (const [outcome, name, error] of [
+      ['unavailable', 'IAM answers 503', Object.assign(new Error('backend error'), { status: 503 })],
+      ['unavailable', 'the connection to IAM drops', Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' })],
+      ['cannotSign', 'IAM refuses', Object.assign(new Error('Permission iam.serviceAccounts.signBlob denied'), { status: 403 })],
+    ] as const) {
+      it(`reports ${outcome} when ${name} while signing`, async () => {
+        sinon.stub(GoogleAuth.prototype, 'sign').rejects(error)
+        sinon.stub(File.prototype, 'getMetadata').rejects(vendorError('No such object: bucket/x', 404))
+        sinon.stub(File.prototype, 'createWriteStream').callsFake(() => sink() as never)
+        sinon.stub(File.prototype, 'delete').resolves()
+        // A key of its own: clients are kept per key, and this one must be built over the stub.
+        const serviceAccountKey = JSON.stringify({ ...JSON.parse(KEY), private_key_id: name })
+
+        expect(await checkGcsAccess({ ...SETTINGS, serviceAccountKey })).to.equal(outcome)
+      })
+    }
+
     for (const [outcome, step, error] of [
       ['noIdentity', 'createWriteStream', new Error('Could not load the default credentials.')],
       ['refused', 'createWriteStream', vendorError('denied', 403)],
@@ -482,6 +501,20 @@ describe('GoogleCloudStorageAdapter with a customer-managed key', () => {
 
     expect(result).to.deep.equal({ changed: [] })
     expect(stubs.delete.calledOnce).to.equal(true)
+  })
+
+  it('does not wait past the storage-call deadline for a link to be signed', async () => {
+    const stubs = { ...file(), getSignedUrl: sinon.stub().returns(new Promise(() => undefined)) }
+    const getFiles = sinon.stub().resolves([[{ name: 'p/a', metadata: { ...metadata, md5Hash: undefined } }], null])
+    const adapter = new GoogleCloudStorageAdapter(SETTINGS, fakeClient(stubs, { getFiles }).client)
+    Object.assign(adapter, { callDeadlineMs: 20 })
+
+    const failures = [
+      await rejection(adapter.listObjects('p/', { limit: 10 })),
+      await rejection(adapter.statObject(documentAt(STORED))),
+    ]
+
+    for (const failure of failures) expect(failure).to.be.instanceOf(StorageError)
   })
 
   it('asks for nothing more when the MD5 is the ETag', async () => {

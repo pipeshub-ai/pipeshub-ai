@@ -324,6 +324,40 @@ describe('AI models: signing in with the server\'s identity', () => {
     expect(store.snapshot().llm).to.have.length(2)
   })
 
+  it('does not add a keyed model to a new connection whose first model switched to the identity meanwhile', async () => {
+    const store = memoryStore()
+    const res: any = jsonResponse()
+    const written: string[] = []
+    res.on = res.end = res.flushHeaders = () => res
+    res.write = (chunk: string) => written.push(chunk)
+    execute.callsFake(async function (this: { body: unknown }) {
+      const body = typeof this.body === 'string' ? JSON.parse(this.body) : (this.body as any)
+      if (body.configuration.model === 'second') {
+        while (store.snapshot().llm.length === 0) await new Promise((done) => setImmediate(done))
+        const next = store.snapshot()
+        next.llm[0].configuration = { ...next.llm[0].configuration, authMethod: 'entraId' }
+        delete next.llm[0].configuration.apiKey
+        await store.compareAndSet('ai', await store.get(), `encrypted:${JSON.stringify(next)}`)
+      }
+      return { statusCode: 200, data: { status: 'healthy' } } as any
+    })
+
+    const next = sinon.stub()
+    await batchAddAIModels(store as any, events, appConfig)(
+      request({
+        modelType: 'llm',
+        provider: 'azureOpenAI',
+        configuration: { ...withoutSignIn(AZURE.configuration), apiKey: 'k' },
+        models: ['first', 'second'].map((model) => ({ model, isMultimodal: false, isReasoning: false })),
+      }),
+      res,
+      next,
+    )
+
+    expect(store.snapshot().llm.map((entry: any) => entry.configuration.model)).to.deep.equal(['first'])
+    expect(written.join('')).to.include('The connection changed while this model was being checked')
+  })
+
   it('writes no rotated key when a member was switched to the identity during the check', async () => {
     const store = memoryStore(connection())
     const meanwhile = connection({ configuration: { ...AZURE.configuration } })

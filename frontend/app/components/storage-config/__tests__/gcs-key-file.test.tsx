@@ -1,6 +1,6 @@
 import '@/lib/__tests__/test-i18n';
-import React, { useState } from 'react';
-import { afterEach, describe, expect, it } from 'vitest';
+import React, { useEffect, useState } from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 import { StorageConfigFields } from '../storage-config-fields';
@@ -12,7 +12,9 @@ const saved = { providerType: 'gcs', gcsBucketName: 'files', gcsAuth: 'serviceAc
 let form: StorageFormData;
 function Harness() {
   const [state, setState] = useState<StorageFormData>({ providerType: 'gcs', gcsBucketName: 'files' });
-  form = state;
+  useEffect(() => {
+    form = state;
+  });
   return (
     <Theme>
       <StorageConfigFields
@@ -68,6 +70,20 @@ describe('choosing a replacement Google Cloud key', () => {
     await act(async () => first.resolve('first'));
 
     expect(form.gcsServiceAccountKey).toBe('second');
+  });
+
+  it('empties the input once it has the file, so choosing the same file again is noticed', async () => {
+    render(<Harness />);
+    const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const emptied = vi.fn();
+    Object.defineProperty(input, 'value', { configurable: true, get: () => '', set: emptied });
+    const { file, resolve } = slowFile();
+
+    choose(file);
+    expect(emptied).toHaveBeenCalledWith('');
+
+    await act(async () => resolve('{"new":true}'));
+    expect(form.gcsServiceAccountKey).toBe('{"new":true}');
   });
 
   it('says so and stays unsaved when the file cannot be read', async () => {

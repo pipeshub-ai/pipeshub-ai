@@ -410,7 +410,12 @@ export function StorageConfigFields({ form, onChange, saved, providers, disabled
                 accept=".json,application/json"
                 disabled={disabled}
                 style={{ minHeight: 44 }}
-                onChange={(e) => readGcsKey(e.target.files?.[0])}
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  // Emptied, so choosing the same file again (after a save blanked the key) fires a change.
+                  e.target.value = '';
+                  readGcsKey(file);
+                }}
               />
               {form.gcsKeyFile === 'unreadable' && (
                 <Text size="1" role="alert" style={{ color: 'var(--red-11)' }}>

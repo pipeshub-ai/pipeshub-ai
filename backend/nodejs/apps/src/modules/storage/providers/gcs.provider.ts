@@ -308,12 +308,17 @@ class GoogleCloudStorageAdapter implements StorageServiceInterface {
     },
   ): Promise<string> {
     const { lifetimeMs, ...rest } = config;
-    const [url] = await this.bucket.file(key).getSignedUrl({
-      version: 'v4',
-      ...rest,
-      // V4 links last at most seven days, counted from the signing time.
-      expires: Date.now() + Math.min(lifetimeMs, this.maxLinkMs),
-    });
+    // With the server's identity, signing is a call to Google's IAM service, so it has a deadline like any other.
+    const [url] = await withDeadline(
+      this.bucket.file(key).getSignedUrl({
+        version: 'v4',
+        ...rest,
+        // V4 links last at most seven days, counted from the signing time.
+        expires: Date.now() + Math.min(lifetimeMs, this.maxLinkMs),
+      }),
+      this.callDeadlineMs,
+      'Google Cloud Storage link signing',
+    );
     return url;
   }
 

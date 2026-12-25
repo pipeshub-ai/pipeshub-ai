@@ -378,13 +378,17 @@ export function batchAddAIModels(
             } else {
               // Models are checked in parallel, so one can pass at the typed endpoint while another
               // passes only with /v1. A connection shares one endpoint, or rotating its key is refused.
-              const other = connectionMembers(aiModels, connectionId).find(
-                (entry) =>
-                  aiModelDestinationsDiffer(
-                    modelConfiguration,
-                    entry.configuration,
-                    provider,
-                  ),
+              const members = connectionMembers(aiModels, connectionId);
+              // The first model saved can have been switched to the other sign-in meanwhile.
+              if (joinsOtherSignIn(members)) {
+                throw new AiModelsWriteAborted();
+              }
+              const other = members.find((entry) =>
+                aiModelDestinationsDiffer(
+                  modelConfiguration,
+                  entry.configuration,
+                  provider,
+                ),
               );
               if (other) {
                 const { endpoint } = other.configuration;

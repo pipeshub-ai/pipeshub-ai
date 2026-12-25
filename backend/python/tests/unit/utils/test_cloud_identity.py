@@ -388,15 +388,16 @@ def test_the_google_identity_is_looked_up_once_per_process(monkeypatch: pytest.M
 def test_looking_for_a_google_identity_is_given_up_after_a_time_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     cloud_identity.reset_for_tests()
     release = threading.Event()
+    lookup_ended = threading.Event()
 
     def hangs(**_: object) -> None:
         release.wait(30)
+        lookup_ended.set()
         raise DefaultCredentialsError
 
     default = MagicMock(side_effect=hangs)
     monkeypatch.setattr("google.auth.default", default)
     monkeypatch.setattr(cloud_identity, "_GOOGLE_LOOKUP_TIMEOUT_S", 0.2, raising=False)
-    started = time.monotonic()
     try:
         for _ in range(3):
             with pytest.raises(CloudIdentityError) as refused:
@@ -404,7 +405,8 @@ def test_looking_for_a_google_identity_is_given_up_after_a_time_limit(monkeypatc
             assert str(refused.value) == cloud_identity.NO_GOOGLE_IDENTITY
         # A second caller waits on the same lookup instead of starting another.
         assert default.call_count == 1
-        assert time.monotonic() - started < 5
+        # Every caller was answered while the lookup was still stalled.
+        assert not lookup_ended.is_set()
     finally:
         release.set()
         cloud_identity.reset_for_tests()

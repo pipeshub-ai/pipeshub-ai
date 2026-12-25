@@ -61,11 +61,23 @@ export const gcsStatusOf = (error: unknown): number | undefined => {
   return typeof code === 'number' ? code : undefined;
 };
 
+const TEMPORARY_SIGNING = 'temporary signing failure';
+
+/** The status of a signing failure that was temporary; 0 when the connection failed, undefined for any other error. */
+export const temporarySigningStatus = (error: unknown): number | undefined => {
+  const { message } = (error ?? {}) as { message?: string };
+  const marked = message?.startsWith(`${TEMPORARY_SIGNING} `)
+    ? /\((\d+)\)/.exec(message)
+    : null;
+  return marked ? Number(marked[1]) : undefined;
+};
+
 /** `vendorFailure`, with the HTTP status Google's client puts in `code`, as a number. */
 export const gcsFailure = (
   error: unknown,
 ): ReturnType<typeof vendorFailure> => {
-  const status = gcsStatusOf(error);
+  const status =
+    gcsStatusOf(error) ?? (temporarySigningStatus(error) || undefined);
   return {
     ...vendorFailure(error),
     ...(status !== undefined && { statusCode: status }),
@@ -90,6 +102,34 @@ const isTransient = (error: unknown): boolean => {
   return /ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|ENOTFOUND|EAI_AGAIN|socket hang up/i.test(
     `${code ?? ''} ${message ?? ''}`,
   );
+};
+
+/**
+ * The library turns a failed signature into a `SigningError` that keeps only the message, so a temporary failure
+ * (IAM unavailable, a lost connection) is written into the message to be told apart from a refusal.
+ */
+const keepSigningStatus = (client: Storage): Storage => {
+  // The signer is given the transport's client; the library has no public name for it.
+  const auth = (
+    client as unknown as { storageTransport: { authClient: GoogleAuth } }
+  ).storageTransport.authClient;
+  const sign = auth.sign.bind(auth);
+  auth.sign = async (data: string, endpoint?: string): Promise<string> => {
+    try {
+      return await sign(data, endpoint);
+    } catch (error) {
+      const http = (error as { status?: unknown } | null)?.status;
+      const status = typeof http === 'number' ? http : gcsStatusOf(error);
+      const temporary =
+        status !== undefined ? isTemporaryStatus(status) : isTransient(error);
+      if (!temporary) throw error;
+      throw new Error(
+        `${TEMPORARY_SIGNING} (${status ?? 0}): ${(error as Error).message}`,
+        { cause: error },
+      );
+    }
+  };
+  return client;
 };
 
 export const gcsUploadRetry = { attempts: 4, baseDelayMs: 200 };
@@ -171,7 +211,7 @@ export function gcsClient(settings: {
   if (settings.authMethod === GCS_APPLICATION_DEFAULT) {
     let client = clients.get(GCS_APPLICATION_DEFAULT);
     if (!client) {
-      client = new Storage();
+      client = keepSigningStatus(new Storage());
       clients.set(GCS_APPLICATION_DEFAULT, client);
     }
     return client;
@@ -196,7 +236,9 @@ export function gcsClient(settings: {
     });
     // URLs are signed in the account's name, which GoogleAuth does not take from a client.
     auth.jsonContent = { client_email: key.clientEmail };
-    client = new Storage({ projectId: key.projectId, authClient: auth });
+    client = keepSigningStatus(
+      new Storage({ projectId: key.projectId, authClient: auth }),
+    );
     clients.set(id, client);
   }
   return client;

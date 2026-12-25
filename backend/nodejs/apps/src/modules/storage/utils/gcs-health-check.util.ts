@@ -6,6 +6,7 @@ import {
   gcsClient,
   gcsFailure,
   GCS_APPLICATION_DEFAULT,
+  temporarySigningStatus,
   writeGcsObject,
 } from './gcs-client.util';
 
@@ -47,7 +48,11 @@ const outcomeOf = (error: unknown, authMethod: string): GcsCheckOutcome => {
     message?: string;
     code?: unknown;
   };
-  if (name === 'SigningError') return 'cannotSign';
+  if (name === 'SigningError') {
+    return temporarySigningStatus(error) === undefined
+      ? 'cannotSign'
+      : 'unavailable';
+  }
   if (
     authMethod === GCS_APPLICATION_DEFAULT &&
     (/could not load the default credentials|unable to detect a project id/i.test(
