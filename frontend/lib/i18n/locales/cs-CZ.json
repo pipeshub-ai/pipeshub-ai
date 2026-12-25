@@ -97,6 +97,7 @@
   },
   "chatStream": {
     "thinkingFallback": "Přemýšlím…",
+    "takingLonger": "Trvá to déle než obvykle. Můžete dál čekat, nebo to zastavit.",
     "refiningResponse": "Upřesňuji odpověď…",
     "reconnecting": "Obnovování připojení…",
     "durableStreamLost": "Spojení se přerušilo, ale na odpovědi se stále pracuje. Načtěte stránku znovu a uvidíte ji.",
@@ -1413,6 +1414,8 @@
     },
     "loadFailedTitle": "Tento chat se nepodařilo načíst",
     "loadFailedDescription": "Zkontrolujte připojení a zkuste to znovu.",
+    "loadRefusedTitle": "Tento chat není k dispozici",
+    "loadRefusedDescription": "Možná byl smazán nebo k němu nemáte přístup.",
     "toasts": {
       "stopStreamTitle": "Zastavování…",
       "stopStreamDescription": "Odpověď se za okamžik zastaví. Případná částečná odpověď zůstane zachována.",
@@ -5569,7 +5572,8 @@
           "applies": "Tato změna se do vyhledávání promítne do 30 sekund.",
           "blocker": {
             "serving_off": "Rychlejší vyhledávání je v tomto nasazení vypnuté.",
-            "store_unsupported": "Vektorové úložiště tohoto nasazení rychlejší vyhledávání nepodporuje."
+            "store_unsupported": "Vektorové úložiště tohoto nasazení rychlejší vyhledávání nepodporuje.",
+            "switch_again": "Rychlejší vyhledávání se znovu nezapnulo. Přepněte na klasickou kontrolu a pak zpět na rychlejší vyhledávání."
           },
           "saveError": "Toto nastavení se nepodařilo změnit. Zkuste to znovu."
         },

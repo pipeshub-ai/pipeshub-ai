@@ -95,6 +95,7 @@
   },
   "chatStream": {
     "thinkingFallback": "思考中…",
+    "takingLonger": "所需时间比平时长。你可以继续等待，也可以停止。",
     "refiningResponse": "正在优化回复…",
     "reconnecting": "正在重新连接…",
     "durableStreamLost": "连接已断开，但回答仍在生成中。请刷新页面查看。",
@@ -1374,6 +1375,8 @@
     },
     "loadFailedTitle": "无法加载此聊天",
     "loadFailedDescription": "请检查网络连接后重试。",
+    "loadRefusedTitle": "此聊天不可用",
+    "loadRefusedDescription": "它可能已被删除，或者你没有访问权限。",
     "toasts": {
       "stopStreamTitle": "正在停止…",
       "stopStreamDescription": "响应即将停止，已生成的部分内容将被保留。",
@@ -5394,7 +5397,8 @@
           "applies": "此更改会在 30 秒内应用于搜索。",
           "blocker": {
             "serving_off": "此部署已关闭更快的搜索。",
-            "store_unsupported": "此部署的向量存储不支持更快的搜索。"
+            "store_unsupported": "此部署的向量存储不支持更快的搜索。",
+            "switch_again": "更快的搜索尚未重新开启。请先切换到经典检查，再切换回更快的搜索。"
           },
           "saveError": "无法更改此设置。请重试。"
         },

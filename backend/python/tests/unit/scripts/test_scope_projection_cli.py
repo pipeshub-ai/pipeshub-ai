@@ -21,8 +21,8 @@ async def test_run_resolves_the_scope_generation_before_the_first_write(monkeypa
         "app.modules.indexing.vector_membership_backfill._resolve_indexing_pipeline", AsyncMock(return_value=MagicMock())
     )
 
-    async def register(config: object, logger: object) -> None:
-        order.append("register")
+    async def register(config: object, logger: object, *, serving_switch: bool = True) -> None:
+        order.append(f"register serving_switch={serving_switch}")
 
     class Job:
         def __init__(self, *args: object) -> None:
@@ -35,7 +35,7 @@ async def test_run_resolves_the_scope_generation_before_the_first_write(monkeypa
     monkeypatch.setattr("app.services.permissions.wiring.register_scope_generation", register)
     monkeypatch.setattr("app.services.vector_db.scope_backfill.ScopeBackfill", Job)
     assert await scope_projection._main(["run", "--org", "o", "--connector", "c"]) == 0
-    assert order == ["register", "write"]
+    assert order == ["register serving_switch=False", "write"]      # its ACL_FILTER_MODE is not the deployment's
 
 
 async def test_run_exits_non_zero_when_the_scope_generation_is_unavailable(monkeypatch) -> None:

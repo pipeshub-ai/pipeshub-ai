@@ -96,6 +96,7 @@
   },
   "chatStream": {
     "thinkingFallback": "Sto pensando…",
+    "takingLonger": "Ci sta mettendo più del solito. Puoi continuare ad aspettare o interrompere.",
     "refiningResponse": "Perfezionamento della risposta…",
     "reconnecting": "Riconnessione…",
     "durableStreamLost": "La connessione si è interrotta, ma la risposta è ancora in elaborazione. Ricarica la pagina per vederla.",
@@ -1395,6 +1396,8 @@
     },
     "loadFailedTitle": "Impossibile caricare questa chat",
     "loadFailedDescription": "Controlla la connessione e riprova.",
+    "loadRefusedTitle": "Questa chat non è disponibile",
+    "loadRefusedDescription": "Potrebbe essere stata eliminata o potresti non avere accesso.",
     "toasts": {
       "stopStreamTitle": "Interruzione…",
       "stopStreamDescription": "La risposta si interromperà a breve. Le risposte parziali verranno conservate.",
@@ -5501,7 +5504,8 @@
           "applies": "Questa modifica raggiunge la ricerca entro 30 secondi.",
           "blocker": {
             "serving_off": "La ricerca più veloce è disattivata per questa installazione.",
-            "store_unsupported": "Il vector store di questa installazione non supporta la ricerca più veloce."
+            "store_unsupported": "Il vector store di questa installazione non supporta la ricerca più veloce.",
+            "switch_again": "La ricerca più veloce non è stata riattivata. Passa alla verifica classica, poi torna alla ricerca più veloce."
           },
           "saveError": "Impossibile modificare questa impostazione. Riprova."
         },

@@ -33,6 +33,8 @@ class ArangoMemory(unittest.TestCase):
             for name, service in ((yaml.load(path.read_text(), Loader=_Loader) or {}).get("services") or {}).items():
                 if not str((service or {}).get("image", "")).startswith("arangodb"):
                     continue
+                if (service.get("entrypoint") or [""])[0] == "arangosh":
+                    continue        # a container that runs the shell once (arango-users), not a server
                 seen.append(f"{path.name}:{name}")
                 env = [str(e) for e in service.get("environment") or [] if str(e).startswith("ARANGODB_OVERRIDE_DETECTED_TOTAL_MEMORY=")]
                 limit = ((service.get("deploy") or {}).get("resources") or {}).get("limits", {}).get("memory") or service.get("mem_limit")
