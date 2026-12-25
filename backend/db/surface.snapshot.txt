@@ -4237,6 +4237,7 @@ policy kg.scopes org_hold_upd cmd=w permissive=false roles=PUBLIC using=(((org_i
 policy kg.scopes org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy kg.scopes restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy kg.scopes vetted_write cmd=* permissive=true roles=pipeshub_vetted_kg using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
+policy migration.capture_heartbeat heartbeat_instance cmd=w permissive=false roles=pipeshub_connectors,pipeshub_indexing,pipeshub_query using=((instance)::text = current_setting('app.capture_instance'::text, true)) check=-
 policy migration.capture_heartbeat heartbeat_own cmd=* permissive=true roles=pipeshub_connectors,pipeshub_indexing,pipeshub_query using=(owner_role = CURRENT_USER) check=((owner_role = CURRENT_USER) AND (seen_at = now()))
 policy migration.capture_heartbeat heartbeat_read cmd=r permissive=true roles=pipeshub_import using=true check=-
 policy migration.graph_capture backup_read cmd=r permissive=true roles=pipeshub_backup using=kernel.backup_allows(org_id) check=-
@@ -6769,6 +6770,7 @@ trigger kg.records kg_records_mark_update enabled=O function=kg.write_mark()
 trigger migration.capture_marker capture_stamp enabled=O function=migration.capture_stamp()
 trigger migration.graph_capture capture_stamp enabled=O function=migration.capture_stamp()
 trigger migration.graph_rollback_log rollback_log_guard enabled=A function=migration.rollback_log_guard()
+trigger migration.graph_rollback_log rollback_log_guard_statement enabled=A function=migration.rollback_log_guard()
 trigger migration.rollback_control rollback_control_change enabled=A function=migration.rollback_control_change()
 trigger oauth.access_tokens docstore_change_log enabled=O function=platform.docstore_log_change()
 trigger oauth.agent_registrations docstore_change_log enabled=O function=platform.docstore_log_change()

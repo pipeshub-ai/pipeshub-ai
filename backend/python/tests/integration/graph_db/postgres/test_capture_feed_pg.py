@@ -47,6 +47,8 @@ async def admin() -> AsyncIterator[asyncpg.Connection]:
     try:
         yield con
     finally:
+        if con.is_in_transaction():    # a failed assertion left a test's transaction open: the reset must not be rolled back with it
+            await con.execute("ROLLBACK")
         await con.execute("UPDATE migration.capture_control SET state = 'off', epoch = 0")    # the database is shared: as the migration left it
         await con.execute("DELETE FROM migration.graph_capture WHERE pod = $1", POD)
         await con.execute("DELETE FROM migration.capture_marker WHERE pod = $1", POD)

@@ -17,6 +17,7 @@ does not read the feed while a write transaction of its own is open.
 """
 from __future__ import annotations
 
+import math
 from typing import TYPE_CHECKING
 
 from app.services.graph_db.capture.ports import (
@@ -80,8 +81,9 @@ class PostgresChangeFeed:
 
     def __init__(self, db: asyncpg.Connection, cursor_db: asyncpg.Connection, epoch: int, lease_s: float, consumer: str = "graph") -> None:
         lease_s = float(lease_s)
-        if not lease_s > 0:  # a lease of 0 counts no heartbeat, so the floor is empty and a key still being written is handed out
-            raise ValueError("lease_s must be a positive number of seconds")
+        # a lease of 0 counts no heartbeat, so the floor is empty and a key still being written is handed out; make_interval refuses inf
+        if not (lease_s > 0 and math.isfinite(lease_s)):
+            raise ValueError("lease_s must be a positive, finite number of seconds")
         self.db, self.cursor_db, self.epoch, self.lease_s, self.consumer = db, cursor_db, epoch, lease_s, consumer
 
     async def read(self, after: Point, limit: int) -> list[Change]:
