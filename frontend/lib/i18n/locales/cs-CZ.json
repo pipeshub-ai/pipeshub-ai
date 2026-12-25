@@ -5584,7 +5584,8 @@
           "applies": "Tato změna se do vyhledávání promítne do 30 sekund.",
           "blocker": {
             "serving_off": "Rychlejší vyhledávání je v tomto nasazení vypnuté.",
-            "store_unsupported": "Vektorové úložiště tohoto nasazení rychlejší vyhledávání nepodporuje."
+            "store_unsupported": "Vektorové úložiště tohoto nasazení rychlejší vyhledávání nepodporuje.",
+            "switch_again": "Rychlejší vyhledávání se znovu nezapnulo. Přepněte na klasickou kontrolu a pak zpět na rychlejší vyhledávání."
           },
           "saveError": "Toto nastavení se nepodařilo změnit. Zkuste to znovu."
         },

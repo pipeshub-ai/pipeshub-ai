@@ -5516,7 +5516,8 @@
           "applies": "Questa modifica raggiunge la ricerca entro 30 secondi.",
           "blocker": {
             "serving_off": "La ricerca più veloce è disattivata per questa installazione.",
-            "store_unsupported": "Il vector store di questa installazione non supporta la ricerca più veloce."
+            "store_unsupported": "Il vector store di questa installazione non supporta la ricerca più veloce.",
+            "switch_again": "La ricerca più veloce non è stata riattivata. Passa alla verifica classica, poi torna alla ricerca più veloce."
           },
           "saveError": "Impossibile modificare questa impostazione. Riprova."
         },

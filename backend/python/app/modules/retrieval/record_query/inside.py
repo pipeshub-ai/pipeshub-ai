@@ -21,7 +21,6 @@ import logging
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.models.entities import RecordType
 from app.modules.retrieval.record_query.extensions import (
     MAX_WALK_DEPTH,
     RecordQueryExtension,
@@ -30,14 +29,11 @@ from app.modules.retrieval.record_query.extensions import (
     Walk,
     WalkSummary,
 )
+from app.modules.retrieval.record_types import CONTENT_TYPES
 
 logger = logging.getLogger(__name__)
 
-CONTENT_RECORD_TYPES = frozenset(t.value for t in (
-    RecordType.FILE, RecordType.WEBPAGE, RecordType.LINK, RecordType.CODE_FILE, RecordType.DATABASE,
-    RecordType.DATASOURCE, RecordType.CONFLUENCE_PAGE, RecordType.CONFLUENCE_BLOGPOST, RecordType.SHAREPOINT_PAGE,
-    RecordType.SHAREPOINT_LIST, RecordType.SHAREPOINT_LIST_ITEM, RecordType.SHAREPOINT_DOCUMENT_LIBRARY,
-))
+CONTENT_RECORD_TYPES = CONTENT_TYPES
 
 
 class InsideValue(BaseModel):

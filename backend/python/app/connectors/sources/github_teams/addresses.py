@@ -19,6 +19,7 @@ from app.models.entities import RecordType
 
 # ``/{owner}/{repo}/pull/{n}`` or ``/issues/{n}``, then any tab or anchor.
 _GITHUB_PATH = re.compile(r"^/([^/]+)/([^/]+)/(pull|issues)/(\d+)(?:/.*)?$")
+_GITHUB_KIND = re.compile(r"/(?:pull|issues)/(?=\d+$)")
 # The tabs of a pull request page. A pasted link often opens one of them.
 _GITHUB_PR_TABS = ("files", "commits", "checks", "changes")
 
@@ -54,6 +55,10 @@ class GitHubScheme(AddressScheme):
         if kind == "pull":
             return LinkTarget(pull, dedup([pull, issue]), RecordType.PULL_REQUEST)
         return LinkTarget(issue, dedup([issue, pull]), RecordType.TICKET)
+
+    def identity(self, target: LinkTarget) -> str:
+        # GitHub serves an issue or pull request at either path, so the kind is not part of what names it.
+        return _GITHUB_KIND.sub("/#", target.url, count=1)
 
     def linking_forms(self, target: LinkTarget) -> tuple[str, ...]:
         if target.record_type is not RecordType.PULL_REQUEST:
