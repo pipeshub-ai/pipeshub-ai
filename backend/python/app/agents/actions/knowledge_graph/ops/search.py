@@ -67,6 +67,7 @@ from app.agents.actions.knowledge_graph.ops.search_budget import (
 from app.agents.agent_loop.answer_rules import READ_RECORDS_IN_FULL_STATE_KEY
 from app.agents.agent_loop.protocol.run_usage import grep_generation_usage_reporter
 from app.config.configuration_service import STORE_FAILURES
+from app.connectors.core.base.source_metadata import prepare_shown_fields
 from app.core.org_context import spawn_in_request
 from app.harness.knowledge.caller import caller_user_id_of
 from app.modules.agents.qna.chat_state import (
@@ -1400,6 +1401,11 @@ async def _execute_search(
             )
             knowledge.ranked = passage_cap.units
 
+        # A grep-only record's header is rendered from its graph document, in the hint below.
+        await prepare_shown_fields(
+            record for entry in pm_record_entries
+            if isinstance(record := virtual_record_id_to_result.get(entry.get("virtual_record_id", "")), dict)
+        )
         has_semantic_blocks = bool(knowledge.ranked)
         grep_only_full, grep_only_brief, grep_only_unlisted = pm_record_entries, [], 0
         # With no passages to make room for, every grep-only record keeps its metadata.

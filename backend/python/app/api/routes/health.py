@@ -52,6 +52,7 @@ from app.utils.aimodels import (
 )
 from app.utils.embedding_model_name import normalize_embedding_model_name
 from app.utils.error_class import classify_error, error_text
+from app.utils.llm import embedding_identity
 from app.utils.log_redaction import redact_error_for_log
 from app.utils.model_egress import EndpointRefused
 from app.utils.openai_hosts import (
@@ -1505,12 +1506,7 @@ async def verify_embedding_health(dense_embeddings, logger) -> int:
 
     return embedding_size
 
-def _identity_of(config: dict | None) -> str | None:
-    """``provider:model`` of an embedding config, the way the entity store names what it embeds with (the first of a comma list)."""
-    if not config or not config.get("provider"):
-        return None
-    models = str((config.get("configuration") or {}).get("model") or "")
-    return f"{config['provider']}:{next((m.strip() for m in models.split(',') if m.strip()), '')}"
+_identity_of = embedding_identity
 
 
 async def _current_identity(retrieval_service: Any) -> str | None:  # noqa: ANN401
