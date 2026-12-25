@@ -458,7 +458,9 @@ def _module_binding_in(scope: _Scope, name: str) -> tuple[bool, ast.AST | None]:
         mutated = bool(re.search(_MUTATION.pattern.replace("{name}", re.escape(name)), src)) or _declared_global(scope.tree, name)
         once = len(local) == 1 and isinstance(local[0], (ast.Assign, ast.AnnAssign)) and not mutated
         return once, (local[0].value if isinstance(local[0], (ast.Assign, ast.AnnAssign)) else None)
-    return _module_binding(None, name)
+    # ``from module import NAME as ALIAS``: the alias is the constant, looked up under the name it has where it is defined
+    original = next((a.name for n in scope.tree.body if isinstance(n, ast.ImportFrom) for a in n.names if (a.asname or a.name) == name and a.asname), name)
+    return _module_binding(None, original)
 
 
 def _closed_name(name: str, scope: _Scope, seen: frozenset[Any], depth: int) -> bool:

@@ -77,7 +77,7 @@ async def _fails_after_the_search_ran(*_args: Any, **_kwargs: Any) -> list[str]:
 async def test_a_call_failing_after_the_engine_leaves_no_recall_search_error_unread(
     engine: AsyncMock, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(op, "describe_attributes", _fails_after_the_search_ran)
+    monkeypatch.setattr(op, "_caller_note", _fails_after_the_search_ran)
     unread: list[dict[str, Any]] = []
     asyncio.get_running_loop().set_exception_handler(lambda _loop, context: unread.append(context))
 
@@ -99,7 +99,7 @@ async def test_the_total_comes_first_and_rows_are_remembered_for_citing(engine: 
     lines = text.splitlines()
     assert ok and lines[0] == "Total: 21 matching records you can open (exact)"
     assert '"field":"status"' in lines[1] and "- Ravi Shankar: 13" in text
-    assert "2 lack status" in text and 'cursor="1"' in text
+    assert "2 with status unknown" in text and "lack status" not in text and 'cursor="1"' in text
     op.remember_record_ids.assert_called_once()
 
 
@@ -211,7 +211,7 @@ async def test_records_not_classified_are_reported_and_queued_for_classification
     state = {**_state(), "config_service": MagicMock(), "org_id": "org"}
     _, text = await op.execute_find_records(state, where=[{"entity": {"type": "topic", "id": "t"}}])
     assert "3 records not classified yet" in text and "unknown" in text
-    assert "1 lack status" in text and "lack classification" not in text
+    assert "1 with status unknown" in text and "lack" not in text
     queued.assert_called_once()
     assert queued.call_args.args[0] == {"records": waiting} and queued.call_args.args[1] == "org"
 

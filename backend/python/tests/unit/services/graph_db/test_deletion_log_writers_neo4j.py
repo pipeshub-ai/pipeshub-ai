@@ -126,7 +126,10 @@ def _subject_deletes(text: str) -> list[str]:
     """The node variables a DELETE in ``text`` removes that can be a logged subject."""
     text = re.sub(r"//[^\n]*", "", text)
     out = []
-    for v in sorted(set(re.findall(r"\bDELETE\s+([A-Za-z_]\w*)", text))):
+    # Every variable of a DELETE list (``DETACH DELETE t, r``), not only the first.
+    names = {v for group in re.findall(r"\bDELETE\s+([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)", text)
+             for v in re.split(r"\s*,\s*", group)}
+    for v in sorted(names):
         if re.search(r"\[\s*" + v + r"\b", text):
             continue        # a relationship
         labels = re.findall(r"\(\s*" + v + r"\s*:\s*([A-Za-z_]\w*|\{)", text)
@@ -180,6 +183,8 @@ def test_an_unlogged_record_delete_is_found() -> None:
     assert unlogged(dynamic) == {"drop": ["n"]}
     edge = 'async def drop(self):\n    await self.client.execute_query("MATCH (a)-[r:X]->(b) DELETE r")\n'
     assert unlogged(edge) == {}
+    listed = 'async def drop(self):\n    await self.client.execute_query("MATCH (t:Ticket), (r:Record) DETACH DELETE t, r")\n'
+    assert unlogged(listed) == {"drop": ["r"]}
 
 
 def test_a_second_statement_without_the_row_is_found_though_the_function_logs_once() -> None:

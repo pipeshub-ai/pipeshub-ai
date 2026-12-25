@@ -101,14 +101,19 @@ jobs:
           password: ${{ secrets.DOCKERHUB_PULL_TOKEN }}
 
       # From GHCR so CI neither spends nor inflates Docker Hub pulls; the compose
-      # build reads the exported names. Docker Hub is the fallback per image.
+      # build reads the exported names. The repository that release-bases.json names is the fallback, per image.
       - name: Pull pre-built base images
         run: |
+          # A manual run can check out a commit from before the bases were pinned: it builds on the Dockerfile's own.
+          if [ ! -f scripts/base_ref.py ]; then
+            echo "::warning::This commit does not pin its base images, so the build uses the Dockerfile's defaults."
+            exit 0
+          fi
           for pair in PYTHON_DEPS_IMAGE=python-deps RUNTIME_BASE_IMAGE=runtime; do
-            image="ghcr.io/pipeshub-ai/pipeshub-ai-base:${pair#*=}"
+            image="$(python3 -I scripts/base_ref.py "${pair#*=}" --repository ghcr.io/pipeshub-ai/pipeshub-ai-base)"
             if ! docker pull "$image"; then
-              hub="pipeshubai/pipeshub-ai-base:${pair#*=}"
-              echo "::warning::Could not pull ${image} (missing, or the package is not public yet), so this run uses ${hub} from Docker Hub. See the header of .github/workflows/base-images.yml to fix it."
+              hub="$(python3 -I scripts/base_ref.py "${pair#*=}")"
+              echo "::warning::Could not pull ${image} (missing, or the package is not public yet), so this run uses ${hub}, from the repository release-bases.json names. See the header of .github/workflows/base-images.yml to fix it."
               image="$hub"
               docker pull "$image" || true
             fi

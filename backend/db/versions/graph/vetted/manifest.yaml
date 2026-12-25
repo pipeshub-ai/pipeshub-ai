@@ -29,6 +29,39 @@ functions:
         WHERE n.coll = 'organizations' AND (n.doc @> '{"isExternal": true}') = p_external
           AND (p_all OR n.doc @> '{"isActive": true}') AND (n.org_id, n.id) > (p_after, p_after_id) ORDER BY n.org_id, n.id LIMIT p_limit;
 
+  # The link reconciler's owed work, across orgs (graph_0050): holders whose link work is owed since before p_before (a json number of
+  # epoch milliseconds, compared as the stored one is), oldest first (index nodes_link_state_owed). Only the id, the work token and its time: a link state holds nothing else of the record.
+  - name: graph.system_owed_link_states
+    class: read
+    scope: global
+    grants: [pipeshub_connectors]
+    args:
+      - {name: p_before, type: jsonb}
+      - {name: p_limit, type: int, range: [1, 10000]}
+    returns: "TABLE (org_id text, node_id text, work text, at_ms text)"
+    reads: [graph.nodes]
+    body: |
+      IF current_setting('app.org_id', true) <> '' THEN RETURN; END IF;
+      RETURN QUERY SELECT n.org_id, n.id, n.doc->>'work', n.doc->>'workAt' FROM graph.nodes n
+        WHERE n.coll = 'linkStates' AND n.doc ? 'work' AND n.doc->'workAt' <= p_before
+        ORDER BY n.doc->'workAt', n.id LIMIT p_limit;
+
+  # Link keys whose token is still set since before p_before, or whose probe stopped at a cursor, oldest first (index nodes_link_key_owed).
+  - name: graph.system_owed_link_keys
+    class: read
+    scope: global
+    grants: [pipeshub_connectors]
+    args:
+      - {name: p_before, type: jsonb}
+      - {name: p_limit, type: int, range: [1, 10000]}
+    returns: "TABLE (org_id text, node_id text, token text, cursor_id text, at_ms text)"
+    reads: [graph.nodes]
+    body: |
+      IF current_setting('app.org_id', true) <> '' THEN RETURN; END IF;
+      RETURN QUERY SELECT n.org_id, n.id, n.doc->>'token', n.doc->>'cursor', n.doc->>'tokenAt' FROM graph.nodes n
+        WHERE n.coll = 'linkKeys' AND n.doc ? 'token' AND (n.doc->'tokenAt' <= p_before OR n.doc ? 'cursor')
+        ORDER BY n.doc->'tokenAt', n.id LIMIT p_limit;
+
   # One page of the connector instances (collection apps), across orgs, in (id, org) order after the given pair.
   - name: graph.system_apps
     class: read

@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.modules.record_index.stores import CATALOG_ROOT
+from app.modules.attributes.catalog_store import GenerationalCatalogStore
 from tests.support.config_double import bridge_cas
 from tests.unit.connectors.sources.test_jira_cloud_connector import (
     _make_connector,
@@ -78,6 +78,11 @@ def _connector(response: MagicMock) -> object:
     return connector
 
 
+async def _labels(connector: object) -> set[str]:
+    loaded = await GenerationalCatalogStore(connector.config_service).load_scope("org-cov-1", "conn-jira-cov")  # type: ignore[attr-defined]
+    return {d.label for d in loaded}
+
+
 @pytest.fixture
 def values_written(monkeypatch: pytest.MonkeyPatch) -> None:
     from app.models import entities
@@ -90,8 +95,7 @@ async def test_until_values_are_written_the_fields_are_registered_but_no_issue_s
     # Each asked field is a field in every issue of every page: a first sync must not pay for values nothing keeps.
     connector = _connector(_make_mock_response(200, FIELD_LIST))
     await connector._load_attribute_fields()
-    rows = connector.saved[f"{CATALOG_ROOT}/org-cov-1/conn-jira-cov/00000"]
-    assert {r["label"] for r in rows} == {"Story point estimate", "Support level"}
+    assert await _labels(connector) == {"Story point estimate", "Support level"}
     assert connector._attribute_fields == {}
     assert "customfield_10050" not in connector._issue_search_fields("10000")
 
@@ -102,8 +106,7 @@ async def test_custom_fields_are_registered_and_asked_for_with_every_issue() -> 
     connector = _connector(_make_mock_response(200, FIELD_LIST))
     await connector._load_attribute_fields()
     assert sorted(connector._attribute_fields) == ["customfield_10016", "customfield_10050"]
-    rows = connector.saved[f"{CATALOG_ROOT}/org-cov-1/conn-jira-cov/00000"]
-    assert {r["label"] for r in rows} == {"Story point estimate", "Support level"}
+    assert await _labels(connector) == {"Story point estimate", "Support level"}
 
 
 @pytest.mark.asyncio
@@ -113,8 +116,7 @@ async def test_a_transient_failure_reading_the_field_list_is_retried() -> None:
     connector = _connector(_make_mock_response(200, FIELD_LIST))
     connector.data_source.get_fields = AsyncMock(side_effect=[httpx.ConnectError("reset"), _make_mock_response(200, FIELD_LIST)])
     await connector._load_attribute_fields()
-    rows = connector.saved[f"{CATALOG_ROOT}/org-cov-1/conn-jira-cov/00000"]
-    assert {r["label"] for r in rows} == {"Story point estimate", "Support level"}
+    assert await _labels(connector) == {"Story point estimate", "Support level"}
 
 
 @pytest.mark.asyncio
@@ -137,8 +139,7 @@ async def test_a_field_list_that_cannot_be_read_or_saved_leaves_the_sync_without
     if failure == "raises":
         connector.data_source.get_fields = AsyncMock(side_effect=ConnectionError("down"))
     if failure == "not_saved":
-        connector.config_service.set_config = AsyncMock(return_value=False)
-        connector.config_service.update_config = AsyncMock(return_value=False)
+        connector.config_service.create_config_if_absent = AsyncMock(return_value=False)
     connector._attribute_fields = {"stale": object()}
     await connector._load_attribute_fields()
     assert connector._attribute_fields == {}
@@ -155,7 +156,7 @@ async def test_a_field_list_that_is_not_a_list_of_objects_keeps_the_stored_catal
     connector = _connector(_make_mock_response(200, FIELD_LIST))
     await connector._load_attribute_fields()
     stored = dict(connector.saved)
-    assert stored[f"{CATALOG_ROOT}/org-cov-1/conn-jira-cov/00000"]
+    assert await _labels(connector)
 
     connector.data_source.get_fields = AsyncMock(return_value=_make_mock_response(200, payload))
     await connector._load_attribute_fields()
@@ -166,13 +167,13 @@ async def test_a_field_list_that_is_not_a_list_of_objects_keeps_the_stored_catal
 @pytest.mark.asyncio
 @pytest.mark.parametrize("payload", [[], [{"id": "summary", "name": "Summary", "custom": False}]])
 async def test_a_field_list_of_objects_with_no_custom_field_empties_the_catalog(payload: list[object]) -> None:
-    # A well-formed answer with no custom field is a site with none left: the stored pages go.
+    # A well-formed answer with no custom field is a site with none left: the catalog empties.
     connector = _connector(_make_mock_response(200, FIELD_LIST))
     await connector._load_attribute_fields()
-    assert connector.saved[f"{CATALOG_ROOT}/org-cov-1/conn-jira-cov/00000"]
+    assert await _labels(connector)
 
     response = _make_mock_response(200)
     response.json = MagicMock(return_value=payload)
     connector.data_source.get_fields = AsyncMock(return_value=response)
     await connector._load_attribute_fields()
-    assert not [k for k in connector.saved if k.startswith(f"{CATALOG_ROOT}/")]
+    assert await _labels(connector) == set()

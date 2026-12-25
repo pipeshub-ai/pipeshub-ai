@@ -312,7 +312,7 @@ from app.services.messaging import record_titles
 from app.services.messaging.config import Topic
 from app.services.messaging.record_titles import build_record_title_message
 from app.services.permissions import access_status
-from app.services.permissions.currency import MODE_KEY, chosen_mode
+from app.services.permissions.currency import chosen_mode, switch_fields
 from app.services.permissions.mode import AclFilterMode
 from app.services.permissions.structure_generation import (
     note_structure_change,
@@ -12631,12 +12631,14 @@ async def set_permission_filter(
         default, store_serves = AclFilterMode.from_env(), access_status.store_serves_scope_filter()
         if body.mode == "scopes" and (found := access_status.blockers(default, store_serves=store_serves)):
             raise HTTPException(status_code=HttpStatusCode.CONFLICT.value, detail={"error": "not_switchable", "blockers": found})
-        # the app document is the one record of the mode: the serving plan reads it (`currency.switched_connectors`), so there is nothing to keep in step
-        if not await graph_provider.update_node(connector_id, CollectionNames.APPS.value, {MODE_KEY: body.mode}):
+        # The app document is the one record of the mode: the serving plan reads it (`currency.switched_connectors`). The switched mode and the
+        # unsafe mark go in one write, so no reader sees `scopes` trusted from a pass that started before the switch.
+        fields = switch_fields(body.mode)
+        if not await graph_provider.update_node(connector_id, CollectionNames.APPS.value, fields):
             raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail=not_found("This connector"))
         logger.info("audit: permission filter of connector %s set from %s to %s by user %s",
                     connector_id, chosen_mode(app), body.mode, request.state.user.get("userId"))
-        return access_status.filter_state({**app, MODE_KEY: body.mode}, default, store_serves=store_serves)
+        return access_status.filter_state({**app, **fields}, default, store_serves=store_serves)
     except HTTPException:
         raise
     except Exception as e:

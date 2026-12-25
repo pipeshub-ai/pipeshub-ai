@@ -28,6 +28,7 @@ on:
       - 'deployment/docker-compose/neo4j/**'
       # test_compose_env_parity.py reads it: a variable Compose adds must reach the chart too.
       - 'deployment/docker-compose/docker-compose.yml'
+      - 'contracts/supply-chain/release-bases.json'
       - '.github/workflows/helm-chart.yml'
   schedule:
     - cron: '0 7 * * 1'
@@ -189,7 +190,7 @@ jobs:
         run: |
           set -euo pipefail
           for pair in PYTHON_DEPS_IMAGE=python-deps-slim RUNTIME_BASE_IMAGE=runtime; do
-            image="ghcr.io/pipeshub-ai/pipeshub-ai-base:${pair#*=}"
+            image="$(python3 -I scripts/base_ref.py "${pair#*=}" --repository ghcr.io/pipeshub-ai/pipeshub-ai-base)"
             if ! docker pull "$image"; then
               echo "::error::Could not pull ${image} (missing, or the package is not public yet). See the header of .github/workflows/base-images.yml."
               exit 1

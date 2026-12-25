@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from app.modules.retrieval import entity_permissions as access_module
 from app.modules.retrieval.entity_permissions import EntityAccessContext
 from app.modules.retrieval.record_query import recall
 from app.modules.retrieval.record_query.model import RecordQuery, RecordQueryResult
@@ -50,7 +51,8 @@ class _Graph:
                 and ("sources" not in pushed or self.rows[k]["connectorName"] in pushed["sources"])]
         return RecordCandidates([CandidateKey(k, 1) for k in keys])
 
-    async def get_record_query_rows(self, org_id: str, *, record_ids: list[str], **kw: Any) -> list[dict]:  # noqa: ANN401
+    async def get_record_query_rows(self, org_id: str, *, admitted: Any, **kw: Any) -> list[dict]:  # noqa: ANN401
+        record_ids = list(admitted.ids)
         self.reads.append(list(record_ids))
         return [dict(self.rows[i]) for i in record_ids]
 
@@ -62,7 +64,7 @@ def readable(monkeypatch: pytest.MonkeyPatch) -> set[str]:
     async def admitted(provider: object, context: object, keys: Any) -> frozenset[str]:  # noqa: ANN401
         return frozenset(k for k in keys if k in allowed)
 
-    monkeypatch.setattr(recall, "admitted_node_ids", admitted)
+    monkeypatch.setattr(access_module, "admitted_node_ids", admitted)
     return allowed
 
 
@@ -366,3 +368,30 @@ class TestTheRoleCarrierBackfill:
         await _worker_done()
         assert [c[0] for c in graph.calls] == ["gm"]
         assert ("org", "gm") not in role_carriers._backfills.queue  # pyright: ignore[reportPrivateUsage]
+
+
+def _ticket(key: str, *, priority: str = "HIGH", due: int | None = None, status: str = "OPEN") -> dict[str, Any]:
+    row = _row(key, status=status)
+    row["ticket"] = {"status": status, "priority": priority, "dueAt": due}
+    return row
+
+
+PAST_DUE_HIGH = [{"field": "state_category", "in": ["open"]}, {"field": "priority", "in": ["HIGH", "HIGHEST"]},
+                 {"field": "due", "to": "2026-12-19"}]
+
+
+async def test_a_synced_ticket_with_no_due_date_is_no_possible_match_for_past_due(readable: set[str]) -> None:
+    """A field the sync writes that holds no value is "no value": a miss for a range, never unknown. Only a record
+    whose own fields are not written yet (no type node) is still undecided."""
+    rows = [
+        _ticket("past_due", due=1_765_000_000_000),
+        _ticket("no_due_high"), _ticket("no_due_highest", priority="HIGHEST"), _ticket("no_due_too"),
+        _row("not_synced"),
+    ]
+    rows[-1]["ticket"] = None
+    readable.update(r["_key"] for r in rows)
+    query = _query([{"field": "priority", "in": ["HIGH", "HIGHEST"]}, {"field": "due", "to": "2026-12-19"}])
+    check = await recall.reconcile(_Graph(rows), CONTEXT, _result(query, {"past_due"}, {"v-past_due"}),
+                                   [r["_key"] for r in rows])
+    assert [r["_key"] for r in check.possible] == ["not_synced"]
+    assert check.dropped == 3

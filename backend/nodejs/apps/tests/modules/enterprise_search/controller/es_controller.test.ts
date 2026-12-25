@@ -3363,6 +3363,27 @@ describe('Enterprise Search Controller', () => {
       expect(response.searchResponse.records[0]).to.include({ _key: 'r1' })
     })
 
+    it('saves no history for a name-only answer storage left incomplete: the saved copy would keep neither', async () => {
+      const handler = search(createMockAppConfig())
+      sinon.stub(AIServiceCommand.prototype, 'execute').resolves({
+        statusCode: 200,
+        data: {
+          searchResults: [], records: [], status: 'success', storageIncomplete: true,
+          unindexedMatches: [{ recordId: 'r1', recordName: 'Runbook' }],
+        },
+      } as any)
+      const saveStub = sinon.stub(EnterpriseSemanticSearch.prototype, 'save')
+      const res = createMockResponse()
+      await handler(
+        createMockRequest({ body: { query: 'q', limit: 10 }, user: { userId: VALID_OID, orgId: VALID_OID2 } }),
+        res, createMockNext(),
+      )
+      expect(saveStub.called).to.be.false
+      const response = res.json.firstCall.args[0]
+      expect(response).to.not.have.property('searchId')
+      expect(response.searchResponse.unindexedMatches).to.have.length(1)
+    })
+
     it('forwards the date bounds a caller set, and only those', async () => {
       const handler = search(createMockAppConfig())
       const sent: any[] = []
