@@ -156,8 +156,8 @@
           "value": "",
           "renders": "docker",
           "presets": {
-            "values-local.yaml": "local",
             "values-k3s.yaml": "off",
+            "values-local.yaml": "local",
             "values-openshift.yaml": "off"
           }
         },
@@ -2633,7 +2633,7 @@
     {
       "name": "DOCKER_PROXY_LOG_DRIVER",
       "kind": "env",
-      "reason": "address from main (#8809): the log driver the Docker policy proxy's broker policy gives a sandbox container that asks for none (local; json-file in the Podman Compose file); its legacy policy always uses json-file"
+      "reason": "tuning: the log driver the Docker policy proxy gives a sandbox that names none (default local; the Podman overlay sets json-file); refused at start unless it is on the proxy's allow list"
     },
     {
       "name": "DOCKER_PROXY_TOKEN",

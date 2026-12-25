@@ -270,7 +270,7 @@ async def _keep_claim(deps: EndpointDeps, run_id: str, digest: str, token: str) 
 @asynccontextmanager
 async def _holding(deps: EndpointDeps, run_id: str, digest: str, token: str) -> AsyncIterator[None]:
     """Keeps the claim alive while the call runs and its memo is written, then frees it."""
-    keeper = spawn_in_request(_keep_claim(deps, run_id, digest, token))
+    keeper = spawn_in_request(_keep_claim(deps, run_id, digest, token), name="paid_calls.keep_claim")
     try:
         yield
     finally:

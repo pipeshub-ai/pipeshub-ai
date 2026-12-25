@@ -72,7 +72,7 @@ class PostgresGraphProvider(*_MIXINS, PgBase, IGraphDBProvider):
     record_rows_max = 10_000      # its listing reads more per readable document than the other stores (record rows' "too broad" bound)
     kh_grants_per_connector = True      # a global listing's page reads its grants itself (from kg when it holds them current: ``kh_pages_read_grants``)
     kh_skip_rows = 1000      # a connector page's cost is its fixed part (state, access classes) more than its rows: read the rows before a numbered page in few reads
-    kh_collection_dated_by_ingest = False      # the listing dates every row by kg.records created_ms / updated_ms (``listing_ts``): its own date first
+    kh_dates_non_numbers_as_zero = False      # the listing dates every row by kg.records created_ms / updated_ms (``listing_ts``): its own date first; no non-number is stored
 
     def serves(self, method: str) -> bool:
         """See :meth:`IGraphDBProvider.serves`: every method but the ones still stubbed or refused."""
