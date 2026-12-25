@@ -219,15 +219,21 @@ describe('every model history path checks card options', () => {
       .map(rel)
       .sort()
     // earlier-turns.ts only drops rows from turns the builders made (a chat others read keeps the card answers alone).
+    // run-history.ts only strips them from a redacted turn of a run's history.
     expect(makers).to.deep.equal(
       [
         'src/libs/utils/card-options-access.ts',
+        'src/modules/agent-harness/domain/run-history.ts',
         'src/modules/enterprise_search/utils/earlier-turns.ts',
         'src/modules/enterprise_search/utils/utils.ts',
         ...downstreamPaths().toolRowTrimmers,
       ].sort(),
     )
     expect(read('src/modules/enterprise_search/utils/earlier-turns.ts')).to.not.match(/\btoolResult\b|\btools\b\s*[:?.]/)
+    const runHistory = read('src/modules/agent-harness/domain/run-history.ts')
+    expect(runHistory.match(/\btool_results\b/g) ?? [], 'run-history.ts names tool_results other than to strip them').to.have.length(2)
+    expect(runHistory).to.include("'tool_results' in turn")
+    expect(runHistory).to.match(/tool_results: _\w+,/)
     const utils = read('src/modules/enterprise_search/utils/utils.ts')
     for (const helper of ['toolResultsFromParts', 'askToolResults', 'historyTurn', 'withSavedCard'])
       expect(utils, `${helper} is exported`).to.not.match(new RegExp(`export (const|function) ${helper}\\b`))
