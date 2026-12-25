@@ -5,8 +5,8 @@ name: permission-conformance
 #
 #   oracle     scenarios, round-trip, deltas and coverage matrix; no services, every pull request.
 #   graph      the oracle against the real graph check, and the Knowledge Hub listing and its counts, on Neo4j and ArangoDB (corpus + 50 generated worlds), plus
-#              the graph-permissions integration suite, which ran in no workflow before; each shard with its own stores. Shards 1-7, 10 and 11 run Neo4j on
-#              the default browse (split); shards 8 and 9 run the Knowledge Hub conformance again with Neo4j on the legacy browse
+#              the graph-permissions integration suite, which ran in no workflow before; each shard with its own stores. Shards 1-7 and 10-13 run Neo4j on
+#              the default browse (split); shards 8, 9 and 14 run the Knowledge Hub conformance again with Neo4j on the legacy browse
 #              (KH_BROWSE_MODE=legacy, the opt-out).
 #   kh-browse-cost  what a Knowledge Hub browse costs on Neo4j, as Compose ships it: statements, batch-check ids and db hits per request
 #              held to budgets (tests/integration/kh_browse_cost, part budgets), and the Knowledge Hub real-graph tests run in one process
@@ -134,7 +134,7 @@ jobs:
         # report. Shards 2 and 7 run their folder minus what the others name, so a new test file runs there.
         # scripts/test_permission_conformance_shards.py checks that every case runs exactly once; each shard checks its run against its
         # own collection, so no count is written here.
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
         include:
           # The graph-permissions suite ran in no workflow before; it includes the tests that a connector list never shows another
           # organization's connectors. Two of its slowest files run here, about half of it.
@@ -157,7 +157,8 @@ jobs:
               test_redundant_group_edges::test_the_tree_labels_follow_the_edges[arango]
               test_record_links::test_a_hierarchy_write_does_not_overwrite_a_link_waiting_for_the_migration[neo4j]
           # test_conformance_kh.py alone takes most of the conformance suite. Each half of the adversarial worlds (`PARTS` in kh_layer.py) and
-          # the golden worlds run on their own; the proptest worlds and the hand worlds share a shard.
+          # the golden worlds run on their own; the proptest worlds and the hand worlds share shard 6; shard 12 has the linked source accounts
+          # and the starts read in windows, about half of what shard 6 took with them.
           - shard: 3
             suite: tests.permissions
             tests: tests/permissions/test_conformance_kh.py
@@ -176,16 +177,21 @@ jobs:
           - shard: 6
             suite: tests.permissions
             tests: tests/permissions/test_conformance_kh.py
-            k: not [adversarial-1of2] and not [adversarial-2of2] and not golden_worlds
+            k: not [adversarial-1of2] and not [adversarial-2of2] and not golden_worlds and not linked_source_accounts and not start_read_in_windows
             pytest_args: -p no:logging --timeout=3000
           - shard: 7
             suite: tests.permissions
-            tests: tests/permissions --ignore=tests/permissions/test_conformance_kh.py --ignore=tests/permissions/test_conformance_graph.py
+            tests: >-
+              tests/permissions
+              --ignore=tests/permissions/test_conformance_kh.py
+              --ignore=tests/permissions/test_conformance_graph.py
+              --ignore=tests/permissions/test_explain.py
+              --ignore=tests/permissions/test_pinned_scope.py
             pytest_args: -p no:logging --timeout=3000
             allow: test_generation_paths::test_an_edge_another_transaction_removed_and_this_write_put_back_moves_the_generation[arango]
           # The Knowledge Hub conformance again with Neo4j browsing by the legacy browse (KH_BROWSE_MODE=legacy, the opt-out from the default
           # split browse, docs/knowledge-hub-browse.md), Neo4j only: the other stores have no browse mode. A second pass, outside the once-each
-          # split above; its two shards hold each test once.
+          # split above; its three shards hold each test once.
           # The legacy shards run the pull-request seed (7) only. Seed 80413 is not run here on purpose: the legacy browse does not list a stub only
           # the check opens (docs/knowledge-hub-browse.md, "A stub that only the check opens"), so its adversarial-1of2 fails there; the split browse and
           # ArangoDB pass it. test_conformance_kh.py pins that divergence in the legacy branch of its own test.
@@ -198,7 +204,13 @@ jobs:
           - shard: 9
             suite: tests.permissions
             tests: tests/permissions/test_conformance_kh.py
-            k: not [adversarial-1of2] and not [adversarial-2of2]
+            k: not [adversarial-1of2] and not [adversarial-2of2] and (golden_worlds or linked_source_accounts)
+            browse_mode: legacy
+            pytest_args: -p no:logging --timeout=3000
+          - shard: 14
+            suite: tests.permissions
+            tests: tests/permissions/test_conformance_kh.py
+            k: not [adversarial-1of2] and not [adversarial-2of2] and not golden_worlds and not linked_source_accounts
             browse_mode: legacy
             pytest_args: -p no:logging --timeout=3000
             allow: test_conformance_kh::test_an_open_apps_member_is_matched_by_the_apps_handle_not_its_key
@@ -213,6 +225,18 @@ jobs:
             suite: tests.permissions
             tests: tests/permissions/test_conformance_graph.py
             k: not withdrawn
+            pytest_args: -p no:logging --timeout=3000
+          - shard: 12
+            suite: tests.permissions
+            tests: tests/permissions/test_conformance_kh.py
+            k: not [adversarial-1of2] and not [adversarial-2of2] and not golden_worlds and (linked_source_accounts or start_read_in_windows)
+            pytest_args: -p no:logging --timeout=3000
+          # the two slowest files of shard 7, about half of it: with them it ran 52 of its 60 minutes at the median
+          - shard: 13
+            suite: tests.permissions
+            tests: >-
+              tests/permissions/test_explain.py
+              tests/permissions/test_pinned_scope.py
             pytest_args: -p no:logging --timeout=3000
     services:
       neo4j:
@@ -279,7 +303,7 @@ jobs:
           python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/graph.collected" "${sel[@]}"
           pytest "${sel[@]}" -v "${args[@]}" --junitxml="$RUNNER_TEMP/graph-junit.xml"
 
-      # One shard is enough: the split is the same in every shard. Collecting both folders and the seven shards takes a few minutes.
+      # One shard is enough: the split is the same in every shard. Collecting both folders and every shard takes a few minutes.
       - name: Every graph case runs in exactly one shard
         if: ${{ matrix.shard == 1 }}
         env:
@@ -300,11 +324,11 @@ jobs:
             --allow-xfail 'test_record_parent_twins::'
 
       # The connector write-path suites again, with every connector keeping its accounts as SourceAccount nodes (PERM_SOURCE_ACCOUNTS=1,
-      # tests/support/in_memory_config.py): what anyone reads must not change. A few minutes in the shard that already runs this folder.
+      # tests/support/in_memory_config.py): what anyone reads must not change. In shard 10, the shortest, whose stores each suite wipes on setup.
       # Only the designed skips pass (the address registry's immediate hand-over, the case of the setting off): a store that could not be
       # reached skips its cases, and that fails the step, as in the shard steps above.
       - name: Write-path suites with the source-account writers on
-        if: ${{ matrix.shard == 2 }}
+        if: ${{ matrix.shard == 10 }}
         env:
           KH_PERM_ARANGO_DB: kh_perm_conformance
           PERM_SOURCE_ACCOUNTS: '1'
