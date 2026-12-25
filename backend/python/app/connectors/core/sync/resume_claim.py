@@ -1433,8 +1433,10 @@ class ResumeClaim:
 
     def _start_visible(self, owed: int, stamp: int, row: RowView) -> bool:
         if owed == OWED_ALWAYS:
-            if row.start_unknown and row.status in (*_STATUS_RUNNING, _STATUS_QUEUED):
-                return True  # a start on a pod clock says nothing of when: a run in flight (or queued) is the start
+            if row.status == _STATUS_QUEUED and row.start_unknown:
+                return True  # a start on a pod clock says nothing of when: the drain holding the row queued is the start
+            if row.status in _STATUS_RUNNING and row.start_unknown:
+                return False  # a live run on a pod clock is never its resume's start (``_serves_the_resume``): the debt is recorded
             return self._started_ms(row) > self.store.boot_ms
         return row.last_started_ms >= stamp or row.status in (*_STATUS_RUNNING, _STATUS_QUEUED)
 

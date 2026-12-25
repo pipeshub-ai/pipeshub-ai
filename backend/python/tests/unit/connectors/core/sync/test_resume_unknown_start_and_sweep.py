@@ -614,10 +614,11 @@ def test_a_pod_clock_start_is_read_on_this_pods_own_view_of_the_stores_clock(off
 
 
 @pytest.mark.parametrize("status", ["SYNCING", "FULL_SYNCING", "QUEUED"])
-def test_a_takeover_sees_a_run_in_flight_behind_a_pod_clock_start_whatever_the_clock_says(status) -> None:
-    """A start on a pod clock says nothing of when, so a run in flight (or queued) is the start the lapsed holder was after."""
+def test_a_takeover_sees_only_a_queued_row_as_the_start_behind_a_pod_clock_start(status) -> None:
+    """A start on a pod clock says nothing of when: the drain holding the row queued is the start the lapsed holder was after, a live run is
+    not (an always-owed connector's catch-up is recorded on it, ``test_takeover_over_a_live_pod_clock_run.py``)."""
     claim = _claim_at()
-    assert claim._start_visible(OWED_ALWAYS, 0, _view(-86400, status=status)) is True
+    assert claim._start_visible(OWED_ALWAYS, 0, _view(-86400, status=status)) is (status == "QUEUED")
     assert claim._start_visible(OWED_ALWAYS, 0, _view(-86400)) is False
 
 
