@@ -9,6 +9,7 @@ import {
   PreconditionFailedError,
   ServiceUnavailableError,
 } from '../../../libs/errors/http.errors';
+import { StorageValidationError } from '../../../libs/errors/storage.errors';
 import { localEtagOf, normalizeEtag } from './storage-fingerprint';
 import { Logger } from '../../../libs/services/logger.service';
 import { releaseOnClientClose } from '../../../libs/utils/release-on-close';
@@ -55,6 +56,16 @@ export const storageUnavailable = (
 ): ServiceUnavailableError =>
   withCause(new ServiceUnavailableError(message), storageCause(failure));
 
+/**
+ * A document name as an HTTP header value: printable ASCII is sent as it is, anything else (and `%`) percent-encoded,
+ * so that `decodeURIComponent` gives the name back. A header cannot carry most other characters at all.
+ */
+export const documentNameHeader = (name: string): string =>
+  // Through UTF-8 first: `encodeURIComponent` throws on half a surrogate pair.
+  Buffer.from(name, 'utf8')
+    .toString('utf8')
+    .replace(/[^\x20-\x24\x26-\x7e]+/g, (run) => encodeURIComponent(run));
+
 /** Write a file to the storage vendor, or fail with a message the uploader can act on. */
 export async function writeToStorage(
   adapter: StorageServiceAdapter,
@@ -64,6 +75,8 @@ export async function writeToStorage(
   try {
     response = await adapter.uploadDocumentToStorageService(payload);
   } catch (error) {
+    // A path the store cannot hold is the caller's to change, not an outage.
+    if (error instanceof StorageValidationError) throw error;
     throw storageUnavailable(STORAGE_WRITE_FAILED_MESSAGE, error);
   }
   if (response.statusCode !== HTTP_STATUS.OK || !response.data) {

@@ -215,3 +215,19 @@ def test_a_refused_key_is_not_reported_as_a_server_without_an_identity(provider,
     error = RefreshError("invalid_grant: Invalid JWT Signature.")
 
     assert health._identity_without_a_token(error, provider, configuration) is None
+
+
+@pytest.mark.parametrize("case", [c for c in _CASES if c["provider"] == "vertexAI"], ids=["llm", "embedding"])
+def test_the_bulk_check_tells_a_google_server_without_an_identity_too(case, cloud, query_service, monkeypatch) -> None:
+    monkeypatch.setattr("google.auth.default", lambda scopes=None, **_: (_NoServiceAccount(), "example-project"))
+    monkeypatch.setattr(app.container, "retrieval_service", AsyncMock(return_value=MagicMock()), raising=False)
+
+    response = query_service().post(
+        f"/api/v1/{case['modelType']}-health-check",
+        json=[{"provider": case["provider"], "configuration": case["configuration"], "isDefault": True}],
+        headers={"Authorization": f"Bearer {_token(**_SESSION)}"},
+    )
+
+    assert response.status_code == 400, response.text
+    assert response.json()["message"] == cloud_identity.NO_GOOGLE_IDENTITY
+    assert "VENDORTEXT" not in response.text

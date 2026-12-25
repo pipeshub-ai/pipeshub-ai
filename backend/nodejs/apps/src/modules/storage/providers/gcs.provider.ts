@@ -143,6 +143,7 @@ class GoogleCloudStorageAdapter implements StorageServiceInterface {
   }
 
   private copy(source: File, destination: string): Promise<unknown> {
+    this.assertLinkable(destination);
     // Within one bucket and storage class Google copies in one request, whatever the size.
     return this.bounded(source.copy(this.bucket.file(destination)), 'copy');
   }
@@ -173,11 +174,22 @@ class GoogleCloudStorageAdapter implements StorageServiceInterface {
       : '';
   }
 
+  /**
+   * Refuses a key with a `.` or `..` segment. Google stores it as written, but URL parsing removes such segments, so a
+   * signed link for it, and the URL saved from that link, would name another object.
+   */
+  private assertLinkable(key: string): void {
+    if (key.split('/').some((segment) => segment === '.' || segment === '..')) {
+      throw new StorageValidationError('Invalid document path');
+    }
+  }
+
   private async write(
     key: string,
     data: Buffer,
     contentType: string | undefined,
   ): Promise<string> {
+    this.assertLinkable(key);
     await writeGcsObject(
       this.bucket.file(key),
       data,
@@ -333,6 +345,7 @@ class GoogleCloudStorageAdapter implements StorageServiceInterface {
     },
   ): Promise<string> {
     const { lifetimeMs, ...rest } = config;
+    this.assertLinkable(key);
     // With the server's identity, signing is a call to Google's IAM service, so it has a deadline like any other.
     const [url] = await withDeadline(
       this.bucket.file(key).getSignedUrl({
@@ -696,11 +709,12 @@ class GoogleCloudStorageAdapter implements StorageServiceInterface {
   /** The key inside a URL of this bucket; any other URL is refused. */
   private keyFromUrl(url: string): string {
     try {
-      const parsed = new URL(url);
-      const [bucket, ...rest] = parsed.pathname.split('/').slice(1);
-      const key = rest.map(decodeURIComponent).join('/');
+      // Not `new URL`: it removes `.` and `..` segments, which would name another object than the one stored.
+      const match = /^https:\/\/([^/?#]*)\/([^/?#]*)\/([^?#]+)/.exec(url);
+      const [, host, bucket, path] = match ?? [];
+      const key = (path ?? '').split('/').map(decodeURIComponent).join('/');
       if (
-        parsed.host !== GCS_HOST ||
+        host !== GCS_HOST ||
         decodeURIComponent(bucket ?? '') !== this.bucketName ||
         !key
       ) {

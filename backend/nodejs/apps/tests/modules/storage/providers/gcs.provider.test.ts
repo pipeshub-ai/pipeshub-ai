@@ -2,7 +2,7 @@ import 'reflect-metadata'
 import { createHash, generateKeyPairSync } from 'crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'http'
 import type { AddressInfo } from 'net'
-import { Writable } from 'stream'
+import { Readable, Writable } from 'stream'
 import { inspect } from 'util'
 import { expect } from 'chai'
 import sinon from 'sinon'
@@ -18,6 +18,7 @@ import {
   StorageDownloadError,
   StorageError,
   StorageUrlParseError,
+  StorageValidationError,
 } from '../../../../src/libs/errors/storage.errors'
 import { Logger } from '../../../../src/libs/services/logger.service'
 
@@ -171,6 +172,45 @@ describe('GoogleCloudStorageAdapter', () => {
     })
   }
 
+  // Google stores such a name as written; URL parsing would turn it into another object's.
+  for (const key of ['org1/PipesHub/a/../../../org2/x', 'a/./b', '../x']) {
+    it(`reads back exactly the stored object ${key}`, async () => {
+      const file = { createReadStream: sinon.stub().callsFake(() => Readable.from([Buffer.from('x')])) }
+      const { client, fileOf } = fakeClient(file)
+      const adapter = new GoogleCloudStorageAdapter(SETTINGS, client)
+
+      await adapter.getBufferFromStorageService(documentAt(adapter.getObjectUrl(key)))
+
+      expect(fileOf.lastCall.args[0]).to.equal(key)
+    })
+
+    it(`refuses to write or sign a link to ${key}`, async () => {
+      const createWriteStream = sinon.stub()
+      const getSignedUrl = sinon.stub().resolves(['https://signed'])
+      const adapter = new GoogleCloudStorageAdapter(SETTINGS, fakeClient({ createWriteStream, getSignedUrl }).client)
+
+      for (const call of [
+        () => adapter.generatePresignedUrlForDirectUpload(key),
+        () => adapter.uploadDocumentToStorageService({ buffer: Buffer.from('x'), documentPath: key, mimeType: 'text/plain' } as never),
+        () => adapter.copyObject('k', key),
+      ]) {
+        expect(await rejection(call())).to.be.instanceOf(StorageValidationError)
+      }
+      expect(createWriteStream.called).to.equal(false)
+      expect(getSignedUrl.called).to.equal(false)
+    })
+  }
+
+  it('refuses a key file whose key cannot sign RS256', () => {
+    const { privateKey: ec } = generateKeyPairSync('ec', {
+      namedCurve: 'P-256',
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+    })
+
+    expect(parseServiceAccountKey(JSON.stringify({ ...JSON.parse(KEY), private_key: ec }))).to.equal(null)
+  })
+
   it('writes the whole buffer in one request, with its type', async () => {
     const written: Buffer[] = []
     const createWriteStream = sinon.stub().callsFake(() =>
@@ -301,6 +341,12 @@ describe('GoogleCloudStorageAdapter', () => {
       )
 
       expect(outcome).to.equal('unavailable')
+    })
+
+    it('refuses a saved key that does not parse, which Google never saw', async () => {
+      const serviceAccountKey = JSON.stringify({ ...JSON.parse(KEY), private_key: privateKey.slice(0, 200) })
+
+      expect(await checkGcsAccess({ ...SETTINGS, serviceAccountKey })).to.equal('refused')
     })
 
     it('tells a server with no service account attached that it has no identity', async () => {

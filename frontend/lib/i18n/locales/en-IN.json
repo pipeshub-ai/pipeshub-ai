@@ -367,7 +367,8 @@
       "gcsIdentityHint": "PipesHub signs in as the service account of the server it runs on. Give it the Storage Object Admin role on the bucket, and the Service Account Token Creator role on itself so it can sign download links. Saving removes a key saved before.",
       "gcsKeyLabel": "Service account key file (JSON)*",
       "gcsKeyStored": "A key is stored. Choose a file only to replace it.",
-      "gcsKeyUnreadable": "That file could not be read. Choose it again."
+      "gcsKeyUnreadable": "That file could not be read. Choose it again.",
+      "gcsKeyEmpty": "That file is empty. Choose your service account key file."
     },
     "stepSmtp": {
       "stepName": "SMTP",

@@ -97,3 +97,18 @@ describe('choosing a replacement Google Cloud key', () => {
     expect(screen.getByRole('alert').textContent).toContain('could not be read');
   });
 });
+
+describe('a replacement key file with nothing in it', () => {
+  for (const [name, content] of [['empty', ''], ['only white space', ' \n\t ']]) {
+    it(`is refused when it is ${name}, rather than keeping the stored key`, async () => {
+      render(<Harness />);
+      const { file, resolve } = slowFile();
+
+      choose(file);
+      await act(async () => resolve(content));
+
+      expect(isStorageFormValid(form, saved)).toBe(false);
+      expect(screen.getByRole('alert').textContent).toContain('empty');
+    });
+  }
+});

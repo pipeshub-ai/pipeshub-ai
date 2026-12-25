@@ -151,3 +151,41 @@ describe('checkAzureBlobAccess with the server identity', () => {
     expect(upload.called).to.equal(false)
   })
 })
+
+// The shapes @azure/identity raises: the endpoint's real answer is a cause, or a member's cause.
+describe('checkAzureBlobAccess when the identity endpoint fails', () => {
+  beforeEach(() => { sinon.stub(Logger.prototype, 'warn') })
+  afterEach(() => sinon.restore())
+
+  for (const status of [429, 500, 503]) {
+    it(`says unavailable when the endpoint answers ${status}`, async () => {
+      sinon.stub(ContainerClient.prototype, 'getProperties').rejects(
+        Object.assign(new Error('ChainedTokenCredential authentication failed.'), {
+          name: 'AggregateAuthenticationError',
+          errors: [
+            Object.assign(new Error('ManagedIdentityCredential: Authentication failed.'), {
+              name: 'CredentialUnavailableError',
+              cause: Object.assign(new Error('try later'), { name: 'ServerError', status }),
+            }),
+          ],
+        }),
+      )
+
+      expect(await checkAzureBlobAccess({ ...PARAMS, authMethod: 'identity' })).to.equal('unavailable')
+    })
+  }
+
+  for (const [outcome, name, cause] of [
+    ['unavailable', 'the connection fails', Object.assign(new Error('network_error'), { errorCode: 'network_error' })],
+    ['noIdentity', 'there is no identity', undefined],
+    ['noIdentity', 'the identity is unknown', Object.assign(new Error('Identity not found'), { status: 400 })],
+  ] as const) {
+    it(`says ${outcome} when ${name}`, async () => {
+      sinon.stub(ContainerClient.prototype, 'getProperties').rejects(
+        Object.assign(new Error('unavailable'), { name: 'CredentialUnavailableError', cause }),
+      )
+
+      expect(await checkAzureBlobAccess({ ...PARAMS, authMethod: 'identity' })).to.equal(outcome)
+    })
+  }
+})

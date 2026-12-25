@@ -6,6 +6,7 @@ import {
   gcsClient,
   gcsFailure,
   GCS_APPLICATION_DEFAULT,
+  GCS_KEY_INVALID_MESSAGE,
   temporarySigningStatus,
   writeGcsObject,
 } from './gcs-client.util';
@@ -48,6 +49,8 @@ const outcomeOf = (error: unknown, authMethod: string): GcsCheckOutcome => {
     message?: string;
     code?: unknown;
   };
+  // The client could not be built from the saved key: nothing reached Google.
+  if (message === GCS_KEY_INVALID_MESSAGE) return 'refused';
   if (name === 'SigningError') {
     return temporarySigningStatus(error) === undefined
       ? 'cannotSign'

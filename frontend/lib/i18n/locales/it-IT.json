@@ -393,7 +393,8 @@
       "gcsIdentityHint": "PipesHub accede con l'account di servizio del server su cui è in esecuzione. Assegnagli il ruolo Storage Object Admin sul bucket e il ruolo Service Account Token Creator su se stesso per poter firmare i link di download. Salvando si rimuove la chiave salvata in precedenza.",
       "gcsKeyLabel": "File della chiave dell'account di servizio (JSON)*",
       "gcsKeyStored": "Una chiave è già memorizzata. Scegli un file solo per sostituirla.",
-      "gcsKeyUnreadable": "Impossibile leggere il file. Selezionalo di nuovo."
+      "gcsKeyUnreadable": "Impossibile leggere il file. Selezionalo di nuovo.",
+      "gcsKeyEmpty": "Il file è vuoto. Scegli il file della chiave del tuo account di servizio."
     },
     "stepSmtp": {
       "stepName": "SMTP",

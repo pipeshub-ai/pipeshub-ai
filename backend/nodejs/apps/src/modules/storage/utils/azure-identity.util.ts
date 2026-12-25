@@ -1,6 +1,7 @@
 import { DefaultAzureCredential } from '@azure/identity';
 import { BlobServiceClient, StoragePipelineOptions } from '@azure/storage-blob';
 import type { TokenCredential } from '@azure/core-auth';
+import { isTemporaryStatus } from '../providers/vendor-failure';
 
 /**
  * Keyless (Microsoft Entra ID) access to Azure Blob Storage. Used only when the saved settings say `authMethod:
@@ -62,5 +63,38 @@ export function isAzureCredentialUnavailable(error: unknown): boolean {
     name === 'CredentialUnavailableError' ||
     name === 'AuthenticationError' ||
     name === 'AggregateAuthenticationError'
+  );
+}
+
+const NETWORK_CODES =
+  /^(network_error|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|EAI_AGAIN|ENOTFOUND|REQUEST_SEND_ERROR)$/;
+
+/**
+ * Whether a token could not be had for a reason that passes: the identity endpoint did not answer, or said to try
+ * again. The SDK reports these as "credential unavailable" too, with the real failure as a cause or a member.
+ */
+export function isTemporaryIdentityFailure(error: unknown, depth = 0): boolean {
+  if (!error || typeof error !== 'object' || depth > 5) return false;
+  const { status, statusCode, code, errorCode, cause, errors } = error as {
+    status?: unknown;
+    statusCode?: unknown;
+    code?: unknown;
+    errorCode?: unknown;
+    cause?: unknown;
+    errors?: unknown;
+  };
+  if (
+    [status, statusCode].some(
+      (value) => typeof value === 'number' && isTemporaryStatus(value),
+    ) ||
+    [code, errorCode].some(
+      (value) => typeof value === 'string' && NETWORK_CODES.test(value),
+    )
+  ) {
+    return true;
+  }
+  const inner = Array.isArray(errors) ? (errors as unknown[]) : [];
+  return [cause, ...inner].some((each) =>
+    isTemporaryIdentityFailure(each, depth + 1),
   );
 }

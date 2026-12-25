@@ -30,7 +30,7 @@ export interface StorageFormData {
   /** The text of the chosen key file. */
   gcsServiceAccountKey?: string;
   /** A chosen key file still being read, or that could not be read: nothing is saved until it is settled. */
-  gcsKeyFile?: 'reading' | 'unreadable';
+  gcsKeyFile?: 'reading' | 'unreadable' | 'empty';
   // Local
   mountName?: string;
   baseUrl?: string;

@@ -9,6 +9,7 @@ import {
   createIdentityBlobServiceClient,
   isAzureCredentialUnavailable,
   isAzureIdentityEndpoint,
+  isTemporaryIdentityFailure,
 } from './azure-identity.util';
 
 const logger = Logger.getInstance({ service: 'AzureBlobHealthCheck' });
@@ -155,7 +156,9 @@ export async function checkAzureBlobAccess(
     return 'accepted';
   } catch (error) {
     const outcome: AzureBlobCheckOutcome =
-      usesIdentity && isAzureCredentialUnavailable(error)
+      usesIdentity &&
+      isAzureCredentialUnavailable(error) &&
+      !isTemporaryIdentityFailure(error)
         ? 'noIdentity'
         : isUnanswered(vendorStatus(error))
           ? 'unavailable'

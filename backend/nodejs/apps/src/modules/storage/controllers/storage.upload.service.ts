@@ -17,6 +17,7 @@ import {
   NotFoundError,
   ServiceUnavailableError,
 } from '../../../libs/errors/http.errors';
+import { StorageValidationError } from '../../../libs/errors/storage.errors';
 import { StorageServiceAdapter } from '../adapter/base-storage.adapter';
 import { withWriteWindow } from './storage.write-window';
 import {
@@ -41,6 +42,7 @@ import {
   normalizeExtension,
   requireId,
   storageUnavailable,
+  documentNameHeader,
   validateFileAndDocumentName,
   writeToStorage,
 } from '../utils/utils';
@@ -205,6 +207,7 @@ export class UploadDocumentService {
         concatenatedPath,
       );
     } catch (error) {
+      if (error instanceof StorageValidationError) throw error;
       throw storageUnavailable(STORAGE_WRITE_FAILED_MESSAGE, error);
     }
     const baseUrl = storageURL ? getBaseUrl(storageURL) : undefined;
@@ -247,7 +250,7 @@ export class UploadDocumentService {
 
     res.setHeader('Location', storageURL);
     res.setHeader('x-document-id', documentId);
-    res.setHeader('x-document-name', documentName as string);
+    res.setHeader('x-document-name', documentNameHeader(documentName));
     res.status(HTTP_STATUS.PERMANENT_REDIRECT).json({ document: saved });
   }
 

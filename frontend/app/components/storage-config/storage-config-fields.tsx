@@ -114,8 +114,9 @@ export function StorageConfigFields({ form, onChange, saved, providers, disabled
     file?.text().then(
       (text) => {
         if (turn !== keyFileTurn.current) return;
+        // A blank file is not "no file chosen": that would keep the stored key.
         onChange('gcsServiceAccountKey', text);
-        onChange('gcsKeyFile', undefined);
+        onChange('gcsKeyFile', text.trim() === '' ? 'empty' : undefined);
       },
       () => {
         if (turn === keyFileTurn.current) onChange('gcsKeyFile', 'unreadable');
@@ -420,6 +421,11 @@ export function StorageConfigFields({ form, onChange, saved, providers, disabled
               {form.gcsKeyFile === 'unreadable' && (
                 <Text size="1" role="alert" style={{ color: 'var(--red-11)' }}>
                   {t('onboarding.stepStorage.gcsKeyUnreadable')}
+                </Text>
+              )}
+              {form.gcsKeyFile === 'empty' && (
+                <Text size="1" role="alert" style={{ color: 'var(--red-11)' }}>
+                  {t('onboarding.stepStorage.gcsKeyEmpty')}
                 </Text>
               )}
               {gcsKeyKept && !form.gcsServiceAccountKey && !form.gcsKeyFile && (

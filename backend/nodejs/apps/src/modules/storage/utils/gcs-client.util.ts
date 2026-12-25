@@ -51,9 +51,9 @@ export function parseServiceAccountKey(text: string): ServiceAccountKey | null {
     return null;
   }
   try {
-    createPrivateKey(secret);
+    // A damaged key, or one that cannot sign RS256, would fail only when first used and look like an outage.
+    if (createPrivateKey(secret).asymmetricKeyType !== 'rsa') return null;
   } catch {
-    // A damaged key would fail only when first used, and look like Google being unreachable.
     return null;
   }
   return {

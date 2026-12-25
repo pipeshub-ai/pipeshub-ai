@@ -872,19 +872,23 @@ def _identity_without_a_token(e: BaseException, provider: str | None, configurat
     return None
 
 
-def _is_settings_failure(e: BaseException) -> bool:
+def _is_settings_failure(e: BaseException, model_config: dict | None = None) -> bool:
     """Whether the settings are incomplete or invalid, or the provider refused them, has no credit left for them, or
-    could not be reached at all."""
+    could not be reached at all. ``model_config`` is the model being checked, which says how it signs in."""
+    config = model_config or {}
+    configuration = config.get("configuration")
+    if isinstance(configuration, dict) and _identity_without_a_token(e, config.get("provider"), configuration):
+        return True
     if isinstance(e, (CredentialsRequiredError, ModelSettingsError)) or _cloud_identity_problem(e) is not None:
         return True
     code = provider_error_code(e)
     return code in _REJECTED_SETTINGS_CODES or code in ("quota_exceeded", "budget_exceeded") or _looks_like_connectivity_error(e)
 
 
-def _is_upstream_failure(e: BaseException) -> bool:
+def _is_upstream_failure(e: BaseException, model_config: dict | None = None) -> bool:
     """Whether a model check failed because of what the provider or the network answered (a settings refusal, a timeout, an
     unreachable endpoint, any HTTP answer) rather than a fault of ours: those get the same reason and status as the chat check."""
-    return _is_settings_failure(e) or _timed_out(e) or provider_response_status(e) is not None
+    return _is_settings_failure(e, model_config) or _timed_out(e) or provider_response_status(e) is not None
 
 
 def _chosen_embedding_config(embedding_configs: list[dict]) -> dict:
@@ -1509,7 +1513,7 @@ async def initialize_embedding_model(request: Request, embedding_configs: list[d
                 raise ModelSettingsError(_EMBEDDING_SETTINGS_INVALID)
     except Exception as e:
         logger.error(f"Failed to initialize embedding model: {error_text(e)}", exc_info=True)
-        if _is_settings_failure(e):
+        if _is_settings_failure(e, _chosen_embedding_config(embedding_configs)):
             raise
         raise HTTPException(
             status_code=500,
@@ -1933,8 +1937,8 @@ async def embedding_health_check(request: Request, embedding_configs: list[dict]
         return JSONResponse(status_code=he.status_code, content=detail)
     except Exception as e:
         logger.error(f"Embedding health check failed: {error_text(e)}", exc_info=True)
-        if _is_upstream_failure(e):
-            config = _chosen_embedding_config(embedding_configs)
+        config = _chosen_embedding_config(embedding_configs)
+        if _is_upstream_failure(e, config):
             model = (config.get("configuration") or {}).get("model") or ""
             return await _with_v1_endpoint(
                 "embedding", config, await _model_setup_failed_response("embedding model", config, model, e), None,
