@@ -232,8 +232,8 @@ indexing replica runs it; there is no leader lease, so each rule below holds wit
 ## Rollback
 
 The catalog's v1 layout was written only by untagged main builds: from `c2c731c50c` (#6912, `V1_FIRST_COMMIT`), which
-no release tag holds (v1.3.0 and older run no catalog code), to the merge commit of the change that sealed it, the first
-whose `catalog_store.py` defines `V1_SEAL` (`git log -S V1_SEAL -- backend/python/app/modules/attributes/catalog_store.py`).
+no release tag holds (v1.3.0 and older run no catalog code), to the merge commit of #8881, which sealed it (the first commit
+whose `catalog_store.py` defines `V1_SEAL`: `git log -S V1_SEAL -- backend/python/app/modules/attributes/catalog_store.py`).
 `V1_LAST_WRITER` (`812fa1e006`) is the last commit that changed how those builds write v1 pages. A build in that window
 is not a rollback target. The rollback floor is the first release tag that holds the seal; the v1 read, the seal,
 `v1_sealed`, the frozen v1 fixture and the two constants go in the next release tag that holds the catalog. The release
