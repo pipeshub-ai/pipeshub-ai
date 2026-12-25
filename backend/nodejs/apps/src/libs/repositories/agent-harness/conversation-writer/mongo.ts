@@ -73,6 +73,9 @@ export const runFailureFields = (
     : {}),
   ...(transcript.stop !== undefined ? { errorStop: transcript.stop } : {}),
   runOutcome: failedOutcome(transcript),
+  ...(transcript.sourcesRead !== undefined
+    ? { sourcesRead: transcript.sourcesRead }
+    : {}),
 });
 
 /**
@@ -105,6 +108,7 @@ export class HarnessConversationWriter implements ConversationWriter<Tx> {
         undefined,
         turn.answers,
       ),
+      ...(turn.filesPutBy ? { filesPutBy: turn.filesPutBy } : {}),
       _id: messageId,
       ...(turn.senderId !== undefined
         ? { senderId: new Types.ObjectId(turn.senderId) }
@@ -160,6 +164,15 @@ export class HarnessConversationWriter implements ConversationWriter<Tx> {
       .slice(answerAt + 1)
       .find((m) => m.messageType === 'user_query');
     if (question === undefined) return null;
+    // Read before the row goes: the question is written again below everything, as a new row of whoever asks now.
+    const filesPutBy = question.attachments?.length
+      ? await getConversationRepository().whoPutQuestionFiles(
+          ref.orgId,
+          ref.sessionId,
+          String(question._id),
+          tx,
+        )
+      : undefined;
     // The tail is newest first, so every row from the question on is in it.
     await getConversationRepository().deleteMessages(
       tail.filter((m) => m.seq >= question.seq).map((m) => String(m._id)),
@@ -181,6 +194,7 @@ export class HarnessConversationWriter implements ConversationWriter<Tx> {
       attachments: (question.attachments ?? []) as unknown as Array<
         Record<string, unknown>
       >,
+      ...(filesPutBy ? { filesPutBy } : {}),
       ...(question.command ? { command: question.command } : {}),
       // Asked again, a card reply keeps the option ids it was checked and saved with.
       ...(question.answers?.length ? { answers: question.answers } : {}),

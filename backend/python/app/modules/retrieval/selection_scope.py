@@ -597,17 +597,16 @@ class NamedNode:
         return self.doc.get("connectorName") == "KB"
 
     def _date(self, source: str, ingest: str) -> int | None:
-        # As the knowledge hub dates a node, an app included: a collection
-        # item's source date is the file's own, not when it was added. The hub
-        # reads ``connectorName`` for this, not the origin rule above.
-        if self.doc.get("connectorName") == "KB":
-            return self.doc.get(ingest) or None
-        return self.doc.get(source) or self.doc.get(ingest) or None
+        # As the knowledge hub dates a node, an app included: its own source date
+        # (a collection file's is the file's own date) first, else when it was added.
+        # A stored 0 is a date and stays 0, as the graph expressions read it; only a missing one falls back.
+        value = self.doc.get(source)
+        return value if value is not None else self.doc.get(ingest)
 
     @property
     def created_at(self) -> int | None:
-        """When the source says it was made, else when it was synced; for a
-        collection item, when it was added."""
+        """When the source says it was made (for a collection file, its own
+        date), else when it was synced or added."""
         return self._date("sourceCreatedAtTimestamp", "createdAtTimestamp")
 
     @property

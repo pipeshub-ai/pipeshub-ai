@@ -123,7 +123,7 @@ run() {
   echo $? >"$TMP/rc"
 }
 deletes() { grep -E '^(helm (uninstall|delete)|kubectl .*delete (namespace|secret|pvc))' "$CALLS"; }
-installs() { grep '^helm upgrade' "$CALLS" | grep -qv -- --dry-run; }
+installs() { grep '^helm upgrade' "$CALLS" | grep -v -- --dry-run >/dev/null; }
 # name: the script stopped, deleted nothing and installed nothing
 stops() {
   check "$1: nothing is deleted" '! deletes >/dev/null'

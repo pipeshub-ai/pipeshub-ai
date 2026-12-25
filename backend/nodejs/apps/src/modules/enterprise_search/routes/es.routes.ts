@@ -41,6 +41,7 @@ import { Container } from 'inversify';
 import { createSessionRoles as createStoredSessionRoles } from '../../../libs/repositories/agent-harness/session-roles';
 import type { SessionRoleLookup } from '../../agent-harness/ports/session-roles';
 import { refuseNonOwnerTurns, storedAsker } from '../utils/turn-role-guard';
+import { keepChatScopeForMcp } from '../utils/mcp-chat-scope';
 import { forkConversation as forkConversationPrivately } from '../controller/session-fork.controller';
 import {
   grepRecords,
@@ -237,11 +238,13 @@ import {
   agentConversationShareParamsSchema,
   agentConversationUnshareParamsSchema,
   carriedAttachmentsSchema,
+  readableChatFilesSchema,
 } from '../validators/es_validators';
 import { AppConfig, loadAppConfig } from '../../tokens_manager/config/config';
 import { HarnessArtifactEraser } from '../adapters/harness-artifact-eraser';
 import { TokenScopes } from '../../../libs/enums/token-scopes.enum';
 import { carriedAttachments } from '../lifecycle/carried-attachments';
+import { readableChatFiles } from '../services/conversation/sharing/readable-chat-files';
 import {
   AuthenticatedServiceRequest,
   AuthenticatedUserRequest,
@@ -580,6 +583,14 @@ export function createConversationalRouter(container: Container): Router {
     carriedAttachments,
   );
 
+  // The Python services' access check: which files of shared chats a person may open now.
+  router.post(
+    '/internal/files/readable',
+    authMiddleware.scopedTokenValidator(TokenScopes.CONVERSATION_FILE_READERS),
+    ValidationMiddleware.validate(readableChatFilesSchema),
+    readableChatFiles(guards),
+  );
+
   /**
    * @route DELETE /api/v1/conversations/attachments/:recordId
    * @desc  Delete a previously uploaded chat attachment (fire-and-forget from the UI).
@@ -708,6 +719,7 @@ export function createConversationalRouter(container: Container): Router {
     ),
     answerChoiceTurn(() => ({ kind: 'chat' })),
     harnessTurnRoleGuard,
+    keepChatScopeForMcp,
     defaultChatModel,
     chatTurn,
     turnRoleGuard,
@@ -1481,6 +1493,7 @@ export function createAgentConversationalRouter(container: Container): Router {
     agentModel,
     answerChoiceTurn(agentScopeOf),
     turnRoleGuard,
+    keepChatScopeForMcp,
     agentTurn,
     legacyAgentTurn,
     guards.authorize('send', 'agent'),

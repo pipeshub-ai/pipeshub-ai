@@ -87,15 +87,18 @@ async def test_a_role_subquery_plans_once(provider: ArangoHTTPProvider, node_typ
     assert await _plans_created(provider, query, _BINDS) <= MAX_PLANS
 
 
-@pytest.mark.parametrize("entity_type", [EntityType.RECORD.value, EntityType.DEPARTMENT.value, EntityType.PERSON.value])
-@pytest.mark.parametrize("variant", [{}, {"by_key": True}, {"listed": True}], ids=["window", "by-key", "listed"])
+# A record ref has one window, so only the other entity types take the by-key and listed variants (a skipped case fails the job).
+@pytest.mark.parametrize(("entity_type", "variant"), [
+    pytest.param(entity_type, variant, id=f"{entity_type}-{name}")
+    for entity_type in (EntityType.RECORD.value, EntityType.DEPARTMENT.value, EntityType.PERSON.value)
+    for name, variant in (("window", {}), ("by-key", {"by_key": True}), ("listed", {"listed": True}))
+    if entity_type != EntityType.RECORD.value or not variant
+])
 async def test_the_permitted_records_statement_stays_small_for_the_planner(
     provider: ArangoHTTPProvider, entity_type: str, variant: dict[str, bool],
 ) -> None:
     """The role subquery is planned once, beside the rows an app grant admits and not inside a second subquery, with one loop for
     group and role grants: planning was most of the statement's time."""
-    if entity_type == EntityType.RECORD.value and variant:
-        pytest.skip("a record ref has one window")
     try:
         query = provider._permitted_entity_records_aql(entity_type, filter_record_types=False, **variant)
     except TypeError:

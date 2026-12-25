@@ -105,6 +105,7 @@ class KnowledgeContextBuilder:
                 records,
                 virtual_to_record_map,
                 graph_provider=self._graph_provider,
+                user_id=self._user_id,
             )
         storage_incomplete = degraded_notice.STORAGE_UNAVAILABLE in noted
         units = [unit for unit in units if records.get(unit.get("virtual_record_id")) is not None]

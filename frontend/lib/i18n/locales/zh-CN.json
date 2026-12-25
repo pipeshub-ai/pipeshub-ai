@@ -1243,6 +1243,8 @@
     "temporaryChatTooltip": "开始临时聊天。不会保存到历史记录或搜索中。",
     "temporaryChatClose": "关闭临时聊天",
     "temporaryChatDeleted": "临时聊天已删除",
+    "temporaryChatDeleteFailed": "无法删除临时聊天",
+    "temporaryChatDeleteFailedDescription": "下次打开应用时以及 24 小时后，我们会再次尝试删除。",
     "temporaryChatNoticeSaved": "它不会出现在聊天历史或搜索中，也无法分享、置顶或分叉。",
     "temporaryChatNoticeDeleted": "关闭后即删除，最迟 24 小时后删除。刷新页面会保留它。",
     "temporaryChatPlaceholder": "随便问点什么。此聊天不会被保存",
@@ -1626,6 +1628,7 @@
         "visibilityPrivateOwner": "仅所有者可见",
         "toolsStatusNone": "未启用",
         "toolsSubtitle": "此项目中的对话只能使用您在此勾选的工具。",
+        "toolUnavailable": "你无法使用的工具",
         "toolKind": {
           "read": "读取数据",
           "write": "进行更改",
@@ -2021,6 +2024,11 @@
     "mentionYourApps": "你的应用",
     "mentionCollections": "收藏集",
     "sourceUnavailable": "你无法打开的来源",
+    "notSentChatChanged": "你的问题未发送，因为聊天在此期间发生了变化。请在该问题所属的聊天中重新提问。",
+    "nothingOpen": {
+      "picked": "此聊天所限定的来源你都无法打开。请选择其他来源，或移除这些来源，以便在你可以打开的所有内容中提问。",
+      "question": "提出此问题时所用的来源你都无法打开。请选择其他来源，然后重新提问。"
+    },
     "sourceLoading": "加载中…",
     "mentionBack": "返回",
     "mentionRemove": "移除 {{name}}",
@@ -2464,6 +2472,7 @@
         "removeUserThisOrg": "此组织",
         "removeUserErases": "此人的私人聊天、上传的文件、工作区、代码沙盒和引擎登录将被清除，且无法撤销。",
         "removeUserSharedChats": "此人与他人共享的聊天不会被清除，而是转给一位管理员，共享对象仍可保留。",
+        "removeUserTeams": "如果此人是某个团队唯一的有效拥有者，将由一位管理员成为该团队的拥有者。",
         "removeUserDeleteData": "同时删除其数据",
         "removeUserDeleteDataHint": "仅该用户可访问的知识库、智能体、模板、技能和项目将在账户被彻底清除时删除，而不是转给你。与他人共享的内容仍会转给管理员。",
         "removeButton": "移除",
@@ -2594,7 +2603,10 @@
         "invalidBlocksSend_other": "{{count}} 个无效地址已标红。请修正或删除后再发送邀请。",
         "warnMember": "{{email}} 已是成员，因此不会向该地址发送邀请。",
         "warnInvited": "{{email}} 已被邀请。再次发送将重新发送其邀请。",
-        "warnMany": "部分地址已是成员或已被邀请。成员将被跳过，待处理的邀请会重新发送。"
+        "warnMany": "部分地址已是成员或已被邀请。成员将被跳过，待处理的邀请会重新发送。",
+        "warnRemoved": "{{email}} 已被移出此工作区。邀请此人会恢复其旧账户以及仍为其保留的数据。",
+        "warnErasing": "{{email}} 正在被永久删除，目前无法邀请。请从列表中移除该地址，或稍后重试。",
+        "warnManyRemoved": "部分地址属于已被移除的人员。邀请会恢复其旧账户以及仍为其保留的数据。成员将被跳过，待处理的邀请会重新发送。"
       },
       "bulk": {
         "resendInvite": "重新发送邀请",
@@ -5397,7 +5409,8 @@
           "applies": "此更改会在 30 秒内应用于搜索。",
           "blocker": {
             "serving_off": "此部署已关闭更快的搜索。",
-            "store_unsupported": "此部署的向量存储不支持更快的搜索。"
+            "store_unsupported": "此部署的向量存储不支持更快的搜索。",
+            "switch_again": "更快的搜索尚未重新开启。请先切换到经典检查，再切换回更快的搜索。"
           },
           "saveError": "无法更改此设置。请重试。"
         },
@@ -8124,6 +8137,9 @@
     "signUp": {
       "title": "开始使用",
       "subtitle": "欢迎使用 Pipeshub——让我们开始吧！",
+      "setupTokenLabel": "设置令牌*",
+      "setupTokenPlaceholder": "粘贴设置令牌",
+      "setupTokenHint": "用于证明此服务器由您运行。安装程序完成时会显示它；在 Kubernetes 上，它是应用 Secret 的 setup-token 键。如果您设置了 PIPESHUB_SETUP_TOKEN，它就是该值；否则，在第一个账户创建之前，应用每次启动时都会将它写入日志（搜索 \"Setup token\"）。",
       "firstNameLabel": "名字*",
       "lastNameLabel": "姓氏*",
       "orgNameLabel": "组织名称*",
@@ -8157,6 +8173,8 @@
       "emailFailedToast": "组织已创建",
       "emailFailedDescription": "我们无法发送验证电子邮件。请联系支持团队。",
       "errors": {
+        "setupTokenRequired": "设置令牌为必填项。",
+        "setupTokenInvalid": "设置令牌不正确。",
         "firstNameRequired": "名字为必填项。",
         "lastNameRequired": "姓氏为必填项。",
         "orgNameRequired": "组织名称为必填项。",
@@ -8506,7 +8524,7 @@
       "about": "关于你的一条记忆",
       "here": "此对话中的一条记忆",
       "unknown": "你的一条记忆",
-      "note": "除非你保留它，否则它不会再被使用，也不会因再次提及而被重新保存。"
+      "note": "这会删除该记忆。如果在对话中再次提到，它可能会被重新保存。"
     }
   },
   "codeTaskCard": {
@@ -9624,7 +9642,7 @@
     },
     "confirmDelete": {
       "title": "删除这条记忆？",
-      "message": "它会立即被删除，之后的任务不会再使用它。"
+      "message": "它会立即被删除。如果在对话中再次提到，它可能会被重新保存。"
     },
     "refusal": {
       "notFound": "这条记忆已不存在。",
