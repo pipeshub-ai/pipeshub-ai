@@ -109,6 +109,26 @@ stage() { # args: path below the compose directory, what needs it (for the error
 base_url="$RAW_BASE/$REPO/$REF/$INNER_SUBPATH"
 stage docker-compose.yml ""
 stage install.sh ""
+# A copy of semver_gte in deployment/docker-compose/install.sh (installer_test.sh checks that both agree): 0 if the version
+# is at least the minimum, 1 if older, 2 if it has no leading number.
+semver_gte() {
+  local a="${1#v}" b="${2#v}" i x y
+  local -a av bv
+  a="${a%%[!0-9.]*}"; b="${b%%[!0-9.]*}"
+  [[ "$a" == [0-9]* ]] || return 2
+  IFS=. read -r -a av <<<"$a"; IFS=. read -r -a bv <<<"$b"
+  for i in 0 1 2; do
+    x="${av[i]:-0}"; y="${bv[i]:-0}"
+    if ((10#$x != 10#$y)); then ((10#$x > 10#$y)); return; fi
+  done
+}
+# The installer of $REF refuses a Compose older than its MIN_COMPOSE, which cannot read its docker-compose.yml. Refuse here
+# too, before a running install's files are replaced by ones this host cannot start. No version read: the installer decides.
+_min_compose="$(sed -n 's/^MIN_COMPOSE="\(.*\)"$/\1/p' "$_stage/install.sh")"
+_compose_version="$(docker compose version --short </dev/null 2>/dev/null || true)"   # curl | bash: stdin is this script
+_compose_rc=0
+[[ -z "$_min_compose" ]] || semver_gte "$_compose_version" "$_min_compose" || _compose_rc=$?
+[[ "$_compose_rc" -ne 1 ]] || err "Docker Compose ${_compose_version#v} cannot read the docker-compose.yml of $REF: $_min_compose or later is required. No file in $DEST was replaced. Update Docker Desktop, or upgrade the Compose plugin: https://docs.docker.com/compose/install/linux/"
 # Files beside docker-compose.yml that Compose reads when it creates a container (Qdrant's seccomp profile, Neo4j's wrapper), as the
 # compose file of $REF names them: this script runs from main, and a release before the profile names none.
 # (``compose_download_files`` is read by deployment/docker-compose/tests/published_hub_smoke.sh, which stages exactly this set.)

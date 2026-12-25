@@ -1416,6 +1416,56 @@ STUB
   done
   rm -f "$work/.env"
   run "$min" >/dev/null && [[ -s "$work/.env" ]] && pass "Compose $min goes on" || fail "Compose $min goes on"
+  # Docker Desktop's suffix and a leading v are not part of the number; each part compares as a number, not as text.
+  for v in 2.29.1-desktop.1 v2.29.1 2.100.0 5.6.0; do
+    rm -f "$work/.env"
+    run "$v" >/dev/null && [[ -s "$work/.env" ]] && pass "Compose $v goes on" || fail "Compose $v goes on"
+  done
+  for v in 2.29.0-desktop.1 2.28.9; do
+    rm -f "$work/.env"
+    out="$(run "$v")" && fail "Compose $v stops the run" || pass "Compose $v stops the run"
+    check "and names the oldest release that works" "$out" "${v} cannot read docker-compose.yml: ${min} or later is required"
+  done
+  # A version with no number in front is not read as too old: the run goes on, with a warning.
+  rm -f "$work/.env"
+  out="$(run garbage)" && [[ -s "$work/.env" ]] && pass "an unreadable Compose version goes on" || fail "an unreadable Compose version goes on"
+  check "with a warning that names the oldest release that works" "$out" "Could not read the Docker Compose version (garbage). ${min} or later"
+  # The comparison is pure bash: BusyBox and macOS sort lack -V or -C. A sort that refuses both changes nothing.
+  mkdir -p "$work/nosort"
+  printf '#!/bin/sh
+for a in "$@"; do case "$a" in -*V*|-*C*) echo "sort: invalid option" >&2; exit 2 ;; esac; done
+exec %s "$@"
+' \
+    "$(command -v sort)" >"$work/nosort/sort"
+  chmod +x "$work/nosort/sort"
+  for v in 2.29.1-desktop.1 2.28.9; do
+    rm -f "$work/.env"
+    ec=0; (cd "$work" && env -u PIPESHUB_COMPOSE_OVERRIDES PATH="$work/nosort:$work/bin:$PATH" COMPOSE_V="$v" \
+      bash ./install.sh --yes --print-env-only </dev/null >/dev/null 2>&1) || ec=$?
+    check_exact "with a sort that has no -V or -C, Compose $v exits as before" "$ec" "$([[ $v == 2.28.9 ]] && echo 1 || echo 0)"
+  done
+  # The standalone wrapper checks with its own copy of the comparison, before it replaces any file: both answer alike.
+  table=""
+  for f in "$INNER_INSTALLER" "$ROOT_INSTALLER"; do
+    got="$(bash -c 'eval "$1"; shift; for v in "$@"; do rc=0; semver_gte "$v" 2.29.1 || rc=$?; printf "%s=%s " "$v" "$rc"; done' _ \
+      "$(extract_fn semver_gte "$f")" 2.29.1 2.29.1-desktop.1 2.29.0-desktop.1 v2.29.1 2.100.0 5.6.0 2.28.9 2.29 3 garbage "")"
+    if [[ -z "$table" ]]; then table="$got"; else check_exact "the wrapper's semver_gte answers as the installer's" "$got" "$table"; fi
+  done
+  check_exact "semver_gte: 0 at or past the minimum, 1 older, 2 unreadable" "$table" \
+    "2.29.1=0 2.29.1-desktop.1=0 2.29.0-desktop.1=1 v2.29.1=0 2.100.0=0 5.6.0=0 2.28.9=1 2.29=1 3=0 garbage=2 =2 "
+  # --stop and --uninstall start nothing: an old Compose only warns, so --uninstall still takes away the one-click
+  # upgrade helper before its own Compose teardown.
+  mkdir -p "$work/scripts"
+  printf '#!/bin/sh
+echo "updater $*" >>"%s/updater.log"
+' "$work" >"$work/scripts/pipeshub-updater.sh"
+  for mode in --stop --uninstall; do
+    : >"$work/updater.log"
+    out="$(cd "$work" && env -u PIPESHUB_COMPOSE_OVERRIDES PATH="$work/bin:$PATH" COMPOSE_V=2.28.9 bash ./install.sh "$mode" --yes </dev/null 2>&1)" \
+      && pass "$mode with Compose 2.28.9 goes on" || fail "$mode with Compose 2.28.9 goes on: $(tail -3 <<<"$out")"
+    check "and warns that ${min} or later is required" "$out" "2.28.9 cannot read docker-compose.yml: ${min} or later is required"
+  done
+  check "--uninstall with Compose 2.28.9 removes the one-click upgrade helper" "$(cat "$work/updater.log")" "updater --remove"
 )
 
 # A reused .env from before the metrics login gets PG_MONITOR_PASSWORD once (the exporters cannot log in without it); later runs and
@@ -4273,6 +4323,19 @@ EOF
     [[ "$ec" -ne 0 ]] && pass "$refusal stops the install" || fail "$refusal stops the install"
     check_exact "$refusal leaves every file of the running install as it was, and nothing beside them" "$(live_state)" "$before"
   done
+  # So does a Compose older than the release's MIN_COMPOSE: the installer would refuse it once the files were replaced.
+  mkdir -p "$work/old-compose"
+  printf '#!/bin/sh
+case "$1 $2" in "compose version") echo 2.28.9; exit 0 ;; esac
+exec "%s/docker/bin/docker" "$@"
+' "$work" \
+    >"$work/old-compose/docker"
+  chmod +x "$work/old-compose/docker"
+  ec=0; out="$(PATH="$work/old-compose:$TMP_ROOT/bin-tree:$work/bin:$PATH" PIPESHUB_DIR="$live" \
+    bash "$work/install.sh" --yes --print-env-only </dev/null 2>&1)" || ec=$?
+  [[ "$ec" -ne 0 ]] && pass "Compose below the release's minimum stops the install" || fail "Compose below the release's minimum stops the install"
+  check "naming the minimum" "$out" "Docker Compose 2.28.9 cannot read the docker-compose.yml of v9.9.9: $(sed -n 's/^MIN_COMPOSE="\(.*\)"$/\1/p' "$INNER_INSTALLER") or later is required"
+  check_exact "and leaves every file of the running install as it was" "$(live_state)" "$before"
   # So does a target that no file can replace: Compose creates a missing bind-mount source as a directory.
   rm "$live/neo4j/memory-entrypoint.sh"; mkdir "$live/neo4j/memory-entrypoint.sh"; before="$(live_state)"
   ec=0; out="$(PATH="$TMP_ROOT/bin-tree:$work/bin:$PATH" PIPESHUB_DIR="$live" \
