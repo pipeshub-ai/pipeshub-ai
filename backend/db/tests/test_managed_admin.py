@@ -358,6 +358,33 @@ def test_known_gap_an_administrator_that_holds_bypassrls_fails_the_catalog_check
                 su.execute("DROP ROLE azure_pg_admin")
 
 
+@pytest.mark.parametrize("held", [(False, True), (True, False), (False, False)], ids=["set only", "inherit only", "neither"])
+def test_the_bootstrap_leaves_a_membership_the_administrator_already_had_as_it_was(cluster, held):
+    """Creating in ``ext`` takes INHERIT as well as SET, and what the administrator granted itself before is not ours to remove."""
+    row = ("SELECT inherit_option, set_option, admin_option FROM pg_auth_members WHERE roleid = 'pipeshub_owner'::regrole"
+           " AND member = current_user::regrole AND grantor = current_user::regrole")
+    with cluster.admin() as su:
+        su.execute(f"DROP DATABASE IF EXISTS {DB} WITH (FORCE)")
+        _drop_roles(su)
+        su.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(_ident(ADMIN)))
+        su.execute(sql.SQL("CREATE ROLE {} " + ADMIN_ATTRS).format(_ident(ADMIN)))
+        su.execute(sql.SQL("CREATE DATABASE {} OWNER {}").format(_ident(DB), _ident(ADMIN)))
+    try:
+        with psycopg.connect(host="127.0.0.1", port=cluster.port, user=ADMIN, dbname=DB, autocommit=True) as c:
+            bootstrap_roles.bootstrap(c, VETTED)
+            c.execute("GRANT pipeshub_owner TO CURRENT_USER WITH INHERIT {}, SET {}".format(*(str(o).upper() for o in held)))
+            before = c.execute(row).fetchall()
+            assert before == [(*held, False)]
+            bootstrap_roles.bootstrap(c, VETTED, extensions=["pg_trgm"])
+            assert c.execute(row).fetchall() == before
+            assert c.execute("SELECT count(*) FROM pg_extension WHERE extname = 'pg_trgm'").fetchone()[0] == 1
+    finally:
+        with cluster.admin() as su:
+            su.execute(f"DROP DATABASE IF EXISTS {DB} WITH (FORCE)")
+            _drop_roles(su)
+            su.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(_ident(ADMIN)))
+
+
 def test_the_bootstrap_installs_extensions_as_an_administrator_that_is_not_a_superuser(cluster):
     """``PG_BOOTSTRAP_EXTENSIONS`` on a managed service: the administrator may create the extension but holds no SET on the
     schema's owner. The trusted extensions stand for every extension the service lets its administrator create."""

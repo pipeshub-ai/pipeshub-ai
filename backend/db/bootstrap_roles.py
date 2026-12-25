@@ -141,13 +141,19 @@ def _install_extensions(conn: psycopg.Connection, extensions: list[str]) -> None
     if set(extensions) <= present and conn.execute("SELECT to_regnamespace('ext') IS NOT NULL").fetchone()[0]:
         return
     with conn.transaction():
-        borrow = not conn.execute("SELECT pg_has_role('pipeshub_owner', 'SET')").fetchone()[0]
+        borrow = not conn.execute("SELECT pg_has_role('pipeshub_owner', 'SET') AND pg_has_role('pipeshub_owner', 'USAGE')").fetchone()[0]
         if borrow:
-            conn.execute("GRANT pipeshub_owner TO CURRENT_USER WITH INHERIT TRUE, SET TRUE")
+            held = conn.execute("SELECT inherit_option, set_option FROM pg_auth_members WHERE roleid = 'pipeshub_owner'::regrole"
+                                " AND member = current_user::regrole AND grantor = current_user::regrole").fetchone()
+            conn.execute("GRANT pipeshub_owner TO CURRENT_USER WITH INHERIT TRUE, SET TRUE GRANTED BY CURRENT_USER")
         conn.execute("CREATE SCHEMA IF NOT EXISTS ext AUTHORIZATION pipeshub_owner")
         for ext in extensions:
             conn.execute(sql.SQL("CREATE EXTENSION IF NOT EXISTS {} WITH SCHEMA ext").format(sql.Identifier(ext)))
-        if borrow:     # only the grant made above: PostgreSQL's own ADMIN grant to the creator stays
+        # Back to what it was. PostgreSQL's own ADMIN grant to the creator has another grantor and is not touched.
+        if borrow and held:
+            conn.execute(sql.SQL("GRANT pipeshub_owner TO CURRENT_USER WITH INHERIT {}, SET {} GRANTED BY CURRENT_USER").format(
+                *(sql.SQL(str(option).upper()) for option in held)))
+        elif borrow:
             conn.execute("REVOKE pipeshub_owner FROM CURRENT_USER GRANTED BY CURRENT_USER")
 
 
