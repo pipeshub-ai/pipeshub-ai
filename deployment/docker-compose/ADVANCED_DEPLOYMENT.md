@@ -584,8 +584,8 @@ its sandbox folders. If the install had a broker, remove what is left of it by
 hand: first the containers that still use its data volume
 (`docker ps -a --filter volume=pipeshub_sandbox_data` lists them, stopped ones
 too; remove each with `docker rm -f`), then this install's sandboxes that never
-used it (`docker ps -a --filter label=io.pipeshub.sandbox-broker.role=sandbox
---filter label=ai.pipeshub.docker-proxy.install=<project>`, where `<project>` is
+used it (`docker ps -a --filter label=io.pipeshub.sandbox-broker.managed=1
+--filter label=io.pipeshub.sandbox-broker.install=<project>`, where `<project>` is
 your `SANDBOX_INSTALL_ID` or, without one, the Compose project's name), then the volume
 (`docker volume rm pipeshub_sandbox_data`). Use the name you set in
 `SANDBOX_DATA_VOLUME` if you changed it. Installs that share the volume lose
