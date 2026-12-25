@@ -33510,9 +33510,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             return result_list, total_count
 
         except Exception as e:
-            error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="get_user_teams")
             if raise_on_error:
                 raise
+            error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="get_user_teams")
             return [], 0
 
     async def find_team_by_name(
