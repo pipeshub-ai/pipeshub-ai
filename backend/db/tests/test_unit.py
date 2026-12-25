@@ -1019,6 +1019,51 @@ def test_the_commit_check_gets_no_pid_when_the_last_attempt_never_connected(monk
     assert cfg.attributes.get("upgrade_pid") is None
 
 
+def _sql_deadlock():
+    """What a ``.sql`` revision (``run_sql``, the raw cursor) raises when it loses a deadlock: psycopg's own error."""
+    return psycopg.errors.DeadlockDetected("deadlock detected")
+
+
+def _wrapped_deadlock():
+    """What ``op.execute`` raises when it loses a deadlock: SQLAlchemy's OperationalError around psycopg's."""
+    from sqlalchemy.exc import OperationalError
+    return OperationalError("UPDATE probe.t1 SET id = id", {}, psycopg.errors.DeadlockDetected("deadlock detected"))
+
+
+def _raises(error):
+    def attempt(c):
+        c.attributes["upgrade_pid"] = c.attributes["sampling_pid"] = 101       # what env.py does when the attempt connects
+        raise error()
+    return attempt
+
+
+@pytest.mark.parametrize("error", [_sql_deadlock, _wrapped_deadlock], ids=["sql revision", "op.execute"])
+def test_a_lost_deadlock_rolls_the_attempt_back_and_is_retried_like_a_lock_timeout(monkeypatch, capsys, error):
+    """A deadlock the upgrade loses (40P01) aborts its transaction as a lock timeout does: the next attempt runs, and succeeds."""
+    calls = []
+    cfg = _fake_clock_run(monkeypatch, [_raises(error), calls.append], wait_s=30.0)
+    migrate._upgrade_with_retries(cfg, "heads")
+    assert len(calls) == 1 and "deadlock, retrying (1;" in capsys.readouterr().out
+
+
+def test_a_deadlock_lost_until_the_deadline_ends_the_run_with_the_lock_exit_code(monkeypatch):
+    """Every attempt lost a deadlock: the run stops at PG_MIGRATE_DDL_WAIT_S like a lock that stayed held, and the commit check has no
+    session to wait for (the last attempt rolled back)."""
+    cfg = _fake_clock_run(monkeypatch, [_raises(_sql_deadlock)] * 10, wait_s=3.0)
+    with pytest.raises(migrate.RunnerError) as excinfo:
+        migrate._upgrade_with_retries(cfg, "heads")
+    assert excinfo.value.code == migrate.EXIT_DDL_LOCK and cfg.attributes.get("upgrade_pid") is None
+    assert str(excinfo.value).startswith("a lock or a deadlock still stopped the upgrade after 3s (PG_MIGRATE_DDL_WAIT_S)"), excinfo.value
+
+
+def test_an_operational_error_that_is_neither_a_lock_timeout_nor_a_deadlock_is_not_retried(monkeypatch):
+    from sqlalchemy.exc import OperationalError
+    cfg = _fake_clock_run(monkeypatch, [_raises(lambda: OperationalError("SELECT 1", {}, psycopg.errors.QueryCanceled("canceling statement"))),
+                                        pytest.fail], wait_s=30.0)
+    with pytest.raises(OperationalError):
+        migrate._upgrade_with_retries(cfg, "heads")
+
+
 @pytest.mark.parametrize("installed", [True, False])
 def test_the_deadline_message_says_what_stays_by_the_path_the_upgrade_took(monkeypatch, installed):
     """An installed database's upgrade is one transaction: rolled back. On an empty database each revision commits on its own: the one that

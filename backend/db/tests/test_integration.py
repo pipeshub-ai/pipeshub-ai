@@ -813,6 +813,47 @@ def test_a_held_lock_is_retried_and_readers_queued_behind_the_wait_get_their_row
         assert c.execute("SELECT count(*) FROM information_schema.columns WHERE table_schema = 'probe' AND column_name = 'c'").fetchone()[0] == 1
 
 
+def test_a_deadlock_the_upgrade_loses_is_retried_and_the_next_attempt_applies_it(db, tmp_path):
+    """A ``.sql`` revision takes two locks in the opposite order to a writer that already holds the second and waits for the first. The
+    upgrade's wait closes the cycle; it waits 1 s (deadlock_timeout) before the check, the writer 60 s, so the upgrade is the one aborted
+    (40P01). The whole attempt is rolled back, the writer finishes, and the next attempt applies the revision."""
+    import threading
+    cluster, name = db
+    first, second = 424243, 424244
+    # lock_timeout above deadlock_timeout for the closing wait: the deadlock check, not the 1 s lock wait, ends it
+    env = _probe_then(tmp_path, cluster, name, f"SELECT pg_advisory_xact_lock({first});\nSELECT pg_sleep(2);\n"
+                      f"SET LOCAL lock_timeout = '30s';\nSELECT pg_advisory_xact_lock({second});\nALTER TABLE probe.t1 ADD COLUMN c int")
+    errors: list[BaseException] = []
+    with psycopg.connect(host="127.0.0.1", port=cluster.port, user="postgres", dbname=name, application_name="deadlock-writer") as w:
+        w.execute("SET deadlock_timeout = '60s'")
+        w.execute("SELECT pg_advisory_xact_lock(%s)", (second,))
+        p = start_migrate(cluster.url(name, MIGRATE), PG_MIGRATE_DDL_WAIT_S="60", PG_MIGRATE_RETRY_BASE_S="0.5", **env)
+        try:
+            with connect(cluster, name) as c:                          # the upgrade holds the first lock (and sleeps)
+                deadline = time.monotonic() + 60
+                while not c.execute("SELECT EXISTS (SELECT 1 FROM pg_locks l JOIN pg_stat_activity a USING (pid) WHERE l.locktype = 'advisory' "
+                                    "AND l.objid = %s AND l.granted AND a.usename = %s)", (first, MIGRATE)).fetchone()[0]:
+                    assert time.monotonic() < deadline, "the upgrade never took the first lock"
+                    time.sleep(0.05)
+
+            def wait_for_first() -> None:
+                try:
+                    w.execute("SELECT pg_advisory_xact_lock(%s)", (first,))
+                    w.commit()
+                except BaseException as exc:
+                    errors.append(exc)
+            writer = threading.Thread(target=wait_for_first, daemon=True)
+            writer.start()
+            out, _ = p.communicate(timeout=120)
+            writer.join(30)
+        finally:
+            p.kill()
+    assert errors == [] and not writer.is_alive(), errors              # the writer was never the one aborted
+    assert p.returncode == 0 and out.count("deadlock, retrying") == 1, out
+    with connect(cluster, name) as c:
+        assert c.execute("SELECT count(*) FROM information_schema.columns WHERE table_schema = 'probe' AND column_name = 'c'").fetchone()[0] == 1
+
+
 def test_a_long_transaction_on_another_table_or_a_snapshot_holds_up_no_upgrade(db, tmp_path):
     cluster, name = db
     env = _probe_then(tmp_path, cluster, name, "ALTER TABLE probe.t1 ADD COLUMN c int")
