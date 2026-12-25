@@ -37,6 +37,7 @@ from app.exceptions.graph_db_exceptions import (
     listing_busy,
 )
 from app.models.entities import Person
+from app.modules.authz.shared_chat_files import without_closed_chat_files
 from app.services.graph_db import attr_rev
 from app.services.graph_db.capture.runtime import install_capture
 from app.services.graph_db.common.link_marks import OwedLinkHolder, OwedLinkKey
@@ -210,6 +211,16 @@ class AccessCheck:
     placeholder_ids: frozenset[str] = frozenset()
     #: Each accessible asked node's current name, read by the same query.
     names: dict[str, str] = field(default_factory=dict)
+    #: Asked records left out of all the above because the check could not decide them (a file in too many chats).
+    #: A list goes on without them.
+    undecided: frozenset[str] = frozenset()
+
+    def opens(self, node_id: str) -> bool:
+        """Whether the user may access this one node, for a caller about to open it: an undecided one raises
+        ``PermissionVerificationUnavailableError`` instead of reading as "no"."""
+        if node_id in self.undecided:
+            raise PermissionVerificationUnavailableError()
+        return node_id in self.node_ids
 
 
 @dataclass(frozen=True)
@@ -8978,7 +8989,7 @@ class IGraphDBProvider(ABC):
         pass
 
     @abstractmethod
-    async def get_user_team_roles(self, user_key: str, org_id: str) -> list[dict]:
+    async def get_user_team_roles(self, user_key: str, org_id: str, transaction: str | None = None) -> list[dict]:
         """
         Every team of ``org_id`` the user is in, with their role there (``OWNER`` administers it).
 
@@ -9466,10 +9477,11 @@ class IGraphDBProvider(ABC):
     # whose connector page costs about the same for a large window as for one page: its cost is per read, not per row (and whose memory does not grow with it).
     kh_skip_rows = 0
 
-    # How a dated knowledge hub listing dates a collection (connector name KB) item: by when it was added (True), or, like any
-    # other record, by its own date when it has one, else when it was added (False). A tool that lists records beside the hub
-    # (the turn's selection) dates them the same way, so the two never disagree on the same store.
-    kh_collection_dated_by_ingest = True
+    # Every node, a collection (connector name KB) item too, is dated by its own date when it has one, else when it was added.
+    # This says how a stored value that is not a number reads: as 0 (True: Neo4j, ArangoDB) or as missing, which no bound
+    # admits (False). A tool that lists records beside the hub (the turn's selection) dates them the same way, so the two never
+    # disagree on the same store.
+    kh_dates_non_numbers_as_zero = True
 
     @property
     def kh_browse_skip_rows(self) -> int:
@@ -9624,7 +9636,8 @@ class IGraphDBProvider(ABC):
                 # Passed only when set, so a backend written before the limit still answers the rest.
                 **({"timeout": timeout} if timeout is not None else {}),
             )
-            # Inside the same guard: an edition's ancestor read that fails is a check that could not answer.
+            # Inside the same guard: a chat that can't be asked, or an edition's ancestor read that fails, is a check that could not answer.
+            rows, undecided = await without_closed_chat_files(self, user_key, org_id, rows, transaction)
             rows = await with_ancestors(self, org_id, rows, scopes)
         except NotImplementedError:
             raise
@@ -9661,6 +9674,7 @@ class IGraphDBProvider(ABC):
                 row["id"] for row in accessible_nodes if row.get("isPlaceholder")
             ),
             names={row["id"]: row.get("name") or "" for row in accessible_nodes},
+            undecided=undecided & asked_nodes,
         )
 
     async def _ref_link_rows(self, doc_ids: list[str], org_id: str | None = None) -> list[dict[str, Any]]:
@@ -9780,7 +9794,9 @@ class IGraphDBProvider(ABC):
         """The rows ``check_access`` decides from: one per accessible node among
         the asked ids and the records carrying the asked virtual record ids, as
         ``{id, name, vrid, connectorId, indexingStatus, isInternal, isPlaceholder, groupIds}``
-        (``groupIds``: the record groups a record belongs to). ``isPlaceholder``
+        (``groupIds``: the record groups a record belongs to), and ``chatFile``, true for a chat attachment or an artifact
+        outside every App: a grant on one may be a chat's, which only a caller that asks the chat
+        (``without_closed_chat_files``) may count. ``isPlaceholder``
         is true only for a stub the walk admitted because its id was asked.
         ``timeout`` is ``check_access``'s limit per statement, the grants read
         included when ``access`` is not given."""
@@ -10533,6 +10549,7 @@ class IGraphDBProvider(ABC):
             rows = await self._kh_v3_accessible_rows(
                 user_key, org_id, list(asked), [], access=None, transaction=transaction,
             )
+            rows, _ = await without_closed_chat_files(self, user_key, org_id, rows, transaction)
         except NotImplementedError:
             raise
         except Exception as exc:

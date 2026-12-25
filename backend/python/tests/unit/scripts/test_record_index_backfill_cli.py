@@ -13,9 +13,15 @@ import pytest
 
 from app.containers import indexing
 from app.core import org_context
+from app.modules.attributes.catalog_store import GenerationalCatalogStore
+from app.modules.attributes.definition import AttributeDefinition, AttributeType
 from app.modules.indexing import vector_membership_backfill
+from app.modules.record_index import backfill
 from app.scripts import record_index_backfill as cli
 from app.services.permissions import wiring
+from tests.support.catalog_seal_cases import v1_build
+from tests.support.in_memory_config import InMemoryConfigService
+from tests.unit.modules.attributes.fixtures import v1_store_c2c731c5 as frozen
 
 
 def _graph(*, serves: bool) -> MagicMock:
@@ -90,6 +96,46 @@ async def test_the_work_runs_under_the_org_given(container: MagicMock, monkeypat
     # a maintenance run's ACL_FILTER_MODE is not the deployment's: it must not record the default as switched on or off
     wiring.register_scope_generation.assert_awaited_once_with(container.config_service.return_value, container.logger.return_value,
                                                               serving_switch=False)
+
+
+def _points(scope: str) -> list[AttributeDefinition]:
+    return [AttributeDefinition(key=f"{scope}/c1", label="Story points", type=AttributeType.NUMBER, connector_name="JIRA",
+                                connector_id=scope)]
+
+
+async def _catalog_run(container: MagicMock, monkeypatch: pytest.MonkeyPatch,
+                       config: InMemoryConfigService) -> tuple[int, list[object]]:
+    container.graph_provider = AsyncMock(return_value=_graph(serves=True))
+    container.config_service.return_value = config
+    monkeypatch.setattr(vector_membership_backfill, "_resolve_indexing_pipeline", _pipeline(MagicMock()))
+    catalogs: list[object] = []
+    monkeypatch.setattr(backfill, "RecordIndexBackfill", lambda *a, **kw: catalogs.append(kw["catalog"]) or MagicMock())
+    monkeypatch.setattr(cli, "backfill_connectors", AsyncMock(return_value=0))
+    return await _in_empty_context(["--org", "org-7", "--connector", "jira-1"]), catalogs
+
+
+async def test_the_catalog_is_read_from_its_generations_not_from_the_sealed_v1_pages(
+    container: MagicMock, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = InMemoryConfigService()
+    await GenerationalCatalogStore(config).save_scope("org-7", "jira-1", _points("jira-1"))  # type: ignore[arg-type]
+    code, catalogs = await _catalog_run(container, monkeypatch, config)
+    assert code == 0
+    assert [d.key for d in catalogs[0].definitions.values()] == ["jira-1/c1"]  # type: ignore[attr-defined]
+
+
+async def test_a_catalog_a_v1_only_build_wrote_after_v2_is_refused_never_read_as_no_attributes(
+    container: MagicMock, monkeypatch: pytest.MonkeyPatch, capsys,
+) -> None:
+    config = InMemoryConfigService()
+    await GenerationalCatalogStore(config).save_scope("org-7", "jira-1", _points("jira-1"))  # type: ignore[arg-type]
+    await v1_build(config).save_scope("org-7", "jira-1", [frozen.AttributeDefinition(
+        key="jira-1/c1", label="Story points", type=frozen.AttributeType.NUMBER, connector_name="JIRA",
+        connector_id="jira-1")])
+    code, catalogs = await _catalog_run(container, monkeypatch, config)
+    assert code == cli.EXIT_FAILED and catalogs == []
+    assert json.loads(capsys.readouterr().err) == {
+        "error": "the attribute catalog of the org cannot be read; sync its connectors and run again"}
 
 
 def test_help_runs_without_the_service() -> None:
