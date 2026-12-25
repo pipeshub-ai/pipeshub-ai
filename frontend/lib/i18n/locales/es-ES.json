@@ -5379,7 +5379,8 @@
           "applies": "Este cambio llega a la búsqueda en un máximo de 30 segundos.",
           "blocker": {
             "serving_off": "La búsqueda más rápida está desactivada en esta implementación.",
-            "store_unsupported": "El almacén de vectores de esta implementación no admite la búsqueda más rápida."
+            "store_unsupported": "El almacén de vectores de esta implementación no admite la búsqueda más rápida.",
+            "switch_again": "La búsqueda más rápida no se volvió a activar. Cambie a la comprobación clásica y luego vuelva a la búsqueda más rápida."
           },
           "saveError": "No se pudo cambiar este ajuste. Inténtalo de nuevo."
         },
