@@ -65,6 +65,8 @@ import {
   type VersionRef,
 } from './closure';
 import {
+  ANSWER_DELETED,
+  ANSWER_DELETED_TEXT,
   ANSWER_LOST,
   ANSWER_UNCONFIRMED,
   REDACTED,
@@ -6870,6 +6872,17 @@ export async function readerView<M extends object>(
     const view = shown as unknown as Plain;
     if (view.answerHidden !== undefined) {
       const reason = (view.answerHidden as Plain).reason;
+      // The per-record view tells only an answer's asker that its source was deleted. One removed with it says that.
+      if (
+        reason === ANSWER_DELETED.reason &&
+        row.sourceRemoved !== true &&
+        !isCopy(row)
+      )
+        return {
+          ...hiddenView(row),
+          content: ANSWER_DELETED_TEXT,
+          answerHidden: { ...ANSWER_DELETED },
+        } as unknown as M;
       // The per-record view, of an answer no label decided, says it as it always did.
       return hiddenRowFor(row, {
         verdict: reason === ANSWER_UNCONFIRMED.reason ? 'unchecked' : 'hidden',

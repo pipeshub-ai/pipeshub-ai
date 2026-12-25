@@ -109,7 +109,7 @@ export const ANSWER_DELETED = {
   redacted: true,
   reason: 'deleted',
 } as const;
-const ANSWER_DELETED_TEXT =
+export const ANSWER_DELETED_TEXT =
   'This answer is hidden because the assistant read a source for it that was deleted since. Ask again to get an answer from what you can open now.';
 const ANSWER_LOST_TEXT =
   "This answer is hidden because it used a source you don't have access to, for example a connector or file whose sharing was changed. Ask your admin if you need it.";

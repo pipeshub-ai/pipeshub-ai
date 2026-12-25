@@ -8,6 +8,11 @@ import {
   type Readable,
   type ViewerMessage,
 } from '../../../../src/modules/enterprise_search/utils/viewer-redaction'
+import {
+  readerView,
+  resetVisibility,
+  unlabelledAnswers,
+} from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
 import { setConversationRepository } from '../../../../src/libs/repositories/conversation'
 
 /**
@@ -224,6 +229,58 @@ describe('an answer whose source was deleted and redacted is not hidden as lost 
 
     it('tells another reader as before', async () => {
       expect(hiddenOf((await view(said('r-gone'), CAROL, settled()))[1])).to.deep.equal(LOST)
+    })
+
+    describe('as the page of a shared chat gives it', () => {
+      afterEach(() => resetVisibility())
+
+      const page = async (who: string, known: Readable) => {
+        // It holds no label, so the per-record view decides it for every member.
+        const row = said('r-gone')
+        const { rows } = await readerView(
+          { userId: who, orgId: ORG, member: true } as never,
+          { _id: ROOM, orgId: ORG, userId: DANA, sharedWith: [{ userId: CAROL }] } as never,
+          [question, row],
+          {
+            member: true,
+            ownerId: DANA,
+            known,
+            perRecordFor: unlabelledAnswers,
+            perRecordView: async (list, k) =>
+              (await redactMessagesFor(appConfig, viewerOf(who, ORG), list as ViewerMessage[], ownerOf, { known: k })) as never,
+            deps: {
+              labelRule: async () => true,
+              strictLabels: async () => true,
+              switchAt: async () => undefined,
+              readable: async (_who: unknown, ids: string[]) => ({
+                readable: new Set<string>(),
+                asked: new Set(ids),
+                deleted: new Set(ids.filter((id) => known.deleted?.has(id) === true)),
+                failed: false,
+                validUntil: Date.now() + 30_000,
+              }),
+              labels: async () => new Map([[String(row._id), row as never]]),
+              runs: async () => [],
+              store: { getMany: async () => new Map(), putMany: async () => undefined } as never,
+            } as never,
+          },
+        )
+        return rows[1] as Record<string, unknown>
+      }
+
+      it('the person who asked is told of the deletion, and nothing of what it said', async () => {
+        const seen = await page(DANA, settled())
+        expect(hiddenOf(seen)).to.deep.equal(DELETED)
+        expect(seen.content).to.match(/was deleted since\. Ask again/)
+        expect(JSON.stringify(seen)).to.not.match(/185k|r-gone/)
+      })
+
+      it('another reader is told they lost access, whether it was deleted or only closed to them', async () => {
+        const seen = await page(CAROL, settled())
+        expect(hiddenOf(seen)).to.deep.equal(LOST)
+        expect(JSON.stringify(seen)).to.not.match(/deleted|185k|r-gone/)
+        expect(await page(CAROL, known(true))).to.deep.equal(seen)
+      })
     })
   })
 
