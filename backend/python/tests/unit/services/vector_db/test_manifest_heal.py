@@ -198,6 +198,33 @@ class TestProbe:
         result = await _probe(await _store(points))
         assert result.verdict is Verdict.INCONCLUSIVE and result.reason == "points_without_ids"
 
+    @pytest.mark.parametrize("bad", [math.nan, math.inf], ids=["nan", "inf"])
+    async def test_a_fresh_vector_that_is_not_finite_is_inconclusive(self, bad) -> None:
+        # One such vector made its cosine NaN, which min() and the median then passed over.
+        vdb = await _store([_point(i, M3) for i in range(40)])
+        embedder = _Embedder(M3)
+        answer = embedder.aembed_documents
+
+        async def one_broken(texts):  # noqa: ANN202
+            vectors = await answer(texts)
+            vectors[0] = [bad, *vectors[0][1:]]
+            return vectors
+
+        embedder.aembed_documents = one_broken
+        result = await probe_collection(vdb, "records", embedder, org_ids=[ORG], multimodal=False)
+        assert result.verdict is Verdict.INCONCLUSIVE and result.reason == "embedding_not_finite"
+
+    async def test_the_scan_reads_no_more_than_its_point_bound(self) -> None:
+        vdb = await _store([_point(i, M3) for i in range(2_500)])
+        result = await probe_collection(vdb, "records", _Embedder(M3), org_ids=[ORG], multimodal=False, max_scan=1_500)
+        assert result.scan_capped and result.scanned == 1_500
+
+    async def test_a_scan_that_ends_at_its_bound_has_seen_everything(self) -> None:
+        # Not capped: every point was read, so the sample is of the whole collection.
+        vdb = await _store([_point(i, M3) for i in range(1_000)])
+        result = await probe_collection(vdb, "records", _Embedder(M3), org_ids=[ORG], multimodal=False, max_scan=1_000)
+        assert not result.scan_capped and result.scanned == 1_000 and result.verdict is Verdict.PASS
+
     async def test_a_bounded_scan_says_so(self) -> None:
         vdb = await _store([_point(i, M3) for i in range(2_500)])
         result = await probe_collection(vdb, "records", _Embedder(M3), org_ids=[ORG], multimodal=False, max_scan=1_000)

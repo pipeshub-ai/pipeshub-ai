@@ -144,6 +144,10 @@ async def probe_collection(
     if any(len(new) != len(p.dense_vector) for new, p in zip(fresh, points)):
         return ProbeResult(Verdict.FAIL, len(points), reason="dimension_differs", dimension=dimension, embed_keys=keys, **base)
     cosines = [_cosine(new, p.dense_vector) for new, p in zip(fresh, points)]
+    if not all(math.isfinite(c) for c in cosines):
+        # A NaN or infinite component makes that cosine NaN, which min() and the median pass over: not a measure.
+        return ProbeResult(Verdict.INCONCLUSIVE, len(points), reason="embedding_not_finite", dimension=dimension,
+                           embed_keys=keys, **base)
     verdict, median, p5 = verdict_of(cosines)
     return ProbeResult(verdict, len(points), round(median, 4), round(p5, 4), dimension=dimension, embed_keys=keys,
                        minimum=round(min(cosines), 4), **base)
@@ -165,11 +169,13 @@ async def _draw(
             if (max_scan is not None and scan.seen >= max_scan) or (deadline is not None and clock() >= deadline):
                 scan.capped = True
                 break
+            # Never past the point bound; a scan that ends on its last page has read everything and is not capped.
+            size = _PAGE if max_scan is None else min(_PAGE, max_scan - scan.seen)
             # Bounded in flight too: a page still being read at the deadline is not waited for (Redis runs it untimed).
             bound = asyncio.timeout_at(deadline)
             try:
                 async with bound:
-                    page = await vector_db.scroll(collection, scan_filter, _PAGE, offset, with_payload=_SCAN_FIELDS)
+                    page = await vector_db.scroll(collection, scan_filter, size, offset, with_payload=_SCAN_FIELDS)
             except TimeoutError:
                 if not bound.expired():
                     raise  # the store's own timeout, not the scan's bound
