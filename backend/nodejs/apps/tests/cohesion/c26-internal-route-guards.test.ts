@@ -66,6 +66,13 @@ const ROUTE_ROLES: Record<string, readonly HarnessCredentialRole[]> = {
   'GET /engine-readiness': ['worker'],
   'POST /runs/:runId/gateway-token': ['egress-proxy'],
   'GET /control-plane/orgs/:orgId/live': ['worker'],
+  // MEM-V2 V1.3: the memory projector in the worker reads its authority.
+  'GET /memory-index/orgs': ['worker'],
+  'GET /memory-index/orgs/:orgId/partitions': ['worker'],
+  'POST /memory-index/orgs/:orgId/owners': ['worker'],
+  'POST /memory-index/orgs/:orgId/items': ['worker'],
+  'GET /memory-index/orgs/:orgId/changes': ['worker'],
+  'GET /memory-index/orgs/:orgId/listing': ['worker'],
   'GET /runs/:runId/audit': ['worker'],
   'POST /runs/claim': ['worker'],
   'POST /runs/:runId/claim': ['worker'],
@@ -142,6 +149,13 @@ describe('C-26: every agent-harness internal route declares its guard', () => {
     expect(worker).to.deep.equal(
       [
         'GET /control-plane/orgs/:orgId/live',
+        // MEM-V2 V1.3: the memory projector in the worker.
+        'GET /memory-index/orgs',
+        'GET /memory-index/orgs/:orgId/partitions',
+        'POST /memory-index/orgs/:orgId/owners',
+        'POST /memory-index/orgs/:orgId/items',
+        'GET /memory-index/orgs/:orgId/changes',
+        'GET /memory-index/orgs/:orgId/listing',
         // ENGINE-SETUP: the operator's engine-readiness CLI, inside the app container.
         'GET /engine-readiness',
         // C9.04: the deployment's scraper reads the internal-only services' metrics (R11-MX-6).

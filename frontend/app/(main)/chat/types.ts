@@ -13,6 +13,8 @@ import type {
   NotApprovableReason,
   RuleLayer,
 } from '@/lib/contracts/harness/generated/core/enums';
+import type { ChatStreamErrorInfo } from './stream-error';
+import { openSources } from './utils/tree-selection';
 import type { TurnGatesRequest } from './run-gates';
 import type { ResolvedRunConfig } from '@/lib/contracts/control-plane/generated/resolved-run-config';
 import type { RepoActivity } from './repository-steps';
@@ -405,6 +407,8 @@ export interface AppliedFilterNode {
   mimeType?: string;
   /** Named in the question with @. Absent on messages saved before this was kept. */
   mentioned?: boolean;
+  /** Named with @ and also part of the chat's own selection, which a reopened chat goes on with. */
+  picked?: boolean;
   /**
    * A project's source the person can't open (the server checked): its name is empty, and it is never shown.
    * An empty name without this flag means the check could not answer.
@@ -420,6 +424,8 @@ export interface AppliedFilters {
   recordGroups?: AppliedFilterNode[];
   records?: AppliedFilterNode[];
   recordsExact?: AppliedFilterNode[];
+  /** In a project chat, whether its sources were narrowed when the question was asked. Absent on older messages. */
+  narrowed?: boolean;
   /**
    * The people clauses with the names the asker saw, for replay. The server leaves this out for
    * anyone but the message's sender.
@@ -438,8 +444,9 @@ export interface AppliedPeopleClause {
   labels: string[];
 }
 
-/** Shallow copy for stream/search payloads (keeps a stable object shape for callers). */
-export function buildAssistantApiFilters(filters: ChatKnowledgeFilters): ChatKnowledgeFilters {
+/** Shallow copy for stream/search payloads (keeps a stable object shape for callers), of what can be searched. */
+export function buildAssistantApiFilters(selection: ChatKnowledgeFilters): ChatKnowledgeFilters {
+  const filters = openSources(selection);
   return {
     apps: [...(filters.apps ?? [])],
     kb: [...(filters.kb ?? [])],
@@ -1636,6 +1643,8 @@ export type ToolCallPartStatus = 'running' | 'completed' | 'failed' | 'blocked' 
 export type ApprovalStubStatus = 'approved' | 'not_run' | 'denied' | 'expired';
 
 export interface MessagePart {
+  /** `text`: an answer a failed run gave earlier, withheld from its asker as a whole answer is (`answerHidden`). */
+  answerHidden?: ConversationMessage['answerHidden'];
   /** `user_input`: a message the user sent while the run worked, where the run took it. */
   /**
    * `engine_task`: a durable engine run's progress lines (`frames`), the card a
@@ -1684,6 +1693,8 @@ export interface MessagePart {
   writeBy?: string;
   finishBy?: string;
   content?: string;
+  /** Set by this client on an answer the run gave before it took a message: the sources its numbers name, live. */
+  citations?: SSEChunkCitation[];
   /** `user_input`: the message's number in its run. */
   messageSeq?: number;
   /** `user_input`: `false` when the run ended without taking it. */
@@ -2264,6 +2275,13 @@ export interface ChatSlot {
   isTemporaryChat: boolean;
   /** The person closed this temporary chat, which deletes it: nothing about it is announced any more. */
   temporaryChatDeleted?: boolean;
+  /** The first question of a chat waits for what it needs (the model list) before it is sent. */
+  sendPending?: boolean;
+  /**
+   * A temporary chat opened by its address, not started here: marked as one, and deleted only by its close button.
+   * Leaving it deletes nothing, because it may still be open in the tab that started it.
+   */
+  openedTemporaryChat?: boolean;
   /** Title of the loaded conversation, for the pane header when the sidebar has not loaded its row. */
   conversationTitle?: string;
   /** True once messages have been loaded (or immediately for new chats). */
@@ -2277,6 +2295,8 @@ export interface ChatSlot {
   hasLoaded: boolean;
   /** Set while loading its history fails; a load that succeeds clears it. */
   failedLoad?: FailedLoad | null;
+  /** The server refused its history (gone, or not this person's), so it is not tried again. */
+  loadRefused?: boolean;
   /**
    * The loaded conversation was still `Inprogress` on the server — a run that kept going after this
    * tab's connection dropped (refresh, closed tab). Drives `startRemoteRunPoll`.
@@ -2329,6 +2349,8 @@ export interface ChatSlot {
    */
   activeExpandedMessageId: string | null;
   regenerateMessageId: string | null;
+  /** The last regenerate failed and the old answer is back: said under that answer, until the next run or another chat. */
+  regenerateFailure?: { messageId: string; text: string; streamError?: ChatStreamErrorInfo; retry: () => void } | null;
   /** Assistant row this run is writing into. A resume can be an older card. */
   streamingAssistantId: string | null;
   pendingCollections: ChatCollectionAttachment[];
@@ -2566,7 +2588,8 @@ export interface UnindexedMatch {
 }
 
 export interface SearchResponse {
-  searchId: string;
+  /** Absent when nothing was saved: `saveHistory: false`, or a name-only answer storage left incomplete. */
+  searchId?: string;
   searchResponse: {
     searchResults: SearchResultItem[];
     /** The search store answered with less than its full search (e.g. it was busy). */

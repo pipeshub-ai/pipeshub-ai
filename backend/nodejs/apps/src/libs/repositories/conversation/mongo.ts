@@ -24,10 +24,9 @@ import { afterCommit } from '../../utils/transaction-follow-up';
 import { currentOrgContext } from '../../context/orgContext';
 import { toPlain } from '../plain';
 import { sessionOf } from '../mongo';
-import { withoutLabelFields } from '../../../modules/enterprise_search/services/conversation/privacy/label';
 import { asQueryFilter } from '../../utils/mongo-filter';
 import type {
-  IChatAttachmentRef,
+  FilePutBy,
   IChatSessionDocument,
   IChatSessionMessageDocument,
 } from '../../../modules/enterprise_search/types/conversation.interfaces';
@@ -38,7 +37,17 @@ import * as answerShares from './answer-shares/mongo';
 import * as rows from './row-writer/mongo';
 import * as durableRows from './durable-rows/mongo';
 import * as lists from './list/mongo';
-import { CHAT_SOURCE_KIND } from './citation-fields';
+import {
+  chatsHolding,
+  HANDED_OVER,
+  putByOf,
+  whoPutFiles,
+  withoutHandOvers,
+  writerOf,
+  type FileRow,
+  type RowAuthorship,
+} from './chat-files';
+import { CHAT_SOURCE_KIND, cleanBlockFill } from './citation-fields';
 import { appendChanges, inChangeUnit } from './change-rows/mongo';
 import {
   audienceOf,
@@ -47,6 +56,7 @@ import {
   sharingOf,
 } from './changes';
 import { unusedCitationIds } from './citations';
+import { dropVerificationsOf } from '../citation-verification/mongo';
 import {
   REDACT_PAGE,
   namesGraphRecord,
@@ -72,7 +82,10 @@ import type {
   AnswerRowRef,
   ArchivedSearchResult,
   AttachmentsAndCitedRecords,
+  ChatFileRef,
+  ChatHoldingFiles,
   ChatSessionDto,
+  CitationBlockFill,
   CitationDto,
   ClosedShareRequestState,
   ConversationRepository,
@@ -88,6 +101,7 @@ import type {
   MessageRow,
   NewCitation,
   NewMessage,
+  QuestionFiles,
   NewSession,
   OpeningMessageDto,
   ContentMatches,
@@ -130,8 +144,10 @@ import type {
   ListScope,
 } from './types';
 import {
+  CHAT_ATTACHMENT_CONNECTOR,
   MAX_ANSWER_LOOKUP,
   MAX_CONVERSATION_ERRORS,
+  PartVersionsUnsettledError,
   SessionExistsError,
 } from './types';
 import { orgOfCall } from './mongo-org';
@@ -256,6 +272,8 @@ const logger = new Logger({ service: 'conversation-repository' });
 
 /** Tries of a share write whose sharing changed under it (a standalone server, where nothing else orders them). */
 const SHARE_WRITE_ATTEMPTS = 3;
+/** Tries of `currentPartVersions` while a row's text keeps moving under it, before it fails as unreadable. */
+const PART_VERSION_READ_ATTEMPTS = 3;
 
 /** A source deleted meanwhile (a fork's artifacts are copied before its rows) is gone; a row from before the field is not. */
 const LIVE_SOURCE = { isDeleted: { $ne: true } } as const;
@@ -360,6 +378,7 @@ const DETAIL_FIELDS = {
   projectVisibility: 1,
   metadata: 1,
   agentKey: 1,
+  isTemporary: 1,
   rev: 1,
 };
 
@@ -542,11 +561,42 @@ const SUMMARY_FIELDS = {
   agentKey: 1,
 };
 
-/** A message row as it leaves the repository: never with its label, which no caller returns to a client. */
-const msgOf = (doc: unknown): MessageDto =>
-  withoutLabelFields(toPlain<MessageDto>(doc));
+/** A message row as it leaves the repository, without what only the store reads. */
+const msgOf = (doc: unknown): MessageDto => rows.messageOf(doc);
 
 const toRow = (dto: MessageDto): MessageRow => ({ dto });
+
+/** A session as it leaves the repository: never with its hand-overs. */
+const sessionOfDoc = (doc: unknown): ChatSessionDto =>
+  withoutHandOvers(toPlain<ChatSessionDto>(doc));
+
+/** What tells who put a file on a row. */
+const FILE_ROW_FIELDS = {
+  sessionId: 1,
+  seq: 1,
+  senderId: 1,
+  authorUserId: 1,
+  requestedBy: 1,
+  copied: 1,
+} as const;
+const QUESTION_FILE_FIELDS = {
+  ...FILE_ROW_FIELDS,
+  'attachments.recordId': 1,
+  filesPutBy: 1,
+} as const;
+
+interface FileMessage extends RowAuthorship {
+  sessionId: mongoose.Types.ObjectId;
+  seq: number;
+  attachments?: Array<{ recordId: string }>;
+  filesPutBy?: FilePutBy[];
+  citations?: Array<{ citationId?: unknown }>;
+}
+
+interface FileSession {
+  userId: unknown;
+  metadata?: Record<string, unknown> | null;
+}
 
 /** Chats unlinked from a project per write. */
 export const UNLINK_BATCH = 500;
@@ -618,7 +668,7 @@ export class MongoConversationRepository implements ConversationRepository {
 
   async findById(id: string): Promise<ChatSessionDto | null> {
     const doc = await ChatSession.findOne({ _id: id, orgId: ambientOrg() });
-    return doc ? toPlain<ChatSessionDto>(doc) : null;
+    return doc ? sessionOfDoc(doc) : null;
   }
 
   // ---- sessions: create and read
@@ -697,7 +747,7 @@ export class MongoConversationRepository implements ConversationRepository {
       null,
       opts(tx),
     );
-    return doc ? toPlain<ChatSessionDto>(doc) : null;
+    return doc ? sessionOfDoc(doc) : null;
   }
 
   async findAgentWithAccess(
@@ -728,7 +778,7 @@ export class MongoConversationRepository implements ConversationRepository {
           },
         ],
       });
-      return doc ? toPlain<ChatSessionDto>(doc) : null;
+      return doc ? sessionOfDoc(doc) : null;
     } catch (error: unknown) {
       logger.error('Error validating agent conversation access', {
         conversationId: id,
@@ -756,7 +806,7 @@ export class MongoConversationRepository implements ConversationRepository {
       isDeleted: false,
       ...scopeFilter(scope),
     });
-    return doc ? toPlain<ChatSessionDto>(doc) : null;
+    return doc ? sessionOfDoc(doc) : null;
   }
 
   async findLive(
@@ -772,7 +822,7 @@ export class MongoConversationRepository implements ConversationRepository {
       lookup.editionFields ?? null,
       tx ? opts(tx) : {},
     );
-    return doc ? toPlain<ChatSessionDto>(doc) : null;
+    return doc ? sessionOfDoc(doc) : null;
   }
 
   async findDetail(
@@ -791,7 +841,7 @@ export class MongoConversationRepository implements ConversationRepository {
     const detail = toPlain<Omit<SessionDetailDto, 'rev'> & { rev?: number }>(
       row,
     );
-    return { ...detail, rev: detail.rev ?? 0 };
+    return withoutHandOvers({ ...detail, rev: detail.rev ?? 0 });
   }
 
   async renameSession(
@@ -810,7 +860,7 @@ export class MongoConversationRepository implements ConversationRepository {
       // A rename is no activity: the chat keeps its `updatedAt`.
       { returnDocument: 'after', session: sessionOf(tx), timestamps: false },
     );
-    return doc ? toPlain<ChatSessionDto>(doc) : null;
+    return doc ? sessionOfDoc(doc) : null;
   }
 
   async softDeleteGranted(
@@ -878,7 +928,7 @@ export class MongoConversationRepository implements ConversationRepository {
     const { deletedAt: _deletedAt, ...deleted } = toPlain<
       ChatSessionDto & { deletedAt?: number }
     >(updated);
-    return { session: deleted, citationIds };
+    return { session: withoutHandOvers(deleted), citationIds };
   }
 
   async applyEditionUpdate(
@@ -901,7 +951,7 @@ export class MongoConversationRepository implements ConversationRepository {
       );
       if (!doc) return null;
       await this.sessionsChanged(orgId, 'session.updated', [id], unit);
-      return toPlain<ChatSessionDto>(doc);
+      return sessionOfDoc(doc);
     });
   }
 
@@ -922,7 +972,7 @@ export class MongoConversationRepository implements ConversationRepository {
       null,
       tx ? opts(tx) : {},
     );
-    return doc ? toPlain<ChatSessionDto>(doc) : null;
+    return doc ? sessionOfDoc(doc) : null;
   }
 
   async listForksOf(
@@ -941,7 +991,7 @@ export class MongoConversationRepository implements ConversationRepository {
       .select(SUMMARY_FIELDS)
       .sort({ createdAt: 1 })
       .limit(50);
-    return docs.map((d) => toPlain<ChatSessionDto>(d));
+    return docs.map((d) => sessionOfDoc(d));
   }
 
   async findForShare(
@@ -957,7 +1007,7 @@ export class MongoConversationRepository implements ConversationRepository {
       initiator: actor.userId, // Only initiator can share
       ...scopeFilter(scope),
     });
-    return doc ? toPlain<ChatSessionDto>(doc) : null;
+    return doc ? sessionOfDoc(doc) : null;
   }
 
   async findForUnshare(
@@ -972,7 +1022,7 @@ export class MongoConversationRepository implements ConversationRepository {
       initiator: actor.userId, // Only initiator can unshare
       ...scopeFilter(scope),
     });
-    return doc ? toPlain<ChatSessionDto>(doc) : null;
+    return doc ? sessionOfDoc(doc) : null;
   }
 
   async findGranted(
@@ -987,7 +1037,7 @@ export class MongoConversationRepository implements ConversationRepository {
       null,
       { session: sessionOf(tx) },
     );
-    return doc ? toPlain<ChatSessionDto>(doc) : null;
+    return doc ? sessionOfDoc(doc) : null;
   }
 
   async findDeletable(
@@ -1007,7 +1057,7 @@ export class MongoConversationRepository implements ConversationRepository {
       undefined,
       tx ? { session: sessionOf(tx) } : undefined,
     );
-    return doc ? toPlain<ChatSessionDto>(doc) : null;
+    return doc ? sessionOfDoc(doc) : null;
   }
 
   async findArchivable(
@@ -1026,7 +1076,7 @@ export class MongoConversationRepository implements ConversationRepository {
         sessionType: 'chat',
         $or: initiatorOrWriter(actor.userId),
       });
-      return doc ? toPlain<ChatSessionDto>(doc) : null;
+      return doc ? sessionOfDoc(doc) : null;
     }
     const doc = await ChatSession.findOne(
       {
@@ -1040,7 +1090,7 @@ export class MongoConversationRepository implements ConversationRepository {
       null,
       { session: sessionOf(tx) },
     );
-    return doc ? toPlain<ChatSessionDto>(doc) : null;
+    return doc ? sessionOfDoc(doc) : null;
   }
 
   async findForFeedback(
@@ -1074,7 +1124,7 @@ export class MongoConversationRepository implements ConversationRepository {
       null,
       opts(tx),
     );
-    return doc ? toPlain<ChatSessionDto>(doc) : null;
+    return doc ? sessionOfDoc(doc) : null;
   }
 
   async findVisibleSummary(
@@ -1084,7 +1134,7 @@ export class MongoConversationRepository implements ConversationRepository {
       .select(SUMMARY_FIELDS)
       .lean()
       .exec();
-    return row ? toPlain<SessionSummary>(row) : null;
+    return row ? withoutHandOvers(toPlain<SessionSummary>(row)) : null;
   }
 
   async listSessions(q: SessionListQuery): Promise<SessionPage> {
@@ -1100,7 +1150,7 @@ export class MongoConversationRepository implements ConversationRepository {
       selection.lean().exec(),
       ChatSession.countDocuments(asQueryFilter<IChatSessionDocument>(filter)),
     ]);
-    return { rows: toPlain<ChatSessionDto[]>(rows), total };
+    return { rows: rows.map(sessionOfDoc), total };
   }
 
   async listAgentSharedWithMe(q: {
@@ -1121,7 +1171,7 @@ export class MongoConversationRepository implements ConversationRepository {
       .select('-sharedWith')
       .lean()
       .exec();
-    return toPlain<ChatSessionDto[]>(rows);
+    return rows.map(sessionOfDoc);
   }
 
   async searchArchived(q: {
@@ -1191,7 +1241,11 @@ export class MongoConversationRepository implements ConversationRepository {
       }),
       ChatSession.countDocuments({ ...baseFilter, ...agentAccessPredicate }),
     ]);
-    return { rows: toPlain(rows), assistantCount, agentCount };
+    return {
+      rows: toPlain<ArchivedSearchResult['rows']>(rows).map(withoutHandOvers),
+      assistantCount,
+      agentCount,
+    };
   }
 
   listArchivedAgentGroups(
@@ -1376,7 +1430,7 @@ export class MongoConversationRepository implements ConversationRepository {
         .exec(),
       ChatSession.countDocuments(asQueryFilter<IChatSessionDocument>(filter)),
     ]);
-    return { rows: toPlain<ChatSessionDto[]>(rows), total };
+    return { rows: rows.map(sessionOfDoc), total };
   }
 
   async countByProject(
@@ -1437,7 +1491,7 @@ export class MongoConversationRepository implements ConversationRepository {
       .sort({ _id: 1 })
       .lean()
       .exec();
-    return toPlain<ChatSessionDto[]>(rows);
+    return rows.map(sessionOfDoc);
   }
 
   async listStaleBranches(
@@ -1457,7 +1511,7 @@ export class MongoConversationRepository implements ConversationRepository {
     })
       .lean()
       .exec();
-    return toPlain<ChatSessionDto[]>(rows);
+    return rows.map(sessionOfDoc);
   }
 
   async discardBranches(
@@ -1625,7 +1679,7 @@ export class MongoConversationRepository implements ConversationRepository {
       });
     }
     const saved = await conversation.save(opts(tx));
-    return toPlain<ChatSessionDto>(saved);
+    return sessionOfDoc(saved);
   }
 
   async patchTurnSession(
@@ -1699,7 +1753,7 @@ export class MongoConversationRepository implements ConversationRepository {
     if (!conv) return null;
     conv.title = title;
     await conv.save(tx ? (opts(tx) ?? {}) : {});
-    return toPlain<ChatSessionDto>(conv);
+    return sessionOfDoc(conv);
   }
 
   async replaceTitle(
@@ -1796,7 +1850,7 @@ export class MongoConversationRepository implements ConversationRepository {
           },
         );
         if (updated) {
-          const saved = toPlain<ChatSessionDto>(updated);
+          const saved = sessionOfDoc(updated);
           // Shared as it already was: nobody can read it who could not before, so there is no change to tell.
           if (sharingOf(before ?? {}) !== sharingOf(saved))
             await this.sessionsChanged(orgId, 'session.sharing', [id], unit);
@@ -1859,7 +1913,7 @@ export class MongoConversationRepository implements ConversationRepository {
     ).exec();
     if (updated)
       await this.sessionsChanged(orgId, 'session.visibility', [id], tx);
-    return updated ? toPlain<ChatSessionDto>(updated) : null;
+    return updated ? sessionOfDoc(updated) : null;
   }
 
   async discardSession(
@@ -1943,7 +1997,7 @@ export class MongoConversationRepository implements ConversationRepository {
       opts(tx),
     );
     if (!session) return null;
-    const dto = toPlain<ChatSessionDto>(session);
+    const dto = sessionOfDoc(session);
     const messages = await ChatSessionMessage.find(
       { sessionId: id, orgId: actor.orgId },
       { citations: 1 },
@@ -1952,11 +2006,17 @@ export class MongoConversationRepository implements ConversationRepository {
     const citationIds = messages.flatMap((msg) =>
       (msg.citations ?? []).map((citation) => String(citation.citationId)),
     );
-    if (citationIds.length > 0) {
+    // Only the citations no other chat names, as every other path drops them (`dropCitations`).
+    const gone = await unusedCitationIds(citationIds, (wanted) =>
+      this.citationIdsInUse(actor.orgId, wanted, { exceptSession: id }, tx),
+    );
+    if (gone.length > 0) {
+      // Citations carry their org only in metadata (a top-level `orgId` is stripped by strictQuery and pins nothing).
       await Citation.deleteMany(
-        { _id: { $in: citationIds }, orgId: actor.orgId },
+        { _id: { $in: oids(gone) }, 'metadata.orgId': actor.orgId },
         opts(tx),
       );
+      await dropVerificationsOf(actor.orgId, gone, opts(tx));
     }
     // row-writer-exempt: a purged temporary chat's rows go with it; nobody reads them again
     await ChatSessionMessage.deleteMany(
@@ -2029,7 +2089,7 @@ export class MongoConversationRepository implements ConversationRepository {
       // Pinning is not an edit of the chat, so it must not change `updatedAt`.
       { returnDocument: 'after', timestamps: false, session: sessionOf(tx) },
     ).exec();
-    return updated ? toPlain<ChatSessionDto>(updated) : null;
+    return updated ? sessionOfDoc(updated) : null;
   }
 
   async softDelete(
@@ -2095,7 +2155,7 @@ export class MongoConversationRepository implements ConversationRepository {
       );
     }
     return {
-      session: toPlain<ChatSessionDto>(updatedConversation),
+      session: sessionOfDoc(updatedConversation),
       citationIds: citationIds.map(String),
     };
   }
@@ -2153,7 +2213,7 @@ export class MongoConversationRepository implements ConversationRepository {
     const { deletedAt: _deletedAt, ...saved } = toPlain<
       ChatSessionDto & { deletedAt?: number }
     >(updated, { json: true });
-    return saved;
+    return withoutHandOvers(saved);
   }
 
   async softDeleteByAgent(
@@ -2299,7 +2359,7 @@ export class MongoConversationRepository implements ConversationRepository {
       );
       if (!updated) return null;
       await this.sessionsChanged(String(orgId), 'session.project', [id], unit);
-      return toPlain<ChatSessionDto>(updated);
+      return sessionOfDoc(updated);
     });
   }
 
@@ -2322,7 +2382,7 @@ export class MongoConversationRepository implements ConversationRepository {
         [id],
         unit,
       );
-      return toPlain<ChatSessionDto>(updated);
+      return sessionOfDoc(updated);
     });
   }
 
@@ -2605,6 +2665,7 @@ export class MongoConversationRepository implements ConversationRepository {
       { _id: { $in: oids(gone) }, 'metadata.orgId': orgId },
       opts(tx),
     );
+    await dropVerificationsOf(orgId, gone, opts(tx));
   }
 
   async deleteMessages(
@@ -2652,7 +2713,7 @@ export class MongoConversationRepository implements ConversationRepository {
     orgId: string,
     sessionId: string,
     content: string,
-    attachments?: IChatAttachmentRef[],
+    files?: QuestionFiles,
     tx?: Tx,
   ): Promise<MessageDto | null> {
     return inChangeUnit(tx, async (unit) => {
@@ -2662,13 +2723,48 @@ export class MongoConversationRepository implements ConversationRepository {
         orgId,
         sessionId,
         content,
-        attachments,
+        files,
         unit,
         (changed) => (text.changed = changed),
       );
       if (updated && text.changed) await this.rewritten(orgId, updated, unit);
       return updated;
     });
+  }
+
+  async whoPutQuestionFiles(
+    orgId: string,
+    sessionId: string,
+    messageId: string,
+    tx?: Tx,
+  ): Promise<FilePutBy[]> {
+    if (!validIds(orgId, sessionId, messageId)) return [];
+    const session = sessionOf(tx) ?? null;
+    // One after the other: a transaction's reads can't run side by side.
+    const question = await ChatSessionMessage.findOne(
+      {
+        _id: messageId,
+        orgId,
+        sessionId,
+        messageType: 'user_query',
+        ...NOT_REMOVED,
+      },
+      QUESTION_FILE_FIELDS,
+    )
+      .session(session)
+      .lean<FileMessage>();
+    const chat = await ChatSession.findOne(
+      { _id: sessionId, orgId },
+      { userId: 1, [`metadata.${HANDED_OVER}`]: 1 },
+    )
+      .session(session)
+      .lean<FileSession>();
+    return question && chat
+      ? whoPutFiles(question, {
+          ownerId: String(chat.userId),
+          handedOver: chat.metadata?.[HANDED_OVER],
+        })
+      : [];
   }
 
   async appendFeedback(
@@ -3097,7 +3193,15 @@ export class MongoConversationRepository implements ConversationRepository {
   ): Promise<AttachmentsAndCitedRecords[]> {
     const rows = await ChatSessionMessage.find(
       { sessionId, orgId: ambientOrg() },
-      { attachments: 1, citations: 1 },
+      {
+        messageType: 1,
+        senderId: 1,
+        authorUserId: 1,
+        requestedBy: 1,
+        filesPutBy: 1,
+        attachments: 1,
+        citations: 1,
+      },
     )
       .populate({
         path: 'citations.citationId',
@@ -3199,7 +3303,55 @@ export class MongoConversationRepository implements ConversationRepository {
       { _id: { $in: oids(valid) }, 'metadata.orgId': orgId },
       opts(tx),
     );
+    await dropVerificationsOf(orgId, valid, opts(tx));
     return deleted.deletedCount;
+  }
+
+  async citationsAfter(
+    orgId: string,
+    page: { after?: string; limit: number },
+  ): Promise<CitationDto[]> {
+    const { after, limit } = page;
+    if (!validIds(orgId) || limit <= 0) return [];
+    if (after !== undefined && !validIds(after)) return [];
+    // Index `{metadata.orgId, _id}` (citation.schema.ts).
+    const docs = await Citation.find({
+      'metadata.orgId': orgId,
+      ...(after !== undefined && { _id: { $gt: oid(after) } }),
+    })
+      .sort({ _id: 1 })
+      .limit(limit)
+      .select('-__v')
+      .lean();
+    return toPlain<CitationDto[]>(docs);
+  }
+
+  async fillCitationBlocks(
+    orgId: string,
+    fills: readonly CitationBlockFill[],
+  ): Promise<number> {
+    let written = 0;
+    for (const fill of fills) {
+      const clean = cleanBlockFill(fill);
+      if (clean === null || !validIds(fill.citationId)) continue;
+      const r = await Citation.updateOne(
+        {
+          _id: oid(fill.citationId),
+          'metadata.orgId': orgId,
+          // Only a citation without one: the answer path's own references are never overwritten.
+          'metadata.blockId': { $exists: false },
+          'metadata.recordDeleted': { $ne: true },
+          'metadata.sourceKind': { $ne: CHAT_SOURCE_KIND },
+        },
+        {
+          $set: Object.fromEntries(
+            Object.entries(clean).map(([k, v]) => [`metadata.${k}`, v]),
+          ),
+        },
+      );
+      written += r.modifiedCount;
+    }
+    return written;
   }
 
   async citationIdsInUse(
@@ -3256,7 +3408,7 @@ export class MongoConversationRepository implements ConversationRepository {
       }
     >(row);
     return {
-      session: rest,
+      session: withoutHandOvers(rest),
       sessionType: sessionType ?? 'chat',
       nextSeq: nextSeq ?? 0,
       ...(harnessVersion ? { harnessVersion } : {}),
@@ -3290,6 +3442,24 @@ export class MongoConversationRepository implements ConversationRepository {
     const org = oid(orgOfCall(orgId));
     const ids = [...new Set(messageIds)].filter((id) => validIds(id));
     if (ids.length === 0) return [];
+    // The text and the conversation state are two reads here, where PostgreSQL reads them in one statement. An edit and
+    // a share between them would pair the old text with the new audience, so the state counts only when every row's
+    // revision is the same after it as before it (`contentRev` only moves up). Retried, then thrown, never served.
+    for (let attempt = 1; ; attempt += 1) {
+      const { versions, moved } = await this.readPartVersions(orgId, org, ids);
+      if (moved.length === 0) return versions;
+      if (attempt >= PART_VERSION_READ_ATTEMPTS) {
+        throw new PartVersionsUnsettledError(versions, moved);
+      }
+    }
+  }
+
+  /** One attempt of `currentPartVersions`: the rows that held still, and the ids of those that moved during it. */
+  private async readPartVersions(
+    orgId: string,
+    org: mongoose.Types.ObjectId,
+    ids: string[],
+  ): Promise<{ versions: PartVersionDto[]; moved: string[] }> {
     const rows = await ChatSessionMessage.find(
       { _id: { $in: oids(ids) }, orgId: org },
       {
@@ -3326,7 +3496,7 @@ export class MongoConversationRepository implements ConversationRepository {
           metadata?: Record<string, unknown> | null;
         }>
       >();
-    if (rows.length === 0) return [];
+    if (rows.length === 0) return { versions: [], moved: [] };
     const byId = new Map(
       (
         await this.currentSessionStates(
@@ -3343,7 +3513,46 @@ export class MongoConversationRepository implements ConversationRepository {
         }) => [sessionId, state],
       ),
     );
-    return rows.flatMap((row) => {
+    const after = await ChatSessionMessage.find(
+      { _id: { $in: rows.map((r) => r._id) }, orgId: org },
+      // The copied author too: an owner transfer writes it without a revision, and a row naming no author is
+      // registered under the owner read beside it (`registrationOf`).
+      {
+        _id: 1,
+        sessionId: 1,
+        contentRev: 1,
+        removedAt: 1,
+        [`metadata.${PART_AUTHOR_FIELD}`]: 1,
+      },
+    )
+      .read('primary')
+      .lean<
+        Array<{
+          _id: mongoose.Types.ObjectId;
+          sessionId: mongoose.Types.ObjectId;
+          contentRev?: number;
+          removedAt?: Date;
+          metadata?: Record<string, unknown> | null;
+        }>
+      >();
+    const now = new Map(after.map((r) => [String(r._id), r]));
+    const movedIds = new Set(
+      rows
+        .filter((row) => {
+          const again = now.get(String(row._id));
+          return (
+            again === undefined ||
+            String(again.sessionId) !== String(row.sessionId) ||
+            (again.contentRev ?? 0) !== (row.contentRev ?? 0) ||
+            (again.removedAt != null) !== (row.removedAt != null) ||
+            again.metadata?.[PART_AUTHOR_FIELD] !==
+              row.metadata?.[PART_AUTHOR_FIELD]
+          );
+        })
+        .map((row) => String(row._id)),
+    );
+    const versions = rows.flatMap((row) => {
+      if (movedIds.has(String(row._id))) return [];
       const session = byId.get(String(row.sessionId));
       if (session === undefined) return [];
       return [
@@ -3373,6 +3582,7 @@ export class MongoConversationRepository implements ConversationRepository {
         },
       ];
     });
+    return { versions, moved: [...movedIds] };
   }
 
   async currentSessionStates(
@@ -4304,6 +4514,113 @@ export class MongoConversationRepository implements ConversationRepository {
     return carried;
   }
 
+  async listOwnedChatsHolding(
+    orgId: string,
+    files: readonly ChatFileRef[],
+  ): Promise<ChatHoldingFiles[]> {
+    if (!validIds(orgId) || files.length === 0) return [];
+    const wanted = new Set(files.map((file) => file.recordId));
+    const rows: FileRow[] = [];
+    const attaching = await ChatSessionMessage.find(
+      {
+        orgId: oid(orgId),
+        'attachments.recordId': { $in: [...wanted] },
+        ...NOT_REMOVED,
+      },
+      QUESTION_FILE_FIELDS,
+    )
+      .read('primary')
+      .lean<FileMessage[]>();
+    for (const message of attaching) {
+      const writer = writerOf(message);
+      const noted = new Map(
+        putByOf(message.filesPutBy).map((f) => [f.recordId, f.userId]),
+      );
+      for (const { recordId } of message.attachments ?? [])
+        if (wanted.has(recordId))
+          rows.push({
+            sessionId: String(message.sessionId),
+            recordId,
+            seq: message.seq,
+            author: noted.get(recordId) ?? writer,
+          });
+    }
+    const citations = await Citation.find(
+      { 'metadata.orgId': orgId, 'metadata.recordId': { $in: [...wanted] } },
+      { 'metadata.recordId': 1, 'metadata.connector': 1 },
+    )
+      .read('primary')
+      .lean<
+        Array<{
+          _id: unknown;
+          metadata: { recordId: string; connector?: string };
+        }>
+      >();
+    const cited = new Map(
+      citations
+        .filter(
+          (c) =>
+            c.metadata.connector?.toUpperCase() === CHAT_ATTACHMENT_CONNECTOR,
+        )
+        .map((c) => [String(c._id), c.metadata.recordId]),
+    );
+    for (const page of redactPages([...cited.keys()])) {
+      const citing = await ChatSessionMessage.find(
+        { orgId: oid(orgId), 'citations.citationId': { $in: page } },
+        { ...FILE_ROW_FIELDS, 'citations.citationId': 1 },
+      )
+        .read('primary')
+        .lean<FileMessage[]>();
+      for (const message of citing)
+        for (const { citationId } of message.citations ?? []) {
+          const recordId = cited.get(String(citationId));
+          if (recordId !== undefined)
+            rows.push({
+              sessionId: String(message.sessionId),
+              recordId,
+              seq: message.seq,
+              author: writerOf(message),
+              cited: true,
+            });
+        }
+    }
+    const named = new Set([
+      ...rows.map((row) => row.sessionId),
+      ...files.flatMap(({ conversationId: id }) =>
+        id !== undefined && validIds(id) ? [id] : [],
+      ),
+    ]);
+    if (named.size === 0) return [];
+    const chats = await ChatSession.find(
+      {
+        _id: { $in: [...named].map(oid) },
+        orgId: oid(orgId),
+        isDeleted: false,
+      },
+      { agentKey: 1, userId: 1, [`metadata.${HANDED_OVER}`]: 1 },
+    )
+      .sort({ _id: -1 })
+      .read('primary')
+      .lean<
+        Array<{
+          _id: unknown;
+          agentKey?: string | null;
+          userId: unknown;
+          metadata?: Record<string, unknown> | null;
+        }>
+      >();
+    return chatsHolding(
+      files,
+      rows,
+      chats.map((chat) => ({
+        sessionId: String(chat._id),
+        agentKey: chat.agentKey,
+        ownerId: String(chat.userId),
+        handedOver: chat.metadata?.[HANDED_OVER],
+      })),
+    );
+  }
+
   async listTitles(
     orgId: string,
     ids: readonly string[],
@@ -4346,6 +4663,28 @@ export class MongoConversationRepository implements ConversationRepository {
     }));
   }
 
+  async listTakenFrom(
+    orgId: string,
+    userId: string,
+    limit: number,
+  ): Promise<string[]> {
+    if (!validIds(orgId, userId)) return [];
+    const taken = await ChatSession.find(
+      {
+        orgId: oid(orgId),
+        userId: { $ne: oid(userId) },
+        isDeleted: false,
+        [`metadata.${HANDED_OVER}.from`]: userId,
+      },
+      { _id: 1 },
+    )
+      .sort({ _id: 1 })
+      .limit(limit)
+      .read('primary')
+      .lean<Array<{ _id: unknown }>>();
+    return taken.map((session) => String(session._id));
+  }
+
   async transferOwners(
     orgId: string,
     ids: readonly string[],
@@ -4369,6 +4708,12 @@ export class MongoConversationRepository implements ConversationRepository {
           .lean()
       ).map((r) => String(r._id));
       if (ids.length === 0) return [];
+      // An archive of the owner it leaves is the next owner's, as the chat is. First, while the chat is still `from`'s.
+      await ChatSession.updateMany(
+        { ...owned, _id: { $in: oids(ids) }, archivedBy: oid(fromUserId) },
+        { $set: { archivedBy: to } },
+        opts(unit),
+      );
       // row-writer-exempt: who wrote the turns that name no author, kept for the memory parts registry only (their text, revision and readers do not change); before the owner moves, so a standalone retry still finds the old owner
       await ChatSessionMessage.collection.updateMany(
         {
@@ -4399,11 +4744,40 @@ export class MongoConversationRepository implements ConversationRepository {
       // ids returned are the ones this call moved.
       await ChatSession.updateMany(
         { ...owned, _id: { $in: oids(ids) } },
-        {
-          $set: { userId: to, initiator: to },
-          $pull: { sharedWith: { userId: to } },
-        },
-        opts(unit),
+        [
+          {
+            $set: {
+              userId: to,
+              initiator: to,
+              sharedWith: {
+                $filter: {
+                  input: { $ifNull: ['$sharedWith', []] },
+                  as: 'share',
+                  cond: { $ne: ['$$share.userId', to] },
+                },
+              },
+              metadata: {
+                $mergeObjects: [
+                  '$metadata',
+                  {
+                    [HANDED_OVER]: {
+                      $concatArrays: [
+                        { $ifNull: [`$metadata.${HANDED_OVER}`, []] },
+                        [
+                          {
+                            from: fromUserId,
+                            seq: { $ifNull: ['$nextSeq', 0] },
+                          },
+                        ],
+                      ],
+                    },
+                  },
+                ],
+              },
+            },
+          },
+        ],
+        { ...opts(unit), updatePipeline: true },
       );
       await this.sessionsChanged(orgId, 'session.owner', ids, unit);
       return ids;

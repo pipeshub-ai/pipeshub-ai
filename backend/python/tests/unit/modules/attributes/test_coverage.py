@@ -46,10 +46,9 @@ def test_a_key_is_building_until_its_chunk_finishes_and_past_the_last_pass_not_f
     assert got[defs[-1].key] == cov.NOT_FETCHED
 
 
-def test_a_volatile_field_is_volatile_and_a_stale_mark_stays() -> None:
+def test_a_volatile_field_is_volatile() -> None:
     defs = [_defn(1, volatile=True), _defn(2)]
-    got = cov.plan(defs, done_chunks={1}, held={defs[1].key: cov.STALE})
-    assert got == {defs[0].key: cov.VOLATILE, defs[1].key: cov.STALE}
+    assert cov.plan(defs, done_chunks={1}) == {defs[0].key: cov.VOLATILE, defs[1].key: cov.INDEXED}
 
 
 def test_a_pass_keeps_what_an_earlier_pass_indexed_and_retries_a_lost_round() -> None:
@@ -113,8 +112,7 @@ def test_carrying_indexed_lifts_no_stale_volatile_or_not_fetched_key() -> None:
     store = cov.CoverageStore(config)  # type: ignore[arg-type]
     stale, turns_volatile, pushed_out = _defn(1), _defn(2), _defn(3)
     asyncio.run(store.record_pass("org", "conn-1", [stale, turns_volatile, pushed_out], {1}))
-    key = next(iter(config.data))
-    config.data[key] = {"connectorId": "conn-1", "keys": {**config.data[key]["keys"], stale.key: cov.STALE}}
+    asyncio.run(store.hold("org", "conn-1", {stale.key: 1}, first_pass=False))
     ahead = [_defn(10_000 + i) for i in range(CHUNK_SIZE * MAX_VALUE_PASSES)]
     got = asyncio.run(store.record_pass("org", "conn-1", [stale, _defn(2, volatile=True), *ahead, pushed_out], set()))
     assert got[stale.key] == cov.STALE
@@ -132,3 +130,59 @@ def test_no_code_reads_values_chunks_past_the_first() -> None:
                          "before any code reads chunks past the first")
     body = (app / "modules" / "attributes" / "values_pass.py").read_text(encoding="utf-8")
     assert body.count("run_chunk_pass(") == 1, "values_pass.py itself calls run_chunk_pass: store chunk placement first"
+
+
+# ---- the projector's overlay ------------------------------------------------------------------------------------------
+
+
+def test_the_values_pass_keeps_the_projectors_overlay() -> None:
+    config = _Config()
+    store = cov.CoverageStore(config)  # type: ignore[arg-type]
+    defs = [_defn(1), _defn(2)]
+    asyncio.run(store.record_pass("org", "conn-1", defs, {1}))
+    asyncio.run(store.hold("org", "conn-1", {defs[0].key: 3}, first_pass=True))
+    asyncio.run(store.record_pass("org", "conn-1", defs, {1}))
+    assert asyncio.run(store.load("org", "conn-1")) == {defs[0].key: cov.STALE, defs[1].key: cov.BUILDING}
+    stored = next(iter(config.data.values()))
+    assert stored["keys"] == {defs[0].key: cov.INDEXED, defs[1].key: cov.INDEXED}
+    assert stored["stale"] == {defs[0].key: 3} and stored["first_pass"] is True
+
+
+def test_releasing_an_older_epoch_leaves_a_key_marked_for_a_newer_one_stale() -> None:
+    # Two projectors: one started its pass at epoch 1, another marked the key for epoch 2 meanwhile. The first one's
+    # release must not clear the newer mark: its pass never wrote epoch 2's projection.
+    config = _Config()
+    store = cov.CoverageStore(config)  # type: ignore[arg-type]
+    key = _defn(1).key
+    asyncio.run(store.record_pass("org", "conn-1", [_defn(1)], {1}))
+    asyncio.run(store.hold("org", "conn-1", {key: 1}, first_pass=False))
+    asyncio.run(store.hold("org", "conn-1", {key: 2}, first_pass=False))
+    asyncio.run(store.hold("org", "conn-1", {key: 1}, first_pass=False))
+    asyncio.run(store.release("org", "conn-1", {key: 1}, first_pass=False))
+    assert asyncio.run(store.load("org", "conn-1")) == {key: cov.STALE}
+    asyncio.run(store.release("org", "conn-1", {"conn-1/other": 9}, first_pass=False))
+    assert asyncio.run(store.load("org", "conn-1")) == {key: cov.STALE}, "a pass that did not know the key keeps its mark"
+    asyncio.run(store.release("org", "conn-1", {key: 2}, first_pass=False))
+    assert asyncio.run(store.load("org", "conn-1")) == {key: cov.INDEXED}
+
+
+def test_a_stale_state_in_keys_is_unreadable() -> None:
+    # `stale` is only ever the projector's overlay: in the values pass's states it is a document nobody wrote.
+    config = _Config()
+    store = cov.CoverageStore(config)  # type: ignore[arg-type]
+    asyncio.run(store.record_pass("org", "conn-1", [_defn(1)], {1}))
+    key = next(iter(config.data))
+    config.data[key] = {"connectorId": "conn-1", "keys": {_defn(1).key: cov.STALE}}
+    with pytest.raises(cov.CoverageUnreadable):
+        asyncio.run(store.load("org", "conn-1"))
+
+
+@pytest.mark.parametrize("overlay", [{"stale": {"k": "1"}}, {"stale": ["k"]}, {"first_pass": "yes"}])
+def test_a_malformed_overlay_is_unreadable(overlay: dict[str, Any]) -> None:
+    config = _Config()
+    store = cov.CoverageStore(config)  # type: ignore[arg-type]
+    asyncio.run(store.record_pass("org", "conn-1", [_defn(1)], {1}))
+    key = next(iter(config.data))
+    config.data[key] = {**config.data[key], **overlay}
+    with pytest.raises(cov.CoverageUnreadable):
+        asyncio.run(store.load("org", "conn-1"))

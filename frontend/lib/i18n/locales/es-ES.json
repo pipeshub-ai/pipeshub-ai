@@ -79,6 +79,7 @@
   },
   "chatStream": {
     "thinkingFallback": "Pensando…",
+    "takingLonger": "Está tardando más de lo habitual. Puedes seguir esperando o detenerlo.",
     "refiningResponse": "Refinando la respuesta…",
     "errorFallback": "Se ha producido un error. Inténtelo de nuevo.",
     "reconnecting": "Reconectando…",
@@ -1242,6 +1243,8 @@
     "temporaryChatTooltip": "Inicia un chat temporal. No se guarda en tu historial ni en la búsqueda.",
     "temporaryChatClose": "Cerrar chat temporal",
     "temporaryChatDeleted": "Chat temporal eliminado",
+    "temporaryChatDeleteFailed": "No se pudo eliminar el chat temporal",
+    "temporaryChatDeleteFailedDescription": "Volveremos a intentarlo la próxima vez que abras la aplicación y después de 24 horas.",
     "temporaryChatNoticeSaved": "No aparecerá en tu historial ni en la búsqueda, y no se puede compartir, fijar ni bifurcar.",
     "temporaryChatNoticeDeleted": "Se elimina al cerrarlo y, en cualquier caso, a las 24 horas. Si actualizas la página, se mantiene.",
     "temporaryChatPlaceholder": "Pregunta lo que quieras. Este chat no se guardará",
@@ -1335,6 +1338,8 @@
     },
     "loadFailedTitle": "No se pudo cargar este chat",
     "loadFailedDescription": "Comprueba tu conexión e inténtalo de nuevo.",
+    "loadRefusedTitle": "Este chat no está disponible",
+    "loadRefusedDescription": "Puede que se haya eliminado o que no tengas acceso.",
     "toasts": {
       "stopStreamTitle": "Deteniendo…",
       "stopStreamDescription": "La respuesta se detendrá en breve. Se conservará cualquier respuesta parcial.",
@@ -1629,6 +1634,7 @@
         "visibilityPrivateOwner": "Privado para el propietario",
         "toolsStatusNone": "Ninguna activada",
         "toolsSubtitle": "Los chats de este proyecto solo pueden usar las herramientas que marques aquí.",
+        "toolUnavailable": "Una herramienta que no puedes usar",
         "toolKind": {
           "read": "Lee datos",
           "write": "Hace cambios",
@@ -2029,6 +2035,11 @@
     "mentionYourApps": "Sus aplicaciones",
     "mentionCollections": "Colecciones",
     "sourceUnavailable": "Una fuente que no puedes abrir",
+    "notSentChatChanged": "Tu pregunta no se ha enviado porque el chat ha cambiado mientras tanto. Vuelve a hacerla en el chat al que pertenece.",
+    "nothingOpen": {
+      "picked": "No puedes abrir ninguna de las fuentes a las que se limita este chat. Elige otras fuentes o quita estas para preguntar en todo lo que puedes abrir.",
+      "question": "No puedes abrir ninguna de las fuentes en las que se hizo esta pregunta. Elige otras fuentes y vuelve a preguntar."
+    },
     "sourceLoading": "Cargando…",
     "mentionBack": "Atrás",
     "mentionRemove": "Quitar {{name}}",
@@ -2095,6 +2106,8 @@
       "keysHintTick": "↑ ↓ para moverte · Intro para elegir · Alt+Intro para marcar · → para abrir una fuente · Esc para cerrar",
       "tooManySources": "Un mensaje puede nombrar hasta {{max}} fuentes. Quita algunas y vuelve a enviarlo.",
       "projectFiles": "Archivos del proyecto",
+      "internalSearchOff": "La búsqueda interna está desactivada, así que no se buscará en las fuentes elegidas.",
+      "internalSearchTurnOn": "Activar la búsqueda interna",
       "notInProject": "No está en este proyecto, así que no se envía: {{names}}",
       "projectSourcesFailed": "No se pudieron cargar algunas fuentes del proyecto.",
       "someSourcesNotSearched": "Algunas fuentes no se buscaron. Abre una fuente para buscar dentro de ella."
@@ -2134,6 +2147,8 @@
       "description": "Revisa el enlace o pregunta a la persona que te lo compartió.",
       "back": "Volver a los chats"
     },
+    "loadOlderMessages": "Cargar mensajes anteriores",
+    "loadOlderMessagesFailed": "No se pudieron cargar los mensajes anteriores. Inténtalo de nuevo.",
     "latestMessages": "Mensajes más recientes",
     "questionRail": "Preguntas en este chat",
     "sendFeedback": "Enviar comentarios",
@@ -2502,6 +2517,7 @@
         "removeUserThisOrg": "esta organización",
         "removeUserErases": "Se borran sus chats privados, archivos subidos, espacios de trabajo, entornos aislados de código e inicios de sesión de motores. No se puede deshacer.",
         "removeUserSharedChats": "Los chats que compartió con otras personas no se borran. Pasan a un administrador, así quienes los recibieron los conservan.",
+        "removeUserTeams": "Si es la única persona propietaria activa de un equipo, un administrador pasa a ser su propietario.",
         "removeUserDeleteData": "Eliminar también sus datos",
         "removeUserDeleteDataHint": "Las bases de conocimiento, agentes, plantillas, habilidades y proyectos a los que solo esa persona tenía acceso se eliminan cuando se purga la cuenta, en lugar de pasar a ti. Lo que haya compartido con otros sigue pasando a un administrador.",
         "removeButton": "Eliminar",
@@ -2629,6 +2645,8 @@
         "alreadyMembersSkipped_one": "{{count}} dirección ya pertenece a un miembro, así que no se le envió invitación.",
         "alreadyMembersSkipped_many": "{{count}} de direcciones ya pertenecen a miembros, así que no se les enviaron invitaciones.",
         "alreadyMembersSkipped_other": "{{count}} direcciones ya pertenecen a miembros, así que no se les enviaron invitaciones.",
+        "noSeatsTitle": "No se invitó a todos",
+        "noSeatsDescription": "No había plazas libres para las direcciones que siguen en la lista. Cuando se eliminen usuarios o se añadan plazas, vuelve a enviar.",
         "alreadyMembersTitle": "Ya son miembros: no se enviaron invitaciones",
         "alreadyMembersDescription_one": "Esta dirección ya pertenece a un miembro activo.",
         "alreadyMembersDescription_many": "Todas las direcciones ya pertenecen a miembros activos.",
@@ -2642,7 +2660,10 @@
         "invalidBlocksSend_other": "Hay {{count}} direcciones no válidas marcadas en rojo. Corrígelas o elimínalas para enviar invitaciones.",
         "warnMember": "{{email}} ya es miembro, así que no se enviará ninguna invitación a esta dirección.",
         "warnInvited": "{{email}} ya recibió una invitación. Si la envías de nuevo, se reenviará.",
-        "warnMany": "Algunas direcciones ya son miembros o ya tienen una invitación. Los miembros se omiten y las invitaciones pendientes se envían de nuevo."
+        "warnMany": "Algunas direcciones ya son miembros o ya tienen una invitación. Los miembros se omiten y las invitaciones pendientes se envían de nuevo.",
+        "warnRemoved": "{{email}} se eliminó de este espacio de trabajo. Si envías la invitación, se recuperarán su cuenta anterior y los datos que aún se conserven.",
+        "warnErasing": "{{email}} se está eliminando de forma permanente y ahora no se puede invitar. Quita esta dirección de la lista o inténtalo más tarde.",
+        "warnManyRemoved": "Algunas direcciones son de personas eliminadas. Las invitaciones recuperan sus cuentas anteriores y los datos que aún se conserven. Los miembros se omiten y las invitaciones pendientes se envían de nuevo."
       },
       "bulk": {
         "resendInvite": "Reenviar invitación",
@@ -5369,7 +5390,8 @@
           "applies": "Este cambio llega a la búsqueda en un máximo de 30 segundos.",
           "blocker": {
             "serving_off": "La búsqueda más rápida está desactivada en esta implementación.",
-            "store_unsupported": "El almacén de vectores de esta implementación no admite la búsqueda más rápida."
+            "store_unsupported": "El almacén de vectores de esta implementación no admite la búsqueda más rápida.",
+            "switch_again": "La búsqueda más rápida no se volvió a activar. Cambie a la comprobación clásica y luego vuelva a la búsqueda más rápida."
           },
           "saveError": "No se pudo cambiar este ajuste. Inténtalo de nuevo."
         },
@@ -6438,7 +6460,9 @@
         "title": "El índice de búsqueda no cabe en la memoria de la base de datos vectorial",
         "message": "El índice de búsqueda necesita unos {{needed}} GB de memoria para ser rápido; la base de datos vectorial tiene unos {{available}} GB, así que las búsquedas leen del disco y van aún más lentas cuando se ejecutan varias a la vez.",
         "messageHost": "El índice de búsqueda necesita unos {{needed}} GB de memoria para ser rápido; el servidor de la base de datos vectorial solo tiene unos {{available}} GB en total, así que las búsquedas leen del disco y van aún más lentas cuando se ejecutan varias a la vez.",
-        "guide": "Guía de dimensionamiento de la base de datos vectorial"
+        "guide": "Guía de dimensionamiento de la base de datos vectorial",
+        "layoutColdTitle": "Parte del índice de búsqueda se lee desde el disco",
+        "layoutColdMessage": "Parte de lo que lee cada búsqueda se guarda en disco, así que las búsquedas son más lentas de lo necesario. La guía de dimensionamiento explica cómo mantenerla en memoria."
       }
     },
     "tenants": {
@@ -7323,6 +7347,7 @@
       },
       "notForProduction": "No apta para producción",
       "unlimitedSeats": "Ilimitados",
+      "seatsInUse": "{{used}} de {{seats}} en uso",
       "fields": {
         "type": "Plan",
         "licensee": "Con licencia para",
@@ -7405,6 +7430,9 @@
         "seatsChanged": "Plazas cambiadas.",
         "seatsGoDown": "El número de usuarios bajará a {{seats}} el {{date}}. Hasta entonces conservas las plazas que pagaste.",
         "seatsHint": "Más usuarios: la diferencia por el resto del período se cobra ahora. Menos usuarios: se aplica en la próxima renovación, sin abono.",
+        "seatsHintCancelled": "Esta suscripción termina el {{date}}, así que no hay una renovación en la que aplicar un número menor. Más usuarios: la diferencia por el resto del período se cobra ahora.",
+        "seatsRenewalShort": "Ahora {{used}} personas ocupan una plaza, pero desde el {{date}} solo se cubren {{seats}}. Elimina usuarios o elige un número mayor antes de esa fecha. De lo contrario, no podrás añadir usuarios nuevos y las funciones de pago dejarán de funcionar 14 días después.",
+        "seatsTooMany": "Para más de {{max}} usuarios, escribe a {{email}}.",
         "manageSubscription": "Gestionar suscripción",
         "subscriptionLoadFailed": "No se pudo leer la suscripción. La clave de aquí sigue funcionando; inténtalo más tarde.",
         "errors": {
@@ -7427,6 +7455,7 @@
           "seats_in_use": "Ya hay más personas con plaza. Elige un número mayor o quita personas primero.",
           "payment_failed": "La tarjeta fue rechazada, así que no cambió nada. Actualízala en Gestionar suscripción.",
           "subscription_not_active": "La suscripción no está activa. Resuélvelo primero en Gestionar suscripción.",
+          "subscription_cancelled": "Esta suscripción está cancelada, así que no hay una renovación en la que aplicar un número menor.",
           "license_expired": "La clave de aquí ha terminado. Se sustituye en la próxima actualización diaria, o abre Gestionar suscripción.",
           "license_revoked": "Esta suscripción se revocó.",
           "rate_limited": "Demasiadas solicitudes. Espera un minuto y vuelve a intentarlo.",
@@ -8232,6 +8261,9 @@
     "signUp": {
       "title": "Comenzar",
       "subtitle": "¡Bienvenido a Pipeshub, empecemos!",
+      "setupTokenLabel": "Token de configuración*",
+      "setupTokenPlaceholder": "Pega el token de configuración",
+      "setupTokenHint": "Demuestra que administras este servidor. El instalador lo muestra al terminar y, en Kubernetes, es la clave setup-token del Secret de la aplicación. Si has definido PIPESHUB_SETUP_TOKEN, es ese valor; si no, la aplicación lo escribe en su registro en cada arranque hasta que exista la primera cuenta (busca \"Setup token\").",
       "firstNameLabel": "Nombre*",
       "lastNameLabel": "Apellido*",
       "orgNameLabel": "Nombre de la organización*",
@@ -8265,6 +8297,8 @@
       "emailFailedToast": "Organización creada",
       "emailFailedDescription": "No pudimos enviar el correo de verificación. Por favor, contacta con el soporte.",
       "errors": {
+        "setupTokenRequired": "El token de configuración es obligatorio.",
+        "setupTokenInvalid": "Este token de configuración no es correcto.",
         "firstNameRequired": "El nombre es obligatorio.",
         "lastNameRequired": "El apellido es obligatorio.",
         "orgNameRequired": "El nombre de la organización es obligatorio.",
@@ -8604,7 +8638,7 @@
       "about": "Un recuerdo sobre ti",
       "here": "Un recuerdo de esta conversación",
       "unknown": "Uno de tus recuerdos",
-      "note": "No se volverá a usar ni a guardar por una mención, salvo que lo conserves."
+      "note": "Esto elimina el recuerdo. Si vuelve a mencionarse en un chat, puede guardarse de nuevo."
     }
   },
   "codeTaskCard": {
@@ -9752,6 +9786,9 @@
     "editedByYou": "Editado por ti",
     "unknownOrigin": "Esto proviene de contenido de origen desconocido. Solo tú puedes verlo y no se usa hasta que lo aceptes.",
     "followedOutsideContent": "Esto se sugirió después de que el asistente leyera contenido de fuera de tu organización, como una página web o un correo externo. Comprueba que es algo que quieres antes de aceptarlo.",
+    "targetChanged": "El recuerdo que esto corrige cambió después de sugerirse. Si lo aceptas, sustituirá a la versión actual.",
+    "targetChangedTo": "El recuerdo que esto corrige cambió después de sugerirse. Si lo aceptas, sustituirá a la versión actual: «{{content}}».",
+    "targetDeleted": "El recuerdo que esto corrige se eliminó después de sugerirse. Si lo aceptas, se guardará como un recuerdo nuevo.",
     "status": {
       "pending": "Sin revisar",
       "proposed": "Pendiente de revisión",
@@ -9778,7 +9815,7 @@
     },
     "confirmDelete": {
       "title": "¿Eliminar este recuerdo?",
-      "message": "Se elimina ahora y ninguna ejecución posterior lo usa."
+      "message": "Se elimina ahora. Si vuelve a mencionarse en un chat, puede guardarse de nuevo."
     },
     "refusal": {
       "notFound": "Este recuerdo ya no existe.",
@@ -9788,7 +9825,8 @@
       "notReviewable": "Este recuerdo ya se revisó.",
       "policyInvalid": "Revisa los ajustes de memoria.",
       "replaceUnknown": "Ese recuerdo no se puede sustituir aquí.",
-      "forgetNotApproved": "Este recuerdo no se olvidó: no se pudo confirmar tu aprobación de esa solicitud. Puedes eliminarlo aquí."
+      "forgetNotApproved": "Este recuerdo no se olvidó: no se pudo confirmar tu aprobación de esa solicitud. Puedes eliminarlo aquí.",
+      "changed": "Este recuerdo ha cambiado mientras tanto. Vuelve a cargar para ver su versión actual."
     },
     "notSaving": "El agente no guarda recuerdos nuevos mientras el chat de agente persistente está desactivado. Aún puedes revisar, editar y eliminar lo guardado aquí."
   },
@@ -12238,8 +12276,9 @@
     "graceKeyWithoutSync": "Tu clave de licencia empieza el {{start}}, pero no incluye copiar los accesos de los orígenes. El periodo de gracia de la actualización mantiene a los conectores de toda la empresa copiando los accesos de sus orígenes hasta el {{date}}. Después, quedarán limitados a las personas que los crearon, también cuando empiece la clave. No se elimina nada.",
     "graceKeyEnded": "Tu clave de licencia terminó el {{ended}}. El periodo de gracia de la actualización mantiene a los conectores de toda la empresa copiando los accesos de sus orígenes hasta el {{date}}. Después, sin una clave nueva, quedarán limitados a las personas que los crearon. No se elimina nada.",
     "openLicensePage": "Abrir la configuración de la licencia",
-    "seatsOver": "Tu instalación tiene {{used}} usuarios activos; tu licencia cubre {{seats}}. A partir del {{date}} no podrás añadir usuarios nuevos y las funciones de pago dejarán de funcionar.",
-    "seatsRefusing": "Tu instalación tiene más usuarios de los que cubre tu licencia. No puedes añadir usuarios nuevos y las funciones de pago están desactivadas hasta que elimines usuarios o instales una clave con más usuarios.",
+    "seatsFull": "Las {{seats}} plazas de tu licencia están ocupadas, contando los usuarios invitados y los desactivados. Para añadir a alguien más, añade plazas o elimina usuarios.",
+    "seatsOver": "Tu instalación tiene {{used}} usuarios, contando los invitados y los desactivados; tu licencia cubre {{seats}}. No puedes añadir usuarios nuevos y las funciones de pago dejarán de funcionar el {{date}}.",
+    "seatsRefusing": "Tu instalación tiene más usuarios de los que cubre tu licencia. No puedes añadir usuarios nuevos y las funciones de pago están desactivadas hasta que elimines usuarios (desactivarlos no libera plazas) o instales una clave con más usuarios.",
     "syncEndingKeyEnded": "Tu clave de licencia terminó el {{ended}}. Su periodo de gracia mantiene a los conectores de toda la empresa copiando los accesos de sus orígenes hasta el {{date}}. Después, sin una clave nueva, quedarán limitados a las personas que los crearon. No se elimina nada.",
     "syncEndingKeyEnds": "Tu clave de licencia termina el {{ended}}. Con su periodo de gracia, los conectores de toda la empresa siguen copiando los accesos de sus orígenes hasta el {{date}}. Después, sin una clave nueva, quedarán limitados a las personas que los crearon. No se elimina nada."
   },

@@ -598,6 +598,7 @@ class TestUpdateAttachments:
     def test_knowledge_is_replaced(self, client, graph) -> None:
         graph.add_node("agentKnowledge", {"_key": "kn-old", "connectorId": "old"})
         graph.add_edge("agentHasKnowledge", {"_from": f"{AGENTS}/private", "_to": "agentKnowledge/kn-old"})
+        graph.let_open("alice", "g1")
         response = client.put("/api/v1/agent/private", headers=as_user("alice"), json={"knowledge": [
             {"connectorId": "conn-1", "filters": '{"recordGroups": ["g1"]}'},
             {"connectorId": "  "},

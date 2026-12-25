@@ -30,4 +30,5 @@ def downgrade():
     op.execute("DELETE FROM kernel.rls_registry WHERE rel IN ('migration.graph_rollback_log'::regclass, 'migration.rollback_control'::regclass)")
     op.execute("DROP TABLE migration.graph_rollback_log, migration.rollback_control")
     op.execute("DROP FUNCTION migration.log_graph_rollback(), migration.refuse_graph_truncate(), "
-               "migration.rollback_control_change(), migration.rollback_log_guard(), migration.restore_window_needs_rollback_off()")
+               "migration.rollback_control_change(), migration.rollback_log_guard(), migration.restore_window_needs_rollback_off(), "
+               "kernel.a_restore_window_is_open()")
