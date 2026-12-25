@@ -75,7 +75,13 @@ from app.services.vector_db.const.const import (
     ROOT_RECORD_GROUP_IDS_FIELD,
     SCOPE_KEYWORD_INDEXES,
 )
-from app.services.vector_db.errors import EXACT_BUSY, EXACT_UNSUPPORTED, ExactSearchRefused, OrgRequired, PartialResult
+from app.services.vector_db.errors import (
+    EXACT_BUSY,
+    EXACT_UNSUPPORTED,
+    ExactSearchRefused,
+    OrgRequired,
+    PartialResult,
+)
 from app.services.vector_db.filters import (
     FilterTooLarge,
     forbid_fence_in_payload,
