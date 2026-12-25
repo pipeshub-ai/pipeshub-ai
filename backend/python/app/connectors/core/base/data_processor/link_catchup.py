@@ -31,6 +31,7 @@ until its next link-aware save that reads its links.
 from __future__ import annotations
 
 import contextlib
+import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -42,7 +43,6 @@ from app.utils import error_class
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
-    import logging
     from collections.abc import Awaitable, Callable
 
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
@@ -124,7 +124,7 @@ async def run_start_fields(graph: IGraphDBProvider, org_id: str | None, connecto
         return RunStart({}, owes=False)
     app = app if isinstance(app, dict) else {}
     marker = marker if isinstance(marker, dict) else None
-    owed = owed_from(app, marker.get(BACKFILL_STARTED_AT) if _current(marker) else None)
+    owed = owed_from(app, backfill_start(marker) if _current(marker) else None)
     fields: dict[str, Any] = {RUN_FOR: started_at, RUN_VERSION: LINK_KEYS_VERSION}
     if owed is not None:
         fields[CATCH_UP_FROM] = _earlier(app.get(CATCH_UP_FROM), owed)
@@ -141,6 +141,12 @@ def carried_stamp(app: dict | None, started_at: int) -> dict[str, Any]:
     if started is None or stamped_for(app) == started:
         return {RUN_FOR: started_at, RUN_VERSION: LINK_KEYS_VERSION}
     return {}
+
+
+def backfill_start(marker: dict) -> int:
+    """When the org's backfill began, from its current marker. A marker written before the start was recorded gives
+    0: the start is unknown, so the window reaches back to every record rather than to none."""
+    return int(marker.get(BACKFILL_STARTED_AT) or 0)
 
 
 def _current(marker: dict | None) -> bool:
@@ -188,7 +194,8 @@ class CatchUp:
         self.monotonic = monotonic
         # Orgs whose connectors this process has read once: after that only a flag makes it read them again.
         self.scanned: set[str] = set()
-        self._index_ensured = False
+        # Set once the record change index is seen online; until then no window is walked.
+        self._index_online = False
 
     def owes(self, org_id: str, marker: dict) -> bool:
         return org_id not in self.scanned or bool(marker.get(ORG_OWED_AT))
@@ -200,11 +207,11 @@ class CatchUp:
             await flag_org_clear(self.graph, org_id)
         apps = await self.graph.get_org_apps(org_id, active_only=False, raise_on_error=True) or []
         self.scanned.add(org_id)
-        backfill_started = marker.get(BACKFILL_STARTED_AT) or 0
-        read, open_left = 0, False
+        backfill_started = backfill_start(marker)
+        read, open_left, online = 0, False, None
         for app in sorted(apps, key=lambda a: str(a.get("_key") or a.get("id"))):
             connector_id = str(app.get("_key") or app.get("id"))
-            if read >= pages or (read and deadline is not None and self.monotonic() >= deadline):
+            if online is False or read >= pages or (read and deadline is not None and self.monotonic() >= deadline):
                 open_left = open_left or app.get(CATCH_UP_FROM) is not None or owed_from(app, backfill_started) is not None
                 continue
             start = app.get(CATCH_UP_FROM)
@@ -215,6 +222,11 @@ class CatchUp:
                 if not await self.graph.update_node_fields_if_match(
                         connector_id, _APPS, {CATCH_UP_FROM: start},
                         {_STARTED: app.get(_STARTED), RUN_FOR: app.get(RUN_FOR), CATCH_UP_FROM: None}):
+                    open_left = True
+                    continue
+            if online is None:
+                online = await self._change_index_online()
+                if not online:
                     open_left = True
                     continue
             used, closed = await self._walk(org_id, connector_id, app, int(start), pages - read, deadline)
@@ -228,10 +240,6 @@ class CatchUp:
                     deadline: float | None) -> tuple[int, bool]:
         """Up to ``pages`` pages of the window, from where the last walk of it stopped. Returns the pages read and
         whether the window is closed."""
-        if not self._index_ensured:
-            # Idempotent, and built in the background where the engine can: the walk reads through it.
-            await self.graph.ensure_record_change_index()
-            self._index_ensured = True
         key = cursor_id(connector_id)
         cursor = await self.graph.get_document(key, _STATES) or {}
         since, after = (cursor.get("afterTs"), cursor.get("afterId") or "") if cursor.get("from") == start else (start, "")
@@ -248,6 +256,23 @@ class CatchUp:
             if len(rows or []) < CATCH_UP_PAGE:
                 return read, await self._close(org_id, connector_id, app, start)
         return read, False
+
+    async def _change_index_online(self) -> bool:
+        """Whether the walk may read: the ``(connectorId, updatedAtTimestamp)`` index exists and is built. A page read
+        without it is a scan of every record of the label or collection, so a window waits, open, until it is."""
+        if self._index_online:
+            return True
+        try:
+            # Idempotent, and built in the background where the engine can.
+            await self.graph.ensure_record_change_index()
+            self._index_online = bool(await self.graph.record_change_index_online())
+        except Exception as exc:
+            error_class.log_failure(self.logger, "link_catchup.index_check_failed", exc, level=logging.WARNING,
+                                    include_error_text=False)
+            return False
+        if not self._index_online:
+            self.logger.info("link_catchup.index_not_online")
+        return self._index_online
 
     async def _close(self, org_id: str, connector_id: str, app: dict, start: int) -> bool:
         """Close the window once no run without link writes can still be writing: the connector is not running, or

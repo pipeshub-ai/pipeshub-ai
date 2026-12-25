@@ -184,5 +184,58 @@ async def test_a_run_start_after_an_older_builds_run_walks_from_the_last_stamped
     await cases.case_a_run_start_after_an_older_builds_run_walks_from_the_last_stamped_start(await make_store())
 
 
+def _operators(plan: dict) -> list[tuple[str, str]]:
+    return [(str(plan["operatorType"]).split("@")[0], str(plan.get("args", {}).get("Details", ""))),
+            *[o for child in plan.get("children", []) for o in _operators(child)]]
+
+
+@pytest.mark.neo4j_only
+async def test_the_catch_up_page_seeks_the_record_change_index(make_store) -> None:
+    """The catch-up page names no index hint, so the planner picks: it must seek the range index on
+    ``(connectorId, updatedAtTimestamp)``, never scan the label or seek the org, whose records span every connector."""
+    store = await make_store()
+    graph, connector = store.graph, store.connector_id
+    prefix = f"lcp-{store.run}-"
+    await graph.client.execute_query(
+        "UNWIND range(1, $n) AS i CALL (i) { CREATE (:Record {id: $prefix + toString(i), orgId: $org, recordType: 'TICKET', "
+        "connectorId: CASE WHEN i % 8 = 0 THEN $connector ELSE $connector + '-' + toString(i % 8) END, "
+        "updatedAtTimestamp: i, webUrl: 'https://example.com/' + toString(i)}) } IN TRANSACTIONS OF 2000 ROWS",
+        parameters={"n": 16_000, "prefix": prefix, "org": store.org_id, "connector": connector}, plain=True,
+    )
+    try:
+        await graph.ensure_record_change_index()
+        await graph.client.execute_query("CALL db.awaitIndexes(600)", parameters={}, plain=True)
+        assert await graph.record_change_index_online()
+
+        sent: list[tuple[str, dict]] = []
+        real = graph.client.execute_query
+
+        async def spy(query: str, parameters: dict | None = None, *a: object, **kw: object) -> object:
+            sent.append((query, dict(parameters or {})))
+            return await real(query, parameters, *a, **kw)
+
+        graph.client.execute_query = spy
+        try:
+            rows = await graph.link_catchup_page(store.org_id, connector, 12_000, "", 500)
+        finally:
+            graph.client.execute_query = real
+        assert rows and all(r["updatedAtTimestamp"] >= 12_000 for r in rows)
+
+        query, params = sent[-1]
+        async with graph.client.driver.session(database=graph.client.database) as session:
+            result = await session.run("PROFILE " + query, params)
+            [r async for r in result]
+            plan = (await result.consume()).profile
+        operators = _operators(plan)
+        assert not {"NodeByLabelScan", "AllNodesScan"} & {o for o, _ in operators}, operators
+        assert any(o.startswith("NodeIndexSeek") and ":Record(connectorId, updatedAtTimestamp)" in d
+                   for o, d in operators), operators
+    finally:
+        await graph.client.execute_query(
+            "MATCH (r:Record) WHERE r.id STARTS WITH $prefix CALL (r) { DETACH DELETE r } IN TRANSACTIONS OF 2000 ROWS",
+            parameters={"prefix": prefix}, plain=True,
+        )
+
+
 async def test_two_hundred_overlapping_worlds_all_join(make_store) -> None:
     await cases.case_concurrent_worlds(make_store)

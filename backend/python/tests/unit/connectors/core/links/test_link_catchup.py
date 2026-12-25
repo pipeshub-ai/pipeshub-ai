@@ -1,9 +1,11 @@
 """The link catch-up: windows a build without link writes leaves after the backfill, opened, walked and closed.
 
 - A run start stamps itself, and carries the debt of a previous start that was not stamped into the same write.
+- A marker with no recorded backfill start opens a window from 0, never none.
 - A start written by a resume licence or a user-link pass keeps that debt for the run start that follows.
 - The walk reads the connector's records written in the window, by write time, within the tick's page budget, and
   writes only rows whose stored keys do not match their stored address.
+- The walk reads no page until the record change index is online.
 - A window stays open while a run without link writes may still be writing, and closes once it cannot be.
 - In steady state the reconciler reads no connector and no page.
 - A backfill that starts again records its start and drops an older key version's done mark.
@@ -69,6 +71,7 @@ class _Store:
         self.pages: list[tuple[Any, str]] = []
         self.attached: list[str] = []
         self.on_page = None
+        self.index_online = True
 
     def app(self, **fields: Any) -> None:  # noqa: ANN401
         self.docs["apps"][CONN] = {"_key": CONN, "id": CONN, "orgId": ORG, "status": "IDLE", **fields}
@@ -113,6 +116,9 @@ class _Store:
 
     async def ensure_record_change_index(self) -> None:
         return None
+
+    async def record_change_index_online(self) -> bool:
+        return self.index_online
 
     async def link_catchup_page(self, org_id: str, connector_id: str, since: Any, after_id: str,  # noqa: ANN401
                                 limit: int) -> list[dict]:
@@ -208,6 +214,20 @@ async def test_a_run_start_that_cannot_read_the_connector_stamps_nothing() -> No
     assert start == link_catchup.RunStart({}, owes=False)
 
 
+async def test_a_run_start_over_a_marker_with_no_backfill_start_opens_the_window_from_0() -> None:
+    """A marker written before the backfill's start was recorded: the start is unknown, so the window reaches back to
+    every record. Read as none, the start was stamped and the older build's writes were never walked."""
+    store = _Store()
+    store.backfilled()
+    del store.docs["linkStates"][marker_id(ORG)][BACKFILL_STARTED_AT]
+    store.app(**{STARTED: 70})
+
+    start = await run_start_fields(store, ORG, CONN, NOW, _Quiet())  # type: ignore[arg-type]
+
+    assert start.owes
+    assert start.fields == {RUN_FOR: NOW, RUN_VERSION: V, CATCH_UP_FROM: 0}
+
+
 def test_another_start_writer_keeps_the_debt_for_the_run_start() -> None:
     assert carried_stamp(None, NOW) == {RUN_FOR: NOW, RUN_VERSION: V}
     assert carried_stamp({STARTED: 5, RUN_FOR: 5, RUN_VERSION: V}, NOW) == {RUN_FOR: NOW, RUN_VERSION: V}
@@ -288,6 +308,45 @@ async def test_a_window_stays_open_while_a_run_without_link_writes_runs() -> Non
     assert CATCH_UP_FROM not in store.docs["apps"][CONN]
 
 
+async def test_the_walk_reads_no_page_while_the_change_index_is_not_online() -> None:
+    """Without the ``(connectorId, updatedAtTimestamp)`` index a page is a scan of every record: the window waits, open
+    and flagged, and is walked once the index is built."""
+    store = _Store()
+    store.backfilled()
+    store.app(**{STARTED: T_BACKFILL + 50})
+    store.record(1, T_BACKFILL + 60)
+    store.index_online = False
+    reconciler = _reconciler(store)
+
+    await _tick(reconciler)
+    await _tick(reconciler)
+
+    assert store.pages == []
+    assert CATCH_UP_FROM in store.docs["apps"][CONN]
+    assert store.docs["linkStates"][marker_id(ORG)].get(ORG_OWED_AT)
+
+    store.index_online = True
+    await _tick(reconciler)
+    assert store.keyed(1)
+    assert CATCH_UP_FROM not in store.docs["apps"][CONN]
+
+
+async def test_a_change_index_check_that_fails_reads_no_page() -> None:
+    store = _Store()
+    store.backfilled()
+    store.app(**{STARTED: T_BACKFILL + 50})
+    store.record(1, T_BACKFILL + 60)
+
+    async def down() -> None:
+        raise ConnectionError
+
+    store.ensure_record_change_index = down  # type: ignore[method-assign]
+    await _tick(_reconciler(store))
+
+    assert store.pages == []
+    assert CATCH_UP_FROM in store.docs["apps"][CONN]
+
+
 async def test_a_window_is_not_closed_over_a_run_that_started_during_the_walk() -> None:
     store = _Store()
     store.backfilled()
@@ -358,3 +417,17 @@ async def test_a_backfill_that_starts_again_records_its_start_and_drops_an_older
     # The next call walks on from the cursor instead of taking the older version's mark for this one's.
     with for_org(ORG, job="link_backfill"):
         assert (await reconciler.backfill_org(ORG, pages=1)).pages == 1
+
+
+async def test_a_backfill_walk_with_no_recorded_start_records_0() -> None:
+    """A walk of this key version that began before starts were recorded: its start is unknown, never the time it
+    is next read."""
+    store = _Store()
+    key = marker_id(ORG)
+    store.docs["linkStates"][key] = {"_key": key, "id": key, "orgId": ORG, "kind": "cursor",
+                                     "linkKeysVersion": V, "backfillAfter": "000100"}
+
+    with for_org(ORG, job="link_backfill"):
+        await _reconciler(store).backfill_org(ORG, pages=1)
+
+    assert store.docs["linkStates"][key][BACKFILL_STARTED_AT] == 0

@@ -223,8 +223,9 @@ class LinkReconciler:
         after = marker.get("backfillAfter") if current else None
         # A walk that starts again (no marker, or one for another key version) owns the marker's done mark and start time:
         # the upserts below merge, so an older version's mark would end the new walk after its first page.
-        fresh = {} if current and marker.get(BACKFILL_STARTED_AT) is not None else {
-            BACKFILL_STARTED_AT: self.clock_ms(), "linkKeysBackfilledAt": None}
+        # A current walk with no recorded start began before starts were recorded: its start is unknown, so 0.
+        fresh = (({} if marker.get(BACKFILL_STARTED_AT) is not None else {BACKFILL_STARTED_AT: 0}) if current
+                 else {BACKFILL_STARTED_AT: self.clock_ms(), "linkKeysBackfilledAt": None})
         for read in range(1, pages + 1):
             if read > 1 and deadline is not None and self.monotonic() >= deadline:
                 return BackfillStep(done=False, pages=read - 1)
