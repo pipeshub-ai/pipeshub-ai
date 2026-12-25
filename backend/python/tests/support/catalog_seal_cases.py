@@ -354,6 +354,26 @@ async def a_save_whose_successor_is_still_unsealed_raises_never_returns(config: 
     await GenerationalCatalogStore(config).save_scope(org, SCOPE, defs("a", "b", "c"))
     await assert_sealed(config, org)
 
+async def a_save_whose_successor_is_already_marked_returns(config: Any, org: str) -> None:  # noqa: ANN401
+    """Save A published; save B published another generation and marked it before A's mark. A returns without marking
+    and without a conflict: the scope is sealed with B's mark and reads B's definitions."""
+    await v1_build(config).save_scope(org, SCOPE, frozen_defs("a"))
+    a = Hooked(config)
+    ran: list[str] = []
+
+    async def b_publishes_and_marks(key: str) -> None:
+        if key != seal_key(org):
+            return
+        a.before.pop("create_config_if_absent")
+        await GenerationalCatalogStore(config).save_scope(org, SCOPE, defs("a", "b", "c"))
+        ran.append(await assert_sealed(config, org))
+
+    a.before["create_config_if_absent"] = b_publishes_and_marks
+    await GenerationalCatalogStore(a).save_scope(org, SCOPE, defs("a", "b"))
+    assert ran and await assert_sealed(config, org) == ran[0]
+    assert {d.key for d in await GenerationalCatalogStore(config).load(org)} == {f"{SCOPE}/{f}" for f in "abc"}
+
+
 async def a_crash_between_the_swap_and_the_seal_leaves_the_scope_readable(config: Any, org: str) -> None:  # noqa: ANN401
     await v1_build(config).save_scope(org, SCOPE, frozen_defs("a"))
     hooked = Hooked(config)
@@ -580,6 +600,7 @@ CASES: dict[str, Callable[..., Awaitable[None]]] = {
         a_save_whose_mark_keeps_losing_raises_never_returns_unsealed,
     "a_save_whose_successor_is_still_unsealed_raises_never_returns":
         a_save_whose_successor_is_still_unsealed_raises_never_returns,
+    "a_save_whose_successor_is_already_marked_returns": a_save_whose_successor_is_already_marked_returns,
     "a_crash_between_the_swap_and_the_seal_leaves_the_scope_readable":
         a_crash_between_the_swap_and_the_seal_leaves_the_scope_readable,
     "a_v1_scope_with_no_pointer_loads_and_its_first_save_seals_it":

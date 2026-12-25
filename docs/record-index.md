@@ -125,9 +125,12 @@ read from v1, and its first save compares epochs with the v1 pages. After its sw
 (each only if unchanged since, `delete_config_if_unchanged`), writes the seal with a token of its own, reads it back and
 marks the pointer `v1_sealed` with the token it read (see [Rollback](#rollback)). A mark
 that a `collect` fence beat is tried again on the fenced pointer while the generation is still current. A save that
-cannot mark raises `CatalogWriteConflict`, and so does one whose generation a later save replaced before that save
-marked it (the later writer may have died; this save's snapshots do not cover its generation). A save that returned left
-its scope sealed, so registration that succeeded is evidence the scope is sealed. A pointer
+cannot mark raises `CatalogWriteConflict`, and so does one whose generation a later save replaced and has not marked
+yet (the later writer may have died; this save's snapshots do not cover its generation). When the pointer it finds is
+already marked, by this generation's other sealer or by a later save that marked its own generation, the save returns
+without marking: a replacement is reported as a conflict only while it is unmarked, so a caller cannot use the
+exception to learn of every replacement. Either way a save that returned left its scope sealed, so registration that
+succeeded is evidence the scope is sealed. A pointer
 an older build left with a `closing` list is still read, and the next swap drops it. Parsed generations
 are cached by id up to `CATALOG_CACHE_BYTES`. Readers and writers move to it together, with the claim writers.
 
