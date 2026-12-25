@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto';
 import { setTimeout as delay } from 'timers/promises';
 import { AIServiceCommand } from '../../../libs/commands/ai_service/ai.service.command';
+import type { KnowledgeLimitClaim } from '../../../libs/context/request-context';
 import { HttpMethod } from '../../../libs/enums/http-methods.enum';
 import { TokenScopes } from '../../../libs/enums/token-scopes.enum';
 import { ServiceUnavailableError } from '../../../libs/errors/http.errors';
@@ -119,22 +120,30 @@ type TokenConfig = Pick<AppConfig, 'jwtSecret' | 'scopedJwtSecret'>;
 
 const serviceToken = (
   config: TokenConfig,
-  claims: { orgId: string; userId?: string; scopes: string[] },
+  claims: {
+    orgId: string;
+    userId?: string;
+    knowledgeLimit?: KnowledgeLimitClaim | null;
+    scopes: string[];
+  },
 ): string =>
   `Bearer ${new AuthTokenService(
     config.jwtSecret,
     config.scopedJwtSecret,
   ).generateScopedToken(claims, '5m')}`;
 
-/** What the connectors service takes a project's grant with: only after `markAccess`. Without a caller, the owner's grant only. */
+/**
+ * What the connectors service takes a project's grant with: only after `markAccess`. Without a caller, the owner's grant
+ * only. The caller's limit is null for none: a token for a caller that doesn't say is refused.
+ */
 export const grantToken = (
   config: TokenConfig,
   orgId: string,
-  userId?: string,
+  caller?: { userId: string; knowledgeLimit: KnowledgeLimitClaim | null },
 ): string =>
   serviceToken(config, {
     orgId,
-    ...(userId && { userId }),
+    ...caller,
     scopes: [TokenScopes.PROJECT_FILES_GRANT],
   });
 

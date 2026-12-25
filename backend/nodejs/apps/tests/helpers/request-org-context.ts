@@ -1,4 +1,5 @@
 import { makeOrgContext, runWithOrgContext } from '../../src/libs/context/orgContext'
+import { runWithRequestContext, setContextIdentity } from '../../src/libs/context/request-context'
 
 interface SignedIn {
   orgId?: unknown
@@ -70,7 +71,10 @@ export function withRequestOrg<T extends object>(controller: T): T {
 export function itAsOrg(orgId: string, userId?: string): (title: string, fn: (this: Mocha.Context) => unknown) => Mocha.Test {
   return (title, fn) =>
     globalThis.it(title, function (this: Mocha.Context) {
-      return asRequestUser({ orgId, userId }, () => fn.call(this))
+      return runWithRequestContext({ rootId: 'test' }, () => {
+        setContextIdentity({ orgId, userId })
+        return asRequestUser({ orgId, userId }, () => fn.call(this))
+      })
     })
 }
 

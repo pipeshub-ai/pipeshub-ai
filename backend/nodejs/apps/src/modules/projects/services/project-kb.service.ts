@@ -8,6 +8,7 @@ import {
 import { BaseError, withCause } from '../../../libs/errors/base.error';
 import { markClientSafe } from '../../../libs/errors/reader-friendly';
 import { currentOrgContext } from '../../../libs/context/orgContext';
+import { getRequestContext } from '../../../libs/context/request-context';
 import { HttpMethod } from '../../../libs/enums/http-methods.enum';
 import {
   executeConnectorCommand,
@@ -136,16 +137,25 @@ function hiddenKbCreateBody(
   return body;
 }
 
-/** A grant is sent as the project's own: with a service token for the signed-in user, who must own the collection. */
+/**
+ * A grant is sent as the project's own: with a service token for the signed-in user, who must own the collection. It
+ * carries the limit of the token they came with, so it reaches no collection that token doesn't.
+ */
 function grantHeaders(
   appConfig: AppConfig,
   headers: Record<string, string>,
 ): Record<string, string> {
   const { orgId, userId, kind } = currentOrgContext();
-  if (kind !== 'user' || !orgId || !userId) {
+  const request = getRequestContext();
+  // Without the request's own context its limit is not known.
+  if (kind !== 'user' || !orgId || !userId || request?.userId !== userId) {
     throw new InternalServerError('Project files are shared by a user only');
   }
-  return { ...headers, authorization: grantToken(appConfig, orgId, userId) };
+  const knowledgeLimit = request.knowledgeLimit ?? null;
+  return {
+    ...headers,
+    authorization: grantToken(appConfig, orgId, { userId, knowledgeLimit }),
+  };
 }
 
 /**

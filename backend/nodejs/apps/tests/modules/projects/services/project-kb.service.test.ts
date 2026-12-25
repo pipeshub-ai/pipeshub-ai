@@ -21,6 +21,7 @@ import {
   NotFoundError,
   ServiceUnavailableError,
 } from '../../../../src/libs/errors/http.errors';
+import { runWithRequestContext, setContextKnowledgeLimit } from '../../../../src/libs/context/request-context';
 import { itAsOrg } from '../../../helpers/request-org-context';
 
 /** Awaits `promise`, asserts it rejects with an instance of `ErrorType`
@@ -961,6 +962,34 @@ describe('ProjectKnowledgeBaseService', () => {
       exec.withArgs(permissionsUrl(KB), HttpMethod.GET, HEADERS).resolves(respond(403, { detail: 'outside the connection' }));
       await expectRejection(sync(), ForbiddenError);
       expect(writes()).to.deep.equal([]);
+    });
+
+    describe('the limit of the token a project is shared with', () => {
+      const limit = { apps: [KB], recordGroups: [], records: [] };
+      const sent = () =>
+        exec.getCalls().filter((c) => c.args[1] === HttpMethod.POST).map((c) => claimsOf(c.args[2]));
+      beforeEach(() => {
+        stored = project({ visibility: 'org', members: [userMember('viewer').member] });
+      });
+
+      ([
+        ['goes with every grant', limit, limit],
+        ['that names nothing reaches nothing', {}, { apps: [], recordGroups: [], records: [] }],
+        ['that cannot be read reaches nothing', 'all', { apps: [], recordGroups: [], records: [] }],
+        ['is said to be none when there is none', null, null],
+      ] as const).forEach(([title, given, expected]) => {
+        it(title, async () => {
+          setContextKnowledgeLimit(given);
+          await sync();
+          expect(sent()).to.have.length(2);
+          for (const claims of sent()) expect(claims.knowledgeLimit).to.deep.equal(expected);
+        });
+      });
+
+      it('has to be known: nothing is sent without the context of the request', async () => {
+        await runWithRequestContext({ rootId: 'other' }, () => expectRejection(sync(), ServiceUnavailableError));
+        expect(sent()).to.deep.equal([]);
+      });
     });
 
     it('says that the project is saved when a token may not change the access, and a repeat finishes it', async () => {

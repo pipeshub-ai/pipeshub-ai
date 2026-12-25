@@ -177,12 +177,12 @@ const idList = (value: unknown): string[] =>
 
 /**
  * Attach the verified token's knowledge limit to the in-flight context (no-op without a context or a limit). Called by
- * the auth layer with `setContextIdentity`, from the same verified token. A limit that names nothing is kept as such:
- * it lets the token reach nothing, never everything.
+ * the auth layer with `setContextIdentity`, from the same verified token. A limit that names nothing, or can't be read, is
+ * kept as such: it lets the token reach nothing, never everything.
  */
 export function setContextKnowledgeLimit(limit: unknown): void {
   const ctx = storage.getStore();
-  if (!ctx || typeof limit !== 'object' || limit === null) return;
+  if (!ctx || limit === undefined || limit === null) return;
   const claim = limit as Record<string, unknown>;
   ctx.knowledgeLimit = {
     apps: idList(claim.apps),
