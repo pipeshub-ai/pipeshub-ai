@@ -204,10 +204,7 @@ from app.schema.node_schema_registry import (
 from app.schema.node_validator import NodeSchemaValidator, SchemaValidationError
 from app.services.featureflag.platform_settings import is_kh_scope_listing_enabled
 from app.services.graph_db import attr_rev, edge_effects
-from app.services.graph_db.attr_rev import (
-    RECORD_FIELDS_A_REPLACE_KEEPS,
-    STORE_SET_FIELDS,
-)
+from app.services.graph_db.attr_rev import STORE_SET_FIELDS
 from app.services.graph_db.common.active_user import cypher_active_user
 from app.services.graph_db.common.app_visibility import (
     cypher_app_not_deleting,
@@ -996,7 +993,8 @@ def _cypher_replace_keeping(v: str, label: str) -> str:
     counts on from it) and its claims, which only the claim writers write (``attr_rev.RECORD_FIELDS_A_REPLACE_KEEPS``)."""
     if label != Neo4jLabel.RECORDS.value:
         return f"SET {v} = $node"
-    kept = ", ".join(f"{f}: {v}.{f}" for f in RECORD_FIELDS_A_REPLACE_KEEPS)
+    kept = ", ".join(f"{f}: {v}.{f}" for f in attr_rev.RECORD_FIELDS_A_REPLACE_KEEPS)
+    # vocabulary: closed (the property names of attr_rev.RECORD_FIELDS_A_REPLACE_KEEPS, a module constant tuple)
     return f"WITH {v}, {{{kept}}} AS replaceKeeps\n            SET {v} = $node\n            SET {v} += replaceKeeps\n            WITH {v}"
 
 
@@ -4018,7 +4016,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             REMOVE n.{_MATCH_LOCK}
             WITH n
             WHERE {" AND ".join(conditions)}
-            {_cypher_replace_keeping("n", label)}
+            {_cypher_replace_keeping("n", label)  # vocabulary: closed (SET text from constants: the fixed property names of attr_rev.RECORD_FIELDS_A_REPLACE_KEEPS for a Record, "n" for the variable)
+            }
             {_cypher_kh_node_state("n") if label in _KH_STATE_LABELS else ""}
             {_cypher_type_row_bump("n", collection)}
             RETURN n.id AS id
@@ -7014,6 +7013,14 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
     def _quoted(name: str) -> str:
         return "`" + name.replace("`", "``") + "`"
 
+    @staticmethod
+    def _label_of_known_collection(collection: str) -> str:
+        """The label of a collection the store knows. The label goes into statement text (a label cannot be a parameter), so a
+        name outside ``COLLECTION_TO_LABEL`` is refused rather than turned into a label of its own."""
+        if collection not in COLLECTION_TO_LABEL:
+            raise ValueError(f"unknown collection: {collection!r}")
+        return COLLECTION_TO_LABEL[collection]
+
     def _edge_pattern(self, spec: EdgeSpec) -> str:
         """``(n)-[r:TYPE]->(m:Label)`` for one spec, seen from ``n``."""
         rel = f":{self._quoted(edge_collection_to_relationship(spec.collection))}" if spec.collection else ""
@@ -7176,10 +7183,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         in flight and holds off the next until the read ends."""
         if not keys:
             return []
+        label = self._label_of_known_collection(collection)
         rows = await self.client.execute_query(
             f"""
             UNWIND $keys AS k
-            MATCH (n:{self._quoted(collection_to_label(collection))} {{id: k}})
+            MATCH (n:{self._quoted(label)  # vocabulary: closed (a label of COLLECTION_TO_LABEL: _label_of_known_collection refuses any other collection)
+            } {{id: k}})
             SET n.{_MATCH_LOCK} = true
             REMOVE n.{_MATCH_LOCK}
             RETURN n {{.*}} AS n
@@ -7198,7 +7207,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         """See :meth:`IGraphDBProvider.compare_and_set_nodes`."""
         if not rows:
             return []
-        label = collection_to_label(collection)
+        label = self._label_of_known_collection(collection)
         rows_in = []
         for key, updates, expected in rows:
             if any(name in updates for name in STORE_SET_FIELDS):
@@ -7209,7 +7218,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         written = await self.client.execute_query(
             f"""
             UNWIND $rows AS row
-            MATCH (n:{self._quoted(label)} {{id: row.k}})
+            MATCH (n:{self._quoted(label)  # vocabulary: closed (a label of COLLECTION_TO_LABEL: _label_of_known_collection refuses any other collection)
+            } {{id: row.k}})
             SET n.{_MATCH_LOCK} = true
             REMOVE n.{_MATCH_LOCK}
             WITH n, row WHERE (row.e IS NULL AND n[$field] IS NULL) OR n[$field] = row.e
