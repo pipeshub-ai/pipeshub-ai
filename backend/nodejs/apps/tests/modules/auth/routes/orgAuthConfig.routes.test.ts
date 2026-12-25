@@ -346,12 +346,13 @@ describe('POST /updateAuthMethod policy validation', () => {
     });
   }
 
-  it('saves nothing when a setting it needs cannot be read, and passes that failure on', async () => {
+  it('saves nothing when a setting it needs cannot be read, and answers a retryable 503', async () => {
     const outage = new Error('settings unavailable');
     getConfig.rejects(outage);
     const { error } = await postPolicy([step(1, 'google')]);
 
-    expect(error).to.equal(outage);
+    expect((error as { statusCode?: number }).statusCode).to.equal(503);
+    expect((error as { cause?: unknown }).cause).to.equal(outage);
     expect(savedDoc.save.callCount).to.equal(0);
   });
 });
@@ -381,7 +382,7 @@ describe('GET /signInRemoval', () => {
     const res = { status: sinon.stub().returnsThis(), json: sinon.stub().returnsThis() };
     const next = sinon.stub();
 
-    await handler()({ user: { orgId: 'o1' } } as unknown as Request, res as unknown as Response, next);
+    await handler()!({ user: { orgId: 'o1' } } as unknown as Request, res as unknown as Response, next);
 
     expect(find.calledOnceWithExactly('o1')).to.be.true;
     expect(res.status.calledWith(200)).to.be.true;
@@ -393,7 +394,7 @@ describe('GET /signInRemoval', () => {
     sinon.stub(signInRemoval, 'findSignInRemovalNotice').rejects(new Error('db down'));
     const next = sinon.stub();
 
-    await handler()({ user: { orgId: 'o1' } } as unknown as Request, {} as Response, next);
+    await handler()!({ user: { orgId: 'o1' } } as unknown as Request, {} as Response, next);
 
     expect(next.calledOnce).to.be.true;
   });

@@ -597,7 +597,10 @@ const READER_REASON_CODES: ReadonlyMap<string, number> = new Map([
 ]);
 
 function isReaderRefusal(error: unknown): boolean {
-  return isProcessedError(error) && READER_REASON_CODES.get(error.reasonCode ?? '') === error.statusCode;
+  // Without a code, "no status listed" would equal "no status" and let any text through.
+  if (!isProcessedError(error) || !error.reasonCode) return false;
+  const status = READER_REASON_CODES.get(error.reasonCode);
+  return status !== undefined && status === error.statusCode;
 }
 
 export function getUserFacingErrorMessage(error: unknown, fallback: string): string {

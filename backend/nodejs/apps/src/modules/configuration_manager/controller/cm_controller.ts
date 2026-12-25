@@ -9,7 +9,10 @@ import {
   replaceConfig,
   updateConfig,
 } from '../../../libs/secrets/updateConfig';
-import { signInChangeStored } from '../../auth/utils/signInChanges';
+import {
+  oneSignInChangeAtATime,
+  signInChangeStored,
+} from '../../auth/utils/signInChanges';
 import { configCipher } from '../../../libs/secrets/configCipher';
 import { currentReplaceGrant } from '../../../libs/secrets/replaceUnreadable';
 import {
@@ -80,7 +83,7 @@ import {
   secretKeyConfigured,
   secretKeyRing,
 } from '../../../libs/encryptor/secret-key-ring';
-import { RENAMED_SIGN_IN_METHODS } from '../../../edition';
+import { readMicrosoftSettings } from '../utils/microsoftSettings';
 import { loadConfigurationManagerConfig } from '../config/config';
 import {
   readMembership,
@@ -823,28 +826,32 @@ export const createSmtpConfig =
         throw new BadRequestError(SMTP_SETTINGS_PROBLEM_MESSAGES[problem]);
       }
 
-      if (replacing) {
-        // updateConfig checks the grant and the fields, swaps against the unreadable bytes once and audits it; a
-        // value someone saved meanwhile is theirs, a 409.
-        await updateConfig<Record<string, unknown>>(
-          keyValueStoreService,
-          cipher,
-          configPaths.smtp,
-          (current) => {
-            if (current !== null) throw new ConfigConflict(configPaths.smtp);
-            return smtpConfig;
-          },
-          { maxAttempts: 1 },
-        );
-      } else {
-        await compareAndSetConfig(
-          keyValueStoreService,
-          cipher,
-          configPaths.smtp,
-          existingRaw,
-          smtpConfig,
-        );
-      }
+      // Stored in turn with the changes that read these settings. The trial against the mail server stays outside:
+      // it can take long, and the write is refused anyway if the settings changed meanwhile.
+      await oneSignInChangeAtATime(async () => {
+        if (replacing) {
+          // updateConfig checks the grant and the fields, swaps against the unreadable bytes once and audits it; a
+          // value someone saved meanwhile is theirs, a 409.
+          await updateConfig<Record<string, unknown>>(
+            keyValueStoreService,
+            cipher,
+            configPaths.smtp,
+            (current) => {
+              if (current !== null) throw new ConfigConflict(configPaths.smtp);
+              return smtpConfig;
+            },
+            { maxAttempts: 1 },
+          );
+        } else {
+          await compareAndSetConfig(
+            keyValueStoreService,
+            cipher,
+            configPaths.smtp,
+            existingRaw,
+            smtpConfig,
+          );
+        }
+      });
       // What is stored after this write is what is compared, so no second read is needed.
       const changed = !isDeepStrictEqual(
         existing,
@@ -1874,13 +1881,7 @@ async function readMicrosoftAuthConfig(
       ).decrypt(encrypted),
     ) as Record<string, unknown>;
   };
-  const microsoft = await read(configPaths.auth.microsoft);
-  if (!microsoft?.clientId && RENAMED_SIGN_IN_METHODS.azureAd === 'microsoft') {
-    const azureAd = await read(configPaths.auth.azureAD);
-    if (azureAd?.clientId)
-      return { path: configPaths.auth.azureAD, config: azureAd };
-  }
-  return { path: configPaths.auth.microsoft, config: microsoft };
+  return readMicrosoftSettings(read);
 }
 
 export const getMicrosoftAuthConfig =

@@ -244,6 +244,17 @@ describe('a refusal that would leave no way to sign in', () => {
     }
   });
 
+  it.each([
+    ['neither a reason code nor a status', undefined, undefined],
+    ['a reason code this list does not have, and no status', 'another_reason', undefined],
+    ['a listed reason code without its status', 'sign_in_needs_mail', undefined],
+    ['a listed reason code on another status', 'sign_in_needs_mail', 500],
+    ['a name every object has, as the reason code', 'constructor', undefined],
+  ])('does not trust an error with %s', (_what, reasonCode, statusCode) => {
+    const error = { type: ErrorType.UNKNOWN_ERROR, message: 'Traceback (most recent call last): KeyError', reasonCode, statusCode };
+    expect(getUserFacingErrorMessage(error, 'fallback')).toBe('fallback');
+  });
+
   it('leaves the filter as it is for everything else', () => {
     for (const error of [
       refusal(400, sentence('Redis Fans')),

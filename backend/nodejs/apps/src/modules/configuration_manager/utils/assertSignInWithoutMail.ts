@@ -7,16 +7,17 @@ import { configCipher } from '../../../libs/secrets/configCipher';
 import { decodeStored } from '../../../libs/secrets/updateConfig';
 import {
   everyStepPassable,
+  judgingFailsClosed,
   readingFailsClosed,
 } from '../../auth/utils/signInMethodsThatWork';
 import { signInNeedsMail } from '../../auth/utils/signInChanges';
 import { withoutRemovedSignInMethods } from '../../auth/utils/removedSignInMethods';
 import { AuthMethodType } from '../../auth/types/auth-method';
 import { configPaths } from '../paths/paths';
+import { readMicrosoftSettings } from './microsoftSettings';
 
 const PROVIDER_PATHS = {
   google: configPaths.auth.google,
-  microsoft: configPaths.auth.microsoft,
   samlSso: configPaths.auth.sso,
 };
 
@@ -33,7 +34,8 @@ export const whenTurningMailOff =
  */
 export const assertSignInWithoutMail =
   (keyValueStoreService: KeyValueStoreService) =>
-  async (_req: AuthenticatedUserRequest): Promise<void> => {
+  (_req: AuthenticatedUserRequest): Promise<void> =>
+  judgingFailsClosed(async () => {
     const policy = await getOrgAuthConfigRepository().get(
       String(currentOrgContext().orgId),
     );
@@ -62,7 +64,10 @@ export const assertSignInWithoutMail =
     ): Promise<boolean> =>
       everyStepPassable(steps, {
         mail,
-        provider: async (method) => (await read(PROVIDER_PATHS[method])) ?? {},
+        provider: async (method) =>
+          (method === 'microsoft'
+            ? (await readMicrosoftSettings(read)).config
+            : await read(PROVIDER_PATHS[method])) ?? {},
       });
     if (
       (await withMail(() => read(configPaths.smtp))) &&
@@ -70,4 +75,4 @@ export const assertSignInWithoutMail =
     ) {
       throw signInNeedsMail();
     }
-  };
+  });

@@ -1,4 +1,5 @@
-import { BaseError } from '../../../libs/errors/base.error';
+import { BaseError, withCause } from '../../../libs/errors/base.error';
+import { ServiceUnavailableError } from '../../../libs/errors/http.errors';
 import { ConfigStoreUnavailable } from '../../../libs/errors/encryption.errors';
 import {
   isClientSafeError,
@@ -69,6 +70,29 @@ export const readingFailsClosed = (
       }
     },
   }) as unknown as KeyValueStoreService;
+
+/**
+ * Runs a check that decides whether a change may be made. A failure underneath it (the database, a repository) is the
+ * retryable 503 with nothing changed, never a 500; a refusal the check makes itself is left as it is.
+ */
+export async function judgingFailsClosed<T>(
+  check: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await check();
+  } catch (error) {
+    if (error instanceof BaseError && error.statusCode !== 500) throw error;
+    throw withCause(
+      markClientSafe(
+        new ServiceUnavailableError(
+          "The sign-in settings can't be read just now, so nothing was changed. Please try again in a moment.",
+          { reasonCode: CHECK_FAILED },
+        ),
+      ),
+      error,
+    );
+  }
+}
 
 /**
  * Whether one of `methods` works. One known to work settles it, whatever the order. A setting that can't be read

@@ -19,6 +19,7 @@ import { getSignInGate } from '../../../libs/edition/sign-in-gate';
 import { currentOrgContext } from '../../../libs/context/orgContext';
 import { getOrgAuthConfigRepository } from '../../../libs/repositories/org-auth-config';
 import { withHeldMethodsKept } from '../utils/removedSignInMethods';
+import { judgingFailsClosed } from '../utils/signInMethodsThatWork';
 import { oneSignInChangeAtATime } from '../utils/signInChanges';
 import {
   BadRequestError,
@@ -200,9 +201,11 @@ export function createOrgAuthConfigRouter(container: Container) {
         }
         await oneSignInChangeAtATime(async () => {
           // What the admin sent, without the held-back methods: nobody can sign in with those now.
-          await userAccountController.assertEveryStepUsable(
-            steps,
-            String(currentOrgContext().orgId),
+          await judgingFailsClosed(() =>
+            userAccountController.assertEveryStepUsable(
+              steps,
+              String(currentOrgContext().orgId),
+            ),
           );
           await userAccountController.updateAuthMethod(req, res, next);
         });

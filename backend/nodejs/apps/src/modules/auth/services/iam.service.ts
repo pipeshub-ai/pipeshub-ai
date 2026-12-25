@@ -13,6 +13,8 @@ import {
 } from '../../../libs/errors/reader-friendly';
 import { AppConfig } from '../../tokens_manager/config/config';
 
+const ADMIN_CHECK_TIMEOUT_MS = 10_000;
+
 @injectable()
 export class IamService {
   constructor(@inject('AppConfig') private authConfig: AppConfig) {}
@@ -240,6 +242,8 @@ export class IamService {
           Authorization: `Bearer ${authServiceToken}`,
           'Content-Type': 'application/json',
         },
+        // Asked while a sign-in change holds its turn, so it must end.
+        timeout: ADMIN_CHECK_TIMEOUT_MS,
       };
       const response = await axios(config);
       if (response.status !== 200) {

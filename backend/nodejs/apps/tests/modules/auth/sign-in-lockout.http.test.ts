@@ -35,6 +35,7 @@ import {
 } from '../../../src/libs/repositories/org-auth-config';
 import type { Logger } from '../../../src/libs/services/logger.service';
 import { oneSignInChangeAtATime } from '../../../src/modules/auth/utils/signInChanges';
+import { BaseError } from '../../../src/libs/errors/base.error';
 import { useCommunitySignInLists } from '../../helpers/sign-in-lists';
 
 const JWT_SECRET = 'lockout-jwt-secret-0123456789abcdef';
@@ -563,6 +564,81 @@ describe('No change leaves a workspace without a way to sign in because mail doe
       expect(await Promise.all([first, gaveUp, late])).to.deep.equal(['ok', 'busy', 'ok']);
       expect(seen).to.deep.equal({ most: 1, ran: [0, 2] });
     });
+  });
+
+  describe('a setting that is never answered', () => {
+    it('ends the save with a 503, stores nothing and lets the next change through', async () => {
+      mailIs('present');
+      const get = store.get.bind(store);
+      store.get = (k: string) => (k === configPaths.auth.google
+        ? (new Promise<string>(() => undefined) as unknown as string)
+        : get(k));
+      const started = Date.now();
+      const r = await savePolicy([['google']]);
+      expect(r.status, r.text).to.equal(503);
+      expect(JSON.parse(r.text).error.reasonCode).to.equal('sign_in_check_failed');
+      expect(Date.now() - started).to.be.within(9000, 15000);
+      expect(policyWrites).to.equal(0);
+      expect((await savePolicy([['password']])).status).to.equal(200);
+    });
+  });
+
+  describe('a sign-in policy that cannot be read', () => {
+    const failures: Array<[string, () => Error]> = [
+      ['the database drops the connection', () => new Error('Connection terminated at db.internal:5432')],
+      ['the repository raises an infrastructure error', () => new (class extends BaseError {})('MONGO_ERROR', 'no primary at db.internal:27017', 500)],
+    ];
+    for (const [why, failure] of failures) {
+      for (const removal of REMOVALS) {
+        it(`${removal.name} is a retryable 503 with nothing changed when ${why}`, async () => {
+          mailIs('present');
+          setOrgAuthConfigRepository({
+            get: async () => { throw failure(); },
+          } as unknown as OrgAuthConfigRepository);
+          const r = await removal.run();
+          expect(r.status, r.text).to.equal(503);
+          expect(r.text).to.not.contain('db.internal');
+          expect(JSON.parse(r.text).error.reasonCode).to.equal('sign_in_check_failed');
+          expect(writes).to.deep.equal([]);
+        });
+      }
+    }
+  });
+
+  it('saving the mail settings waits for a change that is being saved, then stores them', async () => {
+    policy = [['password']];
+    let finish!: () => void;
+    const running = oneSignInChangeAtATime(() => new Promise<void>((r) => { finish = r; }));
+    const saving = saveMail();
+    try {
+      await new Promise((r) => setTimeout(r, 1500));
+      expect(writes).to.deep.equal([]);
+    } finally {
+      finish();
+      await running;
+    }
+    const r = await saving;
+    expect(r.status, r.text).to.equal(200);
+    expect(writes).to.deep.equal([configPaths.smtp]);
+  });
+
+  describe('Microsoft settings still stored where the Azure AD method kept them', () => {
+    beforeEach(() => { policy = [['otp', 'microsoft']]; mailIs('present'); });
+
+    for (const removal of REMOVALS) {
+      it(`${removal.name} is accepted, because Microsoft sign-in runs on them`, async () => {
+        store.set(configPaths.auth.azureAD, seal({ clientId: 'cid', tenantId: 't' }));
+        const r = await removal.run();
+        expect(r.status, r.text).to.equal(200);
+      });
+
+      it(`${removal.name} is refused when they name no client`, async () => {
+        store.set(configPaths.auth.azureAD, seal({ tenantId: 't' }));
+        const r = await removal.run();
+        expect(r.status, r.text).to.equal(400);
+        expect(writes).to.deep.equal([]);
+      });
+    }
   });
 
   it('a settings store that raises its own error is a retryable 503 that keeps its address to itself', async () => {
