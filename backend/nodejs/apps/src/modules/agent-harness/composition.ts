@@ -41,6 +41,7 @@ import { AuditChainStore } from './ports/audit';
 import {
   MemoryEraser,
   MemoryStore,
+  PersonalAgentMemoryOptIns,
   PersonalMemoryChoice,
 } from './ports/memory-store';
 import type { RunFeedbackService } from './application/run-feedback';
@@ -726,6 +727,8 @@ export interface AgentHarnessDependencies {
     store?: MemoryStore & MemoryEraser;
     /** Each person's own memory switch; absent: nobody can turn their memory off. */
     choices?: PersonalMemoryChoice;
+    /** The agents each person let read their memory; absent: no serve gate is bound. */
+    optIns?: PersonalAgentMemoryOptIns;
   };
   erasure?: {
     /** Also read before every erasure step: a live conversation is never erased (E7B). */

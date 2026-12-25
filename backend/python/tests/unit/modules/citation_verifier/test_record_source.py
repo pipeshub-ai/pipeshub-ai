@@ -190,6 +190,22 @@ async def test_a_block_group_is_citable_by_its_hash() -> None:
     assert result.status == "verified"
 
 
+async def test_cit5_each_block_carries_its_position_and_a_backfill_finds_it_end_to_end() -> None:
+    from app.modules.citation_verifier.backfill import locate_blocks
+
+    reader = FakeReader({"vr-1": stored(
+        {"id": "b0", "index": 0, "type": "text", "data": "First.", "content_hash": None},
+        {"id": "b1", "index": 1, "type": "text", "data": TEXT, "content_hash": f"{SHA}:{'0' * 32}"},
+        {"id": "b2", "index": True, "type": "text", "data": "A flag is not a position."},
+    )})
+    source = GraphRecordSource(FakeGraph({"rec-1": node()}), reader, "org-a")
+    await source.state("rec-1")
+    assert [b.index for b in await source.blocks("rec-1")] == [0, 1, None]
+    legacy = {"citationId": "c1", "recordId": "rec-1", "blockNum": [2], "blockType": "text", "blockText": TEXT}
+    fresh = GraphRecordSource(FakeGraph({"rec-1": node()}), reader, "org-a")
+    assert await locate_blocks([legacy], fresh) == [{"citationId": "c1", "blockId": "b1", "blockHash": block_hash(SHA)}]
+
+
 class TestTheBlocksAreOfTheRevisionTheStateNamed:
     """Storage and the graph are written apart: an index run stores its blocks under the same virtual record id
     before the graph says COMPLETED at its revision. A check that read the old state must not label the new blocks'

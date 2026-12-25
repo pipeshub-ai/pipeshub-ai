@@ -12,6 +12,7 @@ import { describeConversationContract } from './contract/conversation.contract';
 import { describeCitationVerificationContract } from './contract/citation-verification.contract';
 import { PgCitationVerificationStore } from '../../src/libs/repositories/citation-verification/pg';
 import { describeConversationChangeContract } from './contract/conversation-changes.contract';
+import { describeMemoryServeGateContract } from './contract/memory-serve-gate.contract';
 import { describeChatRecordsContract } from './contract/chat-records.contract';
 import { describePartRegistryContract } from '../modules/agent-harness/support/part-registry-contract';
 import { describeMemoryPartsContract, type MemoryPartsFixture } from './contract/memory-parts.contract';
@@ -56,7 +57,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
 
     describe('citation verification contract (CIT-03)', () => {
       describeCitationVerificationContract({
-        store: scoped(new PgCitationVerificationStore(), ledger, { getVerifications: 0, recordVerification: 0 }),
+        store: scoped(new PgCitationVerificationStore(), ledger, { getVerifications: 0, recordVerification: 0, listVerifications: 0, deleteVerifications: 0 }),
         newOrg: newId,
         countRows: (orgId) =>
           stack.admin(async (c) => {
@@ -125,6 +126,7 @@ const shareAsEdition = (orgId: string, sessionId: string, share: { userId: strin
         stripsNul: true,
         aclVersions: false,
         newId,
+        verifications: scoped(new PgCitationVerificationStore(), ledger, { getVerifications: 0, recordVerification: 0, listVerifications: 0, deleteVerifications: 0 }),
         storeRawAppliedFilters: (sessionId, appliedFilters) =>
           stack.admin(async (c) => {
             const { rowCount } = await c.query(
@@ -150,6 +152,13 @@ const shareAsEdition = (orgId: string, sessionId: string, share: { userId: strin
             );
             return { rev: Number(rows[0]?.rev), changeRev: Number(rows[0]?.change_rev), updatedAt: rows[0]?.updated_at.getTime() };
           }),
+      });
+    });
+
+    describe('memory serve gate', () => {
+      describeMemoryServeGateContract({
+        repo: scoped(new PgConversationRepository(), ledger, CONVERSATION_ORG_ARGS),
+        newId,
       });
     });
 
@@ -421,6 +430,8 @@ const shareAsEdition = (orgId: string, sessionId: string, share: { userId: strin
           stack.admin(async (c) => Number((await c.query('SELECT count(*)::int AS n FROM conversation.citations WHERE id = ANY($1::text[])', [ids])).rows[0].n)),
         setCreatedAt: (id, at) =>
           stack.admin(async (c) => { await c.query('UPDATE conversation.semantic_searches SET created_at = $2 WHERE id = $1', [id, at]) }),
+        verifications: scoped(new PgCitationVerificationStore(), ledger, { getVerifications: 0, recordVerification: 0, listVerifications: 0, deleteVerifications: 0 }),
+        transactional: true,
       });
     });
   });

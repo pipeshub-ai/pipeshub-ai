@@ -35,6 +35,9 @@ PURGE=false
 EXISTING_CLUSTER=false
 ZONE="${PIPESHUB_ZONE:-}"
 STORAGE_CLASS="${STORAGE_CLASS:-gp3}"
+SECRET_NAME="${SECRET_NAME:-pipeshub-ai-secrets}"
+CONFIGURE_BUCKET=false
+DISCARD_KEY=false
 ACTION=deploy
 
 usage() {
@@ -78,6 +81,11 @@ Options:
   --zone ZONE              Availability zone for --existing-cluster, e.g. us-east-1a
   --storage-class NAME     StorageClass for --existing-cluster (default: gp3). It
                            must use volumeBindingMode WaitForFirstConsumer
+  --configure-bucket       Change the settings of an existing --bucket: block
+                           public access, SSE-KMS and versioning, where they
+                           differ. Without it such a bucket is only read, and
+                           the differences are listed. Not needed for a bucket
+                           this script created: a re-run adds what it lacks
   --no-backups             Skip the AWS Backup plan
   --render-cluster-config  Print the eksctl config and exit. Needs --region,
                            --zones, --kms-key-arn and --k8s-version; makes no AWS calls
@@ -85,6 +93,9 @@ Options:
                            backups, KMS key and the saved secret-key. With
                            --existing-cluster, removes only the release and
                            keeps the cluster and the database volume claims
+  --discard-unsaved-key    With --destroy, go on even when a secret-key that will
+                           be deleted is not shown to be the one saved in Secrets
+                           Manager. That key cannot be recovered
   --purge                  With --destroy, also delete this cluster's database disks,
                            snapshots, backup vault, saved secret-key, and the
                            default bucket pipeshub-<cluster>-<account>-<region>.
@@ -114,6 +125,8 @@ while [[ $# -gt 0 ]]; do
     --existing-cluster) EXISTING_CLUSTER=true; shift ;;
     --zone) ZONE="$2"; shift 2 ;;
     --storage-class) STORAGE_CLASS="$2"; shift 2 ;;
+    --configure-bucket) CONFIGURE_BUCKET=true; shift ;;
+    --discard-unsaved-key) DISCARD_KEY=true; shift ;;
     --no-backups) BACKUPS=false; shift ;;
     --render-cluster-config) ACTION=render; shift ;;
     --destroy) ACTION=destroy; shift ;;
@@ -167,6 +180,12 @@ if [[ "$ACTION" == render ]]; then
   exit 0
 fi
 
+if $DISCARD_KEY && { [[ "$ACTION" != destroy ]] || $PURGE; }; then
+  usage >&2
+  echo "deploy-eks: --discard-unsaved-key is only used with --destroy; --purge already deletes the key" >&2
+  exit 2
+fi
+
 # Reject a deploy before installing tools or calling AWS.
 if [[ "$ACTION" == deploy ]]; then
   [[ -n "$DOMAIN" ]] || { usage >&2; die "--domain is required"; }
@@ -214,8 +233,12 @@ confirm() {
   [[ "$reply" =~ ^[Yy]$ ]] || die "aborted (pass --yes to skip this prompt)"
 }
 
+# Only "not found" means there is no cluster: a throttled or denied call must not let a destroy go on without it.
 cluster_exists() {
-  aws eks describe-cluster --name "$CLUSTER" --query cluster.status --output text >/dev/null 2>&1
+  local err
+  err="$(trap - ERR; aws eks describe-cluster --name "$CLUSTER" --query cluster.status --output text 2>&1 >/dev/null)" && return 0
+  [[ "$err" == *ResourceNotFoundException* ]] && return 1
+  die "cannot tell whether cluster ${CLUSTER} exists: ${err}"
 }
 
 find_hosted_zone() {
@@ -440,6 +463,22 @@ purge_cluster_data() {
   fi
 
   note "KMS key alias/${CLUSTER}-eks was kept. The next deploy reuses it."
+  list_key_copies
+}
+
+# Copies the printed commands made (-replaced-<time>, -<namespace>-<name>). Purge does not delete them: one may be the only key for a backup kept elsewhere.
+list_key_copies() {
+  local prefix="${CLUSTER}/secret-key-" names name
+  if ! names="$(trap - ERR; aws secretsmanager list-secrets --filters "Key=name,Values=${prefix}" \
+      --query 'SecretList[].Name' --output text 2>/dev/null)"; then
+    note "Could not list secrets. Check Secrets Manager for ${prefix}* copies of the key."
+    return 0
+  fi
+  [[ -n "$names" && "$names" != None ]] || return 0
+  note "Kept these copies of the key. To delete them:"
+  for name in $names; do
+    note "  aws secretsmanager delete-secret --region ${REGION} --secret-id ${name}"
+  done
 }
 
 # Versioned buckets keep old copies after a plain recursive delete.
@@ -564,33 +603,513 @@ PY
   done
 }
 
+# Chart fullname is the release name when it contains "pipeshub-ai", otherwise <release>-pipeshub-ai.
+# The service account and the ingress carry it.
+app_name() {
+  if [[ "$RELEASE" == *pipeshub-ai* ]]; then echo "$RELEASE"; else echo "${RELEASE}-pipeshub-ai"; fi
+}
+
+# --- the saved secret-key -----------------------------------------------------
+# <cluster>/secret-key is the only copy of the encryption key outside the cluster.
+# The values are compared in this shell and reach other programs on stdin or in
+# the environment, never as arguments, and they are never printed.
+SAVED_KEY="" LIVE_KEY=""
+
+SAVED_ERROR=""
+read_saved_key() { # SAVED_KEY stays empty when there is no saved copy; returns 1 and sets SAVED_ERROR if unknown
+  local id="${CLUSTER}/secret-key" err
+  SAVED_KEY="" SAVED_ERROR=""
+  if ! err="$(trap - ERR; aws secretsmanager describe-secret --secret-id "$id" 2>&1 >/dev/null)"; then
+    [[ "$err" == *ResourceNotFoundException* ]] && return 0
+    SAVED_ERROR="cannot tell whether ${id} exists in Secrets Manager (needs secretsmanager:DescribeSecret): ${err}"
+    return 1
+  fi
+  if ! SAVED_KEY="$(trap - ERR; aws secretsmanager get-secret-value --secret-id "$id" \
+      --query SecretString --output text 2>"${STATE_DIR}/secret-error")"; then
+    err="$(cat "${STATE_DIR}/secret-error")"
+    if [[ "$err" == *"marked for deletion"* ]]; then
+      SAVED_ERROR="${id} is scheduled for deletion. Restore it, then re-run: aws secretsmanager restore-secret --region ${REGION} --secret-id ${id}"
+    else
+      SAVED_ERROR="cannot read ${id}. The script needs secretsmanager:GetSecretValue on it: ${err}"
+    fi
+    return 1
+  fi
+  if [[ -z "$SAVED_KEY" || "$SAVED_KEY" == None ]]; then
+    SAVED_KEY="" SAVED_ERROR="${id} in Secrets Manager holds no text value"
+    return 1
+  fi
+}
+
+# Reads through a kubeconfig of our own, so that declining at a prompt leaves the user's current context as it was.
+PRIVATE_KUBECONFIG_DIR="" USER_KUBECONFIG="" USER_KUBECONFIG_SET=false
+
+use_private_kubeconfig() {
+  USER_KUBECONFIG_SET=false
+  [[ -z "${KUBECONFIG+set}" ]] || { USER_KUBECONFIG_SET=true; USER_KUBECONFIG="$KUBECONFIG"; }
+  PRIVATE_KUBECONFIG_DIR="$(mktemp -d "${STATE_DIR}/kubeconfig.XXXXXX")"
+  (umask 077; aws eks update-kubeconfig --name "$CLUSTER" --region "$REGION" \
+    --kubeconfig "${PRIVATE_KUBECONFIG_DIR}/config" >/dev/null)
+  export KUBECONFIG="${PRIVATE_KUBECONFIG_DIR}/config"
+}
+
+drop_private_kubeconfig() {
+  [[ -n "$PRIVATE_KUBECONFIG_DIR" ]] || return 0
+  rm -rf "$PRIVATE_KUBECONFIG_DIR"
+  PRIVATE_KUBECONFIG_DIR=""
+  if $USER_KUBECONFIG_SET; then export KUBECONFIG="$USER_KUBECONFIG"; else unset KUBECONFIG; fi
+}
+trap drop_private_kubeconfig EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# The rest of the run stays on this cluster, whatever the user's current context becomes meanwhile.
+pin_cluster() { use_private_kubeconfig; }
+
+read_live_key() { # LIVE_KEY stays empty when the cluster has no Secret
+  local found
+  LIVE_KEY=""
+  found="$(kubectl get secret -n "$NAMESPACE" "$SECRET_NAME" --ignore-not-found -o name)"
+  [[ -n "$found" ]] || return 0
+  LIVE_KEY="$(kubectl get secret -n "$NAMESPACE" "$SECRET_NAME" -o jsonpath='{.data.secret-key}' | base64 -d)"
+  [[ -n "$LIVE_KEY" ]] || die "Secret ${NAMESPACE}/${SECRET_NAME} has no secret-key"
+}
+
+# For printed commands: they must reach this cluster even if the reader has since switched context.
+kubectl_here() { echo "kubectl --context $(kubectl config current-context)"; }
+kubeconfig_hint() { echo "Point kubectl at the cluster first: aws eks update-kubeconfig --name ${CLUSTER} --region ${REGION}"; }
+
+stop_on_key_mismatch() {
+  local id="${CLUSTER}/secret-key" k
+  k="$(kubectl_here)"
+  printf '%s\n' \
+    "The secret-key in Secret ${NAMESPACE}/${SECRET_NAME} differs from the copy saved in Secrets Manager as ${id}." \
+    "Neither was changed. Stored credentials can only be read with the key that encrypted them." \
+    "$(kubeconfig_hint)" \
+    "" \
+    "If the running key is right (for example you rotated it), save it. Secrets Manager keeps the old value as the previous version:" \
+    "  ${k} get secret -n ${NAMESPACE} ${SECRET_NAME} -o jsonpath='{.data.secret-key}' | base64 -d \\" \
+    "    | aws secretsmanager put-secret-value --region ${REGION} --secret-id ${id} --secret-string file:///dev/stdin" \
+    "" \
+    "If the saved key is right (stored credentials stopped working after a reinstall), put it back. This first saves" \
+    "the running key as ${id}-replaced-<time>. Anything stored since the reinstall can then no longer be read:" \
+    "  saved=\"\$(aws secretsmanager get-secret-value --region ${REGION} --secret-id ${id} --query SecretString --output text)\" \\" \
+    "    && [ -n \"\$saved\" ] && [ \"\$saved\" != None ] \\" \
+    "    && ${k} get secret -n ${NAMESPACE} ${SECRET_NAME} -o jsonpath='{.data.secret-key}' | base64 -d \\" \
+    "    | aws secretsmanager create-secret --region ${REGION} --name ${id}-replaced-\$(date +%Y%m%d%H%M%S) --secret-string file:///dev/stdin >/dev/null \\" \
+    "    && printf '{\"data\":{\"secret-key\":\"%s\"}}' \"\$(printf '%s' \"\$saved\" | base64 | tr -d '\\n')\" \\" \
+    "    | ${k} patch secret -n ${NAMESPACE} ${SECRET_NAME} --type merge --patch-file /dev/stdin \\" \
+    "    && ${k} rollout restart deployment -n ${NAMESPACE} -l app.kubernetes.io/instance=${RELEASE}" \
+    "  unset saved" \
+    "" \
+    "Then re-run this command." >&2
+  [[ "$ACTION" != destroy ]] || note "To delete the cluster and lose the running key, add --discard-unsaved-key." >&2
+  die "secret-key mismatch"
+}
+
+stop_on_unsaved_key() {
+  local id="${CLUSTER}/secret-key"
+  printf '%s\n' \
+    "The secret-key of this cluster is not saved: there is no ${id} in Secrets Manager. Destroying the cluster would" \
+    "delete the only copy, and the disks and backups it encrypts could never be read. Save it, then re-run." \
+    "$(kubeconfig_hint)" \
+    "  $(kubectl_here) get secret -n ${NAMESPACE} ${SECRET_NAME} -o jsonpath='{.data.secret-key}' | base64 -d \\" \
+    "    | aws secretsmanager create-secret --region ${REGION} --name ${id} --secret-string file:///dev/stdin" \
+    "" \
+    "To delete the cluster and lose the key, add --discard-unsaved-key." >&2
+  die "secret-key not saved"
+}
+
+# A release installed with the chart's own Secret owns it. The values used here no longer render that Secret, so the
+# upgrade would delete it, with the secret-key and the database passwords, unless it is annotated to be kept.
+stop_if_upgrade_would_delete_secret() {
+  local notes
+  notes="$(kubectl get secret -n "$NAMESPACE" "$SECRET_NAME" \
+    -o go-template='{{if .metadata.annotations}}{{or (index .metadata.annotations "meta.helm.sh/release-name") "-"}} {{or (index .metadata.annotations "helm.sh/resource-policy") "-"}}{{end}}')"
+  [[ "${notes%% *}" == "$RELEASE" && "${notes##* }" != keep ]] || return 0
+  printf '%s\n' \
+    "Release ${RELEASE} created Secret ${NAMESPACE}/${SECRET_NAME} itself. This upgrade would delete it, and with it the" \
+    "secret-key and the database passwords. Nothing was changed. Tell Helm to keep it, then re-run this command:" \
+    "$(kubeconfig_hint)" \
+    "  $(kubectl_here) annotate secret -n ${NAMESPACE} ${SECRET_NAME} helm.sh/resource-policy=keep" >&2
+  die "the upgrade would delete Secret ${SECRET_NAME}"
+}
+
+# Runs in the plan, before anything is changed, and again just before the install, which makes a new random key
+# when the cluster has no Secret.
+KEY_REUSE_AGREED=false
+check_secret_key() {
+  local id="${CLUSTER}/secret-key" err cluster_up=false pinned=false
+  [[ -z "$PRIVATE_KUBECONFIG_DIR" ]] || pinned=true
+  unset PIPESHUB_SECRET_KEY # only the reuse below may hand install.sh a key
+  read_saved_key || die "$SAVED_ERROR"
+  if cluster_exists; then
+    cluster_up=true
+    $pinned || use_private_kubeconfig
+    read_live_key
+  fi
+  if [[ -n "$LIVE_KEY" ]]; then
+    if [[ -z "$SAVED_KEY" ]]; then
+      note "no saved copy yet; ${id} is written after the install"
+    elif [[ "$SAVED_KEY" == "$LIVE_KEY" ]]; then
+      note "the saved copy ${id} matches the running secret-key"
+    else
+      stop_on_key_mismatch
+    fi
+    stop_if_upgrade_would_delete_secret
+  elif $cluster_up && err="$(trap - ERR; helm status "$RELEASE" -n "$NAMESPACE" 2>&1 >/dev/null)"; then
+    die "release ${RELEASE} exists but Secret ${NAMESPACE}/${SECRET_NAME} does not. Restore the whole Secret: secret-key (saved as ${id}, if you have it) and the database passwords. A new Secret would hold passwords the databases refuse"
+  elif $cluster_up && [[ "$err" != *"release: not found"* ]]; then
+    die "cannot tell whether release ${RELEASE} exists: ${err}"
+  fi
+  $pinned || drop_private_kubeconfig
+  if [[ -n "$LIVE_KEY" ]]; then
+    :
+  elif [[ -n "$SAVED_KEY" ]]; then
+    if ! $KEY_REUSE_AGREED; then
+      note "Secrets Manager already holds ${id} and the cluster has no Secret ${SECRET_NAME}."
+      note "A new random key could not read anything encrypted with the saved one. To start over with a new key instead,"
+      note "stop here and run: aws secretsmanager delete-secret --region ${REGION} --secret-id ${id} --force-delete-without-recovery"
+      confirm "Reuse the saved secret-key?"
+      KEY_REUSE_AGREED=true
+    fi
+    export PIPESHUB_SECRET_KEY="$SAVED_KEY"
+  fi
+  SAVED_KEY="" LIVE_KEY=""
+}
+
+# One line per Secret holding a secret-key: namespace, name, rotation entry, owning release.
+# The template prints no values.
+KEY_SECRETS_TEMPLATE='{{range .items}}{{if .data}}{{if index .data "secret-key"}}{{.metadata.namespace}} {{.metadata.name}} {{if index .data "secret-key-previous"}}previous{{else if index .data "secret-key-next"}}next{{else}}-{{end}} {{if .metadata.annotations}}{{or (index .metadata.annotations "meta.helm.sh/release-name") "-"}}{{else}}-{{end}}{{"\n"}}{{end}}{{end}}{{end}}'
+NOTHING_DELETED="Nothing was deleted. Fix this and re-run, or add --discard-unsaved-key to delete without the check"
+
+stop_on_several_keys() { # "namespace name" of each Secret whose key would be lost
+  local id="${CLUSTER}/secret-key" k ns name
+  k="$(kubectl_here)"
+  printf '%s\n' \
+    "This cluster holds different secret-keys, and ${id} cannot hold them all. Destroying would lose these." \
+    "Save each one under its own name. $(kubeconfig_hint)" >&2
+  for ns in "$@"; do
+    name="${ns#* }" ns="${ns%% *}"
+    printf '%s\n' "  # Secret ${ns}/${name}" \
+      "  ${k} get secret -n ${ns} ${name} -o jsonpath='{.data.secret-key}' | base64 -d \\" \
+      "    | aws secretsmanager create-secret --region ${REGION} --name ${id}-${ns}-${name} --secret-string file:///dev/stdin" >&2
+  done
+  printf '%s\n' "Then re-run with --discard-unsaved-key." >&2
+  die "secret-keys not saved"
+}
+
+# Deleting a cluster, or a Secret that helm uninstall owns, can delete the only live copy of a key. Stops unless every
+# such key is shown to be the saved one. Sets KEY_STATUS, the one thing the listing and the summary may say about it.
+KEY_STATUS="" UNINSTALL_DELETES=""
+check_destroy_key() {
+  local id="${CLUSTER}/secret-key" rows releases err ns name rotating owner key saved_ok=true
+  local first="" several=false held="" kept_unsaved="" all="" lost_ns="" lost_name=""
+  local -a lost=() scope=(--all-namespaces)
+  if ! cluster_exists; then
+    KEY_STATUS="secret-key ${id}: not checked, the cluster is already gone"
+    return 0
+  fi
+  if $DISCARD_KEY; then
+    KEY_STATUS="WARNING secret-key NOT checked (--discard-unsaved-key): a key that only the cluster holds is lost for good"
+    return 0
+  fi
+  $EXISTING_CLUSTER && scope=(-n "$NAMESPACE")
+  $EXISTING_CLUSTER || note "checking that every secret-key in the cluster is saved (--discard-unsaved-key skips this, for a cluster that cannot be reached)"
+  use_private_kubeconfig
+  read_saved_key || saved_ok=false
+  rows="$(kubectl get secret "${scope[@]}" -o go-template="$KEY_SECRETS_TEMPLATE")" \
+    || die "cannot list the Secrets, so it cannot be shown that every secret-key is saved. ${NOTHING_DELETED}"
+  UNINSTALL_DELETES=""
+  while read -r ns name rotating owner; do
+    [[ -n "$ns" ]] || continue
+    key="$(kubectl get secret -n "$ns" "$name" -o jsonpath='{.data.secret-key}' | base64 -d)" \
+      || die "cannot read Secret ${ns}/${name}. ${NOTHING_DELETED}"
+    held="${held} ${ns}/"
+    all="${all:+${all}, }${ns}/${name}"
+    # A keep annotation changes nothing here: helm uninstall reads the policy from the stored manifest, not from the
+    # live Secret.
+    if $EXISTING_CLUSTER && [[ "$owner" != "$RELEASE" ]]; then
+      [[ -n "$SAVED_KEY" && "$key" == "$SAVED_KEY" ]] || kept_unsaved="${ns}/${name}"
+      continue
+    fi
+    [[ "$rotating" == - ]] \
+      || die "Secret ${ns}/${name} is in a key rotation: it holds secret-key-${rotating}, which is not saved and may be needed to read some values. Finish the rotation first, or save that key by hand and add --discard-unsaved-key. ${NOTHING_DELETED}"
+    ! $EXISTING_CLUSTER || UNINSTALL_DELETES="${UNINSTALL_DELETES:+${UNINSTALL_DELETES}, }${ns}/${name}"
+    $saved_ok || die "${SAVED_ERROR}. Secret ${ns}/${name} would be deleted. ${NOTHING_DELETED}"
+    [[ -n "$first" ]] || first="$key"
+    [[ "$key" == "$first" ]] || several=true
+    if [[ -z "$SAVED_KEY" || "$key" != "$SAVED_KEY" ]]; then
+      lost+=("${ns} ${name}")
+      lost_ns="$ns" lost_name="$name"
+    fi
+  done <<<"$rows"
+
+  # Every install must have shown its key above.
+  if ! $EXISTING_CLUSTER; then
+    releases="$(helm list --all-namespaces --max 0)" || die "cannot list the Helm releases. ${NOTHING_DELETED}"
+    [[ "$releases" == NAME*CHART* ]] || die "helm list printed something unexpected, so the releases are unknown. ${NOTHING_DELETED}"
+    releases="$(awk -F '\t' 'NR > 1 && $6 ~ /^pipeshub-ai-[0-9]/ {gsub(/ /, "", $2); print $2}' <<<"$releases")"
+    if err="$(trap - ERR; helm status "$RELEASE" -n "$NAMESPACE" 2>&1 >/dev/null)"; then
+      releases="${releases} ${NAMESPACE}"
+    elif [[ "$err" != *"release: not found"* ]]; then
+      die "cannot tell whether release ${RELEASE} exists: ${err}. ${NOTHING_DELETED}"
+    fi
+    for ns in $releases; do
+      [[ "$held " == *" ${ns}/"* ]] \
+        || die "there is a release in namespace ${ns} but no Secret with a secret-key there. ${NOTHING_DELETED}"
+    done
+  fi
+
+  if [[ ${#lost[@]} -gt 0 ]]; then
+    $several && stop_on_several_keys "${lost[@]}"
+    # Every key is the same one: the single-Secret instructions fit any Secret that holds it.
+    local NAMESPACE="$lost_ns" SECRET_NAME="$lost_name"
+    [[ -z "$SAVED_KEY" ]] || stop_on_key_mismatch
+    stop_on_unsaved_key
+  fi
+
+  if ! $saved_ok; then
+    KEY_STATUS="WARNING secret-key: ${SAVED_ERROR}. Keep the cluster's Secret"
+  elif [[ -n "$kept_unsaved" ]]; then
+    KEY_STATUS="WARNING secret-key is only in Secret ${kept_unsaved}: ${id} in Secrets Manager is missing or different. Keep that Secret"
+  elif [[ -n "$all" ]]; then
+    KEY_STATUS="secret-key ${id} in Secrets Manager (checked: it matches the cluster's, in Secret ${all})"
+  elif [[ -n "$SAVED_KEY" ]]; then
+    KEY_STATUS="secret-key ${id} in Secrets Manager (not compared: no Secret here holds a secret-key)"
+  else
+    KEY_STATUS="no secret-key: no Secret here holds one, and none is saved as ${id}"
+  fi
+  drop_private_kubeconfig
+  SAVED_KEY="" LIVE_KEY=""
+}
+
+save_secret_key() {
+  local id="${CLUSTER}/secret-key"
+  read_saved_key || die "$SAVED_ERROR"
+  read_live_key
+  [[ -n "$LIVE_KEY" ]] || die "Secret ${NAMESPACE}/${SECRET_NAME} is missing after the install"
+  if [[ -z "$SAVED_KEY" ]]; then
+    printf '%s' "$LIVE_KEY" \
+      | aws secretsmanager create-secret --name "$id" \
+          --description "PipesHub ${CLUSTER} key-value store encryption key" \
+          --secret-string file:///dev/stdin >/dev/null
+    note "saved as ${id}"
+  elif [[ "$SAVED_KEY" == "$LIVE_KEY" ]]; then
+    note "${id} matches the running secret-key"
+  else
+    stop_on_key_mismatch
+  fi
+  SAVED_KEY="" LIVE_KEY=""
+}
+
+# --- DNS -----------------------------------------------------------------------
+# A record is this install's when it is an alias to its load balancer: the one the
+# ingress reports now, or one this script pointed the record at (kept in STATE_DIR).
+DNS_ROWS=""
+
+norm_dns_name() { # alias target as Route 53 reports it -> lowercase, no trailing dot, no dualstack prefix
+  local n
+  n="$(tr '[:upper:]' '[:lower:]' <<<"$1")"
+  n="${n%.}"
+  echo "${n#dualstack.}"
+}
+
+record_name() { echo "$(tr '[:upper:]' '[:lower:]' <<<"$DOMAIN")."; }
+
+read_dns_record() { # A and CNAME records at the domain, one per line, into DNS_ROWS
+  DNS_ROWS="$(aws route53 list-resource-record-sets --hosted-zone-id "$HOSTED_ZONE_ID" \
+    --query "ResourceRecordSets[?Name=='$(record_name)' && (Type=='A' || Type=='CNAME')].[Type, SetIdentifier, AliasTarget.DNSName, ResourceRecords[0].Value]" \
+    --output text)"
+}
+
+dns_record_target() { # what DNS_ROWS points at, for messages
+  awk -F '\t' '{printf "%s%s %s", (NR > 1 ? ", " : ""), $1, ($3 != "None" ? $3 : $4)}' <<<"$DNS_ROWS"
+}
+
+remember_dns_target() { # load balancer hostname
+  local line
+  line="${HOSTED_ZONE_ID} $(record_name) $(norm_dns_name "$1")"
+  grep -qxF "$line" "${STATE_DIR}/dns-targets" 2>/dev/null || echo "$line" >>"${STATE_DIR}/dns-targets"
+}
+
+dns_record_state() { # current load balancer hostname, may be empty -> absent | ours | foreign
+  local type set_id alias target
+  [[ -n "$DNS_ROWS" && "$DNS_ROWS" != None ]] || { echo absent; return; }
+  [[ "$DNS_ROWS" != *$'\n'* ]] || { echo foreign; return; }
+  IFS=$'\t' read -r type set_id alias _ <<<"$DNS_ROWS"
+  [[ "$type" == A && "$set_id" == None && "$alias" != None ]] || { echo foreign; return; }
+  target="$(norm_dns_name "$alias")"
+  if [[ -n "$1" && "$target" == "$(norm_dns_name "$1")" ]] \
+    || grep -qxF "${HOSTED_ZONE_ID} $(record_name) ${target}" "${STATE_DIR}/dns-targets" 2>/dev/null; then
+    echo ours
+  else
+    echo foreign
+  fi
+}
+
+ingress_hostname() {
+  kubectl get ingress -n "$NAMESPACE" "$(app_name)" -o jsonpath='{.status.loadBalancer.ingress[0].hostname}' 2>/dev/null || true
+}
+
+# --- the S3 bucket ------------------------------------------------------------
+# create: absent. ours: the default name, unless an existing bucket was passed with --bucket and this install has no
+# record of creating it. brought: any other existing bucket, which is read and, without --configure-bucket, never
+# written.
+BUCKET_STATE=""
+BUCKET_CHANGES=()
+
+classify_bucket() {
+  local err
+  if err="$(trap - ERR; aws s3api head-bucket --bucket "$BUCKET" 2>&1 >/dev/null)"; then
+    BUCKET_STATE=brought
+    if [[ "$BUCKET" == "$(default_bucket_name)" ]] \
+      && { ! $BUCKET_GIVEN || grep -qxF "$BUCKET" "${STATE_DIR}/created-bucket" 2>/dev/null; }; then
+      BUCKET_STATE=ours
+    fi
+  elif [[ "$err" == *"(404)"* ]]; then
+    BUCKET_STATE=create
+  else
+    die "cannot use s3://${BUCKET}: ${err}"
+  fi
+}
+
+bucket_setting() { # error code meaning "not set", s3api command and arguments
+  local absent="$1" out
+  shift
+  if out="$(trap - ERR; aws s3api "$@" --bucket "$BUCKET" 2>"${STATE_DIR}/s3-error")"; then
+    printf '%s' "$out"
+  elif ! grep -q "$absent" "${STATE_DIR}/s3-error"; then
+    die "cannot read the settings of s3://${BUCKET}: $(cat "${STATE_DIR}/s3-error")"
+  fi
+}
+
+read_brought_bucket() {
+  local pab versioning algorithm
+  pab="$(bucket_setting NoSuchPublicAccessBlockConfiguration get-public-access-block \
+    --query 'PublicAccessBlockConfiguration.[BlockPublicAcls,IgnorePublicAcls,BlockPublicPolicy,RestrictPublicBuckets]' --output text)"
+  algorithm="$(bucket_setting ServerSideEncryptionConfigurationNotFoundError get-bucket-encryption \
+    --query 'ServerSideEncryptionConfiguration.Rules[0].ApplyServerSideEncryptionByDefault.SSEAlgorithm' --output text)"
+  # Versioning has no "not set" error, so every error here stops the run.
+  versioning="$(bucket_setting NeverAbsent get-bucket-versioning --query Status --output text)"
+  BUCKET_CHANGES=()
+  [[ "$pab" == $'True\tTrue\tTrue\tTrue' ]] || BUCKET_CHANGES+=(public-access)
+  [[ "$algorithm" == aws:kms || "$algorithm" == aws:kms:dsse ]] || BUCKET_CHANGES+=(encryption)
+  [[ "$versioning" == Enabled ]] || BUCKET_CHANGES+=(versioning)
+}
+
+describe_bucket_change() {
+  case "$1" in
+    public-access) echo "block all public access" ;;
+    encryption) echo "set default encryption to SSE-KMS with the AWS managed key" ;;
+    versioning) echo "turn on versioning" ;;
+  esac
+}
+
+note_bucket_plan() {
+  local change verb="would"
+  $CONFIGURE_BUCKET && verb="will"
+  if [[ ${#BUCKET_CHANGES[@]} -eq 0 ]]; then
+    note "s3://${BUCKET} already has the recommended settings; it is not changed"
+    return 0
+  fi
+  for change in "${BUCKET_CHANGES[@]}"; do
+    note "s3://${BUCKET}: ${verb} $(describe_bucket_change "$change")"
+  done
+  $CONFIGURE_BUCKET || note "s3://${BUCKET} is yours, so it is not changed. Pass --configure-bucket to apply this."
+}
+
+apply_bucket_setting() {
+  case "$1" in
+    public-access)
+      aws s3api put-public-access-block --bucket "$BUCKET" \
+        --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true ;;
+    encryption)
+      aws s3api put-bucket-encryption --bucket "$BUCKET" \
+        --server-side-encryption-configuration '{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"aws:kms"},"BucketKeyEnabled":true}]}' ;;
+    versioning)
+      aws s3api put-bucket-versioning --bucket "$BUCKET" --versioning-configuration Status=Enabled ;;
+  esac
+}
+
+list_destroy_targets() {
+  local bucket
+  bucket="${BUCKET:-$(default_bucket_name)}"
+  note "Will delete:"
+  if $EXISTING_CLUSTER; then
+    note "  - Helm release ${RELEASE} in namespace ${NAMESPACE}, and its load balancer"
+    if [[ -n "${UNINSTALL_DELETES:-}" ]]; then
+      note "  - Secret ${UNINSTALL_DELETES}, if the release still owns it (its secret-key is saved)"
+    fi
+  else
+    note "  - Helm release ${RELEASE}, its load balancer, and the volume claims in ${NAMESPACE}"
+    note "  - EKS cluster ${CLUSTER} with its nodes and network"
+  fi
+  if $PURGE; then
+    note "  - database volumes and snapshots of ${CLUSTER}, backup plan ${CLUSTER}-daily and vault ${CLUSTER}"
+    note "  - s3://${bucket} with every file and version in it"
+    note "  - secret-key: the saved copy ${CLUSTER}/secret-key and the cluster's, deleted for good. Unless a copy below holds it, nothing encrypted with it can be read again"
+  fi
+  if [[ -z "$DOMAIN" ]]; then
+    note "  - no DNS record (pass --domain to remove the one that points at this load balancer)"
+  else
+    note "  - DNS record ${DOMAIN}, only if it points at this install's load balancer"
+  fi
+  note "Will leave:"
+  if $PURGE; then
+    note "  - any ${CLUSTER}/secret-key-<...> copies saved while repairing or separating keys"
+  fi
+  if $EXISTING_CLUSTER; then
+    note "  - the cluster, namespace ${NAMESPACE} and its database volume claims"
+    if [[ -z "${UNINSTALL_DELETES:-}" ]]; then
+      note "  - Secret ${SECRET_NAME}$($DISCARD_KEY && echo ', unless the release created it itself')"
+    fi
+  fi
+  if ! $PURGE; then
+    note "  - database volumes (EBS), still billed"
+    note "  - S3 bucket s3://${bucket}"
+    note "  - backup plan ${CLUSTER}-daily and vault ${CLUSTER}, if backups were on"
+    note "  - ${KEY_STATUS}"
+  fi
+  $EXISTING_CLUSTER || note "  - KMS key alias/${CLUSTER}-eks"
+  note "  - IAM roles and policies, the ACM certificate and its validation record"
+}
+
 destroy() {
   if $EXISTING_CLUSTER; then
     step "Remove ${RELEASE} from ${CLUSTER} in ${REGION} (account ${ACCOUNT_ID})"
-    note "Deletes the Helm release and its load balancer. Keeps the cluster."
-    note "Keeps the database volume claims in ${NAMESPACE}, the S3 bucket, and the saved secret-key."
   else
     step "Destroy ${CLUSTER} in ${REGION} (account ${ACCOUNT_ID})"
-    note "Deletes the Helm release, the load balancer and the cluster."
   fi
   if $PURGE; then
     resolve_purge_bucket
-    note "Also deletes this cluster's database disks, snapshots, backup vault, saved secret-key, and s3://${BUCKET}."
-    note "Keeps the KMS key alias/${CLUSTER}-eks."
-  elif ! $EXISTING_CLUSTER; then
-    note "Keeps EBS volumes, the S3 bucket, backups, the KMS key and the saved secret-key."
+  else
+    check_destroy_key
+  fi
+  list_destroy_targets
+  if ! $PURGE && ! $EXISTING_CLUSTER; then
     note "Add --purge to delete the database disks and the bucket as well."
   fi
   confirm "Continue?"
 
+  local alb_host=""
+  if [[ -n "$DOMAIN" ]]; then
+    [[ -n "$HOSTED_ZONE_ID" ]] || HOSTED_ZONE_ID="$(find_hosted_zone "$DOMAIN" || true)"
+  fi
+
   if cluster_exists; then
     aws eks update-kubeconfig --name "$CLUSTER" --region "$REGION" >/dev/null
+    pin_cluster
     if ! $EXISTING_CLUSTER; then
       local groups
       groups=" $(aws eks list-nodegroups --cluster-name "$CLUSTER" --query nodegroups --output text | tr '\t' ' ') "
       if [[ "$groups" != *" data "* || "$groups" != *" app "* ]]; then
         die "${CLUSTER} has no data and app node groups, so this script did not create it. Pass --existing-cluster to remove only ${RELEASE}."
       fi
+    fi
+    # Read before the uninstall removes the ingress, and kept for a re-run.
+    if [[ -n "$HOSTED_ZONE_ID" ]]; then
+      alb_host="$(ingress_hostname)"
+      [[ -z "$alb_host" ]] || remember_dns_target "$alb_host"
     fi
     if helm status "$RELEASE" -n "$NAMESPACE" >/dev/null 2>&1; then
       step "Uninstall ${RELEASE}"
@@ -610,6 +1129,7 @@ destroy() {
   elif cluster_exists; then
     kubectl delete pvc -n "$NAMESPACE" --all --wait=false >/dev/null 2>&1 || true
 
+    drop_private_kubeconfig # so that eksctl removes the cluster from the user's own kubeconfig
     step "Delete cluster ${CLUSTER} (about 15 minutes)"
     if [[ -f "$CLUSTER_CONFIG" ]]; then
       eksctl delete cluster -f "$CLUSTER_CONFIG" --disable-nodegroup-eviction --wait
@@ -620,17 +1140,23 @@ destroy() {
     note "cluster ${CLUSTER} not found"
   fi
 
-  if [[ -n "$DOMAIN" ]]; then
-    [[ -n "$HOSTED_ZONE_ID" ]] || HOSTED_ZONE_ID="$(find_hosted_zone "$DOMAIN" || true)"
-    if [[ -n "$HOSTED_ZONE_ID" ]]; then
-      local record
-      record="$(aws route53 list-resource-record-sets --hosted-zone-id "$HOSTED_ZONE_ID" \
-        --query "ResourceRecordSets[?Name=='${DOMAIN}.' && Type=='A'] | [0]" --output json)"
-      if [[ "$record" != null ]]; then
+  if [[ -n "$DOMAIN" && -n "$HOSTED_ZONE_ID" ]]; then
+    read_dns_record
+    case "$(dns_record_state "$alb_host")" in
+      ours)
+        local record
+        record="$(aws route53 list-resource-record-sets --hosted-zone-id "$HOSTED_ZONE_ID" \
+          --query "ResourceRecordSets[?Name=='$(record_name)' && Type=='A'] | [0]" --output json)"
         step "Delete DNS record ${DOMAIN}"
-        route53_upsert "$HOSTED_ZONE_ID" "{\"Changes\":[{\"Action\":\"DELETE\",\"ResourceRecordSet\":${record}}]}"
-      fi
-    fi
+        route53_upsert "$HOSTED_ZONE_ID" "{\"Changes\":[{\"Action\":\"DELETE\",\"ResourceRecordSet\":${record}}]}" ;;
+      foreign)
+        note "kept DNS record ${DOMAIN} ($(dns_record_target)): it does not point at this install's load balancer, or this machine has no record that it did."
+        note "  It is left over if that is a load balancer which no longer exists. To check, in the account and region it was in:"
+        note "    aws elbv2 describe-load-balancers --region ${REGION} --query 'LoadBalancers[].DNSName' --output text"
+        note "  Then delete it in the Route 53 console: zone ${HOSTED_ZONE_ID}, record ${DOMAIN}." ;;
+    esac
+  elif [[ -n "$DOMAIN" ]]; then
+    note "no Route 53 zone found for ${DOMAIN}; remove its DNS record at your DNS provider"
   fi
 
   if $PURGE; then
@@ -639,7 +1165,8 @@ destroy() {
   fi
 
   if $EXISTING_CLUSTER; then
-    note "Also kept: S3 bucket ${BUCKET:-$(default_bucket_name)}, secret ${CLUSTER}/secret-key"
+    note "Also kept: S3 bucket ${BUCKET:-$(default_bucket_name)}"
+    note "$KEY_STATUS"
     return 0
   fi
 
@@ -647,7 +1174,8 @@ destroy() {
   aws ec2 describe-volumes --filters Name=tag:pipeshub-backup,Values=true \
     --query 'Volumes[].[VolumeId,State,Size,Tags[?Key==`kubernetes.io/created-for/pvc/name`]|[0].Value]' --output table || true
   note "Delete this cluster's disks and bucket with the same command plus --purge."
-  note "Also kept: S3 bucket, backup vault ${CLUSTER}, KMS key alias/${CLUSTER}-eks, secret ${CLUSTER}/secret-key"
+  note "Also kept: S3 bucket, backup vault ${CLUSTER}, KMS key alias/${CLUSTER}-eks"
+  note "$KEY_STATUS"
 }
 
 if [[ "$ACTION" == destroy ]]; then
@@ -656,7 +1184,8 @@ if [[ "$ACTION" == destroy ]]; then
 fi
 
 FRONTEND_PUBLIC_URL="https://${DOMAIN}"
-[[ -n "$BUCKET" ]] || BUCKET="$(default_bucket_name)"
+BUCKET_GIVEN=true
+[[ -n "$BUCKET" ]] || BUCKET_GIVEN=false BUCKET="$(default_bucket_name)"
 [[ -n "$HOSTED_ZONE_ID" ]] || HOSTED_ZONE_ID="$(find_hosted_zone "$DOMAIN" || true)"
 
 step "Plan"
@@ -668,6 +1197,18 @@ note "release      ${RELEASE}"
 note "url          ${FRONTEND_PUBLIC_URL}"
 note "dns          ${HOSTED_ZONE_ID:-manual (no Route 53 zone found for ${DOMAIN})}"
 note "s3 bucket    ${BUCKET}"
+classify_bucket
+if [[ "$BUCKET_STATE" == brought ]]; then
+  read_brought_bucket
+  note_bucket_plan
+fi
+if [[ -n "$HOSTED_ZONE_ID" ]]; then
+  read_dns_record
+  if [[ -n "$DNS_ROWS" && "$DNS_ROWS" != None ]]; then
+    note "dns record   ${DOMAIN} exists ($(dns_record_target)). It is changed only if it points at this install's load balancer"
+  fi
+fi
+check_secret_key
 if $USE_CUSTOM_IMAGE; then
   if $USE_PRIVATE_IMAGE; then
     note "image        ${IMAGE_REPOSITORY}:${IMAGE_TAG} (private)"
@@ -696,6 +1237,7 @@ if $EXISTING_CLUSTER; then
   step "Existing cluster ${CLUSTER}"
   cluster_exists || die "cluster ${CLUSTER} not found in ${REGION}. Check --cluster and --region"
   aws eks update-kubeconfig --name "$CLUSTER" --region "$REGION" >/dev/null
+  pin_cluster
   # Without the agent, the S3 association below never reaches the pods.
   agent_status="$(aws eks describe-addon --cluster-name "$CLUSTER" --addon-name eks-pod-identity-agent \
     --query addon.status --output text 2>/dev/null || true)"
@@ -761,6 +1303,7 @@ else
     note "this takes 20 to 30 minutes"
     eksctl create cluster -f "$CLUSTER_CONFIG"
   fi
+  pin_cluster
   kubectl get nodes -L pipeshub/role --no-headers | awk '{print "    " $1 "  " $2 "  " $NF}'
 
   step "Storage class gp3"
@@ -847,39 +1390,56 @@ fi
 note "certificate issued"
 
 step "S3 bucket ${BUCKET} and Pod Identity access"
-if aws s3api head-bucket --bucket "$BUCKET" >/dev/null 2>&1; then
-  note "bucket exists"
-else
+if [[ "$BUCKET_STATE" == create ]]; then
   if [[ "$REGION" == us-east-1 ]]; then
     aws s3api create-bucket --bucket "$BUCKET" >/dev/null
   else
     aws s3api create-bucket --bucket "$BUCKET" --create-bucket-configuration LocationConstraint="$REGION" >/dev/null
   fi
+  echo "$BUCKET" >>"${STATE_DIR}/created-bucket"
   note "bucket created"
+else
+  note "bucket exists"
 fi
-aws s3api put-public-access-block --bucket "$BUCKET" \
-  --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
-aws s3api put-bucket-encryption --bucket "$BUCKET" \
-  --server-side-encryption-configuration '{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"aws:kms"},"BucketKeyEnabled":true}]}'
-aws s3api put-bucket-versioning --bucket "$BUCKET" --versioning-configuration Status=Enabled
+KMS_CONDITION="\"StringEquals\": {\"kms:ViaService\": \"s3.${REGION}.amazonaws.com\", \"kms:EncryptionContext:aws:s3:arn\": \"arn:aws:s3:::${BUCKET}\"}"
+if [[ "$BUCKET_STATE" == brought ]]; then
+  # Without an S3 Bucket Key the encryption context is the object, not the bucket.
+  KMS_CONDITION="\"StringEquals\": {\"kms:ViaService\": \"s3.${REGION}.amazonaws.com\"}, \"StringLike\": {\"kms:EncryptionContext:aws:s3:arn\": [\"arn:aws:s3:::${BUCKET}\", \"arn:aws:s3:::${BUCKET}/*\"]}"
+  if $CONFIGURE_BUCKET; then
+    # The plan read these settings before the confirmation, and a cluster build may have followed it.
+    APPROVED=" ${BUCKET_CHANGES[*]-} "
+    read_brought_bucket
+    for change in ${BUCKET_CHANGES[@]+"${BUCKET_CHANGES[@]}"}; do
+      [[ "$APPROVED" == *" ${change} "* ]] \
+        || die "s3://${BUCKET} changed since the plan, which did not list this: $(describe_bucket_change "$change"). Its settings were not changed. Re-run to see what would change now"
+    done
+    for change in ${BUCKET_CHANGES[@]+"${BUCKET_CHANGES[@]}"}; do
+      apply_bucket_setting "$change"
+      note "$(describe_bucket_change "$change"): done"
+    done
+  else
+    note_bucket_plan
+  fi
+else
+  # A re-run adds what is missing. It does not replace a KMS key that the owner has set since.
+  if [[ "$BUCKET_STATE" == create ]]; then BUCKET_CHANGES=(public-access encryption versioning); else read_brought_bucket; fi
+  for change in ${BUCKET_CHANGES[@]+"${BUCKET_CHANGES[@]}"}; do
+    apply_bucket_setting "$change"
+  done
+fi
 cat >"${STATE_DIR}/s3-policy.json" <<EOF
 {
   "Version": "2012-10-17",
   "Statement": [
     {"Effect": "Allow", "Action": ["s3:ListBucket", "s3:GetBucketLocation"], "Resource": "arn:aws:s3:::${BUCKET}"},
     {"Effect": "Allow", "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"], "Resource": "arn:aws:s3:::${BUCKET}/*"},
-    {"Effect": "Allow", "Action": ["kms:Decrypt", "kms:GenerateDataKey"], "Resource": "*", "Condition": {"StringEquals": {"kms:ViaService": "s3.${REGION}.amazonaws.com", "kms:EncryptionContext:aws:s3:arn": "arn:aws:s3:::${BUCKET}"}}}
+    {"Effect": "Allow", "Action": ["kms:Decrypt", "kms:GenerateDataKey"], "Resource": "*", "Condition": {${KMS_CONDITION}}}
   ]
 }
 EOF
 S3_POLICY_ARN="$(ensure_iam_policy "PipesHub-${CLUSTER}-S3" "${STATE_DIR}/s3-policy.json")"
 # The association can exist before the service account; pods get credentials when they start.
-# Chart fullname is the release name when it contains "pipeshub-ai", otherwise <release>-pipeshub-ai.
-if [[ "$RELEASE" == *pipeshub-ai* ]]; then
-  SA_NAME="$RELEASE"
-else
-  SA_NAME="${RELEASE}-pipeshub-ai"
-fi
+SA_NAME="$(app_name)"
 EXISTING_ASSOC=$(aws eks list-pod-identity-associations --cluster-name "$CLUSTER" --namespace "$NAMESPACE" --service-account "$SA_NAME" --query 'associations[0].associationId' --output text)
 if [[ -z "$EXISTING_ASSOC" || "$EXISTING_ASSOC" == None ]]; then
   eksctl create podidentityassociation \
@@ -892,7 +1452,8 @@ else
 fi
 
 step "PipesHub (Helm release ${RELEASE})"
-export FRONTEND_PUBLIC_URL NAMESPACE RELEASE
+export FRONTEND_PUBLIC_URL NAMESPACE RELEASE SECRET_NAME
+check_secret_key
 if $EXISTING_CLUSTER; then
   export PIPESHUB_TOPOLOGY=single-az PIPESHUB_ZONE="$ZONE" STORAGE_CLASS
 fi
@@ -905,24 +1466,22 @@ if $USE_CUSTOM_IMAGE; then
     export PIPESHUB_DOCKER_USERNAME="$DOCKER_USERNAME"
   fi
 fi
+# The upgrade may replace the load balancer, after which the record's old target could not be told from a stranger's.
+if [[ -n "$HOSTED_ZONE_ID" ]]; then
+  ALB_HOST="$(ingress_hostname)"
+  [[ -z "$ALB_HOST" ]] || remember_dns_target "$ALB_HOST"
+fi
 ALLOWED_ORIGINS="$FRONTEND_PUBLIC_URL" PIPESHUB_HOST="$DOMAIN" ALB_CERT_ARN="$CERT_ARN" \
   "${AWS_DIR}/install.sh"
-unset PIPESHUB_DOCKER_TOKEN DOCKER_TOKEN
+unset PIPESHUB_DOCKER_TOKEN DOCKER_TOKEN PIPESHUB_SECRET_KEY
 
 step "Save secret-key to Secrets Manager"
-if aws secretsmanager describe-secret --secret-id "${CLUSTER}/secret-key" >/dev/null 2>&1; then
-  note "${CLUSTER}/secret-key already saved"
-else
-  kubectl get secret -n "$NAMESPACE" pipeshub-ai-secrets -o jsonpath='{.data.secret-key}' | base64 -d \
-    | aws secretsmanager create-secret --name "${CLUSTER}/secret-key" \
-        --description "PipesHub ${CLUSTER} key-value store encryption key" \
-        --secret-string file:///dev/stdin >/dev/null
-  note "saved as ${CLUSTER}/secret-key"
-fi
+save_secret_key
 
 step "Load balancer and DNS"
 note "waiting for the load balancer hostname (up to 10 minutes)"
 ALB_HOST=""
+DNS_ELSEWHERE=""
 for attempt in $(seq 1 60); do
   ALB_HOST="$(kubectl get ingress -n "$NAMESPACE" "$SA_NAME" -o jsonpath='{.status.loadBalancer.ingress[0].hostname}' 2>/dev/null || true)"
   [[ -n "$ALB_HOST" ]] && break
@@ -937,8 +1496,21 @@ if [[ -n "$HOSTED_ZONE_ID" ]]; then
   ALB_ZONE_ID="$(aws elbv2 describe-load-balancers \
     --query "LoadBalancers[?DNSName=='${ALB_HOST}'].CanonicalHostedZoneId | [0]" --output text)"
   [[ -n "$ALB_ZONE_ID" && "$ALB_ZONE_ID" != None ]] || die "could not find load balancer ${ALB_HOST}. Create an alias record for ${DOMAIN} by hand"
-  route53_upsert "$HOSTED_ZONE_ID" "{\"Changes\":[{\"Action\":\"UPSERT\",\"ResourceRecordSet\":{\"Name\":\"${DOMAIN}\",\"Type\":\"A\",\"AliasTarget\":{\"HostedZoneId\":\"${ALB_ZONE_ID}\",\"DNSName\":\"${ALB_HOST}\",\"EvaluateTargetHealth\":false}}}]}"
-  note "Route 53: ${DOMAIN} -> load balancer"
+  read_dns_record
+  case "$(dns_record_state "$ALB_HOST")" in
+    absent) DNS_ACTION=CREATE ;;
+    ours) DNS_ACTION=UPSERT ;;
+    *) DNS_ACTION="" ;;
+  esac
+  if [[ -n "$DNS_ACTION" ]]; then
+    route53_upsert "$HOSTED_ZONE_ID" "{\"Changes\":[{\"Action\":\"${DNS_ACTION}\",\"ResourceRecordSet\":{\"Name\":\"${DOMAIN}\",\"Type\":\"A\",\"AliasTarget\":{\"HostedZoneId\":\"${ALB_ZONE_ID}\",\"DNSName\":\"${ALB_HOST}\",\"EvaluateTargetHealth\":false}}}]}"
+    remember_dns_target "$ALB_HOST"
+    note "Route 53: ${DOMAIN} -> load balancer"
+  else
+    DNS_ELSEWHERE="$(dns_record_target)"
+    note "Route 53: ${DOMAIN} already points somewhere else (${DNS_ELSEWHERE}). It is not changed."
+    note "To send it here, delete that record and re-run this command."
+  fi
 else
   note "Create this DNS record at your DNS provider now:"
   note "  CNAME  ${DOMAIN}  ->  ${ALB_HOST}"
@@ -1017,8 +1589,11 @@ if $BACKUPS; then
 fi
 
 step "Health check"
-note "waiting for ${FRONTEND_PUBLIC_URL}/api/v1/health (up to 5 minutes)"
 healthy=false
+if [[ -n "$DNS_ELSEWHERE" ]]; then
+  note "skipped: ${DOMAIN} does not point at this install"
+else
+note "waiting for ${FRONTEND_PUBLIC_URL}/api/v1/health (up to 5 minutes)"
 for attempt in $(seq 1 30); do
   if [[ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "${FRONTEND_PUBLIC_URL}/api/v1/health")" == 200 ]]; then
     healthy=true
@@ -1034,6 +1609,7 @@ if $healthy; then
 else
   note "not reachable yet. DNS can take a few minutes. Retry: curl ${FRONTEND_PUBLIC_URL}/api/v1/health"
 fi
+fi
 
 REMOVE_FLAGS=""
 if $EXISTING_CLUSTER; then REMOVE_FLAGS=" --existing-cluster"; fi
@@ -1048,10 +1624,26 @@ cat <<EOF
   Leave the access key and secret key empty. The app uses its Pod Identity role.
   Do this before anyone uploads a file. App pods do not share a local disk.
 
-  1. Open ${FRONTEND_PUBLIC_URL} now and create the admin account.
-     Until an admin exists, anyone who reaches the URL can create it.
+  1. $(if [[ -n "$DNS_ELSEWHERE" ]]; then printf '%s still points at %s, not here.\n     Point it at %s, then' "$DOMAIN" "$DNS_ELSEWHERE" "$ALB_HOST"; else printf 'Now'; fi) open ${FRONTEND_PUBLIC_URL} and create the admin account.
+     Until an admin exists, anyone who reaches the load balancer can create it.
   2. secret-key is saved in Secrets Manager as ${CLUSTER}/secret-key.
 
   Re-run this command to update. Remove with:
     $0 --domain ${DOMAIN} --region ${REGION} --cluster ${CLUSTER}${REMOVE_FLAGS} --destroy
 EOF
+
+if [[ -n "$DNS_ELSEWHERE" ]]; then
+  printf '\n%sWARNING: %s does not reach this install.%s\n' "$C_RED" "$FRONTEND_PUBLIC_URL" "$C_RESET" >&2
+  printf '  Route 53 zone %s points it at %s, which this script cannot tell is its own, so it was left as it is.\n' \
+    "$HOSTED_ZONE_ID" "$DNS_ELSEWHERE" >&2
+  IFS=$'\t' read -r dns_type dns_set _ <<<"$DNS_ROWS"
+  if [[ "$DNS_ROWS" != *$'\n'* && "$dns_type" == A && "$dns_set" == None ]]; then
+    printf '  If it should point here, run:\n' >&2
+    printf "  aws route53 change-resource-record-sets --hosted-zone-id %s --change-batch '%s'\n" "$HOSTED_ZONE_ID" \
+      "{\"Changes\":[{\"Action\":\"UPSERT\",\"ResourceRecordSet\":{\"Name\":\"${DOMAIN}\",\"Type\":\"A\",\"AliasTarget\":{\"HostedZoneId\":\"${ALB_ZONE_ID}\",\"DNSName\":\"${ALB_HOST}\",\"EvaluateTargetHealth\":false}}}]}" >&2
+    printf '  then re-run this command.\n' >&2
+  else
+    printf '  If it should point here, delete the record(s) for %s in Route 53, then re-run this command.\n' "$DOMAIN" >&2
+  fi
+  exit 3
+fi

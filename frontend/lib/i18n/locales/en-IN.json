@@ -78,6 +78,7 @@
   },
   "chatStream": {
     "thinkingFallback": "Thinking…",
+    "takingLonger": "This is taking longer than usual. You can keep waiting or stop.",
     "refiningResponse": "Refining response…",
     "reconnecting": "Reconnecting…",
     "durableStreamLost": "The connection dropped, but the answer is still being worked on. Reload the page to see it.",
@@ -1317,6 +1318,8 @@
     },
     "loadFailedTitle": "Couldn't load this chat",
     "loadFailedDescription": "Check your connection and try again.",
+    "loadRefusedTitle": "This chat isn't available",
+    "loadRefusedDescription": "It may have been deleted, or you may not have access to it.",
     "toasts": {
       "stopStreamTitle": "Stopping…",
       "stopStreamDescription": "The response will stop shortly. Any partial answer will be kept.",
@@ -2067,6 +2070,8 @@
       "keysHintTick": "↑ ↓ to move · Enter to pick · Alt+Enter to tick · → to open a source · Esc to close",
       "tooManySources": "A message can name up to {{max}} sources. Remove some and send again.",
       "projectFiles": "Project files",
+      "internalSearchOff": "Internal search is off, so the sources you picked won't be searched.",
+      "internalSearchTurnOn": "Turn on internal search",
       "notInProject": "Not in this project, so not sent: {{names}}",
       "projectSourcesFailed": "Some project sources couldn't be loaded.",
       "someSourcesNotSearched": "Some sources weren't searched. Open a source to search inside it."
@@ -2105,6 +2110,8 @@
       "description": "Check the link, or ask the person who shared it with you.",
       "back": "Back to chats"
     },
+    "loadOlderMessages": "Load older messages",
+    "loadOlderMessagesFailed": "Couldn't load older messages. Try again.",
     "latestMessages": "Latest messages",
     "questionRail": "Questions in this chat",
     "sendFeedback": "Send feedback",
@@ -6357,7 +6364,9 @@
         "title": "Search index doesn't fit in the vector database's memory",
         "message": "The search index needs about {{needed}} GB of memory to stay fast; the vector database has about {{available}} GB, so searches read from disk and slow down further when several run at once.",
         "messageHost": "The search index needs about {{needed}} GB of memory to stay fast; the server running the vector database has only about {{available}} GB in total, so searches read from disk and slow down further when several run at once.",
-        "guide": "Vector database sizing guide"
+        "guide": "Vector database sizing guide",
+        "layoutColdTitle": "Part of the search index is read from disk",
+        "layoutColdMessage": "Part of what every search reads is kept on disk, so searches are slower than they need to be. The sizing guide explains how to keep it in memory."
       }
     },
     "tenants": {
