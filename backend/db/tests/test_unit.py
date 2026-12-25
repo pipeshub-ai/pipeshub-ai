@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import re
+import subprocess
 from pathlib import Path
 
 import psycopg
@@ -107,6 +108,49 @@ def test_released_heads_records_the_tree_heads(tmp_path):
     stale["epochs"]["kernel"] -= 1
     out.write_text(json.dumps(stale))
     assert released_heads.check(out) != ""
+
+
+def test_release_tags_sort_by_semver():
+    tags = ["v1.10.0", "v1.3.0", "v1.3.0-rc.10", "v1.2.0", "v1.3.0-rc.2", "v1.3.0-beta"]
+    assert sorted(tags, key=released_heads.tag_order) == ["v1.2.0", "v1.3.0-beta", "v1.3.0-rc.2", "v1.3.0-rc.10", "v1.3.0", "v1.10.0"]
+
+
+def test_check_release_compares_the_file_with_the_tags_it_names_and_the_newest(tmp_path, monkeypatch):
+    """``--check-release``: the epochs are the heads of the release the file names and of the newest release tag, read from git."""
+    monkeypatch.setattr(locations, "extra_locations", lambda: [])
+    db, branch = tmp_path / "backend" / "db", tmp_path / "backend" / "db" / "versions" / "a"
+    branch.mkdir(parents=True)
+
+    def git(*args):
+        subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
+                        "-c", "tag.gpgsign=false", *args], check=True, capture_output=True)
+
+    def rev(n):
+        down = f'"a_{n - 1:04d}"' if n > 1 else "None"
+        (branch / f"{n:04d}_x.py").write_text(f'revision = "a_{n:04d}"\ndown_revision = {down}\n')
+        git("add", ".")
+        git("commit", "-qm", f"a_{n:04d}")
+
+    def recorded(release, a):
+        (db / "released_heads.json").write_text(json.dumps({"release": release, "epochs": {"a": a}}))
+        return released_heads.check_release(db)
+
+    git("init", "-q")
+    rev(1)
+    git("tag", "v1.0.0")
+    assert recorded("v1.0.0", 1) == ""
+    assert "v1.0.0 ships {'a': 1}" in recorded("v1.0.0", 2)
+    rev(2)
+    git("tag", "v1.1.0")
+    assert "v1.1.0 ships {'a': 2}" in recorded("v1.0.0", 1)        # the named release is honest, a newer one shipped since
+    assert "v1.1.0 ships {'a': 2}" in recorded("v1.1.0", 1)
+    assert recorded("v1.1.0", 2) == ""
+    assert recorded("v1.2.0", 2) == ""                              # written for a release not tagged yet: the release workflow checks its tree
+    assert "v1.0.5" in recorded("v1.0.5", 2)                       # older than the newest tag and not one
+    rev(3)
+    git("tag", "v1.2.0-rc.1")
+    assert "v1.2.0-rc.1 ships {'a': 3}" in recorded("v1.1.0", 2)
+    assert recorded("v1.2.0-rc.1", 3) == ""
 
 
 def test_shipped_branches_pass_both_lints():
