@@ -48,6 +48,8 @@ export interface MemoryPartsFixture {
     registry(marks: PartChangeMarks<Tx>): PartRegistry;
     feed: MemoryIndexFeed<Tx>;
     outbox: Pick<OutboxRepository, 'append'>;
+    /** The projector wake-ups stored for a partition (the outbox rows keyed by it). */
+    wakeUps(partitionKey: string): Promise<number>;
   };
 }
 
@@ -64,6 +66,14 @@ const failingAfterWrite = (feed: MemoryIndexFeed<Tx>): MemoryIndexFeed<Tx> => ({
   seq: (orgId, partitionKey) => feed.seq(orgId, partitionKey),
   since: (orgId, partitionKey, after, limit) => feed.since(orgId, partitionKey, after, limit),
   eraseOrg: (orgId) => feed.eraseOrg(orgId),
+});
+
+/** An outbox whose append is written through the caller's unit and then fails. */
+const failingOutboxAfterWrite = (outbox: Pick<OutboxRepository, 'append'>): Pick<OutboxRepository, 'append'> => ({
+  append: async (event, tx) => {
+    await outbox.append(event, tx);
+    throw new Error('wake-up failed');
+  },
 });
 
 const failed = async (work: Promise<unknown>): Promise<Error> => {
@@ -493,6 +503,7 @@ export function describeMemoryPartsContract(fx: MemoryPartsFixture): void {
     const { feed, outbox } = fx.marking;
     /** The registry whose marks fail after their feed write, and the one whose marks succeed, over the same rows. */
     const failing = fx.marking.registry(new MemoryIndexMarks(failingAfterWrite(feed), outbox));
+    const wakeUpFails = fx.marking.registry(new MemoryIndexMarks(feed, failingOutboxAfterWrite(outbox)));
     const marking = fx.marking.registry(new MemoryIndexMarks(feed, outbox));
     const syncWith = (r: PartRegistry, w: World, sessionId: string) => new PartIngestion(repo, r).syncSession(w.org, sessionId);
     const partitionOf = (w: World) => partitionKeyOf(w.user);
@@ -506,6 +517,20 @@ export function describeMemoryPartsContract(fx: MemoryPartsFixture): void {
           expect(await registry.counts(w.org)).to.deep.equal({ parts: 0, holders: 0 });
           expect(await feed.seq(w.org, partitionOf(w))).to.equal(0);
           await syncWith(marking, w, s);
+          expect((await feed.since(w.org, partitionOf(w), 0, 10))?.contentKeys).to.deep.equal(await keysOf(w, s));
+        });
+      });
+
+      it('a sync whose wake-up fails after it was written rolls back the registry, the feed and the wake-up', async () => {
+        const w = world();
+        await w.as(async () => {
+          const s = await open(w);
+          expect((await failed(syncWith(wakeUpFails, w, s))).message).to.equal('wake-up failed');
+          expect(await registry.counts(w.org)).to.deep.equal({ parts: 0, holders: 0 });
+          expect(await feed.seq(w.org, partitionOf(w))).to.equal(0);
+          expect(await fx.marking.wakeUps(partitionOf(w))).to.equal(0);
+          await syncWith(marking, w, s);
+          expect(await fx.marking.wakeUps(partitionOf(w))).to.equal(1);
           expect((await feed.since(w.org, partitionOf(w), 0, 10))?.contentKeys).to.deep.equal(await keysOf(w, s));
         });
       });
@@ -564,6 +589,9 @@ export function describeMemoryPartsContract(fx: MemoryPartsFixture): void {
           const s = await open(w);
           await syncWith(marking, w, s);
           const seq = await feed.seq(w.org, partitionOf(w));
+          const wakeUps = await fx.marking.wakeUps(partitionOf(w));
+          expect((await failed(wakeUpFails.eraseAuthor(w.org, w.user))).message).to.equal('wake-up failed');
+          expect(await fx.marking.wakeUps(partitionOf(w))).to.equal(wakeUps);
           expect((await failed(failing.eraseAuthor(w.org, w.user))).message).to.equal('reset failed');
           expect(await registry.counts(w.org)).to.deep.equal({ parts: 2, holders: 2 });
           expect(await feed.since(w.org, partitionOf(w), seq, 10)).to.deep.equal({ seq, contentKeys: [] });

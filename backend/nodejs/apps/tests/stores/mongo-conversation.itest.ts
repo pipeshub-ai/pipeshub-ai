@@ -41,6 +41,7 @@ import { describeMemoryPartsContract, type MemoryPartsFixture } from './contract
 import { MongoPartRegistry } from '../../src/libs/repositories/agent-harness/memory-parts/mongo';
 import { MongoMemoryIndexFeed } from '../../src/libs/repositories/agent-harness/memory-index-feed/mongo';
 import { MongoOutboxRepository } from '../../src/libs/repositories/outbox/mongo';
+import { BrokerTopic } from '../../src/libs/types/messaging.types';
 import { AgentMemoryPartHolderModel } from '../../src/libs/repositories/agent-harness/memory-parts/schema/memory-parts.schema';
 import { registrationOf } from '../../src/modules/agent-harness/domain/memory-parts';
 import { makeOrgContext, runWithOrgContext } from '../../src/libs/context/orgContext';
@@ -254,6 +255,7 @@ describe('MongoConversationRepository against a real MongoDB', function () {
       registry: (marks) => new MongoPartRegistry(marks),
       feed: new MongoMemoryIndexFeed(),
       outbox: new MongoOutboxRepository(),
+      wakeUps: (partitionKey) => OutboxEvent.countDocuments({ topic: BrokerTopic.MEMORY_INDEX_EVENTS, key: partitionKey }),
     },
     newId: () => new mongoose.Types.ObjectId().toHexString(),
     rewritePartsLikeOldCode: async (orgId, messageId, parts) => {

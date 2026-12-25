@@ -985,8 +985,9 @@ E3 and E8's change feed (the memory index's marks, which tell the projector what
   conversation erasure step and the person's erasure). The org's erasure deletes the feed's rows beside the registry's
   (`withMemoryParts`), as before.
 - Tested in the shared contract (`tests/stores/contract/memory-parts.contract.ts`, "durable index marks") on a MongoDB
-  replica set and on PostgreSQL: a mark that is written and then fails leaves the registry and the feed as they were,
-  for a sync, a deleted conversation, a conversation erasure, memory-off and a person's erasure, and the retry marks it.
+  replica set and on PostgreSQL: a mark or a wake-up that is written and then fails leaves the registry, the feed and
+  the outbox as they were, for a sync, a deleted conversation, a conversation erasure, memory-off and a person's
+  erasure, and the retry marks it.
 
 ## Deviations
 

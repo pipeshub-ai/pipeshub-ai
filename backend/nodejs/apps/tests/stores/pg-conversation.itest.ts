@@ -18,6 +18,7 @@ import { describePartRegistryContract } from '../modules/agent-harness/support/p
 import { describeMemoryPartsContract, type MemoryPartsFixture } from './contract/memory-parts.contract';
 import { PgPartRegistry } from '../../src/libs/repositories/agent-harness/memory-parts/pg';
 import { PgMemoryIndexFeed } from '../../src/libs/repositories/agent-harness/memory-index-feed/pg';
+import { BrokerTopic } from '../../src/libs/types/messaging.types';
 import sinon from 'sinon';
 import { Client } from 'pg';
 import { PgOutboxRepository } from '../../src/libs/repositories/outbox/pg';
@@ -247,6 +248,15 @@ const shareAsEdition = (orgId: string, sessionId: string, share: { userId: strin
           registry: (marks) => new PgPartRegistry(marks),
           feed: new PgMemoryIndexFeed(),
           outbox: new PgOutboxRepository(),
+          wakeUps: (partitionKey) =>
+            stack.admin(async (c) =>
+              Number(
+                (await c.query<{ n: string }>('SELECT count(*) AS n FROM platform.outbox WHERE topic = $1 AND msg_key = $2', [
+                  BrokerTopic.MEMORY_INDEX_EVENTS,
+                  partitionKey,
+                ])).rows[0]!.n,
+              ),
+            ),
         },
         newId,
         rewritePartsLikeOldCode: (orgId, messageId, parts) =>
