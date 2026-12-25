@@ -16127,9 +16127,22 @@ components:
         isFinal:
           type: boolean
           description: |
-            Set on the single root-level `text` part carrying the answer. Every
+            Set on the single root-level `text` part carrying the answer. A root
+            `text` part followed by a `user_input` part the run took
+            (`consumed` is not `false`), with nothing between them but
+            `reasoning`, `plan`, `notice` or `context_compacted` parts, can
+            be its answer to the message before; a failed or stopped run marks it `keptAnswer`. Every
             other root `text` part is an abandoned preamble turn. Never set on
             child parts nested under a `sub_agent`.
+        keptAnswer:
+          type: boolean
+          description: |
+            On a `text` part of a run that failed or was stopped: an answer the run gave before a message it then took.
+        answerHidden:
+          allOf:
+            - $ref: '#/components/schemas/HiddenAnswer'
+          description: |
+            This part's `content` is withheld and replaced by a short notice. The other parts are unchanged.
         truncatedBy:
           type: string
           enum: [budget, turns, time, stall, provider, engine_error, secret_blocked]
