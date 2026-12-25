@@ -265,6 +265,7 @@ def handlers() -> dict[str, Handler]:
         "permission.shadow.completed": _histogram(permissions_metrics.SHADOW_SECONDS, "result", value="duration_seconds"),
         "permission.serving.planned": _counter(permissions_metrics.SERVING_PLAN, "plan"),
         "permission.serving.degraded": _counter(permissions_metrics.SERVING_DEGRADED, "plan"),
+        "permission.serving.switched_on_with_fields": _counter(permissions_metrics.SERVING_SWITCHED_ON_WITH_FIELDS),
         "permission.unreadable_group_rows.counted": _gauge(permissions_metrics.SERVING_UNREADABLE_ROWS, "store", "org_id", value="count"),
         "permission.explanation.mismatched": _counter(permissions_metrics.EXPLAIN_MISMATCH, "graph_verdict"),
         "vector.maintenance.org_skipped": _counter(vector_org_metrics.ORG_SKIPPED, "site"),

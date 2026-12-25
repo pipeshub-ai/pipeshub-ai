@@ -23,6 +23,10 @@
   ],
   "type": "counter"
  },
+ "pipeshub_acl_serving_switched_on_with_fields": {
+  "labels": [],
+  "type": "counter"
+ },
  "pipeshub_acl_serving_unreadable_group_rows": {
   "labels": [
    "store",

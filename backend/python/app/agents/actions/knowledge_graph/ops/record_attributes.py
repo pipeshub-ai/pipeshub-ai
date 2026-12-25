@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from app.agents.agent_loop.knowledge_graph_policy import knowledge_graph_policy_in
+from app.core.org_context import spawn_in_request
 from app.modules.attributes.coverage import INDEXED, CoverageStore
 from app.modules.attributes.definition import AttributeType
 from app.modules.record_index.catalog import (
@@ -47,7 +48,8 @@ from app.utils.logging_fields import log_event
 from app.utils.record_access import knowledge_user_id_of
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+    from collections.abc import Callable, Coroutine, Iterable, Mapping, Sequence
+    from typing import Any
 
     from app.modules.agents.qna.chat_state import ChatState
     from app.modules.attributes.definition import AttributeDefinition
@@ -114,8 +116,8 @@ class Catalog:
 
     definitions: dict[str, AttributeDefinition]
     all_definitions: Sequence[AttributeDefinition]
-    load_coverage: Callable[[str], Awaitable[Mapping[str, str]]]
-    load_scopes: Callable[[Sequence[str]], Awaitable[Sequence[AttributeDefinition]]] | None = None
+    load_coverage: Callable[[str], Coroutine[Any, Any, Mapping[str, str]]]
+    load_scopes: Callable[[Sequence[str]], Coroutine[Any, Any, Sequence[AttributeDefinition]]] | None = None
     #: The connectors the asker reads (``EntityAccessContext.app_ids``): a confirmed definition is shown as ``visible``.
     readable: frozenset[str] = frozenset()
     #: Keys served by this process (domain packs, core keys): not in the store, so never confirmed.
@@ -130,7 +132,7 @@ class Catalog:
     async def _coverage_of(self, connector_id: str, deadline: float | None) -> Mapping[str, str]:
         task = self._coverage.get(connector_id)
         if task is None:
-            task = self._coverage[connector_id] = asyncio.ensure_future(self.load_coverage(connector_id))
+            task = self._coverage[connector_id] = spawn_in_request(self.load_coverage(connector_id))
         try:
             # Shielded: a waiter that times out must not cancel the read the others wait on.
             return await asyncio.wait_for(asyncio.shield(task), timeout=_read_limit(deadline))
@@ -154,11 +156,11 @@ class Catalog:
             if scope not in self._confirmed:
                 self._replace(scope, definitions)
 
-    async def _scope_of(self, load: Callable[[Sequence[str]], Awaitable[Sequence[AttributeDefinition]]], scope: str,
+    async def _scope_of(self, load: Callable[[Sequence[str]], Coroutine[Any, Any, Sequence[AttributeDefinition]]], scope: str,
                         deadline: float | None) -> Sequence[AttributeDefinition]:
         task = self._scopes.get(scope)
         if task is None:
-            task = self._scopes[scope] = asyncio.ensure_future(load([scope]))
+            task = self._scopes[scope] = spawn_in_request(load([scope]))
         try:
             return await asyncio.wait_for(asyncio.shield(task), timeout=_read_limit(deadline))
         except Exception as exc:

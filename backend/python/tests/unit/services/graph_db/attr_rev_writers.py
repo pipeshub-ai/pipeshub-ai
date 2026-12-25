@@ -74,7 +74,7 @@ NO_RECORD_WRITE = frozenset("""
     kb_exists kh_scope_enabled kh_scope_forget kh_scope_mark_changed kh_scope_mark_stale kh_scope_reset_syncing
     kh_scope_restamp_stale kh_scope_stamp kh_scope_sync_ended lock_external_app_memberships lock_grant_apps
     log_scope_deletion migrate_agent_hub_knowledge migrate_person_to_user name_knowledge_hub_parents organization_exists
-    page_entity_index_source permission_hierarchy_view permission_stamp_graph purge_deletion_log purge_trash_kept_record_groups
+    page_entity_index_source permission_hierarchy_view permission_stamp_graph explain_graph purge_deletion_log purge_trash_kept_record_groups
     reap_stale_external_app_relations relink_classified_departments remove_authenticated_as remove_dangling_team_edges
     remove_grants_on_records_owned_by remove_kb_permission remove_listed_authenticator_links
     remove_user_access_to_connector remove_user_access_to_record
