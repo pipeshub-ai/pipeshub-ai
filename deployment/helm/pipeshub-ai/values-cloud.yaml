@@ -15,30 +15,10 @@
 #   - ingress.className + ingress.hosts    -> the public DNS names
 #   - secretKey + db passwords + qdrant.apiKey -> via --set or external secrets
 #
-# Usage (use release name "pipeshub-ai" so the rendered Service is also
-# "pipeshub-ai" — otherwise the chart fullname becomes "<release>-pipeshub-ai"
-# and the ingress backend points at a non-existent Service):
-#   helm dependency build ./deployment/helm/pipeshub-ai
-#   helm upgrade --install pipeshub-ai ./deployment/helm/pipeshub-ai \
-#     -n pipeshub --create-namespace \
-#     -f ./deployment/helm/pipeshub-ai/values-cloud.yaml \
-#     --set global.storageClass=gp3 \
-#     --set persistence.storageClass=efs-sc \
-#     --set 'persistence.accessModes={ReadWriteMany}' \
-#     --set ingress.className=alb \
-#     --set 'ingress.hosts[0].host=pipeshub.example.com' \
-#     --set 'ingress.hosts[0].paths[0].path=/' \
-#     --set 'ingress.hosts[0].paths[0].pathType=Prefix' \
-#     --set config.frontendPublicUrl=https://pipeshub.example.com \
-#     --set config.allowedOrigins=https://pipeshub.example.com \
-#     --set secretKey="$(openssl rand -hex 32)" \
-#     --set mongodb.auth.rootPassword="..." \
-#     --set redis.auth.password="..." \
-#     --set neo4j.auth.password="..." \
-#     --set qdrant.apiKey="$(openssl rand -hex 32)" \
-#     --set "mongodb.auth.usernames[0]=pipeshub" \
-#     --set "mongodb.auth.passwords[0]=..." \
-#     --set "mongodb.auth.databases[0]=pipeshub"
+# Usage: the full command is in this chart's README.md, "2b. Cloud (HA)". Use release name "pipeshub-ai" so the
+# rendered Service is also "pipeshub-ai" (otherwise the chart fullname becomes "<release>-pipeshub-ai" and the
+# ingress backend points at a non-existent Service). Released images also need image.capabilities=none and, under
+# `hardened`, securityContext.readOnlyRootFilesystem=false: releases up to 1.3.0 write a log file under /app at start.
 #
 # Ingress paths default to serviceName=<chart fullname> and port=3001, so
 # only override them when pointing at a different Service or when adding a

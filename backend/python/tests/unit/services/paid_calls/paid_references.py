@@ -14,8 +14,11 @@ that only shrinks. A new reference anywhere in the closure fails until it moves 
 from __future__ import annotations
 
 import ast
+import functools
 from dataclasses import dataclass
 from pathlib import Path
+
+from tests.support.app_tree import may_contain_name
 
 BACKEND = Path(__file__).resolve().parents[4]
 APP = BACKEND / "app"
@@ -56,26 +59,14 @@ def module_file(module: str) -> Path | None:
     return flat if flat.exists() else None
 
 
-def _imports(tree: ast.AST, module: str, is_package: bool) -> set[str]:
-    package = module if is_package else module.rpartition(".")[0]
-    found: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom):
-            base = node.module or ""
-            if node.level:
-                parts = package.split(".")
-                parts = parts[: len(parts) - node.level + 1]
-                base = ".".join([*parts, *([node.module] if node.module else [])])
-            if not base.startswith("app"):
-                continue
-            found.add(base)
-            found.update(f"{base}.{alias.name}" for alias in node.names)
-        elif isinstance(node, ast.Import):
-            found.update(alias.name for alias in node.names if alias.name.startswith("app"))
-        elif (target := _dynamic_import_target(node)) is not None and target.startswith("app"):
-            # ``importlib.import_module("app.x")`` / ``__import__("app.x")``: the helper it loads is in the closure too.
-            found.add(target)
-    return found
+def _resolve_from(node: ast.ImportFrom, package: str) -> str:
+    """The absolute module an ``ImportFrom`` reads from; ``package`` is the importing module's package."""
+    base = node.module or ""
+    if node.level:
+        parts = package.split(".")
+        parts = parts[: len(parts) - node.level + 1]
+        base = ".".join([*parts, *([node.module] if node.module else [])])
+    return base
 
 
 def _dynamic_import_target(node: ast.AST) -> str | None:
@@ -102,7 +93,7 @@ def closure(entries: tuple[str, ...] = ENTRY_MODULES) -> dict[str, Path]:
         if path is None:
             continue
         seen[module] = path
-        stack.extend(_imports(ast.parse(path.read_text()), module, path.name == "__init__.py"))
+        stack.extend(_facts(path, module).imports)
         parts = module.split(".")
         stack.extend(".".join(parts[:k]) for k in range(1, len(parts)))
     return seen
@@ -121,12 +112,17 @@ def _aliases(tree: ast.AST, paid_names: frozenset[str]) -> dict[str, str]:
 
 
 class _Scan(ast.NodeVisitor):
-    def __init__(self, module: str, paid_names: frozenset[str], aliases: dict[str, str] | None = None) -> None:
+    def __init__(
+        self, module: str, paid_names: frozenset[str], aliases: dict[str, str] | None = None, *, is_package: bool = False,
+    ) -> None:
         self.module = module
+        self.package = module if is_package else module.rpartition(".")[0]
         self.names = paid_names
         self.aliases = aliases or {}
         self.stack: list[str] = []
         self.found: list[Reference] = []
+        #: Every ``app`` module this one imports, however and wherever: the closure's edges, from the same pass.
+        self.imports: set[str] = set()
 
     def _note(self, name: str, *, is_import: bool = False) -> None:
         self.found.append(Reference(self.module, ".".join(self.stack) or MODULE_LEVEL, name, is_import))
@@ -165,7 +161,17 @@ class _Scan(ast.NodeVisitor):
             self._note(node.attr)
         self.generic_visit(node)
 
+    def visit_Call(self, node: ast.Call) -> None:
+        if (target := _dynamic_import_target(node)) is not None and target.startswith("app"):
+            # ``importlib.import_module("app.x")`` / ``__import__("app.x")``: the helper it loads is in the closure too.
+            self.imports.add(target)
+        self.generic_visit(node)
+
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        resolved = _resolve_from(node, self.package)
+        if resolved.startswith("app"):
+            self.imports.add(resolved)
+            self.imports.update(f"{resolved}.{alias.name}" for alias in node.names)
         base = node.module or ""
         if any(base == m or base.startswith(m + ".") for m in PAID_MODULES):
             self._note(base, is_import=True)
@@ -176,6 +182,7 @@ class _Scan(ast.NodeVisitor):
                 self._note(f"{base}.{alias.name}", is_import=True)
 
     def visit_Import(self, node: ast.Import) -> None:
+        self.imports.update(alias.name for alias in node.names if alias.name.startswith("app"))
         for alias in node.names:
             if any(alias.name == m or alias.name.startswith(m + ".") for m in PAID_MODULES):
                 self._note(alias.name, is_import=True)
@@ -188,15 +195,35 @@ class _Scan(ast.NodeVisitor):
             self._note(node.value)         # ``getattr(module, "get_llm_for_role")``
 
 
-def references(source: str, module: str, paid_names: frozenset[str] = PAID_NAMES) -> list[Reference]:
+@dataclass(frozen=True)
+class _Facts:
+    imports: frozenset[str]
+    references: tuple[Reference, ...]
+
+
+def _read(source: str, module: str, paid_names: frozenset[str], *, is_package: bool = False) -> _Facts:
+    """A module's imports and references, from one parse and one walk. An alias is only ever another name for a paid name,
+    which is an identifier, so a module that cannot contain one is not walked for aliases."""
     tree = ast.parse(source)
-    scan = _Scan(module, paid_names, _aliases(tree, paid_names))
+    aliases = _aliases(tree, paid_names) if may_contain_name(source, *paid_names) else {}
+    scan = _Scan(module, paid_names, aliases, is_package=is_package)
     scan.visit(tree)
-    return scan.found
+    return _Facts(frozenset(scan.imports), tuple(scan.found))
+
+
+def references(source: str, module: str, paid_names: frozenset[str] = PAID_NAMES) -> list[Reference]:
+    return list(_read(source, module, paid_names).references)
+
+
+@functools.cache
+def _facts(path: Path, module: str) -> _Facts:
+    """``_read`` of a module's file, kept per process: the closure is about 2,800 modules and 55 MiB, and the closure and the
+    scan of it would otherwise read each twice. Neither the text nor the tree is kept (tests/support/app_tree.py)."""
+    return _read(path.read_text(), module, PAID_NAMES, is_package=path.name == "__init__.py")
 
 
 def scan_closure(entries: tuple[str, ...] = ENTRY_MODULES) -> list[Reference]:
     found: list[Reference] = []
     for module, path in sorted(closure(entries).items()):
-        found.extend(references(path.read_text(), module))
+        found.extend(_facts(path, module).references)
     return found
