@@ -997,6 +997,13 @@ describe('ProjectKnowledgeBaseService', () => {
       expect(exec.called).to.equal(false);
     });
 
+    it('sends no grant when a token may not read who has access, as one limited to other collections', async () => {
+      stored = project({ visibility: 'org', members: [userMember('viewer').member] });
+      exec.withArgs(permissionsUrl(KB), HttpMethod.GET, HEADERS).resolves(respond(403, { detail: 'outside the connection' }));
+      await expectRejection(sync(), ForbiddenError);
+      expect(writes()).to.deep.equal([]);
+    });
+
     it('says that the project is saved when a token may not change the access, and a repeat finishes it', async () => {
       teams.add(ALL);
       const refuse = exec.withArgs(permissionsUrl(KB), HttpMethod.DELETE);
@@ -1277,6 +1284,21 @@ describe('ProjectKnowledgeBaseService', () => {
         unknown.clear();
         await check();
         expect(state().users).to.deep.equal({ [OWNER_ID]: 'OWNER', gone: 'OWNER' });
+      });
+
+      it('is not done with files that have no owner while giving them to the stored one is refused', async () => {
+        stored = project({ userId: 'next' });
+        users.clear();
+        unknown.add('next');
+        for (let i = 0; i < 2; i++) {
+          clock.tick(2 * LONGEST_GRANT_MS);
+          await check();
+          expect(gifts).to.have.length(i + 1);
+          expect(mark).to.equal('0:');
+        }
+        unknown.clear();
+        await check();
+        expect(state().users).to.deep.equal({ next: 'OWNER' });
       });
 
       it('asks an older connectors service for no grant', async () => {

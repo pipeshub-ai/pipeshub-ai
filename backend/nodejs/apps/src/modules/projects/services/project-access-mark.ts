@@ -231,7 +231,7 @@ export async function checkFileAccess(
   }
   const settled =
     began - timeOf(before) > LONGEST_GRANT_MS &&
-    (!limited.found || limited.ownersLeft === 0);
+    (!limited.found || (limited.ownersLeft === 0 && limited.owned !== false));
   const next = given ? noteIn(note) : settled ? '' : before;
   await projects.moveAccessMark(projectId, note, next);
   return taken;

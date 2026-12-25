@@ -583,6 +583,14 @@ def test_without_a_user_only_the_owner_is_given_access(change, status) -> None:
     kb_svc.create_kb_permissions.assert_not_awaited()
 
 
+def test_a_token_limited_to_other_collections_does_not_read_who_has_access(monkeypatch) -> None:
+    """A project reads that with its caller's own token before it sends a grant."""
+    monkeypatch.setattr("app.api.connection_limit.ids_outside_connection", AsyncMock(side_effect=lambda *a: set(a[-1])))
+    app, kb_svc, _k = _make_app(user=_oauth("project:write", "kb:read"))
+    assert TestClient(app).get("/api/v1/kb/kb1/permissions").status_code == 403
+    kb_svc.list_kb_permissions.assert_not_awaited()
+
+
 @pytest.mark.parametrize(("sent", "by_project"), [({}, False), ({"byProject": True}, True), ({"byProject": "yes"}, False)])
 def test_a_removal_is_the_projects_only_when_it_says_so(sent, by_project) -> None:
     method, path, body, service_method = TestProjectScopeOnlyOnProjectKb.CALLS[2][:4]

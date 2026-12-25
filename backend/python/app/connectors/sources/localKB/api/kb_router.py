@@ -25,8 +25,8 @@ from app.api.middlewares.auth import (
     require_service_token,
     service_token_org,
 )
-from app.api.record_parents import hide_record_parents_from_reader
 from app.api.middlewares.token_policy import is_service_token
+from app.api.record_parents import hide_record_parents_from_reader
 from app.api.request_body import CLIENT_LEFT, read_json_object
 from app.config.constants.arangodb import FOLDER_MIME_TYPES, CollectionNames, Connectors
 from app.config.constants.service import OAuthScopes, TokenScopes
