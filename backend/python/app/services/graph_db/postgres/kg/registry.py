@@ -95,6 +95,7 @@ WRITERS: dict[str, tuple[str, str]] = {
     "record_purge_failure": (NO_PROJECTION, "purge attempt counters of a trashed record"),
     "update_nodes_if": (PROJECTED, ""),
     "compare_and_set_nodes": (PROJECTED, ""),
+    "write_resolved_values": (NO_PROJECTION, "the rv column of a record's row, outside doc: kg projects doc alone"),
     "delete_org_data_page": (PROJECTED, ""),
     "delete_nodes_if": (PROJECTED, ""),
     "retag_push_record": (NO_PROJECTION, "the external revision tag of a pushed record: not an access field"),

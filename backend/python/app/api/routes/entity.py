@@ -170,8 +170,9 @@ async def _validate_owner_removal(
     transaction: str | None = None,
 ) -> int:
     """
-    Validate that removing owners won't leave the team without any owners.
-    Raises HTTPException if validation fails; returns how many owners the removal takes.
+    Validate that taking the role from owners won't leave the team without one who is active:
+    a removed or deactivated owner cannot manage it.
+    Raises HTTPException if validation fails; returns how many active owners the removal takes.
     """
     if not user_ids_to_remove:
         return 0
@@ -188,15 +189,16 @@ async def _validate_owner_removal(
     owners_being_removed = validation_data.get("owners_being_removed", [])
     total_owner_count = validation_data.get("total_owner_count", 0)
 
+    active_removed = len(set(owners_being_removed) - set(validation_data.get("inactive_owners", [])))
     if owners_being_removed:
-        remaining_owners = total_owner_count - len(owners_being_removed)
+        remaining_owners = total_owner_count - active_removed
         if remaining_owners < 1:
             raise HTTPException(
                 status_code=400,
                 detail="Cannot remove all owners from the team. At least one owner must remain."
             )
-        log(f"Removing {len(owners_being_removed)} Owner(s) from team {team_id} (remaining owners: {remaining_owners})")
-    return len(owners_being_removed)
+        log(f"Taking {len(owners_being_removed)} Owner(s) from team {team_id} (remaining owners: {remaining_owners})")
+    return active_removed
 
 
 async def _validate_and_filter_owner_updates(
@@ -206,6 +208,7 @@ async def _validate_and_filter_owner_updates(
     logger,
     *,
     removing: Collection[str] = (),
+    lowered: Collection[str] = (),
     owners_removed: int = 0,
     transaction: str | None = None,
 ) -> tuple[list, int]:
@@ -269,12 +272,15 @@ async def _validate_and_filter_owner_updates(
         owner_update = filtered_updates[0]  # Only one item, so direct access
         if owner_update.get("role") != "OWNER":
             # Owner is being downgraded - check minimum requirement using already fetched count
-            if total_owner_count <= 1:
+            # An owner in ``lowered`` is in ``owners_removed`` already.
+            counted = owner_user_id not in lowered and owner_user_id not in result_data.get("inactive_owners", [])
+            remaining_owners = total_owner_count - (1 if counted else 0)
+            if remaining_owners < 1:
                 raise HTTPException(
                     status_code=400,
                     detail="Cannot remove all owners from the team. At least one owner must remain."
                 )
-            log(f"Downgrading Owner {owner_user_id} to {owner_update.get('role')} on team {team_id} (remaining owners: {total_owner_count - 1})")
+            log(f"Downgrading Owner {owner_user_id} to {owner_update.get('role')} on team {team_id} (remaining owners: {remaining_owners})")
 
     return filtered_updates, total_owner_count
 
@@ -286,15 +292,18 @@ async def _owner_rules_allow(
     valid_user_roles: list,
     logger: "Logger",
     transaction: str | None = None,
+    *,
+    lowered: Collection[str] = (),
 ) -> list:
-    """The role changes to write, once removing these people and making these changes still leaves the team an owner.
+    """The role changes to write, once removing these people and making these changes still leaves the team an active owner.
+    ``lowered`` are the people added with a role below OWNER: one who owns the team already loses that role.
     Raises the owner rules' 400s (and 404 for a team that is gone)."""
-    owners_removed = await _validate_owner_removal(graph_provider, team_id, remove_keys, logger, transaction)
+    owners_removed = await _validate_owner_removal(graph_provider, team_id, [*remove_keys, *lowered], logger, transaction)
     if not valid_user_roles:
         return []
     role_changes, _ = await _validate_and_filter_owner_updates(
         graph_provider, team_id, valid_user_roles, logger,
-        removing=set(remove_keys), owners_removed=owners_removed, transaction=transaction,
+        removing=set(remove_keys), lowered=lowered, owners_removed=owners_removed, transaction=transaction,
     )
     return role_changes
 
@@ -634,8 +643,6 @@ async def update_team(request: Request, team_id: str) -> JSONResponse:
         ]
         if update_user_roles and not valid_user_roles:
             logger.warning("No valid user roles to update")
-        await _owner_rules_allow(graph_provider, team_id, remove_graph_keys, valid_user_roles, logger)
-
         # Add users if specified, skipping the caller's own edge so their role is
         # kept; an administrator who is not yet in the team has none to keep.
         caller_mongo_id = user_info.get("userId")
@@ -655,6 +662,8 @@ async def update_team(request: Request, team_id: str) -> JSONResponse:
                 "createdAtTimestamp": get_epoch_timestamp_in_ms(),
                 "updatedAtTimestamp": get_epoch_timestamp_in_ms(),
             })
+        lowered = [str(edge["from_id"]) for edge in user_team_edges if edge["role"] != "OWNER"]
+        await _owner_rules_allow(graph_provider, team_id, remove_graph_keys, valid_user_roles, logger, lowered=lowered)
 
         applied: list[str] = []       # logged once the transaction commits, not for an attempt it rolls back
 
@@ -667,7 +676,9 @@ async def update_team(request: Request, team_id: str) -> JSONResponse:
             if not await graph_provider.update_node(team_id, CollectionNames.TEAMS.value, updates, transaction=txn):
                 raise HTTPException(status_code=404, detail="Team not found")
             # Judged again on what this attempt commits against: a re-run must not replay a decision another edit has since made wrong.
-            role_changes = await _owner_rules_allow(graph_provider, team_id, remove_graph_keys, valid_user_roles, logger, txn)
+            role_changes = await _owner_rules_allow(
+                graph_provider, team_id, remove_graph_keys, valid_user_roles, logger, txn, lowered=lowered,
+            )
             if remove_graph_keys:
                 members_written = True
                 deleted_list = await graph_provider.delete_team_member_edges(

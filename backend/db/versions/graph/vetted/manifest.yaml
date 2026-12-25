@@ -838,6 +838,51 @@ functions:
                OR jsonb_typeof(n.doc->'propsSrc') IS DISTINCT FROM 'number' OR n.doc->'propsSrc' < st.s)
         ORDER BY n.doc->>'connectorId', n.id COLLATE ucs_basic LIMIT p_limit;      -- the connector in the order, as records_page_by_connector
 
+# ---- the record index's feed (graph_0049) ----------------------------------------------------------------------------------------------------
+# The record index reads a connector's records by the store's write clock (changedAt, set with attrRev by graph_0046's trigger) and, for its full
+# pass, by id; each row is the id and the two counters, as jsonb (a body may not cast row data). Row-level security keeps the range and the keyset
+# out of a policy-bound statement's index conditions, so these are vetted reads.
+
+  # The records of a connector with changedAt >= p_since, in (changedAt, id) order after (p_after_at, p_after_key) when p_after_key is set (the caller
+  # passes p_since no lower than p_after_at), up to p_limit (index nodes_record_changed); a record without a numeric changedAt is not read.
+  - name: graph.records_changed_since
+    class: read
+    scope: org
+    grants: [pipeshub_connectors, pipeshub_indexing]
+    args:
+      - {name: p_connector_id, type: text, length: [1, 200]}
+      - {name: p_since, type: bigint}
+      - {name: p_after_at, type: bigint, default: "0"}
+      - {name: p_after_key, type: text, default: "''", length: [0, 200]}
+      - {name: p_limit, type: int, default: "1000", range: [1, 1000]}
+    returns: "TABLE (node_id text, attr_rev jsonb, changed_at jsonb)"
+    reads: [graph.nodes]
+    content_ok: true      # the keyset compares (changedAt, id) as a row value against to_jsonb of the cursor, as records_updated_since
+    custom_plan: true
+    body: |
+      RETURN QUERY SELECT n.id, n.doc->'attrRev', n.doc->'changedAt' FROM graph.nodes n
+        WHERE n.org_id = v_org AND n.coll = 'records' AND n.doc->>'connectorId' = p_connector_id
+          AND jsonb_typeof(n.doc->'changedAt') = 'number' AND n.doc->'changedAt' >= to_jsonb(p_since)
+          AND (p_after_key = '' OR (n.doc->'changedAt', n.id COLLATE ucs_basic) > (to_jsonb(p_after_at), p_after_key COLLATE ucs_basic))
+        ORDER BY n.doc->>'connectorId', n.doc->'changedAt', n.id COLLATE ucs_basic LIMIT p_limit;      -- the connector and time in the order, as records_updated_since
+
+  # Every record of a connector after an id (byte order, as records_page_by_connector), up to p_limit (index nodes_record_connector_c): the full pass.
+  - name: graph.record_versions_by_connector
+    class: read
+    scope: org
+    grants: [pipeshub_connectors, pipeshub_indexing]
+    args:
+      - {name: p_connector_id, type: text, length: [1, 200]}
+      - {name: p_after, type: text, default: "''", length: [0, 200]}
+      - {name: p_limit, type: int, default: "1000", range: [1, 1000]}
+    returns: "TABLE (node_id text, attr_rev jsonb, changed_at jsonb)"
+    reads: [graph.nodes]
+    custom_plan: true
+    body: |
+      RETURN QUERY SELECT n.id, n.doc->'attrRev', n.doc->'changedAt' FROM graph.nodes n
+        WHERE n.org_id = v_org AND n.coll = 'records' AND n.doc->>'connectorId' = p_connector_id AND (p_after = '' OR n.id COLLATE ucs_basic > p_after COLLATE ucs_basic)
+        ORDER BY n.doc->>'connectorId', n.id COLLATE ucs_basic LIMIT p_limit;      -- the connector in the order, as records_page_by_connector
+
   # One page of a connector's records at QUEUED or NOT_STARTED after an id (byte order, as records_page_by_connector), for the recovery pass's stranded-record sweep
   # (partial index nodes_record_waiting, which holds only the waiting records: its size follows the backlog, not the store).
   - name: graph.records_waiting_page

@@ -39,7 +39,7 @@ from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_messages import folder_in_trash
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Mapping
+    from collections.abc import Collection, Mapping, Sequence
 
     from app.core.db import Tx
 
@@ -249,15 +249,17 @@ class KbMixin(PgBase):
                 result["teams"][r["from_id"]] = None
         return result
 
-    async def count_kb_owners(self, kb_id: str, transaction: str | None = None) -> int:
-        """The users with an OWNER grant (a team's never counts). A failed read answers 0, so a caller that needs one owner to remain refuses."""
+    async def count_kb_owners(self, kb_id: str, transaction: str | None = None, *, besides: Sequence[str] = ()) -> int:
+        """The active users with an OWNER grant (a team's never counts), less those of ``besides``.
+        A failed read answers 0, so a caller that needs one owner to remain refuses."""
         org = current_org_id()
         try:
             return await self._q(lambda tx: tx.fetchval("""/* pipeshub:graph.count_kb_owners */ SELECT count(DISTINCT e.from_id) FROM graph.edges e
                 JOIN graph.nodes k ON k.org_id = e.org_id AND k.coll = 'apps' AND k.id = e.to_id AND k.doc->>'type' = $3
                 JOIN graph.nodes u ON u.org_id = e.org_id AND u.coll = 'users' AND u.id = e.from_id
-                WHERE e.org_id = $1 AND e.coll = 'permission' AND e.from_coll = 'users' AND e.to_coll = 'apps' AND e.to_id = $2 AND e.doc->>'role' = 'OWNER'""",
-                                                      org, kb_id, _KB), transaction)
+                WHERE e.org_id = $1 AND e.coll = 'permission' AND e.from_coll = 'users' AND e.to_coll = 'apps' AND e.to_id = $2 AND e.doc->>'role' = 'OWNER'
+                  AND u.doc->>'isActive' IS DISTINCT FROM 'false' AND u.doc->>'isDisabled' IS DISTINCT FROM 'true' AND NOT u.id = ANY($4::text[])""",
+                                                      org, kb_id, _KB, list(besides)), transaction)
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="count_kb_owners")
             return 0
