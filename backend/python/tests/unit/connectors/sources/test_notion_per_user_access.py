@@ -844,7 +844,7 @@ def _plain(tx) -> list:
     return [Record.from_arango_base_record(doc) for doc in tx.docs.values()]
 
 
-def _dropping_processor(cls, docs: dict[str, dict]):
+def _dropping_processor(cls, docs: dict[str, dict]) -> tuple:
     """A processor over ``docs`` whose reindex events are real and end in the returned list."""
     processor = cls.__new__(cls)
     lost: dict[str, set[str]] = {"unreadable": set(), "refused": set()}
@@ -902,8 +902,28 @@ class TestDropIndexedCopies:
         assert [(e["eventType"], e["payload"]["recordId"]) for e in published] == [
             ("reindexRecord", "d1"), ("reindexRecord", "p1")]
 
+    async def test_a_record_with_indexing_switched_off_leaves_search_and_stays_off(self) -> None:
+        from app.connectors.core.base.data_processor.data_source_entities_processor import (
+            DataSourceEntitiesProcessor,
+        )
+        from app.services.graph_db.common.record_visibility import (
+            is_readable_record,
+            is_searchable_record,
+        )
+
+        off = {"indexingStatus": "AUTO_INDEX_OFF", "hasIndexedCopy": True, "parseNowStatus": "STORED",
+               "parseNowRev": "v1", "contentRev": "v1"}
+        docs = {"off": _stored("off", "WEBPAGE", **off), "on": _stored("on", "WEBPAGE")}
+        processor, tx, published = _dropping_processor(DataSourceEntitiesProcessor, docs)
+        assert is_searchable_record(docs["off"]) or is_readable_record(docs["off"])
+        await processor.drop_indexed_copies(_plain(tx), "c1")
+        written = {u["id"]: {**docs[u["id"]], **u} for u in tx.batch_update_nodes.await_args.args[0]}
+        assert written["off"]["indexingStatus"] == "AUTO_INDEX_OFF"
+        assert not is_searchable_record(written["off"]) and not is_readable_record(written["off"])
+        assert [e["payload"]["recordId"] for e in published] == ["on"]
+
     @pytest.mark.parametrize("lost", ["unreadable", "refused"])
-    async def test_a_record_that_was_not_queued_fails_the_run_and_the_next_run_queues_it(self, lost) -> None:
+    async def test_a_record_that_cannot_be_queued_fails_nothing_and_waits_as_queued(self, lost) -> None:
         from app.connectors.core.base.data_processor.data_source_entities_processor import (
             DataSourceEntitiesProcessor,
         )
@@ -911,12 +931,40 @@ class TestDropIndexedCopies:
         processor, tx, published = _dropping_processor(
             DataSourceEntitiesProcessor, {"a": _stored("a", "WEBPAGE"), "b": _stored("b", "WEBPAGE")})
         tx.lost[lost] = {"b"}
-        with pytest.raises(RuntimeError, match="1 records of connector c1 .* b among them"):
-            await processor.drop_indexed_copies(_plain(tx), "c1")
-        tx.lost[lost] = set()
-        published.clear()
         await processor.drop_indexed_copies(_plain(tx), "c1")
-        assert [e["payload"]["recordId"] for e in published] == ["a", "b"]
+        assert [e["payload"]["recordId"] for e in published] == ["a"]
+        # What the stranded-record sweep goes by.
+        stored = {u["id"]: u for u in tx.batch_update_nodes.await_args.args[0]}
+        assert stored["b"]["indexingStatus"] == "QUEUED" and stored["b"]["queuedAtTimestamp"] > 1
+
+    @pytest.mark.parametrize("read", ["typed", "existence"])
+    async def test_a_failed_read_with_a_refusing_broker_leaves_every_record_queued(self, read: str) -> None:
+        from app.connectors.core.base.data_processor.data_source_entities_processor import (
+            DataSourceEntitiesProcessor,
+        )
+
+        processor, tx, published = _dropping_processor(
+            DataSourceEntitiesProcessor, {"a": _stored("a", "WEBPAGE"), "b": _stored("b", "WEBPAGE")})
+        tx.lost["refused"] = {"a", "b"}
+        store = processor.data_store_provider
+        if read == "typed":
+            store.graph_provider.get_typed_records_batch.side_effect = ConnectionError("graph")
+        else:
+            # The stores answer a failed existence read with nothing.
+            store.get_existing_record_keys = AsyncMock(return_value=set())
+        await processor.drop_indexed_copies(_plain(tx), "c1")
+        assert published == []
+        assert [u["indexingStatus"] for u in tx.batch_update_nodes.await_args.args[0]] == ["QUEUED", "QUEUED"]
+
+    async def test_a_broker_that_is_down_fails_nothing(self) -> None:
+        from app.connectors.core.base.data_processor.data_source_entities_processor import (
+            DataSourceEntitiesProcessor,
+        )
+
+        processor, tx, _published = _dropping_processor(DataSourceEntitiesProcessor, {"a": _stored("a", "WEBPAGE")})
+        processor.messaging_producer.send_messages = AsyncMock(side_effect=ConnectionError("down"))
+        await processor.drop_indexed_copies(_plain(tx), "c1")
+        assert [u["indexingStatus"] for u in tx.batch_update_nodes.await_args.args[0]] == ["QUEUED"]
 
     async def test_a_deleted_record_and_a_placeholder_do_not_fail_the_run(self) -> None:
         from app.connectors.core.base.data_processor.data_source_entities_processor import (
