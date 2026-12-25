@@ -174,6 +174,7 @@ async def run_record_query(
     anchor: TimeAnchor | None = None,
     candidate_ceiling: int | None = None,
     until_deadline: bool = False,
+    holders_only: bool = False,
 ) -> RecordQueryResult:
     """``attributes`` binds the attribute keys the query names (``attributes.bind``); every row is read without its claim
     maps, with the resolved value of each bound key. ``anchor`` is the ``now`` relative date bounds are read at (the
@@ -181,6 +182,8 @@ async def run_record_query(
     ``CANDIDATE_CEILING_FACTOR`` when None). ``until_deadline`` lifts that bound: the scan reads candidates until
     ``scan_cap`` records are admitted, the candidates run out or the deadline, so where it stops never depends on how
     many records the asker cannot read precede a readable one (the holder probe; ``checked_all`` says it ran out).
+    ``holders_only`` (the holder probe) reads only records whose stored claims name an attribute key the conditions use
+    (``pushdown``): the caller reads values and ``named`` alone, so ``unknown`` counts only among those records.
 
     ``apps``, when given, narrows the connectors read to those of them in scope.
     ``user_id`` (the asking user's ``userId``) counts a mention too broad across
@@ -212,7 +215,7 @@ async def run_record_query(
     started = clock.monotonic()
     deadline = started + deadline_seconds
     query = await resolve_extensions(graph_provider, context, query, query_id=qid, timeout_seconds=deadline_seconds)
-    pushed = pushdown(query, attributes)
+    pushed = pushdown(query, attributes, holders_only=holders_only)
     logger.debug("record query %s: scan start org=%s connectors=%d keys=%s", qid, context.org_id,
                  len(connector_ids), sorted(pushed))
     decided: dict[str, Row | None] = {}

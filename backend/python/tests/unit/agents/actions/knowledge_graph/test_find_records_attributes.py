@@ -177,7 +177,7 @@ async def test_a_key_used_against_its_type_is_refused_after_one_holder_probe_and
     assert not ok and '"in"' in text
     # The probe alone: one capped read for a holder of the key, never the query itself.
     assert [p["attributes"] for p in world["provider"].pushed] == [
-        [{"needle": f'"{SEVERITY}":', "values": [], "chunk": 1}]]
+        [{"needle": f'"{SEVERITY}":', "values": [], "chunk": None}]]
 
 
 NONEXISTENT = f"{JIRA}/customfield_404"
@@ -295,6 +295,8 @@ async def test_a_key_still_being_read_is_not_shown_on_records_that_do_not_name_i
     world["coverage"]["states"] = dict.fromkeys(DEFS, INDEXED) | {UNHELD.key: BUILDING}
     unknown = str(attr.UnknownAttribute(UNHELD.key))
     for args in ({"where": [{"field": UNHELD.key, "in": ["Tier 2"]}]}, {"where": [{"field": UNHELD.key, "from": 1}]},
+                 {"group_by": {"field": UNHELD.key}}, {"aggregate": {"op": "sum", "field": UNHELD.key}},
+                 {"where": [{"field": "priority", "in": ["HIGH"]}], "describe": [UNHELD.key]},
                  {"describe": [UNHELD.key]}):
         assert await _find(world, **args) == (False, unknown), args
     ok, text = await _find(world, describe=["escalation team"])
@@ -306,6 +308,77 @@ async def test_a_key_still_being_read_is_shown_once_a_readable_record_names_it(w
     world["coverage"]["states"] = dict.fromkeys(DEFS, INDEXED) | {UNHELD.key: BUILDING}
     ok, text = await _find(world, where=[{"field": UNHELD.key, "in": ["Tier 2"]}], limit=0)
     assert ok and "Escalation team is not known yet" in text, text
+
+
+async def test_a_key_still_being_read_is_shown_once_a_readable_record_names_it_by_an_extracted_claim(
+    world: dict[str, Any],
+) -> None:
+    draft = {"x@1": {UNHELD.key: [{"v": "Tier 2", "c": 0.9, "x": "x@1", "r": "draft", "cr": ""}]}}
+    world["provider"].rows[1] = _row(2, {SEVERITY: "High"}, due=_day("2026-12-25"), extracted=draft)
+    world["coverage"]["states"] = dict.fromkeys(DEFS, INDEXED) | {UNHELD.key: BUILDING}
+    ok, text = await _find(world, describe=[UNHELD.key])
+    assert ok and "Escalation team (keyword" in text, text
+
+
+def _building_catalog() -> ra.Catalog:
+    async def load(connector_id: str) -> dict[str, str]:
+        return {d.key: INDEXED for d in EVERY if d.connector_id == connector_id} | {UNHELD.key: BUILDING}
+
+    return _catalog(attr.visible(EVERY, CONTEXT.app_ids), EVERY, load)
+
+
+def _probe_args() -> dict[str, Any]:
+    return {"apps": None, "anchor": None, "correlation_id": "", "deadline": None}
+
+
+async def test_a_holder_probe_of_a_key_still_being_read_pushes_its_key_needle(world: dict[str, Any]) -> None:
+    """The probe wants a readable record whose claims name the key, so the store keeps only records whose claim text
+    holds the key, whatever the key's coverage: a key not ``indexed`` must not turn the probe into a scan of every
+    readable record of its connector."""
+    world["provider"].rows.append(_row(97, {UNHELD.key: "Tier 2"}, due=_day("2026-12-01")))  # not readable
+    held = await ra.probe(world["state"], CONTEXT, _building_catalog(), UNHELD.key, **_probe_args())
+    assert (held.held, held.complete) == (False, True)
+    needle = {"needle": f'"{UNHELD.key}":', "values": [], "chunk": None}
+    assert world["provider"].pushed and all(p.get("attributes") == [needle] for p in world["provider"].pushed)
+
+
+async def test_a_holder_probe_of_a_batch_with_a_key_still_being_read_pushes_every_key_needle(
+    world: dict[str, Any],
+) -> None:
+    held, finished = await ra.held_keys(world["state"], CONTEXT, _building_catalog(), [UNHELD.key, SEVERITY],
+                                        **_probe_args())
+    assert (held, finished) == ({SEVERITY}, True)
+    first = world["provider"].pushed[0]
+    assert first["any_attributes"] == [[{"needle": n, "values": [], "chunk": None}
+                                        for n in sorted([f'"{SEVERITY}":', f'"{UNHELD.key}":'])]]
+
+
+async def test_a_probe_of_a_building_key_reads_no_record_that_does_not_name_it(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider = FakeProvider([_row(1000 + i, {SEVERITY: "High"}, due=_day("2026-12-01")) for i in range(1_000)])
+    provider.rows.append(_row(99, {UNHELD.key: "Tier 2"}, due=_day("2026-12-01")))  # the only holder, not readable
+    readable = {r["_key"] for r in provider.rows} - {"r099"}
+
+    async def admitted(_provider: object, _context: object, keys: Any) -> frozenset[str]:  # noqa: ANN401
+        return frozenset(k for k in keys if k in readable)
+
+    monkeypatch.setattr(engine, "admitted_node_ids", admitted)
+    monkeypatch.setattr(access_module, "admitted_node_ids", admitted)
+    read: list[int] = []
+    scan = provider.get_record_query_candidates
+
+    async def counted(org_id: str, **kw: Any) -> Any:  # noqa: ANN401
+        found = await scan(org_id, **kw)
+        read.append(len(found.keys))
+        return found
+
+    provider.get_record_query_candidates = counted
+    world["state"]["graph_provider"] = provider
+    with pytest.raises(attr.UnknownAttribute):
+        await ra.require_held(world["state"], CONTEXT, _building_catalog(), [UNHELD.key], apps=None, anchor=None,
+                              correlation_id="")
+    assert sum(read) == 1, read
 
 
 async def test_describe_and_the_value_hint_count_inside_the_turns_dates_and_visibility_does_not(

@@ -155,12 +155,16 @@ def _keywords(values: Sequence[str]) -> list[str]:
 _WINDOW_FIELDS = ("created", "updated")
 
 
-def pushdown(query: RecordQuery, attributes: AttributeBinding | None = None) -> Pushdown:
+def pushdown(query: RecordQuery, attributes: AttributeBinding | None = None, *, holders_only: bool = False) -> Pushdown:
     """``attributes`` binds the query's attribute keys; a key it does not bind, or binds without the stored claims
-    deciding it (``AttributeBinding.answers``), prunes nothing: every record could be unknown for it."""
+    deciding it (``AttributeBinding.answers``), prunes nothing: every record could be unknown for it.
+
+    ``holders_only``: the caller counts a record only as a holder of a key, by a value or by its claims naming the key
+    (``attributes.NAMED``), never by an unknown value. Both need the key in the record's stored claim text, so every
+    attribute condition keeps just the records whose text holds the key, whatever the key's coverage and stamps."""
     out: dict[str, Any] = {}
     for cond in query.where:
-        _push(cond, out, attributes)
+        _push(cond, out, attributes, holders_only=holders_only)
     _hold_to_turn(out, query.turn_window)
     facts = _facts(query)
     if facts:
@@ -195,9 +199,14 @@ def _value_needles(values: list[str]) -> list[str]:
     return sorted(set(needles))
 
 
-def _push_attribute(cond: FieldCondition, out: dict[str, Any], attributes: AttributeBinding | None) -> None:
+def _push_attribute(
+    cond: FieldCondition, out: dict[str, Any], attributes: AttributeBinding | None, *, holders_only: bool = False,
+) -> None:
     if cond.missing is True:
         # A record without the key is what is asked for; nothing can be dropped.
+        return
+    if holders_only:
+        out.setdefault("attributes", []).append(PushedAttribute(needle=f'"{cond.field}":', values=[], chunk=None))
         return
     if attributes is None or not attributes.answers(cond.field):
         return
@@ -208,13 +217,15 @@ def _push_attribute(cond: FieldCondition, out: dict[str, Any], attributes: Attri
     ))
 
 
-def _push_any_attribute(cond: AnyOf, out: dict[str, Any], attributes: AttributeBinding | None) -> None:
+def _push_any_attribute(
+    cond: AnyOf, out: dict[str, Any], attributes: AttributeBinding | None, *, holders_only: bool = False,
+) -> None:
     """An ``any_of`` whose every branch needs its key: a record holding none of the keys matches no branch."""
     branches: dict[str, PushedAttribute] = {}
     for part in cond.any_of:
         own: dict[str, Any] = {}
         if isinstance(part, FieldCondition) and part.attribute:
-            _push_attribute(part, own, attributes)
+            _push_attribute(part, own, attributes, holders_only=holders_only)
         if not own.get("attributes"):
             return
         pushed: PushedAttribute = own["attributes"][0]
@@ -222,12 +233,14 @@ def _push_any_attribute(cond: AnyOf, out: dict[str, Any], attributes: AttributeB
     out.setdefault("any_attributes", []).append([branches[n] for n in sorted(branches)])
 
 
-def _push(cond: object, out: dict[str, Any], attributes: AttributeBinding | None) -> None:
+def _push(
+    cond: object, out: dict[str, Any], attributes: AttributeBinding | None, *, holders_only: bool = False,
+) -> None:
     if isinstance(cond, FieldCondition) and cond.attribute:
-        _push_attribute(cond, out, attributes)
+        _push_attribute(cond, out, attributes, holders_only=holders_only)
         return
     if isinstance(cond, AnyOf):
-        _push_any_attribute(cond, out, attributes)
+        _push_any_attribute(cond, out, attributes, holders_only=holders_only)
         return
     if isinstance(cond, FieldCondition) and cond.missing is not None:
         # Decided in the engine: a store cannot tell an absent property from one it was not asked to read.
@@ -272,7 +285,7 @@ def _push(cond: object, out: dict[str, Any], attributes: AttributeBinding | None
             out.setdefault("records", []).append([])
             return
         for part in resolved.conditions:
-            _push(part, out, attributes)
+            _push(part, out, attributes, holders_only=holders_only)
         if resolved.walk is not None:
             walk = resolved.walk
             out["walk"] = PushedWalk(ids=list(walk.root_ids), link_relations=list(walk.link_relations),

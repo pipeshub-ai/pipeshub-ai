@@ -192,12 +192,14 @@ async def holders(
     state: ChatState, context: EntityAccessContext, catalog: Catalog, key: str, *,
     where: Sequence[Condition] = (), apps: Sequence[str] | None = None, anchor: TimeAnchor | None = None,
     scan_cap: int = SCAN_CAP, correlation_id: str = "", deadline: float | None = None, until_deadline: bool = False,
-    turn_window: Mapping[str, int] | None = None,
+    turn_window: Mapping[str, int] | None = None, holders_only: bool = False,
 ) -> Holders:
-    """The records the asker can read that hold a value (or an unknown one) for ``key``, under ``where``: counted, with the
-    top values or the range. ``deadline`` is the question's (``question_deadline``); ``until_deadline`` as
-    ``run_record_query``'s. ``turn_window`` holds the count to the turn's dates, as the question's own total is; a
-    visibility check passes none, since a key is visible whatever the dates."""
+    """The records the asker can read that hold a value for ``key`` under ``where``, counted with the top values or the
+    range, the readable records whose claims name the key, and those where its value is not known yet. ``deadline`` is
+    the question's (``question_deadline``); ``until_deadline`` as ``run_record_query``'s. ``turn_window`` holds the count
+    to the turn's dates, as the question's own total is; a visibility check passes none, since a key is visible whatever
+    the dates. ``holders_only`` (a visibility check) reads only records whose claim text names the key, so the unknown
+    count is then not the scope's."""
     present = FieldCondition.model_validate({"field": key, "missing": False})
     query = RecordQuery.model_validate({"where": [*where, present], "describe": [key], "limit": 0})
     query.hold_to_turn_window(turn_window)
@@ -207,7 +209,7 @@ async def holders(
         state["graph_provider"], context, query, apps=apps, correlation_id=correlation_id,
         user_id=knowledge_user_id_of(state), attributes=await catalog.binding(query.attribute_keys, deadline=deadline),
         anchor=anchor,
-        scan_cap=scan_cap, deadline_seconds=_left(deadline), until_deadline=until_deadline,
+        scan_cap=scan_cap, deadline_seconds=_left(deadline), until_deadline=until_deadline, holders_only=holders_only,
         people_and_companies=knowledge_graph_policy_in(state).people_and_companies,
     )
     summary = result.attribute_summaries.get(key) or attr.AttributeSummary(key)
@@ -232,13 +234,16 @@ async def probe(
     deadline = question_deadline() if deadline is None else deadline
 
     async def first_holder(where: Sequence[Condition]) -> Holders:
-        # The engine stops at the scan cap's count of readable records, held or not: a readable record whose stored text
-        # names the key with no value is admitted and holds nothing. So the cap grows until a holder is read, the
-        # candidates run out, or the deadline.
+        # Only records whose claim text names the key are read, whatever its coverage: a key still being read is
+        # unknown on every record of its connector, and reading those would scan the asker's whole scope. The engine
+        # stops at the scan cap's count of readable records, held or not: a readable record whose stored text names the
+        # key with no value is admitted and holds nothing. So the cap grows until a holder is read, the candidates run
+        # out, or the deadline.
         cap = 1
         while True:
             found = await holders(state, context, catalog, key, where=where, apps=apps, anchor=anchor, scan_cap=cap,
-                                  correlation_id=correlation_id, deadline=deadline, until_deadline=True)
+                                  correlation_id=correlation_id, deadline=deadline, until_deadline=True,
+                                  holders_only=True)
             if found.held or found.complete or _left(deadline) <= 0:
                 return found
             cap *= PROBE_SCAN_GROWTH
@@ -468,7 +473,7 @@ async def held_keys(
         result = await run_record_query(
             state["graph_provider"], context, query, apps=apps, correlation_id=correlation_id,
             user_id=knowledge_user_id_of(state), attributes=await catalog.binding(left, deadline=deadline), anchor=anchor,
-            scan_cap=cap, deadline_seconds=_left(deadline), until_deadline=True,
+            scan_cap=cap, deadline_seconds=_left(deadline), until_deadline=True, holders_only=True,
         )
         scans += 1
         # Only a readable record whose claims name the key: an unknown one may never have held it (``Holders.held``).

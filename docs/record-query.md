@@ -570,8 +570,13 @@ value, summaries) and `agents/actions/knowledge_graph/ops/record_attributes.py`
   keeps the record, so it reaches the evaluator and counts as unknown. A
   key with no connector value (`chunk` null) prunes by its claims alone. An
   `any_of` of key conditions pushes each key the same way
-  (`any_attributes`). The prune only ever keeps too much; the evaluator
-  decides.
+  (`any_attributes`). A holder check (`run_record_query(...,
+  holders_only=True)`) pushes `{needle, values: [], chunk: null}` for every
+  key it checks, whatever the key's coverage: only a value or the record's
+  own claims naming the key count there, and both need the key in the
+  claim text, so the check reads only those records and never scans every
+  readable record of a connector whose key is still being read. The prune
+  only ever keeps too much; the evaluator decides.
 - **Exact from the graph.** Every key is answered from the graph, so totals
   are exact over what the asker reads. A read from the index of resolved
   values comes once that index has a reader.

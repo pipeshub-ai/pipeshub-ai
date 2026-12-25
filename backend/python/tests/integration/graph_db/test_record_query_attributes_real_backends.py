@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from app.agents.actions.knowledge_graph.ops import record_attributes as ra
 from app.config.constants.arangodb import (
     CollectionNames,
     Connectors,
@@ -32,6 +33,7 @@ from app.config.constants.arangodb import (
 from app.models.entities import RecordType, TicketRecord
 from app.models.work_state import state_category_of
 from app.modules.attributes.claims import encode_map
+from app.modules.attributes.coverage import BUILDING, INDEXED
 from app.modules.attributes.definition import (
     AttributeDefinition,
     AttributeType,
@@ -170,6 +172,11 @@ async def _set_claims(g: Graph, record_id: str, fields: dict[str, Any]) -> None:
     )
 
 
+def _edge(from_id: str, from_col: str, to_id: str, to_col: str, **attrs: Any) -> dict[str, Any]:  # noqa: ANN401
+    return {"from_id": from_id, "from_collection": from_col, "to_id": to_id, "to_collection": to_col,
+            "createdAtTimestamp": 1, **attrs}
+
+
 async def _seed(g: Graph) -> None:
     graph = g.graph
     await graph.batch_upsert_nodes([
@@ -180,23 +187,25 @@ async def _seed(g: Graph) -> None:
     ann = f"{g.org}-ann"
     await graph.batch_upsert_nodes([{"id": ann, "userId": ann, "orgId": g.org, "email": f"ann@{g.org}.test",
                                      "fullName": "Ann", "isActive": True}], C.USERS.value)
-    await graph.batch_upsert_records([_record(g, n, s, i) for i, (n, s) in enumerate(SPECS.items())])
-    for name, spec in SPECS.items():
+    await graph.batch_create_edges([_edge(ann, C.USERS.value, key, C.APPS.value, syncState="COMPLETED",
+                                          lastSyncUpdate=1) for key in g.apps.values()], C.USER_APP_RELATION.value)
+    await _add(g, SPECS)
+
+
+async def _add(g: Graph, specs: dict[str, Spec], *, first: int = 0) -> None:
+    """Write ``specs`` as records of their apps, Ann a reader of the readable ones; ``first`` is the place of the first
+    in newest-first order (a lower one is newer)."""
+    graph, ann = g.graph, f"{g.org}-ann"
+    await graph.batch_upsert_records([_record(g, n, s, first + i) for i, (n, s) in enumerate(specs.items())])
+    for name, spec in specs.items():
         await _set_claims(g, g.rid(name), g.stored(spec))
-
-    def edge(from_id: str, from_col: str, to_id: str, to_col: str, **attrs: Any) -> dict[str, Any]:  # noqa: ANN401
-        return {"from_id": from_id, "from_collection": from_col, "to_id": to_id, "to_collection": to_col,
-                "createdAtTimestamp": 1, **attrs}
-
-    app_of = {n: g.apps["zendesk" if s.zendesk else "jira"] for n, s in SPECS.items()}
-    await graph.batch_create_edges([edge(app_of[n], C.APPS.value, g.rid(n), C.RECORDS.value,
-                                         relationshipType="PARENT_CHILD") for n in SPECS], C.NODE_RELATIONS.value)
-    await graph.batch_create_edges([edge(g.rid(n), C.RECORDS.value, app_of[n], C.APPS.value) for n in SPECS],
+    app_of = {n: g.apps["zendesk" if s.zendesk else "jira"] for n, s in specs.items()}
+    await graph.batch_create_edges([_edge(app_of[n], C.APPS.value, g.rid(n), C.RECORDS.value,
+                                          relationshipType="PARENT_CHILD") for n in specs], C.NODE_RELATIONS.value)
+    await graph.batch_create_edges([_edge(g.rid(n), C.RECORDS.value, app_of[n], C.APPS.value) for n in specs],
                                    C.BELONGS_TO.value)
-    await graph.batch_create_edges([edge(ann, C.USERS.value, key, C.APPS.value, syncState="COMPLETED",
-                                         lastSyncUpdate=1) for key in g.apps.values()], C.USER_APP_RELATION.value)
-    await graph.batch_create_edges([edge(ann, C.USERS.value, g.rid(n), C.RECORDS.value, type="USER", role="READER")
-                                    for n, s in SPECS.items() if s.readable], C.PERMISSION.value)
+    await graph.batch_create_edges([_edge(ann, C.USERS.value, g.rid(n), C.RECORDS.value, type="USER", role="READER")
+                                    for n, s in specs.items() if s.readable], C.PERMISSION.value)
 
 
 async def _cleanup(graph: IGraphDBProvider, org: str) -> None:
@@ -458,6 +467,59 @@ async def test_a_holder_probe_reads_past_hidden_holders_to_a_readable_one_and_en
     assert held.total == 1  # i, the only readable holder
     none = await probe(ONLY_HIDDEN, until_deadline=True)
     assert (none.total, none.checked_all) == (0, True)
+
+
+def _probe_catalog(g: Graph, building: str) -> ra.Catalog:
+    """Every key of the fixture's Jira site, ``building`` still being read and the rest ``indexed``."""
+    defs = _binding(g, *DEFS).definitions
+
+    async def coverage(_connector_id: str) -> dict[str, str]:
+        return {k: BUILDING if k == g.key(building) else INDEXED for k in defs}
+
+    return ra.Catalog(defs, list(defs.values()), coverage)
+
+
+def _counting_candidates(g: Graph, monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    read: list[int] = []
+    scan = g.graph.get_record_query_candidates
+
+    async def counted(org_id: str, **kw: Any) -> Any:  # noqa: ANN401
+        found = await scan(org_id, **kw)
+        read.append(len(found.keys))
+        return found
+
+    monkeypatch.setattr(g.graph, "get_record_query_candidates", counted)
+    return read
+
+
+async def _require_held(g: Graph, catalog: ra.Catalog, field_id: str) -> None:
+    state = {"graph_provider": g.graph, "user_id": f"{g.org}-ann"}
+    await ra.require_held(state, _context(g), catalog, [g.key(field_id)], apps=None, anchor=TimeAnchor(NOW),
+                          correlation_id="it")
+
+
+async def test_a_key_still_being_read_held_only_by_an_unreadable_record_does_not_exist_to_the_asker(
+    seeded: Graph, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A key not ``indexed`` is unknown on every record of its connector; the holder check reads only the records
+    whose claim text names it (e, which Ann cannot read), decides them all and answers as a key that does not exist."""
+    g = seeded
+    await _set_claims(g, g.rid("e"), g.stored(Spec("HIGH", None, {SEV: "High", ESC: "Tier 2"})))
+    read = _counting_candidates(g, monkeypatch)
+    with pytest.raises(attr.UnknownAttribute):
+        await _require_held(g, _probe_catalog(g, ESC), ESC)
+    assert sum(read) == 1, read
+
+
+async def test_a_key_still_being_read_is_found_on_the_one_readable_record_that_names_it_among_many_that_do_not(
+    seeded: Graph, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    g = seeded
+    await _add(g, {f"x{n}": Spec("HIGH", None, {SEV: "High"}) for n in range(500)}, first=-500)  # all newer than i
+    await _set_claims(g, g.rid("i"), g.stored(Spec("HIGH", None, {SEV: "High", ESC: "Tier 1"})))
+    read = _counting_candidates(g, monkeypatch)
+    await _require_held(g, _probe_catalog(g, ESC), ESC)
+    assert sum(read) == 1, read
 
 
 async def test_postgres_refuses_the_record_query_as_a_whole() -> None:

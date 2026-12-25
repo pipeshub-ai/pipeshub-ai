@@ -267,11 +267,13 @@ def resolve_row(row: dict[str, Any], binding: AttributeBinding | None) -> dict[s
     except ClaimsUnreadable:
         source, found_extracted = None, {}
     content_rev = str(row.get("contentRev") or "")
-    named = [k for k, d in binding.definitions.items() if _applies(d, row)
-             and ((source or {}).get(k) is not None or parse_extracted_claims(found_extracted, k))]
+    named: list[str] = []
     for key, d in binding.definitions.items():
         if not _applies(d, row):
             continue
+        claims = parse_extracted_claims(found_extracted, key)
+        if (source or {}).get(key) is not None or claims:
+            named.append(key)
         if source is None or not binding.answers(key):
             # A claim map that is not readable says nothing, and neither does one whose key's values are still being
             # read for the connector: unknown, never absent.
@@ -279,7 +281,7 @@ def resolve_row(row: dict[str, Any], binding: AttributeBinding | None) -> dict[s
             continue
         resolution = resolve(
             d, connector_value=source.get(key), connector_stale=_chunk_stale(row, binding.chunk(key)),
-            extracted=parse_extracted_claims(found_extracted, key), content_rev=content_rev,
+            extracted=claims, content_rev=content_rev,
         )
         if resolution.state is ResolvedState.VALUE:
             values[key] = _row_value(resolution.value)
